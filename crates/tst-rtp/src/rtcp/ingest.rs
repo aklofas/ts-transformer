@@ -335,6 +335,32 @@ mod tests {
             (stats.last_sr_ts, stats.sr_packets_received, source),
             (Some(first), 2, Some(0xA))
         );
+        // The two alternating: the first sender's next report moves its
+        // anchor, the other's still does not.
+        let a = ingest_sr(
+            &mut stats,
+            0,
+            &mut source,
+            &sr(0xA, 0x0000_5555_6666_0000),
+            second,
+        );
+        let b = ingest_sr(
+            &mut stats,
+            0,
+            &mut source,
+            &sr(0xB, 0x0000_7777_8888_0000),
+            first,
+        );
+        assert_eq!(
+            (a.map(|a| a.last_sr_ntp_mid), b.is_none()),
+            (Some(0x5555_6666), true)
+        );
+        let anchor = stats.last_sr_anchor.unwrap();
+        assert_eq!(
+            (anchor.last_sr_ntp_mid, anchor.received_at, stats.last_sr_ts),
+            (0x5555_6666, second, Some(second))
+        );
+        assert_eq!(stats.sr_packets_received, 4);
     }
 
     #[test]
