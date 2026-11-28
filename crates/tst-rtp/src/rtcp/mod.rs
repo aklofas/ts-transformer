@@ -863,4 +863,26 @@ mod tests {
             assert!(SenderReport::decode(&sr).is_err(), "SR pad count {count}");
         }
     }
+
+    /// A pad count that leaves a report fewer bytes than its own fixed
+    /// part and blocks is refused, and never read past.
+    #[test]
+    fn a_pad_that_eats_the_fixed_part_is_refused() {
+        // SR, RC = 0: 28 bytes, all of them fixed fields.
+        for pad in [4u8, 8, 20, 24] {
+            let mut sr = vec![0xA0, 200, 0x00, 0x06];
+            sr.extend([0u8; 23]);
+            sr.push(pad);
+            let refused = std::panic::catch_unwind(|| SenderReport::decode(&sr).is_err());
+            assert_eq!(refused.ok(), Some(true), "SR pad {pad}");
+        }
+        // RR, RC = 1: 32 bytes, the SSRC and one block.
+        for pad in [4u8, 8, 24] {
+            let mut rr = vec![0xA1, 201, 0x00, 0x07, 0, 0, 0, 1];
+            rr.extend([0u8; 23]);
+            rr.push(pad);
+            let refused = std::panic::catch_unwind(|| ReceiverReport::decode(&rr).is_err());
+            assert_eq!(refused.ok(), Some(true), "RR pad {pad}");
+        }
+    }
 }
