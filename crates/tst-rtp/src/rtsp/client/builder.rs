@@ -13,6 +13,7 @@ use crate::error::RtspError;
 use crate::rtsp::auth::AuthSchemes;
 use crate::rtsp::client::{ConnectParams, RtspClient};
 use crate::rtsp::message::validate_header_field;
+use crate::rtsp::transport_negotiation::even_rtp_ports;
 use crate::url::{RtspTransportPref, RtspUrl, RtspVersion};
 
 /// Which senders an RTSP session over UDP takes its media from, set with
@@ -70,6 +71,7 @@ pub struct RtspClientBuilder {
     request_timeout: Option<Duration>,
     user_agent: String,
     media_source: RtspMediaSource,
+    udp_port_range: Option<(u16, u16)>,
     #[cfg(feature = "tls")]
     tls_root_certs: Option<rustls::RootCertStore>,
 }
@@ -110,6 +112,7 @@ impl RtspClientBuilder {
             request_timeout: Some(Duration::from_secs(10)),
             user_agent: "tst-rtp/0.1".into(),
             media_source: RtspMediaSource::default(),
+            udp_port_range: None,
             #[cfg(feature = "tls")]
             tls_root_certs: None,
         }
@@ -216,6 +219,24 @@ impl RtspClientBuilder {
         self
     }
 
+    /// The local ports a session over UDP binds its media sockets in: RTP
+    /// on an even port `p` with `lo <= p` and RTCP on `p + 1 <= hi`, tried
+    /// from a random even port of the range, wrapping, at most 32 times.
+    /// For a firewall that passes media to this host only on known ports
+    /// (`udp_port_range(5004, 5019)` gives the ports this client used
+    /// before the setting existed). Default: an even pair the operating
+    /// system picks.
+    ///
+    /// [`Self::connect`] refuses a range that holds no such pair (`lo`
+    /// above `hi`, `lo` of 0, or no even port with its next one inside).
+    /// When no pair of the range is free at SETUP, the default transport
+    /// preference sets up over TCP-interleaved instead; `?transport=udp`
+    /// fails the SETUP with [`RtspError::Io`]`(AddrInUse)`.
+    pub fn udp_port_range(mut self, lo: u16, hi: u16) -> Self {
+        self.udp_port_range = Some((lo, hi));
+        self
+    }
+
     /// Override the `User-Agent` header. Default: `tst-rtp/0.1`.
     pub fn user_agent(mut self, ua: impl Into<String>) -> Self {
         self.user_agent = ua.into();
@@ -303,7 +324,11 @@ impl RtspClientBuilder {
     ///
     /// # Errors
     ///
-    /// See [`RtspClient::connect_with`].
+    /// - [`RtspError::InvalidHeader`], before any socket is opened, for a
+    ///   User-Agent or credential holding a control byte.
+    /// - [`RtspError::Io`]`(InvalidInput)`, before any socket is opened,
+    ///   for a [`Self::udp_port_range`] that holds no pair.
+    /// - The errors of [`RtspClient::connect_with`].
     pub fn connect(self) -> Result<RtspClient, RtspError> {
         // Fail fast on header injection: a User-Agent or credential
         // (username/password) carrying CR/LF/NUL/control bytes would be
@@ -321,6 +346,11 @@ impl RtspClientBuilder {
                 pass.expose_secret(),
                 "auth password contains a control byte",
             )?;
+        }
+        if let Some((lo, hi)) = self.udp_port_range
+            && even_rtp_ports(lo, hi).is_none()
+        {
+            return Err(RtspError::Io(std::io::ErrorKind::InvalidInput));
         }
 
         // Bake builder-supplied credentials into the URL so the connect
@@ -343,6 +373,7 @@ impl RtspClientBuilder {
             user_agent: self.user_agent,
             auth_schemes: self.auth_schemes,
             media_source: self.media_source,
+            udp_port_range: self.udp_port_range,
             #[cfg(test)]
             socket_probe: None,
             #[cfg(test)]
@@ -467,6 +498,24 @@ mod tests {
             .unwrap()
             .rtsp_version(RtspVersion::V2_0);
         assert_eq!(b.url.rtsp_version, RtspVersion::V2_0);
+    }
+
+    /// A range with no even RTP port whose next port is inside it is
+    /// refused at connect, before any socket: the host is unroutable, so a
+    /// connect attempt would be another error.
+    #[test]
+    fn a_port_range_that_holds_no_pair_is_refused() {
+        for (lo, hi) in [(5005, 5006), (0, 10), (6000, 5000), (65535, 65535)] {
+            let r = RtspClientBuilder::new("rtsp://127.0.0.1:9/live")
+                .unwrap()
+                .udp_port_range(lo, hi)
+                .connect();
+            assert!(
+                matches!(r, Err(RtspError::Io(std::io::ErrorKind::InvalidInput))),
+                "{lo}-{hi}: {:?}",
+                r.err()
+            );
+        }
     }
 
     #[test]

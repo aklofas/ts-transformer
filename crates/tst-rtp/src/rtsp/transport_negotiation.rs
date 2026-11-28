@@ -335,6 +335,7 @@ fn parse_u8_pair_detail(value: &str) -> Result<(u8, u8), &'static str> {
 /// The RTP port attempt `attempt` asks for: port 0 (a fresh kernel pick)
 /// every time when `start` is 0, else `start + 2 * attempt`, or `None` once
 /// that would overflow `u16`.
+#[cfg(any(test, feature = "rtsp-server"))]
 fn candidate_port(start: u16, attempt: u16) -> Option<u16> {
     if start == 0 {
         return Some(0);
@@ -351,8 +352,8 @@ fn candidate_port(start: u16, attempt: u16) -> Option<u16> {
 /// kernel picks the RTP port and up to 16 fresh picks are tried until the
 /// neighbouring odd port is free (the server's allocation). With a
 /// non-zero `start` up to 8 candidate even-port pairs `start`, `start + 2`,
-/// … are tried and the first pair where both ports bind cleanly is returned
-/// (the client's allocation).
+/// … are tried and the first pair where both ports bind cleanly is returned.
+/// The client binds its pairs with [`bind_rtp_rtcp_pair`].
 ///
 /// # Errors
 ///
@@ -361,6 +362,7 @@ fn candidate_port(start: u16, attempt: u16) -> Option<u16> {
 /// companion RTCP port is always RTP+1).
 /// [`RtspError::Io`] with `AddrInUse` if every candidate pair fails to bind,
 /// or the kernel-picked ports never left room for the companion.
+#[cfg(any(test, feature = "rtsp-server"))]
 pub(crate) fn bind_udp_pair(
     bind_ip: IpAddr,
     start: u16,
@@ -396,6 +398,86 @@ pub(crate) fn bind_udp_pair(
     }
     if bound_overflow {
         return Err(RtspError::UnsupportedTransport);
+    }
+    Err(RtspError::Io(std::io::ErrorKind::AddrInUse))
+}
+
+/// How [`bind_rtp_rtcp_pair`] picks the RTP port.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub(crate) enum PortChoice {
+    /// A port the operating system picks; with `even`, a pick is kept only
+    /// when it is even (RFC 3550 §11: "RTP SHOULD use an even destination
+    /// port number").
+    KernelPick { even: bool },
+    /// An even port `p` with `lo <= p` and `p + 1 <= hi`, tried from a
+    /// random one, wrapping.
+    Range { lo: u16, hi: u16 },
+}
+
+/// The binds [`bind_rtp_rtcp_pair`] tries before it gives up.
+const PAIR_ATTEMPTS: u32 = 32;
+
+/// The even RTP ports of `lo..=hi` whose RTCP port `p + 1` is in it too:
+/// `(first, count)`, or `None` when there is none or `lo` is 0 (port 0 is
+/// the operating system's pick, not a port).
+pub(crate) fn even_rtp_ports(lo: u16, hi: u16) -> Option<(u16, u16)> {
+    if lo == 0 || lo > hi {
+        return None;
+    }
+    let first = lo.checked_add(lo % 2)?;
+    let last = hi.checked_sub(1)?;
+    let last = last - last % 2;
+    (first <= last).then(|| (first, (last - first) / 2 + 1))
+}
+
+/// Bind an RTP socket and its RTCP socket on the next port (RFC 3550 §11)
+/// on `bind_ip`, the RTP port chosen by `choice`, in at most 32 tries.
+/// Returns `(rtp_socket, rtcp_socket, rtp_port)`.
+///
+/// # Errors
+///
+/// [`RtspError::Io`] with `InvalidInput` for a [`PortChoice::Range`] that
+/// holds no pair, with `AddrInUse` when no try bound both ports.
+pub(crate) fn bind_rtp_rtcp_pair(
+    bind_ip: IpAddr,
+    choice: PortChoice,
+) -> Result<(UdpSocket, UdpSocket, u16), RtspError> {
+    let (range, attempts) = match choice {
+        PortChoice::KernelPick { .. } => (None, PAIR_ATTEMPTS),
+        PortChoice::Range { lo, hi } => {
+            let (first, count) =
+                even_rtp_ports(lo, hi).ok_or(RtspError::Io(std::io::ErrorKind::InvalidInput))?;
+            let start = crate::transport::random_u32() % u32::from(count);
+            (
+                Some((first, count, start)),
+                PAIR_ATTEMPTS.min(u32::from(count)),
+            )
+        }
+    };
+    for attempt in 0..attempts {
+        let want = match range {
+            // `count` even ports from `first`: the offset stays below
+            // `2 * count`, so `first + offset` is at most `hi - 1`.
+            Some((first, count, start)) => {
+                first + 2 * ((start + attempt) % u32::from(count)) as u16
+            }
+            None => 0,
+        };
+        let Ok(rtp) = UdpSocket::bind(SocketAddr::new(bind_ip, want)) else {
+            continue;
+        };
+        let Ok(port) = rtp.local_addr().map(|a| a.port()) else {
+            continue;
+        };
+        if choice == (PortChoice::KernelPick { even: true }) && !port.is_multiple_of(2) {
+            continue;
+        }
+        let Some(rtcp_port) = port.checked_add(1) else {
+            continue;
+        };
+        if let Ok(rtcp) = UdpSocket::bind(SocketAddr::new(bind_ip, rtcp_port)) {
+            return Ok((rtp, rtcp, port));
+        }
     }
     Err(RtspError::Io(std::io::ErrorKind::AddrInUse))
 }
@@ -535,6 +617,31 @@ mod tests {
         assert_eq!(rtp.local_addr().unwrap().port(), port);
         assert_eq!(rtcp.local_addr().unwrap().port(), port + 1);
         drop(held_rtcp);
+    }
+
+    /// The even RTP ports of a range whose RTCP port is in it too.
+    #[test]
+    fn the_even_rtp_ports_of_a_range() {
+        assert_eq!(even_rtp_ports(5004, 5019), Some((5004, 8)));
+        assert_eq!(even_rtp_ports(5005, 5007), Some((5006, 1)));
+        assert_eq!(even_rtp_ports(65534, 65535), Some((65534, 1)));
+        for (lo, hi) in [(5005, 5006), (5004, 5004), (0, 10), (10, 5), (65535, 65535)] {
+            assert_eq!(even_rtp_ports(lo, hi), None, "{lo}-{hi}");
+        }
+    }
+
+    /// A kernel-picked pair the client asks for is even, RTCP on the next.
+    #[test]
+    fn kernel_picked_even_pairs_are_even() {
+        let ip = IpAddr::V4(Ipv4Addr::LOCALHOST);
+        let held: Vec<_> = (0..16)
+            .map(|_| bind_rtp_rtcp_pair(ip, PortChoice::KernelPick { even: true }).unwrap())
+            .collect();
+        for (rtp, rtcp, port) in &held {
+            assert_eq!(port % 2, 0);
+            assert_eq!(rtp.local_addr().unwrap().port(), *port);
+            assert_eq!(rtcp.local_addr().unwrap().port(), port + 1);
+        }
     }
 
     #[test]

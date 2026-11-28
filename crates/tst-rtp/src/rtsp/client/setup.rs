@@ -3,7 +3,7 @@
 //! rtpmap m-line). Implements UDP-first attempt with 461 →
 //! TCP-interleaved auto-fallback per RFC 7826 §17.4.6.
 
-use std::net::{IpAddr, Ipv4Addr, ToSocketAddrs};
+use std::net::{IpAddr, Ipv4Addr, Ipv6Addr, ToSocketAddrs};
 use std::sync::mpsc::RecvTimeoutError;
 use std::sync::{Arc, Mutex, mpsc};
 use std::time::{Duration, Instant};
@@ -21,7 +21,8 @@ use crate::rtsp::client::session::RtspSession;
 use crate::rtsp::client::{CLOSE_TEARDOWN_BOUND, RtspClient};
 use crate::rtsp::message::RtspMethod;
 use crate::rtsp::transport_negotiation::{
-    ReplySource, bind_udp_pair, build_transport_request, names_a_sender, parse_setup_reply,
+    PortChoice, ReplySource, bind_rtp_rtcp_pair, build_transport_request, names_a_sender,
+    parse_setup_reply,
 };
 use crate::sdp::pick::{pick_h264, pick_mp2t};
 use crate::sdp::{Sdp, SdpMedia};
@@ -129,13 +130,33 @@ impl RtspClient {
         uri: &str,
         pref: RtspTransportPref,
     ) -> Result<RtspSession, RtspError> {
-        // For UDP we need a local port pair before SETUP.
+        // For UDP we need a local port pair before SETUP, in the control
+        // connection's address family: the server sends to the address the
+        // client connected from.
         let local_udp = if matches!(
             pref,
             RtspTransportPref::PreferUdp | RtspTransportPref::ForceUdp
         ) {
-            let (rtp, rtcp, port) = bind_udp_pair(IpAddr::V4(Ipv4Addr::UNSPECIFIED), 5004)?;
-            Some((rtp, rtcp, port))
+            let any = match self.peer_ip {
+                IpAddr::V4(_) => IpAddr::V4(Ipv4Addr::UNSPECIFIED),
+                IpAddr::V6(_) => IpAddr::V6(Ipv6Addr::UNSPECIFIED),
+            };
+            let choice = match self.udp_port_range {
+                Some((lo, hi)) => PortChoice::Range { lo, hi },
+                None => PortChoice::KernelPick { even: true },
+            };
+            match bind_rtp_rtcp_pair(any, choice) {
+                Ok(pair) => Some(pair),
+                Err(RtspError::Io(kind)) if pref == RtspTransportPref::PreferUdp => {
+                    tracing::debug!(
+                        target: "tst_rtp::rtsp::client",
+                        ?kind,
+                        "no local UDP port pair; setting up over TCP-interleaved"
+                    );
+                    return self.attempt_setup(uri, RtspTransportPref::ForceTcp);
+                }
+                Err(e) => return Err(e),
+            }
         } else {
             None
         };

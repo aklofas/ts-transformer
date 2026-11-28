@@ -108,6 +108,9 @@ pub struct RtspClient {
     /// Which senders a UDP session takes media from
     /// ([`crate::RtspClientBuilder::media_source`]).
     pub(crate) media_source: builder::RtspMediaSource,
+    /// The local port range of a UDP session's media sockets
+    /// ([`crate::RtspClientBuilder::udp_port_range`]).
+    pub(crate) udp_port_range: Option<(u16, u16)>,
     /// Frames the peer sent on the RTP channel of a track this side sends
     /// on, counted by the client's thread.
     pub(crate) frames_dropped_inbound: Arc<AtomicU64>,
@@ -527,6 +530,9 @@ pub(crate) struct ConnectParams {
     pub(crate) auth_schemes: crate::rtsp::auth::AuthSchemes,
     /// Which senders a UDP session takes media from.
     pub(crate) media_source: builder::RtspMediaSource,
+    /// The local port range of a UDP session's media sockets; `None`: a
+    /// pair the operating system picks.
+    pub(crate) udp_port_range: Option<(u16, u16)>,
     /// Gets a clone of the control socket before the client's thread
     /// takes it, so a test can read or set its options.
     #[cfg(test)]
@@ -545,6 +551,7 @@ impl Default for ConnectParams {
             user_agent: "tst-rtp/0.1".into(),
             auth_schemes: crate::rtsp::auth::AuthSchemes::default(),
             media_source: builder::RtspMediaSource::default(),
+            udp_port_range: None,
             #[cfg(test)]
             socket_probe: None,
             #[cfg(test)]
@@ -751,6 +758,7 @@ impl RtspClient {
             local_ip,
             peer_ip: peer.ip().to_canonical(),
             media_source: params.media_source,
+            udp_port_range: params.udp_port_range,
             frames_dropped_inbound,
             play_generation,
             push: None,

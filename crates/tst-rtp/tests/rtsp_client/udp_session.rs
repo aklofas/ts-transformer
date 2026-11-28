@@ -1,7 +1,8 @@
-//! An RTSP session over UDP: which senders its media is taken from. The
-//! scripted peer answers SETUP for the client's own UDP request; the test
-//! sends the media itself, from the server's address and from a second
-//! host, `127.0.0.2` (Linux only: there the whole `127.0.0.0/8` is local).
+//! An RTSP session over UDP: which senders its media is taken from, and
+//! how its media sockets are bound. The scripted peer answers SETUP for the
+//! client's own request; the test sends the media itself, from the
+//! server's address and from a second host, `127.0.0.2` (Linux only: there
+//! the whole `127.0.0.0/8` is local).
 
 #![cfg_attr(not(target_os = "linux"), allow(dead_code, unused_imports))]
 
@@ -12,7 +13,8 @@ use std::time::Duration;
 
 use tst_core::transport::RecvTransport;
 use tst_rtp::{
-    RtpRecvTransport, RtspClient, RtspClientBuilder, RtspError, RtspMediaSource, RtspSession, Sdp,
+    RtpRecvTransport, RtspClient, RtspClientBuilder, RtspError, RtspMediaSource, RtspSession,
+    RtspTransportKind, Sdp,
 };
 use tst_test_helpers::timing::scaled;
 
@@ -52,6 +54,17 @@ fn udp_peer_with(
     play_statuses: &'static [&'static str],
 ) -> Peer {
     let listener = TcpListener::bind((control_ip, 0)).unwrap();
+    udp_peer_on(listener, reply_extras, play_statuses)
+}
+
+/// [`udp_peer_with`] on `listener`. A SETUP that asks for TCP-interleaved
+/// is answered on channels 0-1, and one RTP packet (TS marker `T`) follows
+/// the reply on channel 0.
+fn udp_peer_on(
+    listener: TcpListener,
+    reply_extras: Vec<String>,
+    play_statuses: &'static [&'static str],
+) -> Peer {
     let port = listener.local_addr().unwrap().port();
     let (port_tx, rtp_port) = mpsc::channel();
     let (req_tx, requests) = mpsc::channel();
@@ -61,7 +74,23 @@ fn udp_peer_with(
         let (mut setups, mut plays) = (0, 0);
         while let Some(req) = next_request(&mut sock, &mut leftover) {
             let cseq = cseq_of(&req);
-            let reply = if method_of(&req) == "SETUP" {
+            let interleaved =
+                try_header(&req, "transport").is_some_and(|t| t.contains("interleaved="));
+            let reply = if method_of(&req) == "SETUP" && interleaved {
+                let packet = ts_packet(1, 0x7C9, b'T');
+                let mut reply = format!(
+                    "RTSP/1.0 200 OK\r\nCSeq: {cseq}\r\nSession: PIN1;timeout=60\r\n\
+                     Transport: RTP/AVP/TCP;unicast;interleaved=0-1\r\n\r\n$\0"
+                )
+                .into_bytes();
+                reply.extend_from_slice(&(packet.len() as u16).to_be_bytes());
+                reply.extend_from_slice(&packet);
+                let _ = req_tx.send(req);
+                if sock.write_all(&reply).is_err() {
+                    return;
+                }
+                continue;
+            } else if method_of(&req) == "SETUP" {
                 let reply_extra = &reply_extras[setups.min(reply_extras.len() - 1)];
                 setups += 1;
                 let ports = try_header(&req, "transport")
@@ -140,8 +169,13 @@ fn ts_packet(seq: u16, ssrc: u32, marker: u8) -> Vec<u8> {
 
 /// Sends `packet` from a fresh socket on `from` to the client's RTP port.
 fn send_from(from: &str, rtp_port: u16, packet: &[u8]) {
+    send_between(from, SERVER, rtp_port, packet);
+}
+
+/// Sends `packet` from a fresh socket on `from` to `to`'s `port`.
+fn send_between(from: &str, to: &str, port: u16, packet: &[u8]) {
     let sock = UdpSocket::bind((from, 0)).unwrap();
-    sock.send_to(packet, (SERVER, rtp_port)).unwrap();
+    sock.send_to(packet, (to, port)).unwrap();
 }
 
 /// The marker of the next TS packet `transport` hands out, or `None` when
@@ -409,4 +443,162 @@ fn the_h264_receiver_of_a_udp_session_is_pinned_too() {
         got.annexb
     );
     assert_eq!(receiver.rtp_stats().source_rejected, 1);
+}
+
+// --- the session's media sockets ---
+
+/// The server sends a session's media to the address the client connected
+/// from: over an IPv6 control connection the media sockets are IPv6.
+#[test]
+fn udp_setup_over_ipv6_control_binds_ipv6_media_sockets() {
+    let listener = match TcpListener::bind("[::1]:0") {
+        Ok(l) => l,
+        Err(e) => {
+            eprintln!("skipped: no IPv6 loopback here ({e})");
+            return;
+        }
+    };
+    let peer = udp_peer_on(listener, vec![String::new()], &["200 OK"]);
+    let mut client = client_of("[::1]", &peer, None);
+    let session = client
+        .setup_mp2t_auto(&Sdp::parse(MP2T_SDP).unwrap())
+        .map_err(|e| format!("{e:?}"))
+        .unwrap();
+    let rtp_port = peer
+        .rtp_port
+        .recv_timeout(scaled(Duration::from_secs(5)))
+        .unwrap();
+    let mut transport = session.into_recv_transport();
+    let local = transport.local_addr().unwrap();
+    assert!(local.is_ipv6(), "{local}");
+    send_between("::1", "::1", rtp_port, &ts_packet(1, 0x5150, b'A'));
+    assert_eq!(next_marker(&mut transport), Some(b'A'));
+}
+
+#[test]
+fn udp_setup_over_ipv4_control_binds_ipv4_media_sockets() {
+    let (_client, session, rtp_port) = udp_session(SERVER, "", None);
+    let mut transport = session.into_recv_transport();
+    let local = transport.local_addr().unwrap();
+    assert!(local.is_ipv4(), "{local}");
+    assert_eq!(local.port(), rtp_port);
+    send_from(SERVER, rtp_port, &ts_packet(1, 0x5150, b'A'));
+    assert_eq!(next_marker(&mut transport), Some(b'A'));
+}
+
+/// RFC 3550 §11: "RTP SHOULD use an even destination port number". Sixteen
+/// sessions held at once on one host all set up, each on an even RTP port
+/// of its own with RTCP on the next.
+#[test]
+fn sixteen_concurrent_udp_setups_all_bind_even_pairs() {
+    let sessions: Vec<_> = (0..16).map(|_| udp_session(SERVER, "", None)).collect();
+    let ports: std::collections::BTreeSet<u16> = sessions.iter().map(|(_, _, p)| *p).collect();
+    assert_eq!(ports.len(), 16, "{ports:?}");
+    assert!(ports.iter().all(|p| p.is_multiple_of(2)), "{ports:?}");
+}
+
+/// Twelve sessions of one process set up at the same time, each on its own
+/// thread; all of them are held until the last has set up.
+#[test]
+fn twelve_concurrent_udp_sessions_of_one_process_all_set_up() {
+    let threads: Vec<_> = (0..12)
+        .map(|_| std::thread::spawn(|| udp_session(SERVER, "", None)))
+        .collect();
+    let sessions: Vec<_> = threads.into_iter().map(|t| t.join().unwrap()).collect();
+    let ports: std::collections::BTreeSet<u16> = sessions.iter().map(|(_, _, p)| *p).collect();
+    assert_eq!(ports.len(), 12, "{ports:?}");
+}
+
+/// An even port this test holds, so that a range of exactly its pair has
+/// no free pair.
+fn a_held_even_port() -> UdpSocket {
+    for _ in 0..1000 {
+        let sock = UdpSocket::bind("0.0.0.0:0").unwrap();
+        let port = sock.local_addr().unwrap().port();
+        if port.is_multiple_of(2) && port < u16::MAX {
+            return sock;
+        }
+    }
+    panic!("no even ephemeral UDP port in 1000 binds");
+}
+
+/// When no local pair can be bound, the default preference sets up over
+/// TCP-interleaved, and the session plays.
+#[test]
+fn a_failed_local_bind_under_prefer_udp_falls_back_to_tcp() {
+    let held = a_held_even_port();
+    let p = held.local_addr().unwrap().port();
+    let peer = udp_peer(SERVER, vec![String::new()]);
+    let mut client = RtspClientBuilder::new(&format!(
+        "rtsp://{SERVER}:{}/live?recv_timeout=5000",
+        peer.port
+    ))
+    .unwrap()
+    .udp_port_range(p, p + 1)
+    .connect()
+    .unwrap();
+    let session = client
+        .setup_mp2t_auto(&Sdp::parse(MP2T_SDP).unwrap())
+        .map_err(|e| format!("{e:?}"))
+        .unwrap();
+    assert_eq!(session.transport_kind(), RtspTransportKind::TcpInterleaved);
+    let setup = peer
+        .requests
+        .recv_timeout(scaled(Duration::from_secs(5)))
+        .unwrap();
+    let asked = try_header(&setup, "transport").unwrap_or_default();
+    assert!(asked.starts_with("RTP/AVP/TCP"), "{setup}");
+    let mut transport = session.into_recv_transport();
+    assert_eq!(next_marker(&mut transport), Some(b'T'));
+    drop(held);
+}
+
+/// `?transport=udp` takes no fall-back: the SETUP fails before a byte is
+/// written.
+#[test]
+fn force_udp_reports_a_failed_local_bind() {
+    let held = a_held_even_port();
+    let p = held.local_addr().unwrap().port();
+    let peer = udp_peer(SERVER, vec![String::new()]);
+    let mut client =
+        RtspClientBuilder::new(&format!("rtsp://{SERVER}:{}/live?transport=udp", peer.port))
+            .unwrap()
+            .udp_port_range(p, p + 1)
+            .connect()
+            .unwrap();
+    let r = client.setup_mp2t_auto(&Sdp::parse(MP2T_SDP).unwrap());
+    assert!(
+        matches!(r, Err(RtspError::Io(std::io::ErrorKind::AddrInUse))),
+        "{:?}",
+        r.as_ref().err()
+    );
+    assert!(peer.requests.try_recv().is_err(), "no request was written");
+    drop(held);
+}
+
+/// The pair the SETUP names lies inside the range, RTP on an even port.
+/// The range is below the ephemeral ports a kernel picks.
+#[test]
+fn the_port_range_is_honoured() {
+    let lo = 20_000 + 32 * (std::process::id() % 300) as u16;
+    let hi = lo + 31;
+    let peer = udp_peer(SERVER, vec![String::new()]);
+    let mut client =
+        RtspClientBuilder::new(&format!("rtsp://{SERVER}:{}/live?transport=udp", peer.port))
+            .unwrap()
+            .udp_port_range(lo, hi)
+            .connect()
+            .unwrap();
+    let _session = client
+        .setup_mp2t_auto(&Sdp::parse(MP2T_SDP).unwrap())
+        .map_err(|e| format!("{e:?}"))
+        .unwrap();
+    let p = peer
+        .rtp_port
+        .recv_timeout(scaled(Duration::from_secs(5)))
+        .unwrap();
+    assert!(
+        lo <= p && p < hi && p.is_multiple_of(2),
+        "{p} in {lo}..={hi}"
+    );
 }
