@@ -454,11 +454,12 @@ pub(crate) fn validate_mount_path(path: &str) -> Result<(), RtspServerError> {
     Ok(())
 }
 
-/// Random 32-bit SSRC seed for multicast mounts. Uses `getrandom`;
-/// falls back to zero on the (impossible-in-practice) error path.
+/// Random 32-bit SSRC seed. Uses `getrandom`; falls back to zero on the
+/// (impossible-in-practice) error path.
 ///
-/// `pub(crate)` so that `handle_play` can seed a fresh per-peer SSRC
-/// for each unicast subscriber.
+/// Drawn once per multicast mount (its sender) and once per reader session,
+/// at its SETUP (`handle_setup`, through `ReaderRtp::new`): every PLAY of
+/// that session sends with it.
 pub(crate) fn rand_ssrc() -> u32 {
     ssrc_from(getrandom::fill)
 }
@@ -477,8 +478,8 @@ fn ssrc_from(fill: impl FnOnce(&mut [u8]) -> Result<(), getrandom::Error>) -> u3
 /// Random initial RTP sequence per RFC 3550 §5.1. Falls back to zero,
 /// like [`rand_ssrc`], when the fill fails.
 ///
-/// `pub(crate)` so that `handle_play` can seed a fresh per-peer initial
-/// sequence number for each unicast subscriber.
+/// Drawn once per multicast mount and once per reader session, at its
+/// SETUP, like [`rand_ssrc`]: a later PLAY continues the session's count.
 pub(crate) fn rand_seq() -> u16 {
     seq_from(getrandom::fill)
 }

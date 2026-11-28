@@ -17,13 +17,14 @@
 
 use std::net::SocketAddr;
 use std::sync::Arc;
-use std::sync::atomic::Ordering;
+use std::sync::atomic::{AtomicU16, Ordering};
 
 use tokio::io::{AsyncRead, AsyncReadExt, AsyncWrite, AsyncWriteExt};
 use tokio::net::TcpStream;
 use tokio::sync::Mutex as AsyncMutex;
 use tokio_util::sync::CancellationToken;
 
+use crate::clock::RtpClock;
 use crate::error::RtspServerError;
 use crate::packet::RtpHeader;
 use crate::rtsp::message::{RtspFraming, RtspMethod, RtspRequest};
@@ -329,10 +330,33 @@ pub(crate) struct ReaderSession {
     pub(crate) mount: MountIdentity,
     pub(crate) transport: ReaderTransport,
     pub(crate) playback: Playback,
-    /// The SSRC of the RTP this session's fanout sends, drawn at SETUP and
-    /// kept for every PLAY of the session: RFC 3550 §8 changes a source's
-    /// SSRC only on a collision or a restart.
+    /// The session's one RTP source, made at SETUP and used by every PLAY.
+    pub(crate) rtp: ReaderRtp,
+}
+
+/// A reader session's one RTP source: its SSRC, its 90 kHz clock and its
+/// sequence counter, made at SETUP and used by every fanout of the session,
+/// so a PLAY after PAUSE (or a second PLAY) continues the source: RFC 3550
+/// §8 changes an SSRC only on a collision or a restart, and at a resume
+/// RFC 7826 Appendix C has the RTP time represent the time delivery was
+/// halted and the sequence number be the next one.
+#[derive(Clone)]
+pub(crate) struct ReaderRtp {
     pub(crate) ssrc: u32,
+    pub(crate) clock: RtpClock,
+    /// The next sequence number; every fanout of the session takes its
+    /// numbers from it. Starts at a random value (RFC 3550 §5.1).
+    pub(crate) next_seq: Arc<AtomicU16>,
+}
+
+impl ReaderRtp {
+    pub(crate) fn new() -> Self {
+        Self {
+            ssrc: crate::rtsp::server::rand_ssrc(),
+            clock: RtpClock::new(0),
+            next_seq: Arc::new(AtomicU16::new(crate::rtsp::server::rand_seq())),
+        }
+    }
 }
 
 /// The one role a connection holds. A connection is a reader or a publisher,
@@ -529,7 +553,7 @@ impl ServerSessionState {
                 mount: MountIdentity::none(),
                 transport: ReaderTransport::Multicast,
                 playback: Playback::Ready,
-                ssrc: 0,
+                rtp: ReaderRtp::new(),
             });
         }
         if let Role::Reader(r) = &mut self.role {

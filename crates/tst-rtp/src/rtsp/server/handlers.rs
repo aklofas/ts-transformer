@@ -650,7 +650,7 @@ pub(crate) fn handle_setup(
         mount: mount.identity(),
         transport: reader_transport,
         playback: Playback::Ready,
-        ssrc: crate::rtsp::server::rand_ssrc(),
+        rtp: crate::rtsp::server::session::ReaderRtp::new(),
     }));
 
     let mut resp = ok_response(req);
@@ -755,15 +755,16 @@ pub(crate) fn compute_udp_play_target(peer: SocketAddr, client_rtp_port: u16) ->
 /// the per-peer fanout task can write RFC 7826 §14 `$<channel><len>`
 /// frames on the same TCP as the RTSP control responses; the
 /// `AsyncMutex` around the writer serializes the two writers. Every
-/// fanout of a session sends with the SSRC its SETUP drew, so a PLAY after
-/// PAUSE (or a second PLAY) continues the same source; sequence number and
-/// RTP time start afresh and RTP-Info names them.
+/// fanout of a session sends as the source its SETUP made (one SSRC, one
+/// RTP clock, one sequence counter), so a PLAY after PAUSE (or a second
+/// PLAY) continues it: RTP time has run on through the pause and the
+/// sequence number is the next one; RTP-Info names both.
 pub(crate) fn handle_play(
     req: &RtspRequest,
     state: &Arc<ServerState>,
     session: &mut ServerSessionState,
 ) -> RtspResponse {
-    let (session_id, mount_path, own_mount, transport, ssrc) = match &session.role {
+    let (session_id, mount_path, own_mount, transport, rtp) = match &session.role {
         // A publisher session never plays (one role per session).
         Role::Publisher(_) => return handle_not_valid_in_state(req),
         Role::Idle => return error_response(req, 454, "Session Not Found"),
@@ -772,7 +773,7 @@ pub(crate) fn handle_play(
             r.mount_path.clone(),
             r.mount.clone(),
             r.transport.clone(),
-            r.ssrc,
+            r.rtp.clone(),
         ),
     };
     let mounts = match state.mounts.lock() {
@@ -853,25 +854,21 @@ pub(crate) fn handle_play(
     if session.is_playing() {
         session.retire_fanout_and_rearm();
     }
-    // Snapshot the initial RTP seq and clock timestamp before spawning.
-    // These values are handed to both spawn_peer_fanout (which uses them
-    // to seed the first packet's header fields) and play_response_ok
-    // (which embeds them in the PLAY RTP-Info header per RFC 7826 §18.45),
-    // so the client's jitter buffer is seeded with the actual first-packet
-    // coordinates.
-    let initial_seq = crate::rtsp::server::rand_seq();
-    let clock = crate::clock::RtpClock::new(0);
-    let initial_rtptime = clock.now_ticks();
+    // The session's one source continues: the same SSRC (a client that
+    // takes one SSRC at a time would refuse a new one), RTP time that ran
+    // on through a pause, and the next sequence number. Both are named in
+    // the PLAY's RTP-Info (RFC 7826 §18.45) so the client's jitter buffer
+    // is seeded with the first packet's coordinates.
+    let initial_seq = rtp.next_seq.load(std::sync::atomic::Ordering::Relaxed);
+    let initial_rtptime = rtp.clock.now_ticks();
     let join = crate::rtsp::server::fanout::spawn_peer_fanout(
         rx,
         peer_transport,
         session.peer_cancel.clone(),
         state.cancel_token.clone(),
-        // The session's one SSRC: a resumed reader must not see a new
-        // source (a client that takes one SSRC at a time would refuse it).
-        ssrc,
-        initial_seq,
-        clock,
+        rtp.ssrc,
+        rtp.next_seq,
+        rtp.clock,
         drop_counter.clone(),
         Arc::clone(&state.rtp_sent),
     );
@@ -2484,7 +2481,7 @@ mod tests {
             mount: crate::rtsp::server::mount::MountIdentity::none(),
             transport: ReaderTransport::Multicast,
             playback: Playback::Ready,
-            ssrc: 0,
+            rtp: crate::rtsp::server::session::ReaderRtp::new(),
         }));
         let resp = handle_teardown(&req, &state, &mut session);
         assert_eq!(resp.status, 200);

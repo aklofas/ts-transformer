@@ -6,7 +6,7 @@
 
 use std::net::SocketAddr;
 use std::sync::Arc;
-use std::sync::atomic::{AtomicU64, Ordering};
+use std::sync::atomic::{AtomicU16, AtomicU64, Ordering};
 
 use bytes::Bytes;
 use tokio::sync::broadcast;
@@ -135,14 +135,15 @@ impl PeerDropCounter {
 ///
 /// `ssrc` is the RTP SSRC for this peer (random per-peer to keep peer-side
 /// jitter buffers isolated even though they all carry identical TS bytes).
-/// `initial_seq` is the starting RTP sequence number (random per
-/// RFC 3550 §5.1 to avoid known-plaintext attacks on encrypted RTP — not
-/// strictly needed since we don't ship SRTP, but matches the convention).
-/// `clock` is the session-local 90 kHz timestamp source. The caller
-/// snapshots `clock.now_ticks()` before calling this function and reports
-/// that value in the PLAY `RTP-Info` `rtptime` field (RFC 7826 §18.45),
-/// so the RTP timestamps in the first packets correspond to what the
-/// client was told to expect.
+/// `seq` is the session's sequence counter: each packet takes the next
+/// number from it, so a later fanout of the same session continues the
+/// numbering (it starts random per RFC 3550 §5.1 to avoid known-plaintext
+/// attacks on encrypted RTP — not strictly needed since we don't ship
+/// SRTP, but matches the convention). `clock` is the session's 90 kHz
+/// timestamp source. The caller snapshots `clock.now_ticks()` and `seq`
+/// before calling this function and reports them in the PLAY `RTP-Info`
+/// `rtptime` and `seq` fields (RFC 7826 §18.45), so the RTP timestamps in
+/// the first packets correspond to what the client was told to expect.
 ///
 /// `sent` counts each RTP packet once its send or write returned `Ok`.
 // Nine positional arguments: the two cancel tokens, the three RTP seeds
@@ -155,13 +156,12 @@ pub(crate) fn spawn_peer_fanout(
     cancel: CancellationToken,
     server_cancel: CancellationToken,
     ssrc: u32,
-    initial_seq: u16,
+    seq: Arc<AtomicU16>,
     clock: RtpClock,
     drop_counter: Arc<PeerDropCounter>,
     sent: Arc<SentCounters>,
 ) -> JoinHandle<()> {
     tokio::spawn(async move {
-        let mut seq = initial_seq;
         // Task-owned scratch buffers: hoisted above the recv loop so the
         // heap allocation is reused across frames rather than re-allocated
         // per payload. Sized for one default TS burst; capacity grows to
@@ -189,10 +189,9 @@ pub(crate) fn spawn_peer_fanout(
                         // Build RTP datagram: 12-byte header + payload.
                         datagram.clear();
                         datagram.resize(RTP_HEADER_LEN, 0);
-                        RtpHeader::new(seq, clock.now_ticks(), ssrc)
+                        RtpHeader::new(seq.fetch_add(1, Ordering::Relaxed), clock.now_ticks(), ssrc)
                             .encode_into(&mut datagram);
                         datagram.extend_from_slice(&payload);
-                        seq = seq.wrapping_add(1);
 
                         match &transport {
                             PeerTransport::Udp { socket, peer_addr } => {
@@ -275,7 +274,7 @@ mod tests {
             cancel.clone(),
             CancellationToken::new(),
             0x12345678,
-            1000,
+            Arc::new(AtomicU16::new(1000)),
             RtpClock::new(0),
             drop_counter.clone(),
             Arc::default(),
@@ -333,7 +332,7 @@ mod tests {
             cancel.clone(),
             CancellationToken::new(),
             0xCAFEBABE,
-            1,
+            Arc::new(AtomicU16::new(1)),
             RtpClock::new(0),
             drop_counter.clone(),
             Arc::default(),
@@ -373,7 +372,7 @@ mod tests {
             cancel.clone(),
             CancellationToken::new(),
             0xCAFEBABE,
-            1,
+            Arc::new(AtomicU16::new(1)),
             RtpClock::new(0),
             drop_counter.clone(),
             Arc::clone(&sent),
@@ -421,7 +420,7 @@ mod tests {
             CancellationToken::new(),
             CancellationToken::new(),
             1,
-            1,
+            Arc::new(AtomicU16::new(1)),
             RtpClock::new(0),
             Arc::new(PeerDropCounter::default()),
             Arc::clone(&sent),
@@ -454,7 +453,7 @@ mod tests {
             CancellationToken::new(),
             CancellationToken::new(),
             1,
-            1,
+            Arc::new(AtomicU16::new(1)),
             RtpClock::new(0),
             Arc::new(PeerDropCounter::default()),
             Arc::clone(&sent),
@@ -496,7 +495,7 @@ mod tests {
             cancel.clone(),
             CancellationToken::new(),
             0xCAFEBABE,
-            1,
+            Arc::new(AtomicU16::new(1)),
             RtpClock::new(0),
             drop_counter.clone(),
             Arc::default(),
@@ -536,7 +535,7 @@ mod tests {
             cancel.clone(),
             CancellationToken::new(),
             0,
-            0,
+            Arc::new(AtomicU16::new(0)),
             RtpClock::new(0),
             drop_counter,
             Arc::default(),
@@ -571,7 +570,7 @@ mod tests {
             cancel,
             server_cancel.clone(),
             0,
-            0,
+            Arc::new(AtomicU16::new(0)),
             RtpClock::new(0),
             drop_counter,
             Arc::default(),
@@ -616,7 +615,7 @@ mod tests {
             cancel.clone(),
             CancellationToken::new(),
             0xDEAD_BEEF,
-            initial_seq,
+            Arc::new(AtomicU16::new(initial_seq)),
             clock,
             drop_counter,
             Arc::default(),
