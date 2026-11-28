@@ -63,6 +63,20 @@ runs:
       shell: bash
       run: bash scripts/ci/gradle-resolve.sh -PjniTestHooks=true
 
+    # The repository order the resolve step's mirror switch relies on, read
+    # from Gradle offline in the Gradle user home the step above filled. A
+    # SKIP fails the step: the rail compared nothing.
+    - name: check-jvm-repository-order
+      if: inputs.triple == 'linux-x86_64'
+      shell: bash
+      run: |
+        set -euo pipefail
+        rc=0
+        out="$(bash scripts/check/jvm/repository-order.sh 2>&1)" || rc=$?
+        printf '%s\n' "$out"
+        [ "$rc" = 0 ] || exit "$rc"
+        case "$out" in *SKIP*) echo "::error::repository-order compared nothing"; exit 1 ;; esac
+
     - name: Build + test JVM binding
       working-directory: bindings/jvm
       shell: bash
