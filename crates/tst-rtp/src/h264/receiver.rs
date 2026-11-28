@@ -16,11 +16,14 @@
 //! receiver for MPEG-TS). The MP2T constructors (`RtpTransport::connect*`
 //! / `RtpRecvTransport::listen*`) conversely reject URLs carrying `?pt=`.
 //!
-//! A multicast host (`rtp://239.1.2.3:5004?pt=96`) binds the group and
-//! joins it, on the interface `?iface=` names (an IPv4 address), as the
-//! MP2T receiver does: several receivers share the group's port, and off
-//! Windows the receiver takes neither unicast sent to its port nor another
-//! group's traffic on it (Windows binds the wildcard).
+//! A multicast host (`rtp://239.1.2.3:5004?pt=96`) joins the group, on the
+//! interface `?iface=` names (an IPv4 address), as the MP2T receiver does,
+//! and several receivers share the group's port. An IPv4 group's receiver
+//! binds the group's address, so off Windows it takes neither unicast sent
+//! to its port nor another group's traffic on it. An IPv6 group's receiver
+//! binds the wildcard and takes unicast sent to its port (and, outside
+//! Linux, another group's traffic on it); on Windows every multicast
+//! receiver binds the wildcard and takes both.
 //!
 //! # Blocking / threading model
 //!
@@ -237,8 +240,9 @@ impl H264Receiver {
                 detail: e.to_string(),
             }
         })?;
-        // A multicast receiver binds its group (the wildcard on Windows) and
-        // joins it on `iface`, as the MPEG-TS receiver does.
+        // A multicast receiver binds its IPv4 group (the wildcard for an IPv6
+        // group, and on Windows) and joins it on `iface`, as the MPEG-TS
+        // receiver does.
         let sock = if ip.is_multicast() {
             bind_udp_socket_multicast_group(ip, url.port, url.iface.as_deref())
                 .map_err(udp_err_to_connect)?

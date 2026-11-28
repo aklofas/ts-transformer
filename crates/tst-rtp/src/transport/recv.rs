@@ -499,10 +499,11 @@ impl RtpRecvTransport {
                 detail: e.to_string(),
             }
         })?;
-        // A multicast receiver binds its group (the wildcard on Windows),
-        // joins it on `iface` and, on Linux, takes no other group's traffic;
-        // several receivers share group:port (SO_REUSEADDR, + SO_REUSEPORT
-        // on BSD/macOS). A unicast receiver binds the literal host:port.
+        // A multicast receiver binds its IPv4 group (the wildcard for an IPv6
+        // group, and on Windows), joins it on `iface` and, on Linux, takes no
+        // other group's traffic; several receivers share group:port
+        // (SO_REUSEADDR, + SO_REUSEPORT on BSD/macOS). A unicast receiver
+        // binds the literal host:port.
         let socket = if ip.is_multicast() {
             bind_udp_socket_multicast_group(ip, url.port, url.iface.as_deref())
                 .map_err(udp_err_to_connect)?
