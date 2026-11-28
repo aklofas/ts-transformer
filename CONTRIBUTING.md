@@ -92,9 +92,11 @@ against the publisher's published checksum where there is one), run
 existing file, which keeps its header comment; never start from an empty one.
 Generation only adds: to drop the entries of a removed dependency, delete its
 `<component>` elements and regenerate. The build asks Maven Central first and
-Google's mirror of it second; with `TSTRANS_MAVEN_MIRROR_FIRST=1` it asks the
-mirror first, under the same check (the CI resolve step sets it for the rest
-of a job once Maven Central has refused the runner).
+Google's mirror of it last; with `TSTRANS_MAVEN_MIRROR_FIRST=1` it asks the
+mirror first, before the Plugin Portal too, under the same check (the CI
+resolve step sets it for its attempt after a failed one, and for the rest of
+the job when that attempt succeeds; `scripts/check/jvm/repository-order.sh`
+checks both orders).
 The embedded sub-project has its own gates under `embedded/scripts/check/`.
 
 ## Pull requests
