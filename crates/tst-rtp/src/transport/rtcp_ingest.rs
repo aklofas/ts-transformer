@@ -16,8 +16,15 @@ use crate::rtcp::{ReceiverReport, SenderReport, compound_packets};
 /// and are ignored. A member the walk cannot frame ends it, and counts as
 /// a parse error when its PT byte names a report. A poisoned `stats` is
 /// skipped. A report that decodes is stamped with the system clock, read
-/// here.
-pub(crate) fn ingest_rtcp_packet(stats: &Mutex<RtcpStats>, our_ssrc: u32, frame: &[u8]) {
+/// here. `sr_source` is the sender whose reports anchor `stats` (see
+/// `ingest_sr`): the caller keeps it for as long as `stats` describes one
+/// stream, so that it outlives the frame.
+pub(crate) fn ingest_rtcp_packet(
+    stats: &Mutex<RtcpStats>,
+    our_ssrc: u32,
+    sr_source: &mut Option<u32>,
+    frame: &[u8],
+) {
     let mut members = compound_packets(frame);
     for bytes in members.by_ref() {
         // RFC 3550 §6.4 — the PT byte lives at offset 1 of every RTCP
@@ -26,7 +33,7 @@ pub(crate) fn ingest_rtcp_packet(stats: &Mutex<RtcpStats>, our_ssrc: u32, frame:
             200 => match SenderReport::decode(bytes) {
                 Ok((sr, _)) => {
                     if let Ok(mut g) = stats.lock() {
-                        ingest_sr(&mut g, our_ssrc, &sr, SystemTime::now());
+                        ingest_sr(&mut g, our_ssrc, sr_source, &sr, SystemTime::now());
                     }
                 }
                 Err(_) => count_parse_error(stats, 200),
@@ -114,7 +121,7 @@ mod tests {
 
     fn ingest(frame: &[u8]) -> RtcpStats {
         let stats = Mutex::new(RtcpStats::default());
-        ingest_rtcp_packet(&stats, US, frame);
+        ingest_rtcp_packet(&stats, US, &mut None, frame);
         stats.into_inner().unwrap()
     }
 

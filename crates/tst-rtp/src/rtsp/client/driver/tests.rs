@@ -999,6 +999,61 @@ fn rtcp_reaches_the_stats_cell() {
     h.stop_and_join();
 }
 
+/// A route's sender-report anchor stays with the first sender whose report
+/// arrived on it until a SETUP installs the route's sinks again; every
+/// report is counted.
+#[test]
+fn a_routes_sr_anchor_follows_its_first_sender_until_its_next_setup() {
+    let sr = |ssrc, ntp_timestamp| {
+        crate::rtcp::SenderReport {
+            ssrc,
+            ntp_timestamp,
+            rtp_timestamp: 90_000,
+            sender_packet_count: 10,
+            sender_octet_count: 1_880,
+            report_blocks: vec![],
+        }
+        .encode()
+        .unwrap()
+    };
+    let anchor = |stats: &Mutex<RtcpStats>| {
+        stats
+            .lock()
+            .unwrap()
+            .last_sr_anchor
+            .map(|a| a.last_sr_ntp_mid)
+    };
+    let (stream, mut peer) = plain_pair();
+    let h = drive(stream);
+    let mut rest = Vec::new();
+    let (first_tx, _first_rx) = mpsc::sync_channel(8);
+    let first = interleaved(&h, &mut peer, &mut rest, first_tx);
+    let mut bytes = frame(1, &sr(0xA, 0x0000_1111_2222_0000));
+    bytes.extend(frame(1, &sr(0xB, 0x0000_3333_4444_0000)));
+    peer.write_all(&bytes).unwrap();
+    wait_until("both reports counted", || {
+        first.lock().unwrap().sr_packets_received == 2
+    });
+    assert_eq!(anchor(&first), Some(0x1111_2222));
+
+    let (second_tx, _second_rx) = mpsc::sync_channel(8);
+    let second = route(
+        &h,
+        &mut peer,
+        &mut rest,
+        (0, RouteKind::Pull),
+        (2, 3),
+        Some(second_tx),
+    );
+    peer.write_all(&frame(3, &sr(0xB, 0x0000_5555_6666_0000)))
+        .unwrap();
+    wait_until("the report on the new sinks counted", || {
+        second.lock().unwrap().sr_packets_received == 1
+    });
+    assert_eq!(anchor(&second), Some(0x5555_6666));
+    h.stop_and_join();
+}
+
 /// A handle dropped while its thread is busy (here: held in `deliver` on
 /// the RTCP stats lock) still stops the thread: the wake `stop()` sent is
 /// not lost when the handle goes, so the thread ends and closes the socket.

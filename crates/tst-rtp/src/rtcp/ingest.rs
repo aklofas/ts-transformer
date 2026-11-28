@@ -65,29 +65,36 @@ fn ingest_report_blocks(stats: &mut RtcpStats, our_ssrc: u32, blocks: &[ReportBl
     matched
 }
 
-/// Ingest one SR — stores the peer's NTP anchor on `stats` and
-/// updates `sr_packets_received` + `last_sr_ts`, both stamped with
-/// `received_at`, the caller's clock reading for the report, and takes the
-/// figures of its report blocks about `our_ssrc` as an RR's are taken. The
-/// returned anchor is a snapshot of what was written into
-/// `stats.last_sr_anchor`; callers that want the value without re-reading
-/// the struct can use the return.
+/// Ingest one SR — counts it in `sr_packets_received`, takes the figures
+/// of its report blocks about `our_ssrc` as an RR's are taken, and, when it
+/// comes from the sender `sr_source` names, stores its NTP anchor on
+/// `stats` and stamps `last_sr_ts`, both with `received_at`, the caller's
+/// clock reading for the report. An empty `sr_source` takes this report's
+/// SSRC: the anchor stays with the first sender (an NTP timestamp is its
+/// sender's own clock). The returned anchor is a snapshot of what was
+/// written into `stats.last_sr_anchor`, `None` for another sender's
+/// report; callers that want the value without re-reading the struct can
+/// use the return.
 pub(crate) fn ingest_sr(
     stats: &mut RtcpStats,
     our_ssrc: u32,
+    sr_source: &mut Option<u32>,
     sr: &SenderReport,
     received_at: SystemTime,
-) -> SrAnchor {
+) -> Option<SrAnchor> {
     stats.sr_packets_received += 1;
-    stats.last_sr_ts = Some(received_at);
     ingest_report_blocks(stats, our_ssrc, &sr.report_blocks);
+    if *sr_source.get_or_insert(sr.ssrc) != sr.ssrc {
+        return None;
+    }
+    stats.last_sr_ts = Some(received_at);
     let ntp_mid = ((sr.ntp_timestamp >> 16) & 0xFFFFFFFF) as u32;
     let anchor = SrAnchor {
         last_sr_ntp_mid: ntp_mid,
         received_at,
     };
     stats.last_sr_anchor = Some(anchor);
-    anchor
+    Some(anchor)
 }
 
 #[cfg(test)]
@@ -159,7 +166,7 @@ mod tests {
             sender_octet_count: 0,
             report_blocks: vec![],
         };
-        ingest_sr(&mut stats, 0, &sr, SystemTime::UNIX_EPOCH);
+        ingest_sr(&mut stats, 0, &mut None, &sr, SystemTime::UNIX_EPOCH);
         // Now ingest an RR whose RB's last_sr matches the SR's NTP mid.
         let rb = ReportBlock {
             ssrc: 0xCAFEBABE,
@@ -245,7 +252,8 @@ mod tests {
             sender_octet_count: 0,
             report_blocks: vec![],
         };
-        let anchor = ingest_sr(&mut stats, 0, &sr, SystemTime::UNIX_EPOCH);
+        let anchor = ingest_sr(&mut stats, 0, &mut None, &sr, SystemTime::UNIX_EPOCH)
+            .expect("the first sender report anchors");
         // Middle 32 bits of 0x83AA7E80_DEADBEEF = 0x7E80_DEAD
         assert_eq!(anchor.last_sr_ntp_mid, 0x7E80_DEAD);
         assert_eq!(stats.sr_packets_received, 1);
@@ -276,13 +284,57 @@ mod tests {
         };
         // The second is the earlier one: the last report's time is kept,
         // not the latest time.
+        let mut source = None;
         for at in instants() {
-            let anchor = ingest_sr(&mut stats, 0, &sr, at);
+            let anchor =
+                ingest_sr(&mut stats, 0, &mut source, &sr, at).expect("one sender anchors");
             assert_eq!(anchor.received_at, at);
             assert_eq!(stats.last_sr_ts, Some(at));
             assert_eq!(stats.last_sr_anchor.map(|a| a.received_at), Some(at));
         }
         assert_eq!(stats.last_rr_ts, None);
+    }
+
+    /// RFC 3550 §6.4.1: an SR's NTP timestamp is its sender's clock; a
+    /// second sender's report does not move the first one's anchor.
+    #[test]
+    fn the_sr_anchor_stays_with_the_first_sender() {
+        let sr = |ssrc, ntp_timestamp| SenderReport {
+            ssrc,
+            ntp_timestamp,
+            rtp_timestamp: 0,
+            sender_packet_count: 0,
+            sender_octet_count: 0,
+            report_blocks: vec![],
+        };
+        let [first, second] = instants();
+        let mut stats = RtcpStats::default();
+        let mut source = None;
+        let a = ingest_sr(
+            &mut stats,
+            0,
+            &mut source,
+            &sr(0xA, 0x0000_1111_2222_0000),
+            first,
+        );
+        let b = ingest_sr(
+            &mut stats,
+            0,
+            &mut source,
+            &sr(0xB, 0x0000_3333_4444_0000),
+            second,
+        );
+        assert_eq!(a.map(|a| a.last_sr_ntp_mid), Some(0x1111_2222));
+        assert!(b.is_none(), "another sender's report anchors nothing");
+        let anchor = stats.last_sr_anchor.unwrap();
+        assert_eq!(
+            (anchor.last_sr_ntp_mid, anchor.received_at),
+            (0x1111_2222, first)
+        );
+        assert_eq!(
+            (stats.last_sr_ts, stats.sr_packets_received, source),
+            (Some(first), 2, Some(0xA))
+        );
     }
 
     #[test]

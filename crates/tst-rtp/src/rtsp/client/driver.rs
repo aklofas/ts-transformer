@@ -324,6 +324,9 @@ struct RouteSinks {
     /// `None` on a route this side sends on, and once the media has ended.
     media: Option<mpsc::SyncSender<Bytes>>,
     rtcp: RtcpSink,
+    /// The SSRC of the first sender report read on the route since its
+    /// sinks were installed: only that sender's reports move its anchor.
+    sr_source: Option<u32>,
 }
 
 /// One transmit's place in the write queue.
@@ -697,8 +700,13 @@ impl Driver {
                     }
                 }
                 Event::Rtcp { route, bytes } => {
-                    if let Some(sink) = self.sinks(route).map(|s| &s.rtcp) {
-                        ingest_rtcp_packet(&sink.stats, sink.ssrc, &bytes);
+                    if let Some(sinks) = self
+                        .routes
+                        .get_mut(usize::from(route.0))
+                        .and_then(Option::as_mut)
+                    {
+                        let rtcp = &sinks.rtcp;
+                        ingest_rtcp_packet(&rtcp.stats, rtcp.ssrc, &mut sinks.sr_source, &bytes);
                     }
                 }
                 Event::InboundDropped => {
@@ -740,6 +748,7 @@ impl Driver {
             *slot = Some(RouteSinks {
                 media: route.inbound_media,
                 rtcp: route.inbound_rtcp,
+                sr_source: None,
             });
         }
     }

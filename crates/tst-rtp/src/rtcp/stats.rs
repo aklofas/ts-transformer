@@ -18,7 +18,8 @@ pub struct RtcpStats {
     /// [`Self::rr_packets_received`], filled only by receiver reports from
     /// the peer.
     pub last_rr_ts: Option<SystemTime>,
-    /// Last SR ingest timestamp.
+    /// Last SR ingest timestamp, of the sender [`Self::last_sr_anchor`]
+    /// follows.
     pub last_sr_ts: Option<SystemTime>,
     /// Interarrival jitter in microseconds, from the most recent report
     /// block about our SSRC in a receiver or sender report from the peer.
@@ -39,7 +40,9 @@ pub struct RtcpStats {
     /// [`tst_core::transport::SocketStats::rtt_us`] by
     /// [`crate::transport::RtpRecvTransport`]'s `socket_stats`.
     pub rtt_us: u32,
-    /// Anchor from the last received SR.
+    /// Anchor from the last SR of the first sender whose report arrived:
+    /// on an RTSP session's route, the first since the route's last SETUP.
+    /// [`Self::sr_packets_received`] counts every sender's reports.
     pub last_sr_anchor: Option<SrAnchor>,
     /// Number of RTCP packets dropped due to parse errors.
     pub rr_parse_errors: u64,

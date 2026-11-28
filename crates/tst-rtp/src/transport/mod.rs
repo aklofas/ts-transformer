@@ -637,7 +637,7 @@ mod tests {
             ssrc: 0xDEAD_BEEF,
             report_blocks: vec![rb],
         };
-        ingest_rtcp_packet(&stats, our_ssrc, &rr.encode().unwrap());
+        ingest_rtcp_packet(&stats, our_ssrc, &mut None, &rr.encode().unwrap());
 
         let s = t.socket_stats().expect("alive transport reports stats");
         assert_eq!(
@@ -668,7 +668,7 @@ mod tests {
             sender_octet_count: 0,
             report_blocks: vec![],
         };
-        ingest_rtcp_packet(&stats, our_ssrc, &sr.encode().unwrap());
+        ingest_rtcp_packet(&stats, our_ssrc, &mut None, &sr.encode().unwrap());
         // The SR must have been counted, or the final rtt_us == 0 would be
         // vacuously true (0 is also the never-processed default).
         assert_eq!(t.rtcp_stats().sr_packets_received, 1);
@@ -688,7 +688,7 @@ mod tests {
             ssrc: 0xCAFEBABE,
             report_blocks: vec![rb],
         };
-        ingest_rtcp_packet(&stats, our_ssrc, &rr.encode().unwrap());
+        ingest_rtcp_packet(&stats, our_ssrc, &mut None, &rr.encode().unwrap());
         assert_eq!(t.rtcp_stats().rr_packets_received, 1);
 
         let s = t.socket_stats().expect("alive transport reports stats");
@@ -709,7 +709,7 @@ mod tests {
         // 2-byte truncated "RR" — PT byte is 201 so the dispatcher
         // attempts to decode but ReceiverReport::decode rejects on
         // length check.
-        ingest_rtcp_packet(&stats, our_ssrc, &[0x80u8, 201]);
+        ingest_rtcp_packet(&stats, our_ssrc, &mut None, &[0x80u8, 201]);
 
         assert_eq!(t.rtcp_stats().rr_parse_errors, 1);
         // Stats unaffected.
