@@ -272,8 +272,14 @@ impl Source {
 /// SSRC's packets are still handed out (a backlog queued before the PLAY
 /// comes first) and the first valid packet of another SSRC takes the
 /// stream at once, which uses the switch up; once it is used or that second
-/// has passed, the one-second rule holds. A plain `rtp://` receiver has no
-/// such signal and keeps the one-second rule. This holds
+/// has passed, the one-second rule holds. Whichever sender's packet takes
+/// the stream in that second keeps it for as long as it goes on sending and
+/// one second more. On a UDP session that sender can be another host
+/// sending to the session's RTP port: UDP source addresses are not
+/// verified, and the session's receiver is not pinned to its server's
+/// address. On a TCP-interleaved session only the server can, since its
+/// media arrives only on the server's connection. A plain `rtp://`
+/// receiver has no such signal and keeps the one-second rule. This holds
 /// for [`Self::listen`] and the RTSP client's sessions. The transport an RTSP
 /// server's publish mount hands out takes every SSRC: successive publishers
 /// reach the application through it, and its ingest admits only the
