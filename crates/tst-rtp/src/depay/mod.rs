@@ -38,14 +38,16 @@ pub struct AccessUnit {
     /// happens when one SSRC restarts its timestamps: a step from one access
     /// unit to the next of more than 10 s back or more than one hour ahead.
     pub pts: Pts90khz,
-    /// `true` if the access unit contains an IDR picture (H.264 NAL type 5;
-    /// H.265 types 19 and 20).
+    /// `true` if the access unit contains a random-access picture: an H.264
+    /// IDR (NAL type 5) or an H.265 IRAP picture (BLA, IDR or CRA: types 16
+    /// to 21).
     pub key_frame: bool,
     /// The RTP timestamp for this AU as carried in the RTP header.
     pub rtp_timestamp: u32,
 }
 
-/// Controls whether out-of-band parameter sets are injected before IDR frames.
+/// Controls whether cached parameter sets are injected before random-access
+/// pictures.
 ///
 /// See the parameter-set cache section of the
 /// [`H264Depacketizer`](crate::h264::H264Depacketizer) docs for the full
@@ -55,8 +57,10 @@ pub struct AccessUnit {
 pub enum ParameterSetInjection {
     /// No injection — pass NALUs through exactly as received.
     None,
-    /// Give every IDR access unit each cached parameter set (H.264: SPS,
-    /// PPS; H.265: VPS, SPS, PPS; one per id) that it does not carry itself.
+    /// Give every access unit that holds a random-access picture (H.264: an
+    /// IDR, which names the variant; H.265: a BLA, IDR or CRA picture) each
+    /// cached parameter set (H.264: SPS, PPS; H.265: VPS, SPS, PPS; one per
+    /// id) that it does not carry itself.
     /// The sets are written after an access unit delimiter the unit starts
     /// with, and after its own sets of an earlier kind.
     #[default]
@@ -77,7 +81,7 @@ pub struct DepayConfig {
     /// against this value before calling `feed`. Callers that source packets
     /// from a foreign mux or socket must filter PT upstream before feeding.
     pub payload_type: u8,
-    /// Whether to inject cached parameter sets before IDR frames.
+    /// Whether to inject cached parameter sets before random-access pictures.
     pub parameter_set_injection: ParameterSetInjection,
     /// Out-of-band parameter sets from SDP (`sprop-parameter-sets` for H.264;
     /// `sprop-vps`, `sprop-sps`, `sprop-pps` for H.265). Each element is one
@@ -107,7 +111,7 @@ pub struct DepayConfig {
     /// sets kept from [`initial_parameter_sets`](Self::initial_parameter_sets),
     /// so up to twice this value can be held in parameter sets. Injected
     /// sets count toward the access unit they are written into (four bytes of
-    /// start code each on top): an IDR whose missing sets do not fit beside
+    /// start code each on top): a key frame whose missing sets do not fit beside
     /// it is dropped as oversize.
     ///
     /// A value of `0` is degenerate: every non-empty AU exceeds a zero cap and

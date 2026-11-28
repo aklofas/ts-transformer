@@ -44,8 +44,12 @@ impl Format for H265 {
         (nal[0] >> 1) & 0x3F
     }
 
-    fn is_idr(nal_type: u8) -> bool {
-        tst_core::codec::nal::is_idr(VideoCodec::H265, nal_type)
+    fn is_random_access(nal_type: u8) -> bool {
+        // An IRAP picture a decoder can start at: BLA (16 to 18), IDR (19,
+        // 20) and CRA (21); H.265 §3.73 and Table 7-1. An open-GOP encoder's
+        // keyframes after the first are CRA pictures. Types 22 and 23 are
+        // reserved.
+        (16..=21).contains(&nal_type)
     }
 
     fn is_aud(nal_type: u8) -> bool {
@@ -67,6 +71,10 @@ impl Format for H265 {
 /// [`crate::h264::H264Depacketizer`]: [`feed`](Self::feed) every packet in
 /// arrival order, drain [`next_au`](Self::next_au); never panics on any
 /// input.
+///
+/// The cached VPS, SPS and PPS are injected, and
+/// [`key_frame`](AccessUnit::key_frame) is set, at every random-access
+/// picture: BLA, IDR and CRA (NAL types 16 to 21).
 pub struct H265Depacketizer {
     core: Core<H265>,
 }
@@ -130,7 +138,7 @@ mod tests {
             let au = d.next_au().expect("one access unit");
             let annexb: Vec<u8> = nals.iter().flat_map(|n| [0u8, 0, 0, 1].into_iter().chain(n.iter().copied())).collect();
             prop_assert_eq!(&au.annexb, &annexb);
-            prop_assert_eq!(au.key_frame, nals.iter().any(|n| matches!(n[0] >> 1, 19 | 20)));
+            prop_assert_eq!(au.key_frame, nals.iter().any(|n| matches!(n[0] >> 1, 16..=21)));
             prop_assert!(d.next_au().is_none());
         }
     }
@@ -360,5 +368,59 @@ mod tests {
             d.next_au().unwrap().annexb,
             annexb(&[AUD, VPS, SPS, PPS0, IDR])
         );
+    }
+
+    // ── Random-access pictures ───────────────────────────────────────────────
+
+    /// The access unit of one slice of `nal_type`, from a depacketizer that
+    /// was given a VPS, an SPS and a PPS.
+    fn one_picture(nal_type: u8) -> (AccessUnit, [u8; 3]) {
+        let slice = [nal_type << 1, 0x01, 0xDD];
+        let mut d = H265Depacketizer::new(DepayConfig {
+            initial_parameter_sets: vec![VPS.into(), SPS.into(), PPS0.into()],
+            ..DepayConfig::default()
+        });
+        d.feed(&hdr(1, true), &slice);
+        (d.next_au().unwrap(), slice)
+    }
+
+    /// H.265 §3.73 and Table 7-1: the slices of an IRAP picture have a
+    /// nal_unit_type from BLA_W_LP (16) on; a CRA picture (21) is where an
+    /// open-GOP encoder lets a decoder start, and a decoder that starts
+    /// there needs the parameter sets.
+    #[test]
+    fn an_h265_cra_gets_the_cached_sets_and_is_a_key_frame() {
+        let (au, cra) = one_picture(21);
+        assert_eq!(au.annexb, annexb(&[VPS, SPS, PPS0, &cra]));
+        assert!(au.key_frame);
+    }
+
+    #[test]
+    fn an_h265_bla_gets_the_cached_sets() {
+        for bla in 16..=18 {
+            let (au, slice) = one_picture(bla);
+            assert_eq!(au.annexb, annexb(&[VPS, SPS, PPS0, &slice]), "type {bla}");
+            assert!(au.key_frame, "type {bla}");
+        }
+    }
+
+    #[test]
+    fn an_h265_idr_still_gets_the_cached_sets() {
+        for idr in [19, 20] {
+            let (au, slice) = one_picture(idr);
+            assert_eq!(au.annexb, annexb(&[VPS, SPS, PPS0, &slice]), "type {idr}");
+            assert!(au.key_frame, "type {idr}");
+        }
+    }
+
+    /// Trailing and leading pictures get nothing, and neither do the two
+    /// reserved IRAP types (22, 23).
+    #[test]
+    fn an_h265_trail_picture_gets_nothing() {
+        for other in [0, 1, 8, 9, 15, 22, 23, 31] {
+            let (au, slice) = one_picture(other);
+            assert_eq!(au.annexb, annexb(&[&slice]), "type {other}");
+            assert!(!au.key_frame, "type {other}");
+        }
     }
 }

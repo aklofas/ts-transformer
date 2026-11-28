@@ -112,7 +112,8 @@ impl crate::depay::core::Format for H264 {
         nal[0] & 0x1F
     }
 
-    fn is_idr(nal_type: u8) -> bool {
+    fn is_random_access(nal_type: u8) -> bool {
+        // An IDR picture (type 5) is H.264's only random-access picture type.
         tst_core::codec::nal::is_idr(tst_core::codec::VideoCodec::H264, nal_type)
     }
 

@@ -46,8 +46,9 @@ pub(crate) trait Format {
     fn classify(payload: &[u8]) -> Payload;
     /// The NAL type of a non-empty NAL unit (header first).
     fn nal_type(nal: &[u8]) -> u8;
-    /// `true` for an IDR picture's NAL type.
-    fn is_idr(nal_type: u8) -> bool;
+    /// `true` for the slice type of a random-access picture: one a decoder
+    /// can start at once it has the parameter sets.
+    fn is_random_access(nal_type: u8) -> bool;
     /// `true` for an access unit delimiter's NAL type.
     fn is_aud(nal_type: u8) -> bool;
     /// The NAL header a fragmentation unit stands for, rebuilt from its
@@ -144,8 +145,9 @@ pub(crate) struct Core<F: Format> {
     au_poisoned: bool,
     /// True if the next AU start should be poisoned (sticky from a seq gap).
     gap_pending: bool,
-    /// AU metadata flags (rules 7, 5)
-    au_has_idr: bool,
+    /// The open AU holds a random-access picture (rules 7, 5): it is a key
+    /// frame and gets the cached parameter sets.
+    au_random_access: bool,
     /// Keys of the parameter sets the open AU carries in-band, each once.
     au_ps_keys: Vec<ParameterSetKey>,
     /// The open AU has taken a coded slice.
@@ -199,7 +201,7 @@ impl<F: Format> Core<F> {
             fu: None,
             au_poisoned: false,
             gap_pending: false,
-            au_has_idr: false,
+            au_random_access: false,
             au_ps_keys: Vec::new(),
             au_has_vcl: false,
             au_aud_end: None,
@@ -418,9 +420,9 @@ impl<F: Format> Core<F> {
         }
 
         // ── BeforeIdr injection ───────────────────────────────────────────────
-        // If the AU is an IDR and BeforeIdr injection is enabled, give it every
-        // cached parameter set it does not carry itself.
-        if self.au_has_idr
+        // If the AU holds a random-access picture and BeforeIdr injection is
+        // enabled, give it every cached parameter set it does not carry itself.
+        if self.au_random_access
             && self.config.parameter_set_injection == ParameterSetInjection::BeforeIdr
         {
             // The cached sets the AU lacks, in decoding order.
@@ -480,7 +482,7 @@ impl<F: Format> Core<F> {
         let au = AccessUnit {
             annexb,
             pts,
-            key_frame: self.au_has_idr,
+            key_frame: self.au_random_access,
             rtp_timestamp: self.au_ts.unwrap_or(0),
         };
         self.stats.aus_emitted += 1;
@@ -537,8 +539,8 @@ impl<F: Format> Core<F> {
             return;
         }
         let t = F::nal_type(bytes);
-        if F::is_idr(t) {
-            self.au_has_idr = true;
+        if F::is_random_access(t) {
+            self.au_random_access = true;
         }
         // A parameter set whose id can be read is offered to the cache; one
         // whose id cannot be read passes through in-band and is never cached.
@@ -768,7 +770,7 @@ impl<F: Format> Core<F> {
         self.au_buf.clear();
         self.fu = None;
         self.au_poisoned = false;
-        self.au_has_idr = false;
+        self.au_random_access = false;
         self.au_ps_keys.clear();
         self.au_has_vcl = false;
         self.au_aud_end = None;
