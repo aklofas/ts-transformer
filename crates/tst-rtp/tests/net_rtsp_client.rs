@@ -58,3 +58,5 @@ mod tls_keepalive;
 // the client's rustls handshake against hand-rolled TLS peers.
 #[path = "rtsp_client/tls_handshake.rs"]
 mod tls_handshake;
+#[path = "rtsp_client/setup_reply.rs"]
+mod setup_reply;

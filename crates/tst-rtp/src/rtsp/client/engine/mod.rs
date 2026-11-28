@@ -16,7 +16,7 @@ use crate::error::RtspError;
 use crate::rtsp::auth::{AuthSchemes, answers_with_digest, build_authorization};
 use crate::rtsp::client::{AuthState, duration_ms_saturating};
 use crate::rtsp::message::{RtspMethod, RtspRequest, RtspResponse};
-use crate::rtsp::transport_negotiation::{RtspTransportKind, parse_transport_response};
+use crate::rtsp::transport_negotiation::{RtspTransportKind, parse_setup_reply};
 use crate::url::RtspVersion;
 
 mod inbound;
@@ -219,6 +219,7 @@ const ROUTE_CHANNELS_EQUAL: &str = "SETUP reply names one interleaved channel fo
 const ROUTE_CHANNEL_IN_USE: &str = "SETUP reply names an interleaved channel another stream uses";
 const SETUP_OTHER_SESSION: &str = "SETUP reply names a session other than the first SETUP's";
 const SETUP_RECORD_NOT_INTERLEAVED: &str = "SETUP reply for recording is not interleaved";
+const SETUP_UDP_TO_TCP_REQUEST: &str = "server replied UDP but we sent TCP-interleaved";
 
 /// Two refusals the publish facade also gives itself, before it makes the
 /// request.
@@ -1020,7 +1021,7 @@ impl ClientEngine {
         // Here, not by a later call: frames can follow the reply in the
         // same read, and they are routed next.
         let accepted = match route {
-            Some(r) => self.accept_setup(r, resp)?,
+            Some(r) => self.accept_setup(spec, r, resp)?,
             None => None,
         };
         if record && accepted.is_none() {
@@ -1035,20 +1036,49 @@ impl ClientEngine {
 
     /// Install `route` from an accepted SETUP reply's `Transport`: its
     /// `interleaved=` pair, or `0-1` when a TCP reply names none. A reply
-    /// that is not interleaved installs nothing.
+    /// that is not interleaved installs nothing. A reply without
+    /// `Transport` is read as the transport `spec` asked for (RFC 2326
+    /// §12.39 makes the reply's header optional). When `spec` asked for
+    /// TCP-interleaved, a reply that names channels is interleaved whatever
+    /// its profile says.
+    ///
+    /// Refused: what [`parse_setup_reply`] refuses, a multicast delivery
+    /// (the client asks for unicast), and a UDP reply to a play SETUP that
+    /// asked for TCP-interleaved (it has no UDP sockets).
     fn accept_setup(
         &mut self,
+        spec: &RequestSpec,
         route: SetupRoute,
         resp: &RtspResponse,
     ) -> Result<Option<SetupAccepted>, RtspError> {
+        let asked = spec
+            .headers
+            .iter()
+            .find(|(name, _)| name.eq_ignore_ascii_case("transport"))
+            .map(|(_, value)| value.as_str());
         let header = resp
             .headers
             .get("transport")
+            .map(String::as_str)
+            .or(asked)
             .ok_or(RtspError::BadResponse {
                 detail: SETUP_WITHOUT_TRANSPORT,
             })?;
-        let transport = parse_transport_response(header)?;
-        if transport.kind != RtspTransportKind::TcpInterleaved {
+        let transport = parse_setup_reply(header)?;
+        if transport.multicast {
+            return Err(RtspError::UnsupportedTransport);
+        }
+        let asked_tcp = asked
+            .and_then(|a| parse_setup_reply(a).ok())
+            .is_some_and(|a| a.kind == RtspTransportKind::TcpInterleaved);
+        let interleaved = transport.kind == RtspTransportKind::TcpInterleaved
+            || (asked_tcp && transport.interleaved.is_some());
+        if !interleaved {
+            if asked_tcp && route.kind == RouteKind::Pull {
+                return Err(RtspError::BadResponse {
+                    detail: SETUP_UDP_TO_TCP_REQUEST,
+                });
+            }
             return Ok(None);
         }
         let (rtp, rtcp) = transport.interleaved.unwrap_or((0, 1));

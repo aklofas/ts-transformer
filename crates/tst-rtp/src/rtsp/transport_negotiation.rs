@@ -24,6 +24,7 @@ pub enum RtspTransportKind {
 }
 
 /// Parsed `Transport:` response header.
+#[cfg(any(test, feature = "rtsp-server"))]
 #[derive(Debug, Clone)]
 pub(crate) struct TransportResponse {
     /// Which transport the server actually accepted.
@@ -43,7 +44,9 @@ pub(crate) struct TransportResponse {
 }
 
 /// Parse a `Transport:` header value (server response OR client SETUP
-/// request — the syntax is shared per RFC 7826 §18.54).
+/// request — the syntax is shared per RFC 7826 §18.54). The server reads a
+/// client's SETUP request with it; the client reads a reply with
+/// [`parse_setup_reply`].
 ///
 /// Recognized keys: `client_port=`, `server_port=` (validated, not kept),
 /// `interleaved=`, `mode=`. The kind is inferred from the presence of
@@ -63,6 +66,7 @@ pub(crate) struct TransportResponse {
 ///
 /// [`RtspError::UnsupportedTransport`] if any present port/channel pair is
 /// malformed.
+#[cfg(any(test, feature = "rtsp-server"))]
 pub(crate) fn parse_transport_response(header_value: &str) -> Result<TransportResponse, RtspError> {
     let lower = header_value.to_ascii_lowercase();
     let kind = if lower.contains("rtp/avp/tcp") || lower.contains("interleaved=") {
@@ -114,6 +118,124 @@ pub(crate) fn parse_transport_response(header_value: &str) -> Result<TransportRe
         interleaved,
         #[cfg(feature = "rtsp-server")]
         mode,
+    })
+}
+
+/// Where a SETUP reply's `source=` says the media comes from.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub(crate) enum ReplySource {
+    /// A unicast IP literal, canonical (an IPv4-mapped IPv6 one as IPv4).
+    Ip(IpAddr),
+    /// A host name, to be resolved.
+    Host(String),
+}
+
+/// The one transport-spec of a SETUP reply, as the client reads it.
+#[derive(Debug, Clone)]
+pub(crate) struct ReplyTransport {
+    /// The profile's lower transport.
+    pub kind: RtspTransportKind,
+    /// `interleaved=lo-hi`.
+    pub interleaved: Option<(u8, u8)>,
+    /// The delivery is `multicast`.
+    pub multicast: bool,
+    /// `source=`, when it names a usable unicast address or a host name.
+    pub source: Option<ReplySource>,
+    /// `server_port=lo-hi`.
+    pub server_port: Option<(u16, u16)>,
+}
+
+/// Parse a SETUP reply's `Transport:` header value on the client (the
+/// server's own parser is [`parse_transport_response`]).
+///
+/// The reply must hold one transport-spec (RFC 7826 §18.54: the server
+/// "MUST return the single transport specification … that was actually
+/// chosen"): a comma outside a quoted value refuses it, found in one pass
+/// that stops there. The kind is the profile's lower transport, the first
+/// field, ASCII case-insensitive: `RTP/AVP` and `RTP/AVP/UDP` are UDP,
+/// `RTP/AVP/TCP` is interleaved, any other profile is refused (the client
+/// asks for plain `RTP/AVP`). Parameter names match case-insensitively and
+/// a malformed port or channel pair refuses the reply, as in
+/// [`parse_transport_response`].
+///
+/// # Errors
+///
+/// [`RtspError::UnsupportedTransport`] for a list, another profile or a
+/// malformed pair.
+pub(crate) fn parse_setup_reply(header_value: &str) -> Result<ReplyTransport, RtspError> {
+    let mut fields = split_outside_quotes(header_value, b';').map(str::trim);
+    if split_outside_quotes(header_value, b',').nth(1).is_some() {
+        return Err(RtspError::UnsupportedTransport);
+    }
+    let kind = match fields.next().map(str::to_ascii_lowercase).as_deref() {
+        Some("rtp/avp" | "rtp/avp/udp") => RtspTransportKind::Udp,
+        Some("rtp/avp/tcp") => RtspTransportKind::TcpInterleaved,
+        _ => return Err(RtspError::UnsupportedTransport),
+    };
+    let mut reply = ReplyTransport {
+        kind,
+        interleaved: None,
+        multicast: false,
+        source: None,
+        server_port: None,
+    };
+    for field in fields {
+        let (key, value) = field.split_once('=').unwrap_or((field, ""));
+        let value = value.trim();
+        match key.trim().to_ascii_lowercase().as_str() {
+            "multicast" => reply.multicast = true,
+            "server_port" => reply.server_port = Some(parse_u16_pair(value)?),
+            // The client's own pair echoed: validated as before, not kept.
+            "client_port" => {
+                parse_u16_pair(value)?;
+            }
+            "interleaved" => reply.interleaved = Some(parse_u8_pair(value)?),
+            "source" => reply.source = reply_source(value.trim_matches('"')),
+            _ => {}
+        }
+    }
+    Ok(reply)
+}
+
+/// `source=`'s value: a unicast IP literal (canonical), else a host name.
+/// An unspecified, multicast or broadcast literal names no sender.
+fn reply_source(value: &str) -> Option<ReplySource> {
+    let Ok(ip) = value.parse::<IpAddr>() else {
+        return (!value.is_empty()).then(|| ReplySource::Host(value.to_string()));
+    };
+    let ip = ip.to_canonical();
+    let broadcast = matches!(ip, IpAddr::V4(v4) if v4.is_broadcast());
+    (!ip.is_unspecified() && !ip.is_multicast() && !broadcast).then_some(ReplySource::Ip(ip))
+}
+
+/// The parts of `value` between `sep` bytes that lie outside double
+/// quotes (a backslash inside quotes escapes the next byte, RFC 7826
+/// `quoted-pair`). Lazy: a caller that stops early scans no further.
+fn split_outside_quotes(value: &str, sep: u8) -> impl Iterator<Item = &str> {
+    let bytes = value.as_bytes();
+    let mut start = 0;
+    let mut done = false;
+    std::iter::from_fn(move || {
+        if done {
+            return None;
+        }
+        let mut quoted = false;
+        let mut escaped = false;
+        for (i, &b) in bytes.iter().enumerate().skip(start) {
+            if escaped {
+                escaped = false;
+            } else if quoted && b == b'\\' {
+                escaped = true;
+            } else if b == b'"' {
+                quoted = !quoted;
+            } else if b == sep && !quoted {
+                let part = &value[start..i];
+                start = i + 1;
+                return Some(part);
+            }
+        }
+        done = true;
+        Some(&value[start..])
     })
 }
 
@@ -583,5 +705,114 @@ mod tests {
         assert_eq!(t.kind, RtspTransportKind::Udp);
         #[cfg(feature = "rtsp-server")]
         assert_eq!(t.client_port, Some((5004, 5005)));
+    }
+
+    // --- the client's reading of a SETUP reply ---
+
+    /// The client asks for `RTP/AVP`: a reply in another profile (a secure
+    /// or feedback profile, or no RTP at all) cannot be played as plain
+    /// RTP.
+    #[test]
+    fn a_reply_with_another_profile_is_refused() {
+        for profile in ["RTP/SAVP", "RTP/AVPF", "RTP/SAVPF", "RAW/RAW/UDP"] {
+            let h = format!("{profile};unicast;client_port=5004-5005;server_port=6970-6971");
+            let r = parse_setup_reply(&h);
+            assert!(
+                matches!(r, Err(RtspError::UnsupportedTransport)),
+                "{h}: {r:?}"
+            );
+        }
+    }
+
+    /// The kind is the profile's lower transport (RFC 7826 §18.54), read
+    /// from the first field, never a substring of the whole value.
+    #[test]
+    fn the_profile_decides_the_kind_not_a_substring() {
+        let t = parse_setup_reply("RTP/AVP;unicast;client_port=5004-5005;x=rtp/avp/tcp").unwrap();
+        assert_eq!(t.kind, RtspTransportKind::Udp);
+        let t = parse_setup_reply("rtp/avp/tcp;unicast;interleaved=2-3").unwrap();
+        assert_eq!(t.kind, RtspTransportKind::TcpInterleaved);
+        assert_eq!(t.interleaved, Some((2, 3)));
+        let t = parse_setup_reply("RTP/AVP/UDP;unicast;client_port=5004-5005").unwrap();
+        assert_eq!(t.kind, RtspTransportKind::Udp);
+    }
+
+    /// RFC 7826 §18.54: the server "MUST return the single transport
+    /// specification … that was actually chosen". A comma inside a quoted
+    /// value separates nothing.
+    #[test]
+    fn a_listed_reply_is_refused() {
+        for h in [
+            "RTP/AVP;unicast;client_port=5004-5005;server_port=6970-6971,RTP/AVP/TCP;unicast;interleaved=0-1",
+            "RTP/AVP/TCP;unicast;interleaved=0-1,RTP/AVP;unicast;client_port=5004-5005;server_port=6970-6971",
+            "RTP/AVP;unicast,RTP/AVP/TCP;unicast;interleaved=0-1",
+        ] {
+            let r = parse_setup_reply(h);
+            assert!(
+                matches!(r, Err(RtspError::UnsupportedTransport)),
+                "{h}: {r:?}"
+            );
+        }
+        let t = parse_setup_reply(r#"RTP/AVP;unicast;mode="PLAY,RECORD";client_port=1-2"#).unwrap();
+        assert_eq!(t.kind, RtspTransportKind::Udp);
+    }
+
+    #[test]
+    fn a_multicast_reply_is_flagged() {
+        let t = parse_setup_reply("RTP/AVP;multicast;destination=239.255.0.9;port=5004-5005;ttl=4")
+            .unwrap();
+        assert!(t.multicast);
+        let t = parse_setup_reply("RTP/AVP;unicast;client_port=5004-5005").unwrap();
+        assert!(!t.multicast);
+    }
+
+    /// `source=` is kept when it can name the media's sender: a unicast IP
+    /// literal (quoted or not, IPv4-mapped read as IPv4) or a host name.
+    /// An unspecified, multicast or broadcast literal names no sender.
+    #[test]
+    fn the_reply_source_is_kept_when_usable() {
+        let ip = IpAddr::V4(Ipv4Addr::new(10, 0, 0, 5));
+        for s in ["10.0.0.5", "\"10.0.0.5\"", "::ffff:10.0.0.5"] {
+            let h = format!("RTP/AVP;unicast;client_port=5004-5005;source={s}");
+            let t = parse_setup_reply(&h).unwrap();
+            assert_eq!(t.source, Some(ReplySource::Ip(ip)), "{h}");
+        }
+        let t = parse_setup_reply("RTP/AVP;unicast;source=::1").unwrap();
+        assert_eq!(
+            t.source,
+            Some(ReplySource::Ip(IpAddr::V6(std::net::Ipv6Addr::LOCALHOST)))
+        );
+        for s in ["0.0.0.0", "::", "239.1.1.1", "ff15::1", "255.255.255.255"] {
+            let h = format!("RTP/AVP;unicast;client_port=5004-5005;source={s}");
+            assert_eq!(parse_setup_reply(&h).unwrap().source, None, "{h}");
+        }
+        let t = parse_setup_reply("RTP/AVP;unicast;client_port=5004-5005;SOURCE=cam.lan").unwrap();
+        assert_eq!(t.source, Some(ReplySource::Host("cam.lan".to_string())));
+        let t = parse_setup_reply("RTP/AVP;unicast;client_port=5004-5005").unwrap();
+        assert_eq!(t.source, None);
+    }
+
+    #[test]
+    fn the_server_port_is_kept() {
+        let t = parse_setup_reply("RTP/AVP;unicast;client_port=5004-5005;Server_Port=6970-6971")
+            .unwrap();
+        assert_eq!(t.server_port, Some((6970, 6971)));
+        let r = parse_setup_reply("RTP/AVP;unicast;server_port=6971-6970");
+        assert!(matches!(r, Err(RtspError::UnsupportedTransport)), "{r:?}");
+    }
+
+    /// A hostile reply of one 64 KiB header value is refused in one pass
+    /// that stops at its first comma.
+    #[test]
+    fn a_long_listed_reply_is_refused_in_one_pass() {
+        let h = "RTP/AVP;a=b,".repeat(64 * 1024 / 12);
+        let start = std::time::Instant::now();
+        let r = parse_setup_reply(&h);
+        assert!(matches!(r, Err(RtspError::UnsupportedTransport)), "{r:?}");
+        assert!(
+            start.elapsed() < tst_test_helpers::timing::scaled(std::time::Duration::from_secs(1)),
+            "took {:?}",
+            start.elapsed()
+        );
     }
 }

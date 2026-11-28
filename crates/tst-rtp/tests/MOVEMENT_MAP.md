@@ -70,6 +70,7 @@ unchanged (310) and the test leaf-name multiset is byte-identical before/after
 | `rtsp_client_teardown.rs` | `rtsp_client/teardown.rs` |
 | `rtsp_client_tls_keepalive.rs` | `rtsp_client/tls_keepalive.rs` |
 | (new) | `rtsp_client/tls_handshake.rs` |
+| (new) | `rtsp_client/setup_reply.rs` |
 
 ### `h264/` — RFC 6184 H.264-over-RTP: UDP loopback round-trips + RTSP session
 

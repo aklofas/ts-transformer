@@ -1,0 +1,156 @@
+//! How the client reads a SETUP reply's `Transport`, against a scripted
+//! peer that answers SETUP as told and reports every request it reads.
+
+use std::io::Write;
+use std::net::{TcpListener, TcpStream, UdpSocket};
+use std::sync::mpsc;
+use std::time::Duration;
+
+use tst_rtp::{RtspClient, RtspError, RtspTransportKind, Sdp};
+use tst_test_helpers::timing::scaled;
+
+use crate::fixtures::raw_rtsp_server::cseq_of;
+
+const SDP: &[u8] =
+    b"v=0\r\no=- 0 0 IN IP4 127.0.0.1\r\ns=x\r\nt=0 0\r\nm=video 0 RTP/AVP 33\r\na=control:trackID=0\r\n";
+
+/// A peer on a fresh loopback port: it answers the first request (the
+/// client's SETUP) with `200 OK`, `Session: <session>` and `headers`, then
+/// answers every later request `200 OK`. Each request it reads is sent on
+/// the returned channel; the connection is handed to `after_setup` once
+/// the SETUP reply is written.
+fn scripted_peer(
+    session: &'static str,
+    headers: String,
+    after_setup: impl FnOnce(&mut TcpStream, &str) + Send + 'static,
+) -> (u16, mpsc::Receiver<String>) {
+    let listener = TcpListener::bind("127.0.0.1:0").unwrap();
+    let port = listener.local_addr().unwrap().port();
+    let (tx, rx) = mpsc::channel();
+    std::thread::spawn(move || {
+        let (mut sock, _) = listener.accept().unwrap();
+        sock.set_read_timeout(Some(scaled(Duration::from_secs(10))))
+            .ok();
+        let mut leftover = Vec::new();
+        let Some(setup) = next_request(&mut sock, &mut leftover) else {
+            return;
+        };
+        let cseq = cseq_of(&setup);
+        sock.write_all(
+            format!(
+                "RTSP/1.0 200 OK\r\nCSeq: {cseq}\r\nSession: {session};timeout=60\r\n{headers}\r\n"
+            )
+            .as_bytes(),
+        )
+        .unwrap();
+        after_setup(&mut sock, &setup);
+        let _ = tx.send(setup);
+        while let Some(req) = next_request(&mut sock, &mut leftover) {
+            let cseq = cseq_of(&req);
+            let _ = sock.write_all(format!("RTSP/1.0 200 OK\r\nCSeq: {cseq}\r\n\r\n").as_bytes());
+            if tx.send(req).is_err() {
+                return;
+            }
+        }
+    });
+    (port, rx)
+}
+
+/// The next request from `sock`, or `None` once the client has gone.
+fn next_request(sock: &mut TcpStream, leftover: &mut Vec<u8>) -> Option<String> {
+    use std::io::Read;
+    loop {
+        if let Some(at) = leftover.windows(4).position(|w| w == b"\r\n\r\n") {
+            let req = String::from_utf8_lossy(&leftover[..at + 4]).into_owned();
+            leftover.drain(..at + 4);
+            return Some(req);
+        }
+        let mut buf = [0u8; 4096];
+        match sock.read(&mut buf) {
+            Ok(0) | Err(_) => return None,
+            Ok(n) => leftover.extend_from_slice(&buf[..n]),
+        }
+    }
+}
+
+/// Sets up the SDP's one media on a fresh client of `url`.
+fn set_up(url: &str) -> (RtspClient, Result<tst_rtp::RtspSession, RtspError>) {
+    let mut client = RtspClient::connect(url).unwrap();
+    let sdp = Sdp::parse(SDP).unwrap();
+    let r = client.setup_mp2t_auto(&sdp);
+    (client, r)
+}
+
+/// A unicast request answered with a multicast delivery: the media would
+/// go to a group the session never joins.
+#[test]
+fn a_multicast_reply_to_a_unicast_request_is_refused() {
+    let (port, _rx) = scripted_peer(
+        "MC1",
+        "Transport: RTP/AVP;multicast;destination=239.255.0.9;port=5004-5005;ttl=4\r\n".into(),
+        |_, _| {},
+    );
+    let (_client, r) = set_up(&format!("rtsp://127.0.0.1:{port}/live?transport=udp"));
+    assert!(
+        matches!(r, Err(RtspError::UnsupportedTransport)),
+        "{:?}",
+        r.as_ref().err()
+    );
+}
+
+/// RFC 2326 §12.39 makes the reply's `Transport` optional: without one the
+/// session is set up on the transport the client asked for, and plays.
+#[test]
+fn a_reply_without_transport_sets_up_the_requested_transport() {
+    let payload = [0x47u8; 188];
+    // Over TCP-interleaved: a packet on the requested channel 0.
+    let (port, _rx) = scripted_peer("T1", String::new(), move |sock, _| {
+        let packet = rtp_packet(&payload);
+        let mut frame = vec![b'$', 0];
+        frame.extend_from_slice(&(packet.len() as u16).to_be_bytes());
+        frame.extend_from_slice(&packet);
+        sock.write_all(&frame).unwrap();
+    });
+    let (_client, r) = set_up(&format!(
+        "rtsp://127.0.0.1:{port}/live?transport=tcp&recv_timeout=10000"
+    ));
+    let session = r.unwrap();
+    assert_eq!(session.transport_kind(), RtspTransportKind::TcpInterleaved);
+    assert_eq!(receive_one(session), payload);
+    // Over UDP: a datagram to the RTP port the request named.
+    let (port, _rx) = scripted_peer("U1", String::new(), move |_, setup| {
+        let transport = header_of(setup, "transport").unwrap();
+        let rtp_port: u16 = transport
+            .split(';')
+            .find_map(|p| p.trim().strip_prefix("client_port="))
+            .and_then(|v| v.split('-').next())
+            .and_then(|p| p.parse().ok())
+            .expect("the request names its client_port");
+        let sender = UdpSocket::bind("127.0.0.1:0").unwrap();
+        sender
+            .send_to(&rtp_packet(&payload), ("127.0.0.1", rtp_port))
+            .unwrap();
+    });
+    let (_client, r) = set_up(&format!(
+        "rtsp://127.0.0.1:{port}/live?transport=udp&recv_timeout=10000"
+    ));
+    let session = r.unwrap();
+    assert_eq!(session.transport_kind(), RtspTransportKind::Udp);
+    assert_eq!(receive_one(session), payload);
+}
+
+fn rtp_packet(payload: &[u8]) -> Vec<u8> {
+    crate::fixtures::rtp_packets::build_rtp_packet(1, 90_000, 0x1234_5678, 33, false, payload)
+}
+
+fn receive_one(session: tst_rtp::RtspSession) -> Vec<u8> {
+    use tst_core::transport::RecvTransport;
+    let mut transport = session.into_recv_transport();
+    let mut buf = vec![0u8; transport.max_payload()];
+    let n = transport.recv_bytes(&mut buf).unwrap();
+    buf[..n].to_vec()
+}
+
+fn header_of(req: &str, name: &str) -> Option<String> {
+    crate::fixtures::raw_rtsp::try_header(req, name).map(str::to_owned)
+}

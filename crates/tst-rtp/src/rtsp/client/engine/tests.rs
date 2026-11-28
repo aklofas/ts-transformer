@@ -4705,3 +4705,75 @@ fn a_cnonce_handed_in_while_a_request_waits_goes_to_that_request_not_to_the_ping
     assert!(sent_now[1].is_ping);
     assert!(authz(&sent_now[1]).is_none());
 }
+
+// --- the SETUP reply's transport ---
+
+const TRACK_URI: &str = "rtsp://cam.example/live/trackID=0";
+const UDP_REQUEST: &str = "RTP/AVP;unicast;client_port=5004-5005";
+const TCP_REQUEST: &str = "RTP/AVP/TCP;unicast;interleaved=0-1";
+
+/// A play SETUP of `uri` for route `id`, asking for `transport`, as the
+/// facade sends it.
+fn pull_setup(id: u8, uri: &str, transport: &str) -> RequestSpec {
+    RequestSpec {
+        headers: vec![("transport", transport.to_string())],
+        setup: Some(pull(id)),
+        ..spec(RtspMethod::Setup, uri)
+    }
+}
+
+/// RFC 2326 §12.39 lets a server leave `Transport` out of its reply: the
+/// transport is then the one the client asked for.
+#[test]
+fn a_setup_200_without_transport_is_taken_as_requested() {
+    let t0 = Instant::now();
+    let mut e = ClientEngine::new(cfg(None));
+    let o = exchange(
+        &mut e,
+        pull_setup(0, TRACK_URI, TCP_REQUEST),
+        "200 OK",
+        "Session: S1\r\n",
+    )
+    .unwrap();
+    assert_eq!(o.setup, accepted(0, 0, 1));
+    let ev = rtp_on(&mut e, 0);
+    assert!(one_media_on(&ev, 0), "{ev:?}");
+    let mut e = ClientEngine::new(cfg(None));
+    let o = exchange(
+        &mut e,
+        pull_setup(0, TRACK_URI, UDP_REQUEST),
+        "200 OK",
+        "Session: S1\r\n",
+    )
+    .unwrap();
+    assert_eq!((o.response.status, o.setup), (200, None));
+    assert!(e.poll_transmit().is_none());
+    e.enable_keepalive(Some(Duration::from_secs(1)), t0);
+    e.handle_timeout(ms(t0, 1000), false);
+    assert_eq!(sent(&one(&mut e)).headers["session"], "S1");
+}
+
+/// When the client asked for TCP-interleaved, a reply that names channels
+/// is interleaved whatever its profile's lower transport says.
+#[test]
+fn an_interleaved_reply_to_a_tcp_request_is_interleaved_whatever_its_profile() {
+    let mut e = ClientEngine::new(cfg(None));
+    let o = exchange(
+        &mut e,
+        pull_setup(0, TRACK_URI, TCP_REQUEST),
+        "200 OK",
+        "Transport: RTP/AVP;unicast;interleaved=2-3\r\nSession: S1\r\n",
+    )
+    .unwrap();
+    assert_eq!(o.setup, accepted(0, 2, 3));
+    // Asked for UDP, the profile decides: the same reply is UDP.
+    let mut e = ClientEngine::new(cfg(None));
+    let o = exchange(
+        &mut e,
+        pull_setup(0, TRACK_URI, UDP_REQUEST),
+        "200 OK",
+        "Transport: RTP/AVP;unicast;interleaved=2-3\r\nSession: S1\r\n",
+    )
+    .unwrap();
+    assert_eq!(o.setup, None);
+}
