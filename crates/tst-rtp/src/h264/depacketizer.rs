@@ -48,7 +48,8 @@
 //!
 //! 7. **`push_nalu(bytes)`**: if the F bit (`bytes[0] & 0x80`) is set the NALU
 //!    is discarded and the AU is poisoned. Otherwise `[0,0,0,1]` + bytes is
-//!    appended. NALU types 5/7/8 set `au_has_idr`/`au_has_sps`/`au_has_pps`.
+//!    appended. An IDR slice (type 5) marks the AU as a key frame; an SPS or
+//!    PPS (types 7/8) is offered to the parameter-set cache.
 //!
 //! 8. **[`flush`](H264Depacketizer::flush)**: equivalent to `complete_au()` then
 //!    [`next_au`](H264Depacketizer::next_au). The caller should drain `next_au()`
@@ -80,7 +81,7 @@ pub type H264DepayStats = crate::depay::DepayStats;
 pub(crate) struct H264;
 
 impl crate::depay::core::Format for H264 {
-    const PS_SLOTS: usize = 2; // SPS, PPS
+    const CODEC: tst_core::codec::VideoCodec = tst_core::codec::VideoCodec::H264;
     const AGG_PREFIX_LEN: usize = 1; // STAP-A header
     const FU_PREFIX_LEN: usize = 2; // FU indicator + FU header
 
@@ -105,12 +106,8 @@ impl crate::depay::core::Format for H264 {
         tst_core::codec::nal::is_idr(tst_core::codec::VideoCodec::H264, nal_type)
     }
 
-    fn ps_slot(nal_type: u8) -> Option<usize> {
-        match nal_type {
-            7 => Some(0),
-            8 => Some(1),
-            _ => None,
-        }
+    fn is_aud(nal_type: u8) -> bool {
+        nal_type == 9
     }
 
     fn fu_nal_header(fu: &[u8]) -> Vec<u8> {
@@ -135,17 +132,28 @@ impl crate::depay::core::Format for H264 {
 ///
 /// # Parameter-set cache and BeforeIdr injection
 ///
-/// The depacketizer maintains a one-slot SPS cache and one-slot PPS cache.
-/// Both are seeded from [`H264DepayConfig::initial_parameter_sets`] at
-/// construction (type 7 → SPS, type 8 → PPS; last of each wins; seeding does
-/// NOT tick `parameter_set_updates`).  In-band SPS/PPS NALUs update the cache
-/// only when their bytes differ from the cached value; each update ticks
-/// `parameter_set_updates`.
+/// The depacketizer keeps one cached set per SPS id and per PPS id (an
+/// encoder may keep several ids of a kind live, and a picture names the ones
+/// it uses). The id is read from the set itself; a set whose id cannot be
+/// read is passed on in-band and is never cached. The cache is seeded from
+/// [`H264DepayConfig::initial_parameter_sets`] at construction (type 7 → SPS,
+/// type 8 → PPS; the last body given for an id wins; seeding does NOT tick
+/// `parameter_set_updates`). An in-band SPS or PPS replaces only the cached
+/// set of its own id, and only when its bytes differ; each new id and each
+/// replaced body ticks `parameter_set_updates`.
+///
+/// The cached sets together hold at most
+/// [`max_au_bytes`](H264DepayConfig::max_au_bytes) (a set that would take the
+/// cache past it is not cached).
 ///
 /// When [`ParameterSetInjection::BeforeIdr`](crate::depay::ParameterSetInjection::BeforeIdr) is active (the default), every
-/// IDR AU that does not already carry an in-band SPS or PPS receives the
-/// missing cached parameter set(s) prepended — SPS first, then PPS — each
-/// with a 4-byte Annex B start code.  [`ParameterSetInjection::None`](crate::depay::ParameterSetInjection::None) passes
+/// IDR AU receives each cached set whose id it does not carry itself — SPS
+/// by ascending id, then PPS by ascending id — each with a 4-byte Annex B
+/// start code. They are written after an access unit delimiter the AU starts
+/// with (H.264 §7.4.1.2.3: a delimiter is the first NAL unit of its access
+/// unit), and an injected PPS after the SPS the AU carries itself ahead of
+/// its first slice; the AU's own NAL units keep the order they came in.
+/// [`ParameterSetInjection::None`](crate::depay::ParameterSetInjection::None) passes
 /// NALUs through unchanged.
 ///
 /// # AU boundary / marker / poisoning contract summary
@@ -616,11 +624,28 @@ mod tests {
 
     // ── Parameter-set cache + BeforeIdr injection tests ──────────────────────
 
+    /// SPS with `seq_parameter_set_id` 0 (the ue(v) after `level_idc`).
+    const SPS0: &[u8] = &[0x67, 0x42, 0x00, 0x1E, 0xF4];
+    /// SPS with `seq_parameter_set_id` 1.
+    const SPS1: &[u8] = &[0x67, 0x42, 0x00, 0x1E, 0x5C];
+    /// PPS with `pic_parameter_set_id` 0 and 1 (the first ue(v)).
+    const PPS0: &[u8] = &[0x68, 0xCE, 0x38, 0x80];
+    const PPS1: &[u8] = &[0x68, 0x5E, 0x38, 0x80];
+    const AUD: &[u8] = &[0x09, 0xF0];
+    const SEI: &[u8] = &[0x06, 0x05, 0x01, 0xAA, 0x80];
+    const IDR: &[u8] = &[0x65, 0xAA];
+
     fn sps() -> Vec<u8> {
-        vec![0x67, 0x42, 0x00, 0x1E]
+        SPS0.to_vec()
     }
     fn pps() -> Vec<u8> {
-        vec![0x68, 0xCE, 0x38, 0x80]
+        PPS0.to_vec()
+    }
+    /// The NAL units in Annex B framing.
+    fn annexb(nals: &[&[u8]]) -> Vec<u8> {
+        nals.iter()
+            .flat_map(|n| [&[0u8, 0, 0, 1][..], n].concat())
+            .collect()
     }
     fn depay_inject(sprop: Vec<Vec<u8>>) -> H264Depacketizer {
         H264Depacketizer::new(H264DepayConfig {
@@ -676,7 +701,7 @@ mod tests {
     #[test]
     fn inband_ps_updates_cache_and_counter() {
         let mut d = depay_inject(vec![sps(), pps()]);
-        let new_sps = vec![0x67, 0x42, 0x00, 0x28]; // different SPS arrives in-band
+        let new_sps = vec![0x67, 0x42, 0x00, 0x28, 0xF4]; // another body for SPS id 0 arrives in-band
         d.feed(&hdr(1, 1000, true), &new_sps);
         d.feed(&hdr(2, 4003, true), &[0x65, 0xAA]); // bare IDR in the NEXT AU
         d.next_au().unwrap();
@@ -701,6 +726,277 @@ mod tests {
         });
         d.feed(&hdr(1, 1000, true), &[0x65, 0xAA]);
         assert_eq!(d.next_au().unwrap().annexb, [0, 0, 0, 1, 0x65, 0xAA]);
+    }
+
+    /// RFC 6184 §8.1: `sprop-parameter-sets` conveys "any sequence and
+    /// picture parameter set NAL units" as a comma-separated list, so it can
+    /// name several PPS ids; each id is kept.
+    #[test]
+    fn sprop_with_two_pps_ids_injects_both_before_idr() {
+        let mut d = depay_inject(vec![SPS0.into(), PPS0.into(), PPS1.into()]);
+        d.feed(&hdr(1, 1000, true), IDR);
+        assert_eq!(
+            d.next_au().unwrap().annexb,
+            annexb(&[SPS0, PPS0, PPS1, IDR])
+        );
+    }
+
+    #[test]
+    fn an_inband_pps_id_does_not_evict_another_id() {
+        let mut d = depay_inject(vec![SPS0.into(), PPS0.into()]);
+        d.feed(&hdr(1, 1000, false), PPS1);
+        d.feed(&hdr(2, 1000, true), &[0x41, 0x01]);
+        d.feed(&hdr(3, 4003, true), IDR);
+        d.next_au().unwrap();
+        assert_eq!(
+            d.next_au().unwrap().annexb,
+            annexb(&[SPS0, PPS0, PPS1, IDR])
+        );
+        assert_eq!(d.stats().parameter_set_updates, 1);
+    }
+
+    /// The AU carries one id of a kind and lacks another: only the lacking
+    /// one is injected.
+    #[test]
+    fn an_au_carrying_pps0_still_gets_the_cached_pps1() {
+        let mut d = depay_inject(vec![SPS0.into(), PPS0.into(), PPS1.into()]);
+        d.feed(&hdr(1, 1000, false), PPS0);
+        d.feed(&hdr(2, 1000, true), IDR);
+        assert_eq!(
+            d.next_au().unwrap().annexb,
+            annexb(&[SPS0, PPS1, PPS0, IDR])
+        );
+    }
+
+    #[test]
+    fn an_au_carrying_sps0_still_gets_the_cached_sps1() {
+        let mut d = depay_inject(vec![SPS0.into(), SPS1.into(), PPS0.into()]);
+        d.feed(&hdr(1, 1000, false), SPS0);
+        d.feed(&hdr(2, 1000, true), IDR);
+        assert_eq!(
+            d.next_au().unwrap().annexb,
+            annexb(&[SPS1, SPS0, PPS0, IDR])
+        );
+    }
+
+    /// H.264 §7.4.1.2.3: "When an access unit delimiter NAL unit is present,
+    /// it shall be the first NAL unit" of the access unit.
+    #[test]
+    fn injection_goes_after_a_leading_aud() {
+        let mut d = depay_inject(vec![SPS0.into(), PPS0.into()]);
+        d.feed(&hdr(1, 1000, false), AUD);
+        d.feed(&hdr(2, 1000, true), IDR);
+        assert_eq!(d.next_au().unwrap().annexb, annexb(&[AUD, SPS0, PPS0, IDR]));
+    }
+
+    /// An encoder that writes its delimiter after another unit keeps its
+    /// order: only a delimiter that is the AU's first unit moves the sets.
+    #[test]
+    fn an_aud_that_is_not_first_leaves_the_sets_at_the_start() {
+        let mut d = depay_inject(vec![SPS0.into(), PPS0.into()]);
+        d.feed(&hdr(1, 1000, false), SEI);
+        d.feed(&hdr(2, 1000, false), AUD);
+        d.feed(&hdr(3, 1000, true), IDR);
+        assert_eq!(
+            d.next_au().unwrap().annexb,
+            annexb(&[SPS0, PPS0, SEI, AUD, IDR])
+        );
+    }
+
+    #[test]
+    fn a_second_aud_stays_where_it_was() {
+        let mut d = depay_inject(vec![SPS0.into(), PPS0.into()]);
+        d.feed(&hdr(1, 1000, false), AUD);
+        d.feed(&hdr(2, 1000, false), AUD);
+        d.feed(&hdr(3, 1000, true), IDR);
+        assert_eq!(
+            d.next_au().unwrap().annexb,
+            annexb(&[AUD, SPS0, PPS0, AUD, IDR])
+        );
+    }
+
+    /// A PPS is read against the SPS it names (H.264 §7.3.2.2), so an
+    /// injected PPS is written after the SPS the access unit carries itself:
+    /// a decoder that starts here would otherwise meet the PPS first and
+    /// drop it.
+    #[test]
+    fn an_injected_pps_goes_after_the_access_units_own_sps() {
+        let mut d = depay_inject(vec![SPS0.into(), PPS0.into(), PPS1.into()]);
+        d.feed(&hdr(1, 1000, false), SPS0);
+        d.feed(&hdr(2, 1000, false), PPS0);
+        d.feed(&hdr(3, 1000, true), IDR);
+        assert_eq!(
+            d.next_au().unwrap().annexb,
+            annexb(&[SPS0, PPS1, PPS0, IDR])
+        );
+
+        d.feed(&hdr(4, 4003, false), AUD);
+        d.feed(&hdr(5, 4003, false), SPS0);
+        d.feed(&hdr(6, 4003, false), PPS0);
+        d.feed(&hdr(7, 4003, true), IDR);
+        assert_eq!(
+            d.next_au().unwrap().annexb,
+            annexb(&[AUD, SPS0, PPS1, PPS0, IDR])
+        );
+    }
+
+    /// A unit between the AU's own SPS and its slice does not move the
+    /// place: the injected PPS still follows the SPS at once.
+    #[test]
+    fn an_injected_pps_follows_the_own_sps_ahead_of_other_units() {
+        let mut d = depay_inject(vec![SPS0.into(), PPS0.into()]);
+        d.feed(&hdr(1, 1000, false), SPS0);
+        d.feed(&hdr(2, 1000, false), SEI);
+        d.feed(&hdr(3, 1000, true), IDR);
+        assert_eq!(d.next_au().unwrap().annexb, annexb(&[SPS0, PPS0, SEI, IDR]));
+    }
+
+    /// A parameter set behind the AU's first slice is too late for that
+    /// slice: it is no place to inject after.
+    #[test]
+    fn a_parameter_set_behind_the_first_slice_is_no_place_to_inject() {
+        let mut d = depay_inject(vec![SPS0.into(), PPS0.into()]);
+        d.feed(&hdr(1, 1000, false), IDR);
+        d.feed(&hdr(2, 1000, true), SPS0);
+        assert_eq!(d.next_au().unwrap().annexb, annexb(&[PPS0, IDR, SPS0]));
+    }
+
+    #[test]
+    fn the_cache_never_holds_more_than_max_au_bytes() {
+        // 15-byte PPS id 1: 5 + 4 + 15 = 24 cached bytes would exceed the 23-byte cap.
+        let pps1_big: Vec<u8> = [PPS1, &[0xAA; 11]].concat();
+        let mut d = H264Depacketizer::new(H264DepayConfig {
+            initial_parameter_sets: vec![SPS0.into(), PPS0.into(), pps1_big],
+            max_au_bytes: 4 + SPS0.len() + 4 + PPS0.len() + 4 + IDR.len(), // 23
+            ..H264DepayConfig::default()
+        });
+        d.feed(&hdr(1, 1000, true), IDR);
+        // The big PPS was refused by the cache budget, so the injected AU fits
+        // exactly at the cap instead of being dropped as oversize.
+        assert_eq!(d.next_au().unwrap().annexb, annexb(&[SPS0, PPS0, IDR]));
+        assert_eq!(d.stats().aus_dropped_oversize, 0);
+    }
+
+    /// A set of five bytes fits an 8-byte budget but not an 8-byte access
+    /// unit (a start code comes on top): it could never be injected, so it
+    /// is not cached, neither from the configuration nor in-band.
+    #[test]
+    fn a_parameter_set_that_fits_the_budget_but_no_access_unit_is_not_cached() {
+        const CAP: usize = 8;
+        let mut d = H264Depacketizer::new(H264DepayConfig {
+            initial_parameter_sets: vec![SPS0.into()],
+            max_au_bytes: CAP,
+            ..H264DepayConfig::default()
+        });
+        d.feed(&hdr(1, 1000, true), IDR);
+        assert_eq!(d.next_au().unwrap().annexb, annexb(&[IDR]));
+
+        d.feed(&hdr(2, 4003, true), SPS0); // 4 + 5 bytes: dropped for size
+        assert!(d.next_au().is_none());
+        d.feed(&hdr(3, 7006, true), IDR);
+        assert_eq!(d.next_au().unwrap().annexb, annexb(&[IDR]));
+        assert_eq!(d.stats().parameter_set_updates, 0);
+        assert_eq!(d.stats().aus_dropped_oversize, 1);
+    }
+
+    /// The bytes of `ue(v)` for `id`, a stop bit and zero padding.
+    fn ue_then_stop(id: u32) -> Vec<u8> {
+        let code = id + 1;
+        let len = 32 - code.leading_zeros();
+        let mut bits: Vec<bool> = vec![false; len as usize - 1];
+        bits.extend((0..len).rev().map(|i| (code >> i) & 1 == 1));
+        bits.push(true);
+        bits.chunks(8)
+            .map(|c| {
+                (0..8).fold(0u8, |b, i| {
+                    (b << 1) | u8::from(c.get(i).copied().unwrap_or(false))
+                })
+            })
+            .collect()
+    }
+
+    /// Every H.264 parameter-set id there is: 32 SPS and 256 PPS.
+    fn every_parameter_set_id() -> Vec<Vec<u8>> {
+        let sps = (0..32).map(|id| [&[0x67, 0x42, 0x00, 0x1E][..], &ue_then_stop(id)].concat());
+        let pps = (0..256).map(|id| [&[0x68][..], &ue_then_stop(id)].concat());
+        sps.chain(pps).collect()
+    }
+
+    /// A sender that uses the whole id space cannot make the depacketizer
+    /// hold or emit more than the cap: the cache refuses what does not fit
+    /// its budget, and an IDR whose injected sets do not fit is dropped.
+    #[test]
+    fn a_flood_of_parameter_set_ids_stays_inside_the_budget() {
+        let sets = every_parameter_set_id();
+        let flood = |cap: usize| {
+            let mut d = H264Depacketizer::new(H264DepayConfig {
+                max_au_bytes: cap,
+                ..H264DepayConfig::default()
+            });
+            for (i, set) in sets.iter().enumerate() {
+                d.feed(&hdr(i as u16, 3000 * i as u32, true), set);
+                assert!(d.next_au().unwrap().annexb.len() <= cap);
+            }
+            d.feed(&hdr(sets.len() as u16, 3000 * sets.len() as u32, true), IDR);
+            (d.next_au(), d.stats())
+        };
+
+        // 512 bytes: the cache takes sets until its budget is used and
+        // refuses the rest; the IDR's injected sets cannot fit the cap.
+        let (au, stats) = flood(512);
+        assert!(stats.parameter_set_updates < sets.len() as u64);
+        assert!(au.is_none());
+        assert_eq!(stats.aus_dropped_oversize, 1);
+
+        // 1 KiB: the 931 bytes of all 288 sets fit the budget; with a start
+        // code each they do not fit one access unit.
+        let (au, stats) = flood(1024);
+        assert_eq!(stats.parameter_set_updates, sets.len() as u64);
+        assert!(au.is_none());
+        assert_eq!(stats.aus_dropped_oversize, 1);
+
+        // 8 KiB: every id fits, and the IDR carries all 288 inside the cap.
+        let (au, stats) = flood(8 * 1024);
+        assert_eq!(stats.parameter_set_updates, sets.len() as u64);
+        let au = au.expect("the IDR with every set");
+        assert!(au.annexb.len() <= 8 * 1024);
+        let all: Vec<&[u8]> = sets.iter().map(Vec::as_slice).chain([IDR]).collect();
+        assert_eq!(au.annexb, annexb(&all));
+    }
+
+    #[test]
+    fn a_real_encoder_sps_pps_seed_is_injected() {
+        let sps = [
+            &[0x67u8][..],
+            include_bytes!("../../../tst-core/tests/fixtures/codec/h264/h264_720p_main31_sps.bin"),
+        ]
+        .concat();
+        let pps = [
+            &[0x68u8][..],
+            include_bytes!("../../../tst-core/tests/fixtures/codec/h264/h264_720p_main31_pps.bin"),
+        ]
+        .concat();
+        let mut d = depay_inject(vec![sps.clone(), pps.clone()]);
+        d.feed(&hdr(1, 1000, true), IDR);
+        assert_eq!(d.next_au().unwrap().annexb, annexb(&[&sps, &pps, IDR]));
+    }
+
+    /// A parameter set whose id cannot be read (here an SPS cut off before
+    /// its id) is passed on as it came and is never cached.
+    #[test]
+    fn an_unreadable_parameter_set_passes_in_band_and_is_never_injected() {
+        let cut_sps: &[u8] = &[0x67, 0x42, 0x00, 0x1E];
+        let mut d = depay_inject(vec![cut_sps.into()]);
+        d.feed(&hdr(1, 1000, true), IDR);
+        assert_eq!(d.next_au().unwrap().annexb, annexb(&[IDR])); // not seeded
+
+        d.feed(&hdr(2, 4003, false), cut_sps);
+        d.feed(&hdr(3, 4003, true), IDR);
+        assert_eq!(d.next_au().unwrap().annexb, annexb(&[cut_sps, IDR])); // in-band, as it came
+        assert_eq!(d.stats().parameter_set_updates, 0);
+
+        d.feed(&hdr(4, 7006, true), IDR);
+        assert_eq!(d.next_au().unwrap().annexb, annexb(&[IDR])); // never injected
     }
 
     #[test]
@@ -803,9 +1099,10 @@ mod tests {
     /// emitted above the advertised `max_au_bytes`.
     #[test]
     fn injection_cannot_bypass_max_au_bytes() {
-        // Bare IDR au_buf = 4 (start code) + 2 = 6 bytes, under CAP=8.
-        // Injection prepends (4+4) SPS + (4+4) PPS = 16 bytes → 22 > 8.
-        const CAP: usize = 8;
+        // Bare IDR au_buf = 4 (start code) + 2 = 6 bytes, under CAP=12; the
+        // SPS (4+5) and the PPS (4+4) each fit it too, so both are cached.
+        // Injection adds 9 + 8 = 17 bytes → 23 > 12.
+        const CAP: usize = 12;
         let mut d = H264Depacketizer::new(H264DepayConfig {
             max_au_bytes: CAP,
             initial_parameter_sets: vec![sps(), pps()], // BeforeIdr default

@@ -53,8 +53,10 @@ pub struct AccessUnit {
 pub enum ParameterSetInjection {
     /// No injection — pass NALUs through exactly as received.
     None,
-    /// Inject cached parameter sets (H.264: SPS, PPS; H.265: VPS, SPS, PPS)
-    /// before every IDR access unit that lacks them.
+    /// Give every IDR access unit each cached parameter set (H.264: SPS,
+    /// PPS; H.265: VPS, SPS, PPS; one per id) that it does not carry itself.
+    /// The sets are written after an access unit delimiter the unit starts
+    /// with, and after its own sets of an earlier kind.
     #[default]
     BeforeIdr,
 }
@@ -78,8 +80,11 @@ pub struct DepayConfig {
     /// Out-of-band parameter sets from SDP (`sprop-parameter-sets` for H.264;
     /// `sprop-vps`, `sprop-sps`, `sprop-pps` for H.265). Each element is one
     /// NAL unit with its header (H.264 SPS 7 / PPS 8; H.265 VPS 32 / SPS 33 /
-    /// PPS 34). Seeded into the cache at construction and used by
-    /// [`ParameterSetInjection::BeforeIdr`].
+    /// PPS 34), and several of a kind may be given: each is kept under its
+    /// id (the last body given for an id wins; a set whose id cannot be read
+    /// is not kept). Seeded into the cache at construction and used by
+    /// [`ParameterSetInjection::BeforeIdr`]. Sets beyond
+    /// [`max_au_bytes`](Self::max_au_bytes) in total are not kept.
     pub initial_parameter_sets: Vec<Vec<u8>>,
     /// Maximum combined byte count for a single AU's accumulation buffers
     /// (`au_buf` + the open FU-A buffer). When this limit is exceeded the
@@ -93,6 +98,12 @@ pub struct DepayConfig {
     /// timestamp and send contiguous sequence numbers indefinitely, causing
     /// `au_buf` to grow without limit. The default (8 MiB) is generous for
     /// any real H.264 AU; lower the value in memory-constrained environments.
+    ///
+    /// The same number bounds the parameter sets the depacketizer keeps: the
+    /// cached sets hold at most this many bytes together. Injected
+    /// sets count toward the access unit they are written into (four bytes of
+    /// start code each on top): an IDR whose missing sets do not fit beside
+    /// it is dropped as oversize.
     ///
     /// A value of `0` is degenerate: every non-empty AU exceeds a zero cap and
     /// is dropped, so nothing is ever emitted. The Python and JVM config

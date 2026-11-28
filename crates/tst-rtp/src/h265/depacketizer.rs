@@ -20,7 +20,7 @@ use crate::packet::RtpHeader;
 pub(crate) struct H265;
 
 impl Format for H265 {
-    const PS_SLOTS: usize = 3; // VPS, SPS, PPS
+    const CODEC: VideoCodec = VideoCodec::H265;
     const AGG_PREFIX_LEN: usize = 2; // AP payload header
     const FU_PREFIX_LEN: usize = 3; // payload header + FU header
 
@@ -46,13 +46,8 @@ impl Format for H265 {
         tst_core::codec::nal::is_idr(VideoCodec::H265, nal_type)
     }
 
-    fn ps_slot(nal_type: u8) -> Option<usize> {
-        match nal_type {
-            32 => Some(0),
-            33 => Some(1),
-            34 => Some(2),
-            _ => None,
-        }
+    fn is_aud(nal_type: u8) -> bool {
+        nal_type == 35
     }
 
     fn fu_nal_header(fu: &[u8]) -> Vec<u8> {
@@ -260,23 +255,96 @@ mod tests {
         assert_eq!(d.stats().packets_discarded, 2);
     }
 
+    /// A VPS and a PPS of id 0, and an SPS of id 0 whose
+    /// `profile_tier_level` is all there (twelve bytes for one sub-layer),
+    /// so that its id can be read.
+    const VPS: &[u8] = &[0x40, 0x01, 0x0C];
+    const SPS: &[u8] = &[
+        0x42, 0x01, 0x01, 0x11, 0x11, 0x11, 0x11, 0x11, 0x11, 0x11, 0x11, 0x11, 0x11, 0x11, 0x11,
+        0xA0,
+    ];
+    const PPS0: &[u8] = &[0x44, 0x01, 0xC1];
+    /// A PPS of id 1.
+    const PPS1: &[u8] = &[0x44, 0x01, 0x58];
+    const AUD: &[u8] = &[0x46, 0x01, 0x50];
+    const IDR: &[u8] = &[0x26, 0x01, 0xDD];
+
+    fn annexb(nals: &[&[u8]]) -> Vec<u8> {
+        nals.iter()
+            .flat_map(|n| [&[0u8, 0, 0, 1][..], n].concat())
+            .collect()
+    }
+
     #[test]
     fn cached_vps_sps_pps_are_injected_before_an_idr_in_that_order() {
-        let vps = vec![0x40, 0x01, 0x0C];
-        let sps = vec![0x42, 0x01, 0x01];
-        let pps = vec![0x44, 0x01, 0xC1];
         let mut d = H265Depacketizer::new(DepayConfig {
-            initial_parameter_sets: vec![pps.clone(), sps.clone(), vps.clone()],
+            initial_parameter_sets: vec![PPS0.into(), SPS.into(), VPS.into()],
             ..DepayConfig::default()
         });
-        d.feed(&hdr(1, true), &[0x26, 0x01, 0xDD]);
-        let au = d.next_au().unwrap();
-        let mut want = Vec::new();
-        for n in [&vps, &sps, &pps] {
-            want.extend([0, 0, 0, 1]);
-            want.extend(n.iter());
+        d.feed(&hdr(1, true), IDR);
+        assert_eq!(d.next_au().unwrap().annexb, annexb(&[VPS, SPS, PPS0, IDR]));
+    }
+
+    /// H.265 §7.4.2.4.4: an access unit delimiter, when present, is the
+    /// first NAL unit of its access unit. Real encoder parameter sets.
+    #[test]
+    fn h265_injection_goes_after_a_leading_aud_in_vps_sps_pps_order() {
+        let real = |header: [u8; 2], body: &[u8]| [&header[..], body].concat();
+        let vps = real(
+            [0x40, 0x01],
+            include_bytes!("../../../tst-core/tests/fixtures/codec/h265/h265_1080p_main40_vps.bin"),
+        );
+        let sps = real(
+            [0x42, 0x01],
+            include_bytes!("../../../tst-core/tests/fixtures/codec/h265/h265_1080p_main40_sps.bin"),
+        );
+        let pps = real(
+            [0x44, 0x01],
+            include_bytes!("../../../tst-core/tests/fixtures/codec/h265/h265_1080p_main40_pps.bin"),
+        );
+        let mut d = H265Depacketizer::new(DepayConfig {
+            initial_parameter_sets: vec![pps.clone(), vps.clone(), sps.clone()],
+            ..DepayConfig::default()
+        });
+        d.feed(&hdr(1, false), AUD);
+        d.feed(&hdr(2, true), IDR);
+        assert_eq!(
+            d.next_au().unwrap().annexb,
+            annexb(&[AUD, &vps, &sps, &pps, IDR])
+        );
+    }
+
+    /// An injected PPS is written after the VPS and SPS the access unit
+    /// carries itself (a PPS is read against the SPS it names).
+    #[test]
+    fn an_injected_h265_pps_goes_after_the_access_units_own_vps_and_sps() {
+        let mut d = H265Depacketizer::new(DepayConfig {
+            initial_parameter_sets: vec![VPS.into(), SPS.into(), PPS0.into(), PPS1.into()],
+            ..DepayConfig::default()
+        });
+        for (seq, nal) in [VPS, SPS, PPS0].into_iter().enumerate() {
+            d.feed(&hdr(seq as u16, false), nal);
         }
-        want.extend([0, 0, 0, 1, 0x26, 0x01, 0xDD]);
-        assert_eq!(au.annexb, want);
+        d.feed(&hdr(3, true), IDR);
+        assert_eq!(
+            d.next_au().unwrap().annexb,
+            annexb(&[VPS, SPS, PPS1, PPS0, IDR])
+        );
+    }
+
+    /// An injected SPS is written after the access unit's own VPS.
+    #[test]
+    fn an_injected_h265_sps_goes_after_the_access_units_own_vps() {
+        let mut d = H265Depacketizer::new(DepayConfig {
+            initial_parameter_sets: vec![VPS.into(), SPS.into(), PPS0.into()],
+            ..DepayConfig::default()
+        });
+        d.feed(&hdr(1, false), AUD);
+        d.feed(&hdr(2, false), VPS);
+        d.feed(&hdr(3, true), IDR);
+        assert_eq!(
+            d.next_au().unwrap().annexb,
+            annexb(&[AUD, VPS, SPS, PPS0, IDR])
+        );
     }
 }

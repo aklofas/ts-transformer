@@ -6,6 +6,10 @@
 
 use std::collections::VecDeque;
 
+use tst_core::codec::VideoCodec;
+use tst_core::codec::parameter_set_cache::{
+    CacheInsert, ParameterSetCache, ParameterSetKey, ParameterSetKind, parameter_set_key,
+};
 use tst_core::mpegts::common::Pts90khz;
 
 use crate::depay::{AccessUnit, DepayConfig, DepayStats, ParameterSetInjection};
@@ -30,8 +34,8 @@ pub(crate) enum Payload {
 
 /// The payload-header rules of one RTP payload format.
 pub(crate) trait Format {
-    /// Parameter-set cache slots, in injection order.
-    const PS_SLOTS: usize;
+    /// The codec whose parameter sets the cache keeps.
+    const CODEC: VideoCodec;
     /// Bytes before an aggregation packet's first size field.
     const AGG_PREFIX_LEN: usize;
     /// Bytes before a fragmentation unit's data (payload header + FU header).
@@ -42,8 +46,8 @@ pub(crate) trait Format {
     fn nal_type(nal: &[u8]) -> u8;
     /// `true` for an IDR picture's NAL type.
     fn is_idr(nal_type: u8) -> bool;
-    /// The cache slot of a parameter-set NAL type.
-    fn ps_slot(nal_type: u8) -> Option<usize>;
+    /// `true` for an access unit delimiter's NAL type.
+    fn is_aud(nal_type: u8) -> bool;
     /// The NAL header a fragmentation unit stands for, rebuilt from its
     /// first `FU_PREFIX_LEN` bytes (callers guarantee the length).
     fn fu_nal_header(fu: &[u8]) -> Vec<u8>;
@@ -52,8 +56,17 @@ pub(crate) trait Format {
     fn fu_type(fu: &[u8]) -> u8;
 }
 
-/// Most cache slots any format uses (H.265: VPS, SPS, PPS).
-pub(crate) const MAX_PS_SLOTS: usize = 3;
+/// Parameter-set kinds, in decoding order: VPS, SPS, PPS.
+const PS_KINDS: usize = 3;
+
+/// The place of a parameter-set kind in decoding order.
+fn kind_index(kind: ParameterSetKind) -> usize {
+    match kind {
+        ParameterSetKind::Vps => 0,
+        ParameterSetKind::Sps => 1,
+        _ => 2,
+    }
+}
 
 /// Step between the last emitted PTS and the re-anchor point after an SSRC
 /// reset. Nominal one 30 fps frame at 90 kHz (3003 ticks). Chosen to be
@@ -67,18 +80,17 @@ const ANNEXB_START_CODE: [u8; 4] = [0, 0, 0, 1];
 ///
 /// A parameter set whose Annex-B-framed length (`start code + NALU`) exceeds
 /// `max_au_bytes` can never appear in a conformant emitted AU, so caching it
-/// would grow retained memory beyond the advertised cap and rebuild an
-/// over-cap injection prefix (only to drop it) on every later IDR.
+/// would only make every later injection fail the cap.
 fn ps_within_cap(nalu_len: usize, max_au_bytes: usize) -> bool {
     ANNEXB_START_CODE.len() + nalu_len <= max_au_bytes
 }
 
 pub(crate) struct Core<F: Format> {
     config: DepayConfig,
-    /// Cached parameter-set NALUs by slot (raw bytes, no start code). Updated
-    /// from in-band parameter-set NALUs; seeded from `initial_parameter_sets`
-    /// at construction. Slots beyond the format's `PS_SLOTS` stay `None`.
-    ps_cache: [Option<Vec<u8>>; MAX_PS_SLOTS],
+    /// Parameter sets of the current source by kind and id (raw NAL bytes,
+    /// no start code): the seed, then every in-band set. Holds at most
+    /// `max_au_bytes`.
+    ps_cache: ParameterSetCache,
     stats: DepayStats,
 
     // SSRC state (rule 1)
@@ -115,8 +127,16 @@ pub(crate) struct Core<F: Format> {
     gap_pending: bool,
     /// AU metadata flags (rules 7, 5)
     au_has_idr: bool,
-    /// Per-slot: the open AU already carries this parameter set in-band.
-    au_has_ps: [bool; MAX_PS_SLOTS],
+    /// Keys of the parameter sets the open AU carries in-band, each once.
+    au_ps_keys: Vec<ParameterSetKey>,
+    /// The open AU has taken a coded slice.
+    au_has_vcl: bool,
+    /// Length of `au_buf` after the access unit delimiter the open AU starts
+    /// with: where injected parameter sets begin.
+    au_aud_end: Option<usize>,
+    /// Per kind: length of `au_buf` after the open AU's own last parameter
+    /// set of that kind that came ahead of its first coded slice (0: none).
+    au_ps_end: [usize; PS_KINDS],
 
     /// Fully reassembled AUs waiting to be consumed.
     ready: VecDeque<AccessUnit>,
@@ -127,31 +147,25 @@ pub(crate) struct Core<F: Format> {
 impl<F: Format> Core<F> {
     /// Construct a new depacketizer with the given configuration.
     pub(crate) fn new(mut config: DepayConfig) -> Self {
-        const { assert!(F::PS_SLOTS <= MAX_PS_SLOTS) };
-        // Seed parameter-set cache from initial_parameter_sets. Last of each
-        // type wins. Does NOT tick parameter_set_updates (seeding ≠ an update).
-        let mut ps_cache: [Option<Vec<u8>>; MAX_PS_SLOTS] = [None, None, None];
+        // Seed the parameter-set cache from initial_parameter_sets: one set
+        // per kind and id, the last body given for an id wins. Does NOT tick
+        // parameter_set_updates (seeding ≠ an update). The cache ignores what
+        // is no parameter set and refuses what would take it over its budget.
+        let mut ps_seed = ParameterSetCache::new(F::CODEC, config.max_au_bytes);
         for nalu in &config.initial_parameter_sets {
-            if nalu.is_empty() {
-                continue;
-            }
             // Skip parameter sets too large to fit the AU cap (see ps_within_cap).
-            if !ps_within_cap(nalu.len(), config.max_au_bytes) {
-                continue;
-            }
-            // Other types are ignored defensively.
-            if let Some(slot) = F::ps_slot(F::nal_type(nalu)) {
-                ps_cache[slot] = Some(nalu.clone());
+            if ps_within_cap(nalu.len(), config.max_au_bytes) {
+                ps_seed.insert(nalu);
             }
         }
-        // The seed vectors are consumed into the caches above and never read
+        // The seed vectors were copied into the cache and are never read
         // again (nothing accesses `config.initial_parameter_sets` after
-        // construction, and there is no config accessor). Drop them so a large
-        // caller-supplied seed is not retained for the depacketizer's lifetime.
+        // construction, and there is no config accessor). Drop them so the
+        // caller's copy is not retained beside the cache.
         config.initial_parameter_sets = Vec::new();
         Self {
             config,
-            ps_cache,
+            ps_cache: ps_seed,
             stats: DepayStats::default(),
             ssrc: None,
             last_seq: None,
@@ -165,7 +179,10 @@ impl<F: Format> Core<F> {
             au_poisoned: false,
             gap_pending: false,
             au_has_idr: false,
-            au_has_ps: [false; MAX_PS_SLOTS],
+            au_ps_keys: Vec::new(),
+            au_has_vcl: false,
+            au_aud_end: None,
+            au_ps_end: [0; PS_KINDS],
             ready: VecDeque::new(),
             _format: core::marker::PhantomData,
         }
@@ -180,13 +197,8 @@ impl<F: Format> Core<F> {
         if let Some(known) = self.ssrc {
             if header.ssrc != known {
                 // Source restart: discard open AU without counting it.
-                self.au_ts = None;
-                self.au_buf.clear();
-                self.fu = None;
-                self.au_poisoned = false;
+                self.reset_au();
                 self.gap_pending = false;
-                self.au_has_idr = false;
-                self.au_has_ps = [false; MAX_PS_SLOTS];
                 // Reset seq/ts tracking.
                 self.last_seq = None;
                 self.ts_unwrap = Unwrap32::default();
@@ -361,28 +373,27 @@ impl<F: Format> Core<F> {
         }
 
         // ── BeforeIdr injection ───────────────────────────────────────────────
-        // If the AU is an IDR and BeforeIdr injection is enabled, prepend any
-        // cached parameter sets that are not already present in this AU.
+        // If the AU is an IDR and BeforeIdr injection is enabled, give it every
+        // cached parameter set it does not carry itself.
         if self.au_has_idr
             && self.config.parameter_set_injection == ParameterSetInjection::BeforeIdr
         {
-            // Framed length of each cached set that WOULD be injected (0 when the
-            // AU already carries it in-band or the cache is empty).
-            let mut inject = [0usize; MAX_PS_SLOTS];
-            for (i, len) in inject.iter_mut().enumerate().take(F::PS_SLOTS) {
-                if !self.au_has_ps[i] {
-                    *len = self.ps_cache[i]
-                        .as_ref()
-                        .map_or(0, |s| ANNEXB_START_CODE.len() + s.len());
-                }
-            }
-            let inject_len: usize = inject.iter().sum();
+            // The cached sets the AU lacks, in decoding order.
+            let au_ps_keys = &self.au_ps_keys;
+            let missing = || {
+                self.ps_cache
+                    .keys()
+                    .zip(self.ps_cache.iter())
+                    .filter(|(key, _)| !au_ps_keys.contains(key))
+            };
+            let inject_len: usize = missing()
+                .map(|(_, set)| ANNEXB_START_CODE.len() + set.len())
+                .sum();
             if inject_len > 0 {
-                // Preflight the cap BEFORE allocating/copying the prefix:
-                // injection prepends cached sets after the append-time checks, so
-                // individually-in-cap parameter sets combined with the IDR AU can
-                // still exceed the cap. Drop early — never build an over-cap
-                // prefix (fu is already None here).
+                // Preflight the cap BEFORE allocating/copying: the injected
+                // sets come on top of the append-time checks, so sets that
+                // each fit the cap can still take the IDR AU past it. Drop
+                // early — never build an over-cap AU (fu is already None here).
                 let total = inject_len.saturating_add(self.au_buf.len());
                 if total > self.config.max_au_bytes {
                     self.stats.aus_dropped_oversize += 1;
@@ -390,15 +401,26 @@ impl<F: Format> Core<F> {
                     self.reset_au();
                     return;
                 }
-                let mut prefix = Vec::with_capacity(total);
-                for (i, len) in inject.iter().enumerate().take(F::PS_SLOTS) {
-                    if *len > 0 {
-                        prefix.extend_from_slice(&ANNEXB_START_CODE);
-                        prefix.extend_from_slice(self.ps_cache[i].as_deref().unwrap());
-                    }
+                // Where each kind goes: after a leading access unit delimiter
+                // (it stays the AU's first NAL unit) and after the AU's own
+                // sets of an earlier kind, so that a decoder reads every SPS
+                // before any PPS that names it. The AU's own units keep the
+                // order they came in.
+                let at_vps = self.au_aud_end.unwrap_or(0);
+                let at_sps = at_vps.max(self.au_ps_end[kind_index(ParameterSetKind::Vps)]);
+                let at_pps = at_sps.max(self.au_ps_end[kind_index(ParameterSetKind::Sps)]);
+                let at = [at_vps, at_sps, at_pps];
+                let mut au = Vec::with_capacity(total);
+                let mut copied = 0;
+                for (key, set) in missing() {
+                    let here = at[kind_index(key.kind)];
+                    au.extend_from_slice(&self.au_buf[copied..here]);
+                    copied = here;
+                    au.extend_from_slice(&ANNEXB_START_CODE);
+                    au.extend_from_slice(set);
                 }
-                prefix.extend_from_slice(&self.au_buf);
-                self.au_buf = prefix;
+                au.extend_from_slice(&self.au_buf[copied..]);
+                self.au_buf = au;
             }
         }
 
@@ -473,17 +495,24 @@ impl<F: Format> Core<F> {
         if F::is_idr(t) {
             self.au_has_idr = true;
         }
+        // A parameter set whose id can be read is offered to the cache; one
+        // whose id cannot be read passes through in-band and is never cached.
         // The cache is updated before the cap is asked about the AU: a
         // parameter set that fits the cap alone is kept even when the AU it
         // arrives in is dropped for size.
-        if let Some(slot) = F::ps_slot(t) {
-            self.au_has_ps[slot] = true;
-            // Update the cache (only if it fits the AU cap; see ps_within_cap);
-            // tick the counter only when bytes change.
+        let ps_key = parameter_set_key(F::CODEC, bytes);
+        if let Some(key) = ps_key {
+            if !self.au_ps_keys.contains(&key) {
+                self.au_ps_keys.push(key);
+            }
+            // Only a set that fits the AU cap (see ps_within_cap); the
+            // counter ticks only when the cache changed.
             if ps_within_cap(bytes.len(), self.config.max_au_bytes)
-                && self.ps_cache[slot].as_deref() != Some(bytes)
+                && matches!(
+                    self.ps_cache.insert(bytes),
+                    CacheInsert::Added | CacheInsert::Replaced
+                )
             {
-                self.ps_cache[slot] = Some(bytes.to_vec());
                 self.stats.parameter_set_updates += 1;
             }
         }
@@ -493,8 +522,17 @@ impl<F: Format> Core<F> {
             self.drop_oversize();
             return;
         }
+        let first = self.au_buf.is_empty();
         self.au_buf.extend_from_slice(&ANNEXB_START_CODE);
         self.au_buf.extend_from_slice(bytes);
+        // Remember where injected parameter sets may go (see complete_au).
+        if tst_core::codec::nal::is_vcl(F::CODEC, t) {
+            self.au_has_vcl = true;
+        } else if first && F::is_aud(t) {
+            self.au_aud_end = Some(self.au_buf.len());
+        } else if let (false, Some(key)) = (self.au_has_vcl, ps_key) {
+            self.au_ps_end[kind_index(key.kind)] = self.au_buf.len();
+        }
     }
 
     /// Unpack and reassemble a fragmentation unit.
@@ -676,7 +714,10 @@ impl<F: Format> Core<F> {
         self.fu = None;
         self.au_poisoned = false;
         self.au_has_idr = false;
-        self.au_has_ps = [false; MAX_PS_SLOTS];
+        self.au_ps_keys.clear();
+        self.au_has_vcl = false;
+        self.au_aud_end = None;
+        self.au_ps_end = [0; PS_KINDS];
         // gap_pending is NOT reset here — it must persist to poison the next
         // AU; consumed in the au_ts.is_none() new-AU block in feed().
     }
