@@ -171,13 +171,16 @@ fn a_bind_url_with_userinfo_is_refused() {
 }
 
 /// Bind URLs that carry a path: one segment, several, a doubled slash, and
-/// a `#` (the URL type has no fragment, so it stays in the path).
+/// a fragment (which the parse keeps out of the path: it is refused with
+/// one), behind a bare `/`, behind an empty query and holding a `?`.
 const PATH_BIND_URLS: &[&str] = &[
     "rtsp://127.0.0.1:0/live",
     "rtsps://127.0.0.1:0/live",
     "rtsp://127.0.0.1:0/a/b",
     "rtsp://127.0.0.1:0//",
     "rtsp://127.0.0.1:0/#frag",
+    "rtsp://127.0.0.1:0?#frag",
+    "rtsp://127.0.0.1:0/#frag?transport=tcp",
     "rtsp://[::1]:0/live",
 ];
 
@@ -263,8 +266,9 @@ fn a_bind_url_without_a_path_or_with_a_bare_slash_builds() {
 }
 
 /// What the URL parse refuses stays a parse error from `new`, before any
-/// builder exists: a key no RTSP URL knows, a known key with a bad value,
-/// and a `#` straight after the port.
+/// builder exists: a key that is not a client's (a client URL would pass it
+/// to its server), a client's key with a bad value, and a `#` straight
+/// after the port.
 #[test]
 fn a_bind_url_the_parse_refuses_is_a_url_parse_error() {
     use tst_rtp::RtpUrlError;
@@ -282,6 +286,31 @@ fn a_bind_url_the_parse_refuses_is_a_url_parse_error() {
         RtspServerBuilder::new("rtsp://127.0.0.1:0#frag").err(),
         Some(RtspServerError::UrlParse(RtpUrlError::Syntax(_)))
     ));
+}
+
+/// A bind URL has no server to pass a key to: `new` names the first key
+/// that is not a client's, as a parse error, wherever the client's keys sit.
+#[test]
+fn a_bind_url_with_a_server_query_names_its_first_key() {
+    use tst_rtp::RtpUrlError;
+    for (url, first) in [
+        ("rtsp://127.0.0.1:0?foo=1&bar=2", "foo"),
+        ("rtsp://127.0.0.1:0?transport=tcp&bar=2&foo=1", "bar"),
+        ("rtsp://127.0.0.1:0/?foo", "foo"),
+    ] {
+        match RtspServerBuilder::new(url).err() {
+            Some(RtspServerError::UrlParse(RtpUrlError::UnknownQueryKey { key })) => {
+                assert_eq!(key, first, "{url}");
+            }
+            other => panic!("{url}: {other:?}"),
+        }
+        // The other doors skip that check and refuse the query at build.
+        let parsed = tst_rtp::RtspUrl::parse(url).expect("parse");
+        assert!(
+            is_invalid_server_config(RtspServer::bind_with(parsed)),
+            "bind_with({url})"
+        );
+    }
 }
 
 /// User info is refused first, so a URL that also carries a path and a query

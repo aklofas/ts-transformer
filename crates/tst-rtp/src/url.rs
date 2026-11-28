@@ -32,6 +32,15 @@
 //! | `tcp_keepalive` | `SO_KEEPALIVE` idle seconds for the control TCP socket | absent → OS keepalive off |
 //! | `recv_timeout` | positive integer milliseconds | absent — no deadline |
 //!
+//! These four keys are the client's: they are applied and never sent. Every
+//! other key of an `rtsp[s]://` URL is the server's (a camera's
+//! `?channel=1&subtype=0`): it travels in every request URI and in the
+//! Digest `uri=`, byte for byte and never decoded
+//! ([`RtspUrl::resource_query`]). So a misspelt client key is sent, not
+//! refused. A raw `@` behind the `?` is refused, because it cannot be told
+//! from a password that holds a `?`: write it as `%40`. A fragment (`#...`)
+//! is not sent.
+//!
 //! `ttl` is wire-format-shared between IPv4 (`IP_MULTICAST_TTL`) and
 //! IPv6 (`IPV6_MULTICAST_HOPS`). The transport applies the right
 //! setsockopt based on the destination address family.
@@ -170,23 +179,33 @@ pub enum RtpUrlError {
     /// (e.g., `?transport=quic` on an `rtsp://` URL, `?ttl=0` on an
     /// `rtp://` URL). `value` is the text as written; when the key has a
     /// range or syntax rule it is followed by the reason in parentheses.
+    ///
+    /// Also the refusal of an `rtsp[s]://` URL with an `@` behind its `?`
+    /// ([`RtspUrl::parse`]): `key` is then `<redacted>` and `value` is
+    /// `<redacted>` followed by the reason.
     #[error("bad value for query parameter {key}: {value}")]
     BadQuery { key: String, value: String },
     /// Query parameter key is not recognized. (The full set is documented
-    /// in the module rustdoc tables.) Unknown keys are rejected hard so
-    /// typos don't silently get ignored.
+    /// in the module rustdoc tables.) An `rtp://` URL rejects an unknown
+    /// key hard so typos don't silently get ignored, and so does an
+    /// `rtsp[s]://` URL checked for a server bind
+    /// ([`RtspUrl::validate_for_server_bind`]); an `rtsp[s]://` URL a
+    /// client parses sends such a key to the server instead.
     #[error("unknown query parameter: {key}")]
     UnknownQueryKey { key: String },
 }
 
 type Applied = Result<(), RtpUrlError>;
 
+/// What stands in an error for text taken from a URL whose query may hold
+/// the tail of a password.
+const WITHHELD: &str = "<redacted>";
+
 impl RtpUrlError {
     /// This error with the key and value text taken from the URL replaced
     /// by `<redacted>`, for a URL whose query may hold the tail of a
     /// password ([`query_may_hold_userinfo`]). The variant is unchanged.
     fn withhold_text(self) -> Self {
-        const WITHHELD: &str = "<redacted>";
         match self {
             Self::Syntax(e) => Self::Syntax(e.withhold_text()),
             Self::BadQuery { .. } => Self::BadQuery {
@@ -492,10 +511,12 @@ pub enum RtspScheme {
 
 /// Wire-format version of outgoing RTSP request lines.
 ///
-/// Most deployed IP cameras only understand `RTSP/1.0` (RFC 2326);
-/// `RTSP/2.0` (RFC 7826) is wire-identical for the OPTIONS / DESCRIBE
-/// / SETUP / PLAY / TEARDOWN subset we use (see RFC 7826 §1.3
-/// "Backward Compatibility"). Default is `V1_0` for maximum interop.
+/// Most deployed IP cameras only understand `RTSP/1.0` (RFC 2326), the
+/// default. The client writes the chosen version on its request lines and
+/// parses the replies of either; it sends the same headers for both.
+/// `RTSP/2.0` "is not backwards compatible other than in the basic version
+/// negotiation mechanism" (RFC 7826 §1), and a 2.0 server may rely on
+/// headers this client neither sends nor reads.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 #[non_exhaustive]
 pub enum RtspVersion {
@@ -543,11 +564,17 @@ pub enum RtspTransportPref {
 #[derive(Debug, Clone)]
 pub struct RtspUrl {
     scheme: RtspScheme,
-    /// The parsed text carried a query (a `?`, even with nothing after it).
-    /// Its keys are applied to the fields below and not kept; a server
-    /// reads none of them and refuses a bind URL that has one.
+    /// The parsed text carried a query (a `?` outside a fragment, even with
+    /// nothing after it). A server refuses a bind URL that has one.
     #[cfg(feature = "rtsp-server")]
     has_query: bool,
+    /// The parsed text carried a fragment, which is in no field. A server
+    /// refuses a bind URL that has one.
+    #[cfg(feature = "rtsp-server")]
+    has_fragment: bool,
+    /// The query without the client's own keys: see
+    /// [`Self::resource_query`].
+    resource_query: Option<String>,
     /// Host as written in the URL (literal IP or domain). Parsed lazily
     /// by the RTSP client at connect time.
     pub host: String,
@@ -555,8 +582,8 @@ pub struct RtspUrl {
     /// for `rtsps://` when the URL omits the port.
     pub port: u16,
     /// Path component including the leading `/` (empty string when the
-    /// URL has no path). Used verbatim on the RTSP request line and for
-    /// Digest `uri=`.
+    /// URL has no path), without the query and without a fragment. Used
+    /// verbatim on the RTSP request line and for Digest `uri=`.
     pub path: String,
     /// `user` from `user[:password]@host`, if present.
     pub username: Option<String>,
@@ -581,10 +608,72 @@ pub struct RtspUrl {
     pub recv_timeout: Option<Duration>,
 }
 
+/// An `rtsp[s]://` URL's text, divided before anything is decoded.
+struct SplitUrl<'a> {
+    /// Scheme, authority and path: what `parse_url` reads.
+    head: &'a str,
+    /// The text behind the first `?` up to a fragment; `None` without a
+    /// `?` outside a fragment.
+    raw_query: Option<&'a str>,
+    has_fragment: bool,
+}
+
+/// Divides `s` at its query and its fragment. The query starts at the first
+/// `?` after `://`, where `parse_url` starts it. A fragment starts at the
+/// first `#` in the path, which ends the path and takes a `?` behind it
+/// along, or else at the first `#` in the query. A `#` before the path
+/// stays where it is: the authority may hold a password with a raw `#`.
+fn split_query_and_fragment(s: &str) -> SplitUrl<'_> {
+    let after = s.find("://").map_or(0, |i| i + 3);
+    let (head, raw_query) = match s[after..].find('?') {
+        Some(q) => (&s[..after + q], Some(&s[after + q + 1..])),
+        None => (s, None),
+    };
+    let in_path = head[after..]
+        .find('/')
+        .and_then(|slash| head[after + slash..].find('#').map(|h| after + slash + h));
+    if let Some(hash) = in_path {
+        return SplitUrl {
+            head: &head[..hash],
+            raw_query: None,
+            has_fragment: true,
+        };
+    }
+    match raw_query.and_then(|q| q.split_once('#')) {
+        Some((query, _)) => SplitUrl {
+            head,
+            raw_query: Some(query),
+            has_fragment: true,
+        },
+        None => SplitUrl {
+            head,
+            raw_query,
+            has_fragment: false,
+        },
+    }
+}
+
+/// A percent-decoding error of the value of the client's key `key`, saying
+/// so as `parse_url` does for a query it parses; `named` is unset for a URL
+/// whose errors name no key.
+fn in_value_of(e: CoreUrlError, key: &str, named: bool) -> RtpUrlError {
+    RtpUrlError::Syntax(match e {
+        CoreUrlError::BadPercentEncoding { mut detail } => {
+            if named {
+                detail.push_str(&format!(" in the value of query key '{key}'"));
+            } else {
+                detail.push_str(" in the value of a query key");
+            }
+            CoreUrlError::BadPercentEncoding { detail }
+        }
+        other => other,
+    })
+}
+
 impl RtspUrl {
     /// Parse an `rtsp://` or `rtsps://` URL into the structured form.
     ///
-    /// Accepted query parameters:
+    /// The client's query parameters:
     /// - `transport=tcp|udp` — see [`RtspTransportPref`]; absent ==
     ///   `PreferUdp` on `rtsp://`, `ForceTcp` on `rtsps://`.
     /// - `rtsp_version=1.0|2.0` — see [`RtspVersion`]; absent == `V1_0`.
@@ -594,23 +683,60 @@ impl RtspUrl {
     /// - `recv_timeout=N` — configured receive deadline in milliseconds
     ///   (must be nonzero); absent == no deadline.
     ///
-    /// Unknown query keys cause [`RtpUrlError::UnknownQueryKey`]; recognized
-    /// keys with invalid values cause [`RtpUrlError::BadQuery`]; non-rtsp
-    /// schemes cause [`RtpUrlError::BadScheme`].
+    /// A key is one of these under any percent-encoding of its name, and
+    /// its value is percent-decoded. Every other `&`-separated part of the
+    /// query, an empty one included, is the server's and is kept as
+    /// written ([`Self::resource_query`]): the query is "from the
+    /// requester's perspective, an opaque string" (RFC 7826 §4.2). The
+    /// query starts at the first `?` after `://`.
+    ///
+    /// A fragment is dropped, as RFC 7826 §4.2 asks of the requester: it
+    /// starts at the first `#` in the path or the query. A `#` before the
+    /// path is not one (a password may hold a raw `#`).
     ///
     /// # Errors
     ///
-    /// Returns [`RtpUrlError`] when structural URL parsing fails, when the
-    /// scheme is not `rtsp` / `rtsps`, when a query value is invalid, or
-    /// when an unknown query key is present. When an `@` follows the `?`
-    /// (a password holding a raw `?` puts its tail in the query), the
-    /// error's key and value text is `<redacted>`.
+    /// Returns [`RtpUrlError`] when structural URL parsing fails
+    /// ([`RtpUrlError::Syntax`]), when the scheme is not `rtsp` / `rtsps`
+    /// ([`RtpUrlError::BadScheme`]), or when one of the client's keys has
+    /// an invalid value ([`RtpUrlError::BadQuery`]).
+    ///
+    /// An `@` anywhere behind the first `?` is refused with
+    /// [`RtpUrlError::BadQuery`], whose key and value text is `<redacted>`:
+    /// a password holding a raw `?` puts its tail there, where it would be
+    /// dialled as a port and sent as the server's query. Write an `@` in a
+    /// query as `%40`, and a `?` in a password as `%3F`.
     pub fn parse(s: &str) -> Result<Self, RtpUrlError> {
-        Self::parse_unredacted(s).map_err(|e| e.withheld_for(s))
+        let parsed = Self::parse_unredacted(s);
+        if !query_may_hold_userinfo(s) {
+            if let Ok(url) = &parsed {
+                url.log_server_keys();
+            }
+            return parsed;
+        }
+        match parsed.map_err(RtpUrlError::withhold_text) {
+            // The text of this refusal is fixed: it must not depend on what
+            // the query holds, which may be a password's tail.
+            Ok(_) | Err(RtpUrlError::BadQuery { .. }) => Err(RtpUrlError::BadQuery {
+                key: WITHHELD.into(),
+                value: format!(
+                    "{WITHHELD} (an '@' behind the '?' of an rtsp URL cannot be told from a \
+                     password that holds a '?': write '@' as %40 in a query and '?' as %3F in \
+                     a password)"
+                ),
+            }),
+            Err(other) => Err(other),
+        }
     }
 
     fn parse_unredacted(s: &str) -> Result<Self, RtpUrlError> {
-        let parsed = parse_url(s).map_err(RtpUrlError::Syntax)?;
+        let SplitUrl {
+            head,
+            raw_query,
+            has_fragment,
+        } = split_query_and_fragment(s);
+        // `parse_url` sees no query, so no byte of the server's is decoded.
+        let parsed = parse_url(head).map_err(RtpUrlError::Syntax)?;
         let scheme = match parsed.scheme {
             "rtsp" => RtspScheme::Rtsp,
             "rtsps" => RtspScheme::Rtsps,
@@ -628,10 +754,11 @@ impl RtspUrl {
 
         let mut url = RtspUrl {
             scheme,
-            // The scheme holds no `?`, so one anywhere is where the parser
-            // split the query off.
             #[cfg(feature = "rtsp-server")]
-            has_query: s.contains('?'),
+            has_query: raw_query.is_some(),
+            #[cfg(feature = "rtsp-server")]
+            has_fragment,
+            resource_query: None,
             host: parsed.host.to_string(),
             port,
             path: parsed.path.to_string(),
@@ -647,7 +774,33 @@ impl RtspUrl {
             tcp_keepalive: None,
             recv_timeout: None,
         };
-        apply_pairs(URL_KEYS_RTSP, &mut url, &parsed.query)?;
+        #[cfg(not(feature = "rtsp-server"))]
+        let _ = has_fragment;
+        if let Some(query) = raw_query {
+            let mut kept: Vec<&str> = Vec::new();
+            for segment in query.split('&') {
+                let (key, value) = segment.split_once('=').unwrap_or((segment, ""));
+                // A name that does not percent-decode is no key of this
+                // client's, so the segment is the server's.
+                let row = percent_decode(key)
+                    .ok()
+                    .and_then(|key| lookup(URL_KEYS_RTSP, &key));
+                match row {
+                    Some(row) => {
+                        let value = percent_decode(value).map_err(|e| {
+                            in_value_of(e, row.canonical, !query_may_hold_userinfo(s))
+                        })?;
+                        (row.apply)(&mut url, row.canonical, &value)?;
+                    }
+                    None => kept.push(segment),
+                }
+            }
+            // The server's segments with their separators: joining them is
+            // the query with each of the client's segments and one `&`
+            // beside it taken out.
+            let kept = kept.join("&");
+            url.resource_query = (!kept.is_empty()).then_some(kept);
+        }
 
         // Userinfo is percent-decoded: `parse_url` hands it
         // over verbatim; the encoded form is the only way to put
@@ -673,15 +826,52 @@ impl RtspUrl {
         self.scheme
     }
 
+    /// The query the URL carries for the server: its text behind the `?`
+    /// without the client's own keys (the table in the [module
+    /// docs](self)) and without a fragment, otherwise exactly as written
+    /// (nothing is decoded or re-encoded, an empty `&`-separated part
+    /// stays). `None` when nothing is left. It is sent in every request
+    /// URI and is part of [`Self::render_no_credentials`].
+    ///
+    /// It never holds text of the URL's password (see [`Self::parse`]), but
+    /// it may hold a secret of the server's, such as a token: pass a URL
+    /// through [`tst_core::url::redact_url`] before it is logged.
+    #[must_use]
+    pub fn resource_query(&self) -> Option<&str> {
+        self.resource_query.as_deref()
+    }
+
     /// Whether the parsed text carried a query, an empty one included.
     #[cfg(feature = "rtsp-server")]
     pub(crate) fn has_query(&self) -> bool {
         self.has_query
     }
 
+    /// Whether the parsed text carried a fragment.
+    #[cfg(feature = "rtsp-server")]
+    pub(crate) fn has_fragment(&self) -> bool {
+        self.has_fragment
+    }
+
+    /// One `debug` line per key the URL passes to the server, so that a
+    /// misspelt client key can be found. A key's name only, never a value,
+    /// and nothing of a part without `=` (a bare token).
+    fn log_server_keys(&self) {
+        let Some(query) = &self.resource_query else {
+            return;
+        };
+        for segment in query.split('&') {
+            if let Some((key, _)) = segment.split_once('=') {
+                let key = percent_decode(key).unwrap_or(std::borrow::Cow::Borrowed(key));
+                tracing::debug!(key = %key, "rtsp URL key passed to the server");
+            }
+        }
+    }
+
     /// Render the URL string suitable for the Digest `uri=` parameter
-    /// and the RTSP request line. Includes scheme, host, port, and path;
-    /// does NOT include user credentials.
+    /// and the RTSP request line. Includes scheme, host, port, path and
+    /// the [resource query](Self::resource_query); does NOT include user
+    /// credentials, the client's own query keys or a fragment.
     ///
     /// IPv6 hosts are stored bracket-stripped (e.g., `::1`); this method
     /// re-brackets them per RFC 3986 §3.2.2 so the rendered URI is valid
@@ -698,18 +888,34 @@ impl RtspUrl {
         } else {
             self.host.clone()
         };
-        format!("{}://{}:{}{}", scheme, host_str, self.port, self.path)
+        let mut out = format!("{}://{}:{}{}", scheme, host_str, self.port, self.path);
+        if let Some(query) = &self.resource_query {
+            out.push('?');
+            out.push_str(query);
+        }
+        out
     }
 
     /// Validate the URL is appropriate for `RtspServer::bind(url)`.
-    /// Rules: host must parse as an IP literal (DNS not resolved
+    /// Rules: no key but a client's in the query (a server has no one to
+    /// pass it to); host must parse as an IP literal (DNS not resolved
     /// server-side); port is permitted to be 0 (kernel-pick).
     ///
     /// # Errors
     ///
-    /// Returns [`RtpUrlError::BadHost`] when the URL's host is not an IP
+    /// Returns [`RtpUrlError::UnknownQueryKey`] naming the first key of the
+    /// [resource query](Self::resource_query) when there is one, else
+    /// [`RtpUrlError::BadHost`] when the URL's host is not an IP
     /// literal (e.g., a DNS name like `example.com`).
     pub fn validate_for_server_bind(&self) -> Result<(), RtpUrlError> {
+        if let Some(query) = &self.resource_query {
+            let first = query.split('&').next().unwrap_or_default();
+            let key = first.split_once('=').map_or(first, |(key, _)| key);
+            let key = percent_decode(key).unwrap_or(std::borrow::Cow::Borrowed(key));
+            return Err(RtpUrlError::UnknownQueryKey {
+                key: key.into_owned(),
+            });
+        }
         if self.host.parse::<std::net::IpAddr>().is_err() {
             return Err(RtpUrlError::BadHost {
                 detail: format!("server bind requires an IP literal; got '{}'", self.host),
@@ -750,7 +956,8 @@ fn set_rtsp_recv_timeout(c: &mut RtspUrl, _key: &str, v: &str) -> Applied {
 
 /// The query keys an `rtsp://` or `rtsps://` URL applies to an
 /// [`RtspUrl`]; the parser and the generated key documentation both read
-/// this table. Unknown keys are rejected.
+/// this table. Every other key is the server's and is sent to it
+/// ([`RtspUrl::resource_query`]).
 #[doc(hidden)]
 pub const URL_KEYS_RTSP: &[QueryKey<RtspUrl, RtpUrlError>] = &[
     QueryKey::new(
@@ -933,8 +1140,9 @@ mod tests {
             }
         }
         // Without an `@` after the query the key is still named.
-        let e = RtspUrl::parse("rtsp://cam/live?transprt=tcp").unwrap_err();
-        assert!(e.to_string().contains("transprt"), "{e}");
+        let e = RtspUrl::parse("rtsp://cam/live?transport=quic").unwrap_err();
+        assert!(e.to_string().contains("transport"), "{e}");
+        assert!(e.to_string().contains("quic"), "{e}");
     }
 
     #[test]
@@ -1254,9 +1462,215 @@ mod rtsp_tests {
     }
 
     #[test]
-    fn rtsp_url_unknown_query_key_rejected() {
-        let e = RtspUrl::parse("rtsp://cam.lan/h264?bogus=1").unwrap_err();
-        assert!(matches!(e, RtpUrlError::UnknownQueryKey { .. }));
+    fn an_unknown_rtsp_key_is_the_servers() {
+        let u = RtspUrl::parse("rtsp://cam.lan/h264?bogus=1").unwrap();
+        assert_eq!(u.resource_query(), Some("bogus=1"));
+        assert_eq!(u.path, "/h264");
+    }
+
+    /// RFC 7826 §4.2: "The query is, from the requester's perspective, an
+    /// opaque string and needs to be handled as such."
+    #[test]
+    fn an_rtsp_url_keeps_its_resource_query() {
+        let u = RtspUrl::parse("rtsp://cam.lan/cam/realmonitor?channel=1&subtype=0").unwrap();
+        assert_eq!(u.path, "/cam/realmonitor");
+        assert_eq!(u.resource_query(), Some("channel=1&subtype=0"));
+        assert_eq!(
+            u.render_no_credentials(),
+            "rtsp://cam.lan:554/cam/realmonitor?channel=1&subtype=0"
+        );
+    }
+
+    /// What `url` keeps for the server, and its transport preference.
+    fn kept(url: &str) -> (Option<String>, RtspTransportPref) {
+        let u = RtspUrl::parse(url).unwrap_or_else(|e| panic!("{url}: {e:?}"));
+        let rendered = u.render_no_credentials();
+        match u.resource_query() {
+            Some(q) => assert_eq!(rendered, format!("rtsp://h:554/live?{q}"), "{url}"),
+            None => assert_eq!(rendered, "rtsp://h:554/live", "{url}"),
+        }
+        (
+            u.resource_query().map(str::to_string),
+            u.transport_preference,
+        )
+    }
+
+    #[test]
+    fn the_clients_keys_leave_the_query_and_the_rest_stays_byte_for_byte() {
+        use RtspTransportPref::{ForceTcp, ForceUdp, PreferUdp};
+        for (query, want, pref) in [
+            (
+                "videocodec=h264&transport=tcp&resolution=640x480",
+                Some("videocodec=h264&resolution=640x480"),
+                ForceTcp,
+            ),
+            ("transport=tcp&channel=1", Some("channel=1"), ForceTcp),
+            ("channel=1&transport=tcp", Some("channel=1"), ForceTcp),
+            // An empty segment is the server's, like any other.
+            ("a=1&&b=2", Some("a=1&&b=2"), PreferUdp),
+            ("a=1&transport=tcp&&b=2", Some("a=1&&b=2"), ForceTcp),
+            ("&", Some("&"), PreferUdp),
+            ("&transport=tcp", None, ForceTcp),
+            ("transport=tcp&", None, ForceTcp),
+            // No server value is decoded, so none can fail to decode.
+            ("name=a%20b&flag", Some("name=a%20b&flag"), PreferUdp),
+            ("name=100%", Some("name=100%"), PreferUdp),
+            ("a=%zz", Some("a=%zz"), PreferUdp),
+            // A key that does not percent-decode is no key of this client.
+            ("100%", Some("100%"), PreferUdp),
+            ("%zz=1", Some("%zz=1"), PreferUdp),
+            ("token=abc/def", Some("token=abc/def"), PreferUdp),
+            ("a=1?b=2", Some("a=1?b=2"), PreferUdp),
+            ("transport=tcp", None, ForceTcp),
+            ("", None, PreferUdp),
+            // The later of two client keys wins and neither is kept.
+            ("transport=tcp&transport=udp", None, ForceUdp),
+            // A client key is found under any spelling of its name.
+            ("tran%73port=tcp", None, ForceTcp),
+            ("transport=tc%70", None, ForceTcp),
+        ] {
+            let url = format!("rtsp://h/live?{query}");
+            assert_eq!(kept(&url), (want.map(str::to_string), pref), "{url}");
+        }
+    }
+
+    /// The cost of an opaque query: a key the client does not know is not
+    /// refused, so a typo of one of its own keys is sent instead of applied.
+    #[test]
+    fn a_misspelt_or_mis_cased_client_key_goes_to_the_server() {
+        for query in ["transprot=tcp", "Transport=tcp"] {
+            let url = format!("rtsp://h/live?{query}");
+            assert_eq!(
+                kept(&url),
+                (Some(query.to_string()), RtspTransportPref::PreferUdp),
+                "{url}"
+            );
+        }
+    }
+
+    #[test]
+    fn a_client_key_with_a_bad_value_is_refused_beside_server_keys() {
+        let e = RtspUrl::parse("rtsp://h/live?channel=1&recv_timeout=0").unwrap_err();
+        assert!(
+            matches!(e, RtpUrlError::BadQuery { ref key, .. } if key == "recv_timeout"),
+            "{e:?}"
+        );
+        let e = RtspUrl::parse("rtsp://h/live?channel=1&transport=%zz").unwrap_err();
+        assert!(matches!(e, RtpUrlError::Syntax(_)), "{e:?}");
+        assert!(e.to_string().contains("'transport'"), "{e}");
+    }
+
+    /// RFC 7826 §4.2: "the fragment is to be stripped from the IRI by the
+    /// requester and not included in the Request-URI".
+    #[test]
+    fn a_fragment_is_never_part_of_the_request_uri() {
+        use RtspTransportPref::PreferUdp;
+        let u = RtspUrl::parse("rtsp://h/live#frag").unwrap();
+        assert_eq!(u.path, "/live");
+        assert_eq!(u.render_no_credentials(), "rtsp://h:554/live");
+        assert_eq!(
+            kept("rtsp://h/live?channel=1#frag"),
+            (Some("channel=1".to_string()), PreferUdp)
+        );
+        // A `?` behind a `#` in the path is part of the fragment.
+        assert_eq!(kept("rtsp://h/live#frag?x=1"), (None, PreferUdp));
+        // So a client key written behind a fragment is not applied.
+        assert_eq!(kept("rtsp://h/live#frag?transport=tcp"), (None, PreferUdp));
+        let u = RtspUrl::parse("rtsp://h/live#x?rtsp_version=2.0").unwrap();
+        assert_eq!(u.rtsp_version, RtspVersion::V1_0);
+        assert_eq!(
+            kept("rtsp://h/live?a=1#x&transport=tcp"),
+            (Some("a=1".to_string()), PreferUdp)
+        );
+        // A `#` before the path is not a fragment: a password may hold one.
+        use secrecy::ExposeSecret;
+        let u = RtspUrl::parse("rtsp://user:pa#ss@cam/live").unwrap();
+        assert_eq!(u.host, "cam");
+        assert_eq!(u.path, "/live");
+        assert_eq!(
+            u.password.as_ref().map(|p| p.expose_secret().to_string()),
+            Some("pa#ss".to_string())
+        );
+        let e = RtspUrl::parse("rtsp://h:0#frag").unwrap_err();
+        assert!(matches!(e, RtpUrlError::Syntax(_)), "{e:?}");
+    }
+
+    /// A raw `?` in a password puts the password's tail behind the query's
+    /// `?`, where it would be dialled as a port and sent as the server's
+    /// query. An `@` behind the first `?` is the mark of it, wherever it
+    /// sits and whatever the rest of the query holds.
+    #[test]
+    fn a_password_tail_in_the_query_is_refused_and_named_nowhere() {
+        for url in [
+            "rtsp://user:12345?tail@cam.example/live",
+            "rtsp://h/live?mail=a@b.example",
+            // Nothing would be kept: the tail hides in a fragment.
+            "rtsp://user:12345?#c@cam.example/live",
+            "rtsp://user:12345?transport=tcp#c@cam.example/live",
+            "rtsp://h/live?transport=tcp#a@b",
+            "rtsp://user:12345?@cam.example/live",
+            "rtsp://user:12345?transport=tcp@cam.example/live",
+            "rtsp://user:12345?transport=tcp&tail@cam.example/live",
+            "rtsp://user:pw@h/live?x=1#mail@b",
+        ] {
+            let e = RtspUrl::parse(url).expect_err(url);
+            assert!(matches!(e, RtpUrlError::BadQuery { .. }), "{url}: {e:?}");
+            for text in [e.to_string(), format!("{e:?}")] {
+                assert!(text.contains("%40"), "{url}: {text}");
+                for secret in ["12345", "tail", "mail", "example", "tcp"] {
+                    assert!(!text.contains(secret), "{url}: {text}");
+                }
+            }
+        }
+        let u = RtspUrl::parse("rtsp://h/live?mail=a%40b.example").unwrap();
+        assert_eq!(u.resource_query(), Some("mail=a%40b.example"));
+    }
+
+    #[test]
+    fn a_resource_query_sits_beside_credentials_a_port_and_path_parameters() {
+        let u = RtspUrl::parse("rtsp://user:pa%40ss@cam.example/live?channel=1").unwrap();
+        assert_eq!(
+            u.render_no_credentials(),
+            "rtsp://cam.example:554/live?channel=1"
+        );
+        let u = RtspUrl::parse("rtsp://[::1]:8554/live?channel=1").unwrap();
+        assert_eq!(
+            u.render_no_credentials(),
+            "rtsp://[::1]:8554/live?channel=1"
+        );
+        let u = RtspUrl::parse("rtsps://cam.example/live?channel=1").unwrap();
+        assert_eq!(u.transport_preference, RtspTransportPref::ForceTcp);
+        assert_eq!(u.port, 322);
+        assert_eq!(u.resource_query(), Some("channel=1"));
+        // RFC 7826 §20.2.1: `hier-part = "//" authority path-abempty`.
+        let u = RtspUrl::parse("rtsp://cam.example?channel=1").unwrap();
+        assert_eq!(u.path, "");
+        assert_eq!(
+            u.render_no_credentials(),
+            "rtsp://cam.example:554?channel=1"
+        );
+        let u = RtspUrl::parse("rtsp://cam.example/live;jsessionid=1?channel=1").unwrap();
+        assert_eq!(u.path, "/live;jsessionid=1");
+    }
+
+    #[test]
+    fn a_bind_url_with_a_server_query_names_its_first_key() {
+        for (url, key) in [
+            ("rtsp://127.0.0.1:0?foo=1&bar=2", "foo"),
+            ("rtsp://127.0.0.1:0?%66oo=1", "foo"),
+            ("rtsp://127.0.0.1:0?transport=tcp&bar", "bar"),
+            ("rtsp://example.com:8554?foo=1", "foo"),
+        ] {
+            let e = RtspUrl::parse(url)
+                .unwrap()
+                .validate_for_server_bind()
+                .unwrap_err();
+            assert_eq!(e, RtpUrlError::UnknownQueryKey { key: key.into() }, "{url}");
+        }
+        RtspUrl::parse("rtsp://127.0.0.1:0?transport=tcp")
+            .unwrap()
+            .validate_for_server_bind()
+            .unwrap();
     }
 
     #[test]

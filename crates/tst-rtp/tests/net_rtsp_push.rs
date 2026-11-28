@@ -28,6 +28,8 @@ mod mp2t;
 mod publisher_change;
 #[path = "rtsp_push/refusals.rs"]
 mod refusals;
+#[path = "rtsp_push/resource_query.rs"]
+mod resource_query;
 #[path = "rtsp_push/shells.rs"]
 mod shells;
 #[cfg(feature = "rtsp-server-tls")]

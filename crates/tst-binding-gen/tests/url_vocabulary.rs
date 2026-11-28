@@ -1859,6 +1859,7 @@ const RTSP_PARSE: &[Row] = &[
             ("host", "192.0.2.10"),
             ("port", "554"),
             ("path", "/live"),
+            ("resource_query", "none"),
             ("username", "none"),
             ("password", "none"),
             ("transport", "PreferUdp"),
@@ -1949,13 +1950,31 @@ const RTSP_PARSE: &[Row] = &[
         "rtsp://192.0.2.10/live?recv_timeout=100&recv_timeout=200",
         A(&[("recv_timeout", "200")]),
     ),
+    // A key that is not the client's is the server's: kept as written.
     (
         "rtsp://192.0.2.10/live?ttl=5",
-        R("unknown query parameter: ttl"),
+        A(&[("path", "/live"), ("resource_query", "ttl=5")]),
     ),
     (
         "rtsp://192.0.2.10/live?bogus=1",
-        R("unknown query parameter: bogus"),
+        A(&[("resource_query", "bogus=1")]),
+    ),
+    (
+        "rtsp://192.0.2.10/live?channel=1&transport=tcp&name=a%20b",
+        A(&[
+            ("resource_query", "channel=1&name=a%20b"),
+            ("transport", "ForceTcp"),
+        ]),
+    ),
+    (
+        "rtsp://192.0.2.10/live?transport=tcp#frag",
+        A(&[("path", "/live"), ("resource_query", "none")]),
+    ),
+    (
+        "rtsp://192.0.2.10/live?mail=a@b",
+        R(
+            "bad value for query parameter <redacted>: <redacted> (an '@' behind the '?' of an rtsp URL cannot be told from a password that holds a '?': write '@' as %40 in a query and '?' as %3F in a password)",
+        ),
     ),
     ("rtp://192.0.2.10:554/live", R("unsupported scheme: rtp")),
     ("http://192.0.2.10/live", R("unsupported scheme: http")),
@@ -1969,6 +1988,7 @@ fn effective_rtsp(url: &str) -> Effective {
         ("host", u.host.clone()),
         ("port", u.port.to_string()),
         ("path", u.path.clone()),
+        ("resource_query", show(&u.resource_query())),
         ("username", show(&u.username)),
         (
             "password",

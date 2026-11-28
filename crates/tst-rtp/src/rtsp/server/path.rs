@@ -128,10 +128,27 @@ fn trim_trailing_slashes(path: &str) -> &str {
 /// prefix) and the publisher SETUP path's exact-match-against-announced-
 /// `a=control` resolution, which needs the raw text regardless of
 /// whether it looks like `trackID=`/`streamid=`/`stream=`.
+///
+/// A client whose URL carries a query joins a media's control behind it
+/// (`/mount?key=abc/streamid=0`: FFmpeg, and this library's client): the
+/// text behind the query's last `/` is then that segment. A query without
+/// a `/` has none, and the path's last segment is returned.
 pub(crate) fn last_path_segment(uri: &str) -> Option<&str> {
-    let path = uri.split('?').next().unwrap_or(uri);
-    let last = path.rsplit('/').next()?;
+    let last = match control_behind_query(uri) {
+        Some(control) => control,
+        None => {
+            let path = uri.split('?').next().unwrap_or(uri);
+            path.rsplit('/').next()?
+        }
+    };
     (!last.is_empty()).then_some(last)
+}
+
+/// The text behind the last `/` of `uri`'s query, when the query holds one:
+/// where a client that keeps its URL's query puts a media's control.
+fn control_behind_query(uri: &str) -> Option<&str> {
+    let (_, query) = uri.split_once('?')?;
+    query.rsplit_once('/').map(|(_, control)| control)
 }
 
 /// The trailing per-media control segment of a SETUP URI when it uses one
@@ -169,6 +186,11 @@ pub(crate) fn publisher_mount_path(uri: &str, session: &ServerSessionState) -> O
     let publish = session.publisher()?;
     let last = last_path_segment(uri)?;
     publish.track_for_raw_segment(last)?;
+    // A control joined behind the query is no segment of the path, so
+    // nothing is taken off the path for it.
+    if control_behind_query(uri).is_some() {
+        return Some(normalized_path(uri).to_string());
+    }
     Some(normalize_mount_path(uri, |seg| seg == last))
 }
 
@@ -197,6 +219,37 @@ mod tests {
         assert_eq!(request_path("rtsp://h:554/new/trackID=0"), "/new/trackID=0");
         assert_eq!(request_path("rtsps://h"), "/");
         assert_eq!(request_path("/a//b"), "/a//b");
+    }
+
+    #[test]
+    fn a_control_joined_behind_a_query_is_the_last_segment() {
+        for (uri, last) in [
+            ("rtsp://h/pub?key=abc/streamid=0", Some("streamid=0")),
+            ("rtsp://h/pub?key=abc/trackID=1", Some("trackID=1")),
+            ("rtsp://h/pub?a=1&b=x/y/stream=2", Some("stream=2")),
+            ("/pub?key=abc/video", Some("video")),
+            // No `/` in the query: the path's last segment, as without one.
+            ("rtsp://h/pub?key=abc", Some("pub")),
+            ("rtsp://h/pub/streamid=1?key=abc", Some("streamid=1")),
+            // A query that ends in `/` joins nothing.
+            ("rtsp://h/pub?key=abc/", None),
+        ] {
+            assert_eq!(last_path_segment(uri), last, "{uri}");
+        }
+        assert_eq!(
+            control_segment("rtsp://h/pub?key=abc/streamid=0"),
+            Some("streamid=0")
+        );
+        assert_eq!(control_segment("rtsp://h/pub?key=abc/video"), None);
+        // The mount path never reads the query.
+        assert_eq!(
+            extract_mount_path("rtsp://h/pub?key=abc/streamid=0"),
+            "/pub"
+        );
+        assert_eq!(
+            extract_mount_path("rtsp://h/pub?x=/other/trackID=0"),
+            "/pub"
+        );
     }
 
     #[test]

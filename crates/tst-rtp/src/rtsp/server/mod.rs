@@ -677,8 +677,9 @@ impl RtspServer {
         }
         // A bind URL says where to listen and nothing else. A path would
         // read like a mount and a query like a setting, and the server takes
-        // neither from it: `?transport=tcp` would not make it TCP-only.
-        if !matches!(b.bind_url.path.as_str(), "" | "/") {
+        // neither from it: `?transport=tcp` would not make it TCP-only. A
+        // fragment is no part of the parsed path and is refused with it.
+        if !matches!(b.bind_url.path.as_str(), "" | "/") || b.bind_url.has_fragment() {
             return Err(RtspServerError::InvalidServerConfig {
                 detail: "bind URL: must not carry a path (add mounts with the mount calls)".into(),
             });

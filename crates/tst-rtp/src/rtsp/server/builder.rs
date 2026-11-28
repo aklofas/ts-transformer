@@ -108,9 +108,10 @@ impl RtspServerBuilder {
     /// and its siblings, never named in the bind URL; and the keys an
     /// [`RtspUrl`] accepts are a client's, none of them configures a server.
     /// In particular `transport=` does not choose what media goes over:
-    /// that is [`Self::allow_udp_media`]. A key no RTSP URL knows, and a
-    /// known key with a value it does not take, are refused here, by the
-    /// parse.
+    /// that is [`Self::allow_udp_media`]. A key that is not a client's
+    /// (a client URL would pass it to its server, and a bind URL has none),
+    /// and a client's key with a value it does not take, are refused here,
+    /// as parse errors.
     ///
     /// # Errors
     ///

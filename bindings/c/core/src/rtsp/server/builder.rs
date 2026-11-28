@@ -164,7 +164,15 @@ pub unsafe extern "C" fn tst_rtsp_server_builder_bind(
         else {
             return;
         };
-        match tst_rtp::url::RtspUrl::parse(addr_str) {
+        // A key the parse keeps for a server to read is one no bind URL may
+        // carry: it is refused here, like a URL the parse itself refuses.
+        let parsed = tst_rtp::url::RtspUrl::parse(addr_str).and_then(|url| {
+            match url.validate_for_server_bind() {
+                Err(e @ tst_rtp::RtpUrlError::UnknownQueryKey { .. }) => Err(e),
+                _ => Ok(url),
+            }
+        });
+        match parsed {
             Ok(url) => b.bind_url = url,
             Err(e) => set_last_error(
                 TstError::InvalidConfig,
@@ -868,12 +876,23 @@ mod tests {
         assert!(msg.contains("URL parse error"), "{msg}");
 
         let b = new_builder("rtsp://127.0.0.1:0");
-        crate::error::clear_last_error_for_test();
-        unsafe { tst_rtsp_server_builder_bind(b, bad.as_ptr()) };
-        assert_eq!(
-            crate::error::test_last_error_code(),
-            TstError::InvalidConfig as i32
-        );
+        for (bad, key) in [
+            (bad, "mount"),
+            (
+                c"rtsp://127.0.0.1:0?transport=tcp&second=2&mount=live",
+                "second",
+            ),
+        ] {
+            crate::error::clear_last_error_for_test();
+            unsafe { tst_rtsp_server_builder_bind(b, bad.as_ptr()) };
+            assert_eq!(
+                crate::error::test_last_error_code(),
+                TstError::InvalidConfig as i32
+            );
+            let msg = crate::error::test_last_error_msg();
+            let want = format!("bind URL parse error: unknown query parameter: {key}");
+            assert_eq!(msg, want);
+        }
         let server = unsafe { crate::rtsp::server::start::tst_rtsp_server_builder_start(b) };
         assert!(!server.is_null(), "{}", crate::error::test_last_error_msg());
         unsafe { crate::rtsp::server::stop::tst_rtsp_server_free(server) };

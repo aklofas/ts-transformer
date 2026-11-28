@@ -119,3 +119,212 @@ fn a_request_on_a_quiet_interleaved_session_does_not_wait_for_a_read() {
     drop(client);
     peer.join().unwrap();
 }
+
+/// A scripted peer that records each request head, answers the first
+/// DESCRIBE without credentials with a Digest challenge, then DESCRIBE,
+/// SETUP (TCP-interleaved), PLAY and TEARDOWN, and returns the heads when
+/// the TEARDOWN is answered.
+fn recording_peer() -> (u16, std::thread::JoinHandle<Vec<String>>) {
+    use std::io::Write;
+
+    use crate::fixtures::raw_rtsp_server::{SDP_BODY, cseq_of, method_of, read_request};
+
+    let listener = std::net::TcpListener::bind("127.0.0.1:0").unwrap();
+    let port = listener.local_addr().unwrap().port();
+    let peer = std::thread::spawn(move || {
+        let (mut sock, _) = listener.accept().unwrap();
+        let mut leftover = Vec::new();
+        let mut heads = Vec::new();
+        loop {
+            let req = read_request(&mut sock, &mut leftover);
+            let cseq = cseq_of(&req);
+            let method = method_of(&req).to_string();
+            let authorized = req.to_ascii_lowercase().contains("\r\nauthorization:");
+            heads.push(req);
+            let reply = match method.as_str() {
+                "DESCRIBE" if !authorized => format!(
+                    "RTSP/1.0 401 Unauthorized\r\nCSeq: {cseq}\r\n\
+                     WWW-Authenticate: Digest realm=\"R\", nonce=\"n1\"\r\n\r\n"
+                ),
+                "DESCRIBE" => format!(
+                    "RTSP/1.0 200 OK\r\nCSeq: {cseq}\r\nContent-Type: application/sdp\r\n\
+                     Content-Length: {}\r\n\r\n{}",
+                    SDP_BODY.len(),
+                    String::from_utf8_lossy(SDP_BODY)
+                ),
+                "SETUP" => format!(
+                    "RTSP/1.0 200 OK\r\nCSeq: {cseq}\r\nSession: DEADBEEF;timeout=60\r\n\
+                     Transport: RTP/AVP/TCP;unicast;interleaved=0-1\r\n\r\n"
+                ),
+                _ => format!("RTSP/1.0 200 OK\r\nCSeq: {cseq}\r\nSession: DEADBEEF\r\n\r\n"),
+            };
+            sock.write_all(reply.as_bytes()).unwrap();
+            if method == "TEARDOWN" {
+                return heads;
+            }
+        }
+    });
+    (port, peer)
+}
+
+/// The request line of a recorded head.
+fn request_line(head: &str) -> &str {
+    head.lines().next().unwrap_or_default()
+}
+
+/// RFC 7826 §4.2: the query "is, from the requester's perspective, an opaque
+/// string": the server's keys travel in every request line and in the Digest
+/// `uri=`, which a server compares with the request line; the client's own
+/// key (`transport`) is taken out. The media's control is joined behind the
+/// query, as FFmpeg does.
+#[test]
+fn every_request_line_carries_the_resource_query() {
+    use crate::fixtures::raw_rtsp_server::digest_param;
+
+    let (port, peer) = recording_peer();
+    let url =
+        format!("rtsp://admin:pw@127.0.0.1:{port}/cam?channel=1&transport=tcp&subtype=0#main");
+    let mut client = tst_rtp::RtspClientBuilder::new(&url)
+        .unwrap()
+        .no_auto_keepalive(true)
+        .connect()
+        .unwrap();
+    let sdp = client.describe().unwrap();
+    let session = client.setup_mp2t_auto(&sdp).unwrap();
+    client.play().unwrap();
+    client.teardown().unwrap();
+    drop(session);
+    drop(client);
+
+    let heads = peer.join().unwrap();
+    let lines: Vec<&str> = heads.iter().map(|h| request_line(h)).collect();
+    let uri = format!("rtsp://127.0.0.1:{port}/cam?channel=1&subtype=0");
+    assert_eq!(
+        lines,
+        [
+            format!("DESCRIBE {uri} RTSP/1.0"),
+            format!("DESCRIBE {uri} RTSP/1.0"),
+            format!("SETUP {uri}/trackID=0 RTSP/1.0"),
+            format!("PLAY {uri} RTSP/1.0"),
+            format!("TEARDOWN {uri} RTSP/1.0"),
+        ]
+    );
+    for (head, want) in heads[1..].iter().zip([
+        uri.clone(),
+        format!("{uri}/trackID=0"),
+        uri.clone(),
+        uri.clone(),
+    ]) {
+        let authorization = head
+            .lines()
+            .find(|l| l.to_ascii_lowercase().starts_with("authorization:"))
+            .unwrap_or_else(|| panic!("no Authorization in {head}"));
+        assert_eq!(digest_param(authorization, "uri"), want, "{head}");
+    }
+}
+
+/// A percent-encoded control byte in the server's query is sent as written;
+/// a raw one never reaches the wire, like one in the path.
+#[test]
+fn a_resource_query_with_a_control_byte_never_reaches_the_wire() {
+    use std::io::{Read, Write};
+
+    use crate::fixtures::raw_rtsp_server::{cseq_of, read_request};
+
+    let listener = std::net::TcpListener::bind("127.0.0.1:0").unwrap();
+    let port = listener.local_addr().unwrap().port();
+    let peer = std::thread::spawn(move || {
+        let mut seen = Vec::new();
+        let (mut sock, _) = listener.accept().unwrap();
+        let req = read_request(&mut sock, &mut Vec::new());
+        let reply = format!("RTSP/1.0 200 OK\r\nCSeq: {}\r\n\r\n", cseq_of(&req));
+        sock.write_all(reply.as_bytes()).unwrap();
+        seen.push(req);
+        // The second client writes nothing before it hangs up.
+        let (mut sock, _) = listener.accept().unwrap();
+        let mut rest = Vec::new();
+        let _ = sock.read_to_end(&mut rest);
+        seen.push(String::from_utf8_lossy(&rest).into_owned());
+        seen
+    });
+
+    let connect = |query: &str| {
+        tst_rtp::RtspClientBuilder::new(&format!("rtsp://127.0.0.1:{port}/cam?{query}"))
+            .unwrap()
+            .no_auto_keepalive(true)
+            .connect()
+            .unwrap()
+    };
+    let mut encoded = connect("name=a%0D%0AX-Injected:%20y");
+    encoded.options().unwrap();
+    drop(encoded);
+    let mut raw = connect("name=a\u{7}b");
+    let e = raw.options().unwrap_err();
+    assert!(
+        matches!(e, tst_rtp::RtspError::InvalidHeader { .. }),
+        "{e:?}"
+    );
+    drop(raw);
+
+    let seen = peer.join().unwrap();
+    assert_eq!(
+        request_line(&seen[0]),
+        format!("OPTIONS rtsp://127.0.0.1:{port}/cam?name=a%0D%0AX-Injected:%20y RTSP/1.0")
+    );
+    assert_eq!(seen[1], "", "a raw control byte produced request bytes");
+}
+
+/// A camera-style query against this library's own server, which checks a
+/// Digest answer's `uri=` against the request line: every request of a
+/// session is accepted with the query in both, over TCP-interleaved and
+/// over UDP, and media arrives.
+#[cfg(feature = "rtsp-server")]
+#[test]
+fn a_query_url_plays_against_this_librarys_server_with_digest() {
+    use std::time::{Duration, Instant};
+
+    use secrecy::SecretString;
+    use tst_core::mpegts::common::Pts90khz;
+    use tst_core::transport::RecvTransport;
+
+    use crate::fixtures::raw_rtsp::{make_muxer_cfg, scaled};
+
+    for transport in ["tcp", "udp"] {
+        let mut b = tst_rtp::RtspServerBuilder::new("rtsp://127.0.0.1:0").unwrap();
+        b.auth_digest_md5("test-realm", "admin", SecretString::new("secret".into()));
+        let server = b.build().unwrap();
+        let mount = server.add_mount("/live", make_muxer_cfg()).unwrap();
+        server.start().unwrap();
+        let port = server.local_addr().unwrap().port();
+
+        let url = format!(
+            "rtsp://admin:secret@127.0.0.1:{port}/live?channel=1&transport={transport}&subtype=0"
+        );
+        let mut client = tst_rtp::RtspClient::connect(&url).unwrap();
+        client.options().unwrap();
+        let sdp = client.describe().unwrap();
+        let session = client.setup_mp2t_auto(&sdp).unwrap();
+        let mut media = session.into_recv_transport();
+        media.set_recv_timeout(Some(Duration::from_millis(50)));
+        client.play().unwrap();
+
+        let nal = [0x00, 0x00, 0x00, 0x01, 0x65, 1, 2, 3];
+        let give_up = Instant::now() + scaled(Duration::from_secs(10));
+        let mut buf = vec![0u8; 65536];
+        let mut pts = 0;
+        // The fanout is registered at PLAY: push until a payload arrives.
+        loop {
+            mount.push_video(&nal, Pts90khz::new(pts), true).unwrap();
+            pts += 3000;
+            if matches!(media.recv_bytes(&mut buf), Ok(n) if n > 0) {
+                break;
+            }
+            assert!(Instant::now() < give_up, "{transport}: no media arrived");
+        }
+        client.pause().unwrap();
+        client.teardown().unwrap();
+        drop(media);
+        drop(client);
+        server.stop().ok();
+    }
+}

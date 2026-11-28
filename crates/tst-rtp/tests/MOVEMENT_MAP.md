@@ -154,6 +154,7 @@ shared helpers in `rtsp_push/common.rs`. Filter with
 | `rtsp_push/shells.rs` | `MuxSender` and `Sender` over a push, byte for byte; a dropped `MuxSender` closes the push, which writes its queue |
 | `rtsp_push/publisher_change.rs` | a mount whose publisher changes, read through one `DemuxReceiver`: an MPEG-TS publisher then an elementary one (other PIDs: a second program map, every unit of the first handed out before it), video only then video and KLV (a second program map, the KLV from it on), the same tracks twice (one program map, one discontinuity per PID) |
 | `rtsp_push/tls.rs` | pushes over `rtsps://` (included only with `rtsp-server-tls`): MPEG-TS byte for byte, H.264 + KLV aligned from the sender reports, a server whose certificate the client does not trust sees no request; the `#[ignore]`d measurement `tls_push_throughput` (Linux) |
+| `rtsp_push/resource_query.rs` | a push URL with a query: ANNOUNCE, each SETUP (the control joined behind the query) and RECORD carry it against a scripted peer; an H.264 + KLV push and an MPEG-TS push with a query reach this library's publish mount |
 
 `rtsp_server/publish/push_client.rs` is gone: its two tests moved to
 `rtsp_push/mp2t.rs` and `rtsp_push/es_h264_klv.rs` under their names. The
