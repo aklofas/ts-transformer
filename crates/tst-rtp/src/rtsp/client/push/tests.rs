@@ -1828,28 +1828,22 @@ fn a_send_whose_first_frame_the_peer_read_returned_ok() {
 }
 
 /// One round of the test below: a KLV push against a server that reads
-/// nothing, its queue topped up to one free place until that has held for
-/// 100 ms (the connection has stopped taking bytes), then a send whose
-/// report is due, cancelled once it waits for room. Returns the queue's
-/// length before that send and after it, and the counts before and after;
-/// `None` when the send found room after all and was taken whole.
+/// nothing, its queue filled to one free place, then a send whose report
+/// is due, cancelled once it waits for room. Returns the queue's length
+/// before that send and after it, and the counts before and after; `None`
+/// when the send found room after all and was taken whole.
+///
+/// The connection can take bytes at any time, also long after it last
+/// did: a write the client's thread makes when it is woken can then move
+/// a frame out and leave room. Waiting for the queue's length to hold
+/// does not prevent it.
 fn a_cancelled_paired_send() -> Option<(usize, usize, PushStats, PushStats)> {
     let (mut push, open, peer) = recording_gated(&elementary(true), |peer| peer.until_hangup());
     let queue = push.client().driver.media_queue();
-    let hold = scaled(Duration::from_millis(100));
     let mut sent = 0;
-    loop {
-        while queue.len() < MEDIA_QUEUE_BOUND - 1 {
-            push.send_klv(&BIG_UNIT, pts(sent)).unwrap();
-            sent += 1;
-        }
-        let since = Instant::now();
-        while queue.len() == MEDIA_QUEUE_BOUND - 1 && since.elapsed() < hold {
-            std::thread::sleep(Duration::from_millis(1));
-        }
-        if queue.len() == MEDIA_QUEUE_BOUND - 1 {
-            break;
-        }
+    while queue.len() < MEDIA_QUEUE_BOUND - 1 {
+        push.send_klv(&BIG_UNIT, pts(sent)).unwrap();
+        sent += 1;
     }
     let (queued, before) = (queue.len(), push.stats());
     // The KLV track's next report is due.
