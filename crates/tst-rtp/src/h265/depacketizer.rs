@@ -2,8 +2,13 @@
 //! (`crate::depay`, the same rules as the H.264 depacketizer) with RFC
 //! 7798's payload-header rules — single NAL unit packets (types 0–47),
 //! aggregation packets (48) and fragmentation units (49). PACI packets
-//! (50) poison the access unit; types 51–63 are ignored. Assumes
-//! `sprop-max-don-diff` = 0 (no DONL fields), the default.
+//! (50) poison the access unit; types 51–63 are ignored. The same classes
+//! apply to each unit inside an aggregation packet and to the unit a
+//! fragmentation unit's fragments rebuild (a nested aggregation packet or
+//! fragmentation unit poisons the access unit, as does an aggregation unit
+//! shorter than its two-byte header), and every fragment of one unit must
+//! name the type its start fragment named. Assumes `sprop-max-don-diff` = 0
+//! (no DONL fields), the default.
 
 use tst_core::codec::VideoCodec;
 
@@ -54,6 +59,10 @@ impl Format for H265 {
         // F and the LayerId high bit from the payload header, Type from the
         // FU header, byte 1 (LayerId low bits, TID) unchanged.
         vec![(fu[0] & 0x81) | ((fu[2] & 0x3F) << 1), fu[1]]
+    }
+
+    fn fu_type(fu: &[u8]) -> u8 {
+        fu[2] & 0x3F
     }
 }
 
@@ -152,6 +161,92 @@ mod tests {
             vec![0, 0, 0, 1, 0x40, 0x01, 0xAA, 0, 0, 0, 1, 0x26, 0x01, 0xBB]
         );
         assert!(au.key_frame);
+    }
+
+    fn plain() -> H265Depacketizer {
+        H265Depacketizer::new(DepayConfig {
+            parameter_set_injection: ParameterSetInjection::None,
+            ..DepayConfig::default()
+        })
+    }
+
+    /// One fragmentation unit packet: payload header (type 49, LayerId 0,
+    /// the given TID), FU header (S, E, the fragmented unit's type), data.
+    fn fu(tid: u8, s: bool, e: bool, typ: u8, frag: &[u8]) -> Vec<u8> {
+        let mut v = vec![49 << 1, tid, (u8::from(s) << 7) | (u8::from(e) << 6) | typ];
+        v.extend_from_slice(frag);
+        v
+    }
+
+    // ── The units inside aggregation packets and fragments ───────────────────
+
+    /// RFC 7798 §4.4.3: "FuType MUST be equal to the field Type of the
+    /// fragmented NAL unit", so every fragment of one unit names the same one.
+    #[test]
+    fn an_fu_continuation_with_another_type_poisons() {
+        let mut d = plain();
+        d.feed(&hdr(1, false), &fu(1, true, false, 19, &[0xAA]));
+        d.feed(&hdr(2, true), &fu(1, false, true, 1, &[0xBB]));
+        assert!(d.next_au().is_none());
+        assert_eq!(d.stats().nalus_discarded, 1);
+        assert_eq!(d.stats().aus_dropped, 1);
+    }
+
+    /// A later fragment's LayerId and TID are not compared: the unit is
+    /// joined under the start fragment's header.
+    #[test]
+    fn an_fu_continuation_with_another_tid_is_joined_under_the_start_header() {
+        let mut d = plain();
+        d.feed(&hdr(1, false), &fu(1, true, false, 19, &[0xAA]));
+        d.feed(&hdr(2, true), &fu(2, false, true, 19, &[0xBB]));
+        assert_eq!(
+            d.next_au().unwrap().annexb,
+            [0, 0, 0, 1, 0x26, 0x01, 0xAA, 0xBB]
+        );
+        assert_eq!(d.stats().nalus_discarded, 0);
+    }
+
+    /// RFC 7798 §4.4.3: aggregation packets are not fragmented.
+    #[test]
+    fn an_fu_rebuilding_an_ap_poisons() {
+        let mut d = plain();
+        d.feed(&hdr(1, false), &fu(1, true, false, 48, &[0xAA]));
+        d.feed(&hdr(2, true), &fu(1, false, true, 48, &[0xBB]));
+        assert!(d.next_au().is_none());
+        assert_eq!(d.stats().packets_discarded, 1);
+        assert_eq!(d.stats().aus_dropped, 1);
+    }
+
+    /// An aggregation unit is a NAL unit with its two-byte header.
+    #[test]
+    fn a_one_byte_ap_child_poisons() {
+        let ap = [0x60, 0x01, 0, 1, 0x26, 0, 3, 0x26, 0x01, 0xAA];
+        let mut d = plain();
+        d.feed(&hdr(1, true), &ap);
+        assert!(d.next_au().is_none());
+        assert_eq!(d.stats().packets_discarded, 1);
+        assert_eq!(d.stats().aus_dropped, 1);
+    }
+
+    /// RFC 7798 §4.4.2: an aggregation packet carries no fragmentation unit.
+    #[test]
+    fn an_ap_carrying_an_fu_poisons() {
+        let ap = [0x60, 0x01, 0, 3, 0x62, 0x01, 0xAA, 0, 3, 0x26, 0x01, 0xAA];
+        let mut d = plain();
+        d.feed(&hdr(1, true), &ap);
+        assert!(d.next_au().is_none());
+        assert_eq!(d.stats().packets_discarded, 1);
+        assert_eq!(d.stats().aus_dropped, 1);
+    }
+
+    #[test]
+    fn a_reserved_type_inside_an_ap_is_ignored() {
+        let ap = [0x60, 0x01, 0, 3, 0x7E, 0x01, 0xAA, 0, 3, 0x26, 0x01, 0xAA]; // type 63, then an IDR
+        let mut d = plain();
+        d.feed(&hdr(1, true), &ap);
+        assert_eq!(d.next_au().unwrap().annexb, [0, 0, 0, 1, 0x26, 0x01, 0xAA]);
+        assert_eq!(d.stats().nalus_discarded, 1);
+        assert_eq!(d.stats().aus_dropped, 0);
     }
 
     #[test]

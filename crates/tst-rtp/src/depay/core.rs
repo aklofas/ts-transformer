@@ -47,6 +47,9 @@ pub(crate) trait Format {
     /// The NAL header a fragmentation unit stands for, rebuilt from its
     /// first `FU_PREFIX_LEN` bytes (callers guarantee the length).
     fn fu_nal_header(fu: &[u8]) -> Vec<u8>;
+    /// The NAL type a fragmentation unit's FU header names (callers
+    /// guarantee `FU_PREFIX_LEN` bytes).
+    fn fu_type(fu: &[u8]) -> u8;
 }
 
 /// Most cache slots any format uses (H.265: VPS, SPS, PPS).
@@ -570,28 +573,61 @@ impl<F: Format> Core<F> {
                 // discard continuation bytes without extending any buffer.
                 return;
             }
-            if self.fu.is_some() {
-                // Ask the cap before each append — a slow-drip attack feeds
-                // small continuation fragments indefinitely.
-                if self.would_exceed_cap(fragment.len()) {
-                    self.drop_oversize();
-                    return;
-                }
-                if let Some(buf) = self.fu.as_mut() {
-                    buf.extend_from_slice(fragment);
-                }
-            } else {
+            let Some(open) = self.fu.as_ref() else {
                 // No open FU — the start packet was lost (§7.3 discard guidance).
                 self.stats.nalus_discarded += 1;
                 self.au_poisoned = true;
                 return;
+            };
+            // Every fragment of one NAL unit names that unit's type (the open
+            // buffer starts with the header the start fragment gave). The
+            // other header fields of a later fragment are not compared: the
+            // unit keeps the start fragment's header.
+            if F::fu_type(payload) != F::nal_type(open) {
+                self.fu = None;
+                self.stats.nalus_discarded += 1;
+                self.au_poisoned = true;
+                return;
+            }
+            // Ask the cap before each append — a slow-drip attack feeds
+            // small continuation fragments indefinitely.
+            if self.would_exceed_cap(fragment.len()) {
+                self.drop_oversize();
+                return;
+            }
+            if let Some(buf) = self.fu.as_mut() {
+                buf.extend_from_slice(fragment);
             }
         }
 
         if e {
             // ── End of the fragmented NALU: close and push ─────────────────────────
             let buf = self.fu.take().expect("fu is Some — set above or continued");
-            self.push_nalu(&buf);
+            self.push_enclosed(&buf);
+        }
+    }
+
+    /// Push a NAL unit that arrived inside an aggregation packet or was
+    /// rebuilt from fragments. Such a unit must itself be a single NAL unit:
+    /// a reserved type is left out (the AU is kept); an aggregation packet, a
+    /// fragmentation unit or a type this depacketizer cannot reassemble
+    /// poisons the AU, as does a unit shorter than its header. Returns
+    /// `false` when the unit poisoned the AU this way.
+    fn push_enclosed(&mut self, nal: &[u8]) -> bool {
+        match F::classify(nal) {
+            Payload::Single => {
+                self.push_nalu(nal);
+                true
+            }
+            Payload::Reserved => {
+                self.stats.nalus_discarded += 1;
+                true
+            }
+            Payload::Aggregation | Payload::Fragment | Payload::Poison => {
+                self.stats.packets_discarded += 1;
+                self.au_poisoned = true;
+                false
+            }
         }
     }
 
@@ -603,6 +639,7 @@ impl<F: Format> Core<F> {
     /// - fewer than 2 bytes remain for the size field (trailing 1-byte remainder)
     /// - `size == 0` (degenerate)
     /// - `size` extends past the end of the payload (truncated NALU data)
+    /// - a unit that is not a single NAL unit (see [`Self::push_enclosed`])
     fn push_aggregation(&mut self, payload: &[u8]) {
         // Skip the aggregation packet's header.
         let mut cursor = F::AGG_PREFIX_LEN;
@@ -624,7 +661,9 @@ impl<F: Format> Core<F> {
             }
 
             // ── Push this aggregation unit's NALU ────────────────────────────
-            self.push_nalu(&payload[cursor + 2..cursor + 2 + size]);
+            if !self.push_enclosed(&payload[cursor + 2..cursor + 2 + size]) {
+                return;
+            }
 
             cursor += 2 + size;
         }

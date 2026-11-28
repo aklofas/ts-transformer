@@ -39,6 +39,12 @@
 //!    single NAL units; type 24 = STAP-A aggregation packets; type 28 = FU-A
 //!    fragmentation units; types 25/26/27/29 are interleaved-mode-only and poison
 //!    the AU; types 0/30/31 are reserved and are discarded without poisoning.
+//!    The same classes apply to each unit inside a STAP-A and to the unit an
+//!    FU-A's fragments rebuild: a reserved type is left out, and a unit that
+//!    is itself an aggregation packet, a fragmentation unit or an
+//!    interleaved-mode type poisons the AU. Every fragment of one unit must
+//!    name the type its start fragment named, or the AU is poisoned; a later
+//!    fragment's NRI is not compared (the start fragment's header is kept).
 //!
 //! 7. **`push_nalu(bytes)`**: if the F bit (`bytes[0] & 0x80`) is set the NALU
 //!    is discarded and the AU is poisoned. Otherwise `[0,0,0,1]` + bytes is
@@ -110,6 +116,10 @@ impl crate::depay::core::Format for H264 {
     fn fu_nal_header(fu: &[u8]) -> Vec<u8> {
         // F + NRI from the FU indicator, type from the FU header (§5.8).
         vec![(fu[0] & 0xE0) | (fu[1] & 0x1F)]
+    }
+
+    fn fu_type(fu: &[u8]) -> u8 {
+        fu[1] & 0x1F
     }
 }
 
@@ -424,6 +434,135 @@ mod tests {
         d.feed(&hdr(3, 1000, true), &fua(1, false, true, 1, &[0xBB]));
         let au = d.next_au().expect("empty FU fragment is legal");
         assert_eq!(au.annexb, [0, 0, 0, 1, 0x21, 0xAA, 0xBB]);
+    }
+
+    // ── The units inside aggregation packets and fragments ───────────────────
+
+    /// RFC 6184 §5.8: the FU header's type is the fragmented NAL unit's
+    /// type, so every fragment of one unit names the same one.
+    #[test]
+    fn an_fu_continuation_with_another_type_poisons_the_au() {
+        let mut d = depay();
+        d.feed(&hdr(1, 1000, false), &fua(3, true, false, 5, &[0xAA]));
+        d.feed(&hdr(2, 1000, true), &fua(3, false, true, 1, &[0xBB]));
+        assert!(d.next_au().is_none());
+        assert_eq!(d.stats().nalus_discarded, 1);
+        assert_eq!(d.stats().aus_dropped, 1);
+    }
+
+    /// A later fragment's NRI is not compared: the unit is joined under the
+    /// start fragment's header.
+    #[test]
+    fn an_fu_continuation_with_another_nri_is_joined_under_the_start_header() {
+        let mut d = depay();
+        d.feed(&hdr(1, 1000, false), &fua(3, true, false, 5, &[0xAA]));
+        d.feed(&hdr(2, 1000, true), &fua(1, false, true, 5, &[0xBB]));
+        assert_eq!(d.next_au().unwrap().annexb, [0, 0, 0, 1, 0x65, 0xAA, 0xBB]);
+        assert_eq!(d.stats().nalus_discarded, 0);
+    }
+
+    /// RFC 6184 §5.4: a reserved type is ignored, also as an aggregation
+    /// unit or as the unit a fragmentation unit carries.
+    #[test]
+    fn a_reserved_type_inside_stap_a_is_ignored() {
+        let stap = [0x78, 0, 2, 0x1E, 0x01, 0, 2, 0x65, 0xAA]; // type 30, then an IDR
+        let mut d = depay();
+        d.feed(&hdr(1, 1000, true), &stap);
+        assert_eq!(d.next_au().unwrap().annexb, [0, 0, 0, 1, 0x65, 0xAA]);
+        assert_eq!(d.stats().nalus_discarded, 1);
+        assert_eq!(d.stats().aus_dropped, 0);
+    }
+
+    #[test]
+    fn an_fu_a_rebuilding_a_reserved_type_is_ignored() {
+        let mut d = depay();
+        d.feed(&hdr(1, 1000, false), &fua(3, true, false, 30, &[0xAA]));
+        d.feed(&hdr(2, 1000, false), &fua(3, false, true, 30, &[0xBB]));
+        d.feed(&hdr(3, 1000, true), &[0x65, 0xCC]);
+        assert_eq!(d.next_au().unwrap().annexb, [0, 0, 0, 1, 0x65, 0xCC]);
+        assert_eq!(d.stats().nalus_discarded, 1);
+        assert_eq!(d.stats().aus_dropped, 0);
+    }
+
+    /// One STAP-A whose first unit has the header byte `child`, then an IDR.
+    fn stap_a_child_poisons(child: u8) {
+        let stap = [0x78, 0, 2, child, 0x00, 0, 2, 0x65, 0xAA];
+        let mut d = depay();
+        d.feed(&hdr(1, 1000, true), &stap);
+        assert!(d.next_au().is_none(), "child {child:#04x}");
+        assert_eq!(d.stats().packets_discarded, 1, "child {child:#04x}");
+        assert_eq!(d.stats().aus_dropped, 1, "child {child:#04x}");
+    }
+
+    /// RFC 6184 §5.7: aggregation packets are not nested.
+    #[test]
+    fn a_stap_a_child_that_is_itself_an_aggregation_poisons() {
+        stap_a_child_poisons(0x18); // STAP-A
+    }
+
+    /// RFC 6184 §5.7: an aggregation packet carries no fragmentation unit.
+    #[test]
+    fn a_stap_a_child_that_is_a_fragmentation_unit_poisons() {
+        stap_a_child_poisons(0x1C); // FU-A
+    }
+
+    #[test]
+    fn a_stap_a_child_that_is_an_interleaved_mode_aggregation_poisons() {
+        stap_a_child_poisons(0x19); // STAP-B
+    }
+
+    /// The packet is given up at its first unit that is not a NAL unit: it
+    /// counts once, however many such units follow.
+    #[test]
+    fn a_stap_a_with_two_nested_children_counts_one_discarded_packet() {
+        let stap = [0x78, 0, 2, 0x18, 0x00, 0, 2, 0x1C, 0x85];
+        let mut d = depay();
+        d.feed(&hdr(1, 1000, true), &stap);
+        assert!(d.next_au().is_none());
+        assert_eq!(d.stats().packets_discarded, 1);
+    }
+
+    #[test]
+    fn a_one_byte_stap_a_child_is_a_nal_unit() {
+        let stap = [0x78, 0, 1, 0x41, 0, 2, 0x65, 0xAA];
+        let mut d = depay();
+        d.feed(&hdr(1, 1000, true), &stap);
+        assert_eq!(
+            d.next_au().unwrap().annexb,
+            [0, 0, 0, 1, 0x41, 0, 0, 0, 1, 0x65, 0xAA]
+        );
+    }
+
+    #[test]
+    fn a_stap_a_child_with_the_f_bit_drops_the_au() {
+        let stap = [0x78, 0, 2, 0x80 | 0x41, 0x01, 0, 2, 0x65, 0xAA];
+        let mut d = depay();
+        d.feed(&hdr(1, 1000, true), &stap);
+        assert!(d.next_au().is_none());
+        assert_eq!(d.stats().nalus_discarded, 1);
+        assert_eq!(d.stats().aus_dropped, 1);
+    }
+
+    /// A fragmentation unit whose fragments rebuild a unit of type `typ`.
+    fn fu_a_rebuilding_poisons(typ: u8) {
+        let mut d = depay();
+        d.feed(&hdr(1, 1000, false), &fua(3, true, false, typ, &[0xAA]));
+        d.feed(&hdr(2, 1000, true), &fua(3, false, true, typ, &[0xBB]));
+        assert!(d.next_au().is_none(), "type {typ}");
+        assert_eq!(d.stats().packets_discarded, 1, "type {typ}");
+        assert_eq!(d.stats().aus_dropped, 1, "type {typ}");
+    }
+
+    /// RFC 6184 §5.8: aggregation packets are not fragmented.
+    #[test]
+    fn an_fu_a_rebuilding_a_stap_type_poisons() {
+        fu_a_rebuilding_poisons(24);
+    }
+
+    /// RFC 6184 §5.8: fragmentation units are not nested.
+    #[test]
+    fn an_fu_a_rebuilding_an_fu_a_type_poisons() {
+        fu_a_rebuilding_poisons(28);
     }
 
     #[test]
