@@ -91,7 +91,10 @@ against the publisher's published checksum where there is one), run
 `./gradlew test`, and commit the file with the change. Regenerate over the
 existing file, which keeps its header comment; never start from an empty one.
 Generation only adds: to drop the entries of a removed dependency, delete its
-`<component>` elements and regenerate.
+`<component>` elements and regenerate. The build asks Maven Central first and
+Google's mirror of it second; with `TSTRANS_MAVEN_MIRROR_FIRST=1` it asks the
+mirror first, under the same check (the CI resolve step sets it for the rest
+of a job once Maven Central has refused the runner).
 The embedded sub-project has its own gates under `embedded/scripts/check/`.
 
 ## Pull requests
