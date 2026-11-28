@@ -284,17 +284,40 @@ fn a_read_error_on_an_interleaved_session_records_transport_failed() {
     drop(client);
 }
 
-/// The H.264 path variant of the previous test: after the stream ends,
-/// `recv_au()` surfaces the usual `Ok(None)` clean-EOS shape — but
-/// `end_reason()` lets the caller tell a genuine wire failure apart from
-/// an orderly teardown, which `Ok(None)` alone cannot.
+/// The H.264 path variant of the previous test: a reset of the
+/// interleaved session's connection is a failure, as on the MPEG-TS
+/// transport. `recv_au()` hands out the access unit that was open (the
+/// flush completes it), then reports `Broken` once, then `Closed`;
+/// `end_reason()` names the reset.
+///
+/// The peer sends two single-NALU access units after the test's OPTIONS:
+/// AU1 (its timestamp ends when AU2 arrives) and AU2, without a marker, so
+/// it is open when the connection ends. It writes them ahead of the
+/// OPTIONS reply on the same connection, so when `options()` returns the
+/// client's thread has read both; only then is the connection reset (an
+/// RST purges what the client has not read yet).
 #[test]
-fn h264_stream_death_records_transport_failed_and_recv_au_returns_none() {
+fn h264_stream_death_records_transport_failed_and_returns_broken_once() {
+    const PT: u8 = 96;
+    const SSRC: u32 = 0x5EED_0002;
+    let mut media = interleaved_rtp_frame(&build_rtp_packet(
+        1,
+        90_000,
+        SSRC,
+        PT,
+        false,
+        &[0x65, 0x01, 0x02],
+    ));
+    media.extend(interleaved_rtp_frame(&build_rtp_packet(
+        2,
+        93_003,
+        SSRC,
+        PT,
+        false,
+        &[0x41, 0x03, 0x04],
+    )));
     let listener = TcpListener::bind("127.0.0.1:0").unwrap();
     let port = listener.local_addr().unwrap().port();
-    // See the ready-signal comment in `a_reset_control_connection_on_a_udp_session_records_transport_failed`
-    // — only reset after `into_h264_receiver()` has returned, so the RST
-    // can't race the client's own read of the SETUP response.
     let (ready_tx, ready_rx) = mpsc::channel::<()>();
     let server = std::thread::spawn(move || {
         let (mut sock, _) = listener.accept().unwrap();
@@ -304,6 +327,14 @@ fn h264_stream_death_records_transport_failed_and_recv_au_returns_none() {
             &mut leftover,
             "RTP/AVP/TCP;unicast;interleaved=0-1",
         );
+        let req = read_request(&mut sock, &mut leftover);
+        assert_eq!(method_of(&req), "OPTIONS", "unexpected request: {req}");
+        let cseq = cseq_of(&req);
+        sock.write_all(&media).unwrap();
+        sock.write_all(
+            format!("RTSP/1.0 200 OK\r\nCSeq: {cseq}\r\nPublic: OPTIONS\r\n\r\n").as_bytes(),
+        )
+        .unwrap();
         ready_rx.recv().unwrap();
         force_reset(sock);
     });
@@ -314,24 +345,38 @@ fn h264_stream_death_records_transport_failed_and_recv_au_returns_none() {
     let session = client.setup_mp2t_auto(&sdp).unwrap();
     // H264DepayConfig is non-exhaustive — default-and-assign.
     let mut h264_config = H264DepayConfig::default();
-    h264_config.payload_type = 96;
+    h264_config.payload_type = PT;
     let mut receiver = session.into_h264_receiver(h264_config);
+    // A safety net only: a regression fails with `Backpressure`.
+    receiver.set_recv_timeout(Some(scaled(Duration::from_secs(5))));
+    client.options().unwrap();
     ready_tx.send(()).unwrap();
 
-    // recv_au() blocks until the media queue closes (post-reset), then
-    // resolves via the normal flush-then-EOS path — Ok(None), the SAME
-    // shape a clean teardown produces.
-    let result = receiver.recv_au();
+    let first = receiver.recv_au().expect("AU1").expect("AU1 is complete");
+    assert_eq!(first.rtp_timestamp, 90_000);
+    let second = receiver
+        .recv_au()
+        .expect("AU2")
+        .expect("the flush completes AU2");
+    assert_eq!(second.annexb, [0, 0, 0, 1, 0x41, 0x03, 0x04]);
+    let failure = receiver.recv_au();
     assert!(
-        matches!(result, Ok(None)),
-        "expected clean-EOS shape Ok(None), got {result:?}"
+        matches!(failure, Err(TransportError::Broken { .. })),
+        "the reset must be reported once as Broken, got {failure:?}"
     );
+    for call in 0..2 {
+        let result = receiver.recv_au();
+        assert!(
+            matches!(result, Err(TransportError::Closed)),
+            "call {call} after the failure must be Closed, got {result:?}"
+        );
+    }
     assert!(
         matches!(
             receiver.end_reason(),
             Some(EndReason::TransportFailed { .. })
         ),
-        "expected TransportFailed to discriminate the reset from a clean teardown, got {:?}",
+        "expected TransportFailed, got {:?}",
         receiver.end_reason()
     );
 

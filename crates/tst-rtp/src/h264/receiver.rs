@@ -48,17 +48,21 @@
 //!    whatever the server then did; or `close` stopped the client after a
 //!    TEARDOWN refused or not answered) ends the receiver as a cancel: the
 //!    flush, then `Err(TransportError::ExplicitClose)` on every later call.
-//!    Any other end (the server accepted the TEARDOWN `teardown` or `close`
-//!    sent on a client whose cancel was not set, or closed the connection,
-//!    the control connection failed, a keepalive was answered `454` before
-//!    the drop, or a later SETUP replaced the queue)
-//!    gives `Ok(None)`, returned on every later call until a cancel;
-//!    [`H264Receiver::end_reason`] tells a clean end from a failure. The
-//!    client has one reason slot, so build a fresh client per session. A
-//!    receiver on a UDP session reads its own socket and is not ended by
-//!    any of this; its `end_reason` reads the client's reason.
+//!    `CleanTeardown` (the server accepted the TEARDOWN `teardown` or
+//!    `close` sent on a client whose cancel was not set, or closed the
+//!    connection in order) gives `Ok(None)`, returned on every later call
+//!    until a cancel. Any other end is a failure, as on the MPEG-TS
+//!    transport: the control connection failed, a keepalive was answered
+//!    `454` before the queue closed, or a later SETUP replaced the queue
+//!    (no reason recorded). The flush, then `Err(TransportError::Broken {..})`
+//!    once, then `Err(TransportError::Closed)` on every later call until a
+//!    cancel; [`H264Receiver::end_reason`] names the failure. The client has
+//!    one reason slot, so build a fresh client per session. A receiver on a
+//!    UDP session reads its own socket and is not ended by any of this; its
+//!    `end_reason` reads the client's reason.
 //!
-//! Any other hard I/O error surfaces as `Err(TransportError::Broken {..})`.
+//! Any other hard I/O error surfaces as `Err(TransportError::Broken {..})`
+//! once, then `Err(TransportError::Closed)`.
 
 use std::net::{IpAddr, SocketAddr, UdpSocket};
 use std::sync::Arc;
@@ -66,7 +70,7 @@ use std::time::{Duration, Instant};
 
 use tst_core::cancel::CANCEL_POLL_INTERVAL;
 use tst_core::net::udp_socket::set_socket_buffers;
-use tst_core::transport::{SocketStats, TransportError};
+use tst_core::transport::{BrokenCause, SocketStats, TransportError};
 
 use crate::cancel::RtpCancelHandle;
 use crate::h264::depacketizer::{H264Au, H264Depacketizer, H264DepayConfig, H264DepayStats};
@@ -95,20 +99,25 @@ use tst_core::transport::{EndReason, EndReasonHandle};
 /// 2. If the cancel flag is set: record `Cancelled`; unless the EOS flag
 ///    is already set, set it, flush the depacketizer and return the
 ///    flushed AU if there is one; otherwise return `Err(ExplicitClose)`.
-///    Else, if the EOS flag is set, return `Ok(None)`.
-/// 3. Call `source.recv_raw(scratch, cancel, deadline)`:
+///    Else, if the EOS flag is set, return `Ok(None)`; else, if a failure
+///    is pending, return it.
+/// 3. Call `source.recv_raw(scratch, cancel, deadline)` (with no source
+///    left, return `Err(Closed)`):
 ///    - `Ok(n)` — tick counters, decode RTP header (malformed → tick +
 ///      continue), check payload type (wrong PT → tick + continue), feed
 ///      depacketizer, go to step 1.
 ///    - `Err(ExplicitClose)` — a cancel fired mid-recv (also a source end
 ///      or failure with the cancel latched): go to step 1.
 ///    - `Err(Broken)` carrying the `MEDIA_QUEUE_CLOSED` sentinel
-///      (`pub(crate)` const in `transport.rs`) — the media queue closed: if
-///      the recorded reason is `Cancelled` (recorded by the owning
+///      (`pub(crate)` const in `transport.rs`) — the media queue closed and
+///      the recorded reason decides: `Cancelled` (recorded by the owning
 ///      `RtspClient`'s `Drop`, by a TEARDOWN on a cancelled client, or by
-///      its thread when stopped), latch the
-///      cancel and go to step 1; otherwise
-///      set EOS, flush depacketizer, return flushed AU if any else `Ok(None)`.
+///      its thread when stopped) latches the cancel and goes to step 1;
+///      `CleanTeardown` sets EOS, flushes the depacketizer and returns the
+///      flushed AU if any, else `Ok(None)`; any other reason, or none,
+///      clears the source and flushes: the flushed AU is returned and the
+///      `Broken` is left pending for the next call, or with no AU the
+///      `Broken` is returned now.
 ///    - `Err(Broken)` otherwise — clear source, propagate.
 ///
 /// # Stats
@@ -150,6 +159,9 @@ pub struct H264Receiver {
     source_rejected: u64,
     local_addr: Option<SocketAddr>,
     eos: bool,
+    /// The failure of a closed media queue, held while the AU the flush
+    /// completed is handed out; the next call returns it.
+    pending_failure: Option<TransportError>,
     /// Persistent deadline for [`Self::recv_au`], set via
     /// [`Self::set_recv_timeout`]. `None` (the default) blocks
     /// indefinitely. [`Self::recv_au_timeout`] ignores this field — its
@@ -244,6 +256,7 @@ impl H264Receiver {
             source_rejected: 0,
             local_addr,
             eos: false,
+            pending_failure: None,
             recv_timeout: None,
             end_reason: EndReasonHandle::default(),
         })
@@ -273,6 +286,7 @@ impl H264Receiver {
             source_rejected: 0,
             local_addr: None,
             eos: false,
+            pending_failure: None,
             recv_timeout: None,
             end_reason: EndReasonHandle::default(),
         }
@@ -286,12 +300,12 @@ impl H264Receiver {
     /// after a TEARDOWN sent on a client whose cancel had fired (after the
     /// drain described in the
     /// [EOS contract](crate::h264::receiver#eos-contract)), `Ok(None)` at
-    /// end of stream (the server ended the session, or accepted the
-    /// TEARDOWN `teardown` or `close` sent on a client whose cancel was not
-    /// set; also a failed control connection, which [`Self::end_reason`]
-    /// names, and a session that had already ended for its own reason
-    /// before the drop),
-    /// and `Err(TransportError::Broken {..})` on a hard I/O error.
+    /// end of stream (the server ended the session in order, or accepted
+    /// the TEARDOWN `teardown` or `close` sent on a client whose cancel was
+    /// not set), and `Err(TransportError::Broken {..})` once when the
+    /// session failed (a failed control connection, a session that had
+    /// already ended for another reason, which [`Self::end_reason`] names)
+    /// or on a hard I/O error, then `Err(TransportError::Closed)`.
     ///
     /// Blocks the calling thread. See the [struct-level doc](Self) for the
     /// full loop contract. Honors a persistent deadline configured via
@@ -392,6 +406,9 @@ impl H264Receiver {
             if self.eos {
                 return Ok(None);
             }
+            if let Some(e) = self.pending_failure.take() {
+                return Err(e);
+            }
 
             // ── Step 3: recv_raw ──────────────────────────────────────────
             let source = match self.source.as_ref() {
@@ -409,19 +426,43 @@ impl H264Receiver {
                 // A cancel fired mid-recv: step 2 drains and answers it.
                 Err(TransportError::ExplicitClose) => continue,
                 Err(TransportError::Broken { ref msg, .. }) if msg == MEDIA_QUEUE_CLOSED => {
-                    if matches!(self.end_reason.get(), Some(EndReason::Cancelled)) {
-                        // `Cancelled` was recorded before the queue closed:
-                        // by the owning `RtspClient`'s `Drop`, by a
-                        // TEARDOWN on a cancelled client, or by its thread
-                        // when stopped. Latch it as this receiver's
-                        // cancel so step 2 answers: the flush, then
-                        // `ExplicitClose` on every later call.
-                        self.cancel.cancel();
-                        continue;
+                    match self.end_reason.get() {
+                        Some(EndReason::Cancelled) => {
+                            // `Cancelled` was recorded before the queue
+                            // closed: by the owning `RtspClient`'s `Drop`,
+                            // by a TEARDOWN on a cancelled client, or by its
+                            // thread when stopped. Latch it as this
+                            // receiver's cancel so step 2 answers: the
+                            // flush, then `ExplicitClose` on every later call.
+                            self.cancel.cancel();
+                            continue;
+                        }
+                        Some(EndReason::CleanTeardown) => {
+                            // The server ended the session in order.
+                            self.eos = true;
+                            return Ok(self.depay.flush());
+                        }
+                        _ => {
+                            // Any other reason, or none (a later SETUP
+                            // replaced the queue), is a failure: the open AU
+                            // first, then the failure once, then `Closed`.
+                            // The client's thread records its own reason, so
+                            // nothing is recorded here.
+                            self.source = None;
+                            let failure = TransportError::Broken {
+                                msg: MEDIA_QUEUE_CLOSED.to_string(),
+                                errno_code: None,
+                                cause: BrokenCause::Unspecified,
+                            };
+                            return match self.depay.flush() {
+                                Some(au) => {
+                                    self.pending_failure = Some(failure);
+                                    Ok(Some(au))
+                                }
+                                None => Err(failure),
+                            };
+                        }
                     }
-                    // Clean RTSP teardown — same EOS path.
-                    self.eos = true;
-                    return Ok(self.depay.flush());
                 }
                 Err(e @ TransportError::Broken { .. }) => {
                     self.source = None;
@@ -690,7 +731,16 @@ mod tests {
         assert!(au.key_frame);
     }
 
-    /// EOS via mpsc disconnect — dropping the sender should yield `Ok(None)`.
+    /// An end-reason slot holding `reason`, as the owning `RtspClient`'s
+    /// thread leaves it before it closes the media queue.
+    fn slot_with(reason: EndReason) -> EndReasonHandle {
+        let slot = EndReasonHandle::default();
+        slot.record(reason);
+        slot
+    }
+
+    /// EOS via mpsc disconnect — dropping the sender after the server's
+    /// orderly end (`CleanTeardown` recorded) yields `Ok(None)`.
     #[test]
     fn mpsc_disconnect_yields_eos() {
         use bytes::Bytes;
@@ -700,6 +750,7 @@ mod tests {
             ..H264DepayConfig::default()
         };
         let mut receiver = H264Receiver::from_mpsc(rx, config);
+        receiver.set_end_reason_slot(slot_with(EndReason::CleanTeardown));
         drop(tx); // causes Disconnected on recv_raw
         let result = receiver.recv_au().unwrap();
         assert!(result.is_none(), "expected Ok(None) at EOS, got {result:?}");
@@ -742,13 +793,15 @@ mod tests {
     /// A stalled source (no packets, no disconnect) must not block
     /// `recv_au_timeout` past its deadline — the stall-watchdog case.
     /// The session must stay usable afterward: a
-    /// second timed wait still works, and a subsequent disconnect still
-    /// surfaces as clean EOS (not swallowed by the deadline path).
+    /// second timed wait still works, and a subsequent disconnect after an
+    /// orderly end still surfaces as clean EOS (not swallowed by the
+    /// deadline path).
     #[test]
     fn recv_au_timeout_returns_backpressure_on_stalled_source() {
         use std::time::{Duration, Instant};
         let (tx, rx) = std::sync::mpsc::channel::<bytes::Bytes>();
         let mut r = H264Receiver::from_mpsc(rx, H264DepayConfig::default());
+        r.set_end_reason_slot(slot_with(EndReason::CleanTeardown));
         let start = Instant::now();
         let res = r.recv_au_timeout(Duration::from_millis(300));
         assert!(
@@ -778,6 +831,7 @@ mod tests {
     fn recv_au_timeout_extreme_durations_never_panic() {
         let (tx, rx) = std::sync::mpsc::channel::<bytes::Bytes>();
         let mut r = H264Receiver::from_mpsc(rx, H264DepayConfig::default());
+        r.set_end_reason_slot(slot_with(EndReason::CleanTeardown));
         let res = r.recv_au_timeout(std::time::Duration::ZERO);
         assert!(
             matches!(res, Err(TransportError::Backpressure { .. })),
@@ -840,6 +894,7 @@ mod tests {
     fn set_recv_timeout_max_saturates_no_deadline() {
         let (tx, rx) = std::sync::mpsc::channel::<bytes::Bytes>();
         let mut r = H264Receiver::from_mpsc(rx, H264DepayConfig::default());
+        r.set_end_reason_slot(slot_with(EndReason::CleanTeardown));
         r.set_recv_timeout(Some(Duration::MAX));
 
         // Per-call still ignores the knob and expires on its own short
@@ -1005,10 +1060,161 @@ mod tests {
     fn cancel_after_peer_end_ends_explicit_close() {
         let (tx, rx) = std::sync::mpsc::channel::<bytes::Bytes>();
         let mut r = H264Receiver::from_mpsc(rx, H264DepayConfig::default());
+        r.set_end_reason_slot(slot_with(EndReason::CleanTeardown));
         drop(tx);
         assert!(matches!(r.recv_au(), Ok(None)));
         r.cancel_handle().cancel();
         assert_explicit_close(r.recv_au(), "cancel after peer end");
+        assert_eq!(r.end_reason(), Some(EndReason::CleanTeardown));
+    }
+
+    /// Feed `packets` into a fresh mpsc receiver whose slot holds `reason`
+    /// (or nothing), then close the media queue.
+    fn receiver_fed_then_closed(
+        reason: Option<EndReason>,
+        packets: &[bytes::Bytes],
+    ) -> H264Receiver {
+        let (tx, rx) = std::sync::mpsc::channel::<bytes::Bytes>();
+        let mut r = H264Receiver::from_mpsc(rx, H264DepayConfig::default());
+        if let Some(reason) = reason {
+            r.set_end_reason_slot(slot_with(reason));
+        }
+        for p in packets {
+            tx.send(p.clone()).unwrap();
+        }
+        drop(tx);
+        r
+    }
+
+    /// An IDR at ts 0, then a slice at ts 3000 whose AU stays open (no
+    /// marker): the second packet completes the first AU.
+    fn two_packets_one_au_open() -> [bytes::Bytes; 2] {
+        [
+            single_nal_packet(1, 0, false, &[0x65, 0x01]),
+            single_nal_packet(2, 3000, false, &[0x41, 0x02]),
+        ]
+    }
+
+    #[track_caller]
+    fn assert_queue_closed_broken(result: Result<Option<H264Au>, TransportError>, what: &str) {
+        assert!(
+            matches!(&result, Err(TransportError::Broken { msg, .. }) if msg == MEDIA_QUEUE_CLOSED),
+            "{what}: expected Err(Broken) for the closed media queue, got {result:?}"
+        );
+    }
+
+    #[track_caller]
+    fn assert_closed(result: Result<Option<H264Au>, TransportError>, what: &str) {
+        assert!(
+            matches!(result, Err(TransportError::Closed)),
+            "{what}: expected Err(Closed), got {result:?}"
+        );
+    }
+
+    /// A media queue that closes with no reason recorded (a later SETUP
+    /// replaced it) is a failure: the complete AU, the open one the flush
+    /// completes, then `Broken` once, then `Closed` on every later call.
+    #[test]
+    fn a_queue_closed_without_a_reason_hands_out_the_open_au_then_broken_once() {
+        let mut r = receiver_fed_then_closed(None, &two_packets_one_au_open());
+        assert_eq!(
+            r.recv_au().unwrap().expect("the complete AU").rtp_timestamp,
+            0
+        );
+        let flushed = r.recv_au().unwrap().expect("the flushed AU");
+        assert_eq!(flushed.rtp_timestamp, 3000);
+        assert_eq!(flushed.annexb, [0, 0, 0, 1, 0x41, 0x02]);
+        assert_queue_closed_broken(r.recv_au(), "after the flushed AU");
+        assert_closed(r.recv_au(), "after the failure");
+        assert_closed(r.recv_au(), "every later call");
+        assert_eq!(
+            r.end_reason(),
+            None,
+            "the receiver records nothing for the queue"
+        );
+    }
+
+    /// Every recorded reason other than `CleanTeardown` and `Cancelled` is a
+    /// failure, with an AU open and without one: the AUs, then `Broken`
+    /// once, then `Closed`; the reason the client recorded is kept.
+    #[test]
+    fn every_failure_reason_ends_the_queue_with_broken_once() {
+        let reasons = [
+            None,
+            Some(EndReason::TransportFailed {
+                msg: "TCP read failed".into(),
+            }),
+            Some(EndReason::ProtocolError {
+                msg: "bad framing".into(),
+            }),
+            Some(EndReason::KeepaliveFailed {
+                msg: "stalled".into(),
+            }),
+            Some(EndReason::SessionExpired),
+        ];
+        for reason in reasons {
+            let what = format!("{reason:?}");
+            let mut r = receiver_fed_then_closed(reason.clone(), &two_packets_one_au_open());
+            assert_eq!(r.recv_au().unwrap().expect(&what).rtp_timestamp, 0);
+            assert_eq!(r.recv_au().unwrap().expect(&what).rtp_timestamp, 3000);
+            assert_queue_closed_broken(r.recv_au(), &what);
+            assert_closed(r.recv_au(), &what);
+            assert_eq!(r.end_reason(), reason, "{what}");
+
+            let mut r = receiver_fed_then_closed(reason.clone(), &[]);
+            assert_queue_closed_broken(r.recv_au(), &format!("{what}, no AU"));
+            assert_closed(r.recv_au(), &format!("{what}, no AU"));
+            assert_eq!(r.end_reason(), reason, "{what}, no AU");
+        }
+    }
+
+    /// `CleanTeardown` (the server ended the session in order) stays the
+    /// end of stream: the AUs, then `Ok(None)` on every later call.
+    #[test]
+    fn a_queue_closed_after_clean_teardown_is_the_end_of_stream() {
+        let mut r =
+            receiver_fed_then_closed(Some(EndReason::CleanTeardown), &two_packets_one_au_open());
+        assert_eq!(
+            r.recv_au().unwrap().expect("the complete AU").rtp_timestamp,
+            0
+        );
+        assert_eq!(
+            r.recv_au().unwrap().expect("the flushed AU").rtp_timestamp,
+            3000
+        );
+        for call in 0..3 {
+            let result = r.recv_au();
+            assert!(matches!(result, Ok(None)), "call {call}: got {result:?}");
+        }
+    }
+
+    /// `Cancelled` stays the cancel: the AUs, then `ExplicitClose` on every
+    /// later call.
+    #[test]
+    fn a_queue_closed_after_a_cancel_is_explicit_close() {
+        let mut r =
+            receiver_fed_then_closed(Some(EndReason::Cancelled), &two_packets_one_au_open());
+        assert_eq!(
+            r.recv_au().unwrap().expect("the complete AU").rtp_timestamp,
+            0
+        );
+        assert_eq!(
+            r.recv_au().unwrap().expect("the flushed AU").rtp_timestamp,
+            3000
+        );
+        assert_explicit_close(r.recv_au(), "after the flushed AU");
+        assert_explicit_close(r.recv_au(), "every later call");
+    }
+
+    /// A cancel fired after the failure was returned reads `ExplicitClose`,
+    /// as after a clean end.
+    #[test]
+    fn a_cancel_after_the_failure_was_returned_reads_explicit_close() {
+        let mut r = receiver_fed_then_closed(None, &[]);
+        assert_queue_closed_broken(r.recv_au(), "the failure");
+        r.cancel_handle().cancel();
+        assert_explicit_close(r.recv_au(), "the cancel after the failure");
+        assert_explicit_close(r.recv_au(), "every later call");
     }
 
     /// A cancel fired from another thread ends a `recv_au()` on a UDP
