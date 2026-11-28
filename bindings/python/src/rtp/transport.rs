@@ -117,7 +117,8 @@ impl PyRtpTransport {
     /// `"rtp://127.0.0.1:5004"`).
     ///
     /// `pkt_size` overrides the TS payload bytes per datagram (the 12-byte
-    /// RTP header is added on top); a value above 65424 raises `RtpError`.
+    /// RTP header is added on top); 0, a value that is not a multiple of
+    /// 188, or one above 65424 raises `RtpError(URL)`.
     /// `ssrc` pins the RTP synchronization source identifier; when omitted
     /// the transport picks a random one.
     #[new]

@@ -72,6 +72,23 @@ class RtpTransportTest {
     }
 
     @Test
+    void pktSizeNotATsMultipleIsRefusedAtOpen() throws Exception {
+        int port = freeUdpPort();
+        for (int n : new int[] {188, 1316}) {
+            try (Transport s = Transport.fromUrl("rtp://127.0.0.1:" + port, n, null)) {
+                assertNotNull(s.socketStats());
+            }
+        }
+        for (int n : new int[] {0, 100, 200, 1000}) {
+            RtpException ex = assertThrows(RtpException.class,
+                () -> Transport.fromUrl("rtp://127.0.0.1:" + port, n, null), "pktSize " + n);
+            assertEquals(RtpException.Kind.URL, ex.kind());
+            assertTrue(ex.getMessage().contains("pkt_size"), ex.getMessage());
+            assertTrue(ex.getMessage().contains("positive multiple of 188"), ex.getMessage());
+        }
+    }
+
+    @Test
     void senderSsrcOutOfRangeThrowsIllegalArgument() throws Exception {
         int port = freeUdpPort();
         assertThrows(IllegalArgumentException.class,

@@ -39,8 +39,9 @@ public class Transport extends NativeHandle {
      *
      * @param url     {@code rtp://host:port[?key=value&...]}
      * @param pktSize TS payload bytes per datagram (the 12-byte RTP header is
-     *                added on top); must be &ge; 0;
-     *                a value above 65424 fails with {@code RtpException} kind {@code URL}
+     *                added on top); must be &ge; 0; 0, a value that is not a
+     *                multiple of 188, or one above 65424 fails with
+     *                {@code RtpException} kind {@code URL}
      * @param ssrc    RTP synchronization source identifier (unsigned 32-bit), or
      *                {@code null} to let the transport pick a random one
      * @throws RtpException one member per open-path cause: {@code URL} on a

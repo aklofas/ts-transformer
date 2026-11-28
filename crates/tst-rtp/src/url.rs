@@ -90,7 +90,7 @@ pub struct RtpUrl {
     /// `?pkt_size=N` — TS payload bytes per datagram (a positive multiple
     /// of 188, at most [`MAX_PKT_SIZE`]); the 12-byte RTP header is added
     /// on top, so a datagram is `N + 12` bytes. `RtpTransport::connect_with`
-    /// enforces the ceiling on a value set here.
+    /// holds a value set here to the same rule.
     /// `None` when the query key is absent; the send path resolves
     /// [`DEFAULT_PKT_SIZE`] at build time. Receive-side entry points
     /// reject `Some` with [`RtpUrlError::RecvPktSize`] — the knob is
@@ -300,6 +300,12 @@ fn parse_pkt_size(v: &str) -> Result<usize, String> {
     let n: usize = v
         .parse()
         .map_err(|e: std::num::ParseIntError| e.to_string())?;
+    check_pkt_size(n)
+}
+
+/// The rule for a `pkt_size`, from the URL key or set on
+/// [`RtpUrl::pkt_size`]: the refusal's text, or `n`.
+pub(crate) fn check_pkt_size(n: usize) -> Result<usize, String> {
     if n == 0 || !n.is_multiple_of(TS_PACKET_SIZE) || n > MAX_PKT_SIZE {
         return Err(format!(
             "must be a positive multiple of {TS_PACKET_SIZE} no larger than {MAX_PKT_SIZE}"

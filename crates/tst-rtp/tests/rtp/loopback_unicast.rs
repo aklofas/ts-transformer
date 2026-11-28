@@ -373,6 +373,40 @@ fn connect_with_refuses_pkt_size_above_ceiling() {
     }
 }
 
+/// A `pkt_size` set on the struct is held to the URL key's rule: zero and a
+/// value that is not a multiple of 188 are refused like the ceiling, with the
+/// URL parser's error, before the host is read or a socket is bound (the
+/// host here is a name, which a later step would refuse).
+#[test]
+fn a_struct_path_pkt_size_that_is_not_a_positive_multiple_of_188_is_refused() {
+    let mut url = tst_rtp::RtpUrl::parse("rtp://127.0.0.1:5004").expect("bare send URL");
+    for n in [188, 1316, tst_rtp::MAX_PKT_SIZE] {
+        url.pkt_size = Some(n);
+        tst_rtp::RtpTransport::connect_with(&url)
+            .unwrap_or_else(|e| panic!("pkt_size {n} must connect: {e:?}"));
+    }
+
+    url.host = "localhost".to_string();
+    for n in [0, 100, 200, 1000, tst_rtp::MAX_PKT_SIZE + 1] {
+        url.pkt_size = Some(n);
+        let err = match tst_rtp::RtpTransport::connect_with(&url) {
+            Ok(_) => panic!("pkt_size {n} must be refused"),
+            Err(e) => e,
+        };
+        assert!(
+            matches!(
+                err,
+                tst_rtp::RtpConnectError::Url(tst_rtp::RtpUrlError::BadQuery { ref key, ref value })
+                    if key == "pkt_size"
+                        && *value == format!(
+                            "{n} (must be a positive multiple of 188 no larger than 65424)"
+                        )
+            ),
+            "pkt_size {n}: {err:?}"
+        );
+    }
+}
+
 // --- the datagram: `pkt_size` TS payload bytes behind a 12-byte header ---
 //
 // RFC 2250 §2: the RTP payload of an MPEG-TS stream is "an integral number

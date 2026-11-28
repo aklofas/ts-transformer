@@ -115,14 +115,29 @@ def test_sender_explicit_ssrc_and_pkt_size() -> None:
 
 
 def test_sender_oversized_payload_raises_malformed_packet() -> None:
-    """Payload > pkt_size - 12 (RTP header) → `RtpError(TOO_LARGE)`."""
+    """Payload > pkt_size (the TS payload of one datagram) →
+    `RtpError(TOO_LARGE)`."""
     port = _free_udp_port()
-    with tstrans.rtp.Transport(f"rtp://127.0.0.1:{port}", pkt_size=200) as s:
+    with tstrans.rtp.Transport(f"rtp://127.0.0.1:{port}", pkt_size=188) as s:
         with pytest.raises(RtpError) as exc_info:
-            # 300 bytes payload exceeds the 200-byte UDP-payload cap
-            # (minus 12-byte RTP header → 188 max). 300 > 188.
-            s.send(b"\x47" * 300)
+            # Two TS packets exceed a one-packet pkt_size.
+            s.send(b"\x47" * 376)
         assert exc_info.value.kind == RtpErrorKind.TOO_LARGE
+
+
+def test_sender_pkt_size_not_a_ts_multiple_raises_url() -> None:
+    """A `pkt_size` keyword of 0 or one that is not a multiple of 188 →
+    `RtpError(URL)` at construction, as the URL key is refused."""
+    port = _free_udp_port()
+    for n in (188, 1316):
+        with tstrans.rtp.Transport(f"rtp://127.0.0.1:{port}", pkt_size=n):
+            pass
+    for n in (0, 100, 200, 1000):
+        with pytest.raises(RtpError) as exc_info:
+            tstrans.rtp.Transport(f"rtp://127.0.0.1:{port}", pkt_size=n)
+        assert exc_info.value.kind == RtpErrorKind.URL
+        assert "pkt_size" in str(exc_info.value)
+        assert "positive multiple of 188" in str(exc_info.value)
 
 
 def test_sender_pkt_size_above_ceiling_raises_url() -> None:
