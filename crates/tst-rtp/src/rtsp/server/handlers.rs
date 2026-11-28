@@ -650,6 +650,7 @@ pub(crate) fn handle_setup(
         mount: mount.identity(),
         transport: reader_transport,
         playback: Playback::Ready,
+        ssrc: crate::rtsp::server::rand_ssrc(),
     }));
 
     let mut resp = ok_response(req);
@@ -753,13 +754,16 @@ pub(crate) fn compute_udp_play_target(peer: SocketAddr, client_rtp_port: u16) ->
 /// or TLS) is cloned into `PeerTransport::Interleaved` so
 /// the per-peer fanout task can write RFC 7826 §14 `$<channel><len>`
 /// frames on the same TCP as the RTSP control responses; the
-/// `AsyncMutex` around the writer serializes the two writers.
+/// `AsyncMutex` around the writer serializes the two writers. Every
+/// fanout of a session sends with the SSRC its SETUP drew, so a PLAY after
+/// PAUSE (or a second PLAY) continues the same source; sequence number and
+/// RTP time start afresh and RTP-Info names them.
 pub(crate) fn handle_play(
     req: &RtspRequest,
     state: &Arc<ServerState>,
     session: &mut ServerSessionState,
 ) -> RtspResponse {
-    let (session_id, mount_path, own_mount, transport) = match &session.role {
+    let (session_id, mount_path, own_mount, transport, ssrc) = match &session.role {
         // A publisher session never plays (one role per session).
         Role::Publisher(_) => return handle_not_valid_in_state(req),
         Role::Idle => return error_response(req, 454, "Session Not Found"),
@@ -768,6 +772,7 @@ pub(crate) fn handle_play(
             r.mount_path.clone(),
             r.mount.clone(),
             r.transport.clone(),
+            r.ssrc,
         ),
     };
     let mounts = match state.mounts.lock() {
@@ -862,7 +867,9 @@ pub(crate) fn handle_play(
         peer_transport,
         session.peer_cancel.clone(),
         state.cancel_token.clone(),
-        crate::rtsp::server::rand_ssrc(),
+        // The session's one SSRC: a resumed reader must not see a new
+        // source (a client that takes one SSRC at a time would refuse it).
+        ssrc,
         initial_seq,
         clock,
         drop_counter.clone(),
@@ -2477,6 +2484,7 @@ mod tests {
             mount: crate::rtsp::server::mount::MountIdentity::none(),
             transport: ReaderTransport::Multicast,
             playback: Playback::Ready,
+            ssrc: 0,
         }));
         let resp = handle_teardown(&req, &state, &mut session);
         assert_eq!(resp.status, 200);

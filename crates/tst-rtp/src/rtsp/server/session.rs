@@ -329,6 +329,10 @@ pub(crate) struct ReaderSession {
     pub(crate) mount: MountIdentity,
     pub(crate) transport: ReaderTransport,
     pub(crate) playback: Playback,
+    /// The SSRC of the RTP this session's fanout sends, drawn at SETUP and
+    /// kept for every PLAY of the session: RFC 3550 §8 changes a source's
+    /// SSRC only on a collision or a restart.
+    pub(crate) ssrc: u32,
 }
 
 /// The one role a connection holds. A connection is a reader or a publisher,
@@ -525,6 +529,7 @@ impl ServerSessionState {
                 mount: MountIdentity::none(),
                 transport: ReaderTransport::Multicast,
                 playback: Playback::Ready,
+                ssrc: 0,
             });
         }
         if let Role::Reader(r) = &mut self.role {

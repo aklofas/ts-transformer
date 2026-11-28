@@ -598,6 +598,7 @@ mod tests {
             mount: crate::rtsp::server::mount::MountIdentity::none(),
             transport: ReaderTransport::Multicast,
             playback: Playback::Ready,
+            ssrc: 0,
         }));
         for m in [
             RtspMethod::Play,
