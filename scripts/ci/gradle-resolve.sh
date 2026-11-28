@@ -6,23 +6,29 @@
 # later, and a failure shows before the build starts. The later Gradle calls
 # of the job find it all in the Gradle user home. Any failure of that call is
 # retried, a broken build file included: about four minutes more.
-# Maven Central has answered "not found" for an existing file through all
-# three attempts twice: about 90 s with waits of 20 s and 60 s, about five
-# minutes with the present 60 s and 180 s. On a "not found" the build now
-# tries its second repository, Google's mirror of Maven Central, whose files
-# are checked against the SHA-256 in bindings/jvm/gradle/verification-metadata.xml
-# (measured with a local proxy; not yet met on a runner). A 429, a 5xx or a
-# reset does not fall through: Gradle disables Maven Central for the rest of
-# that build and fails it (also measured), so for those this retry is the only
-# answer. It has outlasted none so far; it is kept because such a failure may
-# be shorter than its waits. After each failed attempt the probe below prints
-# what the repository answers a HEAD request from this runner.
+# The build asks Maven Central first and Google's mirror of Maven Central
+# second; every file is checked against its SHA-256 in
+# bindings/jvm/gradle/verification-metadata.xml, so the mirror is trusted for
+# availability only. On a "not found" Gradle tries the mirror itself. On a
+# 429, a 5xx, a reset or a read timeout it disables Maven Central for the rest
+# of that build and fails it without asking the mirror, and Maven Central has
+# refused runners with 429 through all three attempts, minutes apart. So after
+# an attempt that ended with Maven Central disabled, the next attempts run
+# with TSTRANS_MAVEN_MIRROR_FIRST=1, which puts the mirror first in both build
+# files, and the variable goes into $GITHUB_ENV for the job's later steps:
+# Gradle keeps what it resolved per repository, so a later call with Maven
+# Central first would ask Maven Central again, while with the mirror first it
+# finds everything in the Gradle user home and asks nobody (both measured with
+# a local proxy). After each failed attempt the probe below prints what the
+# repository answers a HEAD request from this runner.
 #
 # Usage: gradle-resolve.sh [--no-test] [gradle arguments...] (added to the
 # resolveAll call). --no-test leaves out the configurations only the tests use
 # (a job that runs no test, such as the jar assembly and the publish).
 # Runs from bindings/jvm. Environment: GRADLEW (default ./gradlew, the wrapper
-# to call). Three attempts, 60 s and 180 s apart, each bounded to 180 s when GNU
+# to call); TSTRANS_MAVEN_MIRROR_FIRST (read by the build files; set by this
+# script as above); GITHUB_ENV (when set, the file the switch is written to).
+# Three attempts, 60 s and 180 s apart, each bounded to 180 s when GNU
 # timeout is available, plus a probe of at most 3 x 15 s after each failed
 # attempt: at most 3 x (190 + 45) + 240 s, about 16 minutes.
 set -euo pipefail
@@ -98,6 +104,12 @@ while :; do
   (probe "$out") || say "failed; ignored"
   echo "::endgroup::"
   [ "$attempt" -lt 3 ] || { echo "gradle-resolve.sh: dependency resolution failed 3 times" >&2; exit 1; }
+  # MavenRepo is Gradle's name for mavenCentral(); a "not found" disables nothing.
+  if [ "${TSTRANS_MAVEN_MIRROR_FIRST:-}" != 1 ] && grep -q 'Repository MavenRepo is disabled' "$out"; then
+    export TSTRANS_MAVEN_MIRROR_FIRST=1
+    [ -z "${GITHUB_ENV:-}" ] || echo "TSTRANS_MAVEN_MIRROR_FIRST=1" >> "$GITHUB_ENV"
+    echo "::notice::Maven Central refused this runner: the next attempts and the job's later Gradle calls ask Google's mirror of Maven Central first"
+  fi
   w="$(echo "$waits" | awk -v i="$attempt" '{print $i}')"
   [ -z "$w" ] || sleep "$w"
   attempt=$((attempt + 1))

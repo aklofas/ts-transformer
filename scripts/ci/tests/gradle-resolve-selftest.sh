@@ -1,9 +1,10 @@
 #!/usr/bin/env bash
 # Self-test of scripts/ci/gradle-resolve.sh against a stub Gradle wrapper
 # (named by GRADLEW) and stub `sleep`, `timeout` and `curl` on PATH. The stub
-# wrapper logs its working directory and arguments and fails as many times as
-# $TMP/gradle-fail says before it succeeds, printing $TMP/gradle-block (a
-# "Searched in" block) when it fails, and exiting with $TMP/gradle-rc.
+# wrapper logs its working directory and arguments, and the mirror switch it
+# was called with, and fails as many times as $TMP/gradle-fail says before it
+# succeeds, printing $TMP/gradle-block (a "Searched in" block) when it fails,
+# and exiting with $TMP/gradle-rc.
 set -euo pipefail
 
 ROOT="$(cd "$(dirname "$0")/../../.." && pwd)"
@@ -17,6 +18,7 @@ mkdir "$TMP/bin" "$TMP/tbin"
 cat > "$TMP/gradlew" <<'STUB'
 #!/usr/bin/env bash
 printf '%s|%s\n' "$PWD" "$*" >> "$TMP/gradle.log"
+printf '%s\n' "${TSTRANS_MAVEN_MIRROR_FIRST-unset}" >> "$TMP/gradle-env.log"
 n="$(cat "$TMP/gradle-fail")"
 if [ "$n" -gt 0 ]; then
   echo $((n - 1)) > "$TMP/gradle-fail"
@@ -58,11 +60,17 @@ exec "$@"
 STUB
 chmod +x "$TMP/gradlew" "$TMP/bin/sleep" "$TMP/tbin/timeout"
 export TMP GRADLEW="$TMP/gradlew"
+# The script writes the job's environment file and reads the mirror switch: a
+# file of this test's own (never the job's that runs the test), and no switch
+# from the caller.
+export GITHUB_ENV="$TMP/github-env"
+unset TSTRANS_MAVEN_MIRROR_FIRST
 
 # setup <failures>: fresh logs.
 setup() {
   : > "$TMP/gradle.log"; : > "$TMP/sleep.log"; : > "$TMP/out"; : > "$TMP/timeout.log"; : > "$TMP/curl.log"
-  rm -f "$TMP/gradle-block" "$TMP/gradle-rc"
+  : > "$TMP/gradle-env.log"
+  rm -f "$TMP/gradle-block" "$TMP/gradle-rc" "$TMP/github-env"
   echo "$1" > "$TMP/gradle-fail"
 }
 run() { set +e; PATH="$TMP/bin:$PATH" bash "$SCRIPT" "$@" > "$TMP/out" 2>&1; RC=$?; set -e; }
@@ -261,4 +269,48 @@ set +e; PATH="$TMP/abin:$TMP/cbin:$TMP/bin:$PATH" bash "$SCRIPT" > "$TMP/out" 2>
 [ "$(calls)" = 3 ] || fail "case 18 calls=$(calls)"
 [ "$(tr '\n' ' ' < "$TMP/sleep.log")" = "sleep 60 sleep 180 " ] || fail "case 18 waits"
 
-echo "PASS: 18 cases"
+# The mirror switch. refused: the block Gradle prints when Maven Central
+# refused a request (a 429 here; a 5xx, a reset and a read timeout end with
+# the same "is disabled" line).
+refused() {
+  { echo "   > Could not resolve org.junit.jupiter:junit-jupiter:5.10.2."
+    echo "      > Repository MavenRepo is disabled due to earlier error below:"
+    echo "         > Could not resolve org.junit.jupiter:junit-jupiter:5.10.2."
+    echo "            > Could not get resource '$POM'."
+    echo "               > Could not GET '$POM'. Received status code 429 from server: Too Many Requests"; } > "$TMP/gradle-block"
+}
+switches() { tr '\n' ' ' < "$TMP/gradle-env.log"; }
+SWITCH="::notice::Maven Central refused this runner: the next attempts and the job's later Gradle calls ask Google's mirror of Maven Central first"
+printf 'HTTP/2 429\r\nserver: cloudflare\r\n\r\n' > "$TMP/curl-reply"
+
+# 19: Maven Central refused the first attempt: the next attempts run with the
+# mirror first, and the job's later steps get the switch through GITHUB_ENV,
+# written once; the attempts and the waits are as before
+setup 2
+refused
+set +e; PATH="$TMP/cbin:$TMP/bin:$PATH" bash "$SCRIPT" > "$TMP/out" 2>&1; RC=$?; set -e
+[ "$RC" = 0 ] || fail "case 19 rc=$RC"
+[ "$(calls)" = 3 ] || fail "case 19 calls=$(calls)"
+[ "$(switches)" = "unset 1 1 " ] || fail "case 19 switch per attempt: $(switches)"
+[ "$(cat "$TMP/github-env" 2>/dev/null)" = "TSTRANS_MAVEN_MIRROR_FIRST=1" ] || fail "case 19 GITHUB_ENV: $(cat "$TMP/github-env" 2>/dev/null)"
+[ "$(grep -cxF "$SWITCH" "$TMP/out")" = 1 ] || fail "case 19 switch notice"
+[ "$(tr '\n' ' ' < "$TMP/sleep.log")" = "sleep 60 sleep 180 " ] || fail "case 19 waits: $(cat "$TMP/sleep.log")"
+
+# 20: a "not found" in both repositories switches nothing
+setup 2
+block "$POM" https://maven-central.storage-download.googleapis.com/maven2/org/junit/jupiter/junit-jupiter/5.10.2/junit-jupiter-5.10.2.pom
+set +e; PATH="$TMP/cbin:$TMP/bin:$PATH" bash "$SCRIPT" > "$TMP/out" 2>&1; RC=$?; set -e
+[ "$RC" = 0 ] || fail "case 20 rc=$RC"
+[ "$(switches)" = "unset unset unset " ] || fail "case 20 switch per attempt: $(switches)"
+[ ! -e "$TMP/github-env" ] || fail "case 20 GITHUB_ENV written: $(cat "$TMP/github-env")"
+! grep -qF "$SWITCH" "$TMP/out" || fail "case 20 switch notice"
+
+# 21: outside GitHub Actions (no GITHUB_ENV) the switch still reaches the next attempt
+setup 1
+refused
+set +e; (unset GITHUB_ENV; PATH="$TMP/cbin:$TMP/bin:$PATH" bash "$SCRIPT") > "$TMP/out" 2>&1; RC=$?; set -e
+[ "$RC" = 0 ] || fail "case 21 rc=$RC"
+[ "$(switches)" = "unset 1 " ] || fail "case 21 switch per attempt: $(switches)"
+[ ! -e "$TMP/github-env" ] || fail "case 21 GITHUB_ENV written"
+
+echo "PASS: 21 cases"
