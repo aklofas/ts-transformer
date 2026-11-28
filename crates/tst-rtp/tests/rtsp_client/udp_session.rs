@@ -41,6 +41,16 @@ struct Peer {
 /// `reply_extras[n]` (`;source=…`; the last one for every later SETUP)
 /// under session `PIN1`, and every other request `200 OK`.
 fn udp_peer(control_ip: &str, reply_extras: Vec<String>) -> Peer {
+    udp_peer_with(control_ip, reply_extras, &["200 OK"])
+}
+
+/// [`udp_peer`] whose n-th PLAY is answered with `play_statuses[n]` (the
+/// last one for every later PLAY).
+fn udp_peer_with(
+    control_ip: &str,
+    reply_extras: Vec<String>,
+    play_statuses: &'static [&'static str],
+) -> Peer {
     let listener = TcpListener::bind((control_ip, 0)).unwrap();
     let port = listener.local_addr().unwrap().port();
     let (port_tx, rtp_port) = mpsc::channel();
@@ -48,7 +58,7 @@ fn udp_peer(control_ip: &str, reply_extras: Vec<String>) -> Peer {
     std::thread::spawn(move || {
         let (mut sock, _) = listener.accept().unwrap();
         let mut leftover = Vec::new();
-        let mut setups = 0;
+        let (mut setups, mut plays) = (0, 0);
         while let Some(req) = next_request(&mut sock, &mut leftover) {
             let cseq = cseq_of(&req);
             let reply = if method_of(&req) == "SETUP" {
@@ -66,6 +76,10 @@ fn udp_peer(control_ip: &str, reply_extras: Vec<String>) -> Peer {
                     "RTSP/1.0 200 OK\r\nCSeq: {cseq}\r\nSession: PIN1;timeout=60\r\n\
                      Transport: RTP/AVP;unicast;client_port={ports};server_port=6970-6971{reply_extra}\r\n\r\n"
                 )
+            } else if method_of(&req) == "PLAY" {
+                let status = play_statuses[plays.min(play_statuses.len() - 1)];
+                plays += 1;
+                format!("RTSP/1.0 {status}\r\nCSeq: {cseq}\r\n\r\n")
             } else {
                 format!("RTSP/1.0 200 OK\r\nCSeq: {cseq}\r\n\r\n")
             };
@@ -318,6 +332,41 @@ fn a_second_host_cannot_take_the_session_across_a_play() {
     send_from(SERVER, rtp_port, &ts_packet(1, 0x5150, b'A'));
     assert_eq!(next_marker(&mut transport), Some(b'A'));
     client.play().unwrap();
+    send_from(OTHER_HOST, rtp_port, &ts_packet(900, 0x0BAD, b'X'));
+    send_from(SERVER, rtp_port, &ts_packet(2, 0x5150, b'B'));
+    assert_eq!(next_marker(&mut transport), Some(b'B'));
+    assert_eq!(transport.rtp_stats().source_rejected, 1);
+}
+
+/// A PLAY the server refuses arms the same switch (the PLAY is counted
+/// before it is sent): another host's SSRC after it is still dropped and
+/// counted, and the server's own packets still come.
+#[cfg(target_os = "linux")]
+#[test]
+fn a_second_host_cannot_take_the_session_after_a_refused_play() {
+    let peer = udp_peer_with(
+        SERVER,
+        vec![String::new()],
+        &["200 OK", "455 Method Not Valid in This State"],
+    );
+    let mut client = client_of(SERVER, &peer, None);
+    let session = client
+        .setup_mp2t_auto(&Sdp::parse(MP2T_SDP).unwrap())
+        .map_err(|e| format!("{e:?}"))
+        .unwrap();
+    let rtp_port = peer
+        .rtp_port
+        .recv_timeout(scaled(Duration::from_secs(5)))
+        .unwrap();
+    let mut transport = session.into_recv_transport();
+    client.play().unwrap();
+    send_from(SERVER, rtp_port, &ts_packet(1, 0x5150, b'A'));
+    assert_eq!(next_marker(&mut transport), Some(b'A'));
+    let refused = client.play();
+    assert!(
+        matches!(refused, Err(RtspError::Protocol { code: 455, .. })),
+        "{refused:?}"
+    );
     send_from(OTHER_HOST, rtp_port, &ts_packet(900, 0x0BAD, b'X'));
     send_from(SERVER, rtp_port, &ts_packet(2, 0x5150, b'B'));
     assert_eq!(next_marker(&mut transport), Some(b'B'));
