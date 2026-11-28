@@ -125,6 +125,36 @@ impl MediaQueue {
         }
     }
 
+    /// [`Self::push`] for two frames that go together: `a` and `b` behind
+    /// it are queued, or neither is. Waits while fewer than two places are
+    /// free, with the push's checks in the push's order.
+    pub(crate) fn push_pair(
+        &self,
+        a: Bytes,
+        b: Bytes,
+        cancel: &FlagCancel,
+    ) -> Result<(), MediaWaitEnd> {
+        let mut st = self.lock();
+        loop {
+            if cancel.is_cancelled() {
+                return Err(MediaWaitEnd::Cancelled);
+            }
+            if st.closed {
+                return Err(MediaWaitEnd::Ended);
+            }
+            if st.frames.len() + 2 <= MEDIA_QUEUE_BOUND {
+                st.frames.push_back(a);
+                st.frames.push_back(b);
+                #[cfg(test)]
+                {
+                    st.high_water = st.high_water.max(st.frames.len());
+                }
+                return Ok(());
+            }
+            st = self.park(st);
+        }
+    }
+
     /// Wait until no frame is queued and the stream has no unsent byte.
     /// Each round checks, in this order, the cancel, the close, and that.
     pub(crate) fn wait_drained(&self, cancel: &FlagCancel) -> Result<(), MediaWaitEnd> {
@@ -148,12 +178,13 @@ impl MediaQueue {
     /// the queue empty and the stream idle with this frame still unwritten.
     pub(crate) fn pop(&self) -> Option<Bytes> {
         let mut st = self.lock();
-        let was_full = st.frames.len() >= MEDIA_QUEUE_BOUND;
+        // A send waits only on a full queue, a pair on one with fewer than
+        // two places free.
+        let a_send_may_wait = st.frames.len() + 2 > MEDIA_QUEUE_BOUND;
         let frame = st.frames.pop_front()?;
         st.unsent = st.unsent.saturating_add(frame.len() as u64);
         drop(st);
-        // A send waits only on a full queue.
-        if was_full {
+        if a_send_may_wait {
             self.changed.notify_all();
         }
         Some(frame)
@@ -206,8 +237,13 @@ impl MediaQueue {
         self.lock().frames.len()
     }
 
-    /// How many callers are inside a wait of [`Self::push`] or
-    /// [`Self::wait_drained`] now.
+    #[cfg(test)]
+    pub(crate) fn is_closed(&self) -> bool {
+        self.lock().closed
+    }
+
+    /// How many callers are inside a wait of [`Self::push`],
+    /// [`Self::push_pair`] or [`Self::wait_drained`] now.
     #[cfg(test)]
     pub(crate) fn parked(&self) -> usize {
         self.lock().parked
@@ -360,6 +396,71 @@ mod tests {
         let open = MediaQueue::default();
         assert_eq!(open.push(frame(1), &cancel), Err(MediaWaitEnd::Cancelled));
         assert_eq!(open.len(), 0);
+    }
+
+    /// A queue with one place left.
+    fn one_place_left() -> Arc<MediaQueue> {
+        let q = Arc::new(MediaQueue::default());
+        for _ in 0..MEDIA_QUEUE_BOUND - 1 {
+            q.push(frame(1), &FlagCancel::new()).unwrap();
+        }
+        q
+    }
+
+    #[test]
+    fn a_pair_is_queued_whole_or_not_at_all() {
+        let q = one_place_left();
+        let cancel = FlagCancel::new();
+        let (started, done) = waiter({
+            let (q, cancel) = (q.clone(), cancel.clone());
+            move || q.push_pair(frame(2), frame(3), &cancel)
+        });
+        within(&started);
+        let give_up = Instant::now() + scaled(Duration::from_secs(5));
+        while q.parked() == 0 {
+            assert!(Instant::now() < give_up, "the pair never waited");
+            std::thread::yield_now();
+        }
+        // While the pair waits for a second place, the one free place
+        // stays empty.
+        assert_eq!(q.len(), MEDIA_QUEUE_BOUND - 1);
+        assert!(q.pop().is_some());
+        assert_eq!(within(&done).0, Ok(()));
+        assert_eq!(q.high_water(), MEDIA_QUEUE_BOUND);
+        let lens: Vec<usize> = std::iter::from_fn(|| q.pop()).map(|f| f.len()).collect();
+        assert_eq!(lens[lens.len() - 2..], [2, 3]);
+
+        // Closed, then also cancelled: the push's answers, and nothing
+        // queued either time.
+        let q = MediaQueue::default();
+        q.close();
+        assert_eq!(
+            q.push_pair(frame(2), frame(3), &cancel),
+            Err(MediaWaitEnd::Ended)
+        );
+        cancel.cancel();
+        assert_eq!(
+            q.push_pair(frame(2), frame(3), &cancel),
+            Err(MediaWaitEnd::Cancelled)
+        );
+        let open = MediaQueue::default();
+        assert_eq!(
+            open.push_pair(frame(2), frame(3), &cancel),
+            Err(MediaWaitEnd::Cancelled)
+        );
+        assert_eq!(open.len(), 0);
+    }
+
+    /// The frame that leaves a pair its second place wakes it, as a frame
+    /// leaving a full queue wakes a single push.
+    #[test]
+    fn a_parked_pair_is_woken_at_once_when_two_places_are_free() {
+        assert!(wakes_at_once(
+            Ok(()),
+            one_place_left,
+            |q, cancel| q.push_pair(frame(2), frame(3), cancel),
+            |q| assert!(q.pop().is_some()),
+        ));
     }
 
     #[test]

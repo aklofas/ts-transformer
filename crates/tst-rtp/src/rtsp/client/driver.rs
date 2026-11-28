@@ -166,6 +166,19 @@ impl DriverHandle {
         Ok(())
     }
 
+    /// [`Self::send_media`] for two frames that go together: `a` and `b`
+    /// behind it are queued, or neither is.
+    pub(crate) fn send_media_pair(
+        &self,
+        a: Bytes,
+        b: Bytes,
+        cancel: &FlagCancel,
+    ) -> Result<(), MediaWaitEnd> {
+        self.media.push_pair(a, b, cancel)?;
+        self.wake();
+        Ok(())
+    }
+
     /// Wait until the media queue is empty and the stream has no unsent
     /// byte, with the checks and the ends of [`Self::send_media`].
     pub(crate) fn drain_media(&self, cancel: &FlagCancel) -> Result<(), MediaWaitEnd> {

@@ -1773,6 +1773,97 @@ fn a_reset_gives_broken_unspecified() {
     joined(peer);
 }
 
+/// A send that finds the push ended has queued nothing: neither its
+/// packet nor the sender report that goes ahead of it.
+#[test]
+fn a_send_refused_because_the_push_ended_queued_nothing() {
+    // The server resets once `connect` has read the RECORD's answer, which
+    // a reset could discard.
+    let (mut push, open, peer) = recording_gated(&PushDescription::Mp2t, |peer| {
+        socket2::SockRef::from(&peer.sock)
+            .set_linger(Some(Duration::ZERO))
+            .unwrap();
+    });
+    open.send(()).unwrap();
+    let queue = push.client().driver.media_queue();
+    eventually("the media queue closed", || queue.is_closed());
+    let e = push.send_ts(&ts(7, 0)).unwrap_err();
+    assert_eq!(broken_cause(&e), Some(BrokenCause::Unspecified), "{e:?}");
+    let stats = push.stats();
+    assert_eq!(stats.sender_reports_sent, 0);
+    assert_eq!(stats.packets_sent, 0);
+    assert_eq!(queue.dropped_at_close(), 0);
+    joined(peer);
+}
+
+/// The server reads the first frame of a send only once the send has
+/// queued its report and its packet together, so that send returned `Ok`,
+/// whatever ends the push after it.
+#[test]
+fn a_send_whose_first_frame_the_peer_read_returned_ok() {
+    let (read_tx, read) = mpsc::channel();
+    let (port, peer) = serve(move |peer| {
+        peer.accept_push();
+        let first = peer.read_unit().expect("the client's first frame");
+        read_tx.send(()).unwrap();
+        socket2::SockRef::from(&peer.sock)
+            .set_linger(Some(Duration::ZERO))
+            .unwrap();
+        first
+    });
+    let mut push = RtspPush::connect(builder(port, "/live"), &PushDescription::Mp2t).unwrap();
+    let sent = push.send_ts(&ts(7, 0));
+    read.recv_timeout(scaled(Duration::from_secs(5)))
+        .expect("the server read a frame");
+    assert_eq!(sent, Ok(()));
+    let stats = push.stats();
+    assert_eq!(stats.sender_reports_sent, 1);
+    assert_eq!(stats.packets_sent, 1);
+    // What it read is the report that goes ahead of the packet.
+    assert!(
+        matches!(joined(peer), Unit::Frame(1, _)),
+        "the first frame is not the report"
+    );
+}
+
+/// A sender report and the packet behind it wait for room together: a
+/// send cancelled there has queued neither, so no report reaches the
+/// server for a send the caller was told failed.
+#[test]
+fn a_send_cancelled_while_its_report_and_packet_wait_for_room_queued_neither() {
+    let (mut push, open, peer) = recording_gated(&elementary(true), |peer| peer.until_hangup());
+    let queue = push.client().driver.media_queue();
+    // One place left, against a server that reads nothing.
+    let mut sent = 0;
+    while queue.len() < MEDIA_QUEUE_BOUND - 1 {
+        push.send_klv(&BIG_UNIT, pts(sent)).unwrap();
+        sent += 1;
+    }
+    let (queued, before) = (queue.len(), push.stats());
+    // The KLV track's next report is due.
+    push.clock_skew = Duration::from_secs(5);
+    let canceller = std::thread::spawn({
+        let (queue, cancel) = (queue.clone(), push.cancel_handle());
+        move || {
+            eventually("the send waiting for room", || queue.parked() == 1);
+            cancel.cancel();
+        }
+    });
+    let r = push.send_klv(&BIG_UNIT, pts(sent));
+    assert!(r.as_ref().is_err_and(is_explicit_close), "{r:?}");
+    canceller.join().unwrap();
+    assert_eq!(queue.len(), queued, "the cancelled send queued a frame");
+    let after = push.stats();
+    assert_eq!(after.sender_reports_sent, before.sender_reports_sent);
+    assert_eq!(after.packets_sent, before.packets_sent);
+    // The drop gives its TEARDOWN half a second to be written: the server
+    // is reading again before it starts.
+    open.send(()).unwrap();
+    eventually("the server reading again", || queue.len() < queued);
+    drop(push);
+    joined(peer);
+}
+
 #[test]
 fn a_framing_violation_gives_broken_and_protocol_error() {
     let (mut push, peer) = ended_by(|peer| {

@@ -313,7 +313,11 @@ impl RtspPush {
     /// # Errors
     ///
     /// Once the push is closed, cancelled or has ended: as the type's
-    /// "How it ends" lists. On an open push, with nothing sent:
+    /// "How it ends" lists. A send refused so has queued nothing, not even
+    /// the sender report that goes ahead of its packet. Once its frames
+    /// are queued the call returns `Ok`; an end after that is reported by
+    /// the next call or by [`Self::close`]. On an open push, with nothing
+    /// sent:
     ///
     /// - [`TransportError::TooLarge`] for more than
     ///   [`PUSH_MP2T_MAX_PAYLOAD`] bytes.
@@ -759,14 +763,12 @@ impl RtspPush {
     ) -> Result<(), TransportError> {
         // The first report goes ahead of the first packet: servers time a
         // track's first unit from it, and some drop every packet before it.
+        // The two are queued together: a send refused there has queued
+        // neither.
         let now = self.now();
+        let mut report = None;
         if self.tracks[at].state.report_due(now) {
-            let report = self.report(at, ntp, rtp)?;
-            self.queue(report, Queued::Report)?;
-            self.counters
-                .sender_reports_sent
-                .fetch_add(1, Ordering::Relaxed);
-            self.tracks[at].state.mark_reported(now);
+            report = Some(self.report(at, ntp, rtp)?);
         }
         for (payload, marker) in packets {
             let track = &mut self.tracks[at];
@@ -774,7 +776,21 @@ impl RtspPush {
             track.last_sent = Some((ntp, rtp));
             let channel = track.channels.0;
             let packet = frame(channel, &[header.as_slice(), payload])?;
-            self.queue(packet, Queued::Media)?;
+            match report.take() {
+                Some(report) => {
+                    self.client
+                        .driver
+                        .send_media_pair(report, packet, &self.client.cancel)
+                        .map_err(|end| self.refusal(end))?;
+                    self.queued.note(Queued::Report);
+                    self.queued.note(Queued::Media);
+                    self.counters
+                        .sender_reports_sent
+                        .fetch_add(1, Ordering::Relaxed);
+                    self.tracks[at].state.mark_reported(now);
+                }
+                None => self.queue(packet, Queued::Media)?,
+            }
             self.counters.packets_sent.fetch_add(1, Ordering::Relaxed);
             self.counters
                 .bytes_sent
