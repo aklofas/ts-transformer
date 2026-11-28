@@ -174,6 +174,13 @@ impl DriverHandle {
         b: Bytes,
         cancel: &FlagCancel,
     ) -> Result<(), MediaWaitEnd> {
+        for frame in [&a, &b] {
+            debug_assert!(
+                (4..=4 + 65_535).contains(&frame.len()),
+                "a {}-byte buffer is not one interleaved frame",
+                frame.len()
+            );
+        }
         self.media.push_pair(a, b, cancel)?;
         self.wake();
         Ok(())

@@ -5,6 +5,7 @@
 use std::io::{ErrorKind, Read, Write};
 use std::net::{TcpListener, TcpStream};
 use std::sync::Arc;
+use std::sync::atomic::{AtomicBool, Ordering};
 use std::sync::mpsc;
 use std::thread::JoinHandle;
 use std::time::{Duration, Instant};
@@ -14,8 +15,8 @@ use tst_core::transport::{BrokenCause, EndReason, Transport, TransportError};
 use tst_test_helpers::timing::scaled;
 
 use super::{
-    PUSH_MP2T_MAX_PAYLOAD, PushCloseOutcome, PushDescription, PushError, PushStatsHandle, RtspPush,
-    VideoTrack,
+    PUSH_MP2T_MAX_PAYLOAD, PushCloseOutcome, PushDescription, PushError, PushStats,
+    PushStatsHandle, RtspPush, VideoTrack,
 };
 use crate::error::RtspError;
 use crate::packet::RtpHeader;
@@ -1826,42 +1827,86 @@ fn a_send_whose_first_frame_the_peer_read_returned_ok() {
     );
 }
 
+/// One round of the test below: a KLV push against a server that reads
+/// nothing, its queue topped up to one free place until that has held for
+/// 100 ms (the connection has stopped taking bytes), then a send whose
+/// report is due, cancelled once it waits for room. Returns the queue's
+/// length before that send and after it, and the counts before and after;
+/// `None` when the send found room after all and was taken whole.
+fn a_cancelled_paired_send() -> Option<(usize, usize, PushStats, PushStats)> {
+    let (mut push, open, peer) = recording_gated(&elementary(true), |peer| peer.until_hangup());
+    let queue = push.client().driver.media_queue();
+    let hold = scaled(Duration::from_millis(100));
+    let mut sent = 0;
+    loop {
+        while queue.len() < MEDIA_QUEUE_BOUND - 1 {
+            push.send_klv(&BIG_UNIT, pts(sent)).unwrap();
+            sent += 1;
+        }
+        let since = Instant::now();
+        while queue.len() == MEDIA_QUEUE_BOUND - 1 && since.elapsed() < hold {
+            std::thread::sleep(Duration::from_millis(1));
+        }
+        if queue.len() == MEDIA_QUEUE_BOUND - 1 {
+            break;
+        }
+    }
+    let (queued, before) = (queue.len(), push.stats());
+    // The KLV track's next report is due.
+    push.clock_skew = Duration::from_secs(5);
+    let returned = Arc::new(AtomicBool::new(false));
+    let canceller = std::thread::spawn({
+        let (queue, cancel, returned) = (queue.clone(), push.cancel_handle(), returned.clone());
+        move || {
+            let give_up = Instant::now() + scaled(Duration::from_secs(5));
+            while queue.parked() == 0 {
+                if returned.load(Ordering::Acquire) {
+                    return;
+                }
+                assert!(Instant::now() < give_up, "the send never waited for room");
+                std::thread::sleep(Duration::from_millis(1));
+            }
+            cancel.cancel();
+        }
+    });
+    let r = push.send_klv(&BIG_UNIT, pts(sent));
+    returned.store(true, Ordering::Release);
+    canceller.join().unwrap();
+    let (left, after) = (queue.len(), push.stats());
+    // The drop gives its TEARDOWN half a second to be written: the server
+    // is reading again before it starts.
+    open.send(()).unwrap();
+    eventually("the server reading again", || queue.len() < left);
+    drop(push);
+    joined(peer);
+    if r.is_ok() {
+        return None;
+    }
+    assert!(r.as_ref().is_err_and(is_explicit_close), "{r:?}");
+    Some((queued, left, before, after))
+}
+
 /// A sender report and the packet behind it wait for room together: a
 /// send cancelled there has queued neither, so no report reaches the
 /// server for a send the caller was told failed.
 #[test]
 fn a_send_cancelled_while_its_report_and_packet_wait_for_room_queued_neither() {
-    let (mut push, open, peer) = recording_gated(&elementary(true), |peer| peer.until_hangup());
-    let queue = push.client().driver.media_queue();
-    // One place left, against a server that reads nothing.
-    let mut sent = 0;
-    while queue.len() < MEDIA_QUEUE_BOUND - 1 {
-        push.send_klv(&BIG_UNIT, pts(sent)).unwrap();
-        sent += 1;
-    }
-    let (queued, before) = (queue.len(), push.stats());
-    // The KLV track's next report is due.
-    push.clock_skew = Duration::from_secs(5);
-    let canceller = std::thread::spawn({
-        let (queue, cancel) = (queue.clone(), push.cancel_handle());
-        move || {
-            eventually("the send waiting for room", || queue.parked() == 1);
-            cancel.cancel();
-        }
-    });
-    let r = push.send_klv(&BIG_UNIT, pts(sent));
-    assert!(r.as_ref().is_err_and(is_explicit_close), "{r:?}");
-    canceller.join().unwrap();
-    assert_eq!(queue.len(), queued, "the cancelled send queued a frame");
-    let after = push.stats();
-    assert_eq!(after.sender_reports_sent, before.sender_reports_sent);
+    // A round whose send found room after all refused nothing: the next
+    // one runs.
+    let (queued, left, before, after) = (0..3)
+        .find_map(|_| a_cancelled_paired_send())
+        .expect("in three rounds no send with a due report waited for room");
+    assert_eq!(
+        after.sender_reports_sent, before.sender_reports_sent,
+        "the cancelled send counted its report"
+    );
     assert_eq!(after.packets_sent, before.packets_sent);
-    // The drop gives its TEARDOWN half a second to be written: the server
-    // is reading again before it starts.
-    open.send(()).unwrap();
-    eventually("the server reading again", || queue.len() < queued);
-    drop(push);
-    joined(peer);
+    // The client's thread can still have written a frame of the earlier
+    // sends: the queue may only have shrunk.
+    assert!(
+        left <= queued,
+        "the cancelled send queued a frame: {left} after {queued}"
+    );
 }
 
 #[test]

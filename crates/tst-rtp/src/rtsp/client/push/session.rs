@@ -314,7 +314,7 @@ impl RtspPush {
     ///
     /// Once the push is closed, cancelled or has ended: as the type's
     /// "How it ends" lists. A send refused so has queued nothing, not even
-    /// the sender report that goes ahead of its packet. Once its frames
+    /// a due sender report that goes ahead of its packet. Once its frames
     /// are queued the call returns `Ok`; an end after that is reported by
     /// the next call or by [`Self::close`]. On an open push, with nothing
     /// sent:
@@ -763,8 +763,8 @@ impl RtspPush {
     ) -> Result<(), TransportError> {
         // The first report goes ahead of the first packet: servers time a
         // track's first unit from it, and some drop every packet before it.
-        // The two are queued together: a send refused there has queued
-        // neither.
+        // A due report and the packet it goes ahead of are queued together:
+        // a send refused there has queued neither.
         let now = self.now();
         let mut report = None;
         if self.tracks[at].state.report_due(now) {
@@ -796,6 +796,9 @@ impl RtspPush {
                 .bytes_sent
                 .fetch_add((RTP_HEADER_LEN + payload.len()) as u64, Ordering::Relaxed);
         }
+        // Every data call hands over at least one packet, so a due report
+        // has always gone with one.
+        debug_assert!(report.is_none(), "a due sender report had no packet");
         Ok(())
     }
 

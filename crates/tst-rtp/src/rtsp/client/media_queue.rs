@@ -463,6 +463,18 @@ mod tests {
         ));
     }
 
+    /// The close empties the queue: a parked pair that looked only for
+    /// room would then go into the closed queue, never to be written.
+    #[test]
+    fn a_close_wakes_a_parked_pair_at_once() {
+        assert!(wakes_at_once(
+            Err(MediaWaitEnd::Ended),
+            one_place_left,
+            |q, cancel| q.push_pair(frame(2), frame(3), cancel),
+            |q| q.close(),
+        ));
+    }
+
     #[test]
     fn a_drain_checks_the_cancel_then_the_close_then_emptiness() {
         let q = MediaQueue::default();
