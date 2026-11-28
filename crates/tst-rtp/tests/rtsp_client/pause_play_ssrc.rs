@@ -4,13 +4,13 @@
 //! - Our server keeps one SSRC per reader session across every PLAY
 //!   (RFC 3550 §8: a source's SSRC changes only on a collision or a
 //!   restart).
-//! - Our client clears its receivers' latch at each PLAY, so a server that
-//!   draws a new SSRC at every PLAY loses nothing either.
+//! - Each PLAY our client sends arms one SSRC switch in its receivers, so a
+//!   server that draws a new SSRC at every PLAY loses nothing either.
 
 use std::io::{Read, Write};
 use std::net::{TcpListener, TcpStream, UdpSocket};
 use std::sync::atomic::{AtomicBool, Ordering};
-use std::sync::{Arc, mpsc};
+use std::sync::{Arc, Mutex, MutexGuard, PoisonError, mpsc};
 use std::thread::JoinHandle;
 use std::time::{Duration, Instant};
 
@@ -19,6 +19,20 @@ use crate::fixtures::raw_rtsp_server::{SDP_BODY, cseq_of, method_of, read_reques
 use crate::fixtures::rtp_packets::build_rtp_packet;
 use crate::fixtures::rtsp_loopback_server::extract_client_port;
 use tst_rtp::{RtpRecvTransport, RtpStatsHandle, RtspClient};
+
+/// The client's UDP SETUP binds its RTP and RTCP ports from eight fixed
+/// pairs (5004 to 5019), and each UDP test of this file holds its pair for
+/// seconds (a pause, a stalled reader). Run together on the threads of one
+/// test process they took the pairs the binary's other UDP-session tests
+/// need, whose SETUP then failed with `AddrInUse`; so they run one at a
+/// time, each holding this lock for its whole body.
+static ONE_UDP_PULL: Mutex<()> = Mutex::new(());
+
+/// Hold [`ONE_UDP_PULL`]; a test that panicked while holding it leaves
+/// nothing to repair, so a poisoned lock is taken as it is.
+fn one_udp_pull_at_a_time() -> MutexGuard<'static, ()> {
+    ONE_UDP_PULL.lock().unwrap_or_else(PoisonError::into_inner)
+}
 
 /// Read `t` on a thread until `stop` is set; send the instant of every
 /// bundle it hands out, with the bundle's fifth byte (the scripted peer
@@ -139,6 +153,7 @@ fn a_resumed_interleaved_pull_from_our_server_loses_nothing() {
 #[cfg(feature = "rtsp-server")]
 #[test]
 fn a_resumed_udp_pull_from_our_server_loses_nothing() {
+    let _pair = one_udp_pull_at_a_time();
     pause_and_play_against_our_server("udp");
 }
 
@@ -296,9 +311,9 @@ fn pause_and_play_against_a_server_that_changes_ssrc_at_play(udp: bool) {
     peer.join().unwrap();
 }
 
-/// A server that draws a new SSRC at every PLAY: our client clears its
-/// receiver's latch at the PLAY, so the resumed interleaved stream is taken
-/// at once.
+/// A server that draws a new SSRC at every PLAY: the PLAY arms one switch
+/// in our client's receiver, so the resumed interleaved stream is taken at
+/// once.
 #[test]
 fn a_server_that_changes_ssrc_at_play_loses_nothing_interleaved() {
     pause_and_play_against_a_server_that_changes_ssrc_at_play(false);
@@ -307,6 +322,7 @@ fn a_server_that_changes_ssrc_at_play_loses_nothing_interleaved() {
 /// The same over UDP.
 #[test]
 fn a_server_that_changes_ssrc_at_play_loses_nothing_over_udp() {
+    let _pair = one_udp_pull_at_a_time();
     pause_and_play_against_a_server_that_changes_ssrc_at_play(true);
 }
 
@@ -424,6 +440,7 @@ fn a_backlog_then_pause_and_play_takes_the_new_source_interleaved() {
 /// The same over UDP.
 #[test]
 fn a_backlog_then_pause_and_play_takes_the_new_source_over_udp() {
+    let _pair = one_udp_pull_at_a_time();
     a_backlog_then(Resume::PauseThenPlay, true);
 }
 
@@ -436,6 +453,7 @@ fn a_backlog_then_a_second_play_takes_the_new_source_interleaved() {
 /// The same over UDP.
 #[test]
 fn a_backlog_then_a_second_play_takes_the_new_source_over_udp() {
+    let _pair = one_udp_pull_at_a_time();
     a_backlog_then(Resume::SecondPlay, true);
 }
 
