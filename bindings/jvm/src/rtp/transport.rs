@@ -87,8 +87,8 @@ fn unbox_ssrc(env: &mut Env, obj: &JObject) -> Result<Option<u32>, ()> {
 
 jni_native! {
     /// Allocate a `Sender` from an `rtp://host:port` URL. Returns a `jlong` handle;
-    /// throws `RtpException` and returns 0 on error. `pktSize` is the UDP datagram
-    /// size; `ssrcBoxed` is a nullable `java.lang.Long` SSRC (random when null).
+    /// throws `RtpException` and returns 0 on error. `pktSize` is the TS payload of
+    /// one datagram; `ssrcBoxed` is a nullable `java.lang.Long` SSRC (random when null).
     fn Java_org_tstrans_rtp_Transport_nFromUrl(
         env,
         _class,

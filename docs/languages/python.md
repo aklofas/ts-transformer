@@ -1188,7 +1188,8 @@ published wheels (default-on). `RtpError` / `RtpErrorKind` and `RtspError` /
 ```python
 from tstrans.rtp import Transport, RecvTransport
 
-# pkt_size caps the datagram (RTP header + TS payload); ssrc pins the SSRC.
+# pkt_size caps the TS payload of one datagram (the 12-byte RTP header is
+# added on top); ssrc pins the SSRC.
 with Transport("rtp://239.0.0.1:5004", pkt_size=1316) as tx:
     tx.send(ts_bytes)        # one UDP datagram per call
 
@@ -1197,7 +1198,7 @@ with RecvTransport("rtp://239.0.0.1:5004") as rx:
     payload = rx.recv()      # one datagram's TS payload (RTP header stripped)
 ```
 
-`send` accepts a TS payload up to `pkt_size − 12`; oversize raises
+`send` accepts a TS payload up to `pkt_size`; oversize raises
 `RtpError(TOO_LARGE)`. `recv()` blocks until a datagram arrives or a
 cancel fires. RTP/UDP is connectionless — a remote sender closing does NOT
 end a `recv()` loop; stop on a sentinel or via `cancel_handle().cancel()`,

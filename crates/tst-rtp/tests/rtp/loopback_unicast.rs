@@ -274,9 +274,8 @@ fn full_mtu_foreign_bundle_through_receiver_shell() {
     });
 
     // Hand-craft the foreign datagram: 12-byte RTP header (V=2, PT=33)
-    // + 7 × 188-byte TS packets. Our own RtpTransport cannot send this
-    // (its send budget caps below full-MTU) — which is exactly why the
-    // foreign-sender path needs a raw std socket.
+    // + 7 × 188-byte TS packets, from a raw std socket so the receive path
+    // is tested apart from our own sender.
     thread::sleep(Duration::from_millis(20));
     let mut datagram = vec![
         0x80, // V=2, P=0, X=0, CC=0
@@ -326,27 +325,21 @@ fn recv_url_pkt_size_rejected_with_teaching_error() {
     );
 }
 
-/// Send-side URL `?pkt_size=` still works and still drives the send
-/// budget (max_payload = pkt_size - RTP_HEADER_LEN), i.e. the
-/// Option-ification did not change send behavior.
+/// Send-side URL `?pkt_size=` drives the send budget: `max_payload()` is
+/// the `pkt_size` itself (the 12-byte RTP header goes on top of it).
 #[test]
 fn send_url_pkt_size_still_drives_send_budget() {
     use tst_core::transport::Transport;
-    // RTP header is 12 bytes; max_payload() returns pkt_size - 12.
     let url = tst_rtp::RtpUrl::parse("rtp://127.0.0.1:5004?pkt_size=376")
         .expect("send URL with ?pkt_size= must still parse");
     let t = tst_rtp::RtpTransport::connect_with(&url).expect("unicast connect");
-    assert_eq!(
-        t.max_payload(),
-        376 - 12,
-        "explicit pkt_size drives send budget"
-    );
+    assert_eq!(t.max_payload(), 376, "explicit pkt_size drives send budget");
 
     let url = tst_rtp::RtpUrl::parse("rtp://127.0.0.1:5004").expect("bare send URL");
     let t = tst_rtp::RtpTransport::connect_with(&url).expect("unicast connect");
     assert_eq!(
         t.max_payload(),
-        1316 - 12,
+        1316,
         "absent pkt_size resolves the 1316 default"
     );
 }
@@ -378,6 +371,164 @@ fn connect_with_refuses_pkt_size_above_ceiling() {
             "got {err:?}"
         );
     }
+}
+
+// --- the datagram: `pkt_size` TS payload bytes behind a 12-byte header ---
+//
+// RFC 2250 §2: the RTP payload of an MPEG-TS stream is "an integral number
+// of MPEG transport packets"; RFC 3550 §5.1: the fixed RTP header ahead of
+// it is 12 bytes. `pkt_size` counts the payload, so a datagram is
+// `pkt_size + 12` bytes.
+
+/// A raw UDP socket the sender under test targets, read with a deadline so a
+/// datagram that never comes fails the test instead of hanging it.
+fn datagram_sink() -> (std::net::UdpSocket, String) {
+    let sink = std::net::UdpSocket::bind("127.0.0.1:0").expect("bind the sink");
+    sink.set_read_timeout(Some(Duration::from_secs(5)))
+        .expect("sink read deadline");
+    let url = format!("rtp://127.0.0.1:{}", sink.local_addr().unwrap().port());
+    (sink, url)
+}
+
+/// The next datagram the sink holds, whole.
+fn next_datagram(sink: &std::net::UdpSocket) -> Vec<u8> {
+    let mut buf = vec![0u8; 65_536];
+    let n = sink.recv(&mut buf).expect("a datagram before the deadline");
+    buf.truncate(n);
+    buf
+}
+
+/// The sizes of the datagrams that carry `ts_bytes` bytes of TS payload.
+fn datagram_sizes_carrying(sink: &std::net::UdpSocket, ts_bytes: usize) -> Vec<usize> {
+    let mut sizes = Vec::new();
+    let mut carried = 0;
+    while carried < ts_bytes {
+        let d = next_datagram(sink);
+        carried += d.len() - 12;
+        sizes.push(d.len());
+    }
+    sizes
+}
+
+/// `count` TS packets, each with its own continuity byte so a reordering or
+/// a cut shows in the comparison.
+fn ts_bundle(count: u8) -> Vec<u8> {
+    (0..count).flat_map(synthetic_ts_packet).collect()
+}
+
+/// A default `rtp://` sender takes seven TS packets in one send and puts them
+/// in one 1 328-byte datagram: the 12-byte RTP header, then the 1 316 bytes
+/// as given (RFC 2250 §2, RFC 3550 §5.1).
+#[test]
+fn the_default_datagram_carries_seven_ts_packets() {
+    let (sink, url) = datagram_sink();
+    let mut send = RtpTransport::connect(&url).unwrap();
+    let bundle = ts_bundle(7);
+    send.send_bytes(&bundle)
+        .expect("seven TS packets fit the default pkt_size");
+    assert_eq!(
+        send.max_payload(),
+        1316,
+        "the default pkt_size is the payload"
+    );
+
+    let d = next_datagram(&sink);
+    assert_eq!(d.len(), 1328, "12-byte header + 7 x 188");
+    assert_eq!(d[0], 0x80, "V=2, no padding, no extension, no CSRC");
+    assert_eq!(d[1] & 0x7F, 33, "PT 33, MPEG-TS");
+    assert_eq!(&d[12..], bundle.as_slice(), "the payload is the bundle");
+}
+
+/// `?pkt_size=188` sends one TS packet per 200-byte datagram and refuses two
+/// (RFC 2250 §2, RFC 3550 §5.1).
+#[test]
+fn pkt_size_188_sends_one_ts_packet_per_datagram() {
+    let (sink, url) = datagram_sink();
+    let mut send = RtpTransport::connect(&format!("{url}?pkt_size=188")).unwrap();
+    let one = ts_bundle(1);
+    send.send_bytes(&one)
+        .expect("one TS packet fits pkt_size=188");
+    assert_eq!(send.max_payload(), 188);
+    let d = next_datagram(&sink);
+    assert_eq!(d.len(), 200);
+    assert_eq!(&d[12..], one.as_slice());
+
+    let err = send
+        .send_bytes(&ts_bundle(2))
+        .expect_err("two TS packets exceed pkt_size=188");
+    assert!(
+        matches!(
+            err,
+            tst_core::transport::TransportError::TooLarge { len: 376, max: 188 }
+        ),
+        "got {err:?}"
+    );
+}
+
+/// The plain pipeline `Sender` bundles seven TS packets and hands each bundle
+/// to the transport whole when it fits `max_payload()`: fourteen packets over
+/// a default `rtp://` leave as two 1 328-byte datagrams (RFC 2250 §2,
+/// RFC 3550 §5.1).
+#[test]
+fn a_plain_sender_over_rtp_sends_seven_packets_per_datagram() {
+    use tst_pipeline::{Sender, SenderConfig};
+
+    let (sink, url) = datagram_sink();
+    let mut sender = Sender::new(
+        RtpTransport::connect(&url).unwrap(),
+        SenderConfig::default(),
+    );
+    let ts = ts_bundle(14);
+    sender.send_ts(&ts).expect("send_ts");
+    sender.flush().expect("flush");
+
+    assert_eq!(datagram_sizes_carrying(&sink, ts.len()), [1328, 1328]);
+}
+
+/// A `MuxSender` over a default `rtp://` pulls `max_payload()` bytes of muxer
+/// output per send: every datagram but the last carries seven TS packets in
+/// 1 328 bytes (RFC 2250 §2, RFC 3550 §5.1).
+#[test]
+fn a_mux_sender_over_rtp_fills_seven_packet_datagrams() {
+    use tst_core::mpegts::common::Pts90khz;
+    use tst_core::mpegts::mux::{MuxerConfig, MuxerProgramConfigBuilder, VideoCodec};
+    use tst_pipeline::MuxSender;
+
+    let (sink, url) = datagram_sink();
+    let mut prog = MuxerProgramConfigBuilder::new(1, 0x1000);
+    prog.add_video(0x1011, VideoCodec::H264);
+    let mut config = MuxerConfig::builder();
+    config.add_program(prog.build());
+    let sender = MuxSender::new(
+        RtpTransport::connect(&url).unwrap(),
+        config.build().unwrap(),
+    )
+    .expect("mux sender");
+    // An IDR slice of about 22 TS packets: with the PSI and the PCR it takes
+    // several datagrams.
+    let mut idr = vec![0, 0, 0, 1, 0x65];
+    idr.resize(4_000, 0xAB);
+    sender
+        .send_video(&idr, Pts90khz::new(90_000), true)
+        .expect("send_video");
+    let sends = sender.stats().packets_sent as usize;
+    assert!(
+        sends >= 3,
+        "the access unit takes several datagrams: {sends}"
+    );
+
+    let sizes: Vec<usize> = (0..sends).map(|_| next_datagram(&sink).len()).collect();
+    for s in &sizes {
+        assert_eq!(
+            (s - 12) % 188,
+            0,
+            "whole TS packets in every datagram: {sizes:?}"
+        );
+    }
+    assert!(
+        sizes[..sends - 1].iter().all(|&s| s == 1328),
+        "every datagram but the last carries seven TS packets: {sizes:?}"
+    );
 }
 
 // --- rcvbuf / sndbuf / source side rules (bind-time) ---

@@ -61,9 +61,8 @@ class RtpConvenienceTest {
     void muxSenderWithExplicitPktSize() throws Exception {
         try (DatagramSocket peer = peer()) {
             String url = "rtp://127.0.0.1:" + peer.getLocalPort();
-            // pkt_size is the whole UDP datagram; the 12-byte RTP header comes
-            // out of it, so 376 is the smallest size whose payload (364 bytes)
-            // still holds one 188-byte TS packet.
+            // pkt_size counts the TS payload of one datagram (two TS packets
+            // here); the 12-byte RTP header is added on top.
             try (MuxSender s = MuxSender.open(url + "?pkt_size=376", roundtripConfig())) {
                 assertTrue(s.isAlive());
                 s.sendVideo(syntheticH264Idr(), 0L, true);
@@ -72,17 +71,23 @@ class RtpConvenienceTest {
     }
 
     @Test
-    void muxSenderRefusesPktSizeBelowOnePacket() throws Exception {
+    void muxSenderSendsOnePacketPerDatagramAtPktSize188() throws Exception {
         try (DatagramSocket peer = peer()) {
+            peer.setSoTimeout(5_000);
             String url = "rtp://127.0.0.1:" + peer.getLocalPort();
-            // A 188-byte datagram leaves 176 bytes after the RTP header: not
-            // enough for one TS packet, so the send is refused rather than
-            // leaving the muxer output unsent.
+            // pkt_size=188 is one TS packet of payload: each datagram is the
+            // 12-byte RTP header and one packet.
             try (MuxSender s = MuxSender.open(url + "?pkt_size=188", roundtripConfig())) {
-                org.tstrans.RtpException e = assertThrows(org.tstrans.RtpException.class,
-                    () -> s.sendVideo(syntheticH264Idr(), 0L, true));
-                assertTrue(e.getMessage().contains("exceeds payload-size cap"),
-                    "unexpected message: " + e.getMessage());
+                s.sendVideo(syntheticH264Idr(), 0L, true);
+                long sends = s.stats().socketStats().packetsSent();
+                assertTrue(sends > 0, "the muxer output was sent");
+                byte[] buf = new byte[2048];
+                for (long i = 0; i < sends; i++) {
+                    java.net.DatagramPacket d = new java.net.DatagramPacket(buf, buf.length);
+                    peer.receive(d);
+                    assertEquals(200, d.getLength(), "datagram " + i);
+                    assertEquals(0x47, buf[12] & 0xFF, "a TS packet behind the RTP header");
+                }
             }
         }
     }

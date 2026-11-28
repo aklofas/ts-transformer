@@ -95,7 +95,7 @@
  * Number of TS packets to send in the main loop. 100 packets × 188 bytes =
  * 18,800 bytes — small enough to finish instantly, large enough to exercise
  * the sender's RTP sequence-number and timestamp update logic across
- * multiple datagrams (pkt_size defaults to 7×188 = 1316 bytes per UDP
+ * multiple datagrams (pkt_size defaults to 7×188 = 1316 bytes of TS per UDP
  * datagram, so 100 / 7 ≈ 15 UDP sends).
  */
 #define SEND_COUNT       100
@@ -299,7 +299,7 @@ int main(int argc, char **argv) {
      * ── Step 6: Close the sender ─────────────────────────────────────────
      *
      * Flush first. The sender bundles seven packets (RTP sends each bundle
-     * as 6+1 datagrams), so 100 packets leave as 14 bundles and the last two
+     * as one datagram), so 100 packets leave as 14 bundles and the last two
      * stay buffered.
      * tst_rtp_sender_close is cancel-first and abortive: it discards that
      * buffered tail, so tst_rtp_sender_flush must run before it for a

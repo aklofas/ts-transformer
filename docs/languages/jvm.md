@@ -2362,10 +2362,11 @@ try (Transport s = Transport.fromUrl("rtp://239.0.0.1:5004")) {
 }
 ```
 
-`send(byte[])` accepts a TS payload up to the configured packet size **minus the
-12-byte RTP header** prepended to every datagram — i.e. up to
-`Transport.DEFAULT_PKT_SIZE - 12` = 1304 bytes at the default `pkt_size` of 1316. A
-payload that exceeds the cap throws `RtpException(TOO_LARGE)`.
+`send(byte[])` accepts a TS payload up to the configured packet size, which
+counts TS payload bytes: up to `Transport.DEFAULT_PKT_SIZE` = 1316 bytes (seven
+TS packets) at the default. The 12-byte RTP header is added on top, so each
+datagram is the payload plus 12 bytes (1328 at the default). A payload that
+exceeds the cap throws `RtpException(TOO_LARGE)`.
 
 ### Receiver hello
 
@@ -2466,9 +2467,10 @@ try (DemuxReceiver rx = DemuxReceiver.open("rtp://0.0.0.0:5004")) {
 
 **Gotchas:**
 
-- The datagram size is the `?pkt_size=` URL key (default 1316); a negative
-  value is rejected with `RtpException(URL)`. The payload cap per push is
-  `pkt_size − 12` (the RTP header is prepended by the transport).
+- The TS payload of one datagram is the `?pkt_size=` URL key (default 1316,
+  seven TS packets); a negative value is rejected with `RtpException(URL)`.
+  The transport adds the 12-byte RTP header on top, so a datagram is
+  `pkt_size + 12` bytes.
 - Every shell has `cancelHandle()` and `socketStats()`; `stats()` is the
   receive counters (`DemuxReceiverStats` on a `DemuxReceiver`, `ReceiverStats`
   on a `Receiver`), and an `rtp://` shell's `rtpStats()` counts the datagrams

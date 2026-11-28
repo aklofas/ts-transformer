@@ -20,7 +20,10 @@ import org.tstrans.RtpException;
 public class Transport extends NativeHandle {
     static { NativeLoader.load(); }
 
-    /** Default UDP datagram size (RTP header + TS payload); matches tst-py. */
+    /**
+     * Default TS payload bytes per datagram: seven TS packets (the 12-byte RTP
+     * header is added on top); matches tst-py.
+     */
     public static final int DEFAULT_PKT_SIZE = 1316;
 
     /** Wrap a native handle returned by {@link #openHandle(String, int, Long)}. */
@@ -35,7 +38,8 @@ public class Transport extends NativeHandle {
      * Construct a transport bound to {@code url}.
      *
      * @param url     {@code rtp://host:port[?key=value&...]}
-     * @param pktSize UDP datagram size (RTP header + TS payload); must be &ge; 0;
+     * @param pktSize TS payload bytes per datagram (the 12-byte RTP header is
+     *                added on top); must be &ge; 0;
      *                a value above 65424 fails with {@code RtpException} kind {@code URL}
      * @param ssrc    RTP synchronization source identifier (unsigned 32-bit), or
      *                {@code null} to let the transport pick a random one
@@ -73,7 +77,7 @@ public class Transport extends NativeHandle {
      *
      * @throws IllegalStateException if the sender is closed
      * @throws RtpException {@code TOO_LARGE} if the payload exceeds the
-     *     datagram cap; {@code CLOSED} if a cancel fired; {@code IO} otherwise
+     *     packet size; {@code CLOSED} if a cancel fired; {@code IO} otherwise
      */
     public void send(byte[] data) throws RtpException {
         ensureOpen("Transport is closed");

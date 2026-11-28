@@ -37,10 +37,10 @@ use crate::url::{DEFAULT_PKT_SIZE, MAX_PKT_SIZE, RtpUrl, RtpUrlError};
 /// either accepts the datagram or surfaces an error.
 pub struct RtpTransport {
     pub(super) socket: Option<UdpSocket>,
-    /// Max UDP datagram budget (RTP header + TS bundle), set from
-    /// `RtpUrl::pkt_size` (default 1316). `send_bytes` rejects payloads
-    /// where `len + RTP_HEADER_LEN` would exceed this, so the
-    /// caller-visible [`Transport::max_payload`] is `pkt_size - 12`.
+    /// Largest TS payload of one datagram, `RtpUrl::pkt_size` (default
+    /// 1316, seven TS packets): [`Transport::max_payload`] returns it and
+    /// `send_bytes` refuses a longer payload. The 12-byte RTP header is
+    /// added on top, so a datagram is at most `pkt_size + 12` bytes.
     max_payload: usize,
     clock: RtpClock,
     pub(super) ssrc: u32,
@@ -158,9 +158,9 @@ fn fatal_send_error(e: &std::io::Error, cancelled: bool) -> (TransportError, boo
 
 impl Transport for RtpTransport {
     fn send_bytes(&mut self, msg: &[u8]) -> Result<(), TransportError> {
-        if msg.len() + RTP_HEADER_LEN > self.max_payload {
+        if msg.len() > self.max_payload {
             return Err(TransportError::TooLarge {
-                len: msg.len() + RTP_HEADER_LEN,
+                len: msg.len(),
                 max: self.max_payload,
             });
         }
@@ -197,7 +197,7 @@ impl Transport for RtpTransport {
     }
 
     fn max_payload(&self) -> usize {
-        self.max_payload.saturating_sub(RTP_HEADER_LEN)
+        self.max_payload
     }
 
     fn is_alive(&self) -> bool {

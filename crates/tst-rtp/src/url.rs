@@ -15,7 +15,7 @@
 //! |---|---|---|
 //! | `ttl` | 1..=255 | 1 (unicast); 8 (multicast send) |
 //! | `iface` | interface name (`eth0`) or IPv4 literal | OS default |
-//! | `pkt_size` | positive multiple of 188 up to [`MAX_PKT_SIZE`] (65 424) (send URLs only; rejected on receive URLs) | 1316 |
+//! | `pkt_size` | TS payload bytes per datagram, the 12-byte RTP header added on top: a positive multiple of 188 up to [`MAX_PKT_SIZE`] (65 424) (send URLs only; rejected on receive URLs) | 1316 |
 //! | `ssrc` | u32 decimal or `0x`-prefixed hex | random |
 //! | `pt` | 1..=127, 33 rejected (MPEG-TS) | absent — required by `H264Receiver::listen` |
 //! | `recv_timeout` | positive integer milliseconds | absent — no deadline |
@@ -48,10 +48,11 @@ use tst_core::url::common::{
 use tst_core::url::query::{QueryKey, lookup};
 use tst_core::url::query_may_hold_userinfo;
 
-/// Default UDP payload size: 7 MPEG-TS packets per RTP packet = 1316 B
-/// (RFC 2250 §2 mandates an integral multiple of 188; 7×188 matches
-/// libsrt live-mode payload, and the SocketStats / transport `max_payload`
-/// shape we cascade through `Transport`).
+/// Default RTP payload size: 7 MPEG-TS packets per RTP packet = 1316 B, a
+/// 1328-byte datagram with the RTP header (RFC 2250 §2 mandates an integral
+/// multiple of 188; 7×188 matches libsrt live-mode payload, and the
+/// SocketStats / transport `max_payload` shape we cascade through
+/// `Transport`).
 pub const DEFAULT_PKT_SIZE: usize = 1316;
 
 /// Largest accepted `pkt_size`: 348 TS packets (65 424 B), the largest
@@ -86,9 +87,10 @@ pub struct RtpUrl {
     pub ttl: Option<u8>,
     /// `?iface=eth0` or `?iface=192.168.1.50` — empty when absent.
     pub iface: Option<String>,
-    /// `?pkt_size=N` — bytes per UDP datagram (188-multiple, at least 376:
-    /// the RTP header comes out of it; at most [`MAX_PKT_SIZE`], which
-    /// `RtpTransport::connect_with` also enforces on a value set here).
+    /// `?pkt_size=N` — TS payload bytes per datagram (a positive multiple
+    /// of 188, at most [`MAX_PKT_SIZE`]); the 12-byte RTP header is added
+    /// on top, so a datagram is `N + 12` bytes. `RtpTransport::connect_with`
+    /// enforces the ceiling on a value set here.
     /// `None` when the query key is absent; the send path resolves
     /// [`DEFAULT_PKT_SIZE`] at build time. Receive-side entry points
     /// reject `Some` with [`RtpUrlError::RecvPktSize`] — the knob is
@@ -418,8 +420,8 @@ pub const URL_KEYS_RTP: &[QueryKey<RtpUrl, RtpUrlError>] = &[
     QueryKey::new(
         "pkt_size",
         &[],
-        "Bytes per datagram (send URLs only)",
-        "positive multiple of 188, at most 65 424 (348 TS packets); default 1316; the 12-byte RTP header comes out of it, so the smallest usable value is 376 (188 parses, but its first send fails with `TooLarge`)",
+        "TS payload bytes per datagram (send URLs only)",
+        "positive multiple of 188, at most 65 424 (348 TS packets); default 1316 (seven TS packets); the 12-byte RTP header is added on top, so a datagram is `pkt_size` + 12 bytes",
         set_pkt_size,
     ),
     QueryKey::new(

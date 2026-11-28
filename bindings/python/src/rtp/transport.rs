@@ -116,10 +116,10 @@ impl PyRtpTransport {
     /// Construct a sender connected to `url` (e.g.
     /// `"rtp://127.0.0.1:5004"`).
     ///
-    /// `pkt_size` overrides the UDP datagram size (RTP header + TS
-    /// payload); a value above 65424 raises `RtpError`. `ssrc` pins the
-    /// RTP synchronization source identifier; when omitted the transport
-    /// picks a random one.
+    /// `pkt_size` overrides the TS payload bytes per datagram (the 12-byte
+    /// RTP header is added on top); a value above 65424 raises `RtpError`.
+    /// `ssrc` pins the RTP synchronization source identifier; when omitted
+    /// the transport picks a random one.
     #[new]
     #[pyo3(signature = (url, *, pkt_size = 1316, ssrc = None))]
     fn new(py: Python<'_>, url: &str, pkt_size: usize, ssrc: Option<u32>) -> PyResult<Self> {

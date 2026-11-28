@@ -32,8 +32,8 @@ from _builders.rist_ports import bind_even_port
 TS_PACKET = b"\x47" + b"\x00" * 187
 TS_BUNDLE = TS_PACKET * 7          # one full 1316-byte framing bundle
 NAL_IDR = b"\x00\x00\x00\x01\x65\xBB"
-# `rtp.Sender`'s default `pkt_size=1316` is the whole DATAGRAM, so the TS
-# payload cap is 1316 - 12 (RTP header) = 1304 B: six packets, not seven.
+# A payload `rtp.Transport` takes at its default `pkt_size=1316`: the key
+# counts TS payload bytes (up to seven packets; the RTP header goes on top).
 RTP_BUNDLE = TS_PACKET * 6
 
 _CLOSE_BUDGET_S = 2.0

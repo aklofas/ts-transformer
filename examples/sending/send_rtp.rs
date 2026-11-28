@@ -39,9 +39,9 @@ fn main() -> Result<(), Box<dyn Error>> {
     //    RtpUrl::parse internally.
     let mut tx = RtpTransport::connect_with(&parsed)?;
     println!(
-        "max_payload = {} (RTP header reserves 12 of {} UDP-bytes)",
+        "max_payload = {} (the 12-byte RTP header goes on top: {}-byte datagrams)",
         tx.max_payload(),
-        1316
+        tx.max_payload() + 12
     );
 
     // 3. Send 100 hand-built TS packets. Pattern picked to make
@@ -49,7 +49,10 @@ fn main() -> Result<(), Box<dyn Error>> {
     //    callers use `MuxSender<RtpTransport>` and push H.264/H.265/
     //    KLV/etc.; the raw `Transport::send_bytes` path is shown here
     //    so the example doesn't pull in tst-pipeline.
-    let mut payload = vec![0u8; 1316 - 12];
+    //    1316 bytes is seven TS packets, the default `pkt_size`: each
+    //    send leaves as one 1328-byte datagram (RFC 2250 §2: the RTP
+    //    payload is a whole number of 188-byte TS packets).
+    let mut payload = vec![0u8; 1316];
     payload[0] = 0x47; // TS sync byte
     for i in 0..100u32 {
         // Vary one byte per send so a packet sniffer sees the stream
