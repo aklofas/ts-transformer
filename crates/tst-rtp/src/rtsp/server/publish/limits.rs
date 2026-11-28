@@ -71,11 +71,14 @@ impl PublishLimits {
     }
 
     /// Worst-case bytes one connected elementary publisher holds: the
-    /// largest access unit in the depacketizer, a full re-muxer queue, the
-    /// PES scratch buffer, a full KLV hold and a full application queue.
+    /// largest access unit in the depacketizer, the depacketizer's parameter
+    /// sets (its cache and the announced sets it keeps, each bounded by the
+    /// access-unit cap), a full re-muxer queue, the PES scratch buffer, a
+    /// full KLV hold and a full application queue.
     #[cfg(test)]
     pub(crate) const fn worst_case_publisher_bytes(&self) -> usize {
         self.max_au_bytes
+            + 2 * self.max_au_bytes
             + self.muxer_queue_packets() * 188
             + self.max_au_bytes
             + self.align_hold_bytes
@@ -96,10 +99,11 @@ mod tests {
         );
         assert_eq!(l.app_queue_frames(), 6_577);
         assert_eq!(l.muxer_queue_packets(), 91_182);
-        // 8 MiB AU + 91 182 × 188 B muxer queue + 8 MiB PES scratch + 4 MiB
-        // KLV hold + 6 577 × 1 328 B application queue.
-        assert_eq!(l.worst_case_publisher_bytes(), 46_847_992);
-        assert_eq!(64 * l.worst_case_publisher_bytes(), 2_998_271_488);
+        // 8 MiB AU + 2 × 8 MiB parameter sets + 91 182 × 188 B muxer queue
+        // + 8 MiB PES scratch + 4 MiB KLV hold + 6 577 × 1 328 B application
+        // queue.
+        assert_eq!(l.worst_case_publisher_bytes(), 63_625_208);
+        assert_eq!(64 * l.worst_case_publisher_bytes(), 4_072_013_312);
         assert!(l.is_valid());
     }
 

@@ -26,21 +26,22 @@ hold, at worst:
 | Buffer | Bytes |
 |---|---:|
 | the access unit being reassembled | 8 388 608 |
+| the depacketizer's parameter sets (its cache and the announced sets, 2 × 8 388 608) | 16 777 216 |
 | the re-muxer's packet queue (91 182 × 188 B) | 17 142 216 |
 | the re-muxer's PES scratch | 8 388 608 |
 | the KLV alignment hold | 4 194 304 |
 | the application queue (6 577 × 1 328 B) | 8 734 256 |
-| **total** | **46 847 992 (about 46.8 MB)** |
+| **total** | **63 625 208 (about 63.6 MB)** |
 
-At the default 64 sessions that is about 3.0 GB. These figures are computed
+At the default 64 sessions that is about 4.1 GB. These figures are computed
 and test-pinned in one place in the source; change a bound there and this
 table with it.
 
 The total counts the media buffers only. Each session also holds its RTSP
 read buffer, which a request can grow to about 1.1 MB (64 KiB of headers
 plus a body of up to 1 MiB), and a publisher whose tracks use UDP holds two
-64 KiB receive buffers (RTP and RTCP) per track. Allocator slack, parsed SDP
-and the parameter-set caches come on top.
+64 KiB receive buffers (RTP and RTCP) per track. Allocator slack and the
+parsed SDP come on top.
 
 ## Reservations
 
