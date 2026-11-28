@@ -13,7 +13,9 @@
 //! # AU boundary rules (state-machine contract)
 //!
 //! 1. **SSRC**: the first packet latches the SSRC. A different SSRC signals a
-//!    source restart — the open AU is discarded (no `aus_dropped` tick), seq/
+//!    source restart — the open AU is discarded (it counts in `aus_dropped`
+//!    only when it was already poisoned: over the cap, behind a gap or
+//!    damaged), seq/
 //!    timestamp state is reset, the parameter-set cache returns to the sets
 //!    of `initial_parameter_sets`, and `ssrc_changes` is incremented. PTS stays
 //!    monotonic across SSRC resets (the re-anchor adds one nominal frame step
@@ -91,6 +93,7 @@ impl crate::depay::core::Format for H264 {
     const CODEC: tst_core::codec::VideoCodec = tst_core::codec::VideoCodec::H264;
     const AGG_PREFIX_LEN: usize = 1; // STAP-A header
     const FU_PREFIX_LEN: usize = 2; // FU indicator + FU header
+    const EMPTY_FRAGMENT_ALLOWED: bool = true; // §5.8
 
     fn classify(payload: &[u8]) -> crate::depay::core::Payload {
         use crate::depay::core::Payload;
@@ -699,6 +702,51 @@ mod tests {
         let (got, _) = pts_of(&timestamps);
         let want: Vec<i64> = (0..3_700i64).map(|i| i * 90_000).collect();
         assert_eq!(got, pts(&want));
+    }
+
+    // ── What an SSRC change counts ───────────────────────────────────────────
+
+    /// The next packet of another source, closing its own one-slice AU.
+    fn feed_other_source(d: &mut H264Depacketizer) {
+        let mut h = hdr(1, 90_000, true);
+        h.ssrc = 0xDEAD;
+        d.feed(&h, &[0x41, 0x09]);
+    }
+
+    /// Every oversize drop is also counted in `aus_dropped`, also when the
+    /// AU's own boundary never comes because the source changed first.
+    #[test]
+    fn an_oversize_au_cut_by_an_ssrc_change_counts_as_dropped() {
+        let mut d = depay_capped(8);
+        d.feed(&hdr(1, 1000, false), &[0x41; 9]); // 4 + 9 bytes: over the cap
+        assert_eq!(d.stats().aus_dropped_oversize, 1);
+        assert_eq!(d.stats().aus_dropped, 0); // counted at the AU's boundary
+        feed_other_source(&mut d);
+        assert_eq!(d.stats().aus_dropped, 1);
+        assert_eq!(d.stats().aus_dropped_oversize, 1);
+        assert_eq!(d.stats().aus_emitted, 1);
+    }
+
+    #[test]
+    fn a_gap_poisoned_au_cut_by_an_ssrc_change_counts_as_dropped() {
+        let mut d = depay();
+        d.feed(&hdr(1, 1000, false), &[0x41, 0x01]);
+        d.feed(&hdr(3, 1000, false), &[0x41, 0x03]); // seq 2 lost
+        feed_other_source(&mut d);
+        assert_eq!(d.stats().aus_dropped, 1);
+        assert_eq!(d.stats().aus_emitted, 1);
+    }
+
+    /// A sound open AU that an SSRC change discards was not dropped for any
+    /// fault of its own: it is not counted.
+    #[test]
+    fn an_unpoisoned_open_au_cut_by_an_ssrc_change_is_not_counted() {
+        let mut d = depay();
+        d.feed(&hdr(1, 1000, false), &[0x41, 0x01]);
+        feed_other_source(&mut d);
+        assert_eq!(d.next_au().unwrap().annexb, [0, 0, 0, 1, 0x41, 0x09]);
+        assert_eq!(d.stats().aus_dropped, 0);
+        assert_eq!(d.stats().ssrc_changes, 1);
     }
 
     #[test]

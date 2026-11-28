@@ -7,7 +7,8 @@
 //! fragmentation unit's fragments rebuild (a nested aggregation packet or
 //! fragmentation unit poisons the access unit, as does an aggregation unit
 //! shorter than its two-byte header), and every fragment of one unit must
-//! name the type its start fragment named. Assumes `sprop-max-don-diff` = 0
+//! name the type its start fragment named; a fragment without data poisons
+//! the access unit (§4.4.3). Assumes `sprop-max-don-diff` = 0
 //! (no DONL fields), the default.
 
 use tst_core::codec::VideoCodec;
@@ -23,6 +24,7 @@ impl Format for H265 {
     const CODEC: VideoCodec = VideoCodec::H265;
     const AGG_PREFIX_LEN: usize = 2; // AP payload header
     const FU_PREFIX_LEN: usize = 3; // payload header + FU header
+    const EMPTY_FRAGMENT_ALLOWED: bool = false; // §4.4.3
 
     fn classify(payload: &[u8]) -> Payload {
         if payload.len() < 2 {
@@ -199,6 +201,18 @@ mod tests {
             [0, 0, 0, 1, 0x26, 0x01, 0xAA, 0xBB]
         );
         assert_eq!(d.stats().nalus_discarded, 0);
+    }
+
+    /// RFC 7798 §4.4.3: "An FU payload MUST NOT be empty."
+    #[test]
+    fn an_empty_fu_fragment_poisons() {
+        let mut d = plain();
+        d.feed(&hdr(1, false), &fu(1, true, false, 1, &[0xAA]));
+        d.feed(&hdr(2, false), &fu(1, false, false, 1, &[]));
+        d.feed(&hdr(3, true), &fu(1, false, true, 1, &[0xBB]));
+        assert!(d.next_au().is_none());
+        assert_eq!(d.stats().packets_discarded, 1);
+        assert_eq!(d.stats().aus_dropped, 1);
     }
 
     /// RFC 7798 §4.4.3: aggregation packets are not fragmented.

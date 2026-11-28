@@ -40,6 +40,8 @@ pub(crate) trait Format {
     const AGG_PREFIX_LEN: usize;
     /// Bytes before a fragmentation unit's data (payload header + FU header).
     const FU_PREFIX_LEN: usize;
+    /// Whether a fragmentation unit may carry no data.
+    const EMPTY_FRAGMENT_ALLOWED: bool;
     /// Classify a non-empty payload.
     fn classify(payload: &[u8]) -> Payload;
     /// The NAL type of a non-empty NAL unit (header first).
@@ -215,7 +217,13 @@ impl<F: Format> Core<F> {
         // ── Rule 1: SSRC ──────────────────────────────────────────────────
         if let Some(known) = self.ssrc {
             if header.ssrc != known {
-                // Source restart: discard open AU without counting it.
+                // Source restart: the open AU is discarded. One that was
+                // already to be dropped (over the cap, behind a gap, damaged)
+                // is counted here, because its own boundary never comes; a
+                // sound one is not counted.
+                if self.au_ts.is_some() && self.au_poisoned {
+                    self.stats.aus_dropped += 1;
+                }
                 self.reset_au();
                 self.gap_pending = false;
                 // Back to the SDP's parameter sets: the old source's in-band
@@ -592,7 +600,17 @@ impl<F: Format> Core<F> {
 
         let ind = payload[0];
         let fh = payload[F::FU_PREFIX_LEN - 1];
-        let fragment = &payload[F::FU_PREFIX_LEN..]; // may be empty, legal
+        // An empty fragment is legal in RFC 6184 and forbidden in RFC 7798
+        // (§4.4.3: "An FU payload MUST NOT be empty").
+        let fragment = &payload[F::FU_PREFIX_LEN..];
+        if fragment.is_empty() && !F::EMPTY_FRAGMENT_ALLOWED {
+            self.stats.packets_discarded += 1;
+            if self.fu.take().is_some() {
+                self.stats.nalus_discarded += 1;
+            }
+            self.au_poisoned = true;
+            return;
+        }
 
         // ── F bit on the FU indicator → corrupt NALU ─────────────────────────
         if ind & 0x80 != 0 {
