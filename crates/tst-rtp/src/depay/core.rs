@@ -175,7 +175,7 @@ impl<F: Format> Core<F> {
     /// Construct a new depacketizer with the given configuration.
     pub(crate) fn new(mut config: DepayConfig) -> Self {
         // Seed the parameter-set cache from initial_parameter_sets: one set
-        // per kind and id, the last body given for an id wins. Does NOT tick
+        // per kind and id, the last body given for an id that fits. Does NOT tick
         // parameter_set_updates (seeding ≠ an update). The cache ignores what
         // is no parameter set and refuses what would take it over its budget.
         let mut ps_seed = ParameterSetCache::new(F::CODEC, config.max_au_bytes);

@@ -87,8 +87,8 @@ pub struct DepayConfig {
     /// `sprop-vps`, `sprop-sps`, `sprop-pps` for H.265). Each element is one
     /// NAL unit with its header (H.264 SPS 7 / PPS 8; H.265 VPS 32 / SPS 33 /
     /// PPS 34), and several of a kind may be given: each is kept under its
-    /// id (the last body given for an id wins; a set whose id cannot be read
-    /// is not kept). Seeded into the cache at construction, used by
+    /// id (the last body given for an id is kept when it fits; a set whose
+    /// id cannot be read is not kept). Seeded into the cache at construction, used by
     /// [`ParameterSetInjection::BeforeIdr`], and restored when the SSRC
     /// changes. Sets beyond [`max_au_bytes`](Self::max_au_bytes) in total
     /// are not kept.

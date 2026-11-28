@@ -157,8 +157,8 @@ impl crate::depay::core::Format for H264 {
 /// it uses). The id is read from the set itself; a set whose id cannot be
 /// read is passed on in-band and is never cached. The cache is seeded from
 /// [`H264DepayConfig::initial_parameter_sets`] at construction (type 7 → SPS,
-/// type 8 → PPS; the last body given for an id wins; seeding does NOT tick
-/// `parameter_set_updates`). An in-band SPS or PPS replaces only the cached
+/// type 8 → PPS; the last body given for an id is kept when it fits; seeding
+/// does NOT tick `parameter_set_updates`). An in-band SPS or PPS replaces only the cached
 /// set of its own id, and only when its bytes differ; each new id and each
 /// replaced body ticks `parameter_set_updates`. An SSRC change returns the
 /// cache to the seeded sets: a new source is not given the sets the previous
@@ -1087,6 +1087,57 @@ mod tests {
         d.feed(&hdr(1, 1000, false), IDR);
         d.feed(&hdr(2, 1000, true), SPS0);
         assert_eq!(d.next_au().unwrap().annexb, annexb(&[PPS0, IDR, SPS0]));
+    }
+
+    /// Where the sets go is decided per access unit: a keyframe without a
+    /// delimiter gets them at its start, whatever the access unit before it
+    /// began with.
+    #[test]
+    fn a_keyframe_after_an_aud_led_au_gets_its_sets_at_the_start() {
+        let mut d = depay_inject(vec![SPS0.into(), PPS0.into()]);
+        d.feed(&hdr(1, 1000, false), AUD);
+        d.feed(&hdr(2, 1000, true), IDR);
+        assert_eq!(d.next_au().unwrap().annexb, annexb(&[AUD, SPS0, PPS0, IDR]));
+        d.feed(&hdr(3, 4003, true), IDR);
+        assert_eq!(d.next_au().unwrap().annexb, annexb(&[SPS0, PPS0, IDR]));
+        d.feed(&hdr(4, 7006, false), AUD);
+        d.feed(&hdr(5, 7006, true), IDR);
+        d.next_au().unwrap();
+        d.feed(&hdr(6, 10009, true), &[0x65]); // shorter than the delimiter before it
+        assert_eq!(d.next_au().unwrap().annexb, annexb(&[SPS0, PPS0, &[0x65]]));
+    }
+
+    /// The same for an access unit's own SPS: the keyframe after it, which
+    /// carries none, gets every set at its start.
+    #[test]
+    fn a_keyframe_after_an_au_with_its_own_sps_gets_its_sets_at_the_start() {
+        let mut d = depay_inject(vec![SPS0.into(), PPS0.into(), PPS1.into()]);
+        d.feed(&hdr(1, 1000, false), SPS0);
+        d.feed(&hdr(2, 1000, false), PPS0);
+        d.feed(&hdr(3, 1000, true), IDR);
+        assert_eq!(
+            d.next_au().unwrap().annexb,
+            annexb(&[SPS0, PPS1, PPS0, IDR])
+        );
+        d.feed(&hdr(4, 4003, true), &[0x65]); // shorter than the SPS before it
+        assert_eq!(
+            d.next_au().unwrap().annexb,
+            annexb(&[SPS0, PPS0, PPS1, &[0x65]])
+        );
+    }
+
+    /// An SSRC change in the middle of an access unit that carried its own
+    /// delimiter and SPS: nothing of that unit decides what the new source's
+    /// keyframe gets or where.
+    #[test]
+    fn an_ssrc_change_mid_au_forgets_the_old_aus_own_sets() {
+        let mut d = depay_inject(vec![SPS0.into(), PPS0.into()]);
+        d.feed(&hdr(1, 1000, false), AUD);
+        d.feed(&hdr(2, 1000, false), SPS0);
+        let mut h = hdr(9, 50_000, true);
+        h.ssrc = 0xDEAD;
+        d.feed(&h, IDR);
+        assert_eq!(d.next_au().unwrap().annexb, annexb(&[SPS0, PPS0, IDR]));
     }
 
     #[test]
