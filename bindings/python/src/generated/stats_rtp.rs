@@ -31,7 +31,8 @@ pub struct RtpStats {
     /// Packets dropped because they came from another SSRC than the one the
     /// receiver is taking. An MPEG-TS receiver takes one SSRC at a time
     /// (RFC 3550 §3) and takes another only after the current one has been
-    /// quiet for 1 s while the receiver was reading. Dropped packets are
+    /// quiet for 1 s while the receiver was reading, or, on an RTSP
+    /// client's session, at once after each PLAY. Dropped packets are
     /// counted in the received counters of the socket stats. Always 0 for
     /// the transport an RTSP server's publish mount hands out, which takes
     /// every publisher's packets, and for the H.264 receiver, whose

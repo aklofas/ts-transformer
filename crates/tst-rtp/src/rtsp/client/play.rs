@@ -1,5 +1,7 @@
 //! `RtspClient::play` + `RtspClient::pause` + `RTP-Info:` header parsing.
 
+use std::sync::atomic::Ordering;
+
 use crate::error::RtspError;
 use crate::rtsp::client::RtspClient;
 use crate::rtsp::message::RtspMethod;
@@ -45,12 +47,19 @@ impl RtspClient {
             })?
             .clone();
         let uri = self.url.render_no_credentials();
+        // A server may start a new source (SSRC) at every PLAY. The MPEG-TS
+        // receivers this client handed out take a new SSRC at once after a
+        // raise: once before the request, for a server whose new packets
+        // arrive before its reply is read (UDP), and once at the
+        // acceptance, for a stray packet of the old source in between.
+        self.play_generation.fetch_add(1, Ordering::Release);
         let resp = self.exchange(
             RtspMethod::Play,
             uri,
             vec![("session", sid), ("range", "npt=0.000-".to_string())],
         )?;
         self.expect_ok(&resp)?;
+        self.play_generation.fetch_add(1, Ordering::Release);
         Ok(parse_rtp_info(
             resp.headers
                 .get("rtp-info")

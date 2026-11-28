@@ -254,7 +254,11 @@ impl Source {
 /// [`RtpStats::ssrc_rejected`] until the taken SSRC has been quiet for 1 s
 /// while the receiver was reading, and the next valid packet's SSRC is then
 /// taken. Time outside a receive call is not quiet time, so a pause in
-/// reading never hands the stream to a second sender. This holds for
+/// reading never hands the stream to a second sender. On an RTSP client's
+/// session the latch also forgets the taken SSRC at each PLAY the client
+/// sends (a server may start a new source at every PLAY), so a resumed
+/// stream is taken at once; a plain `rtp://` receiver has no such signal
+/// and keeps the one-second rule. This holds for
 /// [`Self::listen`] and the RTSP client's sessions. The transport an RTSP
 /// server's publish mount hands out takes every SSRC: successive publishers
 /// reach the application through it, and its ingest admits only the
@@ -311,6 +315,10 @@ pub struct RtpRecvTransport {
     /// The SSRC this receiver takes ("One source at a time"); `None` for
     /// the publish mount's transport, which takes every SSRC.
     ssrc_latch: Option<SsrcLatch>,
+    /// The owning `RtspClient`'s PLAY count (see
+    /// [`Self::set_play_generation`]); `None` for a plain `rtp://`
+    /// receiver.
+    play_generation: Option<Arc<AtomicU64>>,
 }
 
 /// How long the taken SSRC must have been quiet, counted inside receive
@@ -326,6 +334,8 @@ struct SsrcLatch {
     last_seen: Option<Instant>,
     /// When the last receive call returned.
     left_at: Option<Instant>,
+    /// The owning RTSP client's PLAY count the latch last saw.
+    play_generation: u64,
 }
 
 impl SsrcLatch {
@@ -343,6 +353,31 @@ impl SsrcLatch {
     /// A receive call returns.
     fn left(&mut self, now: Instant) {
         self.left_at = Some(now);
+    }
+
+    /// The owning RTSP client's PLAY count. A server may start a new
+    /// source at every PLAY, so a new count forgets the taken SSRC and the
+    /// next valid packet's is taken.
+    fn note_play_generation(&mut self, generation: u64) {
+        if generation != self.play_generation {
+            self.play_generation = generation;
+            self.ssrc = None;
+            self.last_seen = None;
+        }
+    }
+
+    /// [`Self::admit`] after noting the owning client's PLAY count, if
+    /// there is one.
+    fn admit_after(
+        &mut self,
+        play_generation: Option<&AtomicU64>,
+        ssrc: u32,
+        now: Instant,
+    ) -> bool {
+        if let Some(generation) = play_generation {
+            self.note_play_generation(generation.load(Ordering::Acquire));
+        }
+        self.admit(ssrc, now)
     }
 
     /// Whether a valid packet of `ssrc` arriving at `now` is taken. Only a
@@ -387,7 +422,8 @@ tst_core::binding_record! {
         /// Packets dropped because they came from another SSRC than the
         /// one the receiver is taking. An MPEG-TS receiver takes one SSRC
         /// at a time (RFC 3550 §3) and takes another only after the current
-        /// one has been quiet for 1 s while the receiver was reading.
+        /// one has been quiet for 1 s while the receiver was reading, or, on
+        /// an RTSP client's session, at once after each PLAY.
         /// Dropped packets are counted in the received counters of the
         /// socket stats. Always 0 for the transport an RTSP server's publish
         /// mount hands out, which takes every publisher's packets, and for
@@ -496,6 +532,7 @@ impl RtpRecvTransport {
             recv_timeout: url.recv_timeout,
             end_reason: EndReasonHandle::default(),
             ssrc_latch: Some(SsrcLatch::default()),
+            play_generation: None,
         })
     }
 
@@ -531,6 +568,7 @@ impl RtpRecvTransport {
             recv_timeout: None,
             end_reason: EndReasonHandle::default(),
             ssrc_latch: Some(SsrcLatch::default()),
+            play_generation: None,
         })
     }
 
@@ -575,6 +613,7 @@ impl RtpRecvTransport {
             recv_timeout: None,
             end_reason: EndReasonHandle::default(),
             ssrc_latch: None,
+            play_generation: None,
         }
     }
 
@@ -673,6 +712,15 @@ impl RtpRecvTransport {
     /// an explicit [`Self::cancel_handle`] fire and by a hard receive error.
     pub(crate) fn set_end_reason_slot(&mut self, slot: EndReasonHandle) {
         self.end_reason = slot;
+    }
+
+    /// Share the owning `RtspClient`'s PLAY count with this transport, as
+    /// its end-reason slot is shared: a server may start a new SSRC at
+    /// every PLAY, and each new count lets the latch take the next valid
+    /// packet's SSRC at once instead of after the old one's quiet second.
+    /// Used by [`crate::rtsp::client::session::RtspSession::into_recv_transport`].
+    pub(crate) fn set_play_generation(&mut self, generation: Arc<AtomicU64>) {
+        self.play_generation = Some(generation);
     }
 
     /// Configure a persistent receive deadline for the blocking
@@ -908,7 +956,11 @@ impl RtpRecvTransport {
             // One SSRC at a time: only a packet that passed every check above
             // may take or refresh the latch.
             if let Some(latch) = self.ssrc_latch.as_mut()
-                && !latch.admit(parsed.header.ssrc, Instant::now())
+                && !latch.admit_after(
+                    self.play_generation.as_deref(),
+                    parsed.header.ssrc,
+                    Instant::now(),
+                )
             {
                 self.counters.ssrc_rejected.fetch_add(1, Ordering::Relaxed);
                 tracing::debug!(
@@ -1340,6 +1392,21 @@ mod ssrc_latch_tests {
         assert!(!latch.admit(0xB, at(t0, 1800)), "A was seen 900 ms ago");
         assert!(latch.admit(0xB, at(t0, 1901)), "A has been quiet 1 001 ms");
         assert!(!latch.admit(0xA, at(t0, 1902)));
+    }
+
+    /// A new play generation (the RTSP client's PLAY) lets the next packet's
+    /// SSRC be taken at once; an unchanged one keeps the latch.
+    #[test]
+    fn a_new_play_generation_lets_the_next_ssrc_be_taken() {
+        let t0 = Instant::now();
+        let mut latch = SsrcLatch::default();
+        latch.note_play_generation(1);
+        assert!(latch.admit(0xA, at(t0, 0)));
+        latch.note_play_generation(1);
+        assert!(!latch.admit(0xB, at(t0, 10)), "the same PLAY keeps A");
+        latch.note_play_generation(2);
+        assert!(latch.admit(0xB, at(t0, 20)), "a new PLAY lets B be taken");
+        assert!(!latch.admit(0xA, at(t0, 30)), "and then B is kept");
     }
 
     /// The time between two receive calls is not quiet time: a receiver

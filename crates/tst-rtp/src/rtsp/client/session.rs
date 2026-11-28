@@ -10,6 +10,7 @@
 //!   cell that thread counts the interleaved RTCP channel into.
 
 use std::net::UdpSocket;
+use std::sync::atomic::AtomicU64;
 use std::sync::{Arc, Mutex, mpsc};
 use std::time::Duration;
 
@@ -55,6 +56,10 @@ pub struct RtspSession {
     /// [`EndReason`](tst_core::transport::EndReason) the RTSP client's
     /// thread records, not a fresh (always-empty) slot.
     pub(crate) end_reason: EndReasonHandle,
+    /// Clone of the owning client's PLAY count, handed to the MPEG-TS
+    /// transport [`Self::into_recv_transport`] builds (see
+    /// `RtpRecvTransport::set_play_generation`).
+    pub(crate) play_generation: Arc<AtomicU64>,
 }
 
 impl RtspSession {
@@ -64,6 +69,7 @@ impl RtspSession {
         rtcp: UdpSocket,
         recv_timeout: Option<Duration>,
         end_reason: EndReasonHandle,
+        play_generation: Arc<AtomicU64>,
     ) -> Self {
         Self {
             session_id: sid,
@@ -73,6 +79,7 @@ impl RtspSession {
             rtcp: None,
             recv_timeout,
             end_reason,
+            play_generation,
         }
     }
 
@@ -86,6 +93,7 @@ impl RtspSession {
         ssrc: u32,
         recv_timeout: Option<Duration>,
         end_reason: EndReasonHandle,
+        play_generation: Arc<AtomicU64>,
     ) -> Self {
         Self {
             session_id: sid,
@@ -95,6 +103,7 @@ impl RtspSession {
             rtcp: Some((rtcp_stats, ssrc)),
             recv_timeout,
             end_reason,
+            play_generation,
         }
     }
 
@@ -140,6 +149,7 @@ impl RtspSession {
         };
         transport.set_recv_timeout(self.recv_timeout);
         transport.set_end_reason_slot(self.end_reason.clone());
+        transport.set_play_generation(self.play_generation.clone());
         transport
     }
 

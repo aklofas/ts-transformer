@@ -185,6 +185,7 @@ impl RtspClient {
                     rtcp,
                     self.url.recv_timeout,
                     self.end_reason.clone(),
+                    self.play_generation.clone(),
                 )
             }
             Some(_) => RtspSession::new_interleaved(
@@ -194,6 +195,7 @@ impl RtspClient {
                 ssrc,
                 self.url.recv_timeout,
                 self.end_reason.clone(),
+                self.play_generation.clone(),
             ),
         };
         Ok(session)

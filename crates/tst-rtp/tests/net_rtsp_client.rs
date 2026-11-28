@@ -32,6 +32,8 @@ mod keepalive;
 mod keepalive_overflow;
 #[path = "rtsp_client/keepalive_retune.rs"]
 mod keepalive_retune;
+#[path = "rtsp_client/pause_play_ssrc.rs"]
+mod pause_play_ssrc;
 #[path = "rtsp_client/recv_timeout.rs"]
 mod recv_timeout;
 #[path = "rtsp_client/request_failures.rs"]
