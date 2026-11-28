@@ -20,21 +20,17 @@ pub struct RtcpStats {
     pub last_rr_ts: Option<SystemTime>,
     /// Last SR ingest timestamp.
     pub last_sr_ts: Option<SystemTime>,
-    /// Interarrival jitter in microseconds, from the most recent RR
-    /// from peer. Like [`Self::rr_packets_received`], filled only by
-    /// receiver reports from the peer.
+    /// Interarrival jitter in microseconds, from the most recent report
+    /// block about our SSRC in a receiver or sender report from the peer.
     pub interarrival_jitter_us: u32,
-    /// Q8 fixed-point fraction-lost from the most recent RR. Like
-    /// [`Self::rr_packets_received`], filled only by receiver reports from
-    /// the peer.
+    /// Q8 fixed-point fraction-lost from the most recent report block about
+    /// our SSRC in a receiver or sender report from the peer.
     pub fraction_lost_q8: u8,
-    /// Cumulative packets lost reported by peer in the most recent RR
-    /// report block matching our SSRC (RFC 3550 §6.4.1 24-bit field,
-    /// clamped to >=0). Projected into
+    /// Cumulative packets lost reported by peer in the most recent report
+    /// block about our SSRC in a receiver or sender report (RFC 3550 §6.4.1
+    /// 24-bit field, clamped to >=0). Projected into
     /// [`tst_core::transport::SocketStats::packets_lost_send`] by
-    /// [`crate::transport::RtpRecvTransport`]'s `socket_stats`. Like
-    /// [`Self::rr_packets_received`], filled only by receiver reports from
-    /// the peer.
+    /// [`crate::transport::RtpRecvTransport`]'s `socket_stats`.
     pub cumulative_lost_send: u32,
     /// Always 0, and written by nothing: a round-trip time needs the peer to
     /// echo one of our own sender reports, and no transport sends RTCP (see

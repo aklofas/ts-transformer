@@ -1,6 +1,7 @@
 //! Ingest path for incoming RTCP on the interleaved RTSP client path —
-//! RR → fraction-lost / jitter / cumulative-lost into `RtcpStats`; SR →
-//! counters plus the NTP anchor stored in `RtcpStats::last_sr_anchor`.
+//! the report blocks of an RR or an SR → fraction-lost / jitter /
+//! cumulative-lost into `RtcpStats`; SR → counters plus the NTP anchor
+//! stored in `RtcpStats::last_sr_anchor`.
 //!
 //! `rtt_us` is always reported as 0: a round-trip time needs the peer to
 //! echo one of our own sender reports (LSR/DLSR, RFC 3550 §6.4.1), and no
@@ -10,7 +11,7 @@
 use std::time::SystemTime;
 
 use crate::rtcp::stats::RtcpStats;
-use crate::rtcp::{ReceiverReport, SenderReport};
+use crate::rtcp::{ReceiverReport, ReportBlock, SenderReport};
 
 /// Anchor from the peer's last sender report. `rtt_us` stays 0: no transport
 /// sends RTCP, so there is no report of ours for the peer to echo.
@@ -22,11 +23,11 @@ pub struct SrAnchor {
     pub received_at: SystemTime,
 }
 
-/// Ingest one RR — updates `RtcpStats` fraction_lost + jitter +
-/// cumulative_lost_send from the first report block referencing our SSRC
-/// (if matched). `rtt_us` is never updated by this function; it stays at
-/// its prior value (0 by default). `received_at` is the caller's clock
-/// reading for the report. Returns true if the RR was applicable.
+/// Ingest one RR — counts it, stamps `last_rr_ts` with `received_at`, the
+/// caller's clock reading for the report, and takes the figures of its
+/// report blocks about our SSRC (see `ingest_report_blocks`). `rtt_us` is
+/// never updated by this function; it stays at its prior value (0 by
+/// default). Returns true if the RR was applicable.
 pub(crate) fn ingest_rr(
     stats: &mut RtcpStats,
     our_ssrc: u32,
@@ -35,8 +36,16 @@ pub(crate) fn ingest_rr(
 ) -> bool {
     stats.rr_packets_received += 1;
     stats.last_rr_ts = Some(received_at);
+    ingest_report_blocks(stats, our_ssrc, &rr.report_blocks)
+}
+
+/// Updates `RtcpStats` fraction_lost + jitter + cumulative_lost_send from
+/// the report blocks about `our_ssrc` in a receiver or a sender report
+/// (RFC 3550 §6.4.1). When several name it, the last one's figures stay.
+/// Returns true if one did.
+fn ingest_report_blocks(stats: &mut RtcpStats, our_ssrc: u32, blocks: &[ReportBlock]) -> bool {
     let mut matched = false;
-    for rb in &rr.report_blocks {
+    for rb in blocks {
         if rb.ssrc == our_ssrc {
             stats.fraction_lost_q8 = rb.fraction_lost;
             // Convert jitter from 1/90000 sec units (RTP timestamp clock)
@@ -56,17 +65,20 @@ pub(crate) fn ingest_rr(
 
 /// Ingest one SR — stores the peer's NTP anchor on `stats` and
 /// updates `sr_packets_received` + `last_sr_ts`, both stamped with
-/// `received_at`, the caller's clock reading for the report. The returned
-/// anchor is a snapshot of what was written into `stats.last_sr_anchor`;
-/// callers that want the value without re-reading the struct can use the
-/// return.
+/// `received_at`, the caller's clock reading for the report, and takes the
+/// figures of its report blocks about `our_ssrc` as an RR's are taken. The
+/// returned anchor is a snapshot of what was written into
+/// `stats.last_sr_anchor`; callers that want the value without re-reading
+/// the struct can use the return.
 pub(crate) fn ingest_sr(
     stats: &mut RtcpStats,
+    our_ssrc: u32,
     sr: &SenderReport,
     received_at: SystemTime,
 ) -> SrAnchor {
     stats.sr_packets_received += 1;
     stats.last_sr_ts = Some(received_at);
+    ingest_report_blocks(stats, our_ssrc, &sr.report_blocks);
     let ntp_mid = ((sr.ntp_timestamp >> 16) & 0xFFFFFFFF) as u32;
     let anchor = SrAnchor {
         last_sr_ntp_mid: ntp_mid,
@@ -124,7 +136,7 @@ mod tests {
             sender_octet_count: 0,
             report_blocks: vec![],
         };
-        ingest_sr(&mut stats, &sr, SystemTime::UNIX_EPOCH);
+        ingest_sr(&mut stats, 0, &sr, SystemTime::UNIX_EPOCH);
         // Now ingest an RR whose RB's last_sr matches the SR's NTP mid.
         let rb = ReportBlock {
             ssrc: 0xCAFEBABE,
@@ -210,7 +222,7 @@ mod tests {
             sender_octet_count: 0,
             report_blocks: vec![],
         };
-        let anchor = ingest_sr(&mut stats, &sr, SystemTime::UNIX_EPOCH);
+        let anchor = ingest_sr(&mut stats, 0, &sr, SystemTime::UNIX_EPOCH);
         // Middle 32 bits of 0x83AA7E80_DEADBEEF = 0x7E80_DEAD
         assert_eq!(anchor.last_sr_ntp_mid, 0x7E80_DEAD);
         assert_eq!(stats.sr_packets_received, 1);
@@ -242,7 +254,7 @@ mod tests {
         // The second is the earlier one: the last report's time is kept,
         // not the latest time.
         for at in instants() {
-            let anchor = ingest_sr(&mut stats, &sr, at);
+            let anchor = ingest_sr(&mut stats, 0, &sr, at);
             assert_eq!(anchor.received_at, at);
             assert_eq!(stats.last_sr_ts, Some(at));
             assert_eq!(stats.last_sr_anchor.map(|a| a.received_at), Some(at));

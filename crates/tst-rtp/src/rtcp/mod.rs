@@ -68,6 +68,55 @@ impl std::error::Error for RtcpError {}
 /// (RFC 3550 §6.4.1).
 const MAX_REPORT_BLOCKS: usize = 31;
 
+/// The members of a compound RTCP packet (RFC 3550 §6.1), each a whole
+/// `(length + 1) * 4`-byte packet, header included. The walk stops at the
+/// frame's end or at a member it cannot frame: one shorter than its 4-byte
+/// header, with a version other than 2, or whose length runs past the
+/// frame. [`CompoundPackets::rest`] is then what was not walked.
+pub(crate) fn compound_packets(frame: &[u8]) -> CompoundPackets<'_> {
+    CompoundPackets { rest: frame }
+}
+
+pub(crate) struct CompoundPackets<'a> {
+    rest: &'a [u8],
+}
+
+impl<'a> CompoundPackets<'a> {
+    /// The bytes not walked: empty once every member has framed.
+    pub(crate) fn rest(&self) -> &'a [u8] {
+        self.rest
+    }
+}
+
+impl<'a> Iterator for CompoundPackets<'a> {
+    type Item = &'a [u8];
+
+    fn next(&mut self) -> Option<&'a [u8]> {
+        let &[first, _, hi, lo, ..] = self.rest else {
+            return None;
+        };
+        let len = (usize::from(u16::from_be_bytes([hi, lo])) + 1) * 4;
+        if first >> 6 != 2 || len > self.rest.len() {
+            return None;
+        }
+        let (member, rest) = self.rest.split_at(len);
+        self.rest = rest;
+        Some(member)
+    }
+}
+
+/// Where a report's content ends: its declared `total` bytes, less the
+/// padding when P is set (RFC 3550 §6.4.1: the last octet counts the
+/// padding octets, itself included). `None` when that count is 0 or eats
+/// into the `min` bytes the report's fixed part and blocks take.
+fn content_end(input: &[u8], total: usize, min: usize) -> Option<usize> {
+    if input[0] & 0x20 == 0 {
+        return Some(total);
+    }
+    let pad = usize::from(input[total - 1]);
+    (pad != 0 && pad <= total - min).then(|| total - pad)
+}
+
 /// RTCP packet types we encode and decode. Per RFC 3550 §6.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 #[non_exhaustive]
@@ -245,7 +294,8 @@ impl SenderReport {
         if input.len() < total_bytes {
             return Err("RTCP SR truncated by length");
         }
-        let mut cursor = &input[4..total_bytes];
+        let end = content_end(input, total_bytes, min_bytes).ok_or("RTCP SR padding")?;
+        let mut cursor = &input[4..end];
         let ssrc = cursor.get_u32();
         let ntp_timestamp = cursor.get_u64();
         let rtp_timestamp = cursor.get_u32();
@@ -326,7 +376,8 @@ impl ReceiverReport {
         if input.len() < total_bytes {
             return Err("RTCP RR truncated by length");
         }
-        let mut cursor = &input[4..total_bytes];
+        let end = content_end(input, total_bytes, min_bytes).ok_or("RTCP RR padding")?;
+        let mut cursor = &input[4..end];
         let ssrc = cursor.get_u32();
         let mut report_blocks = Vec::with_capacity(rc);
         for _ in 0..rc {
@@ -749,5 +800,44 @@ mod tests {
         // bytes 28..32: delay_since_last_sr = 0x8899AABB
         assert_eq!(&bytes[28..32], &[0x88, 0x99, 0xAA, 0xBB]);
         assert_eq!(bytes.len(), 32);
+    }
+
+    /// RFC 3550 §6.4.1: with P set, the last octet counts padding octets
+    /// that are not part of the report.
+    #[test]
+    fn padding_is_not_read_as_report_content() {
+        // V=2 P=1 RC=0, PT=201, length 2 words: SSRC + 4 padding octets.
+        let ok = [0xA0, 201, 0x00, 0x02, 0, 0, 0, 1, 0, 0, 0, 4];
+        let (rr, n) = ReceiverReport::decode(&ok).unwrap();
+        assert_eq!((rr.ssrc, rr.report_blocks.len(), n), (1, 0, 12));
+        // RC=1, and the only room for the block is padding.
+        let mut bad = vec![0xA1, 201, 0x00, 0x07, 0, 0, 0, 1];
+        bad.extend([0u8; 23]);
+        bad.push(24);
+        assert!(ReceiverReport::decode(&bad).is_err());
+        // The same for a sender report.
+        let mut bad = vec![0xA1, 200, 0x00, 0x0C];
+        bad.extend([0u8; 24 + 23]);
+        bad.push(24);
+        assert!(SenderReport::decode(&bad).is_err());
+    }
+
+    #[test]
+    fn a_pad_count_of_zero_or_past_the_packet_is_refused() {
+        // An RR with 4 octets of padding, and an SR with 4.
+        let rr = [0xA0, 201, 0x00, 0x02, 0, 0, 0, 1, 0, 0, 0, 4];
+        let mut sr = vec![0xA0, 200, 0x00, 0x07];
+        sr.extend([0u8; 24 + 3]);
+        sr.push(4);
+        assert!(ReceiverReport::decode(&rr).is_ok());
+        assert!(SenderReport::decode(&sr).is_ok());
+        for count in [0, 200] {
+            let mut rr = rr;
+            *rr.last_mut().unwrap() = count;
+            assert!(ReceiverReport::decode(&rr).is_err(), "RR pad count {count}");
+            let mut sr = sr.clone();
+            *sr.last_mut().unwrap() = count;
+            assert!(SenderReport::decode(&sr).is_err(), "SR pad count {count}");
+        }
     }
 }
