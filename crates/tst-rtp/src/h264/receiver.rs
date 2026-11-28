@@ -16,6 +16,12 @@
 //! receiver for MPEG-TS). The MP2T constructors (`RtpTransport::connect*`
 //! / `RtpRecvTransport::listen*`) conversely reject URLs carrying `?pt=`.
 //!
+//! A multicast host (`rtp://239.1.2.3:5004?pt=96`) binds the group and
+//! joins it, on the interface `?iface=` names (an IPv4 address), as the
+//! MP2T receiver does: several receivers share the group's port, and off
+//! Windows the receiver takes neither unicast sent to its port nor another
+//! group's traffic on it (Windows binds the wildcard).
+//!
 //! # Blocking / threading model
 //!
 //! [`H264Receiver::recv_au`] blocks the calling thread. Callers that need
@@ -70,14 +76,16 @@ use std::sync::Arc;
 use std::time::{Duration, Instant};
 
 use tst_core::cancel::CANCEL_POLL_INTERVAL;
-use tst_core::net::udp_socket::set_socket_buffers;
+use tst_core::net::udp_socket::{bind_udp_socket_multicast_group, set_socket_buffers};
 use tst_core::transport::{BrokenCause, SocketStats, TransportError};
 
 use crate::cancel::RtpCancelHandle;
 use crate::h264::depacketizer::{H264Au, H264Depacketizer, H264DepayConfig, H264DepayStats};
 use crate::packet::RtpHeader;
 use crate::transport::record_end;
-use crate::transport::{MEDIA_QUEUE_CLOSED, RECV_SCRATCH_LEN, RtpConnectError, RtpStats, Source};
+use crate::transport::{
+    MEDIA_QUEUE_CLOSED, RECV_SCRATCH_LEN, RtpConnectError, RtpStats, Source, udp_err_to_connect,
+};
 use crate::url::RtpUrl;
 use tst_core::transport::{EndReason, EndReasonHandle};
 
@@ -191,7 +199,9 @@ impl H264Receiver {
     /// outside 1..=127 or equal to 33, and a receive-side `?pkt_size=` or
     /// `?sndbuf=`),
     /// [`RtpConnectError::HostNotLiteral`] when the host is not a literal IP,
-    /// or [`RtpConnectError::Io`] on bind failure.
+    /// [`RtpConnectError::IfaceUnsupported`] when a multicast host's
+    /// `?iface=` is not an IPv4 address (or is given for an IPv6 group),
+    /// or [`RtpConnectError::Io`] on a bind or join failure.
     pub fn listen(url: &str) -> Result<Self, RtpConnectError> {
         let parsed = RtpUrl::parse(url).map_err(RtpConnectError::Url)?;
         Self::listen_with(&parsed, H264DepayConfig::default())
@@ -205,7 +215,9 @@ impl H264Receiver {
     /// Returns [`RtpConnectError::MissingPayloadTypeParam`] when `url.pt` is
     /// `None`, [`RtpConnectError::Url`] when `url.pkt_size` or `url.sndbuf` is
     /// set (send-side knobs), [`RtpConnectError::HostNotLiteral`] when the host
-    /// is not a literal IP, or [`RtpConnectError::Io`] on bind failure.
+    /// is not a literal IP, [`RtpConnectError::IfaceUnsupported`] when a
+    /// multicast host's `url.iface` is not an IPv4 address (or is given for
+    /// an IPv6 group), or [`RtpConnectError::Io`] on a bind or join failure.
     ///
     /// `url.rcvbuf` sizes the socket's `SO_RCVBUF`; `url.source` pins the
     /// accepted peer IP (mismatches are counted in
@@ -225,8 +237,14 @@ impl H264Receiver {
                 detail: e.to_string(),
             }
         })?;
-        let local = SocketAddr::new(ip, url.port);
-        let sock = UdpSocket::bind(local).map_err(RtpConnectError::Io)?;
+        // A multicast receiver binds its group (the wildcard on Windows) and
+        // joins it on `iface`, as the MPEG-TS receiver does.
+        let sock = if ip.is_multicast() {
+            bind_udp_socket_multicast_group(ip, url.port, url.iface.as_deref())
+                .map_err(udp_err_to_connect)?
+        } else {
+            UdpSocket::bind(SocketAddr::new(ip, url.port)).map_err(RtpConnectError::Io)?
+        };
         set_socket_buffers(&sock, url.rcvbuf, None).map_err(RtpConnectError::Io)?;
         let mut receiver = Self::from_udp_socket_with(sock, config)?;
         receiver.set_recv_timeout(url.recv_timeout);

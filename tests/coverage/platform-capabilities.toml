@@ -188,7 +188,23 @@ class = "portability"
 note = """
 Only the `rtp/signal_interrupt.rs` module is `#[cfg(unix)]`: a handled signal
 interrupting a parked receive (EINTR) has no Winsock equivalent, so the test has
-no Windows counterpart. Every other test in the binary runs on every platform.
+no Windows counterpart. The tests of `rtp/loopback_multicast.rs` that need a
+receiver bound to its group have their own row; every other test in the binary
+runs on every platform.
+"""
+
+[[platform_skip]]
+file = "crates/tst-rtp/tests/rtp/loopback_multicast.rs"
+platform = "windows-msvc"
+capability = "multicast_group_filter"
+class = "portability"
+note = """
+Four tests are `#[cfg(not(target_os = "windows"))]`: they pin that a multicast
+receiver binds its group's address, so the kernel keeps unicast to its port and
+other groups' traffic on it out. Windows cannot bind a multicast address, so a
+Windows receiver binds the wildcard and sees both (tst-core's
+`bind_udp_socket_multicast_group` documents it). The other multicast tests in
+the file, the joins and the shared port included, run on every platform.
 """
 
 [[platform_skip]]

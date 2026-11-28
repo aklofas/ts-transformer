@@ -6,9 +6,7 @@ use std::sync::{Arc, Mutex};
 use std::time::{Duration, Instant};
 
 use tst_core::cancel::CANCEL_POLL_INTERVAL;
-use tst_core::net::udp_socket::{
-    apply_multicast_recv_join, bind_udp_socket_multicast, set_socket_buffers,
-};
+use tst_core::net::udp_socket::{bind_udp_socket_multicast_group, set_socket_buffers};
 use tst_core::net::{RecvAction, classify_recv_error};
 use tst_core::transport::{
     BrokenCause, EndReason, EndReasonHandle, RecvTransport, SocketStats, TransportCancel,
@@ -386,29 +384,15 @@ impl RtpRecvTransport {
                 detail: e.to_string(),
             }
         })?;
-        // For multicast recv, bind to ANY:port and JoinMulticast on the
-        // group; for unicast recv, bind to the literal host:port. This
-        // matches GStreamer's `udpsrc address=...` behavior and tcpdump.
-        let is_multicast = match ip {
-            IpAddr::V4(v4) => v4.is_multicast(),
-            IpAddr::V6(v6) => v6.is_multicast(),
-        };
-        let local: SocketAddr = if is_multicast {
-            match ip {
-                IpAddr::V4(_) => SocketAddr::new("0.0.0.0".parse().unwrap(), url.port),
-                IpAddr::V6(_) => SocketAddr::new("::".parse().unwrap(), url.port),
-            }
+        // A multicast receiver binds its group (the wildcard on Windows),
+        // joins it on `iface` and, on Linux, takes no other group's traffic;
+        // several receivers share group:port (SO_REUSEADDR, + SO_REUSEPORT
+        // on BSD/macOS). A unicast receiver binds the literal host:port.
+        let socket = if ip.is_multicast() {
+            bind_udp_socket_multicast_group(ip, url.port, url.iface.as_deref())
+                .map_err(udp_err_to_connect)?
         } else {
-            SocketAddr::new(ip, url.port)
-        };
-        let socket = if is_multicast {
-            // SO_REUSEADDR (+ SO_REUSEPORT on BSD/macOS) allows a second
-            // receiver to bind the same group:port. The helper also sets
-            // SO_SNDTIMEO to CANCEL_POLL_INTERVAL; the RTP recv socket
-            // never sends, so the write timeout is inert.
-            bind_udp_socket_multicast(local).map_err(RtpConnectError::Io)?
-        } else {
-            UdpSocket::bind(local).map_err(RtpConnectError::Io)?
+            UdpSocket::bind(SocketAddr::new(ip, url.port)).map_err(RtpConnectError::Io)?
         };
         // `?rcvbuf=` sizes the receive socket.
         set_socket_buffers(&socket, url.rcvbuf, None).map_err(RtpConnectError::Io)?;
@@ -417,10 +401,6 @@ impl RtpRecvTransport {
         socket
             .set_read_timeout(Some(CANCEL_POLL_INTERVAL))
             .map_err(RtpConnectError::Io)?;
-        if is_multicast {
-            apply_multicast_recv_join(&socket, ip, url.iface.as_deref())
-                .map_err(udp_err_to_connect)?;
-        }
         let ssrc = url.ssrc.unwrap_or_else(random_u32);
         let local_addr = socket.local_addr().ok();
         Ok(Self {
@@ -557,8 +537,10 @@ impl RtpRecvTransport {
 
     /// The local address of the UDP socket, read when it was bound (the
     /// kernel's port for a port-0 URL), and still reported after
-    /// [`RecvTransport::close`]. `None` for a receiver fed by an RTSP
-    /// TCP-interleaved session, which has no socket of its own.
+    /// [`RecvTransport::close`]. A multicast receiver reports its IPv4
+    /// group's address (the wildcard on Windows, and for an IPv6 group).
+    /// `None` for a receiver fed by an RTSP TCP-interleaved session, which
+    /// has no socket of its own.
     #[must_use]
     pub fn local_addr(&self) -> Option<SocketAddr> {
         self.local_addr
