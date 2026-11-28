@@ -14,7 +14,9 @@ pub(crate) mod write;
 #[derive(Debug, Clone)]
 pub struct Sdp {
     pub media: Vec<SdpMedia>,
-    /// Session-level `c=` connection address, if present.
+    /// Session-level `c=` connection address as written, if present: a
+    /// multicast address keeps its `/ttl` and address count (`239.0.0.1/4`).
+    /// [`SdpMedia::effective_connection`] gives the parts apart.
     pub session_connection: Option<String>,
     /// Session name from `s=` line.
     pub session_name: String,
@@ -31,15 +33,67 @@ pub struct SdpMedia {
     /// Protocol — "RTP/AVP" for plain UDP, "RTP/AVP/TCP" if SDP advertises TCP-interleaved.
     pub protocol: String,
     /// Payload types from the `m=` line. For MP2T, this contains 33.
+    /// Tokens that are not a payload type 0 to 127 are skipped.
     pub payload_types: Vec<u8>,
-    /// Media-level connection address: the first `c=` line under this
-    /// `m=`, or `None` when the media section has none. The session-level
-    /// `c=` is not copied here; read [`Sdp::session_connection`] for it.
+    /// Media-level connection address as written, a `/ttl` included: the
+    /// first `c=` line under this `m=`, or `None` when the media section
+    /// has none. The session-level `c=` is not copied here; read
+    /// [`Sdp::session_connection`] for it, or [`Self::effective_connection`]
+    /// for the connection that applies to this media.
     pub connection: Option<String>,
     /// Per-media attributes (`a=` lines under this m=).
     pub attributes: Vec<(String, Option<String>)>,
     /// The `a=control:` URL for this media — used in SETUP request URI.
     pub control: Option<String>,
+    /// The connection that applies to this media, read at parse time.
+    pub(crate) effective_connection: Option<SdpConnection>,
+}
+
+/// A connection address (`c=`) with the parts RFC 8866 §5.7 puts after
+/// it apart: `<address>[/<ttl>][/<number of addresses>]` for `IP4`,
+/// `<address>[/<number of addresses>]` for `IP6`.
+#[derive(Debug, Clone, PartialEq, Eq)]
+#[non_exhaustive]
+pub struct SdpConnection {
+    /// The address as written before the first `/`: an IP address (a
+    /// multicast group included) or a host name.
+    pub address: String,
+    /// The TTL of an `IP4` address; `None` for `IP6` (which has none), when
+    /// absent, or when the field is not a number 0 to 255.
+    pub ttl: Option<u8>,
+    /// The number of addresses (layered multicast); `None` when absent or
+    /// when the field is not a number.
+    pub count: Option<u32>,
+}
+
+impl SdpConnection {
+    fn from_parsed(c: &sdp_types::Connection) -> Self {
+        let mut fields = c.connection_address.split('/');
+        let address = fields.next().unwrap_or_default().to_owned();
+        let rest: Vec<&str> = fields.collect();
+        let (ttl, count) = match (&c.addrtype, rest.as_slice()) {
+            (sdp_types::AddrType::Ip4, [ttl]) => (ttl.parse().ok(), None),
+            (sdp_types::AddrType::Ip4, [ttl, count]) => (ttl.parse().ok(), count.parse().ok()),
+            (sdp_types::AddrType::Ip6, [count]) => (None, count.parse().ok()),
+            _ => (None, None),
+        };
+        Self {
+            address,
+            ttl,
+            count,
+        }
+    }
+}
+
+impl SdpMedia {
+    /// The connection that applies to this media: its own `c=`, else the
+    /// session's (RFC 8866 §5.7: a media-level `c=` overrides the
+    /// session-level one), with the address, the TTL and the address count
+    /// apart. `None` when neither is present. Read when the description is
+    /// parsed: changing [`Self::connection`] afterwards does not change it.
+    pub fn effective_connection(&self) -> Option<&SdpConnection> {
+        self.effective_connection.as_ref()
+    }
 }
 
 impl Sdp {
@@ -58,6 +112,15 @@ impl Sdp {
     /// this crate requires returns an error for the input that used to
     /// assert).
     pub fn parse(bytes: &[u8]) -> Result<Self, RtspError> {
+        Self::parse_with_session_control(bytes).map(|(sdp, _)| sdp)
+    }
+
+    /// [`Self::parse`], and the session-level `a=control` (the one before
+    /// the first `m=`): the aggregate control URI an RTSP client sends its
+    /// session-wide requests to.
+    pub(crate) fn parse_with_session_control(
+        bytes: &[u8],
+    ) -> Result<(Self, Option<String>), RtspError> {
         let parsed = std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| {
             sdp_types::Session::parse(bytes)
         }))
@@ -78,6 +141,12 @@ impl Sdp {
             .connection
             .as_ref()
             .map(|c| c.connection_address.clone());
+        let session_effective = parsed.connection.as_ref().map(SdpConnection::from_parsed);
+        let session_control = parsed
+            .attributes
+            .iter()
+            .find(|a| a.attribute.eq_ignore_ascii_case("control"))
+            .and_then(|a| a.value.clone());
         let session_name = parsed.session_name.clone();
         let media: Vec<SdpMedia> = parsed
             .medias
@@ -86,9 +155,14 @@ impl Sdp {
                 let payload_types: Vec<u8> = m
                     .fmt
                     .split_whitespace()
-                    .filter_map(|s| s.parse().ok())
+                    .filter_map(|s| s.parse().ok().filter(|pt| *pt <= 127))
                     .collect();
                 let connection = m.connections.first().map(|c| c.connection_address.clone());
+                let effective_connection = m
+                    .connections
+                    .first()
+                    .map(SdpConnection::from_parsed)
+                    .or_else(|| session_effective.clone());
                 let attributes: Vec<(String, Option<String>)> = m
                     .attributes
                     .iter()
@@ -106,14 +180,18 @@ impl Sdp {
                     connection,
                     attributes,
                     control,
+                    effective_connection,
                 }
             })
             .collect();
-        Ok(Sdp {
-            media,
-            session_connection,
-            session_name,
-        })
+        Ok((
+            Sdp {
+                media,
+                session_connection,
+                session_name,
+            },
+            session_control,
+        ))
     }
 
     /// Generate the SDP body for a mount, returned by the RTSP server's
@@ -227,6 +305,106 @@ a=control:trackID=1\r\n";
         let bad = b"v="; // no value, missing CRLF
         let e = Sdp::parse(bad).unwrap_err();
         assert!(matches!(e, RtspError::BadSdp { .. }));
+    }
+
+    fn conn(address: &str, ttl: Option<u8>, count: Option<u32>) -> SdpConnection {
+        SdpConnection {
+            address: address.to_owned(),
+            ttl,
+            count,
+        }
+    }
+
+    /// RFC 8866 §5.7: a session-level `c=` applies to every media section
+    /// without its own; an IP4 multicast address carries
+    /// `/<ttl>[/<number of addresses>]`, an IP6 one only
+    /// `/<number of addresses>`.
+    #[test]
+    fn the_effective_connection_is_the_medias_else_the_sessions() {
+        let sdp = Sdp::parse(
+            b"v=0\r\no=- 0 0 IN IP4 192.0.2.1\r\ns=x\r\nc=IN IP4 239.0.0.1/4\r\nt=0 0\r\n\
+              m=video 5004 RTP/AVP 33\r\n\
+              m=video 5006 RTP/AVP 33\r\nc=IN IP4 10.0.0.1\r\n\
+              m=video 5008 RTP/AVP 33\r\nc=IN IP4 224.2.1.1/127/3\r\n\
+              m=video 5010 RTP/AVP 33\r\nc=IN IP6 ff15::1/3\r\n",
+        )
+        .unwrap();
+        let got: Vec<_> = sdp
+            .media
+            .iter()
+            .map(|m| m.effective_connection().cloned())
+            .collect();
+        assert_eq!(
+            got,
+            [
+                Some(conn("239.0.0.1", Some(4), None)),
+                Some(conn("10.0.0.1", None, None)),
+                Some(conn("224.2.1.1", Some(127), Some(3))),
+                Some(conn("ff15::1", None, Some(3))),
+            ]
+        );
+        // The raw fields keep what was written.
+        assert_eq!(sdp.session_connection.as_deref(), Some("239.0.0.1/4"));
+        assert_eq!(sdp.media[0].connection, None);
+        assert_eq!(sdp.media[2].connection.as_deref(), Some("224.2.1.1/127/3"));
+
+        let none = Sdp::parse(
+            b"v=0\r\no=- 0 0 IN IP4 192.0.2.1\r\ns=x\r\nt=0 0\r\nm=video 0 RTP/AVP 33\r\n",
+        )
+        .unwrap();
+        assert_eq!(none.media[0].effective_connection(), None);
+    }
+
+    /// A slash field that is not a number keeps the address as written
+    /// before it and reads as absent.
+    #[test]
+    fn a_malformed_slash_field_reads_as_absent() {
+        let sdp = Sdp::parse(
+            b"v=0\r\no=- 0 0 IN IP4 192.0.2.1\r\ns=x\r\nt=0 0\r\n\
+              m=video 5004 RTP/AVP 33\r\nc=IN IP4 239.0.0.1/300\r\n\
+              m=video 5006 RTP/AVP 33\r\nc=IN IP4 239.0.0.1/abc/2\r\n\
+              m=video 5008 RTP/AVP 33\r\nc=IN IP6 ff15::1/1/2\r\n",
+        )
+        .unwrap();
+        let got: Vec<_> = sdp
+            .media
+            .iter()
+            .map(|m| m.effective_connection().cloned())
+            .collect();
+        assert_eq!(
+            got,
+            [
+                Some(conn("239.0.0.1", None, None)),
+                Some(conn("239.0.0.1", None, Some(2))),
+                Some(conn("ff15::1", None, None)),
+            ]
+        );
+    }
+
+    /// RFC 3550 §5.1: the payload type is 7 bits.
+    #[test]
+    fn payload_types_keep_only_seven_bit_values() {
+        let sdp = Sdp::parse(
+            b"v=0\r\no=- 0 0 IN IP4 192.0.2.1\r\ns=x\r\nt=0 0\r\nm=video 0 RTP/AVP 33 96 127 128 200 abc\r\n",
+        )
+        .unwrap();
+        assert_eq!(sdp.media[0].payload_types, vec![33, 96, 127]);
+    }
+
+    /// The session-level `a=control` (before the first `m=`) is the
+    /// aggregate control; a media-level one is the media's own.
+    #[test]
+    fn the_session_control_is_kept_apart() {
+        let (sdp, control) = Sdp::parse_with_session_control(
+            b"v=0\r\no=- 0 0 IN IP4 192.0.2.1\r\ns=x\r\nt=0 0\r\na=control:rtsp://h/agg\r\n\
+              m=video 0 RTP/AVP 33\r\na=control:trackID=0\r\n",
+        )
+        .unwrap();
+        assert_eq!(control.as_deref(), Some("rtsp://h/agg"));
+        assert_eq!(sdp.media[0].control.as_deref(), Some("trackID=0"));
+
+        let (_, control) = Sdp::parse_with_session_control(SAMPLE_SDP_SINGLE_MP2T).unwrap();
+        assert_eq!(control, None, "a media-level control is not the session's");
     }
 }
 

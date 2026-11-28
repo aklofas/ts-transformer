@@ -97,6 +97,7 @@ mod tests {
             connection: None,
             attributes: Vec::new(),
             control: None,
+            effective_connection: None,
         }
     }
 
@@ -169,6 +170,7 @@ mod tests {
             connection: None,
             attributes: vec![("rtpmap".to_string(), Some(format!("{} H264/90000", pts[0])))],
             control: None,
+            effective_connection: None,
         }
     }
 

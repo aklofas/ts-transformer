@@ -259,6 +259,7 @@ mod tests {
                 .map(|(k, v)| (k.to_string(), Some(v.to_string())))
                 .collect(),
             control: None,
+            effective_connection: None,
         }
     }
 

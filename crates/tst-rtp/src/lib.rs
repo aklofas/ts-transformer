@@ -80,7 +80,7 @@ pub use rtsp::client::push::{
 pub use rtsp::client::session::RtspSession;
 pub use rtsp::client::{RtspCancelHandle, RtspClient};
 pub use rtsp::transport_negotiation::RtspTransportKind;
-pub use sdp::{Sdp, SdpMedia};
+pub use sdp::{Sdp, SdpConnection, SdpMedia};
 /// Re-export: the credential type accepted by
 /// [`RtspClientBuilder::auth`](crate::RtspClientBuilder::auth) — consumers
 /// need not depend on the `secrecy` crate directly (`password.into()`
