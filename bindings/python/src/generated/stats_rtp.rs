@@ -33,11 +33,13 @@ pub struct RtpStats {
     /// (RFC 3550 §3) and takes another only after the current one has been
     /// quiet for 1 s while the receiver was reading. On an RTSP client's
     /// session, after each PLAY the first packet of a new source is taken
-    /// at once; packets of the old source still queued are handed out
-    /// first. Dropped packets are counted in the received counters of the
-    /// socket stats. Always 0 for the transport an RTSP server's publish
-    /// mount hands out, which takes every publisher's packets, and for the
-    /// H.264 receiver, whose depacketizer treats a new SSRC as a restart.
+    /// at once when it comes within 1 s of reading time of the first packet
+    /// read after the PLAY; packets of the old source still queued are
+    /// handed out first. Dropped packets are counted in the received
+    /// counters of the socket stats. Always 0 for the transport an RTSP
+    /// server's publish mount hands out, which takes every publisher's
+    /// packets, and for the H.264 receiver, whose depacketizer treats a new
+    /// SSRC as a restart.
     pub ssrc_rejected: u64,
 }
 

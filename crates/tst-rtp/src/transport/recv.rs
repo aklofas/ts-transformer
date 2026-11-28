@@ -266,12 +266,14 @@ impl Source {
 /// while the receiver was reading, and the next valid packet's SSRC is then
 /// taken. Time outside a receive call is not quiet time, so a pause in
 /// reading never hands the stream to a second sender. On an RTSP client's
-/// session each PLAY the client sends arms one switch (a server may start a
-/// new source at every PLAY): for the first second of reading time after
-/// it, the taken SSRC's packets are still handed out (a backlog queued
-/// before the PLAY comes first) and the first valid packet of another SSRC
-/// takes the stream at once, which uses the switch up. A plain `rtp://`
-/// receiver has no such signal and keeps the one-second rule. This holds
+/// session each PLAY the client sends (a refused one too) arms one switch
+/// (a server may start a new source at every PLAY): for the first second
+/// of reading time from the first valid packet read after it, the taken
+/// SSRC's packets are still handed out (a backlog queued before the PLAY
+/// comes first) and the first valid packet of another SSRC takes the
+/// stream at once, which uses the switch up; once it is used or that second
+/// has passed, the one-second rule holds. A plain `rtp://` receiver has no
+/// such signal and keeps the one-second rule. This holds
 /// for [`Self::listen`] and the RTSP client's sessions. The transport an RTSP
 /// server's publish mount hands out takes every SSRC: successive publishers
 /// reach the application through it, and its ingest admits only the
@@ -459,8 +461,9 @@ tst_core::binding_record! {
         /// at a time (RFC 3550 §3) and takes another only after the current
         /// one has been quiet for 1 s while the receiver was reading. On an
         /// RTSP client's session, after each PLAY the first packet of a new
-        /// source is taken at once; packets of the old source still queued
-        /// are handed out first.
+        /// source is taken at once when it comes within 1 s of reading time
+        /// of the first packet read after the PLAY; packets of the old
+        /// source still queued are handed out first.
         /// Dropped packets are counted in the received counters of the
         /// socket stats. Always 0 for the transport an RTSP server's publish
         /// mount hands out, which takes every publisher's packets, and for
