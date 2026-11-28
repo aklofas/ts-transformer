@@ -28,6 +28,7 @@ pub mod misp_time;
 pub mod mpegaudio;
 pub mod nal;
 pub mod nal_framing;
+pub mod parameter_set_cache;
 pub mod util;
 mod vocabulary;
 

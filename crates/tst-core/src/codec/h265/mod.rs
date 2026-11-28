@@ -37,7 +37,7 @@
 //! sections are noted on each module.
 
 mod pps;
-mod profile_tier_level;
+pub(crate) mod profile_tier_level;
 mod short_term_rps;
 mod sps;
 mod slice_header_light;
