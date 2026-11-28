@@ -1626,6 +1626,61 @@ mod rtsp_tests {
         assert_eq!(u.resource_query(), Some("mail=a%40b.example"));
     }
 
+    /// Every field of every event, rendered as text.
+    struct EventText(std::sync::Arc<std::sync::Mutex<String>>);
+
+    impl tracing::field::Visit for EventText {
+        fn record_debug(&mut self, field: &tracing::field::Field, value: &dyn std::fmt::Debug) {
+            use std::fmt::Write as _;
+            let _ = writeln!(self.0.lock().unwrap(), "{}={value:?}", field.name());
+        }
+    }
+
+    impl tracing::Subscriber for EventText {
+        fn enabled(&self, _: &tracing::Metadata<'_>) -> bool {
+            true
+        }
+        fn new_span(&self, _: &tracing::span::Attributes<'_>) -> tracing::span::Id {
+            tracing::span::Id::from_u64(1)
+        }
+        fn record(&self, _: &tracing::span::Id, _: &tracing::span::Record<'_>) {}
+        fn record_follows_from(&self, _: &tracing::span::Id, _: &tracing::span::Id) {}
+        fn event(&self, event: &tracing::Event<'_>) {
+            event.record(&mut EventText(self.0.clone()));
+        }
+        fn enter(&self, _: &tracing::span::Id) {}
+        fn exit(&self, _: &tracing::span::Id) {}
+    }
+
+    /// The parse logs the names of the keys it passes to the server, so a
+    /// misspelt client key can be found: a name only, never a value, and
+    /// nothing of a part without `=`, which may be a bare token.
+    #[test]
+    fn the_parse_logs_the_names_of_the_servers_keys_and_no_value() {
+        let logged = std::sync::Arc::new(std::sync::Mutex::new(String::new()));
+        // With a single subscriber alive, a callsite another test's thread
+        // reaches first is cached as of no interest to anyone; a second
+        // one makes every callsite ask each subscriber.
+        let _second = tracing::Dispatch::new(tracing::subscriber::NoSubscriber::default());
+        let parse = |url: &str| {
+            tracing::subscriber::with_default(EventText(logged.clone()), || RtspUrl::parse(url))
+        };
+        parse("rtsp://u:pw0rd@h/live?transprot=v4lue&b4re-token&transport=tcp&n%61me=0ther")
+            .unwrap();
+        let text = logged.lock().unwrap().clone();
+        for name in ["transprot", "name"] {
+            assert!(text.contains(name), "{name} is not in {text}");
+        }
+        for hidden in ["v4lue", "b4re-token", "0ther", "tcp", "pw0rd"] {
+            assert!(!text.contains(hidden), "{hidden} is in {text}");
+        }
+        // A URL that is refused for an `@` behind its `?` logs nothing.
+        logged.lock().unwrap().clear();
+        parse("rtsp://u:12345?t4il@h/live").unwrap_err();
+        parse("rtsp://h/live?transprot=tcp#t4il@x").unwrap_err();
+        assert_eq!(*logged.lock().unwrap(), "");
+    }
+
     #[test]
     fn a_resource_query_sits_beside_credentials_a_port_and_path_parameters() {
         let u = RtspUrl::parse("rtsp://user:pa%40ss@cam.example/live?channel=1").unwrap();
