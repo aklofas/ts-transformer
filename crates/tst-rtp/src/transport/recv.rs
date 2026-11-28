@@ -292,7 +292,8 @@ pub struct RtpRecvTransport {
     /// the RTSP client's thread. For a plain `rtp://`
     /// transport (`listen*` / `from_udp_socket`) this is a fresh slot
     /// written only by [`Self::close`] / an explicit
-    /// [`Self::cancel_handle`] fire — see [`Self::set_end_reason_slot`].
+    /// [`Self::cancel_handle`] fire and by a hard receive error
+    /// (`TransportFailed`) — see [`Self::set_end_reason_slot`].
     end_reason: EndReasonHandle,
 }
 
@@ -598,7 +599,7 @@ impl RtpRecvTransport {
     /// `rtp://` transport (built via [`Self::listen`] et al., with no
     /// owning `RtspClient`) never has this called — its slot stays the
     /// fresh one from construction, written only by [`Self::close`] or
-    /// an explicit [`Self::cancel_handle`] fire.
+    /// an explicit [`Self::cancel_handle`] fire and by a hard receive error.
     pub(crate) fn set_end_reason_slot(&mut self, slot: EndReasonHandle) {
         self.end_reason = slot;
     }
@@ -745,8 +746,20 @@ impl RtpRecvTransport {
                     return Err(TransportError::ExplicitClose);
                 }
                 Err(e @ TransportError::Broken { .. }) => {
-                    // Hard error from the underlying source — mark transport
-                    // dead then propagate.
+                    // Hard error from the underlying source — record it, mark
+                    // the transport dead, then propagate. The media queue's
+                    // end records nothing: on an RTSP session the slot is
+                    // the client's, and its thread records its own reason
+                    // before it closes the queue (an empty slot there means a
+                    // later SETUP replaced the queue).
+                    if let TransportError::Broken { msg, .. } = &e
+                        && msg != MEDIA_QUEUE_CLOSED
+                    {
+                        record_end(
+                            &self.end_reason,
+                            EndReason::TransportFailed { msg: msg.clone() },
+                        );
+                    }
                     self.source = None;
                     return Err(e);
                 }
@@ -855,9 +868,9 @@ pub(crate) fn rtp_receiver_can_end_with(r: &EndReason) -> bool {
 
 /// Record why an RTP/RTSP receive stream ended (first writer wins).
 ///
-/// A plain `rtp://` receiver reaches only `Cancelled` of the permitted
-/// set, because its only recording site is the cancel path; the other
-/// reasons come from the RTSP client sharing its handle with the receiver.
+/// A plain `rtp://` receiver reaches `Cancelled` (the cancel path) and,
+/// at a hard receive error, `TransportFailed`; the other reasons come
+/// from the RTSP client sharing its handle with the receiver.
 pub(crate) fn record_end(h: &EndReasonHandle, r: EndReason) {
     debug_assert!(
         rtp_receiver_can_end_with(&r),
@@ -915,7 +928,10 @@ impl RecvTransport for RtpRecvTransport {
     /// [`RtpRecvTransport::end_reason`] names it. The client has one reason
     /// slot, so build a fresh client per session. A transport on a UDP
     /// session reads its own socket and is not ended by any of this; its
-    /// `end_reason` reads the client's reason while it still receives.
+    /// `end_reason` reads the client's reason while it still receives. A
+    /// fatal error on that socket is [`TransportError::Broken`] and records
+    /// `TransportFailed` in the client's slot (first writer wins), so the
+    /// client's own `end_reason` names it too.
     fn recv_bytes(&mut self, buf: &mut [u8]) -> Result<usize, TransportError> {
         // checked_add mirrors `recv_timeout`'s saturation: a configured
         // timeout too large to represent as an `Instant` (e.g.
@@ -1092,6 +1108,61 @@ mod mpsc_source_tests {
             matches!(&r, Err(TransportError::Broken { msg, .. }) if msg.contains("too small")),
             "got {r:?}"
         );
+    }
+
+    /// A frame larger than the receive scratch is a hard receive error: the
+    /// transport records `TransportFailed`, and dropping it keeps the record
+    /// (its `close()` records `Cancelled` second, and the first writer wins).
+    #[test]
+    fn an_oversize_frame_records_transport_failed_and_drop_keeps_it() {
+        let (tx, rx) = mpsc::channel::<Bytes>();
+        let mut t = RtpRecvTransport::from_packet_channel(rx);
+        let handle = t.end_reason_handle();
+        tx.send(Bytes::from(vec![0u8; 70_000])).unwrap();
+        let mut buf = vec![0u8; RECV_SCRATCH_LEN];
+        let r = t.recv_bytes(&mut buf);
+        assert!(
+            matches!(&r, Err(TransportError::Broken { msg, .. }) if msg.contains("exceeds scratch buffer")),
+            "got {r:?}"
+        );
+        assert!(
+            matches!(handle.get(), Some(EndReason::TransportFailed { msg }) if msg.contains("exceeds scratch buffer")),
+            "got {:?}",
+            handle.get()
+        );
+        drop(t);
+        assert!(
+            matches!(handle.get(), Some(EndReason::TransportFailed { .. })),
+            "the drop must not replace the failure, got {:?}",
+            handle.get()
+        );
+    }
+
+    /// The media queue's end with an empty slot (a later SETUP replaced the
+    /// queue) records nothing in the slot it shares with the client: the
+    /// client's thread records its own reason. It stays empty until the
+    /// transport is closed, which records `Cancelled`.
+    #[test]
+    fn a_replaced_queue_records_nothing_in_the_clients_slot() {
+        let (tx, rx) = mpsc::channel::<Bytes>();
+        let mut t = RtpRecvTransport::from_packet_channel(rx);
+        let clients_slot = EndReasonHandle::default();
+        t.set_end_reason_slot(clients_slot.clone());
+        drop(tx);
+        let mut buf = vec![0u8; RECV_SCRATCH_LEN];
+        let r = t.recv_bytes(&mut buf);
+        assert!(
+            matches!(&r, Err(TransportError::Broken { msg, .. }) if msg == MEDIA_QUEUE_CLOSED),
+            "got {r:?}"
+        );
+        assert_eq!(clients_slot.get(), None);
+        assert!(matches!(
+            t.recv_bytes(&mut buf),
+            Err(TransportError::Closed)
+        ));
+        assert_eq!(clients_slot.get(), None);
+        RecvTransport::close(&mut t);
+        assert_eq!(clients_slot.get(), Some(EndReason::Cancelled));
     }
 
     /// With no cancel, a media queue end is still the sentinel the end-of-stream

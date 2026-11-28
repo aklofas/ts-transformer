@@ -62,7 +62,8 @@
 //!    `end_reason` reads the client's reason.
 //!
 //! Any other hard I/O error surfaces as `Err(TransportError::Broken {..})`
-//! once, then `Err(TransportError::Closed)`.
+//! once, then `Err(TransportError::Closed)`; it records `TransportFailed` as
+//! the end reason (on an RTSP UDP session, in the client's slot).
 
 use std::net::{IpAddr, SocketAddr, UdpSocket};
 use std::sync::Arc;
@@ -118,7 +119,8 @@ use tst_core::transport::{EndReason, EndReasonHandle};
 ///      clears the source and flushes: the flushed AU is returned and the
 ///      `Broken` is left pending for the next call, or with no AU the
 ///      `Broken` is returned now.
-///    - `Err(Broken)` otherwise — clear source, propagate.
+///    - `Err(Broken)` otherwise — record `TransportFailed`, clear source,
+///      propagate.
 ///
 /// # Stats
 ///
@@ -171,7 +173,8 @@ pub struct H264Receiver {
     /// `RtpRecvTransport::end_reason`'s doc for the same split between
     /// an RTSP-shared slot (set via [`Self::set_end_reason_slot`]) and a
     /// fresh slot for a plain `rtp://` receiver, written only by
-    /// [`Self::close`] / an explicit [`Self::cancel_handle`] fire.
+    /// [`Self::close`] / an explicit [`Self::cancel_handle`] fire and by a
+    /// hard receive error (`TransportFailed`).
     end_reason: EndReasonHandle,
 }
 
@@ -465,6 +468,12 @@ impl H264Receiver {
                     }
                 }
                 Err(e @ TransportError::Broken { .. }) => {
+                    if let TransportError::Broken { msg, .. } = &e {
+                        record_end(
+                            &self.end_reason,
+                            EndReason::TransportFailed { msg: msg.clone() },
+                        );
+                    }
                     self.source = None;
                     return Err(e);
                 }
@@ -1215,6 +1224,34 @@ mod tests {
         r.cancel_handle().cancel();
         assert_explicit_close(r.recv_au(), "the cancel after the failure");
         assert_explicit_close(r.recv_au(), "every later call");
+    }
+
+    /// A frame larger than the receive scratch is a hard receive error: it
+    /// records `TransportFailed`, and dropping the receiver keeps it (Drop's
+    /// `Cancelled` comes second).
+    #[test]
+    fn an_oversize_frame_on_the_h264_path_records_transport_failed() {
+        let (tx, rx) = std::sync::mpsc::channel::<bytes::Bytes>();
+        let mut r = H264Receiver::from_mpsc(rx, H264DepayConfig::default());
+        tx.send(bytes::Bytes::from(vec![0u8; 70_000])).unwrap();
+        let result = r.recv_au();
+        assert!(
+            matches!(&result, Err(TransportError::Broken { msg, .. }) if msg.contains("exceeds scratch buffer")),
+            "got {result:?}"
+        );
+        assert!(
+            matches!(&r.end_reason(), Some(EndReason::TransportFailed { msg }) if msg.contains("exceeds scratch buffer")),
+            "got {:?}",
+            r.end_reason()
+        );
+        assert_closed(r.recv_au(), "after the failure");
+        let slot = r.end_reason.clone();
+        drop(r);
+        assert!(
+            matches!(slot.get(), Some(EndReason::TransportFailed { .. })),
+            "Drop must not replace the failure, got {:?}",
+            slot.get()
+        );
     }
 
     /// A cancel fired from another thread ends a `recv_au()` on a UDP
