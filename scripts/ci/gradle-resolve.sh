@@ -7,27 +7,37 @@
 # of the job find it all in the Gradle user home. Any failure of that call is
 # retried, a broken build file included: about four minutes more.
 # The build asks Maven Central first and Google's mirror of Maven Central
-# second; every file is checked against its SHA-256 in
-# bindings/jvm/gradle/verification-metadata.xml, so the mirror is trusted for
-# availability only. On a "not found" Gradle tries the mirror itself. On a
-# 429, a 5xx, a reset or a read timeout it disables Maven Central for the rest
-# of that build and fails it without asking the mirror, and Maven Central has
-# refused runners with 429 through all three attempts, minutes apart. So after
-# an attempt that ended with Maven Central disabled, the next attempts run
-# with TSTRANS_MAVEN_MIRROR_FIRST=1, which puts the mirror first in both build
-# files, and the variable goes into $GITHUB_ENV for the job's later steps:
-# Gradle keeps what it resolved per repository, so a later call with Maven
-# Central first would ask Maven Central again, while with the mirror first it
-# finds everything in the Gradle user home and asks nobody (both measured with
-# a local proxy). After each failed attempt the probe below prints what the
-# repository answers a HEAD request from this runner.
+# last (the plugins ask the Plugin Portal first, which answers every plugin
+# file of this build with a redirect to Maven Central); every file is checked
+# against its SHA-256 in bindings/jvm/gradle/verification-metadata.xml, so the
+# mirror is trusted for availability only. On a "not found" Gradle tries the
+# next repository itself. On a 429, a 5xx, a reset or a read timeout it fails
+# the build without asking the next one, and Maven Central has refused
+# runners with 429 through all three attempts, minutes apart. So attempt 2
+# runs with TSTRANS_MAVEN_MIRROR_FIRST=1, which puts the mirror first in both
+# build files (before the Plugin Portal too), after ANY failed attempt: what
+# Gradle prints differs by what was refused (a refused POM or module file
+# disables the repository and says so, a refused jar names the status but
+# disables nothing, a plugin refused through the Portal's redirect names
+# neither), and a failure the order cannot cure (a file missing from both, a
+# broken build file) fails the same either way. Attempt 3 goes back to the
+# order the step started with, so a Maven Central that has recovered while
+# the mirror refuses still gets its chance. When the mirror-first attempt is
+# the one that succeeds, the variable goes into $GITHUB_ENV for the job's
+# later steps: Gradle keeps what it resolved per repository, so a later call
+# with Maven Central first would ask Maven Central again, while with the
+# mirror first it finds everything in the Gradle user home and asks nobody
+# (all measured with a local proxy, Gradle 9.5.1). After each failed attempt
+# the probe below prints what the repository answers a HEAD request from
+# this runner.
 #
 # Usage: gradle-resolve.sh [--no-test] [gradle arguments...] (added to the
 # resolveAll call). --no-test leaves out the configurations only the tests use
 # (a job that runs no test, such as the jar assembly and the publish).
 # Runs from bindings/jvm. Environment: GRADLEW (default ./gradlew, the wrapper
-# to call); TSTRANS_MAVEN_MIRROR_FIRST (read by the build files; set by this
-# script as above); GITHUB_ENV (when set, the file the switch is written to).
+# to call); TSTRANS_MAVEN_MIRROR_FIRST (read by the build files: the order
+# the step starts with; 1 = the mirror first); GITHUB_ENV (when set, the file
+# the switch is appended to after a mirror-first attempt succeeded).
 # Three attempts, 60 s and 180 s apart, each bounded to 180 s when GNU
 # timeout is available, plus a probe of at most 3 x 15 s after each failed
 # attempt: at most 3 x (190 + 45) + 240 s, about 16 minutes.
@@ -45,7 +55,8 @@ if timeout --version 2>/dev/null | grep -q GNU; then bound=(timeout -k 10 180); 
 
 # After a failed attempt: what the repository answers a HEAD request now, for
 # the first three URLs Gradle searched ("Searched in the following locations:")
-# or was refused ("Could not GET '<url>'"): the status and the cache and proxy
+# or was refused ("Could not GET '<url>'"; both Gradle 9.5.1's wording, read
+# from its output): the status and the cache and proxy
 # headers. It prints and never changes the exit status or the retry. A URL
 # that carries userinfo is neither requested nor printed.
 # Every line goes through say: only printable ASCII, and `##[` broken up,
@@ -89,6 +100,8 @@ probe() { # <the attempt's output>
 
 out="$(mktemp)"
 trap 'rm -f "$out"' EXIT
+# The order the step started with: attempts 1 and 3 run with it.
+start_order="${TSTRANS_MAVEN_MIRROR_FIRST:-}"
 attempt=1
 while :; do
   # The init script path is relative: Gradle on Windows gets no MSYS path.
@@ -98,19 +111,26 @@ while :; do
       ${props[@]+"${props[@]}"} "$@" 2>&1 | tee "$out"
   rc=${PIPESTATUS[0]}
   set -e
-  [ "$rc" -ne 0 ] || exit 0
+  if [ "$rc" -eq 0 ]; then
+    if [ "${TSTRANS_MAVEN_MIRROR_FIRST:-}" = 1 ] && [ "$start_order" != 1 ] && [ -n "${GITHUB_ENV:-}" ]; then
+      echo "TSTRANS_MAVEN_MIRROR_FIRST=1" >> "$GITHUB_ENV"
+      echo "gradle-resolve.sh: the mirror-first attempt succeeded; the job's later Gradle calls ask the mirror first too (TSTRANS_MAVEN_MIRROR_FIRST=1 in GITHUB_ENV)"
+    fi
+    exit 0
+  fi
   echo "::notice::Gradle attempt $attempt of 3 failed with status $rc"
   echo "::group::gradle-resolve: what the repository answered (attempt $attempt)"
   (probe "$out") || say "failed; ignored"
   echo "::endgroup::"
   [ "$attempt" -lt 3 ] || { echo "gradle-resolve.sh: dependency resolution failed 3 times" >&2; exit 1; }
-  # MavenRepo is Gradle's name for mavenCentral(); a "not found" disables nothing.
-  if [ "${TSTRANS_MAVEN_MIRROR_FIRST:-}" != 1 ] && grep -q 'Repository MavenRepo is disabled' "$out"; then
-    export TSTRANS_MAVEN_MIRROR_FIRST=1
-    [ -z "${GITHUB_ENV:-}" ] || echo "TSTRANS_MAVEN_MIRROR_FIRST=1" >> "$GITHUB_ENV"
-    echo "::notice::Maven Central refused this runner: the next attempts and the job's later Gradle calls ask Google's mirror of Maven Central first"
-  fi
   w="$(echo "$waits" | awk -v i="$attempt" '{print $i}')"
   [ -z "$w" ] || sleep "$w"
   attempt=$((attempt + 1))
+  if [ "$attempt" = 2 ]; then
+    export TSTRANS_MAVEN_MIRROR_FIRST=1
+    echo "gradle-resolve.sh: attempt 2 of 3 asks Google's mirror of Maven Central first (TSTRANS_MAVEN_MIRROR_FIRST=1)"
+  else
+    if [ -n "$start_order" ]; then export TSTRANS_MAVEN_MIRROR_FIRST="$start_order"; else unset TSTRANS_MAVEN_MIRROR_FIRST; fi
+    echo "gradle-resolve.sh: attempt 3 of 3 goes back to the order the step started with"
+  fi
 done

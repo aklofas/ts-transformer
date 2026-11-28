@@ -269,48 +269,108 @@ set +e; PATH="$TMP/abin:$TMP/cbin:$TMP/bin:$PATH" bash "$SCRIPT" > "$TMP/out" 2>
 [ "$(calls)" = 3 ] || fail "case 18 calls=$(calls)"
 [ "$(tr '\n' ' ' < "$TMP/sleep.log")" = "sleep 60 sleep 180 " ] || fail "case 18 waits"
 
-# The mirror switch. refused: the block Gradle prints when Maven Central
-# refused a request (a 429 here; a 5xx, a reset and a read timeout end with
-# the same "is disabled" line).
-refused() {
-  { echo "   > Could not resolve org.junit.jupiter:junit-jupiter:5.10.2."
-    echo "      > Repository MavenRepo is disabled due to earlier error below:"
-    echo "         > Could not resolve org.junit.jupiter:junit-jupiter:5.10.2."
-    echo "            > Could not get resource '$POM'."
-    echo "               > Could not GET '$POM'. Received status code 429 from server: Too Many Requests"; } > "$TMP/gradle-block"
-}
+# The repository order. Attempt 2 runs with the mirror first after ANY failed
+# attempt, whatever Gradle printed; attempt 3 goes back to the order the step
+# started with; the switch goes into GITHUB_ENV only when a mirror-first
+# attempt the script switched to is the one that succeeded.
 switches() { tr '\n' ' ' < "$TMP/gradle-env.log"; }
-SWITCH="::notice::Maven Central refused this runner: the next attempts and the job's later Gradle calls ask Google's mirror of Maven Central first"
+ghenv() { cat "$TMP/github-env" 2>/dev/null || echo "(absent)"; }
+TO_MIRROR="gradle-resolve.sh: attempt 2 of 3 asks Google's mirror of Maven Central first (TSTRANS_MAVEN_MIRROR_FIRST=1)"
+BACK="gradle-resolve.sh: attempt 3 of 3 goes back to the order the step started with"
+HANDED="gradle-resolve.sh: the mirror-first attempt succeeded; the job's later Gradle calls ask the mirror first too (TSTRANS_MAVEN_MIRROR_FIRST=1 in GITHUB_ENV)"
+MPOM=https://maven-central.storage-download.googleapis.com/maven2/org/junit/jupiter/junit-jupiter/5.10.2/junit-jupiter-5.10.2.pom
+JAR=https://repo.example.invalid/maven2/org/junit/jupiter/junit-jupiter-params/5.10.2/junit-jupiter-params-5.10.2.jar
 printf 'HTTP/2 429\r\nserver: cloudflare\r\n\r\n' > "$TMP/curl-reply"
+# shape <name>: the block the stub prints for one failure shape (Gradle 9.5.1's
+# wording, read from its output under a local proxy)
+shape() {
+  case "$1" in
+    none) rm -f "$TMP/gradle-block" ;;
+    central-disabled)
+      { echo "      > Repository MavenRepo is disabled due to earlier error below:"
+        echo "               > Could not GET '$POM'. Received status code 429 from server: Too Many Requests"; } > "$TMP/gradle-block" ;;
+    jar-refused)
+      { echo "   > Could not download junit-jupiter-params-5.10.2.jar (org.junit.jupiter:junit-jupiter-params:5.10.2)"
+        echo "      > Could not get resource '$JAR'."
+        echo "         > Could not GET '$JAR'. Received status code 429 from server: Too Many Requests"; } > "$TMP/gradle-block" ;;
+    plugin-not-found)
+      { echo "Plugin [id: 'com.vanniktech.maven.publish', version: '0.36.0'] was not found in any of the following sources:"
+        echo "- Plugin Repositories (could not resolve plugin artifact 'com.vanniktech.maven.publish:com.vanniktech.maven.publish.gradle.plugin:0.36.0')"
+        echo "  Searched in the following repositories:"
+        echo "    Gradle Central Plugin Repository(https://plugins.gradle.org/m2)"
+        echo "    MavenRepo(https://repo.maven.apache.org/maven2/)"; } > "$TMP/gradle-block" ;;
+    not-found) block "$POM" "$MPOM" ;;
+    mirror-disabled)
+      { echo "      > Repository GoogleMavenCentralMirror is disabled due to earlier error below:"
+        echo "               > Could not GET '$MPOM'. Received status code 429 from server: Too Many Requests"; } > "$TMP/gradle-block" ;;
+  esac
+}
 
-# 19: Maven Central refused the first attempt: the next attempts run with the
-# mirror first, and the job's later steps get the switch through GITHUB_ENV,
-# written once; the attempts and the waits are as before
-setup 2
-refused
-set +e; PATH="$TMP/cbin:$TMP/bin:$PATH" bash "$SCRIPT" > "$TMP/out" 2>&1; RC=$?; set -e
-[ "$RC" = 0 ] || fail "case 19 rc=$RC"
-[ "$(calls)" = 3 ] || fail "case 19 calls=$(calls)"
-[ "$(switches)" = "unset 1 1 " ] || fail "case 19 switch per attempt: $(switches)"
-[ "$(cat "$TMP/github-env" 2>/dev/null)" = "TSTRANS_MAVEN_MIRROR_FIRST=1" ] || fail "case 19 GITHUB_ENV: $(cat "$TMP/github-env" 2>/dev/null)"
-[ "$(grep -cxF "$SWITCH" "$TMP/out")" = 1 ] || fail "case 19 switch notice"
-[ "$(tr '\n' ' ' < "$TMP/sleep.log")" = "sleep 60 sleep 180 " ] || fail "case 19 waits: $(cat "$TMP/sleep.log")"
+# 19: one failed attempt of any shape: attempt 2 runs with the mirror first and
+# succeeds, and the switch is appended to GITHUB_ENV once, for the job's later steps
+for s in none central-disabled jar-refused plugin-not-found not-found mirror-disabled; do
+  setup 1
+  shape "$s"
+  set +e; PATH="$TMP/cbin:$TMP/bin:$PATH" bash "$SCRIPT" > "$TMP/out" 2>&1; RC=$?; set -e
+  [ "$RC" = 0 ] || fail "case 19 ($s) rc=$RC"
+  [ "$(switches)" = "unset 1 " ] || fail "case 19 ($s) switch per attempt: $(switches)"
+  [ "$(ghenv)" = "TSTRANS_MAVEN_MIRROR_FIRST=1" ] || fail "case 19 ($s) GITHUB_ENV: $(ghenv)"
+  grep -qxF "$TO_MIRROR" "$TMP/out" || fail "case 19 ($s) the line for attempt 2"
+  grep -qxF "$HANDED" "$TMP/out" || fail "case 19 ($s) the hand-over line"
+  [ "$(cat "$TMP/sleep.log")" = "sleep 60" ] || fail "case 19 ($s) wait"
+done
 
-# 20: a "not found" in both repositories switches nothing
+# 20: the mirror-first attempt fails too: attempt 3 goes back to Maven Central
+# first and succeeds; nothing is handed over (the later calls keep the order
+# that worked); the waits are as before
 setup 2
-block "$POM" https://maven-central.storage-download.googleapis.com/maven2/org/junit/jupiter/junit-jupiter/5.10.2/junit-jupiter-5.10.2.pom
 set +e; PATH="$TMP/cbin:$TMP/bin:$PATH" bash "$SCRIPT" > "$TMP/out" 2>&1; RC=$?; set -e
 [ "$RC" = 0 ] || fail "case 20 rc=$RC"
-[ "$(switches)" = "unset unset unset " ] || fail "case 20 switch per attempt: $(switches)"
-[ ! -e "$TMP/github-env" ] || fail "case 20 GITHUB_ENV written: $(cat "$TMP/github-env")"
-! grep -qF "$SWITCH" "$TMP/out" || fail "case 20 switch notice"
+[ "$(switches)" = "unset 1 unset " ] || fail "case 20 switch per attempt: $(switches)"
+[ ! -e "$TMP/github-env" ] || fail "case 20 GITHUB_ENV written: $(ghenv)"
+grep -qxF "$BACK" "$TMP/out" || fail "case 20 the line for attempt 3"
+! grep -qxF "$HANDED" "$TMP/out" || fail "case 20 hand-over line"
+[ "$(tr '\n' ' ' < "$TMP/sleep.log")" = "sleep 60 sleep 180 " ] || fail "case 20 waits: $(cat "$TMP/sleep.log")"
 
-# 21: outside GitHub Actions (no GITHUB_ENV) the switch still reaches the next attempt
+# 21: every attempt fails: the same orders, nothing handed over
+setup 9
+set +e; PATH="$TMP/cbin:$TMP/bin:$PATH" bash "$SCRIPT" > "$TMP/out" 2>&1; RC=$?; set -e
+[ "$RC" = 1 ] || fail "case 21 rc=$RC"
+[ "$(switches)" = "unset 1 unset " ] || fail "case 21 switch per attempt: $(switches)"
+[ ! -e "$TMP/github-env" ] || fail "case 21 GITHUB_ENV written: $(ghenv)"
+
+# 22: a first attempt that succeeds keeps the order and hands nothing over
+setup 0
+set +e; PATH="$TMP/cbin:$TMP/bin:$PATH" bash "$SCRIPT" > "$TMP/out" 2>&1; RC=$?; set -e
+[ "$RC" = 0 ] || fail "case 22 rc=$RC"
+[ "$(switches)" = "unset " ] || fail "case 22 switch per attempt: $(switches)"
+[ ! -e "$TMP/github-env" ] || fail "case 22 GITHUB_ENV written: $(ghenv)"
+
+# 23: outside GitHub Actions (no GITHUB_ENV) the mirror-first attempt still
+# runs and its success is the script's success; no file is written
 setup 1
-refused
 set +e; (unset GITHUB_ENV; PATH="$TMP/cbin:$TMP/bin:$PATH" bash "$SCRIPT") > "$TMP/out" 2>&1; RC=$?; set -e
-[ "$RC" = 0 ] || fail "case 21 rc=$RC"
-[ "$(switches)" = "unset 1 " ] || fail "case 21 switch per attempt: $(switches)"
-[ ! -e "$TMP/github-env" ] || fail "case 21 GITHUB_ENV written"
+[ "$RC" = 0 ] || fail "case 23 rc=$RC"
+[ "$(switches)" = "unset 1 " ] || fail "case 23 switch per attempt: $(switches)"
+[ ! -e "$TMP/github-env" ] || fail "case 23 GITHUB_ENV written"
 
-echo "PASS: 21 cases"
+# 24: a step that starts with the variable set goes back to that value on
+# attempt 3; started with the mirror first it keeps it on every attempt and
+# hands nothing over (the order is the caller's, not the script's)
+for start in 1 0; do
+  setup 2
+  set +e; TSTRANS_MAVEN_MIRROR_FIRST="$start" PATH="$TMP/cbin:$TMP/bin:$PATH" bash "$SCRIPT" > "$TMP/out" 2>&1; RC=$?; set -e
+  [ "$RC" = 0 ] || fail "case 24 ($start) rc=$RC"
+  [ "$(switches)" = "$start 1 $start " ] || fail "case 24 ($start) switch per attempt: $(switches)"
+  [ ! -e "$TMP/github-env" ] || fail "case 24 ($start) GITHUB_ENV written: $(ghenv)"
+done
+
+# 25: the hand-over appends: what earlier steps wrote to GITHUB_ENV is kept
+setup 1
+printf 'OTHER=kept\n' > "$TMP/github-env"
+set +e; PATH="$TMP/cbin:$TMP/bin:$PATH" bash "$SCRIPT" > "$TMP/out" 2>&1; RC=$?; set -e
+[ "$RC" = 0 ] || fail "case 25 rc=$RC"
+[ "$(ghenv)" = "OTHER=kept
+TSTRANS_MAVEN_MIRROR_FIRST=1" ] || fail "case 25 GITHUB_ENV: $(ghenv)"
+
+echo "PASS: 25 cases"
