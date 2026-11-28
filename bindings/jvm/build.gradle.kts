@@ -13,14 +13,22 @@ java {
 }
 
 repositories {
-    mavenCentral()
-    // The same mirror as settings.gradle.kts, for the same reason: tried when
-    // Maven Central answers "not found"; content is pinned by SHA-256 in
-    // gradle/verification-metadata.xml, so it is trusted for availability only.
+    // The same mirror as settings.gradle.kts, in the same order for the same
+    // reasons: after Maven Central, so it is tried when Maven Central answers
+    // "not found", and before it with TSTRANS_MAVEN_MIRROR_FIRST=1, which the
+    // CI resolve step sets for the rest of a job once Maven Central has
+    // refused the runner. A later Gradle call of that job must keep the mirror
+    // first: Gradle keeps what it resolved per repository, so with Maven
+    // Central first again it asks Maven Central for it. Content is pinned by
+    // SHA-256 in gradle/verification-metadata.xml, so the mirror is trusted
+    // for availability only.
+    val mirrorFirst = System.getenv("TSTRANS_MAVEN_MIRROR_FIRST") == "1"
+    if (!mirrorFirst) mavenCentral()
     maven {
         name = "GoogleMavenCentralMirror"
         url = uri("https://maven-central.storage-download.googleapis.com/maven2/")
     }
+    if (mirrorFirst) mavenCentral()
 }
 
 dependencies {
