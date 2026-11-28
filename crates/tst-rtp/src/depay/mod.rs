@@ -30,11 +30,13 @@ pub struct AccessUnit {
     /// through unaltered. DTS is not derivable from RTP; callers with B-frame
     /// sources must derive DTS themselves for `push_video_to_with_dts`.
     ///
-    /// Values can be negative if a later AU's unwrapped timestamp falls below
-    /// the first AU's anchor (e.g. after an SSRC reset with a lower timestamp
-    /// origin). PTS **is** monotonic across SSRC resets: the re-anchor adds
-    /// one nominal frame step (3003 ticks at 90 kHz ≈ 30 fps) to the last
-    /// emitted value before anchoring the new stream.
+    /// Values can be negative when a picture's presentation time lies before
+    /// the anchor's (a backward presentation step right after the anchor,
+    /// as B-frame content sends). An SSRC reset does not make them negative:
+    /// the PTS is re-anchored there, one nominal frame step (3003 ticks at
+    /// 90 kHz ≈ 30 fps) after the last emitted value. The same re-anchor
+    /// happens when one SSRC restarts its timestamps: a step from one access
+    /// unit to the next of more than 10 s back or more than one hour ahead.
     pub pts: Pts90khz,
     /// `true` if the access unit contains an IDR picture (H.264 NAL type 5;
     /// H.265 types 19 and 20).

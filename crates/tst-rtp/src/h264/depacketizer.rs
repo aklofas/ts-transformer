@@ -26,7 +26,13 @@
 //!
 //! 3. **Timestamp boundary**: when `header.timestamp` differs from the ongoing
 //!    AU's timestamp, `complete_au()` is called first, then the new timestamp is
-//!    adopted. One AU per RTP timestamp per RFC 6184 §5.1.
+//!    adopted. One AU per RTP timestamp per RFC 6184 §5.1. A step from one
+//!    AU's timestamp to the next of more than 10 s back (900 000 ticks) or
+//!    more than one hour ahead (324 000 000 ticks) is a sender that restarted
+//!    its timestamps without changing its SSRC: the PTS is re-anchored as
+//!    after an SSRC change (one nominal frame step after the last emitted
+//!    value). A smaller step back is a picture sent out of presentation
+//!    order and is passed through.
 //!
 //! 4. **Marker fast-path**: `M=1` calls `complete_au()` immediately after
 //!    dispatching the packet's payload. This is an early-emission hint, not the
@@ -603,18 +609,96 @@ mod tests {
         assert_eq!(d.stats().aus_dropped, 2);
     }
 
+    /// An SSRC change with a fragmentation unit open: the old source's
+    /// fragments are discarded with the open AU (nothing but the change is
+    /// counted) and never join the new source's unit.
     #[test]
     fn ssrc_change_resets_and_keeps_pts_monotonic_fua() {
         let mut d = depay();
         d.feed(&hdr(1, 1000, true), &[0x41, 0x01]);
-        let mut h2 = hdr(1, 900_000, true); // new source, unrelated ts base
-        h2.ssrc = 0xDEAD;
-        d.feed(&h2, &[0x41, 0x02]);
+        d.feed(&hdr(2, 4003, false), &fua(3, true, false, 1, &[0x11])); // old source, left open
+        let mut start = hdr(7, 900_000, false); // new source, unrelated seq and ts base
+        start.ssrc = 0xDEAD;
+        let mut end = hdr(8, 900_000, true);
+        end.ssrc = 0xDEAD;
+        d.feed(&start, &fua(3, true, false, 1, &[0xAA]));
+        d.feed(&end, &fua(3, false, true, 1, &[0xBB]));
         let a = d.next_au().unwrap();
         let b = d.next_au().unwrap();
         assert_eq!(a.pts, Pts90khz::new(0));
+        assert_eq!(b.annexb, [0, 0, 0, 1, 0x61, 0xAA, 0xBB]);
         assert_eq!(b.pts, Pts90khz::new(3003)); // last_emitted + SSRC_RESET_PTS_STEP
-        assert_eq!(d.stats().ssrc_changes, 1);
+        let stats = d.stats();
+        assert_eq!(stats.ssrc_changes, 1);
+        assert_eq!(stats.nalus_discarded, 0);
+        assert_eq!(stats.aus_dropped, 0);
+    }
+
+    // ── Timestamp restarts on one SSRC ───────────────────────────────────────
+
+    /// The PTS of each AU when one marker-closed slice is fed per timestamp.
+    fn pts_of(timestamps: &[u32]) -> (Vec<Pts90khz>, H264DepayStats) {
+        let mut d = depay();
+        let mut out = Vec::new();
+        for (i, ts) in timestamps.iter().enumerate() {
+            d.feed(&hdr(i as u16, *ts, true), &[0x41, 0x01]);
+            out.extend(std::iter::from_fn(|| d.next_au()).map(|au| au.pts));
+        }
+        (out, d.stats())
+    }
+
+    fn pts(values: &[i64]) -> Vec<Pts90khz> {
+        values.iter().map(|v| Pts90khz::new(*v)).collect()
+    }
+
+    #[test]
+    fn a_timestamp_jump_back_over_ten_seconds_reanchors() {
+        // +3003, then back 10 002 003 ticks: the sender restarted its clock.
+        let (got, stats) = pts_of(&[10_000_000, 10_003_003, 1_000]);
+        assert_eq!(got, pts(&[0, 3003, 6006]));
+        assert_eq!(stats.ssrc_changes, 0);
+    }
+
+    #[test]
+    fn a_timestamp_jump_ahead_over_one_hour_reanchors() {
+        let (got, _) = pts_of(&[1_000, 1_000 + 324_000_001]);
+        assert_eq!(got, pts(&[0, 3003]));
+    }
+
+    /// A step of more than half the 32-bit range is read by the unwrap as a
+    /// step back; either way it is far outside the window.
+    #[test]
+    fn a_jump_of_more_than_half_the_timestamp_range_reanchors() {
+        let (got, _) = pts_of(&[1_000, 1_000 + 0x9000_0000]);
+        assert_eq!(got, pts(&[0, 3003]));
+    }
+
+    /// Presentation times arrive in decode order: a small step back is an
+    /// ordinary reordered picture.
+    #[test]
+    fn a_small_backward_step_is_passed_through() {
+        let (got, _) = pts_of(&[10_000, 10_000 - 3003]);
+        assert_eq!(got, pts(&[0, -3003]));
+    }
+
+    #[test]
+    fn a_step_at_the_window_edges_is_kept() {
+        let (got, _) = pts_of(&[1_000_000, 1_000_000 - 900_000]);
+        assert_eq!(got, pts(&[0, -900_000]));
+        let (got, _) = pts_of(&[1_000_000, 1_000_000 - 900_001]);
+        assert_eq!(got, pts(&[0, 3003]));
+        let (got, _) = pts_of(&[1_000, 1_000 + 324_000_000]);
+        assert_eq!(got, pts(&[0, 324_000_000]));
+    }
+
+    /// The step is measured from the previous AU, never from the anchor: a
+    /// stream that runs for more than an hour is not a restart.
+    #[test]
+    fn a_steady_stream_longer_than_an_hour_is_never_reanchored() {
+        let timestamps: Vec<u32> = (0..3_700u32).map(|i| 5_000 + i * 90_000).collect();
+        let (got, _) = pts_of(&timestamps);
+        let want: Vec<i64> = (0..3_700i64).map(|i| i * 90_000).collect();
+        assert_eq!(got, pts(&want));
     }
 
     #[test]

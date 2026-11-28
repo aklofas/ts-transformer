@@ -73,6 +73,16 @@ fn kind_index(kind: ParameterSetKind) -> usize {
 /// non-zero and monotonically-increasing; the exact value is not meaningful.
 const SSRC_RESET_PTS_STEP: i64 = 3003;
 
+/// A timestamp step from one AU to the next further back than this (10 s at
+/// 90 kHz) is taken as a sender that restarted its timestamps, not as a
+/// picture sent out of presentation order.
+const TS_REANCHOR_BACK_TICKS: i64 = 900_000;
+
+/// A timestamp step from one AU to the next further ahead than this (one
+/// hour at 90 kHz) is taken as a sender that restarted its timestamps, not
+/// as a pause.
+const TS_REANCHOR_AHEAD_TICKS: i64 = 324_000_000;
+
 /// Annex B framing start code prepended to each NALU.
 const ANNEXB_START_CODE: [u8; 4] = [0, 0, 0, 1];
 
@@ -111,8 +121,11 @@ pub(crate) struct Core<F: Format> {
     /// Extended timestamp at which the current AU started.
     au_ts_ext: i64,
     /// PTS offset: `pts_raw = au_ts_ext - pts_base`. Set on first AU after
-    /// construction or SSRC reset.
+    /// construction, an SSRC reset or a timestamp restart.
     pts_base: Option<i64>,
+    /// Extended timestamp at which the previous AU started: the next AU's
+    /// step is measured from it.
+    last_au_ts_ext: Option<i64>,
     /// Last PTS emitted. Initialised to `-SSRC_RESET_PTS_STEP` so the first
     /// AU lands at PTS 0 through the same re-anchor path used after resets.
     last_emitted_pts: i64,
@@ -177,6 +190,7 @@ impl<F: Format> Core<F> {
             ts_unwrap: Unwrap32::default(),
             au_ts_ext: 0,
             pts_base: None,
+            last_au_ts_ext: None,
             last_emitted_pts: -SSRC_RESET_PTS_STEP,
             au_ts: None,
             au_buf: Vec::new(),
@@ -216,6 +230,7 @@ impl<F: Format> Core<F> {
                 // PTS stays monotonic; next AU re-anchors at
                 // last_emitted_pts + SSRC_RESET_PTS_STEP.
                 self.pts_base = None;
+                self.last_au_ts_ext = None;
                 self.ssrc = Some(header.ssrc);
                 self.stats.ssrc_changes += 1;
             }
@@ -272,7 +287,18 @@ impl<F: Format> Core<F> {
             self.au_ts = Some(header.timestamp);
             self.au_ts_ext = ts_ext;
 
-            // Anchor PTS on first AU after construction / SSRC reset.
+            // A step outside the window from the previous AU is a sender that
+            // restarted its timestamps on the same SSRC: re-anchor as after
+            // an SSRC change instead of carrying the whole step into the PTS.
+            if let Some(prev) = self.last_au_ts_ext
+                && !(-TS_REANCHOR_BACK_TICKS..=TS_REANCHOR_AHEAD_TICKS).contains(&(ts_ext - prev))
+            {
+                self.pts_base = None;
+            }
+            self.last_au_ts_ext = Some(ts_ext);
+
+            // Anchor PTS on first AU after construction, an SSRC reset or a
+            // timestamp restart.
             if self.pts_base.is_none() {
                 self.pts_base = Some(ts_ext - (self.last_emitted_pts + SSRC_RESET_PTS_STEP));
             }
