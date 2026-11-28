@@ -17,3 +17,5 @@ mod loopback_unicast;
 #[cfg(unix)]
 #[path = "rtp/signal_interrupt.rs"]
 mod signal_interrupt;
+#[path = "rtp/ssrc_latch.rs"]
+mod ssrc_latch;

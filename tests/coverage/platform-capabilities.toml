@@ -208,6 +208,19 @@ the file, the joins and the shared port included, run on every platform.
 """
 
 [[platform_skip]]
+file = "crates/tst-rtp/tests/rtp/ssrc_latch.rs"
+platform = "macos-arm64,windows-msvc"
+capability = "second_loopback_address"
+class = "portability"
+note = """
+One block of `a_pinned_out_ip_never_takes_the_latch` is
+`#[cfg(target_os = "linux")]`: it sends from 127.0.0.2 to show that a datagram
+the `?source=` pin drops takes no SSRC latch, and only Linux answers on all of
+127.0.0.0/8 by default. The rest of that test, and every other test in the
+file, runs on every platform.
+"""
+
+[[platform_skip]]
 file = "crates/tst-rtp/tests/h264/udp_loopback.rs"
 platform = "macos-arm64,windows-msvc"
 capability = "second_loopback_address"

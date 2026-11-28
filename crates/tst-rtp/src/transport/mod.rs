@@ -1324,4 +1324,86 @@ mod tests {
         let got = socket2::SockRef::from(sock).send_buffer_size().unwrap();
         assert_eq!(got, snd_expected, "SO_SNDBUF not applied from ?sndbuf=");
     }
+
+    /// One RTP packet (PT 33) of SSRC `ssrc` carrying one TS packet whose
+    /// second byte is `tag`.
+    fn tagged_rtp_packet(ssrc: u32, seq: u16, tag: u8) -> Vec<u8> {
+        use crate::packet::RtpHeader;
+        let mut pkt = vec![0u8; RTP_HEADER_LEN];
+        RtpHeader::new(seq, u32::from(seq) * 3000, ssrc).encode_into(&mut pkt);
+        let mut ts = [0xFFu8; 188];
+        ts[0] = 0x47;
+        ts[1] = tag;
+        pkt.extend_from_slice(&ts);
+        pkt
+    }
+
+    /// The tag of the next bundle `t` hands out within 2 s, `None` at the
+    /// deadline.
+    fn next_tag(t: &mut RtpRecvTransport) -> Option<u8> {
+        let mut buf = vec![0u8; 2048];
+        t.recv_timeout(&mut buf, Duration::from_secs(2))
+            .expect("recv must not fail")
+            .map(|_| buf[1])
+    }
+
+    /// The RTSP client's interleaved session takes one SSRC: a second
+    /// SSRC's packet between two of the first is dropped and counted, and
+    /// the stats handle reads the count too.
+    #[test]
+    fn a_second_ssrc_on_an_interleaved_session_is_dropped_and_counted() {
+        let (tx, rx) = std::sync::mpsc::channel::<bytes::Bytes>();
+        let mut t = RtpRecvTransport::from_interleaved(
+            rx,
+            Arc::new(Mutex::new(RtcpStats::default())),
+            0x0102_0304,
+        );
+        let handle = t.stats_handle();
+        for (ssrc, seq, tag) in [(0xA, 1, b'A'), (0xB, 1, b'B'), (0xA, 2, b'a')] {
+            tx.send(bytes::Bytes::from(tagged_rtp_packet(ssrc, seq, tag)))
+                .unwrap();
+        }
+        assert_eq!(next_tag(&mut t), Some(b'A'));
+        assert_eq!(next_tag(&mut t), Some(b'a'));
+        assert_eq!(t.rtp_stats().ssrc_rejected, 1);
+        assert_eq!(handle.stats().ssrc_rejected, 1);
+    }
+
+    /// The RTSP client's UDP session (`from_udp_socket`) takes one SSRC too.
+    #[test]
+    fn a_second_ssrc_on_an_rtsp_udp_session_is_dropped_and_counted() {
+        let sock = UdpSocket::bind("127.0.0.1:0").unwrap();
+        let to = sock.local_addr().unwrap();
+        let mut t = RtpRecvTransport::from_udp_socket(sock).unwrap();
+        let peer = UdpSocket::bind("127.0.0.1:0").unwrap();
+        for (ssrc, seq, tag) in [(0xA, 1, b'A'), (0xB, 1, b'B'), (0xA, 2, b'a')] {
+            peer.send_to(&tagged_rtp_packet(ssrc, seq, tag), to)
+                .unwrap();
+        }
+        assert_eq!(next_tag(&mut t), Some(b'A'));
+        assert_eq!(next_tag(&mut t), Some(b'a'));
+        assert_eq!(t.rtp_stats().ssrc_rejected, 1);
+        let stats = t.socket_stats().expect("live transport reports stats");
+        assert_eq!(
+            stats.packets_received, 3,
+            "a dropped packet still counts as received"
+        );
+    }
+
+    /// The transport an RTSP server's publish mount hands out
+    /// (`from_packet_channel`) takes every SSRC: successive publishers
+    /// reach the application through it.
+    #[test]
+    fn the_publish_mounts_transport_takes_every_ssrc() {
+        let (tx, rx) = std::sync::mpsc::channel::<bytes::Bytes>();
+        let mut t = RtpRecvTransport::from_packet_channel(rx);
+        for (ssrc, seq, tag) in [(0xA, 1, b'A'), (0xB, 1, b'B'), (0xA, 2, b'a')] {
+            tx.send(bytes::Bytes::from(tagged_rtp_packet(ssrc, seq, tag)))
+                .unwrap();
+        }
+        assert_eq!(next_tag(&mut t), Some(b'A'));
+        assert_eq!(next_tag(&mut t), Some(b'B'));
+        assert_eq!(next_tag(&mut t), Some(b'a'));
+        assert_eq!(t.rtp_stats().ssrc_rejected, 0);
+    }
 }

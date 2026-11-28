@@ -686,7 +686,11 @@ impl PublishMountHandle {
     /// transport itself) have been dropped.
     ///
     /// By default the transport outlives publisher churn: when a publisher
-    /// ends it stays open and silent until the next one. On a mount whose
+    /// ends it stays open and silent until the next one, and it takes the
+    /// next publisher's packets at once whatever their SSRC (it keeps no
+    /// "one source at a time" latch, unlike an `rtp://` receiver: the
+    /// mount's UDP ingest admits only the publisher's IP and its
+    /// interleaved path carries one connection). On a mount whose
     /// resolved end-on-exit option is set (see [`PublishMountConfig`]), a
     /// publisher that reached RECORD ends it as it leaves: the transport
     /// returns what was already queued, then `TransportError::Closed`.

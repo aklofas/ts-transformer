@@ -537,10 +537,13 @@ impl H264Receiver {
     }
 
     /// RTP-protocol-level statistics (malformed packet counter).
+    /// `ssrc_rejected` is always 0: this receiver takes every SSRC, and its
+    /// depacketizer treats a new SSRC as a restart.
     pub fn rtp_stats(&self) -> RtpStats {
         RtpStats {
             malformed_packets: self.malformed_packets,
             source_rejected: self.source_rejected,
+            ssrc_rejected: 0,
         }
     }
 
@@ -1242,6 +1245,31 @@ mod tests {
         r.cancel_handle().cancel();
         assert_explicit_close(r.recv_au(), "the cancel after the failure");
         assert_explicit_close(r.recv_au(), "every later call");
+    }
+
+    /// The H.264 receiver takes every SSRC (its depacketizer treats a new
+    /// one as a restart) and so reports no SSRC rejections.
+    #[test]
+    fn an_h264_receiver_reports_no_ssrc_rejections() {
+        let (tx, rx) = std::sync::mpsc::channel::<bytes::Bytes>();
+        let mut r = H264Receiver::from_mpsc(rx, H264DepayConfig::default());
+        for (seq, ssrc, tag) in [(1u16, 0xAu32, 0xA1u8), (2, 0xB, 0xB1), (3, 0xA, 0xA2)] {
+            let mut pkt = vec![0u8; crate::packet::RTP_HEADER_LEN];
+            let mut hdr = crate::packet::RtpHeader::new(seq, u32::from(seq) * 3000, ssrc);
+            hdr.marker = true;
+            hdr.payload_type = 96;
+            hdr.encode_into(&mut pkt);
+            pkt.extend_from_slice(&[0x65, tag]);
+            tx.send(bytes::Bytes::from(pkt)).unwrap();
+        }
+        for tag in [0xA1, 0xB1, 0xA2] {
+            let au = r
+                .recv_au_timeout(Duration::from_secs(2))
+                .unwrap()
+                .expect("an AU");
+            assert_eq!(au.annexb.last(), Some(&tag));
+        }
+        assert_eq!(r.rtp_stats().ssrc_rejected, 0);
     }
 
     /// A frame larger than the receive scratch is a hard receive error: it

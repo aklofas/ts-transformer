@@ -245,6 +245,21 @@ impl Source {
 /// counter on [`Self::rtp_stats`] ticks for diagnosis. RFC 3550 §5.1
 /// expects receivers to ignore unparseable packets.
 ///
+/// # One source at a time
+///
+/// RFC 3550 §3 tells the sources of an RTP session apart by SSRC, and one
+/// MPEG-TS byte stream can carry one of them. The receiver takes the SSRC of
+/// the first packet that passes every check above (and the `?source=` pin
+/// before them); a packet of another SSRC is dropped and counted in
+/// [`RtpStats::ssrc_rejected`] until the taken SSRC has been quiet for 1 s
+/// while the receiver was reading, and the next valid packet's SSRC is then
+/// taken. Time outside a receive call is not quiet time, so a pause in
+/// reading never hands the stream to a second sender. This holds for
+/// [`Self::listen`] and the RTSP client's sessions. The transport an RTSP
+/// server's publish mount hands out takes every SSRC: successive publishers
+/// reach the application through it, and its ingest admits only the
+/// publisher's own connection or IP.
+///
 /// # `SocketStats` field mapping
 ///
 /// | [`SocketStats`] field | Source |
@@ -293,12 +308,63 @@ pub struct RtpRecvTransport {
     /// [`Self::cancel_handle`] fire and by a hard receive error
     /// (`TransportFailed`) — see [`Self::set_end_reason_slot`].
     end_reason: EndReasonHandle,
+    /// The SSRC this receiver takes ("One source at a time"); `None` for
+    /// the publish mount's transport, which takes every SSRC.
+    ssrc_latch: Option<SsrcLatch>,
+}
+
+/// How long the taken SSRC must have been quiet, counted inside receive
+/// calls, before a packet of another SSRC is taken.
+const SSRC_RELATCH_IDLE: Duration = Duration::from_secs(1);
+
+/// The one SSRC an MPEG-TS receiver takes, and when it was last seen.
+#[derive(Debug, Default)]
+struct SsrcLatch {
+    ssrc: Option<u32>,
+    /// When the taken SSRC's last packet was admitted, moved forward past
+    /// every pause between two receive calls.
+    last_seen: Option<Instant>,
+    /// When the last receive call returned.
+    left_at: Option<Instant>,
+}
+
+impl SsrcLatch {
+    /// A receive call starts: the time since the last one returned was not
+    /// spent reading, so it does not count as quiet.
+    fn resumed(&mut self, now: Instant) {
+        if let (Some(seen), Some(left)) = (self.last_seen, self.left_at.take()) {
+            self.last_seen = Some(
+                seen.checked_add(now.saturating_duration_since(left))
+                    .unwrap_or(seen),
+            );
+        }
+    }
+
+    /// A receive call returns.
+    fn left(&mut self, now: Instant) {
+        self.left_at = Some(now);
+    }
+
+    /// Whether a valid packet of `ssrc` arriving at `now` is taken. Only a
+    /// taken packet refreshes the latch.
+    fn admit(&mut self, ssrc: u32, now: Instant) -> bool {
+        if let Some(seen) = self.last_seen
+            && self.ssrc != Some(ssrc)
+            && now.saturating_duration_since(seen) < SSRC_RELATCH_IDLE
+        {
+            return false;
+        }
+        self.ssrc = Some(ssrc);
+        self.last_seen = Some(now);
+        true
+    }
 }
 
 tst_core::binding_record! {
     /// RTP protocol-level statistics snapshot, separate from the socket stats.
     ///
-    /// Exposes the malformed-packet and source-rejected counters.
+    /// Exposes the malformed-packet, source-rejected and SSRC-rejected
+    /// counters.
     ///
     /// <!-- rust-only -->
     /// Future fields (out-of-order delta, gap counter, etc.) can be added under
@@ -318,6 +384,16 @@ tst_core::binding_record! {
         /// `?source=` pin; 0 when no pin is set. Rejected datagrams are not
         /// counted in the received counters of the socket stats.
         pub source_rejected: u64,
+        /// Packets dropped because they came from another SSRC than the
+        /// one the receiver is taking. An MPEG-TS receiver takes one SSRC
+        /// at a time (RFC 3550 §3) and takes another only after the current
+        /// one has been quiet for 1 s while the receiver was reading.
+        /// Dropped packets are counted in the received counters of the
+        /// socket stats. Always 0 for the transport an RTSP server's publish
+        /// mount hands out, which takes every publisher's packets, and for
+        /// the H.264 receiver, whose depacketizer treats a new SSRC as a
+        /// restart.
+        pub ssrc_rejected: u64,
     }
 }
 
@@ -329,6 +405,8 @@ struct RtpCounters {
     malformed_packets: AtomicU64,
     /// Datagrams dropped because their peer IP did not match the pin.
     source_rejected: AtomicU64,
+    /// Packets dropped because another SSRC is latched.
+    ssrc_rejected: AtomicU64,
 }
 
 impl RtpCounters {
@@ -336,6 +414,7 @@ impl RtpCounters {
         RtpStats {
             malformed_packets: self.malformed_packets.load(Ordering::Relaxed),
             source_rejected: self.source_rejected.load(Ordering::Relaxed),
+            ssrc_rejected: self.ssrc_rejected.load(Ordering::Relaxed),
         }
     }
 
@@ -416,6 +495,7 @@ impl RtpRecvTransport {
             ssrc,
             recv_timeout: url.recv_timeout,
             end_reason: EndReasonHandle::default(),
+            ssrc_latch: Some(SsrcLatch::default()),
         })
     }
 
@@ -450,6 +530,7 @@ impl RtpRecvTransport {
             ssrc,
             recv_timeout: None,
             end_reason: EndReasonHandle::default(),
+            ssrc_latch: Some(SsrcLatch::default()),
         })
     }
 
@@ -469,6 +550,11 @@ impl RtpRecvTransport {
     ///
     /// `rx` is the consumer side of the bridge; the producer side is held
     /// by the RTSP client's thread.
+    ///
+    /// Built as it is, the transport takes every SSRC (no "one source at
+    /// a time" latch): it is the one an RTSP server's publish mount hands
+    /// out, where successive publishers arrive on purpose.
+    /// [`Self::from_interleaved`] turns the latch on.
     pub(crate) fn from_packet_channel(rx: std::sync::mpsc::Receiver<bytes::Bytes>) -> Self {
         let ssrc = random_u32();
         Self {
@@ -488,6 +574,7 @@ impl RtpRecvTransport {
             ssrc,
             recv_timeout: None,
             end_reason: EndReasonHandle::default(),
+            ssrc_latch: None,
         }
     }
 
@@ -506,7 +593,8 @@ impl RtpRecvTransport {
     /// session: it adopts the RTCP statistics cell the RTSP client's
     /// thread counts the session's RTCP channel into and the SSRC that
     /// thread matches report blocks against, so `rtcp_stats()` and
-    /// `socket_stats()` report them. It starts no thread.
+    /// `socket_stats()` report them. It starts no thread. Unlike
+    /// [`Self::from_packet_channel`] it takes one SSRC at a time.
     ///
     /// Used by
     /// [`crate::rtsp::client::session::RtspSession::into_recv_transport`]
@@ -519,6 +607,7 @@ impl RtpRecvTransport {
         let mut t = Self::from_packet_channel(data_rx);
         t.rtcp_stats = rtcp_stats;
         t.ssrc = ssrc;
+        t.ssrc_latch = Some(SsrcLatch::default());
         t
     }
 
@@ -669,6 +758,22 @@ impl RtpRecvTransport {
         buf: &mut [u8],
         deadline: Option<Instant>,
     ) -> Result<usize, TransportError> {
+        // The SSRC latch counts quiet time only inside receive calls.
+        if let Some(latch) = self.ssrc_latch.as_mut() {
+            latch.resumed(Instant::now());
+        }
+        let r = self.recv_bytes_loop(buf, deadline);
+        if let Some(latch) = self.ssrc_latch.as_mut() {
+            latch.left(Instant::now());
+        }
+        r
+    }
+
+    fn recv_bytes_loop(
+        &mut self,
+        buf: &mut [u8],
+        deadline: Option<Instant>,
+    ) -> Result<usize, TransportError> {
         // An empty destination is a no-op — return before the
         // liveness check and before touching the source, so it can neither
         // park nor be reported as "buf too small" (which latches dead).
@@ -787,6 +892,31 @@ impl RtpRecvTransport {
             // Use payload_end (not n) to exclude any RFC 3550 padding bytes
             // and to reflect extension skipping.
             let payload = &self.scratch[parsed.payload_offset..parsed.payload_end];
+            // RFC 2250 shape guard — payload must be non-empty,
+            // 188-byte aligned, and begin with 0x47. RTP-header validation
+            // above already pinned PT=33 (MP2T); this catches a corrupt or
+            // misaligned bundle.
+            if !is_valid_mp2t_payload(payload) {
+                self.counters.count_malformed();
+                tracing::debug!(
+                    payload_len = payload.len(),
+                    first_byte = payload.first().copied().unwrap_or(0),
+                    "MP2T payload shape invalid (len%188≠0 or no 0x47 sync byte); packet dropped",
+                );
+                continue;
+            }
+            // One SSRC at a time: only a packet that passed every check above
+            // may take or refresh the latch.
+            if let Some(latch) = self.ssrc_latch.as_mut()
+                && !latch.admit(parsed.header.ssrc, Instant::now())
+            {
+                self.counters.ssrc_rejected.fetch_add(1, Ordering::Relaxed);
+                tracing::debug!(
+                    ssrc = parsed.header.ssrc,
+                    "RTP packet of an SSRC other than the one taken; packet dropped",
+                );
+                continue;
+            }
             if payload.len() > buf.len() {
                 // Caller buf too small. Treat as broken, since the recv shell
                 // is misconfigured (it should have sized buf to at least
@@ -800,19 +930,6 @@ impl RtpRecvTransport {
                     errno_code: None,
                     cause: BrokenCause::Unspecified,
                 });
-            }
-            // RFC 2250 shape guard — payload must be non-empty,
-            // 188-byte aligned, and begin with 0x47. RTP-header validation
-            // above already pinned PT=33 (MP2T); this catches a corrupt or
-            // misaligned bundle.
-            if !is_valid_mp2t_payload(payload) {
-                self.counters.count_malformed();
-                tracing::debug!(
-                    payload_len = payload.len(),
-                    first_byte = payload.first().copied().unwrap_or(0),
-                    "MP2T payload shape invalid (len%188≠0 or no 0x47 sync byte); packet dropped",
-                );
-                continue;
             }
             buf[..payload.len()].copy_from_slice(payload);
             return Ok(payload.len());
@@ -1147,6 +1264,34 @@ mod mpsc_source_tests {
         assert_eq!(clients_slot.get(), Some(EndReason::Cancelled));
     }
 
+    /// A packet of a refused SSRC that would not fit the caller's buffer is
+    /// counted and dropped like any refused packet, never reported as a
+    /// buffer too small: the latched sender's next packet is handed out.
+    #[test]
+    fn a_refused_senders_large_packet_is_counted_not_reported() {
+        fn packet(ssrc: u32, seq: u16, ts_packets: usize) -> Bytes {
+            let mut pkt = vec![0u8; RTP_HEADER_LEN];
+            RtpHeader::new(seq, 0, ssrc).encode_into(&mut pkt);
+            for _ in 0..ts_packets {
+                pkt.extend_from_slice(&[0x47; 188]);
+            }
+            Bytes::from(pkt)
+        }
+        let (tx, rx) = mpsc::channel::<Bytes>();
+        let mut t =
+            RtpRecvTransport::from_interleaved(rx, Arc::new(Mutex::new(RtcpStats::default())), 1);
+        tx.send(packet(0xA, 1, 1)).unwrap();
+        tx.send(packet(0xB, 1, 7)).unwrap();
+        tx.send(packet(0xA, 2, 1)).unwrap();
+        let mut buf = [0u8; 376];
+        for call in 0..2 {
+            let r = t.recv_timeout(&mut buf, Duration::from_secs(2));
+            assert!(matches!(r, Ok(Some(188))), "call {call}: got {r:?}");
+        }
+        assert_eq!(t.rtp_stats().ssrc_rejected, 1);
+        assert_eq!(t.rtp_stats().malformed_packets, 0);
+    }
+
     /// With no cancel, a media queue end is still the sentinel the end-of-stream
     /// consumers match on, and an oversize frame is still `Broken`.
     #[test]
@@ -1170,6 +1315,52 @@ mod mpsc_source_tests {
             matches!(&r, Err(TransportError::Broken { msg, errno_code: None, .. })
                 if msg.contains("exceeds scratch buffer")),
             "got {r:?}"
+        );
+    }
+}
+
+#[cfg(test)]
+mod ssrc_latch_tests {
+    use super::*;
+
+    fn at(t0: Instant, ms: u64) -> Instant {
+        t0 + Duration::from_millis(ms)
+    }
+
+    /// The first SSRC is kept while it sends; another is taken only once the
+    /// kept one has been quiet for `SSRC_RELATCH_IDLE`, and then the old one
+    /// is refused in its turn.
+    #[test]
+    fn the_latch_keeps_the_first_ssrc_until_it_goes_quiet() {
+        let t0 = Instant::now();
+        let mut latch = SsrcLatch::default();
+        assert!(latch.admit(0xA, at(t0, 0)));
+        assert!(!latch.admit(0xB, at(t0, 10)));
+        assert!(latch.admit(0xA, at(t0, 900)));
+        assert!(!latch.admit(0xB, at(t0, 1800)), "A was seen 900 ms ago");
+        assert!(latch.admit(0xB, at(t0, 1901)), "A has been quiet 1 001 ms");
+        assert!(!latch.admit(0xA, at(t0, 1902)));
+    }
+
+    /// The time between two receive calls is not quiet time: a receiver
+    /// that did not read for 1.3 s still refuses B and keeps A, and B is
+    /// taken only after A's quiet second has passed inside receive calls.
+    #[test]
+    fn a_reading_pause_is_not_quiet() {
+        let t0 = Instant::now();
+        let mut latch = SsrcLatch::default();
+        latch.resumed(at(t0, 0));
+        assert!(latch.admit(0xA, at(t0, 0)));
+        latch.left(at(t0, 0));
+        latch.resumed(at(t0, 1300));
+        assert!(
+            !latch.admit(0xB, at(t0, 1300)),
+            "the pause is not quiet time"
+        );
+        assert!(latch.admit(0xA, at(t0, 1301)));
+        assert!(
+            latch.admit(0xB, at(t0, 2400)),
+            "A has been quiet 1 099 ms of reading time"
         );
     }
 }
