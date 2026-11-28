@@ -169,14 +169,18 @@ mod tests {
     }
 
     /// What cannot be framed and is neither report counts nothing: an SDES
-    /// cut short behind a report and alone, and a last byte with no PT.
+    /// cut short behind a report and alone, an SDES whose version is not 2
+    /// (the report behind it is not read), and a last byte with no PT.
     #[test]
     fn a_member_of_another_type_that_cannot_be_framed_is_dropped_uncounted() {
         let mut cut = sdes();
         cut.truncate(cut.len() - 4);
+        let mut version_1 = sdes();
+        version_1[0] = (version_1[0] & 0x3F) | 0x40;
         for (frame, rrs) in [
             ([rr(vec![]), cut.clone()].concat(), 1),
             (cut, 0),
+            ([rr(vec![]), version_1, rr(vec![])].concat(), 1),
             ([rr(vec![]), vec![0x80]].concat(), 1),
         ] {
             let s = ingest(&frame);
