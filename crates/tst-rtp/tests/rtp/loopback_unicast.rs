@@ -471,6 +471,20 @@ fn the_default_datagram_carries_seven_ts_packets() {
     assert_eq!(d[0], 0x80, "V=2, no padding, no extension, no CSRC");
     assert_eq!(d[1] & 0x7F, 33, "PT 33, MPEG-TS");
     assert_eq!(&d[12..], bundle.as_slice(), "the payload is the bundle");
+
+    let err = send
+        .send_bytes(&[0x47; 1317])
+        .expect_err("one byte over the default pkt_size");
+    assert!(
+        matches!(
+            err,
+            tst_core::transport::TransportError::TooLarge {
+                len: 1317,
+                max: 1316
+            }
+        ),
+        "got {err:?}"
+    );
 }
 
 /// `?pkt_size=188` sends one TS packet per 200-byte datagram and refuses two
@@ -487,16 +501,18 @@ fn pkt_size_188_sends_one_ts_packet_per_datagram() {
     assert_eq!(d.len(), 200);
     assert_eq!(&d[12..], one.as_slice());
 
-    let err = send
-        .send_bytes(&ts_bundle(2))
-        .expect_err("two TS packets exceed pkt_size=188");
-    assert!(
-        matches!(
-            err,
-            tst_core::transport::TransportError::TooLarge { len: 376, max: 188 }
-        ),
-        "got {err:?}"
-    );
+    for len in [189, 376] {
+        let err = send
+            .send_bytes(&vec![0x47; len])
+            .expect_err("a payload over pkt_size=188");
+        assert!(
+            matches!(
+                err,
+                tst_core::transport::TransportError::TooLarge { len: l, max: 188 } if l == len
+            ),
+            "{len} bytes: {err:?}"
+        );
+    }
 }
 
 /// The plain pipeline `Sender` bundles seven TS packets and hands each bundle

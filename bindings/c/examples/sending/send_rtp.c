@@ -274,8 +274,9 @@ int main(int argc, char **argv) {
      *   them has no basis for rate complaints. For real video the sender
      *   should pace output to match the encoder clock so the receiver's
      *   jitter buffer is not overrun. This example omits the sleep to keep
-     *   the iteration loop readable — add usleep(11111) for a rough 90 fps
-     *   rate (close to real 1316-byte datagrams at 10 Mbps).
+     *   the iteration loop readable — add usleep(11111) for about 90 calls
+     *   a second: 90 × 188 bytes is about 135 kbit/s of TS, which the
+     *   sender groups seven calls to one 1328-byte datagram.
      */
     int exit_code = 0;
     for (int i = 0; i < SEND_COUNT; i++) {

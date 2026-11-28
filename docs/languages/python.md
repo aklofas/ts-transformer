@@ -1215,7 +1215,7 @@ address too.)
 
 `tstrans.shells.MuxSender` takes the same elementary-stream send surface
 over an `rtp://` URL, opened with `MuxSender.open(url, program_config)`
-(the datagram size is the `?pkt_size=` URL key); `DemuxReceiver` iterates
+(the TS payload of one datagram is the `?pkt_size=` URL key); `DemuxReceiver` iterates
 `DemuxEvent`s and is opened with `DemuxReceiver.open(url, *,
 demux_config=None)`. Both also expose `stats()`, `cancel_handle()` and
 `close()`: the sender's `stats()` is a `(SocketStats, MuxerStats)` tuple,

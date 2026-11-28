@@ -14,7 +14,8 @@ use tst_pipeline::binding::{BindingError, Domain, Opened};
 use crate::{RtpRecvTransport, RtpStatsHandle, RtpTransport};
 
 /// Open an `rtp://` sender (unicast or multicast). `?pkt_size=` and
-/// `?ssrc=` set the datagram size and the synchronization source.
+/// `?ssrc=` set the TS payload of one datagram and the synchronization
+/// source.
 ///
 /// # Errors
 /// `RtpUrl` for a bad URL; the socket errors' kinds otherwise.
