@@ -2200,6 +2200,86 @@ printf 'class E {\n    int g() { return mode.ordinal(); }\n}\n' > "$os/none/org/
 expect "ordinal sites: a site against the empty list fails" 1 env ORDINAL_SITES_JAVA_DIR="$os/none" ORDINAL_SITES_LIST="$os/none.tsv" bash "$OS"
 expect_out "ordinal sites: new against empty" "FAIL: ordinal-sites: new ordinal site org/tstrans/x/E.java: mode.ordinal()"
 
+# ---- JVM repository order (scripts/check/jvm/repository-order.sh) ----
+# The rail runs ./gradlew --offline twice, with TSTRANS_MAVEN_MIRROR_FIRST
+# unset (also when the caller has it set) and set to 1, and compares the
+# repository lists its init script makes Gradle print. Here a copy of the rail
+# runs in a fixture tree whose ./gradlew is a stub: it logs the switch and the
+# arguments it was called with, prints the lists chosen for that switch (only
+# when the init script holds, unchanged, the line that prints them) and exits
+# with the chosen status. A wrong list in either run fails, a Gradle failure
+# fails, a home without the distribution is a SKIP that runs nothing, a tree
+# without the JVM build fails, and the rail leaves no temporary file behind.
+RO="$DIR/../check/jvm/repository-order.sh"
+ro="$tmp/repository-order"
+mkdir -p "$ro/tree/scripts/check/jvm" "$ro/tree/bindings/jvm/gradle/wrapper" "$ro/home/wrapper/dists/gradle-9.5.1-bin/x/gradle-9.5.1" "$ro/tmpdir"
+cp "$RO" "$ro/tree/scripts/check/jvm/"
+echo 'distributionUrl=https\://services.gradle.org/distributions/gradle-9.5.1-bin.zip' > "$ro/tree/bindings/jvm/gradle/wrapper/gradle-wrapper.properties"
+cat > "$ro/tree/bindings/jvm/gradlew" <<'STUB'
+#!/usr/bin/env bash
+printf '%s|%s\n' "${TSTRANS_MAVEN_MIRROR_FIRST-unset}" "$*" >> "$RO_STUB/gradle.log"
+case "${TSTRANS_MAVEN_MIRROR_FIRST-}" in 1) w=on ;; *) w=off ;; esac
+init=""; prev=""
+for a in "$@"; do [ "$prev" != --init-script ] || init="$a"; prev="$a"; done
+if [ -n "$init" ] && grep -qxF "    println \"repository-order plugins: \" + s.pluginManagement.repositories.collect { it.name }.join(', ')" "$init"; then
+  [ ! -f "$RO_STUB/$w-plugins" ] || echo "repository-order plugins: $(cat "$RO_STUB/$w-plugins")"
+fi
+if [ -n "$init" ] && grep -qxF "        println \"repository-order project: \" + p.repositories.collect { it.name }.join(', ')" "$init"; then
+  [ ! -f "$RO_STUB/$w-project" ] || echo "repository-order project: $(cat "$RO_STUB/$w-project")"
+fi
+echo "stub gradle output"
+exit "$(cat "$RO_STUB/rc")"
+STUB
+chmod +x "$ro/tree/bindings/jvm/gradlew"
+ro_lists() { # <off plugins> <off project> <on plugins> <on project> <gradle status>
+    printf '%s\n' "$1" > "$ro/off-plugins"; printf '%s\n' "$2" > "$ro/off-project"
+    printf '%s\n' "$3" > "$ro/on-plugins"; printf '%s\n' "$4" > "$ro/on-project"
+    echo "$5" > "$ro/rc"; : > "$ro/gradle.log"
+}
+ro_run() { env -u TSTRANS_MAVEN_MIRROR_FIRST RO_STUB="$ro" GRADLE_USER_HOME="$ro/home" TMPDIR="$ro/tmpdir" "$@" bash "$ro/tree/scripts/check/jvm/repository-order.sh"; }
+ro_calls() { tr '\n' ' ' < "$ro/gradle.log"; }
+P_OFF="Gradle Central Plugin Repository, MavenRepo, GoogleMavenCentralMirror"; J_OFF="MavenRepo, GoogleMavenCentralMirror"
+P_ON="GoogleMavenCentralMirror, Gradle Central Plugin Repository, MavenRepo"; J_ON="GoogleMavenCentralMirror, MavenRepo"
+ro_lists "$P_OFF" "$J_OFF" "$P_ON" "$J_ON" 0
+expect "repository order: both orders right pass" 0 ro_run
+expect_out "repository order: ok" "repository-order: OK (the mirror is last by default and first with TSTRANS_MAVEN_MIRROR_FIRST=1)"
+want="unset|--offline --no-daemon -q --init-script $ro/tmpdir/"
+case "$(ro_calls)" in
+    "$want"*"/order.init.gradle help 1|--offline --no-daemon -q --init-script $ro/tmpdir/"*"/order.init.gradle help ") echo "ok: repository order: two offline calls, unset then 1" ;;
+    *) echo "FAIL: repository order: the calls: $(ro_calls)"; fail=1 ;;
+esac
+expect "repository order: no temporary file is left" 0 test -z "$(ls -A "$ro/tmpdir")"
+expect "repository order: a switch the caller set is not the unset run's" 0 ro_run TSTRANS_MAVEN_MIRROR_FIRST=1
+case "$(ro_calls)" in unset\|*" 1|"*) echo "ok: repository order: unset first even under the caller's switch" ;; *) echo "FAIL: repository order: the calls: $(ro_calls)"; fail=1 ;; esac
+# A settings file that lost its mirror-first site: the switched run lists the default plugins.
+ro_lists "$P_OFF" "$J_OFF" "Gradle Central Plugin Repository, MavenRepo" "$J_ON" 0
+expect "repository order: a wrong list under the switch fails" 1 ro_run
+expect_out "repository order: the switched plugins are named" "FAIL: repository-order: with TSTRANS_MAVEN_MIRROR_FIRST=1 the plugins ask: Gradle Central Plugin Repository, MavenRepo (want: $P_ON)"
+# A build file that puts the mirror first without the switch.
+ro_lists "$P_OFF" "$J_ON" "$P_ON" "$J_ON" 0
+expect "repository order: a wrong list without the switch fails" 1 ro_run
+expect_out "repository order: the default project list is named" "FAIL: repository-order: with TSTRANS_MAVEN_MIRROR_FIRST=unset the project asks: $J_ON (want: $J_OFF)"
+# A list Gradle did not print at all is a wrong list.
+rm "$ro/off-plugins"
+expect "repository order: a missing list fails" 1 ro_run
+expect_out "repository order: the missing list is named" "FAIL: repository-order: with TSTRANS_MAVEN_MIRROR_FIRST=unset the plugins ask:  (want: $P_OFF)"
+# Gradle fails: its output is shown and the rail stops there.
+ro_lists "$P_OFF" "$J_OFF" "$P_ON" "$J_ON" 1
+expect "repository order: a Gradle failure fails" 1 ro_run
+expect_out "repository order: the Gradle failure is named" "FAIL: repository-order: Gradle failed (status 1) with TSTRANS_MAVEN_MIRROR_FIRST=unset"
+expect_out "repository order: Gradle's output is shown" "stub gradle output"
+cp "$tmp/out" "$ro/failed.out"
+expect "repository order: the rail stops at a Gradle failure" 1 grep -q 'the plugins ask' "$ro/failed.out"
+expect "repository order: one call before it stops" 0 test "$(wc -l < "$ro/gradle.log" | tr -d ' ')" = 1
+# No distribution in the home: SKIP, and Gradle is not called.
+ro_lists "$P_OFF" "$J_OFF" "$P_ON" "$J_ON" 0
+expect "repository order: no distribution is a SKIP" 0 ro_run GRADLE_USER_HOME="$ro/no-home"
+expect_out "repository order: the SKIP says why" "repository-order: SKIP (no Gradle 9.5.1 distribution in $ro/no-home"
+expect "repository order: a SKIP calls no Gradle" 1 test -s "$ro/gradle.log"
+# A tree without bindings/jvm is not a SKIP: the rail fails.
+mkdir -p "$ro/bare/scripts/check/jvm"; cp "$RO" "$ro/bare/scripts/check/jvm/"
+expect "repository order: no JVM build fails" 1 env RO_STUB="$ro" GRADLE_USER_HOME="$ro/home" TMPDIR="$ro/tmpdir" bash "$ro/bare/scripts/check/jvm/repository-order.sh"
+
 # ---- release-vm-corpus.sh: a run names its baseline or says it has none ----
 # --dry-run prints each stage's command and runs nothing. A run with neither
 # --baseline nor --no-baseline is refused, so a release run cannot skip the
