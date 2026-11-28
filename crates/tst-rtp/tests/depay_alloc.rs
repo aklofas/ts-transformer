@@ -1,5 +1,7 @@
 //! Heap growth of the H.264 depacketizer when a peer sends a unit larger
-//! than the access-unit cap: the unit is dropped before it is copied.
+//! than the access-unit cap (the unit is dropped before it is copied) and
+//! when the source changes (the old source's parameter sets are released
+//! before the configured ones are copied back).
 //!
 //! The binary installs a counting global allocator, so it holds only these
 //! tests. The counter is process-wide: each test holds `SERIAL` while it
@@ -70,6 +72,37 @@ fn peak_growth(f: impl FnOnce()) -> usize {
     PEAK.store(base, SeqCst);
     f();
     PEAK.load(SeqCst).saturating_sub(base)
+}
+
+/// An SSRC change returns the parameter-set cache to the sets given at
+/// construction. The old source's sets are released before those are
+/// copied, so the depacketizer never holds a third budget of parameter sets.
+#[test]
+fn an_ssrc_change_releases_the_old_sets_before_it_copies_the_seed() {
+    let _serial = SERIAL.lock().unwrap_or_else(|e| e.into_inner());
+    // Two sets of 30 KiB each: nearly the whole 64 KiB budget.
+    let set = |header: &[u8], fill: u8| {
+        let mut nal = header.to_vec();
+        nal.resize(30 * 1024, fill);
+        nal
+    };
+    let sps: &[u8] = &[0x67, 0x42, 0x00, 0x1E, 0xF4]; // seq_parameter_set_id 0
+    let pps: &[u8] = &[0x68, 0xCE]; // pic_parameter_set_id 0
+    let mut config = H264DepayConfig::default();
+    config.max_au_bytes = CAP;
+    config.initial_parameter_sets = vec![set(sps, 0x11), set(pps, 0x22)];
+    let mut d = H264Depacketizer::new(config);
+    // The first source sends other bodies for both ids.
+    d.feed(&hdr(1, true), &set(sps, 0x33));
+    d.feed(&hdr(2, true), &set(pps, 0x44));
+    while d.next_au().is_some() {}
+    assert_eq!(d.stats().parameter_set_updates, 2);
+
+    let mut other_source = hdr(1, true);
+    other_source.ssrc = 99;
+    let grew = peak_growth(|| d.feed(&other_source, &[0x41, 0x01]));
+    assert!(grew < 16 * 1024, "the heap grew by {grew} bytes");
+    assert_eq!(d.stats().ssrc_changes, 1);
 }
 
 #[test]

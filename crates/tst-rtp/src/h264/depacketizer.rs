@@ -14,7 +14,8 @@
 //!
 //! 1. **SSRC**: the first packet latches the SSRC. A different SSRC signals a
 //!    source restart — the open AU is discarded (no `aus_dropped` tick), seq/
-//!    timestamp state is reset, and `ssrc_changes` is incremented. PTS stays
+//!    timestamp state is reset, the parameter-set cache returns to the sets
+//!    of `initial_parameter_sets`, and `ssrc_changes` is incremented. PTS stays
 //!    monotonic across SSRC resets (the re-anchor adds one nominal frame step
 //!    to the last emitted value before anchoring the new stream).
 //!
@@ -140,11 +141,14 @@ impl crate::depay::core::Format for H264 {
 /// type 8 → PPS; the last body given for an id wins; seeding does NOT tick
 /// `parameter_set_updates`). An in-band SPS or PPS replaces only the cached
 /// set of its own id, and only when its bytes differ; each new id and each
-/// replaced body ticks `parameter_set_updates`.
+/// replaced body ticks `parameter_set_updates`. An SSRC change returns the
+/// cache to the seeded sets: a new source is not given the sets the previous
+/// source sent in-band.
 ///
 /// The cached sets together hold at most
 /// [`max_au_bytes`](H264DepayConfig::max_au_bytes) (a set that would take the
-/// cache past it is not cached).
+/// cache past it is not cached), and the seeded sets are kept beside them
+/// under the same bound.
 ///
 /// When [`ParameterSetInjection::BeforeIdr`](crate::depay::ParameterSetInjection::BeforeIdr) is active (the default), every
 /// IDR AU receives each cached set whose id it does not carry itself — SPS
@@ -859,6 +863,47 @@ mod tests {
         d.feed(&hdr(1, 1000, false), IDR);
         d.feed(&hdr(2, 1000, true), SPS0);
         assert_eq!(d.next_au().unwrap().annexb, annexb(&[PPS0, IDR, SPS0]));
+    }
+
+    #[test]
+    fn an_ssrc_change_restores_the_sdp_sets() {
+        let mut d = depay_inject(vec![SPS0.into(), PPS0.into()]);
+        let other_sps0: &[u8] = &[0x67, 0x4D, 0x00, 0x1F, 0xF4];
+        d.feed(&hdr(1, 1000, true), other_sps0);
+        let mut h = hdr(1, 50_000, true);
+        h.ssrc = 0xDEAD;
+        d.feed(&h, IDR);
+        assert_eq!(d.next_au().unwrap().annexb, annexb(&[other_sps0]));
+        assert_eq!(d.next_au().unwrap().annexb, annexb(&[SPS0, PPS0, IDR]));
+    }
+
+    /// The old source filled the cache; the new source starts from the SDP's
+    /// sets with the whole budget again.
+    #[test]
+    fn an_ssrc_change_after_a_full_cache_restores_the_seed_inside_its_budget() {
+        const CAP: usize = 40;
+        // 31 bytes: with the seed's 5 + 4 the cache holds exactly 40.
+        let pps1_big: Vec<u8> = [PPS1, &[0xAA; 27]].concat();
+        let pps2: &[u8] = &[0x68, 0x6E, 0x38, 0x80]; // pic_parameter_set_id 2
+        let mut d = H264Depacketizer::new(H264DepayConfig {
+            initial_parameter_sets: vec![SPS0.into(), PPS0.into()],
+            max_au_bytes: CAP,
+            ..H264DepayConfig::default()
+        });
+        d.feed(&hdr(1, 1000, true), &pps1_big);
+        d.feed(&hdr(2, 4003, true), pps2); // no room left: not cached
+        assert_eq!(d.stats().parameter_set_updates, 1);
+
+        let mut new_source = |seq, ts, payload: &[u8]| {
+            let mut h = hdr(seq, ts, true);
+            h.ssrc = 0xDEAD;
+            d.feed(&h, payload);
+        };
+        new_source(1, 90_000, pps2); // room again
+        new_source(2, 93_003, IDR);
+        assert_eq!(d.stats().parameter_set_updates, 2);
+        let aus: Vec<_> = std::iter::from_fn(|| d.next_au()).collect();
+        assert_eq!(aus.last().unwrap().annexb, annexb(&[SPS0, PPS0, pps2, IDR]));
     }
 
     #[test]

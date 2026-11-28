@@ -91,6 +91,10 @@ pub(crate) struct Core<F: Format> {
     /// no start code): the seed, then every in-band set. Holds at most
     /// `max_au_bytes`.
     ps_cache: ParameterSetCache,
+    /// The sets of `initial_parameter_sets`, kept for the depacketizer's
+    /// life so that an SSRC change can return `ps_cache` to them. Holds at
+    /// most `max_au_bytes`.
+    ps_seed: ParameterSetCache,
     stats: DepayStats,
 
     // SSRC state (rule 1)
@@ -158,14 +162,15 @@ impl<F: Format> Core<F> {
                 ps_seed.insert(nalu);
             }
         }
-        // The seed vectors were copied into the cache and are never read
+        // The seed vectors were copied into `ps_seed` and are never read
         // again (nothing accesses `config.initial_parameter_sets` after
         // construction, and there is no config accessor). Drop them so the
-        // caller's copy is not retained beside the cache.
+        // caller's copy is not retained beside the seed.
         config.initial_parameter_sets = Vec::new();
         Self {
             config,
-            ps_cache: ps_seed,
+            ps_cache: ps_seed.clone(),
+            ps_seed,
             stats: DepayStats::default(),
             ssrc: None,
             last_seq: None,
@@ -199,6 +204,12 @@ impl<F: Format> Core<F> {
                 // Source restart: discard open AU without counting it.
                 self.reset_au();
                 self.gap_pending = false;
+                // Back to the SDP's parameter sets: the old source's in-band
+                // sets are not the new source's. They are released before the
+                // seed is copied, so the cache and the seed together never
+                // hold more than two budgets.
+                self.ps_cache = ParameterSetCache::new(F::CODEC, self.config.max_au_bytes);
+                self.ps_cache = self.ps_seed.clone();
                 // Reset seq/ts tracking.
                 self.last_seq = None;
                 self.ts_unwrap = Unwrap32::default();

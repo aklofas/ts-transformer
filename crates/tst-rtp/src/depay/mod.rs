@@ -82,9 +82,10 @@ pub struct DepayConfig {
     /// NAL unit with its header (H.264 SPS 7 / PPS 8; H.265 VPS 32 / SPS 33 /
     /// PPS 34), and several of a kind may be given: each is kept under its
     /// id (the last body given for an id wins; a set whose id cannot be read
-    /// is not kept). Seeded into the cache at construction and used by
-    /// [`ParameterSetInjection::BeforeIdr`]. Sets beyond
-    /// [`max_au_bytes`](Self::max_au_bytes) in total are not kept.
+    /// is not kept). Seeded into the cache at construction, used by
+    /// [`ParameterSetInjection::BeforeIdr`], and restored when the SSRC
+    /// changes. Sets beyond [`max_au_bytes`](Self::max_au_bytes) in total
+    /// are not kept.
     pub initial_parameter_sets: Vec<Vec<u8>>,
     /// Maximum combined byte count for a single AU's accumulation buffers
     /// (`au_buf` + the open FU-A buffer). When this limit is exceeded the
@@ -100,7 +101,9 @@ pub struct DepayConfig {
     /// any real H.264 AU; lower the value in memory-constrained environments.
     ///
     /// The same number bounds the parameter sets the depacketizer keeps: the
-    /// cached sets hold at most this many bytes together. Injected
+    /// cached sets hold at most this many bytes together, and so do the
+    /// sets kept from [`initial_parameter_sets`](Self::initial_parameter_sets),
+    /// so up to twice this value can be held in parameter sets. Injected
     /// sets count toward the access unit they are written into (four bytes of
     /// start code each on top): an IDR whose missing sets do not fit beside
     /// it is dropped as oversize.
