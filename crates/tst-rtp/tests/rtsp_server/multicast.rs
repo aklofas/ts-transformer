@@ -58,29 +58,63 @@ fn multicast_mount_describes_with_group_in_sdp() {
     server.stop().ok();
 }
 
-/// Multicast SETUP succeeds end-to-end against the real server: the
-/// client's SETUP URI carries the SDP control suffix (`/trackID=0`),
-/// which the server's `extract_mount_path` strips before the mount
-/// lookup (see `crates/tst-rtp/src/rtsp/server/handlers.rs`).
-///
-/// The multicast Transport response shape is unit-tested in
-/// `handlers.rs::setup_multicast_mount_returns_multicast_transport`;
-/// this integration test proves the full client↔server SETUP path.
+/// Our server answers a unicast SETUP of a multicast mount with the
+/// group's transport, end-to-end (the client's SETUP URI carries the SDP
+/// control suffix `/trackID=0`, which the server's `extract_mount_path`
+/// strips before the mount lookup; the reply's shape is unit-tested in
+/// `handlers.rs::setup_multicast_mount_returns_multicast_transport`). Our
+/// client asked for unicast: a session on its own unicast pair would get
+/// none of the group's media, so it refuses the reply with
+/// `UnsupportedTransport` and tears the session the reply made down, which
+/// the server answers. A relay shows both sides' bytes.
 #[test]
-fn multicast_setup_returns_multicast_transport() {
+fn a_unicast_setup_of_a_multicast_mount_is_refused_and_torn_down() {
+    use crate::fixtures::raw_rtsp::try_header;
+    use crate::fixtures::tcp_relay::TcpRelay;
+
     let server = RtspServer::bind("rtsp://127.0.0.1:0").unwrap();
     let mount = server
         .add_multicast_mount("/mc", make_muxer_cfg(), "rtp://239.0.0.1:5004")
         .unwrap();
     warm_mount(&mount);
     server.start().unwrap();
-    let port = server.local_addr().unwrap().port();
-    let url = format!("rtsp://127.0.0.1:{port}/mc");
+    let relay = TcpRelay::to(server.local_addr().unwrap());
+    let url = format!("rtsp://127.0.0.1:{}/mc", relay.port());
     let mut client = tst_rtp::RtspClient::connect(&url).unwrap();
     client.options().unwrap();
     let sdp = client.describe().unwrap();
-    let _session = client.setup_mp2t_auto(&sdp).unwrap();
-    // The session was created — that's the success signal for v1.
+    let r = client.setup_mp2t_auto(&sdp);
+    assert!(
+        matches!(r, Err(tst_rtp::RtspError::UnsupportedTransport)),
+        "{:?}",
+        r.as_ref().err()
+    );
+    let downstream = String::from_utf8_lossy(&relay.downstream()).into_owned();
+    let transport = try_header(&downstream, "transport").unwrap_or_default();
+    assert!(
+        transport.starts_with("RTP/AVP;multicast;destination=239.0.0.1;port=5004-5005;ttl="),
+        "{downstream}"
+    );
+    // The TEARDOWN the client wrote for the reply's session, and the
+    // server's 200 to its CSeq.
+    let session = crate::fixtures::raw_rtsp::session_id(&downstream);
+    let cseq = crate::fixtures::wait_for(scaled(Duration::from_secs(5)), || {
+        let upstream = String::from_utf8_lossy(&relay.upstream()).into_owned();
+        let teardown = &upstream[upstream.find("TEARDOWN ")?..];
+        let teardown = &teardown[..teardown.find("\r\n\r\n")? + 4];
+        assert_eq!(try_header(teardown, "session"), Some(session.as_str()));
+        try_header(teardown, "cseq").map(str::to_owned)
+    });
+    let status = crate::fixtures::wait_for(scaled(Duration::from_secs(5)), || {
+        let downstream = String::from_utf8_lossy(&relay.downstream()).into_owned();
+        downstream.match_indices("RTSP/1.0 ").find_map(|(at, _)| {
+            let head = &downstream[at..];
+            let head = &head[..head.find("\r\n\r\n")?];
+            (try_header(head, "cseq") == Some(cseq.as_str()))
+                .then(|| head.lines().next().unwrap_or_default().to_owned())
+        })
+    });
+    assert!(status.starts_with("RTSP/1.0 200"), "{status}");
     server.stop().ok();
 }
 
