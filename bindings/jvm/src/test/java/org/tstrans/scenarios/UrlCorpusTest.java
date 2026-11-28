@@ -355,6 +355,13 @@ public class UrlCorpusTest {
                 throw new AssertionError(label(row) + " via " + entry + ": threw "
                     + e.getClass().getSimpleName() + ", not " + ERROR_CLASS.get(family).getSimpleName(), e);
             }
+            // A row's `hides` words may be part of a password: no text of the error shows one.
+            String text = e.getMessage() + " " + e;
+            for (String word : ((String) row.getOrDefault("hides", "")).split("\\s+")) {
+                if (!word.isEmpty() && text.contains(word)) {
+                    throw new AssertionError(label(row) + " via " + entry + ": the error shows " + word + ": " + text);
+                }
+            }
             return ((Enum<?>) e.getClass().getMethod("kind").invoke(e)).name();
         }
         return null;
@@ -541,6 +548,11 @@ public class UrlCorpusTest {
             // A request URI carries no userinfo; one that leaked would show here.
             int sep = uri.indexOf("://");
             String rest = sep >= 0 ? uri.substring(sep + 3) : uri;
+            int mark = rest.indexOf('?');
+            if (mark >= 0) {
+                rec.put("query", rest.substring(mark + 1));
+                rest = rest.substring(0, mark);
+            }
             int end = rest.indexOf('/') >= 0 ? rest.indexOf('/') : rest.length();
             String authority = rest.substring(0, end);
             int colon = authority.lastIndexOf(':');

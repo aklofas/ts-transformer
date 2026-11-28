@@ -733,6 +733,13 @@ mod url_corpus_leg {
                     observed
                 ));
             }
+            if row.hides.is_some() {
+                let text = error_text(row);
+                let shown = row.shown_of_hidden(&text);
+                if !shown.is_empty() {
+                    mismatches.push(format!("{}\n    {text} shows {shown:?}", row.label()));
+                }
+            }
         }
         assert!(
             mismatches.is_empty(),
@@ -781,6 +788,21 @@ mod url_corpus_leg {
 
     fn refused(kind: BindingErrorKind) -> Record {
         Record::error(kind)
+    }
+
+    /// Every text a caller can get out of the refusal of a `hides` row: the
+    /// parser's error as `Display` and `Debug`, and what the bindings make
+    /// of it.
+    fn error_text(row: &Row) -> String {
+        match row.family() {
+            "rtsp" => {
+                let e = tst_rtp::RtspUrl::parse(&row.url)
+                    .expect_err("a row with `hides` is a refused URL");
+                let b = BindingError::from(tst_rtp::RtspError::Url(e.clone()));
+                format!("{e} | {e:?} | {} | {b:?}", b.detail)
+            }
+            other => panic!("{}: no error text for {other} rows", row.label()),
+        }
     }
 
     /// The row's outcome through its scheme's parser; for `stage = "open"`
@@ -957,6 +979,7 @@ mod url_corpus_leg {
         put_opt(&mut k, "recv_timeout", u.recv_timeout.map(ms));
         Record {
             path: Some(u.path.clone()),
+            query: u.resource_query().map(str::to_string),
             username: u.username.clone(),
             password_set: u.username.as_ref().map(|_| u.password.is_some()),
             ..record(scheme, &u.host, u.port, k)
@@ -1353,10 +1376,17 @@ mod url_corpus_leg {
                             .map(|(n, _)| n.trim()),
                     )
                     .collect();
-                let mut fields: Vec<String> =
-                    ["scheme", "host", "port", "path", "username", "password_set"]
-                        .map(String::from)
-                        .to_vec();
+                let mut fields: Vec<String> = [
+                    "scheme",
+                    "host",
+                    "port",
+                    "path",
+                    "query",
+                    "username",
+                    "password_set",
+                ]
+                .map(String::from)
+                .to_vec();
                 fields.extend(
                     tables[family.as_str()]
                         .iter()

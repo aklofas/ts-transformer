@@ -68,6 +68,9 @@ pub struct Row {
     pub open: Option<BTreeMap<String, String>>,
     /// Why `open` departs from the record; required with it.
     pub open_why: Option<String>,
+    /// Text of a refused URL that may be part of a password
+    /// (space-separated words): no leg's error may show any of it.
+    pub hides: Option<String>,
     pub url: String,
     pub expect: Record,
 }
@@ -83,6 +86,8 @@ pub struct Record {
     pub host: Option<String>,
     pub port: Option<Port>,
     pub path: Option<String>,
+    /// rtsp(s) only: the query the URL carries for the server, as written.
+    pub query: Option<String>,
     pub bind: Option<bool>,
     pub username: Option<String>,
     pub password_set: Option<bool>,
@@ -190,6 +195,7 @@ impl Row {
                     n => n,
                 }),
                 path: opt(&e.path),
+                query: opt(&e.query),
                 bind: e.bind,
                 username: opt(&e.username),
                 password_set: e.password_set,
@@ -403,6 +409,7 @@ pub fn field(rec: &Record, name: &str) -> Option<String> {
         "host" => rec.host.clone(),
         "port" => rec.port.map(|p| p.to_string()),
         "path" => rec.path.clone(),
+        "query" => rec.query.clone(),
         "bind" => rec.bind.map(|b| b.to_string()),
         "username" => rec.username.clone(),
         "password_set" => rec.password_set.map(|b| b.to_string()),
@@ -430,6 +437,17 @@ impl Corpus {
 }
 
 impl Row {
+    /// The words of [`Row::hides`] that `error_text` shows: none, for a leg
+    /// that keeps a password's tail out of its errors.
+    pub fn shown_of_hidden<'a>(&'a self, error_text: &str) -> Vec<&'a str> {
+        self.hides
+            .as_deref()
+            .unwrap_or_default()
+            .split_whitespace()
+            .filter(|word| error_text.contains(word))
+            .collect()
+    }
+
     /// What a wire leg must observe for `name`: the record's value, or
     /// nothing for a field the row lists in `wire_absent`.
     pub fn wire_expect(&self, name: &str) -> Option<String> {
@@ -459,6 +477,7 @@ mod tests {
             wire_absent: None,
             open: None,
             open_why: None,
+            hides: None,
             url: "udp://127.0.0.1:31301?pkt_size=1316".into(),
             expect: Record {
                 scheme: Some("udp".into()),

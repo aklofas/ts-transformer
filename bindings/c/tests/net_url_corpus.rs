@@ -505,6 +505,11 @@ fn rtsp_wire_record(plain: &[String], challenged: &[String]) -> Record {
         }
         // A request URI carries no userinfo; one that leaked would show here.
         let rest = uri.split_once("://").map_or(uri, |(_, r)| r);
+        let (rest, query) = match rest.split_once('?') {
+            Some((rest, query)) => (rest, Some(query)),
+            None => (rest, None),
+        };
+        rec.query = query.map(str::to_string);
         let end = rest.find('/').unwrap_or(rest.len());
         let authority = &rest[..end];
         let host = match authority.rfind(':') {
@@ -625,6 +630,13 @@ fn run_family(family: &str) {
         };
         if let Err(why) = verdict {
             mismatches.push(format!("{} via {entry}: {why}: {last_error}", row.label()));
+        }
+        let shown = row.shown_of_hidden(&last_error);
+        if !shown.is_empty() {
+            mismatches.push(format!(
+                "{} via {entry}: the last error shows {shown:?}: {last_error}",
+                row.label()
+            ));
         }
         if let Some(fields) = corpus.wire_fields("c", row)
             && !row.expect.is_error()

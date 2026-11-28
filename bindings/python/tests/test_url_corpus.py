@@ -235,6 +235,10 @@ def probe(entry: str, row: dict[str, Any]) -> str | None:
     try:
         run(row["url"])
     except ERROR_CLASS[family] as exc:
+        # A row's `hides` words may be part of a password: no text of the
+        # error shows one.
+        shown = [w for w in row.get("hides", "").split() if w in f"{exc} {exc!r} {exc.args}"]
+        assert not shown, f"{label(row)} via {entry}: the error shows {shown}: {exc!r}"
         return exc.kind.name
     return None
 
@@ -361,7 +365,9 @@ def rtsp_wire_record(plain: list[str], challenged: list[str]) -> dict[str, Any]:
         if len(parts) > 2 and parts[2].startswith("RTSP/"):
             keys["rtsp_version"] = parts[2].removeprefix("RTSP/")
         # A request URI carries no userinfo; one that leaked would show here.
-        rest = uri.split("://", 1)[-1]
+        rest, mark, query = uri.split("://", 1)[-1].partition("?")
+        if mark:
+            rec["query"] = query
         end = rest.find("/") if "/" in rest else len(rest)
         authority = rest[:end]
         colon = authority.rfind(":")

@@ -39,7 +39,7 @@
             "client": "tst_rtsp_client_builder_new",
             "probe": "build",
             "unobserved": "scheme: the peer speaks no TLS, so rtsps rows are refusal-only; port: the peer's port replaces the URL's; keys.tcp_keepalive: a socket option the peer cannot see; keys.recv_timeout: a read deadline the peer cannot see",
-            "wire": "host path username password_set keys.rtsp_version keys.transport",
+            "wire": "host path query username password_set keys.rtsp_version keys.transport",
             "wire_schemes": "rtsp"
           },
           "srt": {
@@ -82,7 +82,7 @@
             "client": "rtp.RtspClient.connect",
             "probe": "open-peer",
             "unobserved": "scheme: the peer speaks no TLS, so rtsps rows are refusal-only; port: the peer's port replaces the URL's; keys.tcp_keepalive: a socket option the peer cannot see; keys.recv_timeout: a read deadline the peer cannot see",
-            "wire": "host path username password_set keys.rtsp_version keys.transport",
+            "wire": "host path query username password_set keys.rtsp_version keys.transport",
             "wire_schemes": "rtsp"
           },
           "srt": {
@@ -125,7 +125,7 @@
             "client": "rtp.RtspClient.connect",
             "probe": "open-peer",
             "unobserved": "scheme: the peer speaks no TLS, so rtsps rows are refusal-only; port: the peer's port replaces the URL's; keys.tcp_keepalive: a socket option the peer cannot see; keys.recv_timeout: a read deadline the peer cannot see",
-            "wire": "host path username password_set keys.rtsp_version keys.transport",
+            "wire": "host path query username password_set keys.rtsp_version keys.transport",
             "wire_schemes": "rtsp"
           },
           "srt": {
@@ -1961,11 +1961,80 @@
         {
           "case": "invalid",
           "expect": {
-            "error_kind": "PROTOCOL"
+            "host": "127.0.0.1",
+            "keys": {
+              "rtsp_version": "1.0"
+            },
+            "path": "/live",
+            "port": 31501,
+            "query": "channel=1",
+            "scheme": "rtsp"
           },
           "role": "client",
           "scheme": "rtsp",
           "url": "rtsp://127.0.0.1:31501/live?channel=1"
+        },
+        {
+          "case": "invalid",
+          "expect": {
+            "host": "127.0.0.1",
+            "keys": {
+              "rtsp_version": "1.0",
+              "transport": "tcp"
+            },
+            "path": "/live",
+            "port": 31501,
+            "query": "channel=1&&name=a%20b",
+            "scheme": "rtsp"
+          },
+          "role": "client",
+          "scheme": "rtsp",
+          "url": "rtsp://127.0.0.1:31501/live?channel=1&transport=tcp&&name=a%20b#main"
+        },
+        {
+          "case": "invalid",
+          "expect": {
+            "host": "127.0.0.1",
+            "keys": {
+              "rtsp_version": "1.0"
+            },
+            "path": "/live",
+            "port": 31501,
+            "scheme": "rtsp"
+          },
+          "role": "client",
+          "scheme": "rtsp",
+          "url": "rtsp://127.0.0.1:31501/live#main"
+        },
+        {
+          "case": "invalid",
+          "expect": {
+            "error_kind": "PROTOCOL"
+          },
+          "hides": "q7z x9k",
+          "role": "client",
+          "scheme": "rtsp",
+          "url": "rtsp://127.0.0.1:31501/live?owner=q7z@x9k.test"
+        },
+        {
+          "case": "invalid",
+          "expect": {
+            "error_kind": "PROTOCOL"
+          },
+          "hides": "28765 s3cr3t",
+          "role": "client",
+          "scheme": "rtsp",
+          "url": "rtsp://admin:28765?s3cr3t@127.0.0.1:31501/live"
+        },
+        {
+          "case": "invalid",
+          "expect": {
+            "error_kind": "PROTOCOL"
+          },
+          "hides": "28765 s3cr3t",
+          "role": "client",
+          "scheme": "rtsp",
+          "url": "rtsp://admin:28765?transport=tcp#s3cr3t@127.0.0.1:31501/live"
         },
         {
           "case": "invalid",

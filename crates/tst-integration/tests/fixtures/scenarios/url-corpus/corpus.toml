@@ -9,6 +9,9 @@
 # A valid row's `expect` is what the scheme's parser produced:
 #   scheme, host, port      the parsed endpoint (host without IPv6 brackets)
 #   path                    rtsp(s) only: the resource path
+#   query                   rtsp(s) only: the query the URL carries for the
+#                           server (every part that is not one of the
+#                           client's keys), as written; unset when none
 #   bind                    udp / rist only, when the `@host` receive-bind form
 #                           (or any userinfo) is present
 #   username, password_set  rtsp(s) only, the one scheme that keeps userinfo
@@ -30,13 +33,18 @@
 # scheme's error domain. C compares `TST_E_*` codes: the expected kind's
 # `c_projection()`.
 #
+# `hides` on an invalid row lists text of the URL that may be part of a
+# password (space-separated words): every leg checks that the error it gets
+# shows none of it.
+#
 # `stage = "open"` marks a URL the parser accepts but the role's entry point
 # refuses (a send-only key on a receive URL, `?pt=` on an MP2T open); the Rust
 # leg proves the parse succeeds, then runs the role's opener.
 #
-# A key the scheme does not document is an error for srt, rtp, rtsp(s) and
-# whep(s); udp, tcp(s), hls(s) and rist ignore it, so those rows expect a
-# record without it.
+# A key the scheme does not document is an error for srt, rtp and whep(s);
+# udp, tcp(s), hls(s) and rist ignore it, so those rows expect a record
+# without it; rtsp(s) sends it to the server, so those rows expect it in the
+# record's `query`.
 #
 # ── Placeholders ──────────────────────────────────────────────────────────────
 #
@@ -192,7 +200,7 @@ whep = { server = "tst_webrtc::WhepUrl::parse", probe = "record" }
 [legs.c]
 srt = { caller = "tst_sender_open", listener = "tst_receiver_open_listener", probe = "open-peer" }
 rtp = { send = "tst_rtp_sender_open", recv = "tst_rtp_recv_open", h264 = "absent", probe = "open-refused" }
-rtsp = { client = "tst_rtsp_client_builder_new", probe = "build", wire_schemes = "rtsp", wire = "host path username password_set keys.rtsp_version keys.transport", unobserved = "scheme: the peer speaks no TLS, so rtsps rows are refusal-only; port: the peer's port replaces the URL's; keys.tcp_keepalive: a socket option the peer cannot see; keys.recv_timeout: a read deadline the peer cannot see" }
+rtsp = { client = "tst_rtsp_client_builder_new", probe = "build", wire_schemes = "rtsp", wire = "host path query username password_set keys.rtsp_version keys.transport", unobserved = "scheme: the peer speaks no TLS, so rtsps rows are refusal-only; port: the peer's port replaces the URL's; keys.tcp_keepalive: a socket option the peer cannot see; keys.recv_timeout: a read deadline the peer cannot see" }
 udp = { send = "tst_udp_sender_open", recv = "tst_udp_recv_open", probe = "open-refused" }
 tcp = { caller = "tst_tcp_sender_open", listener = "tst_tcp_listener_from_url", probe = "open-refused" }
 hls = { publisher = "tst_hls_publisher_builder_from_url", probe = "build" }
@@ -202,7 +210,7 @@ whep = { server = "absent", probe = "absent" }
 [legs.python]
 srt = { caller = "shells.Sender.open", listener = "shells.Receiver.open", probe = "open-peer" }
 rtp = { send = "shells.Sender.open", recv = "shells.Receiver.open", h264 = "rtp.H264Receiver.listen", probe = "open-refused" }
-rtsp = { client = "rtp.RtspClient.connect", probe = "open-peer", wire_schemes = "rtsp", wire = "host path username password_set keys.rtsp_version keys.transport", unobserved = "scheme: the peer speaks no TLS, so rtsps rows are refusal-only; port: the peer's port replaces the URL's; keys.tcp_keepalive: a socket option the peer cannot see; keys.recv_timeout: a read deadline the peer cannot see" }
+rtsp = { client = "rtp.RtspClient.connect", probe = "open-peer", wire_schemes = "rtsp", wire = "host path query username password_set keys.rtsp_version keys.transport", unobserved = "scheme: the peer speaks no TLS, so rtsps rows are refusal-only; port: the peer's port replaces the URL's; keys.tcp_keepalive: a socket option the peer cannot see; keys.recv_timeout: a read deadline the peer cannot see" }
 udp = { send = "shells.Sender.open", recv = "shells.Receiver.open", probe = "open-refused" }
 tcp = { caller = "shells.Sender.open", listener = "tcp.Listener.open", probe = "open-refused" }
 hls = { publisher = "hls.HlsPublisherBuilder.from_url", probe = "build" }
@@ -215,7 +223,7 @@ whep = { server = "webrtc.WhepServer.bind", probe = "open-refused" }
 [legs.jvm]
 srt = { caller = "shells.Sender.open", listener = "shells.Receiver.open", probe = "open-peer" }
 rtp = { send = "shells.Sender.open", recv = "shells.Receiver.open", h264 = "rtp.H264Receiver.listen", probe = "open-refused" }
-rtsp = { client = "rtp.RtspClient.connect", probe = "open-peer", wire_schemes = "rtsp", wire = "host path username password_set keys.rtsp_version keys.transport", unobserved = "scheme: the peer speaks no TLS, so rtsps rows are refusal-only; port: the peer's port replaces the URL's; keys.tcp_keepalive: a socket option the peer cannot see; keys.recv_timeout: a read deadline the peer cannot see" }
+rtsp = { client = "rtp.RtspClient.connect", probe = "open-peer", wire_schemes = "rtsp", wire = "host path query username password_set keys.rtsp_version keys.transport", unobserved = "scheme: the peer speaks no TLS, so rtsps rows are refusal-only; port: the peer's port replaces the URL's; keys.tcp_keepalive: a socket option the peer cannot see; keys.recv_timeout: a read deadline the peer cannot see" }
 udp = { send = "shells.Sender.open", recv = "shells.Receiver.open", probe = "open-refused" }
 tcp = { caller = "shells.Sender.open", listener = "tcp.Listener.open", probe = "open-refused" }
 hls = { publisher = "hls.HlsPublisherBuilder.build", probe = "open-refused" }
@@ -1136,9 +1144,10 @@ expect = { error_kind = "URL" }
 # ══ rtsp(s) ═══════════════════════════════════════════════════════════════════
 # Valid rtsp rows reach the recording peer; refused rows and rtsps rows open
 # against a closed loopback port (the rtsps default row assumes nothing serves
-# 322 on loopback). An undocumented key is refused today; once the client
-# passes such keys through to the resource URL, these rows gain passthrough
-# rows in their place.
+# 322 on loopback). An undocumented key is the server's: it is in the record's
+# `query` and in the request URI, without the client's own keys, and a
+# fragment is in neither. A raw `@` behind the `?` is refused: it cannot be
+# told from a password that holds a `?`.
 
 [[url]]
 scheme = "rtsp"
@@ -1261,6 +1270,48 @@ scheme = "rtsp"
 role = "client"
 case = "invalid"
 url = "rtsp://127.0.0.1:31501/live?channel=1"
+expect = { scheme = "rtsp", host = "127.0.0.1", port = 31501, path = "/live", query = "channel=1", keys = { rtsp_version = "1.0" } }
+
+[[url]]
+scheme = "rtsp"
+role = "client"
+case = "invalid"
+url = "rtsp://127.0.0.1:31501/live?channel=1&transport=tcp&&name=a%20b#main"
+expect = { scheme = "rtsp", host = "127.0.0.1", port = 31501, path = "/live", query = "channel=1&&name=a%20b", keys = { rtsp_version = "1.0", transport = "tcp" } }
+
+[[url]]
+scheme = "rtsp"
+role = "client"
+case = "invalid"
+url = "rtsp://127.0.0.1:31501/live#main"
+expect = { scheme = "rtsp", host = "127.0.0.1", port = 31501, path = "/live", keys = { rtsp_version = "1.0" } }
+
+[[url]]
+scheme = "rtsp"
+role = "client"
+case = "invalid"
+hides = "q7z x9k"
+url = "rtsp://127.0.0.1:31501/live?owner=q7z@x9k.test"
+expect = { error_kind = "PROTOCOL" }
+
+# A password with a raw `?` behind digits: without the refusal the client
+# would dial `admin` at port 28765 and send the rest as the server's query.
+[[url]]
+scheme = "rtsp"
+role = "client"
+case = "invalid"
+hides = "28765 s3cr3t"
+url = "rtsp://admin:28765?s3cr3t@127.0.0.1:31501/live"
+expect = { error_kind = "PROTOCOL" }
+
+# The same password with its tail in a fragment, where nothing of it would
+# be kept for the server.
+[[url]]
+scheme = "rtsp"
+role = "client"
+case = "invalid"
+hides = "28765 s3cr3t"
+url = "rtsp://admin:28765?transport=tcp#s3cr3t@127.0.0.1:31501/live"
 expect = { error_kind = "PROTOCOL" }
 
 [[url]]
