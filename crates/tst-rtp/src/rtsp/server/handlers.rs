@@ -297,7 +297,7 @@ pub(crate) fn handle_options(req: &RtspRequest, state: &Arc<ServerState>) -> Rts
 pub(crate) fn handle_describe(
     req: &RtspRequest,
     state: &Arc<ServerState>,
-    _session: &mut ServerSessionState,
+    session: &mut ServerSessionState,
 ) -> RtspResponse {
     // Extract mount path. URI may be a full rtsp://host/path or a
     // path-only "/path" form (some cameras send relative URIs).
@@ -315,19 +315,22 @@ pub(crate) fn handle_describe(
     };
     drop(mounts);
 
-    let kind_is_multicast = mount.is_multicast();
-    let multicast_addr = mount.multicast_group();
-
-    let local_addr = match *state.local_addr.lock().unwrap() {
+    // `o=` and a unicast `c=` name the address this client connected to
+    // (a server bound to `0.0.0.0` or `::` has no other to name), canonical:
+    // an IPv4 client of a dual-stack listener reads an IPv4 address, not
+    // the IPv4-mapped IPv6 one its connection has.
+    let local_addr = match session
+        .local_addr
+        .or_else(|| *state.local_addr.lock().unwrap())
+    {
         Some(addr) => addr,
         None => return error_response(req, 500, "Internal Server Error"),
     };
-    let connection_addr = if kind_is_multicast {
-        multicast_addr.unwrap_or(local_addr)
-    } else {
-        local_addr
-    };
-    let body = crate::sdp::Sdp::build_for_mount(&mount_path, connection_addr, kind_is_multicast);
+    let body = crate::sdp::Sdp::build_for_mount(
+        &mount_path,
+        local_addr.ip().to_canonical(),
+        mount.multicast_group().zip(mount.multicast_ttl()),
+    );
 
     let mut resp = ok_response(req);
     resp.headers

@@ -91,3 +91,5 @@ mod publish_rtsps_record;
 mod publish_second_publisher;
 #[path = "rtsp_server/publish/stats.rs"]
 mod publish_stats;
+#[path = "rtsp_server/describe_sdp.rs"]
+mod describe_sdp;

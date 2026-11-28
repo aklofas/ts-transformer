@@ -382,3 +382,27 @@ fn a_multicast_mount_added_again_has_one_sender() {
     assert_eq!(ssrcs.len(), 1, "senders on the group: {ssrcs:x?}");
     server.stop().ok();
 }
+
+/// An IPv4 multicast mount's DESCRIBE `c=` carries the mount's TTL after
+/// the group (RFC 8866 §5.7: an IP4 multicast connection address "MUST
+/// also have a time to live (TTL) value"), as written: the raw field holds
+/// `group/ttl`.
+#[test]
+fn a_multicast_mount_describes_its_group_with_its_ttl() {
+    let server = RtspServer::bind("rtsp://127.0.0.1:0").unwrap();
+    let mount = server
+        .add_multicast_mount("/mc", make_muxer_cfg(), "rtp://239.0.0.1:5004?ttl=4")
+        .unwrap();
+    warm_mount(&mount);
+    server.start().unwrap();
+    let port = server.local_addr().unwrap().port();
+    let mut client = tst_rtp::RtspClient::connect(&format!("rtsp://127.0.0.1:{port}/mc")).unwrap();
+    let sdp = client.describe().unwrap();
+    assert_eq!(
+        sdp.session_connection.as_deref(),
+        Some("239.0.0.1/4"),
+        "{sdp:?}"
+    );
+    assert_eq!(sdp.media[0].port, 5004, "{sdp:?}");
+    server.stop().ok();
+}

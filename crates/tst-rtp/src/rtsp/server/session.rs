@@ -429,6 +429,12 @@ pub struct ServerSessionState {
     /// Defaults to `0.0.0.0:0` for unit-test sessions that don't go
     /// through `serve_connection`.
     pub(crate) peer_addr: std::net::SocketAddr,
+    /// The accepted socket's local address: the server's address this
+    /// client connected to, which DESCRIBE names in its SDP (a listener
+    /// bound to a wildcard address has no address of its own to name).
+    /// Set by `serve_connection`; `None` for unit-test sessions that don't
+    /// go through it, and DESCRIBE then names the listener's address.
+    pub(crate) local_addr: Option<std::net::SocketAddr>,
     /// The connection's role. A publisher's `PublishSession` is ended
     /// exactly once however the connection goes away: TEARDOWN ends it
     /// explicitly, and any other exit runs the session's own `Drop`
@@ -460,6 +466,7 @@ impl ServerSessionState {
             retired_fanouts: Vec::new(),
             writer: None,
             peer_addr: std::net::SocketAddr::from(([0, 0, 0, 0], 0)),
+            local_addr: None,
             role: Role::Idle,
             role_changed: false,
             reader_slot: None,
@@ -641,12 +648,14 @@ pub(crate) async fn handle_tcp_connection(
     peer: SocketAddr,
     slot: SessionSlot,
 ) -> Result<(), RtspServerError> {
+    let local = tcp.local_addr().ok();
     let (read_half, write_half) = tcp.into_split();
     serve_connection(
         state,
         read_half,
         session_writer(write_half),
         peer,
+        local,
         slot,
         "session opened",
     )
@@ -663,12 +672,14 @@ pub(crate) async fn handle_tls_connection(
     peer: SocketAddr,
     slot: SessionSlot,
 ) -> Result<(), RtspServerError> {
+    let local = tls.get_ref().0.local_addr().ok();
     let (read_half, write_half) = tokio::io::split(tls);
     serve_connection(
         state,
         read_half,
         session_writer(write_half),
         peer,
+        local,
         slot,
         "TLS session opened",
     )
@@ -680,6 +691,7 @@ async fn serve_connection<R: AsyncRead + Unpin + Send>(
     read_half: R,
     writer: SessionWriter,
     peer: SocketAddr,
+    local: Option<SocketAddr>,
     _slot: SessionSlot,
     opened: &'static str,
 ) -> Result<(), RtspServerError> {
@@ -692,6 +704,8 @@ async fn serve_connection<R: AsyncRead + Unpin + Send>(
     session.writer = Some(writer.clone());
     // `handle_play`'s UDP branch sends RTP to the client's real address.
     session.peer_addr = peer;
+    // DESCRIBE names the address this client connected to.
+    session.local_addr = local;
     let res = serve_requests(
         state.clone(),
         peer,
@@ -2674,6 +2688,7 @@ mod session_tests {
             read_half,
             session_writer(write_half),
             "127.0.0.1:40000".parse().unwrap(),
+            None,
             slot,
             "test session opened",
         ));

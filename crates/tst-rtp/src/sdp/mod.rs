@@ -5,7 +5,7 @@
 
 use crate::error::RtspError;
 #[cfg(feature = "rtsp-server")]
-use std::net::SocketAddr;
+use std::net::{IpAddr, SocketAddr};
 
 pub(crate) mod pick;
 pub(crate) mod write;
@@ -117,31 +117,36 @@ impl Sdp {
     }
 
     /// Generate the SDP body for a mount, returned by the RTSP server's
-    /// DESCRIBE handler.
+    /// DESCRIBE handler, in RFC 8866 §5 order (`v, o, s, c, t`, then the
+    /// session attributes and the media).
     ///
-    /// - For unicast mounts: `connection_addr` is the server's local IP;
-    ///   the `c=` line carries it and the `m=` port is 0 (RFC 4566 §5.7
-    ///   placeholder — the actual port comes from SETUP's `Transport:
-    ///   server_port=...` response).
-    /// - For multicast mounts: `connection_addr` is the multicast group
-    ///   address + port; both `c=` and the `m=` port advertise it.
+    /// - `origin` is the server's address the client connected to: `o=`
+    ///   names it, and so does a unicast mount's `c=`, whose `m=` port is 0
+    ///   (the actual port comes from SETUP's `Transport: server_port=...`
+    ///   response).
+    /// - `multicast` is a multicast mount's group and TTL: `c=` names the
+    ///   group, with `/<ttl>` for IPv4 (RFC 8866 §5.7 requires it there and
+    ///   forbids it for IPv6), and the `m=` port is the group's port.
     ///
     /// `mount_path` is the registered mount path (e.g., `/live`).
     #[cfg(feature = "rtsp-server")]
     pub(crate) fn build_for_mount(
         mount_path: &str,
-        connection_addr: SocketAddr,
-        is_multicast: bool,
+        origin: IpAddr,
+        multicast: Option<(SocketAddr, u8)>,
     ) -> bytes::Bytes {
-        let ip_family = match connection_addr.ip() {
-            std::net::IpAddr::V4(_) => "IP4",
-            std::net::IpAddr::V6(_) => "IP6",
-        };
-        let host = connection_addr.ip().to_string();
-        let m_port = if is_multicast {
-            connection_addr.port()
-        } else {
-            0
+        fn family(ip: IpAddr) -> &'static str {
+            match ip {
+                IpAddr::V4(_) => "IP4",
+                IpAddr::V6(_) => "IP6",
+            }
+        }
+        let (c_family, c_address, m_port) = match multicast {
+            Some((group, ttl)) if group.is_ipv4() => {
+                ("IP4", format!("{}/{ttl}", group.ip()), group.port())
+            }
+            Some((group, _)) => ("IP6", group.ip().to_string(), group.port()),
+            None => (family(origin), origin.to_string(), 0),
         };
         // Strip leading slash from mount path for the session-name (s=) line.
         let session_name = mount_path.trim_start_matches('/');
@@ -150,17 +155,14 @@ impl Sdp {
         // clients resolve the aggregate control URL correctly.
         let body = format!(
             "v=0\r\n\
-             o=- 0 0 IN {family} {host}\r\n\
-             s=tst-rtp {name}\r\n\
+             o=- 0 0 IN {o_family} {origin}\r\n\
+             s=tst-rtp {session_name}\r\n\
+             c=IN {c_family} {c_address}\r\n\
              t=0 0\r\n\
-             c=IN {family} {host}\r\n\
              a=control:*\r\n\
-             m=video {port} RTP/AVP 33\r\n\
+             m=video {m_port} RTP/AVP 33\r\n\
              a=control:trackID=0\r\n",
-            family = ip_family,
-            host = host,
-            name = session_name,
-            port = m_port,
+            o_family = family(origin),
         );
         bytes::Bytes::from(body)
     }
@@ -232,10 +234,55 @@ a=control:trackID=1\r\n";
 mod phase3_build_for_mount_tests {
     use super::*;
 
+    fn ip(s: &str) -> IpAddr {
+        s.parse().unwrap()
+    }
+
+    fn group(s: &str, ttl: u8) -> Option<(SocketAddr, u8)> {
+        Some((s.parse().unwrap(), ttl))
+    }
+
+    /// RFC 8866 §5: `v, o, s, (i, u, e, p,) c, (b,) t`, then the
+    /// attributes and the media; §5.7: an IPv4 multicast `c=` carries the
+    /// TTL after a slash; §5.2: `o=` names the machine the session comes
+    /// from (the server's address the client connected to, never the
+    /// group).
+    #[test]
+    fn the_ipv4_multicast_sdp_is_byte_exact() {
+        let body = Sdp::build_for_mount("/mc", ip("192.0.2.1"), group("239.0.0.1:5004", 4));
+        assert_eq!(
+            std::str::from_utf8(&body).unwrap(),
+            "v=0\r\no=- 0 0 IN IP4 192.0.2.1\r\ns=tst-rtp mc\r\nc=IN IP4 239.0.0.1/4\r\nt=0 0\r\n\
+             a=control:*\r\nm=video 5004 RTP/AVP 33\r\na=control:trackID=0\r\n"
+        );
+    }
+
+    /// The unicast body: `o=` and `c=` both name the connection's address,
+    /// the `m=` port is 0 (the port comes from SETUP's reply).
+    #[test]
+    fn the_unicast_sdp_is_byte_exact() {
+        let body = Sdp::build_for_mount("/live", ip("192.0.2.1"), None);
+        assert_eq!(
+            std::str::from_utf8(&body).unwrap(),
+            "v=0\r\no=- 0 0 IN IP4 192.0.2.1\r\ns=tst-rtp live\r\nc=IN IP4 192.0.2.1\r\nt=0 0\r\n\
+             a=control:*\r\nm=video 0 RTP/AVP 33\r\na=control:trackID=0\r\n"
+        );
+    }
+
+    /// RFC 8866 §5.7: the TTL "MUST NOT be present for \"IP6\" multicast".
+    #[test]
+    fn an_ipv6_multicast_sdp_carries_no_ttl() {
+        let body = Sdp::build_for_mount("/v6", ip("2001:db8::1"), group("[ff15::1]:5004", 4));
+        assert_eq!(
+            std::str::from_utf8(&body).unwrap(),
+            "v=0\r\no=- 0 0 IN IP6 2001:db8::1\r\ns=tst-rtp v6\r\nc=IN IP6 ff15::1\r\nt=0 0\r\n\
+             a=control:*\r\nm=video 5004 RTP/AVP 33\r\na=control:trackID=0\r\n"
+        );
+    }
+
     #[test]
     fn unicast_sdp_round_trips_through_parse() {
-        let addr: SocketAddr = "192.0.2.1:8554".parse().unwrap();
-        let body = Sdp::build_for_mount("/live", addr, false);
+        let body = Sdp::build_for_mount("/live", ip("192.0.2.1"), None);
         let parsed = Sdp::parse(&body).unwrap();
         assert_eq!(parsed.media.len(), 1);
         assert_eq!(parsed.media[0].payload_types, vec![33]);
@@ -246,20 +293,18 @@ mod phase3_build_for_mount_tests {
 
     #[test]
     fn multicast_sdp_advertises_group() {
-        let addr: SocketAddr = "239.0.0.1:5004".parse().unwrap();
-        let body = Sdp::build_for_mount("/mc", addr, true);
+        let body = Sdp::build_for_mount("/mc", ip("192.0.2.1"), group("239.0.0.1:5004", 8));
         let parsed = Sdp::parse(&body).unwrap();
         assert_eq!(parsed.media.len(), 1);
         // Multicast: m= port carries the group port.
         assert_eq!(parsed.media[0].port, 5004);
-        // Session-level c= should be the multicast group.
-        assert_eq!(parsed.session_connection.as_deref(), Some("239.0.0.1"));
+        // Session-level c= is the multicast group with its TTL, as written.
+        assert_eq!(parsed.session_connection.as_deref(), Some("239.0.0.1/8"));
     }
 
     #[test]
     fn sdp_session_name_strips_leading_slash() {
-        let addr: SocketAddr = "127.0.0.1:8554".parse().unwrap();
-        let body = Sdp::build_for_mount("/live", addr, false);
+        let body = Sdp::build_for_mount("/live", ip("127.0.0.1"), None);
         let text = std::str::from_utf8(&body).unwrap();
         assert!(text.contains("s=tst-rtp live\r\n"));
         assert!(!text.contains("s=tst-rtp /live\r\n"));
@@ -267,16 +312,14 @@ mod phase3_build_for_mount_tests {
 
     #[test]
     fn sdp_session_name_handles_no_leading_slash() {
-        let addr: SocketAddr = "127.0.0.1:8554".parse().unwrap();
-        let body = Sdp::build_for_mount("live", addr, false);
+        let body = Sdp::build_for_mount("live", ip("127.0.0.1"), None);
         let text = std::str::from_utf8(&body).unwrap();
         assert!(text.contains("s=tst-rtp live\r\n"));
     }
 
     #[test]
     fn sdp_ipv6_unicast() {
-        let addr: SocketAddr = "[::1]:8554".parse().unwrap();
-        let body = Sdp::build_for_mount("/live", addr, false);
+        let body = Sdp::build_for_mount("/live", ip("::1"), None);
         let text = std::str::from_utf8(&body).unwrap();
         assert!(text.contains("IN IP6"));
         assert!(text.contains("::1"));
@@ -284,8 +327,7 @@ mod phase3_build_for_mount_tests {
 
     #[test]
     fn sdp_multicast_ipv6() {
-        let addr: SocketAddr = "[ff02::1]:5004".parse().unwrap();
-        let body = Sdp::build_for_mount("/v6", addr, true);
+        let body = Sdp::build_for_mount("/v6", ip("::1"), group("[ff02::1]:5004", 8));
         let text = std::str::from_utf8(&body).unwrap();
         assert!(text.contains("IN IP6"));
         assert!(text.contains("ff02::1"));
@@ -294,12 +336,11 @@ mod phase3_build_for_mount_tests {
 
     #[test]
     fn sdp_terminates_lines_with_crlf() {
-        let addr: SocketAddr = "127.0.0.1:8554".parse().unwrap();
-        let body = Sdp::build_for_mount("/live", addr, false);
+        let body = Sdp::build_for_mount("/live", ip("127.0.0.1"), None);
         let text = std::str::from_utf8(&body).unwrap();
         // Each declarative line ends with CRLF per RFC 4566 §5.
         let crlf_count = text.matches("\r\n").count();
-        // v= o= s= t= c= a=control:* m= a=control:trackID=0 → 8 CRLFs.
+        // v= o= s= c= t= a=control:* m= a=control:trackID=0 → 8 CRLFs.
         assert_eq!(crlf_count, 8);
     }
 
@@ -309,8 +350,7 @@ mod phase3_build_for_mount_tests {
     /// is non-standard and breaks many third-party RTSP players.
     #[test]
     fn build_for_mount_emits_m_video() {
-        let addr: SocketAddr = "127.0.0.1:8554".parse().unwrap();
-        let body = Sdp::build_for_mount("/live", addr, false);
+        let body = Sdp::build_for_mount("/live", ip("127.0.0.1"), None);
         let text = std::str::from_utf8(&body).unwrap();
         assert!(
             text.contains("m=video 0 RTP/AVP 33\r\n"),
@@ -322,8 +362,7 @@ mod phase3_build_for_mount_tests {
     /// clients (VLC, ffplay) can resolve the aggregate control URL correctly.
     #[test]
     fn build_for_mount_has_session_level_control() {
-        let addr: SocketAddr = "127.0.0.1:8554".parse().unwrap();
-        let body = Sdp::build_for_mount("/live", addr, false);
+        let body = Sdp::build_for_mount("/live", ip("127.0.0.1"), None);
         let text = std::str::from_utf8(&body).unwrap();
         // Must appear BEFORE the first m= line (i.e. at session level).
         let control_star_pos = text.find("a=control:*\r\n").expect("a=control:* missing");
