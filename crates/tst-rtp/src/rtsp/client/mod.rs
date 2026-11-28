@@ -108,11 +108,11 @@ pub struct RtspClient {
     /// Frames the peer sent on the RTP channel of a track this side sends
     /// on, counted by the client's thread.
     pub(crate) frames_dropped_inbound: Arc<AtomicU64>,
-    /// How many PLAYs this client sent and how many the server accepted,
-    /// each raising it by one. Cloned into [`session::RtspSession`] and from
-    /// there into the MPEG-TS receiver, whose one-SSRC latch takes a new
-    /// SSRC at once after each raise: a server may start a new source at
-    /// every PLAY.
+    /// How many PLAYs this client sent, raised before each is written.
+    /// Cloned into [`session::RtspSession`] and from there into the MPEG-TS
+    /// receiver, whose one-SSRC latch arms one switch at each raise: a
+    /// server may start a new source at every PLAY, and its first packet
+    /// is then taken at once.
     pub(crate) play_generation: Arc<AtomicU64>,
     /// The tracks of an accepted ANNOUNCE, until RECORD hands them to the
     /// [`push::RtspPush`].

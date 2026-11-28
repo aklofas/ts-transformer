@@ -22,15 +22,21 @@ use tst_rtp::{RtpRecvTransport, RtpStatsHandle, RtspClient};
 
 /// Read `t` on a thread until `stop` is set; send the instant of every
 /// bundle it hands out, with the bundle's fifth byte (the scripted peer
-/// writes its SSRC's low byte there).
+/// writes its SSRC's low byte there). While `reading` is clear the thread
+/// calls no receive (an application that stopped consuming).
 fn arrivals(
     mut t: RtpRecvTransport,
     stop: Arc<AtomicBool>,
+    reading: Arc<AtomicBool>,
 ) -> (mpsc::Receiver<(Instant, u8)>, JoinHandle<()>) {
     let (tx, rx) = mpsc::channel();
     let reader = std::thread::spawn(move || {
         let mut buf = vec![0u8; 65_536];
         while !stop.load(Ordering::Relaxed) {
+            if !reading.load(Ordering::Relaxed) {
+                std::thread::sleep(Duration::from_millis(2));
+                continue;
+            }
             if let Ok(Some(_)) = t.recv_timeout(&mut buf, Duration::from_millis(50)) {
                 let _ = tx.send((Instant::now(), buf[4]));
             }
@@ -111,7 +117,7 @@ fn pause_and_play_against_our_server(transport: &str) {
     let t = session.into_recv_transport();
     let stats = t.stats_handle();
     client.play().unwrap();
-    let (rx, reader) = arrivals(t, stop.clone());
+    let (rx, reader) = arrivals(t, stop.clone(), Arc::new(AtomicBool::new(true)));
     let delay = resume_delay(&mut client, &rx);
     stop.store(true, Ordering::Relaxed);
     reader.join().unwrap();
@@ -281,7 +287,7 @@ fn pause_and_play_against_a_server_that_changes_ssrc_at_play(udp: bool) {
     let stats = t.stats_handle();
     client.play().unwrap();
     let stop = Arc::new(AtomicBool::new(false));
-    let (rx, reader) = arrivals(t, stop.clone());
+    let (rx, reader) = arrivals(t, stop.clone(), Arc::new(AtomicBool::new(true)));
     let delay = resume_delay(&mut client, &rx);
     stop.store(true, Ordering::Relaxed);
     reader.join().unwrap();
@@ -319,7 +325,7 @@ fn a_second_play_while_playing_takes_the_new_source_at_once() {
     let t = session.into_recv_transport();
     client.play().unwrap();
     let stop = Arc::new(AtomicBool::new(false));
-    let (rx, reader) = arrivals(t, stop.clone());
+    let (rx, reader) = arrivals(t, stop.clone(), Arc::new(AtomicBool::new(true)));
     let (_, first_tag) = rx
         .recv_timeout(scaled(Duration::from_secs(5)))
         .expect("media after the first PLAY");
@@ -344,6 +350,93 @@ fn a_second_play_while_playing_takes_the_new_source_at_once() {
     );
     drop(client);
     peer.join().unwrap();
+}
+
+/// How the resume after a backlog is asked for.
+#[derive(Clone, Copy)]
+enum Resume {
+    /// PAUSE, 1 s, PLAY.
+    PauseThenPlay,
+    /// A second PLAY while the stream plays.
+    SecondPlay,
+}
+
+/// The application stops reading for 300 ms while the old source sends (its
+/// packets queue up), then the stream is resumed as `resume` says, then the
+/// application reads again. Against a server that starts a new source at
+/// every PLAY, the queued old-source packets are handed out first and the
+/// new source is taken at its first packet: it arrives within 200 ms of the
+/// resume, and nothing is refused.
+fn a_backlog_then(resume: Resume, udp: bool) {
+    let (port, peer) = spawn_ssrc_per_play_peer(udp);
+    let transport = if udp { "udp" } else { "tcp" };
+    let url = format!("rtsp://127.0.0.1:{port}/test?transport={transport}");
+    let mut client = RtspClient::connect(&url).unwrap();
+    let sdp = client.describe().unwrap();
+    let session = client.setup_mp2t_auto(&sdp).unwrap();
+    let t = session.into_recv_transport();
+    let stats = t.stats_handle();
+    client.play().unwrap();
+    let stop = Arc::new(AtomicBool::new(false));
+    let reading = Arc::new(AtomicBool::new(true));
+    let (rx, reader) = arrivals(t, stop.clone(), reading.clone());
+    let (_, first_tag) = rx
+        .recv_timeout(scaled(Duration::from_secs(5)))
+        .expect("media after the first PLAY");
+    let new_tag = first_tag.wrapping_add(1);
+    // The stall and the pause are the conditions under test.
+    reading.store(false, Ordering::Relaxed);
+    std::thread::sleep(Duration::from_millis(300));
+    if let Resume::PauseThenPlay = resume {
+        client.pause().unwrap();
+        std::thread::sleep(Duration::from_secs(1));
+    }
+    let resumed = Instant::now();
+    client.play().unwrap();
+    reading.store(true, Ordering::Relaxed);
+    let deadline = resumed + scaled(Duration::from_secs(5));
+    let delay = loop {
+        let left = deadline
+            .checked_duration_since(Instant::now())
+            .expect("the new source never arrived");
+        let (at, tag) = rx.recv_timeout(left).expect("the new source never arrived");
+        if tag == new_tag {
+            break at - resumed;
+        }
+    };
+    stop.store(true, Ordering::Relaxed);
+    reader.join().unwrap();
+    assert!(
+        delay < scaled(Duration::from_millis(200)),
+        "the new source arrived {delay:?} after the resume"
+    );
+    assert_eq!(stats.stats().ssrc_rejected, 0, "nothing may be refused");
+    drop(client);
+    peer.join().unwrap();
+}
+
+/// A backlog of the old source, then PAUSE and PLAY, interleaved.
+#[test]
+fn a_backlog_then_pause_and_play_takes_the_new_source_interleaved() {
+    a_backlog_then(Resume::PauseThenPlay, false);
+}
+
+/// The same over UDP.
+#[test]
+fn a_backlog_then_pause_and_play_takes_the_new_source_over_udp() {
+    a_backlog_then(Resume::PauseThenPlay, true);
+}
+
+/// A backlog of the old source, then a second PLAY, interleaved.
+#[test]
+fn a_backlog_then_a_second_play_takes_the_new_source_interleaved() {
+    a_backlog_then(Resume::SecondPlay, false);
+}
+
+/// The same over UDP.
+#[test]
+fn a_backlog_then_a_second_play_takes_the_new_source_over_udp() {
+    a_backlog_then(Resume::SecondPlay, true);
 }
 
 /// One thing a raw interleaved reader reads: a `$` frame or a reply head.
@@ -379,40 +472,66 @@ fn next_item(tcp: &mut TcpStream, buf: &mut Vec<u8>) -> Item {
     }
 }
 
-/// Send `request`; read items until its reply, dropping the frames before it.
+/// The header fields of one RTP packet a raw reader read.
 #[cfg(feature = "rtsp-server")]
-fn exchange(tcp: &mut TcpStream, buf: &mut Vec<u8>, request: &str) -> String {
+#[derive(Clone, Copy, Debug)]
+struct RtpHead {
+    seq: u16,
+    ts: u32,
+    ssrc: u32,
+}
+
+#[cfg(feature = "rtsp-server")]
+fn rtp_head(rtp: &[u8]) -> RtpHead {
+    RtpHead {
+        seq: u16::from_be_bytes([rtp[2], rtp[3]]),
+        ts: u32::from_be_bytes([rtp[4], rtp[5], rtp[6], rtp[7]]),
+        ssrc: u32::from_be_bytes([rtp[8], rtp[9], rtp[10], rtp[11]]),
+    }
+}
+
+/// Send `request`; read items until its reply. Returns the reply and the
+/// last RTP packet on `channel` read before it.
+#[cfg(feature = "rtsp-server")]
+fn exchange(
+    tcp: &mut TcpStream,
+    buf: &mut Vec<u8>,
+    channel: u8,
+    request: &str,
+) -> (String, Option<RtpHead>) {
     tcp.write_all(request.as_bytes()).unwrap();
+    let mut last = None;
     loop {
-        if let Item::Reply(r) = next_item(tcp, buf) {
-            assert!(r.starts_with("RTSP/1.0 200"), "{r}");
-            return r;
+        match next_item(tcp, buf) {
+            Item::Reply(r) => {
+                assert!(r.starts_with("RTSP/1.0 200"), "{r}");
+                return (r, last);
+            }
+            Item::Frame(ch, rtp) if ch == channel => last = Some(rtp_head(&rtp)),
+            Item::Frame(..) => {}
         }
     }
 }
 
-/// The SSRC of the next RTP packet on `channel`.
+/// The next RTP packet on `channel`.
 #[cfg(feature = "rtsp-server")]
-fn next_ssrc(tcp: &mut TcpStream, buf: &mut Vec<u8>, channel: u8) -> u32 {
+fn next_rtp(tcp: &mut TcpStream, buf: &mut Vec<u8>, channel: u8) -> RtpHead {
     loop {
         if let Item::Frame(ch, rtp) = next_item(tcp, buf)
             && ch == channel
         {
-            return u32::from_be_bytes([rtp[8], rtp[9], rtp[10], rtp[11]]);
+            return rtp_head(&rtp);
         }
     }
 }
 
-/// Our server keeps a reader session's SSRC across PAUSE and PLAY: a raw
-/// interleaved reader reads the SSRC of the RTP after the first PLAY and
-/// after the second, and they are equal.
+/// A raw TCP-interleaved reader of `/live` on our server, set up and not
+/// yet playing: its connection, the RTP channel granted, and a function
+/// that writes a request of that session.
 #[cfg(feature = "rtsp-server")]
-#[test]
-fn our_server_keeps_a_readers_ssrc_across_pause_and_play() {
+fn raw_reader(port: u16) -> (TcpStream, u8, impl Fn(&str, u32) -> String) {
     use crate::fixtures::raw_rtsp::{request, session_id, try_header};
 
-    let stop = Arc::new(AtomicBool::new(false));
-    let (server, port, pusher) = fed_server(stop.clone());
     let mut tcp = TcpStream::connect(("127.0.0.1", port)).unwrap();
     tcp.set_read_timeout(Some(scaled(Duration::from_secs(5))))
         .unwrap();
@@ -433,22 +552,102 @@ fn our_server_keeps_a_readers_ssrc_across_pause_and_play() {
         .and_then(|ch| ch.parse().ok())
         .unwrap_or_else(|| panic!("no interleaved pair granted: {r}"));
     let sid = session_id(&r);
-    let in_session = |method: &str, cseq: u32| {
+    let in_session = move |method: &str, cseq: u32| {
         format!(
             "{method} rtsp://127.0.0.1:{port}/live RTSP/1.0\r\nCSeq: {cseq}\r\nSession: {sid}\r\n\r\n"
         )
     };
+    (tcp, channel, in_session)
+}
+
+/// Our server keeps a reader session's SSRC across PAUSE and PLAY: a raw
+/// interleaved reader reads the SSRC of the RTP after the first PLAY and
+/// after the second, and they are equal.
+#[cfg(feature = "rtsp-server")]
+#[test]
+fn our_server_keeps_a_readers_ssrc_across_pause_and_play() {
+    let stop = Arc::new(AtomicBool::new(false));
+    let (server, port, pusher) = fed_server(stop.clone());
+    let (mut tcp, channel, in_session) = raw_reader(port);
     let mut buf = Vec::new();
-    exchange(&mut tcp, &mut buf, &in_session("PLAY", 2));
-    let first = next_ssrc(&mut tcp, &mut buf, channel);
-    exchange(&mut tcp, &mut buf, &in_session("PAUSE", 3));
-    exchange(&mut tcp, &mut buf, &in_session("PLAY", 4));
-    let second = next_ssrc(&mut tcp, &mut buf, channel);
+    exchange(&mut tcp, &mut buf, channel, &in_session("PLAY", 2));
+    let first = next_rtp(&mut tcp, &mut buf, channel).ssrc;
+    exchange(&mut tcp, &mut buf, channel, &in_session("PAUSE", 3));
+    exchange(&mut tcp, &mut buf, channel, &in_session("PLAY", 4));
+    let second = next_rtp(&mut tcp, &mut buf, channel).ssrc;
     stop.store(true, Ordering::Relaxed);
     pusher.join().unwrap();
     assert_eq!(
         second, first,
         "the SSRC after the second PLAY must be the first PLAY's"
+    );
+    drop(tcp);
+    server.stop().ok();
+}
+
+/// The value of `key` in an RTP-Info header (`url=…;seq=…;rtptime=…`).
+#[cfg(feature = "rtsp-server")]
+fn rtp_info_value<T: std::str::FromStr>(reply: &str, key: &str) -> T {
+    use crate::fixtures::raw_rtsp::try_header;
+    let info = try_header(reply, "RTP-Info").unwrap_or_else(|| panic!("no RTP-Info in {reply}"));
+    info.split(';')
+        .find_map(|p| p.trim().strip_prefix(key)?.strip_prefix('='))
+        .and_then(|v| v.parse().ok())
+        .unwrap_or_else(|| panic!("no {key} in RTP-Info {info:?}"))
+}
+
+/// Our server continues a reader session's source through a pause (RFC 7826
+/// Appendix C: at a resume the RTP time represents the time delivery was
+/// halted, and the sequence number is the next one): after a 1 s PAUSE the
+/// first packet's RTP time is later than the last one's by about the pause,
+/// its sequence number is the next, and the PLAY's RTP-Info names both.
+#[cfg(feature = "rtsp-server")]
+#[test]
+fn our_server_continues_a_readers_rtp_time_and_sequence_after_a_pause() {
+    let stop = Arc::new(AtomicBool::new(false));
+    let (server, port, pusher) = fed_server(stop.clone());
+    let (mut tcp, channel, in_session) = raw_reader(port);
+    let mut buf = Vec::new();
+    exchange(&mut tcp, &mut buf, channel, &in_session("PLAY", 2));
+    let mut last = next_rtp(&mut tcp, &mut buf, channel);
+    for _ in 0..3 {
+        last = next_rtp(&mut tcp, &mut buf, channel);
+    }
+    if let (_, Some(seen)) = exchange(&mut tcp, &mut buf, channel, &in_session("PAUSE", 3)) {
+        last = seen;
+    }
+    // The pause is the condition under test.
+    std::thread::sleep(Duration::from_secs(1));
+    let (reply, seen) = exchange(&mut tcp, &mut buf, channel, &in_session("PLAY", 4));
+    if let Some(seen) = seen {
+        last = seen;
+    }
+    let first = next_rtp(&mut tcp, &mut buf, channel);
+    stop.store(true, Ordering::Relaxed);
+    pusher.join().unwrap();
+    assert_eq!(first.ssrc, last.ssrc);
+    assert_eq!(
+        first.seq,
+        last.seq.wrapping_add(1),
+        "the sequence number after the resume must be the next one"
+    );
+    let gap_ms = u64::from(first.ts.wrapping_sub(last.ts)) / 90;
+    let slack_ms = u64::try_from(scaled(Duration::from_secs(2)).as_millis()).unwrap();
+    assert!(
+        (1000..1000 + slack_ms).contains(&gap_ms),
+        "RTP time after the resume must be later by about the pause, got {gap_ms} ms \
+         ({} after {})",
+        first.ts,
+        last.ts
+    );
+    assert_eq!(rtp_info_value::<u16>(&reply, "seq"), first.seq);
+    let info_rtptime: u32 = rtp_info_value(&reply, "rtptime");
+    let lead_ms = u64::from(first.ts.wrapping_sub(info_rtptime)) / 90;
+    assert!(
+        lead_ms < 100,
+        "RTP-Info's rtptime {info_rtptime} must name the first packet's time {} \
+         (it led by {lead_ms} ms)",
+        first.ts
     );
     drop(tcp);
     server.stop().ok();
