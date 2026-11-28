@@ -1202,6 +1202,107 @@ pub fn tst_core::codec::nal_framing::annexb_to_length_prefixed_into(&[u8], u8, &
 pub fn tst_core::codec::nal_framing::annexb_to_length_prefixed_len(&[u8], u8) -> core::result::Result<usize, tst_core::codec::CodecParseError>
 pub fn tst_core::codec::nal_framing::extract_parameter_sets(&[u8], tst_core::codec::VideoCodec) -> tst_core::codec::nal_framing::ParameterSets
 pub fn tst_core::codec::nal_framing::length_prefixed_to_annexb(&[u8], u8) -> core::result::Result<alloc::vec::Vec<u8>, tst_core::codec::CodecParseError>
+pub mod tst_core::codec::parameter_set_cache
+#[non_exhaustive] pub enum tst_core::codec::parameter_set_cache::CacheInsert
+pub tst_core::codec::parameter_set_cache::CacheInsert::Added
+pub tst_core::codec::parameter_set_cache::CacheInsert::NotParameterSet
+pub tst_core::codec::parameter_set_cache::CacheInsert::OverBudget
+pub tst_core::codec::parameter_set_cache::CacheInsert::Replaced
+pub tst_core::codec::parameter_set_cache::CacheInsert::Unchanged
+pub tst_core::codec::parameter_set_cache::CacheInsert::Unparseable
+impl core::clone::Clone for tst_core::codec::parameter_set_cache::CacheInsert
+pub fn tst_core::codec::parameter_set_cache::CacheInsert::clone(&self) -> tst_core::codec::parameter_set_cache::CacheInsert
+impl core::cmp::Eq for tst_core::codec::parameter_set_cache::CacheInsert
+impl core::cmp::PartialEq for tst_core::codec::parameter_set_cache::CacheInsert
+pub fn tst_core::codec::parameter_set_cache::CacheInsert::eq(&self, &tst_core::codec::parameter_set_cache::CacheInsert) -> bool
+impl core::fmt::Debug for tst_core::codec::parameter_set_cache::CacheInsert
+pub fn tst_core::codec::parameter_set_cache::CacheInsert::fmt(&self, &mut core::fmt::Formatter<'_>) -> core::fmt::Result
+impl core::marker::Copy for tst_core::codec::parameter_set_cache::CacheInsert
+impl core::marker::StructuralPartialEq for tst_core::codec::parameter_set_cache::CacheInsert
+impl core::marker::Freeze for tst_core::codec::parameter_set_cache::CacheInsert
+impl core::marker::Send for tst_core::codec::parameter_set_cache::CacheInsert
+impl core::marker::Sync for tst_core::codec::parameter_set_cache::CacheInsert
+impl core::marker::Unpin for tst_core::codec::parameter_set_cache::CacheInsert
+impl core::marker::UnsafeUnpin for tst_core::codec::parameter_set_cache::CacheInsert
+impl core::panic::unwind_safe::RefUnwindSafe for tst_core::codec::parameter_set_cache::CacheInsert
+impl core::panic::unwind_safe::UnwindSafe for tst_core::codec::parameter_set_cache::CacheInsert
+#[non_exhaustive] pub enum tst_core::codec::parameter_set_cache::ParameterSetKind
+pub tst_core::codec::parameter_set_cache::ParameterSetKind::Pps
+pub tst_core::codec::parameter_set_cache::ParameterSetKind::Sps
+pub tst_core::codec::parameter_set_cache::ParameterSetKind::Vps
+impl core::clone::Clone for tst_core::codec::parameter_set_cache::ParameterSetKind
+pub fn tst_core::codec::parameter_set_cache::ParameterSetKind::clone(&self) -> tst_core::codec::parameter_set_cache::ParameterSetKind
+impl core::cmp::Eq for tst_core::codec::parameter_set_cache::ParameterSetKind
+impl core::cmp::Ord for tst_core::codec::parameter_set_cache::ParameterSetKind
+pub fn tst_core::codec::parameter_set_cache::ParameterSetKind::cmp(&self, &tst_core::codec::parameter_set_cache::ParameterSetKind) -> core::cmp::Ordering
+impl core::cmp::PartialEq for tst_core::codec::parameter_set_cache::ParameterSetKind
+pub fn tst_core::codec::parameter_set_cache::ParameterSetKind::eq(&self, &tst_core::codec::parameter_set_cache::ParameterSetKind) -> bool
+impl core::cmp::PartialOrd for tst_core::codec::parameter_set_cache::ParameterSetKind
+pub fn tst_core::codec::parameter_set_cache::ParameterSetKind::partial_cmp(&self, &tst_core::codec::parameter_set_cache::ParameterSetKind) -> core::option::Option<core::cmp::Ordering>
+impl core::fmt::Debug for tst_core::codec::parameter_set_cache::ParameterSetKind
+pub fn tst_core::codec::parameter_set_cache::ParameterSetKind::fmt(&self, &mut core::fmt::Formatter<'_>) -> core::fmt::Result
+impl core::hash::Hash for tst_core::codec::parameter_set_cache::ParameterSetKind
+pub fn tst_core::codec::parameter_set_cache::ParameterSetKind::hash<__H: core::hash::Hasher>(&self, &mut __H)
+impl core::marker::Copy for tst_core::codec::parameter_set_cache::ParameterSetKind
+impl core::marker::StructuralPartialEq for tst_core::codec::parameter_set_cache::ParameterSetKind
+impl core::marker::Freeze for tst_core::codec::parameter_set_cache::ParameterSetKind
+impl core::marker::Send for tst_core::codec::parameter_set_cache::ParameterSetKind
+impl core::marker::Sync for tst_core::codec::parameter_set_cache::ParameterSetKind
+impl core::marker::Unpin for tst_core::codec::parameter_set_cache::ParameterSetKind
+impl core::marker::UnsafeUnpin for tst_core::codec::parameter_set_cache::ParameterSetKind
+impl core::panic::unwind_safe::RefUnwindSafe for tst_core::codec::parameter_set_cache::ParameterSetKind
+impl core::panic::unwind_safe::UnwindSafe for tst_core::codec::parameter_set_cache::ParameterSetKind
+pub struct tst_core::codec::parameter_set_cache::ParameterSetCache
+impl tst_core::codec::parameter_set_cache::ParameterSetCache
+pub fn tst_core::codec::parameter_set_cache::ParameterSetCache::get(&self, tst_core::codec::parameter_set_cache::ParameterSetKey) -> core::option::Option<&[u8]>
+pub fn tst_core::codec::parameter_set_cache::ParameterSetCache::insert(&mut self, &[u8]) -> tst_core::codec::parameter_set_cache::CacheInsert
+pub fn tst_core::codec::parameter_set_cache::ParameterSetCache::is_complete(&self) -> bool
+pub fn tst_core::codec::parameter_set_cache::ParameterSetCache::is_empty(&self) -> bool
+pub fn tst_core::codec::parameter_set_cache::ParameterSetCache::iter(&self) -> impl core::iter::traits::iterator::Iterator<Item = &[u8]>
+pub fn tst_core::codec::parameter_set_cache::ParameterSetCache::keys(&self) -> impl core::iter::traits::iterator::Iterator<Item = tst_core::codec::parameter_set_cache::ParameterSetKey> + '_
+pub fn tst_core::codec::parameter_set_cache::ParameterSetCache::latest_sps(&self) -> core::option::Option<&[u8]>
+pub fn tst_core::codec::parameter_set_cache::ParameterSetCache::len(&self) -> usize
+pub fn tst_core::codec::parameter_set_cache::ParameterSetCache::new(tst_core::codec::VideoCodec, usize) -> Self
+pub fn tst_core::codec::parameter_set_cache::ParameterSetCache::retained_bytes(&self) -> usize
+impl core::clone::Clone for tst_core::codec::parameter_set_cache::ParameterSetCache
+pub fn tst_core::codec::parameter_set_cache::ParameterSetCache::clone(&self) -> tst_core::codec::parameter_set_cache::ParameterSetCache
+impl core::fmt::Debug for tst_core::codec::parameter_set_cache::ParameterSetCache
+pub fn tst_core::codec::parameter_set_cache::ParameterSetCache::fmt(&self, &mut core::fmt::Formatter<'_>) -> core::fmt::Result
+impl core::marker::Freeze for tst_core::codec::parameter_set_cache::ParameterSetCache
+impl core::marker::Send for tst_core::codec::parameter_set_cache::ParameterSetCache
+impl core::marker::Sync for tst_core::codec::parameter_set_cache::ParameterSetCache
+impl core::marker::Unpin for tst_core::codec::parameter_set_cache::ParameterSetCache
+impl core::marker::UnsafeUnpin for tst_core::codec::parameter_set_cache::ParameterSetCache
+impl core::panic::unwind_safe::RefUnwindSafe for tst_core::codec::parameter_set_cache::ParameterSetCache
+impl core::panic::unwind_safe::UnwindSafe for tst_core::codec::parameter_set_cache::ParameterSetCache
+#[non_exhaustive] pub struct tst_core::codec::parameter_set_cache::ParameterSetKey
+pub tst_core::codec::parameter_set_cache::ParameterSetKey::id: u8
+pub tst_core::codec::parameter_set_cache::ParameterSetKey::kind: tst_core::codec::parameter_set_cache::ParameterSetKind
+impl tst_core::codec::parameter_set_cache::ParameterSetKey
+pub const fn tst_core::codec::parameter_set_cache::ParameterSetKey::new(tst_core::codec::parameter_set_cache::ParameterSetKind, u8) -> Self
+impl core::clone::Clone for tst_core::codec::parameter_set_cache::ParameterSetKey
+pub fn tst_core::codec::parameter_set_cache::ParameterSetKey::clone(&self) -> tst_core::codec::parameter_set_cache::ParameterSetKey
+impl core::cmp::Eq for tst_core::codec::parameter_set_cache::ParameterSetKey
+impl core::cmp::Ord for tst_core::codec::parameter_set_cache::ParameterSetKey
+pub fn tst_core::codec::parameter_set_cache::ParameterSetKey::cmp(&self, &tst_core::codec::parameter_set_cache::ParameterSetKey) -> core::cmp::Ordering
+impl core::cmp::PartialEq for tst_core::codec::parameter_set_cache::ParameterSetKey
+pub fn tst_core::codec::parameter_set_cache::ParameterSetKey::eq(&self, &tst_core::codec::parameter_set_cache::ParameterSetKey) -> bool
+impl core::cmp::PartialOrd for tst_core::codec::parameter_set_cache::ParameterSetKey
+pub fn tst_core::codec::parameter_set_cache::ParameterSetKey::partial_cmp(&self, &tst_core::codec::parameter_set_cache::ParameterSetKey) -> core::option::Option<core::cmp::Ordering>
+impl core::fmt::Debug for tst_core::codec::parameter_set_cache::ParameterSetKey
+pub fn tst_core::codec::parameter_set_cache::ParameterSetKey::fmt(&self, &mut core::fmt::Formatter<'_>) -> core::fmt::Result
+impl core::hash::Hash for tst_core::codec::parameter_set_cache::ParameterSetKey
+pub fn tst_core::codec::parameter_set_cache::ParameterSetKey::hash<__H: core::hash::Hasher>(&self, &mut __H)
+impl core::marker::Copy for tst_core::codec::parameter_set_cache::ParameterSetKey
+impl core::marker::StructuralPartialEq for tst_core::codec::parameter_set_cache::ParameterSetKey
+impl core::marker::Freeze for tst_core::codec::parameter_set_cache::ParameterSetKey
+impl core::marker::Send for tst_core::codec::parameter_set_cache::ParameterSetKey
+impl core::marker::Sync for tst_core::codec::parameter_set_cache::ParameterSetKey
+impl core::marker::Unpin for tst_core::codec::parameter_set_cache::ParameterSetKey
+impl core::marker::UnsafeUnpin for tst_core::codec::parameter_set_cache::ParameterSetKey
+impl core::panic::unwind_safe::RefUnwindSafe for tst_core::codec::parameter_set_cache::ParameterSetKey
+impl core::panic::unwind_safe::UnwindSafe for tst_core::codec::parameter_set_cache::ParameterSetKey
+pub fn tst_core::codec::parameter_set_cache::parameter_set_key(tst_core::codec::VideoCodec, &[u8]) -> core::option::Option<tst_core::codec::parameter_set_cache::ParameterSetKey>
 pub mod tst_core::codec::util
 pub fn tst_core::codec::util::count_nal_units(&[u8], tst_core::codec::VideoCodec) -> u64
 pub enum tst_core::codec::AudioCodec

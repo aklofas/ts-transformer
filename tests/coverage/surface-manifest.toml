@@ -691,6 +691,110 @@ owning_tests = ["crates/tst-core/src/codec/misp_time.rs"]
 bindings = ["c:unaudited", "python:unaudited", "java:unaudited", "swift:deferred", "kotlin:deferred"]
 tier = "B"
 
+[[surface]]
+kind = "rust"
+crate = "tst-core"
+item = "tst_core::codec::parameter_set_cache::ParameterSetCache"
+owning_tests = ["crates/tst-core/src/codec/parameter_set_cache.rs"]
+bindings = ["c:n/a(a Rust building block of the RTP depacketizer and the WHEP mount; no binding exposes it)", "python:n/a(a Rust building block of the RTP depacketizer and the WHEP mount; no binding exposes it)", "java:n/a(a Rust building block of the RTP depacketizer and the WHEP mount; no binding exposes it)", "swift:deferred", "kotlin:deferred"]
+tier = "B"
+
+[[surface]]
+kind = "rust"
+crate = "tst-core"
+item = "tst_core::codec::parameter_set_cache::ParameterSetCache::get"
+owning_tests = ["crates/tst-core/src/codec/parameter_set_cache.rs"]
+bindings = ["c:n/a(a Rust building block of the RTP depacketizer and the WHEP mount; no binding exposes it)", "python:n/a(a Rust building block of the RTP depacketizer and the WHEP mount; no binding exposes it)", "java:n/a(a Rust building block of the RTP depacketizer and the WHEP mount; no binding exposes it)", "swift:deferred", "kotlin:deferred"]
+tier = "B"
+
+[[surface]]
+kind = "rust"
+crate = "tst-core"
+item = "tst_core::codec::parameter_set_cache::ParameterSetCache::insert"
+owning_tests = ["crates/tst-core/src/codec/parameter_set_cache.rs"]
+bindings = ["c:n/a(a Rust building block of the RTP depacketizer and the WHEP mount; no binding exposes it)", "python:n/a(a Rust building block of the RTP depacketizer and the WHEP mount; no binding exposes it)", "java:n/a(a Rust building block of the RTP depacketizer and the WHEP mount; no binding exposes it)", "swift:deferred", "kotlin:deferred"]
+tier = "B"
+
+[[surface]]
+kind = "rust"
+crate = "tst-core"
+item = "tst_core::codec::parameter_set_cache::ParameterSetCache::is_complete"
+owning_tests = ["crates/tst-core/src/codec/parameter_set_cache.rs"]
+bindings = ["c:n/a(a Rust building block of the RTP depacketizer and the WHEP mount; no binding exposes it)", "python:n/a(a Rust building block of the RTP depacketizer and the WHEP mount; no binding exposes it)", "java:n/a(a Rust building block of the RTP depacketizer and the WHEP mount; no binding exposes it)", "swift:deferred", "kotlin:deferred"]
+tier = "B"
+
+[[surface]]
+kind = "rust"
+crate = "tst-core"
+item = "tst_core::codec::parameter_set_cache::ParameterSetCache::is_empty"
+owning_tests = ["crates/tst-core/src/codec/parameter_set_cache.rs"]
+bindings = ["c:n/a(a Rust building block of the RTP depacketizer and the WHEP mount; no binding exposes it)", "python:n/a(a Rust building block of the RTP depacketizer and the WHEP mount; no binding exposes it)", "java:n/a(a Rust building block of the RTP depacketizer and the WHEP mount; no binding exposes it)", "swift:deferred", "kotlin:deferred"]
+tier = "B"
+
+[[surface]]
+kind = "rust"
+crate = "tst-core"
+item = "tst_core::codec::parameter_set_cache::ParameterSetCache::iter"
+owning_tests = ["crates/tst-core/src/codec/parameter_set_cache.rs"]
+bindings = ["c:n/a(a Rust building block of the RTP depacketizer and the WHEP mount; no binding exposes it)", "python:n/a(a Rust building block of the RTP depacketizer and the WHEP mount; no binding exposes it)", "java:n/a(a Rust building block of the RTP depacketizer and the WHEP mount; no binding exposes it)", "swift:deferred", "kotlin:deferred"]
+tier = "B"
+
+[[surface]]
+kind = "rust"
+crate = "tst-core"
+item = "tst_core::codec::parameter_set_cache::ParameterSetCache::keys"
+owning_tests = ["crates/tst-core/src/codec/parameter_set_cache.rs"]
+bindings = ["c:n/a(a Rust building block of the RTP depacketizer and the WHEP mount; no binding exposes it)", "python:n/a(a Rust building block of the RTP depacketizer and the WHEP mount; no binding exposes it)", "java:n/a(a Rust building block of the RTP depacketizer and the WHEP mount; no binding exposes it)", "swift:deferred", "kotlin:deferred"]
+tier = "B"
+
+[[surface]]
+kind = "rust"
+crate = "tst-core"
+item = "tst_core::codec::parameter_set_cache::ParameterSetCache::latest_sps"
+owning_tests = ["crates/tst-core/src/codec/parameter_set_cache.rs"]
+bindings = ["c:n/a(a Rust building block of the RTP depacketizer and the WHEP mount; no binding exposes it)", "python:n/a(a Rust building block of the RTP depacketizer and the WHEP mount; no binding exposes it)", "java:n/a(a Rust building block of the RTP depacketizer and the WHEP mount; no binding exposes it)", "swift:deferred", "kotlin:deferred"]
+tier = "B"
+
+[[surface]]
+kind = "rust"
+crate = "tst-core"
+item = "tst_core::codec::parameter_set_cache::ParameterSetCache::len"
+owning_tests = ["crates/tst-core/src/codec/parameter_set_cache.rs"]
+bindings = ["c:n/a(a Rust building block of the RTP depacketizer and the WHEP mount; no binding exposes it)", "python:n/a(a Rust building block of the RTP depacketizer and the WHEP mount; no binding exposes it)", "java:n/a(a Rust building block of the RTP depacketizer and the WHEP mount; no binding exposes it)", "swift:deferred", "kotlin:deferred"]
+tier = "B"
+
+[[surface]]
+kind = "rust"
+crate = "tst-core"
+item = "tst_core::codec::parameter_set_cache::ParameterSetCache::new"
+owning_tests = ["crates/tst-core/src/codec/parameter_set_cache.rs"]
+bindings = ["c:n/a(a Rust building block of the RTP depacketizer and the WHEP mount; no binding exposes it)", "python:n/a(a Rust building block of the RTP depacketizer and the WHEP mount; no binding exposes it)", "java:n/a(a Rust building block of the RTP depacketizer and the WHEP mount; no binding exposes it)", "swift:deferred", "kotlin:deferred"]
+tier = "B"
+
+[[surface]]
+kind = "rust"
+crate = "tst-core"
+item = "tst_core::codec::parameter_set_cache::ParameterSetCache::retained_bytes"
+owning_tests = ["crates/tst-core/src/codec/parameter_set_cache.rs"]
+bindings = ["c:n/a(a Rust building block of the RTP depacketizer and the WHEP mount; no binding exposes it)", "python:n/a(a Rust building block of the RTP depacketizer and the WHEP mount; no binding exposes it)", "java:n/a(a Rust building block of the RTP depacketizer and the WHEP mount; no binding exposes it)", "swift:deferred", "kotlin:deferred"]
+tier = "B"
+
+[[surface]]
+kind = "rust"
+crate = "tst-core"
+item = "tst_core::codec::parameter_set_cache::ParameterSetKey::new"
+owning_tests = ["crates/tst-core/src/codec/parameter_set_cache.rs"]
+bindings = ["c:n/a(a Rust building block of the RTP depacketizer and the WHEP mount; no binding exposes it)", "python:n/a(a Rust building block of the RTP depacketizer and the WHEP mount; no binding exposes it)", "java:n/a(a Rust building block of the RTP depacketizer and the WHEP mount; no binding exposes it)", "swift:deferred", "kotlin:deferred"]
+tier = "B"
+
+[[surface]]
+kind = "rust"
+crate = "tst-core"
+item = "tst_core::codec::parameter_set_cache::parameter_set_key"
+owning_tests = ["crates/tst-core/src/codec/parameter_set_cache.rs"]
+bindings = ["c:n/a(a Rust building block of the RTP depacketizer and the WHEP mount; no binding exposes it)", "python:n/a(a Rust building block of the RTP depacketizer and the WHEP mount; no binding exposes it)", "java:n/a(a Rust building block of the RTP depacketizer and the WHEP mount; no binding exposes it)", "swift:deferred", "kotlin:deferred"]
+tier = "B"
+
 [[exempt]]
 item = "tst_core::codec::nal_framing::annexb_to_length_prefixed"
 reason = "new 2026-09-02, tst-core only (Apple/VideoToolbox PoC); no binding wraps it yet — graduate to [[surface]] when a binding wraps it"

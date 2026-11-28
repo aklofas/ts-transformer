@@ -930,7 +930,8 @@ jobs:
           # 250->251: +tst_rtp::PushCloseOutcome.
           # 251->252: +MountRuleAuthFailures.
           # 252->254: +AltitudeDatum, MslFallback.
-          BASELINE=254
+          # 254->257: +tst_core::codec::parameter_set_cache::{CacheInsert, ParameterSetKind, ParameterSetKey}.
+          BASELINE=257
           OBSERVED=$(rg -c '^\s*#\[non_exhaustive\]' crates/ bindings/ --type rust | awk -F: '{sum += $2} END {print sum}')
           if [ "$OBSERVED" -lt "$BASELINE" ]; then
             echo "non_exhaustive count regressed: expected >= $BASELINE, observed $OBSERVED" >&2

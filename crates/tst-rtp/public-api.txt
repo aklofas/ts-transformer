@@ -1473,6 +1473,7 @@ impl core::panic::unwind_safe::UnwindSafe for tst_rtp::RtpRecvTransport
 #[non_exhaustive] pub struct tst_rtp::transport::RtpStats
 pub tst_rtp::transport::RtpStats::malformed_packets: u64
 pub tst_rtp::transport::RtpStats::source_rejected: u64
+pub tst_rtp::transport::RtpStats::ssrc_rejected: u64
 impl core::clone::Clone for tst_rtp::RtpStats
 pub fn tst_rtp::RtpStats::clone(&self) -> tst_rtp::RtpStats
 impl core::cmp::Eq for tst_rtp::RtpStats
@@ -2780,6 +2781,7 @@ impl core::panic::unwind_safe::UnwindSafe for tst_rtp::RtpRecvTransport
 #[non_exhaustive] pub struct tst_rtp::RtpStats
 pub tst_rtp::RtpStats::malformed_packets: u64
 pub tst_rtp::RtpStats::source_rejected: u64
+pub tst_rtp::RtpStats::ssrc_rejected: u64
 impl core::clone::Clone for tst_rtp::RtpStats
 pub fn tst_rtp::RtpStats::clone(&self) -> tst_rtp::RtpStats
 impl core::cmp::Eq for tst_rtp::RtpStats
