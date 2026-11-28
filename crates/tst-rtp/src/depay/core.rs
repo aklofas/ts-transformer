@@ -418,49 +418,40 @@ impl<F: Format> Core<F> {
         self.reset_au();
     }
 
-    /// Enforce the AU accumulation cap after an append. If the combined size
-    /// of `au_buf` and the open FU buffer exceeds [`DepayConfig::max_au_bytes`]:
-    /// immediately clear both buffers (memory is released, not just flagged),
-    /// poison the AU, and tick `aus_dropped_oversize`. Returns `true` if the
-    /// cap was exceeded so the caller can short-circuit further work.
-    ///
-    /// The AU is poisoned so `complete_au()` will tick `aus_dropped` at the
-    /// normal boundary site.
-    fn check_and_apply_oversize_cap(&mut self) -> bool {
-        let fu_len = self.fu.as_ref().map_or(0, |b| b.len());
-        let total = self.au_buf.len().saturating_add(fu_len);
-        if total <= self.config.max_au_bytes {
-            return false;
-        }
-        // Release memory immediately — poisoning alone would let bytes continue
-        // accumulating until the next AU boundary.
+    /// Whether `additional` more bytes would take the open AU (`au_buf` plus
+    /// the open FU buffer) past [`DepayConfig::max_au_bytes`]. Asked before a
+    /// unit is copied or appended, so an oversize unit costs no allocation.
+    fn would_exceed_cap(&self, additional: usize) -> bool {
+        let fu_len = self.fu.as_ref().map_or(0, Vec::len);
+        self.au_buf
+            .len()
+            .saturating_add(fu_len)
+            .saturating_add(additional)
+            > self.config.max_au_bytes
+    }
+
+    /// Drop the open AU for size: release both buffers at once (poisoning
+    /// alone would keep their memory until the next AU boundary), poison the
+    /// AU and tick `aus_dropped_oversize`. `complete_au()` ticks `aus_dropped`
+    /// at the normal boundary site.
+    fn drop_oversize(&mut self) {
         self.au_buf = Vec::new();
         self.fu = None;
         self.au_poisoned = true;
         self.stats.aus_dropped_oversize += 1;
-        true
     }
 
     /// Push one NALU into the open AU buffer (rule 7).
     ///
     /// If the F bit is set the NALU is corrupt — discard and poison.
+    /// Otherwise the AU metadata flags and the parameter-set cache are
+    /// updated, and the NALU is appended in Annex B framing unless it would
+    /// take the AU past the cap.
     fn push_nalu(&mut self, bytes: &[u8]) {
         debug_assert!(!bytes.is_empty(), "dispatch guarantees non-empty NALUs");
         if bytes.is_empty() {
             // Unreachable via feed()'s dispatch guard; kept as a release-mode
             // safety net (aggregation unpacking also feeds sub-NALUs through here).
-            return;
-        }
-        self.push_nalu_owned(bytes.to_owned());
-    }
-
-    /// Owned-buffer variant of [`push_nalu`] — used by fragment reassembly to
-    /// avoid a copy when the reconstructed buffer is already heap-allocated.
-    ///
-    /// Checks the F bit, updates AU metadata flags, and appends Annex B
-    /// framing exactly as `push_nalu` does.
-    fn push_nalu_owned(&mut self, bytes: Vec<u8>) {
-        if bytes.is_empty() {
             return;
         }
         // Skip buffering entirely for poisoned AUs — their bytes are dropped
@@ -475,27 +466,32 @@ impl<F: Format> Core<F> {
             self.au_poisoned = true;
             return;
         }
-        let t = F::nal_type(&bytes);
+        let t = F::nal_type(bytes);
         if F::is_idr(t) {
             self.au_has_idr = true;
         }
+        // The cache is updated before the cap is asked about the AU: a
+        // parameter set that fits the cap alone is kept even when the AU it
+        // arrives in is dropped for size.
         if let Some(slot) = F::ps_slot(t) {
             self.au_has_ps[slot] = true;
             // Update the cache (only if it fits the AU cap; see ps_within_cap);
             // tick the counter only when bytes change.
             if ps_within_cap(bytes.len(), self.config.max_au_bytes)
-                && self.ps_cache[slot].as_deref() != Some(bytes.as_slice())
+                && self.ps_cache[slot].as_deref() != Some(bytes)
             {
-                self.ps_cache[slot] = Some(bytes.clone());
+                self.ps_cache[slot] = Some(bytes.to_vec());
                 self.stats.parameter_set_updates += 1;
             }
         }
-        // Append Annex B start code + NALU bytes, then enforce the cap.
-        // Checking after the append catches both accumulated growth and a single
-        // enormous NALU in one place without pre-computing the new size.
+        // Ask the cap before the append: this catches both accumulated growth
+        // and a single enormous NALU without copying either.
+        if self.would_exceed_cap(ANNEXB_START_CODE.len() + bytes.len()) {
+            self.drop_oversize();
+            return;
+        }
         self.au_buf.extend_from_slice(&ANNEXB_START_CODE);
-        self.au_buf.extend_from_slice(&bytes);
-        self.check_and_apply_oversize_cap();
+        self.au_buf.extend_from_slice(bytes);
     }
 
     /// Unpack and reassemble a fragmentation unit.
@@ -555,16 +551,17 @@ impl<F: Format> Core<F> {
             if self.au_poisoned {
                 return;
             }
-            // Reconstruct the NALU header and open the accumulation buffer.
+            // Reconstruct the NALU header and open the accumulation buffer,
+            // unless the first fragment alone already takes the AU past the
+            // cap (asked before the fragment is copied).
             let mut buf = F::fu_nal_header(payload);
+            if self.would_exceed_cap(buf.len() + fragment.len()) {
+                self.drop_oversize();
+                return;
+            }
             buf.reserve(fragment.len());
             buf.extend_from_slice(fragment);
             self.fu = Some(buf);
-            // Enforce cap after the first fragment is stored. A single large
-            // start fragment may already push `au_buf + fu` over the limit.
-            if self.check_and_apply_oversize_cap() {
-                return;
-            }
             // `fu` is now Some — safe to continue.
         } else {
             // ── Continuation or end fragment ──────────────────────────────────
@@ -573,12 +570,15 @@ impl<F: Format> Core<F> {
                 // discard continuation bytes without extending any buffer.
                 return;
             }
-            if let Some(ref mut buf) = self.fu {
-                buf.extend_from_slice(fragment);
-                // Check cap after each append — a slow-drip attack feeds small
-                // continuation fragments indefinitely.
-                if self.check_and_apply_oversize_cap() {
+            if self.fu.is_some() {
+                // Ask the cap before each append — a slow-drip attack feeds
+                // small continuation fragments indefinitely.
+                if self.would_exceed_cap(fragment.len()) {
+                    self.drop_oversize();
                     return;
+                }
+                if let Some(buf) = self.fu.as_mut() {
+                    buf.extend_from_slice(fragment);
                 }
             } else {
                 // No open FU — the start packet was lost (§7.3 discard guidance).
@@ -591,7 +591,7 @@ impl<F: Format> Core<F> {
         if e {
             // ── End of the fragmented NALU: close and push ─────────────────────────
             let buf = self.fu.take().expect("fu is Some — set above or continued");
-            self.push_nalu_owned(buf);
+            self.push_nalu(&buf);
         }
     }
 

@@ -775,4 +775,112 @@ mod tests {
         assert_eq!(stats.aus_dropped_oversize, 1);
         assert_eq!(stats.aus_dropped, 1);
     }
+
+    // The cap is compared before anything is copied; these pin that the
+    // comparison is the one made after the copy before: a unit that fills the
+    // cap exactly is kept, one byte over is dropped.
+
+    #[test]
+    fn a_nal_that_fits_the_cap_exactly_is_kept() {
+        let nal = [0x41, 0x01, 0x02];
+        let mut d = depay_capped(4 + nal.len());
+        d.feed(&hdr(1, 1000, true), &nal);
+        assert_eq!(d.next_au().unwrap().annexb, [0, 0, 0, 1, 0x41, 0x01, 0x02]);
+        assert_eq!(d.stats().aus_dropped_oversize, 0);
+
+        let mut d = depay_capped(4 + nal.len() - 1);
+        d.feed(&hdr(1, 1000, true), &nal);
+        assert!(d.next_au().is_none());
+        assert_eq!(d.stats().aus_dropped_oversize, 1);
+        assert_eq!(d.stats().aus_dropped, 1);
+    }
+
+    #[test]
+    fn a_stap_a_unit_that_fits_the_cap_exactly_is_kept() {
+        // Two units of 2 and 3 bytes: 4 + 2 + 4 + 3 = 13 bytes of Annex B.
+        let stap = [0x78, 0, 2, 0x41, 0x01, 0, 3, 0x41, 0x02, 0x03];
+        let mut d = depay_capped(13);
+        d.feed(&hdr(1, 1000, true), &stap);
+        assert_eq!(d.next_au().unwrap().annexb.len(), 13);
+
+        let mut d = depay_capped(12);
+        d.feed(&hdr(1, 1000, true), &stap);
+        assert!(d.next_au().is_none());
+        assert_eq!(d.stats().aus_dropped_oversize, 1);
+        assert_eq!(d.stats().aus_dropped, 1);
+    }
+
+    #[test]
+    fn an_fu_start_that_fits_the_cap_exactly_is_kept() {
+        // The rebuilt header and four fragment bytes: 5 bytes held.
+        let start = fua(3, true, false, 1, &[0xAA; 4]);
+        let mut d = depay_capped(5);
+        d.feed(&hdr(1, 1000, false), &start);
+        assert_eq!(d.stats().aus_dropped_oversize, 0);
+
+        let mut d = depay_capped(4);
+        d.feed(&hdr(1, 1000, false), &start);
+        assert_eq!(d.stats().aus_dropped_oversize, 1);
+    }
+
+    #[test]
+    fn an_fu_continuation_that_fits_the_cap_exactly_is_kept() {
+        // 5 bytes held after the start, 8 after the continuation.
+        let start = fua(3, true, false, 1, &[0xAA; 4]);
+        let cont = fua(3, false, false, 1, &[0xBB; 3]);
+        let mut d = depay_capped(8);
+        d.feed(&hdr(1, 1000, false), &start);
+        d.feed(&hdr(2, 1000, false), &cont);
+        assert_eq!(d.stats().aus_dropped_oversize, 0);
+
+        let mut d = depay_capped(7);
+        d.feed(&hdr(1, 1000, false), &start);
+        d.feed(&hdr(2, 1000, false), &cont);
+        assert_eq!(d.stats().aus_dropped_oversize, 1);
+    }
+
+    #[test]
+    fn a_reassembled_nal_that_fits_the_cap_exactly_is_kept() {
+        // The whole unit is 1 + 4 + 3 = 8 bytes; its Annex B form is 12.
+        let start = fua(3, true, false, 1, &[0xAA; 4]);
+        let end = fua(3, false, true, 1, &[0xBB; 3]);
+        let mut d = depay_capped(12);
+        d.feed(&hdr(1, 1000, false), &start);
+        d.feed(&hdr(2, 1000, true), &end);
+        assert_eq!(d.next_au().unwrap().annexb.len(), 12);
+
+        let mut d = depay_capped(11);
+        d.feed(&hdr(1, 1000, false), &start);
+        d.feed(&hdr(2, 1000, true), &end);
+        assert!(d.next_au().is_none());
+        assert_eq!(d.stats().aus_dropped_oversize, 1);
+        assert_eq!(d.stats().aus_dropped, 1);
+    }
+
+    /// A parameter set that fits the cap alone is cached even when the access
+    /// unit it arrives in is dropped for size: a camera's parameter-set update
+    /// must not be lost with the oversize picture it rides in.
+    #[test]
+    fn a_parameter_set_that_overflows_its_access_unit_still_updates_the_cache() {
+        const CAP: usize = 64 * 1024;
+        let mut d = H264Depacketizer::new(H264DepayConfig {
+            max_au_bytes: CAP,
+            ..H264DepayConfig::default() // BeforeIdr injection is the default
+        });
+        let slice = vec![0x41u8; 60 * 1024];
+        let mut sps = vec![0x67u8, 0x42, 0x00, 0x1E, 0xF4]; // seq_parameter_set_id 0
+        sps.resize(6 * 1024, 0x11);
+        d.feed(&hdr(1, 1000, false), &slice);
+        d.feed(&hdr(2, 1000, true), &sps); // fits the cap alone, overflows the AU
+        assert!(d.next_au().is_none());
+        assert_eq!(d.stats().aus_dropped_oversize, 1);
+        assert_eq!(d.stats().parameter_set_updates, 1);
+
+        d.feed(&hdr(3, 4003, true), &[0x65, 0xAA]); // bare IDR
+        let au = d.next_au().expect("the IDR is emitted");
+        let mut want = vec![0, 0, 0, 1];
+        want.extend(&sps);
+        want.extend([0, 0, 0, 1, 0x65, 0xAA]);
+        assert_eq!(au.annexb, want);
+    }
 }

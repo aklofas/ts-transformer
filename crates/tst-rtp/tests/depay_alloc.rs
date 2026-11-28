@@ -1,0 +1,110 @@
+//! Heap growth of the H.264 depacketizer when a peer sends a unit larger
+//! than the access-unit cap: the unit is dropped before it is copied.
+//!
+//! The binary installs a counting global allocator, so it holds only these
+//! tests. The counter is process-wide: each test holds `SERIAL` while it
+//! measures, so the tests do not see each other's allocations when the whole
+//! binary runs in one process.
+
+use std::alloc::{GlobalAlloc, Layout, System};
+use std::sync::Mutex;
+use std::sync::atomic::{AtomicUsize, Ordering::SeqCst};
+
+use tst_rtp::RtpHeader;
+use tst_rtp::h264::{H264Depacketizer, H264DepayConfig, ParameterSetInjection};
+
+struct Counting;
+
+static LIVE: AtomicUsize = AtomicUsize::new(0);
+static PEAK: AtomicUsize = AtomicUsize::new(0);
+
+// SAFETY: every call is forwarded to the system allocator unchanged; the
+// counters are only read by the tests.
+unsafe impl GlobalAlloc for Counting {
+    unsafe fn alloc(&self, layout: Layout) -> *mut u8 {
+        let now = LIVE.fetch_add(layout.size(), SeqCst) + layout.size();
+        PEAK.fetch_max(now, SeqCst);
+        unsafe { System.alloc(layout) }
+    }
+
+    unsafe fn dealloc(&self, ptr: *mut u8, layout: Layout) {
+        LIVE.fetch_sub(layout.size(), SeqCst);
+        unsafe { System.dealloc(ptr, layout) }
+    }
+
+    unsafe fn realloc(&self, ptr: *mut u8, layout: Layout, new_size: usize) -> *mut u8 {
+        // Old and new block are both live for an instant.
+        let now = LIVE.fetch_add(new_size, SeqCst) + new_size;
+        PEAK.fetch_max(now, SeqCst);
+        let moved = unsafe { System.realloc(ptr, layout, new_size) };
+        LIVE.fetch_sub(layout.size(), SeqCst);
+        moved
+    }
+}
+
+#[global_allocator]
+static ALLOCATOR: Counting = Counting;
+
+static SERIAL: Mutex<()> = Mutex::new(());
+
+const CAP: usize = 64 * 1024;
+const OVERSIZE: usize = 1 << 20;
+
+fn depay() -> H264Depacketizer {
+    let mut config = H264DepayConfig::default();
+    config.max_au_bytes = CAP;
+    config.parameter_set_injection = ParameterSetInjection::None;
+    H264Depacketizer::new(config)
+}
+
+fn hdr(seq: u16, marker: bool) -> RtpHeader {
+    let mut h = RtpHeader::new(seq, 1000, 7);
+    h.marker = marker;
+    h.payload_type = 96;
+    h
+}
+
+/// The most the heap grew above its level at entry while `f` ran.
+fn peak_growth(f: impl FnOnce()) -> usize {
+    let base = LIVE.load(SeqCst);
+    PEAK.store(base, SeqCst);
+    f();
+    PEAK.load(SeqCst).saturating_sub(base)
+}
+
+#[test]
+fn an_over_cap_single_nal_is_dropped_without_copying_it() {
+    let _serial = SERIAL.lock().unwrap_or_else(|e| e.into_inner());
+    let mut d = depay();
+    let nal = vec![0x41u8; OVERSIZE];
+    let grew = peak_growth(|| d.feed(&hdr(1, true), &nal));
+    assert!(grew < CAP, "the heap grew by {grew} bytes");
+    assert!(d.next_au().is_none());
+    assert_eq!(d.stats().aus_dropped_oversize, 1);
+    assert_eq!(d.stats().aus_dropped, 1);
+}
+
+#[test]
+fn an_fu_start_past_the_cap_is_not_copied() {
+    let _serial = SERIAL.lock().unwrap_or_else(|e| e.into_inner());
+    let mut d = depay();
+    let mut start = vec![0x7C, 0x85]; // FU-A, S = 1, type 5
+    start.resize(2 + OVERSIZE, 0xAA);
+    let grew = peak_growth(|| d.feed(&hdr(1, false), &start));
+    assert!(grew < CAP, "the heap grew by {grew} bytes");
+    assert_eq!(d.stats().aus_dropped_oversize, 1);
+}
+
+#[test]
+fn an_fu_continuation_past_the_cap_is_not_appended() {
+    let _serial = SERIAL.lock().unwrap_or_else(|e| e.into_inner());
+    let mut d = depay();
+    let mut start = vec![0x7C, 0x85];
+    start.resize(2 + 1024, 0xAA);
+    d.feed(&hdr(1, false), &start);
+    let mut cont = vec![0x7C, 0x05]; // FU-A, neither S nor E, type 5
+    cont.resize(2 + OVERSIZE, 0xBB);
+    let grew = peak_growth(|| d.feed(&hdr(2, false), &cont));
+    assert!(grew < CAP, "the heap grew by {grew} bytes");
+    assert_eq!(d.stats().aus_dropped_oversize, 1);
+}

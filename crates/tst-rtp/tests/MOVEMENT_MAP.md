@@ -14,6 +14,7 @@ authority.
 
 ## Current binaries
 
+- `depay_alloc` (no network: a counting allocator shows that the depacketizer drops an over-cap unit without copying it)
 - `net_conformance`
 - `net_h264`
 - `net_rtp`
