@@ -13,8 +13,8 @@
 //!
 //! | Key | Value | Default |
 //! |---|---|---|
-//! | `ttl` | 1..=255 | 1 (unicast); 8 (multicast send) |
-//! | `iface` | interface name (`eth0`) or IPv4 literal | OS default |
+//! | `ttl` | 1..=255; applied to multicast sends only (a unicast send keeps the OS default) | 8 (multicast send) |
+//! | `iface` | the IPv4 address of a local interface; multicast URLs only. An `rtp://` transport refuses an interface name (`eth0`) and any `iface` for an IPv6 group when it opens; an RTSP server's IPv6 multicast mount takes an interface name | OS default |
 //! | `pkt_size` | TS payload bytes per datagram, the 12-byte RTP header added on top: a positive multiple of 188 up to [`MAX_PKT_SIZE`] (65 424) (send URLs only; rejected on receive URLs) | 1316 |
 //! | `ssrc` | u32 decimal or `0x`-prefixed hex | random |
 //! | `pt` | 1..=127, 33 rejected (MPEG-TS) | absent — required by `H264Receiver::listen` |
@@ -59,8 +59,7 @@ pub const DEFAULT_PKT_SIZE: usize = 1316;
 /// 188-multiple whose datagram fits one UDP payload on IPv4 and IPv6.
 pub const MAX_PKT_SIZE: usize = 65_424;
 
-/// Maximum value we accept for `ttl` / `pkt_size` etc; just `u8::MAX`
-/// for now.
+/// Largest accepted `ttl`: `u8::MAX`.
 const MAX_TTL: u32 = 255;
 
 /// MPEG-TS packet size (RFC 2250 §2).
@@ -83,9 +82,14 @@ pub struct RtpUrl {
     pub host: String,
     /// Port.
     pub port: u16,
-    /// `?ttl=N` query key, or `None` to use the default.
+    /// `?ttl=N` query key, or `None` to use the default. Applied to
+    /// multicast sends only: a unicast send keeps the OS default.
     pub ttl: Option<u8>,
-    /// `?iface=eth0` or `?iface=192.168.1.50` — empty when absent.
+    /// `?iface=192.168.1.50` — the IPv4 address of the local interface a
+    /// multicast URL sends on or joins its group on; `None` when absent.
+    /// An interface name parses here and is refused when a multicast
+    /// `rtp://` transport opens (`RtpConnectError::IfaceUnsupported`), as
+    /// is any `iface` for an IPv6 group; a unicast URL does not use it.
     pub iface: Option<String>,
     /// `?pkt_size=N` — TS payload bytes per datagram (a positive multiple
     /// of 188, at most [`MAX_PKT_SIZE`]); the 12-byte RTP header is added
@@ -413,14 +417,14 @@ pub const URL_KEYS_RTP: &[QueryKey<RtpUrl, RtpUrlError>] = &[
         "ttl",
         &[],
         "Multicast TTL / hop limit (send)",
-        "1..=255; default 1 (unicast), 8 (multicast)",
+        "1..=255; default 8; applied to multicast sends only (a unicast send keeps the OS default)",
         set_ttl,
     ),
     QueryKey::new(
         "iface",
         &[],
         "Multicast interface",
-        "interface name or IPv4 literal",
+        "the IPv4 address of a local interface; multicast URLs only. An `rtp://` transport refuses an interface name and any `iface` for an IPv6 group when it opens; an RTSP server's IPv6 multicast mount takes an interface name",
         set_iface,
     ),
     QueryKey::new(

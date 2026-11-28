@@ -1270,11 +1270,14 @@ class RtspServer:
 
 @final
 class ParameterSetInjection:
-    """Controls whether out-of-band SPS/PPS are injected before IDR frames
+    """Controls whether cached SPS/PPS are injected before IDR frames
     (IntEnum-shaped PyClass). Mirrors `tst_rtp::ParameterSetInjection`.
 
     `NONE`       — pass NALUs through exactly as received.
-    `BEFORE_IDR` — inject cached SPS/PPS before every IDR frame (default).
+    `BEFORE_IDR` — give every IDR access unit each cached SPS and PPS (one
+                   per id) it does not carry itself, after an access unit
+                   delimiter it starts with and after its own sets of an
+                   earlier kind (default).
     """
 
     NONE: ParameterSetInjection
@@ -1289,7 +1292,10 @@ class H264DepayConfig:
     parameter_set_injection=BEFORE_IDR, initial_parameter_sets=[], max_au_bytes=8388608).
 
     `initial_parameter_sets` accepts a list of raw NALU bytes (type 7 = SPS,
-    type 8 = PPS). Last SPS and PPS each win when multiple are provided.
+    type 8 = PPS). Each set is kept under its id, so several of a kind can
+    be given (the last body given for an id is kept when it fits; a set
+    whose id cannot be read is not kept); the receiver returns to these
+    sets when the sender's SSRC changes.
     """
 
     def __new__(cls,
@@ -1374,10 +1380,11 @@ class H264Receiver:
 
     `recv_au(timeout_ms=None)` — block until an Access Unit is reassembled
     (releasing the GIL via `py.allow_threads()`). Returns `H264AccessUnit`
-    or `None` at EOS (the RTSP server ended the session, or accepted the
-    TEARDOWN `teardown()` sent on a session whose cancel was not set; a
-    failed control connection also gives `None`, and
-    `end_reason()` names it). `timeout_ms=N`
+    or `None` at EOS (the RTSP server ended the session in order, or
+    accepted the TEARDOWN `teardown()` sent on a session whose cancel was
+    not set). A failed RTSP session raises `RtpError(BROKEN)` once, after
+    the access unit that was open (`end_reason()` names the failure), and
+    `RtpError(CLOSED)` on every later call. `timeout_ms=N`
     bounds a single call; expiry raises `RtpError(BACKPRESSURE)` — the
     receiver stays open, call again to retry. After a cancel, or after a
     `teardown()` on a session whose cancel had fired, the AUs already
@@ -1388,7 +1395,8 @@ class H264Receiver:
     any further queued AU is discarded.
 
     Acts as its own iterator: `for au in receiver: ...` yields AUs until EOS;
-    a cancelled loop raises `RtpError(CLOSED)`.
+    a failed session raises the same `RtpError(BROKEN)` instead of ending,
+    and a cancelled loop raises `RtpError(CLOSED)`.
 
     `depay_stats()` / `rtp_stats()` / `socket_stats()` — snapshot counters.
     `local_addr()` — UDP bind address as `(host, port)`. `None` only for a

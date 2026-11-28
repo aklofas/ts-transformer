@@ -36,9 +36,13 @@ pub(crate) const RECV_SCRATCH_LEN: usize = 65535;
 /// Sentinel `TransportError::Broken.msg` emitted by [`Source::recv_raw`]'s
 /// mpsc arm when the RTSP client's thread drops its `Sender`: the control
 /// connection ended, a TEARDOWN was accepted, the client was dropped, or a
-/// later SETUP replaced the queue (a keepalive `454` keeps it open). Consumers that treat this disconnect as EOS — e.g.
-/// `H264Receiver::recv_au` — match against this const, NOT a string
-/// literal, so a wording change can't silently break the EOS contract.
+/// later SETUP replaced the queue (a keepalive `454` keeps it open). The
+/// disconnect carries no reason: the end reason recorded before the queue
+/// closed decides what a receiver returns (`CleanTeardown` the end of
+/// stream, `Cancelled` the cancel, any other reason or none a failure).
+/// [`RtpRecvTransport`] and `H264Receiver::recv_au` match against this
+/// const, NOT a string literal, so a wording change can't silently change
+/// that rule.
 pub(crate) const MEDIA_QUEUE_CLOSED: &str = "interleaved media queue closed";
 
 /// Inner data source for [`RtpRecvTransport`].
@@ -245,6 +249,13 @@ impl Source {
 /// counter on [`Self::rtp_stats`] ticks for diagnosis. RFC 3550 §5.1
 /// expects receivers to ignore unparseable packets.
 ///
+/// # Arrival order
+///
+/// Payloads are handed out in the order their packets arrive. There is no
+/// reorder window and no duplicate filter (the RTP sequence number is not
+/// read), so a packet the network reordered or duplicated reaches the
+/// caller as it came.
+///
 /// # One source at a time
 ///
 /// RFC 3550 §3 tells the sources of an RTP session apart by SSRC, and one
@@ -272,7 +283,7 @@ impl Source {
 /// |---|---|
 /// | `bytes_received` / `packets_received` | Local counters; incremented on every received datagram/chunk before RTP-header or MP2T-shape validation. Malformed-but-received packets are counted here; their drops are separately tracked in [`RtpStats::malformed_packets`]. |
 /// | `rtt_us` | Always 0. RTT computation is deferred; see `docs/project/deferred-features.md` (RTCP statistics reporting). |
-/// | `packets_lost_send` | RTCP RR cumulative-lost field. Populates on the same paths as `rtt_us`; `0` otherwise |
+/// | `packets_lost_send` | The cumulative-lost field of the last report block about this receiver's SSRC, in a receiver or sender report on an RTSP interleaved session's RTCP channel; `0` on every other path. This receiver sends no RTP under that SSRC, so a peer has no reception report about it and the field reads 0 on a receive-only session. |
 /// | `bytes_sent` / `packets_sent` | 0 (this is the receive half) |
 /// | All other fields | 0 |
 pub struct RtpRecvTransport {
@@ -567,9 +578,9 @@ impl RtpRecvTransport {
     ///
     /// Used by [`crate::rtsp::client::session::RtspSession::into_recv_transport`]
     /// to wrap the UDP socket pair the RTSP SETUP exchange allocated,
-    /// without re-binding via [`Self::listen`]. RTCP is not started here
-    /// — the RTSP control plane drives RR/SR via a different path in the
-    /// SETUP-direct flow.
+    /// without re-binding via [`Self::listen`]. It starts no RTCP ingest,
+    /// and nothing else reads the session's RTCP port: an RTSP UDP
+    /// session's `rtcp_stats()` stays at its defaults.
     ///
     /// The caller is responsible for any platform-specific setup
     /// (multicast joins, TTL, etc.) before passing the socket in. This
@@ -852,7 +863,9 @@ impl RtpRecvTransport {
     ) -> Result<usize, TransportError> {
         // An empty destination is a no-op — return before the
         // liveness check and before touching the source, so it can neither
-        // park nor be reported as "buf too small" (which latches dead).
+        // park nor be reported as "buf too small" (that refusal returns
+        // `Broken` but keeps the source open, and loses the packet that
+        // did not fit).
         if buf.is_empty() {
             return Ok(0);
         }
@@ -1000,7 +1013,9 @@ impl RtpRecvTransport {
             if payload.len() > buf.len() {
                 // Caller buf too small. Treat as broken, since the recv shell
                 // is misconfigured (it should have sized buf to at least
-                // max_payload()), unless a cancel is latched.
+                // max_payload()), unless a cancel is latched. The source
+                // stays open: this packet is lost and the next call reads
+                // the next one.
                 if self.cancel.is_cancelled() {
                     record_end(&self.end_reason, EndReason::Cancelled);
                     return Err(TransportError::ExplicitClose);

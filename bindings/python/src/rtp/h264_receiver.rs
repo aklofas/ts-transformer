@@ -73,12 +73,15 @@ use crate::util::{CancelSource, close_owned, drop_owned};
 // ParameterSetInjection — IntEnum-shaped PyClass
 // ---------------------------------------------------------------------------
 
-/// Controls whether out-of-band SPS/PPS are injected before IDR frames.
+/// Controls whether cached SPS/PPS are injected before IDR frames.
 ///
 /// Mirrors `tst_rtp::ParameterSetInjection`.
 ///
 /// `NONE`       — pass NALUs through as-is.
-/// `BEFORE_IDR` — inject cached SPS/PPS before every IDR frame (the default).
+/// `BEFORE_IDR` — give every IDR access unit each cached SPS and PPS (one
+///                per id) it does not carry itself, after an access unit
+///                delimiter it starts with and after its own sets of an
+///                earlier kind (the default).
 #[pyclass(
     from_py_object,
     eq,
@@ -91,7 +94,8 @@ use crate::util::{CancelSource, close_owned, drop_owned};
 pub enum PyParameterSetInjection {
     /// No injection — pass NALUs through exactly as received.
     NONE = 0,
-    /// Inject cached SPS and PPS NALUs before every IDR frame.
+    /// Give every IDR access unit each cached SPS and PPS (one per id) it
+    /// does not carry itself, after a leading access unit delimiter.
     BEFORE_IDR = 1,
 }
 
@@ -122,8 +126,11 @@ impl PyParameterSetInjection {
 /// Rust implementation automatically.
 ///
 /// `initial_parameter_sets` accepts a list of raw NALU bytes (type 7 for
-/// SPS, type 8 for PPS). Last SPS and PPS each win when multiple are
-/// provided; seeding does NOT tick `parameter_set_updates`.
+/// SPS, type 8 for PPS). Each set is kept under its id, so several of a
+/// kind can be given (the last body given for an id is kept when it fits;
+/// a set whose id cannot be read is not kept); the receiver returns to
+/// these sets when the sender's SSRC changes. Seeding does NOT tick
+/// `parameter_set_updates`.
 #[pyclass(name = "H264DepayConfig", module = "tstrans.rtp", frozen)]
 #[derive(Debug, Clone)]
 pub struct PyH264DepayConfig {

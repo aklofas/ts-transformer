@@ -243,8 +243,9 @@ impl SenderReport {
         u16::try_from(payload_len_words).map_err(|_| RtcpError::LengthOverflow(payload_len_words))
     }
 
-    /// Encode as compound RTCP — version=2, padding=0, PT=200, length
-    /// in 32-bit words minus 1.
+    /// Encode as one RTCP packet — version=2, padding=0, PT=200, length
+    /// in 32-bit words minus 1. A compound packet (this report and an SDES,
+    /// RFC 3550 §6.1) is the caller's concatenation of encoded packets.
     ///
     /// Returns [`RtcpError::TooManyReportBlocks`] if there are more than 31
     /// report blocks (the 5-bit RC field cannot express the count) or
@@ -332,8 +333,9 @@ pub struct ReceiverReport {
 }
 
 impl ReceiverReport {
-    /// Encode as compound RTCP — version=2, padding=0, PT=201, length
-    /// in 32-bit words minus 1.
+    /// Encode as one RTCP packet — version=2, padding=0, PT=201, length
+    /// in 32-bit words minus 1. A compound packet (this report and an SDES,
+    /// RFC 3550 §6.1) is the caller's concatenation of encoded packets.
     ///
     /// Returns [`RtcpError::TooManyReportBlocks`] if there are more than 31
     /// report blocks or [`RtcpError::LengthOverflow`] if the packet exceeds
@@ -407,8 +409,9 @@ pub struct SdesPacket {
 }
 
 impl SdesPacket {
-    /// Encode as a compound RTCP packet containing one SDES chunk with
-    /// a CNAME item. RFC 3550 §6.5.
+    /// Encode as one RTCP SDES packet containing one chunk with a CNAME
+    /// item. RFC 3550 §6.5. A compound packet puts it after a sender or
+    /// receiver report; the caller concatenates them.
     ///
     /// Returns [`RtcpError::CnameTooLong`] if the CNAME exceeds 255 bytes (the
     /// 1-byte SDES item-length field cannot express it) — rather than the old

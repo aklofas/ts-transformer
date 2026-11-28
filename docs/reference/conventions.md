@@ -368,7 +368,7 @@ rejected by `srt`, `tcps`, `rtp`, `rtsp(s)` and `whep(s)` URLs.
 | `source` | Receive only from one sender IP, port not compared; the source address is unverified, and `first` is taken by the first datagram with a payload from anyone (receiver only) | an IP address, or `first` | `udp` |
 | `tos` | IP type of service | decimal, or hex with a `0x` prefix, 0 to 255 | `udp` |
 | `ttl` | Multicast hop limit | decimal 0 to 255 | `udp` |
-| `iface` | Multicast interface | interface name or IPv4 literal | `rtp` |
+| `iface` | Multicast interface | the IPv4 address of a local interface; multicast URLs only. An `rtp://` transport refuses an interface name and any `iface` for an IPv6 group when it opens; an RTSP server's IPv6 multicast mount takes an interface name | `rtp` |
 | `pkt_size` | TS payload bytes per datagram (send URLs only) | positive multiple of 188, at most 65 424 (348 TS packets); default 1316 (seven TS packets); the 12-byte RTP header is added on top, so a datagram is `pkt_size` + 12 bytes | `rtp` |
 | `pt` | Payload type for elementary-stream ingest | 1..=127 except 33 | `rtp` |
 | `rcvbuf` | `SO_RCVBUF` (receive URLs only) | bytes, `K`/`M` suffixes | `rtp` |
@@ -376,7 +376,7 @@ rejected by `srt`, `tcps`, `rtp`, `rtsp(s)` and `whep(s)` URLs.
 | `sndbuf` | `SO_SNDBUF` (send URLs only) | bytes, `K`/`M` suffixes | `rtp` |
 | `source` | Accept datagrams only from this peer (receive URLs only) | IPv4 or IPv6 literal | `rtp` |
 | `ssrc` | Synchronization source | u32 decimal or `0x` hex; default random | `rtp` |
-| `ttl` | Multicast TTL / hop limit (send) | 1..=255; default 1 (unicast), 8 (multicast) | `rtp` |
+| `ttl` | Multicast TTL / hop limit (send) | 1..=255; default 8; applied to multicast sends only (a unicast send keeps the OS default) | `rtp` |
 | `rtsp_version` | Version written on request lines | `1.0` or `2.0`; default `1.0` | `rtsp(s)` |
 | `tcp_keepalive` | `SO_KEEPALIVE` idle time for the control socket | seconds; default OS keepalive off | `rtsp(s)` |
 | `transport` | SETUP transport preference | `tcp` or `udp`; default by scheme: `rtsp://` tries UDP first with TCP fallback, `rtsps://` uses TCP-interleaved | `rtsp(s)` |

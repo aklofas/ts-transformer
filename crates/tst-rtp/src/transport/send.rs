@@ -32,8 +32,10 @@ use crate::url::{DEFAULT_PKT_SIZE, RtpUrl, RtpUrlError};
 /// # `TransportError::Broken` `errno_code` mapping
 ///
 /// For send-side `Broken`, `errno_code` carries the OS `errno` from the
-/// underlying `sendto` call (`EAGAIN`=11, `EHOSTUNREACH`=113,
-/// `ECONNREFUSED`=111 on Linux). `Backpressure` is not produced — UDP
+/// underlying `sendto` call (`EHOSTUNREACH`=113, `ECONNREFUSED`=111 on
+/// Linux): every error but `WouldBlock`, `TimedOut` and `Interrupted`
+/// (`EAGAIN`, the socket's write timeout, `EINTR`), which the send retries
+/// after checking the cancel. `Backpressure` is not produced — UDP
 /// either accepts the datagram or surfaces an error.
 pub struct RtpTransport {
     pub(super) socket: Option<UdpSocket>,

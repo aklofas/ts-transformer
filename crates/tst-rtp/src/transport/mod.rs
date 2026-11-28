@@ -183,9 +183,9 @@ mod tests {
     /// delayed packet actually being received under a MAX timeout.
     #[test]
     fn rtp_recv_timeout_extreme_durations_never_panic() {
-        // Discover a free base/base+1 pair first (RTP transports expose no
-        // local-addr accessor; RTCP auto-binds port+1) — the same pattern
-        // as the loopback integration tests.
+        // Discover a free base/base+1 pair first — the same pattern as the
+        // loopback integration tests. The receiver binds only the RTP port:
+        // no RTCP companion port.
         let port = {
             let s = std::net::UdpSocket::bind("127.0.0.1:0").unwrap();
             let base = s.local_addr().unwrap().port();
@@ -830,9 +830,10 @@ mod tests {
         );
     }
 
-    /// A multi-packet 188*7=1316 byte bundle (all starting with 0x47 at
-    /// offset 0) must pass through — RFC 2250 allows up to 7 TS packets
-    /// per RTP datagram.
+    /// A multi-packet 188*7=1316 byte bundle whose first TS packet starts
+    /// with 0x47 must pass through: the shape check reads only the first
+    /// sync byte. Seven packets is the MTU-sized default, not a limit of
+    /// RFC 2250, which asks only for whole TS packets.
     #[test]
     fn mp2t_shape_valid_bundle_passes_through() {
         use tst_core::transport::RecvTransport;
@@ -1124,8 +1125,9 @@ mod tests {
 
     // ── EndReason: plain rtp:// transport (no owning RtspClient) ──
 
-    /// A fresh, never-touched transport reports `None` — the session
-    /// hasn't ended.
+    /// A receiver behind `Box<dyn RecvTransport>` still hands out its
+    /// end-reason handle (the box forwards it), and a receive after a
+    /// cancel records `Cancelled` there.
     #[test]
     fn a_boxed_rtp_receiver_still_reports_its_end_reason() {
         let t = RtpRecvTransport::listen("rtp://127.0.0.1:0").unwrap();

@@ -4,17 +4,19 @@
 //! stored in `RtcpStats::last_sr_anchor`.
 //!
 //! `rtt_us` is always reported as 0: a round-trip time needs the peer to
-//! echo one of our own sender reports (LSR/DLSR, RFC 3550 §6.4.1), and no
-//! transport sends RTCP. See `docs/project/deferred-features.md` (RTCP
-//! statistics reporting).
+//! echo one of our own sender reports (LSR/DLSR, RFC 3550 §6.4.1). The RTSP
+//! push client sends sender reports; nothing computes a round-trip time
+//! from a receiver report's LSR / DLSR. See
+//! `docs/project/deferred-features.md` (RTCP statistics reporting).
 
 use std::time::SystemTime;
 
 use crate::rtcp::stats::RtcpStats;
 use crate::rtcp::{ReceiverReport, ReportBlock, SenderReport};
 
-/// Anchor from the peer's last sender report. `rtt_us` stays 0: no transport
-/// sends RTCP, so there is no report of ours for the peer to echo.
+/// Anchor from the peer's last sender report: the peer's clock, not a
+/// report of ours, so it gives no round-trip time (`rtt_us` stays 0; see
+/// the module doc).
 #[derive(Debug, Clone, Copy)]
 pub struct SrAnchor {
     /// Middle 32 bits of NTP timestamp from the SR (RFC 3550 §6.4.1).
@@ -167,7 +169,9 @@ mod tests {
             report_blocks: vec![],
         };
         ingest_sr(&mut stats, 0, &mut None, &sr, SystemTime::UNIX_EPOCH);
-        // Now ingest an RR whose RB's last_sr matches the SR's NTP mid.
+        // Now ingest an RR whose RB's last_sr matches the SR's NTP mid. The
+        // anchor is the peer's own report, not one of ours that an RR's LSR
+        // echoes, so a match must not produce a round-trip time.
         let rb = ReportBlock {
             ssrc: 0xCAFEBABE,
             fraction_lost: 0,

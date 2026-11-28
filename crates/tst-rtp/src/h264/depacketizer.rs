@@ -1364,9 +1364,10 @@ mod tests {
         })
     }
 
-    /// FU-A fragments totalling > cap must be dropped with memory cleared and
+    /// FU-A fragments totalling > cap must be dropped and
     /// `aus_dropped_oversize` ticked. A subsequent clean AU must still work
-    /// (depacketizer recovers cleanly).
+    /// (depacketizer recovers cleanly). The test pins the drop and the
+    /// recovery, not when the dropped bytes are released.
     #[test]
     fn oversize_fu_a_au_is_dropped_and_stats_ticked() {
         const CAP: usize = 32; // tiny cap for the test
@@ -1403,10 +1404,9 @@ mod tests {
         );
         assert_eq!(stats.aus_dropped, 1, "aus_dropped must also tick");
 
-        // Verify memory is bounded: the internal buffers must have been cleared
-        // (no retained bytes). We verify this indirectly by confirming a clean
-        // subsequent AU succeeds — if the buffers were NOT cleared, the old
-        // bytes would still be there and the cap would fire again.
+        // The drop does not carry over: a clean subsequent AU comes out whole
+        // and alone, with no bytes of the dropped one and no second oversize
+        // drop.
         d.feed(&hdr(4, 4003, true), &[0x41, 0x01]); // clean non-IDR AU
         let clean = d.next_au().expect("subsequent clean AU must succeed");
         assert_eq!(clean.annexb, [0, 0, 0, 1, 0x41, 0x01]);

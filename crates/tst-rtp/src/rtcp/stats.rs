@@ -34,8 +34,10 @@ pub struct RtcpStats {
     /// [`crate::transport::RtpRecvTransport`]'s `socket_stats`.
     pub cumulative_lost_send: u32,
     /// Always 0, and written by nothing: a round-trip time needs the peer to
-    /// echo one of our own sender reports, and no transport sends RTCP (see
-    /// `docs/project/deferred-features.md`, RTCP statistics reporting).
+    /// echo one of our own sender reports. The RTSP push client sends sender
+    /// reports; nothing computes a round-trip time from a receiver report's
+    /// LSR / DLSR (see `docs/project/deferred-features.md`, RTCP statistics
+    /// reporting).
     /// Projected into
     /// [`tst_core::transport::SocketStats::rtt_us`] by
     /// [`crate::transport::RtpRecvTransport`]'s `socket_stats`.

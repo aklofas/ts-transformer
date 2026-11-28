@@ -8,19 +8,29 @@ package org.tstrans.rtp;
  * Unsigned 64-bit values are carried as the bit pattern of a signed {@code long}: a value of 2^63
  * or more reads as negative.
  *
- * @param ausEmitted Number of complete, unpoisoned AUs emitted.
+ * @param ausEmitted Number of unpoisoned AUs emitted, including the open AU that {@code flush()}
+ *     completes when its marker never came (the H.264 receiver flushes when its session ends or is
+ *     cancelled, not at {@code close()}).
  * @param ausDropped Number of AUs discarded due to poisoning (seq gaps, F-bit, etc.). Includes AUs
  *     dropped for exceeding the configured maximum size (those are also counted in {@code
- *     ausDroppedOversize}).
+ *     ausDroppedOversize}), and a poisoned AU that an SSRC change cut short; a sound open AU that
+ *     an SSRC change discards is not counted.
  * @param ausDroppedOversize Number of AUs dropped specifically because their accumulated buffer
  *     size exceeded the configured maximum. Every oversize drop is also counted in {@code
  *     ausDropped}.
- * @param packetsDiscarded Number of RTP packets discarded (empty, reserved, interleaved types).
- * @param nalusDiscarded Number of NALUs discarded (F-bit set, open FU at AU completion, etc.).
+ * @param packetsDiscarded Number of RTP packets discarded (empty, reserved, interleaved types), and
+ *     malformed ones, among them an H.265 fragmentation unit without data and a unit inside an
+ *     aggregation packet or rebuilt from fragments that is itself an aggregation packet, a
+ *     fragmentation unit, an interleaved-mode type or shorter than its header.
+ * @param nalusDiscarded Number of NALUs discarded (F-bit set, open FU at AU completion, etc.),
+ *     including a reserved type inside an aggregation packet or rebuilt from fragments, and an open
+ *     fragmentation unit given up because a fragment named another type.
  * @param seqGaps Number of sequence-number gaps detected.
  * @param duplicatePackets Number of duplicate sequence numbers detected.
- * @param parameterSetUpdates Number of times cached parameter sets were updated (in-band
- *     parameter-set bytes differed from the cached value).
+ * @param parameterSetUpdates Number of times an in-band parameter set changed the cache: a set with
+ *     an id the cache did not hold, or a new body for an id it held. The sets given at construction
+ *     are not counted. After an SSRC change has returned the cache to those sets, the new source's
+ *     first in-band set that differs from them counts again.
  * @param ssrcChanges Number of SSRC changes (source restarts) detected.
  */
 public record H264DepayStats(
