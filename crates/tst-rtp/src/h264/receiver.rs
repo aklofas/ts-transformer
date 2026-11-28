@@ -1240,6 +1240,25 @@ mod tests {
         assert_explicit_close(r.recv_au(), "every later call");
     }
 
+    /// A cancel fired while the failure is pending (the flushed AU handed
+    /// out, the `Broken` not yet returned) wins: the next call reads
+    /// `ExplicitClose`, and so does every later one.
+    #[test]
+    fn a_cancel_fired_while_the_failure_is_pending_reads_explicit_close() {
+        let mut r = receiver_fed_then_closed(None, &two_packets_one_au_open());
+        assert_eq!(
+            r.recv_au().unwrap().expect("the complete AU").rtp_timestamp,
+            0
+        );
+        assert_eq!(
+            r.recv_au().unwrap().expect("the flushed AU").rtp_timestamp,
+            3000
+        );
+        r.cancel_handle().cancel();
+        assert_explicit_close(r.recv_au(), "the cancel while the failure is pending");
+        assert_explicit_close(r.recv_au(), "every later call");
+    }
+
     /// A cancel fired after the failure was returned reads `ExplicitClose`,
     /// as after a clean end.
     #[test]

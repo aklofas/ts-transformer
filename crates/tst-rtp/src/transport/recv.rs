@@ -1393,6 +1393,12 @@ mod ssrc_latch_tests {
         assert!(!latch.admit(0xB, at(t0, 1800)), "A was seen 900 ms ago");
         assert!(latch.admit(0xB, at(t0, 1901)), "A has been quiet 1 001 ms");
         assert!(!latch.admit(0xA, at(t0, 1902)));
+
+        // The boundary: exactly `SSRC_RELATCH_IDLE` of quiet is enough.
+        let mut latch = SsrcLatch::default();
+        assert!(latch.admit(0xA, at(t0, 0)));
+        assert!(!latch.admit(0xB, at(t0, 999)));
+        assert!(latch.admit(0xB, at(t0, 1000)), "A has been quiet 1 000 ms");
     }
 
     /// A new play generation (the RTSP client's PLAY) lets the next packet's

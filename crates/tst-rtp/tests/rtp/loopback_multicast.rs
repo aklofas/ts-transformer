@@ -320,6 +320,19 @@ fn h264_multicast_refuses_an_iface_that_is_not_an_address() {
     );
 }
 
+/// The MPEG-TS multicast receiver refuses an `iface` that is not an IPv4
+/// literal.
+#[test]
+fn mp2t_multicast_refuses_an_iface_that_is_not_an_address() {
+    let err = RtpRecvTransport::listen("rtp://239.255.77.10:0?iface=not-an-ip")
+        .map(|_| ())
+        .expect_err("an iface that is not an address must be refused");
+    assert!(
+        matches!(err, RtpConnectError::IfaceUnsupported { .. }),
+        "expected IfaceUnsupported, got {err:?}"
+    );
+}
+
 /// Two H.264 receivers share one group and port, and both get its datagram.
 #[test]
 fn two_h264_receivers_share_a_group_port() {
