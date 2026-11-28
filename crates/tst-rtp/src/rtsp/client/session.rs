@@ -9,7 +9,7 @@
 //!   the client's thread feeds from SETUP on, and the RTCP statistics
 //!   cell that thread counts the interleaved RTCP channel into.
 
-use std::net::UdpSocket;
+use std::net::{IpAddr, UdpSocket};
 use std::sync::atomic::AtomicU64;
 use std::sync::{Arc, Mutex, mpsc};
 use std::time::Duration;
@@ -61,6 +61,10 @@ pub struct RtspSession {
     /// transport [`Self::into_recv_transport`] builds (see
     /// `RtpRecvTransport::set_play_generation`).
     pub(crate) play_generation: Arc<AtomicU64>,
+    /// For UDP: the one address media is taken from (`None`: any), handed
+    /// to the transport or receiver the session becomes. `None` for
+    /// TCP-interleaved sessions.
+    pub(crate) source_pin: Option<IpAddr>,
 }
 
 impl RtspSession {
@@ -71,6 +75,7 @@ impl RtspSession {
         recv_timeout: Option<Duration>,
         end_reason: EndReasonHandle,
         play_generation: Arc<AtomicU64>,
+        source_pin: Option<IpAddr>,
     ) -> Self {
         Self {
             session_id: sid,
@@ -81,6 +86,7 @@ impl RtspSession {
             recv_timeout,
             end_reason,
             play_generation,
+            source_pin,
         }
     }
 
@@ -108,6 +114,7 @@ impl RtspSession {
             recv_timeout,
             end_reason,
             play_generation,
+            source_pin: None,
         }
     }
 
@@ -126,7 +133,9 @@ impl RtspSession {
     /// `DemuxReceiver`.
     ///
     /// For UDP: wraps the SETUP-allocated UDP socket pair into a
-    /// pre-built `RtpRecvTransport` (avoiding a second `listen()` call).
+    /// pre-built `RtpRecvTransport` (avoiding a second `listen()` call),
+    /// which takes media only from the sender the session was set up with
+    /// (see [`crate::RtspMediaSource`]).
     ///
     /// For TCP-interleaved: returns an `RtpRecvTransport` fed by the
     /// media queue `RtspClient`'s thread fills from SETUP on. That thread
@@ -137,7 +146,10 @@ impl RtspSession {
         let mut transport = match self.kind {
             RtspTransportKind::Udp => {
                 let (rtp, _rtcp) = self.udp_sockets.expect("UDP session has sockets");
-                RtpRecvTransport::from_udp_socket(rtp).expect("from_udp_socket")
+                let mut transport =
+                    RtpRecvTransport::from_udp_socket(rtp).expect("from_udp_socket");
+                transport.set_source_pin(self.source_pin);
+                transport
             }
             RtspTransportKind::TcpInterleaved => {
                 let data_rx = self
@@ -160,8 +172,9 @@ impl RtspSession {
     /// Consume the session and return an [`H264Receiver`] wired to the
     /// transport negotiated at SETUP time.
     ///
-    /// For UDP: takes the RTP socket from the SETUP-allocated UDP pair;
-    /// the companion RTCP socket is dropped (RTCP is not implemented on
+    /// For UDP: takes the RTP socket from the SETUP-allocated UDP pair,
+    /// and media only from the sender the session was set up with (see
+    /// [`crate::RtspMediaSource`]); the companion RTCP socket is dropped (RTCP is not implemented on
     /// the H.264 path — a recorded deferral; see `docs/project/deferred-features.md`).
     ///
     /// For TCP-interleaved: takes the media queue. The client's thread
@@ -189,7 +202,10 @@ impl RtspSession {
         let mut receiver = match self.kind {
             RtspTransportKind::Udp => {
                 let (rtp, _rtcp) = self.udp_sockets.expect("UDP session has sockets");
-                H264Receiver::from_udp_socket_with(rtp, config).expect("from_udp_socket_with")
+                let mut receiver =
+                    H264Receiver::from_udp_socket_with(rtp, config).expect("from_udp_socket_with");
+                receiver.set_source_pin(self.source_pin);
+                receiver
             }
             RtspTransportKind::TcpInterleaved => {
                 let data_rx = self

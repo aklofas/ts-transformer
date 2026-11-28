@@ -804,6 +804,13 @@ impl RtpRecvTransport {
         self.end_reason = slot;
     }
 
+    /// Take datagrams only from `pin` (canonical, as a `?source=` pin is),
+    /// or from any sender with `None`. Used by
+    /// [`crate::rtsp::client::session::RtspSession::into_recv_transport`].
+    pub(crate) fn set_source_pin(&mut self, pin: Option<IpAddr>) {
+        self.source_pin = pin.map(|ip| ip.to_canonical());
+    }
+
     /// Share the owning `RtspClient`'s PLAY count with this transport, as
     /// its end-reason slot is shared: a server may start a new SSRC at
     /// every PLAY, and each new count arms one switch, so the new source's

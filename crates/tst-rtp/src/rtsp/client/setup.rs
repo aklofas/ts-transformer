@@ -3,22 +3,40 @@
 //! rtpmap m-line). Implements UDP-first attempt with 461 →
 //! TCP-interleaved auto-fallback per RFC 7826 §17.4.6.
 
-use std::net::{IpAddr, Ipv4Addr};
+use std::net::{IpAddr, Ipv4Addr, ToSocketAddrs};
+use std::sync::mpsc::RecvTimeoutError;
 use std::sync::{Arc, Mutex, mpsc};
+use std::time::{Duration, Instant};
+
+use tst_core::cancel::FlagCancel;
+use tst_core::transport::EndReason;
 
 use crate::error::RtspError;
 use crate::h264::depacketizer::H264DepayConfig;
 use crate::rtcp::stats::RtcpStats;
-use crate::rtsp::client::RtspClient;
-use crate::rtsp::client::driver::{DATA_QUEUE_BOUND, RouteSpec, RtcpSink};
+use crate::rtsp::client::builder::RtspMediaSource;
+use crate::rtsp::client::driver::{Command, DATA_QUEUE_BOUND, RouteSpec, RtcpSink};
 use crate::rtsp::client::engine::{RequestSpec, RouteId, RouteKind, SetupRoute};
 use crate::rtsp::client::session::RtspSession;
+use crate::rtsp::client::{CLOSE_TEARDOWN_BOUND, RtspClient};
 use crate::rtsp::message::RtspMethod;
-use crate::rtsp::transport_negotiation::{bind_udp_pair, build_transport_request};
+use crate::rtsp::transport_negotiation::{
+    ReplySource, bind_udp_pair, build_transport_request, names_a_sender, parse_setup_reply,
+};
 use crate::sdp::pick::{pick_h264, pick_mp2t};
 use crate::sdp::{Sdp, SdpMedia};
 use crate::transport::TakenSsrc;
 use crate::url::RtspTransportPref;
+
+/// Longest a SETUP waits after its reply for a host name `source=` to
+/// resolve, when the request's own deadline is not sooner.
+const SOURCE_RESOLVE_BOUND: Duration = Duration::from_secs(5);
+
+/// Longest that wait goes without looking at the client's cancel.
+const SOURCE_RESOLVE_SLICE: Duration = Duration::from_millis(100);
+
+const SOURCE_HOST_UNRESOLVED: &str =
+    "SETUP reply source= host did not resolve to an address of the control connection's family";
 
 impl RtspClient {
     /// Setup the unique MP2T (PT=33) media line in `sdp`.
@@ -123,6 +141,7 @@ impl RtspClient {
         };
         let local_port = local_udp.as_ref().map(|(_, _, p)| *p).unwrap_or(0);
         let transport_hdr = build_transport_request(pref, local_port)?;
+        let held = self.session_id.clone();
         // The receiving side's one route. Its sinks go with the request,
         // whichever transport it asks for: the client's thread installs
         // them when it accepts an interleaved reply, so `$` frames a server
@@ -141,7 +160,7 @@ impl RtspClient {
             RequestSpec {
                 method: RtspMethod::Setup,
                 uri: uri.to_string(),
-                headers: vec![("transport", transport_hdr)],
+                headers: vec![("transport", transport_hdr.clone())],
                 body: None,
                 announce_tracks: None,
                 setup: Some(SetupRoute {
@@ -182,6 +201,19 @@ impl RtspClient {
                 let (rtp, rtcp, _port) = local_udp.ok_or(RtspError::BadResponse {
                     detail: "server replied UDP but we sent TCP-interleaved",
                 })?;
+                // The reply's transport, or the request's when the reply
+                // has none (the client's thread read it the same way).
+                let reply_transport = resp
+                    .headers
+                    .get("transport")
+                    .map_or(transport_hdr.as_str(), String::as_str);
+                let pin = match self.media_pin(reply_transport, deadline) {
+                    Ok(pin) => pin,
+                    Err(e) => {
+                        self.abandon_setup(uri, held);
+                        return Err(e);
+                    }
+                };
                 RtspSession::new_udp(
                     sid,
                     rtp,
@@ -189,6 +221,7 @@ impl RtspClient {
                     self.url.recv_timeout,
                     self.end_reason.clone(),
                     self.play_generation.clone(),
+                    pin,
                 )
             }
             Some(_) => RtspSession::new_interleaved(
@@ -203,6 +236,146 @@ impl RtspClient {
             ),
         };
         Ok(session)
+    }
+
+    /// The one address a UDP session takes media from (`None`: any), by
+    /// the client's [`RtspMediaSource`]. `reply_transport` is the SETUP
+    /// reply's transport, `request_deadline` the SETUP's.
+    ///
+    /// # Errors
+    ///
+    /// Of a host name `source=`: [`RtspError::BadResponse`] when it does
+    /// not resolve to an address of the control connection's family,
+    /// [`RtspError::Timeout`] when it is still resolving at the request's
+    /// deadline or 5 s after the reply, [`RtspError::LocalCancel`] once the
+    /// cancel has fired.
+    fn media_pin(
+        &self,
+        reply_transport: &str,
+        request_deadline: Option<Instant>,
+    ) -> Result<Option<IpAddr>, RtspError> {
+        let peer = self.peer_ip;
+        let source = match self.media_source {
+            RtspMediaSource::Any => return Ok(None),
+            RtspMediaSource::Ip(ip) => return Ok(Some(ip.to_canonical())),
+            RtspMediaSource::SetupReply => parse_setup_reply(reply_transport)
+                .ok()
+                .and_then(|t| t.source),
+        };
+        let pin = match source {
+            None => peer,
+            // A datagram of the other family cannot reach the session's
+            // sockets (they are bound in the control connection's).
+            Some(ReplySource::Ip(ip)) if ip.is_ipv4() != peer.is_ipv4() => {
+                tracing::debug!(
+                    target: "tst_rtp::rtsp::client",
+                    %ip,
+                    "SETUP reply source= is of the other address family; taking media from the server's address"
+                );
+                peer
+            }
+            Some(ReplySource::Ip(ip)) => ip,
+            Some(ReplySource::Host(host)) => {
+                let bound = Instant::now() + SOURCE_RESOLVE_BOUND;
+                let until = request_deadline.map_or(bound, |d| d.min(bound));
+                let resolved = resolve_source(host.clone(), peer, until, &self.cancel, |h| {
+                    Ok((h.as_str(), 0).to_socket_addrs()?.map(|a| a.ip()).collect())
+                });
+                if let Err(e @ (RtspError::BadResponse { .. } | RtspError::Timeout)) = &resolved {
+                    // The name comes from the server: debug-escaped.
+                    tracing::warn!(
+                        target: "tst_rtp::rtsp::client",
+                        host = ?host,
+                        error = %e,
+                        "SETUP reply source= host gave no address to take media from"
+                    );
+                }
+                resolved?
+            }
+        };
+        Ok(Some(pin))
+    }
+
+    /// A SETUP whose reply the client's thread took fails after all: the
+    /// client goes back to the session it `held` before, and a session the
+    /// reply made is torn down as a refused reply's is: one TEARDOWN to the
+    /// SETUP's `uri`, whose answer nobody waits for.
+    fn abandon_setup(&mut self, uri: &str, held: Option<String>) {
+        let made = std::mem::replace(&mut self.session_id, held);
+        let Some(sid) = made.filter(|sid| self.session_id.as_ref() != Some(sid)) else {
+            return;
+        };
+        // As a TEARDOWN on a cancelled client: the reason goes first.
+        if self.cancel.is_cancelled() {
+            crate::transport::record_end(&self.end_reason, EndReason::Cancelled);
+        }
+        let (progress, _unawaited) = mpsc::channel();
+        let _ = self.driver.send(Command::Request {
+            spec: RequestSpec {
+                method: RtspMethod::Teardown,
+                uri: uri.to_string(),
+                headers: vec![("session", sid)],
+                body: None,
+                announce_tracks: None,
+                setup: None,
+            },
+            route: None,
+            reply_deadline: Instant::now().checked_add(CLOSE_TEARDOWN_BOUND),
+            progress,
+        });
+    }
+}
+
+/// The first address `host` resolves to that names a sender in `peer`'s
+/// family (canonical), resolved by `resolver` on a helper thread and
+/// waited for until `until`, looking at `cancel` at least every 100 ms.
+/// The helper thread outlives a wait that ends first, until `resolver`
+/// returns (a system lookup cannot be cancelled).
+///
+/// # Errors
+///
+/// [`RtspError::BadResponse`] when it resolves to no such address or not
+/// at all, [`RtspError::Timeout`] when it has not resolved by `until`,
+/// [`RtspError::LocalCancel`] once `cancel` has fired.
+fn resolve_source<R>(
+    host: String,
+    peer: IpAddr,
+    until: Instant,
+    cancel: &FlagCancel,
+    resolver: R,
+) -> Result<IpAddr, RtspError>
+where
+    R: FnOnce(String) -> std::io::Result<Vec<IpAddr>> + Send + 'static,
+{
+    let unresolved = RtspError::BadResponse {
+        detail: SOURCE_HOST_UNRESOLVED,
+    };
+    let (tx, rx) = mpsc::channel();
+    std::thread::Builder::new()
+        .name("tst-rtp-resolve".into())
+        .spawn(move || {
+            let _ = tx.send(resolver(host));
+        })
+        .map_err(|e| RtspError::Io(e.kind()))?;
+    loop {
+        if cancel.is_cancelled() {
+            return Err(RtspError::LocalCancel);
+        }
+        let left = until.saturating_duration_since(Instant::now());
+        if left.is_zero() {
+            return Err(RtspError::Timeout);
+        }
+        match rx.recv_timeout(left.min(SOURCE_RESOLVE_SLICE)) {
+            Ok(Ok(addrs)) => {
+                return addrs
+                    .into_iter()
+                    .map(|ip| ip.to_canonical())
+                    .find(|ip| ip.is_ipv4() == peer.is_ipv4() && names_a_sender(*ip))
+                    .ok_or(unresolved);
+            }
+            Ok(Err(_)) | Err(RecvTimeoutError::Disconnected) => return Err(unresolved),
+            Err(RecvTimeoutError::Timeout) => {}
+        }
     }
 }
 
@@ -365,5 +538,134 @@ mod tests {
         drop(transport);
         drop(client);
         peer.join().unwrap();
+    }
+
+    // --- the address a UDP session takes media from ---
+
+    use std::net::{IpAddr, Ipv4Addr, Ipv6Addr, UdpSocket};
+
+    use tst_core::cancel::FlagCancel;
+
+    use super::resolve_source;
+    use crate::error::RtspError;
+
+    const V4_PEER: IpAddr = IpAddr::V4(Ipv4Addr::LOCALHOST);
+
+    /// Far enough that no row here reaches it.
+    fn far() -> Instant {
+        Instant::now() + Duration::from_secs(30)
+    }
+
+    /// The first address in the control connection's family that can be
+    /// a sender is taken, canonical.
+    #[test]
+    fn a_source_host_gives_its_first_address_of_the_control_family() {
+        let cancel = FlagCancel::new();
+        let got = resolve_source("cam".into(), V4_PEER, far(), &cancel, |_| {
+            Ok(vec![
+                IpAddr::V6(Ipv6Addr::LOCALHOST),
+                IpAddr::V4(Ipv4Addr::UNSPECIFIED),
+                "::ffff:10.0.0.7".parse().unwrap(),
+                IpAddr::V4(Ipv4Addr::new(10, 0, 0, 8)),
+            ])
+        });
+        assert_eq!(got.unwrap(), IpAddr::V4(Ipv4Addr::new(10, 0, 0, 7)));
+        let v6_peer = IpAddr::V6(Ipv6Addr::LOCALHOST);
+        let got = resolve_source("cam".into(), v6_peer, far(), &cancel, |_| {
+            Ok(vec![V4_PEER, "fe80::1".parse().unwrap()])
+        });
+        assert_eq!(got.unwrap(), "fe80::1".parse::<IpAddr>().unwrap());
+    }
+
+    /// A name that gives no address to take media from fails the SETUP.
+    #[test]
+    fn a_source_host_that_does_not_resolve_is_bad_response() {
+        let cancel = FlagCancel::new();
+        let answers: [std::io::Result<Vec<IpAddr>>; 4] = [
+            Err(std::io::Error::other("no such host")),
+            Ok(Vec::new()),
+            Ok(vec![IpAddr::V4(Ipv4Addr::UNSPECIFIED)]),
+            Ok(vec![IpAddr::V6(Ipv6Addr::LOCALHOST)]),
+        ];
+        for answer in answers {
+            let shown = format!("{answer:?}");
+            let got = resolve_source("cam".into(), V4_PEER, far(), &cancel, move |_| answer);
+            assert!(
+                matches!(got, Err(RtspError::BadResponse { .. })),
+                "{shown}: {got:?}"
+            );
+        }
+    }
+
+    /// A resolution still running at the bound is the request's timeout,
+    /// reported at the bound, not when the resolver returns.
+    #[test]
+    fn a_source_host_still_resolving_at_the_bound_is_a_timeout() {
+        let (release, held) = mpsc::channel::<()>();
+        let start = Instant::now();
+        let got = resolve_source(
+            "slow".into(),
+            V4_PEER,
+            start + Duration::from_millis(200),
+            &FlagCancel::new(),
+            move |_| {
+                // Answers once the test is done with it, or after 3 s.
+                let _ = held.recv_timeout(Duration::from_secs(3));
+                Ok(vec![V4_PEER])
+            },
+        );
+        let took = start.elapsed();
+        drop(release);
+        assert!(matches!(got, Err(RtspError::Timeout)), "{got:?}");
+        assert!(took < scaled(Duration::from_secs(1)), "took {took:?}");
+    }
+
+    /// A cancel fired while the name resolves ends the wait as the cancel,
+    /// long before the bound.
+    #[test]
+    fn a_cancel_ends_a_source_resolution() {
+        let cancel = FlagCancel::new();
+        let (started_tx, started) = mpsc::channel::<()>();
+        let (release, held) = mpsc::channel::<()>();
+        let canceller = {
+            let cancel = cancel.clone();
+            std::thread::spawn(move || {
+                if started.recv_timeout(Duration::from_secs(10)).is_ok() {
+                    cancel.cancel();
+                }
+            })
+        };
+        let start = Instant::now();
+        let got = resolve_source("slow".into(), V4_PEER, far(), &cancel, move |_| {
+            let _ = started_tx.send(());
+            let _ = held.recv_timeout(Duration::from_secs(10));
+            Ok(vec![V4_PEER])
+        });
+        let took = start.elapsed();
+        drop(release);
+        canceller.join().unwrap();
+        assert!(matches!(got, Err(RtspError::LocalCancel)), "{got:?}");
+        assert!(took < scaled(Duration::from_secs(2)), "took {took:?}");
+    }
+
+    /// A pin written IPv4-mapped (as an IPv6 control connection can give
+    /// it) is compared as the IPv4 address it maps.
+    #[test]
+    fn an_ipv4_mapped_peer_and_source_compare_as_ipv4() {
+        let sock = UdpSocket::bind("127.0.0.1:0").unwrap();
+        let port = sock.local_addr().unwrap().port();
+        let mut transport = crate::transport::RtpRecvTransport::from_udp_socket(sock).unwrap();
+        transport.set_source_pin(Some("::ffff:127.0.0.1".parse().unwrap()));
+        transport.set_recv_timeout(Some(scaled(Duration::from_secs(5))));
+        let mut packet = [0u8; RTP_HEADER_LEN].to_vec();
+        RtpHeader::new(1, 90_000, 0x0A0B_0C0D).encode_into(&mut packet);
+        packet.extend_from_slice(&[0x47u8; 188]);
+        UdpSocket::bind("127.0.0.1:0")
+            .unwrap()
+            .send_to(&packet, ("127.0.0.1", port))
+            .unwrap();
+        let mut buf = vec![0u8; transport.max_payload()];
+        assert_eq!(transport.recv_bytes(&mut buf).unwrap(), 188);
+        assert_eq!(transport.rtp_stats().source_rejected, 0);
     }
 }

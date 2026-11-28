@@ -204,8 +204,14 @@ fn reply_source(value: &str) -> Option<ReplySource> {
         return (!value.is_empty()).then(|| ReplySource::Host(value.to_string()));
     };
     let ip = ip.to_canonical();
+    names_a_sender(ip).then_some(ReplySource::Ip(ip))
+}
+
+/// Whether `ip` can be the address a unicast datagram comes from: not
+/// unspecified, multicast or the IPv4 broadcast address.
+pub(crate) fn names_a_sender(ip: IpAddr) -> bool {
     let broadcast = matches!(ip, IpAddr::V4(v4) if v4.is_broadcast());
-    (!ip.is_unspecified() && !ip.is_multicast() && !broadcast).then_some(ReplySource::Ip(ip))
+    !ip.is_unspecified() && !ip.is_multicast() && !broadcast
 }
 
 /// The parts of `value` between `sep` bytes that lie outside double

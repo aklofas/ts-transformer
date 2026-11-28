@@ -234,6 +234,19 @@ and the all-platform `h264_source_pin_delivers_the_pinned_peer` test in the same
 """
 
 [[platform_skip]]
+file = "crates/tst-rtp/tests/rtsp_client/udp_session.rs"
+platform = "macos-arm64,windows-msvc"
+capability = "second_loopback_address"
+class = "portability"
+note = """
+The tests of an RTSP session's source pin are `#[cfg(target_os = "linux")]`:
+each sends media from 127.0.0.2 (the other host) beside the server's
+127.0.0.1, and only Linux answers on all of 127.0.0.0/8 by default. The pin's
+filter is the `?source=` one, which tests/rtp/loopback_unicast.rs and
+tests/h264/udp_loopback.rs cover on every platform with the pinned peer.
+"""
+
+[[platform_skip]]
 file = "crates/tst-rtp/tests/rtsp_server/interleaved_frame_boundary.rs"
 platform = "windows-msvc"
 capability = "tcp_fin_after_sd_send"

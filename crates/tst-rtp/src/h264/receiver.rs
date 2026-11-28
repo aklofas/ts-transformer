@@ -388,6 +388,13 @@ impl H264Receiver {
         self.end_reason = slot;
     }
 
+    /// Take datagrams only from `pin` (canonical, as a `?source=` pin is),
+    /// or from any sender with `None`. Used by
+    /// [`crate::rtsp::client::session::RtspSession::into_h264_receiver`].
+    pub(crate) fn set_source_pin(&mut self, pin: Option<IpAddr>) {
+        self.source_pin = pin.map(|ip| ip.to_canonical());
+    }
+
     /// [`Self::recv_au`] with a deadline. Returns
     /// `Err(TransportError::Backpressure)` if no complete AU arrives within
     /// `timeout` — the session stays valid, call again to keep waiting.

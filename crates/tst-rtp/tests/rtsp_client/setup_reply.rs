@@ -57,7 +57,7 @@ fn scripted_peer(
 }
 
 /// The next request from `sock`, or `None` once the client has gone.
-fn next_request(sock: &mut TcpStream, leftover: &mut Vec<u8>) -> Option<String> {
+pub(crate) fn next_request(sock: &mut TcpStream, leftover: &mut Vec<u8>) -> Option<String> {
     use std::io::Read;
     loop {
         if let Some(at) = leftover.windows(4).position(|w| w == b"\r\n\r\n") {

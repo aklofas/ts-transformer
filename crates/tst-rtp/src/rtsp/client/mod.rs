@@ -105,6 +105,9 @@ pub struct RtspClient {
     pub(crate) local_ip: Option<IpAddr>,
     /// The address the control socket is connected to.
     pub(crate) peer_ip: IpAddr,
+    /// Which senders a UDP session takes media from
+    /// ([`crate::RtspClientBuilder::media_source`]).
+    pub(crate) media_source: builder::RtspMediaSource,
     /// Frames the peer sent on the RTP channel of a track this side sends
     /// on, counted by the client's thread.
     pub(crate) frames_dropped_inbound: Arc<AtomicU64>,
@@ -522,6 +525,8 @@ pub(crate) struct ConnectParams {
     pub(crate) user_agent: String,
     /// Which `WWW-Authenticate` schemes the client may answer.
     pub(crate) auth_schemes: crate::rtsp::auth::AuthSchemes,
+    /// Which senders a UDP session takes media from.
+    pub(crate) media_source: builder::RtspMediaSource,
     /// Gets a clone of the control socket before the client's thread
     /// takes it, so a test can read or set its options.
     #[cfg(test)]
@@ -539,6 +544,7 @@ impl Default for ConnectParams {
             request_timeout: Some(Duration::from_secs(10)),
             user_agent: "tst-rtp/0.1".into(),
             auth_schemes: crate::rtsp::auth::AuthSchemes::default(),
+            media_source: builder::RtspMediaSource::default(),
             #[cfg(test)]
             socket_probe: None,
             #[cfg(test)]
@@ -744,6 +750,7 @@ impl RtspClient {
             driver,
             local_ip,
             peer_ip: peer.ip().to_canonical(),
+            media_source: params.media_source,
             frames_dropped_inbound,
             play_generation,
             push: None,

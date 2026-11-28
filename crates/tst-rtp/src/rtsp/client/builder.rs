@@ -4,6 +4,7 @@
 //! **Stability: Stable** — see the
 //! [API stability reference](https://github.com/aklofas/ts-transformer/blob/main/docs/reference/api-stability.md).
 
+use std::net::IpAddr;
 use std::time::Duration;
 
 use secrecy::{ExposeSecret, SecretString};
@@ -13,6 +14,39 @@ use crate::rtsp::auth::AuthSchemes;
 use crate::rtsp::client::{ConnectParams, RtspClient};
 use crate::rtsp::message::validate_header_field;
 use crate::url::{RtspTransportPref, RtspUrl, RtspVersion};
+
+/// Which senders an RTSP session over UDP takes its media from, set with
+/// [`RtspClientBuilder::media_source`].
+///
+/// A datagram that comes from another address is dropped and counted in
+/// [`RtpStats::source_rejected`](crate::RtpStats::source_rejected); the
+/// address is compared, never the port. UDP does not prove who sent a
+/// datagram: a packet that claims the expected address is taken, so this
+/// keeps other hosts' media out but is no defence against a spoofed
+/// sender. A session over TCP-interleaved is not affected (its media comes
+/// on the control connection).
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Default)]
+#[non_exhaustive]
+pub enum RtspMediaSource {
+    /// The address the SETUP reply's `source=` names, else the RTSP
+    /// server's own address. A `source=` that names no sender of the
+    /// session (an unspecified, multicast or broadcast address, or one of
+    /// the other address family than the control connection) is ignored. A
+    /// host name is resolved once, at SETUP, and its first address in the
+    /// control connection's family is taken; a name that does not resolve
+    /// to one fails the SETUP with [`RtspError::BadResponse`], and one that
+    /// is still resolving at the request's deadline (or 5 s after the
+    /// reply) with [`RtspError::Timeout`], each tearing down the session
+    /// the reply made. The default.
+    #[default]
+    SetupReply,
+    /// Only this address, whatever the SETUP reply says.
+    Ip(IpAddr),
+    /// Any sender, as before this setting existed: the way back for a
+    /// server whose media leaves an address it does not name in its SETUP
+    /// reply.
+    Any,
+}
 
 /// Fluent builder for [`RtspClient`] with extended options (auth
 /// credentials, keepalive overrides, TLS roots, timeouts).
@@ -35,6 +69,7 @@ pub struct RtspClientBuilder {
     read_timeout: Duration,
     request_timeout: Option<Duration>,
     user_agent: String,
+    media_source: RtspMediaSource,
     #[cfg(feature = "tls")]
     tls_root_certs: Option<rustls::RootCertStore>,
 }
@@ -74,6 +109,7 @@ impl RtspClientBuilder {
             read_timeout: Duration::from_millis(100),
             request_timeout: Some(Duration::from_secs(10)),
             user_agent: "tst-rtp/0.1".into(),
+            media_source: RtspMediaSource::default(),
             #[cfg(feature = "tls")]
             tls_root_certs: None,
         }
@@ -161,6 +197,22 @@ impl RtspClientBuilder {
     /// [`RtspVersion::V1_0`].
     pub fn rtsp_version(mut self, version: RtspVersion) -> Self {
         self.url.rtsp_version = version;
+        self
+    }
+
+    /// Which senders a session over UDP takes its media from. Default
+    /// [`RtspMediaSource::SetupReply`]: the SETUP reply's `source=`, else
+    /// the RTSP server's own address. [`RtspMediaSource::Any`] takes every
+    /// sender's, for a server whose media leaves an address it does not
+    /// name; [`RtspMediaSource::Ip`] names the address. A session over
+    /// TCP-interleaved is not affected.
+    ///
+    /// A host name `source=` is resolved on a helper thread; when the
+    /// SETUP stops waiting for it (its deadline, a cancel), that thread
+    /// lives on until the system resolver returns, which cannot be
+    /// cancelled.
+    pub fn media_source(mut self, source: RtspMediaSource) -> Self {
+        self.media_source = source;
         self
     }
 
@@ -290,6 +342,7 @@ impl RtspClientBuilder {
             request_timeout: self.request_timeout,
             user_agent: self.user_agent,
             auth_schemes: self.auth_schemes,
+            media_source: self.media_source,
             #[cfg(test)]
             socket_probe: None,
             #[cfg(test)]

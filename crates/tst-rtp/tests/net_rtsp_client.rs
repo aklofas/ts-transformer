@@ -60,3 +60,5 @@ mod tls_keepalive;
 mod tls_handshake;
 #[path = "rtsp_client/setup_reply.rs"]
 mod setup_reply;
+#[path = "rtsp_client/udp_session.rs"]
+mod udp_session;
