@@ -26,12 +26,20 @@ public class Transport extends NativeHandle {
      */
     public static final int DEFAULT_PKT_SIZE = 1316;
 
+    /** The native's "no argument" packet size: the URL's {@code ?pkt_size=} holds. */
+    private static final int PKT_SIZE_FROM_URL = -1;
+
     /** Wrap a native handle returned by {@link #openHandle(String, int, Long)}. */
     protected Transport(long h) { setHandle(h); }
 
-    /** Construct a transport bound to {@code url} with default packet size and a random SSRC. */
+    /**
+     * Construct a transport bound to {@code url}, with the URL's {@code ?pkt_size=}
+     * (else {@link #DEFAULT_PKT_SIZE}) and the URL's {@code ?ssrc=} (else a random SSRC).
+     *
+     * @throws RtpException as {@link #fromUrl(String, int, Long)}
+     */
     public static Transport fromUrl(String url) throws RtpException {
-        return fromUrl(url, DEFAULT_PKT_SIZE, null);
+        return new Transport(checked(nFromUrl(url, PKT_SIZE_FROM_URL, null)));
     }
 
     /**
@@ -39,9 +47,9 @@ public class Transport extends NativeHandle {
      *
      * @param url     {@code rtp://host:port[?key=value&...]}
      * @param pktSize TS payload bytes per datagram (the 12-byte RTP header is
-     *                added on top); must be &ge; 0; 0, a value that is not a
-     *                multiple of 188, or one above 65424 fails with
-     *                {@code RtpException} kind {@code URL}
+     *                added on top), over the URL's {@code ?pkt_size=}; must be
+     *                &ge; 0; 0, a value that is not a multiple of 188, or one
+     *                above 65424 fails with {@code RtpException} kind {@code URL}
      * @param ssrc    RTP synchronization source identifier (unsigned 32-bit), or
      *                {@code null} to let the transport pick a random one
      * @throws RtpException one member per open-path cause: {@code URL} on a
@@ -66,7 +74,10 @@ public class Transport extends NativeHandle {
      */
     protected static long openHandle(String url, int pktSize, Long ssrc) throws RtpException {
         if (pktSize < 0) throw new IllegalArgumentException("pktSize must be >= 0: " + pktSize);
-        long h = nFromUrl(url, pktSize, ssrc);
+        return checked(nFromUrl(url, pktSize, ssrc));
+    }
+
+    private static long checked(long h) throws RtpException {
         if (h == 0) {
             throw new RtpException(RtpException.Kind.IO, "nFromUrl returned 0 without throwing");
         }

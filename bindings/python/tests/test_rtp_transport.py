@@ -154,6 +154,32 @@ def test_sender_pkt_size_above_ceiling_raises_url() -> None:
         assert "no larger than 65424" in str(exc_info.value)
 
 
+def test_transport_keeps_the_urls_pkt_size_without_the_keyword() -> None:
+    """A URL's `?pkt_size=` holds when no keyword is given: 1504 bytes (eight
+    TS packets) leave as one 1516-byte datagram."""
+    port = _free_udp_port()
+    listener = socket.socket(socket.AF_INET, socket.SOCK_DGRAM)
+    listener.bind(("127.0.0.1", port))
+    listener.settimeout(5.0)
+    try:
+        with tstrans.rtp.Transport(f"rtp://127.0.0.1:{port}?pkt_size=1504") as s:
+            s.send(b"\x47" * 1504)
+            data, _ = listener.recvfrom(65536)
+            assert len(data) == 12 + 1504
+    finally:
+        listener.close()
+
+
+def test_the_keyword_overrides_the_urls_pkt_size() -> None:
+    """An explicit `pkt_size` keyword wins over the URL's key."""
+    port = _free_udp_port()
+    url = f"rtp://127.0.0.1:{port}?pkt_size=1504"
+    with tstrans.rtp.Transport(url, pkt_size=188) as s:
+        with pytest.raises(RtpError) as exc_info:
+            s.send(b"\x47" * 376)
+        assert exc_info.value.kind == RtpErrorKind.TOO_LARGE
+
+
 def test_sender_close_idempotent() -> None:
     """`.close()` can be called multiple times safely."""
     port = _free_udp_port()

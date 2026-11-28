@@ -91,9 +91,9 @@ pub(crate) fn opened_recv(
 /// Python RTP sender — wraps `tst_rtp::RtpTransport`.
 ///
 /// Constructed from an `rtp://host:port` URL plus optional `pkt_size`
-/// (188-multiple, default 1316) and `ssrc` (random when omitted)
-/// keyword arguments. Other URL query parameters (`ttl=`, `iface=`)
-/// can be embedded in the URL itself.
+/// (188-multiple; when omitted the URL's `?pkt_size=`, else 1316) and
+/// `ssrc` (random when omitted) keyword arguments. Other URL query
+/// parameters (`ttl=`, `iface=`) can be embedded in the URL itself.
 #[pyclass(name = "Transport", module = "tstrans.rtp")]
 pub(crate) struct PyRtpTransport {
     /// The binding layer's handle state machine: a `send` in flight
@@ -117,13 +117,19 @@ impl PyRtpTransport {
     /// `"rtp://127.0.0.1:5004"`).
     ///
     /// `pkt_size` overrides the TS payload bytes per datagram (the 12-byte
-    /// RTP header is added on top); 0, a value that is not a multiple of
-    /// 188, or one above 65424 raises `RtpError(URL)`.
+    /// RTP header is added on top); when omitted the URL's `?pkt_size=`
+    /// holds, else 1316. 0, a value that is not a multiple of 188, or one
+    /// above 65424 raises `RtpError(URL)`.
     /// `ssrc` pins the RTP synchronization source identifier; when omitted
     /// the transport picks a random one.
     #[new]
-    #[pyo3(signature = (url, *, pkt_size = 1316, ssrc = None))]
-    fn new(py: Python<'_>, url: &str, pkt_size: usize, ssrc: Option<u32>) -> PyResult<Self> {
+    #[pyo3(signature = (url, *, pkt_size = None, ssrc = None))]
+    fn new(
+        py: Python<'_>,
+        url: &str,
+        pkt_size: Option<usize>,
+        ssrc: Option<u32>,
+    ) -> PyResult<Self> {
         let mut parsed = RtpUrl::parse(url).map_err(|e| {
             raise(
                 py,
@@ -131,7 +137,9 @@ impl PyRtpTransport {
                 BindingError::from(tst_rtp::RtpConnectError::from(e)),
             )
         })?;
-        parsed.pkt_size = Some(pkt_size);
+        if let Some(n) = pkt_size {
+            parsed.pkt_size = Some(n);
+        }
         if let Some(s) = ssrc {
             parsed.ssrc = Some(s);
         }

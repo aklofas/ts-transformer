@@ -89,6 +89,34 @@ class RtpTransportTest {
     }
 
     @Test
+    void fromUrlKeepsTheUrlsPktSize() throws Exception {
+        try (java.net.DatagramSocket peer =
+                new java.net.DatagramSocket(new java.net.InetSocketAddress("127.0.0.1", 0))) {
+            peer.setSoTimeout(5_000);
+            String url = "rtp://127.0.0.1:" + peer.getLocalPort() + "?pkt_size=1504";
+            // Eight TS packets: more than the 1316-byte default, as the URL allows.
+            byte[] payload = new byte[1504];
+            payload[0] = 0x47;
+            try (Transport s = Transport.fromUrl(url)) {
+                s.send(payload);
+            }
+            byte[] buf = new byte[2048];
+            java.net.DatagramPacket d = new java.net.DatagramPacket(buf, buf.length);
+            peer.receive(d);
+            assertEquals(12 + 1504, d.getLength());
+        }
+    }
+
+    @Test
+    void fromUrlWithAPktSizeOverridesTheUrl() throws Exception {
+        int port = freeUdpPort();
+        try (Transport s = Transport.fromUrl("rtp://127.0.0.1:" + port + "?pkt_size=1504", 188, null)) {
+            RtpException ex = assertThrows(RtpException.class, () -> s.send(new byte[376]));
+            assertEquals(RtpException.Kind.TOO_LARGE, ex.kind());
+        }
+    }
+
+    @Test
     void senderSsrcOutOfRangeThrowsIllegalArgument() throws Exception {
         int port = freeUdpPort();
         assertThrows(IllegalArgumentException.class,
