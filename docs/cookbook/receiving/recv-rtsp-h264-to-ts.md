@@ -46,8 +46,8 @@ cfg = RtspClientConfig(
 # ── Optional: customise the depacketizer ─────────────────────────────────
 # Most callers can leave this as None — connect_h264 fills in the negotiated
 # payload type and any sprop-parameter-sets NALUs from the SDP automatically.
-# Set ParameterSetInjection.NONE only when the camera reliably sends in-band
-# SPS/PPS before every IDR and the redundant pre-injection is unwanted.
+# Set ParameterSetInjection.NONE only when the access units must stay exactly
+# as received (no SPS/PPS added to an IDR that lacks one).
 depay_cfg = None   # or H264DepayConfig(parameter_set_injection=ParameterSetInjection.BEFORE_IDR)
 
 # ── Connect ───────────────────────────────────────────────────────────────
@@ -113,11 +113,12 @@ attribute. `connect_h264` decodes these from base64 and stores them in the
 `H264DepayConfig` stashed inside the session.
 
 With `ParameterSetInjection.BEFORE_IDR` (the default), the depacketizer
-prepends the stored SPS/PPS before every IDR frame — giving a decoder a
-clean self-contained start point even when the camera only sends them in the
-SDP and not in-band. Set `ParameterSetInjection.NONE` only when the camera
-reliably sends SPS/PPS in-band before every IDR and the redundant prepend
-is genuinely unwanted.
+gives each IDR access unit every stored or in-band SPS/PPS it does not carry
+itself, one per id, after a leading access unit delimiter — giving a decoder
+a clean self-contained start point even when the camera only sends them in
+the SDP and not in-band. An access unit that carries its own sets gets no
+second copy of them. Set `ParameterSetInjection.NONE` only when the access
+units must stay exactly as received.
 
 ### Loss behavior and the `depay_stats` counters
 

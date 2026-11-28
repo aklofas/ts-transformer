@@ -1207,6 +1207,24 @@ mean **Deferred**. An entry whose feature has shipped must never read
   with `continue-on-error: true` initially, mirroring the
   Tier 1 phase-in pattern.
 
+## Multicast receivers that bind the wildcard (Windows; IPv6 groups)
+
+- **Status:** Deferred. A multicast receiver built on tst-core's
+  group helper (`rtp://`, `udp://`) binds its group's address off Windows
+  for an IPv4 group, so it takes neither unicast sent to its port nor
+  another group's traffic on it. Windows cannot bind a multicast address, so
+  there every multicast receiver binds the wildcard of the group's family
+  and takes other groups' traffic and unicast sent to its port. An IPv6
+  group's receiver binds the wildcard on every platform (the helper has no
+  `iface` for IPv6, and Linux refuses a link-local group bind without a
+  scope id): it takes unicast sent to its port and, outside Linux, other
+  groups' traffic.
+- **Why deferred:** Filtering on those receivers needs the destination
+  address of each datagram, which the receive path does not read.
+- **Trigger to revisit:** a Windows or IPv6 deployment that receives two
+  groups on one port, or must not take unicast on a multicast receiver's
+  port.
+
 ## Windows: IPv6 multicast receive
 
 - **Status:** Deferred. `IPV6_MULTICAST_IF` needs an interface *index* on
@@ -1315,8 +1333,9 @@ mean **Deferred**. An entry whose feature has shipped must never read
 
 ## RTCP statistics reporting (RFC 3550 §6.4 Sender/Receiver Reports)
 
-- **Status:** Not implemented. No path sends RTCP. Where RTCP is received
-  today: a peer's packets on the interleaved RTSP client, and a
+- **Status:** Not implemented. The one path that sends RTCP is the RTSP
+  push client: a sender report (with an SDES) per track; nothing sends a
+  receiver report. Where RTCP is received today: a peer's packets on the interleaved RTSP client, and a
   publisher's sender reports on `RtspServer`'s ingest, over interleaved
   TCP or over UDP on the companion port the server binds at SETUP. A bare
   `rtp://` receiver binds no companion port, and the RTSP client's UDP
@@ -1324,10 +1343,12 @@ mean **Deferred**. An entry whose feature has shipped must never read
   Receive-side statistics are not computed: RFC 3550 §A.1 sequence and
   cycle tracking, §A.8 interarrival jitter, loss accounting, sender packet
   and octet counts, and the LSR/DLSR round-trip time. On the interleaved
-  RTSP client a peer's RTCP is counted in `RtpRecvTransport::rtcp_stats()`;
-  `socket_stats().packets_lost_send` takes its value only from a receiver
-  report block about the client's own SSRC, and the receive-only client
-  sends no RTP, so no peer reports on it and the counter stays 0;
+  RTSP client a peer's RTCP is counted in `RtpRecvTransport::rtcp_stats()`,
+  every member of a compound packet;
+  `socket_stats().packets_lost_send` takes its value only from a report
+  block about the client's own SSRC (in a receiver or a sender report), and
+  the receive-only client sends no RTP, so no peer reports on it and the
+  counter stays 0;
   a publisher's sender reports place KLV on the video timeline of a
   publish mount. `rtt_us` reports 0 everywhere.
 - **Why deferred:** The statistics are a new subsystem on the receive side
@@ -1545,13 +1566,15 @@ mean **Deferred**. An entry whose feature has shipped must never read
 ## RTP jitter/reorder buffer + H.264-path RTCP
 
 - **Status:** Deferred. The `H264Receiver` processes packets in arrival
-  order without a jitter buffer or sequence-number reorder window. No path
-  emits RTCP (v1 decision).
+  order without a jitter buffer or sequence-number reorder window. The
+  MPEG-TS receiver (`RtpRecvTransport`) hands out payloads in arrival order
+  too, with no reorder window and no duplicate filter, and takes one SSRC at
+  a time. No receive path emits RTCP.
 - **Why deferred:** A jitter buffer requires a configurable depth and a
   flush strategy that interacts with the access-unit boundary rules (a
   reordered FU-A fragment may arrive after the next AU's start). The
   design is non-trivial. RTCP SR/RR reception exists on the interleaved
-  MPEG-TS path; no path emits RTCP.
+  MPEG-TS path; only the RTSP push client emits RTCP (sender reports).
 - **Large-payload handling (resolved in 0.3.0).** Receive-side
   `max_payload()` now reports each transport's *deliverable ceiling*
   (RTP: 65523; SRT: at least the 1456 live-mode wire max; RIST/UDP:

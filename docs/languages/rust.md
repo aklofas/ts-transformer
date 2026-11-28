@@ -373,10 +373,10 @@ session has its own socket and is not ended by any of this; its
 | Type | Notes |
 |---|---|
 | `H264Depacketizer` | Low-level state machine: `feed(header, payload)` / `next_au()` / `flush()`. Use when you are not going through `H264Receiver`. |
-| `H264Receiver` | High-level shell: `listen("rtp://…?pt=96")` or `session.into_h264_receiver(config)`. `recv_au()` → `Option<H264Au>`: `None` when the peer ended the session or the server accepted a TEARDOWN that `teardown()` or `close()` sent on a client whose cancel was not set (a failed control connection also ends it with `None`; `end_reason()` names it); after a cancel, once the owning `RtspClient` is dropped, or after a TEARDOWN sent on a client whose cancel had fired, `Err(TransportError::ExplicitClose)` once the access units it holds are handed out (unless the session had already ended for its own reason). Keep the client alive while receiving and call `teardown()` to end cleanly. |
+| `H264Receiver` | High-level shell: `listen("rtp://…?pt=96")` or `session.into_h264_receiver(config)`. `recv_au()` → `Option<H264Au>`: `None` when the peer ended the session or the server accepted a TEARDOWN that `teardown()` or `close()` sent on a client whose cancel was not set; a failed session (such as a failed control connection) gives `Err(TransportError::Broken)` once, after the access unit that was open, then `Err(TransportError::Closed)`, and `end_reason()` names it; after a cancel, once the owning `RtspClient` is dropped, or after a TEARDOWN sent on a client whose cancel had fired, `Err(TransportError::ExplicitClose)` once the access units it holds are handed out (unless the session had already ended for its own reason). Keep the client alive while receiving and call `teardown()` to end cleanly. |
 | `H264Au` | Output: `annexb` (Annex-B bytes), `pts: Pts90khz` (90 kHz presentation time, delivered in decode order), `key_frame`, `rtp_timestamp`. |
 | `H264DepayConfig` | `payload_type`, `parameter_set_injection: ParameterSetInjection`, `initial_parameter_sets`, `max_au_bytes` (8 MiB default cap). |
-| `ParameterSetInjection` | `None` — pass through as received; `BeforeIdr` (default) — prepend cached SPS/PPS before every IDR frame. |
+| `ParameterSetInjection` | `None` — pass through as received; `BeforeIdr` (default) — give every access unit with a random-access picture (H.264 IDR; H.265 BLA, IDR or CRA) each cached parameter set it does not carry, one per id, after a leading access unit delimiter and after its own sets of an earlier kind. |
 | `H264DepayStats` | `aus_emitted`, `aus_dropped`, `seq_gaps`, `parameter_set_updates`, … |
 
 ### Minimal direct-UDP form
@@ -402,10 +402,13 @@ while let Some(au) = rx.recv_au()? {
 
 - **`sprop-parameter-sets` handled automatically.** `setup_h264_auto` decodes the
   `a=fmtp:N sprop-parameter-sets=…` SDP attribute from base64 into raw NALU
-  bytes and stores them in `H264DepayConfig::initial_parameter_sets`. With
-  `ParameterSetInjection::BeforeIdr` (the default), the depacketizer prepends
-  the stored SPS/PPS before every IDR frame — giving decoders a clean
-  self-contained start point even when the camera omits in-band parameter sets.
+  bytes and stores them in `H264DepayConfig::initial_parameter_sets`, every
+  id it announces (several SPS or PPS of a kind are kept apart). With
+  `ParameterSetInjection::BeforeIdr` (the default), the depacketizer gives
+  each IDR access unit every stored or in-band SPS/PPS it lacks, after a
+  leading access unit delimiter, and returns to the announced sets when the
+  sender's SSRC changes — giving decoders a clean self-contained start point
+  even when the camera omits in-band parameter sets.
 
 - **B-frame / DTS limitation.** `H264Au::pts` is a presentation timestamp
   derived from RTP. Access units arrive in decode order, so B-frame sources

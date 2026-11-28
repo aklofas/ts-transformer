@@ -3174,12 +3174,12 @@ try (RtspSession session = RtspClient.connectH264(cfg)) {
 
 | Type | Notes |
 |---|---|
-| `H264Receiver` | `listen(String url)` / `listen(String url, H264DepayConfig cfg)` for direct UDP. `recvAu()` → `H264AccessUnit \| null`; `null` at end of stream (the server ended the session; a failed control connection also ends it with `null`, and `endReason()` names it); after a cancel it throws `RtpException(CLOSED)` once the access units it holds are handed out. A `close()` on another thread never makes it return `null`: a call that reaches the receiver after the `close()` began throws `IllegalStateException`, one that reached it first but loses it to the `close()` before receiving throws `RtpException(CLOSED)`. `implements AutoCloseable, Iterable<H264AccessUnit>`. |
+| `H264Receiver` | `listen(String url)` / `listen(String url, H264DepayConfig cfg)` for direct UDP. `recvAu()` → `H264AccessUnit \| null`; `null` at end of stream (the server ended the session in order); a failed session (such as a failed control connection) throws `RtpException(BROKEN)` once, after the access unit that was open, then `RtpException(CLOSED)`, and `endReason()` names it; after a cancel it throws `RtpException(CLOSED)` once the access units it holds are handed out. A `close()` on another thread never makes it return `null`: a call that reaches the receiver after the `close()` began throws `IllegalStateException`, one that reached it first but loses it to the `close()` before receiving throws `RtpException(CLOSED)`. `implements AutoCloseable, Iterable<H264AccessUnit>`. |
 | `H264AccessUnit` | `annexb(): byte[]`, `pts(): long` (90 kHz ticks, i64), `keyFrame(): boolean`, `rtpTimestamp(): long`. |
 | `H264DepayConfig` | Immutable; build with `H264DepayConfig.builder()`. Defaults: `payloadType=96`, `parameterSetInjection=BEFORE_IDR`, `initialParameterSets=[]`, `maxAuBytes=8388608`. |
-| `ParameterSetInjection` | `NONE` — pass through as received; `BEFORE_IDR` (default) — prepend cached SPS/PPS before each IDR. |
+| `ParameterSetInjection` | `NONE` — pass through as received; `BEFORE_IDR` (default) — give each IDR access unit every cached SPS/PPS it does not carry, one per id, after a leading access unit delimiter and after its own sets of an earlier kind. |
 | `H264DepayStats` | `ausEmitted()`, `ausDropped()`, `seqGaps()`, `parameterSetUpdates()`, … (9 counters). |
-| `RtpStats` | `malformedPackets()`. |
+| `RtpStats` | `malformedPackets()`, `sourceRejected()`, `ssrcRejected()` (always 0 on an H.264 receiver). |
 
 ### JVM divergence from Python
 
@@ -3246,8 +3246,11 @@ no "no socket" code path once constructed.
 
 - **`sprop-parameter-sets` handled automatically.** `connectH264` decodes the
   SDP `a=fmtp` attribute and stores SPS/PPS NALUs in the `H264DepayConfig`
-  stashed inside the session. With `ParameterSetInjection.BEFORE_IDR` (the
-  default), the depacketizer prepends them before every IDR frame.
+  stashed inside the session, every id it announces. With
+  `ParameterSetInjection.BEFORE_IDR` (the default), the depacketizer gives
+  each IDR access unit every stored or in-band SPS/PPS it lacks, after a
+  leading access unit delimiter, and returns to the announced sets when the
+  sender's SSRC changes.
 
 - **B-frame / DTS limitation.** `au.pts()` is derived from the RTP timestamp
   (presentation time; AUs arrive in decode order). For live cameras without

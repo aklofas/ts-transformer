@@ -691,10 +691,11 @@ cancel.cancel()   # wakes tx.send_bytes() → SrtError(kind=CLOSED)
 What the interrupted call raises is the domain's `CLOSED` kind with the
 detail `"cancelled from another thread"` — `SrtError(CLOSED)`,
 `RtpError(CLOSED)` (`H264Receiver.recv_au()` raises it once the access
-units it holds are handed out; its `None` means the stream ended, never a
-cancel: the peer ended it, the server accepted a TEARDOWN sent by a
-session whose cancel was not set, or the session ended for its own
-reason, such as a failed control connection, which `end_reason()` names),
+units it holds are handed out; its `None` means the stream ended in
+order, never a cancel: the peer ended it, or the server accepted a
+TEARDOWN sent by a session whose cancel was not set; a failed session,
+such as one whose control connection failed, raises `RtpError(BROKEN)`
+once and `end_reason()` names it),
 `UdpError(CLOSED)`, `TcpError(CLOSED)`, `RistError(CLOSED)`. That is the
 same on every `tstrans.srt` shell, plain or managed: the plain shells
 close the underlying libsrt socket and report the cancel they observed,
@@ -1869,20 +1870,23 @@ with RtspClient.connect_h264(cfg) as session:
 
 | Name | Notes |
 |---|---|
-| `H264Receiver` | `listen(url, config=None)` for direct UDP; `into_h264_receiver()` from an RTSP session. `recv_au()` → `H264AccessUnit \| None`; `None` means the peer ended the session or the server accepted the TEARDOWN `teardown()` or `close()` sent on a session whose cancel was not set (a failed control connection also ends it with `None`; `end_reason()` names it); after a cancel, after a `close()` whose TEARDOWN was refused or not answered, or after a `teardown()` or `close()` on a session whose cancel had fired, it raises `RtpError(CLOSED)` once the access units it holds are handed out (unless the session had already ended for its own reason). Also iterable: `for au in rx` (a cancelled loop raises the same error). |
+| `H264Receiver` | `listen(url, config=None)` for direct UDP; `into_h264_receiver()` from an RTSP session. `recv_au()` → `H264AccessUnit \| None`; `None` means the peer ended the session or the server accepted the TEARDOWN `teardown()` or `close()` sent on a session whose cancel was not set; a failed session (such as a failed control connection) raises `RtpError(BROKEN)` once, after the access unit that was open, then `RtpError(CLOSED)`, and `end_reason()` names it; after a cancel, after a `close()` whose TEARDOWN was refused or not answered, or after a `teardown()` or `close()` on a session whose cancel had fired, it raises `RtpError(CLOSED)` once the access units it holds are handed out (unless the session had already ended for its own reason). Also iterable: `for au in rx` (a failed session raises `RtpError(BROKEN)` instead of ending; a cancelled loop raises `RtpError(CLOSED)`). |
 | `H264AccessUnit` | `annexb: bytes`, `pts: int` (90 kHz ticks, i64), `key_frame: bool`, `rtp_timestamp: int`. |
 | `H264DepayConfig` | `payload_type=96`, `parameter_set_injection=ParameterSetInjection.BEFORE_IDR`, `initial_parameter_sets=[]`, `max_au_bytes=8388608`. All kwargs. |
-| `ParameterSetInjection` | `.NONE` — pass through as received; `.BEFORE_IDR` (default) — prepend cached SPS/PPS before each IDR. |
+| `ParameterSetInjection` | `.NONE` — pass through as received; `.BEFORE_IDR` (default) — give each IDR access unit every cached SPS/PPS it does not carry, one per id, after a leading access unit delimiter and after its own sets of an earlier kind. |
 | `H264DepayStats` | `aus_emitted`, `aus_dropped`, `seq_gaps`, `parameter_set_updates`, `ssrc_changes`, … (9 counters). |
-| `RtpStats` | `malformed_packets`. |
+| `RtpStats` | `malformed_packets`, `source_rejected`, `ssrc_rejected` (always 0 on an H.264 receiver). |
 
 **Integration notes:**
 
 - **`sprop-parameter-sets` handled automatically.** `connect_h264` decodes
   the SDP `a=fmtp` attribute and stores the SPS/PPS NALUs in the
-  `H264DepayConfig` stashed on the session. With `BeforeIdr` (the default),
-  the depacketizer prepends them before every IDR frame — a decoder gets a
-  clean start even when the camera omits in-band parameter sets.
+  `H264DepayConfig` stashed on the session, every id it announces. With
+  `BeforeIdr` (the default), the depacketizer gives each IDR access unit
+  every stored or in-band SPS/PPS it lacks, after a leading access unit
+  delimiter, and returns to the announced sets when the sender's SSRC
+  changes — a decoder gets a clean start even when the camera omits
+  in-band parameter sets.
 
 - **`into_h264_receiver()` — session stays usable.** Unlike the JVM binding,
   the Python `into_h264_receiver()` does **not** consume the session object;

@@ -417,6 +417,10 @@ Fix: raise the receive buffer on the URL, e.g. `rtp://0.0.0.0:5004?rcvbuf=8M` (s
 
 To accept datagrams from one sending host only, add `?source=<ip>` to the `rtp://` receive URL; datagrams from any other IP are dropped silently on every receive path. The drop count is `RtpStats::source_rejected`, readable from `RtpRecvTransport::rtp_stats()` (Rust) and from `H264Receiver` `rtp_stats()` in Rust, Python and JVM (`rtpStats().sourceRejected()`). On an MPEG-TS receiver (`rtp://` through a shell, or taken from an RTSP session or a publish mount) read it, with `malformed_packets`, from `rtp_stats()` on Python's `shells.Receiver` / `shells.DemuxReceiver` and `rtpStats()` on the JVM's (`Optional`, empty off RTP, never waiting behind a parked receive).
 
+**An `rtp://` MPEG-TS receiver drops a second sender**
+
+A second encoder sends to the same port (a test sender, a restarted encoder with a new SSRC), and its packets never arrive while the first keeps sending. The MPEG-TS receiver takes one SSRC at a time: packets of another SSRC are dropped and counted in `RtpStats::ssrc_rejected` (`ssrc_rejected` in Python, `ssrcRejected()` on the JVM, read like `source_rejected` above) until the taken SSRC has been quiet for 1 s of reading time. A pause in reading does not count, so a sender restarted during a pause in reading loses what it sent during the pause and the second after it. Fix: one sender per port; to pick the sender by its address instead, add `?source=<ip>`. The H.264 receiver has no such rule (`ssrc_rejected` stays 0): its depacketizer restarts at a new SSRC.
+
 ## All `UnpairedVideo`, zero `Paired`
 
 **Symptom:** Using `tst_pipeline::Pairer::with_config` with `PairerMode::Realtime`,
@@ -604,11 +608,14 @@ failure, a framing violation, the peer's close) keeps that reason and
 that outcome: the first recorded reason wins. A cancelled `recv_au()`
 hands out the access units the receiver holds before it reports the
 cancel. When the control connection of an interleaved session fails (a
-reset, a write stall, a framing violation), `recv_au()` also returns
-`Ok(None)`, while the transport and the shells report it as broken;
-`end_reason()` names it. A receiver on a UDP session has its own socket
-and is not ended by any of this; its `end_reason()` reads the client's
-reason.
+reset, a write stall, a framing violation, or a close after a keepalive
+answered `454`), `recv_au()` hands out the access unit that was open and
+then returns `Err(TransportError::Broken)` once and
+`Err(TransportError::Closed)` on every later call (`RtpError(BROKEN)` in
+Python, `RtpException(BROKEN)` on the JVM), as the transport and the
+shells report it; `end_reason()` names it. A receiver on a UDP session
+has its own socket and is not ended by any of this; its `end_reason()`
+reads the client's reason.
 
 An `RtspClient` has one reason slot, so a client reused for a second
 session after the first one ended reads the first session's reason:
