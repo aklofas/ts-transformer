@@ -4706,11 +4706,13 @@ fn a_cnonce_handed_in_while_a_request_waits_goes_to_that_request_not_to_the_ping
     assert!(authz(&sent_now[1]).is_none());
 }
 
-// --- the SETUP reply's transport ---
+// --- the SETUP reply's transport, and the session a refused reply made ---
 
 const TRACK_URI: &str = "rtsp://cam.example/live/trackID=0";
 const UDP_REQUEST: &str = "RTP/AVP;unicast;client_port=5004-5005";
 const TCP_REQUEST: &str = "RTP/AVP/TCP;unicast;interleaved=0-1";
+const SAVP_REPLY: &str =
+    "Transport: RTP/SAVP;unicast;client_port=5004-5005;server_port=6970-6971\r\n";
 
 /// A play SETUP of `uri` for route `id`, asking for `transport`, as the
 /// facade sends it.
@@ -4720,6 +4722,62 @@ fn pull_setup(id: u8, uri: &str, transport: &str) -> RequestSpec {
         setup: Some(pull(id)),
         ..spec(RtspMethod::Setup, uri)
     }
+}
+
+/// The server made a session for a SETUP the client cannot use: the
+/// client tears it down at once, to the SETUP's URI, with no caller
+/// waiting for the answer.
+#[test]
+fn a_refused_new_session_is_torn_down_once() {
+    let mut e = ClientEngine::new(cfg(None));
+    for sid in ["S1", "S2"] {
+        let r = exchange(
+            &mut e,
+            pull_setup(0, TRACK_URI, UDP_REQUEST),
+            "200 OK",
+            &format!("{SAVP_REPLY}Session: {sid};timeout=60\r\n"),
+        );
+        assert!(
+            matches!(r, Err(RtspError::UnsupportedTransport)),
+            "{sid}: {r:?}"
+        );
+        let teardown = one(&mut e);
+        assert!(teardown.txn.is_none() && !teardown.is_ping);
+        let req = sent(&teardown);
+        assert_eq!(
+            (req.method, req.uri.as_str()),
+            (RtspMethod::Teardown, TRACK_URI)
+        );
+        assert_eq!(req.headers["session"], sid);
+        assert!(
+            e.session_id.is_none(),
+            "{sid}: a refused reply is not learned"
+        );
+    }
+}
+
+/// A refused reply for a second media of the session the client holds
+/// must not end the first media's session.
+#[test]
+fn a_refused_reply_for_a_held_session_sends_nothing() {
+    let mut e = ClientEngine::new(cfg(None));
+    let o = exchange(
+        &mut e,
+        pull_setup(0, TRACK_URI, TCP_REQUEST),
+        "200 OK",
+        "Transport: RTP/AVP/TCP;unicast;interleaved=0-1\r\nSession: S1\r\n",
+    )
+    .unwrap();
+    assert_eq!(o.setup, accepted(0, 0, 1));
+    let r = exchange(
+        &mut e,
+        pull_setup(1, "rtsp://cam.example/live/trackID=1", UDP_REQUEST),
+        "200 OK",
+        &format!("{SAVP_REPLY}Session: S1\r\n"),
+    );
+    assert!(matches!(r, Err(RtspError::UnsupportedTransport)), "{r:?}");
+    assert!(e.poll_transmit().is_none());
+    assert_eq!(e.session_id.as_deref(), Some("S1"));
 }
 
 /// RFC 2326 §12.39 lets a server leave `Transport` out of its reply: the
@@ -4753,6 +4811,42 @@ fn a_setup_200_without_transport_is_taken_as_requested() {
     assert_eq!(sent(&one(&mut e)).headers["session"], "S1");
 }
 
+/// The answer to the TEARDOWN of a refused session is not a ping's, nor
+/// the caller's: whatever its status, it changes nothing.
+#[test]
+fn the_reply_to_a_refused_sessions_teardown_changes_nothing() {
+    for answer in [
+        "454 Session Not Found\r\n".to_string(),
+        "401 Unauthorized\r\nWWW-Authenticate: Basic realm=\"cam\"\r\n".to_string(),
+        "200 OK\r\n".to_string(),
+    ] {
+        let t0 = Instant::now();
+        let mut e = ClientEngine::new(cfg(Some(("user", "pw"))));
+        e.enable_keepalive(Some(Duration::from_secs(1)), t0);
+        let r = exchange(
+            &mut e,
+            pull_setup(0, TRACK_URI, UDP_REQUEST),
+            "200 OK",
+            &format!("{SAVP_REPLY}Session: S1\r\n"),
+        );
+        assert!(matches!(r, Err(RtspError::UnsupportedTransport)), "{r:?}");
+        let c = cseq(&one(&mut e));
+        e.handle_input(format!("RTSP/1.0 {answer}CSeq: {c}\r\n\r\n").as_bytes(), t0);
+        assert!(events(&mut e).is_empty(), "{answer:?}");
+        assert_eq!(e.counters().unmatched_replies, 0, "{answer:?}");
+        assert_eq!(e.counters().keepalive_responses, 0, "{answer:?}");
+        // The next request carries no answer to a challenge it never saw.
+        let a = e.submit(spec(RtspMethod::Options, URI), None, t0).unwrap();
+        let options = one(&mut e);
+        assert!(authz(&options).is_none(), "{answer:?}");
+        e.handle_reply(ok(cseq(&options)), t0);
+        assert_eq!(reply(&mut e, a).unwrap().status, 200, "{answer:?}");
+        // The pings go on.
+        e.handle_timeout(ms(t0, 1000), false);
+        assert!(one(&mut e).is_ping, "{answer:?}");
+    }
+}
+
 /// When the client asked for TCP-interleaved, a reply that names channels
 /// is interleaved whatever its profile's lower transport says.
 #[test]
@@ -4776,4 +4870,21 @@ fn an_interleaved_reply_to_a_tcp_request_is_interleaved_whatever_its_profile() {
     )
     .unwrap();
     assert_eq!(o.setup, None);
+}
+
+/// A play SETUP that asked for TCP-interleaved has no UDP sockets: a UDP
+/// reply cannot be played, and the session it made is torn down.
+#[test]
+fn a_udp_reply_to_a_tcp_request_is_refused_and_torn_down() {
+    let mut e = ClientEngine::new(cfg(None));
+    let r = exchange(
+        &mut e,
+        pull_setup(0, TRACK_URI, TCP_REQUEST),
+        "200 OK",
+        "Transport: RTP/AVP;unicast;client_port=5004-5005;server_port=6970-6971\r\nSession: S1\r\n",
+    );
+    assert!(matches!(r, Err(RtspError::BadResponse { .. })), "{r:?}");
+    let req = sent(&one(&mut e));
+    assert_eq!(req.method, RtspMethod::Teardown);
+    assert_eq!(req.headers["session"], "S1");
 }

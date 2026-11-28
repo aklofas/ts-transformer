@@ -9,7 +9,7 @@ use std::time::Duration;
 use tst_rtp::{RtspClient, RtspError, RtspTransportKind, Sdp};
 use tst_test_helpers::timing::scaled;
 
-use crate::fixtures::raw_rtsp_server::cseq_of;
+use crate::fixtures::raw_rtsp_server::{cseq_of, method_of};
 
 const SDP: &[u8] =
     b"v=0\r\no=- 0 0 IN IP4 127.0.0.1\r\ns=x\r\nt=0 0\r\nm=video 0 RTP/AVP 33\r\na=control:trackID=0\r\n";
@@ -81,11 +81,51 @@ fn set_up(url: &str) -> (RtspClient, Result<tst_rtp::RtspSession, RtspError>) {
     (client, r)
 }
 
+/// The requests the peer reads after the SETUP, until one is a TEARDOWN.
+fn teardown_after_setup(rx: &mpsc::Receiver<String>) -> String {
+    let setup = rx.recv_timeout(scaled(Duration::from_secs(10))).unwrap();
+    assert_eq!(method_of(&setup), "SETUP", "{setup}");
+    loop {
+        let req = rx
+            .recv_timeout(scaled(Duration::from_secs(5)))
+            .expect("the client tears down the session it refused");
+        if method_of(&req) == "TEARDOWN" {
+            return req;
+        }
+    }
+}
+
+/// The client asks for `RTP/AVP`: a server answering with the secure
+/// profile `RTP/SAVP` made a session the client cannot play, so the SETUP
+/// fails and that session is torn down (RFC 7826 §13.7).
+#[test]
+fn a_savp_reply_is_refused_and_its_session_torn_down() {
+    let (port, rx) = scripted_peer(
+        "SAVP1",
+        "Transport: RTP/SAVP;unicast;client_port=5004-5005;server_port=6970-6971\r\n".into(),
+        |_, _| {},
+    );
+    let (_client, r) = set_up(&format!("rtsp://127.0.0.1:{port}/live?transport=udp"));
+    assert!(
+        matches!(r, Err(RtspError::UnsupportedTransport)),
+        "{:?}",
+        r.as_ref().err()
+    );
+    let teardown = teardown_after_setup(&rx);
+    assert!(
+        teardown.starts_with(&format!(
+            "TEARDOWN rtsp://127.0.0.1:{port}/live/trackID=0 RTSP/1.0\r\n"
+        )),
+        "{teardown}"
+    );
+    assert_eq!(header_of(&teardown, "session").as_deref(), Some("SAVP1"));
+}
+
 /// A unicast request answered with a multicast delivery: the media would
 /// go to a group the session never joins.
 #[test]
 fn a_multicast_reply_to_a_unicast_request_is_refused() {
-    let (port, _rx) = scripted_peer(
+    let (port, rx) = scripted_peer(
         "MC1",
         "Transport: RTP/AVP;multicast;destination=239.255.0.9;port=5004-5005;ttl=4\r\n".into(),
         |_, _| {},
@@ -96,6 +136,8 @@ fn a_multicast_reply_to_a_unicast_request_is_refused() {
         "{:?}",
         r.as_ref().err()
     );
+    let teardown = teardown_after_setup(&rx);
+    assert_eq!(header_of(&teardown, "session").as_deref(), Some("MC1"));
 }
 
 /// RFC 2326 §12.39 makes the reply's `Transport` optional: without one the

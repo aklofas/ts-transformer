@@ -252,6 +252,9 @@ const DEFAULT_SESSION_TIMEOUT: Duration = Duration::from_secs(60);
 /// is counted as unmatched.
 const MAX_PINGS_AWAITING_REPLY: usize = 32;
 
+/// TEARDOWNs of refused sessions whose reply is remembered, to be dropped.
+const MAX_REFUSED_TEARDOWNS: usize = 4;
+
 const WRITE_STALLED_MSG: &str = "control TCP write made no progress for the write timeout";
 
 /// The shortest interval the session timeout can set; an interval the
@@ -308,6 +311,9 @@ pub(crate) struct ClientEngine {
     next_txn: u64,
     caller: Option<CallerTxn>,
     pings: VecDeque<u32>,
+    /// CSeqs of the TEARDOWNs sent for sessions a refused SETUP reply made:
+    /// their replies change nothing.
+    refused_teardowns: VecDeque<u32>,
     session_id: Option<String>,
     session_timeout: Duration,
     keepalive: Keepalive,
@@ -391,6 +397,7 @@ impl ClientEngine {
             next_txn: 0,
             caller: None,
             pings: VecDeque::new(),
+            refused_teardowns: VecDeque::new(),
             session_id: None,
             session_timeout: DEFAULT_SESSION_TIMEOUT,
             keepalive: Keepalive::NotEnabled,
@@ -553,6 +560,10 @@ impl ClientEngine {
             self.pings.remove(i);
             self.counters.keepalive_responses += 1;
             self.handle_ping_reply(&resp);
+            return;
+        }
+        if let Some(i) = self.refused_teardowns.iter().position(|&c| c == cseq) {
+            self.refused_teardowns.remove(i);
             return;
         }
         match self.caller.take() {
@@ -785,7 +796,11 @@ impl ClientEngine {
     /// waiting caller's, as a final reply would be.
     fn handle_interim_reply(&mut self, resp: &RtspResponse) {
         let awaited = match resp.cseq() {
-            Some(c) => self.pings.contains(&c) || self.caller.as_ref().is_some_and(|t| t.cseq == c),
+            Some(c) => {
+                self.pings.contains(&c)
+                    || self.refused_teardowns.contains(&c)
+                    || self.caller.as_ref().is_some_and(|t| t.cseq == c)
+            }
             None => self.caller.is_some() && !resp.headers.contains_key("cseq"),
         };
         if awaited {
@@ -967,6 +982,7 @@ impl ClientEngine {
             RtspMethod::Setup if is_2xx => match self.take_setup_reply(&txn.spec, &resp) {
                 Ok(accepted) => setup = accepted,
                 Err(e) => {
+                    self.tear_down_refused(&txn.spec, &resp);
                     self.reply(txn.id, Err(e));
                     return;
                 }
@@ -1089,6 +1105,49 @@ impl ClientEngine {
             rtp_channel: rtp,
             rtcp_channel: rtcp,
         }))
+    }
+
+    /// A `2xx` play SETUP reply to `setup` was refused, and the server may
+    /// hold the session it names for it: that session is torn down, to the
+    /// SETUP's URI, best effort, its answer awaited by nobody and changing
+    /// nothing. A reply that names the session this side already holds (a
+    /// further media's) leaves it alone. A publish client ends its
+    /// connection after a refused reply, which ends the server's session
+    /// with it.
+    fn tear_down_refused(&mut self, setup: &RequestSpec, resp: &RtspResponse) {
+        if setup.setup.is_some_and(|r| r.kind == RouteKind::Push) {
+            return;
+        }
+        let Some(sid) = resp.session_id().filter(|s| !s.is_empty()) else {
+            return;
+        };
+        if self.session_id.as_deref() == Some(sid) {
+            return;
+        }
+        let spec = RequestSpec {
+            method: RtspMethod::Teardown,
+            uri: setup.uri.clone(),
+            headers: vec![("session", sid.to_string())],
+            body: None,
+            announce_tracks: None,
+            setup: None,
+        };
+        // As a caller's TEARDOWN: unauthenticated rather than not at all.
+        let authorization = self
+            .preemptive_authorization(RtspMethod::Teardown, &spec.uri)
+            .unwrap_or(None);
+        let Ok((bytes, cseq)) = self.encode_caller_request(&spec, authorization) else {
+            return;
+        };
+        if self.refused_teardowns.len() == MAX_REFUSED_TEARDOWNS {
+            self.refused_teardowns.pop_front();
+        }
+        self.refused_teardowns.push_back(cseq);
+        self.transmits.push_back(Transmit {
+            bytes: bytes.into(),
+            txn: None,
+            is_ping: false,
+        });
     }
 
     /// Route `$` frames on `rtp` and `rtcp` to `route`, in place of the
