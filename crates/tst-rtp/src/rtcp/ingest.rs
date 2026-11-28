@@ -49,8 +49,10 @@ fn ingest_report_blocks(stats: &mut RtcpStats, our_ssrc: u32, blocks: &[ReportBl
         if rb.ssrc == our_ssrc {
             stats.fraction_lost_q8 = rb.fraction_lost;
             // Convert jitter from 1/90000 sec units (RTP timestamp clock)
-            // to microseconds: (jitter * 1_000_000) / 90_000.
-            stats.interarrival_jitter_us = ((rb.jitter as u64) * 1_000_000 / 90_000) as u32;
+            // to microseconds: (jitter * 1_000_000) / 90_000, saturating
+            // past u32::MAX.
+            stats.interarrival_jitter_us =
+                u32::try_from(u64::from(rb.jitter) * 1_000_000 / 90_000).unwrap_or(u32::MAX);
             // RFC 3550 §6.4.1: cumulative_lost is a 24-bit signed field.
             // Clamp negatives to 0 — peer reporting a negative cumulative
             // loss (duplicates exceeded losses) projects to "0 lost" on
@@ -122,6 +124,27 @@ mod tests {
         assert_eq!(stats.cumulative_lost_send, 1000);
         // No SR anchor stored → rtt_us stays at default 0.
         assert_eq!(stats.rtt_us, 0);
+    }
+
+    /// The largest jitter a block can carry projects past `u32::MAX`
+    /// microseconds; the figure saturates instead of wrapping.
+    #[test]
+    fn the_jitter_projection_saturates() {
+        let mut stats = RtcpStats::default();
+        let rr = ReceiverReport {
+            ssrc: 0x11223344,
+            report_blocks: vec![ReportBlock {
+                ssrc: 7,
+                fraction_lost: 0,
+                cumulative_lost: 0,
+                extended_highest_seq: 0,
+                jitter: u32::MAX,
+                last_sr: 0,
+                delay_since_last_sr: 0,
+            }],
+        };
+        assert!(ingest_rr(&mut stats, 7, &rr, SystemTime::UNIX_EPOCH));
+        assert_eq!(stats.interarrival_jitter_us, u32::MAX);
     }
 
     #[test]

@@ -172,9 +172,12 @@ impl ReportBlock {
     /// 24-byte wire length per RFC 3550 §6.4.1.
     pub const WIRE_LEN: usize = 24;
 
+    /// Appends the block's 24 bytes. A `cumulative_lost` outside the 24-bit
+    /// signed field is clamped to its limit, `0x7FFFFF` or `0x800000`
+    /// (RFC 3550 A.3), never wrapped.
     pub fn encode(&self, out: &mut Vec<u8>) {
         out.put_u32(self.ssrc);
-        let lost = (self.cumulative_lost & 0xFFFFFF) as u32;
+        let lost = (self.cumulative_lost.clamp(-0x80_0000, 0x7F_FFFF) & 0xFF_FFFF) as u32;
         out.put_u32(((self.fraction_lost as u32) << 24) | lost);
         out.put_u32(self.extended_highest_seq);
         out.put_u32(self.jitter);
@@ -621,24 +624,44 @@ mod tests {
         sdes.encode().expect("255-byte CNAME must encode");
     }
 
-    /// The 16-bit RTCP length field counts 32-bit words minus 1; a packet
-    /// whose word-length exceeds u16::MAX would silently truncate. We can't
-    /// realistically build a 256 KB report from report blocks alone (capped
-    /// at 31), so this exercises the length helper directly: the SR header is
-    /// 6 words + 6 words/block; even at 31 blocks (192 words) we never reach
-    /// the ceiling, so the cap is what protects the length field. This test
-    /// asserts the validated ceiling via a direct check on the helper using
-    /// the largest constructible packet.
+    /// The largest sender report the encoder builds: 31 blocks (the 5-bit RC
+    /// field's limit) give 6 + 31 x 6 = 192 words after the header, far
+    /// inside the 16-bit length field; a 32nd block is refused first.
     #[test]
-    fn length_word_ceiling_is_checked() {
-        // Sanity: u16::MAX + 1 words is the rejection boundary the encoder
-        // guards. We assert the constant relationship rather than building a
-        // 256 KB allocation: payload_len_words must fit in u16.
-        // (The cap at 31 blocks keeps every constructible SR/RR well under
-        // u16::MAX; this test documents the guard exists and is exercised by
-        // the encode_length_field helper which returns Err on overflow.)
-        assert!(SenderReport::encode_length_field(u16::MAX as usize + 1).is_err());
-        assert!(SenderReport::encode_length_field(u16::MAX as usize).is_ok());
+    fn the_largest_sender_report_encodes_its_length() {
+        let sr = |blocks| SenderReport {
+            ssrc: 0,
+            ntp_timestamp: 0,
+            rtp_timestamp: 0,
+            sender_packet_count: 0,
+            sender_octet_count: 0,
+            report_blocks: vec![dummy_block(); blocks],
+        };
+        let bytes = sr(31).encode().unwrap();
+        assert_eq!((&bytes[2..4], bytes.len()), (&[0x00, 0xC0][..], 193 * 4));
+        assert_eq!(sr(32).encode(), Err(RtcpError::TooManyReportBlocks(32)));
+    }
+
+    /// RFC 3550 Appendix A.3: the 24-bit signed loss field clamps at
+    /// 0x7FFFFF and 0x800000 rather than wrapping.
+    #[test]
+    fn cumulative_lost_clamps_at_the_24_bit_limits() {
+        let enc = |cumulative_lost| {
+            let mut v = Vec::new();
+            ReportBlock {
+                cumulative_lost,
+                ..dummy_block()
+            }
+            .encode(&mut v);
+            [v[5], v[6], v[7]]
+        };
+        assert_eq!(enc(0x0100_0000), [0x7F, 0xFF, 0xFF]);
+        assert_eq!(enc(0x7F_FFFF), [0x7F, 0xFF, 0xFF]);
+        assert_eq!(enc(-0x0100_0000), [0x80, 0x00, 0x00]);
+        assert_eq!(enc(-0x80_0001), [0x80, 0x00, 0x00]);
+        assert_eq!(enc(-0x80_0000), [0x80, 0x00, 0x00]);
+        assert_eq!(enc(-1), [0xFF, 0xFF, 0xFF]);
+        assert_eq!(enc(5), [0x00, 0x00, 0x05]);
     }
 
     // --- Existing tests below ---
