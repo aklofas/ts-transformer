@@ -383,7 +383,7 @@ public class Receiver extends NativeHandle {
     }
 
     @Override protected void nativeClose(long h) {
-        long[] rtpOut = {-1, -1};
+        long[] rtpOut = {-1, -1, -1};
         EndReasonSnapshot snapshot = nClose(h, rtpOut);
         rtp.atClose(rtpOut);
         if (snapshot != null) {

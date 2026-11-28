@@ -10,13 +10,14 @@ pub(crate) fn build_rtp_stats<'l>(
     env: &mut Env<'l>,
     r: &tst_rtp::RtpStats,
 ) -> jni::errors::Result<JObject<'l>> {
-    env.ensure_local_capacity(36)?;
+    env.ensure_local_capacity(38)?;
     let obj = env.new_object(
         crate::jutil::FindClass(jni_str!("org/tstrans/rtp/RtpStats")),
-        jni_sig!("(JJ)V"),
+        jni_sig!("(JJJ)V"),
         &[
             JValue::Long(r.malformed_packets as i64),
             JValue::Long(r.source_rejected as i64),
+            JValue::Long(r.ssrc_rejected as i64),
         ],
     )?;
     Ok(obj)

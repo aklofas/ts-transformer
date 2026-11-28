@@ -574,7 +574,7 @@ public class DemuxReceiver extends NativeHandle implements Iterable<DemuxEvent> 
 
     @Override protected void nativeClose(long h) {
         long[] tsBytesOut = {-1};
-        long[] rtpOut = {-1, -1};
+        long[] rtpOut = {-1, -1, -1};
         EndReasonSnapshot snapshot = nClose(h, tsBytesOut, rtpOut);
         tsBytesSeen.accumulateAndGet(tsBytesOut[0], Math::max);
         rtp.atClose(rtpOut);

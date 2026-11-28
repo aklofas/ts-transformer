@@ -5,7 +5,8 @@
 //! - `H264DepayConfig`       — frozen pyclass with kwargs ctor
 //! - `H264AccessUnit`        — frozen pyclass, get_all fields
 //! - `H264DepayStats`        — frozen pyclass, get_all 9 counters
-//! - `RtpStats`              — frozen pyclass, get_all (malformed_packets, source_rejected)
+//! - `RtpStats`              — frozen pyclass, get_all (malformed_packets, source_rejected,
+//!   ssrc_rejected)
 //! - `H264Receiver`          — blocking receiver; GIL released in recv_au
 //!   (`end_reason()` / `end_detail()` — see `crate::shells::end_reason`)
 //!

@@ -24,13 +24,14 @@ final class RtpCounters {
     /** Fold in the counters the close read after its take ({@code out[0] < 0}: none). */
     void atClose(long[] out) {
         if (out[0] >= 0 && seen.get() != null) {
-            seen.accumulateAndGet(new RtpStats(out[0], out[1]), RtpCounters::later);
+            seen.accumulateAndGet(new RtpStats(out[0], out[1], out[2]), RtpCounters::later);
         }
     }
 
     // Each counter only grows, but two reads on two threads may land in either order.
     private static RtpStats later(RtpStats a, RtpStats b) {
         return new RtpStats(Math.max(a.malformedPackets(), b.malformedPackets()),
-            Math.max(a.sourceRejected(), b.sourceRejected()));
+            Math.max(a.sourceRejected(), b.sourceRejected()),
+            Math.max(a.ssrcRejected(), b.ssrcRejected()));
     }
 }

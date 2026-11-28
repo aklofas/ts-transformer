@@ -121,7 +121,7 @@ class RtpConvenienceTest {
         assertEquals(0, st.bytesReceived());
         assertEquals(0, st.programMapsSeen());
         // Over rtp:// the RTP counters are there too, zero.
-        assertEquals(java.util.Optional.of(new RtpStats(0, 0)), rx.rtpStats());
+        assertEquals(java.util.Optional.of(new RtpStats(0, 0, 0)), rx.rtpStats());
         rx.close();
         assertFalse(rx.isAlive());
         // Nothing was ever demuxed; the counter stays readable after close.

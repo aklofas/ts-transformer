@@ -114,10 +114,10 @@ pub(crate) fn rtp_stats_object(env: &mut Env, h: &RtpStatsHandle) -> jobject {
     }
 }
 
-/// Write the RTP counters into `out[0..2]` (malformed, source-rejected); a
-/// null or short array is left alone.
+/// Write the RTP counters into `out[0..3]` (malformed, source-rejected,
+/// SSRC-rejected); a null or short array is left alone.
 pub(crate) fn write_rtp_stats_out(env: &mut Env, out: &JLongArray, h: &RtpStatsHandle) {
-    if out.is_null() || !out.len(env).is_ok_and(|n| n >= 2) {
+    if out.is_null() || !out.len(env).is_ok_and(|n| n >= 3) {
         return;
     }
     let s = h.stats();
@@ -127,6 +127,7 @@ pub(crate) fn write_rtp_stats_out(env: &mut Env, out: &JLongArray, h: &RtpStatsH
         &[
             counter_to_jlong(s.malformed_packets),
             counter_to_jlong(s.source_rejected),
+            counter_to_jlong(s.ssrc_rejected),
         ],
     );
 }

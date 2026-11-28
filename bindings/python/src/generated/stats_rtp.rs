@@ -7,7 +7,8 @@ use pyo3::prelude::*;
 
 /// RTP protocol-level statistics snapshot, separate from the socket stats.
 ///
-/// Exposes the malformed-packet and source-rejected counters.
+/// Exposes the malformed-packet, source-rejected and SSRC-rejected
+/// counters.
 #[pyclass(
     frozen,
     from_py_object,
@@ -27,14 +28,23 @@ pub struct RtpStats {
     /// pin; 0 when no pin is set. Rejected datagrams are not counted in the
     /// received counters of the socket stats.
     pub source_rejected: u64,
+    /// Packets dropped because they came from another SSRC than the one the
+    /// receiver is taking. An MPEG-TS receiver takes one SSRC at a time
+    /// (RFC 3550 §3) and takes another only after the current one has been
+    /// quiet for 1 s while the receiver was reading. Dropped packets are
+    /// counted in the received counters of the socket stats. Always 0 for
+    /// the transport an RTSP server's publish mount hands out, which takes
+    /// every publisher's packets, and for the H.264 receiver, whose
+    /// depacketizer treats a new SSRC as a restart.
+    pub ssrc_rejected: u64,
 }
 
 #[pymethods]
 impl RtpStats {
     fn __repr__(&self) -> String {
         format!(
-            "RtpStats(malformed_packets={}, source_rejected={})",
-            self.malformed_packets, self.source_rejected
+            "RtpStats(malformed_packets={}, source_rejected={}, ssrc_rejected={})",
+            self.malformed_packets, self.source_rejected, self.ssrc_rejected
         )
     }
 }
@@ -44,6 +54,7 @@ impl From<&tst_rtp::RtpStats> for RtpStats {
         Self {
             malformed_packets: r.malformed_packets,
             source_rejected: r.source_rejected,
+            ssrc_rejected: r.ssrc_rejected,
         }
     }
 }

@@ -271,8 +271,12 @@ pub fn stats_records() -> Vec<Entry> {
         RtpStats::BINDING_SCHEMA,
     );
     rtp.py_repr = Some((
-        "RtpStats(malformed_packets={}, source_rejected={})",
-        &["self.malformed_packets", "self.source_rejected"],
+        "RtpStats(malformed_packets={}, source_rejected={}, ssrc_rejected={})",
+        &[
+            "self.malformed_packets",
+            "self.source_rejected",
+            "self.ssrc_rejected",
+        ],
     ));
     let mut depay = stats(
         "stats_rtp",
