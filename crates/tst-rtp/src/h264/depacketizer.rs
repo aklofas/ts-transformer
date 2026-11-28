@@ -54,6 +54,10 @@
 //!    interleaved-mode type poisons the AU. Every fragment of one unit must
 //!    name the type its start fragment named, or the AU is poisoned; a later
 //!    fragment's NRI is not compared (the start fragment's header is kept).
+//!    Two shapes a sender must not send are taken because cameras send them:
+//!    an FU-A with its start and end bits both set is one whole NAL unit, and
+//!    a STAP-A size field of 0 after the packet's units, followed only by zero
+//!    bytes, is padding.
 //!
 //! 7. **`push_nalu(bytes)`**: if the F bit (`bytes[0] & 0x80`) is set the NALU
 //!    is discarded and the AU is poisoned. Otherwise `[0,0,0,1]` + bytes is
@@ -94,6 +98,11 @@ impl crate::depay::core::Format for H264 {
     const AGG_PREFIX_LEN: usize = 1; // STAP-A header
     const FU_PREFIX_LEN: usize = 2; // FU indicator + FU header
     const EMPTY_FRAGMENT_ALLOWED: bool = true; // §5.8
+    // Two shapes RFC 6184 does not allow and real cameras send: a small
+    // picture as one FU-A with its start and end bits both set, and zero
+    // bytes after a STAP-A's last unit.
+    const WHOLE_NAL_IN_ONE_FRAGMENT: bool = true;
+    const ZERO_PADDING_AFTER_AGGREGATION: bool = true;
 
     fn classify(payload: &[u8]) -> crate::depay::core::Payload {
         use crate::depay::core::Payload;
@@ -387,6 +396,58 @@ mod tests {
         assert_eq!(d.stats().aus_dropped, 1);
     }
 
+    /// Some senders pad a STAP-A with zero bytes after its last unit: a size
+    /// field of 0 followed only by zero bytes ends the packet.
+    #[test]
+    fn a_stap_a_ending_in_zero_padding_keeps_its_units() {
+        let stap = [0x78, 0x00, 0x02, 0x41, 0x01, 0x00, 0x00, 0x00, 0x00];
+        let mut d = depay();
+        d.feed(&hdr(1, 1000, true), &stap);
+        assert_eq!(d.next_au().unwrap().annexb, [0, 0, 0, 1, 0x41, 0x01]);
+        let stats = d.stats();
+        assert_eq!(stats.packets_discarded, 0);
+        assert_eq!(stats.nalus_discarded, 0);
+
+        // The zero size alone, with nothing behind it, is padding too.
+        let mut d = depay();
+        d.feed(
+            &hdr(1, 1000, true),
+            &[0x78, 0x00, 0x02, 0x41, 0x01, 0x00, 0x00],
+        );
+        assert_eq!(d.next_au().unwrap().annexb, [0, 0, 0, 1, 0x41, 0x01]);
+    }
+
+    /// A zero size followed by anything but zero bytes is no padding.
+    #[test]
+    fn a_zero_size_ahead_of_a_nonzero_byte_poisons() {
+        let stap = [0x78, 0x00, 0x02, 0x41, 0x01, 0x00, 0x00, 0x00, 0x01];
+        let mut d = depay();
+        d.feed(&hdr(1, 1000, true), &stap);
+        assert!(d.next_au().is_none());
+        assert_eq!(d.stats().packets_discarded, 1);
+        assert_eq!(d.stats().aus_dropped, 1);
+    }
+
+    /// One byte cannot hold a size field: a single trailing zero byte is a
+    /// cut-off packet, not padding.
+    #[test]
+    fn a_single_zero_byte_after_a_stap_as_units_poisons() {
+        let mut d = depay();
+        d.feed(&hdr(1, 1000, true), &[0x78, 0x00, 0x02, 0x41, 0x01, 0x00]);
+        assert!(d.next_au().is_none());
+        assert_eq!(d.stats().packets_discarded, 1);
+    }
+
+    /// Padding comes after units: a STAP-A that holds none is malformed.
+    #[test]
+    fn a_stap_a_of_nothing_but_zero_bytes_poisons() {
+        let mut d = depay();
+        d.feed(&hdr(1, 1000, true), &[0x78, 0x00, 0x00, 0x00, 0x00]);
+        assert!(d.next_au().is_none());
+        assert_eq!(d.stats().packets_discarded, 1);
+        assert_eq!(d.stats().aus_dropped, 1);
+    }
+
     #[test]
     fn stap_a_truncated_unit_poisons() {
         let stap = [0x78, 0, 5, 0x67, 0x42]; // claims 5 bytes, only 2 present
@@ -439,12 +500,42 @@ mod tests {
         assert!(d.stats().nalus_discarded >= 1);
     }
 
+    /// RFC 6184 §5.8 forbids a sender to set the start and the end bit in
+    /// one FU header ("a fragmented NAL unit MUST NOT be transmitted in one
+    /// FU"). Some cameras do it for small pictures: the unit is whole.
     #[test]
-    fn fu_s_and_e_both_set_is_malformed() {
+    fn an_fu_a_with_start_and_end_set_is_one_whole_nal_unit() {
         let mut d = depay();
-        d.feed(&hdr(1, 1000, true), &fua(3, true, true, 5, &[0xAA])); // §5.8 MUST NOT
+        d.feed(&hdr(1, 1000, true), &fua(3, true, true, 5, &[0xAA]));
+        let au = d.next_au().expect("the whole unit");
+        assert_eq!(au.annexb, [0, 0, 0, 1, 0x65, 0xAA]);
+        assert!(au.key_frame);
+        let stats = d.stats();
+        assert_eq!(stats.packets_discarded, 0);
+        assert_eq!(stats.nalus_discarded, 0);
+        assert_eq!(stats.aus_dropped, 0);
+    }
+
+    /// Like any start fragment, it ends a unit that was still open: that
+    /// unit is lost, and the access unit with it.
+    #[test]
+    fn an_fu_a_with_start_and_end_set_closes_an_open_fu() {
+        let mut d = depay();
+        d.feed(&hdr(1, 1000, false), &fua(3, true, false, 1, &[0xAA]));
+        d.feed(&hdr(2, 1000, true), &fua(3, true, true, 1, &[0xBB]));
+        assert!(d.next_au().is_none());
+        assert_eq!(d.stats().nalus_discarded, 1);
+        assert_eq!(d.stats().aus_dropped, 1);
+    }
+
+    /// The unit it carries is checked like any other a fragment rebuilds.
+    #[test]
+    fn an_fu_a_with_start_and_end_set_rebuilding_a_stap_type_poisons() {
+        let mut d = depay();
+        d.feed(&hdr(1, 1000, true), &fua(3, true, true, 24, &[0xAA]));
         assert!(d.next_au().is_none());
         assert_eq!(d.stats().packets_discarded, 1);
+        assert_eq!(d.stats().aus_dropped, 1);
     }
 
     #[test]

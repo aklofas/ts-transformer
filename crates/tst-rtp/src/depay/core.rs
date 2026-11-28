@@ -42,6 +42,12 @@ pub(crate) trait Format {
     const FU_PREFIX_LEN: usize;
     /// Whether a fragmentation unit may carry no data.
     const EMPTY_FRAGMENT_ALLOWED: bool;
+    /// Whether a fragmentation unit with its start and end bits both set is
+    /// taken as one whole NAL unit. Both formats forbid a sender to send it.
+    const WHOLE_NAL_IN_ONE_FRAGMENT: bool;
+    /// Whether a size field of 0 followed only by zero bytes, after an
+    /// aggregation packet's units, is padding that ends the packet.
+    const ZERO_PADDING_AFTER_AGGREGATION: bool;
     /// Classify a non-empty payload.
     fn classify(payload: &[u8]) -> Payload;
     /// The NAL type of a non-empty NAL unit (header first).
@@ -627,8 +633,11 @@ impl<F: Format> Core<F> {
         let s = fh & 0x80 != 0; // Start bit
         let e = fh & 0x40 != 0; // End bit
 
-        // ── S==1 && E==1: forbidden ──────────────────────────────────────
-        if s && e {
+        // ── S==1 && E==1 ─────────────────────────────────────────────────
+        // A sender must not put a whole NAL unit into one fragmentation unit.
+        // Where the format takes it anyway, the start branch below opens the
+        // unit and the end branch closes it; otherwise it is malformed.
+        if s && e && !F::WHOLE_NAL_IN_ONE_FRAGMENT {
             self.stats.packets_discarded += 1;
             if self.fu.take().is_some() {
                 self.stats.nalus_discarded += 1;
@@ -732,7 +741,8 @@ impl<F: Format> Core<F> {
     ///
     /// Malformed conditions (any → `packets_discarded += 1` + poison + return):
     /// - fewer than 2 bytes remain for the size field (trailing 1-byte remainder)
-    /// - `size == 0` (degenerate)
+    /// - `size == 0` (degenerate), unless the format takes it as padding: a
+    ///   zero size after at least one unit, followed by zero bytes only
     /// - `size` extends past the end of the payload (truncated NALU data)
     /// - a unit that is not a single NAL unit (see [`Self::push_enclosed`])
     fn push_aggregation(&mut self, payload: &[u8]) {
@@ -747,6 +757,15 @@ impl<F: Format> Core<F> {
                 return;
             }
             let size = u16::from_be_bytes([payload[cursor], payload[cursor + 1]]) as usize;
+
+            // ── Zero padding after the packet's units ─────────────────────────
+            if size == 0
+                && F::ZERO_PADDING_AFTER_AGGREGATION
+                && cursor > F::AGG_PREFIX_LEN
+                && payload[cursor + 2..].iter().all(|b| *b == 0)
+            {
+                return;
+            }
 
             // ── Zero size or data runs past end ───────────────────────────────
             if size == 0 || cursor + 2 + size > payload.len() {

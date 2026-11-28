@@ -25,6 +25,8 @@ impl Format for H265 {
     const AGG_PREFIX_LEN: usize = 2; // AP payload header
     const FU_PREFIX_LEN: usize = 3; // payload header + FU header
     const EMPTY_FRAGMENT_ALLOWED: bool = false; // §4.4.3
+    const WHOLE_NAL_IN_ONE_FRAGMENT: bool = false; // §4.4.3
+    const ZERO_PADDING_AFTER_AGGREGATION: bool = false;
 
     fn classify(payload: &[u8]) -> Payload {
         if payload.len() < 2 {
@@ -218,6 +220,29 @@ mod tests {
         d.feed(&hdr(1, false), &fu(1, true, false, 1, &[0xAA]));
         d.feed(&hdr(2, false), &fu(1, false, false, 1, &[]));
         d.feed(&hdr(3, true), &fu(1, false, true, 1, &[0xBB]));
+        assert!(d.next_au().is_none());
+        assert_eq!(d.stats().packets_discarded, 1);
+        assert_eq!(d.stats().aus_dropped, 1);
+    }
+
+    /// RFC 7798 §4.4.3: "a fragmented NAL unit MUST NOT be transmitted in
+    /// one FU". No H.265 sender is known to do it; it stays malformed.
+    #[test]
+    fn an_fu_with_start_and_end_set_is_malformed() {
+        let mut d = plain();
+        d.feed(&hdr(1, true), &fu(1, true, true, 19, &[0xAA]));
+        assert!(d.next_au().is_none());
+        assert_eq!(d.stats().packets_discarded, 1);
+        assert_eq!(d.stats().aus_dropped, 1);
+    }
+
+    /// A zero size field in an aggregation packet stays malformed, also
+    /// ahead of zero bytes only.
+    #[test]
+    fn an_ap_with_a_zero_size_poisons() {
+        let ap = [0x60, 0x01, 0, 3, 0x26, 0x01, 0xAA, 0, 0, 0, 0];
+        let mut d = plain();
+        d.feed(&hdr(1, true), &ap);
         assert!(d.next_au().is_none());
         assert_eq!(d.stats().packets_discarded, 1);
         assert_eq!(d.stats().aus_dropped, 1);
