@@ -184,6 +184,12 @@ impl H264FmtpParams {
 /// shadow a valid one that appears later in the attribute list. `None` is
 /// returned only when no conformant H.264 rtpmap line exists.
 pub fn parse_rtpmap_h264(media: &SdpMedia) -> Option<u8> {
+    // Index the m= list once: a hostile DESCRIBE can carry a long list and
+    // many rtpmap lines, and a scan per line multiplies the two.
+    let mut listed = [false; 256];
+    for &pt in &media.payload_types {
+        listed[usize::from(pt)] = true;
+    }
     media
         .attributes
         .iter()
@@ -228,7 +234,7 @@ pub fn parse_rtpmap_h264(media: &SdpMedia) -> Option<u8> {
             }
 
             // The payload type must be listed in the m= line.
-            if media.payload_types.contains(&pt) {
+            if listed[usize::from(pt)] {
                 Some(pt)
             } else {
                 None
@@ -376,6 +382,21 @@ mod tests {
             &[95, 96],
         );
         assert_eq!(parse_rtpmap_h264(&m), Some(96));
+    }
+
+    /// Every `u8` payload type can be found in an `m=` list that holds all
+    /// 256 of them, at either end, and none that the list leaves out.
+    #[test]
+    fn parse_rtpmap_h264_finds_a_payload_type_at_either_end_of_a_full_list() {
+        let all: Vec<u8> = (0..=255).collect();
+        let last = media_with(&[("rtpmap", "255 H264/90000")], &all);
+        assert_eq!(parse_rtpmap_h264(&last), Some(255));
+        let first = media_with(&[("rtpmap", "0 H264/90000")], &all);
+        assert_eq!(parse_rtpmap_h264(&first), Some(0));
+        let without_last = media_with(&[("rtpmap", "255 H264/90000")], &all[..255]);
+        assert_eq!(parse_rtpmap_h264(&without_last), None);
+        let without_first = media_with(&[("rtpmap", "0 H264/90000")], &all[1..]);
+        assert_eq!(parse_rtpmap_h264(&without_first), None);
     }
 
     #[test]
