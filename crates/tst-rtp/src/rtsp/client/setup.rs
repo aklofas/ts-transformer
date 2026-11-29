@@ -1000,4 +1000,58 @@ mod tests {
         assert_eq!(next_tag(&mut t), b'a');
         assert_eq!(t.rtp_stats().ssrc_rejected, 3);
     }
+
+    /// Sends one TS packet of SSRC 2, sequence number `seq`, from a fresh
+    /// socket to `port`.
+    fn send_to(port: u16, seq: u16, tag: u8) {
+        let sock = UdpSocket::bind("127.0.0.1:0").unwrap();
+        sock.send_to(&ts_packet(2, seq, tag), ("127.0.0.1", port))
+            .unwrap();
+    }
+
+    /// The PLAY count raised (PLAY 2), packets of a new SSRC with
+    /// sequence numbers `seqs` (all in the window of the reply's `seq=`
+    /// 7000) sent at once, and the reply read about 600 ms later (longer
+    /// than a packet waits for it), after which the stream sends one more
+    /// packet (`B`). Returns the tag handed out first after the held
+    /// stream's, and the packets refused.
+    fn a_slow_play_reply_after(seqs: std::ops::RangeInclusive<u16>) -> (u8, u64) {
+        let (mut t, send, generation, play_seq) = latched(None);
+        send(1, 10, b'A');
+        assert_eq!(next_tag(&mut t), b'A');
+        let port = t.local_addr().unwrap().port();
+        generation.fetch_add(1, std::sync::atomic::Ordering::Release);
+        let last = *seqs.end();
+        for seq in seqs {
+            send(2, seq, b'X');
+        }
+        let reply = {
+            let play_seq = play_seq.clone();
+            std::thread::spawn(move || {
+                // The reply's lateness is the condition under test.
+                std::thread::sleep(Duration::from_millis(600));
+                play_seq.publish(2, Some(7000));
+                send_to(port, last + 1, b'B');
+            })
+        };
+        let first = next_tag(&mut t);
+        reply.join().unwrap();
+        (first, t.rtp_stats().ssrc_rejected)
+    }
+
+    /// A packet of another SSRC that comes before a slow PLAY reply is
+    /// refused once its wait is over (it could be any stream); the new
+    /// stream is taken from its first packet after the reply.
+    #[test]
+    fn a_packet_before_a_slow_play_reply_is_refused() {
+        assert_eq!(a_slow_play_reply_after(7000..=7000), (b'B', 1));
+    }
+
+    /// Only the first packet before a slow PLAY reply waits for it: the
+    /// ones after it are refused at once, so none of them is still waiting
+    /// when the reply comes.
+    #[test]
+    fn only_the_first_packet_before_a_slow_play_reply_waits_for_it() {
+        assert_eq!(a_slow_play_reply_after(7000..=7004), (b'B', 5));
+    }
 }
