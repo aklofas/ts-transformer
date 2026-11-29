@@ -101,6 +101,40 @@ fn media_source_setter_accepts_the_three_kinds_and_refuses_a_missing_ip() {
     unsafe { tst_rtsp_client_builder_free(b) };
 }
 
+/// An address no datagram can come from (unspecified, multicast,
+/// broadcast, also written IPv4-mapped) is refused where it is set, by the
+/// rule the client's connect refuses it by.
+#[test]
+fn media_source_setter_refuses_an_address_no_datagram_can_come_from() {
+    let b = builder("rtsp://127.0.0.1:554/live");
+    for ip in [
+        "0.0.0.0",
+        "::",
+        "239.1.1.1",
+        "ff15::1",
+        "255.255.255.255",
+        "::ffff:255.255.255.255",
+        "::ffff:0.0.0.0",
+    ] {
+        assert_eq!(media_source(b, 1, Some(ip)), INVALID, "{ip}");
+        assert_eq!(unsafe { tst_get_last_error() }, INVALID);
+        assert!(
+            last_error_msg().contains("no datagram can come from"),
+            "{ip}: {}",
+            last_error_msg()
+        );
+    }
+    for ip in ["127.0.0.2", "::1", "10.0.0.5"] {
+        assert_eq!(
+            media_source(b, 1, Some(ip)),
+            0,
+            "{ip}: {}",
+            last_error_msg()
+        );
+    }
+    unsafe { tst_rtsp_client_builder_free(b) };
+}
+
 #[test]
 fn udp_port_range_setter_refuses_an_empty_range() {
     let b = builder("rtsp://127.0.0.1:554/live");

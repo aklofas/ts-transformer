@@ -165,8 +165,8 @@ pub unsafe extern "C" fn tst_rtsp_client_builder_transport_pref(
 #[repr(C)]
 #[derive(Clone, Copy)]
 pub enum TstRtspMediaSource {
-    /// The address the SETUP reply names in `source=`, else the RTSP
-    /// server's own address. The default.
+    /// The RTSP server's own address and the address the SETUP reply names
+    /// in `source=`. The default.
     SetupReply = 0,
     /// Only the address the setter names.
     Ip = 1,
@@ -190,11 +190,14 @@ impl TstRtspMediaSource {
 /// Choose the senders an RTSP session over UDP takes its media from.
 ///
 /// `kind` is one of the `TST_RTSP_MEDIA_SOURCE_*` values:
-/// - `TST_RTSP_MEDIA_SOURCE_SETUP_REPLY` (the default): the address the
-///   SETUP reply names in `source=`, else the RTSP server's own address. A
-///   `source=` that names no sender (an unspecified, multicast or broadcast
-///   address, or one of the other address family than the control
-///   connection) is ignored. A host name there is resolved once, at SETUP:
+/// - `TST_RTSP_MEDIA_SOURCE_SETUP_REPLY` (the default): the RTSP server's
+///   own address and the address the SETUP reply names in `source=`, both
+///   the server's as far as the client can know (a server behind NAT may
+///   name its private address); an IPv6 address may be in brackets, and a
+///   `:port` after the address is not read. A `source=` that names no
+///   sender (an unspecified, multicast or broadcast address, or one of the
+///   other address family than the control connection) is ignored. A host
+///   name there is resolved once, at SETUP:
 ///   one that does not resolve to an address of the control connection's
 ///   family fails `tst_rtsp_client_builder_connect` with
 ///   `TST_E_RTSP_PROTOCOL`, one still resolving at the request's deadline
@@ -202,7 +205,8 @@ impl TstRtspMediaSource {
 ///   media without it.
 /// - `TST_RTSP_MEDIA_SOURCE_IP`: only `ip`, a NUL-terminated IPv4 or IPv6
 ///   address literal (`"192.0.2.7"`, `"2001:db8::7"`), whatever the reply
-///   says.
+///   says; one no datagram can come from (an unspecified, multicast or
+///   broadcast address) is refused.
 /// - `TST_RTSP_MEDIA_SOURCE_ANY`: every sender, as before this setter
 ///   existed: the way back for a server whose media leaves an address it
 ///   does not name.
@@ -217,7 +221,8 @@ impl TstRtspMediaSource {
 /// Must be called before `tst_rtsp_client_builder_connect`. Returns 0, or
 /// `TST_E_INVALID_CONFIG` with the builder unchanged when `builder` is NULL,
 /// `kind` is not a `TST_RTSP_MEDIA_SOURCE_*` value, or `kind` is `_IP` and
-/// `ip` is NULL or not an address literal.
+/// `ip` is NULL, not an address literal, or an address no datagram can come
+/// from.
 ///
 /// # Safety
 ///
@@ -261,6 +266,13 @@ pub unsafe extern "C" fn tst_rtsp_client_builder_media_source(
                 }
             }
         };
+        if !source.is_usable() {
+            set_last_error(
+                TstError::InvalidConfig,
+                "ip is an address no datagram can come from (unspecified, multicast or broadcast)",
+            );
+            return TstError::InvalidConfig as i32;
+        }
         b.media_source = source;
         0
     })
