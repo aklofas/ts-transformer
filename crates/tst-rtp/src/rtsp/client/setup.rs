@@ -903,28 +903,50 @@ mod tests {
     /// A receive call whose deadline is near when the new stream's packet
     /// comes still waits for the PLAY's reply (as late past the deadline as
     /// a socket read notices it) and hands the packet out.
+    ///
+    /// The reply must be read inside that span, which a helper thread's
+    /// sleep cannot promise on a loaded machine: a round whose reply came
+    /// later, or whose receive call was past its deadline before it read
+    /// the socket, proves nothing and is run again.
     #[test]
     fn a_short_receive_timeout_keeps_the_packet_that_waits_for_the_play_reply() {
-        let (mut t, send, generation, play_seq) = latched(None);
-        send(1, 10, b'A');
-        assert_eq!(next_tag(&mut t), b'A');
-        generation.fetch_add(1, std::sync::atomic::Ordering::Release);
-        send(2, 7000, b'B');
-        let publisher = {
-            let play_seq = play_seq.clone();
-            std::thread::spawn(move || {
-                // After the receive call's deadline, before a socket read
-                // would notice it.
-                std::thread::sleep(Duration::from_millis(30));
-                play_seq.publish(2, Some(7000));
-            })
-        };
-        let mut buf = vec![0u8; t.max_payload()];
-        let got = t.recv_timeout(&mut buf, Duration::from_millis(1));
-        publisher.join().unwrap();
-        assert!(matches!(got, Ok(Some(188))), "{got:?}");
-        assert_eq!(buf[1], b'B');
-        assert_eq!(t.rtp_stats().ssrc_rejected, 0);
+        for _ in 0..10 {
+            let (mut t, send, generation, play_seq) = latched(None);
+            send(1, 10, b'A');
+            assert_eq!(next_tag(&mut t), b'A');
+            generation.fetch_add(1, std::sync::atomic::Ordering::Release);
+            send(2, 7000, b'B');
+            let publisher = {
+                let play_seq = play_seq.clone();
+                std::thread::spawn(move || {
+                    // After the receive call's deadline, before a socket
+                    // read would notice it.
+                    std::thread::sleep(Duration::from_millis(30));
+                    play_seq.publish(2, Some(7000));
+                    Instant::now()
+                })
+            };
+            let mut buf = vec![0u8; t.max_payload()];
+            let called = Instant::now();
+            let got = t.recv_timeout(&mut buf, Duration::from_millis(1));
+            let published = publisher.join().unwrap();
+            let rejected = t.rtp_stats().ssrc_rejected;
+            // The wait ends one poll interval (100 ms) after the deadline.
+            let reply_in_time = published.duration_since(called) < Duration::from_millis(90);
+            let packet_was_read = rejected > 0 || matches!(got, Ok(Some(_)));
+            if matches!(got, Ok(None)) && !(reply_in_time && packet_was_read) {
+                continue;
+            }
+            assert!(
+                matches!(got, Ok(Some(188))),
+                "{got:?}, rejected {rejected}, the reply {:?} after the call",
+                published.duration_since(called)
+            );
+            assert_eq!(buf[1], b'B');
+            assert_eq!(rejected, 0);
+            return;
+        }
+        panic!("no round in ten had the PLAY reply read inside the wait");
     }
 
     /// A new stream's packet that comes before the PLAY's reply has been
