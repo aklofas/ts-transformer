@@ -1,11 +1,11 @@
 //! `tst_rtp_sender_flush` sends the buffered partial bundle; `_close` is
 //! cancel-first and drops it.
 //!
-//! The shell bundles seven TS packets, and the RTP payload ceiling holds
-//! six, so a full bundle leaves as a six-packet datagram plus a one-packet
-//! datagram. Ten one-packet sends put one full bundle on the wire and hold
-//! three packets (564 bytes) back until a flush. Each RTP datagram carries a
-//! 12-byte header ahead of its TS payload.
+//! The shell bundles seven TS packets, and the RTP payload limit (`pkt_size`,
+//! 1 316 bytes of TS payload by default) holds a whole bundle, so a full
+//! bundle leaves as one datagram. Ten one-packet sends put one seven-packet
+//! datagram on the wire and hold three packets (564 bytes) back until a
+//! flush. Each RTP datagram carries a 12-byte header ahead of its TS payload.
 #![cfg(feature = "rtp")]
 
 use std::ffi::CString;
@@ -48,13 +48,10 @@ fn rtp_sender_flush_delivers_the_buffered_tail() {
     assert_eq!(rc, 0, "flush: {}", last_error_msg());
     let mut buf = [0u8; 2048];
     let mut lengths = Vec::new();
-    for _ in 0..3 {
+    for _ in 0..2 {
         lengths.push(rx.recv(&mut buf).expect("datagram within the bound"));
     }
-    assert_eq!(
-        lengths,
-        [RTP_HEADER + 1128, RTP_HEADER + 188, RTP_HEADER + 564]
-    );
+    assert_eq!(lengths, [RTP_HEADER + 1316, RTP_HEADER + 564]);
 }
 
 #[test]
@@ -75,7 +72,6 @@ fn rtp_sender_close_without_flush_drops_the_tail() {
     send_ten(tx);
     unsafe { tst_rtp_sender_close(tx) };
     let mut buf = [0u8; 2048];
-    assert_eq!(rx.recv(&mut buf).expect("six packets"), RTP_HEADER + 1128);
-    assert_eq!(rx.recv(&mut buf).expect("one packet"), RTP_HEADER + 188);
+    assert_eq!(rx.recv(&mut buf).expect("seven packets"), RTP_HEADER + 1316);
     assert!(rx.recv(&mut buf).is_err(), "the tail must not arrive");
 }
