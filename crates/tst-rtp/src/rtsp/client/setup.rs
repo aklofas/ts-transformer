@@ -36,8 +36,9 @@ const SOURCE_RESOLVE_BOUND: Duration = Duration::from_secs(5);
 /// Longest that wait goes without looking at the client's cancel.
 const SOURCE_RESOLVE_SLICE: Duration = Duration::from_millis(100);
 
-const SOURCE_HOST_UNRESOLVED: &str =
-    "SETUP reply source= host did not resolve to an address of the control connection's family";
+const SOURCE_HOST_UNRESOLVED: &str = "SETUP reply source= host did not resolve to an address of \
+    the control connection's family; a media source of any or of one address, or TCP-interleaved, \
+    takes the media without it";
 
 impl RtspClient {
     /// Setup the unique MP2T (PT=33) media line in `sdp`.

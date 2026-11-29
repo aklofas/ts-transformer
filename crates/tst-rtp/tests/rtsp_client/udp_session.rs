@@ -280,11 +280,13 @@ fn an_unresolvable_source_host_fails_the_setup_and_tears_the_session_down() {
     let peer = udp_peer(SERVER, vec![";source=media.invalid".to_string()]);
     let mut client = client_of(SERVER, &peer, None);
     let r = client.setup_mp2t_auto(&Sdp::parse(MP2T_SDP).unwrap());
-    assert!(
-        matches!(r, Err(RtspError::BadResponse { .. })),
-        "{:?}",
-        r.as_ref().err()
-    );
+    match &r {
+        // The text, which every binding passes on, names the way out.
+        Err(RtspError::BadResponse { detail }) => {
+            assert!(detail.contains("media source of any"), "{detail}");
+        }
+        other => panic!("{:?}", other.as_ref().err()),
+    }
     let wait = scaled(Duration::from_secs(5));
     let setup = peer.requests.recv_timeout(wait).unwrap();
     assert_eq!(method_of(&setup), "SETUP", "{setup}");
