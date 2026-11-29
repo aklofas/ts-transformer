@@ -2021,6 +2021,17 @@
           "expect": {
             "error_kind": "PROTOCOL"
           },
+          "hides": "T0KEN-A T0KEN-B CHAN-C",
+          "key": "transport",
+          "role": "client",
+          "scheme": "rtsp",
+          "url": "rtsp://127.0.0.1:31501/live?token=T0KEN-A&authToken=T0KEN-B&channel=CHAN-C&transport=quic"
+        },
+        {
+          "case": "invalid",
+          "expect": {
+            "error_kind": "PROTOCOL"
+          },
           "hides": "28765 s3cr3t",
           "role": "client",
           "scheme": "rtsp",

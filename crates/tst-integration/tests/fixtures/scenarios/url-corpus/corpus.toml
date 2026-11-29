@@ -1294,6 +1294,17 @@ hides = "q7z x9k"
 url = "rtsp://127.0.0.1:31501/live?owner=q7z@x9k.test"
 expect = { error_kind = "PROTOCOL" }
 
+# A client key with a bad value beside keys for the server, which may hold
+# a token under any name: the refusal shows no value of theirs.
+[[url]]
+scheme = "rtsp"
+role = "client"
+case = "invalid"
+key = "transport"
+hides = "T0KEN-A T0KEN-B CHAN-C"
+url = "rtsp://127.0.0.1:31501/live?token=T0KEN-A&authToken=T0KEN-B&channel=CHAN-C&transport=quic"
+expect = { error_kind = "PROTOCOL" }
+
 # A password with a raw `?` behind digits: without the refusal the client
 # would dial `admin` at port 28765 and send the rest as the server's query.
 [[url]]
