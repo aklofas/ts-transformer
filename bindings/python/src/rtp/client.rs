@@ -31,11 +31,13 @@
 
 #![allow(unsafe_op_in_unsafe_fn, clippy::useless_conversion)]
 
+use std::net::IpAddr;
 use std::sync::atomic::{AtomicBool, Ordering};
 use std::sync::{Arc, Mutex, TryLockError};
 use std::time::Duration;
 
-use pyo3::exceptions::PyValueError;
+use pyo3::exceptions::{PyTypeError, PyValueError};
+use pyo3::intern;
 use pyo3::prelude::*;
 
 use secrecy::SecretString;
@@ -46,8 +48,8 @@ use tst_rtp::rtsp::client::{
     RtspCancelHandle as RustRtspCancelHandle, RtspClient as RustRtspClient,
 };
 use tst_rtp::{
-    AuthSchemes, H264DepayConfig, RtspClientBuilder, RtspPush as RustRtspPush, RtspTransportPref,
-    RtspVersion,
+    AuthSchemes, H264DepayConfig, RtspClientBuilder, RtspMediaSource, RtspPush as RustRtspPush,
+    RtspTransportPref, RtspVersion,
 };
 
 use crate::raise::{RTSP, raise};
@@ -268,6 +270,65 @@ impl PyDigestAuth {
 // RtspClientConfig dataclass
 // ---------------------------------------------------------------------------
 
+/// The senders a session over UDP takes its media from: the value of
+/// `RtspClientConfig(media_source=...)`. Mirrors `tst_rtp::RtspMediaSource`.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum MediaSourceArg {
+    /// `"setup-reply"`: the SETUP reply's `source=`, else the RTSP server's
+    /// own address.
+    SetupReply,
+    /// `"any"`: every sender.
+    Any,
+    /// Only this address.
+    Ip(IpAddr),
+}
+
+impl MediaSourceArg {
+    fn to_rust(self) -> RtspMediaSource {
+        match self {
+            MediaSourceArg::SetupReply => RtspMediaSource::SetupReply,
+            MediaSourceArg::Any => RtspMediaSource::Any,
+            MediaSourceArg::Ip(ip) => RtspMediaSource::Ip(ip),
+        }
+    }
+}
+
+/// `"setup-reply"`, `"any"`, or an IP address as text or as an `ipaddress`
+/// object. Other text is `ValueError`, another type `TypeError`.
+impl<'a, 'py> FromPyObject<'a, 'py> for MediaSourceArg {
+    type Error = PyErr;
+
+    fn extract(obj: Borrowed<'a, 'py, PyAny>) -> PyResult<Self> {
+        let obj = obj.to_owned();
+        if let Ok(text) = obj.extract::<String>() {
+            return match text.as_str() {
+                "setup-reply" => Ok(MediaSourceArg::SetupReply),
+                "any" => Ok(MediaSourceArg::Any),
+                _ => text.parse().map(MediaSourceArg::Ip).map_err(|_| {
+                    PyValueError::new_err(format!(
+                        "RtspClientConfig: media_source must be \"setup-reply\", \"any\" or an \
+                         IP address, got {text:?}"
+                    ))
+                }),
+            };
+        }
+        if obj.hasattr(intern!(obj.py(), "packed"))? {
+            return obj.extract::<IpAddr>().map(MediaSourceArg::Ip);
+        }
+        Err(PyTypeError::new_err(format!(
+            "RtspClientConfig: media_source must be a str or an ipaddress address, got {}",
+            obj.get_type().name()?
+        )))
+    }
+}
+
+/// Whether `lo..=hi` holds an even port `p >= 1` with `p + 1 <= hi`: the
+/// rule `RtspClientBuilder::connect` refuses a port range by.
+fn holds_an_even_pair(lo: i64, hi: i64) -> bool {
+    let first = lo + lo % 2;
+    lo >= 1 && hi <= i64::from(u16::MAX) && first < hi
+}
+
 /// RTSP client connection configuration. Frozen dataclass — all
 /// fields validated at construction.
 ///
@@ -286,6 +347,13 @@ impl PyDigestAuth {
 /// 10 s); `user_agent` replaces the `User-Agent` header. `None` keeps the
 /// default; zero or below, and an interval with `keepalive=False`, raise
 /// `ValueError`.
+///
+/// `media_source` chooses the senders a session over UDP takes its media
+/// from (`"setup-reply"`, the default: the SETUP reply's `source=`, else the
+/// server's own address; `"any"`; or one IP address); `udp_port_range`
+/// `(lo, hi)` is where such a session binds its media ports (an even RTP
+/// port and the next one; `None`, the default, lets the operating system
+/// pick). A range that holds no such pair raises `ValueError`.
 #[pyclass(name = "RtspClientConfig", module = "tstrans.rtp", frozen)]
 pub struct PyRtspClientConfig {
     url: String,
@@ -300,6 +368,8 @@ pub struct PyRtspClientConfig {
     connect_timeout_ms: Option<u64>,
     request_timeout_ms: Option<u64>,
     user_agent: Option<String>,
+    media_source: MediaSourceArg,
+    udp_port_range: Option<(u16, u16)>,
 }
 
 /// A millisecond knob: `None`, or a positive count.
@@ -332,6 +402,8 @@ impl PyRtspClientConfig {
         connect_timeout_ms = None,
         request_timeout_ms = None,
         user_agent = None,
+        media_source = MediaSourceArg::SetupReply,
+        udp_port_range = None,
     ))]
     #[allow(clippy::too_many_arguments)]
     fn new(
@@ -345,6 +417,8 @@ impl PyRtspClientConfig {
         connect_timeout_ms: Option<i64>,
         request_timeout_ms: Option<i64>,
         user_agent: Option<String>,
+        media_source: MediaSourceArg,
+        udp_port_range: Option<(i64, i64)>,
     ) -> PyResult<Self> {
         if url.is_empty() {
             return Err(PyValueError::new_err(
@@ -374,6 +448,16 @@ impl PyRtspClientConfig {
                 "RtspClientConfig: keepalive_interval_ms needs keepalive=True",
             ));
         }
+        let udp_port_range = match udp_port_range {
+            None => None,
+            Some((lo, hi)) if holds_an_even_pair(lo, hi) => Some((lo as u16, hi as u16)),
+            Some((lo, hi)) => {
+                return Err(PyValueError::new_err(format!(
+                    "RtspClientConfig: udp_port_range ({lo}, {hi}) holds no even port p >= 1 \
+                     with p + 1 <= {hi}"
+                )));
+            }
+        };
         Ok(Self {
             url,
             auth: auth_obj,
@@ -385,6 +469,8 @@ impl PyRtspClientConfig {
             connect_timeout_ms: positive_ms("connect_timeout_ms", connect_timeout_ms)?,
             request_timeout_ms: positive_ms("request_timeout_ms", request_timeout_ms)?,
             user_agent,
+            media_source,
+            udp_port_range,
         })
     }
 
@@ -438,12 +524,26 @@ impl PyRtspClientConfig {
         self.user_agent.as_deref()
     }
 
+    #[getter]
+    fn media_source(&self, py: Python<'_>) -> PyResult<Py<PyAny>> {
+        Ok(match self.media_source {
+            MediaSourceArg::SetupReply => "setup-reply".into_pyobject(py)?.into_any().unbind(),
+            MediaSourceArg::Any => "any".into_pyobject(py)?.into_any().unbind(),
+            MediaSourceArg::Ip(ip) => ip.into_pyobject(py)?.unbind(),
+        })
+    }
+
+    #[getter]
+    fn udp_port_range(&self) -> Option<(u16, u16)> {
+        self.udp_port_range
+    }
+
     fn __repr__(&self) -> String {
         format!(
             "RtspClientConfig(url={:?}, auth={}, transport_pref={:?}, \
              tls_root_certs_pem={}, keepalive={}, rtsp_version={:?}, \
              keepalive_interval_ms={}, connect_timeout_ms={}, request_timeout_ms={}, \
-             user_agent={})",
+             media_source={}, udp_port_range={}, user_agent={})",
             redact_url(&self.url),
             if self.auth.is_some() {
                 "<auth>"
@@ -461,6 +561,13 @@ impl PyRtspClientConfig {
             ms_repr(self.keepalive_interval_ms),
             ms_repr(self.connect_timeout_ms),
             ms_repr(self.request_timeout_ms),
+            match self.media_source {
+                MediaSourceArg::SetupReply => "setup-reply".to_owned(),
+                MediaSourceArg::Any => "any".to_owned(),
+                MediaSourceArg::Ip(ip) => ip.to_string(),
+            },
+            self.udp_port_range
+                .map_or_else(|| "None".to_owned(), |(lo, hi)| format!("({lo}, {hi})")),
             self.user_agent
                 .as_deref()
                 .map_or_else(|| "None".to_owned(), |ua| format!("{ua:?}")),
@@ -619,6 +726,10 @@ fn builder_from_config(py: Python<'_>, config: &PyRtspClientConfig) -> PyResult<
     }
     if let Some(ua) = &config.user_agent {
         builder = builder.user_agent(ua.clone());
+    }
+    builder = builder.media_source(config.media_source.to_rust());
+    if let Some((lo, hi)) = config.udp_port_range {
+        builder = builder.udp_port_range(lo, hi);
     }
 
     // `transport_pref` / `rtsp_version` (non-default values override the

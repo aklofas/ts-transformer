@@ -14,6 +14,7 @@ from __future__ import annotations
 
 import datetime
 import enum
+import ipaddress
 from dataclasses import dataclass
 from typing import (
     Any,
@@ -294,6 +295,29 @@ class RtspClientConfig:
     the `User-Agent` header (one that holds a control character is refused
     with `RtspError(PROTOCOL)` before any request is written). `None` keeps each default. Zero or below, and
     an interval with `keepalive=False`, raise `ValueError`.
+
+    `media_source` chooses the senders a session over UDP takes its media
+    from: `"setup-reply"` (the default) takes the address the SETUP reply
+    names in `source=` (a host name there is resolved once, at SETUP; one
+    that does not resolve fails the open with `RtspError(PROTOCOL)`, one
+    still resolving at the request deadline with `RtspError(TIMEOUT)`),
+    else the RTSP server's own address; `"any"` takes every sender's, for a
+    server whose media leaves an address it does not name; an IP address
+    (text or an `ipaddress` object) takes only that one. A sender's address
+    is compared, never its port, and UDP does not authenticate it. Media from
+    another address is dropped and counted in `RtpStats.source_rejected`. A
+    session over TCP-interleaved is not affected. The getter returns
+    `"setup-reply"`, `"any"` or an `ipaddress` address. Other text raises
+    `ValueError`, another type `TypeError`.
+
+    `udp_port_range` `(lo, hi)` is where a session over UDP binds its media
+    sockets: an even RTP port `p >= lo` and RTCP on `p + 1 <= hi`, tried
+    from a random even port of the range; `(5004, 5019)` gives the ports the
+    client used before the setting existed. `None` (the default) takes an
+    even pair the operating system picks. A range that holds no such pair
+    raises `ValueError`. When no pair of the range is free at SETUP, the
+    default `transport_pref` sets up over TCP-interleaved instead and
+    `TransportPref.UDP` raises `RtspError(IO)`.
     """
 
     def __new__(cls,
@@ -308,6 +332,8 @@ class RtspClientConfig:
         connect_timeout_ms: Optional[int] = ...,
         request_timeout_ms: Optional[int] = ...,
         user_agent: Optional[str] = ...,
+        media_source: Union[str, ipaddress.IPv4Address, ipaddress.IPv6Address] = ...,
+        udp_port_range: Optional[Tuple[int, int]] = ...,
     ) -> RtspClientConfig: ...
     @property
     def url(self) -> str: ...
@@ -329,6 +355,10 @@ class RtspClientConfig:
     def request_timeout_ms(self) -> Optional[int]: ...
     @property
     def user_agent(self) -> Optional[str]: ...
+    @property
+    def media_source(self) -> Union[str, ipaddress.IPv4Address, ipaddress.IPv6Address]: ...
+    @property
+    def udp_port_range(self) -> Optional[Tuple[int, int]]: ...
     def __repr__(self) -> str: ...
 
 
