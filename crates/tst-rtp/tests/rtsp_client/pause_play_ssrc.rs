@@ -794,6 +794,7 @@ fn our_server_continues_a_readers_rtp_time_and_sequence_after_a_pause() {
 /// server's TS packets never carry it there (an adaptation field is at
 /// most 183 bytes long, and a payload starts with a pointer field or a PES
 /// start code).
+#[cfg(feature = "rtsp-server")]
 const OTHER_STREAMS_TAG: u8 = 0xEE;
 
 /// A sender that claims the server's own address (127.0.0.1, which the
