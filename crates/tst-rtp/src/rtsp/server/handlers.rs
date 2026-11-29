@@ -405,6 +405,10 @@ pub(crate) fn next_interleaved_pair() -> Option<(u8, u8)> {
 /// reuse the per-mount sender task so no per-session socket pair
 /// is allocated; the response just points the client at the multicast
 /// group.
+///
+/// A unicast reader's `Transport` answer ends in `;ssrc=<eight upper-case
+/// hex digits>`: the SSRC of the session's RTP, the same for every PLAY of
+/// the session. A multicast answer names none.
 pub(crate) fn handle_setup(
     req: &RtspRequest,
     state: &Arc<ServerState>,
@@ -566,6 +570,13 @@ pub(crate) fn handle_setup(
         }
     };
 
+    // The session's one RTP source. A unicast reply names its SSRC
+    // (`ssrc=`, eight hex digits: RFC 2326 §12.39, "the RTP SSRC value that
+    // ... will be (response) used by the media server"), so a reader can
+    // take that source and no other from its first packet on. A multicast
+    // reply names none: the group's sender draws its own SSRC when it
+    // starts, and this handler does not know it.
+    let rtp = crate::rtsp::server::session::ReaderRtp::new();
     // Allocate transport-specific server state + build the response
     // header.
     let session_id = generate_session_id();
@@ -619,8 +630,8 @@ pub(crate) fn handle_setup(
                     None => return error_response(req, 500, "Internal Server Error"),
                 };
                 transport_response_header = format!(
-                    "RTP/AVP;unicast;client_port={}-{};server_port={}-{}",
-                    client_port.0, client_port.1, server_rtp_port, server_rtcp_port,
+                    "RTP/AVP;unicast;client_port={}-{};server_port={}-{};ssrc={:08X}",
+                    client_port.0, client_port.1, server_rtp_port, server_rtcp_port, rtp.ssrc,
                 );
                 reader_transport = ReaderTransport::Udp {
                     sockets: (rtp_sock, rtcp_sock),
@@ -639,8 +650,10 @@ pub(crate) fn handle_setup(
             reader_transport = ReaderTransport::Interleaved {
                 channels: (base, companion),
             };
-            transport_response_header =
-                format!("RTP/AVP/TCP;unicast;interleaved={base}-{companion}");
+            transport_response_header = format!(
+                "RTP/AVP/TCP;unicast;interleaved={base}-{companion};ssrc={:08X}",
+                rtp.ssrc
+            );
         }
     }
 
@@ -653,7 +666,7 @@ pub(crate) fn handle_setup(
         mount: mount.identity(),
         transport: reader_transport,
         playback: Playback::Ready,
-        rtp: crate::rtsp::server::session::ReaderRtp::new(),
+        rtp,
     }));
 
     let mut resp = ok_response(req);
