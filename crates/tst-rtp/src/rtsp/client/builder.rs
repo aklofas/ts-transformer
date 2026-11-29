@@ -224,12 +224,12 @@ impl RtspClientBuilder {
     }
 
     /// Which senders a session over UDP takes its media from. Default
-    /// [`RtspMediaSource::SetupReply`]: the SETUP reply's `source=`, else
-    /// the RTSP server's own address. [`RtspMediaSource::Any`] takes every
-    /// sender's, for a server whose media leaves an address it does not
-    /// name; [`RtspMediaSource::Ip`] names the address ([`Self::connect`]
-    /// refuses one no datagram can come from). A session over
-    /// TCP-interleaved is not affected.
+    /// [`RtspMediaSource::SetupReply`]: the RTSP server's own address and
+    /// the one the SETUP reply's `source=` names. [`RtspMediaSource::Any`]
+    /// takes every sender's, for a server whose media leaves an address it
+    /// does not name; [`RtspMediaSource::Ip`] names the address
+    /// ([`Self::connect`] refuses one no datagram can come from). A session
+    /// over TCP-interleaved is not affected.
     ///
     /// A host name `source=` is resolved on a helper thread; when the
     /// SETUP stops waiting for it (its deadline, a cancel), that thread
