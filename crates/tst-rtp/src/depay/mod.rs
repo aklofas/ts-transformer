@@ -7,6 +7,7 @@
 //! [API stability reference](https://github.com/aklofas/ts-transformer/blob/main/docs/reference/api-stability.md).
 
 pub(crate) mod core;
+mod parameter_sets;
 
 use tst_core::mpegts::common::Pts90khz;
 

@@ -1140,6 +1140,69 @@ mod tests {
         assert_eq!(d.next_au().unwrap().annexb, annexb(&[SPS0, PPS0, IDR]));
     }
 
+    /// The configured sets and the in-band ones are injected as one list,
+    /// by kind and ascending id, whichever of the two an id came from.
+    #[test]
+    fn an_inband_set_is_injected_in_id_order_among_the_configured_ones() {
+        let pps2: &[u8] = &[0x68, 0x6E, 0x38, 0x80]; // pic_parameter_set_id 2
+        let mut d = depay_inject(vec![SPS1.into(), PPS0.into(), pps2.into()]);
+        d.feed(&hdr(1, 1000, false), PPS1);
+        d.feed(&hdr(2, 1000, true), SPS0);
+        d.feed(&hdr(3, 4003, true), IDR);
+        d.next_au().unwrap();
+        assert_eq!(
+            d.next_au().unwrap().annexb,
+            annexb(&[SPS0, SPS1, PPS0, PPS1, pps2, IDR])
+        );
+    }
+
+    /// An in-band copy of a configured set changes nothing.
+    #[test]
+    fn an_inband_copy_of_a_configured_set_is_no_update() {
+        let mut d = depay_inject(vec![SPS0.into(), PPS0.into()]);
+        d.feed(&hdr(1, 1000, false), SPS0);
+        d.feed(&hdr(2, 1000, true), PPS0);
+        assert_eq!(d.stats().parameter_set_updates, 0);
+    }
+
+    /// Another in-band body for a configured id stands in for the configured
+    /// one in the budget: the two are not both counted.
+    #[test]
+    fn an_inband_body_for_a_configured_id_takes_that_ids_place_in_the_budget() {
+        // 5 + 4 bytes configured; 12 leaves no room for a second SPS beside them.
+        let mut d = H264Depacketizer::new(H264DepayConfig {
+            initial_parameter_sets: vec![SPS0.into(), PPS0.into()],
+            max_au_bytes: 12,
+            ..H264DepayConfig::default()
+        });
+        let other_sps0: &[u8] = &[0x67, 0x4D, 0x00, 0x1F, 0xF4];
+        d.feed(&hdr(1, 1000, true), other_sps0);
+        assert_eq!(d.stats().parameter_set_updates, 1);
+        let third_sps0: &[u8] = &[0x67, 0x64, 0x00, 0x28, 0xF4];
+        d.feed(&hdr(2, 4003, true), third_sps0); // still one SPS and one PPS in effect
+        assert_eq!(d.stats().parameter_set_updates, 2);
+        d.feed(&hdr(3, 7006, true), SPS1); // a second SPS: no room
+        assert_eq!(d.stats().parameter_set_updates, 2);
+    }
+
+    /// After an SSRC change the configured sets count in full again: what
+    /// the old source's in-band body stood in for is not left out.
+    #[test]
+    fn the_budget_counts_the_configured_sets_in_full_after_an_ssrc_change() {
+        let mut d = H264Depacketizer::new(H264DepayConfig {
+            initial_parameter_sets: vec![SPS0.into(), PPS0.into()],
+            max_au_bytes: 12,
+            ..H264DepayConfig::default()
+        });
+        let other_sps0: &[u8] = &[0x67, 0x4D, 0x00, 0x1F, 0xF4];
+        d.feed(&hdr(1, 1000, true), other_sps0);
+        assert_eq!(d.stats().parameter_set_updates, 1);
+        let mut h = hdr(1, 50_000, true);
+        h.ssrc = 0xDEAD;
+        d.feed(&h, PPS1); // 5 + 4 + 4 bytes: no room beside the configured sets
+        assert_eq!(d.stats().parameter_set_updates, 1);
+    }
+
     #[test]
     fn an_ssrc_change_restores_the_sdp_sets() {
         let mut d = depay_inject(vec![SPS0.into(), PPS0.into()]);

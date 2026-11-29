@@ -26,7 +26,7 @@ hold, at worst:
 | Buffer | Bytes |
 |---|---:|
 | the access unit being reassembled | 8 388 608 |
-| the depacketizer's parameter sets (its cache and the announced sets, 2 × 8 388 608) | 16 777 216 |
+| the depacketizer's parameter sets (the announced ones and the ones sent in-band, 2 × 8 388 608) | 16 777 216 |
 | the re-muxer's packet queue (91 182 × 188 B) | 17 142 216 |
 | the re-muxer's PES scratch | 8 388 608 |
 | the KLV alignment hold | 4 194 304 |

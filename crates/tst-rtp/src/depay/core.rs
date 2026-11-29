@@ -7,11 +7,10 @@
 use std::collections::VecDeque;
 
 use tst_core::codec::VideoCodec;
-use tst_core::codec::parameter_set_cache::{
-    CacheInsert, ParameterSetCache, ParameterSetKey, ParameterSetKind, parameter_set_key,
-};
+use tst_core::codec::parameter_set_cache::{ParameterSetKey, ParameterSetKind, parameter_set_key};
 use tst_core::mpegts::common::Pts90khz;
 
+use crate::depay::parameter_sets::ParameterSets;
 use crate::depay::{AccessUnit, DepayConfig, DepayStats, ParameterSetInjection};
 use crate::packet::RtpHeader;
 use crate::timestamp::Unwrap32;
@@ -107,13 +106,11 @@ fn ps_within_cap(nalu_len: usize, max_au_bytes: usize) -> bool {
 pub(crate) struct Core<F: Format> {
     config: DepayConfig,
     /// Parameter sets of the current source by kind and id (raw NAL bytes,
-    /// no start code): the seed, then every in-band set. Holds at most
-    /// `max_au_bytes`.
-    ps_cache: ParameterSetCache,
-    /// The sets of `initial_parameter_sets`, kept for the depacketizer's
-    /// life so that an SSRC change can return `ps_cache` to them. Holds at
-    /// most `max_au_bytes`.
-    ps_seed: ParameterSetCache,
+    /// no start code): the sets of `initial_parameter_sets`, kept for the
+    /// depacketizer's life, and over them the sets the source sent in-band,
+    /// which an SSRC change drops. The sets in effect hold at most
+    /// `max_au_bytes`, and so do the configured ones alone.
+    ps: ParameterSets,
     stats: DepayStats,
 
     // SSRC state (rule 1)
@@ -174,26 +171,30 @@ pub(crate) struct Core<F: Format> {
 impl<F: Format> Core<F> {
     /// Construct a new depacketizer with the given configuration.
     pub(crate) fn new(mut config: DepayConfig) -> Self {
-        // Seed the parameter-set cache from initial_parameter_sets: one set
-        // per kind and id, the last body given for an id that fits. Does NOT tick
-        // parameter_set_updates (seeding ≠ an update). The cache ignores what
-        // is no parameter set and refuses what would take it over its budget.
-        let mut ps_seed = ParameterSetCache::new(F::CODEC, config.max_au_bytes);
-        for nalu in &config.initial_parameter_sets {
-            // Skip parameter sets too large to fit the AU cap (see ps_within_cap).
-            if ps_within_cap(nalu.len(), config.max_au_bytes) {
-                ps_seed.insert(nalu);
-            }
-        }
-        // The seed vectors were copied into `ps_seed` and are never read
-        // again (nothing accesses `config.initial_parameter_sets` after
+        // Seed the parameter sets from initial_parameter_sets: one set per
+        // kind and id, the last body given for an id that fits. Does NOT tick
+        // parameter_set_updates (seeding ≠ an update). What is no parameter
+        // set is ignored, and what would take the sets over the budget is
+        // refused; a set too large to fit the AU cap (see ps_within_cap) is
+        // skipped.
+        let max_au_bytes = config.max_au_bytes;
+        let ps = ParameterSets::new(
+            F::CODEC,
+            max_au_bytes,
+            config
+                .initial_parameter_sets
+                .iter()
+                .map(Vec::as_slice)
+                .filter(|nalu| ps_within_cap(nalu.len(), max_au_bytes)),
+        );
+        // The seed vectors were copied into `ps` and are never read again
+        // (nothing accesses `config.initial_parameter_sets` after
         // construction, and there is no config accessor). Drop them so the
         // caller's copy is not retained beside the seed.
         config.initial_parameter_sets = Vec::new();
         Self {
             config,
-            ps_cache: ps_seed.clone(),
-            ps_seed,
+            ps,
             stats: DepayStats::default(),
             ssrc: None,
             last_seq: None,
@@ -235,11 +236,10 @@ impl<F: Format> Core<F> {
                 self.reset_au();
                 self.gap_pending = false;
                 // Back to the SDP's parameter sets: the old source's in-band
-                // sets are not the new source's. They are released before the
-                // seed is copied, so the cache and the seed together never
-                // hold more than two budgets.
-                self.ps_cache = ParameterSetCache::new(F::CODEC, self.config.max_au_bytes);
-                self.ps_cache = self.ps_seed.clone();
+                // sets are not the new source's. Only those are dropped; the
+                // SDP's sets are not copied, so a peer that changes its SSRC
+                // on every packet buys no work with the sets it announced.
+                self.ps.forget_in_band();
                 // Reset seq/ts tracking.
                 self.last_seq = None;
                 self.ts_unwrap = Unwrap32::default();
@@ -433,12 +433,7 @@ impl<F: Format> Core<F> {
         {
             // The cached sets the AU lacks, in decoding order.
             let au_ps_keys = &self.au_ps_keys;
-            let missing = || {
-                self.ps_cache
-                    .keys()
-                    .zip(self.ps_cache.iter())
-                    .filter(|(key, _)| !au_ps_keys.contains(key))
-            };
+            let missing = || self.ps.iter().filter(|(key, _)| !au_ps_keys.contains(key));
             let inject_len: usize = missing()
                 .map(|(_, set)| ANNEXB_START_CODE.len() + set.len())
                 .sum();
@@ -560,12 +555,7 @@ impl<F: Format> Core<F> {
             }
             // Only a set that fits the AU cap (see ps_within_cap); the
             // counter ticks only when the cache changed.
-            if ps_within_cap(bytes.len(), self.config.max_au_bytes)
-                && matches!(
-                    self.ps_cache.insert(bytes),
-                    CacheInsert::Added | CacheInsert::Replaced
-                )
-            {
+            if ps_within_cap(bytes.len(), self.config.max_au_bytes) && self.ps.offer(key, bytes) {
                 self.stats.parameter_set_updates += 1;
             }
         }

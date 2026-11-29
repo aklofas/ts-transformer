@@ -72,8 +72,8 @@ impl PublishLimits {
 
     /// Worst-case bytes one connected elementary publisher holds: the
     /// largest access unit in the depacketizer, the depacketizer's parameter
-    /// sets (its cache and the announced sets it keeps, each bounded by the
-    /// access-unit cap), a full re-muxer queue, the PES scratch buffer, a
+    /// sets (the announced ones and the ones sent in-band, each bounded by
+    /// the access-unit cap), a full re-muxer queue, the PES scratch buffer, a
     /// full KLV hold and a full application queue.
     #[cfg(test)]
     pub(crate) const fn worst_case_publisher_bytes(&self) -> usize {
