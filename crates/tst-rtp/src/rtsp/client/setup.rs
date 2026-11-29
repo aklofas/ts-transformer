@@ -17,6 +17,7 @@ use crate::rtsp::message::RtspMethod;
 use crate::rtsp::transport_negotiation::{bind_udp_pair, build_transport_request};
 use crate::sdp::pick::{pick_h264, pick_mp2t};
 use crate::sdp::{Sdp, SdpMedia};
+use crate::transport::TakenSsrc;
 use crate::url::RtspTransportPref;
 
 impl RtspClient {
@@ -131,6 +132,7 @@ impl RtspClient {
         let (data_tx, data_rx) = mpsc::sync_channel(DATA_QUEUE_BOUND);
         let rtcp_stats = Arc::new(Mutex::new(RtcpStats::default()));
         let ssrc = crate::transport::random_u32();
+        let taken_ssrc = TakenSsrc::default();
         // SETUP authenticates like every method, hashing the digest against
         // the control URI. gortsplib/MediaMTX require auth on SETUP even
         // after an authenticated DESCRIBE.
@@ -153,6 +155,7 @@ impl RtspClient {
                 inbound_rtcp: RtcpSink {
                     stats: rtcp_stats.clone(),
                     ssrc,
+                    taken_ssrc: taken_ssrc.clone(),
                 },
             }),
             deadline,
@@ -193,6 +196,7 @@ impl RtspClient {
                 data_rx,
                 rtcp_stats,
                 ssrc,
+                taken_ssrc,
                 self.url.recv_timeout,
                 self.end_reason.clone(),
                 self.play_generation.clone(),

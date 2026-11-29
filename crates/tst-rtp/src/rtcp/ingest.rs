@@ -72,8 +72,10 @@ fn ingest_report_blocks(stats: &mut RtcpStats, our_ssrc: u32, blocks: &[ReportBl
 /// comes from the sender `sr_source` names, stores its NTP anchor on
 /// `stats` and stamps `last_sr_ts`, both with `received_at`, the caller's
 /// clock reading for the report. An empty `sr_source` takes this report's
-/// SSRC: the anchor stays with the first sender (an NTP timestamp is its
-/// sender's own clock). The returned anchor is a snapshot of what was
+/// SSRC: the anchor stays with that sender (an NTP timestamp is its
+/// sender's own clock) until the caller names another; the RTSP client's
+/// thread names the source the route's receiver takes. The returned
+/// anchor is a snapshot of what was
 /// written into `stats.last_sr_anchor`, `None` for another sender's
 /// report; callers that want the value without re-reading the struct can
 /// use the return.

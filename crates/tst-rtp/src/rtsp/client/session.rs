@@ -20,7 +20,7 @@ use crate::h264::depacketizer::H264DepayConfig;
 use crate::h264::receiver::H264Receiver;
 use crate::rtcp::stats::RtcpStats;
 use crate::rtsp::transport_negotiation::RtspTransportKind;
-use crate::transport::RtpRecvTransport;
+use crate::transport::{RtpRecvTransport, TakenSsrc};
 use tst_core::transport::EndReasonHandle;
 
 /// State held between SETUP and PLAY / TEARDOWN.
@@ -38,10 +38,11 @@ pub struct RtspSession {
     /// thread feeds. `None` for UDP sessions.
     pub(crate) data_rx: Option<mpsc::Receiver<Bytes>>,
     /// For TcpInterleaved: the RTCP statistics cell the client's thread
-    /// counts the interleaved RTCP channel into, and the local SSRC it
-    /// matches report blocks against. [`Self::into_recv_transport`] hands
-    /// both to the transport. `None` for UDP sessions.
-    pub(crate) rtcp: Option<(Arc<Mutex<RtcpStats>>, u32)>,
+    /// counts the interleaved RTCP channel into, the local SSRC it
+    /// matches report blocks against, and the cell its sender-report
+    /// anchor follows. [`Self::into_recv_transport`] hands all three to
+    /// the transport. `None` for UDP sessions.
+    pub(crate) rtcp: Option<(Arc<Mutex<RtcpStats>>, u32, TakenSsrc)>,
     /// The `?recv_timeout=` value parsed from the `RtspUrl` at connect
     /// time (see `RtspClient::attempt_setup`). Applied to the transport
     /// / receiver built by [`Self::into_recv_transport`] /
@@ -84,13 +85,16 @@ impl RtspSession {
     }
 
     /// Construct a TCP-interleaved session from the media queue the
-    /// client's thread feeds, the RTCP statistics cell it counts into and
-    /// the SSRC it matches report blocks against.
+    /// client's thread feeds, the RTCP statistics cell it counts into, the
+    /// SSRC it matches report blocks against and the cell its
+    /// sender-report anchor follows.
+    #[allow(clippy::too_many_arguments)]
     pub(crate) fn new_interleaved(
         sid: String,
         data_rx: mpsc::Receiver<Bytes>,
         rtcp_stats: Arc<Mutex<RtcpStats>>,
         ssrc: u32,
+        taken_ssrc: TakenSsrc,
         recv_timeout: Option<Duration>,
         end_reason: EndReasonHandle,
         play_generation: Arc<AtomicU64>,
@@ -100,7 +104,7 @@ impl RtspSession {
             kind: RtspTransportKind::TcpInterleaved,
             udp_sockets: None,
             data_rx: Some(data_rx),
-            rtcp: Some((rtcp_stats, ssrc)),
+            rtcp: Some((rtcp_stats, ssrc, taken_ssrc)),
             recv_timeout,
             end_reason,
             play_generation,
@@ -140,11 +144,11 @@ impl RtspSession {
                     .data_rx
                     .take()
                     .expect("TcpInterleaved session has a data_rx");
-                let (rtcp_stats, ssrc) = self
+                let (rtcp_stats, ssrc, taken_ssrc) = self
                     .rtcp
                     .take()
                     .expect("TcpInterleaved session has an RTCP cell");
-                RtpRecvTransport::from_interleaved(data_rx, rtcp_stats, ssrc)
+                RtpRecvTransport::from_interleaved(data_rx, rtcp_stats, ssrc, taken_ssrc)
             }
         };
         transport.set_recv_timeout(self.recv_timeout);

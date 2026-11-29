@@ -112,7 +112,9 @@ pub struct RtspClient {
     /// Cloned into [`session::RtspSession`] and from there into the MPEG-TS
     /// receiver, whose one-SSRC latch (on a TCP-interleaved session) arms
     /// one switch at each raise: a server may start a new source at every
-    /// PLAY, and its first packet is then taken at once.
+    /// PLAY, and its first packet is then taken at once. The client's
+    /// thread reads it too: after a raise the next sender report may
+    /// re-anchor a route.
     pub(crate) play_generation: Arc<AtomicU64>,
     /// The tracks of an accepted ANNOUNCE, until RECORD hands them to the
     /// [`push::RtspPush`].
@@ -711,6 +713,7 @@ impl RtspClient {
         let session_dead = Arc::new(AtomicBool::new(false));
         let end_reason = EndReasonHandle::default();
         let frames_dropped_inbound = Arc::new(AtomicU64::new(0));
+        let play_generation = Arc::<AtomicU64>::default();
         let driver = driver::spawn(
             stream,
             engine,
@@ -720,6 +723,7 @@ impl RtspClient {
                 end_reason: end_reason.clone(),
                 media_dropped: Arc::new(AtomicU64::new(0)),
                 frames_dropped_inbound: frames_dropped_inbound.clone(),
+                play_generation: play_generation.clone(),
                 #[cfg(test)]
                 exit_gate: params.exit_gate,
                 #[cfg(test)]
@@ -741,7 +745,7 @@ impl RtspClient {
             local_ip,
             peer_ip: peer.ip().to_canonical(),
             frames_dropped_inbound,
-            play_generation: Arc::default(),
+            play_generation,
             push: None,
         })
     }

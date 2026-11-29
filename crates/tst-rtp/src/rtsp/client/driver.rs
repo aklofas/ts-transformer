@@ -25,7 +25,7 @@ use super::media_queue::{MEDIA_WATERMARK, MediaQueue, MediaWaitEnd};
 use super::stream::{ReadState, Stream};
 use crate::error::RtspError;
 use crate::rtcp::stats::RtcpStats;
-use crate::transport::{ingest_rtcp_packet, record_end};
+use crate::transport::{TakenSsrc, ingest_rtcp_packet, record_end};
 
 const SOCKET: Token = Token(0);
 const WAKE: Token = Token(1);
@@ -53,6 +53,10 @@ const ROUTE_MISMATCH: &str = "a request's sinks and its SETUP name different rou
 pub(crate) struct RtcpSink {
     pub stats: Arc<Mutex<RtcpStats>>,
     pub ssrc: u32,
+    /// The SSRC the route's MPEG-TS receiver has taken, which the route's
+    /// sender-report anchor follows; it stays empty on a route no such
+    /// receiver reads.
+    pub taken_ssrc: TakenSsrc,
 }
 
 /// Where the frames of the route a SETUP asks for go once its reply
@@ -109,6 +113,9 @@ pub(crate) struct Shared {
     /// Frames the peer sent on the RTP channel of a route this side sends
     /// on.
     pub frames_dropped_inbound: Arc<AtomicU64>,
+    /// How many PLAYs the client sent: a server may start a new source at
+    /// each, so a new count lets the next sender report re-anchor a route.
+    pub play_generation: Arc<AtomicU64>,
     /// Holds the thread once it has left its loop, before it closes the
     /// socket: it sends on the first and waits on the second.
     #[cfg(test)]
@@ -331,9 +338,28 @@ struct RouteSinks {
     /// `None` on a route this side sends on, and once the media has ended.
     media: Option<mpsc::SyncSender<Bytes>>,
     rtcp: RtcpSink,
-    /// The SSRC of the first sender report read on the route since its
-    /// sinks were installed: only that sender's reports move its anchor.
+    /// The sender whose reports move the route's anchor (see
+    /// [`Self::follow_the_data`]); only its reports do.
     sr_source: Option<u32>,
+    /// The client's PLAY count when `sr_source` was last emptied.
+    plays: u64,
+}
+
+impl RouteSinks {
+    /// Point the anchor at the source the application receives, before a
+    /// report is read: the SSRC the route's receiver has taken, when it has
+    /// taken one; else the first sender whose report is read after the
+    /// sinks were installed or after the client's last PLAY (`plays` is
+    /// the client's PLAY count now).
+    fn follow_the_data(&mut self, plays: u64) {
+        if plays != self.plays {
+            self.plays = plays;
+            self.sr_source = None;
+        }
+        if let Some(taken) = self.rtcp.taken_ssrc.get() {
+            self.sr_source = Some(taken);
+        }
+    }
 }
 
 /// One transmit's place in the write queue.
@@ -707,11 +733,13 @@ impl Driver {
                     }
                 }
                 Event::Rtcp { route, bytes } => {
+                    let plays = self.shared.play_generation.load(Ordering::Acquire);
                     if let Some(sinks) = self
                         .routes
                         .get_mut(usize::from(route.0))
                         .and_then(Option::as_mut)
                     {
+                        sinks.follow_the_data(plays);
                         let rtcp = &sinks.rtcp;
                         ingest_rtcp_packet(&rtcp.stats, rtcp.ssrc, &mut sinks.sr_source, &bytes);
                     }
@@ -751,11 +779,13 @@ impl Driver {
 
     /// `route`'s sinks take the place of the ones installed under its id.
     fn install_sinks(&mut self, route: RouteSpec) {
+        let plays = self.shared.play_generation.load(Ordering::Acquire);
         if let Some(slot) = self.routes.get_mut(usize::from(route.id.0)) {
             *slot = Some(RouteSinks {
                 media: route.inbound_media,
                 rtcp: route.inbound_rtcp,
                 sr_source: None,
+                plays,
             });
         }
     }

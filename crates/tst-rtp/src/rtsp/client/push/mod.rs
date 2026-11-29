@@ -611,6 +611,7 @@ impl RtspClient {
             inbound_rtcp: RtcpSink {
                 stats: track.rtcp.clone(),
                 ssrc: track.state.ssrc,
+                taken_ssrc: Default::default(),
             },
         };
         let mut headers = vec![(

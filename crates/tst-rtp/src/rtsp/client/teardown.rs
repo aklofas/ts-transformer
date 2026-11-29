@@ -276,6 +276,7 @@ mod tests {
                         inbound_rtcp: RtcpSink {
                             stats: Default::default(),
                             ssrc: 1,
+                            taken_ssrc: Default::default(),
                         },
                     }),
                     Some(Instant::now() + scaled(Duration::from_secs(5))),

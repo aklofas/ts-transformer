@@ -17,8 +17,8 @@ use crate::rtcp::{ReceiverReport, SenderReport, compound_packets};
 /// a parse error when its PT byte names a report. A poisoned `stats` is
 /// skipped. A report that decodes is stamped with the system clock, read
 /// here. `sr_source` is the sender whose reports anchor `stats` (see
-/// `ingest_sr`): the caller keeps it for as long as `stats` describes one
-/// stream, so that it outlives the frame.
+/// `ingest_sr`): the caller keeps it beyond the frame, and moves it when
+/// the stream `stats` describes moves to another source.
 pub(crate) fn ingest_rtcp_packet(
     stats: &Mutex<RtcpStats>,
     our_ssrc: u32,

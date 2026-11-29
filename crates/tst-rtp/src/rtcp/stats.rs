@@ -42,8 +42,12 @@ pub struct RtcpStats {
     /// [`tst_core::transport::SocketStats::rtt_us`] by
     /// [`crate::transport::RtpRecvTransport`]'s `socket_stats`.
     pub rtt_us: u32,
-    /// Anchor from the last SR of the first sender whose report arrived:
-    /// on an RTSP session's route, the first since the route's last SETUP.
+    /// Anchor from the last SR of the source the stream follows. On an
+    /// RTSP session's MPEG-TS receiver over TCP-interleaved that is the
+    /// SSRC the receiver has taken (see
+    /// [`crate::transport::RtpRecvTransport`], "One source at a time");
+    /// before it has taken one, the first sender whose report arrived
+    /// since the route's last SETUP or the client's last PLAY.
     /// [`Self::sr_packets_received`] counts every sender's reports.
     pub last_sr_anchor: Option<SrAnchor>,
     /// Number of RTCP packets dropped due to parse errors.

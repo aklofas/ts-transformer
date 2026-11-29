@@ -23,6 +23,7 @@ mod send;
 pub(crate) use recv::{MEDIA_QUEUE_CLOSED, RECV_SCRATCH_LEN, Source, record_end};
 // The publisher adapters validate TS payloads with the receiver's rule; the
 // bare plane has no publisher, so the re-export follows the server feature.
+pub(crate) use recv::TakenSsrc;
 #[cfg(feature = "rtsp-server")]
 pub(crate) use recv::is_valid_mp2t_payload;
 pub use recv::{RtpRecvTransport, RtpStats, RtpStatsHandle};
@@ -607,7 +608,8 @@ mod tests {
         let (_data_tx, data_rx) = std::sync::mpsc::channel::<bytes::Bytes>();
         let stats = Arc::new(Mutex::new(RtcpStats::default()));
         let ssrc = 0x0102_0304;
-        let t = RtpRecvTransport::from_interleaved(data_rx, stats.clone(), ssrc);
+        let t =
+            RtpRecvTransport::from_interleaved(data_rx, stats.clone(), ssrc, TakenSsrc::default());
         (t, stats, ssrc)
     }
 
@@ -1359,6 +1361,7 @@ mod tests {
             rx,
             Arc::new(Mutex::new(RtcpStats::default())),
             0x0102_0304,
+            TakenSsrc::default(),
         );
         let handle = t.stats_handle();
         for (ssrc, seq, tag) in [(0xA, 1, b'A'), (0xB, 1, b'B'), (0xA, 2, b'a')] {

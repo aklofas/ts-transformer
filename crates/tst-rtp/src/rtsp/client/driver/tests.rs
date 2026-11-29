@@ -71,6 +71,7 @@ fn drive_engine(stream: Stream, engine: ClientEngine, write_stall: Duration) -> 
         end_reason: EndReasonHandle::default(),
         media_dropped: Arc::new(AtomicU64::new(0)),
         frames_dropped_inbound: Arc::new(AtomicU64::new(0)),
+        play_generation: Arc::default(),
         exit_gate: None,
         pass_gate: Arc::default(),
         cnonces_drawn: Arc::default(),
@@ -145,6 +146,7 @@ impl Harness {
                 inbound_rtcp: RtcpSink {
                     stats: stats.clone(),
                     ssrc: OUR_SSRC,
+                    taken_ssrc: TakenSsrc::default(),
                 },
             }),
         );
@@ -837,6 +839,7 @@ fn a_request_whose_sinks_and_setup_name_different_routes_is_refused() {
         inbound_rtcp: RtcpSink {
             stats: Arc::new(Mutex::new(RtcpStats::default())),
             ssrc: OUR_SSRC,
+            taken_ssrc: TakenSsrc::default(),
         },
     };
     let refused = |spec: RequestSpec, route: Option<RouteSpec>| {

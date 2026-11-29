@@ -352,10 +352,34 @@ pub struct RtpRecvTransport {
 /// same reading time, the one switch a PLAY arms stays armed.
 const SSRC_RELATCH_IDLE: Duration = Duration::from_secs(1);
 
+/// The SSRC an MPEG-TS receiver has taken, published for the RTSP client's
+/// thread: a route's sender-report anchor follows the source the
+/// application receives. Empty until the receiver takes one.
+#[derive(Clone, Debug, Default)]
+pub(crate) struct TakenSsrc(Arc<AtomicU64>);
+
+impl TakenSsrc {
+    /// Set above the 32 SSRC bits once an SSRC is taken.
+    const TAKEN: u64 = 1 << 32;
+
+    fn publish(&self, ssrc: u32) {
+        self.0
+            .store(Self::TAKEN | u64::from(ssrc), Ordering::Release);
+    }
+
+    /// The SSRC taken last, `None` before the first.
+    pub(crate) fn get(&self) -> Option<u32> {
+        let v = self.0.load(Ordering::Acquire);
+        (v & Self::TAKEN != 0).then_some(v as u32)
+    }
+}
+
 /// The one SSRC an MPEG-TS receiver takes, and when it was last seen.
 #[derive(Debug, Default)]
 struct SsrcLatch {
     ssrc: Option<u32>,
+    /// Where each SSRC taken is published.
+    taken: TakenSsrc,
     /// When the taken SSRC's last packet was admitted, moved forward past
     /// every pause between two receive calls.
     last_seen: Option<Instant>,
@@ -438,6 +462,7 @@ impl SsrcLatch {
             return false;
         }
         self.ssrc = Some(ssrc);
+        self.taken.publish(ssrc);
         self.last_seen = Some(now);
         true
     }
@@ -692,7 +717,9 @@ impl RtpRecvTransport {
     /// thread counts the session's RTCP channel into and the SSRC that
     /// thread matches report blocks against, so `rtcp_stats()` and
     /// `socket_stats()` report them. It starts no thread. Unlike
-    /// [`Self::from_packet_channel`] it takes one SSRC at a time.
+    /// [`Self::from_packet_channel`] it takes one SSRC at a time, and
+    /// publishes each SSRC it takes into `taken`, which that thread's
+    /// sender-report anchor follows.
     ///
     /// Used by
     /// [`crate::rtsp::client::session::RtspSession::into_recv_transport`]
@@ -701,11 +728,15 @@ impl RtpRecvTransport {
         data_rx: std::sync::mpsc::Receiver<bytes::Bytes>,
         rtcp_stats: Arc<Mutex<RtcpStats>>,
         ssrc: u32,
+        taken: TakenSsrc,
     ) -> Self {
         let mut t = Self::from_packet_channel(data_rx);
         t.rtcp_stats = rtcp_stats;
         t.ssrc = ssrc;
-        t.ssrc_latch = Some(SsrcLatch::default());
+        t.ssrc_latch = Some(SsrcLatch {
+            taken,
+            ..SsrcLatch::default()
+        });
         t
     }
 
@@ -1394,8 +1425,12 @@ mod mpsc_source_tests {
             Bytes::from(pkt)
         }
         let (tx, rx) = mpsc::channel::<Bytes>();
-        let mut t =
-            RtpRecvTransport::from_interleaved(rx, Arc::new(Mutex::new(RtcpStats::default())), 1);
+        let mut t = RtpRecvTransport::from_interleaved(
+            rx,
+            Arc::new(Mutex::new(RtcpStats::default())),
+            1,
+            TakenSsrc::default(),
+        );
         tx.send(packet(0xA, 1, 1)).unwrap();
         tx.send(packet(0xB, 1, 7)).unwrap();
         tx.send(packet(0xA, 2, 1)).unwrap();
