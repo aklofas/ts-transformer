@@ -108,6 +108,40 @@ pub(crate) struct ClientSettings<'a, 'l> {
     pub(crate) udp_port_high: jint,
 }
 
+/// The address of `InetAddress.getAddress()`'s 4 or 16 bytes; `None` for any
+/// other length.
+fn address_from_bytes(bytes: &[u8]) -> Option<std::net::IpAddr> {
+    match <[u8; 4]>::try_from(bytes) {
+        Ok(v4) => Some(std::net::IpAddr::from(v4)),
+        Err(_) => <[u8; 16]>::try_from(bytes).ok().map(std::net::IpAddr::from),
+    }
+}
+
+jni_native! {
+    /// `RtspClient.nIsUsableMediaSource(byte[])`: whether an `ip()` media
+    /// source's address bytes name an address a datagram can come from, by
+    /// the rule `RtspClientBuilder::connect` refuses one by, for
+    /// `RtspClientConfig.Builder.mediaSource` to refuse the value where it is
+    /// set. Bytes of another length than 4 or 16 are not an address: false.
+    fn Java_org_tstrans_rtp_RtspClient_nIsUsableMediaSource(
+        env,
+        _class,
+        address: JByteArray<'_>,
+    ) -> jboolean = false => {
+        if address.is_null() {
+            return false;
+        }
+        match env.convert_byte_array(&address) {
+            Ok(bytes) => address_from_bytes(&bytes)
+                .is_some_and(|ip| RtspMediaSource::Ip(ip).is_usable()),
+            Err(e) => {
+                throw_runtime_unless_pending(env, e.to_string());
+                false
+            }
+        }
+    }
+}
+
 /// `settings`' transport preference, RTSP version, media source and UDP port
 /// range applied to `builder`. `None` with a `RuntimeException` pending for a
 /// code the Java side does not send (enum drift) or address bytes that are not
@@ -148,18 +182,15 @@ fn apply_session_settings(
                     }
                 }
             };
-            match <[u8; 4]>::try_from(bytes.as_slice()) {
-                Ok(v4) => RtspMediaSource::Ip(std::net::IpAddr::from(v4)),
-                Err(_) => match <[u8; 16]>::try_from(bytes.as_slice()) {
-                    Ok(v6) => RtspMediaSource::Ip(std::net::IpAddr::from(v6)),
-                    Err(_) => {
-                        throw_runtime_unless_pending(
-                            env,
-                            format!("MediaSource.ip: {} address bytes", bytes.len()),
-                        );
-                        return None;
-                    }
-                },
+            match address_from_bytes(&bytes) {
+                Some(ip) => RtspMediaSource::Ip(ip),
+                None => {
+                    throw_runtime_unless_pending(
+                        env,
+                        format!("MediaSource.ip: {} address bytes", bytes.len()),
+                    );
+                    return None;
+                }
             }
         }
         2 => RtspMediaSource::Any,

@@ -209,9 +209,17 @@ public final class RtspClientConfig {
          *
          * @param source the setting
          * @throws NullPointerException if {@code source} is {@code null}
+         * @throws IllegalArgumentException for a {@link MediaSource#ip(java.net.InetAddress)} whose
+         *     address no datagram can come from (an unspecified, multicast or broadcast
+         *     address)
          */
         public Builder mediaSource(MediaSource source) {
-            this.mediaSource = Objects.requireNonNull(source, "mediaSource"); return this;
+            Objects.requireNonNull(source, "mediaSource");
+            if (source.code() == 1 && !RtspClient.nIsUsableMediaSource(source.addressBytes())) {
+                throw new IllegalArgumentException("mediaSource " + source
+                    + " is an address no datagram can come from (unspecified, multicast or broadcast)");
+            }
+            this.mediaSource = source; return this;
         }
 
         /**

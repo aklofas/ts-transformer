@@ -85,6 +85,26 @@ class RtspClientSettingsTest {
         assertThrows(NullPointerException.class, () -> MediaSource.ip(null));
     }
 
+    /** An address no datagram can come from (unspecified, multicast, broadcast, also written
+     * IPv4-mapped) is refused where it is set, by the rule the client's connect refuses it by. */
+    @Test
+    void anAddressNoDatagramCanComeFromIsRefused() throws Exception {
+        String[] refused = {"0.0.0.0", "::", "239.1.1.1", "ff15::1", "255.255.255.255",
+            "::ffff:255.255.255.255", "::ffff:0.0.0.0"};
+        for (String text : refused) {
+            MediaSource source = MediaSource.ip(InetAddress.getByName(text));
+            RtspClientConfig.Builder b = RtspClientConfig.builder(URL);
+            IllegalArgumentException e = assertThrows(IllegalArgumentException.class,
+                () -> b.mediaSource(source), text);
+            assertTrue(e.getMessage().contains("no datagram can come from"), e.getMessage());
+        }
+        for (String text : new String[] {"127.0.0.2", "::1", "10.0.0.5"}) {
+            InetAddress address = InetAddress.getByName(text);
+            assertEquals(address, RtspClientConfig.builder(URL).mediaSource(MediaSource.ip(address))
+                .build().mediaSource().address().orElseThrow(), text);
+        }
+    }
+
     @Test
     void udpPortRangeRoundTrips() {
         RtspClientConfig unset = RtspClientConfig.of(URL);

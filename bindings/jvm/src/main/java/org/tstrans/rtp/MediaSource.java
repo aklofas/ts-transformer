@@ -27,9 +27,11 @@ public final class MediaSource {
     }
 
     /**
-     * The address the SETUP reply names in {@code source=}, else the RTSP server's own address.
-     * A {@code source=} that names no sender (an unspecified, multicast or broadcast address, or
-     * one of the other address family than the control connection) is ignored. A host name is
+     * The RTSP server's own address and the address the SETUP reply names in {@code source=}:
+     * both are the server's as far as the client can know (a server behind NAT may name its
+     * private address); an IPv6 address may be in brackets, and a {@code :port} after the address
+     * is not read. A {@code source=} that names no sender (an unspecified, multicast or broadcast
+     * address, or one of the other address family than the control connection) is ignored. A host name is
      * resolved once, at SETUP: one that does not resolve to an address of the control
      * connection's family fails the connect with {@code RtspException(PROTOCOL)}, and one still
      * resolving at the request's deadline with {@code RtspException(TIMEOUT)}; {@link #any()} or
@@ -40,8 +42,8 @@ public final class MediaSource {
     public static MediaSource setupReply() { return SETUP_REPLY; }
 
     /**
-     * Every sender, as before this setting existed: the way back for a server whose media leaves
-     * an address it does not name in its SETUP reply.
+     * Every sender, as before this setting existed: the way back for a server whose media comes
+     * from neither its own address nor the one its SETUP reply names.
      *
      * @return the setting
      */
@@ -49,6 +51,8 @@ public final class MediaSource {
 
     /**
      * Only {@code address}, whatever the SETUP reply says.
+     * {@link RtspClientConfig.Builder#mediaSource(MediaSource)} refuses one no datagram can come
+     * from (an unspecified, multicast or broadcast address).
      *
      * @param address the one sender taken
      * @return the setting

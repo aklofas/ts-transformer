@@ -171,6 +171,10 @@ public final class RtspClient {
     // rtspVersion and mediaSourceKind are code()s, 0 leaving the URL (or the client) in
     // charge; mediaSourceIp holds the address of an ip() source and is null otherwise; the
     // two ports are 0 where the config sets no range.
+    /** Whether an {@code ip()} media source's address bytes name an address a datagram can come
+     * from, by the rule the native connect refuses one by (for {@link RtspClientConfig.Builder}). */
+    static native boolean nIsUsableMediaSource(byte[] address);
+
     private static native long nConnect(String url, String authUser, String authPassword,
         boolean digestOnly, boolean keepalive, byte[] tlsRootCertsPem, long keepaliveIntervalMs,
         long connectTimeoutMs, long requestTimeoutMs, String userAgent, int transportPref,
