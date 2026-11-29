@@ -9801,8 +9801,9 @@ void tst_rtsp_client_builder_auth_digest_sha256(struct tst_rtsp_client_builder_t
  * compared, never its port, and UDP does not authenticate it: a packet that
  * claims the taken address is accepted. Media from another address is
  * dropped and counted (`tst_rtp_demux_receiver_get_source_rejected` on the
- * receiver the session becomes). A session over TCP-interleaved is not
- * affected.
+ * receiver the session becomes); unless `TST_RTSP_MEDIA_SOURCE_ANY`, that
+ * receiver takes nothing before the client's first PLAY. A session over
+ * TCP-interleaved is not affected.
  *
  * Must be called before `tst_rtsp_client_builder_connect`. Returns 0, or
  * `TST_E_INVALID_CONFIG` with the builder unchanged when `builder` is NULL,

@@ -12,7 +12,9 @@ import java.util.Optional;
  *
  * <p>A sender's address is compared, never its port, and UDP does not authenticate it: a packet
  * that claims the taken address is accepted. Media from another address is dropped and counted
- * in {@link RtpStats#sourceRejected()}. A session over TCP-interleaved is not affected.
+ * in {@link RtpStats#sourceRejected()}; unless {@link #any()}, a session's receivers take nothing
+ * before the client's first PLAY (counted in {@link RtpStats#ssrcRejected()}). A session over
+ * TCP-interleaved is not affected.
  */
 public final class MediaSource {
     private static final MediaSource SETUP_REPLY = new MediaSource(0, null);

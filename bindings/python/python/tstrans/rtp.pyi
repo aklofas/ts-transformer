@@ -306,7 +306,9 @@ class RtspClientConfig:
     object) takes only that one, and one no datagram can come from (an
     unspecified, multicast or broadcast address) raises `ValueError`. A sender's address
     is compared, never its port, and UDP does not authenticate it. Media from
-    another address is dropped and counted in `RtpStats.source_rejected`. A
+    another address is dropped and counted in `RtpStats.source_rejected`;
+    unless `"any"`, a session's receivers take nothing before the client's
+    first PLAY (counted in `RtpStats.ssrc_rejected`). A
     session over TCP-interleaved is not affected. The getter returns
     `"setup-reply"`, `"any"` or an `ipaddress` address. Other text raises
     `ValueError`, another type `TypeError`.
