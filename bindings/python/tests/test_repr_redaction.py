@@ -102,6 +102,24 @@ def test_rtsp_client_config_repr_password_with_quote_or_space(password):
     assert "10.0.0.5:554" in text, text
 
 
+def test_rtsp_client_config_repr_names_the_servers_keys_and_shows_no_value():
+    """A key that is not the client's goes to the server and may hold a
+    token under any name: the repr shows its name and no value, nor a part
+    without `=`; the client's own keys say how it connects and stay."""
+    url = (
+        f"rtsp://admin:{SECRET}@10.0.0.5:554/live"
+        "?token=T0KEN-A&authToken=T0KEN-B&channel=CHAN-C&transport=tcp&b4re-token"
+    )
+    text = repr(rtp.RtspClientConfig(url))
+    for hidden in (SECRET, "T0KEN-A", "T0KEN-B", "CHAN-C", "b4re-token"):
+        assert hidden not in text, text
+    shown = (
+        "rtsp://admin:<redacted>@10.0.0.5:554/live"
+        "?token=<redacted>&authToken=<redacted>&channel=<redacted>&transport=tcp&<redacted>"
+    )
+    assert shown in text, text
+
+
 def test_srt_builder_repr_passphrase_value_with_quote():
     text = repr(srt.Builder("srt://10.0.0.5:9000?passphrase=prefix'hunter2"))
     assert "hunter2" not in text, text

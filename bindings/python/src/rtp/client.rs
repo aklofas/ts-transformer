@@ -41,12 +41,12 @@ use pyo3::intern;
 use pyo3::prelude::*;
 
 use secrecy::SecretString;
-use tst_core::url::redact_url;
 use tst_rtp::error::RtspError as RustRtspError;
 use tst_rtp::rtsp::client::session::RtspSession as RustRtspSession;
 use tst_rtp::rtsp::client::{
     RtspCancelHandle as RustRtspCancelHandle, RtspClient as RustRtspClient,
 };
+use tst_rtp::url::rtsp_url_for_display;
 use tst_rtp::{
     AuthSchemes, H264DepayConfig, RtspClientBuilder, RtspMediaSource, RtspPush as RustRtspPush,
     RtspTransportPref, RtspVersion,
@@ -544,7 +544,7 @@ impl PyRtspClientConfig {
              tls_root_certs_pem={}, keepalive={}, rtsp_version={:?}, \
              keepalive_interval_ms={}, connect_timeout_ms={}, request_timeout_ms={}, \
              media_source={}, udp_port_range={}, user_agent={})",
-            redact_url(&self.url),
+            rtsp_url_for_display(&self.url),
             if self.auth.is_some() {
                 "<auth>"
             } else {
@@ -1427,11 +1427,12 @@ impl std::fmt::Debug for PyDigestAuth {
     }
 }
 
-// Hand-written so a `{:?}` never prints a URL password or secret value.
+// Hand-written so a `{:?}` never prints a URL password or a value of the
+// query the URL carries for the server (its key names only).
 impl std::fmt::Debug for PyRtspClientConfig {
     fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
         f.debug_struct("PyRtspClientConfig")
-            .field("url", &redact_url(&self.url))
+            .field("url", &rtsp_url_for_display(&self.url))
             .field("auth", &self.auth)
             .field("transport_pref", &self.transport_pref)
             .field(
