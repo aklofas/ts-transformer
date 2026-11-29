@@ -309,6 +309,9 @@ exclude = [
 "TstRtspPublisherInfo"      = "tst_rtsp_publisher_info_t"
 "TstRtspPublishShape"       = "tst_rtsp_publish_shape"
 "TstRtspClockAlignment"     = "tst_rtsp_clock_alignment"
+# RTSP client media source (ABI 34): no _t suffix, so prefix_with_name yields
+# clean TST_RTSP_MEDIA_SOURCE_* variants
+"TstRtspMediaSource"        = "tst_rtsp_media_source"
 # ST 0601 KLV decode surface (ABI 21)
 "TstSt0601"                 = "tst_st0601_t"
 "TstSt0601Geometry"         = "tst_st0601_geometry_t"

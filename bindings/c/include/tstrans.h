@@ -64,13 +64,13 @@
  * Minor version of the C ABI contract. See [`TST_ABI_VERSION_MAJOR`]
  * for the bump policy.
  *
- * Cbindgen emits this as `#define TST_ABI_VERSION_MINOR 33` in the
+ * Cbindgen emits this as `#define TST_ABI_VERSION_MINOR 34` in the
  * generated header. Runtime accessor: [`tst_get_abi_version_minor`].
  *
  * What each minor added is recorded once, in the repository's
  * `docs/reference/binding-authors.md` § "Versioning".
  */
-#define TST_ABI_VERSION_MINOR 33
+#define TST_ABI_VERSION_MINOR 34
 
 #define TST_CODEC_KIND_AUDIO 3
 
@@ -1041,6 +1041,34 @@ typedef enum tst_reconnect_mode {
   TST_RECONNECT_MODE_BLOCKING = 0,
   TST_RECONNECT_MODE_BACKGROUND = 1,
 } tst_reconnect_mode;
+
+#if defined(TST_HAS_RTP)
+/**
+ * The senders an RTSP session over UDP takes its media from
+ * (`tst_rtsp_client_builder_media_source`). Mirrors `tst_rtp::RtspMediaSource`.
+ */
+typedef enum tst_rtsp_media_source {
+#if defined(TST_HAS_RTP)
+  /**
+   * The address the SETUP reply names in `source=`, else the RTSP
+   * server's own address. The default.
+   */
+  TST_RTSP_MEDIA_SOURCE_SETUP_REPLY = 0,
+#endif
+#if defined(TST_HAS_RTP)
+  /**
+   * Only the address the setter names.
+   */
+  TST_RTSP_MEDIA_SOURCE_IP = 1,
+#endif
+#if defined(TST_HAS_RTP)
+  /**
+   * Every sender.
+   */
+  TST_RTSP_MEDIA_SOURCE_ANY = 2,
+#endif
+} tst_rtsp_media_source;
+#endif
 
 /**
  * `repr(i32)` mirror of `tst_core::mpegts::demux::StreamKind`'s
@@ -8542,6 +8570,28 @@ int tst_rtp_demux_receiver_get_socket_stats(struct TstRtpDemuxReceiver *p,
 
 #if defined(TST_HAS_RTP)
 /**
+ * Read into `*out` the count of datagrams a source pin turned away since
+ * open: the URL's `source` pin of an `rtp://` receiver, or the media source
+ * of the RTSP session the receiver came from
+ * (`tst_rtsp_client_builder_media_source`); 0 without a pin. The pin compares
+ * the IP address only, never the port. A datagram turned away is counted here
+ * and in no received counter, and neither sender is told.
+ *
+ * Answers while a receive runs on another thread, after
+ * `tst_rtp_demux_receiver_cancel`, after a receive ended with an error and
+ * after a caught panic retired the shell. Returns 0, or
+ * `TST_E_INVALID_CONFIG` when `p` or `out` is NULL.
+ *
+ * # Safety
+ *
+ * `p` must be NULL or a valid non-freed `*mut TstRtpDemuxReceiver`. `out`
+ * must be NULL or point to a writable `uint64_t`.
+ */
+ int tst_rtp_demux_receiver_get_source_rejected(struct TstRtpDemuxReceiver *p, uint64_t *out);
+#endif
+
+#if defined(TST_HAS_RTP)
+/**
  * Snapshot aggregate stats for a `tst_rtp_demux_receiver_t` into `*out`.
  *
  * Returns 0 on success, `TST_E_INVALID_CONFIG` if either pointer is
@@ -9222,6 +9272,26 @@ int tst_rtp_mux_sender_push_video_to(struct TstRtpMuxSender *p,
 
 #if defined(TST_HAS_RTP)
 /**
+ * Read into `*out` the count of datagrams the URL's `source` pin turned away
+ * since open; 0 without a pin. The pin compares the IP address only, never the
+ * port. A datagram turned away is counted here and in no received counter, and
+ * neither sender is told.
+ *
+ * Answers while a receive runs on another thread, after
+ * `tst_rtp_receiver_cancel`, after a receive ended with an error and after a
+ * caught panic retired the shell. Returns 0, or `TST_E_INVALID_CONFIG` when
+ * `p` or `out` is NULL.
+ *
+ * # Safety
+ *
+ * `p` must be NULL or a valid non-freed `*mut TstRtpReceiver`. `out` must be
+ * NULL or point to a writable `uint64_t`.
+ */
+ int tst_rtp_receiver_get_source_rejected(struct TstRtpReceiver *p, uint64_t *out);
+#endif
+
+#if defined(TST_HAS_RTP)
+/**
  * Snapshot stats for a `tst_rtp_receiver_t` into `*out`.
  *
  * Returns 0 on success, `TST_E_INVALID_CONFIG` if either pointer is
@@ -9703,6 +9773,53 @@ void tst_rtsp_client_builder_auth_digest_sha256(struct tst_rtsp_client_builder_t
 
 #if defined(TST_HAS_RTP)
 /**
+ * Choose the senders an RTSP session over UDP takes its media from.
+ *
+ * `kind` is one of the `TST_RTSP_MEDIA_SOURCE_*` values:
+ * - `TST_RTSP_MEDIA_SOURCE_SETUP_REPLY` (the default): the address the
+ *   SETUP reply names in `source=`, else the RTSP server's own address. A
+ *   `source=` that names no sender (an unspecified, multicast or broadcast
+ *   address, or one of the other address family than the control
+ *   connection) is ignored. A host name there is resolved once, at SETUP:
+ *   one that does not resolve to an address of the control connection's
+ *   family fails `tst_rtsp_client_builder_connect` with
+ *   `TST_E_RTSP_PROTOCOL`, one still resolving at the request's deadline
+ *   with `TST_E_RTSP_TIMEOUT`; `TST_RTSP_MEDIA_SOURCE_ANY` or `_IP` takes the
+ *   media without it.
+ * - `TST_RTSP_MEDIA_SOURCE_IP`: only `ip`, a NUL-terminated IPv4 or IPv6
+ *   address literal (`"192.0.2.7"`, `"2001:db8::7"`), whatever the reply
+ *   says.
+ * - `TST_RTSP_MEDIA_SOURCE_ANY`: every sender, as before this setter
+ *   existed: the way back for a server whose media leaves an address it
+ *   does not name.
+ *
+ * `ip` is read only for `TST_RTSP_MEDIA_SOURCE_IP`. A sender's address is
+ * compared, never its port, and UDP does not authenticate it: a packet that
+ * claims the taken address is accepted. Media from another address is
+ * dropped and counted (`tst_rtp_demux_receiver_get_source_rejected` on the
+ * receiver the session becomes). A session over TCP-interleaved is not
+ * affected.
+ *
+ * Must be called before `tst_rtsp_client_builder_connect`. Returns 0, or
+ * `TST_E_INVALID_CONFIG` with the builder unchanged when `builder` is NULL,
+ * `kind` is not a `TST_RTSP_MEDIA_SOURCE_*` value, or `kind` is `_IP` and
+ * `ip` is NULL or not an address literal.
+ *
+ * # Safety
+ *
+ * `builder` must be NULL or a pointer returned by
+ * `tst_rtsp_client_builder_new` and not yet freed or consumed. `ip` must be
+ * NULL or a NUL-terminated C string that lives for the duration of this
+ * call.
+ */
+
+int tst_rtsp_client_builder_media_source(struct tst_rtsp_client_builder_t *builder,
+                                         int32_t kind,
+                                         const char *ip);
+#endif
+
+#if defined(TST_HAS_RTP)
+/**
  * Allocate a new RTSP client builder targeting `url`.
  *
  * `url` must be a NUL-terminated `rtsp://` or `rtsps://` URL string.
@@ -9798,6 +9915,36 @@ void tst_rtsp_client_builder_tls_root_cert_pem(struct tst_rtsp_client_builder_t 
 
 void tst_rtsp_client_builder_transport_pref(struct tst_rtsp_client_builder_t *builder,
                                             uint32_t pref);
+#endif
+
+#if defined(TST_HAS_RTP)
+/**
+ * Set the local ports an RTSP session over UDP binds its media sockets in:
+ * RTP on an even port `p >= lo` and RTCP on `p + 1 <= hi`, tried from a
+ * random even port of the range, at most 32 times. For a firewall that
+ * passes media to this host only on known ports
+ * (`tst_rtsp_client_builder_udp_port_range(b, 5004, 5019)` gives the ports
+ * this client used before the setter existed). Not called, an even pair the
+ * operating system picks.
+ *
+ * When no pair of the range is free at SETUP, the default transport
+ * preference sets up over TCP-interleaved instead; a forced UDP preference
+ * fails `tst_rtsp_client_builder_connect` with `TST_E_RTSP_IO`.
+ *
+ * Must be called before `tst_rtsp_client_builder_connect`. Returns 0, or
+ * `TST_E_INVALID_CONFIG` with the builder unchanged when `builder` is NULL or
+ * the range holds no such pair (`lo` of 0, `lo` above `hi`, or no even port
+ * with its next one inside).
+ *
+ * # Safety
+ *
+ * `builder` must be NULL or a pointer returned by
+ * `tst_rtsp_client_builder_new` and not yet freed or consumed.
+ */
+
+int tst_rtsp_client_builder_udp_port_range(struct tst_rtsp_client_builder_t *builder,
+                                           uint16_t lo,
+                                           uint16_t hi);
 #endif
 
 #if defined(TST_HAS_RTP)

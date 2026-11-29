@@ -634,6 +634,7 @@ pub unsafe extern "C" fn tst_rtsp_publish_mount_into_demux_receiver(
         let cancel = cancel_or_latch(transport.cancel_handle());
         let mount_cancel = Some(Arc::clone(&cancel));
         let end_reason = transport.end_reason_handle();
+        let rtp_stats = transport.stats_handle();
         // SAFETY: caller guarantees NULL or a live demux config.
         let receiver = if let Some(cfg) = unsafe { demux_cfg.as_ref() } {
             DemuxReceiver::with_demux_options(transport, cfg.build_options())
@@ -652,6 +653,7 @@ pub unsafe extern "C" fn tst_rtsp_publish_mount_into_demux_receiver(
                 cancel,
                 RtpRecvSnap {
                     end_reason: end_reason.clone(),
+                    rtp_stats,
                 },
             )
             .with_end_reason(end_reason),

@@ -221,6 +221,12 @@ pub struct TstRtspClientBuilder {
     /// Raw PEM bytes for `rtsps://` connections.  Parsed into a
     /// `rustls::RootCertStore` at connect time.  `None` → system trust store.
     pub(crate) tls_root_cert_pem: Option<Vec<u8>>,
+    /// Set via `tst_rtsp_client_builder_media_source`; default the SETUP
+    /// reply's `source=`.
+    pub(crate) media_source: tst_rtp::RtspMediaSource,
+    /// Set via `tst_rtsp_client_builder_udp_port_range`; `None` lets the
+    /// operating system pick the pair.
+    pub(crate) udp_port_range: Option<(u16, u16)>,
 }
 
 #[cfg(feature = "rtp")]
@@ -240,6 +246,8 @@ impl TstRtspClientBuilder {
             password: None,
             auto_keepalive: true,
             tls_root_cert_pem: None,
+            media_source: tst_rtp::RtspMediaSource::SetupReply,
+            udp_port_range: None,
         })
     }
 

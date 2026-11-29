@@ -13,7 +13,7 @@
 //! transport surfaces are gated on the `rtp` cargo feature. The
 //! offline byte-feeding `tst_demuxer_*` surface is unconditional (no
 //! feature gate), as is the offline `tst_muxer_*` surface (un-gated from
-//! `srt` in ABI 0.9). ABI minor is `0.33` (see [`TST_ABI_VERSION_MINOR`]).
+//! `srt` in ABI 0.9). ABI minor is `0.34` (see [`TST_ABI_VERSION_MINOR`]).
 
 #![cfg_attr(not(feature = "std"), no_std)]
 // every extern "C" fn has a /// header documenting the contract
@@ -171,6 +171,12 @@ pub use rtsp::client::auth::tst_rtsp_client_builder_auth_basic;
 pub use rtsp::client::builder::tst_rtsp_client_builder_keepalive;
 #[cfg(feature = "rtp")]
 pub use rtsp::client::builder::tst_rtsp_client_builder_transport_pref;
+// The two session settings of `transports::rtsp_client_settings`.
+#[cfg(feature = "rtp")]
+pub use rtsp::client::builder::{
+    TstRtspMediaSource, tst_rtsp_client_builder_media_source,
+    tst_rtsp_client_builder_udp_port_range,
+};
 #[cfg(feature = "rtp")]
 pub use rtsp::client::session::{
     TstRtspSession, tst_rtsp_client_builder_connect, tst_rtsp_session_cancel,
@@ -271,12 +277,12 @@ pub const TST_ABI_VERSION_MAJOR: crate::c_types::c_int = 0;
 /// Minor version of the C ABI contract. See [`TST_ABI_VERSION_MAJOR`]
 /// for the bump policy.
 ///
-/// Cbindgen emits this as `#define TST_ABI_VERSION_MINOR 33` in the
+/// Cbindgen emits this as `#define TST_ABI_VERSION_MINOR 34` in the
 /// generated header. Runtime accessor: [`tst_get_abi_version_minor`].
 ///
 /// What each minor added is recorded once, in the repository's
 /// `docs/reference/binding-authors.md` § "Versioning".
-pub const TST_ABI_VERSION_MINOR: crate::c_types::c_int = 33;
+pub const TST_ABI_VERSION_MINOR: crate::c_types::c_int = 34;
 
 // =========================================================================
 // Runtime version accessors

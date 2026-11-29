@@ -506,7 +506,7 @@ baseline (by design)" for the full rationale.
   incompatible change to the ABI shape. **0** today.
 - `TST_ABI_VERSION_MINOR` — incremented on additive, source-compatible
   changes (new event kinds, new C entry points, new error codes).
-  **33** today. History (additive bumps only — major stays at 0 pre-1.0):
+  **34** today. History (additive bumps only — major stays at 0 pre-1.0):
     - `1`: receiver-surface initial drop.
     - `2`: `ManagedDemuxReceiver` wired into
       `tst-c`; `TST_EVENT_KIND_RECONNECT_DISCONTINUITY = 6` added; TS-bytes
@@ -848,6 +848,18 @@ baseline (by design)" for the full rationale.
       value or error code changed. The muxer refuses more configurations
       and pushes in the same release, with existing codes (listed in the
       CHANGELOG).
+    - `34` — new symbols `tst_rtsp_client_builder_media_source` (the
+      senders an RTSP session over UDP takes its media from: the SETUP
+      reply's `source=`, one address, or any; the new enum
+      `tst_rtsp_media_source`), `tst_rtsp_client_builder_udp_port_range`
+      (the local ports such a session binds its media sockets in),
+      `tst_rtp_receiver_get_source_rejected` and
+      `tst_rtp_demux_receiver_get_source_rejected` (what a source pin
+      turned away: the `rtp://` URL's `source` key, or the session's media
+      source). No existing symbol, layout, enum value or error code
+      changed. The RTSP client's UDP sessions take media only from the
+      server's address and bind an even port pair the operating system
+      picks in the same release (listed in the CHANGELOG).
 - `TST_ABI_VERSION_PATCH` — incremented on internal fixes that
   preserve both shape and behaviour.
 

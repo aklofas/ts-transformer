@@ -43,9 +43,10 @@
 use std::os::raw::c_char;
 use std::ptr;
 
+use tst_rtp::RtspMediaSource;
 use tst_rtp::url::RtspTransportPref;
 
-use crate::error::{TstError, set_last_error};
+use crate::error::{TstError, record_bad_enum, set_last_error};
 use crate::handle::TstRtspClientBuilder;
 use crate::panic::ffi_catch;
 
@@ -157,6 +158,158 @@ pub unsafe extern "C" fn tst_rtsp_client_builder_transport_pref(
         };
         b.transport_pref = Some(pref_enum);
     });
+}
+
+/// The senders an RTSP session over UDP takes its media from
+/// (`tst_rtsp_client_builder_media_source`). Mirrors `tst_rtp::RtspMediaSource`.
+#[repr(C)]
+#[derive(Clone, Copy)]
+pub enum TstRtspMediaSource {
+    /// The address the SETUP reply names in `source=`, else the RTSP
+    /// server's own address. The default.
+    SetupReply = 0,
+    /// Only the address the setter names.
+    Ip = 1,
+    /// Every sender.
+    Any = 2,
+}
+
+impl TstRtspMediaSource {
+    /// Validate a raw C `int32_t` against the known discriminants (same
+    /// shape as `TstVideoCodec::from_c_int`).
+    pub(crate) fn from_c_int(v: i32) -> Option<Self> {
+        match v {
+            0 => Some(Self::SetupReply),
+            1 => Some(Self::Ip),
+            2 => Some(Self::Any),
+            _ => None,
+        }
+    }
+}
+
+/// Choose the senders an RTSP session over UDP takes its media from.
+///
+/// `kind` is one of the `TST_RTSP_MEDIA_SOURCE_*` values:
+/// - `TST_RTSP_MEDIA_SOURCE_SETUP_REPLY` (the default): the address the
+///   SETUP reply names in `source=`, else the RTSP server's own address. A
+///   `source=` that names no sender (an unspecified, multicast or broadcast
+///   address, or one of the other address family than the control
+///   connection) is ignored. A host name there is resolved once, at SETUP:
+///   one that does not resolve to an address of the control connection's
+///   family fails `tst_rtsp_client_builder_connect` with
+///   `TST_E_RTSP_PROTOCOL`, one still resolving at the request's deadline
+///   with `TST_E_RTSP_TIMEOUT`; `TST_RTSP_MEDIA_SOURCE_ANY` or `_IP` takes the
+///   media without it.
+/// - `TST_RTSP_MEDIA_SOURCE_IP`: only `ip`, a NUL-terminated IPv4 or IPv6
+///   address literal (`"192.0.2.7"`, `"2001:db8::7"`), whatever the reply
+///   says.
+/// - `TST_RTSP_MEDIA_SOURCE_ANY`: every sender, as before this setter
+///   existed: the way back for a server whose media leaves an address it
+///   does not name.
+///
+/// `ip` is read only for `TST_RTSP_MEDIA_SOURCE_IP`. A sender's address is
+/// compared, never its port, and UDP does not authenticate it: a packet that
+/// claims the taken address is accepted. Media from another address is
+/// dropped and counted (`tst_rtp_demux_receiver_get_source_rejected` on the
+/// receiver the session becomes). A session over TCP-interleaved is not
+/// affected.
+///
+/// Must be called before `tst_rtsp_client_builder_connect`. Returns 0, or
+/// `TST_E_INVALID_CONFIG` with the builder unchanged when `builder` is NULL,
+/// `kind` is not a `TST_RTSP_MEDIA_SOURCE_*` value, or `kind` is `_IP` and
+/// `ip` is NULL or not an address literal.
+///
+/// # Safety
+///
+/// `builder` must be NULL or a pointer returned by
+/// `tst_rtsp_client_builder_new` and not yet freed or consumed. `ip` must be
+/// NULL or a NUL-terminated C string that lives for the duration of this
+/// call.
+#[unsafe(no_mangle)]
+pub unsafe extern "C" fn tst_rtsp_client_builder_media_source(
+    builder: *mut TstRtspClientBuilder,
+    kind: i32,
+    ip: *const c_char,
+) -> libc::c_int {
+    ffi_catch(TstError::Internal as i32, || {
+        let Some(b) = (unsafe { builder.as_mut() }) else {
+            set_last_error(TstError::InvalidConfig, "builder is null");
+            return TstError::InvalidConfig as i32;
+        };
+        let Some(kind) = TstRtspMediaSource::from_c_int(kind) else {
+            record_bad_enum("kind", kind, "TST_RTSP_MEDIA_SOURCE_*");
+            return TstError::InvalidConfig as i32;
+        };
+        let source = match kind {
+            TstRtspMediaSource::SetupReply => RtspMediaSource::SetupReply,
+            TstRtspMediaSource::Any => RtspMediaSource::Any,
+            TstRtspMediaSource::Ip => {
+                let Some(text) =
+                    (unsafe { crate::c_str::c_str_arg(ip, TstError::InvalidConfig, "ip") })
+                else {
+                    return TstError::InvalidConfig as i32;
+                };
+                match text.parse() {
+                    Ok(addr) => RtspMediaSource::Ip(addr),
+                    Err(_) => {
+                        set_last_error(
+                            TstError::InvalidConfig,
+                            &format!("ip {text:?} is not an IPv4 or IPv6 address literal"),
+                        );
+                        return TstError::InvalidConfig as i32;
+                    }
+                }
+            }
+        };
+        b.media_source = source;
+        0
+    })
+}
+
+/// Set the local ports an RTSP session over UDP binds its media sockets in:
+/// RTP on an even port `p >= lo` and RTCP on `p + 1 <= hi`, tried from a
+/// random even port of the range, at most 32 times. For a firewall that
+/// passes media to this host only on known ports
+/// (`tst_rtsp_client_builder_udp_port_range(b, 5004, 5019)` gives the ports
+/// this client used before the setter existed). Not called, an even pair the
+/// operating system picks.
+///
+/// When no pair of the range is free at SETUP, the default transport
+/// preference sets up over TCP-interleaved instead; a forced UDP preference
+/// fails `tst_rtsp_client_builder_connect` with `TST_E_RTSP_IO`.
+///
+/// Must be called before `tst_rtsp_client_builder_connect`. Returns 0, or
+/// `TST_E_INVALID_CONFIG` with the builder unchanged when `builder` is NULL or
+/// the range holds no such pair (`lo` of 0, `lo` above `hi`, or no even port
+/// with its next one inside).
+///
+/// # Safety
+///
+/// `builder` must be NULL or a pointer returned by
+/// `tst_rtsp_client_builder_new` and not yet freed or consumed.
+#[unsafe(no_mangle)]
+pub unsafe extern "C" fn tst_rtsp_client_builder_udp_port_range(
+    builder: *mut TstRtspClientBuilder,
+    lo: u16,
+    hi: u16,
+) -> libc::c_int {
+    ffi_catch(TstError::Internal as i32, || {
+        let Some(b) = (unsafe { builder.as_mut() }) else {
+            set_last_error(TstError::InvalidConfig, "builder is null");
+            return TstError::InvalidConfig as i32;
+        };
+        // The rule the client's connect refuses a range by.
+        let first = u32::from(lo) + u32::from(lo % 2);
+        if lo == 0 || first >= u32::from(hi) {
+            set_last_error(
+                TstError::InvalidConfig,
+                &format!("udp port range {lo}-{hi} holds no even port p >= 1 with p + 1 <= {hi}"),
+            );
+            return TstError::InvalidConfig as i32;
+        }
+        b.udp_port_range = Some((lo, hi));
+        0
+    })
 }
 
 /// Enable or disable the automatic keepalive pings.

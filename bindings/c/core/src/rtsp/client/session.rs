@@ -158,6 +158,11 @@ pub unsafe extern "C" fn tst_rtsp_client_builder_connect(
             rust_builder = rust_builder.no_auto_keepalive(true);
         }
 
+        rust_builder = rust_builder.media_source(b.media_source);
+        if let Some((lo, hi)) = b.udp_port_range {
+            rust_builder = rust_builder.udp_port_range(lo, hi);
+        }
+
         // TLS trust anchors from tst_rtsp_client_builder_tls_root_cert_pem.
         // With the `tls` feature they verify an rtsps:// server; without it
         // an rtsps:// connect fails anyway, and a plain rtsp:// URL ignores them.
@@ -583,6 +588,7 @@ pub unsafe extern "C" fn tst_rtsp_session_into_demux_receiver(
         // observers are captured BEFORE the transport moves into the shell.
         let cancel = cancel_or_latch(transport.cancel_handle());
         let end_reason = transport.end_reason_handle();
+        let rtp_stats = transport.stats_handle();
         let receiver = if let Some(cfg) = unsafe { demux_cfg.as_ref() } {
             DemuxReceiver::with_demux_options(transport, cfg.build_options())
         } else {
@@ -614,6 +620,7 @@ pub unsafe extern "C" fn tst_rtsp_session_into_demux_receiver(
                 cancel,
                 RtpRecvSnap {
                     end_reason: end_reason.clone(),
+                    rtp_stats,
                 },
             )
             .with_end_reason(end_reason),

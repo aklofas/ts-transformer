@@ -119,7 +119,7 @@ impl<T> SendPtr<T> {
     }
 }
 
-fn builder(url: &str) -> *mut TstRtspClientBuilder {
+pub(crate) fn builder(url: &str) -> *mut TstRtspClientBuilder {
     let url = CString::new(url).unwrap();
     let b = unsafe { tst_rtsp_client_builder_new(url.as_ptr()) };
     assert!(!b.is_null(), "{}", last_error_msg());

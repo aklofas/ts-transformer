@@ -108,9 +108,7 @@ pub unsafe extern "C" fn tst_rtp_demux_receiver_open(
                 url,
                 demux_cfg,
                 super::listen,
-                |t: &tst_rtp::RtpRecvTransport| RtpRecvSnap {
-                    end_reason: t.end_reason_handle(),
-                },
+                RtpRecvSnap::of,
             )
         } {
             Some((inner, ts_bytes_demuxed)) => Box::into_raw(Box::new(TstRtpDemuxReceiver {
@@ -358,6 +356,35 @@ pub unsafe extern "C" fn tst_rtp_demux_receiver_end_reason(
 // ---------------------------------------------------------------------------
 // Stats
 // ---------------------------------------------------------------------------
+
+/// Read into `*out` the count of datagrams a source pin turned away since
+/// open: the URL's `source` pin of an `rtp://` receiver, or the media source
+/// of the RTSP session the receiver came from
+/// (`tst_rtsp_client_builder_media_source`); 0 without a pin. The pin compares
+/// the IP address only, never the port. A datagram turned away is counted here
+/// and in no received counter, and neither sender is told.
+///
+/// Answers while a receive runs on another thread, after
+/// `tst_rtp_demux_receiver_cancel`, after a receive ended with an error and
+/// after a caught panic retired the shell. Returns 0, or
+/// `TST_E_INVALID_CONFIG` when `p` or `out` is NULL.
+///
+/// # Safety
+///
+/// `p` must be NULL or a valid non-freed `*mut TstRtpDemuxReceiver`. `out`
+/// must be NULL or point to a writable `uint64_t`.
+#[unsafe(no_mangle)]
+pub unsafe extern "C" fn tst_rtp_demux_receiver_get_source_rejected(
+    p: *mut TstRtpDemuxReceiver,
+    out: *mut u64,
+) -> libc::c_int {
+    crate::panic::ffi_catch(TstError::Internal as i32, || {
+        // SAFETY: `p` is NULL or live and `out` NULL or writable, per the
+        // contract above.
+        let snap = unsafe { p.as_ref() }.map(|h| h.inner.snapshot());
+        unsafe { super::read_source_rejected(snap, out) }
+    })
+}
 
 /// Snapshot aggregate stats for a `tst_rtp_demux_receiver_t` into `*out`.
 ///

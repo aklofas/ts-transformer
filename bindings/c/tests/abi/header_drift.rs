@@ -73,7 +73,7 @@ fn mirror_enums_finds_every_column_zero_tst_enum() {
 #[test]
 fn mirror_enums_sees_every_c_binding_enum() {
     let core_src = std::path::Path::new(env!("CARGO_MANIFEST_DIR")).join("core/src");
-    assert_eq!(header_post::mirror_enums(&core_src).len(), 24);
+    assert_eq!(header_post::mirror_enums(&core_src).len(), 25);
 }
 
 #[test]

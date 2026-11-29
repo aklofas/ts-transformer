@@ -66,13 +66,7 @@ pub struct TstRtpReceiver {
 pub unsafe extern "C" fn tst_rtp_recv_open(url: *const c_char) -> *mut TstRtpReceiver {
     crate::panic::ffi_catch(std::ptr::null_mut(), || {
         let url = unsafe { super::url::parse_url(url) };
-        match crate::transport_impls::open_receiver(
-            url,
-            super::listen,
-            |t: &tst_rtp::RtpRecvTransport| RtpRecvSnap {
-                end_reason: t.end_reason_handle(),
-            },
-        ) {
+        match crate::transport_impls::open_receiver(url, super::listen, RtpRecvSnap::of) {
             Some(inner) => {
                 // The same cell, attached to the handle too: a receive refused
                 // after `_cancel` records `Cancelled` there.
@@ -276,6 +270,33 @@ pub unsafe extern "C" fn tst_rtp_receiver_end_reason(
         // SAFETY: out non-null per guard above.
         unsafe { *out = reason };
         0
+    })
+}
+
+/// Read into `*out` the count of datagrams the URL's `source` pin turned away
+/// since open; 0 without a pin. The pin compares the IP address only, never the
+/// port. A datagram turned away is counted here and in no received counter, and
+/// neither sender is told.
+///
+/// Answers while a receive runs on another thread, after
+/// `tst_rtp_receiver_cancel`, after a receive ended with an error and after a
+/// caught panic retired the shell. Returns 0, or `TST_E_INVALID_CONFIG` when
+/// `p` or `out` is NULL.
+///
+/// # Safety
+///
+/// `p` must be NULL or a valid non-freed `*mut TstRtpReceiver`. `out` must be
+/// NULL or point to a writable `uint64_t`.
+#[unsafe(no_mangle)]
+pub unsafe extern "C" fn tst_rtp_receiver_get_source_rejected(
+    p: *mut TstRtpReceiver,
+    out: *mut u64,
+) -> libc::c_int {
+    crate::panic::ffi_catch(TstError::Internal as i32, || {
+        // SAFETY: `p` is NULL or live and `out` NULL or writable, per the
+        // contract above.
+        let snap = unsafe { p.as_ref() }.map(|h| h.inner.snapshot());
+        unsafe { super::read_source_rejected(snap, out) }
     })
 }
 

@@ -29,6 +29,8 @@ mod rtp_open_smoke;
 mod rtp_sender_flush;
 #[path = "transports/rtsp_client_connect.rs"]
 mod rtsp_client_connect;
+#[path = "transports/rtsp_client_settings.rs"]
+mod rtsp_client_settings;
 #[path = "transports/rtsp_publish_smoke.rs"]
 mod rtsp_publish_smoke;
 #[path = "transports/rtsp_server_options.rs"]
