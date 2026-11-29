@@ -330,7 +330,10 @@ impl H264Receiver {
     /// not set), and `Err(TransportError::Broken {..})` once when the
     /// session failed (a failed control connection, a session that had
     /// already ended for another reason, which [`Self::end_reason`] names)
-    /// or on a hard I/O error, then `Err(TransportError::Closed)`.
+    /// or on a hard I/O error, then `Err(TransportError::Closed)`. The
+    /// session's end reaches this receiver on a TCP-interleaved session
+    /// only: on a UDP session it reads its own socket, and
+    /// [`Self::end_reason`] names the session's end while it waits.
     ///
     /// Blocks the calling thread. See the [struct-level doc](Self) for the
     /// full loop contract. Honors a persistent deadline configured via

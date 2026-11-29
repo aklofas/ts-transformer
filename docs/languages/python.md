@@ -693,9 +693,10 @@ detail `"cancelled from another thread"` — `SrtError(CLOSED)`,
 `RtpError(CLOSED)` (`H264Receiver.recv_au()` raises it once the access
 units it holds are handed out; its `None` means the stream ended in
 order, never a cancel: the peer ended it, or the server accepted a
-TEARDOWN sent by a session whose cancel was not set; a failed session,
-such as one whose control connection failed, raises `RtpError(BROKEN)`
-once and `end_reason()` names it),
+TEARDOWN sent by a session whose cancel was not set; a failed
+TCP-interleaved session, such as one whose control connection failed,
+raises `RtpError(BROKEN)` once and `end_reason()` names it; a UDP
+session's receiver is not ended by its control connection),
 `UdpError(CLOSED)`, `TcpError(CLOSED)`, `RistError(CLOSED)`. That is the
 same on every `tstrans.srt` shell, plain or managed: the plain shells
 close the underlying libsrt socket and report the cancel they observed,
@@ -1870,7 +1871,7 @@ with RtspClient.connect_h264(cfg) as session:
 
 | Name | Notes |
 |---|---|
-| `H264Receiver` | `listen(url, config=None)` for direct UDP; `into_h264_receiver()` from an RTSP session. `recv_au()` → `H264AccessUnit \| None`; `None` means the peer ended the session or the server accepted the TEARDOWN `teardown()` or `close()` sent on a session whose cancel was not set; a failed session (such as a failed control connection) raises `RtpError(BROKEN)` once, after the access unit that was open, then `RtpError(CLOSED)`, and `end_reason()` names it; after a cancel, after a `close()` whose TEARDOWN was refused or not answered, or after a `teardown()` or `close()` on a session whose cancel had fired, it raises `RtpError(CLOSED)` once the access units it holds are handed out (unless the session had already ended for its own reason). Also iterable: `for au in rx` (a failed session raises `RtpError(BROKEN)` instead of ending; a cancelled loop raises `RtpError(CLOSED)`). |
+| `H264Receiver` | `listen(url, config=None)` for direct UDP; `into_h264_receiver()` from an RTSP session. `recv_au()` → `H264AccessUnit \| None`; `None` means the peer ended the session or the server accepted the TEARDOWN `teardown()` or `close()` sent on a session whose cancel was not set; a failed session (such as a failed control connection) raises `RtpError(BROKEN)` once, after the access unit that was open, then `RtpError(CLOSED)`, and `end_reason()` names it (these ends reach the receiver on a TCP-interleaved session; on a UDP session it reads its own socket and is not ended by the control connection: bound each wait with `recv_au(timeout_ms=…)` and read `end_reason()`); after a cancel, after a `close()` whose TEARDOWN was refused or not answered, or after a `teardown()` or `close()` on a session whose cancel had fired, it raises `RtpError(CLOSED)` once the access units it holds are handed out (unless the session had already ended for its own reason). Also iterable: `for au in rx` (a failed session raises `RtpError(BROKEN)` instead of ending; a cancelled loop raises `RtpError(CLOSED)`). |
 | `H264AccessUnit` | `annexb: bytes`, `pts: int` (90 kHz ticks, i64), `key_frame: bool`, `rtp_timestamp: int`. |
 | `H264DepayConfig` | `payload_type=96`, `parameter_set_injection=ParameterSetInjection.BEFORE_IDR`, `initial_parameter_sets=[]`, `max_au_bytes=8388608`. All kwargs. |
 | `ParameterSetInjection` | `.NONE` — pass through as received; `.BEFORE_IDR` (default) — give each IDR access unit every cached SPS/PPS it does not carry, one per id, after a leading access unit delimiter and after its own sets of an earlier kind. |

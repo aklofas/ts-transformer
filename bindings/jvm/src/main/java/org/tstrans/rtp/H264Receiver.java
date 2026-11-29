@@ -27,12 +27,14 @@ import org.tstrans.shells.SocketStats;
  * <h3>Receiving</h3>
  *
  * <p>{@link #recvAu()} blocks until a complete H.264 Access Unit is reassembled
- * or EOS. Returns {@link H264AccessUnit} on success, {@code null} at EOS (the
- * RTSP server ended the session in an orderly way, or accepted the TEARDOWN), or
- * throws {@link RtpException} on transport failure: a failed RTSP session (a failed
- * control connection, which {@link #endReason()} names) throws kind {@code BROKEN}
- * once, after the access unit that was open, and {@code CLOSED} on every later
- * call. After a cancel it returns the
+ * or EOS. Returns {@link H264AccessUnit} on success, {@code null} at EOS, or
+ * throws {@link RtpException} on transport failure. On a TCP-interleaved RTSP
+ * session {@code null} means the server ended the session in an orderly way, or
+ * accepted the TEARDOWN, and a failed session (a failed control connection, which
+ * {@link #endReason()} names) throws kind {@code BROKEN} once, after the access
+ * unit that was open, and {@code CLOSED} on every later call. A receiver on a UDP
+ * session reads its own socket and is not ended by a failed or closed control
+ * connection; its {@link #endReason()} names that end. After a cancel it returns the
  * AUs it already holds, then throws {@link RtpException} with kind {@code CLOSED}.
  * A {@link #close()} on another thread cancels first, so a call parked in
  * {@code recvAu()} ends the same way. A call that reaches the native receiver after

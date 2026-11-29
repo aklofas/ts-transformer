@@ -307,9 +307,12 @@ impl PyH264AccessUnit {
 ///
 /// `recv_au(timeout_ms=None)` blocks until a complete Access Unit is
 /// reassembled or EOS. Returns `H264AccessUnit` on success, `None` at EOS
-/// (the RTSP server ended the session in order, or accepted the TEARDOWN),
-/// or raises `RtpError(BROKEN)` once when the session or the socket failed
-/// (after the access unit that was open), then `RtpError(CLOSED)`. A cancel
+/// (on a TCP-interleaved RTSP session: the server ended the session in
+/// order, or accepted the TEARDOWN), or raises `RtpError(BROKEN)` once when
+/// a TCP-interleaved session or the socket failed (after the access unit
+/// that was open), then `RtpError(CLOSED)`. A receiver on a UDP session
+/// reads its own socket and is not ended by a failed or closed control
+/// connection; its `end_reason()` names that end. A cancel
 /// hands out the AUs already buffered first, then raises
 /// `RtpError(CLOSED)`. `timeout_ms=N` bounds a single call via the one-shot
 /// `recv_au_timeout`; expiry raises `RtpError(BACKPRESSURE)` — the receiver
@@ -323,9 +326,9 @@ impl PyH264AccessUnit {
 ///
 /// `H264Receiver` is its own iterator. `__next__` calls `recv_au()` and
 /// raises `StopIteration` at EOS (when `recv_au()` returns `None`: the
-/// server ended the session in order); a failed session raises
-/// `RtpError(BROKEN)` once, and a cancelled loop raises `RtpError(CLOSED)`,
-/// like `recv_au()`.
+/// server ended a TCP-interleaved session in order); a failed
+/// TCP-interleaved session raises `RtpError(BROKEN)` once, and a cancelled
+/// loop raises `RtpError(CLOSED)`, like `recv_au()`.
 ///
 /// # Lifecycle
 ///
@@ -477,16 +480,18 @@ impl PyH264Receiver {
     ///
     /// Returns:
     /// - `H264AccessUnit` when a complete AU is available.
-    /// - `None` at EOS (the RTSP server ended the session in order, or
-    ///   accepted the TEARDOWN); never returned to signal a timeout, a
-    ///   cancel or a failure.
+    /// - `None` at EOS (the RTSP server ended a TCP-interleaved session in
+    ///   order, or accepted the TEARDOWN); never returned to signal a
+    ///   timeout, a cancel or a failure. A UDP session's receiver is not
+    ///   ended by its control connection: `end_reason()` names that end.
     ///
     /// Raises:
     /// - `RtpError(BACKPRESSURE)` if `timeout_ms` was given and no AU
     ///   completed within it — retryable, the receiver stays open.
-    /// - `RtpError(BROKEN)` once when the RTSP session failed (after the
-    ///   access unit that was open; `end_reason()` names the failure) or on
-    ///   a hard I/O error; later calls raise `RtpError(CLOSED)`.
+    /// - `RtpError(BROKEN)` once when a TCP-interleaved RTSP session failed
+    ///   (after the access unit that was open; `end_reason()` names the
+    ///   failure) or on a hard I/O error; later calls raise
+    ///   `RtpError(CLOSED)`.
     /// - `RtpError(CLOSED)` once cancelled, after the AUs already
     ///   buffered; after a `close()` from another thread, once a parked
     ///   call has returned the one held AU (if any); or if the receiver is
@@ -518,8 +523,8 @@ impl PyH264Receiver {
     }
 
     /// Advance the iterator. Returns the next `H264AccessUnit`, raises
-    /// `StopIteration` at EOS (the server ended the session in order),
-    /// `RtpError(BROKEN)` once when the session failed, and
+    /// `StopIteration` at EOS (the server ended a TCP-interleaved session in
+    /// order), `RtpError(BROKEN)` once when such a session failed, and
     /// `RtpError(CLOSED)` once cancelled.
     fn __next__(&self, py: Python<'_>) -> PyResult<Py<PyH264AccessUnit>> {
         match self.recv_au(py, None)? {

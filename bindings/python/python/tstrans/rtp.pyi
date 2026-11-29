@@ -1380,11 +1380,15 @@ class H264Receiver:
 
     `recv_au(timeout_ms=None)` — block until an Access Unit is reassembled
     (releasing the GIL via `py.allow_threads()`). Returns `H264AccessUnit`
-    or `None` at EOS (the RTSP server ended the session in order, or
-    accepted the TEARDOWN `teardown()` sent on a session whose cancel was
-    not set). A failed RTSP session raises `RtpError(BROKEN)` once, after
-    the access unit that was open (`end_reason()` names the failure), and
-    `RtpError(CLOSED)` on every later call. `timeout_ms=N`
+    or `None` at EOS. On a TCP-interleaved RTSP session `None` means the
+    server ended the session in order, or accepted the TEARDOWN
+    `teardown()` sent on a session whose cancel was not set, and a failed
+    session raises `RtpError(BROKEN)` once, after the access unit that was
+    open (`end_reason()` names the failure), and `RtpError(CLOSED)` on
+    every later call. A receiver on a UDP session reads its own socket and
+    is not ended by a failed or closed control connection; its
+    `end_reason()` names that end (bound each wait with `timeout_ms` to
+    look at it). `timeout_ms=N`
     bounds a single call; expiry raises `RtpError(BACKPRESSURE)` — the
     receiver stays open, call again to retry. After a cancel, or after a
     `teardown()` on a session whose cancel had fired, the AUs already
@@ -1395,8 +1399,9 @@ class H264Receiver:
     any further queued AU is discarded.
 
     Acts as its own iterator: `for au in receiver: ...` yields AUs until EOS;
-    a failed session raises the same `RtpError(BROKEN)` instead of ending,
-    and a cancelled loop raises `RtpError(CLOSED)`.
+    a failed TCP-interleaved session raises the same `RtpError(BROKEN)`
+    instead of ending (a UDP session's loop is not ended by its control
+    connection), and a cancelled loop raises `RtpError(CLOSED)`.
 
     `depay_stats()` / `rtp_stats()` / `socket_stats()` — snapshot counters.
     `local_addr()` — UDP bind address as `(host, port)`. `None` only for a
