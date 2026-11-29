@@ -91,13 +91,28 @@ impl RtspClient {
     /// every method (pre-emptive once a challenge is cached, and one retry
     /// after a 401).
     ///
+    /// The answer decides which URI the session's later requests go to
+    /// (RFC 2326 C.1.1). The description's controls resolve against its
+    /// `Content-Base`, else its `Content-Location`, else the request URL
+    /// (a header that is not an absolute `rtsp://` or `rtsps://` URI is
+    /// passed over): [`Self::setup`] sends a media's SETUP to its control
+    /// under that base. PLAY, PAUSE and TEARDOWN go to the description's
+    /// session-level control when it names something, else to the
+    /// `Content-Base` when the server sent one, else to the request URL.
+    /// Each of these URIs is used as the server wrote it, in requests on
+    /// this client's one connection: none is ever dialled.
+    ///
+    /// A `3xx` answer is reported with its status and is not followed.
+    ///
     /// # Errors
     ///
     /// - [`RtspError::Io`] on socket-level failure.
     /// - [`RtspError::BadResponse`] on malformed response bytes.
     /// - [`RtspError::AuthFailed`] if the server rejects the credentials.
     /// - [`RtspError::Protocol`] on any other non-200 status.
-    /// - [`RtspError::BadSdp`] if the response body isn't parseable SDP.
+    /// - [`RtspError::BadSdp`] if the response body isn't parseable SDP, or
+    ///   is labelled as something else: a `Content-Type` other than
+    ///   `application/sdp`, or a `Content-Encoding` other than `identity`.
     /// - [`RtspError::LocalCancel`] if the cancel handle was triggered
     ///   mid-read, or was set when the exchange failed.
     pub fn describe(&mut self) -> Result<Sdp, RtspError> {
@@ -106,14 +121,23 @@ impl RtspClient {
         if let Some(sid) = &self.session_id {
             headers.push(("session", sid.clone()));
         }
-        let resp = self.exchange(RtspMethod::Describe, uri, headers)?;
+        let resp = self.exchange(RtspMethod::Describe, uri.clone(), headers)?;
         if resp.status != 200 {
             return Err(RtspError::Protocol {
                 code: resp.status,
                 reason: resp.reason,
             });
         }
-        Sdp::parse(&resp.body)
+        let header = |name: &str| resp.headers.get(name).map(String::as_str);
+        labelled_as_sdp(header("content-type"), header("content-encoding"))?;
+        let (sdp, session_control) = Sdp::parse_with_session_control(&resp.body)?;
+        self.controls.described(
+            header("content-base"),
+            header("content-location"),
+            session_control.as_deref(),
+            &uri,
+        );
+        Ok(sdp)
     }
 
     /// `method` at `uri` with `headers`, under the request timeout
@@ -238,6 +262,34 @@ impl RtspClient {
                 Err(RecvTimeoutError::Disconnected) => return Err(thread_gone()),
             }
         }
+    }
+}
+
+/// Refuse a DESCRIBE answer that says its body is not a plain SDP. The
+/// client asks for `application/sdp` and offers no content coding, so a
+/// body labelled as another type (an HTML error page) or as encoded is not
+/// what was asked for, and parsing it would only say "malformed". A header
+/// that is absent says nothing and is taken as the SDP asked for.
+fn labelled_as_sdp(
+    content_type: Option<&str>,
+    content_encoding: Option<&str>,
+) -> Result<(), RtspError> {
+    let refused = |detail: &str| {
+        Err(RtspError::BadSdp {
+            detail: detail.to_owned(),
+        })
+    };
+    if let Some(value) = content_type {
+        let media_type = value.split(';').next().unwrap_or_default().trim();
+        if !media_type.eq_ignore_ascii_case("application/sdp") {
+            return refused("the DESCRIBE answer's Content-Type is not application/sdp");
+        }
+    }
+    match content_encoding {
+        Some(coding) if !coding.trim().eq_ignore_ascii_case("identity") => {
+            refused("the DESCRIBE answer's body is encoded (Content-Encoding)")
+        }
+        _ => Ok(()),
     }
 }
 

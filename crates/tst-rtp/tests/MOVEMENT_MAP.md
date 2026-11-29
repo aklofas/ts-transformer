@@ -67,6 +67,7 @@ unchanged (310) and the test leaf-name multiset is byte-identical before/after
 | (new) | `rtsp_client/request_failures.rs` |
 | `rtsp_client_keepalive.rs` | `rtsp_client/keepalive.rs` |
 | `rtsp_client_setup_play.rs` | `rtsp_client/setup_play.rs` |
+| (new) | `rtsp_client/control_url.rs` |
 | `rtsp_client_teardown.rs` | `rtsp_client/teardown.rs` |
 | `rtsp_client_tls_keepalive.rs` | `rtsp_client/tls_keepalive.rs` |
 | (new) | `rtsp_client/tls_handshake.rs` |

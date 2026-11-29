@@ -88,6 +88,15 @@ impl RtspClient {
 
     /// Setup an explicit SDP media line.
     ///
+    /// The SETUP goes to the media's control: an absolute `rtsp://` or
+    /// `rtsps://` control (the scheme in any case) as it is; any other
+    /// under the base of the last [`Self::describe`] answer (its
+    /// `Content-Base`, else its `Content-Location`, else the request URL)
+    /// with one `/` between them and nothing of the base taken away, so a
+    /// query the base carries stays whole and the control lands behind it;
+    /// `*` and no control are the base itself. A control that starts with
+    /// `/` is appended under the base like any other.
+    ///
     /// Tries UDP first when the URL's transport preference is `PreferUdp`
     /// or `ForceUdp`, falling back to TCP-interleaved on a 461 response
     /// only when the preference is `PreferUdp`. Any other 4xx/5xx
@@ -102,17 +111,9 @@ impl RtspClient {
     ///   `Transport:` or `Session:` headers).
     pub fn setup(&mut self, media: &SdpMedia) -> Result<RtspSession, RtspError> {
         let pref = self.url.transport_preference;
-        // Use control URL from media's a=control: attribute if present;
-        // otherwise fall back to URL-with-path.
-        let setup_uri = match &media.control {
-            Some(c) if c.starts_with("rtsp://") || c.starts_with("rtsps://") => c.clone(),
-            Some(c) => format!(
-                "{}/{}",
-                self.url.render_no_credentials().trim_end_matches('/'),
-                c.trim_start_matches('/')
-            ),
-            None => self.url.render_no_credentials(),
-        };
+        let setup_uri = self
+            .controls
+            .setup_uri(media.control.as_deref(), &self.url.render_no_credentials());
 
         // First attempt
         match self.attempt_setup(&setup_uri, pref) {

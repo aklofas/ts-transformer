@@ -8,6 +8,7 @@
 //! its reply.
 
 pub mod builder;
+mod control_url;
 pub(crate) mod driver;
 pub(crate) mod engine;
 pub(crate) mod media_queue;
@@ -82,6 +83,9 @@ pub struct RtspClient {
     /// Session ID from the most recent SETUP success. None before
     /// SETUP / after TEARDOWN.
     pub(crate) session_id: Option<String>,
+    /// The base and the aggregate URI of the last DESCRIBE answer, and the
+    /// SETUP URIs of the session: which URI each request goes to.
+    pub(crate) controls: control_url::Controls,
     /// Cancel flag — set by `RtspCancelHandle::cancel` to end a request's
     /// reply wait.
     pub(crate) cancel: FlagCancel,
@@ -750,6 +754,7 @@ impl RtspClient {
         Ok(Self {
             url: url.clone(),
             session_id: None,
+            controls: control_url::Controls::default(),
             cancel,
             request_timeout: params.request_timeout,
             end_reason,

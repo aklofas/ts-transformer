@@ -7,10 +7,11 @@ use crate::rtsp::message::RtspMethod;
 use tst_core::transport::EndReason;
 
 impl RtspClient {
-    /// Send TEARDOWN. After this returns the session is gone. A new SETUP
-    /// on this client starts another, but without keepalive pings: they
-    /// stop for good once a TEARDOWN is sent, so build a fresh client per
-    /// session.
+    /// Send TEARDOWN, to the URI PLAY goes to (the session's aggregate URI:
+    /// see [`Self::describe`]). After this returns the session is gone. A
+    /// new SETUP on this client starts another, but without keepalive
+    /// pings: they stop for good once a TEARDOWN is sent, so build a fresh
+    /// client per session.
     ///
     /// If no session is currently established (no prior successful
     /// SETUP, or [`Self::teardown`] already ran), this is a no-op that
@@ -116,7 +117,7 @@ impl RtspClient {
         }
         let spec = RequestSpec {
             method: RtspMethod::Teardown,
-            uri: self.url.render_no_credentials(),
+            uri: self.aggregate_uri(),
             headers: vec![("session", sid)],
             body: None,
             announce_tracks: None,
@@ -127,6 +128,7 @@ impl RtspClient {
         // failed, retrying won't help and we want Drop to skip on a
         // second pass.
         self.session_id = None;
+        self.controls.session_ended();
         let resp = r?;
         if teardown_accepted(resp.status) {
             Ok(())

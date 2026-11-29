@@ -10,7 +10,9 @@ use crate::rtsp::message::RtspMethod;
 /// sequence number and RTP timestamp the server will emit, which
 /// callers can use to align demuxer state.
 ///
-/// The header lists one entry per stream. This is its first entry.
+/// The header lists one entry per stream. This is the entry whose `url` is
+/// the URI of the session's first SETUP, or the header's first entry when
+/// none matches.
 #[derive(Debug, Clone, Default)]
 pub struct RtpInfo {
     pub url: Option<String>,
@@ -21,6 +23,10 @@ pub struct RtpInfo {
 impl RtspClient {
     /// Send PLAY. Returns parsed `RTP-Info:` header (if present) so
     /// caller can align demuxer.
+    ///
+    /// PLAY goes to the session's aggregate URI, which the last
+    /// [`Self::describe`] answer names (see there); without one, to the
+    /// request URL.
     ///
     /// # Call order
     ///
@@ -48,7 +54,7 @@ impl RtspClient {
                 detail: "PLAY before SETUP",
             })?
             .clone();
-        let uri = self.url.render_no_credentials();
+        let uri = self.aggregate_uri();
         // A server may start a new source (SSRC) at every PLAY. One raise
         // per PLAY arms one switch in the TCP-interleaved MPEG-TS receivers
         // this client handed out: the first packet of another SSRC is
@@ -68,12 +74,12 @@ impl RtspClient {
                 .get("rtp-info")
                 .map(|s| s.as_str())
                 .unwrap_or(""),
-            None,
+            self.controls.first_setup_uri(),
         ))
     }
 
-    /// Send PAUSE. Stream stops but session remains valid for a
-    /// subsequent PLAY.
+    /// Send PAUSE, to the URI PLAY goes to. Stream stops but session
+    /// remains valid for a subsequent PLAY.
     ///
     /// # Errors
     ///
@@ -89,7 +95,7 @@ impl RtspClient {
                 detail: "PAUSE before SETUP",
             })?
             .clone();
-        let uri = self.url.render_no_credentials();
+        let uri = self.aggregate_uri();
         let resp = self.exchange(RtspMethod::Pause, uri, vec![("session", sid)])?;
         self.expect_ok(&resp)
     }
