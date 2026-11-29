@@ -328,3 +328,129 @@ fn a_query_url_plays_against_this_librarys_server_with_digest() {
         server.stop().ok();
     }
 }
+
+/// Words that must appear in no text a session produces: the values of
+/// the keys its URL carries for the server.
+#[cfg(feature = "rtsp-server")]
+const QUERY_VALUES: [&str; 3] = ["T0KEN-A", "T0KEN-B", "CHAN-C"];
+
+/// Set by [`QueryValueWatch`] to the first event that showed one of
+/// [`QUERY_VALUES`].
+#[cfg(feature = "rtsp-server")]
+static LOGGED_QUERY_VALUE: std::sync::Mutex<Option<String>> = std::sync::Mutex::new(None);
+
+/// Whether [`QueryValueWatch`] reads events: only while its test runs, so
+/// the other tests of the process pay one load per event.
+#[cfg(feature = "rtsp-server")]
+static WATCHING: std::sync::atomic::AtomicBool = std::sync::atomic::AtomicBool::new(false);
+
+/// A subscriber for the whole process (the client's thread and the
+/// server's tasks log too) that keeps the first event showing a query
+/// value, and nothing else.
+#[cfg(feature = "rtsp-server")]
+struct QueryValueWatch;
+
+#[cfg(feature = "rtsp-server")]
+impl tracing::field::Visit for QueryValueWatch {
+    fn record_debug(&mut self, field: &tracing::field::Field, value: &dyn std::fmt::Debug) {
+        let text = format!("{}={value:?}", field.name());
+        if QUERY_VALUES.iter().any(|word| text.contains(word)) {
+            LOGGED_QUERY_VALUE.lock().unwrap().get_or_insert(text);
+        }
+    }
+}
+
+#[cfg(feature = "rtsp-server")]
+impl tracing::Subscriber for QueryValueWatch {
+    // Asked at every event, so that the switch decides and no callsite is
+    // settled as uninteresting before the test starts.
+    fn register_callsite(
+        &self,
+        _: &'static tracing::Metadata<'static>,
+    ) -> tracing::subscriber::Interest {
+        tracing::subscriber::Interest::sometimes()
+    }
+    fn enabled(&self, _: &tracing::Metadata<'_>) -> bool {
+        WATCHING.load(std::sync::atomic::Ordering::Acquire)
+    }
+    fn new_span(&self, attributes: &tracing::span::Attributes<'_>) -> tracing::span::Id {
+        attributes.record(&mut QueryValueWatch);
+        tracing::span::Id::from_u64(1)
+    }
+    fn record(&self, _: &tracing::span::Id, values: &tracing::span::Record<'_>) {
+        values.record(&mut QueryValueWatch);
+    }
+    fn record_follows_from(&self, _: &tracing::span::Id, _: &tracing::span::Id) {}
+    fn event(&self, event: &tracing::Event<'_>) {
+        event.record(&mut QueryValueWatch);
+    }
+    fn enter(&self, _: &tracing::span::Id) {}
+    fn exit(&self, _: &tracing::span::Id) {}
+}
+
+/// A URL's query for the server may hold a token. A whole session with
+/// such a URL against this library's server, which repeats the query in
+/// its `Content-Base`: no `{:?}` of the URL or of the client, no error
+/// and no log line of either side shows a value; the names of the keys
+/// stay visible.
+#[cfg(feature = "rtsp-server")]
+#[test]
+fn no_text_of_a_session_shows_a_value_of_the_servers_query() {
+    use crate::fixtures::raw_rtsp::make_muxer_cfg;
+
+    // It watches every thread of the process while this test runs.
+    let _ = tracing::subscriber::set_global_default(QueryValueWatch);
+    WATCHING.store(true, std::sync::atomic::Ordering::Release);
+
+    let server = tst_rtp::RtspServer::bind("rtsp://127.0.0.1:0").unwrap();
+    let _mount = server.add_mount("/live", make_muxer_cfg()).unwrap();
+    server.start().unwrap();
+    let port = server.local_addr().unwrap().port();
+    let query = "token=T0KEN-A&authToken=T0KEN-B&channel=CHAN-C";
+    let url = format!("rtsp://127.0.0.1:{port}/live?{query}&transport=tcp");
+
+    let mut texts = vec![format!("{:?}", tst_rtp::RtspUrl::parse(&url).unwrap())];
+    let mut client = tst_rtp::RtspClient::connect(&url).unwrap();
+    texts.push(format!("{client:?}"));
+    let sdp = client.describe().unwrap();
+    let session = client.setup_mp2t_auto(&sdp).unwrap();
+    client.play().unwrap();
+    client.pause().unwrap();
+    // After a DESCRIBE the client holds the server's `Content-Base`, the
+    // SETUP URI and the aggregate URI, each with the query.
+    texts.push(format!("{client:?}"));
+    client.teardown().unwrap();
+    texts.push(format!("{client:?}"));
+    drop(session);
+    drop(client);
+
+    // Errors: a mount that does not exist, a request out of order, a URL
+    // the parse refuses for one of the client's own keys.
+    let missing = format!("rtsp://127.0.0.1:{port}/none?{query}&transport=tcp");
+    let mut client = tst_rtp::RtspClient::connect(&missing).unwrap();
+    let e = client.describe().unwrap_err();
+    texts.push(format!("{e} {e:?}"));
+    let e = client.play().unwrap_err();
+    texts.push(format!("{e} {e:?}"));
+    texts.push(format!("{client:?}"));
+    drop(client);
+    let e = tst_rtp::RtspClient::connect(&format!("{url}&recv_timeout=0")).expect_err("refused");
+    texts.push(format!("{e} {e:?}"));
+    server.stop().ok();
+
+    let debug_of_the_url = &texts[0];
+    for name in ["token=", "authToken=", "channel="] {
+        assert!(
+            debug_of_the_url.contains(name),
+            "{name}: {debug_of_the_url}"
+        );
+    }
+    for text in &texts {
+        for word in QUERY_VALUES {
+            assert!(!text.contains(word), "{word} is in {text}");
+        }
+    }
+    WATCHING.store(false, std::sync::atomic::Ordering::Release);
+    let logged = LOGGED_QUERY_VALUE.lock().unwrap().clone();
+    assert_eq!(logged, None, "a log line shows a value of the query");
+}

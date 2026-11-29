@@ -561,7 +561,11 @@ pub enum RtspTransportPref {
 ///
 /// Constructed by [`RtspUrl::parse`]; consumed by the RTSP
 /// client (`RtspClient::connect_with`).
-#[derive(Debug, Clone)]
+///
+/// Its `Debug` shows neither the password nor a value of the
+/// [resource query](Self::resource_query): the names of the query's keys
+/// only.
+#[derive(Clone)]
 pub struct RtspUrl {
     scheme: RtspScheme,
     /// The parsed text carried a query (a `?` outside a fragment, even with
@@ -606,6 +610,72 @@ pub struct RtspUrl {
     /// `Backpressure`. Client-local on rtsp URLs — never rendered to the
     /// wire.
     pub recv_timeout: Option<Duration>,
+}
+
+/// The text of an `rtsp[s]://` URL, parsed or not, as it may be shown in
+/// a `Debug`, a `repr`, a `toString` or a log line: what
+/// [`tst_core::url::redact_url`] hides (the password) is hidden, and so is
+/// every value of the query that is not one of the client's own keys'
+/// ([`URL_KEYS_RTSP`], in their plain spelling). The names of the keys
+/// stay, so a reader sees what goes to the server; a part without `=`,
+/// which may be a bare token, is hidden whole. `redact_url` alone knows
+/// seven key names; a server's token may go under any name.
+///
+/// For the bindings, whose configuration objects hold the URL as text.
+#[doc(hidden)]
+#[must_use]
+pub fn rtsp_url_for_display(url: &str) -> String {
+    let redacted = tst_core::url::redact_url(url);
+    let query = redacted
+        .find("://")
+        .and_then(|sep| redacted[sep..].find('?').map(|q| sep + q + 1));
+    match query {
+        Some(at) => format!("{}{}", &redacted[..at], query_names_only(&redacted[at..])),
+        None => redacted,
+    }
+}
+
+/// `query` with each value replaced by `<redacted>`, but for the values of
+/// the client's own keys in their plain spelling; a part without `=` is
+/// replaced whole, an empty part and an empty value stay.
+fn query_names_only(query: &str) -> String {
+    let shown = |part: &str| match part.split_once('=') {
+        Some((key, value))
+            if value.is_empty() || URL_KEYS_RTSP.iter().any(|row| row.canonical == key) =>
+        {
+            part.to_string()
+        }
+        Some((key, _)) => format!("{key}={WITHHELD}"),
+        None if part.is_empty() => String::new(),
+        None => WITHHELD.to_string(),
+    };
+    query.split('&').map(shown).collect::<Vec<_>>().join("&")
+}
+
+// Hand-written: a `{:?}` lands in logs and panic messages, and the query
+// for the server may hold a token. Its key names are shown, no value.
+impl std::fmt::Debug for RtspUrl {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        let mut d = f.debug_struct("RtspUrl");
+        d.field("scheme", &self.scheme);
+        #[cfg(feature = "rtsp-server")]
+        d.field("has_query", &self.has_query)
+            .field("has_fragment", &self.has_fragment);
+        d.field(
+            "resource_query",
+            &self.resource_query.as_deref().map(query_names_only),
+        )
+        .field("host", &self.host)
+        .field("port", &self.port)
+        .field("path", &self.path)
+        .field("username", &self.username)
+        .field("password", &self.password)
+        .field("transport_preference", &self.transport_preference)
+        .field("rtsp_version", &self.rtsp_version)
+        .field("tcp_keepalive", &self.tcp_keepalive)
+        .field("recv_timeout", &self.recv_timeout)
+        .finish()
+    }
 }
 
 /// An `rtsp[s]://` URL's text, divided before anything is decoded.
@@ -834,8 +904,11 @@ impl RtspUrl {
     /// URI and is part of [`Self::render_no_credentials`].
     ///
     /// It never holds text of the URL's password (see [`Self::parse`]), but
-    /// it may hold a secret of the server's, such as a token: pass a URL
-    /// through [`tst_core::url::redact_url`] before it is logged.
+    /// it may hold a secret of the server's, such as a token, under any
+    /// key name. This type's `Debug` shows the names of its keys and no
+    /// value; [`tst_core::url::redact_url`] hides the values of the few key
+    /// names it knows and no other, so it is not enough for a URL text
+    /// that carries such a query.
     #[must_use]
     pub fn resource_query(&self) -> Option<&str> {
         self.resource_query.as_deref()
@@ -1650,6 +1723,91 @@ mod rtsp_tests {
         }
         fn enter(&self, _: &tracing::span::Id) {}
         fn exit(&self, _: &tracing::span::Id) {}
+    }
+
+    /// A `{:?}` of a URL lands in logs and panic messages: it shows which
+    /// keys go to the server and none of their values (a token is one),
+    /// nor a part without `=`, which may be a bare token.
+    #[test]
+    fn debug_of_a_url_names_the_servers_keys_and_shows_no_value() {
+        let url = "rtsp://admin:pw0rd@cam/live?token=T0KEN-A&authToken=T0KEN-B\
+                   &transport=tcp&channel=CHAN-C&b4re-token&n%61me=0ther#fr4g";
+        let u = RtspUrl::parse(url).unwrap();
+        let text = format!("{u:?} {:#?}", u.clone());
+        for shown in [
+            "token=",
+            "authToken=",
+            "channel=",
+            "n%61me=",
+            "cam",
+            "/live",
+            "admin",
+        ] {
+            assert!(text.contains(shown), "{shown} is not in {text}");
+        }
+        for hidden in [
+            "T0KEN-A",
+            "T0KEN-B",
+            "CHAN-C",
+            "b4re-token",
+            "0ther",
+            "pw0rd",
+            "fr4g",
+        ] {
+            assert!(!text.contains(hidden), "{hidden} is in {text}");
+        }
+        // The fields say what they said before.
+        for field in ["RtspUrl", "scheme: Rtsp", "port: 554", "ForceTcp", "V1_0"] {
+            assert!(text.contains(field), "{field} is not in {text}");
+        }
+        // The query itself is untouched.
+        assert_eq!(
+            u.resource_query(),
+            Some("token=T0KEN-A&authToken=T0KEN-B&channel=CHAN-C&b4re-token&n%61me=0ther")
+        );
+    }
+
+    /// The text form of an RTSP URL for a `repr`, a `toString` or a log
+    /// line: the password and every value of a key that is not the
+    /// client's own are replaced, a part without `=` too.
+    #[test]
+    fn an_rtsp_url_is_shown_with_the_names_of_its_keys_only() {
+        for (url, shown) in [
+            ("rtsp://cam/live", "rtsp://cam/live"),
+            (
+                "rtsp://admin:pw0rd@cam:8554/live?token=T0KEN-A&authToken=T0KEN-B&channel=1",
+                "rtsp://admin:<redacted>@cam:8554/live?token=<redacted>&authToken=<redacted>&channel=<redacted>",
+            ),
+            // The client's own keys are no secret and say how it connects.
+            (
+                "rtsps://cam/live?transport=tcp&x=1&rtsp_version=2.0&tcp_keepalive=5&recv_timeout=9",
+                "rtsps://cam/live?transport=tcp&x=<redacted>&rtsp_version=2.0&tcp_keepalive=5&recv_timeout=9",
+            ),
+            // A client key is known by its plain spelling only.
+            (
+                "rtsp://cam/live?tran%73port=tcp",
+                "rtsp://cam/live?tran%73port=<redacted>",
+            ),
+            // A part without `=` may be a bare token; an empty part is none.
+            ("rtsp://cam/live?b4re&&k=", "rtsp://cam/live?<redacted>&&k="),
+            ("rtsp://cam/live?", "rtsp://cam/live?"),
+            // A fragment behind the query goes with the part it ends.
+            ("rtsp://cam/live?a=1#frag", "rtsp://cam/live?a=<redacted>"),
+            ("rtsp://cam/live#frag", "rtsp://cam/live#frag"),
+            // A control joined behind the query is part of its last value.
+            (
+                "rtsp://cam/live?channel=1&subtype=0/trackID=0",
+                "rtsp://cam/live?channel=<redacted>&subtype=<redacted>",
+            ),
+            // A password with a raw `?` is masked whole, as `redact_url` does.
+            (
+                "rtsp://admin:12345?t4il@cam/live?k=v",
+                "rtsp://admin:<redacted>@cam/live?k=<redacted>",
+            ),
+            ("not a url ?a=b", "not a url ?a=b"),
+        ] {
+            assert_eq!(rtsp_url_for_display(url), shown, "{url}");
+        }
     }
 
     /// The parse logs the names of the keys it passes to the server, so a

@@ -14,7 +14,7 @@
 /// What a client keeps of its last DESCRIBE answer and of the SETUPs sent
 /// since. Before a DESCRIBE nothing is known, and every request goes to the
 /// request URL.
-#[derive(Debug, Default)]
+#[derive(Default)]
 pub(crate) struct Controls {
     /// The base of the description's controls.
     base: Option<String>,
@@ -22,6 +22,23 @@ pub(crate) struct Controls {
     aggregate: Option<String>,
     /// The URI of each SETUP sent in this session, in order.
     setup_uris: Vec<String>,
+}
+
+// Hand-written: these URIs carry the server's query (the request URL's,
+// which a `Content-Base` repeats), and a server may write a password into
+// its base. A `{:?}` of the client shows key names and no value.
+impl std::fmt::Debug for Controls {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        let shown = |uri: &String| crate::url::rtsp_url_for_display(uri);
+        f.debug_struct("Controls")
+            .field("base", &self.base.as_ref().map(shown))
+            .field("aggregate", &self.aggregate.as_ref().map(shown))
+            .field(
+                "setup_uris",
+                &self.setup_uris.iter().map(shown).collect::<Vec<_>>(),
+            )
+            .finish()
+    }
 }
 
 impl Controls {
@@ -272,6 +289,34 @@ mod tests {
         assert_eq!(
             aggregate_uri(Some("agg"), base, None, URL),
             "rtsp://cam/location/agg"
+        );
+    }
+
+    /// The URIs a client keeps carry the server's query (the request URL's,
+    /// and the one a `Content-Base` repeats): a `{:?}` of them shows the
+    /// names of its keys and no value, and no password a server wrote
+    /// into its base.
+    #[test]
+    fn debug_of_the_control_uris_shows_no_value_of_a_query() {
+        let url = "rtsp://cam:554/live?token=T0KEN-A&channel=CHAN-C";
+        let mut controls = Controls::default();
+        controls.described(
+            Some("rtsp://u:pw0rd@cam:554/live?token=T0KEN-A&channel=CHAN-C/"),
+            None,
+            Some("rtsp://cam:554/agg?authToken=T0KEN-B"),
+            url,
+        );
+        controls.setup_uri(Some("trackID=0"), url);
+        let text = format!("{controls:?}");
+        for shown in ["token=", "channel=", "authToken=", "rtsp://cam:554/agg"] {
+            assert!(text.contains(shown), "{shown} is not in {text}");
+        }
+        for hidden in ["T0KEN-A", "T0KEN-B", "CHAN-C", "pw0rd"] {
+            assert!(!text.contains(hidden), "{hidden} is in {text}");
+        }
+        assert_eq!(
+            controls.aggregate(url.to_string()),
+            "rtsp://cam:554/agg?authToken=T0KEN-B"
         );
     }
 
