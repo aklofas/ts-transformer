@@ -1380,7 +1380,9 @@ with RtspClient.connect(cfg) as session:
   come from, unspecified, multicast or broadcast, raises `ValueError`); the property returns
   `"setup-reply"`, `"any"` or an `ipaddress.IPv4Address` / `IPv6Address`.
   What the pin drops is counted in the receiver's
-  `rtp_stats().source_rejected`. A `source=` host name the client cannot
+  `rtp_stats().source_rejected`; pinned, a session's receivers take nothing
+  before the client's first PLAY (counted in `ssrc_rejected`). A `source=`
+  host name the client cannot
   resolve fails the connect with `RtspError(PROTOCOL)`, and the error text
   names `"any"`, one address or TCP as the way out. `udp_port_range=(lo,
   hi)` binds the session's media ports in that range (an even RTP port and
@@ -1897,7 +1899,7 @@ with RtspClient.connect_h264(cfg) as session:
 | `H264DepayConfig` | `payload_type=96`, `parameter_set_injection=ParameterSetInjection.BEFORE_IDR`, `initial_parameter_sets=[]`, `max_au_bytes=8388608`. All kwargs. |
 | `ParameterSetInjection` | `.NONE` — pass through as received; `.BEFORE_IDR` (default) — give each IDR access unit every cached SPS/PPS it does not carry, one per id, after a leading access unit delimiter and after its own sets of an earlier kind. |
 | `H264DepayStats` | `aus_emitted`, `aus_dropped`, `seq_gaps`, `parameter_set_updates`, `ssrc_changes`, … (9 counters). |
-| `RtpStats` | `malformed_packets`, `source_rejected`, `ssrc_rejected` (0 on an RTSP session over UDP whose `media_source` is `"any"`, and on an H.264 receiver, except one of an RTSP session over UDP whose SETUP reply named an `ssrc=`, which takes that SSRC alone). |
+| `RtpStats` | `malformed_packets`, `source_rejected`, `ssrc_rejected` (0 on an RTSP session over UDP whose `media_source` is `"any"`, and on an H.264 receiver, except one of a pinned RTSP session over UDP, which counts what comes before the client's first PLAY and, when the SETUP reply named an `ssrc=`, every packet of another SSRC). |
 
 **Integration notes:**
 

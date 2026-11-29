@@ -375,8 +375,9 @@ returns what is sent (`Debug` shows its keys' names and no value); a raw
 `@` behind the `?` is refused (write `%40`), and a fragment in the path or
 the query is never sent. A session over UDP takes its media only from the
 server's own address and from the address its SETUP reply names in
-`source=` (both receivers it hands out are pinned), and its MPEG-TS
-receiver takes one SSRC at a time from those addresses: when the SETUP
+`source=` (both receivers it hands out are pinned, and take nothing
+before the client's first PLAY), and its MPEG-TS receiver takes one SSRC
+at a time from those addresses: when the SETUP
 reply names an `ssrc=`, that SSRC alone (the H.264 receiver too); without
 one, a PLAY lets a new source take over only within 256 sequence numbers
 of the `seq=` its reply's `RTP-Info` names. What the pin drops is counted

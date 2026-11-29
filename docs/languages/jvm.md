@@ -2641,7 +2641,9 @@ try (RtspSession session = RtspClient.connect(cfg);
   `IllegalArgumentException` for one no datagram can come from: an
   unspecified, multicast or broadcast address); `mediaSource()` reads it
   back. What the pin drops is counted in the
-  receiver's `rtpStats().sourceRejected()`. A `source=` host name the
+  receiver's `rtpStats().sourceRejected()`; pinned, a session's receivers
+  take nothing before the client's first PLAY (counted in
+  `ssrcRejected()`). A `source=` host name the
   client cannot resolve fails the connect with `RtspException(PROTOCOL)`,
   and the message names `any`, one address or TCP as the way out.
   `udpPortRange(lo, hi)` binds the session's media ports in that range (an
@@ -3205,7 +3207,7 @@ try (RtspSession session = RtspClient.connectH264(cfg)) {
 | `H264DepayConfig` | Immutable; build with `H264DepayConfig.builder()`. Defaults: `payloadType=96`, `parameterSetInjection=BEFORE_IDR`, `initialParameterSets=[]`, `maxAuBytes=8388608`. |
 | `ParameterSetInjection` | `NONE` — pass through as received; `BEFORE_IDR` (default) — give each IDR access unit every cached SPS/PPS it does not carry, one per id, after a leading access unit delimiter and after its own sets of an earlier kind. |
 | `H264DepayStats` | `ausEmitted()`, `ausDropped()`, `seqGaps()`, `parameterSetUpdates()`, … (9 counters). |
-| `RtpStats` | `malformedPackets()`, `sourceRejected()`, `ssrcRejected()` (0 on an RTSP session over UDP whose `mediaSource` is `MediaSource.any()`, and on an H.264 receiver, except one of an RTSP session over UDP whose SETUP reply named an `ssrc=`, which takes that SSRC alone). |
+| `RtpStats` | `malformedPackets()`, `sourceRejected()`, `ssrcRejected()` (0 on an RTSP session over UDP whose `mediaSource` is `MediaSource.any()`, and on an H.264 receiver, except one of a pinned RTSP session over UDP, which counts what comes before the client's first PLAY and, when the SETUP reply named an `ssrc=`, every packet of another SSRC). |
 
 ### JVM divergence from Python
 
