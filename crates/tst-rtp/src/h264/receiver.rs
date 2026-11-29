@@ -74,7 +74,7 @@
 //! once, then `Err(TransportError::Closed)`; it records `TransportFailed` as
 //! the end reason (on an RTSP UDP session, in the client's slot).
 
-use std::net::{IpAddr, SocketAddr, UdpSocket};
+use std::net::{SocketAddr, UdpSocket};
 use std::sync::Arc;
 use std::time::{Duration, Instant};
 
@@ -85,10 +85,10 @@ use tst_core::transport::{BrokenCause, SocketStats, TransportError};
 use crate::cancel::RtpCancelHandle;
 use crate::h264::depacketizer::{H264Au, H264Depacketizer, H264DepayConfig, H264DepayStats};
 use crate::packet::RtpHeader;
-use crate::transport::record_end;
 use crate::transport::{
     MEDIA_QUEUE_CLOSED, RECV_SCRATCH_LEN, RtpConnectError, RtpStats, Source, udp_err_to_connect,
 };
+use crate::transport::{SourcePins, record_end};
 use crate::url::RtpUrl;
 use tst_core::transport::{EndReason, EndReasonHandle};
 
@@ -165,9 +165,9 @@ pub struct H264Receiver {
     bytes_received: u64,
     packets_received: u64,
     malformed_packets: u64,
-    /// `?source=` pin (canonical form); `None` keeps the receive loop on
-    /// plain `recv`. Set only by [`Self::listen_with`].
-    source_pin: Option<IpAddr>,
+    /// The addresses datagrams are taken from (`?source=`, or an RTSP
+    /// session's); `None` keeps the receive loop on plain `recv`.
+    source_pin: Option<SourcePins>,
     /// Datagrams dropped because their peer IP did not match `source_pin`.
     source_rejected: u64,
     local_addr: Option<SocketAddr>,
@@ -252,7 +252,7 @@ impl H264Receiver {
         set_socket_buffers(&sock, url.rcvbuf, None).map_err(RtpConnectError::Io)?;
         let mut receiver = Self::from_udp_socket_with(sock, config)?;
         receiver.set_recv_timeout(url.recv_timeout);
-        receiver.source_pin = url.source.map(|ip| ip.to_canonical());
+        receiver.source_pin = url.source.map(SourcePins::one);
         Ok(receiver)
     }
 
@@ -388,11 +388,11 @@ impl H264Receiver {
         self.end_reason = slot;
     }
 
-    /// Take datagrams only from `pin` (canonical, as a `?source=` pin is),
-    /// or from any sender with `None`. Used by
+    /// Take datagrams only from `pins`, or from any sender with `None`.
+    /// Used by
     /// [`crate::rtsp::client::session::RtspSession::into_h264_receiver`].
-    pub(crate) fn set_source_pin(&mut self, pin: Option<IpAddr>) {
-        self.source_pin = pin.map(|ip| ip.to_canonical());
+    pub(crate) fn set_source_pin(&mut self, pins: Option<SourcePins>) {
+        self.source_pin = pins;
     }
 
     /// [`Self::recv_au`] with a deadline. Returns
@@ -454,7 +454,8 @@ impl H264Receiver {
                 &mut self.scratch,
                 &self.cancel,
                 deadline,
-                self.source_pin.map(|ip| (ip, &mut self.source_rejected)),
+                self.source_pin
+                    .map(|pins| (pins, &mut self.source_rejected)),
             );
             let n = match raw_result {
                 Ok(n) => n,

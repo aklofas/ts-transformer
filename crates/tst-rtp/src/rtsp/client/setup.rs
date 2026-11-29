@@ -26,7 +26,7 @@ use crate::rtsp::transport_negotiation::{
 };
 use crate::sdp::pick::{pick_h264, pick_mp2t};
 use crate::sdp::{Sdp, SdpMedia};
-use crate::transport::TakenSsrc;
+use crate::transport::{SourcePins, TakenSsrc};
 use crate::url::RtspTransportPref;
 
 /// Longest a SETUP waits after its reply for a host name `source=` to
@@ -284,15 +284,18 @@ impl RtspClient {
             // the server's own stream, which need not be that sender's.
             RtspMediaSource::Ip(ip) => {
                 return Ok(Some(UdpSourcePin {
-                    ip: ip.to_canonical(),
+                    pins: SourcePins::one(ip),
                     ssrc: None,
                 }));
             }
             RtspMediaSource::SetupReply => parse_setup_reply(reply_transport).ok(),
         };
         let (source, ssrc) = reply.map_or((None, None), |t| (t.source, t.ssrc));
-        let pin = match source {
-            None => peer,
+        // The address the reply names AND the control connection's peer:
+        // both are the server's as far as this side can know (a server
+        // behind a translated address names its own private one).
+        let named = match source {
+            None => None,
             // A datagram of the other family cannot reach the session's
             // sockets (they are bound in the control connection's).
             Some(ReplySource::Ip(ip)) if ip.is_ipv4() != peer.is_ipv4() => {
@@ -301,9 +304,9 @@ impl RtspClient {
                     %ip,
                     "SETUP reply source= is of the other address family; taking media from the server's address"
                 );
-                peer
+                None
             }
-            Some(ReplySource::Ip(ip)) => ip,
+            Some(ReplySource::Ip(ip)) => Some(ip),
             Some(ReplySource::Host(host)) => {
                 let bound = Instant::now() + SOURCE_RESOLVE_BOUND;
                 let until = request_deadline.map_or(bound, |d| d.min(bound));
@@ -319,10 +322,11 @@ impl RtspClient {
                         "SETUP reply source= host gave no address to take media from"
                     );
                 }
-                resolved?
+                Some(resolved?)
             }
         };
-        Ok(Some(UdpSourcePin { ip: pin, ssrc }))
+        let pins = named.map_or(SourcePins::one(peer), |ip| SourcePins::two(peer, ip));
+        Ok(Some(UdpSourcePin { pins, ssrc }))
     }
 
     /// A SETUP whose reply the client's thread took fails after all: the
@@ -585,6 +589,7 @@ mod tests {
 
     use super::resolve_source;
     use crate::error::RtspError;
+    use crate::transport::SourcePins;
 
     const V4_PEER: IpAddr = IpAddr::V4(Ipv4Addr::LOCALHOST);
 
@@ -692,7 +697,7 @@ mod tests {
         let sock = UdpSocket::bind("127.0.0.1:0").unwrap();
         let port = sock.local_addr().unwrap().port();
         let mut transport = crate::transport::RtpRecvTransport::from_udp_socket(sock).unwrap();
-        transport.set_source_pin(Some("::ffff:127.0.0.1".parse().unwrap()));
+        transport.set_source_pin(Some(SourcePins::one("::ffff:127.0.0.1".parse().unwrap())));
         transport.set_recv_timeout(Some(scaled(Duration::from_secs(5))));
         let mut packet = [0u8; RTP_HEADER_LEN].to_vec();
         RtpHeader::new(1, 90_000, 0x0A0B_0C0D).encode_into(&mut packet);
@@ -721,7 +726,7 @@ mod tests {
         let sock = UdpSocket::bind("127.0.0.1:0").unwrap();
         let port = sock.local_addr().unwrap().port();
         let mut transport = crate::transport::RtpRecvTransport::from_udp_socket(sock).unwrap();
-        transport.set_source_pin(Some("127.0.0.1".parse().unwrap()));
+        transport.set_source_pin(Some(SourcePins::one("127.0.0.1".parse().unwrap())));
         transport.latch_one_ssrc(named);
         let generation = std::sync::Arc::new(std::sync::atomic::AtomicU64::new(0));
         transport.set_play_generation(generation.clone());

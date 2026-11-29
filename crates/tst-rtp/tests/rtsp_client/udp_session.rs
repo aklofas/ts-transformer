@@ -28,6 +28,7 @@ const MP2T_SDP: &[u8] =
 
 const SERVER: &str = "127.0.0.1";
 const OTHER_HOST: &str = "127.0.0.2";
+const THIRD_HOST: &str = "127.0.0.3";
 
 /// What the scripted peer tells the test.
 struct Peer {
@@ -219,13 +220,31 @@ fn a_udp_session_drops_rtp_from_another_ip() {
     assert_eq!(rejected, 1);
 }
 
+/// The media comes from the address the reply names in `source=` and from
+/// the server's own address (both are the server's as far as the client
+/// can know); a third address is dropped and counted.
 #[cfg(target_os = "linux")]
 #[test]
-fn the_reply_source_is_pinned() {
+fn media_comes_from_the_reply_source_and_from_the_server() {
     let (_client, session, rtp_port) = udp_session(SERVER, &format!(";source={OTHER_HOST}"), None);
-    let (markers, rejected) = deliver(session, rtp_port, SERVER, OTHER_HOST, 1);
-    assert_eq!(markers, b"B");
-    assert_eq!(rejected, 1);
+    let mut transport = session.into_recv_transport();
+    send_from(THIRD_HOST, rtp_port, &ts_packet(1, 0x5150, b'X'));
+    send_from(OTHER_HOST, rtp_port, &ts_packet(2, 0x5150, b'A'));
+    send_from(SERVER, rtp_port, &ts_packet(3, 0x5150, b'B'));
+    assert_eq!(next_marker(&mut transport), Some(b'A'));
+    assert_eq!(next_marker(&mut transport), Some(b'B'));
+    assert_eq!(transport.rtp_stats().source_rejected, 1);
+}
+
+/// A server behind a translated address (NAT, a container's port mapping)
+/// names its own private address in `source=`, one no datagram comes from:
+/// its media, from the address the client connected to, still plays.
+#[test]
+fn a_server_naming_an_address_it_does_not_send_from_still_plays() {
+    let (_client, session, rtp_port) = udp_session(SERVER, ";source=172.17.0.2", None);
+    let (markers, rejected) = deliver(session, rtp_port, SERVER, SERVER, 2);
+    assert_eq!(markers, b"AB");
+    assert_eq!(rejected, 0);
 }
 
 /// A `source=` that can name no sender of this session (unspecified,
@@ -243,8 +262,9 @@ fn an_unusable_source_pins_the_control_peer() {
 }
 
 /// A host name is resolved at SETUP, and its first address in the control
-/// connection's family is pinned. The control connection is on the other
-/// host, so a name that went unresolved would pin that host instead.
+/// connection's family is taken from, beside the server's. The control
+/// connection is on the other host, so a name that went unresolved would
+/// leave only that host.
 #[cfg(target_os = "linux")]
 #[test]
 fn a_hostname_source_is_resolved_once() {
@@ -260,7 +280,7 @@ fn a_hostname_source_is_resolved_once() {
         return;
     }
     let (_client, session, rtp_port) = udp_session(OTHER_HOST, ";source=localhost", None);
-    let (markers, rejected) = deliver(session, rtp_port, OTHER_HOST, SERVER, 1);
+    let (markers, rejected) = deliver(session, rtp_port, THIRD_HOST, SERVER, 1);
     assert_eq!(markers, b"B");
     assert_eq!(rejected, 1);
 }

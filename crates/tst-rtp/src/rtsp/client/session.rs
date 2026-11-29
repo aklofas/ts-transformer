@@ -9,7 +9,7 @@
 //!   the client's thread feeds from SETUP on, and the RTCP statistics
 //!   cell that thread counts the interleaved RTCP channel into.
 
-use std::net::{IpAddr, UdpSocket};
+use std::net::UdpSocket;
 use std::sync::atomic::AtomicU64;
 use std::sync::{Arc, Mutex, mpsc};
 use std::time::Duration;
@@ -20,7 +20,7 @@ use crate::h264::depacketizer::H264DepayConfig;
 use crate::h264::receiver::H264Receiver;
 use crate::rtcp::stats::RtcpStats;
 use crate::rtsp::transport_negotiation::RtspTransportKind;
-use crate::transport::{RtpRecvTransport, TakenSsrc};
+use crate::transport::{RtpRecvTransport, SourcePins, TakenSsrc};
 use tst_core::transport::EndReasonHandle;
 
 /// State held between SETUP and PLAY / TEARDOWN.
@@ -67,12 +67,12 @@ pub struct RtspSession {
     pub(crate) source_pin: Option<UdpSourcePin>,
 }
 
-/// Where a UDP session takes its media from: one address and, from it,
-/// one SSRC at a time; `ssrc` is the one its SETUP reply named, then the
-/// only one taken.
+/// Where a UDP session takes its media from: its server's addresses and,
+/// from them, one SSRC at a time; `ssrc` is the one its SETUP reply named,
+/// then the only one taken.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub(crate) struct UdpSourcePin {
-    pub(crate) ip: IpAddr,
+    pub(crate) pins: SourcePins,
     pub(crate) ssrc: Option<u32>,
 }
 
@@ -157,7 +157,7 @@ impl RtspSession {
                 let (rtp, _rtcp) = self.udp_sockets.expect("UDP session has sockets");
                 let mut transport =
                     RtpRecvTransport::from_udp_socket(rtp).expect("from_udp_socket");
-                transport.set_source_pin(self.source_pin.map(|pin| pin.ip));
+                transport.set_source_pin(self.source_pin.map(|pin| pin.pins));
                 if let Some(pin) = self.source_pin {
                     transport.latch_one_ssrc(pin.ssrc);
                 }
@@ -216,7 +216,7 @@ impl RtspSession {
                 let (rtp, _rtcp) = self.udp_sockets.expect("UDP session has sockets");
                 let mut receiver =
                     H264Receiver::from_udp_socket_with(rtp, config).expect("from_udp_socket_with");
-                receiver.set_source_pin(self.source_pin.map(|pin| pin.ip));
+                receiver.set_source_pin(self.source_pin.map(|pin| pin.pins));
                 receiver
             }
             RtspTransportKind::TcpInterleaved => {

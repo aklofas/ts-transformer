@@ -64,6 +64,38 @@ pub(crate) enum Source {
 /// Where [`Source::recv_raw`] counts a datagram the `?source=` pin
 /// dropped: a counter its caller owns, or the shared atomic an
 /// [`RtpStatsHandle`] reads while the receive call is still running.
+/// The addresses a pinned receiver takes datagrams from, canonical (an
+/// IPv4-mapped IPv6 address compares as its IPv4 form): one, a `?source=`
+/// pin's; or two, an RTSP session's server address and the address its
+/// SETUP reply names.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub(crate) struct SourcePins {
+    first: IpAddr,
+    second: Option<IpAddr>,
+}
+
+impl SourcePins {
+    pub(crate) fn one(ip: IpAddr) -> Self {
+        Self {
+            first: ip.to_canonical(),
+            second: None,
+        }
+    }
+
+    pub(crate) fn two(a: IpAddr, b: IpAddr) -> Self {
+        let (a, b) = (a.to_canonical(), b.to_canonical());
+        Self {
+            first: a,
+            second: (a != b).then_some(b),
+        }
+    }
+
+    /// Whether a datagram from the canonical address `ip` is taken.
+    fn admits(&self, ip: IpAddr) -> bool {
+        ip == self.first || self.second == Some(ip)
+    }
+}
+
 pub(crate) trait RejectCounter {
     fn tick(&mut self);
 }
@@ -131,11 +163,11 @@ impl Source {
     ///
     /// # Side effects
     ///
-    /// `source_pin` is `Some((ip, rejected))` when the receiver was built
-    /// with `?source=`: the UDP arm then reads with `recv_from`, drops any
-    /// datagram whose canonical peer IP differs from `ip` (the port is not
-    /// compared), ticks `rejected`, and keeps looping with the same cancel
-    /// and deadline checks. `None` keeps the UDP arm on plain `recv`. The
+    /// `source_pin` is `Some((pins, rejected))` when the receiver is pinned
+    /// (`?source=`, or an RTSP session over UDP): the UDP arm then reads
+    /// with `recv_from`, drops any datagram whose canonical peer IP is not
+    /// one of `pins` (the port is not compared), ticks `rejected`, and
+    /// keeps looping with the same cancel and deadline checks. `None` keeps the UDP arm on plain `recv`. The
     /// mpsc arm ignores it (interleaved frames have no per-datagram peer).
     ///
     /// Apart from `rejected`, `recv_raw` takes `&self` and performs no
@@ -147,7 +179,7 @@ impl Source {
         scratch: &mut [u8],
         cancel: &RtpCancelHandle,
         deadline: Option<Instant>,
-        mut source_pin: Option<(IpAddr, impl RejectCounter)>,
+        mut source_pin: Option<(SourcePins, impl RejectCounter)>,
     ) -> Result<usize, TransportError> {
         match self {
             Source::Udp(socket) => loop {
@@ -165,7 +197,7 @@ impl Source {
                 let received = match source_pin.as_mut() {
                     None => socket.recv(scratch),
                     Some((pin, rejected)) => match socket.recv_from(scratch) {
-                        Ok((_, peer)) if peer.ip().to_canonical() != *pin => {
+                        Ok((_, peer)) if !pin.admits(peer.ip().to_canonical()) => {
                             rejected.tick();
                             continue;
                         }
@@ -310,9 +342,9 @@ pub struct RtpRecvTransport {
     packets_received: u64,
     /// The [`RtpStats`] counters, shared with every [`RtpStatsHandle`].
     counters: Arc<RtpCounters>,
-    /// `?source=` pin, canonicalised (an IPv4-mapped IPv6 address compares
-    /// as its IPv4 form). `None` keeps the receive loop on plain `recv`.
-    source_pin: Option<IpAddr>,
+    /// The addresses datagrams are taken from (`?source=`, or an RTSP
+    /// session's). `None` keeps the receive loop on plain `recv`.
+    source_pin: Option<SourcePins>,
     /// The address the UDP socket was bound to, read once at bind time.
     /// `None` for the interleaved source, which has no socket.
     local_addr: Option<SocketAddr>,
@@ -617,7 +649,7 @@ impl RtpRecvTransport {
             bytes_received: 0,
             packets_received: 0,
             counters: Arc::default(),
-            source_pin: url.source.map(|ip| ip.to_canonical()),
+            source_pin: url.source.map(SourcePins::one),
             local_addr,
             scratch: vec![0u8; RECV_SCRATCH_LEN],
             rtcp_stats: Arc::new(Mutex::new(RtcpStats::default())),
@@ -818,11 +850,11 @@ impl RtpRecvTransport {
         self.end_reason = slot;
     }
 
-    /// Take datagrams only from `pin` (canonical, as a `?source=` pin is),
-    /// or from any sender with `None`. Used by
+    /// Take datagrams only from `pins`, or from any sender with `None`.
+    /// Used by
     /// [`crate::rtsp::client::session::RtspSession::into_recv_transport`].
-    pub(crate) fn set_source_pin(&mut self, pin: Option<IpAddr>) {
-        self.source_pin = pin.map(|ip| ip.to_canonical());
+    pub(crate) fn set_source_pin(&mut self, pins: Option<SourcePins>) {
+        self.source_pin = pins;
     }
 
     /// Take one SSRC at a time, as [`Self::listen`] does, with the PLAY
@@ -976,7 +1008,7 @@ impl RtpRecvTransport {
                     &self.cancel,
                     deadline,
                     self.source_pin
-                        .map(|ip| (ip, &self.counters.source_rejected)),
+                        .map(|pins| (pins, &self.counters.source_rejected)),
                 );
             let n = match raw_result {
                 Ok(n) => n,
@@ -1349,7 +1381,7 @@ mod mpsc_source_tests {
         let cancel = RtpCancelHandle::new();
         cancel_then(&cancel, move || drop(tx));
         let mut scratch = vec![0u8; RECV_SCRATCH_LEN];
-        let r = source.recv_raw(&mut scratch, &cancel, None, None::<(IpAddr, &mut u64)>);
+        let r = source.recv_raw(&mut scratch, &cancel, None, None::<(SourcePins, &mut u64)>);
         assert!(matches!(r, Err(TransportError::ExplicitClose)), "got {r:?}");
     }
 
@@ -1362,7 +1394,7 @@ mod mpsc_source_tests {
             let _ = tx.send(Bytes::from(vec![0u8; 64]));
         });
         let mut scratch = vec![0u8; 16];
-        let r = source.recv_raw(&mut scratch, &cancel, None, None::<(IpAddr, &mut u64)>);
+        let r = source.recv_raw(&mut scratch, &cancel, None, None::<(SourcePins, &mut u64)>);
         assert!(matches!(r, Err(TransportError::ExplicitClose)), "got {r:?}");
     }
 
@@ -1491,7 +1523,8 @@ mod mpsc_source_tests {
 
         let (tx, rx) = mpsc::channel::<Bytes>();
         drop(tx);
-        let r = Source::Mpsc(rx).recv_raw(&mut scratch, &cancel, None, None::<(IpAddr, &mut u64)>);
+        let r =
+            Source::Mpsc(rx).recv_raw(&mut scratch, &cancel, None, None::<(SourcePins, &mut u64)>);
         assert!(
             matches!(&r, Err(TransportError::Broken { msg, errno_code: None, .. })
                 if msg == MEDIA_QUEUE_CLOSED),
@@ -1500,7 +1533,8 @@ mod mpsc_source_tests {
 
         let (tx, rx) = mpsc::channel::<Bytes>();
         tx.send(Bytes::from(vec![0u8; 64])).unwrap();
-        let r = Source::Mpsc(rx).recv_raw(&mut scratch, &cancel, None, None::<(IpAddr, &mut u64)>);
+        let r =
+            Source::Mpsc(rx).recv_raw(&mut scratch, &cancel, None, None::<(SourcePins, &mut u64)>);
         assert!(
             matches!(&r, Err(TransportError::Broken { msg, errno_code: None, .. })
                 if msg.contains("exceeds scratch buffer")),
