@@ -70,12 +70,15 @@ pub struct RtspSession {
 /// Where a UDP session takes its media from: its server's addresses and,
 /// from them, one SSRC at a time; `ssrc` is the one its SETUP reply named,
 /// then the only one taken. `play_seq` is what each PLAY's reply names for
-/// the session's stream (the client publishes it).
+/// the session's stream (the client publishes it); `start_play` is the
+/// client's PLAY count at the session's SETUP: until the count moves, the
+/// client has not played the session and nothing is taken.
 #[derive(Debug, Clone)]
 pub(crate) struct UdpSourcePin {
     pub(crate) pins: SourcePins,
     pub(crate) ssrc: Option<u32>,
     pub(crate) play_seq: Arc<PlaySeq>,
+    pub(crate) start_play: u64,
 }
 
 impl RtspSession {
@@ -161,7 +164,7 @@ impl RtspSession {
                     RtpRecvTransport::from_udp_socket(rtp).expect("from_udp_socket");
                 transport.set_source_pin(self.source_pin.as_ref().map(|pin| pin.pins));
                 if let Some(pin) = self.source_pin.take() {
-                    transport.latch_one_ssrc(pin.ssrc, pin.play_seq);
+                    transport.latch_one_ssrc(pin.ssrc, pin.play_seq, pin.start_play);
                 }
                 transport
             }
@@ -220,6 +223,9 @@ impl RtspSession {
                     H264Receiver::from_udp_socket_with(rtp, config).expect("from_udp_socket_with");
                 receiver.set_source_pin(self.source_pin.as_ref().map(|pin| pin.pins));
                 receiver.take_only_ssrc(self.source_pin.as_ref().and_then(|pin| pin.ssrc));
+                if let Some(pin) = &self.source_pin {
+                    receiver.take_media_after_play(self.play_generation.clone(), pin.start_play);
+                }
                 receiver
             }
             RtspTransportKind::TcpInterleaved => {

@@ -477,6 +477,10 @@ const PLAY_REPLY_WAIT: Duration = Duration::from_millis(250);
 /// How often that wait looks at the receive call's cancel and deadline.
 const PLAY_REPLY_WAIT_SLICE: Duration = Duration::from_millis(20);
 
+/// How many SSRCs seen before a UDP session's first PLAY the latch keeps
+/// out of the PLAY switches.
+const EARLY_SSRCS: usize = 4;
+
 /// The one SSRC an MPEG-TS receiver takes, and when it was last seen.
 #[derive(Debug, Default)]
 struct SsrcLatch {
@@ -509,6 +513,14 @@ struct SsrcLatch {
     play_seq: Option<Arc<PlaySeq>>,
     /// The current PLAY count's reply has been waited for once.
     reply_waited: bool,
+    /// An RTSP session over UDP whose client has not sent its first PLAY
+    /// (the PLAY count is still the one at the session's SETUP): every
+    /// packet is dropped (RFC 2326: a server sends media after PLAY).
+    before_play: bool,
+    /// The first `EARLY_SSRCS` SSRCs dropped while `before_play`: streams
+    /// already aimed at the port before the session was played (an earlier
+    /// session the server still sends to), which take no PLAY's switch.
+    early: [Option<u32>; EARLY_SSRCS],
 }
 
 impl SsrcLatch {
@@ -541,6 +553,7 @@ impl SsrcLatch {
         if generation != self.play_generation {
             self.play_generation = generation;
             self.reply_waited = false;
+            self.before_play = false;
             if self.ssrc.is_some() || self.play_seq.is_some() {
                 self.switch_armed_at = Some(now);
             }
@@ -577,6 +590,14 @@ impl SsrcLatch {
     /// held one has been quiet for `SSRC_RELATCH_IDLE` (or none is held)
     /// and no switch is armed. `stop` ends a wait for the PLAY's reply.
     fn admit_packet(&mut self, ssrc: u32, seq: u16, now: Instant, stop: impl Fn() -> bool) -> bool {
+        if self.before_play {
+            if !self.early.contains(&Some(ssrc))
+                && let Some(free) = self.early.iter_mut().find(|e| e.is_none())
+            {
+                *free = Some(ssrc);
+            }
+            return false;
+        }
         if self.ssrc == Some(ssrc) {
             self.last_seen = Some(now);
             return true;
@@ -592,6 +613,10 @@ impl SsrcLatch {
             .is_none_or(|seen| now.saturating_duration_since(seen) >= SSRC_RELATCH_IDLE);
         let take = if !armed {
             quiet
+        } else if self.early.contains(&Some(ssrc)) {
+            // A stream that was sending before the session was played: not
+            // the one the PLAY started.
+            false
         } else if let Some(play_seq) = &self.play_seq {
             let wait = if self.reply_waited {
                 Duration::ZERO
@@ -665,16 +690,20 @@ tst_core::binding_record! {
         /// when its sequence number is the `seq=` the PLAY reply's
         /// `RTP-Info` names for the stream or up to 255 past it; after a
         /// reply without `seq=` a new source waits for the old one's quiet
-        /// second.
+        /// second. Pinned, it takes nothing before the client's first PLAY
+        /// (RFC 2326: a server sends media after PLAY): every packet that
+        /// comes earlier is dropped and counted here, and a stream seen then
+        /// (an earlier session still aimed at the port pair) is not taken
+        /// in the second after a PLAY.
         /// Dropped packets are counted in the received counters of the
         /// socket stats. Always 0 for an RTSP client's session over UDP
         /// whose media source is "any", whose port any host can send to, and
         /// for the transport an RTSP server's publish mount hands out, which
         /// takes every publisher's packets. The H.264 receiver takes every
         /// SSRC (its depacketizer treats a new SSRC as a restart) and counts
-        /// here only on an RTSP session over UDP whose SETUP reply named an
-        /// `ssrc=`: it then takes that SSRC alone and counts every other
-        /// packet.
+        /// here only on an RTSP session over UDP pinned to its media source:
+        /// the packets that come before the client's first PLAY, and, when
+        /// its SETUP reply named an `ssrc=`, every packet of another SSRC.
         pub ssrc_rejected: u64,
     }
 }
@@ -987,11 +1016,18 @@ impl RtpRecvTransport {
     /// Used by
     /// [`crate::rtsp::client::session::RtspSession::into_recv_transport`]
     /// for a pinned UDP session (the default media source, or `Ip`).
-    pub(crate) fn latch_one_ssrc(&mut self, named: Option<u32>, play_seq: Arc<PlaySeq>) {
+    pub(crate) fn latch_one_ssrc(
+        &mut self,
+        named: Option<u32>,
+        play_seq: Arc<PlaySeq>,
+        start_play: u64,
+    ) {
         let latch = SsrcLatch {
             ssrc: named,
             named: named.is_some(),
             play_seq: Some(play_seq),
+            play_generation: start_play,
+            before_play: true,
             ..SsrcLatch::default()
         };
         if let Some(ssrc) = named {

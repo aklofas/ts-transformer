@@ -76,6 +76,7 @@
 
 use std::net::{SocketAddr, UdpSocket};
 use std::sync::Arc;
+use std::sync::atomic::{AtomicU64, Ordering};
 use std::time::{Duration, Instant};
 
 use tst_core::cancel::CANCEL_POLL_INTERVAL;
@@ -116,9 +117,11 @@ use tst_core::transport::{EndReason, EndReasonHandle};
 /// 3. Call `source.recv_raw(scratch, cancel, deadline)` (with no source
 ///    left, return `Err(Closed)`):
 ///    - `Ok(n)` — tick counters, decode RTP header (malformed → tick +
-///      continue), check payload type (wrong PT → tick + continue), check
-///      the SSRC an RTSP session's SETUP reply named, if any (another →
-///      tick `ssrc_rejected` + continue), feed depacketizer, go to step 1.
+///      continue), check payload type (wrong PT → tick + continue), drop
+///      everything before an RTSP session's first PLAY (tick
+///      `ssrc_rejected` + continue), check the SSRC an RTSP session's
+///      SETUP reply named, if any (another → tick `ssrc_rejected` +
+///      continue), feed depacketizer, go to step 1.
 ///    - `Err(ExplicitClose)` — a cancel fired mid-recv (also a source end
 ///      or failure with the cancel latched): go to step 1.
 ///    - `Err(Broken)` carrying the `MEDIA_QUEUE_CLOSED` sentinel
@@ -175,7 +178,13 @@ pub struct H264Receiver {
     /// The one SSRC taken (an RTSP session's SETUP reply named it); `None`
     /// takes every SSRC.
     only_ssrc: Option<u32>,
-    /// Packets dropped because they were of another SSRC than `only_ssrc`.
+    /// The owning RTSP client's PLAY count and its value at the session's
+    /// SETUP: while it has not moved (an RTSP session over UDP the client
+    /// has not played), every packet is dropped. `None` once it has, and
+    /// for a receiver of no such session.
+    before_play: Option<(Arc<AtomicU64>, u64)>,
+    /// Packets dropped because they were of another SSRC than `only_ssrc`,
+    /// or came before the session's first PLAY.
     ssrc_rejected: u64,
     local_addr: Option<SocketAddr>,
     eos: bool,
@@ -287,6 +296,7 @@ impl H264Receiver {
             source_pin: None,
             source_rejected: 0,
             only_ssrc: None,
+            before_play: None,
             ssrc_rejected: 0,
             local_addr,
             eos: false,
@@ -319,6 +329,7 @@ impl H264Receiver {
             source_pin: None,
             source_rejected: 0,
             only_ssrc: None,
+            before_play: None,
             ssrc_rejected: 0,
             local_addr: None,
             eos: false,
@@ -412,6 +423,15 @@ impl H264Receiver {
     /// [`crate::rtsp::client::session::RtspSession::into_h264_receiver`].
     pub(crate) fn take_only_ssrc(&mut self, ssrc: Option<u32>) {
         self.only_ssrc = ssrc;
+    }
+
+    /// Take nothing while the owning RTSP client's PLAY count `plays` is
+    /// still `start` (its value at the session's SETUP: the session has not
+    /// been played); those packets are counted in
+    /// [`RtpStats::ssrc_rejected`]. Used by
+    /// [`crate::rtsp::client::session::RtspSession::into_h264_receiver`].
+    pub(crate) fn take_media_after_play(&mut self, plays: Arc<AtomicU64>, start: u64) {
+        self.before_play = Some((plays, start));
     }
 
     /// [`Self::recv_au`] with a deadline. Returns
@@ -557,6 +577,20 @@ impl H264Receiver {
                 continue;
             }
 
+            // ── Nothing before an RTSP session's first PLAY ──────────────
+            match self
+                .before_play
+                .as_ref()
+                .map(|(plays, start)| plays.load(Ordering::Acquire) == *start)
+            {
+                Some(true) => {
+                    self.ssrc_rejected = self.ssrc_rejected.saturating_add(1);
+                    continue;
+                }
+                Some(false) => self.before_play = None,
+                None => {}
+            }
+
             // ── SSRC filter (an RTSP session's named SSRC) ───────────────
             if self
                 .only_ssrc
@@ -580,10 +614,12 @@ impl H264Receiver {
     }
 
     /// RTP-protocol-level statistics (malformed packet counter).
-    /// `ssrc_rejected` counts the packets of another SSRC than the one an
-    /// RTSP session over UDP was given by its SETUP reply's `ssrc=` (that
-    /// SSRC alone is taken); without one it is 0: this receiver takes
-    /// every SSRC, and its depacketizer treats a new SSRC as a restart.
+    /// `ssrc_rejected` counts, on an RTSP session over UDP pinned to its
+    /// media source, the packets that came before the client's first PLAY
+    /// (none is taken then) and those of another SSRC than the one its
+    /// SETUP reply's `ssrc=` named (that SSRC alone is taken); otherwise it
+    /// is 0: this receiver takes every SSRC, and its depacketizer treats a
+    /// new SSRC as a restart.
     pub fn rtp_stats(&self) -> RtpStats {
         RtpStats {
             malformed_packets: self.malformed_packets,

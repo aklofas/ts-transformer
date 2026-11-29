@@ -46,14 +46,19 @@ pub struct RtpStats {
     /// only when its sequence number is the `seq=` the PLAY reply's
     /// `RTP-Info` names for the stream or up to 255 past it; after a reply
     /// without `seq=` a new source waits for the old one's quiet second.
-    /// Dropped packets are counted in the received counters of the socket
-    /// stats. Always 0 for an RTSP client's session over UDP whose media
-    /// source is "any", whose port any host can send to, and for the
+    /// Pinned, it takes nothing before the client's first PLAY (RFC 2326: a
+    /// server sends media after PLAY): every packet that comes earlier is
+    /// dropped and counted here, and a stream seen then (an earlier session
+    /// still aimed at the port pair) is not taken in the second after a
+    /// PLAY. Dropped packets are counted in the received counters of the
+    /// socket stats. Always 0 for an RTSP client's session over UDP whose
+    /// media source is "any", whose port any host can send to, and for the
     /// transport an RTSP server's publish mount hands out, which takes
     /// every publisher's packets. The H.264 receiver takes every SSRC (its
     /// depacketizer treats a new SSRC as a restart) and counts here only on
-    /// an RTSP session over UDP whose SETUP reply named an `ssrc=`: it then
-    /// takes that SSRC alone and counts every other packet.
+    /// an RTSP session over UDP pinned to its media source: the packets
+    /// that come before the client's first PLAY, and, when its SETUP reply
+    /// named an `ssrc=`, every packet of another SSRC.
     pub ssrc_rejected: u64,
 }
 

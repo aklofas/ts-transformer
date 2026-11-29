@@ -159,7 +159,9 @@ fn a_reply_without_transport_sets_up_the_requested_transport() {
     let session = r.unwrap();
     assert_eq!(session.transport_kind(), RtspTransportKind::TcpInterleaved);
     assert_eq!(receive_one(session), payload);
-    // Over UDP: a datagram to the RTP port the request named.
+    // Over UDP: after the PLAY, a datagram to the RTP port the request
+    // named.
+    let (rtp_port_tx, rtp_port_rx) = mpsc::channel();
     let (port, _rx) = scripted_peer("U1", String::new(), move |_, setup| {
         let transport = header_of(setup, "transport").unwrap();
         let rtp_port: u16 = transport
@@ -168,16 +170,21 @@ fn a_reply_without_transport_sets_up_the_requested_transport() {
             .and_then(|v| v.split('-').next())
             .and_then(|p| p.parse().ok())
             .expect("the request names its client_port");
-        let sender = UdpSocket::bind("127.0.0.1:0").unwrap();
-        sender
-            .send_to(&rtp_packet(&payload), ("127.0.0.1", rtp_port))
-            .unwrap();
+        rtp_port_tx.send(rtp_port).unwrap();
     });
-    let (_client, r) = set_up(&format!(
+    let (mut client, r) = set_up(&format!(
         "rtsp://127.0.0.1:{port}/live?transport=udp&recv_timeout=10000"
     ));
     let session = r.unwrap();
     assert_eq!(session.transport_kind(), RtspTransportKind::Udp);
+    client.play().unwrap();
+    let rtp_port = rtp_port_rx
+        .recv_timeout(scaled(Duration::from_secs(5)))
+        .unwrap();
+    let sender = UdpSocket::bind("127.0.0.1:0").unwrap();
+    sender
+        .send_to(&rtp_packet(&payload), ("127.0.0.1", rtp_port))
+        .unwrap();
     assert_eq!(receive_one(session), payload);
 }
 

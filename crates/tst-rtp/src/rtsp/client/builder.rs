@@ -39,6 +39,14 @@ use crate::url::{RtspTransportPref, RtspUrl, RtspVersion};
 /// [`Self::SetupReply`] a SETUP reply's `ssrc=` (RFC 2326 §12.39) is the
 /// only SSRC it takes; with [`Self::Any`] it takes every SSRC from every
 /// address.
+///
+/// With [`Self::SetupReply`] or [`Self::Ip`] neither the MPEG-TS receiver
+/// nor the H.264 receiver of the session takes anything before the
+/// client's first PLAY (RFC 2326: a server sends media after PLAY): a
+/// packet that comes earlier is dropped and counted in
+/// [`RtpStats::ssrc_rejected`](crate::RtpStats::ssrc_rejected), and a
+/// stream seen then (an earlier session still aimed at the port pair) is
+/// not taken by the MPEG-TS receiver in the second after a PLAY.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Default)]
 #[non_exhaustive]
 pub enum RtspMediaSource {

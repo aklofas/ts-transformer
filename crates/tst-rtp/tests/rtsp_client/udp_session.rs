@@ -8,8 +8,9 @@
 
 use std::io::Write;
 use std::net::{IpAddr, Ipv4Addr, TcpListener, ToSocketAddrs, UdpSocket};
-use std::sync::mpsc;
-use std::time::Duration;
+use std::sync::atomic::{AtomicBool, Ordering};
+use std::sync::{Arc, mpsc};
+use std::time::{Duration, Instant};
 
 use tst_core::transport::RecvTransport;
 use tst_rtp::{
@@ -163,6 +164,18 @@ fn udp_session(
     (client, session, rtp_port)
 }
 
+/// [`udp_session`] after the client's PLAY: the session takes media only
+/// from then on.
+fn played_udp_session(
+    control_ip: &str,
+    reply_extra: &str,
+    source: Option<RtspMediaSource>,
+) -> (RtspClient, RtspSession, u16) {
+    let (mut client, session, rtp_port) = udp_session(control_ip, reply_extra, source);
+    client.play().unwrap();
+    (client, session, rtp_port)
+}
+
 /// One MPEG-TS packet in one RTP packet of SSRC `ssrc`; the TS packet's
 /// second byte is `marker`.
 fn ts_packet(seq: u16, ssrc: u32, marker: u8) -> Vec<u8> {
@@ -218,7 +231,7 @@ fn deliver(
 #[cfg(target_os = "linux")]
 #[test]
 fn a_source_with_a_port_names_its_address() {
-    let (_client, session, rtp_port) = udp_session(SERVER, ";source=127.0.0.2:554", None);
+    let (_client, session, rtp_port) = played_udp_session(SERVER, ";source=127.0.0.2:554", None);
     let (markers, rejected) = deliver(session, rtp_port, OTHER_HOST, SERVER, 2);
     assert_eq!((markers, rejected), (b"AB".to_vec(), 0));
 }
@@ -228,7 +241,7 @@ fn a_source_with_a_port_names_its_address() {
 #[cfg(target_os = "linux")]
 #[test]
 fn a_udp_session_drops_rtp_from_another_ip() {
-    let (_client, session, rtp_port) = udp_session(SERVER, "", None);
+    let (_client, session, rtp_port) = played_udp_session(SERVER, "", None);
     let (markers, rejected) = deliver(session, rtp_port, OTHER_HOST, SERVER, 1);
     assert_eq!(markers, b"B");
     assert_eq!(rejected, 1);
@@ -240,7 +253,8 @@ fn a_udp_session_drops_rtp_from_another_ip() {
 #[cfg(target_os = "linux")]
 #[test]
 fn media_comes_from_the_reply_source_and_from_the_server() {
-    let (_client, session, rtp_port) = udp_session(SERVER, &format!(";source={OTHER_HOST}"), None);
+    let (_client, session, rtp_port) =
+        played_udp_session(SERVER, &format!(";source={OTHER_HOST}"), None);
     let mut transport = session.into_recv_transport();
     send_from(THIRD_HOST, rtp_port, &ts_packet(1, 0x5150, b'X'));
     send_from(OTHER_HOST, rtp_port, &ts_packet(2, 0x5150, b'A'));
@@ -255,7 +269,7 @@ fn media_comes_from_the_reply_source_and_from_the_server() {
 /// its media, from the address the client connected to, still plays.
 #[test]
 fn a_server_naming_an_address_it_does_not_send_from_still_plays() {
-    let (_client, session, rtp_port) = udp_session(SERVER, ";source=172.17.0.2", None);
+    let (_client, session, rtp_port) = played_udp_session(SERVER, ";source=172.17.0.2", None);
     let (markers, rejected) = deliver(session, rtp_port, SERVER, SERVER, 2);
     assert_eq!(markers, b"AB");
     assert_eq!(rejected, 0);
@@ -268,7 +282,8 @@ fn a_server_naming_an_address_it_does_not_send_from_still_plays() {
 #[test]
 fn an_unusable_source_pins_the_control_peer() {
     for source in ["0.0.0.0", "239.1.1.1", "255.255.255.255", "::1"] {
-        let (_client, session, rtp_port) = udp_session(SERVER, &format!(";source={source}"), None);
+        let (_client, session, rtp_port) =
+            played_udp_session(SERVER, &format!(";source={source}"), None);
         let (markers, rejected) = deliver(session, rtp_port, OTHER_HOST, SERVER, 1);
         assert_eq!(markers, b"B", "source={source}");
         assert_eq!(rejected, 1, "source={source}");
@@ -293,7 +308,7 @@ fn a_hostname_source_is_resolved_once() {
         eprintln!("skipped: localhost resolves to {localhost:?}, not 127.0.0.1");
         return;
     }
-    let (_client, session, rtp_port) = udp_session(OTHER_HOST, ";source=localhost", None);
+    let (_client, session, rtp_port) = played_udp_session(OTHER_HOST, ";source=localhost", None);
     let (markers, rejected) = deliver(session, rtp_port, THIRD_HOST, SERVER, 1);
     assert_eq!(markers, b"B");
     assert_eq!(rejected, 1);
@@ -373,7 +388,8 @@ fn a_failed_source_for_a_held_session_keeps_the_session() {
 #[test]
 fn media_source_ip_overrides_the_reply() {
     let pin = RtspMediaSource::Ip(OTHER_HOST.parse().unwrap());
-    let (_client, session, rtp_port) = udp_session(SERVER, &format!(";source={SERVER}"), Some(pin));
+    let (_client, session, rtp_port) =
+        played_udp_session(SERVER, &format!(";source={SERVER}"), Some(pin));
     let (markers, rejected) = deliver(session, rtp_port, SERVER, OTHER_HOST, 1);
     assert_eq!(markers, b"B");
     assert_eq!(rejected, 1);
@@ -458,6 +474,7 @@ fn the_h264_receiver_of_a_udp_session_is_pinned_too() {
         .rtp_port
         .recv_timeout(scaled(Duration::from_secs(5)))
         .unwrap();
+    client.play().unwrap();
     let mut receiver = session.into_h264_receiver(config);
     // One IDR slice per access unit, marker set: the other host's first,
     // then the server's.
@@ -493,6 +510,7 @@ fn the_h264_receiver_of_a_udp_session_takes_only_the_named_ssrc() {
         .rtp_port
         .recv_timeout(scaled(Duration::from_secs(5)))
         .unwrap();
+    client.play().unwrap();
     let mut receiver = session.into_h264_receiver(config);
     // One IDR slice per access unit, marker set: another SSRC's first,
     // then the named one's.
@@ -512,6 +530,43 @@ fn the_h264_receiver_of_a_udp_session_takes_only_the_named_ssrc() {
     );
     let stats = receiver.rtp_stats();
     assert_eq!((stats.ssrc_rejected, stats.source_rejected), (1, 0));
+}
+
+/// The H.264 receiver of a UDP session takes nothing before the client's
+/// first PLAY either: an access unit that comes then is dropped and
+/// counted in `ssrc_rejected`.
+#[test]
+fn the_h264_receiver_of_a_udp_session_takes_nothing_before_the_first_play() {
+    let peer = udp_peer(SERVER, vec![String::new()]);
+    let mut client = client_of(SERVER, &peer, None);
+    let (session, config) = client
+        .setup_h264_auto(&Sdp::parse(H264_SDP).unwrap())
+        .map_err(|e| format!("{e:?}"))
+        .unwrap();
+    let rtp_port = peer
+        .rtp_port
+        .recv_timeout(scaled(Duration::from_secs(5)))
+        .unwrap();
+    let mut receiver = session.into_h264_receiver(config);
+    let au = |seq: u16, ts: u32, tag: u8| {
+        build_rtp_packet(seq, ts, 0x2640, 96, true, &[0x65, tag, 0xAA])
+    };
+    send_from(SERVER, rtp_port, &au(1, 3000, 0x02));
+    let early = receiver.recv_au_timeout(Duration::from_millis(200));
+    assert!(early.is_err(), "an access unit before PLAY: {early:?}");
+    assert_eq!(receiver.rtp_stats().ssrc_rejected, 1);
+    client.play().unwrap();
+    send_from(SERVER, rtp_port, &au(2, 6000, 0x01));
+    let got = receiver
+        .recv_au_timeout(scaled(Duration::from_secs(5)))
+        .unwrap()
+        .expect("an access unit");
+    assert!(
+        got.annexb.ends_with(&[0x65, 0x01, 0xAA]),
+        "{:?}",
+        got.annexb
+    );
+    assert_eq!(receiver.rtp_stats().ssrc_rejected, 1);
 }
 
 // --- the session's media sockets ---
@@ -537,6 +592,7 @@ fn udp_setup_over_ipv6_control_binds_ipv6_media_sockets() {
         .rtp_port
         .recv_timeout(scaled(Duration::from_secs(5)))
         .unwrap();
+    client.play().unwrap();
     let mut transport = session.into_recv_transport();
     let local = transport.local_addr().unwrap();
     assert!(local.is_ipv6(), "{local}");
@@ -546,7 +602,7 @@ fn udp_setup_over_ipv6_control_binds_ipv6_media_sockets() {
 
 #[test]
 fn udp_setup_over_ipv4_control_binds_ipv4_media_sockets() {
-    let (_client, session, rtp_port) = udp_session(SERVER, "", None);
+    let (_client, session, rtp_port) = played_udp_session(SERVER, "", None);
     let mut transport = session.into_recv_transport();
     let local = transport.local_addr().unwrap();
     assert!(local.is_ipv4(), "{local}");
@@ -718,11 +774,61 @@ fn a_stale_stream_of_the_servers_address_is_refused_when_the_reply_named_its_ssr
     assert_eq!((stats.source_rejected, stats.ssrc_rejected), (0, 4));
 }
 
+/// A stream from the server's address (another SSRC) that reaches the
+/// port from before the first PLAY on and keeps sending, from a server
+/// that names no `ssrc=` and no `seq=`: every packet of the server's own
+/// stream is handed out, none of the other's.
+#[test]
+fn a_stream_that_was_sending_before_the_first_play_takes_nothing() {
+    let (mut client, session, rtp_port) = udp_session(SERVER, "", None);
+    let mut transport = session.into_recv_transport();
+    let stats = transport.stats_handle();
+    let stop = Arc::new(AtomicBool::new(false));
+    let other = {
+        let stop = stop.clone();
+        std::thread::spawn(move || {
+            let sock = UdpSocket::bind((SERVER, 0)).unwrap();
+            let mut seq = 1000u16;
+            while !stop.load(Ordering::Relaxed) {
+                let _ = sock.send_to(&ts_packet(seq, 0x0BAD, b'X'), (SERVER, rtp_port));
+                seq = seq.wrapping_add(1);
+                // A live sender's pace.
+                std::thread::sleep(Duration::from_millis(2));
+            }
+        })
+    };
+    // The other stream reaches the port before the first PLAY.
+    let mut buf = vec![0u8; transport.max_payload()];
+    let until = Instant::now() + scaled(Duration::from_secs(5));
+    while stats.stats().ssrc_rejected == 0 {
+        assert!(Instant::now() < until, "the other stream never arrived");
+        assert!(
+            matches!(
+                transport.recv_timeout(&mut buf, Duration::from_millis(20)),
+                Ok(None)
+            ),
+            "a packet handed out before PLAY"
+        );
+    }
+    client.play().unwrap();
+    // The server's stream starts after the other one has sent again.
+    std::thread::sleep(Duration::from_millis(20));
+    for seq in 1..=50 {
+        send_from(SERVER, rtp_port, &ts_packet(seq, 0x5150, b'A'));
+    }
+    let markers: Vec<u8> = std::iter::from_fn(|| next_marker(&mut transport))
+        .take(50)
+        .collect();
+    stop.store(true, Ordering::Relaxed);
+    other.join().unwrap();
+    assert_eq!(markers, vec![b'A'; 50]);
+}
+
 /// Without `ssrc=` in the reply, a pinned session takes the first valid
 /// packet's SSRC from its server's address, one at a time (RFC 3550 §3).
 #[test]
 fn a_pinned_udp_session_takes_one_ssrc_of_its_servers_address() {
-    let (_client, session, rtp_port) = udp_session(SERVER, "", None);
+    let (_client, session, rtp_port) = played_udp_session(SERVER, "", None);
     let mut transport = session.into_recv_transport();
     send_from(SERVER, rtp_port, &ts_packet(1, 0x5150, b'A'));
     send_from(SERVER, rtp_port, &ts_packet(1, 0x0BAD, b'X'));
@@ -738,7 +844,7 @@ fn a_pinned_udp_session_takes_one_ssrc_of_its_servers_address() {
 #[test]
 fn media_source_ip_takes_its_senders_ssrc_whatever_the_reply_names() {
     let pin = RtspMediaSource::Ip(OTHER_HOST.parse().unwrap());
-    let (_client, session, rtp_port) = udp_session(SERVER, ";ssrc=00005150", Some(pin));
+    let (_client, session, rtp_port) = played_udp_session(SERVER, ";ssrc=00005150", Some(pin));
     let mut transport = session.into_recv_transport();
     send_from(OTHER_HOST, rtp_port, &ts_packet(1, 0x7777, b'A'));
     assert_eq!(next_marker(&mut transport), Some(b'A'));

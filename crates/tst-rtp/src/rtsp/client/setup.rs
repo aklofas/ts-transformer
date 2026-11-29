@@ -4,6 +4,7 @@
 //! TCP-interleaved auto-fallback per RFC 7826 §17.4.6.
 
 use std::net::{IpAddr, Ipv4Addr, Ipv6Addr, ToSocketAddrs};
+use std::sync::atomic::Ordering;
 use std::sync::mpsc::RecvTimeoutError;
 use std::sync::{Arc, Mutex, mpsc};
 use std::time::{Duration, Instant};
@@ -292,6 +293,7 @@ impl RtspClient {
                     pins: SourcePins::one(ip),
                     ssrc: None,
                     play_seq: Arc::default(),
+                    start_play: self.play_generation.load(Ordering::Acquire),
                 }));
             }
             RtspMediaSource::SetupReply => parse_setup_reply(reply_transport).ok(),
@@ -336,6 +338,7 @@ impl RtspClient {
             pins,
             ssrc,
             play_seq: Arc::default(),
+            start_play: self.play_generation.load(Ordering::Acquire),
         }))
     }
 
@@ -725,9 +728,10 @@ mod tests {
 
     /// A pinned session's transport on a fresh loopback socket, a sender
     /// (`send(ssrc, seq, tag)` sends one TS packet whose second byte is
-    /// `tag`), the client's PLAY count and what the PLAY replies name.
+    /// `tag`), the client's PLAY count and what the PLAY replies name; the
+    /// session was set up at PLAY count 0 and the client has not played.
     #[allow(clippy::type_complexity)]
-    fn latched(
+    fn latched_before_play(
         named: Option<u32>,
     ) -> (
         crate::transport::RtpRecvTransport,
@@ -740,21 +744,53 @@ mod tests {
         let mut transport = crate::transport::RtpRecvTransport::from_udp_socket(sock).unwrap();
         transport.set_source_pin(Some(SourcePins::one("127.0.0.1".parse().unwrap())));
         let play_seq = std::sync::Arc::new(crate::transport::PlaySeq::default());
-        transport.latch_one_ssrc(named, play_seq.clone());
+        transport.latch_one_ssrc(named, play_seq.clone(), 0);
         let generation = std::sync::Arc::new(std::sync::atomic::AtomicU64::new(0));
         transport.set_play_generation(generation.clone());
         transport.set_recv_timeout(Some(scaled(Duration::from_secs(5))));
         let sender = UdpSocket::bind("127.0.0.1:0").unwrap();
         let send = move |ssrc: u32, seq: u16, tag: u8| {
-            let mut packet = [0u8; RTP_HEADER_LEN].to_vec();
-            RtpHeader::new(seq, 90_000, ssrc).encode_into(&mut packet);
-            let mut ts = [0u8; 188];
-            ts[0] = 0x47;
-            ts[1] = tag;
-            packet.extend_from_slice(&ts);
-            sender.send_to(&packet, ("127.0.0.1", port)).unwrap();
+            sender
+                .send_to(&ts_packet(ssrc, seq, tag), ("127.0.0.1", port))
+                .unwrap();
         };
         (transport, send, generation, play_seq)
+    }
+
+    /// [`latched_before_play`] after the client's first PLAY, whose reply
+    /// named no `seq=`.
+    #[allow(clippy::type_complexity)]
+    fn latched(
+        named: Option<u32>,
+    ) -> (
+        crate::transport::RtpRecvTransport,
+        impl Fn(u32, u16, u8),
+        std::sync::Arc<std::sync::atomic::AtomicU64>,
+        std::sync::Arc<crate::transport::PlaySeq>,
+    ) {
+        let (transport, send, generation, play_seq) = latched_before_play(named);
+        generation.store(1, std::sync::atomic::Ordering::Release);
+        play_seq.publish(1, None);
+        (transport, send, generation, play_seq)
+    }
+
+    /// One RTP packet of SSRC `ssrc`, sequence number `seq`, carrying one
+    /// TS packet whose second byte is `tag`.
+    fn ts_packet(ssrc: u32, seq: u16, tag: u8) -> Vec<u8> {
+        let mut packet = [0u8; RTP_HEADER_LEN].to_vec();
+        RtpHeader::new(seq, 90_000, ssrc).encode_into(&mut packet);
+        let mut ts = [0u8; 188];
+        ts[0] = 0x47;
+        ts[1] = tag;
+        packet.extend_from_slice(&ts);
+        packet
+    }
+
+    /// Nothing handed out by `transport` within `wait`.
+    fn nothing_within(transport: &mut crate::transport::RtpRecvTransport, wait: Duration) {
+        let mut buf = vec![0u8; transport.max_payload()];
+        let got = transport.recv_timeout(&mut buf, wait);
+        assert!(matches!(got, Ok(None)), "{got:?}");
     }
 
     /// The tag of the next TS packet `transport` hands out.
@@ -776,7 +812,7 @@ mod tests {
         assert_eq!(next_tag(&mut t), b'a');
         assert_eq!(t.rtp_stats().ssrc_rejected, 1);
         generation.fetch_add(1, std::sync::atomic::Ordering::Release);
-        play_seq.publish(1, Some(40));
+        play_seq.publish(2, Some(40));
         send(3, 40, b'C');
         assert_eq!(next_tag(&mut t), b'C');
     }
@@ -791,7 +827,7 @@ mod tests {
         send(2, 1, b'A');
         assert_eq!(next_tag(&mut t), b'A');
         generation.fetch_add(1, std::sync::atomic::Ordering::Release);
-        play_seq.publish(1, Some(2));
+        play_seq.publish(2, Some(2));
         send(3, 2, b'Y');
         send(2, 2, b'B');
         assert_eq!(next_tag(&mut t), b'B');
@@ -818,7 +854,7 @@ mod tests {
         send(1, 10, b'A');
         assert_eq!(next_tag(&mut t), b'A');
         generation.fetch_add(1, std::sync::atomic::Ordering::Release);
-        play_seq.publish(1, Some(5000));
+        play_seq.publish(2, Some(5000));
         send(2, 9000, b'X');
         send(2, 5000 + 256, b'Y');
         send(2, 5003, b'B');
@@ -837,7 +873,7 @@ mod tests {
         send(1, 10, b'A');
         assert_eq!(next_tag(&mut t), b'A');
         generation.fetch_add(1, std::sync::atomic::Ordering::Release);
-        play_seq.publish(1, None);
+        play_seq.publish(2, None);
         send(2, 5000, b'X');
         send(1, 11, b'a');
         assert_eq!(next_tag(&mut t), b'a');
@@ -855,7 +891,7 @@ mod tests {
     /// the reply's window: another stream that comes first takes nothing.
     #[test]
     fn the_first_ssrc_taken_after_a_play_on_a_udp_session_is_in_the_replys_window() {
-        let (mut t, send, generation, play_seq) = latched(None);
+        let (mut t, send, generation, play_seq) = latched_before_play(None);
         generation.fetch_add(1, std::sync::atomic::Ordering::Release);
         play_seq.publish(1, Some(5000));
         send(2, 9000, b'X');
@@ -880,7 +916,7 @@ mod tests {
                 // After the receive call's deadline, before a socket read
                 // would notice it.
                 std::thread::sleep(Duration::from_millis(30));
-                play_seq.publish(1, Some(7000));
+                play_seq.publish(2, Some(7000));
             })
         };
         let mut buf = vec![0u8; t.max_payload()];
@@ -906,11 +942,62 @@ mod tests {
                 // Later than the receive call sees the packet, well within
                 // the wait.
                 std::thread::sleep(Duration::from_millis(50));
-                play_seq.publish(1, Some(7000));
+                play_seq.publish(2, Some(7000));
             })
         };
         assert_eq!(next_tag(&mut t), b'B');
         publisher.join().unwrap();
         assert_eq!(t.rtp_stats().ssrc_rejected, 0);
+    }
+
+    /// Before the client's first PLAY a UDP session takes nothing (RFC 2326:
+    /// a server sends media after PLAY): a packet that comes then is
+    /// dropped, counted in `ssrc_rejected` and takes no latch; after the
+    /// PLAY the first valid packet is taken.
+    #[test]
+    fn a_udp_session_takes_nothing_before_the_first_play() {
+        let (mut t, send, generation, play_seq) = latched_before_play(None);
+        send(1, 1, b'X');
+        nothing_within(&mut t, Duration::from_millis(200));
+        assert_eq!(t.rtp_stats().ssrc_rejected, 1);
+        generation.fetch_add(1, std::sync::atomic::Ordering::Release);
+        play_seq.publish(1, None);
+        send(2, 1, b'A');
+        assert_eq!(next_tag(&mut t), b'A');
+        assert_eq!(t.rtp_stats().ssrc_rejected, 1);
+    }
+
+    /// The SSRC a SETUP reply named is not taken before the first PLAY
+    /// either.
+    #[test]
+    fn a_named_ssrc_is_not_taken_before_the_first_play() {
+        let (mut t, send, generation, play_seq) = latched_before_play(Some(2));
+        send(2, 1, b'X');
+        nothing_within(&mut t, Duration::from_millis(200));
+        generation.fetch_add(1, std::sync::atomic::Ordering::Release);
+        play_seq.publish(1, None);
+        send(2, 2, b'A');
+        assert_eq!(next_tag(&mut t), b'A');
+        assert_eq!(t.rtp_stats().ssrc_rejected, 1);
+    }
+
+    /// A stream that was already sending before the first PLAY (an earlier
+    /// session the server still sends to the port pair) does not take the
+    /// session at that PLAY, also when its packets come first and the reply
+    /// names no `seq=`: the stream that starts after the PLAY is taken.
+    #[test]
+    fn a_stream_that_came_before_the_first_play_does_not_take_the_session_at_it() {
+        let (mut t, send, generation, play_seq) = latched_before_play(None);
+        send(1, 1, b'X');
+        nothing_within(&mut t, Duration::from_millis(200));
+        generation.fetch_add(1, std::sync::atomic::Ordering::Release);
+        play_seq.publish(1, None);
+        send(1, 2, b'X');
+        send(2, 7, b'A');
+        assert_eq!(next_tag(&mut t), b'A');
+        send(1, 3, b'X');
+        send(2, 8, b'a');
+        assert_eq!(next_tag(&mut t), b'a');
+        assert_eq!(t.rtp_stats().ssrc_rejected, 3);
     }
 }

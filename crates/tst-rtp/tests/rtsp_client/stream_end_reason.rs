@@ -1113,6 +1113,16 @@ fn a_udp_receiver_outlives_its_control_connection() {
         )
         .unwrap();
         client_port_tx.send(client_port).unwrap();
+        let req = read_request(&mut sock, &mut leftover);
+        assert_eq!(method_of(&req), "PLAY", "unexpected request: {req}");
+        sock.write_all(
+            format!(
+                "RTSP/1.0 200 OK\r\nCSeq: {}\r\nSession: DEADBEEF\r\n\r\n",
+                cseq_of(&req)
+            )
+            .as_bytes(),
+        )
+        .unwrap();
         ready_rx.recv().unwrap();
         drop(sock);
     });
@@ -1121,6 +1131,7 @@ fn a_udp_receiver_outlives_its_control_connection() {
     let mut client = RtspClient::connect(&url).unwrap();
     let sdp = tst_rtp::Sdp::parse(SDP_BODY).unwrap();
     let session = client.setup_mp2t_auto(&sdp).unwrap();
+    client.play().unwrap();
     let mut transport = session.into_recv_transport();
     let client_port = client_port_rx.recv().unwrap();
     ready_tx.send(()).unwrap();
