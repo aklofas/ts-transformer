@@ -434,7 +434,8 @@ public class DemuxReceiver extends NativeHandle implements Iterable<DemuxEvent> 
     /**
      * Free-text detail for {@link #endReason()}: the message carried by
      * {@code KEEPALIVE_FAILED}, {@code TRANSPORT_FAILED} and
-     * {@code PROTOCOL_ERROR}; empty otherwise.
+     * {@code PROTOCOL_ERROR}, and the location of {@code REDIRECTED} (its
+     * secrets redacted); empty otherwise.
      *
      * @return the detail, or empty
      */

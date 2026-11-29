@@ -138,7 +138,8 @@ public class RecvTransport extends NativeHandle {
     /**
      * Free-text detail for {@link #endReason()} — the message carried by
      * {@code KEEPALIVE_FAILED} / {@code TRANSPORT_FAILED} /
-     * {@code PROTOCOL_ERROR}; empty for every other reason (including
+     * {@code PROTOCOL_ERROR}, and the location of {@code REDIRECTED} (its
+     * secrets redacted); empty for every other reason (including
      * "hasn't ended yet"). Still readable after {@link #close()}. Same
      * blocking / cross-thread-close-race caveats as {@link #endReason()}.
      */

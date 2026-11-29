@@ -427,11 +427,12 @@ impl PyRtpRecvTransport {
     }
 
     /// Free-text detail for `end_reason()` — the `msg` carried by
-    /// `KEEPALIVE_FAILED` / `TRANSPORT_FAILED` / `PROTOCOL_ERROR`; `None`
-    /// for every other reason (including "hasn't ended yet").
+    /// `KEEPALIVE_FAILED` / `TRANSPORT_FAILED` / `PROTOCOL_ERROR`, the
+    /// location of `REDIRECTED` (its secrets redacted); `None` for every
+    /// other reason (including "hasn't ended yet").
     fn end_detail(&self) -> Option<String> {
         let reason = self.end_reason.get()?;
-        crate::shells::end_reason::end_detail(&reason).map(str::to_owned)
+        crate::shells::end_reason::end_detail(&reason)
     }
 
     /// Close the receiver. Fires the cancel handle BEFORE taking the slot

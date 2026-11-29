@@ -192,7 +192,7 @@ def test_end_reason_values_are_pinned() -> None:
     assert [(m.name, m.value) for m in EndReason] == [
         ("CLEAN_TEARDOWN", 1), ("SESSION_EXPIRED", 2), ("KEEPALIVE_FAILED", 3),
         ("TRANSPORT_FAILED", 4), ("PROTOCOL_ERROR", 5), ("CANCELLED", 6),
-        ("END_OF_STREAM", 7), ("RECONNECT_EXHAUSTED", 8),
+        ("END_OF_STREAM", 7), ("RECONNECT_EXHAUSTED", 8), ("REDIRECTED", 9),
     ]
 
 

@@ -602,7 +602,7 @@ jni_native! {
             .try_with_ref(handle as u64, |jdr| {
                 jdr.inner
                     .end_reason()
-                    .and_then(|r| crate::shells::end_reason::detail(&r).map(str::to_owned))
+                    .and_then(|r| crate::shells::end_reason::detail(&r))
             })
             .ok()
             .flatten()

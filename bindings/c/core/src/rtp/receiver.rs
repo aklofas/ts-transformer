@@ -227,12 +227,14 @@ pub unsafe extern "C" fn tst_rtp_receiver_cancel(p: *mut TstRtpReceiver) -> libc
 /// unconditionally resets the thread-local last-error channel to
 /// `TST_E_SUCCESS` with a detail message — the `KeepaliveFailed` /
 /// `TransportFailed` / `ProtocolError` reasons write their underlying
-/// detail; `CleanTeardown` / `SessionExpired` / `Cancelled` write an
-/// EMPTY message (so `tst_get_last_error_str()` never carries a stale
-/// message left over from some earlier, unrelated failure once a reason
-/// has been recorded). Read any pending failure from an earlier call
-/// BEFORE calling this getter, or it is overwritten — see the exception
-/// noted on [`crate::error::tst_get_last_error`].
+/// detail, `Redirected` the location with its password and secret query
+/// values redacted (empty when the server named none); `CleanTeardown` /
+/// `SessionExpired` / `Cancelled` write an EMPTY message (so
+/// `tst_get_last_error_str()` never carries a stale message left over
+/// from some earlier, unrelated failure once a reason has been
+/// recorded). Read any pending failure from an earlier call BEFORE
+/// calling this getter, or it is overwritten — see the exception noted
+/// on [`crate::error::tst_get_last_error`].
 ///
 /// Side-channel: reads directly off the end-reason handle captured at
 /// `_open` time WITHOUT acquiring this handle's data-path Mutex — same

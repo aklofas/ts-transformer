@@ -300,8 +300,9 @@ public final class RtspPushSession extends NativeHandle {
 
     /**
      * Free-text detail for {@link #endReason()}: the message carried by
-     * {@code KEEPALIVE_FAILED}, {@code TRANSPORT_FAILED} and {@code PROTOCOL_ERROR};
-     * empty otherwise. Same rule as {@link #stats()}.
+     * {@code KEEPALIVE_FAILED}, {@code TRANSPORT_FAILED} and {@code PROTOCOL_ERROR},
+     * and the location of {@code REDIRECTED} (its secrets redacted); empty
+     * otherwise. Same rule as {@link #stats()}.
      *
      * @return the detail, or empty
      */

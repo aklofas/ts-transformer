@@ -33,7 +33,15 @@ class RtpEndReasonTest {
         assertEquals(EndReason.RECONNECT_EXHAUSTED, EndReason.fromWireValue(8));
         assertNull(EndReason.fromWireValue(-1));
         assertNull(EndReason.fromWireValue(0));
-        assertNull(EndReason.fromWireValue(9));
+        assertNull(EndReason.fromWireValue(10));
+    }
+
+    // A redirect is its own constant, with the number C and Python give it
+    // (9: 7 and 8 are END_OF_STREAM and RECONNECT_EXHAUSTED).
+    @Test
+    void redirectedEndReasonMaps() {
+        assertEquals(EndReason.REDIRECTED, EndReason.fromWireValue(9));
+        assertEquals(9, EndReason.REDIRECTED.wireValue());
     }
 
     @Test

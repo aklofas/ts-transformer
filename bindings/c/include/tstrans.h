@@ -176,11 +176,12 @@
  * of them (the case each side's own end-reason handle reports as
  * `Option::None`, e.g. a plain `rtp://` receiver that was never
  * `_cancel`'d or `_close`'d). Some variants are transport-specific: the
- * RTSP-shaped `SessionExpired` / `KeepaliveFailed` / `ProtocolError`
- * only ever surface from the RTP/RTSP side — the SRT managed receiver
- * never produces them.
- * Discriminants 1-6 are cross-surface stable — the Python and JVM
- * bindings use the same numbering.
+ * RTSP-shaped `SessionExpired` / `KeepaliveFailed` / `ProtocolError` /
+ * `Redirected` only ever surface from the RTP/RTSP side — the SRT
+ * managed receiver never produces them.
+ * Discriminants 1-6 and 9 are cross-surface stable — the Python and
+ * JVM bindings use the same numbering (their 7 and 8 have no C value: see
+ * `Redirected`).
  */
 typedef enum tst_stream_end_reason {
   /**
@@ -222,6 +223,16 @@ typedef enum tst_stream_end_reason {
    * or it was closed without an accepted TEARDOWN.
    */
   TST_STREAM_END_REASON_CANCELLED = 6,
+  /**
+   * The RTSP server sent a `REDIRECT` for the session and the client
+   * ended the session without following it. Detail message: the
+   * location, with its password and secret query values redacted;
+   * empty when the server named none. 9, not 7: Python's and the JVM's
+   * 7 and 8 are `END_OF_STREAM` and `RECONNECT_EXHAUSTED`, which C
+   * reports as `CleanTeardown` and `TransportFailed`, so one number
+   * names one reason in every binding.
+   */
+  TST_STREAM_END_REASON_REDIRECTED = 9,
 } tst_stream_end_reason;
 
 #if defined(TST_HAS_RTP)
@@ -3818,8 +3829,8 @@ int tst_hls_publisher_render_playlist(struct TstPublisher *p,
  * variant before this binding's match is updated for it.
  *
  * Reuses the RTP-side `TstStreamEndReason` enum — its RTSP-shaped
- * variant names (`SessionExpired`, `KeepaliveFailed`, `ProtocolError`)
- * are never produced on this SRT recv path, and neither is
+ * variant names (`SessionExpired`, `KeepaliveFailed`, `ProtocolError`,
+ * `Redirected`) are never produced on this SRT recv path, and neither is
  * `CleanTeardown`: this path records only two reasons.
  * - `tst_core::transport::EndReason::ReconnectExhausted` → `TransportFailed`
  *   (the reconnect decorator exhausted its policy budget — the peer
@@ -8518,12 +8529,14 @@ int tst_rist_receiver_recv_ts(struct TstRistReceiver *p,
  * unconditionally resets the thread-local last-error channel to
  * `TST_E_SUCCESS` with a detail message — the `KeepaliveFailed` /
  * `TransportFailed` / `ProtocolError` reasons write their underlying
- * detail; `CleanTeardown` / `SessionExpired` / `Cancelled` write an
- * EMPTY message (so `tst_get_last_error_str()` never carries a stale
- * message left over from some earlier, unrelated failure once a reason
- * has been recorded). Read any pending failure from an earlier call
- * BEFORE calling this getter, or it is overwritten — see the exception
- * noted on [`crate::error::tst_get_last_error`].
+ * detail, `Redirected` the location with its password and secret query
+ * values redacted (empty when the server named none); `CleanTeardown` /
+ * `SessionExpired` / `Cancelled` write an EMPTY message (so
+ * `tst_get_last_error_str()` never carries a stale message left over
+ * from some earlier, unrelated failure once a reason has been
+ * recorded). Read any pending failure from an earlier call BEFORE
+ * calling this getter, or it is overwritten — see the exception noted
+ * on [`crate::error::tst_get_last_error`].
  *
  * Side-channel: reads directly off the end-reason handle captured at
  * open/conversion time WITHOUT acquiring this handle's data-path Mutex —
@@ -9225,12 +9238,14 @@ int tst_rtp_mux_sender_push_video_to(struct TstRtpMuxSender *p,
  * unconditionally resets the thread-local last-error channel to
  * `TST_E_SUCCESS` with a detail message — the `KeepaliveFailed` /
  * `TransportFailed` / `ProtocolError` reasons write their underlying
- * detail; `CleanTeardown` / `SessionExpired` / `Cancelled` write an
- * EMPTY message (so `tst_get_last_error_str()` never carries a stale
- * message left over from some earlier, unrelated failure once a reason
- * has been recorded). Read any pending failure from an earlier call
- * BEFORE calling this getter, or it is overwritten — see the exception
- * noted on [`crate::error::tst_get_last_error`].
+ * detail, `Redirected` the location with its password and secret query
+ * values redacted (empty when the server named none); `CleanTeardown` /
+ * `SessionExpired` / `Cancelled` write an EMPTY message (so
+ * `tst_get_last_error_str()` never carries a stale message left over
+ * from some earlier, unrelated failure once a reason has been
+ * recorded). Read any pending failure from an earlier call BEFORE
+ * calling this getter, or it is overwritten — see the exception noted
+ * on [`crate::error::tst_get_last_error`].
  *
  * Side-channel: reads directly off the end-reason handle captured at
  * `_open` time WITHOUT acquiring this handle's data-path Mutex — same

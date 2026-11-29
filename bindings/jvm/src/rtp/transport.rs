@@ -442,7 +442,7 @@ jni_native! {
         let detail = REGISTRY_RECEIVER
             .snapshot(handle as u64, |h| {
                 h.get()
-                    .and_then(|r| crate::shells::end_reason::detail(&r).map(str::to_owned))
+                    .and_then(|r| crate::shells::end_reason::detail(&r))
             })
             .flatten();
         match detail {

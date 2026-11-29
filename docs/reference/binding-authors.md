@@ -644,8 +644,9 @@ baseline (by design)" for the full rationale.
       - **RTP stream-end reason:** `TstStreamEndReason` enum
         (`None = 0`, `CleanTeardown = 1`, `SessionExpired = 2`,
         `KeepaliveFailed = 3`, `TransportFailed = 4`, `ProtocolError = 5`,
-        `Cancelled = 6`) is defined outside the `rtp` module — also
-        **unconditional**, same reasoning as `TstReconnectMode` above (and
+        `Cancelled = 6`, `Redirected = 9`) is defined outside the `rtp`
+        module — also **unconditional**, same reasoning as
+        `TstReconnectMode` above (and
         avoids cbindgen re-emitting a per-variant `#if` guard on the
         enum). `TST_HAS_RTP` gates only the two getters that read it —
         `tst_rtp_{receiver,demux_receiver}_end_reason`. Last-error detail
@@ -856,10 +857,13 @@ baseline (by design)" for the full rationale.
       `tst_rtp_receiver_get_source_rejected` and
       `tst_rtp_demux_receiver_get_source_rejected` (what a source pin
       turned away: the `rtp://` URL's `source` key, or the session's media
-      source). No existing symbol, layout, enum value or error code
-      changed. The RTSP client's UDP sessions take media only from the
-      server's address and bind an even port pair the operating system
-      picks in the same release (listed in the CHANGELOG).
+      source), and the value `TST_STREAM_END_REASON_REDIRECTED = 9` of
+      `tst_stream_end_reason` (an RTSP server's `REDIRECT` ended the
+      session; the end-reason getters' detail is the location, redacted).
+      No existing symbol, layout, enum value or error code changed. The
+      RTSP client's UDP sessions take media only from the server's address
+      and bind an even port pair the operating system picks in the same
+      release (listed in the CHANGELOG).
 - `TST_ABI_VERSION_PATCH` — incremented on internal fixes that
   preserve both shape and behaviour.
 

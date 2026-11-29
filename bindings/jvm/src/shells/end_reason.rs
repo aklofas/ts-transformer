@@ -4,13 +4,14 @@
 //! The values are cross-surface pinned (the C `TstStreamEndReason`
 //! discriminants and Python's `EndReason` `IntEnum`): CLEAN_TEARDOWN=1,
 //! SESSION_EXPIRED=2, KEEPALIVE_FAILED=3, TRANSPORT_FAILED=4,
-//! PROTOCOL_ERROR=5, CANCELLED=6, END_OF_STREAM=7, RECONNECT_EXHAUSTED=8.
+//! PROTOCOL_ERROR=5, CANCELLED=6, END_OF_STREAM=7, RECONNECT_EXHAUSTED=8,
+//! REDIRECTED=9.
 //! `-1` is "has not ended, or ended through a path this type does not
 //! instrument", which Java maps to an empty `Optional`.
 //!
 //! A recorded end reason is data, not a failure: the free-text detail is read
 //! off the `msg` the `KeepaliveFailed` / `TransportFailed` / `ProtocolError`
-//! variants carry, never through an exception.
+//! variants carry, or a redirect's location, never through an exception.
 //!
 //! # Why `nClose` returns the reason
 //!
@@ -40,16 +41,19 @@ pub(crate) fn wire_value(r: Option<&EndReason>) -> jint {
         Some(EndReason::Cancelled) => 6,
         Some(EndReason::EndOfStream) => 7,
         Some(EndReason::ReconnectExhausted) => 8,
+        Some(EndReason::Redirected { .. }) => 9,
         Some(_) | None => -1,
     }
 }
 
-/// The free-text `msg` of the three variants that carry one.
-pub(crate) fn detail(r: &EndReason) -> Option<&str> {
+/// The free-text `msg` of the three variants that carry one, and a
+/// redirect's location with the secrets a URL can carry redacted.
+pub(crate) fn detail(r: &EndReason) -> Option<String> {
     match r {
         EndReason::KeepaliveFailed { msg }
         | EndReason::TransportFailed { msg }
-        | EndReason::ProtocolError { msg } => Some(msg.as_str()),
+        | EndReason::ProtocolError { msg } => Some(msg.clone()),
+        EndReason::Redirected { location } => location.as_deref().map(tst_core::url::redact_url),
         _ => None,
     }
 }
@@ -96,15 +100,33 @@ mod tests {
         assert_eq!(wire_value(Some(&EndReason::Cancelled)), 6);
         assert_eq!(wire_value(Some(&EndReason::EndOfStream)), 7);
         assert_eq!(wire_value(Some(&EndReason::ReconnectExhausted)), 8);
+        assert_eq!(
+            wire_value(Some(&EndReason::Redirected { location: None })),
+            9
+        );
         assert_eq!(wire_value(None), -1);
     }
 
     #[test]
     fn only_three_variants_carry_a_detail() {
         assert_eq!(
-            detail(&EndReason::TransportFailed { msg: "x".into() }),
+            detail(&EndReason::TransportFailed { msg: "x".into() }).as_deref(),
             Some("x")
         );
         assert_eq!(detail(&EndReason::Cancelled), None);
+    }
+
+    /// A redirect's detail is its location with the secrets a URL can carry
+    /// redacted.
+    #[test]
+    fn a_redirect_carries_its_location_as_the_detail() {
+        let r = EndReason::Redirected {
+            location: Some("rtsp://other.example/live?token=abc".into()),
+        };
+        assert_eq!(
+            detail(&r).as_deref(),
+            Some("rtsp://other.example/live?token=<redacted>")
+        );
+        assert_eq!(detail(&EndReason::Redirected { location: None }), None);
     }
 }

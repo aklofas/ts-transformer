@@ -7,7 +7,7 @@ options are URL query keys (`?pkt_size=`, `?latency=`, ...). Failures raise
 the transport's exception class (`SrtError`, `RtpError`, `UdpError`,
 `TcpError`, `RistError`); muxer failures raise `MuxError`.
 
-`EndReason` is why a receive session ended. Values 1-6 match the C
+`EndReason` is why a receive session ended. Values 1-6 and 9 match the C
 `TstStreamEndReason` enum; `END_OF_STREAM` and `RECONNECT_EXHAUSTED` are
 the receive-side ends a C receiver reports as `CLEAN_TEARDOWN` and
 `TRANSPORT_FAILED`.
@@ -41,6 +41,7 @@ class EndReason(enum.IntEnum):
     CANCELLED = 6
     END_OF_STREAM = 7
     RECONNECT_EXHAUSTED = 8
+    REDIRECTED = 9
 
 
 Sender = _shells.Sender

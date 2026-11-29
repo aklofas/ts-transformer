@@ -23,13 +23,19 @@ public enum EndReason {
     /** The stream ended: the peer closed it cleanly. */
     END_OF_STREAM(7),
     /** A managed receiver ran out of reconnect attempts. */
-    RECONNECT_EXHAUSTED(8);
+    RECONNECT_EXHAUSTED(8),
+    /**
+     * The RTSP server redirected the session and the client ended it without
+     * following; {@code endDetail()} carries the location, its password and
+     * secret query values redacted.
+     */
+    REDIRECTED(9);
 
     private final int wireValue;
 
     EndReason(int wireValue) { this.wireValue = wireValue; }
 
-    /** @return the cross-surface wire value (1 to 8). */
+    /** @return the cross-surface wire value (1 to 9). */
     public int wireValue() { return wireValue; }
 
     /** @return the constant with this wire value, or {@code null} for anything else. */

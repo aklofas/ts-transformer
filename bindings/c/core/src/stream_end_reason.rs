@@ -32,11 +32,12 @@ use crate::error::{TstError, set_last_error};
 /// of them (the case each side's own end-reason handle reports as
 /// `Option::None`, e.g. a plain `rtp://` receiver that was never
 /// `_cancel`'d or `_close`'d). Some variants are transport-specific: the
-/// RTSP-shaped `SessionExpired` / `KeepaliveFailed` / `ProtocolError`
-/// only ever surface from the RTP/RTSP side — the SRT managed receiver
-/// never produces them.
-/// Discriminants 1-6 are cross-surface stable — the Python and JVM
-/// bindings use the same numbering.
+/// RTSP-shaped `SessionExpired` / `KeepaliveFailed` / `ProtocolError` /
+/// `Redirected` only ever surface from the RTP/RTSP side — the SRT
+/// managed receiver never produces them.
+/// Discriminants 1-6 and 9 are cross-surface stable — the Python and
+/// JVM bindings use the same numbering (their 7 and 8 have no C value: see
+/// `Redirected`).
 #[repr(C)]
 #[derive(Clone, Copy, PartialEq, Eq)]
 pub enum TstStreamEndReason {
@@ -65,6 +66,14 @@ pub enum TstStreamEndReason {
     /// client was freed, its cancel had fired before it sent its TEARDOWN,
     /// or it was closed without an accepted TEARDOWN.
     Cancelled = 6,
+    /// The RTSP server sent a `REDIRECT` for the session and the client
+    /// ended the session without following it. Detail message: the
+    /// location, with its password and secret query values redacted;
+    /// empty when the server named none. 9, not 7: Python's and the JVM's
+    /// 7 and 8 are `END_OF_STREAM` and `RECONNECT_EXHAUSTED`, which C
+    /// reports as `CleanTeardown` and `TransportFailed`, so one number
+    /// names one reason in every binding.
+    Redirected = 9,
 }
 
 /// Convert a recorded [`EndReason`] to its C discriminant.
@@ -81,9 +90,10 @@ pub enum TstStreamEndReason {
 /// [`TstError::Success`] (a recorded end reason is data, not a getter
 /// failure, so `tst_get_last_error() == 0` still holds for callers using
 /// that as a "did the last call succeed" check). `KeepaliveFailed` /
-/// `TransportFailed` / `ProtocolError` write their `msg` detail; every
-/// other arm (including the non-exhaustive fallback) writes an
-/// EMPTY message — so `tst_get_last_error_str()` always reflects THIS call
+/// `TransportFailed` / `ProtocolError` write their `msg` detail and
+/// `Redirected` its location through `redact_url` (empty when the server
+/// named none); every other arm (including the non-exhaustive fallback)
+/// writes an EMPTY message — so `tst_get_last_error_str()` always reflects THIS call
 /// once a reason has been recorded, never a stale message left over
 /// from some earlier, unrelated failure.
 ///
@@ -93,6 +103,7 @@ pub enum TstStreamEndReason {
 /// empty detail rather than panicking.
 #[cfg(any(feature = "srt", feature = "rtp"))]
 pub(crate) fn convert_end_reason(r: &EndReason) -> TstStreamEndReason {
+    let location;
     let (converted, msg): (TstStreamEndReason, &str) = match r {
         EndReason::EndOfStream => (TstStreamEndReason::CleanTeardown, ""),
         EndReason::ReconnectExhausted => (TstStreamEndReason::TransportFailed, ""),
@@ -102,6 +113,13 @@ pub(crate) fn convert_end_reason(r: &EndReason) -> TstStreamEndReason {
         EndReason::TransportFailed { msg } => (TstStreamEndReason::TransportFailed, msg.as_str()),
         EndReason::ProtocolError { msg } => (TstStreamEndReason::ProtocolError, msg.as_str()),
         EndReason::Cancelled => (TstStreamEndReason::Cancelled, ""),
+        EndReason::Redirected { location: l } => {
+            location = l
+                .as_deref()
+                .map(tst_core::url::redact_url)
+                .unwrap_or_default();
+            (TstStreamEndReason::Redirected, location.as_str())
+        }
         _ => (TstStreamEndReason::None, ""),
     };
     set_last_error(TstError::Success, msg);
@@ -158,6 +176,18 @@ mod tests {
                 TstStreamEndReason::ProtocolError,
                 "flood",
             ),
+            (
+                EndReason::Redirected {
+                    location: Some("rtsp://other.example/live?token=abc".into()),
+                },
+                TstStreamEndReason::Redirected,
+                "rtsp://other.example/live?token=<redacted>",
+            ),
+            (
+                EndReason::Redirected { location: None },
+                TstStreamEndReason::Redirected,
+                "",
+            ),
         ] {
             // Seed a stale message so a missing reset is visible.
             set_last_error(TstError::Internal, "stale");
@@ -170,5 +200,31 @@ mod tests {
             );
             assert_eq!(crate::error::test_last_error_msg(), detail);
         }
+    }
+
+    /// A redirect reads its own value, the number Python and the JVM give
+    /// it too, never one another reason has.
+    #[test]
+    fn the_redirected_end_reason_has_its_own_value() {
+        use TstStreamEndReason as R;
+        let converted = convert_end_reason(&EndReason::Redirected {
+            location: Some("rtsp://other.example/live".into()),
+        });
+        assert_eq!(converted as i32, 9);
+        for other in [
+            R::None,
+            R::CleanTeardown,
+            R::SessionExpired,
+            R::KeepaliveFailed,
+            R::TransportFailed,
+            R::ProtocolError,
+            R::Cancelled,
+        ] {
+            assert_ne!(converted as i32, other as i32);
+        }
+        assert_eq!(
+            crate::error::test_last_error_msg(),
+            "rtsp://other.example/live"
+        );
     }
 }

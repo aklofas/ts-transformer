@@ -530,10 +530,11 @@ impl PyRtspPushSession {
     }
 
     /// Free-text detail for `end_reason()`: the `msg` carried by
-    /// `KEEPALIVE_FAILED` / `TRANSPORT_FAILED` / `PROTOCOL_ERROR`, else `None`.
+    /// `KEEPALIVE_FAILED` / `TRANSPORT_FAILED` / `PROTOCOL_ERROR`, the
+    /// location of `REDIRECTED` (its secrets redacted), else `None`.
     fn end_detail(&self) -> Option<String> {
         let reason = self.stats.end_reason()?;
-        end_detail(&reason).map(str::to_owned)
+        end_detail(&reason)
     }
 
     /// How the push's close ended, as a `PushCloseOutcome`, or `None` until

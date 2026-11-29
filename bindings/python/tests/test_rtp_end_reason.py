@@ -42,6 +42,14 @@ def test_stream_end_reason_values_are_pinned() -> None:
     assert EndReason.CANCELLED == 6
 
 
+def test_redirected_end_reason_maps() -> None:
+    """A redirect is its own member, with the number C and the JVM give
+    it (9: 7 and 8 are `END_OF_STREAM` and `RECONNECT_EXHAUSTED`)."""
+    assert EndReason["REDIRECTED"] == 9
+    assert EndReason(9) is EndReason.REDIRECTED
+    assert [m for m in EndReason if m.value == 9] == [EndReason.REDIRECTED]
+
+
 def test_stream_end_reason_is_int_enum() -> None:
     assert issubclass(EndReason, int)
     assert "EndReason" in shells.__all__

@@ -613,11 +613,12 @@ impl PyH264Receiver {
     }
 
     /// Free-text detail for `end_reason()` — the `msg` carried by
-    /// `KEEPALIVE_FAILED` / `TRANSPORT_FAILED` / `PROTOCOL_ERROR`; `None`
-    /// for every other reason (including "hasn't ended yet").
+    /// `KEEPALIVE_FAILED` / `TRANSPORT_FAILED` / `PROTOCOL_ERROR`, the
+    /// location of `REDIRECTED` (its secrets redacted); `None` for every
+    /// other reason (including "hasn't ended yet").
     fn end_detail(&self) -> Option<String> {
         self.current_end_reason()
-            .and_then(|r| crate::shells::end_reason::end_detail(&r).map(str::to_owned))
+            .and_then(|r| crate::shells::end_reason::end_detail(&r))
     }
 
     /// Close the receiver. Idempotent. Fires the cancel handle BEFORE

@@ -371,7 +371,8 @@ public final class H264Receiver extends NativeHandle implements Iterable<H264Acc
     /**
      * Free-text detail for {@link #endReason()} — the message carried by
      * {@code KEEPALIVE_FAILED} / {@code TRANSPORT_FAILED} /
-     * {@code PROTOCOL_ERROR}; empty for every other reason (including
+     * {@code PROTOCOL_ERROR}, and the location of {@code REDIRECTED} (its
+     * secrets redacted); empty for every other reason (including
      * "hasn't ended yet"). Still readable after {@link #close()}. Never
      * blocks, and has the same in-flight-receive and cross-thread-close-race
      * caveats as {@link #endReason()}.

@@ -363,8 +363,8 @@ pub unsafe extern "C" fn tst_managed_demux_receiver_cancel(
 /// variant before this binding's match is updated for it.
 ///
 /// Reuses the RTP-side `TstStreamEndReason` enum — its RTSP-shaped
-/// variant names (`SessionExpired`, `KeepaliveFailed`, `ProtocolError`)
-/// are never produced on this SRT recv path, and neither is
+/// variant names (`SessionExpired`, `KeepaliveFailed`, `ProtocolError`,
+/// `Redirected`) are never produced on this SRT recv path, and neither is
 /// `CleanTeardown`: this path records only two reasons.
 /// - `tst_core::transport::EndReason::ReconnectExhausted` → `TransportFailed`
 ///   (the reconnect decorator exhausted its policy budget — the peer

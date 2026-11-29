@@ -17,7 +17,17 @@ use tst_core::transport::EndReason;
 /// not know yet returns `Ok(None)` rather than erroring, the "ended through
 /// a path this type does not instrument" contract of `EndReasonHandle::get`.
 pub(crate) fn end_reason_to_py(py: Python<'_>, r: &EndReason) -> PyResult<Option<Py<PyAny>>> {
-    let name = match r {
+    let Some(name) = member_name(r) else {
+        return Ok(None);
+    };
+    let shells = py.import(intern!(py, "tstrans.shells"))?;
+    let enum_cls = shells.getattr(intern!(py, "EndReason"))?;
+    Ok(Some(enum_cls.getattr(name)?.unbind()))
+}
+
+/// The `EndReason` member `r` maps to; `None` for a variant not mapped yet.
+fn member_name(r: &EndReason) -> Option<&'static str> {
+    Some(match r {
         EndReason::CleanTeardown => "CLEAN_TEARDOWN",
         EndReason::SessionExpired => "SESSION_EXPIRED",
         EndReason::KeepaliveFailed { .. } => "KEEPALIVE_FAILED",
@@ -26,20 +36,40 @@ pub(crate) fn end_reason_to_py(py: Python<'_>, r: &EndReason) -> PyResult<Option
         EndReason::Cancelled => "CANCELLED",
         EndReason::EndOfStream => "END_OF_STREAM",
         EndReason::ReconnectExhausted => "RECONNECT_EXHAUSTED",
-        _ => return Ok(None),
-    };
-    let shells = py.import(intern!(py, "tstrans.shells"))?;
-    let enum_cls = shells.getattr(intern!(py, "EndReason"))?;
-    Ok(Some(enum_cls.getattr(name)?.unbind()))
+        EndReason::Redirected { .. } => "REDIRECTED",
+        _ => return None,
+    })
 }
 
 /// The free-text `msg` carried by `KeepaliveFailed` / `TransportFailed` /
-/// `ProtocolError`; `None` for every other variant.
-pub(crate) fn end_detail(r: &EndReason) -> Option<&str> {
+/// `ProtocolError`, and a redirect's location with the secrets a URL can
+/// carry redacted; `None` for every other variant.
+pub(crate) fn end_detail(r: &EndReason) -> Option<String> {
     match r {
         EndReason::KeepaliveFailed { msg }
         | EndReason::TransportFailed { msg }
-        | EndReason::ProtocolError { msg } => Some(msg.as_str()),
+        | EndReason::ProtocolError { msg } => Some(msg.clone()),
+        EndReason::Redirected { location } => location.as_deref().map(tst_core::url::redact_url),
         _ => None,
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    /// A redirect is its own member, and its detail is the location with
+    /// the secrets a URL can carry redacted.
+    #[test]
+    fn a_redirect_maps_to_its_member_with_its_location_as_the_detail() {
+        let r = EndReason::Redirected {
+            location: Some("rtsp://other.example/live?token=abc".into()),
+        };
+        assert_eq!(member_name(&r), Some("REDIRECTED"));
+        assert_eq!(
+            end_detail(&r).as_deref(),
+            Some("rtsp://other.example/live?token=<redacted>")
+        );
+        assert_eq!(end_detail(&EndReason::Redirected { location: None }), None);
     }
 }
