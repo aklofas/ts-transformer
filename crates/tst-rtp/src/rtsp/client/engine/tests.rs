@@ -4941,3 +4941,36 @@ fn a_reply_behind_a_dribbled_one_is_framed_from_its_own_start() {
         }
     }
 }
+
+/// RFC 7826 section 20.1: a header value may be continued on a line that
+/// begins with a space or a tab. A reply with folded headers is the reply
+/// with those headers on one line, a folded `Content-Length` included: the
+/// control stream goes on, and the frame behind the body is media.
+#[test]
+fn a_reply_with_folded_headers_is_taken_and_the_stream_goes_on() {
+    let t0 = Instant::now();
+    let mut e = interleaved();
+    let a = e.submit(spec(RtspMethod::Options, URI), None, t0).unwrap();
+    let mut raw = b"RTSP/1.0 200 OK\r\nCSeq:\r\n 1\r\nPublic: OPTIONS,\r\n\tDESCRIBE\r\n\
+        Content-Length:\r\n 2\r\n\r\nok"
+        .to_vec();
+    raw.extend(interleaved_frame(0, &valid_rtp_header()));
+    e.handle_input(&raw, t0);
+    let ev = events(&mut e);
+    match ev.as_slice() {
+        [
+            Event::Reply {
+                txn,
+                result: Ok(outcome),
+            },
+            Event::Media { .. },
+        ] => {
+            assert_eq!(*txn, a);
+            assert_eq!(outcome.response.headers["public"], "OPTIONS, DESCRIBE");
+            assert_eq!(&outcome.response.body[..], b"ok");
+        }
+        other => panic!("{other:?}"),
+    }
+    assert_eq!(e.counters().malformed_frames, 0);
+    assert!(e.inbuf.is_empty());
+}

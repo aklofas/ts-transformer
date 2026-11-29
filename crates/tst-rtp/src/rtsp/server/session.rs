@@ -2776,6 +2776,32 @@ mod session_tests {
         );
     }
 
+    /// RFC 7826 section 20.1: a header value may be continued on a line that
+    /// begins with a space or a tab. The session reads a folded `CSeq` and
+    /// a folded `Content-Length` as the unfolded ones, and frames the
+    /// request behind by that length.
+    #[tokio::test(start_paused = true)]
+    async fn a_folded_request_header_is_read_by_the_server() {
+        use tokio::io::AsyncWriteExt;
+        let (mut c, _task) = duplex_session(crate::rtsp::server::test_state());
+        c.write_all(
+            b"GET_PARAMETER rtsp://h/x RTSP/1.0\r\nCSeq:\r\n 5\r\nContent-Length:\r\n\t4\r\n\r\nping\
+              OPTIONS rtsp://h/x RTSP/1.0\r\nCSeq: 6\r\n\r\n",
+        )
+        .await
+        .unwrap();
+        let r = read_responses(&mut c, 2).await;
+        let (a, b) = r.split_once("\r\n\r\n").unwrap();
+        assert!(
+            a.starts_with("RTSP/1.0 200") && a.contains("Cseq: 5"),
+            "{r}"
+        );
+        assert!(
+            b.starts_with("RTSP/1.0 200") && b.contains("Cseq: 6"),
+            "{r}"
+        );
+    }
+
     /// What the session knows of a request that came in byte by byte ends
     /// with that request: the one behind it is framed from its own first
     /// byte and by its own length, whether it follows at once, behind an

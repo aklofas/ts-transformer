@@ -6,6 +6,7 @@
 //! If real-camera quirks surface that require broader spec coverage, extend
 //! [`RtspResponse::parse`] in place.
 
+use std::borrow::Cow;
 use std::collections::HashMap;
 
 use bytes::Bytes;
@@ -66,41 +67,87 @@ pub(crate) fn parse_content_length(value: Option<&str>) -> Result<usize, &'stati
 }
 
 /// Split raw RTSP header text (everything before the terminating CRLFCRLF) into
-/// header lines on `\r\n` exactly as the [`HashMap`] parsers
-/// ([`RtspResponse::parse`]/[`RtspRequest::parse`]) do.
+/// its logical lines: the start line, then one line per header.
 ///
-/// All three Content-Length code paths MUST tokenize identically: splitting on
-/// bare `\n` (e.g. `str::lines`) where the HashMap parsers split on `\r\n`
-/// creates a parser-differential (the scanner sees a `Content-Length` the
-/// HashMap parser doesn't), the seed of a request-smuggle.
-fn header_lines(header_text: &str) -> impl Iterator<Item = &str> {
-    header_text.split("\r\n")
+/// A physical line ends at `\r\n` exactly, never at a bare `\n`. One that
+/// starts with a space or a tab continues the header before it (RFC 2326
+/// section 15.1 `LWS`, RFC 7826 section 20.1) and is joined to it with one
+/// space. The start line is never continued: a line of that shape right
+/// behind it is yielded as it stands, and [`header_field`] refuses it.
+///
+/// Every reader of headers MUST go through this tokenizer and through
+/// [`header_field`]: the framer's `Content-Length` scan, both
+/// [`HashMap`] parsers ([`RtspResponse::parse`]/[`RtspRequest::parse`]) and
+/// the classifier of an unparseable request. Two readers that split or join
+/// lines differently give the framer a `Content-Length` the parser does not
+/// see, the seed of a request-smuggle.
+fn header_lines(header_text: &str) -> impl Iterator<Item = Cow<'_, str>> {
+    let mut physical = header_text.split("\r\n").enumerate().peekable();
+    std::iter::from_fn(move || {
+        let (index, first) = physical.next()?;
+        let mut line = Cow::Borrowed(first);
+        // The start line (index 0) takes no continuation.
+        while let Some((_, more)) =
+            physical.next_if(|(_, l)| index > 0 && l.starts_with([' ', '\t']))
+        {
+            let line = line.to_mut();
+            line.push(' ');
+            line.push_str(more.trim_start_matches([' ', '\t']));
+        }
+        Some(line)
+    })
+}
+
+/// One line of [`header_lines`] as a header's name and value, both trimmed.
+/// `None` for a line that is no header: one without a colon, or one that
+/// starts with a space or a tab (a continuation with no header before it).
+fn header_field(line: &str) -> Option<(&str, &str)> {
+    if line.starts_with([' ', '\t']) {
+        return None;
+    }
+    let (name, value) = line.split_once(':')?;
+    Some((name.trim(), value.trim()))
 }
 
 /// Scan raw RTSP header text (everything before the terminating CRLFCRLF) for
 /// the `Content-Length` value, applying the same strict rules as
 /// [`parse_content_length`] plus duplicate-header rejection.
 ///
-/// Used by the client engine's framing, which scans header lines directly
-/// rather than building a [`HashMap`]. Tokenizes via [`header_lines`] so it
-/// agrees byte-for-byte with the HashMap parsers' view. Returns the strict
+/// Used by the framing decision, which scans header lines directly
+/// rather than building a [`HashMap`]. Tokenizes via [`header_lines`] and
+/// [`header_field`] so it agrees byte-for-byte with the HashMap parsers'
+/// view. Returns the strict
 /// body length on success, or an error detail string on a
 /// malformed/oversized/duplicate Content-Length.
 pub(crate) fn content_length_from_header_text(header_text: &str) -> Result<usize, &'static str> {
-    let mut found: Option<&str> = None;
+    let mut found = None;
     for line in header_lines(header_text) {
-        // Case-insensitive "content-length:" name without allocating per line.
-        let Some(colon) = line.find(':') else {
+        let Some((name, value)) = header_field(&line) else {
             continue;
         };
-        if line[..colon].trim().eq_ignore_ascii_case("content-length") {
+        // Case-insensitive "content-length" name without allocating per line.
+        if name.eq_ignore_ascii_case("content-length") {
             if found.is_some() {
                 return Err("duplicate Content-Length header");
             }
-            found = Some(line[colon + 1..].trim());
+            found = Some(parse_content_length(Some(value)));
         }
     }
-    parse_content_length(found)
+    found.unwrap_or(Ok(0))
+}
+
+/// The value of a message's first `CSeq` header when it is a clean
+/// `1*DIGIT`, else `None`: the only `CSeq` that is echoed into an answer to
+/// a message we did not parse, never a value we would have to sanitize
+/// before putting it on the wire. `header_text` is the message up to its
+/// `CRLFCRLF`, start line included.
+#[cfg_attr(not(feature = "rtsp-server"), allow(dead_code))]
+pub(crate) fn first_clean_cseq(header_text: &str) -> Option<String> {
+    let cseq = header_lines(header_text).skip(1).find_map(|line| {
+        let (name, value) = header_field(&line)?;
+        name.eq_ignore_ascii_case("cseq").then(|| value.to_string())
+    })?;
+    (!cseq.is_empty() && cseq.bytes().all(|b| b.is_ascii_digit())).then_some(cseq)
 }
 
 /// Two-phase framing decision for a read buffer that begins with an RTSP message
@@ -303,22 +350,8 @@ pub(crate) fn classify_unparseable_request(frame: &[u8]) -> UnparseableRequestRe
     let Ok(header_text) = core::str::from_utf8(&frame[..header_end]) else {
         return bad_request(None);
     };
-    let mut lines = header_lines(header_text);
-    let request_line = lines.next().unwrap_or("");
-    // First `CSeq:` line, echoed only when it is `1*DIGIT`.
-    let mut cseq = None;
-    for line in lines {
-        let Some(colon) = line.find(':') else {
-            continue;
-        };
-        if line[..colon].trim().eq_ignore_ascii_case("cseq") {
-            let v = line[colon + 1..].trim();
-            if !v.is_empty() && v.bytes().all(|b| b.is_ascii_digit()) {
-                cseq = Some(v.to_string());
-            }
-            break;
-        }
-    }
+    let request_line = header_lines(header_text).next().unwrap_or_default();
+    let cseq = first_clean_cseq(header_text);
     let mut parts = request_line.splitn(3, ' ');
     let method = parts.next().unwrap_or("");
     let has_uri = parts.next().is_some_and(|u| !u.is_empty());
@@ -613,23 +646,31 @@ impl RtspResponse {
                 });
             }
         };
-        let status = code_str
-            .parse::<u16>()
-            .map_err(|_| RtspError::BadResponse {
-                detail: "non-numeric status code",
-            })?;
+        // Three digits, the first of them the class (RFC 2326 section 7.1.1,
+        // `extension-code = 3DIGIT`): `0200` is no success.
+        let status = match code_str.parse::<u16>() {
+            Ok(status) if code_str.len() == 3 && (100..=599).contains(&status) => status,
+            Ok(_) => {
+                return Err(RtspError::BadResponse {
+                    detail: "status code out of range",
+                });
+            }
+            Err(_) => {
+                return Err(RtspError::BadResponse {
+                    detail: "non-numeric status code",
+                });
+            }
+        };
 
         let mut headers: HashMap<String, String> = HashMap::new();
         for line in lines {
             if line.is_empty() {
                 continue;
             }
-            let colon = line.find(':').ok_or(RtspError::BadResponse {
-                detail: "missing header colon",
+            let (k, v) = header_field(&line).ok_or(RtspError::BadResponse {
+                detail: "malformed header line",
             })?;
-            let k = line[..colon].trim().to_ascii_lowercase();
-            let v = line[colon + 1..].trim().to_string();
-            insert_header_strict(&mut headers, k, v)
+            insert_header_strict(&mut headers, k.to_ascii_lowercase(), v.to_string())
                 .map_err(|detail| RtspError::BadResponse { detail })?;
         }
 
@@ -672,10 +713,13 @@ impl RtspResponse {
 
     pub fn session_timeout_secs(&self) -> Option<u64> {
         let raw = self.headers.get("session")?;
+        // The parameter's name in any case, with or without space around
+        // its `=` (RFC 7826 section 20.2.3).
         for part in raw.split(';').skip(1) {
-            let part = part.trim();
-            if let Some(v) = part.strip_prefix("timeout=") {
-                return v.parse().ok();
+            if let Some((name, value)) = part.split_once('=')
+                && name.trim().eq_ignore_ascii_case("timeout")
+            {
+                return value.trim().parse().ok();
             }
         }
         None
@@ -785,12 +829,10 @@ impl RtspRequest {
             if line.is_empty() {
                 continue;
             }
-            let colon = line.find(':').ok_or(RtspError::BadResponse {
+            let (name, value) = header_field(&line).ok_or(RtspError::BadResponse {
                 detail: "malformed header line",
             })?;
-            let name = line[..colon].trim().to_ascii_lowercase();
-            let value = line[colon + 1..].trim().to_string();
-            insert_header_strict(&mut headers, name, value)
+            insert_header_strict(&mut headers, name.to_ascii_lowercase(), value.to_string())
                 .map_err(|detail| RtspError::BadResponse { detail })?;
         }
 
@@ -1122,6 +1164,242 @@ mod tests {
         let raw = b"RTSP/3.0 200 OK\r\nCSeq: 1\r\n\r\n";
         let e = RtspResponse::parse(raw).unwrap_err();
         assert!(matches!(e, RtspError::BadResponse { .. }));
+    }
+
+    // --- Folded headers (RFC 2326 section 15.1 `LWS`, RFC 7826 section 20.1) ---
+
+    /// The header text of `raw`: everything before its `CRLFCRLF`.
+    fn header_text(raw: &[u8]) -> &str {
+        let end = raw.windows(4).position(|w| w == b"\r\n\r\n").unwrap();
+        std::str::from_utf8(&raw[..end]).unwrap()
+    }
+
+    /// RFC 7826 section 20.1: "RTSP header values can be folded onto
+    /// multiple lines if the continuation line begins with a space or
+    /// horizontal tab. All linear whitespace, including folding, has the
+    /// same semantics as SP."
+    #[test]
+    fn folded_header_is_unfolded_by_parser_and_scanner_alike() {
+        let raw: &[u8] = b"RTSP/1.0 200 OK\r\nCSeq: 3\r\nPublic: OPTIONS,\r\n DESCRIBE,\r\n\t \tSETUP\r\nContent-Length:\r\n\t2\r\n\r\nok";
+        let (resp, consumed) = RtspResponse::parse(raw).unwrap();
+        assert_eq!(resp.headers["public"], "OPTIONS, DESCRIBE, SETUP");
+        assert_eq!(resp.cseq(), Some(3));
+        assert_eq!(&resp.body[..], b"ok");
+        assert_eq!(consumed, raw.len());
+        assert_eq!(
+            rtsp_frame_decision(raw),
+            RtspFraming::Complete {
+                total_len: raw.len()
+            }
+        );
+    }
+
+    /// A line that starts with a space or a tab belongs to the header
+    /// before it, whatever it looks like: no reader takes a `Content-Length`
+    /// from it, so the framer and the parsers cannot be made to disagree on
+    /// where the message ends.
+    #[test]
+    fn a_fold_cannot_hide_a_second_content_length() {
+        for (headers, body_len) in [
+            ("X: a\r\n Content-Length: 5", 0),
+            ("X: a\r\n\tContent-Length: 5", 0),
+            ("Content-Length: 2\r\nX: a\r\n Content-Length: 5", 2),
+            ("X: a\r\n Content-Length: 5\r\nContent-Length: 2", 2),
+        ] {
+            let folded_x = "a Content-Length: 5";
+            let reply = format!("RTSP/1.0 200 OK\r\nCSeq: 1\r\n{headers}\r\n\r\nHELLO");
+            let request =
+                format!("OPTIONS rtsp://h/ RTSP/1.0\r\nCSeq: 1\r\n{headers}\r\n\r\nHELLO");
+            let total_len = reply.len() - 5 + body_len;
+            assert_eq!(
+                content_length_from_header_text(header_text(reply.as_bytes())),
+                Ok(body_len),
+                "{headers:?}"
+            );
+            assert_eq!(
+                rtsp_frame_decision(reply.as_bytes()),
+                RtspFraming::Complete { total_len },
+                "{headers:?}"
+            );
+            let (resp, consumed) = RtspResponse::parse(reply.as_bytes()).unwrap();
+            assert_eq!(resp.headers["x"], folded_x, "{headers:?}");
+            assert_eq!((consumed, resp.body.len()), (total_len, body_len));
+            let (req, consumed) = RtspRequest::parse(request.as_bytes()).unwrap();
+            assert_eq!(req.headers["x"], folded_x, "{headers:?}");
+            assert_eq!(
+                (consumed, req.body.len()),
+                (request.len() - 5 + body_len, body_len)
+            );
+        }
+    }
+
+    #[test]
+    fn a_folded_content_length_is_read_alike_by_the_framer_and_both_parsers() {
+        for folded in ["Content-Length:\r\n\t2", "Content-Length: \r\n 2\r\n "] {
+            let reply = format!("RTSP/1.0 200 OK\r\nCSeq: 1\r\n{folded}\r\n\r\nokNEXT");
+            let request =
+                format!("ANNOUNCE rtsp://h/ RTSP/1.0\r\nCSeq: 1\r\n{folded}\r\n\r\nokNEXT");
+            assert_eq!(
+                content_length_from_header_text(header_text(reply.as_bytes())),
+                Ok(2)
+            );
+            for (raw, parsed) in [
+                (
+                    &reply,
+                    RtspResponse::parse(reply.as_bytes()).map(|(r, n)| (r.body, n)),
+                ),
+                (
+                    &request,
+                    RtspRequest::parse(request.as_bytes()).map(|(r, n)| (r.body, n)),
+                ),
+            ] {
+                let total_len = raw.len() - 4;
+                assert_eq!(
+                    rtsp_frame_decision(raw.as_bytes()),
+                    RtspFraming::Complete { total_len },
+                    "{folded:?}"
+                );
+                let (body, consumed) = parsed.unwrap();
+                assert_eq!((&body[..], consumed), (&b"ok"[..], total_len), "{folded:?}");
+            }
+        }
+        // A folded duplicate is still a duplicate, for all three.
+        let twice: &[u8] =
+            b"RTSP/1.0 200 OK\r\nContent-Length: 2\r\nContent-Length:\r\n 2\r\n\r\nok";
+        assert_eq!(
+            rtsp_frame_decision(twice),
+            RtspFraming::BadContentLength("duplicate Content-Length header")
+        );
+        assert!(RtspResponse::parse(twice).is_err());
+    }
+
+    /// The start line cannot be continued: a line that starts with a space
+    /// or a tab right after it is no header and no part of the start line.
+    /// Both parsers refuse the message, and the framer takes no
+    /// `Content-Length` from such a line.
+    #[test]
+    fn a_continuation_as_the_first_header_line_stays_malformed() {
+        for first in [
+            "\tDESCRIBE",
+            " and more",
+            " X: y",
+            "\tContent-Length: 5",
+            " X: y\r\n z",
+        ] {
+            let reply = format!("RTSP/1.0 200 OK\r\n{first}\r\nCSeq: 1\r\n\r\nHELLO");
+            let request = format!("OPTIONS rtsp://h/ RTSP/1.0\r\n{first}\r\nCSeq: 1\r\n\r\nHELLO");
+            assert!(
+                matches!(
+                    RtspResponse::parse(reply.as_bytes()),
+                    Err(RtspError::BadResponse {
+                        detail: "malformed header line"
+                    })
+                ),
+                "{first:?}"
+            );
+            assert!(
+                matches!(
+                    RtspRequest::parse(request.as_bytes()),
+                    Err(RtspError::BadResponse {
+                        detail: "malformed header line"
+                    })
+                ),
+                "{first:?}"
+            );
+            assert_eq!(
+                rtsp_frame_decision(reply.as_bytes()),
+                RtspFraming::Complete {
+                    total_len: reply.len() - 5
+                },
+                "{first:?}"
+            );
+        }
+    }
+
+    /// RFC 2326 section 7.1.1 and RFC 7826 section 20.2.2: a status code is
+    /// three digits (`extension-code = 3DIGIT`), its first digit the class,
+    /// 1 to 5.
+    #[test]
+    fn status_code_outside_100_to_599_is_rejected() {
+        for code in ["42", "600", "1000", "099", "0200", "999", "00200"] {
+            let raw = format!("RTSP/1.0 {code} OK\r\nCSeq: 1\r\n\r\n");
+            assert!(
+                matches!(
+                    RtspResponse::parse(raw.as_bytes()),
+                    Err(RtspError::BadResponse {
+                        detail: "status code out of range"
+                    })
+                ),
+                "{code}"
+            );
+        }
+        for code in ["+200", "2 0", "", "20x", "\u{0662}00"] {
+            let raw = format!("RTSP/1.0 {code} OK\r\nCSeq: 1\r\n\r\n");
+            assert!(RtspResponse::parse(raw.as_bytes()).is_err(), "{code:?}");
+        }
+        for code in [100u16, 200, 404, 454, 599] {
+            let raw = format!("RTSP/1.0 {code} OK\r\nCSeq: 1\r\n\r\n");
+            assert_eq!(RtspResponse::parse(raw.as_bytes()).unwrap().0.status, code);
+        }
+    }
+
+    /// RFC 2326 section 12.37: `Session = "Session" ":" session-id
+    /// [ ";" "timeout" "=" delta-seconds ]`; a quoted string of the grammar
+    /// is case-insensitive, and RFC 7826 section 20.2.3 allows whitespace
+    /// around its `;` and `=`.
+    #[test]
+    fn session_timeout_parameter_is_case_and_space_tolerant() {
+        for session in [
+            "abc;timeout=10",
+            "abc;Timeout=10",
+            "abc; timeout = 10",
+            "abc;TIMEOUT=10;x=y",
+            "abc ;x=y;\ttimeout\t=\t10",
+        ] {
+            let raw = format!("RTSP/1.0 200 OK\r\nCSeq: 1\r\nSession: {session}\r\n\r\n");
+            let (resp, _) = RtspResponse::parse(raw.as_bytes()).unwrap();
+            assert_eq!(resp.session_timeout_secs(), Some(10), "{session:?}");
+            assert_eq!(resp.session_id(), Some("abc"), "{session:?}");
+        }
+        for session in [
+            "abc",
+            "abc;timeout",
+            "abc;timeout=",
+            "abc;timeouts=10",
+            "abc;x=timeout=10",
+        ] {
+            let raw = format!("RTSP/1.0 200 OK\r\nCSeq: 1\r\nSession: {session}\r\n\r\n");
+            let (resp, _) = RtspResponse::parse(raw.as_bytes()).unwrap();
+            assert_eq!(resp.session_timeout_secs(), None, "{session:?}");
+        }
+    }
+
+    /// The first `CSeq` header decides, and only a value of digits alone
+    /// is handed out.
+    #[test]
+    fn first_clean_cseq_reads_only_digits() {
+        let cseq = |headers: &str| first_clean_cseq(&format!("OPTIONS * RTSP/1.0\r\n{headers}"));
+        assert_eq!(cseq("CSeq: 7").as_deref(), Some("7"));
+        assert_eq!(cseq("X: y\r\ncseq:0042 ").as_deref(), Some("0042"));
+        assert_eq!(cseq("CSeq:\r\n 7").as_deref(), Some("7"));
+        for dirty in [
+            "CSeq: 9x",
+            "CSeq: +9",
+            "CSeq: 9 9",
+            "CSeq: 9\r\n 9",
+            "CSeq:",
+            "X: y",
+            "",
+            // The first `CSeq` header decides, clean or not.
+            "CSeq: 9x\r\nCSeq: 7",
+            // Part of the header before it, not a `CSeq`.
+            "X: y\r\n CSeq: 7",
+        ] {
+            assert_eq!(cseq(dirty), None, "{dirty:?}");
+        }
+        assert_eq!(cseq("CSeq: 7\r\nCSeq: 8").as_deref(), Some("7"));
+        // The start line is no header.
+        assert_eq!(first_clean_cseq("CSeq: 7"), None);
     }
 
     // --- Strict Content-Length (adversarial) ---
@@ -1673,6 +1951,25 @@ mod request_parse_tests {
                 b"OPTIONS rtsp://x/y RTSP/1.0\r\nCSeq: 1\r\nCSeq: 2\r\n\r\n",
             );
             assert_eq!(r.status, 400);
+        }
+
+        /// A request the parser refuses is classified from the same
+        /// logical lines the parser read.
+        #[test]
+        fn classify_reads_a_folded_request_as_its_parser_does() {
+            let r = classify_unparseable_request(
+                b"SET_PARAMETER rtsp://x/y RTSP/1.0\r\nCSeq:\r\n\t7\r\n\r\n",
+            );
+            assert_eq!((r.status, r.cseq.as_deref()), (501, Some("7")));
+            let r = classify_unparseable_request(
+                b"SET_PARAMETER rtsp://x/y RTSP/1.0\r\nX: y\r\n CSeq: 7\r\n\r\n",
+            );
+            assert_eq!((r.status, r.cseq), (501, None));
+            // The request line is not continued by the line behind it.
+            let r = classify_unparseable_request(
+                b"SET_PARAMETER rtsp://x/y\r\n RTSP/1.0\r\nCSeq: 7\r\n\r\n",
+            );
+            assert_eq!((r.status, r.cseq.as_deref()), (400, Some("7")));
         }
 
         #[test]
