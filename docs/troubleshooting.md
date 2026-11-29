@@ -805,8 +805,8 @@ SETUP with `RtspError::Io(AddrInUse)`.
 **`?transport=tcp` (or another client key) has no effect**
 
 **Symptom:** a URL key of the client (`transport`, `rtsp_version`,
-`tcp_keepalive`, `recv_timeout`) changes nothing, and the server's log shows
-the key in the request URIs.
+`tcp_keepalive`, `recv_timeout`) changes nothing; the server may see it in
+the request URIs.
 
 **Diagnosis:** a key the client does not know is the server's and is sent to
 it as written, so a misspelt or mis-cased key (`?transprot=tcp`,
