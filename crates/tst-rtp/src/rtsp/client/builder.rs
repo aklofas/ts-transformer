@@ -64,9 +64,24 @@ pub enum RtspMediaSource {
     /// from: an unspecified, multicast or broadcast address.
     Ip(IpAddr),
     /// Any sender, as before this setting existed: the way back for a
-    /// server whose media leaves an address it does not name in its SETUP
-    /// reply.
+    /// server whose media comes from neither its own address nor the one
+    /// its SETUP reply names.
     Any,
+}
+
+impl RtspMediaSource {
+    /// Whether [`RtspClientBuilder::connect`] takes this setting: an
+    /// [`Self::Ip`] address must be one a datagram can come from (not
+    /// unspecified, multicast or broadcast; an IPv4-mapped address is read
+    /// as IPv4). The bindings refuse such a value where it is set, by this
+    /// rule.
+    #[doc(hidden)]
+    pub fn is_usable(&self) -> bool {
+        match self {
+            Self::Ip(ip) => names_a_sender(ip.to_canonical()),
+            Self::SetupReply | Self::Any => true,
+        }
+    }
 }
 
 /// Fluent builder for [`RtspClient`] with extended options (auth
@@ -226,8 +241,8 @@ impl RtspClientBuilder {
     /// Which senders a session over UDP takes its media from. Default
     /// [`RtspMediaSource::SetupReply`]: the RTSP server's own address and
     /// the one the SETUP reply's `source=` names. [`RtspMediaSource::Any`]
-    /// takes every sender's, for a server whose media leaves an address it
-    /// does not name; [`RtspMediaSource::Ip`] names the address
+    /// takes every sender's, for a server whose media comes from neither;
+    /// [`RtspMediaSource::Ip`] names the address
     /// ([`Self::connect`] refuses one no datagram can come from). A session
     /// over TCP-interleaved is not affected.
     ///
@@ -375,9 +390,7 @@ impl RtspClientBuilder {
         {
             return Err(RtspError::Io(std::io::ErrorKind::InvalidInput));
         }
-        if let RtspMediaSource::Ip(ip) = self.media_source
-            && !names_a_sender(ip.to_canonical())
-        {
+        if !self.media_source.is_usable() {
             return Err(RtspError::Io(std::io::ErrorKind::InvalidInput));
         }
 
