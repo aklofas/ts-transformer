@@ -7,13 +7,18 @@
 //! `461 Unsupported Transport` on first UDP SETUP (forces TCP
 //! fallback).
 //!
-//! Returns a `FixtureHandle` that exposes:
-//! - `port()` — the TCP port to put in `rtsp://127.0.0.1:<port>/test`
-//! - `set_auth_mode(...)` — configure auth requirement
-//! - `force_461_on_udp(true)` — drop the first UDP SETUP with 461
-//! - `shutdown()` — kill the server thread
+//! Every complete request a read brings is answered before the next read,
+//! so pipelined requests do not wait for more bytes. Requests carry no body
+//! here: the end of a message is its blank line.
+//!
+//! `FixtureConfig` holds the knobs (`auth`, `force_461_on_udp`, the SDP,
+//! canned PLAY data, the SETUP `timeout=`, `challenge_options`). The
+//! `FixtureHandle` that `spawn` returns exposes:
+//! - `port`: the TCP port to put in `rtsp://127.0.0.1:<port>/test`
+//! - `requests`: every request read, in order, as text
+//! - `setup_count`, `options_total`, `options_with_session`: counters
+//! - `shutdown()`: stop the server
 
-use std::net::SocketAddr;
 use std::sync::atomic::{AtomicBool, Ordering};
 use std::sync::{Arc, Mutex};
 
@@ -28,6 +33,7 @@ pub enum AuthMode {
     DigestSha256,
 }
 
+#[derive(Clone)]
 pub struct FixtureConfig {
     pub auth: AuthMode,
     pub force_461_on_udp: bool,
@@ -92,6 +98,10 @@ pub struct FixtureHandle {
     /// bound to the SETUP-issued session, which is what actually refreshes
     /// the server's session timer per RFC 7826 §10.5).
     pub options_with_session: Arc<std::sync::atomic::AtomicU32>,
+    /// Every request read, in order, as its text (request line and
+    /// headers). Logged before it is answered, so a request whose reply the
+    /// client has read is in the log.
+    pub requests: Arc<Mutex<Vec<String>>>,
     shutdown: Arc<AtomicBool>,
     runtime: Option<tokio::runtime::Runtime>,
 }
@@ -106,6 +116,8 @@ impl FixtureHandle {
         let options_total_clone = options_total.clone();
         let options_with_session = Arc::new(std::sync::atomic::AtomicU32::new(0));
         let options_with_session_clone = options_with_session.clone();
+        let requests = Arc::new(Mutex::new(Vec::new()));
+        let requests_clone = requests.clone();
         let runtime = tokio::runtime::Builder::new_multi_thread()
             .enable_all()
             .build()
@@ -122,16 +134,16 @@ impl FixtureHandle {
                 tokio::select! {
                     accept_res = listener.accept() => {
                         match accept_res {
-                            Ok((sock, peer)) => {
+                            Ok((sock, _)) => {
                                 let cfg = cfg_arc.lock().unwrap().clone();
                                 tokio::spawn(handle_client(
                                     sock,
-                                    peer,
                                     cfg,
                                     shutdown_clone.clone(),
                                     setup_count_clone.clone(),
                                     options_total_clone.clone(),
                                     options_with_session_clone.clone(),
+                                    requests_clone.clone(),
                                 ));
                             }
                             Err(_) => break,
@@ -149,6 +161,7 @@ impl FixtureHandle {
             setup_count,
             options_total,
             options_with_session,
+            requests,
             shutdown,
             runtime: Some(runtime),
         }
@@ -168,30 +181,14 @@ impl Drop for FixtureHandle {
     }
 }
 
-impl Clone for FixtureConfig {
-    fn clone(&self) -> Self {
-        Self {
-            auth: self.auth,
-            force_461_on_udp: self.force_461_on_udp,
-            username: self.username.clone(),
-            password: self.password.clone(),
-            sdp_body: self.sdp_body.clone(),
-            play_data: self.play_data.clone(),
-            track_setup: self.track_setup,
-            setup_timeout_secs: self.setup_timeout_secs,
-            challenge_options: self.challenge_options,
-        }
-    }
-}
-
 async fn handle_client(
     mut sock: TcpStream,
-    _peer: SocketAddr,
     cfg: FixtureConfig,
     shutdown: Arc<AtomicBool>,
     setup_count: Arc<std::sync::atomic::AtomicU32>,
     options_total: Arc<std::sync::atomic::AtomicU32>,
     options_with_session: Arc<std::sync::atomic::AtomicU32>,
+    requests: Arc<Mutex<Vec<String>>>,
 ) {
     let mut buf = vec![0u8; 8192];
     let mut accumulator = Vec::new();
@@ -209,23 +206,22 @@ async fn handle_client(
         };
         accumulator.extend_from_slice(&buf[..n]);
 
-        // Parse one RTSP message from accumulator
-        let end = match find_message_end(&accumulator) {
-            Some(end) => end,
-            None => continue,
-        };
-        let request = String::from_utf8_lossy(&accumulator[..end]).into_owned();
-        accumulator.drain(..end);
+        // Answer every complete message the read brought before reading
+        // again: a client may write a request behind another.
+        while let Some(end) = find_message_end(&accumulator) {
+            let request = String::from_utf8_lossy(&accumulator[..end]).into_owned();
+            accumulator.drain(..end);
+            requests.lock().unwrap().push(request.clone());
 
-        let method = request.split(' ').next().unwrap_or("").to_string();
-        let cseq = extract_header(&request, "CSeq").unwrap_or_else(|| "0".to_string());
-        // Auth check
-        if !auth_passed && method != "OPTIONS" {
-            if let Some(auth_header) = extract_header(&request, "Authorization") {
-                auth_passed = validate_auth(&cfg, &method, &auth_header);
-            }
-            if !auth_passed {
-                let _ = sock
+            let method = request.split(' ').next().unwrap_or("").to_string();
+            let cseq = extract_header(&request, "CSeq").unwrap_or_else(|| "0".to_string());
+            // Auth check
+            if !auth_passed && method != "OPTIONS" {
+                if let Some(auth_header) = extract_header(&request, "Authorization") {
+                    auth_passed = validate_auth(&cfg, &method, &auth_header);
+                }
+                if !auth_passed {
+                    let _ = sock
                     .write_all(
                         format!(
                             "RTSP/1.0 401 Unauthorized\r\nCSeq: {}\r\nWWW-Authenticate: {}\r\n\r\n",
@@ -235,23 +231,23 @@ async fn handle_client(
                         .as_bytes(),
                     )
                     .await;
-                continue;
+                    continue;
+                }
             }
-        }
 
-        // Route by method
-        match method.as_str() {
-            "OPTIONS" => {
-                // Per-request auth (deliberately NOT the per-connection
-                // `auth_passed` latch): each ping must carry its own valid
-                // Authorization, the way pre-emptive keepalive signing is
-                // meant to work against a challenging server.
-                if cfg.challenge_options {
-                    let authorized = extract_header(&request, "Authorization")
-                        .map(|h| validate_auth(&cfg, &method, &h))
-                        .unwrap_or(false);
-                    if !authorized {
-                        let _ = sock
+            // Route by method
+            match method.as_str() {
+                "OPTIONS" => {
+                    // Per-request auth (deliberately NOT the per-connection
+                    // `auth_passed` latch): each ping must carry its own valid
+                    // Authorization, the way pre-emptive keepalive signing is
+                    // meant to work against a challenging server.
+                    if cfg.challenge_options {
+                        let authorized = extract_header(&request, "Authorization")
+                            .map(|h| validate_auth(&cfg, &method, &h))
+                            .unwrap_or(false);
+                        if !authorized {
+                            let _ = sock
                             .write_all(
                                 format!(
                                     "RTSP/1.0 401 Unauthorized\r\nCSeq: {}\r\nWWW-Authenticate: {}\r\n\r\n",
@@ -261,60 +257,60 @@ async fn handle_client(
                                 .as_bytes(),
                             )
                             .await;
-                        continue;
+                            continue;
+                        }
                     }
-                }
-                options_total.fetch_add(1, Ordering::Relaxed);
-                if extract_header(&request, "Session").is_some() {
-                    options_with_session.fetch_add(1, Ordering::Relaxed);
-                }
-                let _ = sock.write_all(format!(
+                    options_total.fetch_add(1, Ordering::Relaxed);
+                    if extract_header(&request, "Session").is_some() {
+                        options_with_session.fetch_add(1, Ordering::Relaxed);
+                    }
+                    let _ = sock.write_all(format!(
                     "RTSP/1.0 200 OK\r\nCSeq: {}\r\nPublic: OPTIONS, DESCRIBE, SETUP, PLAY, PAUSE, TEARDOWN\r\n\r\n",
                     cseq,
                 ).as_bytes()).await;
-            }
-            "DESCRIBE" => {
-                let _ = sock.write_all(format!(
+                }
+                "DESCRIBE" => {
+                    let _ = sock.write_all(format!(
                     "RTSP/1.0 200 OK\r\nCSeq: {}\r\nContent-Type: application/sdp\r\nContent-Length: {}\r\n\r\n",
                     cseq, cfg.sdp_body.len(),
                 ).as_bytes()).await;
-                let _ = sock.write_all(&cfg.sdp_body).await;
-            }
-            "SETUP" => {
-                if cfg.track_setup {
-                    setup_count.fetch_add(1, Ordering::Relaxed);
+                    let _ = sock.write_all(&cfg.sdp_body).await;
                 }
-                let transport = extract_header(&request, "Transport").unwrap_or_default();
-                let is_udp = transport.contains("RTP/AVP;") && !transport.contains("/TCP");
-                if is_udp && cfg.force_461_on_udp && udp_setup_attempts == 0 {
-                    udp_setup_attempts += 1;
-                    let _ = sock
-                        .write_all(
-                            format!(
-                                "RTSP/1.0 461 Unsupported Transport\r\nCSeq: {}\r\n\r\n",
-                                cseq,
+                "SETUP" => {
+                    if cfg.track_setup {
+                        setup_count.fetch_add(1, Ordering::Relaxed);
+                    }
+                    let transport = extract_header(&request, "Transport").unwrap_or_default();
+                    let is_udp = transport.contains("RTP/AVP;") && !transport.contains("/TCP");
+                    if is_udp && cfg.force_461_on_udp && udp_setup_attempts == 0 {
+                        udp_setup_attempts += 1;
+                        let _ = sock
+                            .write_all(
+                                format!(
+                                    "RTSP/1.0 461 Unsupported Transport\r\nCSeq: {}\r\n\r\n",
+                                    cseq,
+                                )
+                                .as_bytes(),
                             )
-                            .as_bytes(),
+                            .await;
+                        continue;
+                    }
+                    session_id = format!("{:08X}", rand_session_id());
+                    let resp_transport = if is_udp {
+                        let client_port = extract_client_port(&transport).unwrap_or(5004);
+                        format!(
+                            "RTP/AVP;unicast;client_port={}-{};server_port=6970-6971",
+                            client_port,
+                            client_port + 1
                         )
-                        .await;
-                    continue;
-                }
-                session_id = format!("{:08X}", rand_session_id());
-                let resp_transport = if is_udp {
-                    let client_port = extract_client_port(&transport).unwrap_or(5004);
-                    format!(
-                        "RTP/AVP;unicast;client_port={}-{};server_port=6970-6971",
-                        client_port,
-                        client_port + 1
-                    )
-                } else {
-                    "RTP/AVP/TCP;unicast;interleaved=0-1".to_string()
-                };
-                let session_hdr = match cfg.setup_timeout_secs {
-                    Some(t) => format!("{session_id};timeout={t}"),
-                    None => session_id.clone(),
-                };
-                let _ = sock
+                    } else {
+                        "RTP/AVP/TCP;unicast;interleaved=0-1".to_string()
+                    };
+                    let session_hdr = match cfg.setup_timeout_secs {
+                        Some(t) => format!("{session_id};timeout={t}"),
+                        None => session_id.clone(),
+                    };
+                    let _ = sock
                     .write_all(
                         format!(
                             "RTSP/1.0 200 OK\r\nCSeq: {}\r\nSession: {}\r\nTransport: {}\r\n\r\n",
@@ -323,47 +319,48 @@ async fn handle_client(
                         .as_bytes(),
                     )
                     .await;
-            }
-            "PLAY" => {
-                let _ = sock.write_all(format!(
+                }
+                "PLAY" => {
+                    let _ = sock.write_all(format!(
                     "RTSP/1.0 200 OK\r\nCSeq: {}\r\nSession: {}\r\nRTP-Info: url=rtsp://127.0.0.1/test/streamid=0;seq=1234;rtptime=5000000\r\n\r\n",
                     cseq, session_id,
                 ).as_bytes()).await;
-                // Push any canned interleaved data after the PLAY response.
-                if !cfg.play_data.is_empty() {
-                    let _ = sock.write_all(&cfg.play_data).await;
+                    // Push any canned interleaved data after the PLAY response.
+                    if !cfg.play_data.is_empty() {
+                        let _ = sock.write_all(&cfg.play_data).await;
+                    }
                 }
-            }
-            "PAUSE" => {
-                let _ = sock
-                    .write_all(
-                        format!(
-                            "RTSP/1.0 200 OK\r\nCSeq: {}\r\nSession: {}\r\n\r\n",
-                            cseq, session_id,
-                        )
-                        .as_bytes(),
-                    )
-                    .await;
-            }
-            "TEARDOWN" => {
-                let _ = sock
-                    .write_all(
-                        format!(
-                            "RTSP/1.0 200 OK\r\nCSeq: {}\r\nSession: {}\r\n\r\n",
-                            cseq, session_id,
-                        )
-                        .as_bytes(),
-                    )
-                    .await;
-                return;
-            }
-            _ => {
-                let _ = sock
-                    .write_all(
-                        format!("RTSP/1.0 501 Not Implemented\r\nCSeq: {}\r\n\r\n", cseq,)
+                "PAUSE" => {
+                    let _ = sock
+                        .write_all(
+                            format!(
+                                "RTSP/1.0 200 OK\r\nCSeq: {}\r\nSession: {}\r\n\r\n",
+                                cseq, session_id,
+                            )
                             .as_bytes(),
-                    )
-                    .await;
+                        )
+                        .await;
+                }
+                "TEARDOWN" => {
+                    let _ = sock
+                        .write_all(
+                            format!(
+                                "RTSP/1.0 200 OK\r\nCSeq: {}\r\nSession: {}\r\n\r\n",
+                                cseq, session_id,
+                            )
+                            .as_bytes(),
+                        )
+                        .await;
+                    return;
+                }
+                _ => {
+                    let _ = sock
+                        .write_all(
+                            format!("RTSP/1.0 501 Not Implemented\r\nCSeq: {}\r\n\r\n", cseq,)
+                                .as_bytes(),
+                        )
+                        .await;
+                }
             }
         }
     }

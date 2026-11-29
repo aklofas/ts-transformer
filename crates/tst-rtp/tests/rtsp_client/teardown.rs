@@ -1,29 +1,62 @@
 use crate::fixtures::raw_rtsp_server::digest_param;
 use crate::fixtures::rtsp_loopback_server::*;
 
-#[test]
-fn drop_sends_teardown_best_effort() {
-    let h = FixtureHandle::spawn(FixtureConfig::default());
-    let url = format!("rtsp://127.0.0.1:{}/test", h.port);
-    let mut client = tst_rtp::RtspClient::connect(&url).unwrap();
-    let sdp = client.describe().unwrap();
-    let _session = client.setup_mp2t_auto(&sdp).unwrap();
-    // Drop without explicit teardown — Drop impl should send TEARDOWN.
-    drop(client);
-    // No assertion — drop completes without panicking.
-    drop(h);
+/// The TEARDOWN requests the fixture has read that name `session`.
+fn teardowns_for(h: &FixtureHandle, session: &str) -> usize {
+    h.requests
+        .lock()
+        .unwrap()
+        .iter()
+        .filter(|r| {
+            r.starts_with("TEARDOWN ")
+                && r.split("\r\n").any(|l| {
+                    l.strip_prefix("Session: ")
+                        .is_some_and(|v| v.trim() == session)
+                })
+        })
+        .count()
 }
 
+/// A client dropped without a teardown writes one for its session, best
+/// effort: the server reads it.
 #[test]
-fn explicit_teardown_clears_session() {
+fn drop_writes_a_teardown_the_server_reads() {
+    use std::time::Duration;
+
     let h = FixtureHandle::spawn(FixtureConfig::default());
     let url = format!("rtsp://127.0.0.1:{}/test", h.port);
     let mut client = tst_rtp::RtspClient::connect(&url).unwrap();
     let sdp = client.describe().unwrap();
-    let _s = client.setup_mp2t_auto(&sdp).unwrap();
-    client.teardown().unwrap();
+    let session = client.setup_mp2t_auto(&sdp).unwrap();
+    let id = session.session_id().to_string();
     drop(client);
-    drop(h);
+    crate::fixtures::wait_for(Duration::from_secs(5), || {
+        (teardowns_for(&h, &id) == 1).then_some(())
+    });
+}
+
+/// `teardown()` writes the session's id on the wire, and forgets it: a
+/// second call has nothing to tear down and returns `Ok` without a request
+/// (the fixture closes the connection after a TEARDOWN, so a second
+/// request would fail).
+#[test]
+fn explicit_teardown_sends_the_session_on_the_wire() {
+    let h = FixtureHandle::spawn(FixtureConfig::default());
+    let url = format!("rtsp://127.0.0.1:{}/test", h.port);
+    let mut client = tst_rtp::RtspClient::connect(&url).unwrap();
+    let sdp = client.describe().unwrap();
+    let session = client.setup_mp2t_auto(&sdp).unwrap();
+    let id = session.session_id().to_string();
+    client.teardown().unwrap();
+    // The fixture logs a request before it answers, so the reply that
+    // `teardown()` waited for means the request is in the log.
+    assert_eq!(
+        teardowns_for(&h, &id),
+        1,
+        "{:?}",
+        h.requests.lock().unwrap()
+    );
+    client.teardown().unwrap();
 }
 
 /// A dropped interleaved client on a quiet session (PLAY answered, no

@@ -64,3 +64,5 @@ mod tls_handshake;
 mod setup_reply;
 #[path = "rtsp_client/udp_session.rs"]
 mod udp_session;
+#[path = "rtsp_client/loopback_fixture.rs"]
+mod loopback_fixture;
