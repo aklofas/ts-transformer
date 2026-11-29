@@ -219,6 +219,7 @@ impl RtspSession {
                 let mut receiver =
                     H264Receiver::from_udp_socket_with(rtp, config).expect("from_udp_socket_with");
                 receiver.set_source_pin(self.source_pin.as_ref().map(|pin| pin.pins));
+                receiver.take_only_ssrc(self.source_pin.as_ref().and_then(|pin| pin.ssrc));
                 receiver
             }
             RtspTransportKind::TcpInterleaved => {

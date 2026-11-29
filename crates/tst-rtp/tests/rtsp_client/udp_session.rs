@@ -26,6 +26,10 @@ use crate::setup_reply::next_request;
 const MP2T_SDP: &[u8] =
     b"v=0\r\no=- 0 0 IN IP4 127.0.0.1\r\ns=x\r\nt=0 0\r\nm=video 0 RTP/AVP 33\r\na=control:trackID=0\r\n";
 
+const H264_SDP: &[u8] = b"v=0\r\no=- 0 0 IN IP4 127.0.0.1\r\ns=x\r\nt=0 0\r\n\
+    m=video 0 RTP/AVP 96\r\na=rtpmap:96 H264/90000\r\na=fmtp:96 packetization-mode=1\r\n\
+    a=control:trackID=0\r\n";
+
 const SERVER: &str = "127.0.0.1";
 const OTHER_HOST: &str = "127.0.0.2";
 const THIRD_HOST: &str = "127.0.0.3";
@@ -444,9 +448,6 @@ fn a_second_host_cannot_take_the_session_after_a_refused_play() {
 #[cfg(target_os = "linux")]
 #[test]
 fn the_h264_receiver_of_a_udp_session_is_pinned_too() {
-    const H264_SDP: &[u8] = b"v=0\r\no=- 0 0 IN IP4 127.0.0.1\r\ns=x\r\nt=0 0\r\n\
-        m=video 0 RTP/AVP 96\r\na=rtpmap:96 H264/90000\r\na=fmtp:96 packetization-mode=1\r\n\
-        a=control:trackID=0\r\n";
     let peer = udp_peer(SERVER, vec![String::new()]);
     let mut client = client_of(SERVER, &peer, None);
     let (session, config) = client
@@ -475,6 +476,42 @@ fn the_h264_receiver_of_a_udp_session_is_pinned_too() {
         got.annexb
     );
     assert_eq!(receiver.rtp_stats().source_rejected, 1);
+}
+
+/// The H.264 receiver of a UDP session whose SETUP reply named `ssrc=`
+/// takes that SSRC alone, as the MPEG-TS receiver does: another stream
+/// from the server's address is dropped and counted in `ssrc_rejected`.
+#[test]
+fn the_h264_receiver_of_a_udp_session_takes_only_the_named_ssrc() {
+    let peer = udp_peer(SERVER, vec![";ssrc=00002640".to_string()]);
+    let mut client = client_of(SERVER, &peer, None);
+    let (session, config) = client
+        .setup_h264_auto(&Sdp::parse(H264_SDP).unwrap())
+        .map_err(|e| format!("{e:?}"))
+        .unwrap();
+    let rtp_port = peer
+        .rtp_port
+        .recv_timeout(scaled(Duration::from_secs(5)))
+        .unwrap();
+    let mut receiver = session.into_h264_receiver(config);
+    // One IDR slice per access unit, marker set: another SSRC's first,
+    // then the named one's.
+    let au = |seq: u16, ts: u32, ssrc: u32, tag: u8| {
+        build_rtp_packet(seq, ts, ssrc, 96, true, &[0x65, tag, 0xAA])
+    };
+    send_from(SERVER, rtp_port, &au(900, 3000, 0x0BAD, 0x02));
+    send_from(SERVER, rtp_port, &au(1, 6000, 0x2640, 0x01));
+    let got = receiver
+        .recv_au_timeout(scaled(Duration::from_secs(5)))
+        .unwrap()
+        .expect("an access unit");
+    assert!(
+        got.annexb.ends_with(&[0x65, 0x01, 0xAA]),
+        "{:?}",
+        got.annexb
+    );
+    let stats = receiver.rtp_stats();
+    assert_eq!((stats.ssrc_rejected, stats.source_rejected), (1, 0));
 }
 
 // --- the session's media sockets ---

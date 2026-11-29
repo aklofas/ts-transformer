@@ -664,10 +664,13 @@ tst_core::binding_record! {
         /// second.
         /// Dropped packets are counted in the received counters of the
         /// socket stats. Always 0 for an RTSP client's session over UDP
-        /// whose media source is "any", whose port any host can send to, for
-        /// the transport an RTSP server's publish mount hands out, which
-        /// takes every publisher's packets, and for the H.264 receiver,
-        /// whose depacketizer treats a new SSRC as a restart.
+        /// whose media source is "any", whose port any host can send to, and
+        /// for the transport an RTSP server's publish mount hands out, which
+        /// takes every publisher's packets. The H.264 receiver takes every
+        /// SSRC (its depacketizer treats a new SSRC as a restart) and counts
+        /// here only on an RTSP session over UDP whose SETUP reply named an
+        /// `ssrc=`: it then takes that SSRC alone and counts every other
+        /// packet.
         pub ssrc_rejected: u64,
     }
 }

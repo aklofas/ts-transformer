@@ -116,8 +116,9 @@ use tst_core::transport::{EndReason, EndReasonHandle};
 /// 3. Call `source.recv_raw(scratch, cancel, deadline)` (with no source
 ///    left, return `Err(Closed)`):
 ///    - `Ok(n)` — tick counters, decode RTP header (malformed → tick +
-///      continue), check payload type (wrong PT → tick + continue), feed
-///      depacketizer, go to step 1.
+///      continue), check payload type (wrong PT → tick + continue), check
+///      the SSRC an RTSP session's SETUP reply named, if any (another →
+///      tick `ssrc_rejected` + continue), feed depacketizer, go to step 1.
 ///    - `Err(ExplicitClose)` — a cancel fired mid-recv (also a source end
 ///      or failure with the cancel latched): go to step 1.
 ///    - `Err(Broken)` carrying the `MEDIA_QUEUE_CLOSED` sentinel
@@ -142,7 +143,8 @@ use tst_core::transport::{EndReason, EndReasonHandle};
 ///   PT validation.
 /// - [`Self::rtp_stats`] — **protocol anomalies**: the malformed-packet
 ///   counter (bad RTP header, or PT mismatch against the configured
-///   `?pt=`).
+///   `?pt=`), the datagrams the source pin dropped and the packets of
+///   another SSRC than the one an RTSP session's SETUP reply named.
 /// - [`Self::depay_stats`] — **RFC 6184 depacketizer internals**: AU
 ///   counts, sequence gaps, parameter-set updates.
 ///
@@ -170,6 +172,11 @@ pub struct H264Receiver {
     source_pin: Option<SourcePins>,
     /// Datagrams dropped because their peer IP did not match `source_pin`.
     source_rejected: u64,
+    /// The one SSRC taken (an RTSP session's SETUP reply named it); `None`
+    /// takes every SSRC.
+    only_ssrc: Option<u32>,
+    /// Packets dropped because they were of another SSRC than `only_ssrc`.
+    ssrc_rejected: u64,
     local_addr: Option<SocketAddr>,
     eos: bool,
     /// The failure of a closed media queue, held while the AU the flush
@@ -279,6 +286,8 @@ impl H264Receiver {
             malformed_packets: 0,
             source_pin: None,
             source_rejected: 0,
+            only_ssrc: None,
+            ssrc_rejected: 0,
             local_addr,
             eos: false,
             pending_failure: None,
@@ -309,6 +318,8 @@ impl H264Receiver {
             malformed_packets: 0,
             source_pin: None,
             source_rejected: 0,
+            only_ssrc: None,
+            ssrc_rejected: 0,
             local_addr: None,
             eos: false,
             pending_failure: None,
@@ -393,6 +404,14 @@ impl H264Receiver {
     /// [`crate::rtsp::client::session::RtspSession::into_h264_receiver`].
     pub(crate) fn set_source_pin(&mut self, pins: Option<SourcePins>) {
         self.source_pin = pins;
+    }
+
+    /// Take only packets of `ssrc` (the one an RTSP session's SETUP reply
+    /// named), or of every SSRC with `None`; the others are counted in
+    /// [`RtpStats::ssrc_rejected`]. Used by
+    /// [`crate::rtsp::client::session::RtspSession::into_h264_receiver`].
+    pub(crate) fn take_only_ssrc(&mut self, ssrc: Option<u32>) {
+        self.only_ssrc = ssrc;
     }
 
     /// [`Self::recv_au`] with a deadline. Returns
@@ -538,6 +557,15 @@ impl H264Receiver {
                 continue;
             }
 
+            // ── SSRC filter (an RTSP session's named SSRC) ───────────────
+            if self
+                .only_ssrc
+                .is_some_and(|ssrc| ssrc != parsed.header.ssrc)
+            {
+                self.ssrc_rejected = self.ssrc_rejected.saturating_add(1);
+                continue;
+            }
+
             // ── Feed depacketizer ─────────────────────────────────────────
             let payload = &self.scratch[parsed.payload_offset..parsed.payload_end];
             self.depay.feed(&parsed.header, payload);
@@ -552,13 +580,15 @@ impl H264Receiver {
     }
 
     /// RTP-protocol-level statistics (malformed packet counter).
-    /// `ssrc_rejected` is always 0: this receiver takes every SSRC, and its
-    /// depacketizer treats a new SSRC as a restart.
+    /// `ssrc_rejected` counts the packets of another SSRC than the one an
+    /// RTSP session over UDP was given by its SETUP reply's `ssrc=` (that
+    /// SSRC alone is taken); without one it is 0: this receiver takes
+    /// every SSRC, and its depacketizer treats a new SSRC as a restart.
     pub fn rtp_stats(&self) -> RtpStats {
         RtpStats {
             malformed_packets: self.malformed_packets,
             source_rejected: self.source_rejected,
-            ssrc_rejected: 0,
+            ssrc_rejected: self.ssrc_rejected,
         }
     }
 
