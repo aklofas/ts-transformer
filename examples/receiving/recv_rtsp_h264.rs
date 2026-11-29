@@ -200,14 +200,20 @@ fn main() -> Result<(), Box<dyn Error>> {
         // already complete in a single packet (single-NALU / STAP-A mode).
         // It returns:
         //   Ok(Some(au)) — a ready AU; loop continues.
-        //   Ok(None)     — EOS: for TCP-interleaved sessions this signals that
-        //                  the server ended the session (e.g. a clean
-        //                  TEARDOWN). Plain UDP sessions have no EOS signal;
-        //                  `recv_au` blocks indefinitely unless the cancel
-        //                  handle is set externally.
-        //   Err(e)       — hard I/O error, or `TransportError::ExplicitClose`
-        //                  once the cancel handle was set (after any
-        //                  buffered AUs); propagate.
+        //   Ok(None)     — EOS: on a TCP-interleaved session the server ended
+        //                  the session in order (or accepted a TEARDOWN).
+        //                  A UDP session's receiver reads its own socket, and
+        //                  no end of the control connection ends it: `recv_au`
+        //                  blocks until the cancel handle is set, unless each
+        //                  wait is bounded (`recv_au_timeout` returns
+        //                  `Backpressure`, and `end_reason()` then says
+        //                  whether the session has ended).
+        //   Err(e)       — a failed TCP-interleaved session (`Broken` once,
+        //                  after the AU that was open; `end_reason()` names
+        //                  the failure), a hard I/O error, or
+        //                  `TransportError::ExplicitClose` once the cancel
+        //                  handle was set (after any buffered AUs);
+        //                  propagate.
         let au = match h264_rx.recv_au()? {
             Some(a) => a,
             None => {

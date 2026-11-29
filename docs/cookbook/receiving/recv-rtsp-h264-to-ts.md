@@ -69,39 +69,52 @@ with RtspClient.connect_h264(cfg) as session:
         mux = Muxer(MuxerConfigBuilder().add_program(prog).build())
         buf = bytearray(1316)          # 7 TS packets per pull chunk
 
-        # The loop ends when the server ends the session in order (or
-        # accepts a TEARDOWN). A failed session (a reset, a broken framing)
-        # raises RtpError(BROKEN) once, after the access unit that was open;
-        # end_reason() names the failure.
-        try:
-            for au in rx:                  # recv_au(), GIL released while blocking
-                # au.pts is a 90 kHz presentation timestamp, delivered in
-                # decode order — same clock as MPEG-TS PTS/PCR, no rescaling
-                # needed.
-                #
-                # B-frame note: with B-frames the PTS values arrive out of
-                # order. mux.push_video writes PTS only (no DTS), so B-frame
-                # content needs mux.push_video_to_with_dts() with a DTS taken
-                # from the encoder. Low-latency live cameras rarely use
-                # B-frames.
-                mux.push_video(
-                    au.annexb,
-                    pts=Pts90khz.from_raw(au.pts),
-                    key_frame=au.key_frame,
-                )
+        # How the stream ends depends on the transport. Over TCP-interleaved
+        # (`?transport=tcp`) recv_au() returns None when the server ends the
+        # session in order (or accepts a TEARDOWN), and a failed session (a
+        # reset, a broken framing) raises RtpError(BROKEN) once, after the
+        # access unit that was open. Over UDP, this URL's default, the
+        # receiver reads its own socket and no end of the control connection
+        # ends it, so each wait is bounded: a quiet second raises
+        # RtpError(BACKPRESSURE), and end_reason() then says whether the
+        # session has ended (it is None while the session lives).
+        while True:
+            try:
+                au = rx.recv_au(timeout_ms=1000)   # GIL released while blocking
+            except RtpError as e:
+                if e.kind == RtpErrorKind.BACKPRESSURE and rx.end_reason() is None:
+                    continue           # a quiet second, the session lives
+                if e.kind not in (RtpErrorKind.BACKPRESSURE, RtpErrorKind.BROKEN):
+                    raise
+                reason, detail = rx.end_reason(), rx.end_detail()
+                print(f"session ended: {reason.name if reason else 'unknown'}"
+                      f"{': ' + detail if detail else ''}", file=sys.stderr)
+                break
+            if au is None:             # the server ended the session in order
+                break
 
-                # KLV pairing slot: if this camera also sends telemetry on a
-                # separate UDP feed or a second RTSP m-line, push it here with
-                # the same pts. See the pair-klv-by-pts recipe for the pairing pattern.
-                # mux.push_klv(klv_bytes, pts=Pts90khz.from_raw(au.pts), metadata_service_id=0x00)
+            # au.pts is a 90 kHz presentation timestamp, delivered in
+            # decode order — same clock as MPEG-TS PTS/PCR, no rescaling
+            # needed.
+            #
+            # B-frame note: with B-frames the PTS values arrive out of
+            # order. mux.push_video writes PTS only (no DTS), so B-frame
+            # content needs mux.push_video_to_with_dts() with a DTS taken
+            # from the encoder. Low-latency live cameras rarely use
+            # B-frames.
+            mux.push_video(
+                au.annexb,
+                pts=Pts90khz.from_raw(au.pts),
+                key_frame=au.key_frame,
+            )
 
-                while (n := mux.pull(buf)) > 0:
-                    sys.stdout.buffer.write(buf[:n])   # or: srt_sender.send_bytes(bytes(buf[:n]))
-        except RtpError as e:
-            if e.kind != RtpErrorKind.BROKEN:
-                raise
-            print(f"session failed: {rx.end_reason()}: {rx.end_detail()}",
-                  file=sys.stderr)
+            # KLV pairing slot: if this camera also sends telemetry on a
+            # separate UDP feed or a second RTSP m-line, push it here with
+            # the same pts. See the pair-klv-by-pts recipe for the pairing pattern.
+            # mux.push_klv(klv_bytes, pts=Pts90khz.from_raw(au.pts), metadata_service_id=0x00)
+
+            while (n := mux.pull(buf)) > 0:
+                sys.stdout.buffer.write(buf[:n])   # or: srt_sender.send_bytes(bytes(buf[:n]))
 
         # ── Final stats ───────────────────────────────────────────────
         ds = rx.depay_stats()
