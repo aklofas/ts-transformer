@@ -196,3 +196,25 @@ fn receive_one(session: tst_rtp::RtspSession) -> Vec<u8> {
 fn header_of(req: &str, name: &str) -> Option<String> {
     crate::fixtures::raw_rtsp::try_header(req, name).map(str::to_owned)
 }
+
+/// A caller that drops the client on the refused SETUP's error (as `?`
+/// does, and every binding's connect) still has the session the reply made
+/// torn down: the TEARDOWN is written before the client's thread stops.
+#[test]
+fn a_client_dropped_on_a_refused_setup_still_tears_the_session_down() {
+    let (port, rx) = scripted_peer(
+        "SAVP2",
+        "Transport: RTP/SAVP;unicast;client_port=5004-5005;server_port=6970-6971\r\n".into(),
+        |_, _| {},
+    );
+    let (client, r) = set_up(&format!("rtsp://127.0.0.1:{port}/live?transport=udp"));
+    assert!(
+        matches!(r, Err(RtspError::UnsupportedTransport)),
+        "{:?}",
+        r.as_ref().err()
+    );
+    drop(r);
+    drop(client);
+    let teardown = teardown_after_setup(&rx);
+    assert_eq!(header_of(&teardown, "session").as_deref(), Some("SAVP2"));
+}

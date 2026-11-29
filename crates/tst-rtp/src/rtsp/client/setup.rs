@@ -327,7 +327,10 @@ impl RtspClient {
     /// A SETUP whose reply the client's thread took fails after all: the
     /// client goes back to the session it `held` before, and a session the
     /// reply made is torn down as a refused reply's is: one TEARDOWN to the
-    /// SETUP's `uri`, whose answer nobody waits for.
+    /// SETUP's `uri`, whose answer nobody waits for. Its bytes are waited
+    /// for, at most as long as a dropped client waits for its own
+    /// TEARDOWN's: a caller that drops the client on this SETUP's error
+    /// stops the client's thread, which takes no queued request after that.
     fn abandon_setup(&mut self, uri: &str, held: Option<String>) {
         let made = std::mem::replace(&mut self.session_id, held);
         let Some(sid) = made.filter(|sid| self.session_id.as_ref() != Some(sid)) else {
@@ -337,8 +340,8 @@ impl RtspClient {
         if self.cancel.is_cancelled() {
             crate::transport::record_end(&self.end_reason, EndReason::Cancelled);
         }
-        let (progress, _unawaited) = mpsc::channel();
-        let _ = self.driver.send(Command::Request {
+        let (progress, written) = mpsc::channel();
+        let queued = self.driver.send(Command::Request {
             spec: RequestSpec {
                 method: RtspMethod::Teardown,
                 uri: uri.to_string(),
@@ -351,6 +354,11 @@ impl RtspClient {
             reply_deadline: Instant::now().checked_add(CLOSE_TEARDOWN_BOUND),
             progress,
         });
+        // The first progress is `Written`, or `Done` for a request that
+        // ended before its write.
+        if queued.is_ok() {
+            let _ = written.recv_timeout(CLOSE_TEARDOWN_BOUND);
+        }
     }
 }
 

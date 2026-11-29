@@ -675,3 +675,36 @@ fn media_source_ip_takes_its_senders_ssrc_whatever_the_reply_names() {
     assert_eq!(next_marker(&mut transport), Some(b'A'));
     assert_eq!(transport.rtp_stats().ssrc_rejected, 0);
 }
+
+/// The same when the caller drops the client on the error (as `?` does,
+/// and every binding's connect): the TEARDOWN is written before the
+/// client's thread stops.
+#[cfg(target_os = "linux")]
+#[test]
+fn a_client_dropped_on_an_unresolvable_source_host_still_tears_the_session_down() {
+    if let Ok(mut addrs) = ("media.invalid", 0).to_socket_addrs()
+        && let Some(a) = addrs.next()
+    {
+        eprintln!("skipped: this host's resolver answers media.invalid with {a}");
+        return;
+    }
+    let peer = udp_peer(SERVER, vec![";source=media.invalid".to_string()]);
+    let mut client = client_of(SERVER, &peer, None);
+    let r = client.setup_mp2t_auto(&Sdp::parse(MP2T_SDP).unwrap());
+    assert!(
+        matches!(r, Err(RtspError::BadResponse { .. })),
+        "{:?}",
+        r.as_ref().err()
+    );
+    drop(r);
+    drop(client);
+    let wait = scaled(Duration::from_secs(5));
+    let setup = peer.requests.recv_timeout(wait).unwrap();
+    assert_eq!(method_of(&setup), "SETUP", "{setup}");
+    let teardown = peer
+        .requests
+        .recv_timeout(wait)
+        .expect("the TEARDOWN reaches the server although the client was dropped");
+    assert_eq!(method_of(&teardown), "TEARDOWN", "{teardown}");
+    assert_eq!(try_header(&teardown, "session"), Some("PIN1"));
+}
