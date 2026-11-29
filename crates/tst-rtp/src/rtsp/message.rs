@@ -21,16 +21,17 @@ use crate::url::RtspVersion;
 /// from declaring a multi-GB body and driving the process to OOM.
 pub(crate) const MAX_RTSP_BODY_BYTES: usize = 1024 * 1024; // 1 MiB
 
-/// Maximum bytes an RTSP message may accumulate in a pre-parse read buffer
-/// before its header terminator (`CRLFCRLF`) arrives; past it the message is
-/// rejected.
+/// Maximum length of an RTSP message's header block (its request or status
+/// line and headers, up to the terminating `CRLFCRLF`); a longer one is
+/// rejected, whether or not its terminator has arrived.
 ///
 /// This is the single coherent cap shared by every code path that buffers raw
 /// RTSP text off a socket: the server session loop (which also frames a
-/// publisher's interleaved stream) and the client engine. It guards against a peer that never sends the
-/// terminator and dribbles bytes, forcing the buffer to grow unbounded. It
-/// does not bound the body: once the headers are complete, the declared body
-/// is capped separately at [`MAX_RTSP_BODY_BYTES`] (1 MiB).
+/// publisher's interleaved stream) and the client engine. It guards against a
+/// peer that dribbles header bytes for ever, with or without a terminator at
+/// their end. It does not bound the body: the declared body is capped
+/// separately at [`MAX_RTSP_BODY_BYTES`] (1 MiB), so the message a buffer
+/// waits for is at most 64 KiB + 4 + 1 MiB long.
 ///
 /// 64 KiB is generous for any legitimate set of RTSP headers (typical
 /// OPTIONS / DESCRIBE / SETUP responses are well under 2 KiB in total).
@@ -148,40 +149,124 @@ pub enum RtspFraming {
 // the crate's stable public API.
 #[doc(hidden)]
 pub fn rtsp_frame_decision(buf: &[u8]) -> RtspFraming {
-    let Some(header_end) = buf.windows(4).position(|w| w == b"\r\n\r\n") else {
-        // Before the terminator: still accumulating headers.
-        if buf.len() > MAX_RTSP_MESSAGE_BYTES {
-            return RtspFraming::HeadersTooLong;
+    RtspFrameScanner::default().decide(buf)
+}
+
+/// [`rtsp_frame_decision`] for a buffer that grows between calls: it gives
+/// the same decision for the same bytes, but looks for the `CRLFCRLF` in the
+/// new bytes only and, once the header block is in, keeps the message's
+/// length, so a header or a body that arrives one byte per read is searched
+/// once in all, not once per read.
+///
+/// A scanner describes ONE message: the caller shows it the same buffer head
+/// with bytes appended, and starts from a new scanner once bytes have left
+/// the front of its buffer. Both callers keep a scanner from one read to the
+/// next only while its message is incomplete.
+#[derive(Debug, Default)]
+pub(crate) struct RtspFrameScanner {
+    /// No header terminator starts before this offset.
+    from: usize,
+    /// Header block, terminator and body, once the header block is in and
+    /// accepted.
+    total_len: Option<usize>,
+}
+
+impl RtspFrameScanner {
+    /// The decision for `buf`: the buffer of the previous call, if any, with
+    /// bytes appended.
+    pub(crate) fn decide(&mut self, buf: &[u8]) -> RtspFraming {
+        let total_len = match self.total_len {
+            Some(total_len) => total_len,
+            None => {
+                let unsearched = buf.get(self.from..).unwrap_or_default();
+                let found = unsearched.windows(4).position(|w| w == b"\r\n\r\n");
+                #[cfg(test)]
+                scanned::add(found.map_or(unsearched.len().saturating_sub(3), |at| at + 1));
+                let Some(at) = found else {
+                    // A terminator can start in the last three bytes and end
+                    // in bytes still to come.
+                    self.from = buf.len().saturating_sub(3);
+                    // Before the terminator: still accumulating headers.
+                    if buf.len() > MAX_RTSP_MESSAGE_BYTES {
+                        return RtspFraming::HeadersTooLong;
+                    }
+                    return RtspFraming::NeedMore;
+                };
+                // Only an accepted header block is kept: after a refusal the
+                // next call finds this terminator again and judges again.
+                match message_len(buf, self.from + at) {
+                    Ok(total_len) => *self.total_len.insert(total_len),
+                    Err(refusal) => return refusal,
+                }
+            }
+        };
+        if buf.len() < total_len {
+            return RtspFraming::NeedMore;
         }
-        return RtspFraming::NeedMore;
-    };
+        RtspFraming::Complete { total_len }
+    }
+}
+
+/// The length of the message at the head of `buf` (header block, terminator
+/// and declared body), its header block ending at `header_end`; or why the
+/// header block is refused.
+fn message_len(buf: &[u8], header_end: usize) -> Result<usize, RtspFraming> {
     // The same ceiling once the terminator is in: a header block that ended
     // in the read that carried it past 64 KiB is still too long.
     if header_end > MAX_RTSP_MESSAGE_BYTES {
-        return RtspFraming::HeadersTooLong;
+        return Err(RtspFraming::HeadersTooLong);
     }
+    #[cfg(test)]
+    scanned::add(header_end);
     // After the terminator: parse the declared body length via the strict shared scanner.
     let Ok(header_text) = core::str::from_utf8(&buf[..header_end]) else {
-        return RtspFraming::NonUtf8Headers {
+        return Err(RtspFraming::NonUtf8Headers {
             skip: header_end + 4,
-        };
+        });
     };
-    let content_length = match content_length_from_header_text(header_text) {
-        Ok(n) => n,
-        Err(detail) => return RtspFraming::BadContentLength(detail),
-    };
+    let content_length =
+        content_length_from_header_text(header_text).map_err(RtspFraming::BadContentLength)?;
     // Exact end = header + CRLFCRLF + declared body. Checked so a near-usize::MAX
     // header_end can't wrap (content_length ≤ 1 MiB).
-    let Some(total_len) = header_end
+    header_end
         .checked_add(4)
         .and_then(|e| e.checked_add(content_length))
-    else {
-        return RtspFraming::BodyOffsetOverflow;
-    };
-    if buf.len() < total_len {
-        return RtspFraming::NeedMore;
+        .ok_or(RtspFraming::BodyOffsetOverflow)
+}
+
+/// The decisions one [`RtspFrameScanner`] gives a buffer that arrives in two
+/// reads: `buf[..split]`, then all of `buf`. Each equals
+/// [`rtsp_frame_decision`] of the same bytes.
+//
+// `#[doc(hidden)] pub` so the fuzz workspace's `rtsp_client_pump_framing`
+// target can hold the scanner to that. Not part of the crate's stable public
+// API.
+#[doc(hidden)]
+pub fn rtsp_frame_decisions_in_two_reads(buf: &[u8], split: usize) -> [RtspFraming; 2] {
+    let mut scanner = RtspFrameScanner::default();
+    let first = scanner.decide(buf.get(..split).unwrap_or(buf));
+    [first, scanner.decide(buf)]
+}
+
+/// The work [`RtspFrameScanner`] has done on this thread, in bytes: offsets
+/// tried as the start of a header terminator, plus header blocks read for
+/// their length. A test reads it to see that a byte is not looked at again
+/// at every read.
+#[cfg(test)]
+pub(crate) mod scanned {
+    use std::cell::Cell;
+
+    thread_local! {
+        static BYTES: Cell<u64> = const { Cell::new(0) };
     }
-    RtspFraming::Complete { total_len }
+
+    pub(super) fn add(n: usize) {
+        BYTES.with(|c| c.set(c.get() + n as u64));
+    }
+
+    pub(crate) fn bytes() -> u64 {
+        BYTES.with(Cell::get)
+    }
 }
 
 /// What the server answers when a buffer holds a COMPLETE request frame
@@ -820,6 +905,138 @@ mod tests {
             RtspFraming::BadContentLength(_)
         ));
         assert_eq!(rtsp_frame_decision(&long), RtspFraming::HeadersTooLong);
+    }
+
+    /// A header and a body that arrive one byte per read: every offset is
+    /// tried once as the terminator's start and the header block is read
+    /// once for its length, where a decision taken from scratch at every
+    /// read costs the square of the header.
+    #[test]
+    fn the_scanner_searches_each_header_byte_a_bounded_number_of_times() {
+        let mut msg = b"RTSP/1.0 200 OK\r\nContent-Length: 300\r\nX-Pad: ".to_vec();
+        msg.resize(60_000, b'v');
+        msg.extend_from_slice(b"\r\n\r\n");
+        msg.extend(std::iter::repeat_n(b'b', 300));
+        let before = scanned::bytes();
+        let mut scanner = RtspFrameScanner::default();
+        for end in 1..msg.len() {
+            assert_eq!(scanner.decide(&msg[..end]), RtspFraming::NeedMore, "{end}");
+        }
+        assert_eq!(
+            scanner.decide(&msg),
+            RtspFraming::Complete {
+                total_len: msg.len()
+            }
+        );
+        let scanned = scanned::bytes() - before;
+        assert!(scanned <= 2 * msg.len() as u64, "{scanned}");
+    }
+
+    /// One scanner shown a buffer piece by piece decides every prefix as
+    /// the one-shot decision does, a refusal included: a refusal is judged
+    /// again at each call, never kept. The last `tail` bytes of each input
+    /// arrive in pieces of 1, 3, 7 and 4 096 bytes.
+    #[test]
+    fn the_scanner_agrees_with_the_one_shot_decision_for_every_split() {
+        fn header_block(len: usize) -> Vec<u8> {
+            let mut h = b"RTSP/1.0 200 OK\r\nX: ".to_vec();
+            h.resize(len, b'a');
+            h
+        }
+        fn terminated(len: usize) -> Vec<u8> {
+            let mut h = header_block(len);
+            h.extend_from_slice(b"\r\n\r\nRTSP/1.0 200 OK\r\n\r\n");
+            h
+        }
+        let cap = MAX_RTSP_MESSAGE_BYTES;
+        let corpus: Vec<(&str, Vec<u8>, usize)> = vec![
+            (
+                "complete",
+                b"RTSP/1.0 200 OK\r\nContent-Length: 3\r\n\r\nabc".to_vec(),
+                usize::MAX,
+            ),
+            (
+                "one byte short",
+                b"RTSP/1.0 200 OK\r\nContent-Length: 3\r\n\r\nab".to_vec(),
+                usize::MAX,
+            ),
+            (
+                "no body",
+                b"OPTIONS * RTSP/1.0\r\nCSeq: 1\r\n\r\n".to_vec(),
+                usize::MAX,
+            ),
+            (
+                "two messages",
+                b"RTSP/1.0 200 OK\r\nContent-Length: 2\r\n\r\nokRTSP/1.0 200 OK\r\n\r\n".to_vec(),
+                usize::MAX,
+            ),
+            (
+                "a terminator in the body",
+                b"RTSP/1.0 200 OK\r\nContent-Length: 6\r\n\r\n\r\n\r\nab".to_vec(),
+                usize::MAX,
+            ),
+            (
+                "carriage returns before the terminator",
+                b"RTSP/1.0 200 OK\r\r\n\r\r\n\r\n\r\n".to_vec(),
+                usize::MAX,
+            ),
+            (
+                "non-UTF-8",
+                b"RTSP/1.0 200 OK\r\nX: \xff\r\n\r\ntail".to_vec(),
+                usize::MAX,
+            ),
+            (
+                "bad Content-Length",
+                b"RTSP/1.0 200 OK\r\nContent-Length: nope\r\n\r\ntail".to_vec(),
+                usize::MAX,
+            ),
+            (
+                "duplicate Content-Length",
+                b"RTSP/1.0 200 OK\r\nContent-Length: 3\r\nContent-Length: 3\r\n\r\nabc".to_vec(),
+                usize::MAX,
+            ),
+            (
+                "Content-Length over the body cap",
+                b"RTSP/1.0 200 OK\r\nContent-Length: 1048577\r\n\r\nabc".to_vec(),
+                usize::MAX,
+            ),
+            ("over the cap, unterminated", header_block(cap + 9), 16),
+            ("over the cap, terminated", terminated(cap + 1), 40),
+            // Whole, these three are complete; byte by byte their
+            // unterminated prefix is past the cap first.
+            ("a header block of the cap's length", terminated(cap), 40),
+            ("one byte under the cap", terminated(cap - 1), 40),
+            ("two bytes under the cap", terminated(cap - 2), 40),
+        ];
+        for (name, input, tail) in &corpus {
+            let start = input.len().saturating_sub(*tail);
+            for piece in [1, 3, 7, 4096] {
+                let mut scanner = RtspFrameScanner::default();
+                let mut end = start;
+                loop {
+                    assert_eq!(
+                        scanner.decide(&input[..end]),
+                        rtsp_frame_decision(&input[..end]),
+                        "{name}: {end} of {} bytes in pieces of {piece}",
+                        input.len()
+                    );
+                    if end == input.len() {
+                        break;
+                    }
+                    end = (end + piece).min(input.len());
+                }
+            }
+        }
+        // The rows above do reach a refusal that later bytes lift.
+        let lifted = terminated(cap - 1);
+        assert_eq!(
+            rtsp_frame_decision(&lifted[..cap + 1]),
+            RtspFraming::HeadersTooLong
+        );
+        assert!(matches!(
+            rtsp_frame_decision(&lifted),
+            RtspFraming::Complete { .. }
+        ));
     }
 
     /// The header ceiling holds whether or not the terminator has arrived:

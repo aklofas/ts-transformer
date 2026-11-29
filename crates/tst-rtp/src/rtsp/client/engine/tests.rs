@@ -3124,7 +3124,7 @@ fn same_events(a: &[Event], b: &[Event]) -> bool {
     a.len() == b.len() && a.iter().zip(b).all(|(x, y)| key(x) == key(y))
 }
 
-/// Every counter but `frame_decisions`.
+/// The counters a reply and a frame move.
 fn counted(e: &ClientEngine) -> [u64; 6] {
     let c = e.counters();
     [
@@ -3138,13 +3138,15 @@ fn counted(e: &ClientEngine) -> [u64; 6] {
 }
 
 #[test]
-fn a_dribbled_header_is_decided_once() {
+fn a_dribbled_header_is_searched_linearly_by_the_engine() {
+    use crate::rtsp::message::scanned;
     let t0 = Instant::now();
     let mut e = interleaved();
     let a = e.submit(spec(RtspMethod::Options, URI), None, t0).unwrap();
     let mut head = b"RTSP/1.0 200 OK\r\nCSeq: 1\r\nContent-Length: 300\r\nX-Long: ".to_vec();
     let value_at = head.len();
     head.resize(60 * 1024, b'v');
+    let before = scanned::bytes();
     for b in &head {
         e.handle_input(std::slice::from_ref(b), t0);
     }
@@ -3157,11 +3159,10 @@ fn a_dribbled_header_is_decided_once() {
     let r = reply(&mut e, a).unwrap();
     assert_eq!(r.body.len(), 300);
     assert_eq!(r.headers["x-long"].len(), 60 * 1024 - value_at);
-    assert!(
-        e.counters().frame_decisions <= 3,
-        "{}",
-        e.counters().frame_decisions
-    );
+    // One search of the header and one reading of it for the body's length.
+    let scanned = scanned::bytes() - before;
+    let len = (head.len() + 4 + 300) as u64;
+    assert!(scanned <= 2 * len, "{scanned} for {len} bytes");
     assert!(e.inbuf.is_empty());
 }
 
@@ -4887,4 +4888,56 @@ fn a_udp_reply_to_a_tcp_request_is_refused_and_torn_down() {
     let req = sent(&one(&mut e));
     assert_eq!(req.method, RtspMethod::Teardown);
     assert_eq!(req.headers["session"], "S1");
+}
+
+/// What the engine knows of a reply that came in byte by byte ends with
+/// that reply: the one behind it is framed from its own first byte and by
+/// its own length, whether it follows at once, behind an interleaved frame,
+/// or behind a header block that was skipped.
+#[test]
+fn a_reply_behind_a_dribbled_one_is_framed_from_its_own_start() {
+    let first: &[u8] = b"RTSP/1.0 200 OK\r\nCSeq: 1\r\nContent-Length: 5\r\n\r\nHELLO";
+    // Longer than the reply behind it: a search carried over from it would
+    // start past that reply's terminator.
+    let mut skipped = b"RTSP/1.0 200 OK\r\nCSeq: 1\r\nX: \xff".to_vec();
+    skipped.resize(200, b'p');
+    skipped.extend_from_slice(b"\r\n\r\n");
+    let second: &[u8] = b"RTSP/1.0 200 OK\r\nCSeq: 2\r\nX-Pad: pppppppppppppppppppppppp\r\n\
+        Content-Length: 40\r\n\r\n0123456789012345678901234567890123456789";
+    let mut rtp = valid_rtp_header().to_vec();
+    rtp.extend_from_slice(b"\r\n\r\n\r\n\r\n");
+    let frame = interleaved_frame(0, &rtp);
+    for (row, head, between, first_is_ok) in [
+        ("at once", first, &b""[..], true),
+        ("behind an interleaved frame", first, &frame[..], true),
+        ("behind a skipped block", &skipped[..], &b""[..], false),
+    ] {
+        // The second reply in one read, and byte by byte.
+        for piece in [usize::MAX, 1] {
+            let t0 = Instant::now();
+            let mut e = interleaved();
+            let a = e.submit(spec(RtspMethod::Options, URI), None, t0).unwrap();
+            for b in head {
+                e.handle_input(std::slice::from_ref(b), t0);
+            }
+            assert_eq!(reply(&mut e, a).is_ok(), first_is_ok, "{row}");
+            let b_txn = e.submit(spec(RtspMethod::Options, URI), None, t0).unwrap();
+            for c in [between, second].concat().chunks(piece) {
+                e.handle_input(c, t0);
+            }
+            let mut ev = events(&mut e);
+            match ev.pop() {
+                Some(Event::Reply {
+                    txn,
+                    result: Ok(outcome),
+                }) => {
+                    assert_eq!(txn, b_txn, "{row}, pieces of {piece}");
+                    assert_eq!(outcome.response.body.len(), 40, "{row}");
+                }
+                other => panic!("{row}, pieces of {piece}: {other:?}"),
+            }
+            assert_eq!(media(&ev).len(), between.len().min(1), "{row}: {ev:?}");
+            assert!(e.inbuf.is_empty(), "{row}");
+        }
+    }
 }

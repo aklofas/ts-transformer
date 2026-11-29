@@ -738,6 +738,12 @@ where
 {
     // Bounded read buffer — RTSP requests are typically << 4 KiB.
     let mut buf: Vec<u8> = Vec::with_capacity(8192);
+    // What is known of the incomplete request at the head of `buf`, so that
+    // a header or a body that arrives a byte at a time is searched once, not
+    // once per read. Kept from one read to the next only while that request
+    // is incomplete: whatever leaves the front of `buf` leaves no scan
+    // behind, and the bytes behind it are framed from their own start.
+    let mut front: Option<crate::rtsp::message::RtspFrameScanner> = None;
     // When the request (or `$` frame) now at the head of `buf` started
     // arriving. `None` while `buf` is empty. The read-idle bound below is
     // per READ; without this a peer trickling one byte per 29 s holds its
@@ -912,7 +918,7 @@ where
         //
         // - RTSP direction: body-aware cap, coherent with the client
         //   engine (both share
-        //   `rtsp_frame_decision` + the same MAX_RTSP_MESSAGE_BYTES /
+        //   `RtspFrameScanner` + the same MAX_RTSP_MESSAGE_BYTES /
         //   MAX_RTSP_BODY_BYTES constants). A blanket "buf.len() > 64 KiB
         //   → 413" cap would wrongly reject a valid request whose body
         //   legitimately runs up to MAX_RTSP_BODY_BYTES (1 MiB). Instead:
@@ -988,8 +994,13 @@ where
                 break 'serve;
             }
 
+            // One framing decision per pass, for the cap check and for the
+            // request's length alike.
+            let mut scan = front.take().unwrap_or_default();
+            let decision = scan.decide(&buf);
             match reject_if_over_cap(
-                &buf,
+                decision,
+                buf.len(),
                 peer,
                 &write_half,
                 reply_bound(idle_bound, admission_deadline),
@@ -1003,9 +1014,8 @@ where
                 CapCheck::Answered => return Ok(()),
                 CapCheck::Stalled => break 'serve,
             }
-            let RtspFraming::Complete { total_len } =
-                crate::rtsp::message::rtsp_frame_decision(&buf)
-            else {
+            let RtspFraming::Complete { total_len } = decision else {
+                front = Some(scan);
                 break; // NeedMore (empty buffer included): read more
             };
             let (req, consumed) = match RtspRequest::parse(&buf[..total_len]) {
@@ -1234,13 +1244,16 @@ enum CapCheck {
     Stalled,
 }
 
-/// Check the buffer head against the RTSP framing caps (64 KiB headers /
-/// 1 MiB body — see [`crate::rtsp::message::rtsp_frame_decision`]) and, on
+/// Check the framing decision for the buffer head (`buf_len` bytes) against
+/// the RTSP framing caps (64 KiB headers / 1 MiB body — see
+/// [`crate::rtsp::message::rtsp_frame_decision`]) and, on
 /// a violation, answer `413 Request Entity Too Large` and shut the write
 /// half through [`write_bounded`] under `bound`, the publish idle
 /// window and the two cancel tokens.
+#[allow(clippy::too_many_arguments)]
 async fn reject_if_over_cap(
-    buf: &[u8],
+    decision: RtspFraming,
+    buf_len: usize,
     peer: SocketAddr,
     write_half: &SessionWriter,
     bound: std::time::Duration,
@@ -1248,7 +1261,7 @@ async fn reject_if_over_cap(
     server_cancel: &CancellationToken,
     session_cancel: &CancellationToken,
 ) -> CapCheck {
-    let cap_rejection = match crate::rtsp::message::rtsp_frame_decision(buf) {
+    let cap_rejection = match decision {
         RtspFraming::HeadersTooLong => Some("headers exceed maximum"),
         RtspFraming::NonUtf8Headers { .. } => Some("non-UTF8 RTSP headers"),
         RtspFraming::BadContentLength(detail) => Some(detail),
@@ -1262,7 +1275,7 @@ async fn reject_if_over_cap(
     tracing::warn!(
         target: "tst_rtp::server",
         peer = %peer,
-        buf_len = buf.len(),
+        buf_len,
         detail,
         "request exceeded RTSP header/body caps; sending 413 and closing"
     );
@@ -2707,6 +2720,106 @@ mod session_tests {
             buf.extend_from_slice(&chunk[..n]);
         }
         String::from_utf8_lossy(&buf).into_owned()
+    }
+
+    /// Write `bytes` one byte per write, the session task taking each
+    /// before the next is written.
+    async fn dribble(c: &mut tokio::io::DuplexStream, bytes: &[u8]) {
+        use tokio::io::AsyncWriteExt;
+        for b in bytes {
+            c.write_all(std::slice::from_ref(b)).await.unwrap();
+            tokio::task::yield_now().await;
+        }
+    }
+
+    /// Read `n` responses, none with a body, as text.
+    async fn read_responses(c: &mut tokio::io::DuplexStream, n: usize) -> String {
+        let mut buf = Vec::new();
+        let mut chunk = [0u8; 1024];
+        while buf.windows(4).filter(|w| w == b"\r\n\r\n").count() < n {
+            let got = c.read(&mut chunk).await.unwrap();
+            assert!(
+                got > 0,
+                "the session closed after {:?}",
+                String::from_utf8_lossy(&buf)
+            );
+            buf.extend_from_slice(&chunk[..got]);
+        }
+        String::from_utf8_lossy(&buf).into_owned()
+    }
+
+    /// A request whose 60 KiB header and 300-byte body arrive one byte per
+    /// read costs the session one search of the header and one reading of
+    /// it for the body's length, not one of each per read.
+    #[tokio::test(start_paused = true)]
+    async fn a_dribbled_header_on_the_server_is_searched_linearly() {
+        use crate::rtsp::message::scanned;
+        let (mut c, _task) = duplex_session(crate::rtsp::server::test_state());
+        let mut req =
+            b"GET_PARAMETER rtsp://h/x RTSP/1.0\r\nCSeq: 7\r\nContent-Length: 300\r\nX-Pad: "
+                .to_vec();
+        req.resize(60 * 1024, b'v');
+        req.extend_from_slice(b"\r\n\r\n");
+        req.extend(std::iter::repeat_n(b'b', 300));
+        let before = scanned::bytes();
+        dribble(&mut c, &req).await;
+        let r = read_responses(&mut c, 1).await;
+        assert!(
+            r.starts_with("RTSP/1.0 200") && r.contains("Cseq: 7\r\n"),
+            "{r}"
+        );
+        let scanned = scanned::bytes() - before;
+        assert!(
+            scanned <= 2 * req.len() as u64,
+            "{scanned} for {} bytes",
+            req.len()
+        );
+    }
+
+    /// What the session knows of a request that came in byte by byte ends
+    /// with that request: the one behind it is framed from its own first
+    /// byte and by its own length, whether it follows at once, behind an
+    /// interleaved frame, or behind a request that was answered unparsed.
+    #[tokio::test(start_paused = true)]
+    async fn a_request_behind_a_dribbled_one_is_framed_from_its_own_start() {
+        use tokio::io::AsyncWriteExt;
+        let first: &[u8] =
+            b"OPTIONS rtsp://h/x RTSP/1.0\r\nCSeq: 1\r\nContent-Length: 40\r\n\r\n0123456789012345678901234567890123456789";
+        let unparsed: &[u8] =
+            b"SET_PARAMETER rtsp://h/x RTSP/1.0\r\nCSeq: 1\r\nContent-Length: 40\r\n\r\n0123456789012345678901234567890123456789";
+        let second: &[u8] = b"OPTIONS rtsp://h/x RTSP/1.0\r\nCSeq: 2\r\n\r\n";
+        let frame: &[u8] = b"$\x00\x00\x08\r\n\r\n\r\n\r\n";
+        for (row, head, between, status) in [
+            ("at once", first, &b""[..], "200"),
+            ("behind an interleaved frame", first, frame, "200"),
+            ("behind an unparsed request", unparsed, &b""[..], "501"),
+        ] {
+            // The second request in the read that completes the first, and
+            // in reads of its own.
+            for together in [true, false] {
+                let (mut c, _task) = duplex_session(crate::rtsp::server::test_state());
+                let (last, rest) = head.split_last().unwrap();
+                dribble(&mut c, rest).await;
+                let mut tail = vec![*last];
+                tail.extend_from_slice(between);
+                tail.extend_from_slice(second);
+                if together {
+                    c.write_all(&tail).await.unwrap();
+                } else {
+                    dribble(&mut c, &tail).await;
+                }
+                let r = read_responses(&mut c, 2).await;
+                let (a, b) = r.split_once("\r\n\r\n").unwrap();
+                assert!(
+                    a.starts_with(&format!("RTSP/1.0 {status}")) && a.contains("Cseq: 1"),
+                    "{row}, together {together}: {r}"
+                );
+                assert!(
+                    b.starts_with("RTSP/1.0 200") && b.contains("Cseq: 2"),
+                    "{row}, together {together}: {r}"
+                );
+            }
+        }
     }
 
     fn session_header(r: &str) -> String {

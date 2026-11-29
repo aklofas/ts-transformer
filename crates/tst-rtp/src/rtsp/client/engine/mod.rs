@@ -20,7 +20,6 @@ use crate::rtsp::transport_negotiation::{RtspTransportKind, parse_setup_reply};
 use crate::url::RtspVersion;
 
 mod inbound;
-use inbound::FrontScan;
 
 /// The random bytes of one Digest answer's `cnonce`. The engine's owner
 /// draws them from the OS when the engine asks
@@ -240,9 +239,6 @@ pub(crate) struct EngineCounters {
     pub unmatched_replies: u64,
     /// `1xx` replies to a request or ping still waiting for its final one.
     pub interim_replies: u64,
-    /// Calls to `rtsp_frame_decision`: a header dribbled in costs a few,
-    /// not one per read.
-    pub frame_decisions: u64,
 }
 
 /// Session timeout until a SETUP reply names one.
@@ -326,7 +322,7 @@ pub(crate) struct ClientEngine {
     /// between calls to `handle_input`.
     inbuf: Vec<u8>,
     /// The scan of an incomplete RTSP message at the front of `inbuf`.
-    front: Option<FrontScan>,
+    front: Option<crate::rtsp::message::RtspFrameScanner>,
     /// Installed interleaved routes, by `RouteId`; until one is installed
     /// every `$` frame is counted as malformed and dropped.
     routes: [Option<Route>; MAX_ROUTES],

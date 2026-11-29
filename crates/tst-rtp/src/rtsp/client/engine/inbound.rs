@@ -1,64 +1,7 @@
 use super::*;
 use crate::packet::RtpHeader;
 use crate::rtsp::framing::parse_binary_frame_header;
-use crate::rtsp::message::{
-    MAX_RTSP_MESSAGE_BYTES, RtspFraming, content_length_from_header_text, rtsp_frame_decision,
-};
-
-/// What is known of the incomplete RTSP message at the front of the input
-/// buffer, so a header or body dribbled in is not searched again per read.
-#[derive(Debug, Clone, Copy)]
-pub(super) struct FrontScan {
-    /// Buffered bytes of it already searched for a header terminator.
-    scanned: usize,
-    /// Header block, terminator and body, once the header block is in.
-    total_len: Option<usize>,
-}
-
-impl FrontScan {
-    /// `Some` when `rest` (the message at the front, `known` its previous
-    /// scan) is still incomplete in a way the shared decision would answer
-    /// `NeedMore` to; `None` when the decision must be asked.
-    fn still_waiting(rest: &[u8], known: Option<FrontScan>) -> Option<FrontScan> {
-        if let Some(FrontScan {
-            total_len: Some(total_len),
-            ..
-        }) = known
-        {
-            return (rest.len() < total_len).then_some(FrontScan {
-                scanned: rest.len(),
-                total_len: Some(total_len),
-            });
-        }
-        // A terminator can end in the new bytes and start up to three
-        // bytes before them.
-        let from = known.map_or(0, |k| k.scanned.saturating_sub(3));
-        let terminated = rest
-            .get(from..)
-            .unwrap_or_default()
-            .windows(4)
-            .any(|w| w == b"\r\n\r\n");
-        // Past the cap the decision refuses an unterminated buffer.
-        (!terminated && rest.len() <= MAX_RTSP_MESSAGE_BYTES).then_some(FrontScan {
-            scanned: rest.len(),
-            total_len: None,
-        })
-    }
-
-    /// The scan of `rest`, a message whose header block is in and whose
-    /// body the decision is waiting for; `None` if its length cannot be
-    /// read (then the decision is asked at every read).
-    fn awaiting_body(rest: &[u8]) -> Option<FrontScan> {
-        let header_end = rest.windows(4).position(|w| w == b"\r\n\r\n")?;
-        let header_text = std::str::from_utf8(rest.get(..header_end)?).ok()?;
-        let content_length = content_length_from_header_text(header_text).ok()?;
-        let total_len = header_end.checked_add(4)?.checked_add(content_length)?;
-        Some(FrontScan {
-            scanned: rest.len(),
-            total_len: Some(total_len),
-        })
-    }
-}
+use crate::rtsp::message::RtspFraming;
 
 impl ClientEngine {
     /// Bytes read from the control stream: interleaved `$` frames and RTSP
@@ -72,7 +15,9 @@ impl ClientEngine {
         // Frames are consumed by offset and the buffer drained once, so a
         // read holding many small frames costs one copy, not one per frame.
         let mut at = 0;
-        // Describes the first frame only; whatever is consumed resets it.
+        // Describes the first frame only, and only while it is incomplete:
+        // whatever is consumed is followed by bytes framed from their own
+        // start.
         let mut carried = self.front.take();
         while self.closed.is_none() {
             let rest = self.inbuf.get(at..).unwrap_or_default();
@@ -87,14 +32,10 @@ impl ClientEngine {
                 self.route_frame(channel, payload);
                 total_len
             } else {
-                if let Some(scan) = FrontScan::still_waiting(rest, carried.take()) {
-                    self.front = Some(scan);
-                    break;
-                }
-                self.counters.frame_decisions += 1;
-                match rtsp_frame_decision(rest) {
+                let mut scan = carried.take().unwrap_or_default();
+                match scan.decide(rest) {
                     RtspFraming::NeedMore => {
-                        self.front = FrontScan::awaiting_body(rest);
+                        self.front = Some(scan);
                         break;
                     }
                     RtspFraming::Complete { total_len } => {
