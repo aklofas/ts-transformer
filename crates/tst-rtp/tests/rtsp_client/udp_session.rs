@@ -838,6 +838,43 @@ fn a_stream_outside_the_first_plays_window_does_not_take_the_session() {
     assert_eq!(transport.rtp_stats().ssrc_rejected, 1);
 }
 
+/// A refused PLAY names nothing, whatever its reply carries: an
+/// `RTP-Info` on it arms no switch, so another stream from the server's
+/// address in that header's window is refused and the held one goes on.
+#[test]
+fn a_refused_plays_rtp_info_arms_no_switch() {
+    let peer = udp_peer_with(
+        SERVER,
+        vec![String::new()],
+        &[
+            "200 OK",
+            "455 Method Not Valid in This State\r\nRTP-Info: url=trackID=0;seq=7000",
+        ],
+    );
+    let mut client = client_of(SERVER, &peer, None);
+    let session = client
+        .setup_mp2t_auto(&Sdp::parse(MP2T_SDP).unwrap())
+        .map_err(|e| format!("{e:?}"))
+        .unwrap();
+    let rtp_port = peer
+        .rtp_port
+        .recv_timeout(scaled(Duration::from_secs(5)))
+        .unwrap();
+    let mut transport = session.into_recv_transport();
+    client.play().unwrap();
+    send_from(SERVER, rtp_port, &ts_packet(1, 0x5150, b'A'));
+    assert_eq!(next_marker(&mut transport), Some(b'A'));
+    let refused = client.play();
+    assert!(
+        matches!(refused, Err(RtspError::Protocol { code: 455, .. })),
+        "{refused:?}"
+    );
+    send_from(SERVER, rtp_port, &build_new_stream_packet(7000, b'X'));
+    send_from(SERVER, rtp_port, &ts_packet(2, 0x5150, b'B'));
+    assert_eq!(next_marker(&mut transport), Some(b'B'));
+    assert_eq!(transport.rtp_stats().ssrc_rejected, 1);
+}
+
 /// A first PLAY answered without `RTP-Info`, then one that names the new
 /// stream's first sequence number, 7000.
 const SEQ_7000: &[&str] = &["200 OK", "200 OK\r\nRTP-Info: url=trackID=0;seq=7000"];
