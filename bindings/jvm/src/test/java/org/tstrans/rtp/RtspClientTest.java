@@ -176,16 +176,6 @@ class RtspClientTest {
         assertDoesNotThrow(() -> RtspCancelHandle.class.getMethod("close"));
     }
 
-    // ---- transportPref / rtspVersion reach the connect URL ----
-    @Test void nonDefaultTransportAndVersionAreFoldedIntoTheUrl() {
-        assertEquals("rtsp://h/a", RtspClient.effectiveUrl(RtspClientConfig.of("rtsp://h/a")));
-        assertEquals("rtsp://h/a?transport=tcp",
-            RtspClient.effectiveUrl(RtspClientConfig.builder("rtsp://h/a").transportPref(TransportPref.TCP).build()));
-        assertEquals("rtsp://h/a?x=1&transport=udp&rtsp_version=2.0",
-            RtspClient.effectiveUrl(RtspClientConfig.builder("rtsp://h/a?x=1")
-                .transportPref(TransportPref.UDP).rtspVersion(RtspVersion.V2_0).build()));
-    }
-
     // ---- RtspStats ----
     @Test void rtspStatsComponentsRoundTrip() {
         var s = new RtspStats(1L, 2L, 5L, 6);

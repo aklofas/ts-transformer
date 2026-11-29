@@ -271,7 +271,8 @@ fn description(
 jni_native! {
     /// `RtspClient.nPush(url, authUser, authPassword, digestOnly, keepalive,
     /// tlsRootCertsPem, keepaliveIntervalMs, connectTimeoutMs, requestTimeoutMs,
-    /// userAgent, kind, klv, parameterSets)`: connect, ANNOUNCE, SETUP every
+    /// userAgent, transportPref, rtspVersion, mediaSourceKind, mediaSourceIp,
+    /// udpPortLow, udpPortHigh, kind, klv, parameterSets)`: connect, ANNOUNCE, SETUP every
     /// track for recording and RECORD (`RtspPush::connect`); the session's key, or 0
     /// with a pending `RtspException`.
     #[allow(clippy::too_many_arguments)]
@@ -288,6 +289,12 @@ jni_native! {
         connect_timeout_ms: jlong,
         request_timeout_ms: jlong,
         user_agent: JString<'local>,
+        transport_pref: jint,
+        rtsp_version: jint,
+        media_source_kind: jint,
+        media_source_ip: JByteArray<'local>,
+        udp_port_low: jint,
+        udp_port_high: jint,
         kind: jint,
         klv: jboolean,
         parameter_sets: JObjectArray<'local>,
@@ -303,6 +310,12 @@ jni_native! {
             connect_timeout_ms,
             request_timeout_ms,
             user_agent: &user_agent,
+            transport_pref,
+            rtsp_version,
+            media_source_kind,
+            media_source_ip: &media_source_ip,
+            udp_port_low,
+            udp_port_high,
         };
         let Some(builder) = client_builder(
             env,

@@ -22,6 +22,9 @@ use tst_pipeline::binding::BindingErrorKind;
 use tst_rtp::AuthSchemes;
 use tst_rtp::H264DepayConfig;
 use tst_rtp::RtspClientBuilder;
+use tst_rtp::RtspMediaSource;
+use tst_rtp::RtspTransportPref;
+use tst_rtp::RtspVersion;
 use tst_rtp::error::RtspError;
 use tst_rtp::rtsp::client::RtspCancelHandle as RustRtspCancel;
 use tst_rtp::rtsp::client::RtspClient as RustRtspClient;
@@ -86,11 +89,97 @@ fn apply_tls_roots(
 /// millisecond value of 0 is unset (the Java config refuses 0 and below, so 0
 /// only stands for unset), a null user agent is unset. Unset keeps the
 /// builder's default.
+///
+/// `transport_pref`, `rtsp_version` and `media_source_kind` are the Java
+/// `code()`s; 0 leaves the URL's key (the transport, the version) or the
+/// client's default (the media source) in charge. `media_source_ip` holds the
+/// 4 or 16 address bytes of an `ip()` source. A port range of `(0, 0)` is
+/// unset; the Java config has already refused one that holds no pair.
 pub(crate) struct ClientSettings<'a, 'l> {
     pub(crate) keepalive_interval_ms: jlong,
     pub(crate) connect_timeout_ms: jlong,
     pub(crate) request_timeout_ms: jlong,
     pub(crate) user_agent: &'a JString<'l>,
+    pub(crate) transport_pref: jint,
+    pub(crate) rtsp_version: jint,
+    pub(crate) media_source_kind: jint,
+    pub(crate) media_source_ip: &'a JByteArray<'l>,
+    pub(crate) udp_port_low: jint,
+    pub(crate) udp_port_high: jint,
+}
+
+/// `settings`' transport preference, RTSP version, media source and UDP port
+/// range applied to `builder`. `None` with a `RuntimeException` pending for a
+/// code the Java side does not send (enum drift) or address bytes that are not
+/// an address.
+fn apply_session_settings(
+    env: &mut Env,
+    mut builder: RtspClientBuilder,
+    settings: &ClientSettings<'_, '_>,
+) -> Option<RtspClientBuilder> {
+    match settings.transport_pref {
+        0 => {}
+        1 => builder = builder.transport_preference(RtspTransportPref::ForceUdp),
+        2 => builder = builder.transport_preference(RtspTransportPref::ForceTcp),
+        other => {
+            throw_runtime_unless_pending(env, format!("unknown TransportPref code {other}"));
+            return None;
+        }
+    }
+    match settings.rtsp_version {
+        0 => {}
+        1 => builder = builder.rtsp_version(RtspVersion::V2_0),
+        other => {
+            throw_runtime_unless_pending(env, format!("unknown RtspVersion code {other}"));
+            return None;
+        }
+    }
+    let source = match settings.media_source_kind {
+        0 => RtspMediaSource::SetupReply,
+        1 => {
+            let bytes = if settings.media_source_ip.is_null() {
+                Vec::new()
+            } else {
+                match env.convert_byte_array(settings.media_source_ip) {
+                    Ok(b) => b,
+                    Err(e) => {
+                        throw_runtime_unless_pending(env, e.to_string());
+                        return None;
+                    }
+                }
+            };
+            match <[u8; 4]>::try_from(bytes.as_slice()) {
+                Ok(v4) => RtspMediaSource::Ip(std::net::IpAddr::from(v4)),
+                Err(_) => match <[u8; 16]>::try_from(bytes.as_slice()) {
+                    Ok(v6) => RtspMediaSource::Ip(std::net::IpAddr::from(v6)),
+                    Err(_) => {
+                        throw_runtime_unless_pending(
+                            env,
+                            format!("MediaSource.ip: {} address bytes", bytes.len()),
+                        );
+                        return None;
+                    }
+                },
+            }
+        }
+        2 => RtspMediaSource::Any,
+        other => {
+            throw_runtime_unless_pending(env, format!("unknown MediaSource code {other}"));
+            return None;
+        }
+    };
+    builder = builder.media_source(source);
+    match (settings.udp_port_low, settings.udp_port_high) {
+        (0, 0) => {}
+        (lo, hi) => match (u16::try_from(lo), u16::try_from(hi)) {
+            (Ok(lo), Ok(hi)) => builder = builder.udp_port_range(lo, hi),
+            _ => {
+                throw_runtime_unless_pending(env, format!("udpPortRange {lo}-{hi} out of range"));
+                return None;
+            }
+        },
+    }
+    Some(builder)
 }
 
 /// `ms` as a duration, `None` for unset (0 or below).
@@ -183,6 +272,7 @@ pub(super) fn client_builder(
             }
         }
     }
+    let builder = apply_session_settings(env, builder, settings)?;
     // Before any connect I/O.
     apply_tls_roots(env, builder, tls_root_certs_pem)
 }
@@ -275,7 +365,8 @@ struct JniRtspSession {
 
 jni_native! {
     /// `RtspClient.nConnect(url, authUser, authPassword, digestOnly, keepalive, tlsRootCertsPem,
-    /// keepaliveIntervalMs, connectTimeoutMs, requestTimeoutMs, userAgent)`
+    /// keepaliveIntervalMs, connectTimeoutMs, requestTimeoutMs, userAgent, transportPref,
+    /// rtspVersion, mediaSourceKind, mediaSourceIp, udpPortLow, udpPortHigh)`
     /// — run OPTIONS/DESCRIBE/SETUP/PLAY, return a `Box<JniRtspSession>` handle, or 0
     /// with a pending `RtspException` on failure. Ports `PyRtspClient::connect`.
     fn Java_org_tstrans_rtp_RtspClient_nConnect(
@@ -291,12 +382,24 @@ jni_native! {
         connect_timeout_ms: jlong,
         request_timeout_ms: jlong,
         user_agent: JString<'_>,
+        transport_pref: jint,
+        rtsp_version: jint,
+        media_source_kind: jint,
+        media_source_ip: JByteArray<'_>,
+        udp_port_low: jint,
+        udp_port_high: jint,
     ) -> jlong = 0 => {
         let settings = ClientSettings {
             keepalive_interval_ms,
             connect_timeout_ms,
             request_timeout_ms,
             user_agent: &user_agent,
+            transport_pref,
+            rtsp_version,
+            media_source_kind,
+            media_source_ip: &media_source_ip,
+            udp_port_low,
+            udp_port_high,
         };
         let Some(builder) = client_builder(
             env,
@@ -342,7 +445,8 @@ jni_native! {
 
 jni_native! {
     /// `RtspClient.nConnectH264(url, authUser, authPassword, digestOnly, keepalive, tlsRootCertsPem,
-    /// keepaliveIntervalMs, connectTimeoutMs, requestTimeoutMs, userAgent)`
+    /// keepaliveIntervalMs, connectTimeoutMs, requestTimeoutMs, userAgent, transportPref,
+    /// rtspVersion, mediaSourceKind, mediaSourceIp, udpPortLow, udpPortHigh)`
     /// — run OPTIONS/DESCRIBE/SETUP for H.264 media/PLAY; return a `JniRtspSession`
     /// handle with the session slot holding an `H264DepayConfig`. Ports
     /// `PyRtspClient::connect_h264`.
@@ -359,12 +463,24 @@ jni_native! {
         connect_timeout_ms: jlong,
         request_timeout_ms: jlong,
         user_agent: JString<'_>,
+        transport_pref: jint,
+        rtsp_version: jint,
+        media_source_kind: jint,
+        media_source_ip: JByteArray<'_>,
+        udp_port_low: jint,
+        udp_port_high: jint,
     ) -> jlong = 0 => {
         let settings = ClientSettings {
             keepalive_interval_ms,
             connect_timeout_ms,
             request_timeout_ms,
             user_agent: &user_agent,
+            transport_pref,
+            rtsp_version,
+            media_source_kind,
+            media_source_ip: &media_source_ip,
+            udp_port_low,
+            udp_port_high,
         };
         let Some(builder) = client_builder(
             env,

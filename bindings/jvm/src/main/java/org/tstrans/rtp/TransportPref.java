@@ -9,4 +9,13 @@ package org.tstrans.rtp;
  * <p>{@code UDP} and {@code TCP} override the URL's {@code ?transport=} key;
  * {@code AUTO} leaves the URL in charge.
  */
-public enum TransportPref { AUTO, UDP, TCP }
+public enum TransportPref {
+    AUTO(0), UDP(1), TCP(2);
+
+    private final int code;
+
+    TransportPref(int code) { this.code = code; }
+
+    /** The code the native layer takes: 0 leave the URL in charge, 1 UDP, 2 TCP-interleaved. */
+    int code() { return code; }
+}

@@ -133,6 +133,30 @@ class RtspClientPrefsTest {
         assertTrue(!transport.contains("RTP/AVP/TCP"), "not interleaved, got: " + transport);
     }
 
+    /**
+     * The preference reaches the client as a setting, not as URL text: after a fragment, text
+     * appended to the URL would be part of the fragment.
+     */
+    @Test
+    @Timeout(30)
+    void aTransportPreferenceOnAUrlWithAFragmentIsHonoured() throws Exception {
+        List<String> requests = connectAndRecord(url ->
+            RtspClientConfig.builder(url + "#x").transportPref(TransportPref.TCP).build());
+        String transport = setupTransport(requests);
+        assertTrue(transport.contains("RTP/AVP/TCP"), "interleaved TCP requested, got: " + transport);
+    }
+
+    @Test
+    @Timeout(30)
+    void aConfigValueOverridesTheUrlsKey() throws Exception {
+        List<String> requests = connectAndRecord(url ->
+            RtspClientConfig.builder(url + "?transport=udp&rtsp_version=1.0")
+                .transportPref(TransportPref.TCP).rtspVersion(RtspVersion.V2_0).build());
+        String transport = setupTransport(requests);
+        assertTrue(transport.contains("RTP/AVP/TCP"), "interleaved TCP requested, got: " + transport);
+        for (String r : requests) assertEquals("RTSP/2.0", r.split("\r\n")[0].split(" ")[2], r);
+    }
+
     @Test
     @Timeout(30)
     void rtspVersionTwoIsSentOnTheRequestLine() throws Exception {

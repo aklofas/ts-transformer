@@ -19,7 +19,8 @@ import org.tstrans.RtspException;
  * {@link RtspException} of kind {@code TLS} before any connect I/O begins.
  *
  * <p>{@code transportPref} and {@code rtspVersion} override the URL's
- * {@code ?transport=} / {@code ?rtsp_version=} when they are not at their defaults.
+ * {@code ?transport=} / {@code ?rtsp_version=} when they are not at their defaults. Every
+ * setting of the config reaches the client as itself; none is written into the URL.
  */
 public final class RtspClient {
     static { NativeLoader.load(); }
@@ -38,10 +39,13 @@ public final class RtspClient {
     public static RtspSession connect(RtspClientConfig config) throws RtspException {
         ClientAuth auth = ClientAuth.of(config);
         byte[] tlsRoots = config.tlsRootCertsPem().orElse(null);
-        long h = nConnect(effectiveUrl(config), auth.user(), auth.password(), auth.digestOnly(),
+        long h = nConnect(config.url(), auth.user(), auth.password(), auth.digestOnly(),
             config.keepalive(), tlsRoots, config.keepaliveIntervalMs().orElse(0),
             config.connectTimeoutMs().orElse(0), config.requestTimeoutMs().orElse(0),
-            config.userAgent().orElse(null));
+            config.userAgent().orElse(null), config.transportPref().code(),
+            config.rtspVersion().code(), config.mediaSource().code(),
+            config.mediaSource().addressBytes(), config.udpPortRangeLow().orElse(0),
+            config.udpPortRangeHigh().orElse(0));
         if (h == 0) {
             throw new RtspException(RtspException.Kind.PROTOCOL,
                 "nConnect returned 0 without throwing");
@@ -77,10 +81,13 @@ public final class RtspClient {
     public static RtspSession connectH264(RtspClientConfig config) throws RtspException {
         ClientAuth auth = ClientAuth.of(config);
         byte[] tlsRoots = config.tlsRootCertsPem().orElse(null);
-        long h = nConnectH264(effectiveUrl(config), auth.user(), auth.password(), auth.digestOnly(),
+        long h = nConnectH264(config.url(), auth.user(), auth.password(), auth.digestOnly(),
             config.keepalive(), tlsRoots, config.keepaliveIntervalMs().orElse(0),
             config.connectTimeoutMs().orElse(0), config.requestTimeoutMs().orElse(0),
-            config.userAgent().orElse(null));
+            config.userAgent().orElse(null), config.transportPref().code(),
+            config.rtspVersion().code(), config.mediaSource().code(),
+            config.mediaSource().addressBytes(), config.udpPortRangeLow().orElse(0),
+            config.udpPortRangeHigh().orElse(0));
         if (h == 0) {
             throw new RtspException(RtspException.Kind.PROTOCOL,
                 "nConnectH264 returned 0 without throwing");
@@ -127,10 +134,13 @@ public final class RtspClient {
         Objects.requireNonNull(description, "description");
         ClientAuth auth = ClientAuth.of(config);
         byte[] tlsRoots = config.tlsRootCertsPem().orElse(null);
-        long h = nPush(effectiveUrl(config), auth.user(), auth.password(), auth.digestOnly(),
+        long h = nPush(config.url(), auth.user(), auth.password(), auth.digestOnly(),
             config.keepalive(), tlsRoots, config.keepaliveIntervalMs().orElse(0),
             config.connectTimeoutMs().orElse(0), config.requestTimeoutMs().orElse(0),
-            config.userAgent().orElse(null), description.kind(), description.klv(),
+            config.userAgent().orElse(null), config.transportPref().code(),
+            config.rtspVersion().code(), config.mediaSource().code(),
+            config.mediaSource().addressBytes(), config.udpPortRangeLow().orElse(0),
+            config.udpPortRangeHigh().orElse(0), description.kind(), description.klv(),
             description.parameterSets());
         if (h == 0) {
             throw new RtspException(RtspException.Kind.PROTOCOL, "nPush returned 0 without throwing");
@@ -152,45 +162,31 @@ public final class RtspClient {
         }
     }
 
-    /**
-     * The URL the native connect sees: {@code config.url()} with a
-     * non-default {@code transportPref} / {@code rtspVersion} appended as the
-     * {@code ?transport=} / {@code ?rtsp_version=} query keys. The URL parser
-     * lets the last occurrence of a key win, so a non-default config value
-     * overrides the URL's own; the defaults ({@code AUTO}, {@code V1_0})
-     * leave the URL in charge, as the C builder and the Python binding do.
-     */
-    static String effectiveUrl(RtspClientConfig config) {
-        StringBuilder u = new StringBuilder(config.url());
-        char sep = config.url().indexOf('?') >= 0 ? '&' : '?';
-        if (config.transportPref() != TransportPref.AUTO) {
-            u.append(sep).append("transport=")
-                .append(config.transportPref() == TransportPref.TCP ? "tcp" : "udp");
-            sep = '&';
-        }
-        if (config.rtspVersion() != RtspVersion.V1_0) {
-            u.append(sep).append("rtsp_version=2.0");
-        }
-        return u.toString();
-    }
-
     // authUser/authPassword null when no auth. The algorithm is NOT passed: tst-rtp's
     // challenge handler picks it from the server's WWW-Authenticate header (matches
     // tst-py, which captures DigestAuth.algorithm for introspection only).
     // digestOnly true (a DigestAuth credential) refuses a challenge that offers no Digest.
     // tlsRootCertsPem null means platform native trust roots. The three millisecond
-    // values are 0 and userAgent null where the config leaves them unset.
+    // values are 0 and userAgent null where the config leaves them unset. transportPref,
+    // rtspVersion and mediaSourceKind are code()s, 0 leaving the URL (or the client) in
+    // charge; mediaSourceIp holds the address of an ip() source and is null otherwise; the
+    // two ports are 0 where the config sets no range.
     private static native long nConnect(String url, String authUser, String authPassword,
         boolean digestOnly, boolean keepalive, byte[] tlsRootCertsPem, long keepaliveIntervalMs,
-        long connectTimeoutMs, long requestTimeoutMs, String userAgent) throws RtspException;
+        long connectTimeoutMs, long requestTimeoutMs, String userAgent, int transportPref,
+        int rtspVersion, int mediaSourceKind, byte[] mediaSourceIp, int udpPortLow,
+        int udpPortHigh) throws RtspException;
 
     private static native long nConnectH264(String url, String authUser, String authPassword,
         boolean digestOnly, boolean keepalive, byte[] tlsRootCertsPem, long keepaliveIntervalMs,
-        long connectTimeoutMs, long requestTimeoutMs, String userAgent) throws RtspException;
+        long connectTimeoutMs, long requestTimeoutMs, String userAgent, int transportPref,
+        int rtspVersion, int mediaSourceKind, byte[] mediaSourceIp, int udpPortLow,
+        int udpPortHigh) throws RtspException;
 
     // kind is a PushDescription.KIND_* code; parameterSets as PushDescription keeps them.
     private static native long nPush(String url, String authUser, String authPassword,
         boolean digestOnly, boolean keepalive, byte[] tlsRootCertsPem, long keepaliveIntervalMs,
-        long connectTimeoutMs, long requestTimeoutMs, String userAgent, int kind, boolean klv,
-        byte[][] parameterSets) throws RtspException;
+        long connectTimeoutMs, long requestTimeoutMs, String userAgent, int transportPref,
+        int rtspVersion, int mediaSourceKind, byte[] mediaSourceIp, int udpPortLow,
+        int udpPortHigh, int kind, boolean klv, byte[][] parameterSets) throws RtspException;
 }

@@ -2,6 +2,7 @@ package org.tstrans.rtp;
 
 import java.util.Objects;
 import java.util.Optional;
+import java.util.OptionalInt;
 import java.util.OptionalLong;
 import org.tstrans.Redact;
 
@@ -20,6 +21,11 @@ import org.tstrans.Redact;
  * session timeout the SETUP reply names, 10&nbsp;s for each timeout, {@code tst-rtp/0.1}).
  * They apply to {@link RtspClient#connect}, {@link RtspClient#connectH264} and
  * {@link RtspClient#push} alike.
+ *
+ * <p>{@code mediaSource} chooses the senders a session over UDP takes its media from (see
+ * {@link MediaSource}; default {@link MediaSource#setupReply()}); {@code udpPortRange} is where
+ * such a session binds its media ports, unset until set (an even pair the operating system
+ * picks).
  */
 public final class RtspClientConfig {
     private final String url;
@@ -32,6 +38,9 @@ public final class RtspClientConfig {
     private final Long connectTimeoutMs;
     private final Long requestTimeoutMs;
     private final String userAgent;
+    private final MediaSource mediaSource;
+    private final Integer udpPortLow;     // both null = unset
+    private final Integer udpPortHigh;
 
     private RtspClientConfig(Builder b) {
         this.url = b.url;
@@ -44,6 +53,9 @@ public final class RtspClientConfig {
         this.connectTimeoutMs = b.connectTimeoutMs;
         this.requestTimeoutMs = b.requestTimeoutMs;
         this.userAgent = b.userAgent;
+        this.mediaSource = b.mediaSource;
+        this.udpPortLow = b.udpPortLow;
+        this.udpPortHigh = b.udpPortHigh;
     }
 
     /** All-defaults config for {@code url}. */
@@ -79,6 +91,19 @@ public final class RtspClientConfig {
     /** @return the {@code User-Agent} header value, if set. */
     public Optional<String> userAgent() { return Optional.ofNullable(userAgent); }
 
+    /** @return the senders a session over UDP takes its media from */
+    public MediaSource mediaSource() { return mediaSource; }
+
+    /** @return the lowest port of the UDP media port range, if set */
+    public OptionalInt udpPortRangeLow() { return optionalInt(udpPortLow); }
+
+    /** @return the highest port of the UDP media port range, if set */
+    public OptionalInt udpPortRangeHigh() { return optionalInt(udpPortHigh); }
+
+    private static OptionalInt optionalInt(Integer v) {
+        return v == null ? OptionalInt.empty() : OptionalInt.of(v);
+    }
+
     private static OptionalLong optional(Long v) {
         return v == null ? OptionalLong.empty() : OptionalLong.of(v);
     }
@@ -93,7 +118,9 @@ public final class RtspClientConfig {
             + ", keepaliveIntervalMs=" + (keepaliveIntervalMs != null ? keepaliveIntervalMs : "None")
             + ", connectTimeoutMs=" + (connectTimeoutMs != null ? connectTimeoutMs : "None")
             + ", requestTimeoutMs=" + (requestTimeoutMs != null ? requestTimeoutMs : "None")
-            + ", userAgent=" + (userAgent != null ? userAgent : "None") + ")";
+            + ", userAgent=" + (userAgent != null ? userAgent : "None")
+            + ", mediaSource=" + mediaSource
+            + ", udpPortRange=" + (udpPortLow != null ? udpPortLow + "-" + udpPortHigh : "None") + ")";
     }
 
     /** Builder for {@link RtspClientConfig}. */
@@ -108,6 +135,9 @@ public final class RtspClientConfig {
         private Long connectTimeoutMs;
         private Long requestTimeoutMs;
         private String userAgent;
+        private MediaSource mediaSource = MediaSource.setupReply();
+        private Integer udpPortLow;
+        private Integer udpPortHigh;
 
         private Builder(String url) {
             Objects.requireNonNull(url, "url");
@@ -174,8 +204,38 @@ public final class RtspClientConfig {
         }
 
         /**
-         * @throws IllegalArgumentException for an interval or timeout of 0 or below, or an
-         *     interval together with {@code keepalive(false)}
+         * The senders a session over UDP takes its media from; unset,
+         * {@link MediaSource#setupReply()}. A session over TCP-interleaved is not affected.
+         *
+         * @param source the setting
+         * @throws NullPointerException if {@code source} is {@code null}
+         */
+        public Builder mediaSource(MediaSource source) {
+            this.mediaSource = Objects.requireNonNull(source, "mediaSource"); return this;
+        }
+
+        /**
+         * The local ports a session over UDP binds its media sockets in: RTP on an even port
+         * {@code p >= lo} and RTCP on {@code p + 1 <= hi}, tried from a random even port of the
+         * range, at most 32 times. {@code udpPortRange(5004, 5019)} gives the ports the client
+         * used before the setting existed. Unset, an even pair the operating system picks. When
+         * no pair of the range is free at SETUP, {@link TransportPref#AUTO} sets up over
+         * TCP-interleaved instead and {@link TransportPref#UDP} fails the connect with
+         * {@code RtspException(IO)}.
+         *
+         * @param lo the lowest port, at least 1
+         * @param hi the highest port, at most 65535; checked at {@link #build()}
+         */
+        public Builder udpPortRange(int lo, int hi) {
+            this.udpPortLow = lo;
+            this.udpPortHigh = hi;
+            return this;
+        }
+
+        /**
+         * @throws IllegalArgumentException for an interval or timeout of 0 or below, an
+         *     interval together with {@code keepalive(false)}, or a {@code udpPortRange} that
+         *     holds no even port {@code p >= 1} with {@code p + 1} in it
          */
         public RtspClientConfig build() {
             positive(keepaliveIntervalMs, "keepaliveIntervalMs");
@@ -185,7 +245,16 @@ public final class RtspClientConfig {
                 throw new IllegalArgumentException(
                     "keepaliveIntervalMs is set but keepalive(false) turns the pings off");
             }
+            if (udpPortLow != null && !holdsAnEvenPair(udpPortLow, udpPortHigh)) {
+                throw new IllegalArgumentException("udpPortRange " + udpPortLow + "-" + udpPortHigh
+                    + " holds no even port p >= 1 with p + 1 <= " + udpPortHigh);
+            }
             return new RtspClientConfig(this);
+        }
+
+        /** The rule the client's connect refuses a port range by. */
+        private static boolean holdsAnEvenPair(int lo, int hi) {
+            return lo >= 1 && hi <= 65535 && lo + lo % 2 < hi;
         }
 
         private static void positive(Long v, String name) {
