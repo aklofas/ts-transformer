@@ -1,6 +1,7 @@
 #![no_main]
 
 use libfuzzer_sys::fuzz_target;
+use tst_rtp::rtsp::message::{rtsp_frame_decision, rtsp_frame_decisions_in_two_reads};
 
 // Feed arbitrary bytes to the RTSP client engine as if read from the control
 // connection: `$<ch><len>` interleaved frames (RFC 7826 §14), RTSP replies
@@ -15,6 +16,19 @@ use libfuzzer_sys::fuzz_target;
 // client recording two tracks on channels 0/1 and 2/3 (ANNOUNCE, SETUP,
 // SETUP, RECORD answered as CSeq 1 to 4), with an OPTIONS (CSeq 5) and a
 // ping (CSeq 6) waiting.
+//
+// The engine and the server session loop frame RTSP text with one scanner
+// that remembers, from one read to the next, how far it has looked. Shown
+// the input in two reads, split where the input's last two bytes say, it
+// must decide each of the two buffers as the one-shot decision does.
 fuzz_target!(|data: &[u8]| {
     tst_rtp::rtsp::client::fuzz_client_engine_input(data);
+
+    let split = match data {
+        [.., a, b] => usize::from(u16::from_le_bytes([*a, *b])) % (data.len() + 1),
+        _ => 0,
+    };
+    let [first, whole] = rtsp_frame_decisions_in_two_reads(data, split);
+    assert_eq!(first, rtsp_frame_decision(&data[..split]));
+    assert_eq!(whole, rtsp_frame_decision(data));
 });
