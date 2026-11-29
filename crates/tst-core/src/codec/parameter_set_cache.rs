@@ -8,9 +8,8 @@
 //! that keeps one set per kind injects the wrong set, or none, before a
 //! random-access picture. [`ParameterSetCache`] keeps every set it is given
 //! under its [`ParameterSetKey`] (kind and id), for a consumer that must
-//! hand a decoder the sets a picture needs: an RTP depacketizer injecting
-//! them before a random-access picture, a WebRTC mount sending them with a
-//! keyframe.
+//! hand a decoder the sets a picture needs, such as an RTP depacketizer
+//! injecting them before a random-access picture.
 //!
 //! [`parameter_set_key`] reads only a set's id, never the rest of it: a
 //! set the typed parsers in [`crate::codec::h264`] or [`crate::codec::h265`]
