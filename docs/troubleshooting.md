@@ -415,7 +415,7 @@ Diagnosis: `ss -uamp` (look at the `d<N>` drop counter in `skmem`) or the `drops
 
 Fix: raise the receive buffer on the URL, e.g. `rtp://0.0.0.0:5004?rcvbuf=8M` (same key on `udp://`). Linux clamps the request to `net.core.rmem_max`; a warning is logged when that happens — raise it with `sysctl -w net.core.rmem_max=16777216`.
 
-To accept datagrams from one sending host only, add `?source=<ip>` to the `rtp://` receive URL; datagrams from any other IP are dropped silently on every receive path. An RTSP session over UDP is pinned to its server's address without a key (see [RTSP client](#rtsp-client)). The drop count is `RtpStats::source_rejected`, readable from `RtpRecvTransport::rtp_stats()` (Rust) and from `H264Receiver` `rtp_stats()` in Rust, Python and JVM (`rtpStats().sourceRejected()`). On an MPEG-TS receiver (`rtp://` through a shell, or taken from an RTSP session or a publish mount) read it, with `malformed_packets`, from `rtp_stats()` on Python's `shells.Receiver` / `shells.DemuxReceiver` and `rtpStats()` on the JVM's (`Optional`, empty off RTP, never waiting behind a parked receive); in C from `tst_rtp_receiver_get_source_rejected` and `tst_rtp_demux_receiver_get_source_rejected`.
+To accept datagrams from one sending host only, add `?source=<ip>` to the `rtp://` receive URL; datagrams from any other IP are dropped silently on every receive path. An RTSP session over UDP is pinned to its server's addresses without a key: its own and the one its SETUP reply names (see [RTSP client](#rtsp-client)). The drop count is `RtpStats::source_rejected`, readable from `RtpRecvTransport::rtp_stats()` (Rust) and from `H264Receiver` `rtp_stats()` in Rust, Python and JVM (`rtpStats().sourceRejected()`). On an MPEG-TS receiver (`rtp://` through a shell, or taken from an RTSP session or a publish mount) read it, with `malformed_packets`, from `rtp_stats()` on Python's `shells.Receiver` / `shells.DemuxReceiver` and `rtpStats()` on the JVM's (`Optional`, empty off RTP, never waiting behind a parked receive); in C from `tst_rtp_receiver_get_source_rejected` and `tst_rtp_demux_receiver_get_source_rejected`.
 
 **An `rtp://` MPEG-TS receiver drops a second sender**
 
@@ -754,11 +754,11 @@ These entries are about this library's RTSP client (`RtspClient`,
 `tst_rtp_demux_receiver_get_source_rejected`) grows; over
 `?transport=tcp` the same stream plays.
 
-**Diagnosis:** a session over UDP takes media only from the address its
-SETUP reply names in `source=`, else from the RTSP server's own address,
-and this server's media leaves another address (a multi-homed host, a
-relay). Datagrams from any other address are dropped and counted; the
-address is compared, never the port.
+**Diagnosis:** a session over UDP takes media only from the RTSP server's
+own address and from the address its SETUP reply names in `source=`, and
+this server's media comes from neither (a relay, a multi-homed host whose
+media leaves another interface). Datagrams from any other address are
+dropped and counted; the address is compared, never the port.
 
 **Fix:** set the media source to that address
 (`RtspClientBuilder::media_source(RtspMediaSource::Ip(addr))`, Python

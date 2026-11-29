@@ -1570,9 +1570,10 @@ mean **Deferred**. An entry whose feature has shipped must never read
   MPEG-TS receiver (`RtpRecvTransport`) hands out payloads in arrival order
   too, with no reorder window and no duplicate filter; a plain `rtp://`
   receiver and an RTSP client's TCP-interleaved session take one SSRC at a
-  time, and so does an RTSP client's UDP session pinned to its server's
-  address (the default media source), while one whose media source is
-  `Any` takes every SSRC. No receive path emits RTCP.
+  time, and so does an RTSP client's UDP session while it is pinned (to
+  its server's addresses by default, or to the one `RtspMediaSource::Ip`
+  names), while one whose media source is `Any` takes every SSRC. No
+  receive path emits RTCP.
 - **Why deferred:** A jitter buffer requires a configurable depth and a
   flush strategy that interacts with the access-unit boundary rules (a
   reordered FU-A fragment may arrive after the next AU's start). The

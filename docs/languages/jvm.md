@@ -2628,14 +2628,19 @@ try (RtspSession session = RtspClient.connect(cfg);
   (`?channel=1&subtype=0` on a camera) is the server's and is sent in every
   request, as written, so a misspelt client key goes to the server too; a
   raw `@` behind the `?` throws `RtspException(PROTOCOL)` (write `%40`), and
-  a fragment is never sent. `transportPref` and `rtspVersion` reach the
-  client as settings, not as URL text.
+  a fragment in the path or the query is never sent. `transportPref` and
+  `rtspVersion` reach the client as settings, not as URL text.
+  `RtspClientConfig.toString()` shows the server's keys by name,
+  `key=<redacted>`.
 - **Media source and UDP ports.** `mediaSource(MediaSource)` chooses the
   senders a session over UDP takes its media from:
-  `MediaSource.setupReply()` (the default: the address the SETUP reply
-  names in `source=`, else the server's own), `MediaSource.any()` (every
-  sender, every SSRC merged, as before 0.11.0) or `MediaSource.ip(address)`;
-  `mediaSource()` reads it back. What the pin drops is counted in the
+  `MediaSource.setupReply()` (the default: the server's own address and
+  the address the SETUP reply names in `source=`), `MediaSource.any()`
+  (every sender, every SSRC merged, as before 0.11.0) or
+  `MediaSource.ip(address)` (`mediaSource(...)` throws
+  `IllegalArgumentException` for one no datagram can come from: an
+  unspecified, multicast or broadcast address); `mediaSource()` reads it
+  back. What the pin drops is counted in the
   receiver's `rtpStats().sourceRejected()`. A `source=` host name the
   client cannot resolve fails the connect with `RtspException(PROTOCOL)`,
   and the message names `any`, one address or TCP as the way out.
@@ -3200,7 +3205,7 @@ try (RtspSession session = RtspClient.connectH264(cfg)) {
 | `H264DepayConfig` | Immutable; build with `H264DepayConfig.builder()`. Defaults: `payloadType=96`, `parameterSetInjection=BEFORE_IDR`, `initialParameterSets=[]`, `maxAuBytes=8388608`. |
 | `ParameterSetInjection` | `NONE` — pass through as received; `BEFORE_IDR` (default) — give each IDR access unit every cached SPS/PPS it does not carry, one per id, after a leading access unit delimiter and after its own sets of an earlier kind. |
 | `H264DepayStats` | `ausEmitted()`, `ausDropped()`, `seqGaps()`, `parameterSetUpdates()`, … (9 counters). |
-| `RtpStats` | `malformedPackets()`, `sourceRejected()`, `ssrcRejected()` (always 0 on an H.264 receiver and on an RTSP session over UDP whose `mediaSource` is `MediaSource.any()`). |
+| `RtpStats` | `malformedPackets()`, `sourceRejected()`, `ssrcRejected()` (0 on an RTSP session over UDP whose `mediaSource` is `MediaSource.any()`, and on an H.264 receiver, except one of an RTSP session over UDP whose SETUP reply named an `ssrc=`, which takes that SSRC alone). |
 
 ### JVM divergence from Python
 

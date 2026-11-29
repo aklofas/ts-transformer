@@ -1370,12 +1370,14 @@ with RtspClient.connect(cfg) as session:
   (`?channel=1&subtype=0` on a camera) is the server's and is sent in every
   request, as written, so a misspelt client key goes to the server too; a
   raw `@` behind the `?` raises `RtspError(PROTOCOL)` (write `%40`), and a
-  fragment is never sent.
+  fragment in the path or the query is never sent. `repr(RtspClientConfig)`
+  shows the server's keys by name, `key=<redacted>`.
 - **Media source and UDP ports.** `media_source` chooses the senders a
   session over UDP takes its media from: `"setup-reply"` (the default: the
-  address the SETUP reply names in `source=`, else the server's own),
-  `"any"` (every sender, every SSRC merged, as before 0.11.0), or one IP
-  address as text or an `ipaddress` object; the property returns
+  server's own address and the address the SETUP reply names in
+  `source=`), `"any"` (every sender, every SSRC merged, as before 0.11.0),
+  or one IP address as text or an `ipaddress` object (one no datagram can
+  come from, unspecified, multicast or broadcast, raises `ValueError`); the property returns
   `"setup-reply"`, `"any"` or an `ipaddress.IPv4Address` / `IPv6Address`.
   What the pin drops is counted in the receiver's
   `rtp_stats().source_rejected`. A `source=` host name the client cannot
@@ -1895,7 +1897,7 @@ with RtspClient.connect_h264(cfg) as session:
 | `H264DepayConfig` | `payload_type=96`, `parameter_set_injection=ParameterSetInjection.BEFORE_IDR`, `initial_parameter_sets=[]`, `max_au_bytes=8388608`. All kwargs. |
 | `ParameterSetInjection` | `.NONE` — pass through as received; `.BEFORE_IDR` (default) — give each IDR access unit every cached SPS/PPS it does not carry, one per id, after a leading access unit delimiter and after its own sets of an earlier kind. |
 | `H264DepayStats` | `aus_emitted`, `aus_dropped`, `seq_gaps`, `parameter_set_updates`, `ssrc_changes`, … (9 counters). |
-| `RtpStats` | `malformed_packets`, `source_rejected`, `ssrc_rejected` (always 0 on an H.264 receiver and on an RTSP session over UDP whose `media_source` is `"any"`). |
+| `RtpStats` | `malformed_packets`, `source_rejected`, `ssrc_rejected` (0 on an RTSP session over UDP whose `media_source` is `"any"`, and on an H.264 receiver, except one of an RTSP session over UDP whose SETUP reply named an `ssrc=`, which takes that SSRC alone). |
 
 **Integration notes:**
 
