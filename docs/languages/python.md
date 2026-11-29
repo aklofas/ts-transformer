@@ -1875,7 +1875,7 @@ with RtspClient.connect_h264(cfg) as session:
 | `H264DepayConfig` | `payload_type=96`, `parameter_set_injection=ParameterSetInjection.BEFORE_IDR`, `initial_parameter_sets=[]`, `max_au_bytes=8388608`. All kwargs. |
 | `ParameterSetInjection` | `.NONE` — pass through as received; `.BEFORE_IDR` (default) — give each IDR access unit every cached SPS/PPS it does not carry, one per id, after a leading access unit delimiter and after its own sets of an earlier kind. |
 | `H264DepayStats` | `aus_emitted`, `aus_dropped`, `seq_gaps`, `parameter_set_updates`, `ssrc_changes`, … (9 counters). |
-| `RtpStats` | `malformed_packets`, `source_rejected`, `ssrc_rejected` (always 0 on an H.264 receiver). |
+| `RtpStats` | `malformed_packets`, `source_rejected`, `ssrc_rejected` (always 0 on an H.264 receiver and on an RTSP session over UDP). |
 
 **Integration notes:**
 

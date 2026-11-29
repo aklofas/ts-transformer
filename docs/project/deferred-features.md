@@ -1568,8 +1568,10 @@ mean **Deferred**. An entry whose feature has shipped must never read
 - **Status:** Deferred. The `H264Receiver` processes packets in arrival
   order without a jitter buffer or sequence-number reorder window. The
   MPEG-TS receiver (`RtpRecvTransport`) hands out payloads in arrival order
-  too, with no reorder window and no duplicate filter, and takes one SSRC at
-  a time. No receive path emits RTCP.
+  too, with no reorder window and no duplicate filter; a plain `rtp://`
+  receiver and an RTSP client's TCP-interleaved session take one SSRC at a
+  time, and an RTSP client's UDP session takes every SSRC. No receive path
+  emits RTCP.
 - **Why deferred:** A jitter buffer requires a configurable depth and a
   flush strategy that interacts with the access-unit boundary rules (a
   reordered FU-A fragment may arrive after the next AU's start). The

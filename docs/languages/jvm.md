@@ -3179,7 +3179,7 @@ try (RtspSession session = RtspClient.connectH264(cfg)) {
 | `H264DepayConfig` | Immutable; build with `H264DepayConfig.builder()`. Defaults: `payloadType=96`, `parameterSetInjection=BEFORE_IDR`, `initialParameterSets=[]`, `maxAuBytes=8388608`. |
 | `ParameterSetInjection` | `NONE` — pass through as received; `BEFORE_IDR` (default) — give each IDR access unit every cached SPS/PPS it does not carry, one per id, after a leading access unit delimiter and after its own sets of an earlier kind. |
 | `H264DepayStats` | `ausEmitted()`, `ausDropped()`, `seqGaps()`, `parameterSetUpdates()`, … (9 counters). |
-| `RtpStats` | `malformedPackets()`, `sourceRejected()`, `ssrcRejected()` (always 0 on an H.264 receiver). |
+| `RtpStats` | `malformedPackets()`, `sourceRejected()`, `ssrcRejected()` (always 0 on an H.264 receiver and on an RTSP session over UDP). |
 
 ### JVM divergence from Python
 
