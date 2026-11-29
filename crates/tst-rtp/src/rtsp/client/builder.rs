@@ -13,7 +13,7 @@ use crate::error::RtspError;
 use crate::rtsp::auth::AuthSchemes;
 use crate::rtsp::client::{ConnectParams, RtspClient};
 use crate::rtsp::message::validate_header_field;
-use crate::rtsp::transport_negotiation::even_rtp_ports;
+use crate::rtsp::transport_negotiation::{even_rtp_ports, names_a_sender};
 use crate::url::{RtspTransportPref, RtspUrl, RtspVersion};
 
 /// Which senders an RTSP session over UDP takes its media from, set with
@@ -60,6 +60,8 @@ pub enum RtspMediaSource {
     #[default]
     SetupReply,
     /// Only this address, whatever the SETUP reply says.
+    /// [`RtspClientBuilder::connect`] refuses one no datagram can come
+    /// from: an unspecified, multicast or broadcast address.
     Ip(IpAddr),
     /// Any sender, as before this setting existed: the way back for a
     /// server whose media leaves an address it does not name in its SETUP
@@ -225,7 +227,8 @@ impl RtspClientBuilder {
     /// [`RtspMediaSource::SetupReply`]: the SETUP reply's `source=`, else
     /// the RTSP server's own address. [`RtspMediaSource::Any`] takes every
     /// sender's, for a server whose media leaves an address it does not
-    /// name; [`RtspMediaSource::Ip`] names the address. A session over
+    /// name; [`RtspMediaSource::Ip`] names the address ([`Self::connect`]
+    /// refuses one no datagram can come from). A session over
     /// TCP-interleaved is not affected.
     ///
     /// A host name `source=` is resolved on a helper thread; when the
@@ -345,7 +348,9 @@ impl RtspClientBuilder {
     /// - [`RtspError::InvalidHeader`], before any socket is opened, for a
     ///   User-Agent or credential holding a control byte.
     /// - [`RtspError::Io`]`(InvalidInput)`, before any socket is opened,
-    ///   for a [`Self::udp_port_range`] that holds no pair.
+    ///   for a [`Self::udp_port_range`] that holds no pair, and for a
+    ///   [`RtspMediaSource::Ip`] no datagram can come from (an unspecified,
+    ///   multicast or broadcast address).
     /// - The errors of [`RtspClient::connect_with`].
     pub fn connect(self) -> Result<RtspClient, RtspError> {
         // Fail fast on header injection: a User-Agent or credential
@@ -367,6 +372,11 @@ impl RtspClientBuilder {
         }
         if let Some((lo, hi)) = self.udp_port_range
             && even_rtp_ports(lo, hi).is_none()
+        {
+            return Err(RtspError::Io(std::io::ErrorKind::InvalidInput));
+        }
+        if let RtspMediaSource::Ip(ip) = self.media_source
+            && !names_a_sender(ip.to_canonical())
         {
             return Err(RtspError::Io(std::io::ErrorKind::InvalidInput));
         }
@@ -531,6 +541,44 @@ mod tests {
             assert!(
                 matches!(r, Err(RtspError::Io(std::io::ErrorKind::InvalidInput))),
                 "{lo}-{hi}: {:?}",
+                r.err()
+            );
+        }
+    }
+
+    /// An `Ip` media source no datagram can come from (unspecified,
+    /// multicast, broadcast, also IPv4-mapped) is refused at connect,
+    /// before any socket, as a port range without a pair is; one that can
+    /// passes that check (the connect to the closed port fails otherwise).
+    #[test]
+    fn an_ip_media_source_no_datagram_can_come_from_is_refused() {
+        let connect = |ip: &str| {
+            RtspClientBuilder::new("rtsp://127.0.0.1:9/live")
+                .unwrap()
+                .media_source(RtspMediaSource::Ip(ip.parse().unwrap()))
+                .connect()
+        };
+        for ip in [
+            "0.0.0.0",
+            "::",
+            "239.1.1.1",
+            "ff15::1",
+            "255.255.255.255",
+            "::ffff:255.255.255.255",
+            "::ffff:0.0.0.0",
+        ] {
+            let r = connect(ip);
+            assert!(
+                matches!(r, Err(RtspError::Io(std::io::ErrorKind::InvalidInput))),
+                "{ip}: {:?}",
+                r.err()
+            );
+        }
+        for ip in ["127.0.0.2", "::1", "10.0.0.5"] {
+            let r = connect(ip);
+            assert!(
+                !matches!(r, Err(RtspError::Io(std::io::ErrorKind::InvalidInput))),
+                "{ip}: {:?}",
                 r.err()
             );
         }
