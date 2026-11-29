@@ -133,11 +133,13 @@ pub unsafe extern "C" fn tst_rtsp_server_builder_new(
 /// Replaces the address set at `tst_rtsp_server_builder_new` time.  Call
 /// this to redirect the server to a different interface or port without
 /// allocating a new builder. As for `_new`, a URL that carries a user name
-/// or a password, a path other than `/`, or a query is taken here and
-/// refused by `tst_rtsp_server_builder_start` (`TST_E_INVALID_CONFIG`).
+/// or a password, a path other than `/`, or a query of the client's own
+/// keys (`?transport=tcp`) is taken here and refused by
+/// `tst_rtsp_server_builder_start` (`TST_E_INVALID_CONFIG`).
 ///
 /// No-op (with last-error set to `TST_E_INVALID_CONFIG`) if `builder` is
-/// NULL, `addr` is NULL, or the URL fails to parse.
+/// NULL, `addr` is NULL, the URL fails to parse, or its query carries a key
+/// that is not a client's (`?foo=1`); the earlier address is kept.
 ///
 /// Must be called before `tst_rtsp_server_builder_start`.
 ///
