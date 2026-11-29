@@ -686,9 +686,10 @@ refuses the key as a configuration error that names it, before an address
 is resolved or a socket created, and so does a value outside the range.
 The key belongs to `srt://`. The `udp://`, `tcp://`, `hls(s)://` and
 `rist://` parsers ignore every key they do not document, so on those URLs
-it opens a sender that is not armed; `tcps://`, `rtp://`, `rtsp(s)://` and
-`whep(s)://` refuse it as an unknown key, as they refuse every key they do
-not document. In Rust a hand-built
+it opens a sender that is not armed; `tcps://`, `rtp://` and `whep(s)://`
+refuse it as an unknown key, as they refuse every key they do not document,
+and an `rtsp(s)://` URL sends it to the server, as it sends every key it
+does not document. In Rust a hand-built
 `ManagedTransport` is armed with `with_silent_peer_timeout` (see the
 [pipeline guide](/docs/guides/pipeline.md)).
 

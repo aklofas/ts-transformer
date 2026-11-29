@@ -368,6 +368,23 @@ reason slot, so build a fresh client per session. A receiver on a UDP
 session has its own socket and is not ended by any of this; its
 `end_reason()` reads the client's reason.
 
+**The URL, the media source and the media ports.** A query key the client
+does not know (`?channel=1&subtype=0` on a camera) is the server's: it is
+sent in every request URI as written, and `RtspUrl::resource_query()`
+returns what is sent; a raw `@` behind the `?` is refused (write `%40`),
+and a fragment is never sent. A session over UDP takes its media only from
+the address its SETUP reply names in `source=`, else from the server's own
+address (both receivers it hands out are pinned), and its MPEG-TS receiver
+takes one SSRC at a time from that address. What the pin drops is counted
+in `RtpStats::source_rejected`. `RtspClientBuilder::media_source` changes
+it: `RtspMediaSource::Ip(addr)` names the address,
+`RtspMediaSource::Any` takes every sender's media, every SSRC merged, as
+before 0.11.0. The session's media sockets are bound in the control
+connection's address family on an even port pair the operating system
+picks; `RtspClientBuilder::udp_port_range(lo, hi)` keeps them inside a
+range a firewall passes. A session over TCP-interleaved (`?transport=tcp`)
+is affected by neither.
+
 ### Key types
 
 | Type | Notes |

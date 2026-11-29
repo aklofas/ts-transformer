@@ -1366,6 +1366,25 @@ with RtspClient.connect(cfg) as session:
     # session.play() / session.pause() / session.teardown() drive RTSP state.
 ```
 
+- **The URL's query.** A query key the client does not know
+  (`?channel=1&subtype=0` on a camera) is the server's and is sent in every
+  request, as written, so a misspelt client key goes to the server too; a
+  raw `@` behind the `?` raises `RtspError(PROTOCOL)` (write `%40`), and a
+  fragment is never sent.
+- **Media source and UDP ports.** `media_source` chooses the senders a
+  session over UDP takes its media from: `"setup-reply"` (the default: the
+  address the SETUP reply names in `source=`, else the server's own),
+  `"any"` (every sender, every SSRC merged, as before 0.11.0), or one IP
+  address as text or an `ipaddress` object; the property returns
+  `"setup-reply"`, `"any"` or an `ipaddress.IPv4Address` / `IPv6Address`.
+  What the pin drops is counted in the receiver's
+  `rtp_stats().source_rejected`. A `source=` host name the client cannot
+  resolve fails the connect with `RtspError(PROTOCOL)`, and the error text
+  names `"any"`, one address or TCP as the way out. `udp_port_range=(lo,
+  hi)` binds the session's media ports in that range (an even RTP port and
+  the next one); `None`, the default, lets the operating system pick. A bad
+  value raises `ValueError`, another type `TypeError`, at construction. A
+  session over TCP-interleaved is affected by neither.
 - **Transport and version.** `transport_pref` and `rtsp_version` override the
   URL's `?transport=` / `?rtsp_version=` when set to a non-default value;
   the defaults (`TransportPref.AUTO`, `RtspVersion.V1_0`) leave the URL in
@@ -1876,7 +1895,7 @@ with RtspClient.connect_h264(cfg) as session:
 | `H264DepayConfig` | `payload_type=96`, `parameter_set_injection=ParameterSetInjection.BEFORE_IDR`, `initial_parameter_sets=[]`, `max_au_bytes=8388608`. All kwargs. |
 | `ParameterSetInjection` | `.NONE` — pass through as received; `.BEFORE_IDR` (default) — give each IDR access unit every cached SPS/PPS it does not carry, one per id, after a leading access unit delimiter and after its own sets of an earlier kind. |
 | `H264DepayStats` | `aus_emitted`, `aus_dropped`, `seq_gaps`, `parameter_set_updates`, `ssrc_changes`, … (9 counters). |
-| `RtpStats` | `malformed_packets`, `source_rejected`, `ssrc_rejected` (always 0 on an H.264 receiver and on an RTSP session over UDP). |
+| `RtpStats` | `malformed_packets`, `source_rejected`, `ssrc_rejected` (always 0 on an H.264 receiver and on an RTSP session over UDP whose `media_source` is `"any"`). |
 
 **Integration notes:**
 

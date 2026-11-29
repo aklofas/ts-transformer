@@ -2624,6 +2624,27 @@ try (RtspSession session = RtspClient.connect(cfg);
   whitespace or `, ; . : ) ] }` can be read as the end of a quoted URL, leaving
   the rest of it visible (see [Secrets in string forms](/docs/reference/binding-authors.md#secrets-in-string-forms)).
   The credential is handed to the native connect and wrapped in Rust `secrecy::SecretString`.
+- **The URL's query.** A query key the client does not know
+  (`?channel=1&subtype=0` on a camera) is the server's and is sent in every
+  request, as written, so a misspelt client key goes to the server too; a
+  raw `@` behind the `?` throws `RtspException(PROTOCOL)` (write `%40`), and
+  a fragment is never sent. `transportPref` and `rtspVersion` reach the
+  client as settings, not as URL text.
+- **Media source and UDP ports.** `mediaSource(MediaSource)` chooses the
+  senders a session over UDP takes its media from:
+  `MediaSource.setupReply()` (the default: the address the SETUP reply
+  names in `source=`, else the server's own), `MediaSource.any()` (every
+  sender, every SSRC merged, as before 0.11.0) or `MediaSource.ip(address)`;
+  `mediaSource()` reads it back. What the pin drops is counted in the
+  receiver's `rtpStats().sourceRejected()`. A `source=` host name the
+  client cannot resolve fails the connect with `RtspException(PROTOCOL)`,
+  and the message names `any`, one address or TCP as the way out.
+  `udpPortRange(lo, hi)` binds the session's media ports in that range (an
+  even RTP port and the next one), read back by `udpPortRangeLow()` and
+  `udpPortRangeHigh()` (`OptionalInt`, empty by default: the operating
+  system picks); `build()` throws `IllegalArgumentException` for a range
+  that holds no such pair. A session over TCP-interleaved is affected by
+  neither.
 - **URL credentials.** Without `auth` the URL's userinfo answers a challenge;
   a user name without a password (`rtsp://admin@cam/…`) answers with an empty
   password, as `rtsp://admin:@cam/…` does. `auth` overrides it. An empty user
@@ -3179,7 +3200,7 @@ try (RtspSession session = RtspClient.connectH264(cfg)) {
 | `H264DepayConfig` | Immutable; build with `H264DepayConfig.builder()`. Defaults: `payloadType=96`, `parameterSetInjection=BEFORE_IDR`, `initialParameterSets=[]`, `maxAuBytes=8388608`. |
 | `ParameterSetInjection` | `NONE` — pass through as received; `BEFORE_IDR` (default) — give each IDR access unit every cached SPS/PPS it does not carry, one per id, after a leading access unit delimiter and after its own sets of an earlier kind. |
 | `H264DepayStats` | `ausEmitted()`, `ausDropped()`, `seqGaps()`, `parameterSetUpdates()`, … (9 counters). |
-| `RtpStats` | `malformedPackets()`, `sourceRejected()`, `ssrcRejected()` (always 0 on an H.264 receiver and on an RTSP session over UDP). |
+| `RtpStats` | `malformedPackets()`, `sourceRejected()`, `ssrcRejected()` (always 0 on an H.264 receiver and on an RTSP session over UDP whose `mediaSource` is `MediaSource.any()`). |
 
 ### JVM divergence from Python
 

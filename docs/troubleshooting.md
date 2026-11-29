@@ -356,7 +356,7 @@ Fix: remove the key from that URL, or open the stream with a managed sender (`ts
 
 - A gap of half the window or more between two sends restarts the count, so a sender that sends a burst every half window or more (a low-frame-rate or keyframe-only source), or whose sends each block that long, never trips. Send more often, or raise the window past twice the gap.
 - Nothing is detected while the caller sends nothing, nor while a send is parked in a full send buffer (libsrt's own break, about 5 s, ends that).
-- The key is read on `srt://` only: on a `udp://`, `tcp://`, `hls(s)://` or `rist://` URL it is ignored, as every key those schemes do not document is, and the sender opens unarmed (`tcps://`, `rtp://`, `rtsp(s)://` and `whep(s)://` refuse it as an unknown key).
+- The key is read on `srt://` only: on a `udp://`, `tcp://`, `hls(s)://` or `rist://` URL it is ignored, as every key those schemes do not document is, and the sender opens unarmed (`tcps://`, `rtp://` and `whep(s)://` refuse it as an unknown key; an `rtsp(s)://` URL sends it to the server).
 - A peer that keeps answering, however rarely, is not silent.
 
 **An armed sender gives up against a server that accepts connections**
@@ -415,7 +415,7 @@ Diagnosis: `ss -uamp` (look at the `d<N>` drop counter in `skmem`) or the `drops
 
 Fix: raise the receive buffer on the URL, e.g. `rtp://0.0.0.0:5004?rcvbuf=8M` (same key on `udp://`). Linux clamps the request to `net.core.rmem_max`; a warning is logged when that happens — raise it with `sysctl -w net.core.rmem_max=16777216`.
 
-To accept datagrams from one sending host only, add `?source=<ip>` to the `rtp://` receive URL; datagrams from any other IP are dropped silently on every receive path. The drop count is `RtpStats::source_rejected`, readable from `RtpRecvTransport::rtp_stats()` (Rust) and from `H264Receiver` `rtp_stats()` in Rust, Python and JVM (`rtpStats().sourceRejected()`). On an MPEG-TS receiver (`rtp://` through a shell, or taken from an RTSP session or a publish mount) read it, with `malformed_packets`, from `rtp_stats()` on Python's `shells.Receiver` / `shells.DemuxReceiver` and `rtpStats()` on the JVM's (`Optional`, empty off RTP, never waiting behind a parked receive).
+To accept datagrams from one sending host only, add `?source=<ip>` to the `rtp://` receive URL; datagrams from any other IP are dropped silently on every receive path. An RTSP session over UDP is pinned to its server's address without a key (see [RTSP client](#rtsp-client)). The drop count is `RtpStats::source_rejected`, readable from `RtpRecvTransport::rtp_stats()` (Rust) and from `H264Receiver` `rtp_stats()` in Rust, Python and JVM (`rtpStats().sourceRejected()`). On an MPEG-TS receiver (`rtp://` through a shell, or taken from an RTSP session or a publish mount) read it, with `malformed_packets`, from `rtp_stats()` on Python's `shells.Receiver` / `shells.DemuxReceiver` and `rtpStats()` on the JVM's (`Optional`, empty off RTP, never waiting behind a parked receive); in C from `tst_rtp_receiver_get_source_rejected` and `tst_rtp_demux_receiver_get_source_rejected`.
 
 **An `rtp://` MPEG-TS receiver drops a second sender**
 
@@ -740,6 +740,85 @@ See the "Python/JVM `tracing` diagnostics bridge + structured
 stream-end reason" entry in
 [deferred-features.md](/docs/project/deferred-features.md) for the
 bindings-parity history.
+
+## RTSP client
+
+These entries are about this library's RTSP client (`RtspClient`,
+`rtp.RtspClient` in Python and on the JVM, `tst_rtsp_client_builder_*` in C).
+
+**A UDP session plays nothing, and `source_rejected` climbs**
+
+**Symptom:** SETUP and PLAY succeed over UDP, no media is handed out, and
+`RtpStats::source_rejected` (Python `rtp_stats().source_rejected`, JVM
+`rtpStats().sourceRejected()`, C
+`tst_rtp_demux_receiver_get_source_rejected`) grows; over
+`?transport=tcp` the same stream plays.
+
+**Diagnosis:** a session over UDP takes media only from the address its
+SETUP reply names in `source=`, else from the RTSP server's own address,
+and this server's media leaves another address (a multi-homed host, a
+relay). Datagrams from any other address are dropped and counted; the
+address is compared, never the port.
+
+**Fix:** set the media source to that address
+(`RtspClientBuilder::media_source(RtspMediaSource::Ip(addr))`, Python
+`media_source="<ip>"`, JVM `mediaSource(MediaSource.ip(addr))`, C
+`TST_RTSP_MEDIA_SOURCE_IP`), or take every sender's media with
+`RtspMediaSource::Any` (Python `media_source="any"`, JVM
+`MediaSource.any()`, C `TST_RTSP_MEDIA_SOURCE_ANY`), or pull over
+TCP-interleaved (`?transport=tcp`). UDP does not prove who sent a datagram:
+the pin keeps other hosts' media out, it does not stop a spoofed sender.
+
+**SETUP fails: "SETUP reply source= host did not resolve to an address of the control connection's family"**
+
+**Symptom:** the SETUP of a UDP session fails with `RtspError::BadResponse`
+carrying that text (kind `PROTOCOL` in Python and the JVM,
+`TST_E_RTSP_PROTOCOL` in C), or with `RtspError::Timeout` (`TIMEOUT`,
+`TST_E_RTSP_TIMEOUT`) when the name was still resolving at the request's
+deadline or 5 s after the reply.
+
+**Diagnosis:** the server's SETUP reply names its media host by name
+(`source=media.example`), and this host cannot resolve that name to an
+address of the control connection's family. The client tears down the
+session the reply made.
+
+**Fix:** as above: a media source of one address or of any sender takes the
+media without resolving the name, and so does TCP-interleaved.
+
+**UDP media does not pass a firewall that is open for ports 5004 to 5019**
+
+**Symptom:** a session over UDP sets up and receives nothing behind a
+firewall that passes RTP to the client only on 5004 to 5019, the ports this
+client used before 0.11.0.
+
+**Diagnosis:** the media ports of a session over UDP are an even pair the
+operating system picks (`client_port=` in the SETUP request).
+
+**Fix:** `RtspClientBuilder::udp_port_range(5004, 5019)` (Python
+`udp_port_range=(5004, 5019)`, JVM `udpPortRange(5004, 5019)`, C
+`tst_rtsp_client_builder_udp_port_range(b, 5004, 5019)`) binds in the
+range your firewall passes; the range must hold an even port and the next
+one. When no pair of the range is free at SETUP, the default transport
+preference sets up over TCP-interleaved, and `?transport=udp` fails the
+SETUP with `RtspError::Io(AddrInUse)`.
+
+**`?transport=tcp` (or another client key) has no effect**
+
+**Symptom:** a URL key of the client (`transport`, `rtsp_version`,
+`tcp_keepalive`, `recv_timeout`) changes nothing, and the server's log shows
+the key in the request URIs.
+
+**Diagnosis:** a key the client does not know is the server's and is sent to
+it as written, so a misspelt or mis-cased key (`?transprot=tcp`,
+`?Transport=tcp`) reaches the server instead of the client. A key written
+behind a `#` (`…/live#x?transport=tcp`) is part of the fragment, which is
+never sent or read. A `debug` line of target `tst_rtp::url` names the key
+of each `key=value` part the client passes on.
+
+**Fix:** spell the key as [URL query keys](/docs/reference/conventions.md#url-query-keys)
+lists it, in lower case, before any `#`, or set it on the builder (`transport_preference`, Python
+`transport_pref`, JVM `transportPref`, C
+`tst_rtsp_client_builder_transport_pref`).
 
 ## RTSP server
 
