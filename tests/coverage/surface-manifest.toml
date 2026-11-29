@@ -3111,6 +3111,71 @@ bindings = ["c:tst_rtsp_client_builder_connect", "python:deferred(bindings take 
 scenario_ids = []
 tier = "A"
 
+# RtspMediaSource / media_source: which senders an RTSP session over UDP
+# takes its media from (the SETUP reply's source=, one address, or any).
+# The wire tests send from 127.0.0.2 beside the server on 127.0.0.1; each
+# binding's test proves its value reaches the client the same way.
+[[surface]]
+kind = "rust"
+crate = "tst-rtp"
+item = "tst_rtp::RtspMediaSource"
+owning_tests = ["crates/tst-rtp/tests/rtsp_client/udp_session.rs", "bindings/c/tests/transports/rtsp_client_settings.rs", "bindings/python/tests/test_rtsp_client_settings.py", "bindings/jvm/src/test/java/org/tstrans/rtp/RtspClientSettingsTest.java"]
+bindings = ["c:tst_rtsp_client_builder_media_source", "python:tstrans.rtp.RtspClientConfig.media_source", "java:org.tstrans.rtp.MediaSource", "swift:deferred", "kotlin:deferred"]
+scenario_ids = []
+tier = "A"
+
+[[surface]]
+kind = "rust"
+crate = "tst-rtp"
+item = "tst_rtp::rtsp::client::builder::RtspClientBuilder::media_source"
+owning_tests = ["crates/tst-rtp/tests/rtsp_client/udp_session.rs", "bindings/c/tests/transports/rtsp_client_settings.rs", "bindings/python/tests/test_rtsp_client_settings.py", "bindings/jvm/src/test/java/org/tstrans/rtp/RtspClientSettingsTest.java"]
+bindings = ["c:tst_rtsp_client_builder_media_source", "python:tstrans.rtp.RtspClientConfig.media_source", "java:org.tstrans.rtp.RtspClientConfig.Builder.mediaSource", "swift:deferred", "kotlin:deferred"]
+scenario_ids = []
+tier = "A"
+
+# udp_port_range: the local ports an RTSP session over UDP binds its media
+# sockets in (an even RTP port and the next one).
+[[surface]]
+kind = "rust"
+crate = "tst-rtp"
+item = "tst_rtp::rtsp::client::builder::RtspClientBuilder::udp_port_range"
+owning_tests = ["crates/tst-rtp/tests/rtsp_client/udp_session.rs", "bindings/c/tests/transports/rtsp_client_settings.rs", "bindings/python/tests/test_rtsp_client_settings.py", "bindings/jvm/src/test/java/org/tstrans/rtp/RtspClientSettingsTest.java"]
+bindings = ["c:tst_rtsp_client_builder_udp_port_range", "python:tstrans.rtp.RtspClientConfig.udp_port_range", "java:org.tstrans.rtp.RtspClientConfig.Builder.udpPortRange", "swift:deferred", "kotlin:deferred"]
+scenario_ids = []
+tier = "A"
+
+# resource_query: the query an rtsp(s) URL carries for the server, sent in
+# every request URI. The URL corpus records it through all four legs.
+[[surface]]
+kind = "rust"
+crate = "tst-rtp"
+item = "tst_rtp::url::RtspUrl::resource_query"
+owning_tests = ["crates/tst-rtp/src/url.rs", "crates/tst-rtp/tests/rtsp_client/setup_play.rs", "crates/tst-rtp/tests/rtsp_push/resource_query.rs", "crates/tst-integration/tests/net_rust_scenarios.rs"]
+bindings = ["c:n/a(the bindings take the URL text and send its query as the Rust client does)", "python:n/a(the bindings take the URL text and send its query as the Rust client does)", "java:n/a(the bindings take the URL text and send its query as the Rust client does)", "swift:deferred", "kotlin:deferred"]
+scenario_ids = []
+tier = "A"
+
+# SdpConnection / effective_connection: the connection that applies to a
+# media section, its address, TTL and address count apart. No binding
+# exposes the SDP.
+[[surface]]
+kind = "rust"
+crate = "tst-rtp"
+item = "tst_rtp::SdpConnection"
+owning_tests = ["crates/tst-rtp/src/sdp/mod.rs"]
+bindings = ["c:n/a(no binding exposes the SDP)", "python:n/a(no binding exposes the SDP)", "java:n/a(no binding exposes the SDP)", "swift:deferred", "kotlin:deferred"]
+scenario_ids = []
+tier = "A"
+
+[[surface]]
+kind = "rust"
+crate = "tst-rtp"
+item = "tst_rtp::sdp::SdpMedia::effective_connection"
+owning_tests = ["crates/tst-rtp/src/sdp/mod.rs"]
+bindings = ["c:n/a(no binding exposes the SDP)", "python:n/a(no binding exposes the SDP)", "java:n/a(no binding exposes the SDP)", "swift:deferred", "kotlin:deferred"]
+scenario_ids = []
+tier = "A"
+
 [[surface]]
 kind = "rust"
 crate = "tst-rtp"
@@ -3191,7 +3256,7 @@ kind = "rust"
 crate = "tst-rtp"
 item = "tst_rtp::RtpStatsHandle"
 owning_tests = ["crates/tst-rtp/tests/rtp/loopback_unicast.rs"]
-bindings = ["c:n/a(the C RTP receivers report socket stats only)", "python:tstrans.shells.DemuxReceiver.rtp_stats", "python:tstrans.shells.Receiver.rtp_stats", "java:org.tstrans.shells.DemuxReceiver.rtpStats", "java:org.tstrans.shells.Receiver.rtpStats", "swift:deferred", "kotlin:deferred"]
+bindings = ["c:tst_rtp_receiver_get_source_rejected", "c:tst_rtp_demux_receiver_get_source_rejected", "python:tstrans.shells.DemuxReceiver.rtp_stats", "python:tstrans.shells.Receiver.rtp_stats", "java:org.tstrans.shells.DemuxReceiver.rtpStats", "java:org.tstrans.shells.Receiver.rtpStats", "swift:deferred", "kotlin:deferred"]
 scenario_ids = []
 tier = "A"
 
@@ -3200,7 +3265,7 @@ kind = "rust"
 crate = "tst-rtp"
 item = "tst_rtp::transport::RtpStatsHandle"
 owning_tests = ["crates/tst-rtp/tests/rtp/loopback_unicast.rs"]
-bindings = ["c:n/a(the C RTP receivers report socket stats only)", "python:tstrans.shells.DemuxReceiver.rtp_stats", "python:tstrans.shells.Receiver.rtp_stats", "java:org.tstrans.shells.DemuxReceiver.rtpStats", "java:org.tstrans.shells.Receiver.rtpStats", "swift:deferred", "kotlin:deferred"]
+bindings = ["c:tst_rtp_receiver_get_source_rejected", "c:tst_rtp_demux_receiver_get_source_rejected", "python:tstrans.shells.DemuxReceiver.rtp_stats", "python:tstrans.shells.Receiver.rtp_stats", "java:org.tstrans.shells.DemuxReceiver.rtpStats", "java:org.tstrans.shells.Receiver.rtpStats", "swift:deferred", "kotlin:deferred"]
 scenario_ids = []
 tier = "A"
 
@@ -3209,7 +3274,7 @@ kind = "rust"
 crate = "tst-rtp"
 item = "tst_rtp::RtpStatsHandle::stats"
 owning_tests = ["crates/tst-rtp/tests/rtp/loopback_unicast.rs"]
-bindings = ["c:n/a(the C RTP receivers report socket stats only)", "python:tstrans.shells.DemuxReceiver.rtp_stats", "python:tstrans.shells.Receiver.rtp_stats", "java:org.tstrans.shells.DemuxReceiver.rtpStats", "java:org.tstrans.shells.Receiver.rtpStats", "swift:deferred", "kotlin:deferred"]
+bindings = ["c:tst_rtp_receiver_get_source_rejected", "c:tst_rtp_demux_receiver_get_source_rejected", "python:tstrans.shells.DemuxReceiver.rtp_stats", "python:tstrans.shells.Receiver.rtp_stats", "java:org.tstrans.shells.DemuxReceiver.rtpStats", "java:org.tstrans.shells.Receiver.rtpStats", "swift:deferred", "kotlin:deferred"]
 scenario_ids = []
 tier = "A"
 
@@ -3218,7 +3283,7 @@ kind = "rust"
 crate = "tst-rtp"
 item = "tst_rtp::RtpRecvTransport::stats_handle"
 owning_tests = ["crates/tst-rtp/tests/rtp/loopback_unicast.rs"]
-bindings = ["c:n/a(the C RTP receivers report socket stats only)", "python:tstrans.shells.DemuxReceiver.rtp_stats", "python:tstrans.shells.Receiver.rtp_stats", "java:org.tstrans.shells.DemuxReceiver.rtpStats", "java:org.tstrans.shells.Receiver.rtpStats", "swift:deferred", "kotlin:deferred"]
+bindings = ["c:tst_rtp_receiver_get_source_rejected", "c:tst_rtp_demux_receiver_get_source_rejected", "python:tstrans.shells.DemuxReceiver.rtp_stats", "python:tstrans.shells.Receiver.rtp_stats", "java:org.tstrans.shells.DemuxReceiver.rtpStats", "java:org.tstrans.shells.Receiver.rtpStats", "swift:deferred", "kotlin:deferred"]
 scenario_ids = []
 tier = "A"
 

@@ -636,6 +636,28 @@ impl core::panic::unwind_safe::UnwindSafe for tst_rtp::rtcp::SenderReport
 pub mod tst_rtp::rtsp
 pub mod tst_rtp::rtsp::client
 pub mod tst_rtp::rtsp::client::builder
+#[non_exhaustive] pub enum tst_rtp::rtsp::client::builder::RtspMediaSource
+pub tst_rtp::rtsp::client::builder::RtspMediaSource::Any
+pub tst_rtp::rtsp::client::builder::RtspMediaSource::Ip(core::net::ip_addr::IpAddr)
+pub tst_rtp::rtsp::client::builder::RtspMediaSource::SetupReply
+impl core::clone::Clone for tst_rtp::rtsp::client::builder::RtspMediaSource
+pub fn tst_rtp::rtsp::client::builder::RtspMediaSource::clone(&self) -> tst_rtp::rtsp::client::builder::RtspMediaSource
+impl core::cmp::Eq for tst_rtp::rtsp::client::builder::RtspMediaSource
+impl core::cmp::PartialEq for tst_rtp::rtsp::client::builder::RtspMediaSource
+pub fn tst_rtp::rtsp::client::builder::RtspMediaSource::eq(&self, &tst_rtp::rtsp::client::builder::RtspMediaSource) -> bool
+impl core::default::Default for tst_rtp::rtsp::client::builder::RtspMediaSource
+pub fn tst_rtp::rtsp::client::builder::RtspMediaSource::default() -> tst_rtp::rtsp::client::builder::RtspMediaSource
+impl core::fmt::Debug for tst_rtp::rtsp::client::builder::RtspMediaSource
+pub fn tst_rtp::rtsp::client::builder::RtspMediaSource::fmt(&self, &mut core::fmt::Formatter<'_>) -> core::fmt::Result
+impl core::marker::Copy for tst_rtp::rtsp::client::builder::RtspMediaSource
+impl core::marker::StructuralPartialEq for tst_rtp::rtsp::client::builder::RtspMediaSource
+impl core::marker::Freeze for tst_rtp::rtsp::client::builder::RtspMediaSource
+impl core::marker::Send for tst_rtp::rtsp::client::builder::RtspMediaSource
+impl core::marker::Sync for tst_rtp::rtsp::client::builder::RtspMediaSource
+impl core::marker::Unpin for tst_rtp::rtsp::client::builder::RtspMediaSource
+impl core::marker::UnsafeUnpin for tst_rtp::rtsp::client::builder::RtspMediaSource
+impl core::panic::unwind_safe::RefUnwindSafe for tst_rtp::rtsp::client::builder::RtspMediaSource
+impl core::panic::unwind_safe::UnwindSafe for tst_rtp::rtsp::client::builder::RtspMediaSource
 pub struct tst_rtp::rtsp::client::builder::RtspClientBuilder
 impl tst_rtp::rtsp::client::builder::RtspClientBuilder
 pub fn tst_rtp::rtsp::client::builder::RtspClientBuilder::auth(self, impl core::convert::Into<alloc::string::String>, secrecy::SecretString) -> Self
@@ -644,6 +666,7 @@ pub fn tst_rtp::rtsp::client::builder::RtspClientBuilder::connect(self) -> core:
 pub fn tst_rtp::rtsp::client::builder::RtspClientBuilder::connect_timeout(self, core::time::Duration) -> Self
 pub fn tst_rtp::rtsp::client::builder::RtspClientBuilder::from_url(tst_rtp::url::RtspUrl) -> Self
 pub fn tst_rtp::rtsp::client::builder::RtspClientBuilder::keepalive_interval(self, core::time::Duration) -> Self
+pub fn tst_rtp::rtsp::client::builder::RtspClientBuilder::media_source(self, tst_rtp::rtsp::client::builder::RtspMediaSource) -> Self
 pub fn tst_rtp::rtsp::client::builder::RtspClientBuilder::new(&str) -> core::result::Result<Self, tst_rtp::error::RtspError>
 pub fn tst_rtp::rtsp::client::builder::RtspClientBuilder::no_auto_keepalive(self, bool) -> Self
 pub fn tst_rtp::rtsp::client::builder::RtspClientBuilder::read_timeout(self, core::time::Duration) -> Self
@@ -652,6 +675,7 @@ pub fn tst_rtp::rtsp::client::builder::RtspClientBuilder::rtsp_version(self, tst
 pub fn tst_rtp::rtsp::client::builder::RtspClientBuilder::tcp_keepalive(self, core::time::Duration) -> Self
 pub fn tst_rtp::rtsp::client::builder::RtspClientBuilder::tls_root_certs(self, rustls::webpki::anchors::RootCertStore) -> Self
 pub fn tst_rtp::rtsp::client::builder::RtspClientBuilder::transport_preference(self, tst_rtp::url::RtspTransportPref) -> Self
+pub fn tst_rtp::rtsp::client::builder::RtspClientBuilder::udp_port_range(self, u16, u16) -> Self
 pub fn tst_rtp::rtsp::client::builder::RtspClientBuilder::user_agent(self, impl core::convert::Into<alloc::string::String>) -> Self
 impl core::marker::Freeze for tst_rtp::rtsp::client::builder::RtspClientBuilder
 impl core::marker::Send for tst_rtp::rtsp::client::builder::RtspClientBuilder
@@ -1391,6 +1415,25 @@ impl core::marker::Unpin for tst_rtp::sdp::Sdp
 impl core::marker::UnsafeUnpin for tst_rtp::sdp::Sdp
 impl core::panic::unwind_safe::RefUnwindSafe for tst_rtp::sdp::Sdp
 impl core::panic::unwind_safe::UnwindSafe for tst_rtp::sdp::Sdp
+#[non_exhaustive] pub struct tst_rtp::sdp::SdpConnection
+pub tst_rtp::sdp::SdpConnection::address: alloc::string::String
+pub tst_rtp::sdp::SdpConnection::count: core::option::Option<u32>
+pub tst_rtp::sdp::SdpConnection::ttl: core::option::Option<u8>
+impl core::clone::Clone for tst_rtp::sdp::SdpConnection
+pub fn tst_rtp::sdp::SdpConnection::clone(&self) -> tst_rtp::sdp::SdpConnection
+impl core::cmp::Eq for tst_rtp::sdp::SdpConnection
+impl core::cmp::PartialEq for tst_rtp::sdp::SdpConnection
+pub fn tst_rtp::sdp::SdpConnection::eq(&self, &tst_rtp::sdp::SdpConnection) -> bool
+impl core::fmt::Debug for tst_rtp::sdp::SdpConnection
+pub fn tst_rtp::sdp::SdpConnection::fmt(&self, &mut core::fmt::Formatter<'_>) -> core::fmt::Result
+impl core::marker::StructuralPartialEq for tst_rtp::sdp::SdpConnection
+impl core::marker::Freeze for tst_rtp::sdp::SdpConnection
+impl core::marker::Send for tst_rtp::sdp::SdpConnection
+impl core::marker::Sync for tst_rtp::sdp::SdpConnection
+impl core::marker::Unpin for tst_rtp::sdp::SdpConnection
+impl core::marker::UnsafeUnpin for tst_rtp::sdp::SdpConnection
+impl core::panic::unwind_safe::RefUnwindSafe for tst_rtp::sdp::SdpConnection
+impl core::panic::unwind_safe::UnwindSafe for tst_rtp::sdp::SdpConnection
 #[non_exhaustive] pub struct tst_rtp::sdp::SdpMedia
 pub tst_rtp::sdp::SdpMedia::attributes: alloc::vec::Vec<(alloc::string::String, core::option::Option<alloc::string::String>)>
 pub tst_rtp::sdp::SdpMedia::connection: core::option::Option<alloc::string::String>
@@ -1399,6 +1442,8 @@ pub tst_rtp::sdp::SdpMedia::media: alloc::string::String
 pub tst_rtp::sdp::SdpMedia::payload_types: alloc::vec::Vec<u8>
 pub tst_rtp::sdp::SdpMedia::port: u16
 pub tst_rtp::sdp::SdpMedia::protocol: alloc::string::String
+impl tst_rtp::sdp::SdpMedia
+pub fn tst_rtp::sdp::SdpMedia::effective_connection(&self) -> core::option::Option<&tst_rtp::sdp::SdpConnection>
 impl core::clone::Clone for tst_rtp::sdp::SdpMedia
 pub fn tst_rtp::sdp::SdpMedia::clone(&self) -> tst_rtp::sdp::SdpMedia
 impl core::fmt::Debug for tst_rtp::sdp::SdpMedia
@@ -1673,6 +1718,7 @@ pub tst_rtp::url::RtspUrl::username: core::option::Option<alloc::string::String>
 impl tst_rtp::url::RtspUrl
 pub fn tst_rtp::url::RtspUrl::parse(&str) -> core::result::Result<Self, tst_rtp::url::RtpUrlError>
 pub fn tst_rtp::url::RtspUrl::render_no_credentials(&self) -> alloc::string::String
+pub fn tst_rtp::url::RtspUrl::resource_query(&self) -> core::option::Option<&str>
 pub fn tst_rtp::url::RtspUrl::scheme(&self) -> tst_rtp::url::RtspScheme
 pub fn tst_rtp::url::RtspUrl::validate_for_server_bind(&self) -> core::result::Result<(), tst_rtp::url::RtpUrlError>
 impl core::clone::Clone for tst_rtp::url::RtspUrl
@@ -2144,6 +2190,28 @@ impl core::marker::Unpin for tst_rtp::error::RtspError
 impl core::marker::UnsafeUnpin for tst_rtp::error::RtspError
 impl core::panic::unwind_safe::RefUnwindSafe for tst_rtp::error::RtspError
 impl core::panic::unwind_safe::UnwindSafe for tst_rtp::error::RtspError
+#[non_exhaustive] pub enum tst_rtp::RtspMediaSource
+pub tst_rtp::RtspMediaSource::Any
+pub tst_rtp::RtspMediaSource::Ip(core::net::ip_addr::IpAddr)
+pub tst_rtp::RtspMediaSource::SetupReply
+impl core::clone::Clone for tst_rtp::rtsp::client::builder::RtspMediaSource
+pub fn tst_rtp::rtsp::client::builder::RtspMediaSource::clone(&self) -> tst_rtp::rtsp::client::builder::RtspMediaSource
+impl core::cmp::Eq for tst_rtp::rtsp::client::builder::RtspMediaSource
+impl core::cmp::PartialEq for tst_rtp::rtsp::client::builder::RtspMediaSource
+pub fn tst_rtp::rtsp::client::builder::RtspMediaSource::eq(&self, &tst_rtp::rtsp::client::builder::RtspMediaSource) -> bool
+impl core::default::Default for tst_rtp::rtsp::client::builder::RtspMediaSource
+pub fn tst_rtp::rtsp::client::builder::RtspMediaSource::default() -> tst_rtp::rtsp::client::builder::RtspMediaSource
+impl core::fmt::Debug for tst_rtp::rtsp::client::builder::RtspMediaSource
+pub fn tst_rtp::rtsp::client::builder::RtspMediaSource::fmt(&self, &mut core::fmt::Formatter<'_>) -> core::fmt::Result
+impl core::marker::Copy for tst_rtp::rtsp::client::builder::RtspMediaSource
+impl core::marker::StructuralPartialEq for tst_rtp::rtsp::client::builder::RtspMediaSource
+impl core::marker::Freeze for tst_rtp::rtsp::client::builder::RtspMediaSource
+impl core::marker::Send for tst_rtp::rtsp::client::builder::RtspMediaSource
+impl core::marker::Sync for tst_rtp::rtsp::client::builder::RtspMediaSource
+impl core::marker::Unpin for tst_rtp::rtsp::client::builder::RtspMediaSource
+impl core::marker::UnsafeUnpin for tst_rtp::rtsp::client::builder::RtspMediaSource
+impl core::panic::unwind_safe::RefUnwindSafe for tst_rtp::rtsp::client::builder::RtspMediaSource
+impl core::panic::unwind_safe::UnwindSafe for tst_rtp::rtsp::client::builder::RtspMediaSource
 #[non_exhaustive] pub enum tst_rtp::RtspScheme
 pub tst_rtp::RtspScheme::Rtsp
 pub tst_rtp::RtspScheme::Rtsps
@@ -2910,6 +2978,7 @@ pub fn tst_rtp::rtsp::client::builder::RtspClientBuilder::connect(self) -> core:
 pub fn tst_rtp::rtsp::client::builder::RtspClientBuilder::connect_timeout(self, core::time::Duration) -> Self
 pub fn tst_rtp::rtsp::client::builder::RtspClientBuilder::from_url(tst_rtp::url::RtspUrl) -> Self
 pub fn tst_rtp::rtsp::client::builder::RtspClientBuilder::keepalive_interval(self, core::time::Duration) -> Self
+pub fn tst_rtp::rtsp::client::builder::RtspClientBuilder::media_source(self, tst_rtp::rtsp::client::builder::RtspMediaSource) -> Self
 pub fn tst_rtp::rtsp::client::builder::RtspClientBuilder::new(&str) -> core::result::Result<Self, tst_rtp::error::RtspError>
 pub fn tst_rtp::rtsp::client::builder::RtspClientBuilder::no_auto_keepalive(self, bool) -> Self
 pub fn tst_rtp::rtsp::client::builder::RtspClientBuilder::read_timeout(self, core::time::Duration) -> Self
@@ -2918,6 +2987,7 @@ pub fn tst_rtp::rtsp::client::builder::RtspClientBuilder::rtsp_version(self, tst
 pub fn tst_rtp::rtsp::client::builder::RtspClientBuilder::tcp_keepalive(self, core::time::Duration) -> Self
 pub fn tst_rtp::rtsp::client::builder::RtspClientBuilder::tls_root_certs(self, rustls::webpki::anchors::RootCertStore) -> Self
 pub fn tst_rtp::rtsp::client::builder::RtspClientBuilder::transport_preference(self, tst_rtp::url::RtspTransportPref) -> Self
+pub fn tst_rtp::rtsp::client::builder::RtspClientBuilder::udp_port_range(self, u16, u16) -> Self
 pub fn tst_rtp::rtsp::client::builder::RtspClientBuilder::user_agent(self, impl core::convert::Into<alloc::string::String>) -> Self
 impl core::marker::Freeze for tst_rtp::rtsp::client::builder::RtspClientBuilder
 impl core::marker::Send for tst_rtp::rtsp::client::builder::RtspClientBuilder
@@ -3040,6 +3110,7 @@ pub tst_rtp::RtspUrl::username: core::option::Option<alloc::string::String>
 impl tst_rtp::url::RtspUrl
 pub fn tst_rtp::url::RtspUrl::parse(&str) -> core::result::Result<Self, tst_rtp::url::RtpUrlError>
 pub fn tst_rtp::url::RtspUrl::render_no_credentials(&self) -> alloc::string::String
+pub fn tst_rtp::url::RtspUrl::resource_query(&self) -> core::option::Option<&str>
 pub fn tst_rtp::url::RtspUrl::scheme(&self) -> tst_rtp::url::RtspScheme
 pub fn tst_rtp::url::RtspUrl::validate_for_server_bind(&self) -> core::result::Result<(), tst_rtp::url::RtpUrlError>
 impl core::clone::Clone for tst_rtp::url::RtspUrl
@@ -3091,6 +3162,25 @@ impl core::marker::Unpin for tst_rtp::sdp::Sdp
 impl core::marker::UnsafeUnpin for tst_rtp::sdp::Sdp
 impl core::panic::unwind_safe::RefUnwindSafe for tst_rtp::sdp::Sdp
 impl core::panic::unwind_safe::UnwindSafe for tst_rtp::sdp::Sdp
+#[non_exhaustive] pub struct tst_rtp::SdpConnection
+pub tst_rtp::SdpConnection::address: alloc::string::String
+pub tst_rtp::SdpConnection::count: core::option::Option<u32>
+pub tst_rtp::SdpConnection::ttl: core::option::Option<u8>
+impl core::clone::Clone for tst_rtp::sdp::SdpConnection
+pub fn tst_rtp::sdp::SdpConnection::clone(&self) -> tst_rtp::sdp::SdpConnection
+impl core::cmp::Eq for tst_rtp::sdp::SdpConnection
+impl core::cmp::PartialEq for tst_rtp::sdp::SdpConnection
+pub fn tst_rtp::sdp::SdpConnection::eq(&self, &tst_rtp::sdp::SdpConnection) -> bool
+impl core::fmt::Debug for tst_rtp::sdp::SdpConnection
+pub fn tst_rtp::sdp::SdpConnection::fmt(&self, &mut core::fmt::Formatter<'_>) -> core::fmt::Result
+impl core::marker::StructuralPartialEq for tst_rtp::sdp::SdpConnection
+impl core::marker::Freeze for tst_rtp::sdp::SdpConnection
+impl core::marker::Send for tst_rtp::sdp::SdpConnection
+impl core::marker::Sync for tst_rtp::sdp::SdpConnection
+impl core::marker::Unpin for tst_rtp::sdp::SdpConnection
+impl core::marker::UnsafeUnpin for tst_rtp::sdp::SdpConnection
+impl core::panic::unwind_safe::RefUnwindSafe for tst_rtp::sdp::SdpConnection
+impl core::panic::unwind_safe::UnwindSafe for tst_rtp::sdp::SdpConnection
 #[non_exhaustive] pub struct tst_rtp::SdpMedia
 pub tst_rtp::SdpMedia::attributes: alloc::vec::Vec<(alloc::string::String, core::option::Option<alloc::string::String>)>
 pub tst_rtp::SdpMedia::connection: core::option::Option<alloc::string::String>
@@ -3099,6 +3189,8 @@ pub tst_rtp::SdpMedia::media: alloc::string::String
 pub tst_rtp::SdpMedia::payload_types: alloc::vec::Vec<u8>
 pub tst_rtp::SdpMedia::port: u16
 pub tst_rtp::SdpMedia::protocol: alloc::string::String
+impl tst_rtp::sdp::SdpMedia
+pub fn tst_rtp::sdp::SdpMedia::effective_connection(&self) -> core::option::Option<&tst_rtp::sdp::SdpConnection>
 impl core::clone::Clone for tst_rtp::sdp::SdpMedia
 pub fn tst_rtp::sdp::SdpMedia::clone(&self) -> tst_rtp::sdp::SdpMedia
 impl core::fmt::Debug for tst_rtp::sdp::SdpMedia
