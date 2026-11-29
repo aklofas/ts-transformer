@@ -256,6 +256,7 @@ fn h264_tags_until(rx: &mut H264Receiver, want: u8, budget: Duration) -> Vec<u8>
 }
 
 /// One RTP datagram of one TS packet whose second byte is `tag`.
+#[cfg(not(target_os = "windows"))] // used by the tests Windows cannot run
 fn tagged_ts_packet(tag: u8) -> [u8; 188] {
     let mut p = [0xFFu8; 188];
     p[0] = 0x47;
@@ -265,6 +266,7 @@ fn tagged_ts_packet(tag: u8) -> [u8; 188] {
 
 /// Reads `rx` until the bundle tagged `want` arrives or `budget` runs out;
 /// returns the tag of every bundle read, in order.
+#[cfg(not(target_os = "windows"))] // used by the tests Windows cannot run
 fn mp2t_tags_until(rx: &mut RtpRecvTransport, want: u8, budget: Duration) -> Vec<u8> {
     let end = Instant::now() + budget;
     let mut buf = vec![0u8; rx.max_payload()];
