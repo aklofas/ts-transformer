@@ -559,7 +559,7 @@ pub trait TransportCancel: Send + Sync {
 /// | Surface | Can end with |
 /// |---|---|
 /// | `tst_pipeline::ManagedDemuxReceiver` | `ReconnectExhausted`, `Cancelled` |
-/// | `tst_rtp::RtpRecvTransport` / `H264Receiver` fed by an `RtspClient` | `CleanTeardown`, `SessionExpired`, `KeepaliveFailed`, `TransportFailed`, `ProtocolError`, `Cancelled` |
+/// | `tst_rtp::RtpRecvTransport` / `H264Receiver` fed by an `RtspClient` | `CleanTeardown`, `SessionExpired`, `KeepaliveFailed`, `TransportFailed`, `ProtocolError`, `Redirected`, `Cancelled` |
 /// | a plain `rtp://` `RtpRecvTransport` | `Cancelled` |
 /// | `tst_srt::SrtTransport`, `tst_udp::UdpRecvTransport`, `tst_rist::RistRecvTransport` | `Cancelled`, `TransportFailed` |
 /// | `tst_tcp::TcpTransport` | `Cancelled`, `CleanTeardown`, `TransportFailed` |
@@ -569,7 +569,7 @@ pub trait TransportCancel: Send + Sync {
 /// (`EndOfStream` → `CLEAN_TEARDOWN`, `ReconnectExhausted` →
 /// `TRANSPORT_FAILED`).
 #[non_exhaustive]
-#[derive(Debug, Clone, PartialEq, Eq)]
+#[derive(Clone, PartialEq, Eq)]
 pub enum EndReason {
     /// The transport reported a clean end of stream that was not a
     /// reconnect budget running out. No surface produces it today; it is
@@ -612,6 +612,45 @@ pub enum EndReason {
         /// Detail from the underlying failure.
         msg: String,
     },
+    /// The server sent a `REDIRECT` for the session (RFC 2326 §10.10,
+    /// RFC 7826 §13.10) and the RTSP client ended the session without
+    /// following it: following is a new connection the caller makes.
+    Redirected {
+        /// The request's `Location` with any user name and password cut and
+        /// its query as the server sent it; `None` when the request named
+        /// none. `Debug` prints it through
+        /// [`redact_url`](crate::url::redact_url), so a secret query value
+        /// stays out of a log; the field is the location to follow.
+        location: Option<String>,
+    },
+}
+
+// By hand for one variant: a redirect's location can carry a server's token
+// in its query, and `Debug` is what reaches a log. The others print as the
+// derive would.
+impl core::fmt::Debug for EndReason {
+    fn fmt(&self, f: &mut core::fmt::Formatter<'_>) -> core::fmt::Result {
+        match self {
+            Self::EndOfStream => f.write_str("EndOfStream"),
+            Self::ReconnectExhausted => f.write_str("ReconnectExhausted"),
+            Self::Cancelled => f.write_str("Cancelled"),
+            Self::CleanTeardown => f.write_str("CleanTeardown"),
+            Self::SessionExpired => f.write_str("SessionExpired"),
+            Self::KeepaliveFailed { msg } => {
+                f.debug_struct("KeepaliveFailed").field("msg", msg).finish()
+            }
+            Self::TransportFailed { msg } => {
+                f.debug_struct("TransportFailed").field("msg", msg).finish()
+            }
+            Self::ProtocolError { msg } => {
+                f.debug_struct("ProtocolError").field("msg", msg).finish()
+            }
+            Self::Redirected { location } => f
+                .debug_struct("Redirected")
+                .field("location", &location.as_deref().map(crate::url::redact_url))
+                .finish(),
+        }
+    }
 }
 
 /// A shared, first-writer-wins cell holding a stream's [`EndReason`].
@@ -994,6 +1033,65 @@ mod blanket_impl_tests {
         t.abandon();
         assert_eq!(abandons.load(Ordering::Relaxed), 1);
         assert_eq!(closes.load(Ordering::Relaxed), 0);
+    }
+}
+
+#[cfg(test)]
+mod end_reason_debug_tests {
+    use super::EndReason;
+
+    /// `Debug` of a redirect prints its location with the secrets a URL can
+    /// carry redacted; the field keeps the location as the server sent it.
+    #[test]
+    fn a_redirected_end_reason_displays_its_location() {
+        let location = "rtsp://other.example:8554/live?token=abc&channel=1";
+        let r = EndReason::Redirected {
+            location: Some(location.into()),
+        };
+        assert_eq!(
+            format!("{r:?}"),
+            r#"Redirected { location: Some("rtsp://other.example:8554/live?token=<redacted>&channel=1") }"#
+        );
+        assert!(matches!(&r, EndReason::Redirected { location: Some(l) } if l == location));
+        assert_eq!(
+            format!("{:?}", EndReason::Redirected { location: None }),
+            "Redirected { location: None }"
+        );
+    }
+
+    /// Every other variant prints as `#[derive(Debug)]` would, the
+    /// alternate form included.
+    #[test]
+    fn the_other_end_reasons_print_as_derived() {
+        for (r, text) in [
+            (EndReason::EndOfStream, "EndOfStream"),
+            (EndReason::ReconnectExhausted, "ReconnectExhausted"),
+            (EndReason::Cancelled, "Cancelled"),
+            (EndReason::CleanTeardown, "CleanTeardown"),
+            (EndReason::SessionExpired, "SessionExpired"),
+            (
+                EndReason::KeepaliveFailed { msg: "ping".into() },
+                r#"KeepaliveFailed { msg: "ping" }"#,
+            ),
+            (
+                EndReason::TransportFailed {
+                    msg: "reset".into(),
+                },
+                r#"TransportFailed { msg: "reset" }"#,
+            ),
+            (
+                EndReason::ProtocolError {
+                    msg: "flood".into(),
+                },
+                r#"ProtocolError { msg: "flood" }"#,
+            ),
+        ] {
+            assert_eq!(format!("{r:?}"), text);
+        }
+        assert_eq!(
+            format!("{:#?}", EndReason::ProtocolError { msg: "x".into() }),
+            "ProtocolError {\n    msg: \"x\",\n}"
+        );
     }
 }
 
