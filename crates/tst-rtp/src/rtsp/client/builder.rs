@@ -45,17 +45,18 @@ pub enum RtspMediaSource {
     /// The RTSP server's own address (the control connection's peer) and
     /// the address the SETUP reply's `source=` names: both are the
     /// server's as far as the client can know (a server behind NAT or a
-    /// container's port mapping may name its private address). A
-    /// `source=` that names no sender of the session (an unspecified,
-    /// multicast or broadcast address, or one of the other address family
-    /// than the control connection) is ignored, and the server's own
-    /// address is the one taken. A host name is resolved once, at SETUP,
-    /// and its first address in the control connection's family is taken;
-    /// a name that does not resolve
-    /// to one fails the SETUP with [`RtspError::BadResponse`], and one that
-    /// is still resolving at the request's deadline (or 5 s after the
-    /// reply) with [`RtspError::Timeout`], each tearing down the session
-    /// the reply made. The default.
+    /// container's port mapping may name its private address); an IPv6
+    /// address may be in brackets, and a `:port` after the address is not
+    /// read. A `source=` that names no sender of the session (an
+    /// unspecified, multicast or broadcast address, or one of the other
+    /// address family than the control connection) is ignored, and the
+    /// server's own address is the one taken. A host name is resolved
+    /// once, at SETUP, and its first address in the control connection's
+    /// family is taken; a name that does not resolve to one fails the SETUP
+    /// with [`RtspError::BadResponse`], and one that is still resolving at
+    /// the request's deadline (or 5 s after the reply) with
+    /// [`RtspError::Timeout`], each tearing down the session the reply
+    /// made. The default.
     #[default]
     SetupReply,
     /// Only this address, whatever the SETUP reply says.

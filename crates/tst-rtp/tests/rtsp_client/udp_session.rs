@@ -209,6 +209,16 @@ fn deliver(
     (markers, transport.rtp_stats().source_rejected)
 }
 
+/// A `source=` written with a port after the address (or an IPv6 one in
+/// brackets) names that address: its media is taken.
+#[cfg(target_os = "linux")]
+#[test]
+fn a_source_with_a_port_names_its_address() {
+    let (_client, session, rtp_port) = udp_session(SERVER, ";source=127.0.0.2:554", None);
+    let (markers, rejected) = deliver(session, rtp_port, OTHER_HOST, SERVER, 2);
+    assert_eq!((markers, rejected), (b"AB".to_vec(), 0));
+}
+
 /// RFC 2326 §12.39: without `source=` the media comes from the RTSP
 /// server's address; another host's datagrams are dropped and counted.
 #[cfg(target_os = "linux")]

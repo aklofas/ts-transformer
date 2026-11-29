@@ -205,13 +205,32 @@ pub(crate) fn parse_setup_reply(header_value: &str) -> Result<ReplyTransport, Rt
 }
 
 /// `source=`'s value: a unicast IP literal (canonical), else a host name.
-/// An unspecified, multicast or broadcast literal names no sender.
+/// An IPv6 literal's brackets and a `:port` after the address (which some
+/// servers write; a port is never compared) are not part of it. An
+/// unspecified, multicast or broadcast literal names no sender.
 fn reply_source(value: &str) -> Option<ReplySource> {
+    let value = address_of(value);
     let Ok(ip) = value.parse::<IpAddr>() else {
         return (!value.is_empty()).then(|| ReplySource::Host(value.to_string()));
     };
     let ip = ip.to_canonical();
     names_a_sender(ip).then_some(ReplySource::Ip(ip))
+}
+
+/// `value` without the brackets of an IPv6 literal (`[::1]`, `[::1]:554`)
+/// or the `:port` after an IPv4 literal or a host name (`10.0.0.5:554`);
+/// an IPv6 literal without brackets (more than one colon) is kept whole.
+fn address_of(value: &str) -> &str {
+    let is_port = |p: &str| !p.is_empty() && p.bytes().all(|b| b.is_ascii_digit());
+    if let Some((inner, after)) = value.strip_prefix('[').and_then(|v| v.split_once(']'))
+        && (after.is_empty() || after.strip_prefix(':').is_some_and(is_port))
+    {
+        return inner;
+    }
+    match value.rsplit_once(':') {
+        Some((host, port)) if !host.contains(':') && is_port(port) => host,
+        _ => value,
+    }
 }
 
 /// Whether `ip` can be the address a unicast datagram comes from: not
@@ -887,27 +906,60 @@ mod tests {
     }
 
     /// `source=` is kept when it can name the media's sender: a unicast IP
-    /// literal (quoted or not, IPv4-mapped read as IPv4) or a host name.
-    /// An unspecified, multicast or broadcast literal names no sender.
+    /// literal (quoted or not, IPv4-mapped read as IPv4, an IPv6 one in
+    /// brackets, either with a `:port` after it) or a host name (with or
+    /// without a `:port`). An unspecified, multicast or broadcast literal
+    /// names no sender.
     #[test]
     fn the_reply_source_is_kept_when_usable() {
         let ip = IpAddr::V4(Ipv4Addr::new(10, 0, 0, 5));
-        for s in ["10.0.0.5", "\"10.0.0.5\"", "::ffff:10.0.0.5"] {
+        for s in [
+            "10.0.0.5",
+            "\"10.0.0.5\"",
+            "::ffff:10.0.0.5",
+            "10.0.0.5:554",
+            "\"10.0.0.5:554\"",
+            "[::ffff:10.0.0.5]",
+            "[::ffff:10.0.0.5]:554",
+        ] {
             let h = format!("RTP/AVP;unicast;client_port=5004-5005;source={s}");
             let t = parse_setup_reply(&h).unwrap();
             assert_eq!(t.source, Some(ReplySource::Ip(ip)), "{h}");
         }
-        let t = parse_setup_reply("RTP/AVP;unicast;source=::1").unwrap();
-        assert_eq!(
-            t.source,
-            Some(ReplySource::Ip(IpAddr::V6(std::net::Ipv6Addr::LOCALHOST)))
-        );
-        for s in ["0.0.0.0", "::", "239.1.1.1", "ff15::1", "255.255.255.255"] {
+        for s in ["::1", "[::1]", "[::1]:554"] {
+            let h = format!("RTP/AVP;unicast;source={s}");
+            assert_eq!(
+                parse_setup_reply(&h).unwrap().source,
+                Some(ReplySource::Ip(IpAddr::V6(std::net::Ipv6Addr::LOCALHOST))),
+                "{h}"
+            );
+        }
+        for s in [
+            "0.0.0.0",
+            "::",
+            "239.1.1.1",
+            "ff15::1",
+            "255.255.255.255",
+            "0.0.0.0:554",
+            "[::]:554",
+            "[ff15::1]",
+        ] {
             let h = format!("RTP/AVP;unicast;client_port=5004-5005;source={s}");
             assert_eq!(parse_setup_reply(&h).unwrap().source, None, "{h}");
         }
-        let t = parse_setup_reply("RTP/AVP;unicast;client_port=5004-5005;SOURCE=cam.lan").unwrap();
-        assert_eq!(t.source, Some(ReplySource::Host("cam.lan".to_string())));
+        for s in ["cam.lan", "cam.lan:554"] {
+            let h = format!("RTP/AVP;unicast;client_port=5004-5005;SOURCE={s}");
+            let t = parse_setup_reply(&h).unwrap();
+            assert_eq!(
+                t.source,
+                Some(ReplySource::Host("cam.lan".to_string())),
+                "{h}"
+            );
+        }
+        // Anything else after the brackets is not an address: kept whole,
+        // as a host name (which then does not resolve).
+        let t = parse_setup_reply("RTP/AVP;unicast;source=[::1]x").unwrap();
+        assert_eq!(t.source, Some(ReplySource::Host("[::1]x".to_string())));
         let t = parse_setup_reply("RTP/AVP;unicast;client_port=5004-5005").unwrap();
         assert_eq!(t.source, None);
     }
