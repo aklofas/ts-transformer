@@ -25,23 +25,27 @@ pub struct RtpStats {
     /// 188-byte aligned, missing `0x47` sync byte, or empty).
     pub malformed_packets: u64,
     /// Datagrams dropped because their peer IP did not match the `?source=`
-    /// pin; 0 when no pin is set. Rejected datagrams are not counted in the
-    /// received counters of the socket stats.
+    /// pin, or on an RTSP client's session over UDP the address the session
+    /// takes media from (its media source); 0 when no pin is set. Rejected
+    /// datagrams are not counted in the received counters of the socket
+    /// stats.
     pub source_rejected: u64,
     /// Packets dropped because they came from another SSRC than the one the
     /// receiver is taking. A plain `rtp://` MPEG-TS receiver and an RTSP
-    /// client's MPEG-TS session over TCP-interleaved take one SSRC at a
-    /// time (RFC 3550 §3) and take another only after the current one has
-    /// been quiet for 1 s while the receiver was reading. On the
-    /// TCP-interleaved session, after each PLAY the first packet of a new
-    /// source is taken at once when it comes within 1 s of reading time of
-    /// the first packet read after the PLAY; packets of the old source
-    /// still queued are handed out first. Dropped packets are counted in
-    /// the received counters of the socket stats. Always 0 for an RTSP
-    /// client's session over UDP, whose port any host can send to, for the
-    /// transport an RTSP server's publish mount hands out, which takes
-    /// every publisher's packets, and for the H.264 receiver, whose
-    /// depacketizer treats a new SSRC as a restart.
+    /// client's MPEG-TS session take one SSRC at a time (RFC 3550 §3) and
+    /// take another only after the current one has been quiet for 1 s while
+    /// the receiver was reading. On the RTSP session, after each PLAY the
+    /// first packet of a new source is taken at once when it comes within 1
+    /// s of reading time of the first packet read after the PLAY; packets
+    /// of the old source still queued are handed out first. A session over
+    /// UDP takes one SSRC only while it is pinned to its server's address
+    /// (the default media source), and then, when its SETUP reply named an
+    /// `ssrc=`, that SSRC alone. Dropped packets are counted in the
+    /// received counters of the socket stats. Always 0 for an RTSP client's
+    /// session over UDP whose media source is "any", whose port any host
+    /// can send to, for the transport an RTSP server's publish mount hands
+    /// out, which takes every publisher's packets, and for the H.264
+    /// receiver, whose depacketizer treats a new SSRC as a restart.
     pub ssrc_rejected: u64,
 }
 

@@ -26,6 +26,14 @@ use crate::url::{RtspTransportPref, RtspUrl, RtspVersion};
 /// keeps other hosts' media out but is no defence against a spoofed
 /// sender. A session over TCP-interleaved is not affected (its media comes
 /// on the control connection).
+///
+/// With [`Self::SetupReply`] or [`Self::Ip`] the session's MPEG-TS
+/// receiver also takes one SSRC at a time from that address (each PLAY
+/// lets a new one take over at once; see
+/// [`RtpStats::ssrc_rejected`](crate::RtpStats::ssrc_rejected)), and with
+/// [`Self::SetupReply`] a SETUP reply's `ssrc=` (RFC 2326 §12.39) is the
+/// only SSRC it takes; with [`Self::Any`] it takes every SSRC from every
+/// address.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Default)]
 #[non_exhaustive]
 pub enum RtspMediaSource {

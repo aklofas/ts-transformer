@@ -120,7 +120,8 @@ pub struct RtspClient {
     pub(crate) frames_dropped_inbound: Arc<AtomicU64>,
     /// How many PLAYs this client sent, raised before each is written.
     /// Cloned into [`session::RtspSession`] and from there into the MPEG-TS
-    /// receiver, whose one-SSRC latch (on a TCP-interleaved session) arms
+    /// receiver, whose one-SSRC latch (on a TCP-interleaved session, and on a
+    /// UDP session pinned to its server's address) arms
     /// one switch at each raise: a server may start a new source at every
     /// PLAY, and its first packet is then taken at once. The client's
     /// thread reads it too: after a raise the next sender report may

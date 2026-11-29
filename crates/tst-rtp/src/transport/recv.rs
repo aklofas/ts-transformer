@@ -279,15 +279,18 @@ impl Source {
 /// that second has passed, the one-second rule holds. A plain `rtp://`
 /// receiver has no such signal and keeps the one-second rule.
 ///
-/// Two receivers take every SSRC and hand out each valid packet as it
-/// comes. An RTSP client's session over UDP: nothing constrains who sends
-/// to its RTP port (UDP source addresses are not verified, and the
-/// session's receiver is not pinned to its server's address), so a latch
-/// would give the whole session to whichever sender reached the port
-/// first, such as a server still sending to an earlier session on the same
-/// port. And the transport an RTSP server's publish mount hands out:
-/// successive publishers reach the application through it, and its ingest
-/// admits only the publisher's own connection or IP.
+/// An RTSP client's session over UDP takes one SSRC at a time only while
+/// it is pinned to its server's address (the default
+/// [`RtspMediaSource`](crate::RtspMediaSource)), so the latch chooses only
+/// among that address's packets, and, when the SETUP reply named an
+/// `ssrc=`, takes that SSRC alone. Unpinned
+/// ([`RtspMediaSource::Any`](crate::RtspMediaSource::Any)) it takes every
+/// SSRC and hands out each valid packet as it comes: a latch would give
+/// the whole session to whichever sender reached the port first, such as
+/// a server still sending to an earlier session on the same port. The
+/// transport an RTSP server's publish mount hands out takes every SSRC
+/// too: successive publishers reach the application through it, and its
+/// ingest admits only the publisher's own connection or IP.
 ///
 /// # `SocketStats` field mapping
 ///
@@ -392,6 +395,9 @@ struct SsrcLatch {
     /// packet of another SSRC takes the latch at once (one switch per
     /// PLAY). Moved forward past every pause between two receive calls.
     switch_armed_at: Option<Instant>,
+    /// `ssrc` is the one the session's SETUP reply named: no other is ever
+    /// taken.
+    named: bool,
 }
 
 impl SsrcLatch {
@@ -450,6 +456,9 @@ impl SsrcLatch {
             self.last_seen = Some(now);
             return true;
         }
+        if self.named {
+            return false;
+        }
         let switch = self
             .switch_armed_at
             .take()
@@ -489,25 +498,29 @@ tst_core::binding_record! {
         /// missing `0x47` sync byte, or empty).
         pub malformed_packets: u64,
         /// Datagrams dropped because their peer IP did not match the
-        /// `?source=` pin; 0 when no pin is set. Rejected datagrams are not
-        /// counted in the received counters of the socket stats.
+        /// `?source=` pin, or on an RTSP client's session over UDP the
+        /// address the session takes media from (its media source); 0 when no
+        /// pin is set. Rejected datagrams are not counted in the received
+        /// counters of the socket stats.
         pub source_rejected: u64,
         /// Packets dropped because they came from another SSRC than the
         /// one the receiver is taking. A plain `rtp://` MPEG-TS receiver
-        /// and an RTSP client's MPEG-TS session over TCP-interleaved take
-        /// one SSRC at a time (RFC 3550 §3) and take another only after the
-        /// current one has been quiet for 1 s while the receiver was
-        /// reading. On the TCP-interleaved session, after each PLAY the
-        /// first packet of a new source is taken at once when it comes
-        /// within 1 s of reading time of the first packet read after the
-        /// PLAY; packets of the old source still queued are handed out
-        /// first.
+        /// and an RTSP client's MPEG-TS session take one SSRC at a time
+        /// (RFC 3550 §3) and take another only after the current one has
+        /// been quiet for 1 s while the receiver was reading. On the RTSP
+        /// session, after each PLAY the first packet of a new source is
+        /// taken at once when it comes within 1 s of reading time of the
+        /// first packet read after the PLAY; packets of the old source still
+        /// queued are handed out first. A session over UDP takes one SSRC
+        /// only while it is pinned to its server's address (the default
+        /// media source), and then, when its SETUP reply named an `ssrc=`,
+        /// that SSRC alone.
         /// Dropped packets are counted in the received counters of the
-        /// socket stats. Always 0 for an RTSP client's session over UDP,
-        /// whose port any host can send to, for the transport an RTSP
-        /// server's publish mount hands out, which takes every publisher's
-        /// packets, and for the H.264 receiver, whose depacketizer treats a
-        /// new SSRC as a restart.
+        /// socket stats. Always 0 for an RTSP client's session over UDP
+        /// whose media source is "any", whose port any host can send to, for
+        /// the transport an RTSP server's publish mount hands out, which
+        /// takes every publisher's packets, and for the H.264 receiver,
+        /// whose depacketizer treats a new SSRC as a restart.
         pub ssrc_rejected: u64,
     }
 }
@@ -629,8 +642,9 @@ impl RtpRecvTransport {
     /// constructor only sets the cancel-poll read timeout to match the
     /// rest of the recv-side machinery.
     ///
-    /// The transport takes every SSRC (no "one source at a time" latch):
-    /// nothing constrains who sends to the session's port, so a latch
+    /// The transport takes every SSRC (no "one source at a time" latch)
+    /// until [`Self::latch_one_ssrc`] turns the latch on: without a pin
+    /// nothing constrains who sends to the session's port, and a latch
     /// would hand the stream to whichever sender reached it first.
     pub(crate) fn from_udp_socket(socket: UdpSocket) -> Result<Self, RtpConnectError> {
         socket
@@ -809,6 +823,24 @@ impl RtpRecvTransport {
     /// [`crate::rtsp::client::session::RtspSession::into_recv_transport`].
     pub(crate) fn set_source_pin(&mut self, pin: Option<IpAddr>) {
         self.source_pin = pin.map(|ip| ip.to_canonical());
+    }
+
+    /// Take one SSRC at a time, as [`Self::listen`] does, with the PLAY
+    /// switch of [`Self::set_play_generation`]; with `named` (the SSRC the
+    /// session's SETUP reply named) that SSRC is the only one ever taken.
+    /// Used by
+    /// [`crate::rtsp::client::session::RtspSession::into_recv_transport`]
+    /// for a UDP session pinned to its server's address.
+    pub(crate) fn latch_one_ssrc(&mut self, named: Option<u32>) {
+        let latch = SsrcLatch {
+            ssrc: named,
+            named: named.is_some(),
+            ..SsrcLatch::default()
+        };
+        if let Some(ssrc) = named {
+            latch.taken.publish(ssrc);
+        }
+        self.ssrc_latch = Some(latch);
     }
 
     /// Share the owning `RtspClient`'s PLAY count with this transport, as

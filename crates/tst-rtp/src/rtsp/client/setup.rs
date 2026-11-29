@@ -17,7 +17,7 @@ use crate::rtcp::stats::RtcpStats;
 use crate::rtsp::client::builder::RtspMediaSource;
 use crate::rtsp::client::driver::{Command, DATA_QUEUE_BOUND, RouteSpec, RtcpSink};
 use crate::rtsp::client::engine::{RequestSpec, RouteId, RouteKind, SetupRoute};
-use crate::rtsp::client::session::RtspSession;
+use crate::rtsp::client::session::{RtspSession, UdpSourcePin};
 use crate::rtsp::client::{CLOSE_TEARDOWN_BOUND, RtspClient};
 use crate::rtsp::message::RtspMethod;
 use crate::rtsp::transport_negotiation::{
@@ -275,15 +275,21 @@ impl RtspClient {
         &self,
         reply_transport: &str,
         request_deadline: Option<Instant>,
-    ) -> Result<Option<IpAddr>, RtspError> {
+    ) -> Result<Option<UdpSourcePin>, RtspError> {
         let peer = self.peer_ip;
-        let source = match self.media_source {
+        let reply = match self.media_source {
             RtspMediaSource::Any => return Ok(None),
-            RtspMediaSource::Ip(ip) => return Ok(Some(ip.to_canonical())),
-            RtspMediaSource::SetupReply => parse_setup_reply(reply_transport)
-                .ok()
-                .and_then(|t| t.source),
+            // The caller names the sender: the reply's `ssrc=` describes
+            // the server's own stream, which need not be that sender's.
+            RtspMediaSource::Ip(ip) => {
+                return Ok(Some(UdpSourcePin {
+                    ip: ip.to_canonical(),
+                    ssrc: None,
+                }));
+            }
+            RtspMediaSource::SetupReply => parse_setup_reply(reply_transport).ok(),
         };
+        let (source, ssrc) = reply.map_or((None, None), |t| (t.source, t.ssrc));
         let pin = match source {
             None => peer,
             // A datagram of the other family cannot reach the session's
@@ -315,7 +321,7 @@ impl RtspClient {
                 resolved?
             }
         };
-        Ok(Some(pin))
+        Ok(Some(UdpSourcePin { ip: pin, ssrc }))
     }
 
     /// A SETUP whose reply the client's thread took fails after all: the
@@ -689,5 +695,89 @@ mod tests {
         let mut buf = vec![0u8; transport.max_payload()];
         assert_eq!(transport.recv_bytes(&mut buf).unwrap(), 188);
         assert_eq!(transport.rtp_stats().source_rejected, 0);
+    }
+
+    // --- one SSRC at a time on a pinned UDP session ---
+
+    /// A pinned session's transport on a fresh loopback socket, its port,
+    /// and a sender: `send(ssrc, tag)` sends one TS packet whose second
+    /// byte is `tag`.
+    fn latched(
+        named: Option<u32>,
+    ) -> (
+        crate::transport::RtpRecvTransport,
+        impl Fn(u32, u8),
+        std::sync::Arc<std::sync::atomic::AtomicU64>,
+    ) {
+        let sock = UdpSocket::bind("127.0.0.1:0").unwrap();
+        let port = sock.local_addr().unwrap().port();
+        let mut transport = crate::transport::RtpRecvTransport::from_udp_socket(sock).unwrap();
+        transport.set_source_pin(Some("127.0.0.1".parse().unwrap()));
+        transport.latch_one_ssrc(named);
+        let generation = std::sync::Arc::new(std::sync::atomic::AtomicU64::new(0));
+        transport.set_play_generation(generation.clone());
+        transport.set_recv_timeout(Some(scaled(Duration::from_secs(5))));
+        let sender = UdpSocket::bind("127.0.0.1:0").unwrap();
+        let seq = std::cell::Cell::new(0u16);
+        let send = move |ssrc: u32, tag: u8| {
+            seq.set(seq.get().wrapping_add(1));
+            let mut packet = [0u8; RTP_HEADER_LEN].to_vec();
+            RtpHeader::new(seq.get(), 90_000, ssrc).encode_into(&mut packet);
+            let mut ts = [0u8; 188];
+            ts[0] = 0x47;
+            ts[1] = tag;
+            packet.extend_from_slice(&ts);
+            sender.send_to(&packet, ("127.0.0.1", port)).unwrap();
+        };
+        (transport, send, generation)
+    }
+
+    /// The tag of the next TS packet `transport` hands out.
+    fn next_tag(transport: &mut crate::transport::RtpRecvTransport) -> u8 {
+        let mut buf = vec![0u8; transport.max_payload()];
+        assert_eq!(transport.recv_bytes(&mut buf).unwrap(), 188);
+        buf[1]
+    }
+
+    /// Pinned, the transport takes the first valid packet's SSRC and drops
+    /// another's (RFC 3550 §3); a PLAY lets the next new one take over.
+    #[test]
+    fn a_pinned_udp_sessions_transport_takes_one_ssrc_and_the_play_switch() {
+        let (mut t, send, generation) = latched(None);
+        send(1, b'A');
+        send(2, b'B');
+        send(1, b'a');
+        assert_eq!(next_tag(&mut t), b'A');
+        assert_eq!(next_tag(&mut t), b'a');
+        assert_eq!(t.rtp_stats().ssrc_rejected, 1);
+        generation.fetch_add(1, std::sync::atomic::Ordering::Release);
+        send(3, b'C');
+        assert_eq!(next_tag(&mut t), b'C');
+    }
+
+    /// The SSRC a SETUP reply named is the only one taken: neither a first
+    /// packet of another, nor a PLAY's switch, nor its own silence lets
+    /// another take the session.
+    #[test]
+    fn a_named_ssrc_is_the_only_one_taken() {
+        let (mut t, send, generation) = latched(Some(2));
+        send(1, b'X');
+        send(2, b'A');
+        assert_eq!(next_tag(&mut t), b'A');
+        generation.fetch_add(1, std::sync::atomic::Ordering::Release);
+        send(3, b'Y');
+        send(2, b'B');
+        assert_eq!(next_tag(&mut t), b'B');
+        // More than the second of quiet reading time after which an
+        // unnamed latch would take another SSRC.
+        let mut buf = vec![0u8; t.max_payload()];
+        assert!(matches!(
+            t.recv_timeout(&mut buf, Duration::from_millis(1200)),
+            Ok(None)
+        ));
+        send(4, b'Z');
+        send(2, b'C');
+        assert_eq!(next_tag(&mut t), b'C');
+        assert_eq!(t.rtp_stats().ssrc_rejected, 3);
     }
 }

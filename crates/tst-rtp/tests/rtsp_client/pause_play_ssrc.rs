@@ -6,8 +6,10 @@
 //!   restart).
 //! - Each PLAY our client sends arms one SSRC switch in its receivers, so a
 //!   server that draws a new SSRC at every PLAY loses nothing either.
-//! - A UDP session's receiver takes every SSRC, so its UDP cases hold
-//!   without a latch.
+//! - A UDP session's receiver takes one SSRC at a time while it is pinned
+//!   to its server's address (the default), with the same PLAY switch, so
+//!   its UDP cases hold with the latch on; with `RtspMediaSource::Any` it
+//!   takes every SSRC.
 
 use std::io::{Read, Write};
 use std::net::{TcpListener, TcpStream, UdpSocket};

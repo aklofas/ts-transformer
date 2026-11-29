@@ -143,6 +143,8 @@ pub(crate) struct ReplyTransport {
     pub source: Option<ReplySource>,
     /// `server_port=lo-hi`.
     pub server_port: Option<(u16, u16)>,
+    /// `ssrc=` (RFC 2326 §12.39): the SSRC the server says it sends with.
+    pub ssrc: Option<u32>,
 }
 
 /// Parse a SETUP reply's `Transport:` header value on the client (the
@@ -178,6 +180,7 @@ pub(crate) fn parse_setup_reply(header_value: &str) -> Result<ReplyTransport, Rt
         multicast: false,
         source: None,
         server_port: None,
+        ssrc: None,
     };
     for field in fields {
         let (key, value) = field.split_once('=').unwrap_or((field, ""));
@@ -191,6 +194,10 @@ pub(crate) fn parse_setup_reply(header_value: &str) -> Result<ReplyTransport, Rt
             }
             "interleaved" => reply.interleaved = Some(parse_u8_pair(value)?),
             "source" => reply.source = reply_source(value.trim_matches('"')),
+            // Eight hex digits (RFC 2326 §12.39); any other value is ignored.
+            "ssrc" if value.len() == 8 && value.bytes().all(|b| b.is_ascii_hexdigit()) => {
+                reply.ssrc = u32::from_str_radix(value, 16).ok();
+            }
             _ => {}
         }
     }
@@ -903,6 +910,24 @@ mod tests {
         assert_eq!(t.source, Some(ReplySource::Host("cam.lan".to_string())));
         let t = parse_setup_reply("RTP/AVP;unicast;client_port=5004-5005").unwrap();
         assert_eq!(t.source, None);
+    }
+
+    #[test]
+    fn the_reply_ssrc_is_kept_when_it_is_eight_hex_digits() {
+        for (s, want) in [
+            ("67C44FF3", Some(0x67C4_4FF3)),
+            ("0deadbef", Some(0x0DEA_DBEF)),
+            ("0DEADBEEF", None),
+            ("1234", None),
+            ("xyz12345", None),
+            ("+1234567", None),
+            ("1234/567", None),
+        ] {
+            let h = format!("RTP/AVP;unicast;client_port=5004-5005;SSRC={s}");
+            assert_eq!(parse_setup_reply(&h).unwrap().ssrc, want, "{h}");
+        }
+        let t = parse_setup_reply("RTP/AVP;unicast;client_port=5004-5005").unwrap();
+        assert_eq!(t.ssrc, None);
     }
 
     #[test]

@@ -61,10 +61,19 @@ pub struct RtspSession {
     /// transport [`Self::into_recv_transport`] builds (see
     /// `RtpRecvTransport::set_play_generation`).
     pub(crate) play_generation: Arc<AtomicU64>,
-    /// For UDP: the one address media is taken from (`None`: any), handed
-    /// to the transport or receiver the session becomes. `None` for
-    /// TCP-interleaved sessions.
-    pub(crate) source_pin: Option<IpAddr>,
+    /// For UDP: where media is taken from (`None`: any sender, every
+    /// SSRC), handed to the transport or receiver the session becomes.
+    /// `None` for TCP-interleaved sessions.
+    pub(crate) source_pin: Option<UdpSourcePin>,
+}
+
+/// Where a UDP session takes its media from: one address and, from it,
+/// one SSRC at a time; `ssrc` is the one its SETUP reply named, then the
+/// only one taken.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub(crate) struct UdpSourcePin {
+    pub(crate) ip: IpAddr,
+    pub(crate) ssrc: Option<u32>,
 }
 
 impl RtspSession {
@@ -75,7 +84,7 @@ impl RtspSession {
         recv_timeout: Option<Duration>,
         end_reason: EndReasonHandle,
         play_generation: Arc<AtomicU64>,
-        source_pin: Option<IpAddr>,
+        source_pin: Option<UdpSourcePin>,
     ) -> Self {
         Self {
             session_id: sid,
@@ -134,8 +143,8 @@ impl RtspSession {
     ///
     /// For UDP: wraps the SETUP-allocated UDP socket pair into a
     /// pre-built `RtpRecvTransport` (avoiding a second `listen()` call),
-    /// which takes media only from the sender the session was set up with
-    /// (see [`crate::RtspMediaSource`]).
+    /// which takes media only from the sender the session was set up with,
+    /// one SSRC at a time (see [`crate::RtspMediaSource`]).
     ///
     /// For TCP-interleaved: returns an `RtpRecvTransport` fed by the
     /// media queue `RtspClient`'s thread fills from SETUP on. That thread
@@ -148,7 +157,10 @@ impl RtspSession {
                 let (rtp, _rtcp) = self.udp_sockets.expect("UDP session has sockets");
                 let mut transport =
                     RtpRecvTransport::from_udp_socket(rtp).expect("from_udp_socket");
-                transport.set_source_pin(self.source_pin);
+                transport.set_source_pin(self.source_pin.map(|pin| pin.ip));
+                if let Some(pin) = self.source_pin {
+                    transport.latch_one_ssrc(pin.ssrc);
+                }
                 transport
             }
             RtspTransportKind::TcpInterleaved => {
@@ -204,7 +216,7 @@ impl RtspSession {
                 let (rtp, _rtcp) = self.udp_sockets.expect("UDP session has sockets");
                 let mut receiver =
                     H264Receiver::from_udp_socket_with(rtp, config).expect("from_udp_socket_with");
-                receiver.set_source_pin(self.source_pin);
+                receiver.set_source_pin(self.source_pin.map(|pin| pin.ip));
                 receiver
             }
             RtspTransportKind::TcpInterleaved => {

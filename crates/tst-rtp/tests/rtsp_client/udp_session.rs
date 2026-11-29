@@ -602,3 +602,76 @@ fn the_port_range_is_honoured() {
         "{p} in {lo}..={hi}"
     );
 }
+
+// --- one SSRC at a time on a pinned session ---
+
+/// A sender still aiming at the client's RTP port (a server's earlier
+/// session to this port, or a hostile host), from another address, with
+/// packets queued before the first PLAY: the pin drops each one, so the
+/// one-SSRC latch chooses only among the server's packets and takes them.
+#[cfg(target_os = "linux")]
+#[test]
+fn a_stale_sender_on_the_port_from_another_address_takes_nothing() {
+    let (mut client, session, rtp_port) = udp_session(SERVER, "", None);
+    let mut transport = session.into_recv_transport();
+    for seq in 1..=3 {
+        send_from(OTHER_HOST, rtp_port, &ts_packet(seq, 0x0BAD, b'X'));
+    }
+    client.play().unwrap();
+    send_from(SERVER, rtp_port, &ts_packet(1, 0x5150, b'A'));
+    send_from(OTHER_HOST, rtp_port, &ts_packet(4, 0x0BAD, b'X'));
+    send_from(SERVER, rtp_port, &ts_packet(2, 0x5150, b'B'));
+    assert_eq!(next_marker(&mut transport), Some(b'A'));
+    assert_eq!(next_marker(&mut transport), Some(b'B'));
+    let stats = transport.rtp_stats();
+    assert_eq!((stats.source_rejected, stats.ssrc_rejected), (4, 0));
+}
+
+/// A stale stream from the server's own address (an earlier session the
+/// server has not timed out, aimed at this port pair), queued before the
+/// first PLAY: the pin cannot tell it apart, but the SETUP reply named the
+/// session's SSRC (RFC 2326 §12.39), so only that SSRC is taken and the
+/// stale one is refused for the whole session.
+#[test]
+fn a_stale_stream_of_the_servers_address_is_refused_when_the_reply_named_its_ssrc() {
+    let (mut client, session, rtp_port) = udp_session(SERVER, ";ssrc=00005150", None);
+    let mut transport = session.into_recv_transport();
+    for seq in 1..=3 {
+        send_from(SERVER, rtp_port, &ts_packet(seq, 0x0BAD, b'X'));
+    }
+    client.play().unwrap();
+    send_from(SERVER, rtp_port, &ts_packet(1, 0x5150, b'A'));
+    send_from(SERVER, rtp_port, &ts_packet(4, 0x0BAD, b'X'));
+    send_from(SERVER, rtp_port, &ts_packet(2, 0x5150, b'B'));
+    assert_eq!(next_marker(&mut transport), Some(b'A'));
+    assert_eq!(next_marker(&mut transport), Some(b'B'));
+    let stats = transport.rtp_stats();
+    assert_eq!((stats.source_rejected, stats.ssrc_rejected), (0, 4));
+}
+
+/// Without `ssrc=` in the reply, a pinned session takes the first valid
+/// packet's SSRC from its server's address, one at a time (RFC 3550 §3).
+#[test]
+fn a_pinned_udp_session_takes_one_ssrc_of_its_servers_address() {
+    let (_client, session, rtp_port) = udp_session(SERVER, "", None);
+    let mut transport = session.into_recv_transport();
+    send_from(SERVER, rtp_port, &ts_packet(1, 0x5150, b'A'));
+    send_from(SERVER, rtp_port, &ts_packet(1, 0x0BAD, b'X'));
+    send_from(SERVER, rtp_port, &ts_packet(2, 0x5150, b'B'));
+    assert_eq!(next_marker(&mut transport), Some(b'A'));
+    assert_eq!(next_marker(&mut transport), Some(b'B'));
+    assert_eq!(transport.rtp_stats().ssrc_rejected, 1);
+}
+
+/// `Ip` names the sender, so the reply's `ssrc=`, which describes the
+/// server's own stream, does not narrow what is taken from it.
+#[cfg(target_os = "linux")]
+#[test]
+fn media_source_ip_takes_its_senders_ssrc_whatever_the_reply_names() {
+    let pin = RtspMediaSource::Ip(OTHER_HOST.parse().unwrap());
+    let (_client, session, rtp_port) = udp_session(SERVER, ";ssrc=00005150", Some(pin));
+    let mut transport = session.into_recv_transport();
+    send_from(OTHER_HOST, rtp_port, &ts_packet(1, 0x7777, b'A'));
+    assert_eq!(next_marker(&mut transport), Some(b'A'));
+    assert_eq!(transport.rtp_stats().ssrc_rejected, 0);
+}
