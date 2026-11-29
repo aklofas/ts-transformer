@@ -312,10 +312,13 @@ impl Source {
 /// receiver has no such signal and keeps the one-second rule.
 ///
 /// An RTSP client's session over UDP takes one SSRC at a time only while
-/// it is pinned to its server's address (the default
-/// [`RtspMediaSource`](crate::RtspMediaSource)), so the latch chooses only
-/// among that address's packets, and, when the SETUP reply named an
-/// `ssrc=`, takes that SSRC alone. Unpinned
+/// it is pinned (to its server's addresses by the default
+/// [`RtspMediaSource`](crate::RtspMediaSource), or to the one
+/// [`RtspMediaSource::Ip`](crate::RtspMediaSource::Ip) names), so the latch
+/// chooses only among those addresses' packets; under the default, when
+/// the SETUP reply named an `ssrc=`, it takes that SSRC alone, and without
+/// one a PLAY's switch is taken only within 256 sequence numbers of the
+/// `seq=` the PLAY reply's `RTP-Info` names. Unpinned
 /// ([`RtspMediaSource::Any`](crate::RtspMediaSource::Any)) it takes every
 /// SSRC and hands out each valid packet as it comes: a latch would give
 /// the whole session to whichever sender reached the port first, such as
@@ -654,9 +657,10 @@ tst_core::binding_record! {
         /// taken at once when it comes within 1 s of reading time of the
         /// first packet read after the PLAY; packets of the old source still
         /// queued are handed out first. A session over UDP takes one SSRC
-        /// only while it is pinned to its server's address (the default
-        /// media source), and then, when its SETUP reply named an `ssrc=`,
-        /// that SSRC alone. Without one, in that second after a PLAY a
+        /// only while it is pinned (to its server's addresses by the
+        /// default media source, or to the one an `Ip` media source names),
+        /// and then, under the default when its SETUP reply named an
+        /// `ssrc=`, that SSRC alone. Without one, in that second after a PLAY a
         /// packet is taken as a new source (or as the first source) only
         /// when its sequence number is the `seq=` the PLAY reply's
         /// `RTP-Info` names for the stream or up to 255 past it; after a
@@ -982,7 +986,7 @@ impl RtpRecvTransport {
     /// the only one ever taken.
     /// Used by
     /// [`crate::rtsp::client::session::RtspSession::into_recv_transport`]
-    /// for a UDP session pinned to its server's address.
+    /// for a pinned UDP session (the default media source, or `Ip`).
     pub(crate) fn latch_one_ssrc(&mut self, named: Option<u32>, play_seq: Arc<PlaySeq>) {
         let latch = SsrcLatch {
             ssrc: named,
