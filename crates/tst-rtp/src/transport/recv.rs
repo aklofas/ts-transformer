@@ -259,31 +259,35 @@ impl Source {
 /// # One source at a time
 ///
 /// RFC 3550 §3 tells the sources of an RTP session apart by SSRC, and one
-/// MPEG-TS byte stream can carry one of them. The receiver takes the SSRC of
+/// MPEG-TS byte stream can carry one of them. Two receivers take one SSRC
+/// at a time: a plain `rtp://` receiver ([`Self::listen`]), whose caller
+/// can constrain who sends with the `?source=` pin, and an RTSP client's
+/// session over TCP-interleaved, whose media only the server can send (it
+/// arrives on the server's connection). Such a receiver takes the SSRC of
 /// the first packet that passes every check above (and the `?source=` pin
 /// before them); a packet of another SSRC is dropped and counted in
 /// [`RtpStats::ssrc_rejected`] until the taken SSRC has been quiet for 1 s
 /// while the receiver was reading, and the next valid packet's SSRC is then
 /// taken. Time outside a receive call is not quiet time, so a pause in
-/// reading never hands the stream to a second sender. On an RTSP client's
-/// session each PLAY the client sends (a refused one too) arms one switch
-/// (a server may start a new source at every PLAY): for the first second
-/// of reading time from the first valid packet read after it, the taken
-/// SSRC's packets are still handed out (a backlog queued before the PLAY
-/// comes first) and the first valid packet of another SSRC takes the
-/// stream at once, which uses the switch up; once it is used or that second
-/// has passed, the one-second rule holds. Whichever sender's packet takes
-/// the stream in that second keeps it for as long as it goes on sending and
-/// one second more. On a UDP session that sender can be another host
-/// sending to the session's RTP port: UDP source addresses are not
-/// verified, and the session's receiver is not pinned to its server's
-/// address. On a TCP-interleaved session only the server can, since its
-/// media arrives only on the server's connection. A plain `rtp://`
-/// receiver has no such signal and keeps the one-second rule. This holds
-/// for [`Self::listen`] and the RTSP client's sessions. The transport an RTSP
-/// server's publish mount hands out takes every SSRC: successive publishers
-/// reach the application through it, and its ingest admits only the
-/// publisher's own connection or IP.
+/// reading never hands the stream to a second sender. On the
+/// TCP-interleaved session each PLAY the client sends (a refused one too)
+/// arms one switch (a server may start a new source at every PLAY): for
+/// the first second of reading time from the first valid packet read after
+/// it, the taken SSRC's packets are still handed out (a backlog queued
+/// before the PLAY comes first) and the first valid packet of another SSRC
+/// takes the stream at once, which uses the switch up; once it is used or
+/// that second has passed, the one-second rule holds. A plain `rtp://`
+/// receiver has no such signal and keeps the one-second rule.
+///
+/// Two receivers take every SSRC and hand out each valid packet as it
+/// comes. An RTSP client's session over UDP: nothing constrains who sends
+/// to its RTP port (UDP source addresses are not verified, and the
+/// session's receiver is not pinned to its server's address), so a latch
+/// would give the whole session to whichever sender reached the port
+/// first, such as a server still sending to an earlier session on the same
+/// port. And the transport an RTSP server's publish mount hands out:
+/// successive publishers reach the application through it, and its ingest
+/// admits only the publisher's own connection or IP.
 ///
 /// # `SocketStats` field mapping
 ///
@@ -334,7 +338,8 @@ pub struct RtpRecvTransport {
     /// (`TransportFailed`) — see [`Self::set_end_reason_slot`].
     end_reason: EndReasonHandle,
     /// The SSRC this receiver takes ("One source at a time"); `None` for
-    /// the publish mount's transport, which takes every SSRC.
+    /// an RTSP client's UDP session and the publish mount's transport,
+    /// which take every SSRC.
     ssrc_latch: Option<SsrcLatch>,
     /// The owning `RtspClient`'s PLAY count (see
     /// [`Self::set_play_generation`]); `None` for a plain `rtp://`
@@ -463,18 +468,21 @@ tst_core::binding_record! {
         /// counted in the received counters of the socket stats.
         pub source_rejected: u64,
         /// Packets dropped because they came from another SSRC than the
-        /// one the receiver is taking. An MPEG-TS receiver takes one SSRC
-        /// at a time (RFC 3550 §3) and takes another only after the current
-        /// one has been quiet for 1 s while the receiver was reading. On an
-        /// RTSP client's session, after each PLAY the first packet of a new
-        /// source is taken at once when it comes within 1 s of reading time
-        /// of the first packet read after the PLAY; packets of the old
-        /// source still queued are handed out first.
+        /// one the receiver is taking. A plain `rtp://` MPEG-TS receiver
+        /// and an RTSP client's MPEG-TS session over TCP-interleaved take
+        /// one SSRC at a time (RFC 3550 §3) and take another only after the
+        /// current one has been quiet for 1 s while the receiver was
+        /// reading. On the TCP-interleaved session, after each PLAY the
+        /// first packet of a new source is taken at once when it comes
+        /// within 1 s of reading time of the first packet read after the
+        /// PLAY; packets of the old source still queued are handed out
+        /// first.
         /// Dropped packets are counted in the received counters of the
-        /// socket stats. Always 0 for the transport an RTSP server's publish
-        /// mount hands out, which takes every publisher's packets, and for
-        /// the H.264 receiver, whose depacketizer treats a new SSRC as a
-        /// restart.
+        /// socket stats. Always 0 for an RTSP client's session over UDP,
+        /// whose port any host can send to, for the transport an RTSP
+        /// server's publish mount hands out, which takes every publisher's
+        /// packets, and for the H.264 receiver, whose depacketizer treats a
+        /// new SSRC as a restart.
         pub ssrc_rejected: u64,
     }
 }
@@ -595,6 +603,10 @@ impl RtpRecvTransport {
     /// (multicast joins, TTL, etc.) before passing the socket in. This
     /// constructor only sets the cancel-poll read timeout to match the
     /// rest of the recv-side machinery.
+    ///
+    /// The transport takes every SSRC (no "one source at a time" latch):
+    /// nothing constrains who sends to the session's port, so a latch
+    /// would hand the stream to whichever sender reached it first.
     pub(crate) fn from_udp_socket(socket: UdpSocket) -> Result<Self, RtpConnectError> {
         socket
             .set_read_timeout(Some(CANCEL_POLL_INTERVAL))
@@ -614,7 +626,7 @@ impl RtpRecvTransport {
             ssrc,
             recv_timeout: None,
             end_reason: EndReasonHandle::default(),
-            ssrc_latch: Some(SsrcLatch::default()),
+            ssrc_latch: None,
             play_generation: None,
         })
     }

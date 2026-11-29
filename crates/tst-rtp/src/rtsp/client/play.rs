@@ -48,11 +48,12 @@ impl RtspClient {
             .clone();
         let uri = self.url.render_no_credentials();
         // A server may start a new source (SSRC) at every PLAY. One raise
-        // per PLAY arms one switch in the MPEG-TS receivers this client
-        // handed out: the first packet of another SSRC is taken at once.
-        // It comes before the request, because a server's new packets can
-        // arrive before its reply is read (UDP); old-source packets read
-        // after it are still handed out.
+        // per PLAY arms one switch in the TCP-interleaved MPEG-TS receivers
+        // this client handed out: the first packet of another SSRC is
+        // taken at once. It comes before the request, because a server's
+        // new packets can reach the receiver before this call has read
+        // the reply; old-source packets read after it are still handed
+        // out.
         self.play_generation.fetch_add(1, Ordering::Release);
         let resp = self.exchange(
             RtspMethod::Play,

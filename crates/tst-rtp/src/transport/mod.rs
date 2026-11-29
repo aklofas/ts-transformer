@@ -1371,9 +1371,10 @@ mod tests {
         assert_eq!(handle.stats().ssrc_rejected, 1);
     }
 
-    /// The RTSP client's UDP session (`from_udp_socket`) takes one SSRC too.
+    /// The RTSP client's UDP session (`from_udp_socket`) takes every SSRC:
+    /// nothing constrains who sends to its port.
     #[test]
-    fn a_second_ssrc_on_an_rtsp_udp_session_is_dropped_and_counted() {
+    fn an_rtsp_udp_sessions_transport_takes_every_ssrc() {
         let sock = UdpSocket::bind("127.0.0.1:0").unwrap();
         let to = sock.local_addr().unwrap();
         let mut t = RtpRecvTransport::from_udp_socket(sock).unwrap();
@@ -1383,13 +1384,11 @@ mod tests {
                 .unwrap();
         }
         assert_eq!(next_tag(&mut t), Some(b'A'));
+        assert_eq!(next_tag(&mut t), Some(b'B'));
         assert_eq!(next_tag(&mut t), Some(b'a'));
-        assert_eq!(t.rtp_stats().ssrc_rejected, 1);
+        assert_eq!(t.rtp_stats().ssrc_rejected, 0);
         let stats = t.socket_stats().expect("live transport reports stats");
-        assert_eq!(
-            stats.packets_received, 3,
-            "a dropped packet still counts as received"
-        );
+        assert_eq!(stats.packets_received, 3);
     }
 
     /// The transport an RTSP server's publish mount hands out

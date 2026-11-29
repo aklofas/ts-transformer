@@ -29,17 +29,19 @@ pub struct RtpStats {
     /// received counters of the socket stats.
     pub source_rejected: u64,
     /// Packets dropped because they came from another SSRC than the one the
-    /// receiver is taking. An MPEG-TS receiver takes one SSRC at a time
-    /// (RFC 3550 §3) and takes another only after the current one has been
-    /// quiet for 1 s while the receiver was reading. On an RTSP client's
-    /// session, after each PLAY the first packet of a new source is taken
-    /// at once when it comes within 1 s of reading time of the first packet
-    /// read after the PLAY; packets of the old source still queued are
-    /// handed out first. Dropped packets are counted in the received
-    /// counters of the socket stats. Always 0 for the transport an RTSP
-    /// server's publish mount hands out, which takes every publisher's
-    /// packets, and for the H.264 receiver, whose depacketizer treats a new
-    /// SSRC as a restart.
+    /// receiver is taking. A plain `rtp://` MPEG-TS receiver and an RTSP
+    /// client's MPEG-TS session over TCP-interleaved take one SSRC at a
+    /// time (RFC 3550 §3) and take another only after the current one has
+    /// been quiet for 1 s while the receiver was reading. On the
+    /// TCP-interleaved session, after each PLAY the first packet of a new
+    /// source is taken at once when it comes within 1 s of reading time of
+    /// the first packet read after the PLAY; packets of the old source
+    /// still queued are handed out first. Dropped packets are counted in
+    /// the received counters of the socket stats. Always 0 for an RTSP
+    /// client's session over UDP, whose port any host can send to, for the
+    /// transport an RTSP server's publish mount hands out, which takes
+    /// every publisher's packets, and for the H.264 receiver, whose
+    /// depacketizer treats a new SSRC as a restart.
     pub ssrc_rejected: u64,
 }
 

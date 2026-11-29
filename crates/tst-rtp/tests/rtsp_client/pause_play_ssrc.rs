@@ -6,6 +6,8 @@
 //!   restart).
 //! - Each PLAY our client sends arms one SSRC switch in its receivers, so a
 //!   server that draws a new SSRC at every PLAY loses nothing either.
+//! - A UDP session's receiver takes every SSRC, so its UDP cases hold
+//!   without a latch.
 
 use std::io::{Read, Write};
 use std::net::{TcpListener, TcpStream, UdpSocket};
@@ -455,6 +457,90 @@ fn a_backlog_then_a_second_play_takes_the_new_source_interleaved() {
 fn a_backlog_then_a_second_play_takes_the_new_source_over_udp() {
     let _pair = one_udp_pull_at_a_time();
     a_backlog_then(Resume::SecondPlay, true);
+}
+
+/// The SSRC of the second sender of [`an_rtsp_udp_session_takes_every_ssrc`];
+/// its low byte (the tag its TS packets carry) is not one the scripted
+/// server's SSRCs reach in that test.
+const ANOTHER_HOSTS_SSRC: u32 = 0x0BAD_F00D;
+
+/// A socket of another host on this machine: bound to 127.0.0.2 on Linux;
+/// elsewhere, where only 127.0.0.1 answers by default, another socket of
+/// 127.0.0.1 (still a sender the session did not set up).
+fn another_host() -> UdpSocket {
+    let addr = if cfg!(target_os = "linux") {
+        "127.0.0.2:0"
+    } else {
+        "127.0.0.1:0"
+    };
+    UdpSocket::bind(addr).unwrap_or_else(|e| panic!("bind {addr}: {e}"))
+}
+
+/// Nothing constrains who sends to an RTSP UDP session's RTP port (UDP
+/// source addresses are not verified, and the session's receiver is not
+/// pinned to its server), so the MPEG-TS receiver takes every SSRC there:
+/// the server's packets and those of a second sender on another host both
+/// reach the application, and none is refused.
+#[test]
+fn an_rtsp_udp_session_takes_every_ssrc() {
+    let _pair = one_udp_pull_at_a_time();
+    let (port, peer) = spawn_ssrc_per_play_peer(true);
+    let url = format!("rtsp://127.0.0.1:{port}/test?transport=udp");
+    let mut client = RtspClient::connect(&url).unwrap();
+    let sdp = client.describe().unwrap();
+    let session = client.setup_mp2t_auto(&sdp).unwrap();
+    let mut t = session.into_recv_transport();
+    let stats = t.stats_handle();
+    let rtp_port = t.local_addr().expect("a UDP session has a socket").port();
+    client.play().unwrap();
+    let stop = Arc::new(AtomicBool::new(false));
+    let other = {
+        let stop = stop.clone();
+        std::thread::spawn(move || {
+            let sock = another_host();
+            let mut ts = [0xFFu8; 188];
+            ts[..4].copy_from_slice(&[0x47, 0x1F, 0xFF, 0x10]);
+            ts[4] = ANOTHER_HOSTS_SSRC as u8;
+            let mut seq = 0u16;
+            while !stop.load(Ordering::Relaxed) {
+                seq = seq.wrapping_add(1);
+                let pkt = build_rtp_packet(
+                    seq,
+                    u32::from(seq) * 3000,
+                    ANOTHER_HOSTS_SSRC,
+                    33,
+                    false,
+                    &ts,
+                );
+                let _ = sock.send_to(&pkt, ("127.0.0.1", rtp_port));
+                // A live sender's pace.
+                std::thread::sleep(Duration::from_millis(5));
+            }
+        })
+    };
+    let (mut server_bundles, mut other_bundles) = (0u32, 0u32);
+    let mut buf = vec![0u8; 65_536];
+    let deadline = Instant::now() + scaled(Duration::from_secs(5));
+    while server_bundles < 20 || other_bundles < 20 {
+        assert!(
+            Instant::now() < deadline,
+            "within 5 s: {server_bundles} bundles of the server, {other_bundles} of the other \
+             host, {:?}",
+            stats.stats()
+        );
+        if let Ok(Some(_)) = t.recv_timeout(&mut buf, Duration::from_millis(50)) {
+            if buf[4] == ANOTHER_HOSTS_SSRC as u8 {
+                other_bundles += 1;
+            } else {
+                server_bundles += 1;
+            }
+        }
+    }
+    stop.store(true, Ordering::Relaxed);
+    other.join().unwrap();
+    assert_eq!(stats.stats().ssrc_rejected, 0, "no SSRC may be refused");
+    drop(client);
+    peer.join().unwrap();
 }
 
 /// One thing a raw interleaved reader reads: a `$` frame or a reply head.
