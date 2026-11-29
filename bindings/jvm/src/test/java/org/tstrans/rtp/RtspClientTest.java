@@ -150,6 +150,18 @@ class RtspClientTest {
         var cfg = RtspClientConfig.builder("rtsps://h/p").tlsRootCertsPem(pem).build();
         assertArrayEquals(pem, cfg.tlsRootCertsPem().orElseThrow());
     }
+    @Test void configToStringNamesTheServersKeysAndShowsNoValue() {
+        // A key that is not the client's goes to the server and may hold a token under any
+        // name: its name is shown and no value, nor a part without `=`.
+        var cfg = RtspClientConfig.builder("rtsp://admin:hunter2@10.0.0.5:554/live"
+            + "?token=T0KEN-A&authToken=T0KEN-B&channel=CHAN-C&transport=tcp&b4re-token").build();
+        var s = cfg.toString();
+        for (String hidden : new String[] {"hunter2", "T0KEN-A", "T0KEN-B", "CHAN-C", "b4re-token"}) {
+            assertFalse(s.contains(hidden), s);
+        }
+        assertTrue(s.contains("rtsp://admin:<redacted>@10.0.0.5:554/live"
+            + "?token=<redacted>&authToken=<redacted>&channel=<redacted>&transport=tcp&<redacted>"), s);
+    }
     @Test void configToStringRedactsPemAndAuth() {
         var a = new BasicAuth("alice", "topsecret");
         var cfg = RtspClientConfig.builder("rtsp://h/p")

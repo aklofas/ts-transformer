@@ -74,6 +74,47 @@ public final class Redact {
         return out.toString();
     }
 
+    /** The RTSP client's own URL keys: no secret, they say how it connects. */
+    private static final List<String> RTSP_CLIENT_KEYS =
+        List.of("transport", "rtsp_version", "tcp_keepalive", "recv_timeout");
+
+    /**
+     * An {@code rtsp(s)://} URL for a {@code toString()}: what {@link #url} hides is hidden, and
+     * so is every value of the query that is not one of the client's own keys' (in their plain
+     * spelling). Every other key goes to the server and may hold a token under any name: its
+     * name stays, its value becomes {@code <redacted>}; a part without {@code =}, which may be
+     * a bare token, is replaced whole; an empty part and an empty value stay. Mirrors
+     * {@code tst_rtp::url::rtsp_url_for_display} rule for rule.
+     *
+     * @return {@code url} with its password and its query values replaced
+     */
+    public static String rtspUrl(String url) {
+        String redacted = url(url);
+        int sep = redacted.indexOf("://");
+        int mark = sep < 0 ? -1 : redacted.indexOf('?', sep);
+        if (mark < 0) {
+            return redacted;
+        }
+        StringBuilder out = new StringBuilder(redacted.length());
+        out.append(redacted, 0, mark + 1);
+        String[] parts = redacted.substring(mark + 1).split("&", -1);
+        for (int i = 0; i < parts.length; i++) {
+            String part = parts[i];
+            int eq = part.indexOf('=');
+            if (i > 0) {
+                out.append('&');
+            }
+            if (eq < 0) {
+                out.append(part.isEmpty() ? "" : REDACTED);
+            } else if (eq == part.length() - 1 || RTSP_CLIENT_KEYS.contains(part.substring(0, eq))) {
+                out.append(part);
+            } else {
+                out.append(part, 0, eq + 1).append(REDACTED);
+            }
+        }
+        return out.toString();
+    }
+
     /**
      * Where a span opened by quote {@code q} ends: the last {@code q} at or after {@code from}
      * and before the next URL that is itself opened by {@code q}, not counting that opening

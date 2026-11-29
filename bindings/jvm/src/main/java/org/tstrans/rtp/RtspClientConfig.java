@@ -109,7 +109,7 @@ public final class RtspClientConfig {
     }
 
     @Override public String toString() {
-        return "RtspClientConfig(url=" + Redact.url(url)
+        return "RtspClientConfig(url=" + Redact.rtspUrl(url)
             + ", auth=" + (auth != null ? "<auth>" : "None")
             + ", transportPref=" + transportPref
             + ", tlsRootCertsPem=" + (tlsRootCertsPem != null ? "<bytes>" : "None")

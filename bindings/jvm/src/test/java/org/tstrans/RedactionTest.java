@@ -91,6 +91,30 @@ class RedactionTest {
         assertEquals("srt://h:1?srt_streamid=<redacted>", Redact.url("srt://h:1?srt_streamid=abc"));
     }
 
+    /** The vectors of {@code tst_rtp::url}'s {@code an_rtsp_url_is_shown_with_the_names_of_its_keys_only}. */
+    @Test
+    void anRtspUrlIsShownWithTheNamesOfItsKeysOnly() {
+        String[][] rows = {
+            {"rtsp://cam/live", "rtsp://cam/live"},
+            {"rtsp://admin:pw0rd@cam:8554/live?token=T0KEN-A&authToken=T0KEN-B&channel=1",
+                "rtsp://admin:<redacted>@cam:8554/live?token=<redacted>&authToken=<redacted>&channel=<redacted>"},
+            {"rtsps://cam/live?transport=tcp&x=1&rtsp_version=2.0&tcp_keepalive=5&recv_timeout=9",
+                "rtsps://cam/live?transport=tcp&x=<redacted>&rtsp_version=2.0&tcp_keepalive=5&recv_timeout=9"},
+            {"rtsp://cam/live?tran%73port=tcp", "rtsp://cam/live?tran%73port=<redacted>"},
+            {"rtsp://cam/live?b4re&&k=", "rtsp://cam/live?<redacted>&&k="},
+            {"rtsp://cam/live?", "rtsp://cam/live?"},
+            {"rtsp://cam/live?a=1#frag", "rtsp://cam/live?a=<redacted>"},
+            {"rtsp://cam/live#frag", "rtsp://cam/live#frag"},
+            {"rtsp://cam/live?channel=1&subtype=0/trackID=0",
+                "rtsp://cam/live?channel=<redacted>&subtype=<redacted>"},
+            {"rtsp://admin:12345?t4il@cam/live?k=v", "rtsp://admin:<redacted>@cam/live?k=<redacted>"},
+            {"not a url ?a=b", "not a url ?a=b"},
+        };
+        for (String[] row : rows) {
+            assertEquals(row[1], Redact.rtspUrl(row[0]), row[0]);
+        }
+    }
+
     @Test
     void rawQuestionMarkInPasswordIsRedacted() {
         assertEquals("rtsp://admin:<redacted>@cam/s", Redact.url("rtsp://admin:pa?ss@cam/s"));
