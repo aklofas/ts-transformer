@@ -825,10 +825,11 @@ fn another_stream_of_the_servers_address(
 /// Our server's UDP session, PLAY, PAUSE, PLAY, with another stream from
 /// the server's own address on the session's port, started before the
 /// first PLAY (`early`, the shape of an earlier session the server still
-/// sends to) or after it. The SETUP reply's `ssrc=`, or else the window
-/// of each PLAY reply's `seq=`, keeps the session for the server's
-/// stream: once that is taken, no packet of the other stream is handed
-/// out, and every packet the server sends is.
+/// sends to) or after it. Our server names its SSRC in the SETUP reply,
+/// so the session takes that SSRC alone: no packet of the other stream is
+/// ever handed out, and every packet the server sends is. (The PLAY
+/// reply's `seq=` window, for a server that names no `ssrc=`, is pinned
+/// by the scripted servers of `udp_session`.)
 #[cfg(feature = "rtsp-server")]
 fn another_stream_across_pause_and_play(early: bool) {
     let push_stop = Arc::new(AtomicBool::new(false));
@@ -838,34 +839,35 @@ fn another_stream_across_pause_and_play(early: bool) {
     let sdp = client.describe().unwrap();
     let session = client.setup_mp2t_auto(&sdp).unwrap();
     let t = session.into_recv_transport();
+    let stats = t.stats_handle();
     let rtp_port = t.local_addr().expect("a UDP session has a socket").port();
     let reader_stop = Arc::new(AtomicBool::new(false));
     let (rx, reader) = arrivals(t, reader_stop.clone(), Arc::new(AtomicBool::new(true)));
     let other_stop = Arc::new(AtomicBool::new(false));
     let other_seq = Arc::new(std::sync::atomic::AtomicU32::new(0));
-    let mut other = None;
+    let mut other_stream = None;
     let wait = scaled(Duration::from_secs(5));
     if early {
-        other = Some(another_stream_of_the_servers_address(
+        other_stream = Some(another_stream_of_the_servers_address(
             rtp_port,
             other_stop.clone(),
             other_seq.clone(),
         ));
-        // The other stream holds the session before the first PLAY.
-        loop {
-            let (_, tag) = rx.recv_timeout(wait).expect("the other stream before PLAY");
-            if tag == OTHER_STREAMS_TAG {
-                break;
-            }
+        // The other stream reaches the session's port before the first
+        // PLAY: it is refused there, and counted.
+        let until = Instant::now() + wait;
+        while stats.stats().ssrc_rejected == 0 {
+            assert!(Instant::now() < until, "the other stream never arrived");
+            std::thread::sleep(Duration::from_millis(5));
         }
     }
     // Reads until `n` of the server's packets are in, or the deadline.
     let deadline = Instant::now() + scaled(Duration::from_secs(10));
-    let (mut real, mut other_after_real) = (0u64, 0u64);
-    let count = |n: u64, real: &mut u64, other_after_real: &mut u64| {
+    let (mut real, mut other) = (0u64, 0u64);
+    let count = |n: u64, real: &mut u64, other: &mut u64| {
         while *real < n && Instant::now() < deadline {
             match rx.recv_timeout(wait) {
-                Ok((_, OTHER_STREAMS_TAG)) => *other_after_real += u64::from(*real > 0),
+                Ok((_, OTHER_STREAMS_TAG)) => *other += 1,
                 Ok(_) => *real += 1,
                 Err(_) => break,
             }
@@ -875,27 +877,27 @@ fn another_stream_across_pause_and_play(early: bool) {
     let seq = info.seq.expect("our server names seq= in RTP-Info");
     other_seq.store(u32::from(seq.wrapping_add(30_000)), Ordering::Relaxed);
     if !early {
-        other = Some(another_stream_of_the_servers_address(
+        other_stream = Some(another_stream_of_the_servers_address(
             rtp_port,
             other_stop.clone(),
             other_seq.clone(),
         ));
     }
-    count(40, &mut real, &mut other_after_real);
+    count(40, &mut real, &mut other);
     client.pause().unwrap();
     let info = client.play().unwrap();
     let seq = info.seq.expect("our server names seq= in RTP-Info");
     other_seq.store(u32::from(seq.wrapping_add(30_000)), Ordering::Relaxed);
-    count(real + 80, &mut real, &mut other_after_real);
+    count(real + 80, &mut real, &mut other);
     push_stop.store(true, Ordering::Relaxed);
     pusher.join().unwrap();
     other_stop.store(true, Ordering::Relaxed);
-    other.expect("the other stream ran").join().unwrap();
+    other_stream.expect("the other stream ran").join().unwrap();
     // The rest of what the server sent: in once nothing more comes.
     let quiet = scaled(Duration::from_millis(500));
     loop {
         match rx.recv_timeout(quiet) {
-            Ok((_, OTHER_STREAMS_TAG)) => other_after_real += 1,
+            Ok((_, OTHER_STREAMS_TAG)) => other += 1,
             Ok(_) => real += 1,
             Err(_) => break,
         }
@@ -904,11 +906,10 @@ fn another_stream_across_pause_and_play(early: bool) {
     reader_stop.store(true, Ordering::Relaxed);
     reader.join().unwrap();
     assert_eq!(
-        (other_after_real, real),
+        (other, real),
         (0, sent),
-        "(packets of the other stream handed out after the server's first, \
-         the server's packets handed out): every packet the server sent and \
-         none of the other stream's"
+        "(packets of the other stream handed out, the server's packets handed \
+         out): every packet the server sent and none of the other stream's"
     );
     drop(client);
     server.stop().ok();
