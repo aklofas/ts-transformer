@@ -20,7 +20,9 @@ use crate::fixtures::raw_rtsp::scaled;
 use crate::fixtures::raw_rtsp_server::{SDP_BODY, cseq_of, method_of, read_request};
 use crate::fixtures::rtp_packets::build_rtp_packet;
 use crate::fixtures::rtsp_loopback_server::extract_client_port;
-use tst_rtp::{RtpRecvTransport, RtpStatsHandle, RtspClient};
+use tst_rtp::{
+    RtpRecvTransport, RtpStats, RtpStatsHandle, RtspClient, RtspClientBuilder, RtspMediaSource,
+};
 
 /// Read `t` on a thread until `stop` is set; send the instant of every
 /// bundle it hands out, with the bundle's fifth byte (the scripted peer
@@ -441,9 +443,9 @@ fn a_backlog_then_a_second_play_takes_the_new_source_over_udp() {
     a_backlog_then(Resume::SecondPlay, true);
 }
 
-/// The SSRC of the second sender of [`an_rtsp_udp_session_takes_every_ssrc`];
-/// its low byte (the tag its TS packets carry) is not one the scripted
-/// server's SSRCs reach in that test.
+/// The SSRC of the second sender of [`with_another_sender`]; its low byte
+/// (the tag its TS packets carry) is not one the scripted server's SSRCs
+/// reach there.
 const ANOTHER_HOSTS_SSRC: u32 = 0x0BAD_F00D;
 
 /// A socket of another host on this machine: bound to 127.0.0.2 on Linux;
@@ -458,17 +460,23 @@ fn another_host() -> UdpSocket {
     UdpSocket::bind(addr).unwrap_or_else(|e| panic!("bind {addr}: {e}"))
 }
 
-/// Nothing constrains who sends to an RTSP UDP session's RTP port (UDP
-/// source addresses are not verified, and the session's receiver is not
-/// pinned to its server), so the MPEG-TS receiver takes every SSRC there:
-/// the server's packets and those of a second sender on another host both
-/// reach the application, and none is refused.
-#[test]
-fn an_rtsp_udp_session_takes_every_ssrc() {
-    let _pair = one_udp_pull_at_a_time();
+/// A UDP session of the scripted server, played once, with `source` set
+/// when given, while [`another_host`] sends packets of
+/// [`ANOTHER_HOSTS_SSRC`] to its RTP port: reads until `enough` holds of
+/// the bundles of the server and of the other host handed out so far and
+/// the session's statistics, or panics after 5 s; returns those counts and
+/// statistics.
+fn with_another_sender(
+    source: Option<RtspMediaSource>,
+    enough: impl Fn(u32, u32, &RtpStats) -> bool,
+) -> (u32, u32, RtpStats) {
     let (port, peer) = spawn_ssrc_per_play_peer(true);
     let url = format!("rtsp://127.0.0.1:{port}/test?transport=udp");
-    let mut client = RtspClient::connect(&url).unwrap();
+    let mut builder = RtspClientBuilder::new(&url).unwrap();
+    if let Some(source) = source {
+        builder = builder.media_source(source);
+    }
+    let mut client = builder.connect().unwrap();
     let sdp = client.describe().unwrap();
     let session = client.setup_mp2t_auto(&sdp).unwrap();
     let mut t = session.into_recv_transport();
@@ -503,7 +511,7 @@ fn an_rtsp_udp_session_takes_every_ssrc() {
     let (mut server_bundles, mut other_bundles) = (0u32, 0u32);
     let mut buf = vec![0u8; 65_536];
     let deadline = Instant::now() + scaled(Duration::from_secs(5));
-    while server_bundles < 20 || other_bundles < 20 {
+    while !enough(server_bundles, other_bundles, &stats.stats()) {
         assert!(
             Instant::now() < deadline,
             "within 5 s: {server_bundles} bundles of the server, {other_bundles} of the other \
@@ -520,9 +528,36 @@ fn an_rtsp_udp_session_takes_every_ssrc() {
     }
     stop.store(true, Ordering::Relaxed);
     other.join().unwrap();
-    assert_eq!(stats.stats().ssrc_rejected, 0, "no SSRC may be refused");
     drop(client);
     peer.join().unwrap();
+    (server_bundles, other_bundles, stats.stats())
+}
+
+/// By default an RTSP UDP session takes media only from its server's
+/// address: a second sender on another host reaches its RTP port, and none
+/// of its packets is handed out; each is counted in `source_rejected`.
+#[cfg(target_os = "linux")]
+#[test]
+fn an_rtsp_udp_session_takes_only_its_servers_packets() {
+    let (server, other, stats) = with_another_sender(None, |server, _, stats| {
+        server >= 40 && stats.source_rejected >= 20
+    });
+    assert_eq!(other, 0, "{stats:?}");
+    assert!(stats.source_rejected > 0, "{server} bundles, {stats:?}");
+    assert_eq!(stats.ssrc_rejected, 0, "{stats:?}");
+}
+
+/// With `RtspMediaSource::Any` nothing constrains who sends to an RTSP UDP
+/// session's RTP port, and the MPEG-TS receiver takes every SSRC there: the
+/// server's packets and those of a second sender both reach the
+/// application, and none is refused.
+#[test]
+fn an_rtsp_udp_session_with_media_source_any_takes_every_ssrc() {
+    let (_, _, stats) = with_another_sender(Some(RtspMediaSource::Any), |server, other, _| {
+        server >= 20 && other >= 20
+    });
+    assert_eq!(stats.ssrc_rejected, 0, "no SSRC may be refused: {stats:?}");
+    assert_eq!(stats.source_rejected, 0, "{stats:?}");
 }
 
 /// One thing a raw interleaved reader reads: a `$` frame or a reply head.

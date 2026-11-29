@@ -234,6 +234,19 @@ and the all-platform `h264_source_pin_delivers_the_pinned_peer` test in the same
 """
 
 [[platform_skip]]
+file = "crates/tst-rtp/tests/rtsp_client/pause_play_ssrc.rs"
+platform = "macos-arm64,windows-msvc"
+capability = "second_loopback_address"
+class = "portability"
+note = """
+`an_rtsp_udp_session_takes_only_its_servers_packets` is
+`#[cfg(target_os = "linux")]`: its second sender must be another address
+than the server's (127.0.0.2), and only Linux answers on all of 127.0.0.0/8
+by default. Its twin under `RtspMediaSource::Any`, and every other test in
+the file, run on every platform.
+"""
+
+[[platform_skip]]
 file = "crates/tst-rtp/tests/rtsp_client/udp_session.rs"
 platform = "macos-arm64,windows-msvc"
 capability = "second_loopback_address"
