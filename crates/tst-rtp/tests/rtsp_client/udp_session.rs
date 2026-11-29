@@ -730,3 +730,119 @@ fn a_client_dropped_on_an_unresolvable_source_host_still_tears_the_session_down(
     assert_eq!(method_of(&teardown), "TEARDOWN", "{teardown}");
     assert_eq!(try_header(&teardown, "session"), Some("PIN1"));
 }
+
+// --- a PLAY's switch on a UDP session follows the reply's RTP-Info seq= ---
+
+/// A session whose server names no `ssrc=`, played once and holding the
+/// server's first SSRC; its PLAYs are answered `play_statuses` (as
+/// [`udp_peer_with`] says).
+fn played_twice(play_statuses: &'static [&'static str]) -> (RtspClient, RtpRecvTransport, u16) {
+    let peer = udp_peer_with(SERVER, vec![String::new()], play_statuses);
+    let mut client = client_of(SERVER, &peer, None);
+    let session = client
+        .setup_mp2t_auto(&Sdp::parse(MP2T_SDP).unwrap())
+        .map_err(|e| format!("{e:?}"))
+        .unwrap();
+    let rtp_port = peer
+        .rtp_port
+        .recv_timeout(scaled(Duration::from_secs(5)))
+        .unwrap();
+    let mut transport = session.into_recv_transport();
+    client.play().unwrap();
+    send_from(SERVER, rtp_port, &ts_packet(1, 0x5150, b'A'));
+    assert_eq!(next_marker(&mut transport), Some(b'A'));
+    client.play().unwrap();
+    (client, transport, rtp_port)
+}
+
+/// A server that starts a new SSRC at a PLAY and names that stream's first
+/// sequence number in `RTP-Info` (RFC 2326 §12.33): the new stream is
+/// taken at once.
+#[test]
+fn a_server_that_changes_ssrc_at_play_and_names_seq_is_taken_at_once() {
+    let (_client, mut transport, rtp_port) = played_twice(SEQ_7000);
+    let at = std::time::Instant::now();
+    send_from(SERVER, rtp_port, &build_new_stream_packet(7000, b'B'));
+    assert_eq!(next_marker(&mut transport), Some(b'B'));
+    assert!(
+        at.elapsed() < scaled(Duration::from_millis(500)),
+        "{:?}",
+        at.elapsed()
+    );
+    assert_eq!(transport.rtp_stats().ssrc_rejected, 0);
+}
+
+/// The same without `RTP-Info`: nothing tells the new stream from another
+/// one, so it is taken only after the old one's quiet second.
+#[test]
+fn a_server_that_changes_ssrc_at_play_without_rtp_info_is_taken_after_the_quiet_second() {
+    let (_client, mut transport, rtp_port) = played_twice(&["200 OK"]);
+    let stop = std::sync::Arc::new(std::sync::atomic::AtomicBool::new(false));
+    let sender = {
+        let stop = stop.clone();
+        std::thread::spawn(move || {
+            let mut seq = 7000u16;
+            while !stop.load(std::sync::atomic::Ordering::Relaxed) {
+                send_from(SERVER, rtp_port, &build_new_stream_packet(seq, b'B'));
+                seq = seq.wrapping_add(1);
+                // A live sender's pace.
+                std::thread::sleep(Duration::from_millis(20));
+            }
+        })
+    };
+    let at = std::time::Instant::now();
+    let first = next_marker(&mut transport);
+    let took = at.elapsed();
+    stop.store(true, std::sync::atomic::Ordering::Relaxed);
+    sender.join().unwrap();
+    assert_eq!(first, Some(b'B'));
+    assert!(took >= Duration::from_millis(900), "taken after {took:?}");
+    assert!(transport.rtp_stats().ssrc_rejected > 0);
+}
+
+/// A packet of another SSRC whose sequence number is outside the PLAY's
+/// window (`seq ..= seq + 255`) is refused; one inside takes the switch.
+#[test]
+fn a_packet_of_another_ssrc_outside_the_plays_window_is_refused() {
+    let (_client, mut transport, rtp_port) = played_twice(SEQ_7000);
+    send_from(SERVER, rtp_port, &build_new_stream_packet(9000, b'X'));
+    send_from(SERVER, rtp_port, &build_new_stream_packet(7001, b'B'));
+    assert_eq!(next_marker(&mut transport), Some(b'B'));
+    assert_eq!(transport.rtp_stats().ssrc_rejected, 1);
+}
+
+/// After the first PLAY, a stream from the server's address that comes
+/// first but outside the window of the reply's `seq=` takes nothing; the
+/// stream the reply names is taken.
+#[test]
+fn a_stream_outside_the_first_plays_window_does_not_take_the_session() {
+    let peer = udp_peer_with(
+        SERVER,
+        vec![String::new()],
+        &["200 OK\r\nRTP-Info: url=trackID=0;seq=7000"],
+    );
+    let mut client = client_of(SERVER, &peer, None);
+    let session = client
+        .setup_mp2t_auto(&Sdp::parse(MP2T_SDP).unwrap())
+        .map_err(|e| format!("{e:?}"))
+        .unwrap();
+    let rtp_port = peer
+        .rtp_port
+        .recv_timeout(scaled(Duration::from_secs(5)))
+        .unwrap();
+    let mut transport = session.into_recv_transport();
+    client.play().unwrap();
+    send_from(SERVER, rtp_port, &ts_packet(9000, 0x0BAD, b'X'));
+    send_from(SERVER, rtp_port, &build_new_stream_packet(7000, b'A'));
+    assert_eq!(next_marker(&mut transport), Some(b'A'));
+    assert_eq!(transport.rtp_stats().ssrc_rejected, 1);
+}
+
+/// A first PLAY answered without `RTP-Info`, then one that names the new
+/// stream's first sequence number, 7000.
+const SEQ_7000: &[&str] = &["200 OK", "200 OK\r\nRTP-Info: url=trackID=0;seq=7000"];
+
+/// A packet of the new stream (SSRC `0x6000`) with sequence number `seq`.
+fn build_new_stream_packet(seq: u16, marker: u8) -> Vec<u8> {
+    ts_packet(seq, 0x6000, marker)
+}

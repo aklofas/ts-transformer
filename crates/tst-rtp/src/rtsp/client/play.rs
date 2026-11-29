@@ -58,16 +58,34 @@ impl RtspClient {
         // A server may start a new source (SSRC) at every PLAY. One raise
         // per PLAY arms one switch in the MPEG-TS receivers this client
         // handed out (TCP-interleaved, or UDP pinned to the server's
-        // address): the first packet of another SSRC is taken at once. It
-        // comes before the request, because a server's new packets can
-        // reach the receiver before this call has read the reply;
-        // old-source packets read after it are still handed out.
-        self.play_generation.fetch_add(1, Ordering::Release);
+        // address): the first packet of another SSRC is taken at once (on a
+        // UDP session only within the window of the `seq=` the reply names
+        // for its stream). It comes before the request, because a server's
+        // new packets can reach the receiver before this call has read the
+        // reply; old-source packets read after it are still handed out.
+        let generation = self.play_generation.fetch_add(1, Ordering::Release) + 1;
         let resp = self.exchange(
             RtspMethod::Play,
             uri,
             vec![("session", sid), ("range", "npt=0.000-".to_string())],
-        )?;
+        );
+        let rtp_info = resp
+            .as_ref()
+            .ok()
+            .filter(|r| r.status == 200)
+            .and_then(|r| r.headers.get("rtp-info"));
+        // Every UDP session learns what this PLAY named for its stream, a
+        // refused PLAY included (it names nothing).
+        self.play_seqs
+            .retain(|(uri, play_seq)| match play_seq.upgrade() {
+                Some(play_seq) => {
+                    let seq = rtp_info.and_then(|h| rtp_info_seq_for(h, uri));
+                    play_seq.publish(generation, seq);
+                    true
+                }
+                None => false,
+            });
+        let resp = resp?;
         self.expect_ok(&resp)?;
         Ok(parse_rtp_info(
             resp.headers
@@ -122,6 +140,25 @@ pub(crate) fn parse_rtp_info(s: &str, setup_uri: Option<&str>) -> RtpInfo {
         first.get_or_insert(entry);
     }
     first.unwrap_or_default()
+}
+
+/// The `seq=` an `RTP-Info` header value names for the stream set up at
+/// `setup_uri`: its entry's, or the only entry's when the header has one
+/// entry (a server may write the URI in another form); `None` otherwise.
+fn rtp_info_seq_for(s: &str, setup_uri: &str) -> Option<u16> {
+    let mut entries = split_outside_quotes(s, ',').map(parse_rtp_info_entry);
+    let first = entries.next()?;
+    if first.url.as_deref() == Some(setup_uri) {
+        return first.seq;
+    }
+    let mut more = false;
+    for entry in entries {
+        if entry.url.as_deref() == Some(setup_uri) {
+            return entry.seq;
+        }
+        more = true;
+    }
+    if more { None } else { first.seq }
 }
 
 /// One entry of an `RTP-Info` list.
@@ -233,6 +270,25 @@ mod tests {
         assert_eq!(
             entry(parse_rtp_info("url=rtsp://h/a;seq=1,seq=9", None)),
             (Some("rtsp://h/a".to_string()), Some(1), None)
+        );
+    }
+
+    /// The `seq=` a UDP session's PLAY switch takes its window from: its own
+    /// entry's, or the only entry's; none from a list without its entry.
+    #[test]
+    fn rtp_info_seq_for_a_stream_is_its_entrys_or_the_only_ones() {
+        let list = "url=rtsp://h/a/trackID=0;seq=1,url=rtsp://h/a/trackID=1;seq=3";
+        assert_eq!(rtp_info_seq_for(list, "rtsp://h/a/trackID=1"), Some(3));
+        assert_eq!(rtp_info_seq_for(list, "rtsp://h/a/trackID=0"), Some(1));
+        assert_eq!(rtp_info_seq_for(list, "rtsp://h/b"), None);
+        // One entry, whatever URI the server wrote in it.
+        assert_eq!(
+            rtp_info_seq_for("url=rtsp://h/a;seq=7", "rtsp://h/a/trackID=0"),
+            Some(7)
+        );
+        assert_eq!(
+            rtp_info_seq_for("url=rtsp://h/a;rtptime=7", "rtsp://h/a/trackID=0"),
+            None
         );
     }
 

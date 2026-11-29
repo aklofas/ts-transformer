@@ -40,12 +40,17 @@ pub struct RtpStats {
     /// of the old source still queued are handed out first. A session over
     /// UDP takes one SSRC only while it is pinned to its server's address
     /// (the default media source), and then, when its SETUP reply named an
-    /// `ssrc=`, that SSRC alone. Dropped packets are counted in the
-    /// received counters of the socket stats. Always 0 for an RTSP client's
-    /// session over UDP whose media source is "any", whose port any host
-    /// can send to, for the transport an RTSP server's publish mount hands
-    /// out, which takes every publisher's packets, and for the H.264
-    /// receiver, whose depacketizer treats a new SSRC as a restart.
+    /// `ssrc=`, that SSRC alone. Without one, in that second after a PLAY a
+    /// packet is taken as a new source (or as the first source) only when
+    /// its sequence number is the `seq=` the PLAY reply's `RTP-Info` names
+    /// for the stream or up to 255 past it; after a reply without `seq=` a
+    /// new source waits for the old one's quiet second. Dropped packets are
+    /// counted in the received counters of the socket stats. Always 0 for
+    /// an RTSP client's session over UDP whose media source is "any", whose
+    /// port any host can send to, for the transport an RTSP server's
+    /// publish mount hands out, which takes every publisher's packets, and
+    /// for the H.264 receiver, whose depacketizer treats a new SSRC as a
+    /// restart.
     pub ssrc_rejected: u64,
 }
 

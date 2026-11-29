@@ -7,9 +7,11 @@
 //! - Each PLAY our client sends arms one SSRC switch in its receivers, so a
 //!   server that draws a new SSRC at every PLAY loses nothing either.
 //! - A UDP session's receiver takes one SSRC at a time while it is pinned
-//!   to its server's address (the default), with the same PLAY switch, so
-//!   its UDP cases hold with the latch on; with `RtspMediaSource::Any` it
-//!   takes every SSRC.
+//!   to its server's address (the default); there a PLAY's switch is taken
+//!   only by a packet whose sequence number is in a small window from the
+//!   `seq=` the PLAY reply's `RTP-Info` names, so another stream from the
+//!   server's address cannot take the session at a resume; with
+//!   `RtspMediaSource::Any` it takes every SSRC.
 
 use std::io::{Read, Write};
 use std::net::{TcpListener, TcpStream, UdpSocket};
@@ -162,7 +164,9 @@ fn take_request(leftover: &mut Vec<u8>) -> Option<String> {
 /// request with `200`; it ends at TEARDOWN or the connection's end. The TS
 /// packet's fifth byte is the SSRC's low byte. A PLAY that arrives while
 /// it plays gets one more packet of the old SSRC before its reply (the old
-/// source's last packet, sent after the client wrote its PLAY).
+/// source's last packet, sent after the client wrote its PLAY). Over UDP a
+/// PLAY's reply names the new source's first sequence number in
+/// `RTP-Info` (RFC 2326 §12.33); over TCP-interleaved it names none.
 fn spawn_ssrc_per_play_peer(udp: bool) -> (u16, JoinHandle<()>) {
     let listener = TcpListener::bind("127.0.0.1:0").unwrap();
     let port = listener.local_addr().unwrap().port();
@@ -254,10 +258,20 @@ fn spawn_ssrc_per_play_peer(udp: bool) -> (u16, JoinHandle<()>) {
                         return;
                     }
                 }
+                // Over UDP a PLAY's reply names the new source's first
+                // sequence number, which a UDP session's switch needs.
+                let rtp_info = if method == "PLAY" && media.is_some() {
+                    format!(
+                        "RTP-Info: url=rtsp://127.0.0.1:{port}/test/trackID=0;seq={}\r\n",
+                        seq.wrapping_add(1)
+                    )
+                } else {
+                    String::new()
+                };
                 if sock
                     .write_all(
                         format!(
-                            "RTSP/1.0 200 OK\r\nCSeq: {}\r\nSession: DEADBEEF\r\n\r\n",
+                            "RTSP/1.0 200 OK\r\nCSeq: {}\r\nSession: DEADBEEF\r\n{rtp_info}\r\n",
                             cseq_of(&req)
                         )
                         .as_bytes(),
@@ -774,4 +788,139 @@ fn our_server_continues_a_readers_rtp_time_and_sequence_after_a_pause() {
     );
     drop(tcp);
     server.stop().ok();
+}
+
+/// The tag (a TS packet's fifth byte) of the other stream's packets; our
+/// server's TS packets never carry it there (an adaptation field is at
+/// most 183 bytes long, and a payload starts with a pointer field or a PES
+/// start code).
+const OTHER_STREAMS_TAG: u8 = 0xEE;
+
+/// A sender that claims the server's own address (127.0.0.1, which the
+/// session's pin takes) and aims another stream, SSRC `0x0BAD_5EED`, at
+/// `rtp_port` every 2 ms until `stop`, its sequence numbers counting on
+/// from `seq`.
+#[cfg(feature = "rtsp-server")]
+fn another_stream_of_the_servers_address(
+    rtp_port: u16,
+    stop: Arc<AtomicBool>,
+    seq: Arc<std::sync::atomic::AtomicU32>,
+) -> JoinHandle<()> {
+    let sock = UdpSocket::bind("127.0.0.1:0").unwrap();
+    std::thread::spawn(move || {
+        let mut ts = [0xFFu8; 188];
+        ts[..4].copy_from_slice(&[0x47, 0x1F, 0xFF, 0x10]);
+        ts[4] = OTHER_STREAMS_TAG;
+        while !stop.load(Ordering::Relaxed) {
+            let s = seq.fetch_add(1, Ordering::Relaxed) as u16;
+            let pkt = build_rtp_packet(s, u32::from(s) * 3000, 0x0BAD_5EED, 33, false, &ts);
+            let _ = sock.send_to(&pkt, ("127.0.0.1", rtp_port));
+            // A live sender's pace.
+            std::thread::sleep(Duration::from_millis(2));
+        }
+    })
+}
+
+/// Our server's UDP session, PLAY, PAUSE, PLAY, with another stream from
+/// the server's own address on the session's port, started before the
+/// first PLAY (`early`, the shape of an earlier session the server still
+/// sends to) or after it. The SETUP reply's `ssrc=`, or else the window
+/// of each PLAY reply's `seq=`, keeps the session for the server's
+/// stream: once that is taken, no packet of the other stream is handed
+/// out, and every packet the server sends is.
+#[cfg(feature = "rtsp-server")]
+fn another_stream_across_pause_and_play(early: bool) {
+    let push_stop = Arc::new(AtomicBool::new(false));
+    let (server, port, pusher) = fed_server(push_stop.clone());
+    let url = format!("rtsp://127.0.0.1:{port}/live?transport=udp");
+    let mut client = RtspClient::connect(&url).unwrap();
+    let sdp = client.describe().unwrap();
+    let session = client.setup_mp2t_auto(&sdp).unwrap();
+    let t = session.into_recv_transport();
+    let rtp_port = t.local_addr().expect("a UDP session has a socket").port();
+    let reader_stop = Arc::new(AtomicBool::new(false));
+    let (rx, reader) = arrivals(t, reader_stop.clone(), Arc::new(AtomicBool::new(true)));
+    let other_stop = Arc::new(AtomicBool::new(false));
+    let other_seq = Arc::new(std::sync::atomic::AtomicU32::new(0));
+    let mut other = None;
+    let wait = scaled(Duration::from_secs(5));
+    if early {
+        other = Some(another_stream_of_the_servers_address(
+            rtp_port,
+            other_stop.clone(),
+            other_seq.clone(),
+        ));
+        // The other stream holds the session before the first PLAY.
+        loop {
+            let (_, tag) = rx.recv_timeout(wait).expect("the other stream before PLAY");
+            if tag == OTHER_STREAMS_TAG {
+                break;
+            }
+        }
+    }
+    // Reads until `n` of the server's packets are in, or the deadline.
+    let deadline = Instant::now() + scaled(Duration::from_secs(10));
+    let (mut real, mut other_after_real) = (0u64, 0u64);
+    let count = |n: u64, real: &mut u64, other_after_real: &mut u64| {
+        while *real < n && Instant::now() < deadline {
+            match rx.recv_timeout(wait) {
+                Ok((_, OTHER_STREAMS_TAG)) => *other_after_real += u64::from(*real > 0),
+                Ok(_) => *real += 1,
+                Err(_) => break,
+            }
+        }
+    };
+    let info = client.play().unwrap();
+    let seq = info.seq.expect("our server names seq= in RTP-Info");
+    other_seq.store(u32::from(seq.wrapping_add(30_000)), Ordering::Relaxed);
+    if !early {
+        other = Some(another_stream_of_the_servers_address(
+            rtp_port,
+            other_stop.clone(),
+            other_seq.clone(),
+        ));
+    }
+    count(40, &mut real, &mut other_after_real);
+    client.pause().unwrap();
+    let info = client.play().unwrap();
+    let seq = info.seq.expect("our server names seq= in RTP-Info");
+    other_seq.store(u32::from(seq.wrapping_add(30_000)), Ordering::Relaxed);
+    count(real + 80, &mut real, &mut other_after_real);
+    push_stop.store(true, Ordering::Relaxed);
+    pusher.join().unwrap();
+    other_stop.store(true, Ordering::Relaxed);
+    other.expect("the other stream ran").join().unwrap();
+    // The rest of what the server sent: in once nothing more comes.
+    let quiet = scaled(Duration::from_millis(500));
+    loop {
+        match rx.recv_timeout(quiet) {
+            Ok((_, OTHER_STREAMS_TAG)) => other_after_real += 1,
+            Ok(_) => real += 1,
+            Err(_) => break,
+        }
+    }
+    let sent = server.stats().total_rtp_packets_sent;
+    reader_stop.store(true, Ordering::Relaxed);
+    reader.join().unwrap();
+    assert_eq!(
+        (other_after_real, real),
+        (0, sent),
+        "(packets of the other stream handed out after the server's first, \
+         the server's packets handed out): every packet the server sent and \
+         none of the other stream's"
+    );
+    drop(client);
+    server.stop().ok();
+}
+
+#[cfg(feature = "rtsp-server")]
+#[test]
+fn a_stale_stream_of_the_servers_address_does_not_take_a_resumed_session() {
+    another_stream_across_pause_and_play(true);
+}
+
+#[cfg(feature = "rtsp-server")]
+#[test]
+fn a_late_stream_of_the_servers_address_does_not_take_a_resumed_session() {
+    another_stream_across_pause_and_play(false);
 }

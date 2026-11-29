@@ -20,7 +20,7 @@ use crate::h264::depacketizer::H264DepayConfig;
 use crate::h264::receiver::H264Receiver;
 use crate::rtcp::stats::RtcpStats;
 use crate::rtsp::transport_negotiation::RtspTransportKind;
-use crate::transport::{RtpRecvTransport, SourcePins, TakenSsrc};
+use crate::transport::{PlaySeq, RtpRecvTransport, SourcePins, TakenSsrc};
 use tst_core::transport::EndReasonHandle;
 
 /// State held between SETUP and PLAY / TEARDOWN.
@@ -69,11 +69,13 @@ pub struct RtspSession {
 
 /// Where a UDP session takes its media from: its server's addresses and,
 /// from them, one SSRC at a time; `ssrc` is the one its SETUP reply named,
-/// then the only one taken.
-#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+/// then the only one taken. `play_seq` is what each PLAY's reply names for
+/// the session's stream (the client publishes it).
+#[derive(Debug, Clone)]
 pub(crate) struct UdpSourcePin {
     pub(crate) pins: SourcePins,
     pub(crate) ssrc: Option<u32>,
+    pub(crate) play_seq: Arc<PlaySeq>,
 }
 
 impl RtspSession {
@@ -157,9 +159,9 @@ impl RtspSession {
                 let (rtp, _rtcp) = self.udp_sockets.expect("UDP session has sockets");
                 let mut transport =
                     RtpRecvTransport::from_udp_socket(rtp).expect("from_udp_socket");
-                transport.set_source_pin(self.source_pin.map(|pin| pin.pins));
-                if let Some(pin) = self.source_pin {
-                    transport.latch_one_ssrc(pin.ssrc);
+                transport.set_source_pin(self.source_pin.as_ref().map(|pin| pin.pins));
+                if let Some(pin) = self.source_pin.take() {
+                    transport.latch_one_ssrc(pin.ssrc, pin.play_seq);
                 }
                 transport
             }
@@ -216,7 +218,7 @@ impl RtspSession {
                 let (rtp, _rtcp) = self.udp_sockets.expect("UDP session has sockets");
                 let mut receiver =
                     H264Receiver::from_udp_socket_with(rtp, config).expect("from_udp_socket_with");
-                receiver.set_source_pin(self.source_pin.map(|pin| pin.pins));
+                receiver.set_source_pin(self.source_pin.as_ref().map(|pin| pin.pins));
                 receiver
             }
             RtspTransportKind::TcpInterleaved => {

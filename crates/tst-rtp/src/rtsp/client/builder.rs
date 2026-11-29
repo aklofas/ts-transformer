@@ -28,9 +28,14 @@ use crate::url::{RtspTransportPref, RtspUrl, RtspVersion};
 /// on the control connection).
 ///
 /// With [`Self::SetupReply`] or [`Self::Ip`] the session's MPEG-TS
-/// receiver also takes one SSRC at a time from that address (each PLAY
-/// lets a new one take over at once; see
-/// [`RtpStats::ssrc_rejected`](crate::RtpStats::ssrc_rejected)), and with
+/// receiver also takes one SSRC at a time from those addresses. After each
+/// PLAY a new one takes over at once only when its packet's sequence
+/// number is in a small window from the `seq=` the PLAY reply's
+/// `RTP-Info` names for the stream (RFC 2326 §12.33), so another stream
+/// from the server's address (an earlier session still aimed at the port
+/// pair) cannot take the session at a resume; a reply without `seq=` lets
+/// none take over before the held one's quiet second (see
+/// [`RtpStats::ssrc_rejected`](crate::RtpStats::ssrc_rejected)). With
 /// [`Self::SetupReply`] a SETUP reply's `ssrc=` (RFC 2326 §12.39) is the
 /// only SSRC it takes; with [`Self::Any`] it takes every SSRC from every
 /// address.

@@ -2,7 +2,7 @@
 
 use std::net::{IpAddr, SocketAddr, UdpSocket};
 use std::sync::atomic::{AtomicU64, Ordering};
-use std::sync::{Arc, Mutex};
+use std::sync::{Arc, Condvar, Mutex};
 use std::time::{Duration, Instant};
 
 use tst_core::cancel::CANCEL_POLL_INTERVAL;
@@ -409,6 +409,71 @@ impl TakenSsrc {
     }
 }
 
+/// What a PLAY reply named for one stream of an RTSP session over UDP: the
+/// `seq=` of its `RTP-Info` entry (RFC 2326 §12.33, "the sequence number of
+/// the first packet of the stream"), by the PLAY count it answered. The
+/// client publishes it when it has read the reply; the session's receiver
+/// reads it to decide which packet may take the switch that PLAY armed.
+#[derive(Debug, Default)]
+pub(crate) struct PlaySeq {
+    reply: Mutex<Option<(u64, Option<u16>)>>,
+    read: Condvar,
+}
+
+/// The reply a PLAY count has had, as [`PlaySeq`] holds it.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+enum PlayReply {
+    NotYet,
+    NoSeq,
+    Seq(u16),
+}
+
+impl PlaySeq {
+    /// The reply to PLAY count `generation` has been read, naming `seq`.
+    pub(crate) fn publish(&self, generation: u64, seq: Option<u16>) {
+        *self.reply.lock().unwrap_or_else(|e| e.into_inner()) = Some((generation, seq));
+        self.read.notify_all();
+    }
+
+    /// What the reply to PLAY count `generation` (or a later one) named,
+    /// waiting at most `wait` for it to be read, in slices short enough
+    /// that `stop` (the receive call's cancel, and its deadline as late as
+    /// a socket read would notice it) is seen at once.
+    fn reply_for(&self, generation: u64, wait: Duration, stop: impl Fn() -> bool) -> PlayReply {
+        let until = Instant::now() + wait;
+        let mut reply = self.reply.lock().unwrap_or_else(|e| e.into_inner());
+        loop {
+            if let Some((g, seq)) = *reply
+                && g >= generation
+            {
+                return seq.map_or(PlayReply::NoSeq, PlayReply::Seq);
+            }
+            let left = until.saturating_duration_since(Instant::now());
+            if left.is_zero() || stop() {
+                return PlayReply::NotYet;
+            }
+            reply = self
+                .read
+                .wait_timeout(reply, left.min(PLAY_REPLY_WAIT_SLICE))
+                .unwrap_or_else(|e| e.into_inner())
+                .0;
+        }
+    }
+}
+
+/// How far past a PLAY reply's `seq=` a packet may be and still take the
+/// switch that PLAY armed: a first packet lost or reordered does not leave
+/// the switch untaken.
+const PLAY_SEQ_WINDOW: u16 = 255;
+
+/// The longest a packet that may take the latch after a PLAY waits for
+/// that PLAY's reply to be read (the server's first packets can come
+/// before it); once per PLAY.
+const PLAY_REPLY_WAIT: Duration = Duration::from_millis(250);
+
+/// How often that wait looks at the receive call's cancel and deadline.
+const PLAY_REPLY_WAIT_SLICE: Duration = Duration::from_millis(20);
+
 /// The one SSRC an MPEG-TS receiver takes, and when it was last seen.
 #[derive(Debug, Default)]
 struct SsrcLatch {
@@ -422,14 +487,25 @@ struct SsrcLatch {
     left_at: Option<Instant>,
     /// The owning RTSP client's PLAY count the latch last saw.
     play_generation: u64,
-    /// When a new PLAY count was noted while an SSRC was held: for the
-    /// first `SSRC_RELATCH_IDLE` of reading time after it, the first valid
-    /// packet of another SSRC takes the latch at once (one switch per
-    /// PLAY). Moved forward past every pause between two receive calls.
+    /// When a new PLAY count was noted while an SSRC was held (on an RTSP
+    /// session over UDP, also while none was): for the first
+    /// `SSRC_RELATCH_IDLE` of reading time after it, the first valid packet
+    /// of another SSRC takes the latch at once (one switch per PLAY; over
+    /// UDP only a packet in the PLAY reply's window, and then also the
+    /// first SSRC taken). Moved forward past every pause between two
+    /// receive calls.
     switch_armed_at: Option<Instant>,
     /// `ssrc` is the one the session's SETUP reply named: no other is ever
     /// taken.
     named: bool,
+    /// On an RTSP session over UDP, what each PLAY's reply named: the
+    /// switch a PLAY arms is then taken only by a packet in that reply's
+    /// window (`seq ..= seq + PLAY_SEQ_WINDOW`), and none when the reply
+    /// named no `seq=`. `None` (TCP-interleaved, where only the server can
+    /// send): the switch is taken by any other SSRC's packet.
+    play_seq: Option<Arc<PlaySeq>>,
+    /// The current PLAY count's reply has been waited for once.
+    reply_waited: bool,
 }
 
 impl SsrcLatch {
@@ -455,35 +531,49 @@ impl SsrcLatch {
     /// The owning RTSP client's PLAY count, seen at `now`. A server may
     /// start a new source at every PLAY, so a new count arms one switch
     /// while an SSRC is held; the held SSRC's packets are still admitted
-    /// (the ones queued before the PLAY come first).
+    /// (the ones queued before the PLAY come first). On a session over UDP
+    /// it is armed while none is held too: there the PLAY reply's window
+    /// also decides which stream is taken first.
     fn note_play_generation(&mut self, generation: u64, now: Instant) {
         if generation != self.play_generation {
             self.play_generation = generation;
-            if self.ssrc.is_some() {
+            self.reply_waited = false;
+            if self.ssrc.is_some() || self.play_seq.is_some() {
                 self.switch_armed_at = Some(now);
             }
         }
     }
 
-    /// [`Self::admit`] after noting the owning client's PLAY count, if
-    /// there is one.
+    /// [`Self::admit_packet`] after noting the owning client's PLAY count,
+    /// if there is one.
     fn admit_after(
         &mut self,
         play_generation: Option<&AtomicU64>,
         ssrc: u32,
+        seq: u16,
         now: Instant,
+        stop: impl Fn() -> bool,
     ) -> bool {
         if let Some(generation) = play_generation {
             self.note_play_generation(generation.load(Ordering::Acquire), now);
         }
-        self.admit(ssrc, now)
+        self.admit_packet(ssrc, seq, now, stop)
     }
 
-    /// Whether a valid packet of `ssrc` arriving at `now` is taken. Only a
-    /// taken packet refreshes the latch. Another SSRC is taken when the
-    /// switch a PLAY armed is still armed (which uses it up), or when the
-    /// held one has been quiet for `SSRC_RELATCH_IDLE`.
+    /// [`Self::admit_packet`] on a latch without a PLAY reply to wait for.
+    #[cfg(test)]
     fn admit(&mut self, ssrc: u32, now: Instant) -> bool {
+        self.admit_packet(ssrc, 0, now, || true)
+    }
+
+    /// Whether a valid packet of `ssrc`, sequence number `seq`, arriving at
+    /// `now` is taken. Only a taken packet refreshes the latch. Another
+    /// SSRC is taken when the switch a PLAY armed is still armed (which
+    /// uses it up; on a session over UDP only a packet in that PLAY reply's
+    /// window takes it, and a reply without `seq=` disarms it), or when the
+    /// held one has been quiet for `SSRC_RELATCH_IDLE` (or none is held)
+    /// and no switch is armed. `stop` ends a wait for the PLAY's reply.
+    fn admit_packet(&mut self, ssrc: u32, seq: u16, now: Instant, stop: impl Fn() -> bool) -> bool {
         if self.ssrc == Some(ssrc) {
             self.last_seen = Some(now);
             return true;
@@ -491,17 +581,37 @@ impl SsrcLatch {
         if self.named {
             return false;
         }
-        let switch = self
+        let armed = self
             .switch_armed_at
-            .take()
             .is_some_and(|armed| now.saturating_duration_since(armed) < SSRC_RELATCH_IDLE);
-        if !switch
-            && self
-                .last_seen
-                .is_some_and(|seen| now.saturating_duration_since(seen) < SSRC_RELATCH_IDLE)
-        {
+        let quiet = self
+            .last_seen
+            .is_none_or(|seen| now.saturating_duration_since(seen) >= SSRC_RELATCH_IDLE);
+        let take = if !armed {
+            quiet
+        } else if let Some(play_seq) = &self.play_seq {
+            let wait = if self.reply_waited {
+                Duration::ZERO
+            } else {
+                PLAY_REPLY_WAIT
+            };
+            self.reply_waited = true;
+            match play_seq.reply_for(self.play_generation, wait, stop) {
+                // Still armed: a later packet is judged once the reply is in.
+                PlayReply::NotYet => return false,
+                PlayReply::NoSeq => {
+                    self.switch_armed_at = None;
+                    quiet
+                }
+                PlayReply::Seq(first) => seq.wrapping_sub(first) <= PLAY_SEQ_WINDOW,
+            }
+        } else {
+            true
+        };
+        if !take {
             return false;
         }
+        self.switch_armed_at = None;
         self.ssrc = Some(ssrc);
         self.taken.publish(ssrc);
         self.last_seen = Some(now);
@@ -546,7 +656,12 @@ tst_core::binding_record! {
         /// queued are handed out first. A session over UDP takes one SSRC
         /// only while it is pinned to its server's address (the default
         /// media source), and then, when its SETUP reply named an `ssrc=`,
-        /// that SSRC alone.
+        /// that SSRC alone. Without one, in that second after a PLAY a
+        /// packet is taken as a new source (or as the first source) only
+        /// when its sequence number is the `seq=` the PLAY reply's
+        /// `RTP-Info` names for the stream or up to 255 past it; after a
+        /// reply without `seq=` a new source waits for the old one's quiet
+        /// second.
         /// Dropped packets are counted in the received counters of the
         /// socket stats. Always 0 for an RTSP client's session over UDP
         /// whose media source is "any", whose port any host can send to, for
@@ -858,15 +973,18 @@ impl RtpRecvTransport {
     }
 
     /// Take one SSRC at a time, as [`Self::listen`] does, with the PLAY
-    /// switch of [`Self::set_play_generation`]; with `named` (the SSRC the
-    /// session's SETUP reply named) that SSRC is the only one ever taken.
+    /// switch of [`Self::set_play_generation`], taken only in the window
+    /// of the `seq=` each PLAY's reply names (published in `play_seq`);
+    /// with `named` (the SSRC the session's SETUP reply named) that SSRC is
+    /// the only one ever taken.
     /// Used by
     /// [`crate::rtsp::client::session::RtspSession::into_recv_transport`]
     /// for a UDP session pinned to its server's address.
-    pub(crate) fn latch_one_ssrc(&mut self, named: Option<u32>) {
+    pub(crate) fn latch_one_ssrc(&mut self, named: Option<u32>, play_seq: Arc<PlaySeq>) {
         let latch = SsrcLatch {
             ssrc: named,
             named: named.is_some(),
+            play_seq: Some(play_seq),
             ..SsrcLatch::default()
         };
         if let Some(ssrc) = named {
@@ -1118,12 +1236,18 @@ impl RtpRecvTransport {
                 continue;
             }
             // One SSRC at a time: only a packet that passed every check above
-            // may take or refresh the latch.
+            // may take or refresh the latch. A wait for a PLAY's reply ends
+            // at a cancel, and no later after the deadline than a socket read
+            // notices it.
+            let cancel = &self.cancel;
+            let late = deadline.and_then(|d| d.checked_add(CANCEL_POLL_INTERVAL));
             if let Some(latch) = self.ssrc_latch.as_mut()
                 && !latch.admit_after(
                     self.play_generation.as_deref(),
                     parsed.header.ssrc,
+                    parsed.header.seq,
                     Instant::now(),
+                    || cancel.is_cancelled() || late.is_some_and(|late| Instant::now() >= late),
                 )
             {
                 self.counters.ssrc_rejected.fetch_add(1, Ordering::Relaxed);
