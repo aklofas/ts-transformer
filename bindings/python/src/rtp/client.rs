@@ -274,8 +274,8 @@ impl PyDigestAuth {
 /// `RtspClientConfig(media_source=...)`. Mirrors `tst_rtp::RtspMediaSource`.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum MediaSourceArg {
-    /// `"setup-reply"`: the SETUP reply's `source=`, else the RTSP server's
-    /// own address.
+    /// `"setup-reply"`: the RTSP server's own address and the address the
+    /// SETUP reply's `source=` names.
     SetupReply,
     /// `"any"`: every sender.
     Any,
@@ -294,7 +294,9 @@ impl MediaSourceArg {
 }
 
 /// `"setup-reply"`, `"any"`, or an IP address as text or as an `ipaddress`
-/// object. Other text is `ValueError`, another type `TypeError`.
+/// object. Other text is `ValueError`, another type `TypeError`, and so is
+/// an address no datagram can come from (`ValueError`: the rule
+/// `RtspClientBuilder::connect` refuses it by).
 impl<'a, 'py> FromPyObject<'a, 'py> for MediaSourceArg {
     type Error = PyErr;
 
@@ -304,20 +306,34 @@ impl<'a, 'py> FromPyObject<'a, 'py> for MediaSourceArg {
             return match text.as_str() {
                 "setup-reply" => Ok(MediaSourceArg::SetupReply),
                 "any" => Ok(MediaSourceArg::Any),
-                _ => text.parse().map(MediaSourceArg::Ip).map_err(|_| {
-                    PyValueError::new_err(format!(
+                _ => match text.parse() {
+                    Ok(ip) => usable_ip(ip),
+                    Err(_) => Err(PyValueError::new_err(format!(
                         "RtspClientConfig: media_source must be \"setup-reply\", \"any\" or an \
                          IP address, got {text:?}"
-                    ))
-                }),
+                    ))),
+                },
             };
         }
         if obj.hasattr(intern!(obj.py(), "packed"))? {
-            return obj.extract::<IpAddr>().map(MediaSourceArg::Ip);
+            return usable_ip(obj.extract::<IpAddr>()?);
         }
         Err(PyTypeError::new_err(format!(
             "RtspClientConfig: media_source must be a str or an ipaddress address, got {}",
             obj.get_type().name()?
+        )))
+    }
+}
+
+/// `ip` as a media source, or `ValueError` for an address no datagram can
+/// come from (unspecified, multicast or broadcast).
+fn usable_ip(ip: IpAddr) -> PyResult<MediaSourceArg> {
+    if RtspMediaSource::Ip(ip).is_usable() {
+        Ok(MediaSourceArg::Ip(ip))
+    } else {
+        Err(PyValueError::new_err(format!(
+            "RtspClientConfig: media_source {ip} is an address no datagram can come from \
+             (unspecified, multicast or broadcast)"
         )))
     }
 }
@@ -349,8 +365,9 @@ fn holds_an_even_pair(lo: i64, hi: i64) -> bool {
 /// `ValueError`.
 ///
 /// `media_source` chooses the senders a session over UDP takes its media
-/// from (`"setup-reply"`, the default: the SETUP reply's `source=`, else the
-/// server's own address; `"any"`; or one IP address); `udp_port_range`
+/// from (`"setup-reply"`, the default: the server's own address and the
+/// address the SETUP reply's `source=` names; `"any"`; or one IP address a
+/// datagram can come from); `udp_port_range`
 /// `(lo, hi)` is where such a session binds its media ports (an even RTP
 /// port and the next one; `None`, the default, lets the operating system
 /// pick). A range that holds no such pair raises `ValueError`.

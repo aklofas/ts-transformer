@@ -65,6 +65,19 @@ def test_a_bad_media_source_is_value_error(value):
         RtspClientConfig(url=_URL, media_source=value)
 
 
+# An address no datagram can come from (unspecified, multicast, broadcast, also
+# written IPv4-mapped) is refused at construction, by the rule the client's
+# connect refuses it by; as text and as an ipaddress object.
+@pytest.mark.parametrize(
+    "value",
+    ["0.0.0.0", "::", "239.1.1.1", "ff15::1", "255.255.255.255", "::ffff:255.255.255.255", "::ffff:0.0.0.0"],
+)
+def test_an_address_no_datagram_can_come_from_is_value_error(value):
+    for arg in (value, ipaddress.ip_address(value)):
+        with pytest.raises(ValueError, match="no datagram can come from"):
+            RtspClientConfig(url=_URL, media_source=arg)
+
+
 @pytest.mark.parametrize("value", [5, None, b"127.0.0.1", ("127.0.0.1", 554)])
 def test_a_media_source_of_another_type_is_type_error(value):
     with pytest.raises(TypeError, match="media_source must be"):

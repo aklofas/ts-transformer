@@ -297,13 +297,14 @@ class RtspClientConfig:
     an interval with `keepalive=False`, raise `ValueError`.
 
     `media_source` chooses the senders a session over UDP takes its media
-    from: `"setup-reply"` (the default) takes the address the SETUP reply
-    names in `source=` (a host name there is resolved once, at SETUP; one
-    that does not resolve fails the open with `RtspError(PROTOCOL)`, one
-    still resolving at the request deadline with `RtspError(TIMEOUT)`),
-    else the RTSP server's own address; `"any"` takes every sender's, for a
-    server whose media leaves an address it does not name; an IP address
-    (text or an `ipaddress` object) takes only that one. A sender's address
+    from: `"setup-reply"` (the default) takes the RTSP server's own address
+    and the address the SETUP reply names in `source=` (a host name there
+    is resolved once, at SETUP; one that does not resolve fails the open
+    with `RtspError(PROTOCOL)`, one still resolving at the request deadline
+    with `RtspError(TIMEOUT)`); `"any"` takes every sender's, for a server
+    whose media comes from neither; an IP address (text or an `ipaddress`
+    object) takes only that one, and one no datagram can come from (an
+    unspecified, multicast or broadcast address) raises `ValueError`. A sender's address
     is compared, never its port, and UDP does not authenticate it. Media from
     another address is dropped and counted in `RtpStats.source_rejected`. A
     session over TCP-interleaved is not affected. The getter returns
