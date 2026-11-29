@@ -1176,8 +1176,8 @@ impl RecvTransport for RtpRecvTransport {
     /// session reads its own socket and is not ended by any of this; its
     /// `end_reason` reads the client's reason while it still receives. A
     /// fatal error on that socket is [`TransportError::Broken`] and records
-    /// `TransportFailed` in the client's slot (first writer wins), so the
-    /// client's own `end_reason` names it too.
+    /// `TransportFailed` in the client's slot (first writer wins), so every
+    /// receiver taken from that client names it in its `end_reason` too.
     fn recv_bytes(&mut self, buf: &mut [u8]) -> Result<usize, TransportError> {
         // checked_add mirrors `recv_timeout`'s saturation: a configured
         // timeout too large to represent as an `Instant` (e.g.
