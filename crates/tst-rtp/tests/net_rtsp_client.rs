@@ -66,3 +66,5 @@ mod setup_reply;
 mod udp_session;
 #[path = "rtsp_client/loopback_fixture.rs"]
 mod loopback_fixture;
+#[path = "rtsp_client/two_media_interleaved.rs"]
+mod two_media_interleaved;

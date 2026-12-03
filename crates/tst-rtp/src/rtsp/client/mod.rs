@@ -118,6 +118,8 @@ pub struct RtspClient {
     /// Each live UDP session's SETUP URI and where [`Self::play`] publishes
     /// what a PLAY reply names for its stream.
     pub(crate) play_seqs: Vec<(String, std::sync::Weak<crate::transport::PlaySeq>)>,
+    /// The route each media of the session is set up on, by its SETUP URI.
+    pub(crate) pull_routes: setup::PullRoutes,
     /// Frames the peer sent on the RTP channel of a track this side sends
     /// on, counted by the client's thread.
     pub(crate) frames_dropped_inbound: Arc<AtomicU64>,
@@ -770,6 +772,7 @@ impl RtspClient {
             media_source: params.media_source,
             udp_port_range: params.udp_port_range,
             play_seqs: Vec::new(),
+            pull_routes: setup::PullRoutes::default(),
             frames_dropped_inbound,
             play_generation,
             push: None,

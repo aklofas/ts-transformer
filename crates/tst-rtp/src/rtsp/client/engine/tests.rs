@@ -3055,6 +3055,8 @@ fn input_after_the_stream_ended_is_ignored() {
     assert!(e.inbuf.is_empty());
 }
 
+/// An accepted TEARDOWN ends the session's routes, not the input: a frame
+/// behind the reply is framed and counted on an unknown channel.
 #[test]
 fn an_accepted_teardown_does_not_stop_the_input() {
     let t0 = Instant::now();
@@ -3070,11 +3072,12 @@ fn an_accepted_teardown_does_not_stop_the_input() {
             [
                 Event::Ended(EndReason::CleanTeardown),
                 Event::Reply { txn, result: Ok(_) },
-                Event::Media { .. }
             ] if *txn == a
         ),
         "{ev:?}"
     );
+    assert_eq!(e.counters().malformed_frames, 1);
+    assert!(e.inbuf.is_empty());
 }
 
 #[test]
@@ -4973,4 +4976,118 @@ fn a_reply_with_folded_headers_is_taken_and_the_stream_goes_on() {
     }
     assert_eq!(e.counters().malformed_frames, 0);
     assert!(e.inbuf.is_empty());
+}
+
+// --- one route per media of a pull, and a TEARDOWN ends them ---
+
+const PAIR_0_1: &str = "RTP/AVP/TCP;unicast;interleaved=0-1";
+const PAIR_2_3: &str = "RTP/AVP/TCP;unicast;interleaved=2-3";
+
+/// An engine whose pull session `S1` has two media, on channels 0-1 and
+/// 2-3.
+fn two_media() -> ClientEngine {
+    let t0 = Instant::now();
+    let mut e = ClientEngine::new(cfg(None));
+    assert_eq!(
+        setup_route(&mut e, pull(0), PAIR_0_1, t0).unwrap().setup,
+        accepted(0, 0, 1)
+    );
+    assert_eq!(
+        setup_route(&mut e, pull(1), PAIR_2_3, t0).unwrap().setup,
+        accepted(1, 2, 3)
+    );
+    e
+}
+
+/// A TEARDOWN of the session, submitted and taken off the transmit queue,
+/// answered `status`: the events of the reply.
+fn submitted_teardown_answered(e: &mut ClientEngine, status: &str) -> Vec<Event> {
+    let t0 = Instant::now();
+    e.submit(spec(RtspMethod::Teardown, URI), None, t0).unwrap();
+    let c = cseq(&one(e));
+    e.handle_input(
+        format!("RTSP/1.0 {status}\r\nCSeq: {c}\r\n\r\n").as_bytes(),
+        t0,
+    );
+    events(e)
+}
+
+/// Once the server has accepted a TEARDOWN the session's media are over: a
+/// frame on a channel of theirs is on an unknown channel.
+#[test]
+fn an_accepted_teardown_clears_the_pull_routes() {
+    let mut e = two_media();
+    let ev = submitted_teardown_answered(&mut e, "200 OK");
+    assert!(
+        matches!(
+            ev.as_slice(),
+            [Event::Ended(EndReason::CleanTeardown), Event::Reply { .. }]
+        ),
+        "{ev:?}"
+    );
+    for channel in 0..4 {
+        assert!(rtp_on(&mut e, channel).is_empty(), "channel {channel}");
+    }
+    assert_eq!(e.counters().malformed_frames, 4);
+}
+
+/// Frames the server sent before it read the TEARDOWN are still the
+/// session's media.
+#[test]
+fn frames_in_flight_behind_a_submitted_teardown_are_still_delivered() {
+    let mut e = two_media();
+    e.submit(spec(RtspMethod::Teardown, URI), None, Instant::now())
+        .unwrap();
+    let _ = one(&mut e);
+    assert!(one_media_on(&rtp_on(&mut e, 0), 0));
+    assert!(one_media_on(&rtp_on(&mut e, 2), 1));
+}
+
+/// A TEARDOWN the server refused ended nothing: the media keep their
+/// routes.
+#[test]
+fn a_refused_teardown_keeps_the_routes() {
+    let mut e = two_media();
+    let ev = submitted_teardown_answered(&mut e, "500 Internal Server Error");
+    assert!(matches!(ev.as_slice(), [Event::Reply { .. }]), "{ev:?}");
+    assert!(one_media_on(&rtp_on(&mut e, 0), 0));
+    assert!(one_media_on(&rtp_on(&mut e, 2), 1));
+}
+
+/// After a TEARDOWN the server refused, the next session's first media
+/// is not refused for a channel the old session's media had: a server may
+/// name pairs from a counter of its own.
+#[test]
+fn a_new_sessions_first_media_may_take_the_old_sessions_channels() {
+    let t0 = Instant::now();
+    let mut e = two_media();
+    submitted_teardown_answered(&mut e, "500 Internal Server Error");
+    let o = setup_route(&mut e, pull(0), PAIR_2_3, t0).unwrap();
+    assert_eq!(o.setup, accepted(0, 2, 3));
+    assert!(one_media_on(&rtp_on(&mut e, 2), 0));
+    assert!(rtp_on(&mut e, 0).is_empty(), "the old pair is gone");
+}
+
+/// A further media's SETUP answered with another session than the one the
+/// first media play in is refused: the first keeps its route and its
+/// session, and the session the reply made is torn down.
+#[test]
+fn a_further_media_reply_naming_another_session_is_refused() {
+    let t0 = Instant::now();
+    let mut e = ClientEngine::new(cfg(None));
+    setup_route(&mut e, pull(0), PAIR_0_1, t0).unwrap();
+    let (a, c) = submit_setup(&mut e, pull(1), t0);
+    e.handle_input(
+        format!("RTSP/1.0 200 OK\r\nCSeq: {c}\r\nSession: S2\r\nTransport: {PAIR_2_3}\r\n\r\n")
+            .as_bytes(),
+        t0,
+    );
+    let r = outcome(&mut e, a);
+    assert!(matches!(r, Err(RtspError::BadResponse { .. })), "{r:?}");
+    let teardown = sent(&one(&mut e));
+    assert_eq!(teardown.method, RtspMethod::Teardown);
+    assert_eq!(teardown.headers["session"], "S2");
+    assert_eq!(e.session_id.as_deref(), Some("S1"));
+    assert!(one_media_on(&rtp_on(&mut e, 0), 0));
+    assert!(rtp_on(&mut e, 2).is_empty());
 }

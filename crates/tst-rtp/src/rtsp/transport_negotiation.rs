@@ -509,7 +509,9 @@ pub(crate) fn bind_rtp_rtcp_pair(
 }
 
 /// Build the outgoing `Transport:` header value per the URL's
-/// `transport_preference`.
+/// `transport_preference`: a UDP request names `rtp_port` and the next one,
+/// a TCP-interleaved request the channel pair of the media's `route`,
+/// `2·route` and `2·route + 1`.
 ///
 /// `PreferUdp` and `ForceUdp` both emit a UDP request; the difference is
 /// the fallback policy in [`super::setup`].
@@ -522,6 +524,7 @@ pub(crate) fn bind_rtp_rtcp_pair(
 pub(crate) fn build_transport_request(
     pref: RtspTransportPref,
     rtp_port: u16,
+    route: u8,
 ) -> Result<String, RtspError> {
     match pref {
         RtspTransportPref::PreferUdp | RtspTransportPref::ForceUdp => {
@@ -532,7 +535,10 @@ pub(crate) fn build_transport_request(
                 "RTP/AVP;unicast;client_port={rtp_port}-{rtcp_port}"
             ))
         }
-        RtspTransportPref::ForceTcp => Ok("RTP/AVP/TCP;unicast;interleaved=0-1".to_string()),
+        RtspTransportPref::ForceTcp => {
+            let rtp = u16::from(route) * 2;
+            Ok(format!("RTP/AVP/TCP;unicast;interleaved={rtp}-{}", rtp + 1))
+        }
     }
 }
 
@@ -575,14 +581,21 @@ mod tests {
 
     #[test]
     fn build_udp_request_includes_port_pair() {
-        let h = build_transport_request(RtspTransportPref::PreferUdp, 8000).unwrap();
+        let h = build_transport_request(RtspTransportPref::PreferUdp, 8000, 2).unwrap();
         assert!(h.contains("client_port=8000-8001"));
     }
 
+    /// Each media its own pair, `2n` and `2n + 1` (RFC 2326 §10.12).
     #[test]
-    fn build_tcp_request_uses_interleaved_0_1() {
-        let h = build_transport_request(RtspTransportPref::ForceTcp, 0).unwrap();
-        assert!(h.contains("interleaved=0-1"));
+    fn build_tcp_request_names_the_routes_channel_pair() {
+        for (route, pair) in [
+            (0, "interleaved=0-1"),
+            (1, "interleaved=2-3"),
+            (3, "interleaved=6-7"),
+        ] {
+            let h = build_transport_request(RtspTransportPref::ForceTcp, 0, route).unwrap();
+            assert!(h.ends_with(pair), "{route}: {h}");
+        }
     }
 
     // --- Adversarial Transport endpoint parsing / port-overflow tests ---
@@ -591,7 +604,7 @@ mod tests {
     fn build_udp_request_rejects_max_port_companion_overflow() {
         // rtp_port == 65535 → companion 65536 overflows u16. Must Err,
         // not wrap to 0 or panic.
-        let r = build_transport_request(RtspTransportPref::ForceUdp, 65535);
+        let r = build_transport_request(RtspTransportPref::ForceUdp, 65535, 0);
         assert!(r.is_err(), "65535 companion overflow must be an error");
     }
 

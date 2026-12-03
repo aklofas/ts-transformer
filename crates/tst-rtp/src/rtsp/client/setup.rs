@@ -17,7 +17,7 @@ use crate::h264::depacketizer::H264DepayConfig;
 use crate::rtcp::stats::RtcpStats;
 use crate::rtsp::client::builder::RtspMediaSource;
 use crate::rtsp::client::driver::{Command, DATA_QUEUE_BOUND, RouteSpec, RtcpSink};
-use crate::rtsp::client::engine::{RequestSpec, RouteId, RouteKind, SetupRoute};
+use crate::rtsp::client::engine::{MAX_ROUTES, RequestSpec, RouteId, RouteKind, SetupRoute};
 use crate::rtsp::client::session::{RtspSession, UdpSourcePin};
 use crate::rtsp::client::{CLOSE_TEARDOWN_BOUND, RtspClient};
 use crate::rtsp::message::RtspMethod;
@@ -106,8 +106,17 @@ impl RtspClient {
     /// only when the preference is `PreferUdp`. Any other 4xx/5xx
     /// surfaces immediately as [`RtspError::Protocol`].
     ///
+    /// Over TCP-interleaved each media of the session gets its own channel
+    /// pair, in SETUP order: the first asks for `interleaved=0-1`, the
+    /// second `2-3`, up to four media; a fifth is refused before its SETUP
+    /// is sent. A SETUP of a media already set up asks for its pair again,
+    /// and the server's new reply replaces it. A TEARDOWN ends them all: the
+    /// next session's media start again at `0-1`.
+    ///
     /// # Errors
     ///
+    /// - [`RtspError::UnsupportedTransport`] for a fifth media over
+    ///   TCP-interleaved.
     /// - [`RtspError::Io`] on socket-level failure.
     /// - [`RtspError::Protocol`] on non-200 server response (after
     ///   exhausting auto-fallback).
@@ -166,14 +175,25 @@ impl RtspClient {
             None
         };
         let local_port = local_udp.as_ref().map(|(_, _, p)| *p).unwrap_or(0);
-        let transport_hdr = build_transport_request(pref, local_port)?;
+        // Each media its own route, numbered in SETUP order (RFC 2326
+        // §10.12: a channel pair per stream); a client that holds no
+        // session numbers anew.
+        if self.session_id.is_none() {
+            self.pull_routes.clear();
+        }
+        let route = self.pull_routes.route_of(uri);
+        if local_udp.is_none() && route >= MAX_ROUTES {
+            return Err(RtspError::UnsupportedTransport);
+        }
+        // Past the fourth, only a UDP SETUP gets here: its reply installs
+        // no route.
+        let route = RouteId(u8::try_from(route).unwrap_or(u8::MAX));
+        let transport_hdr = build_transport_request(pref, local_port, route.0)?;
         let held = self.session_id.clone();
-        // The receiving side's one route. Its sinks go with the request,
-        // whichever transport it asks for: the client's thread installs
-        // them when it accepts an interleaved reply, so `$` frames a server
-        // sends right behind that reply are not missed, and forgets them
-        // otherwise.
-        let route = RouteId(0);
+        // The media's route. Its sinks go with the request, whichever
+        // transport it asks for: the client's thread installs them when it
+        // accepts an interleaved reply, so `$` frames a server sends right
+        // behind that reply are not missed, and forgets them otherwise.
         let (data_tx, data_rx) = mpsc::sync_channel(DATA_QUEUE_BOUND);
         let rtcp_stats = Arc::new(Mutex::new(RtcpStats::default()));
         let ssrc = crate::transport::random_u32();
@@ -220,8 +240,8 @@ impl RtspClient {
 
         // The transport the server's rewritten `Transport:` negotiated: the
         // client's thread read it, and installed the channel pair of an
-        // interleaved one (the request asks for `interleaved=0-1`; the
-        // server may name another pair).
+        // interleaved one (the request asks for the media's pair; the
+        // server may name another).
         let session = match outcome.setup {
             None => {
                 let (rtp, rtcp, _port) = local_udp.ok_or(RtspError::BadResponse {
@@ -456,6 +476,35 @@ where
             Ok(Err(_)) | Err(RecvTimeoutError::Disconnected) => return Err(unresolved),
             Err(RecvTimeoutError::Timeout) => {}
         }
+    }
+}
+
+/// The media of a pull, in SETUP order: the media whose SETUP URI is the
+/// n-th distinct one of the session is set up on route n. Its `Debug` says
+/// how many: the URIs carry the server's query.
+#[derive(Default)]
+pub(crate) struct PullRoutes(Vec<String>);
+
+impl std::fmt::Debug for PullRoutes {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        f.debug_tuple("PullRoutes").field(&self.0.len()).finish()
+    }
+}
+
+impl PullRoutes {
+    /// The route of the media set up at `uri`, numbered now when new.
+    fn route_of(&mut self, uri: &str) -> usize {
+        match self.0.iter().position(|u| u == uri) {
+            Some(n) => n,
+            None => {
+                self.0.push(uri.to_owned());
+                self.0.len() - 1
+            }
+        }
+    }
+
+    fn clear(&mut self) {
+        self.0.clear();
     }
 }
 

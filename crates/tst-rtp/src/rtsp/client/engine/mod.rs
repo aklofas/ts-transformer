@@ -984,6 +984,7 @@ impl ClientEngine {
                 }
             },
             RtspMethod::Teardown if teardown_accepted(resp.status) => {
+                self.clear_pull_routes();
                 self.events
                     .push_back(Event::Ended(EndReason::CleanTeardown));
             }
@@ -1004,9 +1005,12 @@ impl ClientEngine {
     /// Take a `2xx` SETUP reply, or refuse it. The pull side takes exactly
     /// `200` (its facade refuses any other); a publish session takes any
     /// `2xx` that names no other session than its first SETUP's and whose
-    /// interleaved route installs. Only a reply taken installs a route or
-    /// teaches the session (its id, its timeout); one not taken changes
-    /// nothing.
+    /// interleaved route installs; a pull reply for a further media takes
+    /// none that names another session than the one its media play in.
+    /// Only a reply taken installs a route or teaches the session (its id,
+    /// its timeout); one not taken changes nothing, but that a pull reply
+    /// while no session is held has forgotten the routes of the session
+    /// that was.
     fn take_setup_reply(
         &mut self,
         spec: &RequestSpec,
@@ -1017,8 +1021,15 @@ impl ClientEngine {
             return Ok(None);
         }
         // A publish session is one session: a broken server that names
-        // another is not followed.
-        if record
+        // another is not followed. Nor is one that answers a further media
+        // of a pull with another session: taking it would leave the media
+        // already set up in a session this side no longer keeps alive.
+        let further_media = spec.setup.is_some_and(|r| {
+            self.routes.iter().enumerate().any(|(i, other)| {
+                i != usize::from(r.id.0) && other.is_some_and(|o| o.kind == RouteKind::Pull)
+            })
+        });
+        if (record || further_media)
             && let (Some(known), Some(named)) = (&self.session_id, resp.session_id())
             && known != named
         {
@@ -1030,6 +1041,12 @@ impl ClientEngine {
         let route = spec
             .setup
             .filter(|r| r.kind == RouteKind::Push || resp.session_id().is_some());
+        // The first media of a new session: the routes of the session that
+        // was (a TEARDOWN refused or never answered) must not keep its
+        // channels from this one.
+        if !record && route.is_some() && self.session_id.is_none() {
+            self.clear_pull_routes();
+        }
         // Here, not by a later call: frames can follow the reply in the
         // same read, and they are routed next.
         let accepted = match route {
@@ -1182,6 +1199,17 @@ impl ClientEngine {
             });
         }
         Ok(())
+    }
+
+    /// Forget every route this side receives on: the session they were set
+    /// up in is over, and a frame on one of their channels is now on an
+    /// unknown channel.
+    fn clear_pull_routes(&mut self) {
+        for slot in &mut self.routes {
+            if slot.is_some_and(|r| r.kind == RouteKind::Pull) {
+                *slot = None;
+            }
+        }
     }
 
     /// Queue `txn`'s second attempt, answering the `401`'s challenge
