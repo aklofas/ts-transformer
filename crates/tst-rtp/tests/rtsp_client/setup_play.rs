@@ -424,6 +424,19 @@ fn no_text_of_a_session_shows_a_value_of_the_servers_query() {
     drop(session);
     drop(client);
 
+    // A session over UDP: the client keeps its SETUP URI for what each
+    // PLAY's reply names for the stream.
+    let udp = format!("rtsp://127.0.0.1:{port}/live?{query}&transport=udp");
+    let mut client = tst_rtp::RtspClient::connect(&udp).unwrap();
+    let sdp = client.describe().unwrap();
+    let session = client.setup_mp2t_auto(&sdp).unwrap();
+    assert_eq!(session.transport_kind(), tst_rtp::RtspTransportKind::Udp);
+    client.play().unwrap();
+    texts.push(format!("{client:?}"));
+    client.teardown().unwrap();
+    drop(session);
+    drop(client);
+
     // Errors: a mount that does not exist, a request out of order, a URL
     // the parse refuses for one of the client's own keys.
     let missing = format!("rtsp://127.0.0.1:{port}/none?{query}&transport=tcp");

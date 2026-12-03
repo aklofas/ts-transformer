@@ -117,7 +117,7 @@ pub struct RtspClient {
     pub(crate) udp_port_range: Option<(u16, u16)>,
     /// Each live UDP session's SETUP URI and where [`Self::play`] publishes
     /// what a PLAY reply names for its stream.
-    pub(crate) play_seqs: Vec<(String, std::sync::Weak<crate::transport::PlaySeq>)>,
+    pub(crate) play_seqs: PlaySeqs,
     /// The route each media of the session is set up on, by its SETUP URI.
     pub(crate) pull_routes: setup::PullRoutes,
     /// The multicast groups the session's media joined.
@@ -138,6 +138,30 @@ pub struct RtspClient {
     /// The tracks of an accepted ANNOUNCE, until RECORD hands them to the
     /// [`push::RtspPush`].
     pub(crate) push: Option<push::Announced>,
+}
+
+/// [`RtspClient::play_seqs`]. Its `Debug` says how many: the URIs carry the
+/// server's query.
+#[derive(Default)]
+pub(crate) struct PlaySeqs(Vec<(String, std::sync::Weak<crate::transport::PlaySeq>)>);
+
+impl std::fmt::Debug for PlaySeqs {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        f.debug_tuple("PlaySeqs").field(&self.0.len()).finish()
+    }
+}
+
+impl std::ops::Deref for PlaySeqs {
+    type Target = Vec<(String, std::sync::Weak<crate::transport::PlaySeq>)>;
+    fn deref(&self) -> &Self::Target {
+        &self.0
+    }
+}
+
+impl std::ops::DerefMut for PlaySeqs {
+    fn deref_mut(&mut self) -> &mut Self::Target {
+        &mut self.0
+    }
 }
 
 /// `WWW-Authenticate` challenge cache + `qop=auth` nonce-count pair.
@@ -773,7 +797,7 @@ impl RtspClient {
             peer_ip: peer.ip().to_canonical(),
             media_source: params.media_source,
             udp_port_range: params.udp_port_range,
-            play_seqs: Vec::new(),
+            play_seqs: PlaySeqs::default(),
             pull_routes: setup::PullRoutes::default(),
             multicast_groups: setup::GroupMemberships::default(),
             frames_dropped_inbound,
