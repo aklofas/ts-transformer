@@ -30,7 +30,6 @@ import java.util.Map;
 import java.util.OptionalInt;
 import java.util.concurrent.CopyOnWriteArrayList;
 import java.util.concurrent.CountDownLatch;
-import java.util.concurrent.TimeUnit;
 import java.util.concurrent.atomic.AtomicBoolean;
 import java.util.function.Function;
 import java.util.stream.Collectors;
@@ -38,7 +37,6 @@ import org.junit.jupiter.api.Test;
 import org.junit.jupiter.api.Timeout;
 import org.junit.jupiter.params.ParameterizedTest;
 import org.junit.jupiter.params.provider.ValueSource;
-import org.tstrans.RtspException;
 import org.tstrans.mpegts.Muxer;
 import org.tstrans.shells.CancelHandle;
 import org.tstrans.shells.DemuxReceiver;
@@ -49,7 +47,7 @@ import org.tstrans.shells.DemuxReceiver;
  * server on 127.0.0.1 sets up a UDP session and then sends its media from 127.0.0.2, which the
  * default setting turns away and {@link MediaSource#any()} takes; the SETUP's
  * {@code client_port=} lies in the range; a {@code source=} host name in the SETUP reply that
- * does not resolve fails the connect.
+ * does not resolve is ignored.
  *
  * <p>The tests that send from 127.0.0.2 run on Linux, which routes every 127.0.0.0/8 address to
  * the loopback; elsewhere they are skipped.
@@ -198,21 +196,36 @@ class RtspClientSettingsTest {
         return rx.rtpStats().orElseThrow().sourceRejected();
     }
 
-    /** {@code source=media.invalid} (RFC 2606's reserved name) cannot resolve: the connect
-     * throws, and the session the reply made is torn down. */
+    /** {@code source=media.invalid} (RFC 2606's reserved name) cannot resolve: the name is
+     * ignored, the connect succeeds and the session takes media from the RTSP server's address
+     * alone, so what 127.0.0.2 sends is turned away. */
     @Test
     @Timeout(30)
-    void anUnresolvableSourceHostFailsTheConnectAsProtocol() throws Exception {
+    void anUnresolvableSourceHostIsIgnoredAndTheServersAddressPinned() throws Exception {
         assumeTrue(isLinux(), "the scripted server's media socket binds 127.0.0.2");
-        try (UdpSessionServer server = new UdpSessionServer(";source=media.invalid", "127.0.0.2")) {
-            RtspException e = assertThrows(RtspException.class,
-                () -> RtspClient.connect(server.udpConfig().build()));
-            assertEquals(RtspException.Kind.PROTOCOL, e.kind(), e.getMessage());
-            assertTrue(e.getMessage().contains("source"), e.getMessage());
-            assertTrue(server.teardown.await(10, TimeUnit.SECONDS), server.requests.toString());
-            String teardown = server.requests.stream().filter(r -> r.startsWith("TEARDOWN "))
-                .findFirst().orElseThrow();
-            assertEquals("DEADBEEF", RawRtspPeer.header(teardown, "Session"), teardown);
+        try (UdpSessionServer server = new UdpSessionServer(";source=media.invalid", "127.0.0.2");
+             RtspSession session = RtspClient.connect(server.udpConfig().build());
+             DemuxReceiver rx = session.intoDemuxReceiver();
+             CancelHandle cancel = rx.cancelHandle()) {
+            CountDownLatch seen = new CountDownLatch(1);
+            Thread consumer = new Thread(() -> {
+                try {
+                    rx.recvEvent();
+                    seen.countDown();
+                } catch (Exception ignored) {
+                    // the cancel at the test's end
+                }
+            }, "settings-consumer");
+            consumer.setDaemon(true);
+            consumer.start();
+            try {
+                waitUntil(() -> seen.getCount() == 0 || rejected(rx) >= 3, scaledMs(10_000));
+                assertTrue(rejected(rx) >= 3, rx.rtpStats().toString());
+                assertEquals(1, seen.getCount(), "an event from 127.0.0.2 was handed out");
+            } finally {
+                cancel.cancel();
+                consumer.join(10_000);
+            }
         }
     }
 
@@ -271,7 +284,6 @@ class RtspClientSettingsTest {
      */
     private static final class UdpSessionServer implements AutoCloseable {
         final List<String> requests = new CopyOnWriteArrayList<>();
-        final CountDownLatch teardown = new CountDownLatch(1);
         private final String replyExtra;
         private final ServerSocket listener;
         private final DatagramSocket media;
@@ -363,7 +375,6 @@ class RtspClientSettingsTest {
                         sender = s;
                         s.start();
                     }
-                    if (method.equals("TEARDOWN")) teardown.countDown();
                 }
             } catch (IOException ignored) {
                 // the client closed the connection, or close() closed the sockets

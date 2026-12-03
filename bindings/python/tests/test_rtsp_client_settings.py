@@ -6,7 +6,7 @@ construction, and reach the client: a scripted RTSP server on 127.0.0.1
 sets up a UDP session and then sends its media from 127.0.0.2, which the
 default setting turns away and `"any"` takes; the SETUP's `client_port=`
 lies in the range; a `source=` host name in the SETUP reply that does not
-resolve fails the open.
+resolve is ignored.
 
 The tests that send from 127.0.0.2 run on Linux, which routes every
 127.0.0.0/8 address to the loopback; elsewhere they skip.
@@ -154,7 +154,6 @@ class _UdpSessionServer:
     def __init__(self, reply_extra: str = "", media_from: str = "127.0.0.2"):
         self.reply_extra = reply_extra
         self.requests: list = []
-        self.teardown = threading.Event()
         self._stop = threading.Event()
         self._media = socket.socket(socket.AF_INET, socket.SOCK_DGRAM)
         try:
@@ -237,8 +236,6 @@ class _UdpSessionServer:
                             target=self._send_media, args=(rtp_port,), daemon=True
                         )
                         self._sender.start()
-                    if method == "TEARDOWN":
-                        self.teardown.set()
             except OSError:
                 return
 
@@ -302,18 +299,31 @@ def test_media_from_another_address_is_taken_only_when_the_setting_allows_it(set
 
 
 @linux_only
-def test_an_unresolvable_source_host_fails_the_open_as_protocol():
-    """`source=media.invalid` (RFC 2606's reserved name) cannot resolve:
-    the open raises, and the session the reply made is torn down."""
+def test_an_unresolvable_source_host_is_ignored_and_the_servers_address_pinned():
+    """`source=media.invalid` (RFC 2606's reserved name) cannot resolve: the
+    name is ignored, the open succeeds and the session takes media from the
+    RTSP server's address alone, so what 127.0.0.2 sends is turned away."""
     server = _UdpSessionServer(reply_extra=";source=media.invalid")
     try:
-        with pytest.raises(RtspError) as failed:
-            RtspClient.connect(_udp_config(server))
-        assert failed.value.kind == RtspErrorKind.PROTOCOL, failed.value
-        assert "source" in str(failed.value), failed.value
-        assert server.teardown.wait(10), server.requests
-        teardown = next(r for r in server.requests if r.startswith("TEARDOWN "))
-        assert _headers(teardown).get("session") == "DEADBEEF", teardown
+        with RtspClient.connect(_udp_config(server)) as session:
+            rx = session.into_demux_receiver()
+            cancel = rx.cancel_handle()
+            seen = threading.Event()
+            consumer = threading.Thread(target=_consume_until_first_event, args=(rx, seen), daemon=True)
+            consumer.start()
+            try:
+                deadline = time.monotonic() + 10
+                while time.monotonic() < deadline:
+                    if seen.is_set() or rx.rtp_stats().source_rejected >= 3:
+                        break
+                    time.sleep(0.01)
+                stats = rx.rtp_stats()
+                assert stats.source_rejected >= 3, stats
+                assert not seen.is_set(), "an event from 127.0.0.2 was handed out"
+            finally:
+                cancel.cancel()
+                consumer.join(10)
+                rx.close()
     finally:
         server.close()
 

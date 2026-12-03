@@ -4,8 +4,8 @@
 //! scripted RTSP server on 127.0.0.1 sets up a UDP session and then sends its
 //! media from 127.0.0.2, which the default setting turns away and
 //! `TST_RTSP_MEDIA_SOURCE_ANY` takes; the SETUP's `client_port=` lies in the
-//! range; a `source=` host name in the SETUP reply that does not resolve fails
-//! the connect. An `rtp://` receiver pinned by `?source=` counts what a second
+//! range; a `source=` host name in the SETUP reply that does not resolve is
+//! ignored. An `rtp://` receiver pinned by `?source=` counts what a second
 //! address sends.
 //!
 //! The tests that send from 127.0.0.2 run on Linux, which routes every
@@ -445,13 +445,17 @@ impl Drop for UdpSessionServer {
     }
 }
 
-/// Plays a UDP session whose every datagram comes from 127.0.0.2, with the
-/// media source `kind` (`None`: the setter not called), and returns whether an
-/// event was handed out and what the receiver turned away, read when either
-/// `rejected >= 3` or an event arrived.
-fn play_from_the_second_address(kind: Option<(i32, Option<&str>)>) -> Option<(bool, u64)> {
+/// Plays a UDP session whose SETUP reply ends in `reply_extra` and whose
+/// every datagram comes from 127.0.0.2, with the media source `kind`
+/// (`None`: the setter not called), and returns whether an event was handed
+/// out and what the receiver turned away, read when either `rejected >= 3`
+/// or an event arrived.
+fn play_from_the_second_address(
+    reply_extra: &'static str,
+    kind: Option<(i32, Option<&str>)>,
+) -> Option<(bool, u64)> {
     let media = second_address()?;
-    let server = UdpSessionServer::start("", media);
+    let server = UdpSessionServer::start(reply_extra, media);
     let b = server.udp_builder();
     if let Some((kind, ip)) = kind {
         assert_eq!(media_source(b, kind, ip), 0, "{}", last_error_msg());
@@ -498,7 +502,7 @@ fn play_from_the_second_address(kind: Option<(i32, Option<&str>)>) -> Option<(bo
 #[test]
 fn media_from_another_address_is_turned_away_by_default() {
     for kind in [None, Some((TstRtspMediaSource::SetupReply as i32, None))] {
-        let Some((delivered, rejected)) = play_from_the_second_address(kind) else {
+        let Some((delivered, rejected)) = play_from_the_second_address("", kind) else {
             return;
         };
         assert!(
@@ -515,7 +519,7 @@ fn media_source_any_or_its_ip_takes_media_from_another_address() {
         (TstRtspMediaSource::Any as i32, None),
         (TstRtspMediaSource::Ip as i32, Some(SECOND)),
     ] {
-        let Some((delivered, rejected)) = play_from_the_second_address(Some(kind)) else {
+        let Some((delivered, rejected)) = play_from_the_second_address("", Some(kind)) else {
             return;
         };
         assert!(delivered, "{kind:?}: no event from {SECOND}");
@@ -524,40 +528,16 @@ fn media_source_any_or_its_ip_takes_media_from_another_address() {
 }
 
 /// `source=media.invalid` (RFC 2606's reserved name) cannot resolve: the
-/// connect fails with `TST_E_RTSP_PROTOCOL`, and the session the reply made
-/// is torn down.
+/// name is ignored, the connect succeeds and the session takes media from
+/// the server's address alone, so what 127.0.0.2 sends is turned away.
 #[test]
-fn an_unresolvable_source_host_fails_the_connect_as_rtsp_protocol() {
-    let Some(media) = second_address() else {
+fn an_unresolvable_source_host_is_ignored_and_the_servers_address_pinned() {
+    let Some((delivered, rejected)) = play_from_the_second_address(";source=media.invalid", None)
+    else {
         return;
     };
-    let server = UdpSessionServer::start(";source=media.invalid", media);
-    let session = unsafe { tst_rtsp_client_builder_connect(server.udp_builder()) };
-    assert!(session.is_null(), "the connect succeeded");
-    assert_eq!(
-        unsafe { tst_get_last_error() },
-        TstError::RtspProtocol as i32,
-        "{}",
-        last_error_msg()
-    );
-    assert!(last_error_msg().contains("source"), "{}", last_error_msg());
-    let until = deadline();
-    let teardown = loop {
-        if let Some(t) = server
-            .requests()
-            .into_iter()
-            .find(|r| r.starts_with("TEARDOWN "))
-        {
-            break t;
-        }
-        assert!(
-            Instant::now() < until,
-            "no TEARDOWN: {:?}",
-            server.requests()
-        );
-        std::thread::sleep(Duration::from_millis(10));
-    };
-    assert_eq!(field(&teardown, "session"), Some("DEADBEEF"), "{teardown}");
+    assert!(!delivered, "an event from {SECOND} was handed out");
+    assert!(rejected >= 3, "rejected {rejected}");
 }
 
 #[test]

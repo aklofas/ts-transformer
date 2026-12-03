@@ -37,9 +37,11 @@ const SOURCE_RESOLVE_BOUND: Duration = Duration::from_secs(5);
 /// Longest that wait goes without looking at the client's cancel.
 const SOURCE_RESOLVE_SLICE: Duration = Duration::from_millis(100);
 
-const SOURCE_HOST_UNRESOLVED: &str = "SETUP reply source= host did not resolve to an address of \
-    the control connection's family; a media source of any or of one address, or TCP-interleaved, \
-    takes the media without it";
+const SOURCE_HOST_UNRESOLVED: &str =
+    "SETUP reply source= host did not resolve to an address of the control connection's family";
+
+/// Most of a host name `source=` a log line shows: it is the server's text.
+const SOURCE_HOST_SHOWN: usize = 64;
 
 impl RtspClient {
     /// Setup the unique MP2T (PT=33) media line in `sdp`.
@@ -269,15 +271,16 @@ impl RtspClient {
 
     /// The one address a UDP session takes media from (`None`: any), by
     /// the client's [`RtspMediaSource`]. `reply_transport` is the SETUP
-    /// reply's transport, `request_deadline` the SETUP's.
+    /// reply's transport, `request_deadline` the SETUP's. A host name
+    /// `source=` that gives no address of the control connection's family
+    /// by the request's deadline, or 5 s after the reply, adds nothing (see
+    /// [`host_source_or_none`]).
     ///
     /// # Errors
     ///
-    /// Of a host name `source=`: [`RtspError::BadResponse`] when it does
-    /// not resolve to an address of the control connection's family,
-    /// [`RtspError::Timeout`] when it is still resolving at the request's
-    /// deadline or 5 s after the reply, [`RtspError::LocalCancel`] once the
-    /// cancel has fired.
+    /// Of a host name `source=`: [`RtspError::LocalCancel`] once the cancel
+    /// has fired while it resolves, [`RtspError::Io`] when its lookup
+    /// cannot be started.
     fn media_pin(
         &self,
         reply_transport: &str,
@@ -321,16 +324,7 @@ impl RtspClient {
                 let resolved = resolve_source(host.clone(), peer, until, &self.cancel, |h| {
                     Ok((h.as_str(), 0).to_socket_addrs()?.map(|a| a.ip()).collect())
                 });
-                if let Err(e @ (RtspError::BadResponse { .. } | RtspError::Timeout)) = &resolved {
-                    // The name comes from the server: debug-escaped.
-                    tracing::warn!(
-                        target: "tst_rtp::rtsp::client",
-                        host = ?host,
-                        error = %e,
-                        "SETUP reply source= host gave no address to take media from"
-                    );
-                }
-                Some(resolved?)
+                host_source_or_none(&host, resolved)?
             }
         };
         let pins = named.map_or(SourcePins::one(peer), |ip| SourcePins::two(peer, ip));
@@ -378,6 +372,38 @@ impl RtspClient {
             let _ = written.recv_timeout(CLOSE_TEARDOWN_BOUND);
         }
     }
+}
+
+/// What a host name `source=` adds to a session's pin, given how it
+/// `resolved`: its address; or nothing when it gave none in time, with one
+/// `warn` (the session then takes media from the server's address alone).
+///
+/// # Errors
+///
+/// A cancel, or a lookup that could not be started: the SETUP fails.
+fn host_source_or_none(
+    host: &str,
+    resolved: Result<IpAddr, RtspError>,
+) -> Result<Option<IpAddr>, RtspError> {
+    match resolved {
+        Ok(ip) => Ok(Some(ip)),
+        Err(e @ (RtspError::BadResponse { .. } | RtspError::Timeout)) => {
+            // The name is the server's text: debug-escaped, and cut.
+            tracing::warn!(
+                target: "tst_rtp::rtsp::client",
+                host = ?shown_host(host),
+                error = %e,
+                "SETUP reply source= host gave no address; taking media from the server's address alone"
+            );
+            Ok(None)
+        }
+        Err(e) => Err(e),
+    }
+}
+
+/// At most the first 64 bytes of `host`, cut at a character boundary.
+fn shown_host(host: &str) -> &str {
+    &host[..host.floor_char_boundary(SOURCE_HOST_SHOWN)]
 }
 
 /// The first address `host` resolves to that names a sender in `peer`'s
@@ -600,7 +626,7 @@ mod tests {
 
     use tst_core::cancel::FlagCancel;
 
-    use super::resolve_source;
+    use super::{host_source_or_none, resolve_source, shown_host};
     use crate::error::RtspError;
     use crate::transport::SourcePins;
 
@@ -632,7 +658,8 @@ mod tests {
         assert_eq!(got.unwrap(), "fe80::1".parse::<IpAddr>().unwrap());
     }
 
-    /// A name that gives no address to take media from fails the SETUP.
+    /// A name that gives no address to take media from is `BadResponse`
+    /// (which the SETUP then ignores).
     #[test]
     fn a_source_host_that_does_not_resolve_is_bad_response() {
         let cancel = FlagCancel::new();
@@ -650,6 +677,39 @@ mod tests {
                 "{shown}: {got:?}"
             );
         }
+    }
+
+    /// A name that gave no address in time adds nothing to the pin; a
+    /// cancel, or a lookup that could not start, still fails the SETUP.
+    #[test]
+    fn only_a_cancel_or_a_failed_lookup_fails_a_setup_on_its_source_host() {
+        let ip = IpAddr::V4(Ipv4Addr::new(10, 0, 0, 7));
+        assert_eq!(host_source_or_none("cam", Ok(ip)).unwrap(), Some(ip));
+        let unresolved = RtspError::BadResponse {
+            detail: super::SOURCE_HOST_UNRESOLVED,
+        };
+        assert_eq!(host_source_or_none("cam", Err(unresolved)).unwrap(), None);
+        assert_eq!(
+            host_source_or_none("cam", Err(RtspError::Timeout)).unwrap(),
+            None
+        );
+        let got = host_source_or_none("cam", Err(RtspError::LocalCancel));
+        assert!(matches!(got, Err(RtspError::LocalCancel)), "{got:?}");
+        let got = host_source_or_none("cam", Err(RtspError::Io(std::io::ErrorKind::OutOfMemory)));
+        assert!(matches!(got, Err(RtspError::Io(_))), "{got:?}");
+    }
+
+    /// A log line shows at most 64 bytes of the server's name, whole
+    /// characters only.
+    #[test]
+    fn a_source_host_is_shown_cut_to_64_bytes() {
+        assert_eq!(shown_host("media.invalid"), "media.invalid");
+        let long = "é".repeat(40);
+        let shown = shown_host(&long);
+        assert_eq!(shown.len(), 64);
+        assert!(long.starts_with(shown));
+        let odd = format!("a{long}");
+        assert_eq!(shown_host(&odd).len(), 63);
     }
 
     /// A resolution still running at the bound is the request's timeout,

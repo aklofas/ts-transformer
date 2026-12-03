@@ -314,12 +314,41 @@ fn a_hostname_source_is_resolved_once() {
     assert_eq!(rejected, 1);
 }
 
-/// RFC 2606 reserves `.invalid`: the name never resolves, so the client
-/// cannot know where the media comes from. The SETUP fails and the session
-/// the reply made is torn down; no receiver is handed out.
+/// Every event's fields as `name=value` lines: what the client logs on the
+/// calling thread.
+struct EventText(Arc<std::sync::Mutex<String>>);
+
+impl tracing::field::Visit for EventText {
+    fn record_debug(&mut self, field: &tracing::field::Field, value: &dyn std::fmt::Debug) {
+        use std::fmt::Write as _;
+        let _ = writeln!(self.0.lock().unwrap(), "{}={value:?}", field.name());
+    }
+}
+
+impl tracing::Subscriber for EventText {
+    fn enabled(&self, _: &tracing::Metadata<'_>) -> bool {
+        true
+    }
+    fn new_span(&self, _: &tracing::span::Attributes<'_>) -> tracing::span::Id {
+        tracing::span::Id::from_u64(1)
+    }
+    fn record(&self, _: &tracing::span::Id, _: &tracing::span::Record<'_>) {}
+    fn record_follows_from(&self, _: &tracing::span::Id, _: &tracing::span::Id) {}
+    fn event(&self, event: &tracing::Event<'_>) {
+        event.record(&mut EventText(self.0.clone()));
+    }
+    fn enter(&self, _: &tracing::span::Id) {}
+    fn exit(&self, _: &tracing::span::Id) {}
+}
+
+/// RFC 2606 reserves `.invalid`: the name never resolves, so the reply
+/// names no address the client can take media from. The name is ignored
+/// with one warning and the session takes media from the server's address
+/// alone: a third address is dropped and counted, and nothing is torn
+/// down.
 #[cfg(target_os = "linux")]
 #[test]
-fn an_unresolvable_source_host_fails_the_setup_and_tears_the_session_down() {
+fn an_unresolvable_source_host_is_ignored_with_a_warning() {
     if let Ok(mut addrs) = ("media.invalid", 0).to_socket_addrs()
         && let Some(a) = addrs.next()
     {
@@ -328,60 +357,34 @@ fn an_unresolvable_source_host_fails_the_setup_and_tears_the_session_down() {
     }
     let peer = udp_peer(SERVER, vec![";source=media.invalid".to_string()]);
     let mut client = client_of(SERVER, &peer, None);
-    let r = client.setup_mp2t_auto(&Sdp::parse(MP2T_SDP).unwrap());
-    match &r {
-        // The text, which every binding passes on, names the way out.
-        Err(RtspError::BadResponse { detail }) => {
-            assert!(detail.contains("media source of any"), "{detail}");
-        }
-        other => panic!("{:?}", other.as_ref().err()),
-    }
-    let wait = scaled(Duration::from_secs(5));
-    let setup = peer.requests.recv_timeout(wait).unwrap();
-    assert_eq!(method_of(&setup), "SETUP", "{setup}");
-    let teardown = peer
-        .requests
-        .recv_timeout(wait)
-        .expect("the client tears down the session the reply made");
-    assert_eq!(method_of(&teardown), "TEARDOWN", "{teardown}");
-    assert_eq!(try_header(&teardown, "session"), Some("PIN1"));
-    let setup_uri = setup.split_whitespace().nth(1).unwrap();
-    assert_eq!(teardown.split_whitespace().nth(1), Some(setup_uri));
-}
-
-/// A further media's SETUP whose reply names the session the client holds
-/// fails on its `source=` alone: the session is the first media's, so it is
-/// not torn down, and the client goes on in it.
-#[cfg(target_os = "linux")]
-#[test]
-fn a_failed_source_for_a_held_session_keeps_the_session() {
-    if let Ok(mut addrs) = ("media.invalid", 0).to_socket_addrs()
-        && let Some(a) = addrs.next()
-    {
-        eprintln!("skipped: this host's resolver answers media.invalid with {a}");
-        return;
-    }
-    let peer = udp_peer(
-        SERVER,
-        vec![String::new(), ";source=media.invalid".to_string()],
-    );
-    let mut client = client_of(SERVER, &peer, None);
-    let sdp = Sdp::parse(MP2T_SDP).unwrap();
-    let first = client.setup_mp2t_auto(&sdp);
-    assert!(first.is_ok(), "{:?}", first.as_ref().err());
-    let second = client.setup_mp2t_auto(&sdp);
+    let logged = Arc::new(std::sync::Mutex::new(String::new()));
+    // With a single subscriber alive, a callsite another test's thread
+    // reaches first is cached as of no interest to anyone; a second one
+    // makes every callsite ask each subscriber.
+    let _second = tracing::Dispatch::new(tracing::subscriber::NoSubscriber::default());
+    let session = tracing::subscriber::with_default(EventText(logged.clone()), || {
+        client.setup_mp2t_auto(&Sdp::parse(MP2T_SDP).unwrap())
+    })
+    .map_err(|e| format!("{e:?}"))
+    .unwrap();
+    let text = logged.lock().unwrap().clone();
     assert!(
-        matches!(second, Err(RtspError::BadResponse { .. })),
-        "{:?}",
-        second.as_ref().err()
+        text.contains("host=\"media.invalid\"") && text.contains("the server's address"),
+        "{text}"
     );
+    let rtp_port = peer
+        .rtp_port
+        .recv_timeout(scaled(Duration::from_secs(5)))
+        .unwrap();
     client.play().unwrap();
+    let (markers, rejected) = deliver(session, rtp_port, THIRD_HOST, SERVER, 1);
+    assert_eq!((markers, rejected), (b"B".to_vec(), 1));
     let methods: Vec<String> = peer
         .requests
         .try_iter()
         .map(|r| method_of(&r).to_string())
         .collect();
-    assert_eq!(methods, ["SETUP", "SETUP", "PLAY"]);
+    assert_eq!(methods, ["SETUP", "PLAY"]);
 }
 
 #[cfg(target_os = "linux")]
@@ -849,39 +852,6 @@ fn media_source_ip_takes_its_senders_ssrc_whatever_the_reply_names() {
     send_from(OTHER_HOST, rtp_port, &ts_packet(1, 0x7777, b'A'));
     assert_eq!(next_marker(&mut transport), Some(b'A'));
     assert_eq!(transport.rtp_stats().ssrc_rejected, 0);
-}
-
-/// The same when the caller drops the client on the error (as `?` does,
-/// and every binding's connect): the TEARDOWN is written before the
-/// client's thread stops.
-#[cfg(target_os = "linux")]
-#[test]
-fn a_client_dropped_on_an_unresolvable_source_host_still_tears_the_session_down() {
-    if let Ok(mut addrs) = ("media.invalid", 0).to_socket_addrs()
-        && let Some(a) = addrs.next()
-    {
-        eprintln!("skipped: this host's resolver answers media.invalid with {a}");
-        return;
-    }
-    let peer = udp_peer(SERVER, vec![";source=media.invalid".to_string()]);
-    let mut client = client_of(SERVER, &peer, None);
-    let r = client.setup_mp2t_auto(&Sdp::parse(MP2T_SDP).unwrap());
-    assert!(
-        matches!(r, Err(RtspError::BadResponse { .. })),
-        "{:?}",
-        r.as_ref().err()
-    );
-    drop(r);
-    drop(client);
-    let wait = scaled(Duration::from_secs(5));
-    let setup = peer.requests.recv_timeout(wait).unwrap();
-    assert_eq!(method_of(&setup), "SETUP", "{setup}");
-    let teardown = peer
-        .requests
-        .recv_timeout(wait)
-        .expect("the TEARDOWN reaches the server although the client was dropped");
-    assert_eq!(method_of(&teardown), "TEARDOWN", "{teardown}");
-    assert_eq!(try_header(&teardown, "session"), Some("PIN1"));
 }
 
 // --- a PLAY's switch on a UDP session follows the reply's RTP-Info seq= ---
