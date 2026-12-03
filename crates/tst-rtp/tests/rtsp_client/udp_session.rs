@@ -178,7 +178,7 @@ fn played_udp_session(
 
 /// One MPEG-TS packet in one RTP packet of SSRC `ssrc`; the TS packet's
 /// second byte is `marker`.
-fn ts_packet(seq: u16, ssrc: u32, marker: u8) -> Vec<u8> {
+pub(crate) fn ts_packet(seq: u16, ssrc: u32, marker: u8) -> Vec<u8> {
     let mut ts = [0u8; 188];
     ts[0] = 0x47;
     ts[1] = marker;
@@ -198,7 +198,7 @@ fn send_between(from: &str, to: &str, port: u16, packet: &[u8]) {
 
 /// The marker of the next TS packet `transport` hands out, or `None` when
 /// none comes within its receive timeout.
-fn next_marker(transport: &mut RtpRecvTransport) -> Option<u8> {
+pub(crate) fn next_marker(transport: &mut RtpRecvTransport) -> Option<u8> {
     let mut buf = vec![0u8; transport.max_payload()];
     match transport.recv_bytes(&mut buf) {
         Ok(188) => Some(buf[1]),

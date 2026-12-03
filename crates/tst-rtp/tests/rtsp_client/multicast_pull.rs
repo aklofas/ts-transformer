@@ -14,10 +14,8 @@ use std::net::{Ipv4Addr, TcpListener, UdpSocket};
 use std::sync::mpsc;
 use std::time::{Duration, Instant};
 
-use tst_core::transport::RecvTransport;
 use tst_rtp::{
-    RtpRecvTransport, RtspClient, RtspClientBuilder, RtspError, RtspMediaSource, RtspSession,
-    RtspTransportKind, Sdp,
+    RtspClient, RtspClientBuilder, RtspError, RtspMediaSource, RtspSession, RtspTransportKind, Sdp,
 };
 use tst_test_helpers::capability::skip_unless_required;
 use tst_test_helpers::timing::scaled;
@@ -25,6 +23,7 @@ use tst_test_helpers::timing::scaled;
 use crate::fixtures::raw_rtsp_server::{cseq_of, method_of};
 use crate::fixtures::rtp_packets::build_rtp_packet;
 use crate::setup_reply::next_request;
+use crate::udp_session::{next_marker, ts_packet};
 
 const MP2T_SDP: &[u8] =
     b"v=0\r\no=- 0 0 IN IP4 127.0.0.1\r\ns=x\r\nt=0 0\r\nm=video 0 RTP/AVP 33\r\na=control:trackID=0\r\n";
@@ -114,26 +113,6 @@ fn group_sender(from: Ipv4Addr) -> UdpSocket {
     let sock = UdpSocket::bind((from, 0)).unwrap();
     tst_core::net::udp_socket::set_multicast_if_v4(&sock, Ipv4Addr::LOCALHOST).unwrap();
     sock
-}
-
-/// One MPEG-TS packet in one RTP packet of SSRC `ssrc`; the TS packet's
-/// second byte is `marker`.
-fn ts_packet(seq: u16, ssrc: u32, marker: u8) -> Vec<u8> {
-    let mut ts = [0u8; 188];
-    ts[0] = 0x47;
-    ts[1] = marker;
-    build_rtp_packet(seq, u32::from(seq) * 3000, ssrc, 33, false, &ts)
-}
-
-/// The marker of the next TS packet `transport` hands out, or `None` when
-/// none comes within its receive timeout.
-fn next_marker(transport: &mut RtpRecvTransport) -> Option<u8> {
-    let mut buf = vec![0u8; transport.max_payload()];
-    match transport.recv_bytes(&mut buf) {
-        Ok(188) => Some(buf[1]),
-        Ok(n) => panic!("unexpected payload of {n} bytes"),
-        Err(_) => None,
-    }
 }
 
 /// The group's stream after the client's first PLAY: the first packet is
