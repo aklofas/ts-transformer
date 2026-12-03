@@ -91,8 +91,8 @@ pub enum TstStreamEndReason {
 /// failure, so `tst_get_last_error() == 0` still holds for callers using
 /// that as a "did the last call succeed" check). `KeepaliveFailed` /
 /// `TransportFailed` / `ProtocolError` write their `msg` detail and
-/// `Redirected` its location through `redact_url` (empty when the server
-/// named none); every other arm (including the non-exhaustive fallback)
+/// `Redirected` its location without userinfo or query values (empty when
+/// the server named none); every other arm (including the non-exhaustive fallback)
 /// writes an EMPTY message — so `tst_get_last_error_str()` always reflects THIS call
 /// once a reason has been recorded, never a stale message left over
 /// from some earlier, unrelated failure.
@@ -116,7 +116,7 @@ pub(crate) fn convert_end_reason(r: &EndReason) -> TstStreamEndReason {
         EndReason::Redirected { location: l } => {
             location = l
                 .as_deref()
-                .map(tst_core::url::redact_url)
+                .map(tst_core::url::redact_foreign_url)
                 .unwrap_or_default();
             (TstStreamEndReason::Redirected, location.as_str())
         }
@@ -178,10 +178,10 @@ mod tests {
             ),
             (
                 EndReason::Redirected {
-                    location: Some("rtsp://other.example/live?token=abc".into()),
+                    location: Some("rtsp://u5er:pa55@other.example/live?channel=s3cret".into()),
                 },
                 TstStreamEndReason::Redirected,
-                "rtsp://other.example/live?token=<redacted>",
+                "rtsp://other.example/live?channel=<redacted>",
             ),
             (
                 EndReason::Redirected { location: None },

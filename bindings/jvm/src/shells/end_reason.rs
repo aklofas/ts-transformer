@@ -53,7 +53,9 @@ pub(crate) fn detail(r: &EndReason) -> Option<String> {
         EndReason::KeepaliveFailed { msg }
         | EndReason::TransportFailed { msg }
         | EndReason::ProtocolError { msg } => Some(msg.clone()),
-        EndReason::Redirected { location } => location.as_deref().map(tst_core::url::redact_url),
+        EndReason::Redirected { location } => {
+            location.as_deref().map(tst_core::url::redact_foreign_url)
+        }
         _ => None,
     }
 }
@@ -116,16 +118,16 @@ mod tests {
         assert_eq!(detail(&EndReason::Cancelled), None);
     }
 
-    /// A redirect's detail is its location with the secrets a URL can carry
-    /// redacted.
+    /// A redirect's detail is its location without a user name or password
+    /// and with no value of its query.
     #[test]
     fn a_redirect_carries_its_location_as_the_detail() {
         let r = EndReason::Redirected {
-            location: Some("rtsp://other.example/live?token=abc".into()),
+            location: Some("rtsp://u5er:pa55@other.example/live?channel=s3cret".into()),
         };
         assert_eq!(
             detail(&r).as_deref(),
-            Some("rtsp://other.example/live?token=<redacted>")
+            Some("rtsp://other.example/live?channel=<redacted>")
         );
         assert_eq!(detail(&EndReason::Redirected { location: None }), None);
     }

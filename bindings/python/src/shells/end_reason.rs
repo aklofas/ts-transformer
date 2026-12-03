@@ -42,14 +42,17 @@ fn member_name(r: &EndReason) -> Option<&'static str> {
 }
 
 /// The free-text `msg` carried by `KeepaliveFailed` / `TransportFailed` /
-/// `ProtocolError`, and a redirect's location with the secrets a URL can
-/// carry redacted; `None` for every other variant.
+/// `ProtocolError`, and a redirect's location without a user name or
+/// password and with the names of its query's keys only; `None` for every
+/// other variant.
 pub(crate) fn end_detail(r: &EndReason) -> Option<String> {
     match r {
         EndReason::KeepaliveFailed { msg }
         | EndReason::TransportFailed { msg }
         | EndReason::ProtocolError { msg } => Some(msg.clone()),
-        EndReason::Redirected { location } => location.as_deref().map(tst_core::url::redact_url),
+        EndReason::Redirected { location } => {
+            location.as_deref().map(tst_core::url::redact_foreign_url)
+        }
         _ => None,
     }
 }
@@ -58,17 +61,17 @@ pub(crate) fn end_detail(r: &EndReason) -> Option<String> {
 mod tests {
     use super::*;
 
-    /// A redirect is its own member, and its detail is the location with
-    /// the secrets a URL can carry redacted.
+    /// A redirect is its own member, and its detail is the location
+    /// without a user name or password and with no value of its query.
     #[test]
     fn a_redirect_maps_to_its_member_with_its_location_as_the_detail() {
         let r = EndReason::Redirected {
-            location: Some("rtsp://other.example/live?token=abc".into()),
+            location: Some("rtsp://u5er:pa55@other.example/live?channel=s3cret".into()),
         };
         assert_eq!(member_name(&r), Some("REDIRECTED"));
         assert_eq!(
             end_detail(&r).as_deref(),
-            Some("rtsp://other.example/live?token=<redacted>")
+            Some("rtsp://other.example/live?channel=<redacted>")
         );
         assert_eq!(end_detail(&EndReason::Redirected { location: None }), None);
     }

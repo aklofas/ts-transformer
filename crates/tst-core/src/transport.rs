@@ -618,16 +618,16 @@ pub enum EndReason {
     Redirected {
         /// The request's `Location` with any user name and password cut and
         /// its query as the server sent it; `None` when the request named
-        /// none. `Debug` prints it through
-        /// [`redact_url`](crate::url::redact_url), so a secret query value
-        /// stays out of a log; the field is the location to follow.
+        /// none. `Debug` prints the names of the query's keys and none of
+        /// its values, since a server's token can stand under any key, so
+        /// no secret reaches a log; the field is the location to follow.
         location: Option<String>,
     },
 }
 
 // By hand for one variant: a redirect's location can carry a server's token
-// in its query, and `Debug` is what reaches a log. The others print as the
-// derive would.
+// in its query, under any key, and `Debug` is what reaches a log. The others
+// print as the derive would.
 impl core::fmt::Debug for EndReason {
     fn fmt(&self, f: &mut core::fmt::Formatter<'_>) -> core::fmt::Result {
         match self {
@@ -647,7 +647,10 @@ impl core::fmt::Debug for EndReason {
             }
             Self::Redirected { location } => f
                 .debug_struct("Redirected")
-                .field("location", &location.as_deref().map(crate::url::redact_url))
+                .field(
+                    "location",
+                    &location.as_deref().map(crate::url::redact_foreign_url),
+                )
                 .finish(),
         }
     }
@@ -1040,17 +1043,18 @@ mod blanket_impl_tests {
 mod end_reason_debug_tests {
     use super::EndReason;
 
-    /// `Debug` of a redirect prints its location with the secrets a URL can
-    /// carry redacted; the field keeps the location as the server sent it.
+    /// `Debug` of a redirect prints its location without a user name or
+    /// password and with the names of its query's keys only: a server's
+    /// token may go under any key. The field keeps the location whole.
     #[test]
     fn a_redirected_end_reason_displays_its_location() {
-        let location = "rtsp://other.example:8554/live?token=abc&channel=1";
+        let location = "rtsp://u5er:pa55@other.example:8554/live?token=abc&channel=s3cret";
         let r = EndReason::Redirected {
             location: Some(location.into()),
         };
         assert_eq!(
             format!("{r:?}"),
-            r#"Redirected { location: Some("rtsp://other.example:8554/live?token=<redacted>&channel=1") }"#
+            r#"Redirected { location: Some("rtsp://other.example:8554/live?token=<redacted>&channel=<redacted>") }"#
         );
         assert!(matches!(&r, EndReason::Redirected { location: Some(l) } if l == location));
         assert_eq!(

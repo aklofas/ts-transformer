@@ -9,7 +9,8 @@ use crate::rtsp::message::first_clean_cseq;
 const MAX_ECHOED_CSEQ_DIGITS: usize = 20;
 
 /// What a server's request asks of the client.
-#[derive(Debug, PartialEq, Eq)]
+// No `Debug` outside the tests: a redirect's location can carry a token.
+#[cfg_attr(test, derive(Debug, PartialEq, Eq))]
 pub(super) enum Asked {
     /// `OPTIONS` or `GET_PARAMETER`: is the client there.
     Liveness,
@@ -24,7 +25,7 @@ pub(super) enum Asked {
 }
 
 /// A server's request.
-#[derive(Debug, PartialEq, Eq)]
+#[cfg_attr(test, derive(Debug, PartialEq, Eq))]
 pub(super) struct ServerRequest {
     pub asked: Asked,
     /// The session the request names, without its parameters.

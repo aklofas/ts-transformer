@@ -99,6 +99,56 @@ pub fn redact_url(url: &str) -> String {
     out
 }
 
+/// The text of a URL another party wrote, such as the location a server
+/// redirects to, as it may be shown in a `Debug`, a binding's detail string
+/// or a log line: without a user name or password, and with the names of
+/// its query's keys only. [`redact_url`] hides the values of seven key
+/// names; another party's token may go under any name.
+///
+/// What [`redact_url`] hides is hidden first. Then, of the text between
+/// `://` and the first `?`, everything up to the last `@` is cut; of the
+/// query behind that `?`, each value is replaced by `<redacted>` and a
+/// part without `=`, which may be a bare token, is replaced whole (an
+/// empty part and an empty value stay). A fragment behind the query goes
+/// with its last value. Like `redact_url` it errs toward hiding: a path
+/// that holds an `@` loses what stands before it.
+///
+/// For `Debug` impls here and for the bindings.
+#[doc(hidden)]
+#[must_use]
+pub fn redact_foreign_url(url: &str) -> String {
+    let redacted = redact_url(url);
+    let after_scheme = redacted.find("://").map_or(0, |i| i + 3);
+    let (scheme, rest) = redacted.split_at(after_scheme);
+    let (head, query) = match rest.split_once('?') {
+        Some((head, query)) => (head, Some(query)),
+        None => (rest, None),
+    };
+    let mut out = String::with_capacity(redacted.len());
+    out.push_str(scheme);
+    out.push_str(head.rsplit_once('@').map_or(head, |(_, host)| host));
+    if let Some(query) = query {
+        out.push('?');
+        for (i, part) in query.split('&').enumerate() {
+            if i > 0 {
+                out.push('&');
+            }
+            match part.split_once('=') {
+                Some((key, value)) => {
+                    out.push_str(key);
+                    out.push('=');
+                    if !value.is_empty() {
+                        out.push_str(REDACTED);
+                    }
+                }
+                None if part.is_empty() => {}
+                None => out.push_str(REDACTED),
+            }
+        }
+    }
+    out
+}
+
 /// Where a span opened by quote `q` ends: the last `q` at or after `from`
 /// and before the next URL that is itself opened by `q`, not counting that
 /// opening `q`, when that `q` ends the text or is followed by a
@@ -339,7 +389,34 @@ fn is_separator(c: char) -> bool {
 
 #[cfg(test)]
 mod tests {
-    use super::redact_url;
+    use super::{redact_foreign_url, redact_url};
+
+    #[test]
+    fn a_foreign_url_shows_no_userinfo_and_no_query_value() {
+        for (url, shown) in [
+            (
+                "rtsp://u5er:pa55@other.example:8554/x?channel=s3cret&key=v4lue",
+                "rtsp://other.example:8554/x?channel=<redacted>&key=<redacted>",
+            ),
+            ("rtsp://u5er@other.example/x", "rtsp://other.example/x"),
+            ("rtsp://other.example/x?", "rtsp://other.example/x?"),
+            (
+                "rtsp://other.example/x?t0ken&k=&&a=b#frag",
+                "rtsp://other.example/x?<redacted>&k=&&a=<redacted>",
+            ),
+            // A password with a raw `?` or `/` in it.
+            ("rtsp://u:p?x@other.example/x", "rtsp://other.example/x"),
+            (
+                "rtsp://u:p/w@other.example/x?k=v",
+                "rtsp://other.example/x?k=<redacted>",
+            ),
+            // No scheme: the same rule from the start of the text.
+            ("other.example/x?k=v", "other.example/x?k=<redacted>"),
+            ("", ""),
+        ] {
+            assert_eq!(redact_foreign_url(url), shown, "{url}");
+        }
+    }
 
     #[test]
     fn userinfo_password_is_redacted_user_kept() {

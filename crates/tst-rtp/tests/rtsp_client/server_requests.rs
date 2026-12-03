@@ -201,3 +201,106 @@ fn a_redirect_ends_the_receiver_while_the_peer_keeps_the_connection() {
     drop(client);
     assert_eq!(peer.join().unwrap(), ANSWER);
 }
+
+/// Notes whether a log line written anywhere in this process shows one of
+/// [`SECRETS`]. Every level is taken.
+struct SecretWatch;
+
+/// What a redirect's location can carry that no text form may show: the
+/// password and two query values, one under a key no redaction list names.
+const SECRETS: [&str; 3] = ["pa55", "s3cret", "v4lue"];
+static SECRET_LOGGED: std::sync::atomic::AtomicBool = std::sync::atomic::AtomicBool::new(false);
+static LINES_WATCHED: std::sync::atomic::AtomicUsize = std::sync::atomic::AtomicUsize::new(0);
+
+impl tracing::field::Visit for SecretWatch {
+    fn record_debug(&mut self, _: &tracing::field::Field, value: &dyn std::fmt::Debug) {
+        let text = format!("{value:?}");
+        if SECRETS.iter().any(|secret| text.contains(secret)) {
+            SECRET_LOGGED.store(true, std::sync::atomic::Ordering::Release);
+        }
+    }
+}
+
+impl tracing::Subscriber for SecretWatch {
+    fn enabled(&self, _: &tracing::Metadata<'_>) -> bool {
+        true
+    }
+    fn new_span(&self, _: &tracing::span::Attributes<'_>) -> tracing::span::Id {
+        tracing::span::Id::from_u64(1)
+    }
+    fn record(&self, _: &tracing::span::Id, _: &tracing::span::Record<'_>) {}
+    fn record_follows_from(&self, _: &tracing::span::Id, _: &tracing::span::Id) {}
+    fn event(&self, event: &tracing::Event<'_>) {
+        LINES_WATCHED.fetch_add(1, std::sync::atomic::Ordering::Release);
+        event.record(&mut SecretWatch);
+    }
+    fn enter(&self, _: &tracing::span::Id) {}
+    fn exit(&self, _: &tracing::span::Id) {}
+}
+
+/// The location a server redirects to can carry a password and tokens under
+/// any key. The caller reads it from the end reason, to connect to it: its
+/// path and query whole, without the user name and password. No text form
+/// shows more than the names of its keys: not the reason's `Debug`, not the
+/// client's, not a log line.
+#[test]
+fn a_redirects_location_is_whole_for_the_caller_and_shown_nowhere() {
+    use std::sync::atomic::Ordering;
+
+    // The first subscriber of the process is the one that stays; no other
+    // test of this binary sets one.
+    tracing::subscriber::set_global_default(SecretWatch).expect("the log watch is installed");
+    tracing::info!("the watch sees this line");
+    assert!(LINES_WATCHED.load(Ordering::Acquire) > 0);
+
+    const ANSWER: &str = "RTSP/1.0 200 OK\r\nCSeq: 3\r\n\r\n";
+    let (url, peer) = scripted(|sock| {
+        let mut leftover = Vec::new();
+        answer_describe_and_setup(sock, &mut leftover, "RTP/AVP/TCP;unicast;interleaved=0-1");
+        let play = read_request(sock, &mut leftover);
+        answer_ok(sock, &play);
+        sock.write_all(
+            b"REDIRECT rtsp://127.0.0.1/test RTSP/1.0\r\nCSeq: 3\r\n\
+              Location: rtsp://u5er:pa55@other.example/x?channel=s3cret&key=v4lue\r\n\r\n",
+        )
+        .unwrap();
+        let answer = read_reply(sock, ANSWER.len());
+        // Reset under the client, so its thread logs a failed read too.
+        crate::fixtures::raw_rtsp_server::force_reset(sock.try_clone().unwrap());
+        answer
+    });
+    let mut client = RtspClient::connect(&url).unwrap();
+    let sdp = client.describe().unwrap();
+    let mut media = client.setup_mp2t_auto(&sdp).unwrap().into_recv_transport();
+    media.set_recv_timeout(Some(scaled(Duration::from_secs(5))));
+    client.play().unwrap();
+    let mut buf = [0u8; 2048];
+    let _ = media.recv_bytes(&mut buf);
+    assert_eq!(peer.join().unwrap(), ANSWER);
+
+    let reason = media.end_reason().expect("the redirect ended the session");
+    assert_eq!(
+        reason,
+        EndReason::Redirected {
+            location: Some("rtsp://other.example/x?channel=s3cret&key=v4lue".to_string())
+        }
+    );
+    let shown = [
+        format!("{reason:?}"),
+        format!("{reason:#?}"),
+        format!("{client:?}"),
+    ];
+    assert!(shown[0].contains("other.example"), "{}", shown[0]);
+    assert!(shown[0].contains("channel="), "{}", shown[0]);
+    for text in &shown {
+        for secret in SECRETS {
+            assert!(!text.contains(secret), "{secret} in {text}");
+        }
+    }
+    drop(client);
+    drop(media);
+    assert!(
+        !SECRET_LOGGED.load(Ordering::Acquire),
+        "a log line shows part of the location"
+    );
+}
