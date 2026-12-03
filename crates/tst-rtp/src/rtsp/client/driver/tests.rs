@@ -1826,3 +1826,95 @@ fn replies_the_server_does_not_take_end_the_stream_after_the_write_timeout() {
     let _ = done_tx.send(());
     peer.join().unwrap();
 }
+
+/// A UDP session's RTCP socket on the loopback as the client's thread
+/// holds it (no pin), the statistics cell it counts into, and its address.
+fn udp_rtcp(reports: Option<Reports>) -> (UdpRtcp, Arc<Mutex<RtcpStats>>, std::net::SocketAddr) {
+    let socket = std::net::UdpSocket::bind("127.0.0.1:0").unwrap();
+    // Room for every datagram a test queues before it reads.
+    socket2::SockRef::from(&socket)
+        .set_recv_buffer_size(1 << 20)
+        .unwrap();
+    socket.set_nonblocking(true).unwrap();
+    let addr = socket.local_addr().unwrap();
+    let stats = Arc::new(Mutex::new(RtcpStats::default()));
+    let udp = UdpRtcp {
+        socket: mio::net::UdpSocket::from_std(socket),
+        pin: None,
+        sinks: RouteSinks {
+            media: None,
+            rtcp: RtcpSink {
+                stats: stats.clone(),
+                ssrc: 1,
+                taken_ssrc: TakenSsrc::default(),
+            },
+            sr_source: None,
+            plays: 0,
+        },
+        readable: true,
+        anchor: None,
+        reports,
+    };
+    (udp, stats, addr)
+}
+
+/// A sender report of SSRC 0x5150.
+fn a_sender_report() -> Vec<u8> {
+    crate::rtcp::SenderReport {
+        ssrc: 0x5150,
+        ntp_timestamp: 0x1234_5678_0000_0000,
+        rtp_timestamp: 0,
+        sender_packet_count: 0,
+        sender_octet_count: 0,
+        report_blocks: Vec::new(),
+    }
+    .encode()
+    .unwrap()
+}
+
+/// Abuse (a flood on a UDP session's RTCP port): one read pass takes at
+/// most 64 datagrams and says there may be more, so the client's thread
+/// serves its control connection between two passes; the next passes take
+/// the rest. No timing: the 100 datagrams wait in the socket's buffer before
+/// the first pass, so the bound shows on one CPU too. Where loopback
+/// delivery lags (it is not synchronous on every system) a round in which
+/// fewer than 65 had arrived proves nothing and runs again, after a longer
+/// wait.
+#[test]
+fn a_read_pass_takes_at_most_64_rtcp_datagrams() {
+    const SENT: u64 = 100;
+    let report = a_sender_report();
+    let mut buf = vec![0u8; RTCP_DATAGRAM_MAX];
+    for round in 0..6u32 {
+        let (mut udp, stats, addr) = udp_rtcp(None);
+        let from = std::net::UdpSocket::bind("127.0.0.1:0").unwrap();
+        for _ in 0..SENT {
+            from.send_to(&report, addr).unwrap();
+        }
+        if round > 0 {
+            std::thread::sleep(Duration::from_millis(10) * 2u32.pow(round));
+        }
+        let more = udp.read(&mut buf, 0);
+        let first = stats.lock().unwrap().sr_packets_received;
+        assert!(
+            first <= RTCP_DATAGRAMS_PER_PASS as u64,
+            "one pass took {first} datagrams"
+        );
+        if first < RTCP_DATAGRAMS_PER_PASS as u64 {
+            continue;
+        }
+        assert!(
+            more,
+            "a pass that stopped at the bound says there may be more"
+        );
+        let deadline = Instant::now() + scaled(Duration::from_secs(5));
+        while stats.lock().unwrap().sr_packets_received < SENT && Instant::now() < deadline {
+            if !udp.read(&mut buf, 0) {
+                std::thread::sleep(Duration::from_millis(1));
+            }
+        }
+        assert_eq!(stats.lock().unwrap().sr_packets_received, SENT);
+        return;
+    }
+    panic!("in no round had 65 of {SENT} datagrams reached the socket before the first pass");
+}
