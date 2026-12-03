@@ -305,21 +305,44 @@ fn a_redirects_location_is_whole_for_the_caller_and_shown_nowhere() {
     );
 }
 
-/// A UDP session whose scripted server sends `request` once the session's
-/// first receiver report has arrived: the session's end reason, read once
-/// the client's thread has closed the session's RTCP socket.
+/// How a UDP session ends for the client in [`rtcp_closed_after`].
+#[derive(Clone, Copy)]
+enum Ending {
+    /// The server sends this request on the control connection.
+    ServerRequest(&'static [u8]),
+    /// The server answers the next keepalive ping `454`.
+    PingAnswered454,
+    /// The client sends TEARDOWN, which the server answers with this
+    /// status.
+    Teardown(&'static str),
+}
+
+/// What [`rtcp_closed_after`] found once the session's RTCP socket was
+/// closed.
+struct Ended {
+    /// The receiver's end reason.
+    reason: Option<EndReason>,
+    /// The client's TEARDOWN result, for [`Ending::Teardown`].
+    torn_down: Option<Result<(), tst_rtp::RtspError>>,
+    /// Whether the receiver still handed out a packet sent after the end.
+    media_after: bool,
+}
+
+/// A UDP session against a scripted server, ended as `ending` says once
+/// the session's first receiver report has arrived.
 ///
 /// The report first: it shows that the session was sending them. The
 /// closed socket after: the port the client named for RTCP can be bound
 /// again, and a closed socket reads no sender report and sends no receiver
-/// report, however long one waits.
-fn end_reason_once_a_udp_sessions_rtcp_is_closed(request: &'static [u8]) -> Option<EndReason> {
+/// report, however long one waits. Then one more media packet is sent: a
+/// UDP session's receiver reads its own socket, which none of this closes.
+fn rtcp_closed_after(ending: Ending) -> Ended {
     use std::net::UdpSocket;
 
     use crate::fixtures::rtp_packets::build_rtp_packet;
     use crate::fixtures::wait_for;
 
-    const ANSWER: &str = "RTSP/1.0 200 OK\r\nCSeq: 5\r\n\r\n";
+    const ANSWER: &[u8] = b"RTSP/1.0 200 OK\r\nCSeq: 5\r\n\r\n";
     // A port pair is written lower port first.
     let (a, b) = (
         UdpSocket::bind("127.0.0.1:0").unwrap(),
@@ -336,56 +359,90 @@ fn end_reason_once_a_udp_sessions_rtcp_is_closed(request: &'static [u8]) -> Opti
         server_rtcp.local_addr().unwrap().port(),
     );
     let (ports_tx, client_ports) = std::sync::mpsc::channel::<(u16, u16)>();
-    let (send_tx, send_now) = std::sync::mpsc::channel::<()>();
+    let (end_tx, end_now) = std::sync::mpsc::channel::<()>();
+    let (request, expire, teardown) = match ending {
+        Ending::ServerRequest(request) => (Some(request), false, "200 OK"),
+        Ending::PingAnswered454 => (None, true, "200 OK"),
+        Ending::Teardown(status) => (None, false, status),
+    };
     let (url, peer) = scripted(move |sock| {
-        let mut leftover = Vec::new();
-        let describe = read_request(sock, &mut leftover);
-        sock.write_all(
-            format!(
-                "RTSP/1.0 200 OK\r\nCSeq: {}\r\nContent-Type: application/sdp\r\nContent-Length: {}\r\n\r\n",
-                cseq_of(&describe),
-                SDP_BODY.len()
-            )
-            .as_bytes(),
-        )
-        .unwrap();
-        sock.write_all(SDP_BODY).unwrap();
-        let setup = read_request(sock, &mut leftover);
-        let client = setup
-            .split("client_port=")
-            .nth(1)
-            .and_then(|p| p.split([';', '\r']).next())
-            .expect("a UDP SETUP names its client_port")
-            .to_string();
-        let (rtp, rtcp) = client.split_once('-').unwrap();
-        ports_tx
-            .send((rtp.parse().unwrap(), rtcp.parse().unwrap()))
+        // Each message of the client, in order: its requests, and its one
+        // reply to the server's request.
+        let mut buf = Vec::new();
+        let mut ending = false;
+        sock.set_read_timeout(Some(Duration::from_millis(20)))
             .unwrap();
-        sock.write_all(
-            format!(
-                "RTSP/1.0 200 OK\r\nCSeq: {}\r\nSession: DEADBEEF;timeout=60\r\n\
-                 Transport: RTP/AVP;unicast;client_port={client};server_port={}-{}\r\n\r\n",
-                cseq_of(&setup),
-                server_ports.0,
-                server_ports.1
-            )
-            .as_bytes(),
-        )
-        .unwrap();
-        let play = read_request(sock, &mut leftover);
-        answer_ok(sock, &play);
-        if send_now
-            .recv_timeout(scaled(Duration::from_secs(15)))
-            .is_ok()
-        {
-            sock.write_all(request).unwrap();
-            assert_eq!(read_reply(sock, ANSWER.len()), ANSWER);
+        loop {
+            if !ending && end_now.try_recv().is_ok() {
+                ending = true;
+                if let Some(request) = request {
+                    sock.write_all(request).unwrap();
+                }
+            }
+            let end = match buf.windows(4).position(|w| w == b"\r\n\r\n") {
+                Some(at) => at + 4,
+                None => {
+                    let mut chunk = [0u8; 4096];
+                    match sock.read(&mut chunk) {
+                        Ok(0) => return,
+                        Ok(n) => buf.extend_from_slice(&chunk[..n]),
+                        Err(e)
+                            if matches!(
+                                e.kind(),
+                                std::io::ErrorKind::WouldBlock | std::io::ErrorKind::TimedOut
+                            ) => {}
+                        Err(_) => return,
+                    }
+                    continue;
+                }
+            };
+            let message: Vec<u8> = buf.drain(..end).collect();
+            if message.starts_with(b"RTSP/") {
+                assert_eq!(message, ANSWER, "{}", String::from_utf8_lossy(&message));
+                continue;
+            }
+            let req = String::from_utf8_lossy(&message).into_owned();
+            let cseq = cseq_of(&req);
+            let reply = match method_of(&req) {
+                "DESCRIBE" => format!(
+                    "RTSP/1.0 200 OK\r\nCSeq: {cseq}\r\nContent-Type: application/sdp\r\nContent-Length: {}\r\n\r\n{}",
+                    SDP_BODY.len(),
+                    String::from_utf8_lossy(SDP_BODY)
+                ),
+                "SETUP" => {
+                    let client = req
+                        .split("client_port=")
+                        .nth(1)
+                        .and_then(|p| p.split([';', '\r']).next())
+                        .expect("a UDP SETUP names its client_port")
+                        .to_string();
+                    let (rtp, rtcp) = client.split_once('-').unwrap();
+                    ports_tx
+                        .send((rtp.parse().unwrap(), rtcp.parse().unwrap()))
+                        .unwrap();
+                    format!(
+                        "RTSP/1.0 200 OK\r\nCSeq: {cseq}\r\nSession: DEADBEEF;timeout=60\r\n\
+                         Transport: RTP/AVP;unicast;client_port={client};server_port={}-{}\r\n\r\n",
+                        server_ports.0, server_ports.1
+                    )
+                }
+                "TEARDOWN" => format!("RTSP/1.0 {teardown}\r\nCSeq: {cseq}\r\n\r\n"),
+                "OPTIONS" | "GET_PARAMETER" if expire && ending => {
+                    format!("RTSP/1.0 454 Session Not Found\r\nCSeq: {cseq}\r\n\r\n")
+                }
+                _ => format!("RTSP/1.0 200 OK\r\nCSeq: {cseq}\r\n\r\n"),
+            };
+            if sock.write_all(reply.as_bytes()).is_err() {
+                return;
+            }
         }
-        // Held open until the client hangs up.
-        let _ = sock.set_read_timeout(None);
-        let _ = sock.read_to_end(&mut Vec::new());
     });
-    let mut client = RtspClient::connect(&url.replace("transport=tcp", "transport=udp")).unwrap();
+    let mut client =
+        tst_rtp::RtspClientBuilder::new(&url.replace("transport=tcp", "transport=udp"))
+            .unwrap()
+            .keepalive_interval(Duration::from_millis(100))
+            .connect()
+            .unwrap();
     let sdp = client.describe().unwrap();
     let mut media = client.setup_mp2t_auto(&sdp).unwrap().into_recv_transport();
     media.set_recv_timeout(Some(scaled(Duration::from_secs(5))));
@@ -394,10 +451,10 @@ fn end_reason_once_a_udp_sessions_rtcp_is_closed(request: &'static [u8]) -> Opti
         .recv_timeout(scaled(Duration::from_secs(5)))
         .unwrap();
     // Media the receiver hands out: the session reports about its source.
-    let mut payload = [0u8; 188];
-    payload[0] = 0x47;
     let mut buf = vec![0u8; 2048];
-    for seq in 1..=2u16 {
+    let mut hand_out = |seq: u16, media: &mut tst_rtp::RtpRecvTransport| {
+        let mut payload = [0u8; 188];
+        payload[0] = 0x47;
         let packet = build_rtp_packet(
             seq,
             u32::from(seq) * 3_000,
@@ -409,25 +466,38 @@ fn end_reason_once_a_udp_sessions_rtcp_is_closed(request: &'static [u8]) -> Opti
         server_rtp
             .send_to(&packet, ("127.0.0.1", rtp_port))
             .unwrap();
-        assert_eq!(media.recv_bytes(&mut buf).unwrap(), 188);
+        matches!(media.recv_bytes(&mut buf), Ok(188))
+    };
+    for seq in 1..=2 {
+        assert!(hand_out(seq, &mut media));
     }
     server_rtcp
         .set_read_timeout(Some(scaled(Duration::from_secs(10))))
         .unwrap();
     let (_, from) = server_rtcp
-        .recv_from(&mut buf)
+        .recv_from(&mut [0u8; 2048])
         .expect("the session's first receiver report");
     assert_eq!(from.port(), rtcp_port);
 
-    send_tx.send(()).unwrap();
+    let torn_down = match ending {
+        Ending::Teardown(_) => Some(client.teardown()),
+        _ => {
+            end_tx.send(()).unwrap();
+            None
+        }
+    };
     let _held = wait_for(scaled(Duration::from_secs(5)), || {
         UdpSocket::bind(("0.0.0.0", rtcp_port)).ok()
     });
     let reason = media.end_reason();
-    assert!(!client.is_session_alive());
+    let media_after = hand_out(3, &mut media);
     drop(client);
     peer.join().unwrap();
-    reason
+    Ended {
+        reason,
+        torn_down,
+        media_after,
+    }
 }
 
 /// A `REDIRECT` ends a UDP session's RTCP with the session: the client's
@@ -435,12 +505,12 @@ fn end_reason_once_a_udp_sessions_rtcp_is_closed(request: &'static [u8]) -> Opti
 /// receiver reports from.
 #[test]
 fn a_redirect_stops_a_udp_sessions_rtcp() {
-    let reason = end_reason_once_a_udp_sessions_rtcp_is_closed(
+    let ended = rtcp_closed_after(Ending::ServerRequest(
         b"REDIRECT rtsp://127.0.0.1/test RTSP/1.0\r\nCSeq: 5\r\n\
           Location: rtsp://other.invalid/test\r\n\r\n",
-    );
+    ));
     assert_eq!(
-        reason,
+        ended.reason,
         Some(EndReason::Redirected {
             location: Some("rtsp://other.invalid/test".to_string())
         })
@@ -451,9 +521,37 @@ fn a_redirect_stops_a_udp_sessions_rtcp() {
 /// keeps open.
 #[test]
 fn a_teardown_notice_stops_a_udp_sessions_rtcp() {
-    let reason = end_reason_once_a_udp_sessions_rtcp_is_closed(
+    let ended = rtcp_closed_after(Ending::ServerRequest(
         b"ANNOUNCE rtsp://127.0.0.1/test RTSP/1.0\r\nCSeq: 5\r\n\
           Notice: 5402 \"Server-Initiated TEARDOWN\"\r\nSession: DEADBEEF\r\n\r\n",
+    ));
+    assert_eq!(ended.reason, Some(EndReason::CleanTeardown));
+}
+
+/// A session the server expired sends it no more receiver reports: the
+/// ping's `454` closes the session's RTCP socket. The media socket is the
+/// receiver's own and stays: a packet that still comes is handed out.
+#[test]
+fn a_pings_454_stops_a_udp_sessions_rtcp_and_leaves_its_media() {
+    let ended = rtcp_closed_after(Ending::PingAnswered454);
+    assert_eq!(ended.reason, Some(EndReason::SessionExpired));
+    assert!(ended.media_after);
+}
+
+/// A TEARDOWN ends the session for the client whatever the server answers:
+/// after a refused one no receiver report goes out for a session the
+/// client can no longer name.
+#[test]
+fn a_refused_teardown_stops_a_udp_sessions_rtcp() {
+    let ended = rtcp_closed_after(Ending::Teardown("500 Internal Server Error"));
+    assert!(
+        matches!(
+            &ended.torn_down,
+            Some(Err(tst_rtp::RtspError::Protocol { code: 500, .. }))
+        ),
+        "{:?}",
+        ended.torn_down
     );
-    assert_eq!(reason, Some(EndReason::CleanTeardown));
+    assert_eq!(ended.reason, None);
+    assert!(ended.media_after);
 }

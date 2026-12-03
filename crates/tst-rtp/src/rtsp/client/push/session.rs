@@ -542,7 +542,7 @@ impl RtspPush {
         // below is written, perhaps with media dropped before it.
         let lost = media_lost(
             drained,
-            self.client.end_reason.get(),
+            self.client.life.end_reason.get(),
             &self.queued,
             self.client.driver.frames_dropped_at_close(),
         );
@@ -564,7 +564,7 @@ impl RtspPush {
         };
         #[cfg(test)]
         if self.close_outcome.get().is_none() {
-            self.end_reason_at_outcome = Some(self.client.end_reason.get());
+            self.end_reason_at_outcome = Some(self.client.life.end_reason.get());
         }
         let _ = self.close_outcome.set(PushCloseOutcome::of(&report, lost));
         report
@@ -589,7 +589,7 @@ impl RtspPush {
     /// Why the session ended, once it has; the first reason recorded
     /// stays. See the type's "How it ends".
     pub fn end_reason(&self) -> Option<EndReason> {
-        self.client.end_reason.get()
+        self.client.life.end_reason.get()
     }
 
     /// The push's counters now.
@@ -613,7 +613,7 @@ impl RtspPush {
             frames_dropped_inbound: Arc::clone(&self.client.frames_dropped_inbound),
             media: self.client.driver.media_queue(),
             rtcp: self.tracks.iter().map(|t| Arc::clone(&t.rtcp)).collect(),
-            end_reason: self.client.end_reason.clone(),
+            end_reason: self.client.life.end_reason.clone(),
             close_outcome: Arc::clone(&self.close_outcome),
         }
     }
@@ -672,7 +672,7 @@ impl RtspPush {
     /// The caller's cancel ended a data call. The caller's thread records
     /// it: the client's thread does not act on the cancel.
     fn cancelled(&self) -> TransportError {
-        record_end(&self.client.end_reason, EndReason::Cancelled);
+        record_end(&self.client.life.end_reason, EndReason::Cancelled);
         TransportError::ExplicitClose
     }
 
@@ -682,7 +682,7 @@ impl RtspPush {
         if end == MediaWaitEnd::Cancelled || self.client.cancel.is_cancelled() {
             return self.cancelled();
         }
-        match self.client.end_reason.get() {
+        match self.client.life.end_reason.get() {
             // The queue closed with nothing recorded: the client's thread
             // is gone.
             None => TransportError::Closed,
@@ -885,7 +885,7 @@ impl Transport for RtspPush {
             let torn_down = client.teardown_within(CLOSE_TEARDOWN_BOUND);
             // A TEARDOWN the server accepted has recorded the clean end; any
             // other outcome is the caller ending the session.
-            record_end(&client.end_reason, EndReason::Cancelled);
+            record_end(&client.life.end_reason, EndReason::Cancelled);
             client.driver.stop();
             torn_down
         });

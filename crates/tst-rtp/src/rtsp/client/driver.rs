@@ -15,13 +15,14 @@ use std::time::{Duration, Instant, SystemTime};
 use bytes::Bytes;
 use mio::{Events, Interest, Poll, Token, Waker};
 use tst_core::cancel::FlagCancel;
-use tst_core::transport::{EndReason, EndReasonHandle};
+use tst_core::transport::EndReason;
 
 use super::CONTROL_WRITE_TIMEOUT;
 use super::engine::{
     ClientEngine, Cnonce, Event, MAX_ROUTES, PushPhase, ReplyOutcome, RequestSpec, RouteId,
     StreamEnd, TxnId,
 };
+use super::life::{LaterLife, SessionLife};
 use super::media_queue::{MEDIA_WATERMARK, MediaQueue, MediaWaitEnd};
 use super::stream::{ReadState, Stream};
 use crate::error::RtspError;
@@ -31,7 +32,8 @@ use crate::rtcp::reception::{
 };
 use crate::rtcp::sender::random_cname;
 use crate::rtcp::stats::RtcpStats;
-use crate::transport::{SourcePins, TakenSsrc, ingest_rtcp_packet, record_end};
+use crate::rtsp::message::RtspMethod;
+use crate::transport::{SourcePins, TakenSsrc, ingest_rtcp_packet};
 
 const SOCKET: Token = Token(0);
 const WAKE: Token = Token(1);
@@ -154,8 +156,12 @@ pub(crate) enum Progress {
 /// State the thread shares with the client and its receiver.
 pub(crate) struct Shared {
     pub cancel: FlagCancel,
-    pub session_dead: Arc<AtomicBool>,
-    pub end_reason: EndReasonHandle,
+    /// The life of the client's current session: where the thread records
+    /// its end. The client's first, until a session starts on a client
+    /// whose last one is over: the thread then makes a new one, and puts
+    /// it into `later` for the client.
+    pub life: SessionLife,
+    pub later: LaterLife,
     pub media_dropped: Arc<AtomicU64>,
     /// Frames the peer sent on the RTP channel of a route this side sends
     /// on.
@@ -347,6 +353,7 @@ pub(crate) fn spawn_with(
         _waker: waker.clone(),
         write_stall,
         caller: None,
+        session_begun: false,
         segments: VecDeque::new(),
         pings_unwritten: 0,
         queued: 0,
@@ -569,6 +576,8 @@ struct Driver {
     _waker: Arc<Waker>,
     write_stall: Duration,
     caller: Option<Caller>,
+    /// A session has started on `life`.
+    session_begun: bool,
     /// Transmits not yet wholly in the kernel, oldest first.
     segments: VecDeque<Segment>,
     /// The pings among `segments`.
@@ -599,7 +608,7 @@ struct Driver {
 // session reads dead and no sender stays parked on the media queue.
 impl Drop for Driver {
     fn drop(&mut self) {
-        self.shared.session_dead.store(true, Ordering::Release);
+        self.shared.life.session_dead.store(true, Ordering::Release);
         self.media.close();
     }
 }
@@ -725,8 +734,15 @@ impl Driver {
                     if self.engine.submit_wants_cnonce(&spec) {
                         self.hand_in_cnonce();
                     }
+                    // The session ends for the client with its TEARDOWN,
+                    // whatever the answer, and its RTCP with it: no report
+                    // goes out for a session the client no longer names.
+                    let teardown = spec.method == RtspMethod::Teardown;
                     match self.engine.submit(spec, reply_deadline, Instant::now()) {
                         Ok(txn) => {
+                            if teardown {
+                                self.release_udp_rtcp(|_| true);
+                            }
                             self.caller = Some(Caller {
                                 txn,
                                 progress,
@@ -924,6 +940,15 @@ impl Driver {
                     if self.caller.as_ref().is_some_and(|c| c.txn == txn)
                         && let Some(c) = self.caller.take()
                     {
+                        if matches!(
+                            &result,
+                            Ok(ReplyOutcome {
+                                session_started: true,
+                                ..
+                            })
+                        ) {
+                            self.begin_session();
+                        }
                         // Before the events of the frames that followed the
                         // reply, which are next in the engine's queue.
                         if let (Ok(ReplyOutcome { setup: Some(_), .. }), Some(route)) =
@@ -966,25 +991,52 @@ impl Driver {
                         reason,
                         EndReason::CleanTeardown | EndReason::Redirected { .. }
                     ) || self.engine.is_closed();
+                    let expired = reason == EndReason::SessionExpired;
+                    if expired && let Some(phrase) = self.engine.take_expiry_reason() {
+                        self.shared.life.set_expired(phrase);
+                    }
                     // The reason first: a receiver that sees its queue
                     // close reads it at once.
-                    record_end(&self.shared.end_reason, reason);
+                    self.shared.life.record(reason);
                     if std::mem::take(&mut dead) {
-                        self.shared.session_dead.store(true, Ordering::Release);
+                        self.shared.life.session_dead.store(true, Ordering::Release);
                     }
                     if close_media {
                         for sinks in self.routes.iter_mut().flatten() {
                             sinks.media = None;
                         }
-                        // The session's RTCP ends with its media.
+                    }
+                    // The session's RTCP ends where the session does: with
+                    // its media, and at an expiry too, which leaves the
+                    // media alone.
+                    if close_media || expired {
                         self.release_udp_rtcp(|_| true);
                     }
                 }
             }
         }
         if dead {
-            self.shared.session_dead.store(true, Ordering::Release);
+            self.shared.life.session_dead.store(true, Ordering::Release);
         }
+    }
+
+    /// A SETUP's reply has started a session. When the life at hand is
+    /// that of a session that was (it ended, or a session started on it
+    /// before), the new session gets one of its own, and what the thread
+    /// still holds of the old session goes: its receivers' queues close
+    /// (their slots keep the old session's reason, or none) and its RTCP
+    /// sockets close. The client reads the new life when it reads the
+    /// reply.
+    fn begin_session(&mut self) {
+        if self.session_begun || self.shared.life.has_ended() {
+            self.shared.life = SessionLife::default();
+            self.shared.later.set(self.shared.life.clone());
+            for sinks in self.routes.iter_mut().flatten() {
+                sinks.media = None;
+            }
+            self.release_udp_rtcp(|_| true);
+        }
+        self.session_begun = true;
     }
 
     fn sinks(&self, route: RouteId) -> Option<&RouteSinks> {

@@ -44,10 +44,12 @@ impl RtspClient {
     ///
     /// - `RtspError::BadResponse` with `detail: "PLAY before SETUP"` if
     ///   the client has no active session id.
+    /// - `RtspError::Protocol` with code `454` and the server's reason
+    ///   phrase, without a request, once the server has expired the session
+    ///   (a keepalive ping answered `454`).
     /// - `RtspError::Io` on socket-level failure.
     /// - `RtspError::Protocol` on non-200 server status.
     pub fn play(&mut self) -> Result<RtpInfo, RtspError> {
-        self.forget_expired_session();
         let sid = self
             .session_id
             .as_ref()
@@ -55,6 +57,7 @@ impl RtspClient {
                 detail: "PLAY before SETUP",
             })?
             .clone();
+        self.expired_session()?;
         let uri = self.aggregate_uri();
         // A server may start a new source (SSRC) at every PLAY. One raise
         // per PLAY arms one switch in the MPEG-TS receivers this client
@@ -104,10 +107,12 @@ impl RtspClient {
     ///
     /// - `RtspError::BadResponse` with `detail: "PAUSE before SETUP"`
     ///   if the client has no active session id.
+    /// - `RtspError::Protocol` with code `454`, without a request, once
+    ///   the server has expired the session (a keepalive ping answered
+    ///   `454`).
     /// - `RtspError::Io` on socket-level failure.
     /// - `RtspError::Protocol` on non-200 server status.
     pub fn pause(&mut self) -> Result<(), RtspError> {
-        self.forget_expired_session();
         let sid = self
             .session_id
             .as_ref()
@@ -115,6 +120,7 @@ impl RtspClient {
                 detail: "PAUSE before SETUP",
             })?
             .clone();
+        self.expired_session()?;
         let uri = self.aggregate_uri();
         let resp = self.exchange(RtspMethod::Pause, uri, vec![("session", sid)])?;
         self.expect_ok(&resp)

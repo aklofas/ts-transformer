@@ -144,6 +144,10 @@ pub(crate) struct SetupAccepted {
 pub(crate) struct ReplyOutcome {
     pub response: RtspResponse,
     pub setup: Option<SetupAccepted>,
+    /// The reply is a play SETUP's that started a session: the client held
+    /// none (its first, or the one before was torn down, expired or ended
+    /// by the server).
+    pub session_started: bool,
 }
 
 /// Names one caller transaction, from `submit` to its `Reply`.
@@ -350,11 +354,18 @@ pub(crate) struct ClientEngine {
     replies_unwritten: usize,
     /// The server ended the session with a teardown notice or a redirect.
     ended_by_server: bool,
+    /// What the caller asked of the pings (`Some(None)`: the cadence the
+    /// session's timeout gives); `None` while it asked for none. A session
+    /// that starts after another's pings ended starts its own from this.
+    keepalive_wanted: Option<Option<Duration>>,
     /// The GET_PARAMETER pings among `pings`.
     get_parameter_pings: VecDeque<u32>,
     /// A GET_PARAMETER ping was answered `454` and the OPTIONS ping that
     /// decides what it meant is not answered yet.
     options_ping_decides: bool,
+    /// The reason phrase of the `454` that expired the session, until the
+    /// engine's owner takes it.
+    expiry_reason: Option<String>,
     /// The kind every request gets once the stream has ended.
     closed: Option<io::ErrorKind>,
     transmits: VecDeque<Transmit>,
@@ -444,8 +455,10 @@ impl ClientEngine {
             ping_uri: None,
             replies_unwritten: 0,
             ended_by_server: false,
+            keepalive_wanted: None,
             get_parameter_pings: VecDeque::new(),
             options_ping_decides: false,
+            expiry_reason: None,
             closed: None,
             transmits: VecDeque::new(),
             events: VecDeque::new(),
@@ -566,24 +579,18 @@ impl ClientEngine {
     /// Start pinging one interval from `now`. On a running pinger a call
     /// with an interval retunes it to that interval, counted from the last
     /// ping, and holds it against a session timeout learned later; one
-    /// without changes nothing. Pings that ended are not started again.
+    /// without changes nothing. Pings that ended with their session are not
+    /// started again by this call: the next session starts its own, at the
+    /// cadence asked for last.
     pub(crate) fn enable_keepalive(&mut self, interval_override: Option<Duration>, now: Instant) {
         if self.closed.is_some() {
             return;
         }
+        if self.keepalive_wanted.is_none() || interval_override.is_some() {
+            self.keepalive_wanted = Some(interval_override);
+        }
         match (&mut self.keepalive, interval_override) {
-            (Keepalive::NotEnabled, _) => {
-                let interval = match interval_override {
-                    Some(d) => whole_ms_at_least(d, 1),
-                    None => whole_ms_at_least(self.session_timeout / 2, MIN_LEARNED_INTERVAL_MS),
-                };
-                self.keepalive = Keepalive::On {
-                    interval,
-                    overridden: interval_override.is_some(),
-                    anchor: now,
-                    next_due: now.checked_add(interval),
-                };
-            }
+            (Keepalive::NotEnabled, _) => self.start_pings(interval_override, now),
             (
                 Keepalive::On {
                     interval,
@@ -599,6 +606,43 @@ impl ClientEngine {
             }
             _ => {}
         }
+    }
+
+    /// Ping from `now` on, at `interval_override` or at the cadence the
+    /// session timeout gives.
+    fn start_pings(&mut self, interval_override: Option<Duration>, now: Instant) {
+        let interval = match interval_override {
+            Some(d) => whole_ms_at_least(d, 1),
+            None => whole_ms_at_least(self.session_timeout / 2, MIN_LEARNED_INTERVAL_MS),
+        };
+        self.keepalive = Keepalive::On {
+            interval,
+            overridden: interval_override.is_some(),
+            anchor: now,
+            next_due: now.checked_add(interval),
+        };
+    }
+
+    /// A play SETUP's reply has started a session on a client that held
+    /// none. It is a whole session: nothing the one before left counts for
+    /// it (where its pings went, that the server ended it, how it expired),
+    /// and it is pinged as a client's first session is, when the caller
+    /// asked for pings and the ones of the session before have ended. What
+    /// was learned about the server stays (its `Public`, a ping method it
+    /// refused), and so does a cancel: the next timeout ends the pings of a
+    /// cancelled client again.
+    fn begin_session(&mut self, now: Instant) {
+        self.ping_uri = None;
+        self.ended_by_server = false;
+        self.expiry_reason = None;
+        if let (Keepalive::Off, Some(wanted)) = (&self.keepalive, self.keepalive_wanted) {
+            self.start_pings(wanted, now);
+        }
+    }
+
+    /// The reason phrase of the `454` that expired the session, once.
+    pub(crate) fn take_expiry_reason(&mut self) -> Option<String> {
+        self.expiry_reason.take()
     }
 
     pub(crate) fn handle_reply(&mut self, resp: RtspResponse, now: Instant) {
@@ -1108,9 +1152,25 @@ impl ClientEngine {
         let mut setup = None;
         let is_2xx = (200..300).contains(&resp.status);
         let record_setup = txn.spec.setup.is_some_and(|r| r.kind == RouteKind::Push);
+        // A play SETUP's `200` that names a session to a client that holds
+        // none starts one.
+        let session_started = txn.spec.method == RtspMethod::Setup
+            && !record_setup
+            && resp.status == 200
+            && resp.session_id().is_some()
+            && self.session_id.is_none();
+        if session_started {
+            // The timeout of the session before is not this one's.
+            self.session_timeout = DEFAULT_SESSION_TIMEOUT;
+        }
         match txn.spec.method {
             RtspMethod::Setup if is_2xx => match self.take_setup_reply(&txn.spec, &resp) {
-                Ok(accepted) => setup = accepted,
+                Ok(accepted) => {
+                    setup = accepted;
+                    if session_started {
+                        self.begin_session(now);
+                    }
+                }
                 Err(e) => {
                     self.tear_down_refused(&txn.spec, &resp);
                     self.reply(txn.id, Err(e));
@@ -1133,6 +1193,7 @@ impl ClientEngine {
             Ok(ReplyOutcome {
                 response: resp,
                 setup,
+                session_started,
             }),
         );
     }
@@ -1464,6 +1525,7 @@ impl ClientEngine {
                 self.keepalive = Keepalive::Off;
                 self.pings.clear();
                 self.get_parameter_pings.clear();
+                self.expiry_reason = Some(resp.reason.clone());
                 // The session is gone: the next SETUP is the first of a new
                 // one, whatever id its reply names, and not a further media
                 // of this one. The routes stay until then.

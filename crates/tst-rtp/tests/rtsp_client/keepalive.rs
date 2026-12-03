@@ -365,10 +365,11 @@ fn a_session_against_our_server_is_kept_alive_by_get_parameter_pings() {
 mod expired_session {
     use std::io::{Read, Write};
     use std::net::TcpListener;
-    use std::sync::mpsc;
+    use std::sync::{Arc, Mutex, mpsc};
     use std::thread::JoinHandle;
     use std::time::Duration;
 
+    use tst_core::transport::{EndReason, RecvTransport, TransportError};
     use tst_rtp::{RtspClient, RtspClientBuilder, RtspError, RtspSession, Sdp};
 
     use crate::fixtures::raw_rtsp::scaled;
@@ -376,20 +377,26 @@ mod expired_session {
     use crate::fixtures::wait_for;
 
     /// A peer whose `Public` lists GET_PARAMETER, so a session's pings are
-    /// GET_PARAMETER and every other request is the caller's. It answers
-    /// DESCRIBE with an MP2T description and SETUP with an interleaved
-    /// session, `DEADBEEF` the first time and `FRESH` after; it answers
-    /// every request that names `DEADBEEF` `454 Session Not Found`, the
-    /// first of which is the session's first ping, and everything else
-    /// `200`. A SETUP reply names the channel pair the request asked for
-    /// (`0-1` when it asked for none), and a PLAY reply's `RTP-Info` lists
-    /// every SETUP's URI in order, with `seq=1` for the first. Each request
-    /// other than a ping that it reads after its first `454` is reported on
-    /// the channel. It ends when the client closes.
-    fn expiring_peer() -> (String, mpsc::Receiver<String>, JoinHandle<()>) {
+    /// GET_PARAMETER. It answers DESCRIBE with an MP2T description and
+    /// SETUP with an interleaved session, `DEADBEEF` the first time and
+    /// `FRESH` after. When it `expires` sessions it answers every request
+    /// that names `DEADBEEF` `454 Session Not Found`, the first of which is
+    /// the session's first ping. It answers a TEARDOWN it does not answer
+    /// `454` with `teardown`, and everything else `200`. A SETUP reply names
+    /// the channel pair the request asked for (`0-1` when it asked for
+    /// none), and a PLAY reply's `RTP-Info` lists every SETUP's URI in
+    /// order, with `seq=1` for the first.
+    ///
+    /// It tells the test the session each ping named (a GET_PARAMETER, or
+    /// an OPTIONS that names the expired session: the one the client sends
+    /// before it calls a session expired), and each other request it reads
+    /// after its first `454`. It ends when the client closes.
+    fn scripted_peer(expires: bool, teardown: &'static str) -> PeerSide {
         let listener = TcpListener::bind("127.0.0.1:0").unwrap();
         let port = listener.local_addr().unwrap().port();
         let (seen_tx, seen_rx) = mpsc::channel();
+        let pings = Arc::new(Mutex::new(Vec::new()));
+        let pinged = pings.clone();
         let peer = std::thread::spawn(move || {
             let (mut sock, _) = listener.accept().unwrap();
             let mut buf = Vec::new();
@@ -409,13 +416,15 @@ mod expired_session {
                 let req = String::from_utf8_lossy(&buf[..end]).into_owned();
                 buf.drain(..end);
                 let method = method_of(&req);
-                let names_the_dead_session =
-                    req.to_ascii_lowercase().contains("\r\nsession: deadbeef");
-                // A ping: a GET_PARAMETER, or the OPTIONS naming the session
-                // that the client sends before it calls a session expired.
-                let ping =
-                    method == "GET_PARAMETER" || (method == "OPTIONS" && names_the_dead_session);
-                if expired && !ping {
+                let named = req
+                    .to_ascii_lowercase()
+                    .split("\r\nsession: ")
+                    .nth(1)
+                    .map(|s| s.split("\r\n").next().unwrap().to_string());
+                let names_the_dead_session = expires && named.as_deref() == Some("deadbeef");
+                if method == "GET_PARAMETER" || (method == "OPTIONS" && names_the_dead_session) {
+                    pinged.lock().unwrap().push(named.unwrap_or_default());
+                } else if expired {
                     let _ = seen_tx.send(req.clone());
                 }
                 let cseq = cseq_of(&req);
@@ -457,6 +466,7 @@ mod expired_session {
                                 streams.join(",")
                             )
                         }
+                        "TEARDOWN" => format!("RTSP/1.0 {teardown}\r\nCSeq: {cseq}\r\n\r\n"),
                         _ => format!("RTSP/1.0 200 OK\r\nCSeq: {cseq}\r\n\r\n"),
                     }
                 };
@@ -465,7 +475,32 @@ mod expired_session {
                 }
             }
         });
-        (format!("rtsp://127.0.0.1:{port}/test"), seen_rx, peer)
+        PeerSide {
+            url: format!("rtsp://127.0.0.1:{port}/test"),
+            seen: seen_rx,
+            pings,
+            peer,
+        }
+    }
+
+    /// What [`scripted_peer`] gives the test.
+    struct PeerSide {
+        url: String,
+        /// The caller's requests the peer read after its first `454`.
+        seen: mpsc::Receiver<String>,
+        /// The session each ping named (empty: none), in order.
+        pings: Arc<Mutex<Vec<String>>>,
+        peer: JoinHandle<()>,
+    }
+
+    /// How many of `pings` named `session`.
+    fn pings_naming(pings: &Mutex<Vec<String>>, session: &str) -> usize {
+        pings
+            .lock()
+            .unwrap()
+            .iter()
+            .filter(|p| *p == session)
+            .count()
     }
 
     /// A client whose session `DEADBEEF` the peer has expired.
@@ -473,10 +508,12 @@ mod expired_session {
         client: RtspClient,
         /// The description the session was set up from.
         sdp: Sdp,
-        /// The expired session's receiving side, not read here.
-        _session: RtspSession,
+        /// The expired session's receiving side.
+        session: RtspSession,
         /// The caller's requests the peer read after the expiry.
         seen: mpsc::Receiver<String>,
+        /// The session each ping named.
+        pings: Arc<Mutex<Vec<String>>>,
         peer: JoinHandle<()>,
     }
 
@@ -493,7 +530,12 @@ mod expired_session {
 
     /// [`expired`] for a client whose URL ends in `query`.
     fn expired_over(query: &str) -> Expired {
-        let (url, seen, peer) = expiring_peer();
+        let PeerSide {
+            url,
+            seen,
+            pings,
+            peer,
+        } = scripted_peer(true, "200 OK");
         let mut client = RtspClientBuilder::new(&format!("{url}{query}"))
             .unwrap()
             .keepalive_interval(Duration::from_millis(50))
@@ -508,8 +550,9 @@ mod expired_session {
         Expired {
             client,
             sdp,
-            _session: session,
+            session,
             seen,
+            pings,
             peer,
         }
     }
@@ -551,40 +594,126 @@ mod expired_session {
         x.end();
     }
 
-    /// PLAY and PAUSE need a session: with the expired one forgotten they
-    /// report that there is none, as before a SETUP, and write nothing.
+    /// PLAY and PAUSE need the session, and the server has said what it
+    /// answers for this one: they fail with that `454`, its reason phrase
+    /// kept, and nothing is written. The client still holds the session's
+    /// id for the one request that can use it: a TEARDOWN is written and
+    /// names it, and its `454` is the session gone, as asked.
     #[test]
-    fn after_a_ping_is_answered_454_play_reports_no_session_without_a_request() {
-        for first in ["play", "pause"] {
-            let mut x = expired();
-            let r = match first {
+    fn after_a_ping_is_answered_454_play_and_pause_report_it_without_a_request() {
+        let mut x = expired();
+        for call in ["pause", "play", "pause"] {
+            let r = match call {
                 "play" => x.client.play().map(|_| ()),
                 _ => x.client.pause(),
             };
-            match (first, &r) {
-                (
-                    "play",
-                    Err(RtspError::BadResponse {
-                        detail: "PLAY before SETUP",
-                    }),
-                )
-                | (
-                    "pause",
-                    Err(RtspError::BadResponse {
-                        detail: "PAUSE before SETUP",
-                    }),
-                ) => {}
-                other => panic!("{other:?}"),
-            }
-            // With the session forgotten, a TEARDOWN has nothing to tear
-            // down.
-            x.client.teardown().unwrap();
-            // The first request the peer reads after the ping is this one.
-            x.client.options().unwrap();
-            let request = next_seen(&x.seen);
-            assert!(request.starts_with("OPTIONS "), "{first}: {request}");
-            assert!(!names_a_session(&request), "{first}: {request}");
-            x.end();
+            assert!(
+                matches!(
+                    &r,
+                    Err(RtspError::Protocol { code: 454, reason }) if reason == "Session Not Found"
+                ),
+                "{call}: {r:?}"
+            );
+        }
+        x.client
+            .teardown()
+            .expect("the TEARDOWN's 454 is the session gone");
+        // The first request the peer reads after the pings is the TEARDOWN.
+        let request = next_seen(&x.seen);
+        assert!(request.starts_with("TEARDOWN "), "{request}");
+        assert!(
+            request
+                .to_ascii_lowercase()
+                .contains("\r\nsession: deadbeef\r\n"),
+            "{request}"
+        );
+        // With the session torn down there is none.
+        assert!(matches!(
+            x.client.play(),
+            Err(RtspError::BadResponse {
+                detail: "PLAY before SETUP"
+            })
+        ));
+        x.end();
+    }
+
+    /// A session set up after the server expired one is a whole session:
+    /// it reads alive, it is pinged under its own id, and its end is its
+    /// own. The expired session's receiver keeps reading that session's
+    /// reason; the new session's receiver reads none until the session
+    /// ends, and then the end of stream of its own clean TEARDOWN.
+    #[test]
+    fn a_session_set_up_after_an_expiry_is_pinged_and_alive() {
+        let Expired {
+            mut client,
+            sdp,
+            session,
+            seen: _seen,
+            pings,
+            peer,
+        } = expired_over("?transport=tcp");
+        let first = session.into_recv_transport();
+        assert_eq!(first.end_reason(), Some(EndReason::SessionExpired));
+
+        let mut second = client.setup_mp2t_auto(&sdp).unwrap().into_recv_transport();
+        client.play().expect("a PLAY in the new session");
+        assert!(client.is_session_alive());
+        assert_eq!(second.end_reason(), None);
+        // The caller's 50 ms cadence holds for the new session.
+        wait_for(scaled(Duration::from_secs(5)), || {
+            (pings_naming(&pings, "fresh") >= 3).then_some(())
+        });
+        assert!(client.is_session_alive());
+        assert_eq!(second.end_reason(), None);
+        assert_eq!(first.end_reason(), Some(EndReason::SessionExpired));
+
+        client.teardown().unwrap();
+        second.set_recv_timeout(Some(scaled(Duration::from_secs(5))));
+        let mut buf = vec![0u8; second.max_payload()];
+        let end = second.recv_bytes(&mut buf);
+        assert!(matches!(end, Err(TransportError::Closed)), "{end:?}");
+        assert_eq!(second.end_reason(), Some(EndReason::CleanTeardown));
+        assert_eq!(first.end_reason(), Some(EndReason::SessionExpired));
+        drop(client);
+        peer.join().unwrap();
+    }
+
+    /// The same after a TEARDOWN, whatever the server answered it: the
+    /// next session is pinged under its own id and reads alive.
+    #[test]
+    fn a_session_set_up_after_a_teardown_is_pinged_and_alive() {
+        for teardown in ["200 OK", "500 Internal Server Error"] {
+            let PeerSide {
+                url, pings, peer, ..
+            } = scripted_peer(false, teardown);
+            let mut client = RtspClientBuilder::new(&format!("{url}?transport=tcp"))
+                .unwrap()
+                .keepalive_interval(Duration::from_millis(50))
+                .connect()
+                .unwrap();
+            client.options().unwrap();
+            let sdp = client.describe().unwrap();
+            let first = client.setup_mp2t_auto(&sdp).unwrap().into_recv_transport();
+            client.play().unwrap();
+            wait_for(scaled(Duration::from_secs(5)), || {
+                (pings_naming(&pings, "deadbeef") >= 1).then_some(())
+            });
+            let torn_down = client.teardown();
+            assert_eq!(torn_down.is_ok(), teardown == "200 OK", "{torn_down:?}");
+
+            let second = client.setup_mp2t_auto(&sdp).unwrap().into_recv_transport();
+            client.play().unwrap();
+            wait_for(scaled(Duration::from_secs(5)), || {
+                (pings_naming(&pings, "fresh") >= 3).then_some(())
+            });
+            assert!(client.is_session_alive(), "{teardown}");
+            assert_eq!(second.end_reason(), None, "{teardown}");
+            // The first session's receiver reads its own session's end: the
+            // clean teardown, or nothing for a TEARDOWN the server refused.
+            let ended = (teardown == "200 OK").then_some(EndReason::CleanTeardown);
+            assert_eq!(first.end_reason(), ended, "{teardown}");
+            drop(client);
+            peer.join().unwrap();
         }
     }
 

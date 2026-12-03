@@ -663,7 +663,7 @@ impl RtspClient {
         // First, so that neither the TEARDOWN's answer nor the stop below
         // names another reason.
         record_end(
-            &self.end_reason,
+            &self.life.end_reason,
             EndReason::ProtocolError {
                 msg: format!("unusable SETUP reply: {e}"),
             },
@@ -672,7 +672,7 @@ impl RtspClient {
         self.driver.stop();
         let _ = self.driver.join_within(CLOSE_JOIN_BOUND);
         // A stopped thread reports no end of the session itself.
-        self.session_dead.store(true, Ordering::Release);
+        self.life.session_dead.store(true, Ordering::Release);
     }
 
     /// Send RECORD: the server starts taking media, and the client becomes

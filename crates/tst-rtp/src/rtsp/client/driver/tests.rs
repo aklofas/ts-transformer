@@ -3,7 +3,7 @@ use std::io::{Read, Write};
 use std::net::{TcpListener, TcpStream};
 use std::sync::mpsc::RecvTimeoutError;
 
-use tst_core::transport::EndReason;
+use tst_core::transport::{EndReason, EndReasonHandle};
 use tst_test_helpers::timing::scaled;
 
 use crate::rtsp::auth::AuthSchemes;
@@ -67,8 +67,8 @@ fn drive_with(stream: Stream, write_stall: Duration) -> Harness {
 fn drive_engine(stream: Stream, engine: ClientEngine, write_stall: Duration) -> Harness {
     let shared = Shared {
         cancel: FlagCancel::new(),
-        session_dead: Arc::new(AtomicBool::new(false)),
-        end_reason: EndReasonHandle::default(),
+        life: Default::default(),
+        later: Default::default(),
         media_dropped: Arc::new(AtomicU64::new(0)),
         frames_dropped_inbound: Arc::new(AtomicU64::new(0)),
         play_generation: Arc::default(),
@@ -79,8 +79,8 @@ fn drive_engine(stream: Stream, engine: ClientEngine, write_stall: Duration) -> 
     let cancel = shared.cancel.clone();
     let pass_gate = shared.pass_gate.clone();
     let cnonces_drawn = shared.cnonces_drawn.clone();
-    let session_dead = shared.session_dead.clone();
-    let end_reason = shared.end_reason.clone();
+    let session_dead = shared.life.session_dead.clone();
+    let end_reason = shared.life.end_reason.clone();
     let media_dropped = shared.media_dropped.clone();
     let frames_dropped_inbound = shared.frames_dropped_inbound.clone();
     let handle = spawn_with(stream, engine, shared, write_stall).unwrap();

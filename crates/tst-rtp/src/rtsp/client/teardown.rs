@@ -27,9 +27,9 @@ impl RtspClient {
     /// (the server accepts the TEARDOWN or closes the connection, or the
     /// client is closed or dropped) it ends as a cancel; a refused
     /// TEARDOWN leaves it receiving until then. A reason recorded earlier
-    /// stays (first writer wins). The client has one reason slot, so a
-    /// client reused for another session reads this one's reason: build a
-    /// fresh client per session.
+    /// stays (first writer wins). The reason is this session's: a session
+    /// the client sets up afterwards has its own, and this session's
+    /// receivers keep reading this one.
     ///
     /// # Errors
     ///
@@ -113,7 +113,7 @@ impl RtspClient {
         // On a cancelled client the reply is not awaited, so the reason
         // goes first: an accepted reply read later cannot replace it.
         if self.cancel.is_cancelled() {
-            crate::transport::record_end(&self.end_reason, EndReason::Cancelled);
+            self.current_life().record(EndReason::Cancelled);
         }
         let spec = RequestSpec {
             method: RtspMethod::Teardown,

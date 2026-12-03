@@ -5864,6 +5864,152 @@ fn a_setup_after_a_ping_454_starts_a_new_session() {
     assert!(rtp_on(&mut e, 2).is_empty(), "the expired session's media");
 }
 
+// --- A client's sessions, one after the other ---
+
+/// A SETUP of the request URI answered `200` under `session`; its outcome.
+fn setup_answered(e: &mut ClientEngine, session: &str, at: Instant) -> ReplyOutcome {
+    let a = e.submit(spec(RtspMethod::Setup, URI), None, at).unwrap();
+    let c = cseq(&one(e));
+    e.handle_reply(setup_200(c, session), at);
+    outcome(e, a).unwrap()
+}
+
+/// A TEARDOWN of the session, written; answered `status` when one is given.
+fn teardown_ended(e: &mut ClientEngine, status: Option<&str>, at: Instant) {
+    let a = e.submit(spec(RtspMethod::Teardown, URI), None, at).unwrap();
+    let c = cseq(&one(e));
+    if let Some(status) = status {
+        e.handle_reply(
+            resp(format!("RTSP/1.0 {status}\r\nCSeq: {c}\r\n\r\n").as_bytes()),
+            at,
+        );
+        let _ = events(e);
+        let _ = a;
+    }
+}
+
+/// A client's first session and one after a TEARDOWN are pinged alike:
+/// at the cadence the session's own timeout gives, from its SETUP's reply,
+/// under its own id. Whatever became of the TEARDOWN: accepted, refused or
+/// never answered.
+#[test]
+fn a_session_after_a_teardown_is_pinged_as_the_first_was() {
+    for torn_down in [Some("200 OK"), Some("500 Internal Server Error"), None] {
+        let t0 = Instant::now();
+        let mut e = ClientEngine::new(cfg(None));
+        e.enable_keepalive(None, t0);
+        let first = setup_answered(&mut e, "S1;timeout=10", t0);
+        assert!(first.session_started, "{torn_down:?}");
+        assert_eq!(e.poll_timeout(), Some(ms(t0, 5000)), "{torn_down:?}");
+        teardown_ended(&mut e, torn_down, ms(t0, 100));
+        // A TEARDOWN never answered leaves its deadline-less request
+        // waiting; a new request takes its place.
+        let second = setup_answered(&mut e, "S2;timeout=4", ms(t0, 200));
+        assert!(second.session_started, "{torn_down:?}");
+        assert_eq!(e.poll_timeout(), Some(ms(t0, 2200)), "{torn_down:?}");
+        let ping = sent(&ping_at(&mut e, ms(t0, 2200)));
+        assert_eq!(ping.headers["session"], "S2", "{torn_down:?}");
+        // A session whose reply names no timeout has the default one, not
+        // the timeout of the session before.
+        teardown_ended(&mut e, Some("200 OK"), ms(t0, 2300));
+        setup_answered(&mut e, "S3", ms(t0, 2400));
+        assert_eq!(e.poll_timeout(), Some(ms(t0, 32_400)), "{torn_down:?}");
+    }
+}
+
+/// What the caller asked of the pings holds for every session: a cadence
+/// of its own, and none at all.
+#[test]
+fn a_later_session_keeps_the_callers_ping_cadence_and_its_wish_for_none() {
+    let t0 = Instant::now();
+    let mut e = ClientEngine::new(cfg(None));
+    e.enable_keepalive(Some(Duration::from_millis(700)), t0);
+    setup_answered(&mut e, "S1;timeout=10", t0);
+    teardown_ended(&mut e, Some("200 OK"), ms(t0, 100));
+    assert_eq!(e.poll_timeout(), None);
+    setup_answered(&mut e, "S2;timeout=4", ms(t0, 200));
+    assert_eq!(e.poll_timeout(), Some(ms(t0, 900)));
+    // A cadence given while no session is pinged is the next session's.
+    teardown_ended(&mut e, Some("200 OK"), ms(t0, 300));
+    e.enable_keepalive(Some(Duration::from_millis(250)), ms(t0, 310));
+    assert_eq!(e.poll_timeout(), None, "no session to ping");
+    setup_answered(&mut e, "S3", ms(t0, 400));
+    assert_eq!(e.poll_timeout(), Some(ms(t0, 650)));
+
+    let mut e = ClientEngine::new(cfg(None));
+    setup_answered(&mut e, "S1", t0);
+    teardown_ended(&mut e, Some("200 OK"), ms(t0, 100));
+    setup_answered(&mut e, "S2", ms(t0, 200));
+    assert_eq!(e.poll_timeout(), None, "the caller asked for no pings");
+}
+
+/// A further media of a session starts none, and a cancel is for ever: the
+/// pings of a cancelled client's new session end at the next timeout.
+#[test]
+fn a_further_media_starts_no_session_and_a_cancel_outlives_one() {
+    let t0 = Instant::now();
+    let mut e = two_media();
+    e.enable_keepalive(Some(Duration::from_secs(1)), t0);
+    let (a, c) = submit_setup(&mut e, pull(2), t0);
+    e.handle_input(&setup_ok(c, "RTP/AVP/TCP;unicast;interleaved=4-5"), t0);
+    assert!(!outcome(&mut e, a).unwrap().session_started);
+
+    teardown_ended(&mut e, Some("200 OK"), ms(t0, 100));
+    e.handle_timeout(ms(t0, 150), true);
+    assert!(setup_answered(&mut e, "S2", ms(t0, 200)).session_started);
+    assert_eq!(e.poll_timeout(), Some(ms(t0, 1200)));
+    e.handle_timeout(ms(t0, 300), true);
+    assert_eq!(e.poll_timeout(), None);
+}
+
+/// A session that follows one the server expired or ended starts over in
+/// what is the session's: its pings go to the request URL until its own
+/// PLAY, the server has not ended it, and it expires on its own. What was
+/// learned about the server stays: GET_PARAMETER is still its ping.
+#[test]
+fn a_session_after_an_expiry_starts_over_and_keeps_what_the_server_taught() {
+    let (mut e, t0) = pinging_session(PUBLIC_WITH_GET_PARAMETER);
+    let a = e
+        .submit(spec(RtspMethod::Play, "rtsp://cam.example/agg"), None, t0)
+        .unwrap();
+    let c = cseq(&one(&mut e));
+    e.handle_reply(ok(c), t0);
+    assert_eq!(reply(&mut e, a).unwrap().status, 200);
+    // The session expires: the GET_PARAMETER ping and the OPTIONS ping
+    // that follows it are both answered `454`.
+    let ping = ping_at(&mut e, ms(t0, 1000));
+    assert_eq!(
+        request_line(&ping),
+        "GET_PARAMETER rtsp://cam.example/agg RTSP/1.0"
+    );
+    let gone = |c: u32| resp(format!("RTSP/1.0 454 Gone Away\r\nCSeq: {c}\r\n\r\n").as_bytes());
+    e.handle_reply(gone(cseq(&ping)), ms(t0, 1010));
+    let probe = ping_at(&mut e, ms(t0, 1010));
+    e.handle_reply(gone(cseq(&probe)), ms(t0, 1020));
+    assert!(matches!(
+        events(&mut e).as_slice(),
+        [Event::SessionDead, Event::Ended(EndReason::SessionExpired)]
+    ));
+    assert_eq!(e.take_expiry_reason().as_deref(), Some("Gone Away"));
+    assert_eq!(e.take_expiry_reason(), None, "taken once");
+    assert_eq!(e.poll_timeout(), None);
+
+    assert!(setup_answered(&mut e, "S2", ms(t0, 2000)).session_started);
+    let ping = ping_at(&mut e, ms(t0, 3000));
+    assert_eq!(
+        request_line(&ping),
+        "GET_PARAMETER rtsp://cam.example/live RTSP/1.0"
+    );
+    assert_eq!(sent(&ping).headers["session"], "S2");
+    // And after a session the server ended.
+    e.handle_input(&teardown_notice("S2"), ms(t0, 3100));
+    assert!(e.ended_by_server());
+    let _ = (events(&mut e), transmits(&mut e));
+    assert!(setup_answered(&mut e, "S3", ms(t0, 3200)).session_started);
+    assert!(!e.ended_by_server());
+    assert_eq!(e.poll_timeout(), Some(ms(t0, 4200)));
+}
+
 // --- A GET_PARAMETER ping answered 454 ---
 
 /// A server that lists GET_PARAMETER and answers it `454` while it would
@@ -5919,7 +6065,7 @@ fn a_get_parameter_ping_answered_454_is_tried_once_as_options() {
 }
 
 /// A session the server did expire is called expired after exactly one
-/// more request.
+/// more request, and GET_PARAMETER stays the ping of the next session.
 #[test]
 fn a_session_both_ping_methods_find_gone_expires_after_one_more_request() {
     let (mut e, t0) = pinging_session(PUBLIC_WITH_GET_PARAMETER);
@@ -5937,6 +6083,9 @@ fn a_session_both_ping_methods_find_gone_expires_after_one_more_request() {
     ));
     e.handle_timeout(ms(t0, 9000), false);
     assert!(e.poll_transmit().is_none(), "one more request, no further");
+    setup_answered(&mut e, "S2", ms(t0, 9100));
+    let ping = ping_at(&mut e, ms(t0, 10_100));
+    assert!(request_line(&ping).starts_with("GET_PARAMETER "));
 }
 
 /// An OPTIONS ping answered `454` expires the session at once, as in every

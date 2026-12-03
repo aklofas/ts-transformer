@@ -392,3 +392,77 @@ fn a_fifth_media_over_udp_is_set_up() {
         .count();
     assert_eq!(setups, 5);
 }
+
+/// One media's receiver ending, by its close or its drop, is that
+/// receiver's own affair: the other media's receiver reads nothing of it,
+/// goes on receiving, and at the session's TEARDOWN reads the end of
+/// stream a clean teardown is.
+#[test]
+fn one_medias_receiver_closing_changes_nothing_the_other_reads() {
+    use tst_core::transport::{EndReason, TransportError};
+
+    for how in ["drop", "close"] {
+        let peer = peer(vec![AS_ASKED], vec!["200 OK"]);
+        let (mut client, sdp) = client_of(&peer);
+        let mut zero = set_up(&mut client, &sdp, 0).unwrap().into_recv_transport();
+        let mut one = set_up(&mut client, &sdp, 1).unwrap().into_recv_transport();
+        client.play().unwrap();
+        assert_eq!(markers(&mut zero, 1), b"0", "{how}");
+        assert_eq!(markers(&mut one, 1), b"1", "{how}");
+        let closed = match how {
+            "drop" => {
+                drop(zero);
+                None
+            }
+            _ => {
+                zero.close();
+                assert_eq!(zero.end_reason(), Some(EndReason::Cancelled));
+                Some(zero)
+            }
+        };
+        assert_eq!(one.end_reason(), None, "{how}");
+        assert_eq!(markers(&mut one, 2), b"11", "{how}");
+
+        client.teardown().unwrap();
+        let mut buf = vec![0u8; one.max_payload()];
+        let end = one.recv_bytes(&mut buf);
+        assert!(matches!(end, Err(TransportError::Closed)), "{how}: {end:?}");
+        assert_eq!(one.end_reason(), Some(EndReason::CleanTeardown), "{how}");
+        // The receiver that closed itself keeps its own reason.
+        if let Some(zero) = closed {
+            assert_eq!(zero.end_reason(), Some(EndReason::Cancelled), "{how}");
+        }
+    }
+}
+
+/// The client's own end is every media's: after one receiver has closed
+/// itself, dropping the client still reads as the cancel on the other.
+#[test]
+fn a_dropped_client_reads_as_the_cancel_on_every_media_left() {
+    use tst_core::transport::{EndReason, TransportError};
+
+    let peer = peer(vec![AS_ASKED], vec!["200 OK"]);
+    let (mut client, sdp) = client_of(&peer);
+    let zero = set_up(&mut client, &sdp, 0).unwrap().into_recv_transport();
+    let mut one = set_up(&mut client, &sdp, 1).unwrap().into_recv_transport();
+    let mut two = set_up(&mut client, &sdp, 2).unwrap().into_recv_transport();
+    client.play().unwrap();
+    assert_eq!(markers(&mut one, 3), b"111");
+    drop(zero);
+    drop(client);
+    for (name, media) in [("one", &mut one), ("two", &mut two)] {
+        let mut buf = vec![0u8; media.max_payload()];
+        // What was queued is handed out first.
+        let end = loop {
+            match media.recv_bytes(&mut buf) {
+                Ok(_) => {}
+                Err(e) => break e,
+            }
+        };
+        assert!(
+            matches!(end, TransportError::ExplicitClose),
+            "{name}: {end:?}"
+        );
+        assert_eq!(media.end_reason(), Some(EndReason::Cancelled), "{name}");
+    }
+}

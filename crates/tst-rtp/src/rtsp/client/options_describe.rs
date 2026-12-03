@@ -12,7 +12,6 @@ use crate::rtsp::client::engine::{ReplyOutcome, RequestSpec};
 use crate::rtsp::client::{REQUEST_POLL_TICK, RtspClient};
 use crate::rtsp::message::{RtspMethod, RtspResponse};
 use crate::sdp::Sdp;
-use tst_core::transport::EndReason;
 
 /// Response shape returned by [`RtspClient::options`]. Exposes the
 /// server's advertised methods (parsed from the `Public:` header) plus
@@ -70,10 +69,9 @@ impl RtspClient {
     /// - [`RtspError::LocalCancel`] if the cancel handle was triggered
     ///   mid-read, or was set when the exchange failed.
     pub fn options(&mut self) -> Result<OptionsResponse, RtspError> {
-        self.forget_expired_session();
         let uri = self.url.render_no_credentials();
         let mut headers = Vec::new();
-        if let Some(sid) = &self.session_id {
+        if let Some(sid) = self.live_session_id() {
             headers.push(("session", sid.clone()));
         }
         let resp = self.exchange(RtspMethod::Options, uri, headers)?;
@@ -118,10 +116,9 @@ impl RtspClient {
     /// - [`RtspError::LocalCancel`] if the cancel handle was triggered
     ///   mid-read, or was set when the exchange failed.
     pub fn describe(&mut self) -> Result<Sdp, RtspError> {
-        self.forget_expired_session();
         let uri = self.url.render_no_credentials();
         let mut headers = vec![("accept", "application/sdp".to_string())];
-        if let Some(sid) = &self.session_id {
+        if let Some(sid) = self.live_session_id() {
             headers.push(("session", sid.clone()));
         }
         let resp = self.exchange(RtspMethod::Describe, uri.clone(), headers)?;
@@ -203,30 +200,37 @@ impl RtspClient {
             .map(|outcome| outcome.response)
     }
 
-    /// Forget a session the server expired (a keepalive ping answered
-    /// `454 Session Not Found`): its id, which a request that named it
-    /// again would be answered `454` for, and the SETUP URIs noted for it.
-    /// With the id gone the next SETUP starts a session: its media are
-    /// numbered from the first again and the client's thread closes the
-    /// RTCP sockets of the expired one. A multicast group the expired
-    /// session joined stays joined until a TEARDOWN or the client's end, as
-    /// its media queue stays open.
-    ///
-    /// Once per client, at the first OPTIONS, DESCRIBE, PLAY, PAUSE or
-    /// play SETUP after the expiry (a SETUP before it notes anything of
-    /// the session it sets up); the end reason, written once, reads
-    /// `SessionExpired` for the rest of the client's life, and a session
-    /// set up after the expiry is not the one it names. A TEARDOWN is not
-    /// among them: it goes out for whatever session the client still
-    /// holds, and a publisher's close relies on that.
-    pub(crate) fn forget_expired_session(&mut self) {
-        if !self.expiry_seen
-            && !self.is_session_alive()
-            && self.end_reason.get() == Some(EndReason::SessionExpired)
-        {
-            self.expiry_seen = true;
+    /// Forget a session that is over for the client's thread (the server
+    /// expired it, ended it with a teardown notice or a `REDIRECT`, or the
+    /// connection ended): its id and the SETUP URIs noted for it. Called by
+    /// a SETUP before it notes anything of the session it sets up, so that
+    /// it starts one: its media are numbered from the first again, and the
+    /// reply gives it a life of its own. Until then the client holds the
+    /// id: a TEARDOWN still names it.
+    pub(crate) fn forget_ended_session(&mut self) {
+        if !self.is_session_alive() {
             self.session_id = None;
             self.controls.session_ended();
+        }
+    }
+
+    /// The session's id for a request that only names it, as OPTIONS and
+    /// DESCRIBE do: none once the server has expired the session (a ping
+    /// answered `454`), which a request naming it would be answered `454`
+    /// for too.
+    fn live_session_id(&self) -> Option<&String> {
+        self.session_id
+            .as_ref()
+            .filter(|_| self.current_life().expired().is_none())
+    }
+
+    /// The answer the server gave the session when it expired it, for a
+    /// request that needs the session (PLAY, PAUSE): the `454` of the ping,
+    /// its reason phrase kept. Such a request is not written again.
+    pub(crate) fn expired_session(&self) -> Result<(), RtspError> {
+        match self.current_life().expired() {
+            Some(reason) => Err(RtspError::Protocol { code: 454, reason }),
+            None => Ok(()),
         }
     }
 
@@ -759,6 +763,7 @@ mod tests {
                 .unwrap()
                 .0,
             setup: None,
+            session_started: false,
         }
     }
 

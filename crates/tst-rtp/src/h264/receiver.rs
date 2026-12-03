@@ -66,14 +66,15 @@
 //!    `454` before the queue closed, or a later SETUP replaced the queue
 //!    (no reason recorded). The flush, then `Err(TransportError::Broken {..})`
 //!    once, then `Err(TransportError::Closed)` on every later call until a
-//!    cancel; [`H264Receiver::end_reason`] names the failure. The client has
-//!    one reason slot, so build a fresh client per session. A receiver on a
-//!    UDP session reads its own socket and is not ended by any of this; its
-//!    `end_reason` reads the client's reason.
+//!    cancel; [`H264Receiver::end_reason`] names the failure. The reason is
+//!    the session's, and each of a client's sessions has its own; another
+//!    media's receiver closing or dropping is not this one's end. A receiver
+//!    on a UDP session reads its own socket and is not ended by any of this;
+//!    its `end_reason` reads the session's reason.
 //!
 //! Any other hard I/O error surfaces as `Err(TransportError::Broken {..})`
 //! once, then `Err(TransportError::Closed)`; it records `TransportFailed` as
-//! the end reason (on an RTSP UDP session, in the client's slot).
+//! the end reason (its own: another media's receiver does not read it).
 
 use std::net::{SocketAddr, UdpSocket};
 use std::sync::Arc;

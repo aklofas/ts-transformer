@@ -11,6 +11,7 @@ pub mod builder;
 mod control_url;
 pub(crate) mod driver;
 pub(crate) mod engine;
+pub(crate) mod life;
 pub(crate) mod media_queue;
 pub mod options_describe;
 pub mod play;
@@ -25,7 +26,7 @@ pub(crate) mod tls;
 
 use std::net::{IpAddr, TcpStream, ToSocketAddrs};
 use std::sync::Arc;
-use std::sync::atomic::{AtomicBool, AtomicU64, Ordering};
+use std::sync::atomic::AtomicU64;
 use std::time::Duration;
 
 use crate::error::RtspError;
@@ -34,7 +35,7 @@ use driver::{Command, DriverHandle};
 use engine::{ClientEngine, Credentials, EngineConfig};
 use secrecy::SecretString;
 use tst_core::cancel::FlagCancel;
-use tst_core::transport::{EndReason, EndReasonHandle};
+use tst_core::transport::EndReason;
 
 /// Queued control-connection bytes the peer takes none of for this long
 /// end the stream (`Io(TimedOut)`); also the write timeout of each socket
@@ -80,6 +81,23 @@ const CLOSE_TEARDOWN_BOUND: Duration = Duration::from_millis(500);
 /// on). They go out one at a time: while a ping is still waiting for the
 /// connection to take its bytes, the next one is not queued behind it.
 ///
+/// A client holds one session at a time and may hold several one after
+/// the other. A SETUP on a client whose session is over (torn down,
+/// whatever the server answered; expired; ended by the server) starts a
+/// new one, and each is a whole session: it is pinged as the first was (a
+/// cadence the caller chose and its wish for no pings hold for every one),
+/// [`Self::is_session_alive`] is true for it, and its receivers read its
+/// own end reason, while a receiver of an earlier session keeps reading
+/// that session's. The cancel is the client's and is for ever. After the
+/// server has expired a session (a ping answered `454`) and before a new
+/// SETUP, OPTIONS and DESCRIBE no longer name it, PLAY and PAUSE fail with
+/// that `454` ([`RtspError::Protocol`], the server's reason phrase) without
+/// a request, and TEARDOWN is still written under its id. A UDP session's
+/// RTCP socket closes, and its receiver reports stop, when the session
+/// ends for the client: at a TEARDOWN whatever its answer, at an expiry,
+/// when the server ends the session, and at the latest when the next
+/// session starts.
+///
 /// Requests the server sends on the control connection are answered by
 /// the client's thread and never reach a caller: `200 OK` to `OPTIONS` and
 /// `GET_PARAMETER`, `501 Not Implemented` to every other method. At most
@@ -113,9 +131,6 @@ pub struct RtspClient {
     /// Session ID from the most recent SETUP success. None before
     /// SETUP / after TEARDOWN.
     pub(crate) session_id: Option<String>,
-    /// The id of a session the server expired has been forgotten
-    /// (`forget_expired_session`); a session set up later is kept.
-    pub(crate) expiry_seen: bool,
     /// The base and the aggregate URI of the last DESCRIBE answer, and the
     /// SETUP URIs of the session: which URI each request goes to.
     pub(crate) controls: control_url::Controls,
@@ -125,16 +140,22 @@ pub struct RtspClient {
     /// Per-request response deadline
     /// ([`crate::RtspClientBuilder::request_timeout`]); `None` = unbounded.
     pub(crate) request_timeout: Option<Duration>,
-    /// Structured record of why the session ended, first writer wins,
-    /// written by the client's thread, and with `Cancelled` by `Drop` and
-    /// by a TEARDOWN sent on a cancelled client. Cloned into
-    /// [`session::RtspSession`] so the receiver reports the same reason.
-    pub(crate) end_reason: EndReasonHandle,
-    /// Set by the client's thread when the session is known dead: the
-    /// control connection ended, or a keepalive ping was answered `454` or
-    /// could not be encoded. The end reason is recorded first. Also set
-    /// when the thread itself ends, however it ends.
-    pub(crate) session_dead: Arc<AtomicBool>,
+    /// The life of the client's current session. Its end reason, first
+    /// writer wins, is written by the client's thread, and with `Cancelled`
+    /// by `Drop` and by a TEARDOWN sent on a cancelled client; each media's
+    /// [`session::RtspSession`] gets a slot of its own that also takes
+    /// what ends the session. Its dead flag is set by the client's thread
+    /// when the session is known dead (the control connection ended, a
+    /// keepalive ping was answered `454` or could not be encoded, the
+    /// server ended the session), the end reason recorded first, and when
+    /// the thread itself ends, however it ends. This is the life of the
+    /// client's first session, and of a publisher's only one; a session
+    /// that starts after another has a life of its own
+    /// ([`Self::current_life`]).
+    pub(crate) life: life::SessionLife,
+    /// Where the client's thread puts the life of a session that starts
+    /// after another.
+    pub(crate) later_life: life::LaterLife,
     /// The client's I/O thread.
     pub(crate) driver: DriverHandle,
     /// The control socket's local address, which an announced description
@@ -800,8 +821,8 @@ impl RtspClient {
             schemes: params.auth_schemes,
         });
         let cancel = FlagCancel::new();
-        let session_dead = Arc::new(AtomicBool::new(false));
-        let end_reason = EndReasonHandle::default();
+        let life = life::SessionLife::default();
+        let later_life = life::LaterLife::default();
         let frames_dropped_inbound = Arc::new(AtomicU64::new(0));
         let play_generation = Arc::<AtomicU64>::default();
         let driver = driver::spawn(
@@ -809,8 +830,8 @@ impl RtspClient {
             engine,
             driver::Shared {
                 cancel: cancel.clone(),
-                session_dead: session_dead.clone(),
-                end_reason: end_reason.clone(),
+                life: life.clone(),
+                later: later_life.clone(),
                 media_dropped: Arc::new(AtomicU64::new(0)),
                 frames_dropped_inbound: frames_dropped_inbound.clone(),
                 play_generation: play_generation.clone(),
@@ -827,12 +848,11 @@ impl RtspClient {
         Ok(Self {
             url: url.clone(),
             session_id: None,
-            expiry_seen: false,
             controls: control_url::Controls::default(),
             cancel,
             request_timeout: params.request_timeout,
-            end_reason,
-            session_dead,
+            life,
+            later_life,
             driver,
             local_ip,
             peer_ip: peer.ip().to_canonical(),
@@ -864,7 +884,9 @@ impl RtspClient {
     /// `RtspClientBuilder::no_auto_keepalive(true)`), a call with an
     /// interval retunes the pings to it and holds it against the timeout a
     /// SETUP learns; a call with `None` changes nothing. Pings that ended
-    /// (a TEARDOWN, a cancel) are not started again.
+    /// with their session (a TEARDOWN, an expiry) are not started again by
+    /// this call: the client's next session starts its own, at the cadence
+    /// asked for last. A cancel ends them for good.
     //
     // Exposed `#[doc(hidden)] pub` so the integration test in
     // `tests/rtsp_client/keepalive.rs` can drive it without going
@@ -890,9 +912,16 @@ impl RtspClient {
     /// ping was answered `454 Session Not Found` or could not be encoded,
     /// or the server ended the session with its teardown notice or a
     /// `REDIRECT`; also false once the client's thread has ended. Returns
-    /// true until then.
+    /// true until then, and again once a SETUP has started a new session
+    /// on a connection that is still open.
     pub fn is_session_alive(&self) -> bool {
-        !self.session_dead.load(Ordering::Acquire)
+        !self.current_life().is_dead()
+    }
+
+    /// The life of the session the client holds now, or held last: the
+    /// first one's until the client's thread has started a later session.
+    pub(crate) fn current_life(&self) -> life::SessionLife {
+        self.later_life.get().unwrap_or_else(|| self.life.clone())
     }
 
     /// End the session and the client. When a session is open, send
@@ -957,7 +986,7 @@ impl Drop for RtspClient {
         self.cancel.cancel();
         // The reason before the TEARDOWN, so nothing the server does after
         // the drop (an answer, a close, garbage, a reset) can replace it.
-        crate::transport::record_end(&self.end_reason, EndReason::Cancelled);
+        self.current_life().record(EndReason::Cancelled);
         if self.session_id.is_some() {
             let _ = self.teardown_within(CLOSE_TEARDOWN_BOUND);
         }
@@ -1259,7 +1288,7 @@ mod tests {
         let (release, release_rx) = mpsc::channel();
         let (client, peer) = gated_client(Some((held_tx, release_rx)));
         assert!(client.session_id.is_none());
-        let end_reason = client.end_reason.clone();
+        let end_reason = client.life.end_reason.clone();
 
         drop(client);
         assert_eq!(end_reason.get(), Some(EndReason::Cancelled));
@@ -1277,7 +1306,7 @@ mod tests {
     fn close_returns_after_the_thread_has_ended() {
         assert_eq!(CLOSE_JOIN_BOUND, Duration::from_secs(2));
         let (client, peer) = gated_client(None);
-        let session_dead = client.session_dead.clone();
+        let session_dead = client.life.session_dead.clone();
 
         let t0 = Instant::now();
         let r = client.close();
@@ -1306,7 +1335,7 @@ mod tests {
         let (held_tx, held) = mpsc::channel();
         let (release, release_rx) = mpsc::channel();
         let (client, peer) = gated_client(Some((held_tx, release_rx)));
-        let session_dead = client.session_dead.clone();
+        let session_dead = client.life.session_dead.clone();
         let bound = Duration::from_millis(300);
 
         let t0 = Instant::now();

@@ -663,7 +663,7 @@ fn setup_answered_with(bad: usize, status: &'static str, headers: &'static str) 
     client.announce(&elementary(true)).unwrap();
     let result = client.setup_record();
     // The call waited for the client's thread to end.
-    let thread_holds = Arc::strong_count(&client.session_dead) - 1;
+    let thread_holds = Arc::strong_count(&client.life.session_dead) - 1;
     assert_eq!(thread_holds, 0, "the client's thread still runs");
     // With the client still here: its drop would end the connection too.
     hang_up
@@ -682,7 +682,7 @@ fn setup_answered_with(bad: usize, status: &'static str, headers: &'static str) 
 /// reads dead, a request that would be written finds no connection, and
 /// there is no session left to tear down.
 fn assert_finished(mut client: RtspClient) {
-    let reason = client.end_reason.get();
+    let reason = client.life.end_reason.get();
     assert!(
         matches!(reason, Some(EndReason::ProtocolError { .. })),
         "{reason:?}"
@@ -1017,7 +1017,7 @@ fn a_cancel_between_announce_and_setup_returns_local_cancel_and_leaves_no_thread
     client.cancel_handle().cancel();
     let r = client.setup_record();
     assert!(matches!(&r, Err(RtspError::LocalCancel)), "{r:?}");
-    let thread_holds = client.session_dead.clone();
+    let thread_holds = client.life.session_dead.clone();
     drop(client);
     eventually("the client's thread ended", || {
         Arc::strong_count(&thread_holds) == 1
@@ -1514,7 +1514,7 @@ fn the_loss_figures_are_those_of_the_track_whose_report_came_last() {
 fn close_after_an_accepted_teardown_is_clean_teardown() {
     let (mut push, peer) = recording(&PushDescription::Mp2t);
     push.send_ts(&ts(7, 0)).unwrap();
-    let reason = push.client().end_reason.clone();
+    let reason = push.client().life.end_reason.clone();
     let cancel = push.cancel_handle();
     assert_eq!(push.end_reason(), None);
     push.close().unwrap();
@@ -1536,7 +1536,7 @@ fn close_with_a_refused_teardown_returns_its_status_and_records_cancelled() {
         peer.until_hangup().len()
     });
     let push = RtspPush::connect(builder(port, "/live"), &PushDescription::Mp2t).unwrap();
-    let reason = push.client().end_reason.clone();
+    let reason = push.client().life.end_reason.clone();
     let r = push.close();
     assert!(
         matches!(&r, Err(RtspError::Protocol { code: 501, .. })),
@@ -1553,7 +1553,7 @@ fn close_with_an_unanswered_teardown_times_out_and_records_cancelled() {
         peer.until_hangup().len()
     });
     let push = RtspPush::connect(builder(port, "/live"), &PushDescription::Mp2t).unwrap();
-    let reason = push.client().end_reason.clone();
+    let reason = push.client().life.end_reason.clone();
     let t0 = Instant::now();
     let r = push.close();
     assert!(matches!(&r, Err(RtspError::Timeout)), "{r:?}");
@@ -1667,7 +1667,7 @@ fn drop_drops_the_queue_and_writes_teardown() {
     fill_the_queue(&mut push);
     let queued = push.stats().packets_sent + push.stats().sender_reports_sent;
     let queue = push.client().driver.media_queue();
-    let reason = push.client().end_reason.clone();
+    let reason = push.client().life.end_reason.clone();
     // The server reads again, and the push is dropped with its queue all
     // but full.
     open.send(()).unwrap();
@@ -2344,7 +2344,7 @@ fn transport_close_delivers_the_queue_tears_down_once_and_later_sends_are_closed
             "{r:?}"
         );
         eventually("the client's thread ended", || {
-            Arc::strong_count(&push.client().session_dead) == 1
+            Arc::strong_count(&push.client().life.session_dead) == 1
         });
     }
     let r = push.send_klv(&[1, 2, 3], pts(0));

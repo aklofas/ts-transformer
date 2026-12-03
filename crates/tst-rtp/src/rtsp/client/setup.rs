@@ -125,9 +125,9 @@ impl RtspClient {
     /// - [`RtspError::BadResponse`] on malformed SETUP response (missing
     ///   `Transport:` or `Session:` headers).
     pub fn setup(&mut self, media: &SdpMedia) -> Result<RtspSession, RtspError> {
-        // Before anything of the new session is noted: a session the server
-        // expired is not the one this media joins.
-        self.forget_expired_session();
+        // Before anything of the new session is noted: a session that is
+        // over is not the one this media joins.
+        self.forget_ended_session();
         let pref = self.url.transport_preference;
         let setup_uri = self
             .controls
@@ -311,7 +311,7 @@ impl RtspClient {
                     Some((rtcp_stats, ssrc, taken_ssrc)),
                     Some(reception),
                     self.url.recv_timeout,
-                    self.end_reason.clone(),
+                    self.current_life().media_slot(),
                     self.play_generation.clone(),
                     pin,
                 )
@@ -323,7 +323,7 @@ impl RtspClient {
                 ssrc,
                 taken_ssrc,
                 self.url.recv_timeout,
-                self.end_reason.clone(),
+                self.current_life().media_slot(),
                 self.play_generation.clone(),
             ),
         };
@@ -413,7 +413,7 @@ impl RtspClient {
         };
         // As a TEARDOWN on a cancelled client: the reason goes first.
         if self.cancel.is_cancelled() {
-            crate::transport::record_end(&self.end_reason, EndReason::Cancelled);
+            self.current_life().record(EndReason::Cancelled);
         }
         let (progress, written) = mpsc::channel();
         let queued = self.driver.send(Command::Request {
@@ -489,7 +489,7 @@ impl RtspClient {
             None,
             None,
             self.url.recv_timeout,
-            self.end_reason.clone(),
+            self.current_life().media_slot(),
             self.play_generation.clone(),
             pin,
         ))

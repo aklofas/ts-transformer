@@ -1469,13 +1469,16 @@ impl RecvTransport for RtpRecvTransport {
     /// handle reads cancelled and `socket_stats()` keeps answering. A
     /// session that had already ended for its own reason keeps it: any
     /// other end is [`TransportError::Broken`];
-    /// [`RtpRecvTransport::end_reason`] names it. The client has one reason
-    /// slot, so build a fresh client per session. A transport on a UDP
-    /// session reads its own socket and is not ended by any of this; its
-    /// `end_reason` reads the client's reason while it still receives. A
-    /// fatal error on that socket is [`TransportError::Broken`] and records
-    /// `TransportFailed` in the client's slot (first writer wins), so every
-    /// receiver taken from that client names it in its `end_reason` too.
+    /// [`RtpRecvTransport::end_reason`] names it. The reason is the
+    /// session's: each of a client's sessions has its own, and what ends
+    /// the session is read by every media's receiver, while a receiver's
+    /// own close, drop or cancel is read by that receiver alone. A
+    /// transport on a UDP session reads its own socket and is not ended by
+    /// any of this; its `end_reason` reads the session's reason while it
+    /// still receives. A fatal error on that socket is
+    /// [`TransportError::Broken`] and records `TransportFailed` as this
+    /// transport's reason (first writer wins); another media's receiver
+    /// does not read it.
     fn recv_bytes(&mut self, buf: &mut [u8]) -> Result<usize, TransportError> {
         // checked_add mirrors `recv_timeout`'s saturation: a configured
         // timeout too large to represent as an `Instant` (e.g.

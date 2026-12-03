@@ -8,6 +8,7 @@ use std::net::Shutdown;
 use crate::rtsp::client::media_queue::MEDIA_QUEUE_BOUND;
 #[cfg(target_os = "linux")]
 use crate::rtsp::client::media_queue::MEDIA_WATERMARK;
+use crate::transport::record_end;
 
 /// A frame the size of an RTP packet that carries seven TS packets.
 const SMALL: usize = 4 + 12 + 1316;
