@@ -16,6 +16,7 @@ use tst_core::transport::{
 use super::{RtpConnectError, random_u32, udp_err_to_connect};
 use crate::cancel::RtpCancelHandle;
 use crate::packet::{RTP_HEADER_LEN, RTP_PT_MP2T, RtpHeader};
+use crate::rtcp::reception::Reception;
 use crate::rtcp::stats::RtcpStats;
 use crate::url::{RtpUrl, RtpUrlError};
 
@@ -386,6 +387,10 @@ pub struct RtpRecvTransport {
     /// [`Self::set_play_generation`]); `None` for a plain `rtp://`
     /// receiver.
     play_generation: Option<Arc<AtomicU64>>,
+    /// The reception statistics of the source this transport hands out,
+    /// which the RTSP client's thread sends receiver reports from; `None`
+    /// but on an RTSP session over UDP ([`Self::set_rtcp_cell`]).
+    reception: Option<Reception>,
 }
 
 /// How long the taken SSRC must have been quiet, counted inside receive
@@ -812,6 +817,7 @@ impl RtpRecvTransport {
             end_reason: EndReasonHandle::default(),
             ssrc_latch: Some(SsrcLatch::default()),
             play_generation: None,
+            reception: None,
         })
     }
 
@@ -853,6 +859,7 @@ impl RtpRecvTransport {
             end_reason: EndReasonHandle::default(),
             ssrc_latch: None,
             play_generation: None,
+            reception: None,
         })
     }
 
@@ -898,6 +905,7 @@ impl RtpRecvTransport {
             end_reason: EndReasonHandle::default(),
             ssrc_latch: None,
             play_generation: None,
+            reception: None,
         }
     }
 
@@ -1013,9 +1021,11 @@ impl RtpRecvTransport {
 
     /// Adopt the RTCP statistics cell the RTSP client's thread counts a
     /// UDP session's RTCP socket into and the SSRC it matches report blocks
-    /// against, as [`Self::from_interleaved`] does, and publish the SSRC
-    /// the latch takes (the one it holds already too) into `taken`, which
-    /// that thread's sender-report anchor follows. Used by
+    /// against, as [`Self::from_interleaved`] does, publish the SSRC the
+    /// latch takes (the one it holds already too) into `taken`, which that
+    /// thread's sender-report anchor follows, and count each packet handed
+    /// out into `reception`, which its receiver reports are made from.
+    /// Used by
     /// [`crate::rtsp::client::session::RtspSession::into_recv_transport`]
     /// after [`Self::latch_one_ssrc`].
     pub(crate) fn set_rtcp_cell(
@@ -1023,9 +1033,11 @@ impl RtpRecvTransport {
         stats: Arc<Mutex<RtcpStats>>,
         ssrc: u32,
         taken: TakenSsrc,
+        reception: Reception,
     ) {
         self.rtcp_stats = stats;
         self.ssrc = ssrc;
+        self.reception = Some(reception);
         if let Some(latch) = self.ssrc_latch.as_mut() {
             if let Some(held) = latch.taken.get() {
                 taken.publish(held);
@@ -1310,12 +1322,14 @@ impl RtpRecvTransport {
             // notices it.
             let cancel = &self.cancel;
             let late = deadline.and_then(|d| d.checked_add(CANCEL_POLL_INTERVAL));
+            // One clock reading for the latch and the reception statistics.
+            let now = Instant::now();
             if let Some(latch) = self.ssrc_latch.as_mut()
                 && !latch.admit_after(
                     self.play_generation.as_deref(),
                     parsed.header.ssrc,
                     parsed.header.seq,
-                    Instant::now(),
+                    now,
                     || cancel.is_cancelled() || late.is_some_and(|late| Instant::now() >= late),
                 )
             {
@@ -1325,6 +1339,12 @@ impl RtpRecvTransport {
                     "RTP packet of an SSRC other than the one taken; packet dropped",
                 );
                 continue;
+            }
+            // A packet handed out (RFC 3550 A.1, A.8), for the receiver
+            // reports of an RTSP session over UDP.
+            if let Some(reception) = self.reception.as_mut() {
+                let h = &parsed.header;
+                reception.on_packet(h.ssrc, h.seq, h.timestamp, now);
             }
             if payload.len() > buf.len() {
                 // Caller buf too small. Treat as broken, since the recv shell

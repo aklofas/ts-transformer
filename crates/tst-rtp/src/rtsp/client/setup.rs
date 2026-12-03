@@ -3,7 +3,7 @@
 //! rtpmap m-line). Implements UDP-first attempt with 461 →
 //! TCP-interleaved auto-fallback per RFC 7826 §17.4.6.
 
-use std::net::{IpAddr, Ipv4Addr, Ipv6Addr, ToSocketAddrs, UdpSocket};
+use std::net::{IpAddr, Ipv4Addr, Ipv6Addr, SocketAddr, ToSocketAddrs, UdpSocket};
 use std::sync::atomic::Ordering;
 use std::sync::mpsc::RecvTimeoutError;
 use std::sync::{Arc, Mutex, mpsc};
@@ -15,6 +15,7 @@ use tst_core::transport::EndReason;
 
 use crate::error::RtspError;
 use crate::h264::depacketizer::H264DepayConfig;
+use crate::rtcp::reception::Reception;
 use crate::rtcp::stats::RtcpStats;
 use crate::rtsp::client::builder::RtspMediaSource;
 use crate::rtsp::client::driver::{Command, DATA_QUEUE_BOUND, RouteSpec, RtcpSink, UdpRtcpSpec};
@@ -273,7 +274,17 @@ impl RtspClient {
                         .push((uri.to_string(), Arc::downgrade(&pin.play_seq)));
                 }
                 // The client's thread reads the session's RTCP from the
-                // media's sender; a thread that has ended reads nothing.
+                // media's sender, and sends its receiver reports to the
+                // server's address (or the one the client named) at the
+                // RTCP port the reply names, never to another address the
+                // reply names; a thread that has ended does neither. Both
+                // payloads a session can carry, MP2T (RFC 2250) and H.264
+                // (RFC 6184), clock at 90 kHz.
+                let reception = Reception::new(90_000, Instant::now());
+                let report_ip = match self.media_source {
+                    RtspMediaSource::Ip(ip) => ip,
+                    _ => self.peer_ip,
+                };
                 let _ = self.driver.send(Command::UdpRtcp(UdpRtcpSpec {
                     id: route,
                     socket: rtcp,
@@ -283,11 +294,17 @@ impl RtspClient {
                         taken_ssrc: taken_ssrc.clone(),
                     },
                     pin: pin.as_ref().map(|pin| pin.pins),
+                    reception: reception.published(),
+                    report_to: parse_setup_reply(reply_transport)
+                        .ok()
+                        .and_then(|t| t.server_port)
+                        .map(|(_, rtcp_port)| SocketAddr::new(report_ip, rtcp_port)),
                 }));
                 RtspSession::new_udp(
                     sid,
                     (rtp, None),
                     Some((rtcp_stats, ssrc, taken_ssrc)),
+                    Some(reception),
                     self.url.recv_timeout,
                     self.end_reason.clone(),
                     self.play_generation.clone(),
@@ -460,6 +477,7 @@ impl RtspClient {
         Ok(RtspSession::new_udp(
             sid,
             (rtp, Some(rtcp)),
+            None,
             None,
             self.url.recv_timeout,
             self.end_reason.clone(),

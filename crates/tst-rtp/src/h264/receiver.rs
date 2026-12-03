@@ -34,10 +34,11 @@
 //!
 //! # RTCP
 //!
-//! RTCP is **not** implemented on this path. No RTCP socket is bound; no
-//! RR/SR packets are sent or received. This is a recorded deferral: see
-//! `docs/project/deferred-features.md`, "RTP jitter/reorder buffer +
-//! H.264-path RTCP".
+//! A receiver of its own ([`H264Receiver::listen`]) binds no RTCP socket
+//! and sends or reads no RTCP. On an RTSP session over UDP the client's
+//! thread reads the session's RTCP socket and sends receiver reports about
+//! the packets this receiver feeds to the depacketizer; the receiver
+//! itself reports no RTCP statistics.
 //!
 //! # EOS contract
 //!
@@ -86,6 +87,7 @@ use tst_core::transport::{BrokenCause, SocketStats, TransportError};
 use crate::cancel::RtpCancelHandle;
 use crate::h264::depacketizer::{H264Au, H264Depacketizer, H264DepayConfig, H264DepayStats};
 use crate::packet::RtpHeader;
+use crate::rtcp::reception::Reception;
 use crate::transport::{
     MEDIA_QUEUE_CLOSED, RECV_SCRATCH_LEN, RtpConnectError, RtpStats, Source, udp_err_to_connect,
 };
@@ -153,8 +155,9 @@ use tst_core::transport::{EndReason, EndReasonHandle};
 ///
 /// # RTCP
 ///
-/// RTCP is not implemented on this path. No RTCP companion socket is
-/// bound. See `docs/project/deferred-features.md`.
+/// A receiver of its own binds no RTCP socket. On an RTSP session over
+/// UDP the client's thread reads the session's RTCP and sends receiver
+/// reports about the packets this receiver feeds to the depacketizer.
 ///
 /// # Send
 ///
@@ -203,6 +206,10 @@ pub struct H264Receiver {
     /// [`Self::close`] / an explicit [`Self::cancel_handle`] fire and by a
     /// hard receive error (`TransportFailed`).
     end_reason: EndReasonHandle,
+    /// The reception statistics of the packets fed to the depacketizer,
+    /// which the RTSP client's thread sends receiver reports from; `None`
+    /// but on an RTSP session over UDP ([`Self::set_reception`]).
+    reception: Option<Reception>,
 }
 
 impl H264Receiver {
@@ -303,6 +310,7 @@ impl H264Receiver {
             pending_failure: None,
             recv_timeout: None,
             end_reason: EndReasonHandle::default(),
+            reception: None,
         })
     }
 
@@ -336,6 +344,7 @@ impl H264Receiver {
             pending_failure: None,
             recv_timeout: None,
             end_reason: EndReasonHandle::default(),
+            reception: None,
         }
     }
 
@@ -432,6 +441,15 @@ impl H264Receiver {
     /// [`crate::rtsp::client::session::RtspSession::into_h264_receiver`].
     pub(crate) fn take_media_after_play(&mut self, plays: Arc<AtomicU64>, start: u64) {
         self.before_play = Some((plays, start));
+    }
+
+    /// Count each packet fed to the depacketizer into `reception`, which
+    /// the RTSP client's thread makes the session's receiver reports from.
+    /// Used by
+    /// [`crate::rtsp::client::session::RtspSession::into_h264_receiver`]
+    /// on a UDP session.
+    pub(crate) fn set_reception(&mut self, reception: Reception) {
+        self.reception = Some(reception);
     }
 
     /// [`Self::recv_au`] with a deadline. Returns
@@ -598,6 +616,12 @@ impl H264Receiver {
             {
                 self.ssrc_rejected = self.ssrc_rejected.saturating_add(1);
                 continue;
+            }
+
+            // ── Reception statistics (RFC 3550 A.1, A.8) ─────────────────
+            if let Some(reception) = self.reception.as_mut() {
+                let h = &parsed.header;
+                reception.on_packet(h.ssrc, h.seq, h.timestamp, Instant::now());
             }
 
             // ── Feed depacketizer ─────────────────────────────────────────

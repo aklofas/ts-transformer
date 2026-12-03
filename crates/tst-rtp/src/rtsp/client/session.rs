@@ -21,6 +21,7 @@ use bytes::Bytes;
 
 use crate::h264::depacketizer::H264DepayConfig;
 use crate::h264::receiver::H264Receiver;
+use crate::rtcp::reception::Reception;
 use crate::rtcp::stats::RtcpStats;
 use crate::rtsp::transport_negotiation::RtspTransportKind;
 use crate::transport::{PlaySeq, RtpRecvTransport, SourcePins, TakenSsrc};
@@ -49,6 +50,11 @@ pub struct RtspSession {
     /// [`Self::into_recv_transport`] hands all three to the transport.
     /// `None` for a multicast session.
     pub(crate) rtcp: Option<(Arc<Mutex<RtcpStats>>, u32, TakenSsrc)>,
+    /// For UDP: the reception statistics the client's thread makes the
+    /// session's receiver reports from, handed to the transport or receiver
+    /// the session becomes, which counts each packet it hands out. `None`
+    /// for TCP-interleaved and multicast sessions.
+    pub(crate) reception: Option<Reception>,
     /// The `?recv_timeout=` value parsed from the `RtspUrl` at connect
     /// time (see `RtspClient::attempt_setup`). Applied to the transport
     /// / receiver built by [`Self::into_recv_transport`] /
@@ -88,10 +94,12 @@ pub(crate) struct UdpSourcePin {
 }
 
 impl RtspSession {
+    #[allow(clippy::too_many_arguments)]
     pub(crate) fn new_udp(
         sid: String,
         sockets: (UdpSocket, Option<UdpSocket>),
         rtcp: Option<(Arc<Mutex<RtcpStats>>, u32, TakenSsrc)>,
+        reception: Option<Reception>,
         recv_timeout: Option<Duration>,
         end_reason: EndReasonHandle,
         play_generation: Arc<AtomicU64>,
@@ -103,6 +111,7 @@ impl RtspSession {
             udp_sockets: Some(sockets),
             data_rx: None,
             rtcp,
+            reception,
             recv_timeout,
             end_reason,
             play_generation,
@@ -131,6 +140,7 @@ impl RtspSession {
             udp_sockets: None,
             data_rx: Some(data_rx),
             rtcp: Some((rtcp_stats, ssrc, taken_ssrc)),
+            reception: None,
             recv_timeout,
             end_reason,
             play_generation,
@@ -157,7 +167,8 @@ impl RtspSession {
     /// media only from the sender the session was set up with, one SSRC at
     /// a time (see [`crate::RtspMediaSource`]). On a unicast session
     /// `RtspClient`'s thread reads the session's RTCP socket, from the same
-    /// sender, into the transport's statistics.
+    /// sender, into the transport's statistics, and sends the server
+    /// receiver reports about the packets the transport hands out.
     ///
     /// For TCP-interleaved: returns an `RtpRecvTransport` fed by the
     /// media queue `RtspClient`'s thread fills from SETUP on. That thread
@@ -174,8 +185,10 @@ impl RtspSession {
                 if let Some(pin) = self.source_pin.take() {
                     transport.latch_one_ssrc(pin.ssrc, pin.play_seq, pin.start_play);
                 }
-                if let Some((rtcp_stats, ssrc, taken_ssrc)) = self.rtcp.take() {
-                    transport.set_rtcp_cell(rtcp_stats, ssrc, taken_ssrc);
+                if let (Some((rtcp_stats, ssrc, taken_ssrc)), Some(reception)) =
+                    (self.rtcp.take(), self.reception.take())
+                {
+                    transport.set_rtcp_cell(rtcp_stats, ssrc, taken_ssrc, reception);
                 }
                 transport
             }
@@ -203,8 +216,9 @@ impl RtspSession {
     /// For UDP: takes the RTP socket bound at SETUP, and media only from
     /// the sender the session was set up with (see
     /// [`crate::RtspMediaSource`]). On a unicast session `RtspClient`'s
-    /// thread reads the session's RTCP socket; the H.264 receiver reports
-    /// no RTCP statistics.
+    /// thread reads the session's RTCP socket and sends the server receiver
+    /// reports about the packets the receiver feeds to its depacketizer;
+    /// the H.264 receiver reports no RTCP statistics.
     ///
     /// For TCP-interleaved: takes the media queue. The client's thread
     /// counts the RTCP channel itself; the H.264 receiver reports no RTCP
@@ -237,6 +251,9 @@ impl RtspSession {
                 receiver.take_only_ssrc(self.source_pin.as_ref().and_then(|pin| pin.ssrc));
                 if let Some(pin) = &self.source_pin {
                     receiver.take_media_after_play(self.play_generation.clone(), pin.start_play);
+                }
+                if let Some(reception) = self.reception.take() {
+                    receiver.set_reception(reception);
                 }
                 receiver
             }

@@ -5,11 +5,12 @@
 
 use std::collections::VecDeque;
 use std::io;
+use std::net::SocketAddr;
 use std::sync::atomic::{AtomicBool, AtomicU64, Ordering};
 use std::sync::mpsc;
 use std::sync::{Arc, Mutex};
 use std::thread::JoinHandle;
-use std::time::{Duration, Instant};
+use std::time::{Duration, Instant, SystemTime};
 
 use bytes::Bytes;
 use mio::{Events, Interest, Poll, Token, Waker};
@@ -24,6 +25,11 @@ use super::engine::{
 use super::media_queue::{MEDIA_WATERMARK, MediaQueue, MediaWaitEnd};
 use super::stream::{ReadState, Stream};
 use crate::error::RtspError;
+use crate::rtcp::ingest::SrAnchor;
+use crate::rtcp::reception::{
+    PublishedReception, Reporter, next_report_in, receiver_report_compound,
+};
+use crate::rtcp::sender::random_cname;
 use crate::rtcp::stats::RtcpStats;
 use crate::transport::{SourcePins, TakenSsrc, ingest_rtcp_packet, record_end};
 
@@ -82,12 +88,20 @@ pub(crate) struct RouteSpec {
 /// A UDP session's RTCP socket, handed to the thread once the session's
 /// SETUP reply is accepted. The thread reads it until the session ends or
 /// the client does, takes datagrams only from `pin`'s addresses (`None`:
-/// from any; the port is not compared) and counts the rest into `rtcp`.
+/// from any; the port is not compared) and counts the rest into `rtcp`;
+/// from it, it sends receiver reports made from `reception` to
+/// `report_to`.
 pub(crate) struct UdpRtcpSpec {
     pub id: RouteId,
     pub socket: std::net::UdpSocket,
     pub rtcp: RtcpSink,
     pub pin: Option<SourcePins>,
+    /// Where the session's receiver publishes the reception statistics of
+    /// the source it hands out.
+    pub reception: Arc<PublishedReception>,
+    /// The server's RTCP address; `None` when the SETUP reply names no
+    /// `server_port`, and then the session sends no report.
+    pub report_to: Option<SocketAddr>,
 }
 
 pub(crate) enum Command {
@@ -331,6 +345,7 @@ pub(crate) fn spawn_with(
         routes: Default::default(),
         udp_rtcp: Default::default(),
         rtcp_buf: Vec::new(),
+        cname: String::new(),
         read_more: false,
         media_more: false,
         inbuf: Vec::new(),
@@ -398,6 +413,18 @@ struct UdpRtcp {
     /// The socket may hold datagrams: an event said so, or the last pass
     /// stopped at its bound.
     readable: bool,
+    /// The last sender-report anchor the session's statistics took, with
+    /// the SSRC of its sender.
+    anchor: Option<(u32, SrAnchor)>,
+    /// The session's receiver reports; `None` when it sends none.
+    reports: Option<Reports>,
+}
+
+/// Where and when a UDP session's receiver reports go.
+struct Reports {
+    to: SocketAddr,
+    reporter: Reporter,
+    next: Instant,
 }
 
 impl UdpRtcp {
@@ -426,6 +453,17 @@ impl UdpRtcp {
                         &mut self.sinks.sr_source,
                         &buf[..n],
                     );
+                    // Only a report of the latched sender moves the anchor,
+                    // so a new one is that sender's.
+                    let anchor = rtcp.stats.lock().ok().and_then(|g| g.last_sr_anchor);
+                    if let (Some(sender), Some(anchor)) = (self.sinks.sr_source, anchor)
+                        && self.anchor.is_none_or(|(_, seen)| {
+                            (seen.received_at, seen.last_sr_ntp_mid)
+                                != (anchor.received_at, anchor.last_sr_ntp_mid)
+                        })
+                    {
+                        self.anchor = Some((sender, anchor));
+                    }
                 }
                 Err(e) if e.kind() == io::ErrorKind::WouldBlock => return false,
                 // A report sent to a port that is closed comes back as a
@@ -442,6 +480,42 @@ impl UdpRtcp {
             }
         }
         true
+    }
+
+    /// Send the receiver report from this socket when it is due at `now`,
+    /// and set when the next one is: RFC 3550 §6.2's 5 s, the first one
+    /// half that, each randomised by half. Before the source the receiver
+    /// hands out is valid there is nothing to report, and the next look is
+    /// the first interval later.
+    fn report_if_due(&mut self, now: Instant, cname: &str) {
+        let Some(reports) = self.reports.as_mut() else {
+            return;
+        };
+        if now < reports.next {
+            return;
+        }
+        let report = reports.reporter.report();
+        reports.next = now + next_report_in(report.is_none());
+        let Some(report) = report else {
+            return;
+        };
+        // RFC 3550 §6.4.1: LSR and DLSR are about the reported source's
+        // last sender report, 0 when it sent none.
+        let (last_sr, delay) = match self.anchor {
+            Some((sender, anchor)) if sender == report.ssrc => {
+                let since = SystemTime::now()
+                    .duration_since(anchor.received_at)
+                    .unwrap_or_default();
+                let delay =
+                    u32::try_from(since.as_nanos() * 65_536 / 1_000_000_000).unwrap_or(u32::MAX);
+                (anchor.last_sr_ntp_mid, delay)
+            }
+            _ => (0, 0),
+        };
+        let packet = receiver_report_compound(self.sinks.rtcp.ssrc, report, last_sr, delay, cname);
+        if let Err(e) = self.socket.send_to(&packet, reports.to) {
+            tracing::debug!(target: "tst_rtp::client::driver", error = %e, "a receiver report was not sent");
+        }
     }
 }
 
@@ -497,6 +571,9 @@ struct Driver {
     udp_rtcp: [Option<UdpRtcp>; MAX_ROUTES],
     /// Where a UDP RTCP datagram is read; allocated with the first socket.
     rtcp_buf: Vec<u8>,
+    /// The CNAME of this client's receiver reports (RFC 3550 §6.5.1), one
+    /// for all its sessions; drawn with the first socket.
+    cname: String,
     /// The last read stopped at its budget with bytes perhaps left.
     read_more: bool,
     /// The last write stopped moving media at the watermark and then
@@ -558,6 +635,7 @@ impl Driver {
                 self.read();
             }
             self.read_rtcp();
+            self.send_reports();
             self.write();
             self.deliver();
             self.close_media_once_over();
@@ -905,7 +983,12 @@ impl Driver {
         }
         if self.rtcp_buf.is_empty() {
             self.rtcp_buf = vec![0; RTCP_DATAGRAM_MAX];
+            self.cname = random_cname();
         }
+        if spec.report_to.is_none() {
+            tracing::debug!(target: "tst_rtp::client::driver", "the SETUP reply names no server_port: the session sends no receiver reports");
+        }
+        let now = Instant::now();
         self.udp_rtcp[index] = Some(UdpRtcp {
             socket,
             pin: spec.pin,
@@ -917,6 +1000,12 @@ impl Driver {
             },
             // Datagrams that came before the reply are waiting.
             readable: true,
+            anchor: None,
+            reports: spec.report_to.map(|to| Reports {
+                to,
+                reporter: Reporter::new(spec.reception),
+                next: now + next_report_in(true),
+            }),
         });
     }
 
@@ -924,6 +1013,14 @@ impl Driver {
     fn release_udp_rtcp(&mut self, index: usize) {
         if let Some(mut udp) = self.udp_rtcp.get_mut(index).and_then(Option::take) {
             let _ = self.poll.registry().deregister(&mut udp.socket);
+        }
+    }
+
+    /// Send each UDP session's receiver report that is due.
+    fn send_reports(&mut self) {
+        let now = Instant::now();
+        for udp in self.udp_rtcp.iter_mut().flatten() {
+            udp.report_if_due(now, &self.cname);
         }
     }
 
@@ -966,10 +1063,16 @@ impl Driver {
                 let stall = self
                     .stall_from
                     .and_then(|since| since.checked_add(self.write_stall));
-                let deadline = match (self.engine.poll_timeout(), stall) {
-                    (Some(a), Some(b)) => Some(a.min(b)),
-                    (a, b) => a.or(b),
-                };
+                let report = self
+                    .udp_rtcp
+                    .iter()
+                    .flatten()
+                    .filter_map(|u| u.reports.as_ref().map(|r| r.next))
+                    .min();
+                let deadline = [self.engine.poll_timeout(), stall, report]
+                    .into_iter()
+                    .flatten()
+                    .min();
                 deadline.map(|d| d.saturating_duration_since(Instant::now()))
             };
             match self.poll.poll(&mut self.events, timeout) {
