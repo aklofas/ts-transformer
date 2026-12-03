@@ -5283,3 +5283,213 @@ fn a_wrong_password_still_fails_after_one_retry() {
         assert!(e.poll_transmit().is_none(), "{nonce}{stale}");
     }
 }
+
+// --- The ping's method and URI ---
+
+const PUBLIC_WITH_GET_PARAMETER: &str = "OPTIONS, DESCRIBE, SETUP, PLAY, TEARDOWN, GET_PARAMETER";
+
+fn ok_with_public(cseq: u32, public: &str) -> RtspResponse {
+    resp(format!("RTSP/1.0 200 OK\r\nCSeq: {cseq}\r\nPublic: {public}\r\n\r\n").as_bytes())
+}
+
+/// An OPTIONS answered `200` with `Public: <public>`.
+fn options_answered(e: &mut ClientEngine, public: &str, at: Instant) {
+    let a = e.submit(spec(RtspMethod::Options, URI), None, at).unwrap();
+    let c = cseq(&one(e));
+    e.handle_reply(ok_with_public(c, public), at);
+    assert_eq!(reply(e, a).unwrap().status, 200);
+}
+
+/// The ping written at `at`.
+fn ping_at(e: &mut ClientEngine, at: Instant) -> Transmit {
+    e.handle_timeout(at, false);
+    let p = one(e);
+    assert!(p.is_ping);
+    p
+}
+
+/// The request line of `t`.
+fn request_line(t: &Transmit) -> String {
+    let text = String::from_utf8_lossy(&t.bytes);
+    text.split("\r\n").next().unwrap().to_string()
+}
+
+/// An engine pinging every second, with a session `abc` whose server's
+/// `Public` was `public`.
+fn pinging_session(public: &str) -> (ClientEngine, Instant) {
+    let t0 = Instant::now();
+    let mut e = ClientEngine::new(cfg(None));
+    e.enable_keepalive(Some(Duration::from_secs(1)), t0);
+    options_answered(&mut e, public, t0);
+    run_setup(&mut e, "abc;timeout=60", t0);
+    (e, t0)
+}
+
+/// RFC 2326 section 10.8: a GET_PARAMETER "with no entity body may be used
+/// to test client or server liveness ('ping')". Some servers keep a session
+/// alive on nothing else, so it is the ping wherever the server's `Public`
+/// lists it (its method names compared without regard to case).
+#[test]
+fn a_session_pings_with_get_parameter_once_public_lists_it() {
+    for public in [PUBLIC_WITH_GET_PARAMETER, "options,Get_Parameter"] {
+        let (mut e, t0) = pinging_session(public);
+        let p = ping_at(&mut e, ms(t0, 1000));
+        assert_eq!(
+            request_line(&p),
+            "GET_PARAMETER rtsp://cam.example/live RTSP/1.0",
+            "{public}"
+        );
+        let r = sent(&p);
+        // The OPTIONS took CSeq 1, the SETUP 2.
+        assert_eq!(r.headers["cseq"], "3");
+        assert_eq!(r.headers["user-agent"], "tst-rtp/test");
+        assert_eq!(r.headers["session"], "abc");
+        assert!(r.body.is_empty());
+        // A later `Public` without it: the server no longer offers it.
+        options_answered(&mut e, "OPTIONS, DESCRIBE", ms(t0, 1500));
+        let p = ping_at(&mut e, ms(t0, 2000));
+        assert_eq!(request_line(&p), "OPTIONS rtsp://cam.example/live RTSP/1.0");
+    }
+}
+
+/// The ping answers the cached challenge as a request of its own method:
+/// a Digest answer hashes the method.
+#[test]
+fn a_get_parameter_ping_answers_the_cached_challenge_for_its_method() {
+    let t0 = Instant::now();
+    let mut e = challenged(Some(("user", "pass")), QOP_WWW);
+    e.enable_keepalive(Some(Duration::from_secs(1)), t0);
+    feed(&mut e);
+    options_answered(&mut e, PUBLIC_WITH_GET_PARAMETER, t0);
+    feed(&mut e);
+    run_setup(&mut e, "abc", t0);
+    feed(&mut e);
+    let p = ping_at(&mut e, ms(t0, 1000));
+    assert!(request_line(&p).starts_with("GET_PARAMETER "));
+    let h = authz(&p).unwrap();
+    assert_eq!(
+        param(&h, "response"),
+        qop_auth_md5_response(
+            "user",
+            "R",
+            "pass",
+            "n1",
+            param(&h, "nc"),
+            CNONCE_HEX,
+            "GET_PARAMETER",
+            URI
+        )
+    );
+}
+
+/// The session's aggregate URI is where its PLAY went; pinging the URL the
+/// client connected to instead can name a resource the server holds no
+/// session for.
+#[test]
+fn the_ping_goes_to_the_uri_of_the_accepted_play() {
+    for (public, method) in [
+        (PUBLIC_WITH_GET_PARAMETER, "GET_PARAMETER"),
+        ("OPTIONS, DESCRIBE", "OPTIONS"),
+    ] {
+        let (mut e, t0) = pinging_session(public);
+        // A PLAY the server refuses names no session URI.
+        let a = e
+            .submit(
+                spec(RtspMethod::Play, "rtsp://cam.example/refused"),
+                None,
+                t0,
+            )
+            .unwrap();
+        let c = cseq(&one(&mut e));
+        e.handle_reply(
+            resp(
+                format!("RTSP/1.0 455 Method Not Valid In This State\r\nCSeq: {c}\r\n\r\n")
+                    .as_bytes(),
+            ),
+            t0,
+        );
+        assert_eq!(reply(&mut e, a).unwrap().status, 455);
+        let p = ping_at(&mut e, ms(t0, 1000));
+        assert_eq!(
+            request_line(&p),
+            format!("{method} rtsp://cam.example/live RTSP/1.0")
+        );
+
+        let a = e
+            .submit(spec(RtspMethod::Play, "rtsp://cam.example/agg"), None, t0)
+            .unwrap();
+        let c = cseq(&one(&mut e));
+        e.handle_reply(ok(c), ms(t0, 1500));
+        assert_eq!(reply(&mut e, a).unwrap().status, 200);
+        let p = ping_at(&mut e, ms(t0, 2000));
+        assert_eq!(
+            request_line(&p),
+            format!("{method} rtsp://cam.example/agg RTSP/1.0")
+        );
+    }
+}
+
+/// A server that lists GET_PARAMETER and then refuses it must not lose the
+/// session over it: the refused ping may not have counted against the
+/// server's timeout, so an OPTIONS ping is due at once, and every later
+/// ping is OPTIONS, whatever a later `Public` says.
+#[test]
+fn a_ping_refused_with_501_returns_to_options() {
+    for status in [405, 501] {
+        let (mut e, t0) = pinging_session(PUBLIC_WITH_GET_PARAMETER);
+        let p = ping_at(&mut e, ms(t0, 1000));
+        assert!(request_line(&p).starts_with("GET_PARAMETER "));
+        e.handle_reply(
+            resp(format!("RTSP/1.0 {status} Refused\r\nCSeq: {}\r\n\r\n", cseq(&p)).as_bytes()),
+            ms(t0, 1010),
+        );
+        assert!(events(&mut e).is_empty(), "{status}: the session goes on");
+        assert_eq!(e.poll_timeout(), Some(ms(t0, 1010)), "{status}");
+        let p = ping_at(&mut e, ms(t0, 1010));
+        assert!(request_line(&p).starts_with("OPTIONS "), "{status}");
+        e.handle_reply(
+            ok_with_public(cseq(&p), PUBLIC_WITH_GET_PARAMETER),
+            ms(t0, 1020),
+        );
+        assert_eq!(e.poll_timeout(), Some(ms(t0, 2010)), "{status}");
+        let p = ping_at(&mut e, ms(t0, 2010));
+        assert!(request_line(&p).starts_with("OPTIONS "), "{status}");
+        // Only the first refusal brings a ping forward.
+        e.handle_reply(
+            resp(format!("RTSP/1.0 {status} Refused\r\nCSeq: {}\r\n\r\n", cseq(&p)).as_bytes()),
+            ms(t0, 2020),
+        );
+        assert_eq!(e.poll_timeout(), Some(ms(t0, 3010)), "{status}");
+    }
+}
+
+/// A publisher sends no OPTIONS of its own: its first ping's reply is the
+/// first `Public` it reads.
+#[test]
+fn a_public_learned_from_a_ping_reply_counts() {
+    let t0 = Instant::now();
+    let mut e = ClientEngine::new(cfg(None));
+    e.enable_keepalive(Some(Duration::from_secs(1)), t0);
+    run_setup(&mut e, "abc", t0);
+    let p = ping_at(&mut e, ms(t0, 1000));
+    assert!(request_line(&p).starts_with("OPTIONS "));
+    e.handle_reply(
+        ok_with_public(cseq(&p), PUBLIC_WITH_GET_PARAMETER),
+        ms(t0, 1010),
+    );
+    let p = ping_at(&mut e, ms(t0, 2000));
+    assert!(request_line(&p).starts_with("GET_PARAMETER "));
+}
+
+/// Without a session a GET_PARAMETER has nothing to keep alive, and a
+/// server may refuse it.
+#[test]
+fn no_get_parameter_without_a_session() {
+    let t0 = Instant::now();
+    let mut e = ClientEngine::new(cfg(None));
+    e.enable_keepalive(Some(Duration::from_secs(1)), t0);
+    options_answered(&mut e, PUBLIC_WITH_GET_PARAMETER, t0);
+    let p = ping_at(&mut e, ms(t0, 1000));
+    assert_eq!(request_line(&p), "OPTIONS rtsp://cam.example/live RTSP/1.0");
+    assert!(!sent(&p).headers.contains_key("session"));
+}

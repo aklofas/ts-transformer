@@ -287,3 +287,75 @@ fn teardown_ends_the_pings() {
     drop(client);
     peer.join().unwrap();
 }
+
+/// This library's server lists GET_PARAMETER in `Public` and ends a session
+/// that sends it nothing for its timeout and half again (at least 2 s
+/// more). A playing client's pings are then GET_PARAMETER (RFC 2326
+/// section 10.8) to the URI its PLAY went to, under the session, and they
+/// keep the session past that bound.
+#[cfg(feature = "rtsp-server")]
+#[test]
+fn a_session_against_our_server_is_kept_alive_by_get_parameter_pings() {
+    use std::time::Duration;
+
+    use crate::fixtures::raw_rtsp::{make_muxer_cfg, scaled};
+    use crate::fixtures::tcp_relay::TcpRelay;
+    use crate::fixtures::wait_for;
+
+    let mut b = tst_rtp::RtspServerBuilder::new("rtsp://127.0.0.1:0").unwrap();
+    b.session_timeout(Duration::from_secs(2));
+    let server = b.build().unwrap();
+    let _mount = server.add_mount("/live", make_muxer_cfg()).unwrap();
+    server.start().unwrap();
+    let relay = TcpRelay::to(server.local_addr().unwrap());
+
+    let url = format!("rtsp://127.0.0.1:{}/live?transport=tcp", relay.port());
+    let mut client = tst_rtp::RtspClientBuilder::new(&url)
+        .unwrap()
+        .connect()
+        .unwrap();
+    client.options().unwrap();
+    let sdp = client.describe().unwrap();
+    let _session = client.setup_mp2t_auto(&sdp).unwrap();
+    client.play().unwrap();
+
+    // The advertised timeout is 2 s, so a ping goes out every second:
+    // five of them span more than the 4 s the server gives a silent session.
+    let requests = wait_for(scaled(Duration::from_secs(12)), || {
+        let sent = String::from_utf8_lossy(&relay.upstream()).into_owned();
+        let requests: Vec<String> = sent.split("\r\n\r\n").map(str::to_string).collect();
+        let pings = requests
+            .iter()
+            .filter(|r| r.starts_with("GET_PARAMETER "))
+            .count();
+        (pings >= 5).then_some(requests)
+    });
+    assert!(client.is_session_alive());
+    client
+        .pause()
+        .expect("the session outlived the server's timeout");
+    drop(client);
+    server.stop().ok();
+
+    let line = |r: &String| r.split("\r\n").next().unwrap().to_string();
+    let play = requests.iter().find(|r| r.starts_with("PLAY ")).unwrap();
+    let ping = requests
+        .iter()
+        .find(|r| r.starts_with("GET_PARAMETER "))
+        .unwrap();
+    assert_eq!(
+        line(ping),
+        line(play).replacen("PLAY ", "GET_PARAMETER ", 1),
+        "the ping goes where the PLAY went"
+    );
+    assert!(
+        ping.to_ascii_lowercase().contains("\r\nsession: "),
+        "{ping}"
+    );
+    // The caller's own OPTIONS is the only one: no ping was OPTIONS.
+    let options = requests
+        .iter()
+        .filter(|r| r.starts_with("OPTIONS "))
+        .count();
+    assert_eq!(options, 1, "{requests:?}");
+}

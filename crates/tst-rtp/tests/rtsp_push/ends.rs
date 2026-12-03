@@ -89,7 +89,9 @@ fn pings_and_a_pause_do_not_keep_a_push_past_the_publish_idle_timeout() {
     s.until_no_publisher();
     assert_eq!(s.mount.stats().rtp_packets_received, 1);
     let sent = String::from_utf8_lossy(&relay.upstream()).into_owned();
-    let pings = sent.matches("OPTIONS ").count();
+    // The first ping is OPTIONS; its reply lists GET_PARAMETER, which the
+    // later ones are.
+    let pings = sent.matches("OPTIONS ").count() + sent.matches("GET_PARAMETER ").count();
     assert!(pings >= 2, "{pings} pings went out before the end");
 }
 

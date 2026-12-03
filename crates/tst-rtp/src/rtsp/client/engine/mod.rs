@@ -49,7 +49,8 @@ pub(crate) struct Credentials {
 /// What the engine needs to know about the connection it speaks for.
 #[derive(Debug)]
 pub(crate) struct EngineConfig {
-    /// Request-URI of the keepalive pings (`RtspUrl::render_no_credentials`).
+    /// Request-URI of the keepalive pings until a PLAY is accepted
+    /// (`RtspUrl::render_no_credentials`).
     pub uri: String,
     pub version: RtspVersion,
     pub user_agent: String,
@@ -326,6 +327,13 @@ pub(crate) struct ClientEngine {
     session_id: Option<String>,
     session_timeout: Duration,
     keepalive: Keepalive,
+    /// The server's latest `Public` lists GET_PARAMETER.
+    get_parameter_listed: bool,
+    /// A ping was answered `405` or `501`: every later one is OPTIONS.
+    ping_refused: bool,
+    /// The URI of the last PLAY the server accepted, which the pings go
+    /// to: the session's aggregate URI.
+    ping_uri: Option<String>,
     /// The kind every request gets once the stream has ended.
     closed: Option<io::ErrorKind>,
     transmits: VecDeque<Transmit>,
@@ -410,6 +418,9 @@ impl ClientEngine {
             session_id: None,
             session_timeout: DEFAULT_SESSION_TIMEOUT,
             keepalive: Keepalive::NotEnabled,
+            get_parameter_listed: false,
+            ping_refused: false,
+            ping_uri: None,
             closed: None,
             transmits: VecDeque::new(),
             events: VecDeque::new(),
@@ -551,6 +562,11 @@ impl ClientEngine {
             self.handle_interim_reply(&resp);
             return;
         }
+        if let Some(public) = resp.headers.get("public") {
+            self.get_parameter_listed = public
+                .split(',')
+                .any(|method| method.trim().eq_ignore_ascii_case("GET_PARAMETER"));
+        }
         let Some(cseq) = resp.cseq() else {
             // A reply with no `CSeq` at all goes to the caller's request, the
             // only one whose caller is waiting: a server that omits `CSeq`
@@ -571,7 +587,7 @@ impl ClientEngine {
         if let Some(i) = self.pings.iter().position(|&c| c == cseq) {
             self.pings.remove(i);
             self.counters.keepalive_responses += 1;
-            self.handle_ping_reply(&resp);
+            self.handle_ping_reply(&resp, now);
             return;
         }
         if let Some(i) = self.refused_teardowns.iter().position(|&c| c == cseq) {
@@ -1026,6 +1042,7 @@ impl ClientEngine {
                 self.events
                     .push_back(Event::Ended(EndReason::CleanTeardown));
             }
+            RtspMethod::Play if is_2xx => self.ping_uri = Some(txn.spec.uri.clone()),
             _ => {}
         }
         if is_2xx && (record_setup || txn.spec.method != RtspMethod::Setup) {
@@ -1310,8 +1327,23 @@ impl ClientEngine {
         }
     }
 
-    fn handle_ping_reply(&mut self, resp: &RtspResponse) {
+    fn handle_ping_reply(&mut self, resp: &RtspResponse, now: Instant) {
         match resp.status {
+            // A server that lists GET_PARAMETER and then refuses it must
+            // not expire the session for it. The refused ping may not have
+            // counted against the server's timeout: the OPTIONS ping that
+            // replaces it is due now.
+            405 | 501 if !self.ping_refused => {
+                tracing::debug!(
+                    target: "tst_rtp::client::keepalive",
+                    status = resp.status,
+                    "keepalive ping refused; pinging with OPTIONS from here on"
+                );
+                self.ping_refused = true;
+                if let Keepalive::On { next_due, .. } = &mut self.keepalive {
+                    *next_due = Some(now);
+                }
+            }
             401 => {
                 if let Some(www) = resp.headers.get("www-authenticate") {
                     tracing::debug!(
@@ -1337,18 +1369,32 @@ impl ClientEngine {
         }
     }
 
+    /// GET_PARAMETER without a body (RFC 2326 section 10.8, the liveness
+    /// ping some servers keep a session alive on) once a session exists and
+    /// the server's `Public` lists it, OPTIONS otherwise; to the session's
+    /// aggregate URI once a PLAY was accepted, else to the URL the client
+    /// connected to.
     fn send_ping(&mut self, now: Instant) {
         // Taken only once the ping encodes, as for a caller request.
         let cseq = self.cseq.wrapping_add(1);
-        let uri = self.cfg.uri.clone();
-        let mut req = RtspRequest::new(RtspMethod::Options, uri.as_str(), self.cfg.version)
+        let method = if self.session_id.is_some() && self.get_parameter_listed && !self.ping_refused
+        {
+            RtspMethod::GetParameter
+        } else {
+            RtspMethod::Options
+        };
+        let uri = self
+            .ping_uri
+            .clone()
+            .unwrap_or_else(|| self.cfg.uri.clone());
+        let mut req = RtspRequest::new(method, uri.as_str(), self.cfg.version)
             .header("cseq", cseq.to_string())
             .header("user-agent", self.cfg.user_agent.as_str());
         if let Some(sid) = &self.session_id {
             req = req.header("session", sid.as_str());
         }
         // A ping whose header cannot be built goes out without one.
-        if let Ok(Some(a)) = self.preemptive_authorization(RtspMethod::Options, &uri, &[]) {
+        if let Ok(Some(a)) = self.preemptive_authorization(method, &uri, &[]) {
             req = req.header("authorization", a);
         }
         match req.encode_checked() {
