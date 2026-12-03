@@ -1649,9 +1649,9 @@ mod tests {
     }
 
     /// A sender with the preset (5 s linger), connected to a loopback
-    /// listener whose peer thread holds the connection until the returned
-    /// sender is dropped; join the returned thread after that. `None` when
-    /// loopback is unavailable.
+    /// listener whose peer thread has accepted the connection and holds it
+    /// until the returned sender is dropped; join the returned thread after
+    /// that. `None` when loopback is unavailable.
     fn connected_preset_sender() -> Option<(
         super::SrtSocket,
         std::sync::mpsc::Sender<()>,
@@ -1671,23 +1671,37 @@ mod tests {
         let addr = listener.local_addr().expect("listener address");
         let wake = listener.cancel_handle();
         let (release, released) = std::sync::mpsc::channel::<()>();
+        let (accepted_tx, accepted_rx) = std::sync::mpsc::channel::<bool>();
         let peer = std::thread::spawn(move || {
             // Held until the test is done with the caller, so the
             // connection stays CONNECTED while the test works on it.
             let accepted = listener.accept();
+            let _ = accepted_tx.send(accepted.is_ok());
             let _ = released.recv_timeout(std::time::Duration::from_secs(10));
             drop(accepted);
         });
         let connected =
             super::SrtSocket::connect_with(&super::SrtSocketConfig::sender_defaults(), addr);
-        match connected {
-            Ok(socket) => Some((socket, release, peer)),
+        let socket = match connected {
+            Ok(socket) => socket,
             Err(e) => {
                 wake.cancel();
                 let _ = peer.join();
                 panic!("connect: {e}");
             }
+        };
+        // Handed out only once the peer holds the connection: libsrt drops a
+        // connection whose caller closed before an accept took it off the
+        // listener's queue, and that accept then waits for another for ever.
+        let accepted = accepted_rx.recv_timeout(std::time::Duration::from_secs(5));
+        if accepted != Ok(true) {
+            wake.cancel();
+            drop(socket);
+            drop(release);
+            let _ = peer.join();
+            panic!("the peer did not accept the connection: {accepted:?}");
         }
+        Some((socket, release, peer))
     }
 
     #[test]
