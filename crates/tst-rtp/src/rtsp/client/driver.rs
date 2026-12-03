@@ -997,10 +997,7 @@ impl Driver {
                     }
                     // The reason first: a receiver that sees its queue
                     // close reads it at once.
-                    self.shared.life.record(reason);
-                    if std::mem::take(&mut dead) {
-                        self.shared.life.session_dead.store(true, Ordering::Release);
-                    }
+                    self.shared.life.end(reason, std::mem::take(&mut dead));
                     if close_media {
                         for sinks in self.routes.iter_mut().flatten() {
                             sinks.media = None;

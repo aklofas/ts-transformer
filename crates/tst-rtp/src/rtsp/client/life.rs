@@ -29,12 +29,23 @@ impl SessionLife {
     /// Record why the session ended, for the client and for every media's
     /// receiver; in each slot the first reason recorded stays.
     pub(crate) fn record(&self, reason: EndReason) {
+        self.end(reason, false);
+    }
+
+    /// [`Self::record`], and with `dead` the session reads dead: once the
+    /// session's own slot holds the reason, so whoever reads the session
+    /// dead finds why, and before a media's slot holds it, so a receiver
+    /// that reads its session's end finds the session dead.
+    pub(crate) fn end(&self, reason: EndReason, dead: bool) {
         // Under the lock, so a slot made meanwhile misses no reason.
         let medias = self.medias.lock().unwrap_or_else(|e| e.into_inner());
+        record_end(&self.end_reason, reason.clone());
+        if dead {
+            self.session_dead.store(true, Ordering::Release);
+        }
         for media in medias.iter() {
             record_end(media, reason.clone());
         }
-        record_end(&self.end_reason, reason);
     }
 
     /// A slot for the receiver of one more media of the session. It holds
@@ -112,6 +123,21 @@ mod tests {
         assert_eq!(life.end_reason.get(), Some(EndReason::CleanTeardown));
         // A media set up on a session that has ended reads why.
         assert_eq!(life.media_slot().get(), Some(EndReason::CleanTeardown));
+    }
+
+    #[test]
+    fn an_end_that_kills_the_session_marks_it_dead_and_names_why_everywhere() {
+        let life = SessionLife::default();
+        let media = life.media_slot();
+        life.end(EndReason::SessionExpired, true);
+        assert!(life.is_dead());
+        assert_eq!(life.end_reason.get(), Some(EndReason::SessionExpired));
+        assert_eq!(media.get(), Some(EndReason::SessionExpired));
+        // An end that leaves the session alive for the client's flag.
+        let life = SessionLife::default();
+        life.end(EndReason::CleanTeardown, false);
+        assert!(!life.is_dead());
+        assert!(life.has_ended());
     }
 
     #[test]
