@@ -53,4 +53,9 @@ pub struct RtcpStats {
     /// Number of RTCP packets dropped due to parse errors.
     pub rr_parse_errors: u64,
     pub sr_parse_errors: u64,
+    /// RTCP datagrams dropped on an RTSP client's session over UDP because
+    /// they came from another address than the session's media source
+    /// (see [`crate::RtspMediaSource`]); the port is not compared. 0 on
+    /// every other path.
+    pub source_rejected: u64,
 }

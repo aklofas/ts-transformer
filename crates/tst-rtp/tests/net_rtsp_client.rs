@@ -70,3 +70,5 @@ mod loopback_fixture;
 mod two_media_interleaved;
 #[path = "rtsp_client/multicast_pull.rs"]
 mod multicast_pull;
+#[path = "rtsp_client/udp_rtcp.rs"]
+mod udp_rtcp;

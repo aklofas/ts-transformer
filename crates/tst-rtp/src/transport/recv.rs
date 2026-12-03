@@ -91,7 +91,7 @@ impl SourcePins {
     }
 
     /// Whether a datagram from the canonical address `ip` is taken.
-    fn admits(&self, ip: IpAddr) -> bool {
+    pub(crate) fn admits(&self, ip: IpAddr) -> bool {
         ip == self.first || self.second == Some(ip)
     }
 }
@@ -333,7 +333,7 @@ impl Source {
 /// |---|---|
 /// | `bytes_received` / `packets_received` | Local counters; incremented on every received datagram/chunk before RTP-header or MP2T-shape validation. Malformed-but-received packets are counted here; their drops are separately tracked in [`RtpStats::malformed_packets`]. |
 /// | `rtt_us` | Always 0. RTT computation is deferred; see `docs/project/deferred-features.md` (RTCP statistics reporting). |
-/// | `packets_lost_send` | The cumulative-lost field of the last report block about this receiver's SSRC, in a receiver or sender report on an RTSP interleaved session's RTCP channel; `0` on every other path. This receiver sends no RTP under that SSRC, so a peer has no reception report about it and the field reads 0 on a receive-only session. |
+/// | `packets_lost_send` | The cumulative-lost field of the last report block about this receiver's SSRC, in a receiver or sender report on an RTSP session's RTCP (its interleaved RTCP channel, or the RTCP socket of a session over UDP); `0` on every other path. This receiver sends no RTP under that SSRC, so a peer has no reception report about it and the field reads 0 on a receive-only session. |
 /// | `bytes_sent` / `packets_sent` | 0 (this is the receive half) |
 /// | All other fields | 0 |
 pub struct RtpRecvTransport {
@@ -355,12 +355,15 @@ pub struct RtpRecvTransport {
     /// once; holds one whole RTP packet (header + payload) per recv.
     scratch: Vec<u8>,
     /// RTCP-derived counters. Filled by the RTSP client's thread on an
-    /// interleaved session ([`Self::from_interleaved`]); stay at their
-    /// defaults on a plain `rtp://` receiver, which ingests no RTCP.
+    /// RTSP session: from its interleaved RTCP channel
+    /// ([`Self::from_interleaved`]) or its UDP RTCP socket
+    /// ([`Self::set_rtcp_cell`]); stay at their defaults on a plain
+    /// `rtp://` receiver, which ingests no RTCP.
     rtcp_stats: Arc<Mutex<RtcpStats>>,
     /// Local SSRC: random at bind time unless the URL sets `?ssrc=`. On an
-    /// interleaved RTSP session it is the one the client's thread matches
-    /// a peer's report blocks against ([`Self::from_interleaved`]).
+    /// RTSP session it is the one the client's thread matches a peer's
+    /// report blocks against ([`Self::from_interleaved`],
+    /// [`Self::set_rtcp_cell`]).
     pub(super) ssrc: u32,
     /// Persistent deadline applied by the blocking
     /// [`RecvTransport::recv_bytes`] path. `None` (the default) blocks
@@ -815,10 +818,10 @@ impl RtpRecvTransport {
     /// Build an `RtpRecvTransport` from an already-bound UDP socket.
     ///
     /// Used by [`crate::rtsp::client::session::RtspSession::into_recv_transport`]
-    /// to wrap the UDP socket pair the RTSP SETUP exchange allocated,
-    /// without re-binding via [`Self::listen`]. It starts no RTCP ingest,
-    /// and nothing else reads the session's RTCP port: an RTSP UDP
-    /// session's `rtcp_stats()` stays at its defaults.
+    /// to wrap the RTP socket the RTSP SETUP exchange allocated,
+    /// without re-binding via [`Self::listen`]. It starts no RTCP ingest:
+    /// the RTSP client's thread reads the session's RTCP socket into the
+    /// cell [`Self::set_rtcp_cell`] hands over.
     ///
     /// The caller is responsible for any platform-specific setup
     /// (multicast joins, TTL, etc.) before passing the socket in. This
@@ -1006,6 +1009,29 @@ impl RtpRecvTransport {
     /// [`crate::rtsp::client::session::RtspSession::into_recv_transport`].
     pub(crate) fn set_source_pin(&mut self, pins: Option<SourcePins>) {
         self.source_pin = pins;
+    }
+
+    /// Adopt the RTCP statistics cell the RTSP client's thread counts a
+    /// UDP session's RTCP socket into and the SSRC it matches report blocks
+    /// against, as [`Self::from_interleaved`] does, and publish the SSRC
+    /// the latch takes (the one it holds already too) into `taken`, which
+    /// that thread's sender-report anchor follows. Used by
+    /// [`crate::rtsp::client::session::RtspSession::into_recv_transport`]
+    /// after [`Self::latch_one_ssrc`].
+    pub(crate) fn set_rtcp_cell(
+        &mut self,
+        stats: Arc<Mutex<RtcpStats>>,
+        ssrc: u32,
+        taken: TakenSsrc,
+    ) {
+        self.rtcp_stats = stats;
+        self.ssrc = ssrc;
+        if let Some(latch) = self.ssrc_latch.as_mut() {
+            if let Some(held) = latch.taken.get() {
+                taken.publish(held);
+            }
+            latch.taken = taken;
+        }
     }
 
     /// Take one SSRC at a time, as [`Self::listen`] does, with the PLAY

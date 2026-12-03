@@ -260,6 +260,18 @@ tests/h264/udp_loopback.rs cover on every platform with the pinned peer.
 """
 
 [[platform_skip]]
+file = "crates/tst-rtp/tests/rtsp_client/udp_rtcp.rs"
+platform = "macos-arm64,windows-msvc"
+capability = "second_loopback_address"
+class = "portability"
+note = """
+The tests that send a UDP session's RTCP (or its media) from a second
+address, 127.0.0.2, beside the server's 127.0.0.1 are
+`#[cfg(target_os = "linux")]`: only Linux answers on all of 127.0.0.0/8 by
+default. Every other test in the file runs on every platform.
+"""
+
+[[platform_skip]]
 file = "crates/tst-rtp/tests/rtsp_server/interleaved_frame_boundary.rs"
 platform = "windows-msvc"
 capability = "tcp_fin_after_sd_send"

@@ -25,10 +25,20 @@ use super::media_queue::{MEDIA_WATERMARK, MediaQueue, MediaWaitEnd};
 use super::stream::{ReadState, Stream};
 use crate::error::RtspError;
 use crate::rtcp::stats::RtcpStats;
-use crate::transport::{TakenSsrc, ingest_rtcp_packet, record_end};
+use crate::transport::{SourcePins, TakenSsrc, ingest_rtcp_packet, record_end};
 
 const SOCKET: Token = Token(0);
 const WAKE: Token = Token(1);
+/// Route `n`'s UDP RTCP socket is watched under `Token(UDP_RTCP + n)`.
+const UDP_RTCP: usize = 2;
+
+/// At most this many datagrams are read from one UDP session's RTCP socket
+/// in one pass of the loop, which then serves the control connection: a
+/// flood on that port cannot hold a reply back.
+const RTCP_DATAGRAMS_PER_PASS: usize = 64;
+
+/// The largest UDP payload: a datagram is never cut short by the buffer.
+const RTCP_DATAGRAM_MAX: usize = 65_535;
 
 const COMMAND_QUEUE_BOUND: usize = 8;
 
@@ -69,6 +79,17 @@ pub(crate) struct RouteSpec {
     pub inbound_rtcp: RtcpSink,
 }
 
+/// A UDP session's RTCP socket, handed to the thread once the session's
+/// SETUP reply is accepted. The thread reads it until the session ends or
+/// the client does, takes datagrams only from `pin`'s addresses (`None`:
+/// from any; the port is not compared) and counts the rest into `rtcp`.
+pub(crate) struct UdpRtcpSpec {
+    pub id: RouteId,
+    pub socket: std::net::UdpSocket,
+    pub rtcp: RtcpSink,
+    pub pin: Option<SourcePins>,
+}
+
 pub(crate) enum Command {
     /// A caller request. It replaces a request still waiting, whose
     /// `progress` is dropped without a `Done`.
@@ -86,6 +107,9 @@ pub(crate) enum Command {
         progress: mpsc::Sender<Progress>,
     },
     EnableKeepalive(Option<Duration>),
+    /// A UDP session's RTCP socket. It takes the place of the one handed
+    /// over for the same route, which is closed.
+    UdpRtcp(UdpRtcpSpec),
 }
 
 /// A caller request's progress. `Written` comes at most once and never
@@ -305,6 +329,8 @@ pub(crate) fn spawn_with(
         queued: 0,
         stall_from: None,
         routes: Default::default(),
+        udp_rtcp: Default::default(),
+        rtcp_buf: Vec::new(),
         read_more: false,
         media_more: false,
         inbuf: Vec::new(),
@@ -362,6 +388,63 @@ impl RouteSinks {
     }
 }
 
+/// A UDP session's RTCP socket, as the thread reads it.
+struct UdpRtcp {
+    socket: mio::net::UdpSocket,
+    pin: Option<SourcePins>,
+    /// The session's sinks, without media: its anchor follows the data as
+    /// an interleaved route's does.
+    sinks: RouteSinks,
+    /// The socket may hold datagrams: an event said so, or the last pass
+    /// stopped at its bound.
+    readable: bool,
+}
+
+impl UdpRtcp {
+    /// Read at most [`RTCP_DATAGRAMS_PER_PASS`] datagrams into `buf`, one
+    /// at a time, counting each; `plays` is the client's PLAY count now.
+    /// `true`: it stopped at the bound, and datagrams may be left that no
+    /// event will announce.
+    fn read(&mut self, buf: &mut [u8], plays: u64) -> bool {
+        for _ in 0..RTCP_DATAGRAMS_PER_PASS {
+            match self.socket.recv_from(buf) {
+                Ok((_, from))
+                    if self
+                        .pin
+                        .is_some_and(|pin| !pin.admits(from.ip().to_canonical())) =>
+                {
+                    if let Ok(mut g) = self.sinks.rtcp.stats.lock() {
+                        g.source_rejected = g.source_rejected.saturating_add(1);
+                    }
+                }
+                Ok((n, _)) => {
+                    self.sinks.follow_the_data(plays);
+                    let rtcp = &self.sinks.rtcp;
+                    ingest_rtcp_packet(
+                        &rtcp.stats,
+                        rtcp.ssrc,
+                        &mut self.sinks.sr_source,
+                        &buf[..n],
+                    );
+                }
+                Err(e) if e.kind() == io::ErrorKind::WouldBlock => return false,
+                // A report sent to a port that is closed comes back as a
+                // reset on some systems (Windows): the socket still works.
+                Err(e)
+                    if matches!(
+                        e.kind(),
+                        io::ErrorKind::Interrupted | io::ErrorKind::ConnectionReset
+                    ) => {}
+                Err(e) => {
+                    tracing::debug!(target: "tst_rtp::client::driver", error = %e, "reading a session's RTCP socket failed");
+                    return false;
+                }
+            }
+        }
+        true
+    }
+}
+
 /// One transmit's place in the write queue.
 struct Segment {
     /// Queue offset just past its last byte.
@@ -410,6 +493,10 @@ struct Driver {
     /// Since when queued bytes have made no progress.
     stall_from: Option<Instant>,
     routes: [Option<RouteSinks>; MAX_ROUTES],
+    /// The RTCP sockets of the UDP sessions, by route.
+    udp_rtcp: [Option<UdpRtcp>; MAX_ROUTES],
+    /// Where a UDP RTCP datagram is read; allocated with the first socket.
+    rtcp_buf: Vec<u8>,
     /// The last read stopped at its budget with bytes perhaps left.
     read_more: bool,
     /// The last write stopped moving media at the watermark and then
@@ -470,6 +557,7 @@ impl Driver {
             if readable || self.read_more {
                 self.read();
             }
+            self.read_rtcp();
             self.write();
             self.deliver();
             self.close_media_once_over();
@@ -567,6 +655,7 @@ impl Driver {
                 Command::EnableKeepalive(interval) => {
                     self.engine.enable_keepalive(interval, Instant::now());
                 }
+                Command::UdpRtcp(spec) => self.install_udp_rtcp(spec),
             }
         }
     }
@@ -764,6 +853,10 @@ impl Driver {
                         for sinks in self.routes.iter_mut().flatten() {
                             sinks.media = None;
                         }
+                        // The session's RTCP ends with its media.
+                        for index in 0..MAX_ROUTES {
+                            self.release_udp_rtcp(index);
+                        }
                     }
                 }
             }
@@ -790,6 +883,61 @@ impl Driver {
         }
     }
 
+    /// Watch `spec`'s socket under its route, in place of the one there.
+    fn install_udp_rtcp(&mut self, spec: UdpRtcpSpec) {
+        let index = usize::from(spec.id.0);
+        if index >= MAX_ROUTES {
+            return;
+        }
+        self.release_udp_rtcp(index);
+        if let Err(e) = spec.socket.set_nonblocking(true) {
+            tracing::warn!(target: "tst_rtp::client::driver", error = %e, "the session's RTCP socket cannot be read");
+            return;
+        }
+        let mut socket = mio::net::UdpSocket::from_std(spec.socket);
+        if let Err(e) =
+            self.poll
+                .registry()
+                .register(&mut socket, Token(UDP_RTCP + index), Interest::READABLE)
+        {
+            tracing::warn!(target: "tst_rtp::client::driver", error = %e, "the session's RTCP socket cannot be read");
+            return;
+        }
+        if self.rtcp_buf.is_empty() {
+            self.rtcp_buf = vec![0; RTCP_DATAGRAM_MAX];
+        }
+        self.udp_rtcp[index] = Some(UdpRtcp {
+            socket,
+            pin: spec.pin,
+            sinks: RouteSinks {
+                media: None,
+                rtcp: spec.rtcp,
+                sr_source: None,
+                plays: self.shared.play_generation.load(Ordering::Acquire),
+            },
+            // Datagrams that came before the reply are waiting.
+            readable: true,
+        });
+    }
+
+    /// Stop reading route `index`'s UDP RTCP socket, and close it.
+    fn release_udp_rtcp(&mut self, index: usize) {
+        if let Some(mut udp) = self.udp_rtcp.get_mut(index).and_then(Option::take) {
+            let _ = self.poll.registry().deregister(&mut udp.socket);
+        }
+    }
+
+    /// Read each UDP RTCP socket that may hold datagrams, a bounded number
+    /// from each.
+    fn read_rtcp(&mut self) {
+        let plays = self.shared.play_generation.load(Ordering::Acquire);
+        for udp in self.udp_rtcp.iter_mut().flatten() {
+            if udp.readable {
+                udp.readable = udp.read(&mut self.rtcp_buf, plays);
+            }
+        }
+    }
+
     fn end_stream(&mut self, end: StreamEnd) {
         self.engine.handle_closed(end);
         self.drop_stream();
@@ -807,11 +955,12 @@ impl Driver {
         self.inbuf = Vec::new();
     }
 
-    /// Sleep until an event or the next deadline; `true` when the socket
-    /// had one.
+    /// Sleep until an event or the next deadline; `true` when the control
+    /// socket had one. A UDP RTCP socket's event marks that socket readable.
     fn wait(&mut self) -> io::Result<bool> {
         loop {
-            let timeout = if self.read_more || self.media_more {
+            let rtcp_more = self.udp_rtcp.iter().flatten().any(|u| u.readable);
+            let timeout = if self.read_more || self.media_more || rtcp_more {
                 Some(Duration::ZERO)
             } else {
                 let stall = self
@@ -824,7 +973,24 @@ impl Driver {
                 deadline.map(|d| d.saturating_duration_since(Instant::now()))
             };
             match self.poll.poll(&mut self.events, timeout) {
-                Ok(()) => return Ok(self.events.iter().any(|e| e.token() == SOCKET)),
+                Ok(()) => {
+                    let mut socket = false;
+                    for event in self.events.iter() {
+                        match event.token() {
+                            SOCKET => socket = true,
+                            Token(t) => {
+                                if let Some(udp) = t
+                                    .checked_sub(UDP_RTCP)
+                                    .and_then(|i| self.udp_rtcp.get_mut(i))
+                                    .and_then(Option::as_mut)
+                                {
+                                    udp.readable = true;
+                                }
+                            }
+                        }
+                    }
+                    return Ok(socket);
+                }
                 Err(e) if e.kind() == io::ErrorKind::Interrupted => {}
                 Err(e) => return Err(e),
             }

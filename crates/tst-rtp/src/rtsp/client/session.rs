@@ -4,7 +4,10 @@
 //!
 //! Two internal variants:
 //!
-//! - UDP-backed: holds the already-bound `UdpSocket` pair from SETUP.
+//! - UDP-backed: holds the RTP socket bound at SETUP, and the RTCP
+//!   statistics cell the client's thread counts the session's RTCP socket
+//!   into (the thread holds that socket); a multicast session, whose RTCP
+//!   nobody reads, holds its RTCP socket itself.
 //! - TCP-interleaved-backed: holds the consumer side of the media queue
 //!   the client's thread feeds from SETUP on, and the RTCP statistics
 //!   cell that thread counts the interleaved RTCP channel into.
@@ -33,15 +36,18 @@ use tst_core::transport::EndReasonHandle;
 pub struct RtspSession {
     pub(crate) session_id: String,
     pub(crate) kind: RtspTransportKind,
-    pub(crate) udp_sockets: Option<(UdpSocket, UdpSocket)>,
+    /// For UDP: the RTP socket bound at SETUP, and the RTCP socket when no
+    /// thread reads it (a multicast session). `None` for TCP-interleaved.
+    pub(crate) udp_sockets: Option<(UdpSocket, Option<UdpSocket>)>,
     /// For TcpInterleaved: consumer side of the media queue the client's
     /// thread feeds. `None` for UDP sessions.
     pub(crate) data_rx: Option<mpsc::Receiver<Bytes>>,
-    /// For TcpInterleaved: the RTCP statistics cell the client's thread
-    /// counts the interleaved RTCP channel into, the local SSRC it
-    /// matches report blocks against, and the cell its sender-report
-    /// anchor follows. [`Self::into_recv_transport`] hands all three to
-    /// the transport. `None` for UDP sessions.
+    /// The RTCP statistics cell the client's thread counts the session's
+    /// RTCP into (the interleaved RTCP channel, or the UDP session's RTCP
+    /// socket), the local SSRC it matches report blocks against, and the
+    /// cell its sender-report anchor follows.
+    /// [`Self::into_recv_transport`] hands all three to the transport.
+    /// `None` for a multicast session.
     pub(crate) rtcp: Option<(Arc<Mutex<RtcpStats>>, u32, TakenSsrc)>,
     /// The `?recv_timeout=` value parsed from the `RtspUrl` at connect
     /// time (see `RtspClient::attempt_setup`). Applied to the transport
@@ -84,8 +90,8 @@ pub(crate) struct UdpSourcePin {
 impl RtspSession {
     pub(crate) fn new_udp(
         sid: String,
-        rtp: UdpSocket,
-        rtcp: UdpSocket,
+        sockets: (UdpSocket, Option<UdpSocket>),
+        rtcp: Option<(Arc<Mutex<RtcpStats>>, u32, TakenSsrc)>,
         recv_timeout: Option<Duration>,
         end_reason: EndReasonHandle,
         play_generation: Arc<AtomicU64>,
@@ -94,9 +100,9 @@ impl RtspSession {
         Self {
             session_id: sid,
             kind: RtspTransportKind::Udp,
-            udp_sockets: Some((rtp, rtcp)),
+            udp_sockets: Some(sockets),
             data_rx: None,
-            rtcp: None,
+            rtcp,
             recv_timeout,
             end_reason,
             play_generation,
@@ -146,10 +152,12 @@ impl RtspSession {
     /// Consume the session and return an `RtpRecvTransport` ready for
     /// `DemuxReceiver`.
     ///
-    /// For UDP: wraps the SETUP-allocated UDP socket pair into a
-    /// pre-built `RtpRecvTransport` (avoiding a second `listen()` call),
-    /// which takes media only from the sender the session was set up with,
-    /// one SSRC at a time (see [`crate::RtspMediaSource`]).
+    /// For UDP: wraps the SETUP-allocated RTP socket into a pre-built
+    /// `RtpRecvTransport` (avoiding a second `listen()` call), which takes
+    /// media only from the sender the session was set up with, one SSRC at
+    /// a time (see [`crate::RtspMediaSource`]). On a unicast session
+    /// `RtspClient`'s thread reads the session's RTCP socket, from the same
+    /// sender, into the transport's statistics.
     ///
     /// For TCP-interleaved: returns an `RtpRecvTransport` fed by the
     /// media queue `RtspClient`'s thread fills from SETUP on. That thread
@@ -165,6 +173,9 @@ impl RtspSession {
                 transport.set_source_pin(self.source_pin.as_ref().map(|pin| pin.pins));
                 if let Some(pin) = self.source_pin.take() {
                     transport.latch_one_ssrc(pin.ssrc, pin.play_seq, pin.start_play);
+                }
+                if let Some((rtcp_stats, ssrc, taken_ssrc)) = self.rtcp.take() {
+                    transport.set_rtcp_cell(rtcp_stats, ssrc, taken_ssrc);
                 }
                 transport
             }
@@ -189,10 +200,11 @@ impl RtspSession {
     /// Consume the session and return an [`H264Receiver`] wired to the
     /// transport negotiated at SETUP time.
     ///
-    /// For UDP: takes the RTP socket from the SETUP-allocated UDP pair,
-    /// and media only from the sender the session was set up with (see
-    /// [`crate::RtspMediaSource`]); the companion RTCP socket is dropped (RTCP is not implemented on
-    /// the H.264 path — a recorded deferral; see `docs/project/deferred-features.md`).
+    /// For UDP: takes the RTP socket bound at SETUP, and media only from
+    /// the sender the session was set up with (see
+    /// [`crate::RtspMediaSource`]). On a unicast session `RtspClient`'s
+    /// thread reads the session's RTCP socket; the H.264 receiver reports
+    /// no RTCP statistics.
     ///
     /// For TCP-interleaved: takes the media queue. The client's thread
     /// counts the RTCP channel itself; the H.264 receiver reports no RTCP

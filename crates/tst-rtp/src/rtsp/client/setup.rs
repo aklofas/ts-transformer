@@ -17,7 +17,7 @@ use crate::error::RtspError;
 use crate::h264::depacketizer::H264DepayConfig;
 use crate::rtcp::stats::RtcpStats;
 use crate::rtsp::client::builder::RtspMediaSource;
-use crate::rtsp::client::driver::{Command, DATA_QUEUE_BOUND, RouteSpec, RtcpSink};
+use crate::rtsp::client::driver::{Command, DATA_QUEUE_BOUND, RouteSpec, RtcpSink, UdpRtcpSpec};
 use crate::rtsp::client::engine::{MAX_ROUTES, RequestSpec, RouteId, RouteKind, SetupRoute};
 use crate::rtsp::client::session::{RtspSession, UdpSourcePin};
 use crate::rtsp::client::{CLOSE_TEARDOWN_BOUND, RtspClient};
@@ -272,10 +272,22 @@ impl RtspClient {
                     self.play_seqs
                         .push((uri.to_string(), Arc::downgrade(&pin.play_seq)));
                 }
+                // The client's thread reads the session's RTCP from the
+                // media's sender; a thread that has ended reads nothing.
+                let _ = self.driver.send(Command::UdpRtcp(UdpRtcpSpec {
+                    id: route,
+                    socket: rtcp,
+                    rtcp: RtcpSink {
+                        stats: rtcp_stats.clone(),
+                        ssrc,
+                        taken_ssrc: taken_ssrc.clone(),
+                    },
+                    pin: pin.as_ref().map(|pin| pin.pins),
+                }));
                 RtspSession::new_udp(
                     sid,
-                    rtp,
-                    rtcp,
+                    (rtp, None),
+                    Some((rtcp_stats, ssrc, taken_ssrc)),
                     self.url.recv_timeout,
                     self.end_reason.clone(),
                     self.play_generation.clone(),
@@ -447,8 +459,8 @@ impl RtspClient {
         self.multicast_groups.0.push(member);
         Ok(RtspSession::new_udp(
             sid,
-            rtp,
-            rtcp,
+            (rtp, Some(rtcp)),
+            None,
             self.url.recv_timeout,
             self.end_reason.clone(),
             self.play_generation.clone(),
