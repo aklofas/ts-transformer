@@ -359,3 +359,226 @@ fn a_session_against_our_server_is_kept_alive_by_get_parameter_pings() {
         .count();
     assert_eq!(options, 1, "{requests:?}");
 }
+
+// --- A session the server expired: a keepalive ping answered `454` ---
+
+mod expired_session {
+    use std::io::{Read, Write};
+    use std::net::TcpListener;
+    use std::sync::mpsc;
+    use std::thread::JoinHandle;
+    use std::time::Duration;
+
+    use tst_rtp::{RtspClient, RtspClientBuilder, RtspError, RtspSession, Sdp};
+
+    use crate::fixtures::raw_rtsp::scaled;
+    use crate::fixtures::raw_rtsp_server::{SDP_BODY, cseq_of, method_of};
+    use crate::fixtures::wait_for;
+
+    /// A peer whose `Public` lists GET_PARAMETER, so a session's pings are
+    /// GET_PARAMETER and every other request is the caller's. It answers
+    /// DESCRIBE with an MP2T description and SETUP with an interleaved
+    /// session, `DEADBEEF` the first time and `FRESH` after; it answers
+    /// every request that names `DEADBEEF` `454 Session Not Found`, the
+    /// first of which is the session's first ping, and everything else
+    /// `200`. Each request other than a ping that it reads after its first
+    /// `454` is reported on the channel. It ends when the client closes.
+    fn expiring_peer() -> (String, mpsc::Receiver<String>, JoinHandle<()>) {
+        let listener = TcpListener::bind("127.0.0.1:0").unwrap();
+        let port = listener.local_addr().unwrap().port();
+        let (seen_tx, seen_rx) = mpsc::channel();
+        let peer = std::thread::spawn(move || {
+            let (mut sock, _) = listener.accept().unwrap();
+            let mut buf = Vec::new();
+            let mut setups = 0;
+            let mut expired = false;
+            loop {
+                let end = loop {
+                    if let Some(at) = buf.windows(4).position(|w| w == b"\r\n\r\n") {
+                        break at + 4;
+                    }
+                    let mut chunk = [0u8; 4096];
+                    match sock.read(&mut chunk) {
+                        Ok(0) | Err(_) => return,
+                        Ok(n) => buf.extend_from_slice(&chunk[..n]),
+                    }
+                };
+                let req = String::from_utf8_lossy(&buf[..end]).into_owned();
+                buf.drain(..end);
+                let method = method_of(&req);
+                if expired && method != "GET_PARAMETER" {
+                    let _ = seen_tx.send(req.clone());
+                }
+                let cseq = cseq_of(&req);
+                let names_the_dead_session =
+                    req.to_ascii_lowercase().contains("\r\nsession: deadbeef");
+                let reply = if names_the_dead_session {
+                    expired = true;
+                    format!("RTSP/1.0 454 Session Not Found\r\nCSeq: {cseq}\r\n\r\n")
+                } else {
+                    match method {
+                        "OPTIONS" => format!(
+                            "RTSP/1.0 200 OK\r\nCSeq: {cseq}\r\nPublic: OPTIONS, DESCRIBE, SETUP, PLAY, PAUSE, TEARDOWN, GET_PARAMETER\r\n\r\n"
+                        ),
+                        "DESCRIBE" => format!(
+                            "RTSP/1.0 200 OK\r\nCSeq: {cseq}\r\nContent-Type: application/sdp\r\nContent-Length: {}\r\n\r\n{}",
+                            SDP_BODY.len(),
+                            String::from_utf8_lossy(SDP_BODY)
+                        ),
+                        "SETUP" => {
+                            setups += 1;
+                            let session = if setups == 1 { "DEADBEEF" } else { "FRESH" };
+                            format!(
+                                "RTSP/1.0 200 OK\r\nCSeq: {cseq}\r\nSession: {session};timeout=60\r\nTransport: RTP/AVP/TCP;unicast;interleaved=0-1\r\n\r\n"
+                            )
+                        }
+                        _ => format!("RTSP/1.0 200 OK\r\nCSeq: {cseq}\r\n\r\n"),
+                    }
+                };
+                if sock.write_all(reply.as_bytes()).is_err() {
+                    return;
+                }
+            }
+        });
+        (format!("rtsp://127.0.0.1:{port}/test"), seen_rx, peer)
+    }
+
+    /// A client whose session `DEADBEEF` the peer has expired.
+    struct Expired {
+        client: RtspClient,
+        /// The description the session was set up from.
+        sdp: Sdp,
+        /// The expired session's receiving side, not read here.
+        _session: RtspSession,
+        /// The caller's requests the peer read after the expiry.
+        seen: mpsc::Receiver<String>,
+        peer: JoinHandle<()>,
+    }
+
+    impl Expired {
+        fn end(self) {
+            drop(self.client);
+            self.peer.join().unwrap();
+        }
+    }
+
+    fn expired() -> Expired {
+        let (url, seen, peer) = expiring_peer();
+        let mut client = RtspClientBuilder::new(&url)
+            .unwrap()
+            .keepalive_interval(Duration::from_millis(50))
+            .connect()
+            .unwrap();
+        client.options().unwrap();
+        let sdp = client.describe().unwrap();
+        let session = client.setup_mp2t_auto(&sdp).unwrap();
+        wait_for(scaled(Duration::from_secs(5)), || {
+            (!client.is_session_alive()).then_some(())
+        });
+        Expired {
+            client,
+            sdp,
+            _session: session,
+            seen,
+            peer,
+        }
+    }
+
+    fn next_seen(seen: &mpsc::Receiver<String>) -> String {
+        seen.recv_timeout(scaled(Duration::from_secs(5)))
+            .expect("the peer reads a request")
+    }
+
+    fn names_a_session(request: &str) -> bool {
+        request.to_ascii_lowercase().contains("\r\nsession:")
+    }
+
+    /// RFC 2326 section 11.3.5 (`454`): "the RTSP session identifier in
+    /// the Session header is missing, invalid, or has timed out". Naming
+    /// the session again earns the same answer, so the request that
+    /// follows the ping's `454` names none.
+    #[test]
+    fn after_a_ping_is_answered_454_the_next_options_carries_no_session() {
+        let mut x = expired();
+        x.client
+            .options()
+            .expect("an OPTIONS that names no session");
+        let request = next_seen(&x.seen);
+        assert!(request.starts_with("OPTIONS "), "{request}");
+        assert!(!names_a_session(&request), "{request}");
+        x.end();
+    }
+
+    #[test]
+    fn after_a_ping_is_answered_454_the_next_describe_carries_no_session() {
+        let mut x = expired();
+        x.client
+            .describe()
+            .expect("a DESCRIBE that names no session");
+        let request = next_seen(&x.seen);
+        assert!(request.starts_with("DESCRIBE "), "{request}");
+        assert!(!names_a_session(&request), "{request}");
+        x.end();
+    }
+
+    /// PLAY and PAUSE need a session: with the expired one forgotten they
+    /// report that there is none, as before a SETUP, and write nothing.
+    #[test]
+    fn after_a_ping_is_answered_454_play_reports_no_session_without_a_request() {
+        for first in ["play", "pause"] {
+            let mut x = expired();
+            let r = match first {
+                "play" => x.client.play().map(|_| ()),
+                _ => x.client.pause(),
+            };
+            match (first, &r) {
+                (
+                    "play",
+                    Err(RtspError::BadResponse {
+                        detail: "PLAY before SETUP",
+                    }),
+                )
+                | (
+                    "pause",
+                    Err(RtspError::BadResponse {
+                        detail: "PAUSE before SETUP",
+                    }),
+                ) => {}
+                other => panic!("{other:?}"),
+            }
+            // With the session forgotten, a TEARDOWN has nothing to tear
+            // down.
+            x.client.teardown().unwrap();
+            // The first request the peer reads after the ping is this one.
+            x.client.options().unwrap();
+            let request = next_seen(&x.seen);
+            assert!(request.starts_with("OPTIONS "), "{first}: {request}");
+            assert!(!names_a_session(&request), "{first}: {request}");
+            x.end();
+        }
+    }
+
+    /// Only the session that expired is forgotten: one a later SETUP makes
+    /// on the same client is named by the requests that follow it.
+    #[test]
+    fn a_new_setup_after_an_expired_session_plays_under_its_own_id() {
+        let mut x = expired();
+        let _second = x.client.setup_mp2t_auto(&x.sdp).unwrap();
+        x.client.play().expect("a PLAY in the new session");
+        x.client.options().unwrap();
+        let setup = next_seen(&x.seen);
+        assert!(setup.starts_with("SETUP "), "{setup}");
+        assert!(!names_a_session(&setup), "{setup}");
+        for method in ["PLAY ", "OPTIONS "] {
+            let request = next_seen(&x.seen);
+            assert!(request.starts_with(method), "{request}");
+            assert!(
+                request
+                    .to_ascii_lowercase()
+                    .contains("\r\nsession: fresh\r\n"),
+                "{request}"
+            );
+        }
+        x.end();
+    }
+}

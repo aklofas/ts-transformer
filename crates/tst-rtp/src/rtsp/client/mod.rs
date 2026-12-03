@@ -89,6 +89,9 @@ pub struct RtspClient {
     /// Session ID from the most recent SETUP success. None before
     /// SETUP / after TEARDOWN.
     pub(crate) session_id: Option<String>,
+    /// The id of a session the server expired has been forgotten
+    /// (`forget_expired_session`); a session set up later is kept.
+    pub(crate) expiry_seen: bool,
     /// The base and the aggregate URI of the last DESCRIBE answer, and the
     /// SETUP URIs of the session: which URI each request goes to.
     pub(crate) controls: control_url::Controls,
@@ -800,6 +803,7 @@ impl RtspClient {
         Ok(Self {
             url: url.clone(),
             session_id: None,
+            expiry_seen: false,
             controls: control_url::Controls::default(),
             cancel,
             request_timeout: params.request_timeout,

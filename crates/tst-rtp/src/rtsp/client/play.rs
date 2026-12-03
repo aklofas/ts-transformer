@@ -47,6 +47,7 @@ impl RtspClient {
     /// - `RtspError::Io` on socket-level failure.
     /// - `RtspError::Protocol` on non-200 server status.
     pub fn play(&mut self) -> Result<RtpInfo, RtspError> {
+        self.forget_expired_session();
         let sid = self
             .session_id
             .as_ref()
@@ -106,6 +107,7 @@ impl RtspClient {
     /// - `RtspError::Io` on socket-level failure.
     /// - `RtspError::Protocol` on non-200 server status.
     pub fn pause(&mut self) -> Result<(), RtspError> {
+        self.forget_expired_session();
         let sid = self
             .session_id
             .as_ref()
