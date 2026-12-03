@@ -304,3 +304,156 @@ fn a_redirects_location_is_whole_for_the_caller_and_shown_nowhere() {
         "a log line shows part of the location"
     );
 }
+
+/// A UDP session whose scripted server sends `request` once the session's
+/// first receiver report has arrived: the session's end reason, read once
+/// the client's thread has closed the session's RTCP socket.
+///
+/// The report first: it shows that the session was sending them. The
+/// closed socket after: the port the client named for RTCP can be bound
+/// again, and a closed socket reads no sender report and sends no receiver
+/// report, however long one waits.
+fn end_reason_once_a_udp_sessions_rtcp_is_closed(request: &'static [u8]) -> Option<EndReason> {
+    use std::net::UdpSocket;
+
+    use crate::fixtures::rtp_packets::build_rtp_packet;
+    use crate::fixtures::wait_for;
+
+    const ANSWER: &str = "RTSP/1.0 200 OK\r\nCSeq: 5\r\n\r\n";
+    // A port pair is written lower port first.
+    let (a, b) = (
+        UdpSocket::bind("127.0.0.1:0").unwrap(),
+        UdpSocket::bind("127.0.0.1:0").unwrap(),
+    );
+    let (server_rtp, server_rtcp) =
+        if a.local_addr().unwrap().port() < b.local_addr().unwrap().port() {
+            (a, b)
+        } else {
+            (b, a)
+        };
+    let server_ports = (
+        server_rtp.local_addr().unwrap().port(),
+        server_rtcp.local_addr().unwrap().port(),
+    );
+    let (ports_tx, client_ports) = std::sync::mpsc::channel::<(u16, u16)>();
+    let (send_tx, send_now) = std::sync::mpsc::channel::<()>();
+    let (url, peer) = scripted(move |sock| {
+        let mut leftover = Vec::new();
+        let describe = read_request(sock, &mut leftover);
+        sock.write_all(
+            format!(
+                "RTSP/1.0 200 OK\r\nCSeq: {}\r\nContent-Type: application/sdp\r\nContent-Length: {}\r\n\r\n",
+                cseq_of(&describe),
+                SDP_BODY.len()
+            )
+            .as_bytes(),
+        )
+        .unwrap();
+        sock.write_all(SDP_BODY).unwrap();
+        let setup = read_request(sock, &mut leftover);
+        let client = setup
+            .split("client_port=")
+            .nth(1)
+            .and_then(|p| p.split([';', '\r']).next())
+            .expect("a UDP SETUP names its client_port")
+            .to_string();
+        let (rtp, rtcp) = client.split_once('-').unwrap();
+        ports_tx
+            .send((rtp.parse().unwrap(), rtcp.parse().unwrap()))
+            .unwrap();
+        sock.write_all(
+            format!(
+                "RTSP/1.0 200 OK\r\nCSeq: {}\r\nSession: DEADBEEF;timeout=60\r\n\
+                 Transport: RTP/AVP;unicast;client_port={client};server_port={}-{}\r\n\r\n",
+                cseq_of(&setup),
+                server_ports.0,
+                server_ports.1
+            )
+            .as_bytes(),
+        )
+        .unwrap();
+        let play = read_request(sock, &mut leftover);
+        answer_ok(sock, &play);
+        if send_now
+            .recv_timeout(scaled(Duration::from_secs(15)))
+            .is_ok()
+        {
+            sock.write_all(request).unwrap();
+            assert_eq!(read_reply(sock, ANSWER.len()), ANSWER);
+        }
+        // Held open until the client hangs up.
+        let _ = sock.set_read_timeout(None);
+        let _ = sock.read_to_end(&mut Vec::new());
+    });
+    let mut client = RtspClient::connect(&url.replace("transport=tcp", "transport=udp")).unwrap();
+    let sdp = client.describe().unwrap();
+    let mut media = client.setup_mp2t_auto(&sdp).unwrap().into_recv_transport();
+    media.set_recv_timeout(Some(scaled(Duration::from_secs(5))));
+    client.play().unwrap();
+    let (rtp_port, rtcp_port) = client_ports
+        .recv_timeout(scaled(Duration::from_secs(5)))
+        .unwrap();
+    // Media the receiver hands out: the session reports about its source.
+    let mut payload = [0u8; 188];
+    payload[0] = 0x47;
+    let mut buf = vec![0u8; 2048];
+    for seq in 1..=2u16 {
+        let packet = build_rtp_packet(
+            seq,
+            u32::from(seq) * 3_000,
+            0x5150_00AA,
+            33,
+            false,
+            &payload,
+        );
+        server_rtp
+            .send_to(&packet, ("127.0.0.1", rtp_port))
+            .unwrap();
+        assert_eq!(media.recv_bytes(&mut buf).unwrap(), 188);
+    }
+    server_rtcp
+        .set_read_timeout(Some(scaled(Duration::from_secs(10))))
+        .unwrap();
+    let (_, from) = server_rtcp
+        .recv_from(&mut buf)
+        .expect("the session's first receiver report");
+    assert_eq!(from.port(), rtcp_port);
+
+    send_tx.send(()).unwrap();
+    let _held = wait_for(scaled(Duration::from_secs(5)), || {
+        UdpSocket::bind(("0.0.0.0", rtcp_port)).ok()
+    });
+    let reason = media.end_reason();
+    assert!(!client.is_session_alive());
+    drop(client);
+    peer.join().unwrap();
+    reason
+}
+
+/// A `REDIRECT` ends a UDP session's RTCP with the session: the client's
+/// thread closes the socket it read the server's reports on and sent its
+/// receiver reports from.
+#[test]
+fn a_redirect_stops_a_udp_sessions_rtcp() {
+    let reason = end_reason_once_a_udp_sessions_rtcp_is_closed(
+        b"REDIRECT rtsp://127.0.0.1/test RTSP/1.0\r\nCSeq: 5\r\n\
+          Location: rtsp://other.invalid/test\r\n\r\n",
+    );
+    assert_eq!(
+        reason,
+        Some(EndReason::Redirected {
+            location: Some("rtsp://other.invalid/test".to_string())
+        })
+    );
+}
+
+/// The server's teardown notice does the same, on a connection the server
+/// keeps open.
+#[test]
+fn a_teardown_notice_stops_a_udp_sessions_rtcp() {
+    let reason = end_reason_once_a_udp_sessions_rtcp_is_closed(
+        b"ANNOUNCE rtsp://127.0.0.1/test RTSP/1.0\r\nCSeq: 5\r\n\
+          Notice: 5402 \"Server-Initiated TEARDOWN\"\r\nSession: DEADBEEF\r\n\r\n",
+    );
+    assert_eq!(reason, Some(EndReason::CleanTeardown));
+}
