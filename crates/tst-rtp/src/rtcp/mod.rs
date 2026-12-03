@@ -9,6 +9,7 @@
 //! scope.
 
 pub mod ingest;
+pub(crate) mod reception;
 pub(crate) mod sender;
 pub mod stats;
 
