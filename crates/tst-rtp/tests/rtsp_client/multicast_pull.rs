@@ -140,6 +140,13 @@ fn a_multicast_session_plays_the_group_from_its_first_play() {
         "{:?}",
         at.elapsed()
     );
+    // The reply was taken: no TEARDOWN went out for its session.
+    let methods: Vec<String> = peer
+        .requests
+        .try_iter()
+        .map(|r| method_of(&r).to_string())
+        .collect();
+    assert_eq!(methods, ["SETUP", "PLAY"]);
 }
 
 /// Nothing is handed out before the client's first PLAY: the group's
