@@ -1379,4 +1379,63 @@ mod tests {
     fn only_the_first_packet_before_a_slow_play_reply_waits_for_it() {
         assert_eq!(a_slow_play_reply_after(7000..=7004), (b'B', 5));
     }
+
+    /// The receiver-report address of a client's one UDP session whose
+    /// SETUP reply carries `transport` (`None`: no `Transport` header), as
+    /// the client's thread holds it, with the media's number.
+    fn report_addresses(transport: Option<String>) -> Vec<(usize, Option<std::net::SocketAddr>)> {
+        let listener = TcpListener::bind("127.0.0.1:0").unwrap();
+        let port = listener.local_addr().unwrap().port();
+        let peer = std::thread::spawn(move || {
+            let (mut sock, _) = listener.accept().unwrap();
+            sock.set_read_timeout(Some(Duration::from_secs(10))).ok();
+            let Some(cseq) = request_cseq(&mut sock) else {
+                return;
+            };
+            let transport = transport.map_or(String::new(), |t| format!("Transport: {t}\r\n"));
+            sock.write_all(
+                format!(
+                    "RTSP/1.0 200 OK\r\nCSeq: {cseq}\r\nSession: S1;timeout=60\r\n{transport}\r\n"
+                )
+                .as_bytes(),
+            )
+            .unwrap();
+            // Hold the connection until the client hangs up.
+            let _ = sock.read_to_end(&mut Vec::new());
+        });
+        let mut client =
+            RtspClient::connect(&format!("rtsp://127.0.0.1:{port}/x?transport=udp")).unwrap();
+        let _session = client.setup_mp2t_auto(&Sdp::parse(SDP).unwrap()).unwrap();
+        // Behind the hand-over in the thread's command queue.
+        let (state, addresses) = mpsc::channel();
+        client
+            .driver
+            .send(crate::rtsp::client::driver::Command::UdpRtcpState(state))
+            .unwrap();
+        let addresses = addresses
+            .recv_timeout(scaled(Duration::from_secs(5)))
+            .unwrap();
+        drop(client);
+        peer.join().unwrap();
+        addresses
+    }
+
+    /// A UDP session whose SETUP reply names no `server_port` has no
+    /// address to send receiver reports to (a reply without a `Transport`
+    /// header, or one without the key); with the key, the address is the
+    /// server's (the control connection's peer) at the reply's second port.
+    #[test]
+    fn a_reply_without_a_server_port_gives_no_report_address() {
+        assert_eq!(report_addresses(None), [(0, None)]);
+        assert_eq!(
+            report_addresses(Some("RTP/AVP;unicast;client_port=5000-5001".to_owned())),
+            [(0, None)]
+        );
+        assert_eq!(
+            report_addresses(Some(
+                "RTP/AVP;unicast;client_port=5000-5001;server_port=6970-6971".to_owned()
+            )),
+            [(0, Some("127.0.0.1:6971".parse().unwrap()))]
+        );
+    }
 }

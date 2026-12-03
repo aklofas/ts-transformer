@@ -129,6 +129,10 @@ pub(crate) enum Command {
     /// A UDP session's RTCP socket. It takes the place of the one handed
     /// over for the same media, which is closed.
     UdpRtcp(UdpRtcpSpec),
+    /// Sends back the media number and the report address of each UDP
+    /// RTCP socket the thread holds.
+    #[cfg(test)]
+    UdpRtcpState(mpsc::Sender<Vec<(usize, Option<SocketAddr>)>>),
 }
 
 /// A caller request's progress. `Written` comes at most once and never
@@ -740,6 +744,15 @@ impl Driver {
                     self.engine.enable_keepalive(interval, Instant::now());
                 }
                 Command::UdpRtcp(spec) => self.install_udp_rtcp(spec),
+                #[cfg(test)]
+                Command::UdpRtcpState(state) => {
+                    let _ = state.send(
+                        self.udp_rtcp
+                            .iter()
+                            .map(|(media, udp)| (*media, udp.reports.as_ref().map(|r| r.to)))
+                            .collect(),
+                    );
+                }
             }
         }
     }

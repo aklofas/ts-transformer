@@ -1918,3 +1918,67 @@ fn a_read_pass_takes_at_most_64_rtcp_datagrams() {
     }
     panic!("in no round had 65 of {SENT} datagrams reached the socket before the first pass");
 }
+
+/// A report to a port nobody listens on comes back as a reset on some
+/// systems (on Windows the socket's next read fails with `WSAECONNRESET`):
+/// the read pass passes over it, counts nothing for it, and goes on reading
+/// the session's RTCP. The reports are sent before the sender report: the
+/// first to an open port, which reads it, the second, the same way, once
+/// that port is closed.
+#[test]
+fn a_report_to_a_closed_port_does_not_stop_the_rtcp_reads() {
+    let server = std::net::UdpSocket::bind("127.0.0.1:0").unwrap();
+    server
+        .set_read_timeout(Some(scaled(Duration::from_secs(5))))
+        .unwrap();
+    let mut reception = crate::rtcp::reception::Reception::new(90_000, Instant::now());
+    for seq in 1..=2 {
+        reception.on_packet(0x5150, seq, 0, Instant::now());
+    }
+    let reports = Reports {
+        to: server.local_addr().unwrap(),
+        reporter: Reporter::new(reception.published()),
+        next: Instant::now(),
+    };
+    let (mut udp, stats, addr) = udp_rtcp(Some(reports));
+    udp.report_if_due(Instant::now(), "c");
+    let mut buf = vec![0u8; RTCP_DATAGRAM_MAX];
+    let (n, from) = server
+        .recv_from(&mut buf)
+        .expect("the report to the open port");
+    assert_eq!(
+        (from.port(), buf[1]),
+        (addr.port(), 201),
+        "{:02x?}",
+        &buf[..n]
+    );
+    drop(server);
+    let reports = udp.reports.as_mut().unwrap();
+    reports.next = Instant::now();
+    let due = reports.next;
+    udp.report_if_due(due, "c");
+    assert!(
+        udp.reports.as_ref().unwrap().next > due,
+        "the second report was due and went out"
+    );
+    std::net::UdpSocket::bind("127.0.0.1:0")
+        .unwrap()
+        .send_to(&a_sender_report(), addr)
+        .unwrap();
+    let deadline = Instant::now() + scaled(Duration::from_secs(5));
+    while stats.lock().unwrap().sr_packets_received == 0 && Instant::now() < deadline {
+        if !udp.read(&mut buf, 0) {
+            std::thread::sleep(Duration::from_millis(1));
+        }
+    }
+    let stats = stats.lock().unwrap().clone();
+    assert_eq!(
+        (
+            stats.sr_packets_received,
+            stats.source_rejected,
+            stats.sr_parse_errors,
+            stats.rr_parse_errors
+        ),
+        (1, 0, 0, 0)
+    );
+}

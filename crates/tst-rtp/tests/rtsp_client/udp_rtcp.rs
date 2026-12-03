@@ -547,11 +547,11 @@ fn receiver_reports_go_only_to_the_servers_ip() {
 }
 
 /// A SETUP reply without a `Transport` header names no RTCP port of the
-/// server: the session sends no report (not even to itself), and reads the
-/// server's RTCP all the same. The first report would be due within 3.75 s
-/// of the SETUP.
+/// server: the session has no address to report to (the client's unit test
+/// `a_reply_without_a_server_port_gives_no_report_address` reads that
+/// state), and it reads the server's RTCP all the same.
 #[test]
-fn no_receiver_report_without_a_server_port() {
+fn without_a_server_port_a_udp_session_still_reads_its_rtcp() {
     let server = rtcp_server_with(1, SetupReply::WithoutTransport, "200 OK");
     let (_client, mut transport, (rtp_port, rtcp_port)) = played(&server);
     for seq in 1..=2 {
@@ -562,14 +562,8 @@ fn no_receiver_report_without_a_server_port() {
         .rtcp
         .send_to(&sender_report(MEDIA_SSRC, 1), (SERVER, rtcp_port))
         .unwrap();
-    rtcp_stats_when(&transport, |s| s.sr_packets_received >= 1);
-    server
-        .rtcp
-        .set_read_timeout(Some(scaled(Duration::from_secs(4))))
-        .unwrap();
-    let got = server.rtcp.recv_from(&mut [0u8; 2048]);
-    assert!(got.is_err(), "a report: {got:?}");
-    assert_eq!(transport.rtcp_stats().rr_packets_received, 0);
+    let stats = rtcp_stats_when(&transport, |s| s.sr_packets_received >= 1);
+    assert_eq!(stats.last_sr_anchor.map(|a| a.last_sr_ntp_mid), Some(1));
 }
 
 /// A session that ends (here its TEARDOWN is accepted) sends no more
@@ -588,39 +582,6 @@ fn receiver_reports_stop_when_the_session_ends() {
     wait_for(scaled(Duration::from_secs(5)), || {
         UdpSocket::bind(("0.0.0.0", rtcp_port)).ok()
     });
-}
-
-/// A report sent to a port nobody listens on comes back as a reset on
-/// some systems (on Windows the socket's next read fails with
-/// `WSAECONNRESET`): the session goes on reading its RTCP. The reply names
-/// an RTCP port that is closed from before the SETUP, so every report goes
-/// there; the server's sender report comes from another of its ports (the
-/// pin compares addresses only) after the first report was due (3.75 s
-/// after the SETUP at the latest, the source being valid by then).
-#[test]
-fn a_report_to_a_closed_port_does_not_stop_the_rtcp_reads() {
-    let mut server = rtcp_server("");
-    drop(std::mem::replace(
-        &mut server.rtcp,
-        UdpSocket::bind((SERVER, 0)).unwrap(),
-    ));
-    let (_client, mut transport, (rtp_port, rtcp_port)) = played(&server);
-    let set_up = Instant::now();
-    for seq in 1..=2 {
-        send_from(SERVER, rtp_port, &media_packet(MEDIA_SSRC, seq, false));
-    }
-    read_ts(&mut transport, 2);
-    // No event says a report went out: wait out the first one's latest time.
-    let first_report_due = set_up + scaled(Duration::from_millis(4_000));
-    while let Some(left) = first_report_due.checked_duration_since(Instant::now()) {
-        std::thread::sleep(left);
-    }
-    server
-        .rtcp
-        .send_to(&sender_report(MEDIA_SSRC, 0x77), (SERVER, rtcp_port))
-        .unwrap();
-    let stats = rtcp_stats_when(&transport, |s| s.sr_packets_received >= 1);
-    assert_eq!(stats.last_sr_anchor.map(|a| a.last_sr_ntp_mid), Some(0x77));
 }
 
 /// The report is about the source whose packets the receiver hands out:
