@@ -8,7 +8,7 @@
 //! `127.0.0.0/8` is local).
 
 use std::io::Write;
-use std::net::{SocketAddr, TcpListener, UdpSocket};
+use std::net::{IpAddr, Ipv4Addr, SocketAddr, TcpListener, UdpSocket};
 use std::sync::atomic::{AtomicBool, AtomicU64, Ordering};
 use std::sync::{Arc, mpsc};
 use std::time::{Duration, Instant};
@@ -45,10 +45,24 @@ const MEDIA_SSRC: u32 = 0x5150_00AA;
 /// The scripted server, as the test sees it.
 struct RtcpServer {
     port: u16,
-    /// The client's RTP and RTCP ports, from its SETUP's `client_port=`.
+    /// The client's RTP and RTCP ports, from each SETUP's `client_port=`.
     client_ports: mpsc::Receiver<(u16, u16)>,
-    /// The socket the SETUP reply names as the server's RTCP port.
+    /// The socket the first SETUP reply names as the server's RTCP port.
     rtcp: UdpSocket,
+    /// The ones the later SETUP replies name, one per media.
+    more_rtcp: Vec<UdpSocket>,
+}
+
+/// What the scripted server's SETUP reply says of the transport.
+enum SetupReply {
+    /// The client's own ports, `server_port=` naming two sockets the
+    /// server holds for the media, and this text behind them.
+    Unicast(&'static str),
+    /// No `Transport` header.
+    WithoutTransport,
+    /// The media moved to this group and port pair (RFC 2326 §12.39), no
+    /// `server_port`.
+    Multicast(Ipv4Addr, u16),
 }
 
 /// A scripted RTSP server on `127.0.0.1`: it answers a UDP SETUP with the
@@ -56,31 +70,45 @@ struct RtcpServer {
 /// `extra` behind them, under session `RTCP1`, and every other request with
 /// `200`; it ends when the client goes.
 fn rtcp_server(extra: &'static str) -> RtcpServer {
-    rtcp_server_replying(Some(extra))
+    rtcp_server_with(1, SetupReply::Unicast(extra), "200 OK")
 }
 
-/// [`rtcp_server`] whose SETUP reply has no `Transport` header when `extra`
-/// is `None`.
-fn rtcp_server_replying(extra: Option<&'static str>) -> RtcpServer {
+/// The scripted server of [`rtcp_server`] for `medias` medias, the n-th
+/// SETUP's reply naming the n-th pair of sockets (the last for every later
+/// one), as `reply` says, and a TEARDOWN answered with `teardown`.
+fn rtcp_server_with(medias: usize, reply: SetupReply, teardown: &'static str) -> RtcpServer {
     let listener = TcpListener::bind((SERVER, 0)).unwrap();
     let port = listener.local_addr().unwrap().port();
-    // A port pair is written lower port first.
-    let (mut rtp, mut rtcp) = (
-        UdpSocket::bind((SERVER, 0)).unwrap(),
-        UdpSocket::bind((SERVER, 0)).unwrap(),
-    );
-    if rtcp.local_addr().unwrap().port() < rtp.local_addr().unwrap().port() {
-        std::mem::swap(&mut rtp, &mut rtcp);
-    }
-    let server_ports = (
-        rtp.local_addr().unwrap().port(),
-        rtcp.local_addr().unwrap().port(),
-    );
+    let pairs: Vec<(UdpSocket, UdpSocket)> = (0..medias)
+        .map(|_| {
+            // A port pair is written lower port first.
+            let (rtp, rtcp) = (
+                UdpSocket::bind((SERVER, 0)).unwrap(),
+                UdpSocket::bind((SERVER, 0)).unwrap(),
+            );
+            if rtcp.local_addr().unwrap().port() < rtp.local_addr().unwrap().port() {
+                (rtcp, rtp)
+            } else {
+                (rtp, rtcp)
+            }
+        })
+        .collect();
+    let server_ports: Vec<(u16, u16)> = pairs
+        .iter()
+        .map(|(rtp, rtcp)| {
+            (
+                rtp.local_addr().unwrap().port(),
+                rtcp.local_addr().unwrap().port(),
+            )
+        })
+        .collect();
+    let (rtps, mut rtcps): (Vec<UdpSocket>, Vec<UdpSocket>) = pairs.into_iter().unzip();
     let (ports_tx, client_ports) = mpsc::channel();
     std::thread::spawn(move || {
-        let _rtp = rtp;
+        let _rtps = rtps;
         let (mut sock, _) = listener.accept().unwrap();
         let mut leftover = Vec::new();
+        let mut setups = 0;
         while let Some(req) = next_request(&mut sock, &mut leftover) {
             let cseq = cseq_of(&req);
             let reply = match method_of(&req) {
@@ -100,18 +128,26 @@ fn rtcp_server_replying(extra: Option<&'static str>) -> RtcpServer {
                         .to_string();
                     let (lo, hi) = client.split_once('-').expect("a client_port pair");
                     let _ = ports_tx.send((lo.parse().unwrap(), hi.parse().unwrap()));
-                    let transport = extra.map_or(String::new(), |extra| {
-                        format!(
+                    let (rtp, rtcp) = server_ports[setups.min(server_ports.len() - 1)];
+                    setups += 1;
+                    let transport = match &reply {
+                        SetupReply::Unicast(extra) => format!(
                             "Transport: RTP/AVP;unicast;client_port={client};\
-                             server_port={}-{}{extra}\r\n",
-                            server_ports.0, server_ports.1
-                        )
-                    });
+                             server_port={rtp}-{rtcp}{extra}\r\n"
+                        ),
+                        SetupReply::WithoutTransport => String::new(),
+                        SetupReply::Multicast(group, port) => format!(
+                            "Transport: RTP/AVP;multicast;destination={group};port={port}-{};\
+                             ttl=1\r\n",
+                            port + 1
+                        ),
+                    };
                     format!(
                         "RTSP/1.0 200 OK\r\nCSeq: {cseq}\r\nSession: RTCP1;timeout=60\r\n\
                          {transport}\r\n"
                     )
                 }
+                "TEARDOWN" => format!("RTSP/1.0 {teardown}\r\nCSeq: {cseq}\r\n\r\n"),
                 _ => format!("RTSP/1.0 200 OK\r\nCSeq: {cseq}\r\nSession: RTCP1\r\n\r\n"),
             };
             if sock.write_all(reply.as_bytes()).is_err() {
@@ -119,10 +155,12 @@ fn rtcp_server_replying(extra: Option<&'static str>) -> RtcpServer {
             }
         }
     });
+    let rtcp = rtcps.remove(0);
     RtcpServer {
         port,
         client_ports,
         rtcp,
+        more_rtcp: rtcps,
     }
 }
 
@@ -424,6 +462,13 @@ fn next_report(socket: &UdpSocket, within: Duration) -> (ReceiverReport, SdesPac
     socket.set_nonblocking(true).unwrap();
     while socket.recv_from(&mut buf).is_ok() {}
     socket.set_nonblocking(false).unwrap();
+    first_report(socket, within)
+}
+
+/// The first compound RTCP packet `socket` holds or receives within
+/// `within`, read as [`next_report`] reads it.
+fn first_report(socket: &UdpSocket, within: Duration) -> (ReceiverReport, SdesPacket, SocketAddr) {
+    let mut buf = [0u8; 2048];
     socket.set_read_timeout(Some(within)).unwrap();
     let (n, from) = socket
         .recv_from(&mut buf)
@@ -507,7 +552,7 @@ fn receiver_reports_go_only_to_the_servers_ip() {
 /// of the SETUP.
 #[test]
 fn no_receiver_report_without_a_server_port() {
-    let server = rtcp_server_replying(None);
+    let server = rtcp_server_with(1, SetupReply::WithoutTransport, "200 OK");
     let (_client, mut transport, (rtp_port, rtcp_port)) = played(&server);
     for seq in 1..=2 {
         send_from(SERVER, rtp_port, &media_packet(MEDIA_SSRC, seq, false));
@@ -641,4 +686,169 @@ fn an_h264_udp_session_sends_receiver_reports() {
         panic!("one report block: {rr:?}")
     };
     assert_eq!((block.ssrc, block.extended_highest_seq), (MEDIA_SSRC, 3));
+}
+
+/// An SDP of `n` MPEG-TS medias, `trackID=0` to `n - 1`.
+fn mp2t_medias(n: usize) -> Sdp {
+    let sdp = (0..n).fold(
+        "v=0\r\no=- 0 0 IN IP4 127.0.0.1\r\ns=x\r\nt=0 0\r\n".to_string(),
+        |sdp, n| sdp + &format!("m=video 0 RTP/AVP 33\r\na=control:trackID={n}\r\n"),
+    );
+    Sdp::parse(sdp.as_bytes()).unwrap()
+}
+
+/// Each media of a session over UDP keeps its own RTCP socket, sender
+/// report anchor, reception statistics and report timer: five medias (one
+/// more than a TCP-interleaved session can carry) each count their own
+/// server's sender report on their own receiver, and send a receiver
+/// report about their own source to their own `server_port`.
+#[test]
+fn every_media_of_a_udp_session_reads_and_reports_its_own_rtcp() {
+    const MEDIAS: usize = 5;
+    let sdp = mp2t_medias(MEDIAS);
+    let server = rtcp_server_with(MEDIAS, SetupReply::Unicast(""), "200 OK");
+    let url = format!("rtsp://{SERVER}:{}/live?transport=udp", server.port);
+    let mut client = RtspClient::connect(&url).unwrap();
+    let mut medias = Vec::new();
+    for media in &sdp.media {
+        let session = client.setup(media).map_err(|e| format!("{e:?}")).unwrap();
+        let ports = server
+            .client_ports
+            .recv_timeout(scaled(Duration::from_secs(5)))
+            .unwrap();
+        medias.push((session.into_recv_transport(), ports));
+    }
+    client.play().unwrap();
+    let server_rtcp: Vec<&UdpSocket> = std::iter::once(&server.rtcp)
+        .chain(&server.more_rtcp)
+        .collect();
+    let ssrc = |n: usize| MEDIA_SSRC + n as u32;
+    for (n, ((transport, (rtp_port, rtcp_port)), rtcp)) in
+        medias.iter_mut().zip(&server_rtcp).enumerate()
+    {
+        for seq in 1..=2 {
+            send_from(SERVER, *rtp_port, &media_packet(ssrc(n), seq, false));
+        }
+        read_ts(transport, 2);
+        rtcp.send_to(
+            &sender_report(ssrc(n), 0x1000 + n as u32),
+            (SERVER, *rtcp_port),
+        )
+        .unwrap();
+    }
+    for (n, ((transport, (_, rtcp_port)), rtcp)) in medias.iter().zip(&server_rtcp).enumerate() {
+        let stats = rtcp_stats_when(transport, |s| s.sr_packets_received >= 1);
+        assert_eq!(
+            (
+                stats.sr_packets_received,
+                stats.last_sr_anchor.map(|a| a.last_sr_ntp_mid)
+            ),
+            (1, Some(0x1000 + n as u32)),
+            "media {n}"
+        );
+        let (rr, _, from) = first_report(rtcp, scaled(Duration::from_secs(10)));
+        assert_eq!(from.port(), *rtcp_port, "media {n}");
+        let [block] = rr.report_blocks[..] else {
+            panic!("media {n}: one report block: {rr:?}")
+        };
+        assert_eq!(
+            (block.ssrc, block.extended_highest_seq),
+            (ssrc(n), 2),
+            "media {n}"
+        );
+    }
+}
+
+/// A session whose SETUP reply moves the media to a multicast group reads
+/// no RTCP and sends none: within the first report's latest time nothing
+/// reaches the group's RTCP port or the server's, and a sender report sent
+/// to the session's own RTCP port is not read. A host without loopback
+/// multicast skips (the MULTICAST capability).
+#[test]
+fn a_multicast_session_reads_no_rtcp_and_sends_none() {
+    use tst_test_helpers::capability::skip_unless_required;
+    const GROUP: Ipv4Addr = Ipv4Addr::new(239, 55, 57, 1);
+    const PORT: u16 = 55160;
+    let server = rtcp_server_with(1, SetupReply::Multicast(GROUP, PORT), "200 OK");
+    let group_rtcp = match tst_core::net::udp_socket::bind_udp_socket_multicast_group(
+        IpAddr::V4(GROUP),
+        PORT + 1,
+        Some("127.0.0.1"),
+    ) {
+        Ok(socket) => socket,
+        Err(e) => {
+            skip_unless_required("MULTICAST", format_args!("joining {GROUP} failed: {e}"));
+            return;
+        }
+    };
+    let url = format!("rtsp://{SERVER}:{}/live?transport=udp", server.port);
+    let mut client = RtspClient::connect(&url).unwrap();
+    let session = match client.setup_mp2t_auto(&Sdp::parse(SDP).unwrap()) {
+        Ok(session) => session,
+        Err(tst_rtp::RtspError::Io(kind)) => {
+            skip_unless_required(
+                "MULTICAST",
+                format_args!("joining {GROUP} failed: {kind:?}"),
+            );
+            return;
+        }
+        Err(e) => panic!("{e:?}"),
+    };
+    let (_, rtcp_port) = server
+        .client_ports
+        .recv_timeout(scaled(Duration::from_secs(5)))
+        .unwrap();
+    let mut transport = session.into_recv_transport();
+    client.play().unwrap();
+    let sender = UdpSocket::bind((SERVER, 0)).unwrap();
+    tst_core::net::udp_socket::set_multicast_if_v4(&sender, Ipv4Addr::LOCALHOST).unwrap();
+    for seq in 1..=2 {
+        sender
+            .send_to(&media_packet(MEDIA_SSRC, seq, false), (GROUP, PORT))
+            .unwrap();
+    }
+    read_ts(&mut transport, 2);
+    server
+        .rtcp
+        .send_to(&sender_report(MEDIA_SSRC, 1), (SERVER, rtcp_port))
+        .unwrap();
+    // The first report of a unicast session would be due within 3.75 s.
+    group_rtcp
+        .set_read_timeout(Some(scaled(Duration::from_secs(4))))
+        .unwrap();
+    let got = group_rtcp.recv_from(&mut [0u8; 2048]);
+    assert!(got.is_err(), "a datagram on the group's RTCP port: {got:?}");
+    server.rtcp.set_nonblocking(true).unwrap();
+    let got = server.rtcp.recv_from(&mut [0u8; 2048]);
+    assert!(
+        got.is_err(),
+        "a datagram on the server's RTCP port: {got:?}"
+    );
+    assert_eq!(transport.rtcp_stats().sr_packets_received, 0);
+}
+
+/// A client that set up a new session closes the RTCP sockets of the one
+/// before, all its medias': after a TEARDOWN the server refused (the client
+/// forgets the session all the same), the first SETUP of a new session
+/// releases the old second media's RTCP port.
+#[test]
+fn a_new_session_closes_the_rtcp_sockets_of_the_one_before() {
+    let sdp = mp2t_medias(2);
+    let server = rtcp_server_with(2, SetupReply::Unicast(""), "500 Internal Server Error");
+    let url = format!("rtsp://{SERVER}:{}/live?transport=udp", server.port);
+    let mut client = RtspClient::connect(&url).unwrap();
+    let mut old = Vec::new();
+    for media in &sdp.media {
+        old.push(client.setup(media).map_err(|e| format!("{e:?}")).unwrap());
+    }
+    let ports: Vec<(u16, u16)> = server.client_ports.try_iter().collect();
+    assert_eq!(ports.len(), 2);
+    assert!(client.teardown().is_err(), "the TEARDOWN is refused");
+    let _new = client
+        .setup(&sdp.media[0])
+        .map_err(|e| format!("{e:?}"))
+        .unwrap();
+    wait_for(scaled(Duration::from_secs(5)), || {
+        UdpSocket::bind(("0.0.0.0", ports[1].1)).ok()
+    });
 }

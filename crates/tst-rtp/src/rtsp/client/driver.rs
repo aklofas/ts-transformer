@@ -35,7 +35,8 @@ use crate::transport::{SourcePins, TakenSsrc, ingest_rtcp_packet, record_end};
 
 const SOCKET: Token = Token(0);
 const WAKE: Token = Token(1);
-/// Route `n`'s UDP RTCP socket is watched under `Token(UDP_RTCP + n)`.
+/// The UDP RTCP socket of a session's media `n` is watched under
+/// `Token(UDP_RTCP + n)`.
 const UDP_RTCP: usize = 2;
 
 /// At most this many datagrams are read from one UDP session's RTCP socket
@@ -92,7 +93,11 @@ pub(crate) struct RouteSpec {
 /// from it, it sends receiver reports made from `reception` to
 /// `report_to`.
 pub(crate) struct UdpRtcpSpec {
-    pub id: RouteId,
+    /// The media's number in its session (the n-th SETUP URI is media n).
+    pub media: usize,
+    /// The media is the first of a session: the sockets of an earlier
+    /// session's medias are closed first.
+    pub new_session: bool,
     pub socket: std::net::UdpSocket,
     pub rtcp: RtcpSink,
     pub pin: Option<SourcePins>,
@@ -122,7 +127,7 @@ pub(crate) enum Command {
     },
     EnableKeepalive(Option<Duration>),
     /// A UDP session's RTCP socket. It takes the place of the one handed
-    /// over for the same route, which is closed.
+    /// over for the same media, which is closed.
     UdpRtcp(UdpRtcpSpec),
 }
 
@@ -567,8 +572,9 @@ struct Driver {
     /// Since when queued bytes have made no progress.
     stall_from: Option<Instant>,
     routes: [Option<RouteSinks>; MAX_ROUTES],
-    /// The RTCP sockets of the UDP sessions, by route.
-    udp_rtcp: [Option<UdpRtcp>; MAX_ROUTES],
+    /// The RTCP sockets of a UDP session's medias, with their media
+    /// numbers.
+    udp_rtcp: Vec<(usize, UdpRtcp)>,
     /// Where a UDP RTCP datagram is read; allocated with the first socket.
     rtcp_buf: Vec<u8>,
     /// The CNAME of this client's receiver reports (RFC 3550 §6.5.1), one
@@ -932,9 +938,7 @@ impl Driver {
                             sinks.media = None;
                         }
                         // The session's RTCP ends with its media.
-                        for index in 0..MAX_ROUTES {
-                            self.release_udp_rtcp(index);
-                        }
+                        self.release_udp_rtcp(|_| true);
                     }
                 }
             }
@@ -961,23 +965,23 @@ impl Driver {
         }
     }
 
-    /// Watch `spec`'s socket under its route, in place of the one there.
+    /// Watch `spec`'s socket for its media, in place of the one that media
+    /// had; the first media of a session closes every earlier one's.
     fn install_udp_rtcp(&mut self, spec: UdpRtcpSpec) {
-        let index = usize::from(spec.id.0);
-        if index >= MAX_ROUTES {
-            return;
+        if spec.new_session {
+            self.release_udp_rtcp(|_| true);
         }
-        self.release_udp_rtcp(index);
+        self.release_udp_rtcp(|media| media == spec.media);
         if let Err(e) = spec.socket.set_nonblocking(true) {
             tracing::warn!(target: "tst_rtp::client::driver", error = %e, "the session's RTCP socket cannot be read");
             return;
         }
         let mut socket = mio::net::UdpSocket::from_std(spec.socket);
-        if let Err(e) =
-            self.poll
-                .registry()
-                .register(&mut socket, Token(UDP_RTCP + index), Interest::READABLE)
-        {
+        if let Err(e) = self.poll.registry().register(
+            &mut socket,
+            Token(UDP_RTCP + spec.media),
+            Interest::READABLE,
+        ) {
             tracing::warn!(target: "tst_rtp::client::driver", error = %e, "the session's RTCP socket cannot be read");
             return;
         }
@@ -989,37 +993,46 @@ impl Driver {
             tracing::debug!(target: "tst_rtp::client::driver", "the SETUP reply names no server_port: the session sends no receiver reports");
         }
         let now = Instant::now();
-        self.udp_rtcp[index] = Some(UdpRtcp {
-            socket,
-            pin: spec.pin,
-            sinks: RouteSinks {
-                media: None,
-                rtcp: spec.rtcp,
-                sr_source: None,
-                plays: self.shared.play_generation.load(Ordering::Acquire),
+        self.udp_rtcp.push((
+            spec.media,
+            UdpRtcp {
+                socket,
+                pin: spec.pin,
+                sinks: RouteSinks {
+                    media: None,
+                    rtcp: spec.rtcp,
+                    sr_source: None,
+                    plays: self.shared.play_generation.load(Ordering::Acquire),
+                },
+                // Datagrams that came before the reply are waiting.
+                readable: true,
+                anchor: None,
+                reports: spec.report_to.map(|to| Reports {
+                    to,
+                    reporter: Reporter::new(spec.reception),
+                    next: now + next_report_in(true),
+                }),
             },
-            // Datagrams that came before the reply are waiting.
-            readable: true,
-            anchor: None,
-            reports: spec.report_to.map(|to| Reports {
-                to,
-                reporter: Reporter::new(spec.reception),
-                next: now + next_report_in(true),
-            }),
-        });
+        ));
     }
 
-    /// Stop reading route `index`'s UDP RTCP socket, and close it.
-    fn release_udp_rtcp(&mut self, index: usize) {
-        if let Some(mut udp) = self.udp_rtcp.get_mut(index).and_then(Option::take) {
-            let _ = self.poll.registry().deregister(&mut udp.socket);
-        }
+    /// Stop reading the UDP RTCP sockets of the medias `which` takes, and
+    /// close them.
+    fn release_udp_rtcp(&mut self, which: impl Fn(usize) -> bool) {
+        let registry = self.poll.registry();
+        self.udp_rtcp.retain_mut(|(media, udp)| {
+            let release = which(*media);
+            if release {
+                let _ = registry.deregister(&mut udp.socket);
+            }
+            !release
+        });
     }
 
     /// Send each UDP session's receiver report that is due.
     fn send_reports(&mut self) {
         let now = Instant::now();
-        for udp in self.udp_rtcp.iter_mut().flatten() {
+        for (_, udp) in &mut self.udp_rtcp {
             udp.report_if_due(now, &self.cname);
         }
     }
@@ -1028,7 +1041,7 @@ impl Driver {
     /// from each.
     fn read_rtcp(&mut self) {
         let plays = self.shared.play_generation.load(Ordering::Acquire);
-        for udp in self.udp_rtcp.iter_mut().flatten() {
+        for (_, udp) in &mut self.udp_rtcp {
             if udp.readable {
                 udp.readable = udp.read(&mut self.rtcp_buf, plays);
             }
@@ -1056,7 +1069,7 @@ impl Driver {
     /// socket had one. A UDP RTCP socket's event marks that socket readable.
     fn wait(&mut self) -> io::Result<bool> {
         loop {
-            let rtcp_more = self.udp_rtcp.iter().flatten().any(|u| u.readable);
+            let rtcp_more = self.udp_rtcp.iter().any(|(_, u)| u.readable);
             let timeout = if self.read_more || self.media_more || rtcp_more {
                 Some(Duration::ZERO)
             } else {
@@ -1066,8 +1079,7 @@ impl Driver {
                 let report = self
                     .udp_rtcp
                     .iter()
-                    .flatten()
-                    .filter_map(|u| u.reports.as_ref().map(|r| r.next))
+                    .filter_map(|(_, u)| u.reports.as_ref().map(|r| r.next))
                     .min();
                 let deadline = [self.engine.poll_timeout(), stall, report]
                     .into_iter()
@@ -1082,10 +1094,9 @@ impl Driver {
                         match event.token() {
                             SOCKET => socket = true,
                             Token(t) => {
-                                if let Some(udp) = t
-                                    .checked_sub(UDP_RTCP)
-                                    .and_then(|i| self.udp_rtcp.get_mut(i))
-                                    .and_then(Option::as_mut)
+                                if let Some(media) = t.checked_sub(UDP_RTCP)
+                                    && let Some((_, udp)) =
+                                        self.udp_rtcp.iter_mut().find(|(m, _)| *m == media)
                                 {
                                     udp.readable = true;
                                 }

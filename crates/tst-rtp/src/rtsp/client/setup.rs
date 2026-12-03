@@ -184,6 +184,7 @@ impl RtspClient {
             self.pull_routes.clear();
         }
         let route = self.pull_routes.route_of(uri);
+        let media = route;
         if local_udp.is_none() && route >= MAX_ROUTES {
             return Err(RtspError::UnsupportedTransport);
         }
@@ -286,7 +287,8 @@ impl RtspClient {
                     _ => self.peer_ip,
                 };
                 let _ = self.driver.send(Command::UdpRtcp(UdpRtcpSpec {
-                    id: route,
+                    media,
+                    new_session: held.is_none(),
                     socket: rtcp,
                     rtcp: RtcpSink {
                         stats: rtcp_stats.clone(),
