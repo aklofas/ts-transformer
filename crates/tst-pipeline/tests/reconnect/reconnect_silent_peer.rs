@@ -746,7 +746,11 @@ fn send_until_refused(
     let deadline = Instant::now() + scaled(Duration::from_secs(5));
     let mut n = 0u32;
     while !done() {
-        assert!(Instant::now() < deadline, "neither a give-up nor the goal");
+        assert!(
+            Instant::now() < deadline,
+            "neither a give-up nor the goal after {n} sends: {:?}",
+            m.stats_handle().stats()
+        );
         if let Err(e @ TransportError::Broken { .. }) = m.send_bytes(&msg(n)) {
             return Some(e);
         }

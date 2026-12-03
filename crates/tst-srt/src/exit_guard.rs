@@ -424,16 +424,17 @@ pub(crate) mod tests {
         let deadline = Instant::now() + DEADLINE;
         let status = loop {
             if let Some(status) = child.try_wait().expect("try_wait") {
-                break status;
+                break Some(status);
             }
             if Instant::now() >= deadline {
                 let _ = child.kill();
                 let _ = child.wait();
-                panic!("{test_name}: the child did not exit within {DEADLINE:?}");
+                break None;
             }
             std::thread::sleep(Duration::from_millis(20));
         };
-        assert_eq!(status.code(), Some(0), "{test_name}: the child failed");
+        // Read after the exit (or the kill): what the child wrote to stderr
+        // is the only account of where it stopped.
         let mut stderr = Vec::new();
         child
             .stderr
@@ -441,6 +442,15 @@ pub(crate) mod tests {
             .expect("stderr was piped")
             .read_to_end(&mut stderr)
             .expect("read the child's stderr");
+        let shown = String::from_utf8_lossy(&stderr);
+        let Some(status) = status else {
+            panic!("{test_name}: the child did not exit within {DEADLINE:?}; its stderr:\n{shown}");
+        };
+        assert_eq!(
+            status.code(),
+            Some(0),
+            "{test_name}: the child failed; its stderr:\n{shown}"
+        );
         Some(stderr)
     }
 
