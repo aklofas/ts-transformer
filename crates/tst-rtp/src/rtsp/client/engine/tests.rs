@@ -938,12 +938,11 @@ fn run_setup(e: &mut ClientEngine, session: &str, at: Instant) {
 }
 
 #[test]
-fn the_first_ping_is_due_one_interval_after_enable_and_the_first_call_wins() {
+fn the_first_ping_is_due_one_interval_after_enable() {
     let t0 = Instant::now();
     let mut e = ClientEngine::new(cfg(None));
     assert_eq!(e.poll_timeout(), None);
     e.enable_keepalive(Some(Duration::from_secs(2)), t0);
-    e.enable_keepalive(Some(Duration::from_secs(5)), ms(t0, 10));
     assert_eq!(e.poll_timeout(), Some(ms(t0, 2000)));
     e.handle_timeout(ms(t0, 1999), false);
     assert!(e.poll_transmit().is_none());
@@ -5492,4 +5491,53 @@ fn no_get_parameter_without_a_session() {
     let p = ping_at(&mut e, ms(t0, 1000));
     assert_eq!(request_line(&p), "OPTIONS rtsp://cam.example/live RTSP/1.0");
     assert!(!sent(&p).headers.contains_key("session"));
+}
+
+// --- A later keepalive call on a running pinger ---
+
+/// A caller's interval given after the pings started (a client from a bare
+/// connect pings at the derived cadence from the start) replaces the
+/// cadence, counted from the last ping, and holds it against the timeout a
+/// SETUP learns.
+#[test]
+fn a_later_interval_retunes_a_running_pinger_and_pins_it() {
+    let t0 = Instant::now();
+    let mut e = ClientEngine::new(cfg(None));
+    e.enable_keepalive(None, t0);
+    assert_eq!(e.poll_timeout(), Some(ms(t0, 30_000)));
+    e.enable_keepalive(Some(Duration::from_secs(2)), ms(t0, 10));
+    assert_eq!(e.poll_timeout(), Some(ms(t0, 2000)));
+    run_setup(&mut e, "abc;timeout=10", ms(t0, 100));
+    assert_eq!(
+        e.poll_timeout(),
+        Some(ms(t0, 2000)),
+        "the interval is pinned"
+    );
+    ping_at(&mut e, ms(t0, 2000));
+    assert_eq!(e.poll_timeout(), Some(ms(t0, 4000)));
+    // A longer one, counted from the ping at 2 s.
+    e.enable_keepalive(Some(Duration::from_secs(5)), ms(t0, 2500));
+    assert_eq!(e.poll_timeout(), Some(ms(t0, 7000)));
+}
+
+#[test]
+fn a_later_keepalive_call_without_an_interval_changes_nothing() {
+    let t0 = Instant::now();
+    let mut e = ClientEngine::new(cfg(None));
+    e.enable_keepalive(Some(Duration::from_secs(2)), t0);
+    e.enable_keepalive(None, ms(t0, 10));
+    assert_eq!(e.poll_timeout(), Some(ms(t0, 2000)));
+    run_setup(&mut e, "abc;timeout=10", ms(t0, 100));
+    assert_eq!(e.poll_timeout(), Some(ms(t0, 2000)), "still pinned");
+}
+
+/// Pings a cancel or a TEARDOWN ended are not started again.
+#[test]
+fn a_later_interval_does_not_restart_pings_that_ended() {
+    let t0 = Instant::now();
+    let mut e = ClientEngine::new(cfg(None));
+    e.enable_keepalive(None, t0);
+    e.handle_timeout(ms(t0, 10), true);
+    e.enable_keepalive(Some(Duration::from_secs(2)), ms(t0, 20));
+    assert_eq!(e.poll_timeout(), None);
 }

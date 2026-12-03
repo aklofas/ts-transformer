@@ -120,3 +120,57 @@ fn builder_interval_override_wins_over_server_timeout() {
          (a retune must not clobber the builder-supplied interval)"
     );
 }
+
+/// This library's server, told a 2 s session timeout, ends a session that
+/// sends it nothing after 4 s. A client from each entry point that takes no
+/// builder pings at the cadence the SETUP reply's timeout gives, as the
+/// builder's client does, so its session outlives that bound.
+#[cfg(feature = "rtsp-server")]
+#[test]
+fn a_bare_connect_client_keeps_its_session_past_the_server_timeout() {
+    use std::time::Instant;
+
+    use tst_rtp::{RtspClient, RtspUrl};
+
+    use crate::fixtures::raw_rtsp::{make_muxer_cfg, scaled};
+
+    let mut b = tst_rtp::RtspServerBuilder::new("rtsp://127.0.0.1:0").unwrap();
+    b.session_timeout(Duration::from_secs(2));
+    let server = b.build().unwrap();
+    let _mount = server.add_mount("/live", make_muxer_cfg()).unwrap();
+    server.start().unwrap();
+    let port = server.local_addr().unwrap().port();
+    let url = format!("rtsp://127.0.0.1:{port}/live?transport=tcp");
+    let parsed = RtspUrl::parse(&url).unwrap();
+    let connect = |entry: &str| match entry {
+        "connect" => RtspClient::connect(&url),
+        "connect_with" => RtspClient::connect_with(&parsed),
+        _ => RtspClient::connect_with_roots(&parsed, None),
+    };
+
+    std::thread::scope(|scope| {
+        for entry in ["connect", "connect_with", "connect_with_roots"] {
+            let connect = &connect;
+            scope.spawn(move || {
+                let mut client = connect(entry).unwrap();
+                let sdp = client.describe().unwrap();
+                let _session = client.setup_mp2t_auto(&sdp).unwrap();
+                client.play().unwrap();
+                let played = Instant::now();
+                let until = played + scaled(Duration::from_secs(6));
+                while Instant::now() < until {
+                    assert!(
+                        client.is_session_alive(),
+                        "{entry}: the session ended {:?} after PLAY",
+                        played.elapsed()
+                    );
+                    std::thread::sleep(Duration::from_millis(20));
+                }
+                client
+                    .pause()
+                    .unwrap_or_else(|e| panic!("{entry}: PAUSE after the wait: {e:?}"));
+            });
+        }
+    });
+    server.stop().ok();
+}

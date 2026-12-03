@@ -537,21 +537,42 @@ impl ClientEngine {
         Ok(id)
     }
 
-    /// Start pinging one interval from `now`. Only the first call acts.
+    /// Start pinging one interval from `now`. On a running pinger a call
+    /// with an interval retunes it to that interval, counted from the last
+    /// ping, and holds it against a session timeout learned later; one
+    /// without changes nothing. Pings that ended are not started again.
     pub(crate) fn enable_keepalive(&mut self, interval_override: Option<Duration>, now: Instant) {
-        if !matches!(self.keepalive, Keepalive::NotEnabled) || self.closed.is_some() {
+        if self.closed.is_some() {
             return;
         }
-        let interval = match interval_override {
-            Some(d) => whole_ms_at_least(d, 1),
-            None => whole_ms_at_least(self.session_timeout / 2, MIN_LEARNED_INTERVAL_MS),
-        };
-        self.keepalive = Keepalive::On {
-            interval,
-            overridden: interval_override.is_some(),
-            anchor: now,
-            next_due: now.checked_add(interval),
-        };
+        match (&mut self.keepalive, interval_override) {
+            (Keepalive::NotEnabled, _) => {
+                let interval = match interval_override {
+                    Some(d) => whole_ms_at_least(d, 1),
+                    None => whole_ms_at_least(self.session_timeout / 2, MIN_LEARNED_INTERVAL_MS),
+                };
+                self.keepalive = Keepalive::On {
+                    interval,
+                    overridden: interval_override.is_some(),
+                    anchor: now,
+                    next_due: now.checked_add(interval),
+                };
+            }
+            (
+                Keepalive::On {
+                    interval,
+                    overridden,
+                    anchor,
+                    next_due,
+                },
+                Some(d),
+            ) => {
+                *interval = whole_ms_at_least(d, 1);
+                *overridden = true;
+                *next_due = anchor.checked_add(*interval);
+            }
+            _ => {}
+        }
     }
 
     pub(crate) fn handle_reply(&mut self, resp: RtspResponse, now: Instant) {

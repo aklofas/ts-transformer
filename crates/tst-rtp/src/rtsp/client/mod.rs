@@ -65,11 +65,17 @@ const CLOSE_TEARDOWN_BOUND: Duration = Duration::from_millis(500);
 /// TEARDOWN without waiting for the reply, and tells the thread to stop
 /// without waiting for it.
 ///
-/// Keepalive pings, when [`RtspClientBuilder`](crate::RtspClientBuilder)
-/// enables them (its default), are written by the client's own thread at
-/// half the session timeout, retuned to the one SETUP learns. They go out
-/// one at a time: while a ping is still waiting for the connection to take
-/// its bytes, the next one is not queued behind it.
+/// Keepalive pings are written by the client's own thread at half the
+/// session timeout, retuned to the one SETUP learns, on a client from
+/// [`Self::connect`], [`Self::connect_with`] or [`Self::connect_with_roots`]
+/// as on one from [`RtspClientBuilder`](crate::RtspClientBuilder), whose
+/// [`no_auto_keepalive`](crate::RtspClientBuilder::no_auto_keepalive) is
+/// the way to a client without them. A ping is `GET_PARAMETER` once a
+/// session exists and the server's `Public` lists it, `OPTIONS` otherwise
+/// (and for good once the server refuses a ping with `405` or `501`); after
+/// an accepted PLAY it goes to that PLAY's URI. They go out one at a time:
+/// while a ping is still waiting for the connection to take its bytes, the
+/// next one is not queued behind it.
 ///
 /// # Send
 ///
@@ -600,7 +606,9 @@ impl Default for ConnectParams {
 impl RtspClient {
     /// Connect to an `rtsp://` or `rtsps://` URL. The `rtsps://` scheme
     /// requires the `tls` cargo feature; otherwise it returns
-    /// [`RtspError::Tls`].
+    /// [`RtspError::Tls`]. The client pings as one from
+    /// [`RtspClientBuilder`](crate::RtspClientBuilder) with its defaults
+    /// does.
     ///
     /// # Errors
     ///
@@ -624,7 +632,9 @@ impl RtspClient {
     ///
     /// See [`Self::connect`].
     pub fn connect_with(url: &RtspUrl) -> Result<Self, RtspError> {
-        Self::connect_with_params(url, None, ConnectParams::default())
+        let mut client = Self::connect_with_params(url, None, ConnectParams::default())?;
+        client.spawn_keepalive_if_needed(None)?;
+        Ok(client)
     }
 
     /// Connect with an optional client-side TLS root-cert store.
@@ -637,8 +647,9 @@ impl RtspClient {
     ///
     /// For plain `rtsp://` URLs the roots argument is ignored.
     ///
-    /// Uses the default connect/read timeouts and User-Agent. To
-    /// customize those, use [`RtspClientBuilder`](crate::RtspClientBuilder).
+    /// Uses the default connect/read timeouts and User-Agent, and starts
+    /// the keepalive pings. To customize those, use
+    /// [`RtspClientBuilder`](crate::RtspClientBuilder).
     ///
     /// # Errors
     ///
@@ -648,7 +659,9 @@ impl RtspClient {
         #[cfg(feature = "tls")] roots: Option<rustls::RootCertStore>,
         #[cfg(not(feature = "tls"))] roots: Option<()>,
     ) -> Result<Self, RtspError> {
-        Self::connect_with_params(url, roots, ConnectParams::default())
+        let mut client = Self::connect_with_params(url, roots, ConnectParams::default())?;
+        client.spawn_keepalive_if_needed(None)?;
+        Ok(client)
     }
 
     /// Connect with explicit per-connection parameters (timeouts +
@@ -811,7 +824,7 @@ impl RtspClient {
         self.cancel.clone()
     }
 
-    /// Start the OPTIONS keepalive pings on the client's thread.
+    /// Start the keepalive pings on the client's thread, or retune them.
     ///
     /// `override_interval` lets callers force a specific cadence
     /// (typically supplied by `RtspClientBuilder::keepalive_interval`);
@@ -819,11 +832,16 @@ impl RtspClient {
     /// until SETUP learns one) and is retuned when SETUP learns the
     /// server-advertised timeout.
     ///
-    /// Only the first call acts: a later one keeps the first cadence.
+    /// On a client that already pings (every client but one built with
+    /// `RtspClientBuilder::no_auto_keepalive(true)`), a call with an
+    /// interval retunes the pings to it and holds it against the timeout a
+    /// SETUP learns; a call with `None` changes nothing. Pings that ended
+    /// (a TEARDOWN, a cancel) are not started again.
     //
     // Exposed `#[doc(hidden)] pub` so the integration test in
     // `tests/rtsp_client/keepalive.rs` can drive it without going
-    // through `RtspClientBuilder`. The builder also calls this.
+    // through `RtspClientBuilder`. The builder and the bare connect entry
+    // points also call this.
     ///
     /// # Errors
     ///
@@ -993,11 +1011,13 @@ mod tests {
         assert_eq!(duration_ms_saturating(Duration::from_secs(30)), 30_000);
     }
 
-    /// Only the first keepalive call acts: a second one with a far longer
-    /// interval does not replace the first cadence, so the pings keep
-    /// coming at the first interval.
-    #[test]
-    fn spawn_keepalive_if_needed_is_noop_when_already_running() {
+    /// A peer for one client that reports each `OPTIONS` it reads and holds
+    /// the connection until the client hangs up.
+    fn peer_reporting_pings() -> (
+        String,
+        std::sync::mpsc::Receiver<()>,
+        std::thread::JoinHandle<()>,
+    ) {
         use std::io::Read;
 
         let listener = TcpListener::bind("127.0.0.1:0").unwrap();
@@ -1006,29 +1026,52 @@ mod tests {
         let peer = std::thread::spawn(move || {
             let (mut sock, _) = listener.accept().unwrap();
             let mut seen = Vec::new();
+            let mut reported = 0;
             let mut buf = [0u8; 1024];
             loop {
                 match sock.read(&mut buf) {
                     Ok(0) | Err(_) => return,
                     Ok(n) => seen.extend_from_slice(&buf[..n]),
                 }
-                if String::from_utf8_lossy(&seen).contains("OPTIONS ") {
+                let pings = String::from_utf8_lossy(&seen).matches("OPTIONS ").count();
+                for _ in reported..pings {
                     let _ = seen_tx.send(());
-                    // Hold the connection until the client hangs up.
-                    let _ = sock.read_to_end(&mut Vec::new());
-                    return;
                 }
+                reported = pings;
             }
         });
-        let url = format!("rtsp://127.0.0.1:{}/test", port);
+        (format!("rtsp://127.0.0.1:{port}/test"), seen_rx, peer)
+    }
+
+    /// A later call with an interval retunes the running pinger: after one
+    /// that pinned ten minutes, the pings come at the second call's 20 ms.
+    #[test]
+    fn spawn_keepalive_with_an_interval_retunes_a_running_pinger() {
+        let (url, seen, peer) = peer_reporting_pings();
+        let mut c = RtspClient::connect(&url).unwrap();
+        c.spawn_keepalive_if_needed(Some(Duration::from_secs(600)))
+            .unwrap();
+        c.spawn_keepalive_if_needed(Some(Duration::from_millis(20)))
+            .unwrap();
+        seen.recv_timeout(scaled(Duration::from_secs(2)))
+            .expect("a ping at the second call's 20 ms interval");
+        drop(c);
+        peer.join().unwrap();
+    }
+
+    /// A later call without an interval leaves the cadence the caller
+    /// pinned: the pings keep coming at 20 ms, not at the derived 30 s.
+    #[test]
+    fn spawn_keepalive_without_an_interval_on_a_running_pinger_does_nothing() {
+        let (url, seen, peer) = peer_reporting_pings();
         let mut c = RtspClient::connect(&url).unwrap();
         c.spawn_keepalive_if_needed(Some(Duration::from_millis(20)))
             .unwrap();
-        c.spawn_keepalive_if_needed(Some(Duration::from_secs(600)))
-            .unwrap();
-        seen_rx
-            .recv_timeout(scaled(Duration::from_secs(2)))
-            .expect("a ping at the first call's 20 ms interval");
+        c.spawn_keepalive_if_needed(None).unwrap();
+        for nth in 1..=3 {
+            seen.recv_timeout(scaled(Duration::from_secs(2)))
+                .unwrap_or_else(|_| panic!("ping {nth} at the 20 ms interval"));
+        }
         drop(c);
         peer.join().unwrap();
     }
