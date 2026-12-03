@@ -735,6 +735,10 @@ fn dropping(reading: Reading) -> Scripted {
 /// Sends numbered messages a millisecond apart until one is refused with
 /// `Broken` (the give-up: returned by the call in `Blocking`, reported by
 /// the next call in `Background`), or `done` holds. Returns the refusal.
+///
+/// A goal on `reconnect_successes` is a floor: a `Background` worker that
+/// finds a backlog when it installs a connection that drops drains it there
+/// and installs the next one before the caller looks again.
 fn send_until_refused(
     m: &mut ManagedTransport<Scripted>,
     mut done: impl FnMut() -> bool,
@@ -770,7 +774,7 @@ fn an_unarmed_sender_starts_every_outage_with_a_fresh_budget() {
         .expect("the policy validates");
         let stats = m.stats_handle();
         let refused = send_until_refused(&mut m, || {
-            stats.stats().is_some_and(|s| s.reconnect_successes == 10)
+            stats.stats().is_some_and(|s| s.reconnect_successes >= 10)
         });
         assert!(refused.is_none(), "{mode:?}: {refused:?}");
     }
@@ -879,7 +883,7 @@ fn a_failed_first_read_restores_the_unarmed_budget_rule() {
         );
         let stats = m.stats_handle();
         let refused = send_until_refused(&mut m, || {
-            stats.stats().is_some_and(|s| s.reconnect_successes == 6)
+            stats.stats().is_some_and(|s| s.reconnect_successes >= 6)
         });
         assert!(refused.is_none(), "{mode:?}: {refused:?}");
     }
