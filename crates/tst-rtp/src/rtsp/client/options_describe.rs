@@ -203,9 +203,6 @@ impl RtspClient {
             .map(|outcome| outcome.response)
     }
 
-    /// [`Self::request`] for a SETUP that names a route: `route` carries
-    /// the route's sinks to the client's thread with the request, and the
-    /// outcome says which channel pair the reply installed.
     /// Forget a session the server expired (a keepalive ping answered
     /// `454 Session Not Found`): its id, which a request that named it
     /// again would be answered `454` for, and the SETUP URIs noted for it.
@@ -233,6 +230,9 @@ impl RtspClient {
         }
     }
 
+    /// [`Self::request`] for a SETUP that names a route: `route` carries
+    /// the route's sinks to the client's thread with the request, and the
+    /// outcome says which channel pair the reply installed.
     pub(crate) fn request_routed(
         &mut self,
         spec: RequestSpec,
