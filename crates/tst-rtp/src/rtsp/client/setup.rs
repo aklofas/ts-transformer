@@ -3,13 +3,14 @@
 //! rtpmap m-line). Implements UDP-first attempt with 461 →
 //! TCP-interleaved auto-fallback per RFC 7826 §17.4.6.
 
-use std::net::{IpAddr, Ipv4Addr, Ipv6Addr, ToSocketAddrs};
+use std::net::{IpAddr, Ipv4Addr, Ipv6Addr, ToSocketAddrs, UdpSocket};
 use std::sync::atomic::Ordering;
 use std::sync::mpsc::RecvTimeoutError;
 use std::sync::{Arc, Mutex, mpsc};
 use std::time::{Duration, Instant};
 
 use tst_core::cancel::FlagCancel;
+use tst_core::net::udp_socket::bind_udp_socket_multicast_group;
 use tst_core::transport::EndReason;
 
 use crate::error::RtspError;
@@ -20,7 +21,7 @@ use crate::rtsp::client::driver::{Command, DATA_QUEUE_BOUND, RouteSpec, RtcpSink
 use crate::rtsp::client::engine::{MAX_ROUTES, RequestSpec, RouteId, RouteKind, SetupRoute};
 use crate::rtsp::client::session::{RtspSession, UdpSourcePin};
 use crate::rtsp::client::{CLOSE_TEARDOWN_BOUND, RtspClient};
-use crate::rtsp::message::RtspMethod;
+use crate::rtsp::message::{RtspMethod, RtspResponse};
 use crate::rtsp::transport_negotiation::{
     PortChoice, ReplySource, bind_rtp_rtcp_pair, build_transport_request, names_a_sender,
     parse_setup_reply,
@@ -243,6 +244,12 @@ impl RtspClient {
         // interleaved one (the request asks for the media's pair; the
         // server may name another).
         let session = match outcome.setup {
+            None if reply_is_multicast(&resp) => {
+                let (_, rtcp, _port) = local_udp.ok_or(RtspError::BadResponse {
+                    detail: "server replied UDP but we sent TCP-interleaved",
+                })?;
+                self.multicast_session(uri, held, sid, &resp, rtcp, deadline)?
+            }
             None => {
                 let (rtp, rtcp, _port) = local_udp.ok_or(RtspError::BadResponse {
                     detail: "server replied UDP but we sent TCP-interleaved",
@@ -391,6 +398,154 @@ impl RtspClient {
         if queued.is_ok() {
             let _ = written.recv_timeout(CLOSE_TEARDOWN_BOUND);
         }
+    }
+
+    /// The session of a SETUP whose reply moves the media to a multicast
+    /// group (RFC 2326 §12.39): its RTP is read from a socket joined to the
+    /// group the reply names, from the senders and with the one SSRC a
+    /// unicast UDP session takes. A reply that names no group this side can
+    /// join is refused, and the session it made torn down. The session
+    /// keeps the RTCP socket bound for its request, to which nothing is
+    /// sent: it reads no report of the group's and sends none.
+    ///
+    /// # Errors
+    ///
+    /// [`RtspError::UnsupportedTransport`] for a `destination=` that is not
+    /// a multicast address of the control connection's family, or no
+    /// `port=`; [`RtspError::Io`] when the group cannot be joined; those of
+    /// [`Self::media_pin`].
+    fn multicast_session(
+        &mut self,
+        uri: &str,
+        held: Option<String>,
+        sid: String,
+        resp: &RtspResponse,
+        rtcp: UdpSocket,
+        deadline: Option<Instant>,
+    ) -> Result<RtspSession, RtspError> {
+        let reply_transport = resp.headers.get("transport").map_or("", String::as_str);
+        let session = self
+            .join_reply_group(reply_transport)
+            .and_then(|(rtp, member)| {
+                let pin = self.media_pin(reply_transport, deadline)?;
+                Ok((rtp, member, pin))
+            });
+        let (rtp, member, pin) = match session {
+            Ok(session) => session,
+            Err(e) => {
+                self.abandon_setup(uri, held);
+                return Err(e);
+            }
+        };
+        // A client's PLAY does not start a group's stream: the `seq=` of a
+        // PLAY reply names no packet of it (RFC 7826 §18.45: the first packet
+        // that results from the request), so every PLAY's reply reads as
+        // naming none.
+        if let Some(pin) = &pin {
+            pin.play_seq.publish(u64::MAX, None);
+        }
+        self.multicast_groups.0.push(member);
+        Ok(RtspSession::new_udp(
+            sid,
+            rtp,
+            rtcp,
+            self.url.recv_timeout,
+            self.end_reason.clone(),
+            self.play_generation.clone(),
+            pin,
+        ))
+    }
+
+    /// A socket joined to the group a multicast SETUP reply names
+    /// (`destination=` and the first port of `port=`), on the interface of
+    /// the control connection's local address, and the membership TEARDOWN
+    /// leaves.
+    fn join_reply_group(
+        &self,
+        reply_transport: &str,
+    ) -> Result<(UdpSocket, Membership), RtspError> {
+        let reply = parse_setup_reply(reply_transport)?;
+        let (group, port) = match (reply.destination, reply.port) {
+            (Some(group), Some((port, _)))
+                if group.is_multicast()
+                    && group.is_ipv4() == self.peer_ip.is_ipv4()
+                    && port != 0 =>
+            {
+                (group, port)
+            }
+            _ => return Err(RtspError::UnsupportedTransport),
+        };
+        let iface = match self.local_ip {
+            Some(IpAddr::V4(ip)) if group.is_ipv4() => ip,
+            _ => Ipv4Addr::UNSPECIFIED,
+        };
+        let named = (!iface.is_unspecified()).then(|| iface.to_string());
+        let rtp = bind_udp_socket_multicast_group(group, port, named.as_deref())
+            .map_err(|e| RtspError::Io(e.kind()))?;
+        let socket = rtp.try_clone().map_err(|e| RtspError::Io(e.kind()))?;
+        Ok((
+            rtp,
+            Membership {
+                socket,
+                group,
+                iface,
+            },
+        ))
+    }
+}
+
+/// Whether a SETUP reply moves the media to a multicast group.
+fn reply_is_multicast(resp: &RtspResponse) -> bool {
+    resp.headers
+        .get("transport")
+        .and_then(|t| parse_setup_reply(t).ok())
+        .is_some_and(|t| t.multicast)
+}
+
+/// A group a session joined, on a handle of the socket that joined it.
+struct Membership {
+    socket: UdpSocket,
+    group: IpAddr,
+    /// The interface an IPv4 group was joined on.
+    iface: Ipv4Addr,
+}
+
+impl Membership {
+    fn leave(&self) {
+        // Leaving fails only for a group the socket is no longer in.
+        let _ = match self.group {
+            IpAddr::V4(group) => self.socket.leave_multicast_v4(&group, &self.iface),
+            IpAddr::V6(group) => self.socket.leave_multicast_v6(&group, 0),
+        };
+    }
+}
+
+/// The multicast groups this client's sessions joined. TEARDOWN leaves
+/// them, and so does dropping the client: a receiver that outlives its
+/// session then gets none of the group's datagrams.
+#[derive(Default)]
+pub(crate) struct GroupMemberships(Vec<Membership>);
+
+impl GroupMemberships {
+    /// Leave every group: the sessions that joined them are over.
+    pub(crate) fn leave_all(&mut self) {
+        for member in self.0.drain(..) {
+            member.leave();
+        }
+    }
+}
+
+impl Drop for GroupMemberships {
+    fn drop(&mut self) {
+        self.leave_all();
+    }
+}
+
+impl std::fmt::Debug for GroupMemberships {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        f.debug_tuple("GroupMemberships")
+            .field(&self.0.len())
+            .finish()
     }
 }
 

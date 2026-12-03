@@ -68,3 +68,5 @@ mod udp_session;
 mod loopback_fixture;
 #[path = "rtsp_client/two_media_interleaved.rs"]
 mod two_media_interleaved;
+#[path = "rtsp_client/multicast_pull.rs"]
+mod multicast_pull;

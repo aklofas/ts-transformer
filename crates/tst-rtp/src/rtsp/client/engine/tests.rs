@@ -5091,3 +5091,28 @@ fn a_further_media_reply_naming_another_session_is_refused() {
     assert!(one_media_on(&rtp_on(&mut e, 0), 0));
     assert!(rtp_on(&mut e, 2).is_empty());
 }
+
+// --- a multicast delivery ---
+
+/// A multicast delivery answering a play SETUP that asked for UDP is taken:
+/// it installs no route (the facade joins the group) and teaches the
+/// session. One answering a publish SETUP is refused: a publisher's media
+/// goes on its connection.
+#[test]
+fn a_multicast_reply_is_taken_by_a_udp_pull_setup_only() {
+    const MULTICAST: &str = "Transport: RTP/AVP;multicast;destination=239.255.0.9;port=5004-5005;ttl=4\r\n\
+         Session: M1\r\n";
+    let mut e = ClientEngine::new(cfg(None));
+    let o = exchange(
+        &mut e,
+        pull_setup(0, TRACK_URI, UDP_REQUEST),
+        "200 OK",
+        MULTICAST,
+    )
+    .unwrap();
+    assert!(o.setup.is_none());
+    assert_eq!(e.session_id.as_deref(), Some("M1"));
+    let mut e = announced(1);
+    let r = exchange(&mut e, record_setup(0), "200 OK", MULTICAST);
+    assert!(matches!(r, Err(RtspError::UnsupportedTransport)), "{r:?}");
+}

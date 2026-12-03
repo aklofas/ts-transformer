@@ -129,6 +129,7 @@ impl RtspClient {
         // second pass.
         self.session_id = None;
         self.controls.session_ended();
+        self.multicast_groups.leave_all();
         let resp = r?;
         if teardown_accepted(resp.status) {
             Ok(())

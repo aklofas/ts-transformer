@@ -1071,9 +1071,13 @@ impl ClientEngine {
     /// TCP-interleaved, a reply that names channels is interleaved whatever
     /// its profile says.
     ///
-    /// Refused: what [`parse_setup_reply`] refuses, a multicast delivery
-    /// (the client asks for unicast), and a UDP reply to a play SETUP that
-    /// asked for TCP-interleaved (it has no UDP sockets).
+    /// A multicast delivery answering a play SETUP that asked for UDP
+    /// installs nothing either: the facade joins the group it names.
+    ///
+    /// Refused: what [`parse_setup_reply`] refuses, a multicast delivery to
+    /// a publish SETUP or to one that asked for TCP-interleaved (a group
+    /// cannot carry an interleaved stream), and a UDP reply to a play SETUP
+    /// that asked for TCP-interleaved (it has no UDP sockets).
     fn accept_setup(
         &mut self,
         spec: &RequestSpec,
@@ -1094,12 +1098,16 @@ impl ClientEngine {
                 detail: SETUP_WITHOUT_TRANSPORT,
             })?;
         let transport = parse_setup_reply(header)?;
-        if transport.multicast {
-            return Err(RtspError::UnsupportedTransport);
-        }
         let asked_tcp = asked
             .and_then(|a| parse_setup_reply(a).ok())
             .is_some_and(|a| a.kind == RtspTransportKind::TcpInterleaved);
+        if transport.multicast
+            && (route.kind == RouteKind::Push
+                || asked_tcp
+                || transport.kind != RtspTransportKind::Udp)
+        {
+            return Err(RtspError::UnsupportedTransport);
+        }
         let interleaved = transport.kind == RtspTransportKind::TcpInterleaved
             || (asked_tcp && transport.interleaved.is_some());
         if !interleaved {

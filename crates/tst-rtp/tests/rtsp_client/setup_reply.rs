@@ -121,23 +121,54 @@ fn a_savp_reply_is_refused_and_its_session_torn_down() {
     assert_eq!(header_of(&teardown, "session").as_deref(), Some("SAVP1"));
 }
 
-/// A unicast request answered with a multicast delivery: the media would
-/// go to a group the session never joins.
+/// A multicast delivery is played from the group its reply names (RFC
+/// 2326 §12.39): one that names no group the client can join (no
+/// multicast `destination=` of the control connection's family, or no
+/// `port=`) is refused, and the session the reply made torn down.
 #[test]
-fn a_multicast_reply_to_a_unicast_request_is_refused() {
+fn a_multicast_reply_naming_no_usable_group_is_refused() {
+    for transport in [
+        "RTP/AVP;multicast;destination=10.0.0.5;port=5004-5005;ttl=4",
+        "RTP/AVP;multicast;destination=ff15::9;port=5004-5005;ttl=4",
+        "RTP/AVP;multicast;destination=group.example;port=5004-5005",
+        "RTP/AVP;multicast;port=5004-5005;ttl=4",
+        "RTP/AVP;multicast;destination=239.255.0.9;ttl=4",
+        "RTP/AVP;multicast;destination=239.255.0.9;port=0-1",
+    ] {
+        let (port, rx) = scripted_peer("MC1", format!("Transport: {transport}\r\n"), |_, _| {});
+        let (_client, r) = set_up(&format!("rtsp://127.0.0.1:{port}/live?transport=udp"));
+        assert!(
+            matches!(r, Err(RtspError::UnsupportedTransport)),
+            "{transport}: {:?}",
+            r.as_ref().err()
+        );
+        let teardown = teardown_after_setup(&rx);
+        assert_eq!(
+            header_of(&teardown, "session").as_deref(),
+            Some("MC1"),
+            "{transport}"
+        );
+    }
+}
+
+/// A multicast delivery answering a request for TCP-interleaved cannot
+/// carry the stream the client asked for: refused, and its session torn
+/// down.
+#[test]
+fn a_multicast_reply_to_a_tcp_request_is_refused() {
     let (port, rx) = scripted_peer(
-        "MC1",
+        "MC2",
         "Transport: RTP/AVP;multicast;destination=239.255.0.9;port=5004-5005;ttl=4\r\n".into(),
         |_, _| {},
     );
-    let (_client, r) = set_up(&format!("rtsp://127.0.0.1:{port}/live?transport=udp"));
+    let (_client, r) = set_up(&format!("rtsp://127.0.0.1:{port}/live?transport=tcp"));
     assert!(
         matches!(r, Err(RtspError::UnsupportedTransport)),
         "{:?}",
         r.as_ref().err()
     );
     let teardown = teardown_after_setup(&rx);
-    assert_eq!(header_of(&teardown, "session").as_deref(), Some("MC1"));
+    assert_eq!(header_of(&teardown, "session").as_deref(), Some("MC2"));
 }
 
 /// RFC 2326 §12.39 makes the reply's `Transport` optional: without one the

@@ -145,6 +145,11 @@ pub(crate) struct ReplyTransport {
     pub server_port: Option<(u16, u16)>,
     /// `ssrc=` (RFC 2326 §12.39): the SSRC the server says it sends with.
     pub ssrc: Option<u32>,
+    /// `destination=`, when it is an IP literal (canonical): where a
+    /// multicast delivery sends the media.
+    pub destination: Option<IpAddr>,
+    /// `port=lo-hi`: a multicast session's RTP and RTCP ports.
+    pub port: Option<(u16, u16)>,
 }
 
 /// Parse a SETUP reply's `Transport:` header value on the client (the
@@ -181,6 +186,8 @@ pub(crate) fn parse_setup_reply(header_value: &str) -> Result<ReplyTransport, Rt
         source: None,
         server_port: None,
         ssrc: None,
+        destination: None,
+        port: None,
     };
     for field in fields {
         let (key, value) = field.split_once('=').unwrap_or((field, ""));
@@ -194,6 +201,13 @@ pub(crate) fn parse_setup_reply(header_value: &str) -> Result<ReplyTransport, Rt
             }
             "interleaved" => reply.interleaved = Some(parse_u8_pair(value)?),
             "source" => reply.source = reply_source(value.trim_matches('"')),
+            "destination" => {
+                reply.destination = address_of(value.trim_matches('"'))
+                    .parse::<IpAddr>()
+                    .ok()
+                    .map(|ip| ip.to_canonical());
+            }
+            "port" => reply.port = Some(parse_u16_pair(value)?),
             // Eight hex digits (RFC 2326 §12.39); any other value is ignored.
             "ssrc" if value.len() == 8 && value.bytes().all(|b| b.is_ascii_hexdigit()) => {
                 reply.ssrc = u32::from_str_radix(value, 16).ok();
@@ -916,6 +930,46 @@ mod tests {
         assert!(t.multicast);
         let t = parse_setup_reply("RTP/AVP;unicast;client_port=5004-5005").unwrap();
         assert!(!t.multicast);
+    }
+
+    /// A multicast reply names its group in `destination=` (RFC 2326
+    /// §12.39; quoted, IPv4-mapped or bracketed as `source=` may be) and
+    /// the group's ports in `port=`; a destination that is no IP literal
+    /// names nothing, and a malformed port pair refuses the reply.
+    #[test]
+    fn a_multicast_reply_names_its_group_and_ports() {
+        for (header, destination, port) in [
+            (
+                "RTP/AVP;multicast;destination=239.255.0.9;port=5004-5005;ttl=4",
+                Some("239.255.0.9"),
+                Some((5004, 5005)),
+            ),
+            (
+                "RTP/AVP;multicast;Destination=\"[ff15::9]\";PORT=6000",
+                Some("ff15::9"),
+                Some((6000, 6001)),
+            ),
+            (
+                "RTP/AVP;multicast;destination=::ffff:239.1.1.1",
+                Some("239.1.1.1"),
+                None,
+            ),
+            (
+                "RTP/AVP;multicast;destination=group.example;port=7000-7001",
+                None,
+                Some((7000, 7001)),
+            ),
+            ("RTP/AVP;unicast;client_port=5004-5005", None, None),
+        ] {
+            let t = parse_setup_reply(header).unwrap();
+            assert_eq!(
+                t.destination,
+                destination.map(|d| d.parse::<IpAddr>().unwrap()),
+                "{header}"
+            );
+            assert_eq!(t.port, port, "{header}");
+        }
+        assert!(parse_setup_reply("RTP/AVP;multicast;destination=239.1.1.1;port=x").is_err());
     }
 
     /// `source=` is kept when it can name the media's sender: a unicast IP
