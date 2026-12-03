@@ -774,7 +774,7 @@ impl Driver {
             Ok(ReadState::More) => self.read_more = true,
             Ok(ReadState::Eof) => self.end_stream(StreamEnd::PeerClosed),
             Err(e) => {
-                tracing::warn!(target: "tst_rtp::client::driver", error = %e, "control stream read failed");
+                self.log_stream_failure("control stream read failed", Some(&e));
                 self.end_stream(StreamEnd::ReadFailed(e));
             }
         }
@@ -834,6 +834,7 @@ impl Driver {
         let unsent = self.queued - written;
         // After the flush, so a drain cannot end while bytes are unwritten.
         self.media.publish_unsent(unsent);
+        self.engine.handle_unsent(unsent);
         // The kernel took enough to make room and will not report it again.
         self.media_more = at_watermark && unsent < MEDIA_WATERMARK;
         while self.segments.front().is_some_and(|s| s.end <= written) {
@@ -854,16 +855,32 @@ impl Driver {
                 Some(since) if !progressed => {
                     if now.saturating_duration_since(since) >= self.write_stall {
                         let ping = self.segments.front().is_some_and(|s| s.is_ping);
-                        tracing::warn!(target: "tst_rtp::client::driver", "control stream write made no progress for the write timeout");
+                        self.log_stream_failure(
+                            "control stream write made no progress for the write timeout",
+                            None,
+                        );
                         self.end_stream(StreamEnd::WriteStalled { ping });
                     }
                 }
                 _ => self.stall_from = Some(now),
             },
             Err(e) => {
-                tracing::warn!(target: "tst_rtp::client::driver", error = %e, "control stream write failed");
+                self.log_stream_failure("control stream write failed", Some(&e));
                 self.end_stream(StreamEnd::WriteFailed(e));
             }
+        }
+    }
+
+    /// Log a read or write that ends the stream. Once the server has ended
+    /// the session (its teardown notice, a redirect) it may close without
+    /// reading the reply, and a failure is then the expected end: it is
+    /// not a warning.
+    fn log_stream_failure(&self, what: &'static str, error: Option<&io::Error>) {
+        let error = error.map(tracing::field::display);
+        if self.engine.ended_by_server() {
+            tracing::debug!(target: "tst_rtp::client::driver", error, "{what}, after the server ended the session");
+        } else {
+            tracing::warn!(target: "tst_rtp::client::driver", error, "{what}");
         }
     }
 
@@ -926,7 +943,10 @@ impl Driver {
                 Event::Ended(reason) => {
                     // A `454` to a ping with the stream still open ends the
                     // session, not the media: the queue stays.
-                    let close_media = reason == EndReason::CleanTeardown || self.engine.is_closed();
+                    let close_media = matches!(
+                        reason,
+                        EndReason::CleanTeardown | EndReason::Redirected { .. }
+                    ) || self.engine.is_closed();
                     // The reason first: a receiver that sees its queue
                     // close reads it at once.
                     record_end(&self.shared.end_reason, reason);

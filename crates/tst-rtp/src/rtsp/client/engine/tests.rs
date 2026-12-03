@@ -2891,11 +2891,15 @@ fn a_reply_to_a_ping_never_sent_is_dropped() {
     assert_eq!(reply(&mut e, a).unwrap().status, 200);
 }
 
+/// Requests from the server ahead of a caller's reply are answered each
+/// by itself and take nothing from the caller: its request is answered by
+/// the reply that carries its CSeq.
 #[test]
-fn a_server_request_never_fails_a_pending_request() {
+fn a_server_request_between_a_request_and_its_reply_does_not_take_the_reply() {
     let t0 = Instant::now();
     let mut e = interleaved();
     let a = e.submit(spec(RtspMethod::Options, URI), None, t0).unwrap();
+    one(&mut e);
     let mut raw =
         b"ANNOUNCE rtsp://cam.example/live RTSP/1.0\r\nCSeq: 1\r\nContent-Length: 3\r\n\r\nv=0"
             .to_vec();
@@ -2903,7 +2907,17 @@ fn a_server_request_never_fails_a_pending_request() {
     raw.extend_from_slice(b"GET_PARAMETER rtsp://cam.example/live RTSP/1.0\r\nCSeq: x\r\n\r\n");
     e.handle_input(&raw, t0);
     assert!(events(&mut e).is_empty());
-    assert_eq!(e.counters().unmatched_replies, 3);
+    let replies: Vec<Vec<u8>> = transmits(&mut e).into_iter().map(|t| t.bytes).collect();
+    assert_eq!(
+        replies,
+        [
+            // The ANNOUNCE carries the caller's CSeq and is not its reply.
+            &b"RTSP/1.0 501 Not Implemented\r\nCSeq: 1\r\n\r\n"[..],
+            b"RTSP/1.0 200 OK\r\n\r\n",
+            b"RTSP/1.0 200 OK\r\n\r\n",
+        ]
+    );
+    assert_eq!(e.counters().unmatched_replies, 0);
     assert_eq!(e.counters().rtsp_messages, 3);
     assert!(e.inbuf.is_empty());
     e.handle_input(b"RTSP/1.0 200 OK\r\nCSeq: 1\r\n\r\n", t0);
@@ -4475,7 +4489,7 @@ fn a_stream_end_moves_to_ended() {
 }
 
 #[test]
-fn a_server_request_during_record_is_counted_and_answers_nothing() {
+fn a_server_request_during_record_is_answered_and_the_recording_goes_on() {
     let t0 = Instant::now();
     let mut e = recording();
     let before = (e.counters().unmatched_replies, e.counters().rtsp_messages);
@@ -4484,8 +4498,19 @@ fn a_server_request_during_record_is_counted_and_answers_nothing() {
     raw.extend_from_slice(b"TEARDOWN rtsp://cam.example/live RTSP/1.0\r\nCSeq: 7\r\n\r\n");
     e.handle_input(&raw, t0);
     assert!(e.poll_event().is_none());
-    assert!(e.poll_transmit().is_none(), "nothing is answered");
-    assert_eq!(e.counters().unmatched_replies, before.0 + 3);
+    let replies: Vec<String> = transmits(&mut e)
+        .into_iter()
+        .map(|t| String::from_utf8(t.bytes).unwrap())
+        .collect();
+    assert_eq!(
+        replies,
+        [
+            "RTSP/1.0 200 OK\r\nCSeq: 5\r\n\r\n",
+            "RTSP/1.0 200 OK\r\nCSeq: 6\r\n\r\n",
+            "RTSP/1.0 501 Not Implemented\r\nCSeq: 7\r\n\r\n",
+        ]
+    );
+    assert_eq!(e.counters().unmatched_replies, before.0);
     assert_eq!(e.counters().rtsp_messages, before.1 + 3);
     assert_eq!(e.push_phase(), Some(PushPhase::Recording));
     assert!(e.media_allowed());
@@ -5540,4 +5565,250 @@ fn a_later_interval_does_not_restart_pings_that_ended() {
     e.handle_timeout(ms(t0, 10), true);
     e.enable_keepalive(Some(Duration::from_secs(2)), ms(t0, 20));
     assert_eq!(e.poll_timeout(), None);
+}
+
+// --- Requests the server sends ---
+
+/// The bytes the engine wrote in answer to `input`, one transmit each.
+fn answers(e: &mut ClientEngine, input: &[u8]) -> Vec<String> {
+    e.handle_input(input, Instant::now());
+    transmits(e)
+        .into_iter()
+        .map(|t| {
+            assert_eq!((t.txn, t.is_ping), (None, false));
+            String::from_utf8(t.bytes).unwrap()
+        })
+        .collect()
+}
+
+/// The server's liveness check: FFmpeg and gortsplib answer it too, and
+/// some servers end a session whose client does not.
+#[test]
+fn a_server_options_request_is_answered_200_with_its_cseq() {
+    let mut e = ClientEngine::new(cfg(None));
+    assert_eq!(
+        answers(&mut e, b"OPTIONS * RTSP/1.0\r\nCSeq: 7\r\n\r\n"),
+        ["RTSP/1.0 200 OK\r\nCSeq: 7\r\n\r\n"]
+    );
+    assert!(events(&mut e).is_empty());
+    assert_eq!(e.counters().unmatched_replies, 0);
+    assert_eq!(e.counters().rtsp_messages, 1);
+}
+
+#[test]
+fn a_get_parameter_request_is_answered_200_in_its_version() {
+    let mut e = ClientEngine::new(cfg(None));
+    assert_eq!(
+        answers(
+            &mut e,
+            b"GET_PARAMETER rtsp://cam.example/live RTSP/2.0\r\nCSeq: 12\r\nSession: abc\r\n\r\n"
+        ),
+        ["RTSP/2.0 200 OK\r\nCSeq: 12\r\n\r\n"]
+    );
+}
+
+#[test]
+fn other_server_requests_are_answered_501() {
+    let mut e = ClientEngine::new(cfg(None));
+    let mut input =
+        b"SET_PARAMETER rtsp://cam.example/live RTSP/1.0\r\nCSeq: 4\r\nContent-Length: 5\r\n\r\nx: y\n"
+            .to_vec();
+    input.extend_from_slice(b"ANNOUNCE rtsp://cam.example/live RTSP/1.0\r\nCSeq: 5\r\n\r\n");
+    input.extend_from_slice(b"PLAY_NOTIFY rtsp://cam.example/live RTSP/2.0\r\nCSeq: 6\r\n\r\n");
+    input.extend_from_slice(b"TEARDOWN rtsp://cam.example/live RTSP/2.0\r\nCSeq: 7\r\n\r\n");
+    assert_eq!(
+        answers(&mut e, &input),
+        [
+            "RTSP/1.0 501 Not Implemented\r\nCSeq: 4\r\n\r\n",
+            "RTSP/1.0 501 Not Implemented\r\nCSeq: 5\r\n\r\n",
+            "RTSP/2.0 501 Not Implemented\r\nCSeq: 6\r\n\r\n",
+            "RTSP/2.0 501 Not Implemented\r\nCSeq: 7\r\n\r\n",
+        ]
+    );
+    assert!(events(&mut e).is_empty(), "none of them ends the session");
+}
+
+/// Only a `CSeq` of digits is put back on the wire, and only a short one.
+#[test]
+fn a_dirty_cseq_is_not_echoed() {
+    let mut e = ClientEngine::new(cfg(None));
+    for cseq in ["9x", "-1", "", "1 2", "111111111111111111111"] {
+        let request = format!("SET_PARAMETER * RTSP/1.0\r\nCSeq: {cseq}\r\n\r\n");
+        assert_eq!(
+            answers(&mut e, request.as_bytes()),
+            ["RTSP/1.0 501 Not Implemented\r\n\r\n"],
+            "{cseq:?}"
+        );
+    }
+    assert_eq!(
+        answers(
+            &mut e,
+            b"OPTIONS * RTSP/1.0\r\nCSeq: 18446744073709551615\r\n\r\n"
+        ),
+        ["RTSP/1.0 200 OK\r\nCSeq: 18446744073709551615\r\n\r\n"]
+    );
+}
+
+/// What this library's server writes to each session at `stop()` and when
+/// a mount is removed.
+fn teardown_notice(session: &str) -> Vec<u8> {
+    format!(
+        "ANNOUNCE rtsp://127.0.0.1:8554/live RTSP/1.0\r\nCSeq: 1000000\r\n\
+         Notice: 5402 \"Server-Initiated TEARDOWN\"\r\nServer: tst-rtp/0.10.0\r\nSession: {session}\r\n\r\n"
+    )
+    .into_bytes()
+}
+
+/// The server announces the session's end and closes the connection
+/// without waiting for the reply. The end is reported at once, as a clean
+/// teardown, and the reset that a reply to a closed connection can earn is
+/// reported behind it: the first reason reported is the one recorded.
+#[test]
+fn a_teardown_notice_ends_the_session_before_its_reply_is_queued() {
+    let t0 = Instant::now();
+    let mut e = ClientEngine::new(cfg(None));
+    e.enable_keepalive(Some(Duration::from_secs(1)), t0);
+    run_setup(&mut e, "abc;timeout=60", t0);
+    e.handle_input(&teardown_notice("abc"), ms(t0, 10));
+    e.handle_closed(StreamEnd::ReadFailed(io::Error::from(
+        io::ErrorKind::ConnectionReset,
+    )));
+    let ev = events(&mut e);
+    assert!(
+        matches!(
+            ev.as_slice(),
+            [
+                Event::SessionDead,
+                Event::Ended(EndReason::CleanTeardown),
+                Event::SessionDead,
+                Event::Ended(EndReason::TransportFailed { .. }),
+            ]
+        ),
+        "{ev:?}"
+    );
+    assert!(e.ended_by_server());
+
+    // With the stream left open: the reply goes out, the pings stop.
+    let mut e = ClientEngine::new(cfg(None));
+    e.enable_keepalive(Some(Duration::from_secs(1)), t0);
+    run_setup(&mut e, "abc;timeout=60", t0);
+    assert_eq!(
+        answers(&mut e, &teardown_notice("abc")),
+        ["RTSP/1.0 200 OK\r\nCSeq: 1000000\r\n\r\n"]
+    );
+    assert_eq!(e.poll_timeout(), None, "no ping is due any more");
+    e.handle_timeout(ms(t0, 5000), false);
+    assert!(e.poll_transmit().is_none());
+    assert!(!e.is_closed());
+}
+
+/// A notice for another session is answered and ends nothing here; one
+/// that names no session is the connection's.
+#[test]
+fn a_teardown_notice_for_another_session_does_not_end_this_one() {
+    let t0 = Instant::now();
+    let mut e = ClientEngine::new(cfg(None));
+    run_setup(&mut e, "abc", t0);
+    assert_eq!(
+        answers(&mut e, &teardown_notice("other")),
+        ["RTSP/1.0 200 OK\r\nCSeq: 1000000\r\n\r\n"]
+    );
+    assert!(events(&mut e).is_empty());
+    assert!(!e.ended_by_server());
+    e.handle_input(
+        b"ANNOUNCE rtsp://h/live RTSP/1.0\r\nCSeq: 2\r\nNotice: 5402 \"x\"\r\n\r\n",
+        t0,
+    );
+    assert!(matches!(
+        events(&mut e).as_slice(),
+        [Event::SessionDead, Event::Ended(EndReason::CleanTeardown)]
+    ));
+}
+
+/// RFC 7826 section 13.10: the client is to "return a response to the
+/// server", and the server takes the session as ended at a `2xx`. The
+/// location is kept for the caller, who makes the new connection; a user
+/// name and password in it are not kept.
+#[test]
+fn a_redirect_ends_the_session_with_its_location() {
+    let t0 = Instant::now();
+    let mut e = ClientEngine::new(cfg(None));
+    e.enable_keepalive(Some(Duration::from_secs(1)), t0);
+    run_setup(&mut e, "abc", t0);
+    assert_eq!(
+        answers(
+            &mut e,
+            b"REDIRECT rtsp://h/x RTSP/1.0\r\nCSeq: 3\r\nLocation: rtsp://user:pw@other/x\r\n\r\n"
+        ),
+        ["RTSP/1.0 200 OK\r\nCSeq: 3\r\n\r\n"]
+    );
+    let ev = events(&mut e);
+    match ev.as_slice() {
+        [
+            Event::SessionDead,
+            Event::Ended(EndReason::Redirected { location }),
+        ] => assert_eq!(location.as_deref(), Some("rtsp://other/x")),
+        other => panic!("{other:?}"),
+    }
+    assert!(e.ended_by_server());
+    assert_eq!(e.poll_timeout(), None, "no ping is due any more");
+    // Nothing follows the redirect: the engine wrote its reply and no
+    // request of its own.
+    e.handle_timeout(ms(t0, 5000), false);
+    assert!(e.poll_transmit().is_none());
+}
+
+/// A server that sends requests and takes no replies is answered up to the
+/// bound and no further, and the two requests that end a session still do.
+#[test]
+fn server_requests_beyond_the_reply_bound_are_not_answered() {
+    let t0 = Instant::now();
+    let mut e = ClientEngine::new(cfg(None));
+    run_setup(&mut e, "abc", t0);
+    for i in 0..1000 {
+        e.handle_input(
+            format!("SET_PARAMETER * RTSP/1.0\r\nCSeq: {i}\r\n\r\n").as_bytes(),
+            t0,
+        );
+    }
+    // The stream still holds some of them unwritten: nothing changes.
+    e.handle_unsent(37);
+    e.handle_input(b"OPTIONS * RTSP/1.0\r\nCSeq: 1000\r\n\r\n", t0);
+    e.handle_input(&teardown_notice("abc"), t0);
+    assert_eq!(transmits(&mut e).len(), 16);
+    assert_eq!(e.counters().unmatched_replies, 986);
+    assert!(
+        matches!(
+            events(&mut e).as_slice(),
+            [Event::SessionDead, Event::Ended(EndReason::CleanTeardown)]
+        ),
+        "the notice ends the session though it is not answered"
+    );
+    // Once the stream has written everything, requests are answered again.
+    e.handle_unsent(0);
+    assert_eq!(
+        answers(&mut e, b"OPTIONS * RTSP/1.0\r\nCSeq: 1001\r\n\r\n"),
+        ["RTSP/1.0 200 OK\r\nCSeq: 1001\r\n\r\n"]
+    );
+}
+
+/// A publisher's session ends at the server's notice like a player's: its
+/// media stops at once, and the TEARDOWN its close writes is still
+/// allowed.
+#[test]
+fn a_teardown_notice_ends_a_recording() {
+    let t0 = Instant::now();
+    let mut e = recording();
+    e.handle_input(
+        b"ANNOUNCE rtsp://cam.example/live RTSP/1.0\r\nCSeq: 9\r\nNotice: 5402 \"x\"\r\n\r\n",
+        t0,
+    );
+    assert!(matches!(
+        events(&mut e).as_slice(),
+        [Event::SessionDead, Event::Ended(EndReason::CleanTeardown)]
+    ));
+    assert_eq!(e.push_phase(), Some(PushPhase::Ended));
+    assert!(!e.media_allowed());
+    assert_eq!(transmits(&mut e).len(), 1, "the reply");
+    assert!(e.submit(spec(RtspMethod::Teardown, URI), None, t0).is_ok());
 }

@@ -72,3 +72,5 @@ mod two_media_interleaved;
 mod multicast_pull;
 #[path = "rtsp_client/udp_rtcp.rs"]
 mod udp_rtcp;
+#[path = "rtsp_client/server_requests.rs"]
+mod server_requests;

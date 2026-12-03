@@ -20,6 +20,7 @@ use crate::rtsp::transport_negotiation::{RtspTransportKind, parse_setup_reply};
 use crate::url::RtspVersion;
 
 mod inbound;
+mod server_request;
 
 /// The random bytes of one Digest answer's `cnonce`. The engine's owner
 /// draws them from the OS when the engine asks
@@ -260,6 +261,12 @@ const MAX_PINGS_AWAITING_REPLY: usize = 32;
 /// TEARDOWNs of refused sessions whose reply is remembered, to be dropped.
 const MAX_REFUSED_TEARDOWNS: usize = 4;
 
+/// Replies to a server's requests that may be unwritten at a time. A
+/// request that arrives with this many waiting is not answered, so a server
+/// that floods requests and takes no replies holds this many of them in
+/// memory, not one per request.
+const MAX_SERVER_REPLIES_UNWRITTEN: usize = 16;
+
 const WRITE_STALLED_MSG: &str = "control TCP write made no progress for the write timeout";
 
 /// The shortest interval the session timeout can set; an interval the
@@ -334,6 +341,11 @@ pub(crate) struct ClientEngine {
     /// The URI of the last PLAY the server accepted, which the pings go
     /// to: the session's aggregate URI.
     ping_uri: Option<String>,
+    /// Replies to server requests queued since the stream last held no
+    /// unwritten byte: no fewer than are unwritten.
+    replies_unwritten: usize,
+    /// The server ended the session with a teardown notice or a redirect.
+    ended_by_server: bool,
     /// The kind every request gets once the stream has ended.
     closed: Option<io::ErrorKind>,
     transmits: VecDeque<Transmit>,
@@ -421,6 +433,8 @@ impl ClientEngine {
             get_parameter_listed: false,
             ping_refused: false,
             ping_uri: None,
+            replies_unwritten: 0,
+            ended_by_server: false,
             closed: None,
             transmits: VecDeque::new(),
             events: VecDeque::new(),
@@ -710,6 +724,21 @@ impl ClientEngine {
         self.closed.is_some()
     }
 
+    /// The stream holds `unsent` bytes the last write left unwritten.
+    /// Called after each write, with every transmit polled before it.
+    pub(crate) fn handle_unsent(&mut self, unsent: u64) {
+        if unsent == 0 {
+            self.replies_unwritten = 0;
+        }
+    }
+
+    /// The server has ended the session with a teardown notice or a
+    /// redirect: its closing the connection next, even with a reply
+    /// unread, is the expected end and no failure.
+    pub(crate) fn ended_by_server(&self) -> bool {
+        self.ended_by_server
+    }
+
     pub(crate) fn poll_timeout(&self) -> Option<Instant> {
         if self.closed.is_some() {
             return None;
@@ -887,6 +916,20 @@ impl ClientEngine {
 
     fn reply(&mut self, txn: TxnId, result: Result<ReplyOutcome, RtspError>) {
         self.events.push_back(Event::Reply { txn, result });
+    }
+
+    /// The server ended the session and left the stream open: no ping
+    /// follows, a publisher's media stops, and `reason` is reported. On a
+    /// session that had ended before, the first reason stands with whoever
+    /// records it.
+    fn end_session_for_server(&mut self, reason: EndReason) {
+        self.ended_by_server = true;
+        self.session_id = None;
+        self.keepalive = Keepalive::Off;
+        self.pings.clear();
+        self.end_push();
+        self.events.push_back(Event::SessionDead);
+        self.events.push_back(Event::Ended(reason));
     }
 
     /// An `Authorization` value for `method` at `uri` with `body`,

@@ -1392,6 +1392,7 @@ pub(crate) fn rtp_receiver_can_end_with(r: &EndReason) -> bool {
             | EndReason::KeepaliveFailed { .. }
             | EndReason::TransportFailed { .. }
             | EndReason::ProtocolError { .. }
+            | EndReason::Redirected { .. }
             | EndReason::Cancelled
     )
 }

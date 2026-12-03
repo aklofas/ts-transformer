@@ -1,3 +1,4 @@
+use super::server_request::{Asked, ServerRequest};
 use super::*;
 use crate::packet::RtpHeader;
 use crate::rtsp::framing::parse_binary_frame_header;
@@ -40,9 +41,14 @@ impl ClientEngine {
                     }
                     RtspFraming::Complete { total_len } => {
                         let msg = rest.get(..total_len).unwrap_or_default();
-                        let response_like = msg.starts_with(b"RTSP/");
-                        let parsed = RtspResponse::parse(msg).map(|(resp, _)| resp);
-                        self.route_message(parsed, response_like, now);
+                        match ServerRequest::parse(msg) {
+                            Some(request) => self.handle_server_request(request),
+                            None => {
+                                let response_like = msg.starts_with(b"RTSP/");
+                                let parsed = RtspResponse::parse(msg).map(|(resp, _)| resp);
+                                self.route_message(parsed, response_like, now);
+                            }
+                        }
                         total_len
                     }
                     RtspFraming::NonUtf8Headers { skip } => {
@@ -144,9 +150,48 @@ impl ClientEngine {
         }
     }
 
-    /// One complete RTSP message. A response that does not parse fails the
-    /// waiting request with the parse error; a message that is not a
-    /// response (a server request) answers nothing.
+    /// A request from the server. It never reaches the caller and takes no
+    /// reply's place; its own reply goes out through the transmit queue,
+    /// under the write-stall rule like every transmit, unless
+    /// [`MAX_SERVER_REPLIES_UNWRITTEN`] are waiting already.
+    ///
+    /// A teardown notice or a `REDIRECT` ends the session, when it names
+    /// this client's session or none (it is then the connection's). The
+    /// end comes first: its reason is reported before the reply is queued,
+    /// so nothing the server does next, closing or resetting the
+    /// connection, can name another, and it does not depend on the reply.
+    /// A redirect is not followed.
+    fn handle_server_request(&mut self, request: ServerRequest) {
+        self.counters.rtsp_messages += 1;
+        let ours = request.session.is_none() || request.session == self.session_id;
+        match &request.asked {
+            Asked::Teardown if ours => self.end_session_for_server(EndReason::CleanTeardown),
+            Asked::Redirect { location } if ours => {
+                self.end_session_for_server(EndReason::Redirected {
+                    location: location.clone(),
+                });
+            }
+            _ => {}
+        }
+        if self.replies_unwritten >= MAX_SERVER_REPLIES_UNWRITTEN {
+            self.counters.unmatched_replies += 1;
+            tracing::debug!(
+                target: "tst_rtp::client::pump",
+                "a server request is not answered: too many replies are unwritten"
+            );
+            return;
+        }
+        self.replies_unwritten += 1;
+        self.transmits.push_back(Transmit {
+            bytes: request.reply(),
+            txn: None,
+            is_ping: false,
+        });
+    }
+
+    /// One complete RTSP message that is no request. A response that does
+    /// not parse fails the waiting request with the parse error; anything
+    /// else that is not a response answers nothing.
     fn route_message(
         &mut self,
         parsed: Result<RtspResponse, RtspError>,

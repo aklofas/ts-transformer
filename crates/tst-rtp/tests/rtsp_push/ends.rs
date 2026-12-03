@@ -169,3 +169,31 @@ fn a_cancel_ends_a_close_waiting_on_a_server_that_reads_slowly() {
         "{passed} bytes reached the server"
     );
 }
+
+/// The server's `stop()` writes its teardown notice and closes at once.
+/// Whichever way the notice, the close and the push's reply to the notice
+/// cross, the push reads what it read before it answered such notices: a
+/// send fails as after the peer's close, the end reason is a clean
+/// teardown, the session is dead, and `close()` reports its TEARDOWN's own
+/// result, which on a connection that has ended is the I/O error.
+#[test]
+fn our_servers_stop_ends_a_push_as_today() {
+    for round in 0..20 {
+        let s = Served::new();
+        let mut push = s.push(&PushDescription::Mp2t);
+        push.send_ts(&ts_packets(7, 0x44)).unwrap();
+        s.stats_when("the first packet", |st| st.rtp_packets_received >= 1);
+
+        s.server.stop().unwrap();
+        let e = refused_send(&mut push);
+        assert!(clean_eof(&e), "round {round}: {e:?}");
+        assert_eq!(
+            push.end_reason(),
+            Some(EndReason::CleanTeardown),
+            "round {round}"
+        );
+        assert!(!push.is_session_alive(), "round {round}");
+        let r = push.close();
+        assert!(matches!(&r, Err(RtspError::Io(_))), "round {round}: {r:?}");
+    }
+}

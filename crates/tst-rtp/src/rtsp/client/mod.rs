@@ -77,6 +77,26 @@ const CLOSE_TEARDOWN_BOUND: Duration = Duration::from_millis(500);
 /// while a ping is still waiting for the connection to take its bytes, the
 /// next one is not queued behind it.
 ///
+/// Requests the server sends on the control connection are answered by
+/// the client's thread and never reach a caller: `200 OK` to `OPTIONS` and
+/// `GET_PARAMETER`, `501 Not Implemented` to every other method. At most
+/// 16 replies wait unwritten; a request that arrives beyond them is not
+/// answered. Two requests end the session at once, whether or not their
+/// reply is written. The server's teardown notice, an RTSP/1.0 `ANNOUNCE`
+/// whose `Notice` header carries the code 5402 (this library's server
+/// sends it when it stops or a mount is removed), ends it with the reason
+/// `CleanTeardown`. A `REDIRECT` ends it with
+/// [`EndReason::Redirected`], which carries the request's `Location`
+/// without a user name or password; the client does not follow it, the
+/// caller connects a new client to the location. Either applies when it
+/// names this client's session or no session. After either, the pings
+/// stop, [`Self::is_session_alive`] reads false, a TCP-interleaved
+/// receiver's stream ends (after a redirect as a failure once), and a
+/// publisher's sends fail as after the peer's close while its `close()`
+/// still writes TEARDOWN and reports that TEARDOWN's own result. RTSP/2.0
+/// has no such notice in `PLAY_NOTIFY`; a server's own `TEARDOWN` request
+/// is answered `501` and ends nothing before the server closes.
+///
 /// # Send
 ///
 /// This type is `Send`: moving it to a dedicated receive/watchdog thread
@@ -862,10 +882,11 @@ impl RtspClient {
 
     /// Returns false once the session is known dead: the control
     /// connection ended (the peer closed or reset it, a write made no
-    /// progress, or the peer broke the message framing), or a keepalive
-    /// ping was answered `454 Session Not Found` or could not be encoded;
-    /// also false once the client's thread has ended. Returns true until
-    /// then.
+    /// progress, or the peer broke the message framing), a keepalive
+    /// ping was answered `454 Session Not Found` or could not be encoded,
+    /// or the server ended the session with its teardown notice or a
+    /// `REDIRECT`; also false once the client's thread has ended. Returns
+    /// true until then.
     pub fn is_session_alive(&self) -> bool {
         !self.session_dead.load(Ordering::Acquire)
     }

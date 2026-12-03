@@ -75,6 +75,7 @@ unchanged (310) and the test leaf-name multiset is byte-identical before/after
 | (new) | `rtsp_client/udp_session.rs` |
 | (new) | `rtsp_client/loopback_fixture.rs` (the shared loopback fixture's own behaviour) |
 | (new) | `rtsp_client/udp_rtcp.rs` |
+| (new) | `rtsp_client/server_requests.rs` (the client answers the server's requests) |
 
 ### `h264/` — RFC 6184 H.264-over-RTP: UDP loopback round-trips + RTSP session
 

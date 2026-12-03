@@ -1795,3 +1795,34 @@ mod tls {
         peer.join().unwrap();
     }
 }
+
+/// A server that sends requests and takes none of the replies ends its own
+/// connection: a reply is a transmit like any other, and bytes the kernel
+/// does not take for the write timeout end the stream, as a transport
+/// failure.
+#[cfg(target_os = "linux")]
+#[test]
+fn replies_the_server_does_not_take_end_the_stream_after_the_write_timeout() {
+    use crate::rtsp::client::test_sockets::{fill_send_buffer, non_reading_peer_after};
+    let (port, done_tx, peer) = non_reading_peer_after(|sock| {
+        for i in 0..64 {
+            sock.write_all(format!("SET_PARAMETER * RTSP/1.0\r\nCSeq: {i}\r\n\r\n").as_bytes())
+                .unwrap();
+        }
+    });
+    let tcp = TcpStream::connect(("127.0.0.1", port)).unwrap();
+    fill_send_buffer(&tcp);
+    // Before the driver reads the first request, so before its stall
+    // clock starts.
+    let t0 = Instant::now();
+    let h = drive_with(Stream::from_plain(tcp).unwrap(), stall());
+    match h.wait_end() {
+        EndReason::TransportFailed { msg } => assert!(msg.contains("no progress"), "{msg}"),
+        other => panic!("expected TransportFailed, got {other:?}"),
+    }
+    assert!(t0.elapsed() >= stall(), "stalled after {:?}", t0.elapsed());
+    assert!(h.session_dead.load(Ordering::Acquire));
+    h.stop_and_join();
+    let _ = done_tx.send(());
+    peer.join().unwrap();
+}
