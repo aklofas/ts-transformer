@@ -776,11 +776,27 @@ impl RtspUrl {
     /// a password holding a raw `?` puts its tail there, where it would be
     /// dialled as a port and sent as the server's query. Write an `@` in a
     /// query as `%40`, and a `?` in a password as `%3F`.
+    ///
+    /// A URL whose path holds a raw `@` is parsed and logged with one
+    /// `warn` that shows nothing of it: `rtsp://user:123/ss@cam/live` is a
+    /// legal URL whose host is `user` and port 123, which is what a password
+    /// with a raw `/` after digits gives. Write a `/` in a password as
+    /// `%2F`.
     pub fn parse(s: &str) -> Result<Self, RtpUrlError> {
         let parsed = Self::parse_unredacted(s);
         if !query_may_hold_userinfo(s) {
             if let Ok(url) = &parsed {
                 url.log_server_keys();
+                // `rtsp://user:123/ss@cam/live` is a legal URL whose host is
+                // `user` and port 123 (RFC 3986): a password with a raw `/`
+                // after digits dials the user name. Said without a word of
+                // the URL, which may hold that password.
+                if url.path.contains('@') {
+                    tracing::warn!(
+                        "an rtsp URL's path holds '@': if it belongs to a password, write the \
+                         password's '/' as %2F"
+                    );
+                }
             }
             return parsed;
         }
@@ -1837,6 +1853,51 @@ mod rtsp_tests {
         parse("rtsp://u:12345?t4il@h/live").unwrap_err();
         parse("rtsp://h/live?transprot=tcp#t4il@x").unwrap_err();
         assert_eq!(*logged.lock().unwrap(), "");
+    }
+
+    /// A password with a raw `/` after digits makes a legal URL that dials
+    /// the user name (RFC 3986: host `u5er`, port 123, the rest a path).
+    /// The parse warns of a path that holds `@`, naming nothing of the URL;
+    /// the advice it gives, `%2F`, parses as the password meant.
+    #[test]
+    fn a_path_that_holds_an_at_sign_is_warned_about() {
+        use secrecy::ExposeSecret;
+        let logged = std::sync::Arc::new(std::sync::Mutex::new(String::new()));
+        // As in the test above: every callsite asks each subscriber.
+        let _second = tracing::Dispatch::new(tracing::subscriber::NoSubscriber::default());
+        let parse = |url: &str| {
+            logged.lock().unwrap().clear();
+            let u = tracing::subscriber::with_default(EventText(logged.clone()), || {
+                RtspUrl::parse(url)
+            })
+            .unwrap();
+            (u, logged.lock().unwrap().clone())
+        };
+        let (u, text) = parse("rtsp://u5er:123/t4il@cam/live");
+        assert_eq!((u.host.as_str(), u.port), ("u5er", 123));
+        assert!(text.contains("%2F"), "no warning: {text:?}");
+        for hidden in ["u5er", "123", "t4il", "cam", "live"] {
+            assert!(!text.contains(hidden), "{hidden} is in {text}");
+        }
+        let (u, _) = parse("rtsp://u5er:123%2Ft4il@cam/live");
+        assert_eq!(
+            (u.host.as_str(), u.port, u.path.as_str()),
+            ("cam", 554, "/live")
+        );
+        assert_eq!(u.username.as_deref(), Some("u5er"));
+        assert_eq!(
+            u.password.as_ref().map(|p| p.expose_secret()),
+            Some("123/t4il")
+        );
+        for url in [
+            "rtsp://u5er:123%2Ft4il@cam/live",
+            "rtsp://u5er:pw@cam/live",
+            "rtsp://cam/live",
+            "rtsps://cam/a%40b",
+        ] {
+            let (_, text) = parse(url);
+            assert_eq!(text, "", "{url}");
+        }
     }
 
     #[test]
