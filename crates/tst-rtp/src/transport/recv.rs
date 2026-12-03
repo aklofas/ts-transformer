@@ -529,6 +529,9 @@ struct SsrcLatch {
     /// already aimed at the port before the session was played (an earlier
     /// session the server still sends to), which take no PLAY's switch.
     early: [Option<u32>; EARLY_SSRCS],
+    /// A multicast session's: the group's stream flows before the client's
+    /// first PLAY and is the session's own, so none is kept in `early`.
+    group: bool,
 }
 
 impl SsrcLatch {
@@ -599,7 +602,8 @@ impl SsrcLatch {
     /// and no switch is armed. `stop` ends a wait for the PLAY's reply.
     fn admit_packet(&mut self, ssrc: u32, seq: u16, now: Instant, stop: impl Fn() -> bool) -> bool {
         if self.before_play {
-            if !self.early.contains(&Some(ssrc))
+            if !self.group
+                && !self.early.contains(&Some(ssrc))
                 && let Some(free) = self.early.iter_mut().find(|e| e.is_none())
             {
                 *free = Some(ssrc);
@@ -1072,6 +1076,15 @@ impl RtpRecvTransport {
             latch.taken.publish(ssrc);
         }
         self.ssrc_latch = Some(latch);
+    }
+
+    /// The latch of [`Self::latch_one_ssrc`] on a multicast session: the
+    /// stream read before the client's first PLAY is not kept from that
+    /// PLAY's switch.
+    pub(crate) fn latch_a_groups_stream(&mut self) {
+        if let Some(latch) = self.ssrc_latch.as_mut() {
+            latch.group = true;
+        }
     }
 
     /// Share the owning `RtspClient`'s PLAY count with this transport, as

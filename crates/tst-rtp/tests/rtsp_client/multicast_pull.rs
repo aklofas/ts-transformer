@@ -150,10 +150,11 @@ fn a_multicast_session_plays_the_group_from_its_first_play() {
 }
 
 /// Nothing is handed out before the client's first PLAY: the group's
-/// datagrams are dropped and counted. A caller that read them then sees
-/// the stream once the PLAY's switch has passed (a stream that came before
-/// the first PLAY does not take the session at it), and then for as long
-/// as it lasts, across a PAUSE and a PLAY.
+/// datagrams are dropped and counted. The stream that flows before the
+/// PLAY is the session's own (a group's sender does not start at this
+/// client's PLAY), so a caller that read it then is handed its first
+/// packet after the PLAY at once, and the stream for as long as it lasts,
+/// across a PAUSE and a PLAY.
 #[test]
 fn a_multicast_session_takes_nothing_before_the_first_play() {
     const GROUP: Ipv4Addr = Ipv4Addr::new(239, 55, 56, 2);
@@ -176,18 +177,11 @@ fn a_multicast_session_takes_nothing_before_the_first_play() {
     assert_eq!(next_marker(&mut transport), None);
     assert_eq!(transport.rtp_stats().ssrc_rejected, 1);
     client.play().unwrap();
-    let give_up = Instant::now() + scaled(Duration::from_secs(5));
-    let took = loop {
-        send(b'A');
-        if let Some(marker) = next_marker(&mut transport) {
-            break marker;
-        }
-        assert!(
-            Instant::now() < give_up,
-            "the group's stream was never taken"
-        );
-    };
-    assert_eq!(took, b'A');
+    // One packet: a stream held against the session at its first PLAY
+    // would have it refused, and nothing else would come.
+    send(b'A');
+    assert_eq!(next_marker(&mut transport), Some(b'A'));
+    assert_eq!(transport.rtp_stats().ssrc_rejected, 1);
     client.pause().unwrap();
     send(b'B');
     assert_eq!(next_marker(&mut transport), Some(b'B'));

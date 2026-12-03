@@ -61,10 +61,10 @@ fn multicast_mount_describes_with_group_in_sdp() {
 /// Our client plays our server's multicast mount end to end: the server
 /// answers the client's UDP SETUP with the group (the client asks for
 /// unicast; the mount sends to its group alone), the client joins it, and
-/// after the first PLAY the receiver hands out the group's stream. The
-/// group's stream does not stop for this client's PAUSE (the server sends
-/// to the group for every reader): the receiver goes on handing it out
-/// across the PAUSE and the next PLAY.
+/// after the first PLAY the receiver hands out the group's stream, also
+/// when it was read before that PLAY. The group's stream does not stop for
+/// this client's PAUSE (the server sends to the group for every reader):
+/// the receiver goes on handing it out across the PAUSE and the next PLAY.
 #[test]
 fn our_client_plays_a_multicast_mount_across_pause_and_play() {
     use tst_core::transport::RecvTransport;
@@ -131,8 +131,16 @@ fn our_client_plays_a_multicast_mount_across_pause_and_play() {
             assert!(Instant::now() < give_up, "{what}: nothing handed out");
         }
     };
+    let refused_before_the_play = transport.rtp_stats().ssrc_rejected;
     client.play().unwrap();
     a_packet(&mut transport, "after the first PLAY");
+    // The stream read before the PLAY is the session's own: none of it is
+    // refused after the PLAY.
+    assert_eq!(
+        transport.rtp_stats().ssrc_rejected,
+        refused_before_the_play,
+        "the group's stream was refused after the first PLAY"
+    );
     client.pause().unwrap();
     a_packet(&mut transport, "after the PAUSE");
     client.play().unwrap();

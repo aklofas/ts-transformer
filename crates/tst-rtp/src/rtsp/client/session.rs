@@ -84,13 +84,16 @@ pub struct RtspSession {
 /// then the only one taken. `play_seq` is what each PLAY's reply names for
 /// the session's stream (the client publishes it); `start_play` is the
 /// client's PLAY count at the session's SETUP: until the count moves, the
-/// client has not played the session and nothing is taken.
+/// client has not played the session and nothing is taken. `group`: the
+/// session is a multicast group's, whose stream before the first PLAY is
+/// its own.
 #[derive(Debug, Clone)]
 pub(crate) struct UdpSourcePin {
     pub(crate) pins: SourcePins,
     pub(crate) ssrc: Option<u32>,
     pub(crate) play_seq: Arc<PlaySeq>,
     pub(crate) start_play: u64,
+    pub(crate) group: bool,
 }
 
 impl RtspSession {
@@ -184,6 +187,9 @@ impl RtspSession {
                 transport.set_source_pin(self.source_pin.as_ref().map(|pin| pin.pins));
                 if let Some(pin) = self.source_pin.take() {
                     transport.latch_one_ssrc(pin.ssrc, pin.play_seq, pin.start_play);
+                    if pin.group {
+                        transport.latch_a_groups_stream();
+                    }
                 }
                 if let (Some((rtcp_stats, ssrc, taken_ssrc)), Some(reception)) =
                     (self.rtcp.take(), self.reception.take())

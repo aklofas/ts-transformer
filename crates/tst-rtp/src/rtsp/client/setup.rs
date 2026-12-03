@@ -358,6 +358,7 @@ impl RtspClient {
                     ssrc: None,
                     play_seq: Arc::default(),
                     start_play: self.play_generation.load(Ordering::Acquire),
+                    group: false,
                 }));
             }
             RtspMediaSource::SetupReply => parse_setup_reply(reply_transport).ok(),
@@ -394,6 +395,7 @@ impl RtspClient {
             ssrc,
             play_seq: Arc::default(),
             start_play: self.play_generation.load(Ordering::Acquire),
+            group: false,
         }))
     }
 
@@ -464,7 +466,7 @@ impl RtspClient {
                 let pin = self.media_pin(reply_transport, deadline)?;
                 Ok((rtp, member, pin))
             });
-        let (rtp, member, pin) = match session {
+        let (rtp, member, mut pin) = match session {
             Ok(session) => session,
             Err(e) => {
                 self.abandon_setup(uri, held);
@@ -474,9 +476,11 @@ impl RtspClient {
         // A client's PLAY does not start a group's stream: the `seq=` of a
         // PLAY reply names no packet of it (RFC 7826 §18.45: the first packet
         // that results from the request), so every PLAY's reply reads as
-        // naming none.
-        if let Some(pin) = &pin {
+        // naming none; and the stream that flows before the first PLAY is
+        // no earlier session's but the group's, this session's own.
+        if let Some(pin) = &mut pin {
             pin.play_seq.publish(u64::MAX, None);
+            pin.group = true;
         }
         self.multicast_groups.0.push(member);
         Ok(RtspSession::new_udp(
