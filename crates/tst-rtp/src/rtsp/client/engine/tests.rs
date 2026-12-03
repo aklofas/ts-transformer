@@ -5164,3 +5164,122 @@ fn an_auth_int_answer_covers_the_body_of_the_request_it_goes_with() {
         expected("00000002", "ANNOUNCE", BODY)
     );
 }
+
+// --- A nonce that went stale between the challenge and the retry ---
+
+/// A Digest challenge under `nonce`; `stale` is appended as written.
+fn digest_challenge(nonce: &str, stale: &str) -> String {
+    format!(r#"Digest realm="R", nonce="{nonce}", qop="auth"{stale}"#)
+}
+
+/// An engine whose DESCRIBE was answered `401` under nonce `A`, and the
+/// retry it wrote, which answers `A`.
+fn retried_under_nonce_a() -> (ClientEngine, Instant, TxnId, Transmit) {
+    let t0 = Instant::now();
+    let mut e = ClientEngine::new(cfg(Some(("user", "pw"))));
+    let a = e.submit(spec(RtspMethod::Describe, URI), None, t0).unwrap();
+    let first = one(&mut e);
+    e.handle_reply(unauthorized(cseq(&first), &digest_challenge("A", "")), t0);
+    feed(&mut e);
+    let retry = one(&mut e);
+    assert_eq!(param(&authz(&retry).unwrap(), "nonce"), "A");
+    (e, t0, a, retry)
+}
+
+/// The nonce and nonce count the next request answers pre-emptively.
+fn next_preemptive_answer(e: &mut ClientEngine, t0: Instant) -> (String, String) {
+    feed(e);
+    e.submit(spec(RtspMethod::Options, URI), None, t0).unwrap();
+    let h = authz(&one(e)).unwrap();
+    (param(&h, "nonce").to_string(), param(&h, "nc").to_string())
+}
+
+/// RFC 7616 section 3.3: `stale=true` (compared case-insensitively) says
+/// the answer was right for a nonce the server no longer takes, and the
+/// client "may wish to simply retry the request with a new encrypted
+/// response, without re-prompting the user".
+#[test]
+fn a_stale_401_to_the_retry_is_answered_once_more_under_its_nonce() {
+    let (mut e, t0, a, retry) = retried_under_nonce_a();
+    e.handle_reply(
+        unauthorized(cseq(&retry), &digest_challenge("B", ", stale=TRUE")),
+        t0,
+    );
+    // The third attempt waits for its cnonce as the second did.
+    assert!(e.wants_cnonce());
+    assert!(events(&mut e).is_empty());
+    feed(&mut e);
+    let third = one(&mut e);
+    assert_eq!(third.txn, None);
+    assert!(!third.is_ping);
+    assert_eq!(cseq(&third), cseq(&retry) + 1);
+    let h = authz(&third).unwrap();
+    assert_eq!((param(&h, "nonce"), param(&h, "nc")), ("B", "00000001"));
+    e.handle_reply(ok(cseq(&third)), t0);
+    assert_eq!(reply(&mut e, a).unwrap().status, 200);
+}
+
+#[test]
+fn the_challenge_of_a_refused_retry_is_cached() {
+    let (mut e, t0, a, retry) = retried_under_nonce_a();
+    e.handle_reply(unauthorized(cseq(&retry), &digest_challenge("C", "")), t0);
+    assert!(matches!(reply(&mut e, a), Err(RtspError::AuthFailed)));
+    assert!(e.poll_transmit().is_none());
+    assert_eq!(
+        next_preemptive_answer(&mut e, t0),
+        ("C".to_string(), "00000001".to_string())
+    );
+}
+
+/// A server that calls every nonce stale gets three attempts of a request,
+/// not a loop.
+#[test]
+fn a_server_answering_stale_for_ever_costs_one_more_round() {
+    let (mut e, t0, a, retry) = retried_under_nonce_a();
+    e.handle_reply(
+        unauthorized(cseq(&retry), &digest_challenge("B", ", stale=true")),
+        t0,
+    );
+    feed(&mut e);
+    let third = one(&mut e);
+    assert_eq!(param(&authz(&third).unwrap(), "nonce"), "B");
+    e.handle_reply(
+        unauthorized(cseq(&third), &digest_challenge("C", ", stale=true")),
+        t0,
+    );
+    assert!(!e.wants_cnonce());
+    assert!(matches!(reply(&mut e, a), Err(RtspError::AuthFailed)));
+    assert!(e.poll_transmit().is_none(), "no fourth attempt");
+    assert_eq!(next_preemptive_answer(&mut e, t0).0, "C");
+}
+
+/// `stale=true` under the nonce the retry answered says nothing new: the
+/// same answer would be refused again.
+#[test]
+fn a_stale_answer_naming_the_same_nonce_is_not_retried() {
+    let (mut e, t0, a, retry) = retried_under_nonce_a();
+    e.handle_reply(
+        unauthorized(cseq(&retry), &digest_challenge("A", ", stale=true")),
+        t0,
+    );
+    assert!(!e.wants_cnonce());
+    assert!(matches!(reply(&mut e, a), Err(RtspError::AuthFailed)));
+    assert!(e.poll_transmit().is_none());
+}
+
+#[test]
+fn a_wrong_password_still_fails_after_one_retry() {
+    for (nonce, stale) in [("A", ""), ("B", ""), ("B", ", stale=false")] {
+        let (mut e, t0, a, retry) = retried_under_nonce_a();
+        e.handle_reply(
+            unauthorized(cseq(&retry), &digest_challenge(nonce, stale)),
+            t0,
+        );
+        assert!(!e.wants_cnonce(), "{nonce}{stale}");
+        assert!(
+            matches!(reply(&mut e, a), Err(RtspError::AuthFailed)),
+            "{nonce}{stale}"
+        );
+        assert!(e.poll_transmit().is_none(), "{nonce}{stale}");
+    }
+}

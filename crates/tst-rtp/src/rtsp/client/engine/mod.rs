@@ -13,7 +13,7 @@ use secrecy::SecretString;
 use tst_core::transport::EndReason;
 
 use crate::error::RtspError;
-use crate::rtsp::auth::{AuthSchemes, answers_with_digest, build_authorization};
+use crate::rtsp::auth::{AuthSchemes, answers_with_digest, build_authorization, digest_nonce};
 use crate::rtsp::client::{AuthState, duration_ms_saturating};
 use crate::rtsp::message::{RtspMethod, RtspRequest, RtspResponse};
 use crate::rtsp::transport_negotiation::{RtspTransportKind, parse_setup_reply};
@@ -28,7 +28,7 @@ mod inbound;
 /// and hands them in with [`ClientEngine::handle_cnonce`]. It answers
 /// [`ClientEngine::wants_cnonce`] in the pass that handled the input,
 /// before it waits for the stream again and before its next submit or
-/// timeout: a request whose second attempt waits is ended by nothing but
+/// timeout: a request whose next attempt waits is ended by nothing but
 /// its own reply deadline, the stream's end or a request that replaces it
 /// (a TEARDOWN); on a live stream, one without a deadline would wait for
 /// ever. While a request waits, a cnonce handed in goes to that request
@@ -296,6 +296,11 @@ struct CallerTxn {
     spec: RequestSpec,
     deadline: Option<Instant>,
     retried: bool,
+    /// The nonce of the Digest challenge the retry answered.
+    answered_nonce: Option<String>,
+    /// The retry was answered `401` for a stale nonce and the one further
+    /// attempt that earns was made.
+    stale_retried: bool,
     /// The `401` challenge whose Digest answer waits for a cnonce, and
     /// the nonce count taken for that answer when the `401` was read.
     /// While it is set no attempt is in flight, so no reply is this
@@ -440,14 +445,14 @@ impl ClientEngine {
     }
 
     /// Whether the caller's request was answered `401` with a Digest
-    /// challenge and its second attempt waits for a cnonce. Asked after
+    /// challenge and its next attempt waits for a cnonce. Asked after
     /// input was handled; [`Self::handle_cnonce`] ends the wait.
     pub(crate) fn wants_cnonce(&self) -> bool {
         self.caller.as_ref().is_some_and(|t| t.challenge.is_some())
     }
 
     /// A cnonce the engine asked for, or `None` when the random source
-    /// failed. A request waiting for one makes its second attempt now, and
+    /// failed. A request waiting for one makes its next attempt now, and
     /// without a cnonce fails as any Digest answer does; otherwise the
     /// cnonce is kept for the next Digest answer. The waiting request takes
     /// it whichever question asked for it (see [`Cnonce`]).
@@ -509,6 +514,8 @@ impl ClientEngine {
             spec,
             deadline: reply_deadline,
             retried: false,
+            answered_nonce: None,
+            stale_retried: false,
             challenge: None,
         });
         self.transmits.push_back(Transmit {
@@ -959,11 +966,30 @@ impl ClientEngine {
             return;
         }
         if resp.status == 401 {
-            if txn.retried {
-                self.reply(txn.id, Err(RtspError::AuthFailed));
-                return;
+            let www = resp.headers.get("www-authenticate");
+            // Every challenge is kept, the one that ends the request
+            // included: the next request starts from the newest nonce.
+            if let Some(www) = www {
+                self.auth.cache_challenge(www.clone());
             }
-            let Some(www) = resp.headers.get("www-authenticate") else {
+            if txn.retried {
+                // RFC 7616 §3.3: `stale=true` under a new nonce refuses the
+                // nonce, not the credentials. One further attempt per
+                // request: a server that calls every nonce stale ends it
+                // after three.
+                let stale = !txn.stale_retried
+                    && www
+                        .and_then(|www| digest_nonce(www))
+                        .is_some_and(|(nonce, stale)| {
+                            stale && txn.answered_nonce.as_ref().is_some_and(|a| *a != nonce)
+                        });
+                if !stale {
+                    self.reply(txn.id, Err(RtspError::AuthFailed));
+                    return;
+                }
+                txn.stale_retried = true;
+            }
+            let Some(www) = www else {
                 self.reply(
                     txn.id,
                     Err(RtspError::BadResponse {
@@ -972,9 +998,8 @@ impl ClientEngine {
                 );
                 return;
             };
-            self.auth.cache_challenge(www.clone());
             if self.cnonce.is_none() && self.cfg.credentials.is_some() && answers_with_digest(www) {
-                // The second attempt is made when the cnonce is handed in,
+                // The next attempt is made when the cnonce is handed in,
                 // under the count it would have taken here: a challenge
                 // cached meanwhile starts its own count.
                 txn.challenge = Some((www.clone(), self.next_nonce_count()));
@@ -1233,9 +1258,9 @@ impl ClientEngine {
         }
     }
 
-    /// Queue `txn`'s second attempt, answering the `401`'s challenge
-    /// `www` under the nonce count `taken` for it, or under the next one;
-    /// a second attempt that cannot be built is the request's reply.
+    /// Queue `txn`'s next attempt, answering the `401`'s challenge `www`
+    /// under the nonce count `taken` for it, or under the next one; an
+    /// attempt that cannot be built is the request's reply.
     fn retry(&mut self, mut txn: CallerTxn, www: &str, taken: Option<u32>) {
         let body = txn.spec.body_bytes();
         let authorization = match taken {
@@ -1248,6 +1273,7 @@ impl ClientEngine {
             Ok((bytes, cseq)) => {
                 txn.cseq = cseq;
                 txn.retried = true;
+                txn.answered_nonce = digest_nonce(www).map(|(nonce, _)| nonce);
                 // The caller was told "written" on the first attempt.
                 self.transmits.push_back(Transmit {
                     bytes: bytes.into(),

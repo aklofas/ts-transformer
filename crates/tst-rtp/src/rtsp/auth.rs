@@ -391,6 +391,19 @@ pub(crate) fn answers_with_digest(www_auth: &str) -> bool {
         .any(|c| matches!(c, AuthChallenge::Digest(_)))
 }
 
+/// The nonce of the Digest challenge in `www_auth` that
+/// [`build_authorization`] answers, and whether the challenge says
+/// `stale=true`: the answer it refuses was right, under a nonce the server
+/// no longer takes (RFC 7616 §3.3). `None` when no Digest is offered.
+pub(crate) fn digest_nonce(www_auth: &str) -> Option<(String, bool)> {
+    parse_challenges(www_auth)
+        .into_iter()
+        .find_map(|c| match c {
+            AuthChallenge::Digest(d) => Some((d.nonce, d.stale)),
+            AuthChallenge::Basic { .. } => None,
+        })
+}
+
 /// Build an `Authorization:` header value for `method` at `uri` from a raw
 /// `WWW-Authenticate` challenge string and credentials. Prefers Digest over
 /// Basic when both are offered; `schemes` may forbid Basic.

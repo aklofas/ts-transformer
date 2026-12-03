@@ -305,3 +305,134 @@ mod userinfo {
         never_answers(Challenge::Digest, "@");
     }
 }
+
+// --- A nonce that goes stale between the challenge and the retry ---
+
+#[cfg(feature = "rtsp-server")]
+mod stale_nonce {
+    use std::io::{Read, Write};
+    use std::net::{Shutdown, SocketAddr, TcpListener, TcpStream};
+    use std::sync::{Arc, Mutex};
+    use std::thread::JoinHandle;
+
+    use secrecy::SecretString;
+    use tst_rtp::{RtspClient, RtspServerBuilder};
+
+    use crate::fixtures::raw_rtsp::make_muxer_cfg;
+
+    /// A nonce the server never issued.
+    const FOREIGN_NONCE: &str = "f0f0f0f0f0f0f0f0f0f0f0f0f0f0f0f0";
+
+    /// Copy `from` to `to` until `from` ends, noting what passed in `seen`.
+    fn copy(mut from: TcpStream, mut to: TcpStream, seen: &Mutex<Vec<u8>>) {
+        let mut buf = [0u8; 4096];
+        loop {
+            match from.read(&mut buf) {
+                Ok(0) | Err(_) => break,
+                Ok(n) => {
+                    seen.lock().unwrap().extend_from_slice(&buf[..n]);
+                    if to.write_all(&buf[..n]).is_err() {
+                        break;
+                    }
+                }
+            }
+        }
+        let _ = to.shutdown(Shutdown::Write);
+    }
+
+    /// The server's first message, whole, with its challenge's nonce
+    /// replaced by [`FOREIGN_NONCE`].
+    fn first_message_with_a_foreign_nonce(from: &mut TcpStream) -> Vec<u8> {
+        let mut head = Vec::new();
+        let mut byte = [0u8; 1];
+        while !head.ends_with(b"\r\n\r\n") {
+            match from.read(&mut byte) {
+                Ok(1) => head.push(byte[0]),
+                _ => return head,
+            }
+        }
+        let text = String::from_utf8(head).unwrap();
+        let at = text
+            .find("nonce=\"")
+            .expect("the first reply is a Digest challenge")
+            + 7;
+        let end = at + text[at..].find('"').unwrap();
+        format!("{}{FOREIGN_NONCE}{}", &text[..at], &text[end..]).into_bytes()
+    }
+
+    /// A relay to `server` for one connection that swaps the nonce of the
+    /// server's first challenge. Returns its port, what the client and the
+    /// server wrote, and the thread to join once both ends have closed.
+    #[allow(clippy::type_complexity)]
+    fn relay_swapping_the_first_nonce(
+        server: SocketAddr,
+    ) -> (
+        u16,
+        Arc<Mutex<Vec<u8>>>,
+        Arc<Mutex<Vec<u8>>>,
+        JoinHandle<()>,
+    ) {
+        let listener = TcpListener::bind("127.0.0.1:0").unwrap();
+        let port = listener.local_addr().unwrap().port();
+        let upstream = Arc::new(Mutex::new(Vec::new()));
+        let downstream = Arc::new(Mutex::new(Vec::new()));
+        let (up, down) = (upstream.clone(), downstream.clone());
+        let relay = std::thread::spawn(move || {
+            let (client, _) = listener.accept().unwrap();
+            let server = TcpStream::connect(server).unwrap();
+            let (mut from_server, mut to_client) =
+                (server.try_clone().unwrap(), client.try_clone().unwrap());
+            let downward = std::thread::spawn(move || {
+                let first = first_message_with_a_foreign_nonce(&mut from_server);
+                down.lock().unwrap().extend_from_slice(&first);
+                if to_client.write_all(&first).is_ok() {
+                    copy(from_server, to_client, &down);
+                }
+            });
+            copy(client, server, &up);
+            let _ = downward.join();
+        });
+        (port, upstream, downstream, relay)
+    }
+
+    /// RFC 7616 section 3.3: an answer under a nonce the server does not
+    /// take is refused with `stale=true` and a new nonce, and is to be
+    /// answered again without asking for the credentials. This library's
+    /// server does so; the relay makes the client's retry answer a nonce
+    /// the server never issued.
+    #[test]
+    fn a_nonce_gone_stale_at_the_retry_is_answered_against_our_server() {
+        let mut b = RtspServerBuilder::new("rtsp://127.0.0.1:0").unwrap();
+        b.auth_digest_md5("test-realm", "admin", SecretString::new("secret".into()));
+        let server = b.build().unwrap();
+        let _mount = server.add_mount("/live", make_muxer_cfg()).unwrap();
+        server.start().unwrap();
+        let (port, upstream, downstream, relay) =
+            relay_swapping_the_first_nonce(server.local_addr().unwrap());
+
+        let url = format!("rtsp://admin:secret@127.0.0.1:{port}/live");
+        let mut client = RtspClient::connect(&url).unwrap();
+        let sdp = client
+            .describe()
+            .expect("the answer under the server's new nonce is accepted");
+        assert!(!sdp.media.is_empty());
+        // The next request starts from the nonce the server gave last.
+        client.options().unwrap();
+        drop(client);
+        server.stop().ok();
+        relay.join().unwrap();
+
+        let sent = String::from_utf8(upstream.lock().unwrap().clone()).unwrap();
+        let received = String::from_utf8_lossy(&downstream.lock().unwrap()).into_owned();
+        let describes: Vec<&str> = sent
+            .split("\r\n\r\n")
+            .filter(|m| m.starts_with("DESCRIBE "))
+            .collect();
+        assert_eq!(describes.len(), 3, "{sent}");
+        assert!(!describes[0].contains("Authorization"), "{sent}");
+        assert!(describes[1].contains(FOREIGN_NONCE), "{sent}");
+        assert!(!describes[2].contains(FOREIGN_NONCE), "{sent}");
+        assert_eq!(received.matches(" 401 ").count(), 2, "{received}");
+        assert!(received.contains("stale=true"), "{received}");
+    }
+}
