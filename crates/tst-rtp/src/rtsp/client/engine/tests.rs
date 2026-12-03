@@ -5116,3 +5116,51 @@ fn a_multicast_reply_is_taken_by_a_udp_pull_setup_only() {
     let r = exchange(&mut e, record_setup(0), "200 OK", MULTICAST);
     assert!(matches!(r, Err(RtspError::UnsupportedTransport)), "{r:?}");
 }
+
+/// RFC 7616 section 3.4.3: an `auth-int` answer hashes the request's body,
+/// which is the description for an ANNOUNCE and empty for a request
+/// without one, on the attempt that answers a `401` and on one that
+/// answers the cached challenge.
+#[test]
+fn an_auth_int_answer_covers_the_body_of_the_request_it_goes_with() {
+    const BODY: &str = "v=0\r\ns=x\r\n";
+    let www = r#"Digest realm="R", nonce="n1", qop="auth-int""#;
+    let expected = |nc: &str, method: &str, body: &str| {
+        let ha1 = md5_hex("user:R:pw");
+        let ha2 = md5_hex(&format!("{method}:{URI}:{}", md5_hex(body)));
+        md5_hex(&format!("{ha1}:n1:{nc}:{CNONCE_HEX}:auth-int:{ha2}"))
+    };
+    let t0 = Instant::now();
+    let mut e = ClientEngine::new(cfg(Some(("user", "pw"))));
+    let a = e
+        .submit(with_sdp(RtspMethod::Announce, BODY.as_bytes()), None, t0)
+        .unwrap();
+    let c = cseq(&one(&mut e));
+    e.handle_reply(unauthorized(c, www), t0);
+    e.handle_cnonce(Some(CNONCE));
+    let retry = one(&mut e);
+    let h = authz(&retry).unwrap();
+    assert_eq!(param(&h, "qop"), "auth-int");
+    assert_eq!(
+        param(&h, "response"),
+        expected("00000001", "ANNOUNCE", BODY)
+    );
+    e.handle_reply(ok(cseq(&retry)), t0);
+    assert_eq!(reply(&mut e, a).unwrap().status, 200);
+
+    e.handle_cnonce(Some(CNONCE));
+    e.submit(spec(RtspMethod::Options, URI), None, t0).unwrap();
+    let h = authz(&one(&mut e)).unwrap();
+    assert_eq!(param(&h, "response"), expected("00000002", "OPTIONS", ""));
+
+    // The cached challenge, answered by an ANNOUNCE's first attempt.
+    let mut e = challenged(Some(("user", "pw")), www);
+    e.handle_cnonce(Some(CNONCE));
+    e.submit(with_sdp(RtspMethod::Announce, BODY.as_bytes()), None, t0)
+        .unwrap();
+    let h = authz(&one(&mut e)).unwrap();
+    assert_eq!(
+        param(&h, "response"),
+        expected("00000002", "ANNOUNCE", BODY)
+    );
+}

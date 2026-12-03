@@ -1472,6 +1472,7 @@ mod tests {
             1,
             crate::rtsp::auth::AuthSchemes::Automatic,
             Some(&[7; 16]),
+            b"",
         )
         .unwrap();
         assert!(
@@ -1504,6 +1505,7 @@ mod tests {
             1,
             crate::rtsp::auth::AuthSchemes::Automatic,
             Some(&[7; 16]),
+            b"",
         )
         .unwrap();
         assert!(

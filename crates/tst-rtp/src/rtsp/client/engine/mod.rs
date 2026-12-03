@@ -80,6 +80,14 @@ pub(crate) struct RequestBody {
     pub bytes: Bytes,
 }
 
+impl RequestSpec {
+    /// The body's bytes, which a Digest `auth-int` answer hashes; empty
+    /// without a body.
+    fn body_bytes(&self) -> &[u8] {
+        self.body.as_ref().map_or(&[][..], |b| &b.bytes[..])
+    }
+}
+
 /// Interleaved routes one connection can hold.
 pub(crate) const MAX_ROUTES: usize = 4;
 
@@ -476,7 +484,8 @@ impl ClientEngine {
         if let Some(detail) = self.refusal(&spec) {
             return Err(RtspError::NotAllowed { detail });
         }
-        let authorization = match self.preemptive_authorization(spec.method, &spec.uri) {
+        let body = spec.body_bytes();
+        let authorization = match self.preemptive_authorization(spec.method, &spec.uri, body) {
             Ok(a) => a,
             // A TEARDOWN goes out unauthenticated rather than not at all.
             Err(_) if spec.method == RtspMethod::Teardown => None,
@@ -836,21 +845,22 @@ impl ClientEngine {
         self.events.push_back(Event::Reply { txn, result });
     }
 
-    /// An `Authorization` value for `method` at `uri` answering `www`,
-    /// under the next nonce count. `AuthFailed` without credentials. A
-    /// Digest answer uses up the cnonce at hand, and without one is the
-    /// random source's failure, `Io(Other)`.
+    /// An `Authorization` value for `method` at `uri` with `body`,
+    /// answering `www` under the next nonce count. `AuthFailed` without
+    /// credentials. A Digest answer uses up the cnonce at hand, and without
+    /// one is the random source's failure, `Io(Other)`.
     fn authorization(
         &mut self,
         method: RtspMethod,
         uri: &str,
+        body: &[u8],
         www: &str,
     ) -> Result<String, RtspError> {
         if self.cfg.credentials.is_none() {
             return Err(RtspError::AuthFailed);
         }
         let nc = self.next_nonce_count();
-        self.authorization_under(method, uri, www, nc)
+        self.authorization_under(method, uri, body, www, nc)
     }
 
     /// Take the next nonce count of the cached challenge.
@@ -864,6 +874,7 @@ impl ClientEngine {
         &mut self,
         method: RtspMethod,
         uri: &str,
+        body: &[u8],
         www: &str,
         nc: u32,
     ) -> Result<String, RtspError> {
@@ -882,6 +893,7 @@ impl ClientEngine {
             nc,
             self.auth.schemes,
             cnonce.as_ref(),
+            body,
         )
     }
 
@@ -902,6 +914,7 @@ impl ClientEngine {
         &mut self,
         method: RtspMethod,
         uri: &str,
+        body: &[u8],
     ) -> Result<Option<String>, RtspError> {
         if self.cfg.credentials.is_none() {
             return Ok(None);
@@ -909,7 +922,7 @@ impl ClientEngine {
         let Some(www) = self.auth.challenge.clone() else {
             return Ok(None);
         };
-        self.authorization(method, uri, &www).map(Some)
+        self.authorization(method, uri, body, &www).map(Some)
     }
 
     /// `spec` under the next CSeq, with `User-Agent`, `authorization` and
@@ -1155,7 +1168,7 @@ impl ClientEngine {
         };
         // As a caller's TEARDOWN: unauthenticated rather than not at all.
         let authorization = self
-            .preemptive_authorization(RtspMethod::Teardown, &spec.uri)
+            .preemptive_authorization(RtspMethod::Teardown, &spec.uri, &[])
             .unwrap_or(None);
         let Ok((bytes, cseq)) = self.encode_caller_request(&spec, authorization) else {
             return;
@@ -1224,9 +1237,10 @@ impl ClientEngine {
     /// `www` under the nonce count `taken` for it, or under the next one;
     /// a second attempt that cannot be built is the request's reply.
     fn retry(&mut self, mut txn: CallerTxn, www: &str, taken: Option<u32>) {
+        let body = txn.spec.body_bytes();
         let authorization = match taken {
-            Some(nc) => self.authorization_under(txn.spec.method, &txn.spec.uri, www, nc),
-            None => self.authorization(txn.spec.method, &txn.spec.uri, www),
+            Some(nc) => self.authorization_under(txn.spec.method, &txn.spec.uri, body, www, nc),
+            None => self.authorization(txn.spec.method, &txn.spec.uri, body, www),
         };
         let attempt = authorization
             .and_then(|authorization| self.encode_caller_request(&txn.spec, Some(authorization)));
@@ -1308,7 +1322,7 @@ impl ClientEngine {
             req = req.header("session", sid.as_str());
         }
         // A ping whose header cannot be built goes out without one.
-        if let Ok(Some(a)) = self.preemptive_authorization(RtspMethod::Options, &uri) {
+        if let Ok(Some(a)) = self.preemptive_authorization(RtspMethod::Options, &uri, &[]) {
             req = req.header("authorization", a);
         }
         match req.encode_checked() {

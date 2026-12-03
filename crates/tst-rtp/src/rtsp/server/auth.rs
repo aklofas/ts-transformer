@@ -1272,6 +1272,7 @@ mod tests {
             nc: 1,
             cnonce: "abcdef01",
             challenge: &challenge,
+            body: b"",
         };
         let header = build_digest_response(&ctx);
         let cfg = ServerAuthConfig {

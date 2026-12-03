@@ -25,17 +25,22 @@ pub(crate) fn hex<const N: usize>(b: [u8; N]) -> String {
 
 /// Hash `s` with the chosen algorithm and return the lowercase hex digest.
 pub(crate) fn hash(algo: Algo, s: &str) -> String {
+    hash_bytes(algo, s.as_bytes())
+}
+
+/// [`hash`] of bytes that need not be text.
+pub(crate) fn hash_bytes(algo: Algo, bytes: &[u8]) -> String {
     use md5::Md5;
     use sha2::{Digest as _, Sha256};
     match algo {
         Algo::Md5 => {
             let mut h = Md5::new();
-            h.update(s.as_bytes());
+            h.update(bytes);
             hex(h.finalize().into())
         }
         Algo::Sha256 => {
             let mut h = Sha256::new();
-            h.update(s.as_bytes());
+            h.update(bytes);
             hex(h.finalize().into())
         }
     }
@@ -69,6 +74,38 @@ pub(crate) fn response(
     qop: &str,
 ) -> String {
     let ha2 = hash(algo, &format!("{}:{}", method, uri));
+    response_from_ha2(algo, ha1, nonce, nc, cnonce, qop, &ha2)
+}
+
+/// The response token of a `qop=auth-int` answer (RFC 7616 §3.4.3): A2 is
+/// `method ":" uri ":" H(entity-body)`.
+#[allow(clippy::too_many_arguments)]
+pub(crate) fn response_auth_int(
+    algo: Algo,
+    ha1: &str,
+    method: &str,
+    uri: &str,
+    body: &[u8],
+    nonce: &str,
+    nc: &str,
+    cnonce: &str,
+) -> String {
+    let ha2 = hash(
+        algo,
+        &format!("{}:{}:{}", method, uri, hash_bytes(algo, body)),
+    );
+    response_from_ha2(algo, ha1, nonce, nc, cnonce, "auth-int", &ha2)
+}
+
+fn response_from_ha2(
+    algo: Algo,
+    ha1: &str,
+    nonce: &str,
+    nc: &str,
+    cnonce: &str,
+    qop: &str,
+    ha2: &str,
+) -> String {
     if qop.is_empty() {
         hash(algo, &format!("{}:{}:{}", ha1, nonce, ha2))
     } else {
@@ -128,12 +165,14 @@ mod tests {
         );
     }
 
-    /// RFC 2617 no-qop form: both sides must agree on H(HA1:nonce:HA2).
+    /// RFC 2617 no-qop form, H(HA1:nonce:HA2):
+    /// MD5(MD5("admin:OldCam:admin") ":abc123:" MD5("OPTIONS:rtsp://cam/h264")),
+    /// computed with Python's `hashlib`.
     #[test]
-    fn cross_check_no_qop_is_deterministic() {
+    fn no_qop_response_matches_a_fixed_vector() {
         let pw = SecretString::new("admin".into());
         let computed_ha1 = ha1(Algo::Md5, "admin", "OldCam", &pw);
-        let r1 = response(
+        let resp = response(
             Algo::Md5,
             &computed_ha1,
             "OPTIONS",
@@ -143,17 +182,6 @@ mod tests {
             "",
             "",
         );
-        let r2 = response(
-            Algo::Md5,
-            &computed_ha1,
-            "OPTIONS",
-            "rtsp://cam/h264",
-            "abc123",
-            "",
-            "",
-            "",
-        );
-        assert_eq!(r1, r2, "no-qop response must be deterministic");
-        assert!(!r1.is_empty());
+        assert_eq!(resp, "df033650bc95c2ab8d770e157d6f9783");
     }
 }

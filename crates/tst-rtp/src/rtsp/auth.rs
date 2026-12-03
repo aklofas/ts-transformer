@@ -168,15 +168,18 @@ pub fn parse_challenges(www_authenticate: &str) -> Vec<AuthChallenge> {
                     .iter()
                     .find(|(k, _)| k == "opaque")
                     .map(|(_, v)| v.clone());
+                // No clause makes the token case-insensitive; servers
+                // write it in more than one case.
                 let algorithm = match params
                     .iter()
                     .find(|(k, _)| k == "algorithm")
-                    .map(|(_, v)| v.as_str())
+                    .map(|(_, v)| v.to_ascii_lowercase())
+                    .as_deref()
                 {
-                    None | Some("MD5") | Some("md5") => DigestAlgorithm::Md5,
-                    Some("SHA-256") | Some("sha-256") => DigestAlgorithm::Sha256,
-                    Some("MD5-sess") | Some("md5-sess") => DigestAlgorithm::Md5Sess,
-                    Some("SHA-256-sess") | Some("sha-256-sess") => DigestAlgorithm::Sha256Sess,
+                    None | Some("md5") => DigestAlgorithm::Md5,
+                    Some("sha-256") => DigestAlgorithm::Sha256,
+                    Some("md5-sess") => DigestAlgorithm::Md5Sess,
+                    Some("sha-256-sess") => DigestAlgorithm::Sha256Sess,
                     Some(_other) => {
                         // Unknown algorithm — skip this challenge.
                         continue;
@@ -221,6 +224,8 @@ pub struct DigestContext<'a> {
     pub nc: u32,         // Nonce-count, starts at 1
     pub cnonce: &'a str, // Client nonce, random per request
     pub challenge: &'a DigestChallenge,
+    /// The request's body, hashed by a `qop=auth-int` answer.
+    pub body: &'a [u8],
 }
 
 /// Backslash-escape a value for placement inside a `key="value"`
@@ -241,8 +246,10 @@ fn escape_quoted_string(s: &str) -> String {
 }
 
 /// Build the `Authorization:` header value for Digest auth per
-/// RFC 7616 §3.4. Handles both `qop=auth` (with nc + cnonce) and the
-/// older RFC 2617 no-qop variant when `challenge.qop` is None.
+/// RFC 7616 §3.4. Answers `qop=auth` when the challenge offers it (with nc
+/// and cnonce), otherwise `qop=auth-int` when it offers that (the response
+/// then also covers `ctx.body`), otherwise the older RFC 2617 no-qop
+/// variant.
 pub fn build_digest_response(ctx: &DigestContext<'_>) -> String {
     use super::digest::{self, Algo};
 
@@ -252,10 +259,11 @@ pub fn build_digest_response(ctx: &DigestContext<'_>) -> String {
     };
 
     // A1 per RFC 7616 §3.4.2; sess variants further hash with nonce+cnonce.
-    let ha1_str = if matches!(
+    let sess = matches!(
         ctx.challenge.algorithm,
         DigestAlgorithm::Md5Sess | DigestAlgorithm::Sha256Sess
-    ) {
+    );
+    let ha1_str = if sess {
         let base = digest::ha1(algo, ctx.username, &ctx.challenge.realm, ctx.password);
         digest::hash(
             algo,
@@ -265,28 +273,42 @@ pub fn build_digest_response(ctx: &DigestContext<'_>) -> String {
         digest::ha1(algo, ctx.username, &ctx.challenge.realm, ctx.password)
     };
 
-    let qop_chosen = ctx
-        .challenge
-        .qop
-        .as_ref()
-        .and_then(|q| q.iter().find(|s| s.as_str() == "auth"))
-        .cloned();
+    let offered = |qop: &str| {
+        ctx.challenge
+            .qop
+            .as_ref()
+            .is_some_and(|q| q.iter().any(|s| s == qop))
+    };
+    let qop_chosen = ["auth", "auth-int"].into_iter().find(|qop| offered(qop));
 
-    let (nc_str, qop_str): (String, &str) = match qop_chosen.as_deref() {
-        Some(qop) => (format!("{:08x}", ctx.nc), qop),
-        None => (String::new(), ""),
+    let nc_str = match qop_chosen {
+        Some(_) => format!("{:08x}", ctx.nc),
+        None => String::new(),
     };
 
-    let resp = digest::response(
-        algo,
-        &ha1_str,
-        ctx.method,
-        ctx.uri,
-        &ctx.challenge.nonce,
-        &nc_str,
-        ctx.cnonce,
-        qop_str,
-    );
+    let resp = if qop_chosen == Some("auth-int") {
+        digest::response_auth_int(
+            algo,
+            &ha1_str,
+            ctx.method,
+            ctx.uri,
+            ctx.body,
+            &ctx.challenge.nonce,
+            &nc_str,
+            ctx.cnonce,
+        )
+    } else {
+        digest::response(
+            algo,
+            &ha1_str,
+            ctx.method,
+            ctx.uri,
+            &ctx.challenge.nonce,
+            &nc_str,
+            ctx.cnonce,
+            qop_chosen.unwrap_or(""),
+        )
+    };
 
     // Build the Authorization header value.
     let algorithm_str = match ctx.challenge.algorithm {
@@ -312,11 +334,15 @@ pub fn build_digest_response(ctx: &DigestContext<'_>) -> String {
         resp,
         algorithm_str,
     );
-    if let Some(qop) = &qop_chosen {
+    if let Some(qop) = qop_chosen {
         out.push_str(&format!(
             r#", qop={}, nc={:08x}, cnonce="{}""#,
             qop, ctx.nc, ctx.cnonce
         ));
+    } else if sess {
+        // The `-sess` A1 hashed the cnonce: without it in the request no
+        // server can check the answer.
+        out.push_str(&format!(r#", cnonce="{}""#, ctx.cnonce));
     }
     if let Some(opaque) = &ctx.challenge.opaque {
         out.push_str(&format!(r#", opaque="{}""#, escape_quoted_string(opaque)));
@@ -373,10 +399,13 @@ pub(crate) fn answers_with_digest(www_auth: &str) -> bool {
 /// MediaMTX hash the Digest HA2 against the request URI, so SETUP must pass
 /// its control URI (`…/trackID=0`), not the base URL.
 ///
-/// `nc` is the nonce-count for the `qop=auth` form (RFC 7616 §3.4); it is
-/// ignored by the RFC 2617 no-qop variant. Callers reusing one cached nonce
-/// across requests MUST pass a strictly increasing `nc` so a `qop=auth`
-/// server does not reject later requests as replays.
+/// `nc` is the nonce-count for the `qop=auth` and `qop=auth-int` forms
+/// (RFC 7616 §3.4); it is ignored by the RFC 2617 no-qop variant. Callers
+/// reusing one cached nonce across requests MUST pass a strictly increasing
+/// `nc` so a server does not reject later requests as replays.
+///
+/// `body` is the request's body, which a `qop=auth-int` answer hashes
+/// (empty for a request without one).
 ///
 /// `cnonce` is 16 bytes from the caller's random source, fresh for each
 /// Digest answer ([`answers_with_digest`] tells whether `www_auth` gets
@@ -398,6 +427,7 @@ pub(crate) fn build_authorization(
     nc: u32,
     schemes: AuthSchemes,
     cnonce: Option<&[u8; 16]>,
+    body: &[u8],
 ) -> Result<String, RtspError> {
     let challenges = parse_challenges(www_auth);
     // Prefer Digest over Basic when both are offered.
@@ -425,8 +455,8 @@ pub(crate) fn build_authorization(
     Ok(match challenge {
         AuthChallenge::Basic { .. } => build_basic_response(username, password),
         AuthChallenge::Digest(d) => {
-            // Used only by the qop=auth path; ignored by the RFC 2617
-            // no-qop variant gortsplib/MediaMTX send.
+            // Read by an answer with a qop and by a `-sess` one; ignored by
+            // the RFC 2617 no-qop variant gortsplib/MediaMTX send.
             let cnonce_bytes = cnonce.ok_or(RtspError::Io(std::io::ErrorKind::Other))?;
             let mut cnonce = String::with_capacity(32);
             for b in cnonce_bytes {
@@ -441,6 +471,7 @@ pub(crate) fn build_authorization(
                 nc,
                 cnonce: &cnonce,
                 challenge: d,
+                body,
             };
             build_digest_response(&ctx)
         }
@@ -470,6 +501,7 @@ mod scheme_policy_tests {
             1,
             schemes,
             cnonce,
+            b"",
         )
     }
 
@@ -500,6 +532,7 @@ mod scheme_policy_tests {
             nc: 1,
             cnonce: "00112233445566778899aabbccddeeff",
             challenge: &ctx_challenge,
+            body: b"",
         });
         assert_eq!(h, by_hand);
     }
@@ -701,6 +734,7 @@ mod digest_tests {
             nc: 1,
             cnonce: "f2/wE4q74E6zIJEtWaHKaf5wv/H5QzzpXusqGemxURZJ",
             challenge: &challenge,
+            body: b"",
         };
         let header = build_digest_response(&ctx);
         assert!(
@@ -731,6 +765,7 @@ mod digest_tests {
             nc: 1,
             cnonce: "f2/wE4q74E6zIJEtWaHKaf5wv/H5QzzpXusqGemxURZJ",
             challenge: &challenge,
+            body: b"",
         };
         let header = build_digest_response(&ctx);
         assert!(
@@ -762,6 +797,7 @@ mod digest_tests {
             nc: 1,
             cnonce: "deadbeef",
             challenge: &challenge,
+            body: b"",
         };
         let header = build_digest_response(&ctx);
         // RFC 2617 unqualified: response = H(HA1:nonce:HA2)
@@ -796,8 +832,125 @@ mod digest_tests {
             nc: 1,
             cnonce: "deadbeef",
             challenge: &challenge,
+            body: b"",
         };
         let header = build_digest_response(&ctx);
         assert!(header.contains(r#"username="a\"b""#), "got: {header}");
+    }
+
+    const CNONCE: [u8; 16] = [
+        0x00, 0x11, 0x22, 0x33, 0x44, 0x55, 0x66, 0x77, 0x88, 0x99, 0xaa, 0xbb, 0xcc, 0xdd, 0xee,
+        0xff,
+    ];
+    const CNONCE_HEX: &str = "00112233445566778899aabbccddeeff";
+    const SDP: &[u8] =
+        b"v=0\r\no=- 1 1 IN IP4 127.0.0.1\r\ns=x\r\nt=0 0\r\nm=video 0 RTP/AVP 33\r\n";
+
+    /// The answer `user` / `pw` gives `www` for `method` at `rtsp://cam/x`
+    /// with `body`, under nonce count 1 and [`CNONCE`].
+    fn answer(method: RtspMethod, www: &str, body: &[u8]) -> String {
+        build_authorization(
+            method,
+            "rtsp://cam/x",
+            www,
+            "user",
+            &SecretString::new("pw".into()),
+            1,
+            AuthSchemes::Automatic,
+            Some(&CNONCE),
+            body,
+        )
+        .unwrap()
+    }
+
+    fn has(header: &str, param: &str) -> bool {
+        header.split(", ").any(|p| p == param)
+    }
+
+    /// No clause makes the algorithm token case-insensitive, but servers
+    /// write it in more than one case; an algorithm that is not understood
+    /// still makes the challenge one to ignore (RFC 7616 section 3.3).
+    #[test]
+    fn digest_algorithm_names_match_case_insensitively() {
+        for (spelling, algorithm) in [
+            ("Md5", DigestAlgorithm::Md5),
+            ("md5", DigestAlgorithm::Md5),
+            ("MD5", DigestAlgorithm::Md5),
+            ("sha-256", DigestAlgorithm::Sha256),
+            ("SHA-256", DigestAlgorithm::Sha256),
+            ("Sha-256-Sess", DigestAlgorithm::Sha256Sess),
+            ("md5-SESS", DigestAlgorithm::Md5Sess),
+        ] {
+            let www = format!(r#"Digest realm="r", nonce="n", algorithm={spelling}"#);
+            match parse_challenges(&www).as_slice() {
+                [AuthChallenge::Digest(d)] => assert_eq!(d.algorithm, algorithm, "{spelling}"),
+                other => panic!("{spelling}: {other:?}"),
+            }
+        }
+        assert!(
+            parse_challenges(r#"Digest realm="r", nonce="n", algorithm=SHA-512-256"#).is_empty()
+        );
+    }
+
+    /// RFC 7616 section 3.4.3: with `qop=auth-int`, A2 is
+    /// `method ":" uri ":" H(entity-body)`. The expected responses were
+    /// computed with Python's `hashlib`.
+    #[test]
+    fn an_auth_int_answer_hashes_the_body() {
+        let www = r#"Digest realm="r", nonce="n", qop="auth-int""#;
+        for (body, response) in [
+            (SDP, "93f83198af559685867667cf2c98f689"),
+            (&b""[..], "5b6cb42699d8786eb5009fe4be3c3aad"),
+        ] {
+            let h = answer(RtspMethod::Announce, www, body);
+            assert!(has(&h, "qop=auth-int"), "{h}");
+            assert!(has(&h, "nc=00000001"), "{h}");
+            assert!(has(&h, &format!(r#"cnonce="{CNONCE_HEX}""#)), "{h}");
+            assert!(has(&h, &format!(r#"response="{response}""#)), "{h}");
+        }
+        let www = r#"Digest realm="r", nonce="n", qop="auth-int", algorithm=SHA-256"#;
+        let h = answer(RtspMethod::Announce, www, SDP);
+        assert!(
+            has(
+                &h,
+                r#"response="7c9fd2d6541e72bbad3418b0013c6417c91fdd1f0ed55784dc822036b8c379ee""#
+            ),
+            "{h}"
+        );
+    }
+
+    #[test]
+    fn auth_is_preferred_over_auth_int() {
+        for qop in ["auth,auth-int", "auth-int, auth"] {
+            let www = format!(r#"Digest realm="r", nonce="n", qop="{qop}""#);
+            let h = answer(RtspMethod::Announce, &www, SDP);
+            assert!(has(&h, "qop=auth"), "{qop}: {h}");
+            // H(HA1:n:00000001:cnonce:auth:H(ANNOUNCE:rtsp://cam/x)): the
+            // body is not hashed.
+            assert!(
+                has(&h, r#"response="1295117aa4f5de6ebc6496601121045c""#),
+                "{qop}: {h}"
+            );
+        }
+    }
+
+    /// RFC 7616 section 3.4.2: a `-sess` A1 hashes the cnonce "from the
+    /// request", so a server can only check the answer when the request
+    /// carries it, with or without a `qop`.
+    #[test]
+    fn sess_without_qop_sends_the_cnonce_it_hashed() {
+        let www = r#"Digest realm="r", nonce="n", algorithm=MD5-sess"#;
+        let h = answer(RtspMethod::Describe, www, b"");
+        assert!(has(&h, &format!(r#"cnonce="{CNONCE_HEX}""#)), "{h}");
+        assert!(!h.contains("qop="), "{h}");
+        assert!(!h.contains("nc="), "{h}");
+        // H(H(H(user:r:pw):n:cnonce):n:H(DESCRIBE:rtsp://cam/x)).
+        assert!(
+            has(&h, r#"response="7d8854d9a5f74ac44e11e6d4d753f640""#),
+            "{h}"
+        );
+        // Without `-sess` nothing hashes a cnonce, and none is sent.
+        let plain = answer(RtspMethod::Describe, r#"Digest realm="r", nonce="n""#, b"");
+        assert!(!plain.contains("cnonce="), "{plain}");
     }
 }
