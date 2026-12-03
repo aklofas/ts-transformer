@@ -125,6 +125,9 @@ impl RtspClient {
     /// - [`RtspError::BadResponse`] on malformed SETUP response (missing
     ///   `Transport:` or `Session:` headers).
     pub fn setup(&mut self, media: &SdpMedia) -> Result<RtspSession, RtspError> {
+        // Before anything of the new session is noted: a session the server
+        // expired is not the one this media joins.
+        self.forget_expired_session();
         let pref = self.url.transport_preference;
         let setup_uri = self
             .controls

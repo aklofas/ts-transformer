@@ -5812,3 +5812,39 @@ fn a_teardown_notice_ends_a_recording() {
     assert_eq!(transmits(&mut e).len(), 1, "the reply");
     assert!(e.submit(spec(RtspMethod::Teardown, URI), None, t0).is_ok());
 }
+
+/// A session the server expired is no session to add a media to: the first
+/// SETUP after a ping's `454` starts a new one, under whatever id its reply
+/// names, and the expired session's other media no longer hold their
+/// channels. Until that SETUP the expired session's media are still routed.
+#[test]
+fn a_setup_after_a_ping_454_starts_a_new_session() {
+    let t0 = Instant::now();
+    let mut e = two_media();
+    e.enable_keepalive(Some(Duration::from_secs(1)), t0);
+    let ping = ping_at(&mut e, ms(t0, 1000));
+    e.handle_input(
+        format!(
+            "RTSP/1.0 454 Session Not Found\r\nCSeq: {}\r\n\r\n",
+            cseq(&ping)
+        )
+        .as_bytes(),
+        ms(t0, 1010),
+    );
+    assert!(matches!(
+        events(&mut e).as_slice(),
+        [Event::SessionDead, Event::Ended(EndReason::SessionExpired)]
+    ));
+    assert_eq!(rtp_on(&mut e, 2).len(), 1, "the media stay until then");
+
+    let (a, c) = submit_setup(&mut e, pull(0), ms(t0, 1020));
+    e.handle_input(
+        format!("RTSP/1.0 200 OK\r\nCSeq: {c}\r\nSession: S2\r\nTransport: {PAIR_0_1}\r\n\r\n")
+            .as_bytes(),
+        ms(t0, 1030),
+    );
+    assert_eq!(outcome(&mut e, a).unwrap().setup, accepted(0, 0, 1));
+    assert_eq!(e.session_id.as_deref(), Some("S2"));
+    assert_eq!(rtp_on(&mut e, 0).len(), 1);
+    assert!(rtp_on(&mut e, 2).is_empty(), "the expired session's media");
+}

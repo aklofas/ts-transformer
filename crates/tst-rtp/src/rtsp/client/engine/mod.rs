@@ -1424,6 +1424,10 @@ impl ClientEngine {
                 );
                 self.keepalive = Keepalive::Off;
                 self.pings.clear();
+                // The session is gone: the next SETUP is the first of a new
+                // one, whatever id its reply names, and not a further media
+                // of this one. The routes stay until then.
+                self.session_id = None;
                 self.end_push();
                 self.events.push_back(Event::SessionDead);
                 self.events

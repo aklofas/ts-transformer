@@ -381,8 +381,11 @@ mod expired_session {
     /// session, `DEADBEEF` the first time and `FRESH` after; it answers
     /// every request that names `DEADBEEF` `454 Session Not Found`, the
     /// first of which is the session's first ping, and everything else
-    /// `200`. Each request other than a ping that it reads after its first
-    /// `454` is reported on the channel. It ends when the client closes.
+    /// `200`. A SETUP reply names the channel pair the request asked for
+    /// (`0-1` when it asked for none), and a PLAY reply's `RTP-Info` lists
+    /// every SETUP's URI in order, with `seq=1` for the first. Each request
+    /// other than a ping that it reads after its first `454` is reported on
+    /// the channel. It ends when the client closes.
     fn expiring_peer() -> (String, mpsc::Receiver<String>, JoinHandle<()>) {
         let listener = TcpListener::bind("127.0.0.1:0").unwrap();
         let port = listener.local_addr().unwrap().port();
@@ -390,7 +393,7 @@ mod expired_session {
         let peer = std::thread::spawn(move || {
             let (mut sock, _) = listener.accept().unwrap();
             let mut buf = Vec::new();
-            let mut setups = 0;
+            let mut setups: Vec<String> = Vec::new();
             let mut expired = false;
             loop {
                 let end = loop {
@@ -426,10 +429,28 @@ mod expired_session {
                             String::from_utf8_lossy(SDP_BODY)
                         ),
                         "SETUP" => {
-                            setups += 1;
-                            let session = if setups == 1 { "DEADBEEF" } else { "FRESH" };
+                            setups.push(req.split(' ').nth(1).unwrap().to_string());
+                            let session = if setups.len() == 1 {
+                                "DEADBEEF"
+                            } else {
+                                "FRESH"
+                            };
+                            let pair = req
+                                .split("interleaved=")
+                                .nth(1)
+                                .map_or("0-1", |p| p.split([';', '\r']).next().unwrap());
                             format!(
-                                "RTSP/1.0 200 OK\r\nCSeq: {cseq}\r\nSession: {session};timeout=60\r\nTransport: RTP/AVP/TCP;unicast;interleaved=0-1\r\n\r\n"
+                                "RTSP/1.0 200 OK\r\nCSeq: {cseq}\r\nSession: {session};timeout=60\r\nTransport: RTP/AVP/TCP;unicast;interleaved={pair}\r\n\r\n"
+                            )
+                        }
+                        "PLAY" => {
+                            let streams: Vec<String> = (1..)
+                                .zip(&setups)
+                                .map(|(seq, uri)| format!("url={uri};seq={seq};rtptime=0"))
+                                .collect();
+                            format!(
+                                "RTSP/1.0 200 OK\r\nCSeq: {cseq}\r\nRTP-Info: {}\r\n\r\n",
+                                streams.join(",")
                             )
                         }
                         _ => format!("RTSP/1.0 200 OK\r\nCSeq: {cseq}\r\n\r\n"),
@@ -463,8 +484,13 @@ mod expired_session {
     }
 
     fn expired() -> Expired {
+        expired_over("")
+    }
+
+    /// [`expired`] for a client whose URL ends in `query`.
+    fn expired_over(query: &str) -> Expired {
         let (url, seen, peer) = expiring_peer();
-        let mut client = RtspClientBuilder::new(&url)
+        let mut client = RtspClientBuilder::new(&format!("{url}{query}"))
             .unwrap()
             .keepalive_interval(Duration::from_millis(50))
             .connect()
@@ -579,6 +605,31 @@ mod expired_session {
                 "{request}"
             );
         }
+        x.end();
+    }
+
+    /// A session set up after the expiry is a new session in everything the
+    /// client keeps of one: its media are numbered from the first again
+    /// (over TCP-interleaved the first asks for channels `0-1`), and the
+    /// stream its PLAY reports is its own first media, not the expired
+    /// session's.
+    #[test]
+    fn a_new_session_after_an_expired_one_starts_from_its_first_media() {
+        let mut x = expired_over("?transport=tcp");
+        x.sdp.media[0].control = Some("trackID=7".to_string());
+        let _second = x.client.setup_mp2t_auto(&x.sdp).unwrap();
+        let setup = next_seen(&x.seen);
+        assert!(setup.starts_with("SETUP "), "{setup}");
+        assert!(setup.contains("trackID=7 "), "{setup}");
+        assert!(setup.contains("interleaved=0-1"), "{setup}");
+        let info = x.client.play().expect("a PLAY in the new session");
+        assert!(
+            info.url
+                .as_deref()
+                .is_some_and(|url| url.ends_with("trackID=7")),
+            "{info:?}"
+        );
+        assert_eq!(info.seq, Some(2));
         x.end();
     }
 }

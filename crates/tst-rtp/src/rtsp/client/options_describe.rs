@@ -8,7 +8,7 @@ use std::time::Instant;
 
 use crate::error::RtspError;
 use crate::rtsp::client::driver::{Command, Progress, RouteSpec};
-use crate::rtsp::client::engine::{ReplyOutcome, RequestSpec, RouteKind};
+use crate::rtsp::client::engine::{ReplyOutcome, RequestSpec};
 use crate::rtsp::client::{REQUEST_POLL_TICK, RtspClient};
 use crate::rtsp::message::{RtspMethod, RtspResponse};
 use crate::sdp::Sdp;
@@ -206,14 +206,22 @@ impl RtspClient {
     /// [`Self::request`] for a SETUP that names a route: `route` carries
     /// the route's sinks to the client's thread with the request, and the
     /// outcome says which channel pair the reply installed.
-    /// Forget the id of a session the server expired (a keepalive ping
-    /// answered `454 Session Not Found`): a request that named it again
-    /// would be answered `454` too. Once per client, at the first OPTIONS,
-    /// DESCRIBE, PLAY, PAUSE or play SETUP after the expiry; the end reason,
-    /// written once, reads `SessionExpired` for the rest of the client's
-    /// life, and a session set up after the expiry is not the one it names.
-    /// A TEARDOWN is not among them: it goes out for whatever session the
-    /// client still holds, and a publisher's close relies on that.
+    /// Forget a session the server expired (a keepalive ping answered
+    /// `454 Session Not Found`): its id, which a request that named it
+    /// again would be answered `454` for, and the SETUP URIs noted for it.
+    /// With the id gone the next SETUP starts a session: its media are
+    /// numbered from the first again and the client's thread closes the
+    /// RTCP sockets of the expired one. A multicast group the expired
+    /// session joined stays joined until a TEARDOWN or the client's end, as
+    /// its media queue stays open.
+    ///
+    /// Once per client, at the first OPTIONS, DESCRIBE, PLAY, PAUSE or
+    /// play SETUP after the expiry (a SETUP before it notes anything of
+    /// the session it sets up); the end reason, written once, reads
+    /// `SessionExpired` for the rest of the client's life, and a session
+    /// set up after the expiry is not the one it names. A TEARDOWN is not
+    /// among them: it goes out for whatever session the client still
+    /// holds, and a publisher's close relies on that.
     pub(crate) fn forget_expired_session(&mut self) {
         if !self.expiry_seen
             && !self.is_session_alive()
@@ -221,6 +229,7 @@ impl RtspClient {
         {
             self.expiry_seen = true;
             self.session_id = None;
+            self.controls.session_ended();
         }
     }
 
@@ -231,11 +240,6 @@ impl RtspClient {
         reply_deadline: Option<Instant>,
         send_deadline: Option<Instant>,
     ) -> Result<ReplyOutcome, RtspError> {
-        // Before the reply's session is stored, so that the new one is
-        // kept.
-        if spec.setup.is_some_and(|r| r.kind == RouteKind::Pull) {
-            self.forget_expired_session();
-        }
         let (progress, rx) = mpsc::channel();
         let r = self
             .driver
