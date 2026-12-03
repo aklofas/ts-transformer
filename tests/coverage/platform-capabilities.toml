@@ -272,6 +272,21 @@ default. Every other test in the file runs on every platform.
 """
 
 [[platform_skip]]
+file = "crates/tst-rtp/tests/rtsp_client/multicast_pull.rs"
+platform = "macos-arm64,windows-msvc"
+capability = "loopback_multicast_receive"
+class = "portability"
+note = """
+Three tests are `#[cfg(target_os = "linux")]`: one sends to the session's group
+from 127.0.0.2, which only Linux answers on by default; one reads the kernel's
+membership table (`/proc/net/igmp`) to show TEARDOWN leaves the group; one
+shows another group's datagrams on the same port are not taken, which holds
+where a receiver binds the group's address and clears IP_MULTICAST_ALL (Linux;
+Windows binds the wildcard). The other tests run everywhere and skip through
+the MULTICAST capability where the loopback cannot join a group.
+"""
+
+[[platform_skip]]
 file = "crates/tst-rtp/tests/rtsp_server/interleaved_frame_boundary.rs"
 platform = "windows-msvc"
 capability = "tcp_fin_after_sd_send"

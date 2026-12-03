@@ -7483,6 +7483,8 @@ pub tst_core::transport::EndReason::KeepaliveFailed::msg: alloc::string::String
 pub tst_core::transport::EndReason::ProtocolError
 pub tst_core::transport::EndReason::ProtocolError::msg: alloc::string::String
 pub tst_core::transport::EndReason::ReconnectExhausted
+pub tst_core::transport::EndReason::Redirected
+pub tst_core::transport::EndReason::Redirected::location: core::option::Option<alloc::string::String>
 pub tst_core::transport::EndReason::SessionExpired
 pub tst_core::transport::EndReason::TransportFailed
 pub tst_core::transport::EndReason::TransportFailed::msg: alloc::string::String

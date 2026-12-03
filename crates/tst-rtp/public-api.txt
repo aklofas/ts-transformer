@@ -477,6 +477,7 @@ pub tst_rtp::rtcp::stats::RtcpStats::last_sr_ts: core::option::Option<std::time:
 pub tst_rtp::rtcp::stats::RtcpStats::rr_packets_received: u64
 pub tst_rtp::rtcp::stats::RtcpStats::rr_parse_errors: u64
 pub tst_rtp::rtcp::stats::RtcpStats::rtt_us: u32
+pub tst_rtp::rtcp::stats::RtcpStats::source_rejected: u64
 pub tst_rtp::rtcp::stats::RtcpStats::sr_packets_received: u64
 pub tst_rtp::rtcp::stats::RtcpStats::sr_parse_errors: u64
 impl core::clone::Clone for tst_rtp::rtcp::stats::RtcpStats
@@ -2740,6 +2741,7 @@ pub tst_rtp::RtcpStats::last_sr_ts: core::option::Option<std::time::SystemTime>
 pub tst_rtp::RtcpStats::rr_packets_received: u64
 pub tst_rtp::RtcpStats::rr_parse_errors: u64
 pub tst_rtp::RtcpStats::rtt_us: u32
+pub tst_rtp::RtcpStats::source_rejected: u64
 pub tst_rtp::RtcpStats::sr_packets_received: u64
 pub tst_rtp::RtcpStats::sr_parse_errors: u64
 impl core::clone::Clone for tst_rtp::rtcp::stats::RtcpStats
