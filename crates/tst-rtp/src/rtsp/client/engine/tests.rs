@@ -5863,3 +5863,101 @@ fn a_setup_after_a_ping_454_starts_a_new_session() {
     assert_eq!(rtp_on(&mut e, 0).len(), 1);
     assert!(rtp_on(&mut e, 2).is_empty(), "the expired session's media");
 }
+
+// --- A GET_PARAMETER ping answered 454 ---
+
+/// A server that lists GET_PARAMETER and answers it `454` while it would
+/// answer the OPTIONS ping an earlier release sent: the session is not
+/// expired on the `454` alone. One OPTIONS ping that names the session
+/// goes out at once, and its answer decides: here the session lives, and
+/// its pings are OPTIONS from then on.
+#[test]
+fn a_get_parameter_ping_answered_454_is_tried_once_as_options() {
+    let (mut e, t0) = pinging_session(PUBLIC_WITH_GET_PARAMETER);
+    let ping = ping_at(&mut e, ms(t0, 1000));
+    assert!(request_line(&ping).starts_with("GET_PARAMETER "));
+    e.handle_reply(
+        resp(
+            format!(
+                "RTSP/1.0 454 Session Not Found\r\nCSeq: {}\r\n\r\n",
+                cseq(&ping)
+            )
+            .as_bytes(),
+        ),
+        ms(t0, 1010),
+    );
+    assert!(events(&mut e).is_empty(), "not expired yet");
+    assert_eq!(e.poll_timeout(), Some(ms(t0, 1010)));
+    let probe = ping_at(&mut e, ms(t0, 1010));
+    assert_eq!(
+        request_line(&probe),
+        "OPTIONS rtsp://cam.example/live RTSP/1.0"
+    );
+    assert_eq!(sent(&probe).headers["session"], "abc");
+    e.handle_reply(
+        ok_with_public(cseq(&probe), PUBLIC_WITH_GET_PARAMETER),
+        ms(t0, 1020),
+    );
+    assert!(events(&mut e).is_empty());
+    let ping = ping_at(&mut e, ms(t0, 2010));
+    assert!(request_line(&ping).starts_with("OPTIONS "));
+    // An OPTIONS ping answered `454` later is the expiry, as ever.
+    e.handle_reply(
+        resp(
+            format!(
+                "RTSP/1.0 454 Session Not Found\r\nCSeq: {}\r\n\r\n",
+                cseq(&ping)
+            )
+            .as_bytes(),
+        ),
+        ms(t0, 2020),
+    );
+    assert!(matches!(
+        events(&mut e).as_slice(),
+        [Event::SessionDead, Event::Ended(EndReason::SessionExpired)]
+    ));
+}
+
+/// A session the server did expire is called expired after exactly one
+/// more request.
+#[test]
+fn a_session_both_ping_methods_find_gone_expires_after_one_more_request() {
+    let (mut e, t0) = pinging_session(PUBLIC_WITH_GET_PARAMETER);
+    let ping = ping_at(&mut e, ms(t0, 1000));
+    let gone =
+        |c: u32| resp(format!("RTSP/1.0 454 Session Not Found\r\nCSeq: {c}\r\n\r\n").as_bytes());
+    e.handle_reply(gone(cseq(&ping)), ms(t0, 1010));
+    assert!(events(&mut e).is_empty());
+    let probe = ping_at(&mut e, ms(t0, 1010));
+    assert!(request_line(&probe).starts_with("OPTIONS "));
+    e.handle_reply(gone(cseq(&probe)), ms(t0, 1020));
+    assert!(matches!(
+        events(&mut e).as_slice(),
+        [Event::SessionDead, Event::Ended(EndReason::SessionExpired)]
+    ));
+    e.handle_timeout(ms(t0, 9000), false);
+    assert!(e.poll_transmit().is_none(), "one more request, no further");
+}
+
+/// An OPTIONS ping answered `454` expires the session at once, as in every
+/// release: only GET_PARAMETER gets the second try.
+#[test]
+fn an_options_ping_answered_454_expires_the_session_at_once() {
+    let (mut e, t0) = pinging_session("OPTIONS, DESCRIBE");
+    let ping = ping_at(&mut e, ms(t0, 1000));
+    assert!(request_line(&ping).starts_with("OPTIONS "));
+    e.handle_reply(
+        resp(
+            format!(
+                "RTSP/1.0 454 Session Not Found\r\nCSeq: {}\r\n\r\n",
+                cseq(&ping)
+            )
+            .as_bytes(),
+        ),
+        ms(t0, 1010),
+    );
+    assert!(matches!(
+        events(&mut e).as_slice(),
+        [Event::SessionDead, Event::Ended(EndReason::SessionExpired)]
+    ));
+}

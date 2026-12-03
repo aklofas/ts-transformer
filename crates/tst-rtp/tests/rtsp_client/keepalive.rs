@@ -409,12 +409,16 @@ mod expired_session {
                 let req = String::from_utf8_lossy(&buf[..end]).into_owned();
                 buf.drain(..end);
                 let method = method_of(&req);
-                if expired && method != "GET_PARAMETER" {
+                let names_the_dead_session =
+                    req.to_ascii_lowercase().contains("\r\nsession: deadbeef");
+                // A ping: a GET_PARAMETER, or the OPTIONS naming the session
+                // that the client sends before it calls a session expired.
+                let ping =
+                    method == "GET_PARAMETER" || (method == "OPTIONS" && names_the_dead_session);
+                if expired && !ping {
                     let _ = seen_tx.send(req.clone());
                 }
                 let cseq = cseq_of(&req);
-                let names_the_dead_session =
-                    req.to_ascii_lowercase().contains("\r\nsession: deadbeef");
                 let reply = if names_the_dead_session {
                     expired = true;
                     format!("RTSP/1.0 454 Session Not Found\r\nCSeq: {cseq}\r\n\r\n")

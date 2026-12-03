@@ -350,6 +350,11 @@ pub(crate) struct ClientEngine {
     replies_unwritten: usize,
     /// The server ended the session with a teardown notice or a redirect.
     ended_by_server: bool,
+    /// The GET_PARAMETER pings among `pings`.
+    get_parameter_pings: VecDeque<u32>,
+    /// A GET_PARAMETER ping was answered `454` and the OPTIONS ping that
+    /// decides what it meant is not answered yet.
+    options_ping_decides: bool,
     /// The kind every request gets once the stream has ended.
     closed: Option<io::ErrorKind>,
     transmits: VecDeque<Transmit>,
@@ -439,6 +444,8 @@ impl ClientEngine {
             ping_uri: None,
             replies_unwritten: 0,
             ended_by_server: false,
+            get_parameter_pings: VecDeque::new(),
+            options_ping_decides: false,
             closed: None,
             transmits: VecDeque::new(),
             events: VecDeque::new(),
@@ -626,8 +633,12 @@ impl ClientEngine {
         };
         if let Some(i) = self.pings.iter().position(|&c| c == cseq) {
             self.pings.remove(i);
+            let get_parameter = match self.get_parameter_pings.iter().position(|&c| c == cseq) {
+                Some(i) => self.get_parameter_pings.remove(i).is_some(),
+                None => false,
+            };
             self.counters.keepalive_responses += 1;
-            self.handle_ping_reply(&resp, now);
+            self.handle_ping_reply(&resp, get_parameter, now);
             return;
         }
         if let Some(i) = self.refused_teardowns.iter().position(|&c| c == cseq) {
@@ -905,6 +916,7 @@ impl ClientEngine {
         self.end_push();
         self.keepalive = Keepalive::Off;
         self.pings.clear();
+        self.get_parameter_pings.clear();
         self.transmits.clear();
         self.inbuf = Vec::new();
         self.front = None;
@@ -930,6 +942,7 @@ impl ClientEngine {
         self.session_id = None;
         self.keepalive = Keepalive::Off;
         self.pings.clear();
+        self.get_parameter_pings.clear();
         self.end_push();
         self.events.push_back(Event::SessionDead);
         self.events.push_back(Event::Ended(reason));
@@ -1396,21 +1409,39 @@ impl ClientEngine {
         }
     }
 
-    fn handle_ping_reply(&mut self, resp: &RtspResponse, now: Instant) {
+    /// The pings go out as OPTIONS from here on, the first of them now: a
+    /// refused ping may not have counted against the server's timeout.
+    fn return_to_options_pings(&mut self, status: u16, now: Instant) {
+        tracing::debug!(
+            target: "tst_rtp::client::keepalive",
+            status,
+            "keepalive ping refused; pinging with OPTIONS from here on"
+        );
+        self.ping_refused = true;
+        if let Keepalive::On { next_due, .. } = &mut self.keepalive {
+            *next_due = Some(now);
+        }
+    }
+
+    /// `get_parameter`: the ping answered was a GET_PARAMETER.
+    fn handle_ping_reply(&mut self, resp: &RtspResponse, get_parameter: bool, now: Instant) {
+        // An OPTIONS ping that the server did not answer `454`: the session
+        // lives, so the `454` to GET_PARAMETER was that method's refusal.
+        if !get_parameter && resp.status != 454 {
+            self.options_ping_decides = false;
+        }
         match resp.status {
             // A server that lists GET_PARAMETER and then refuses it must
-            // not expire the session for it. The refused ping may not have
-            // counted against the server's timeout: the OPTIONS ping that
-            // replaces it is due now.
-            405 | 501 if !self.ping_refused => {
-                tracing::debug!(
-                    target: "tst_rtp::client::keepalive",
-                    status = resp.status,
-                    "keepalive ping refused; pinging with OPTIONS from here on"
-                );
-                self.ping_refused = true;
-                if let Keepalive::On { next_due, .. } = &mut self.keepalive {
-                    *next_due = Some(now);
+            // not expire the session for it.
+            405 | 501 if !self.ping_refused => self.return_to_options_pings(resp.status, now),
+            // Nor one that answers a GET_PARAMETER ping `454` and would
+            // have answered the OPTIONS ping an earlier release sent: the
+            // OPTIONS ping due now decides. Its `454` is the expiry, and
+            // then GET_PARAMETER was not refused.
+            454 if get_parameter => {
+                if !self.ping_refused {
+                    self.return_to_options_pings(resp.status, now);
+                    self.options_ping_decides = true;
                 }
             }
             401 => {
@@ -1427,8 +1458,12 @@ impl ClientEngine {
                     target: "tst_rtp::client::keepalive",
                     "keepalive ping got 454 Session Not Found; marking session dead"
                 );
+                if std::mem::take(&mut self.options_ping_decides) {
+                    self.ping_refused = false;
+                }
                 self.keepalive = Keepalive::Off;
                 self.pings.clear();
+                self.get_parameter_pings.clear();
                 // The session is gone: the next SETUP is the first of a new
                 // one, whatever id its reply names, and not a further media
                 // of this one. The routes stay until then.
@@ -1473,10 +1508,15 @@ impl ClientEngine {
         match req.encode_checked() {
             Ok(bytes) => {
                 self.cseq = cseq;
-                if self.pings.len() == MAX_PINGS_AWAITING_REPLY {
-                    self.pings.pop_front();
+                if self.pings.len() == MAX_PINGS_AWAITING_REPLY
+                    && let Some(forgotten) = self.pings.pop_front()
+                {
+                    self.get_parameter_pings.retain(|c| *c != forgotten);
                 }
                 self.pings.push_back(cseq);
+                if method == RtspMethod::GetParameter {
+                    self.get_parameter_pings.push_back(cseq);
+                }
                 if let Keepalive::On {
                     interval,
                     anchor,

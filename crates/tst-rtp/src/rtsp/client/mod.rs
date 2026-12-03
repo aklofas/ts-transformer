@@ -73,9 +73,12 @@ const CLOSE_TEARDOWN_BOUND: Duration = Duration::from_millis(500);
 /// the way to a client without them. A ping is `GET_PARAMETER` once a
 /// session exists and the server's `Public` lists it, `OPTIONS` otherwise
 /// (and for good once the server refuses a ping with `405` or `501`); after
-/// an accepted PLAY it goes to that PLAY's URI. They go out one at a time:
-/// while a ping is still waiting for the connection to take its bytes, the
-/// next one is not queued behind it.
+/// an accepted PLAY it goes to that PLAY's URI. A `GET_PARAMETER` ping
+/// answered `454` does not expire the session by itself: one `OPTIONS`
+/// ping that names the session follows at once, and its answer decides
+/// (`454` again: expired; anything else: the pings are `OPTIONS` from then
+/// on). They go out one at a time: while a ping is still waiting for the
+/// connection to take its bytes, the next one is not queued behind it.
 ///
 /// Requests the server sends on the control connection are answered by
 /// the client's thread and never reach a caller: `200 OK` to `OPTIONS` and
