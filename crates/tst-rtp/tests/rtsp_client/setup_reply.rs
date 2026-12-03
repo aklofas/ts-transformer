@@ -124,7 +124,8 @@ fn a_savp_reply_is_refused_and_its_session_torn_down() {
 /// A multicast delivery is played from the group its reply names (RFC
 /// 2326 §12.39): one that names no group the client can join (no
 /// multicast `destination=` of the control connection's family, or no
-/// `port=`) is refused, and the session the reply made torn down.
+/// `port=` that parses) is refused, and the session the reply made torn
+/// down.
 #[test]
 fn a_multicast_reply_naming_no_usable_group_is_refused() {
     for transport in [
@@ -134,6 +135,7 @@ fn a_multicast_reply_naming_no_usable_group_is_refused() {
         "RTP/AVP;multicast;port=5004-5005;ttl=4",
         "RTP/AVP;multicast;destination=239.255.0.9;ttl=4",
         "RTP/AVP;multicast;destination=239.255.0.9;port=0-1",
+        "RTP/AVP;multicast;destination=239.255.0.9;port=x",
     ] {
         let (port, rx) = scripted_peer("MC1", format!("Transport: {transport}\r\n"), |_, _| {});
         let (_client, r) = set_up(&format!("rtsp://127.0.0.1:{port}/live?transport=udp"));
@@ -149,6 +151,21 @@ fn a_multicast_reply_naming_no_usable_group_is_refused() {
             "{transport}"
         );
     }
+}
+
+/// `port=` is a multicast delivery's (RFC 2326 §12.39): a unicast reply
+/// with a stray one that does not parse is set up on its own ports, as
+/// before the client read `port=` at all.
+#[test]
+fn a_unicast_reply_with_a_malformed_port_is_set_up() {
+    let (port, _rx) = scripted_peer(
+        "U2",
+        "Transport: RTP/AVP;unicast;client_port=5004-5005;server_port=6970-6971;port=x\r\n".into(),
+        |_, _| {},
+    );
+    let (_client, r) = set_up(&format!("rtsp://127.0.0.1:{port}/live?transport=udp"));
+    let session = r.map_err(|e| format!("{e:?}")).unwrap();
+    assert_eq!(session.transport_kind(), RtspTransportKind::Udp);
 }
 
 /// A multicast delivery answering a request for TCP-interleaved cannot
