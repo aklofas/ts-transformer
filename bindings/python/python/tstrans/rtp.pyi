@@ -299,9 +299,9 @@ class RtspClientConfig:
     `media_source` chooses the senders a session over UDP takes its media
     from: `"setup-reply"` (the default) takes the RTSP server's own address
     and the address the SETUP reply names in `source=` (a host name there
-    is resolved once, at SETUP; one that does not resolve fails the open
-    with `RtspError(PROTOCOL)`, one still resolving at the request deadline
-    with `RtspError(TIMEOUT)`); `"any"` takes every sender's, for a server
+    is resolved once, at SETUP; one that gives no address by the request
+    deadline is ignored with a warning and the server's own address is
+    taken); `"any"` takes every sender's, for a server
     whose media comes from neither; an IP address (text or an `ipaddress`
     object) takes only that one, and one no datagram can come from (an
     unspecified, multicast or broadcast address) raises `ValueError`. A sender's address

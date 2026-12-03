@@ -198,11 +198,10 @@ impl TstRtspMediaSource {
 ///   sender (an unspecified, multicast or broadcast address, or one of the
 ///   other address family than the control connection) is ignored. A host
 ///   name there is resolved once, at SETUP:
-///   one that does not resolve to an address of the control connection's
-///   family fails `tst_rtsp_client_builder_connect` with
-///   `TST_E_RTSP_PROTOCOL`, one still resolving at the request's deadline
-///   with `TST_E_RTSP_TIMEOUT`; `TST_RTSP_MEDIA_SOURCE_ANY` or `_IP` takes the
-///   media without it.
+///   one that gives no address of the control connection's family by the
+///   request's deadline is ignored with a warning and the server's own
+///   address is taken; `TST_RTSP_MEDIA_SOURCE_ANY` or `_IP` takes the
+///   media from other addresses.
 /// - `TST_RTSP_MEDIA_SOURCE_IP`: only `ip`, a NUL-terminated IPv4 or IPv6
 ///   address literal (`"192.0.2.7"`, `"2001:db8::7"`), whatever the reply
 ///   says; one no datagram can come from (an unspecified, multicast or

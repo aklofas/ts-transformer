@@ -674,12 +674,17 @@ the cookbook recipe, with what mediamtx and ffmpeg do with a push, is
   `RtspPush::send_ts` and call `RtspPush::close()`, which returns `Ok(())`
   only when the queued media was written and the server accepted the
   TEARDOWN.
-- **Keepalive comes from the builder.** A client made by
-  `RtspClientBuilder::connect` sends OPTIONS pings at half the advertised
-  session timeout unless `keepalive_interval` sets another cadence; one made
-  by `RtspClient::connect` sends none. mediamtx 1.21.4 ends a recording
-  publisher after 10 s without a byte while it advertises 55 s, so a push
-  that can go quiet sets `keepalive_interval` below 10 s.
+- **Keepalive.** A client sends a ping at half the advertised session
+  timeout unless `keepalive_interval` sets another cadence, from
+  `RtspClientBuilder::connect` and from `RtspClient::connect` alike;
+  `no_auto_keepalive(true)` turns it off. A ping is a `GET_PARAMETER`
+  without a body, sent to the URI of the last accepted PLAY, once the
+  server's `Public` header lists that method; otherwise, and after a server
+  refuses a ping with `405` or `501`, it is an `OPTIONS` to the request URL.
+  A push's first ping is an `OPTIONS`, because a push sends none of its own.
+  mediamtx 1.21.4 ends a recording publisher after 10 s without a byte while
+  it advertises 55 s, so a push that can go quiet sets `keepalive_interval`
+  below 10 s.
 - **After `pause()` the data calls still send.** Some servers end the
   session for a packet sent while paused (mediamtx 1.21.4 does).
 - **Pass an unwrapped PTS.** `send_video` and `send_klv` take the PTS as

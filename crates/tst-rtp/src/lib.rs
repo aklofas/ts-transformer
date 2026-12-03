@@ -20,12 +20,14 @@
 //! RTSP/2.0 (RFC 7826)
 //! requests are handled on the RFC 7826-compatible subset shared with RTSP/1.0;
 //! the server does not implement RTSP/2.0-only features (e.g. pipelining,
-//! REDIRECT, per-request timeouts). RTCP RR/SR ingest is wired on the
-//! TCP-interleaved (RFC 7826 §14) client path: peer RR populates
+//! REDIRECT, per-request timeouts). RTCP is received by an RTSP client on
+//! its TCP-interleaved (RFC 7826 §14) sessions and on its UDP sessions, and
+//! by the server's publish ingest; peer RR populates
 //! `socket_stats().packets_lost_send` from the cumulative-lost field;
 //! `socket_stats().rtt_us` stays 0. An [`RtspPush`] sends RTCP sender
-//! reports for each of its tracks; no other transport sends RTCP, and RTCP
-//! on the UDP transports is not received.
+//! reports for each of its tracks, and an RTSP client's UDP session sends
+//! receiver reports; no other transport sends RTCP, and a plain `rtp://`
+//! receiver reads none.
 //!
 //! This crate provides the RTP-specific concrete types. The
 //! [`Transport`](tst_core::transport::Transport) /

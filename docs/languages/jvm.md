@@ -2643,9 +2643,10 @@ try (RtspSession session = RtspClient.connect(cfg);
   back. What the pin drops is counted in the
   receiver's `rtpStats().sourceRejected()`; pinned, a session's receivers
   take nothing before the client's first PLAY (counted in
-  `ssrcRejected()`). A `source=` host name the
-  client cannot resolve fails the connect with `RtspException(PROTOCOL)`,
-  and the message names `any`, one address or TCP as the way out.
+  `ssrcRejected()`). A `source=` host name that
+  gives the client no address of the control connection's family by the
+  request's deadline is ignored with one warning in the log, and the
+  server's own address is the one taken.
   `udpPortRange(lo, hi)` binds the session's media ports in that range (an
   even RTP port and the next one), read back by `udpPortRangeLow()` and
   `udpPortRangeHigh()` (`OptionalInt`, empty by default: the operating
@@ -2723,11 +2724,13 @@ try (RtspSession session = RtspClient.connect(cfg);
   call throws, `rx.endReason()` (on `Receiver`, `DemuxReceiver`, and
   `H264Receiver` alike) answers with an `org.tstrans.shells.EndReason` member —
   `CLEAN_TEARDOWN`, `SESSION_EXPIRED`, `KEEPALIVE_FAILED`,
-  `TRANSPORT_FAILED`, `PROTOCOL_ERROR`, or `CANCELLED` in an `Optional` —
+  `TRANSPORT_FAILED`, `PROTOCOL_ERROR`, `REDIRECTED` (the server sent a
+  `REDIRECT`; the client does not follow it), or `CANCELLED` in an `Optional` —
   empty if the session hasn't ended yet (or ended through a path that records no
   reason, e.g. a plain `rtp://` receiver with no owning `RtspClient`).
   `rx.endDetail()` carries the free-text message for the three failure
-  variants (empty for the others). Both stay readable after `close()` — the receiver snapshots
+  variants and, for `REDIRECTED`, the location the server named, without a
+  user name, password or query values (empty for the others). Both stay readable after `close()` — the receiver snapshots
   them at close time, before the underlying native handle is freed.
   Neither ever waits behind a receive parked on another thread; on
   `H264Receiver` they answer empty while a `recvAu()` is in flight. Set
@@ -3859,7 +3862,7 @@ Gotchas:
 - **`endDetail()` reads the Rust enum field directly, not a
   last-error channel.** The C ABI's `TstStreamEndReason` accessors read
   a recorded `KeepaliveFailed` / `TransportFailed` / `ProtocolError`
-  message through the shared thread-local last-error channel
+  message, or a `Redirected` location, through the shared thread-local last-error channel
   (`tst_get_last_error_str`), resetting it on every call. This binding
   has no such channel — `endDetail()` reads the `msg` field straight
   off the Rust `EndReason` value (same approach as Python). A

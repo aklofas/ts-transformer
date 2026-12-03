@@ -577,13 +577,17 @@ keepalive ping that could not be encoded,
 its control connection. The reasons tell apart a handful of cases that
 otherwise all look like the same disconnect from the caller's side: the
 server closing the control connection (for `rtsps://`, with a
-`close_notify`) or accepting the client's TEARDOWN (`CleanTeardown`), a
+`close_notify`), announcing its own teardown (an `ANNOUNCE` with
+`Notice: 5402`) or accepting the client's TEARDOWN (`CleanTeardown`), a
 keepalive `454 Session Not Found` (`SessionExpired`), a keepalive ping
 that failed to encode, or a control connection that took no more bytes
 for 5 s while a keepalive ping's bytes were the oldest queued
 (`KeepaliveFailed`), a TCP read or write error, or the same 5 s stall
 with a request's bytes oldest (`TransportFailed`), a peer that broke the
-message framing (`ProtocolError`), or a cancel (`Cancelled`: the
+message framing (`ProtocolError`), a `REDIRECT` request from the server
+(`Redirected`: the location is in the reason, without a user name or
+password; the client does not follow it, so connect a new client to it), or a
+cancel (`Cancelled`: the
 receiver's own `close()` or cancel handle, a dropped client, a TEARDOWN
 sent by a client whose cancel had fired, or `close()` after a TEARDOWN
 the server refused or did not answer).
@@ -634,6 +638,7 @@ match transport.end_reason() {
     Some(EndReason::KeepaliveFailed { msg }) => eprintln!("keepalive died: {msg}"),
     Some(EndReason::TransportFailed { msg }) => eprintln!("wire broke: {msg}"),
     Some(EndReason::ProtocolError { msg }) => eprintln!("peer misbehaved: {msg}"),
+    Some(EndReason::Redirected { location }) => eprintln!("moved to {location:?}"),
     Some(EndReason::Cancelled) => { /* we asked for this */ }
     // `EndReason` is `#[non_exhaustive]` and shared by every receive
     // surface, so a match outside the crate needs a wildcard arm.
@@ -681,8 +686,8 @@ changes it, unless the session had already ended for its own reason.
 **Python** mirrors this: `tstrans.rtp.RecvTransport`, `tstrans.rtp.H264Receiver`
 and the `tstrans.shells` `Receiver` / `DemuxReceiver` each expose
 `end_reason()` (a `tstrans.shells.EndReason` member, or `None`) and `end_detail()` (the free-text message for
-`KEEPALIVE_FAILED` / `TRANSPORT_FAILED` / `PROTOCOL_ERROR`, `None`
-otherwise) — both stay readable after `close()`:
+`KEEPALIVE_FAILED` / `TRANSPORT_FAILED` / `PROTOCOL_ERROR`, and the location
+for `REDIRECTED`; `None` otherwise) — both stay readable after `close()`:
 
 ```python
 from tstrans.rtp import RtspClient, RtspClientConfig
@@ -709,7 +714,8 @@ Set `TSTRANS_LOG=tst_rtp=debug` (`EnvFilter` syntax, same as
 `DemuxReceiver`, and `H264Receiver` each expose `endReason()` (an
 `Optional<org.tstrans.shells.EndReason>`, empty while the stream is live) and
 `endDetail()` (an `Optional<String>`: the free-text message for
-`KEEPALIVE_FAILED` / `TRANSPORT_FAILED` / `PROTOCOL_ERROR`, empty otherwise) —
+`KEEPALIVE_FAILED` / `TRANSPORT_FAILED` / `PROTOCOL_ERROR`, and the location
+for `REDIRECTED`; empty otherwise) —
 both stay readable after `close()`:
 
 ```java
@@ -769,21 +775,35 @@ dropped and counted; the address is compared, never the port.
 TCP-interleaved (`?transport=tcp`). UDP does not prove who sent a datagram:
 the pin keeps other hosts' media out, it does not stop a spoofed sender.
 
-**SETUP fails: "SETUP reply source= host did not resolve to an address of the control connection's family"**
+**A UDP session drops its server's media although the SETUP reply names where it comes from**
 
-**Symptom:** the SETUP of a UDP session fails with `RtspError::BadResponse`
-carrying that text (kind `PROTOCOL` in Python and the JVM,
-`TST_E_RTSP_PROTOCOL` in C), or with `RtspError::Timeout` (`TIMEOUT`,
-`TST_E_RTSP_TIMEOUT`) when the name was still resolving at the request's
-deadline or 5 s after the reply.
+**Symptom:** the log shows "SETUP reply source= host gave no address;
+taking media from the server's address alone" (target
+`tst_rtp::rtsp::client`), and `RtpStats::source_rejected` grows.
 
 **Diagnosis:** the server's SETUP reply names its media host by name
 (`source=media.example`), and this host cannot resolve that name to an
-address of the control connection's family. The client tears down the
-session the reply made.
+address of the control connection's family, or not by the request's
+deadline (or 5 s after the reply). The client ignores the name and takes
+media from the server's own address alone; media that comes from the
+named host is dropped and counted.
 
 **Fix:** as above: a media source of one address or of any sender takes the
 media without resolving the name, and so does TCP-interleaved.
+
+**The client dials the user name of an `rtsp://` URL**
+
+**Symptom:** the connect fails to resolve or to reach a host that is the
+URL's user name, or a port made of the first digits of its password, and
+the log shows "an rtsp URL's path holds '@': if it belongs to a password,
+write the password's '/' as %2F".
+
+**Diagnosis:** the password holds a raw `/`. `rtsp://user:123/ss@cam/live`
+is a legal URL (RFC 3986) whose host is `user`, whose port is 123 and
+whose path is `/ss@cam/live`; the client dials what the URL says.
+
+**Fix:** write the password's `/` as `%2F`:
+`rtsp://user:123%2Fss@cam/live`.
 
 **UDP media does not pass a firewall that is open for ports 5004 to 5019**
 

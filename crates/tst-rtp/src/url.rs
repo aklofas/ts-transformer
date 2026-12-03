@@ -600,7 +600,7 @@ pub struct RtspUrl {
     pub rtsp_version: RtspVersion,
     /// TCP-level `SO_KEEPALIVE` idle time for the control socket
     /// (`?tcp_keepalive=N` seconds), or `None` (default) to leave the OS
-    /// keepalive off. Distinct from the RTSP-level OPTIONS keepalive
+    /// keepalive off. Distinct from the RTSP-level keepalive ping
     /// cadence (`RtspClientBuilder::keepalive_interval`): this knob makes
     /// the kernel probe an idle connection so a peer that vanished
     /// without FIN/RST eventually errors the socket.

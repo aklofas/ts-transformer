@@ -1382,9 +1382,9 @@ with RtspClient.connect(cfg) as session:
   What the pin drops is counted in the receiver's
   `rtp_stats().source_rejected`; pinned, a session's receivers take nothing
   before the client's first PLAY (counted in `ssrc_rejected`). A `source=`
-  host name the client cannot
-  resolve fails the connect with `RtspError(PROTOCOL)`, and the error text
-  names `"any"`, one address or TCP as the way out. `udp_port_range=(lo,
+  host name that gives the client no address of the control connection's
+  family by the request's deadline is ignored with one warning in the log,
+  and the server's own address is the one taken. `udp_port_range=(lo,
   hi)` binds the session's media ports in that range (an even RTP port and
   the next one); `None`, the default, lets the operating system pick. A bad
   value raises `ValueError`, another type `TypeError`, at construction. A
@@ -1478,11 +1478,14 @@ with RtspClient.connect(cfg) as session:
   raises, `rx.end_reason()` (on `DemuxReceiver`, `Receiver`, and
   `H264Receiver` alike) answers with a `tstrans.shells.EndReason` member —
   `CLEAN_TEARDOWN`, `SESSION_EXPIRED`, `KEEPALIVE_FAILED`,
-  `TRANSPORT_FAILED`, `PROTOCOL_ERROR`, or `CANCELLED` — or `None` if
+  `TRANSPORT_FAILED`, `PROTOCOL_ERROR`, `REDIRECTED` (the server sent a
+  `REDIRECT`; the client does not follow it), or `CANCELLED` — or `None` if
   the session hasn't ended yet (or ended through a path that records
   no reason, e.g. a plain `rtp://` receiver with no owning
   `RtspClient`). `rx.end_detail()` carries the free-text message for
-  the three failure variants. Both stay readable after `close()`. Set
+  the three failure variants and, for `REDIRECTED`, the location the
+  server named, without a user name, password or query values. Both stay
+  readable after `close()`. Set
   `TSTRANS_LOG=tst_rtp=debug` before `import tstrans` to also see the
   RTSP client's `tracing` events (targets `tst_rtp::client::*`) on
   stderr. Full recipe + the Rust-side rationale: [Why did my RTSP stream end?](/docs/troubleshooting.md#why-did-my-rtsp-stream-end).
@@ -1840,9 +1843,11 @@ Rules the types do not enforce:
   first, so it can drop packets queued a moment before, and the outcome
   reads `CANCELLED`. Sending through the session's `send_ts` and calling
   `teardown()` raises the same cases instead.
-- **Keepalive.** `keepalive=True` (the default) sends OPTIONS pings at
-  half the session timeout the server advertises, or every
-  `keepalive_interval_ms` when the config sets it. mediamtx 1.21.4 ends a
+- **Keepalive.** `keepalive=True` (the default) sends a ping at half the
+  session timeout the server advertises, or every `keepalive_interval_ms`
+  when the config sets it: a `GET_PARAMETER` once the server's `Public`
+  header lists it, an `OPTIONS` before that and after a server refuses a
+  ping with `405` or `501`. mediamtx 1.21.4 ends a
   recording publisher after 10 s without a byte while it advertises 55 s:
   keep media flowing, or set an interval under 10 s.
 - **After `pause()` the data calls still send**, and some servers end the
@@ -2910,7 +2915,7 @@ output directly when absolute byte offsets matter.
 - **`end_detail()` reads the Rust enum field directly, not a
   last-error channel.** The C ABI's `TstStreamEndReason` accessors read
   a recorded `KeepaliveFailed` / `TransportFailed` / `ProtocolError`
-  message through the shared thread-local last-error channel
+  message, or a `Redirected` location, through the shared thread-local last-error channel
   (`tst_get_last_error_str`), resetting it on every call. Python has no
   such channel — `end_detail()` reads the `msg` field straight off the
   Rust `EndReason` value. A recorded end reason is data, not a

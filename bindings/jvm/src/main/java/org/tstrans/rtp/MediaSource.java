@@ -34,10 +34,10 @@ public final class MediaSource {
      * private address); an IPv6 address may be in brackets, and a {@code :port} after the address
      * is not read. A {@code source=} that names no sender (an unspecified, multicast or broadcast
      * address, or one of the other address family than the control connection) is ignored. A host name is
-     * resolved once, at SETUP: one that does not resolve to an address of the control
-     * connection's family fails the connect with {@code RtspException(PROTOCOL)}, and one still
-     * resolving at the request's deadline with {@code RtspException(TIMEOUT)}; {@link #any()} or
-     * {@link #ip(InetAddress)} takes the media without it. The default.
+     * resolved once, at SETUP: one that gives no address of the control connection's
+     * family by the request's deadline is ignored with a warning and the server's own address is
+     * taken; {@link #any()} or {@link #ip(InetAddress)} takes the media from other addresses. The
+     * default.
      *
      * @return the setting
      */

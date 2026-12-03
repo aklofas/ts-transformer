@@ -1333,31 +1333,36 @@ mean **Deferred**. An entry whose feature has shipped must never read
 
 ## RTCP statistics reporting (RFC 3550 §6.4 Sender/Receiver Reports)
 
-- **Status:** Not implemented. The one path that sends RTCP is the RTSP
-  push client: a sender report (with an SDES) per track; nothing sends a
-  receiver report. Where RTCP is received today: a peer's packets on the interleaved RTSP client, and a
-  publisher's sender reports on `RtspServer`'s ingest, over interleaved
-  TCP or over UDP on the companion port the server binds at SETUP. A bare
-  `rtp://` receiver binds no companion port, and the RTSP client's UDP
-  session and the server's UDP play session bind one but never read it.
-  Receive-side statistics are not computed: RFC 3550 §A.1 sequence and
-  cycle tracking, §A.8 interarrival jitter, loss accounting, sender packet
-  and octet counts, and the LSR/DLSR round-trip time. On the interleaved
-  RTSP client a peer's RTCP is counted in `RtpRecvTransport::rtcp_stats()`,
-  every member of a compound packet;
-  `socket_stats().packets_lost_send` takes its value only from a report
-  block about the client's own SSRC (in a receiver or a sender report), and
+- **Status:** Partly implemented. An RTSP client's session over UDP reads
+  the server's RTCP on the session's RTCP port and sends receiver reports:
+  a compound packet (a report block and an SDES CNAME) to the server's
+  address at the RTCP port the SETUP reply's `server_port` names, first
+  about 2.5 s after the SETUP once the receiver has handed out two packets
+  in sequence, then about every 5 s (each randomised by half). A report
+  block carries RFC 3550 §A.1 sequence and cycle tracking, the §A.3 loss
+  figures, the §A.8 interarrival jitter at 90 kHz and the timing of the
+  source's last sender report, for the source whose packets the session's
+  receiver hands out. The server's reports are counted in
+  `RtpRecvTransport::rtcp_stats()`, and a datagram from another address
+  than the session's media source is counted in
+  `RtcpStats::source_rejected`. The RTSP push client sends a sender report
+  (with an SDES) per track. The interleaved RTSP client counts a peer's
+  RTCP, every member of a compound packet; `socket_stats().packets_lost_send`
+  takes its value only from a report block about the client's own SSRC, and
   the receive-only client sends no RTP, so no peer reports on it and the
-  counter stays 0;
-  a publisher's sender reports place KLV on the video timeline of a
-  publish mount. `rtt_us` reports 0 everywhere.
-- **Why deferred:** The statistics are a new subsystem on the receive side
-  (sequence/cycle tracking, jitter and loss accounting) plus SR/RR emission
-  and UDP-side reception to close the LSR/DLSR loop. Scope when added: M–L,
-  including the three bindings.
+  counter stays 0. A publisher's sender reports place KLV on the video
+  timeline of a publish mount. Not built: receiver reports from a
+  TCP-interleaved session, a multicast session's RTCP (it reads and sends
+  none), RTCP on a bare `rtp://` receiver (it binds no companion port),
+  the server reading a reader's receiver reports, RTCP BYE, the timer
+  reconsideration of RFC 3550 §6.3, and a round-trip time (`rtt_us` reports
+  0 everywhere: the side that sent the sender report computes it).
+- **Why deferred:** Each remaining piece needs a consumer: a server that
+  acts on receiver reports, or a deployment where reports over
+  TCP-interleaved matter.
 - **Trigger to revisit:** A consumer acting on SR/RR values (bitrate
   adaptation, QoS monitoring), or a peer that ends sessions without receiver
-  reports.
+  reports over TCP.
 
 ## `RtspSession.stats()` / `RtspStats` binding accessor (Python / JVM)
 
@@ -1370,13 +1375,14 @@ mean **Deferred**. An entry whose feature has shipped must never read
   docs on both bindings are explicit that it is reserved, not partially
   wired. The `*_packets_sent` counters were removed in 0.9.0 with the RTCP
   report emitter.
-- **Why deferred:** Wiring real values here needs the underlying RTCP
-  receive-side subsystem described in the entry above (RR report-block
-  tracking, jitter/loss accounting, UDP-side RTCP reception) — this
-  accessor is a thin projection of that subsystem, not a separate gap.
-- **Trigger to revisit:** Ride the RTCP statistics reporting entry above;
-  once `tst_rtp` has a real per-session stats source, project it through
-  both bindings' `stats()` accessors.
+- **Why deferred:** The receive-side statistics now exist in Rust (the
+  reception figures a UDP session's receiver reports are built from, and
+  `RtpRecvTransport::rtcp_stats()`), but no binding projects them through
+  `stats()`; wiring it is binding work, with the C parity work or a later
+  package.
+- **Trigger to revisit:** A binding consumer who wants the RTCP figures:
+  project the receiver's statistics through both bindings' `stats()`
+  accessors.
 
 ## ST 0605 Nano Precision Time Stamp Pack
 

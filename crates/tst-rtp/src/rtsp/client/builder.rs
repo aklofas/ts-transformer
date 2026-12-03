@@ -60,11 +60,11 @@ pub enum RtspMediaSource {
     /// address family than the control connection) is ignored, and the
     /// server's own address is the one taken. A host name is resolved
     /// once, at SETUP, and its first address in the control connection's
-    /// family is taken; a name that does not resolve to one fails the SETUP
-    /// with [`RtspError::BadResponse`], and one that is still resolving at
-    /// the request's deadline (or 5 s after the reply) with
-    /// [`RtspError::Timeout`], each tearing down the session the reply
-    /// made. The default.
+    /// family is taken; a name that gives none by the request's deadline
+    /// (or 5 s after the reply) is ignored with one `warn` log line, and
+    /// the server's own address is the one taken. A cancel fired while the
+    /// name resolves still ends the SETUP with [`RtspError::LocalCancel`].
+    /// The default.
     #[default]
     SetupReply,
     /// Only this address, whatever the SETUP reply says.
@@ -185,7 +185,7 @@ impl RtspClientBuilder {
     /// Probe cadence and count after the idle time are the OS defaults.
     ///
     /// Distinct from [`Self::keepalive_interval`], which paces the
-    /// RTSP-level OPTIONS pinger. Equivalent to the `?tcp_keepalive=N`
+    /// RTSP-level keepalive pinger. Equivalent to the `?tcp_keepalive=N`
     /// URL query key (seconds). Default: disabled (OS default).
     pub fn tcp_keepalive(mut self, idle: Duration) -> Self {
         self.url.tcp_keepalive = Some(idle);
@@ -359,8 +359,9 @@ impl RtspClientBuilder {
 
     /// Connect, returning the live client.
     ///
-    /// Unless [`Self::no_auto_keepalive`] was set, the OPTIONS keepalive
-    /// pings are started here, on the client's thread, with the
+    /// Unless [`Self::no_auto_keepalive`] was set, the keepalive
+    /// pings (`GET_PARAMETER` where the server lists it, else `OPTIONS`)
+    /// are started here, on the client's thread, with the
     /// [`Self::keepalive_interval`] override when one was supplied
     /// (otherwise the cadence derives from the session timeout — the
     /// 60 s default now, retuned when SETUP learns the
