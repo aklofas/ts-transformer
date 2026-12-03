@@ -80,10 +80,11 @@ const CLOSE_TEARDOWN_BOUND: Duration = Duration::from_millis(500);
 /// Requests the server sends on the control connection are answered by
 /// the client's thread and never reach a caller: `200 OK` to `OPTIONS` and
 /// `GET_PARAMETER`, `501 Not Implemented` to every other method. At most
-/// 16 replies wait unwritten; a request that arrives beyond them is not
-/// answered. Two requests end the session at once, whether or not their
-/// reply is written. The server's teardown notice, an RTSP/1.0 `ANNOUNCE`
-/// whose `Notice` header carries the code 5402 (this library's server
+/// 16 replies wait for the connection to take them, whatever else waits
+/// behind them; a request that arrives beyond them is not answered. Two
+/// requests end the session at once, whether or not their reply is
+/// written. The server's teardown notice, an RTSP/1.0 `ANNOUNCE` whose
+/// `Notice` header carries the code 5402 (this library's server
 /// sends it when it stops or a mount is removed), ends it with the reason
 /// `CleanTeardown`. A `REDIRECT` ends it with
 /// [`EndReason::Redirected`], which carries the request's `Location`

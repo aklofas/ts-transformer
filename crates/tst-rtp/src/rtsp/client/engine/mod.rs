@@ -158,6 +158,9 @@ pub(crate) struct Transmit {
     pub txn: Option<TxnId>,
     /// The bytes are a keepalive ping.
     pub is_ping: bool,
+    /// The bytes are the reply to a server's request: the engine is told
+    /// when the stream has taken them ([`ClientEngine::handle_reply_written`]).
+    pub is_reply: bool,
 }
 
 // By hand: the bytes can carry an `Authorization` header, and a Basic one
@@ -168,6 +171,7 @@ impl std::fmt::Debug for Transmit {
             .field("len", &self.bytes.len())
             .field("txn", &self.txn)
             .field("is_ping", &self.is_ping)
+            .field("is_reply", &self.is_reply)
             .finish()
     }
 }
@@ -261,10 +265,11 @@ const MAX_PINGS_AWAITING_REPLY: usize = 32;
 /// TEARDOWNs of refused sessions whose reply is remembered, to be dropped.
 const MAX_REFUSED_TEARDOWNS: usize = 4;
 
-/// Replies to a server's requests that may be unwritten at a time. A
-/// request that arrives with this many waiting is not answered, so a server
-/// that floods requests and takes no replies holds this many of them in
-/// memory, not one per request.
+/// Replies to a server's requests that may be unwritten at a time: queued
+/// here or on the stream, and not yet taken by the connection. A request
+/// that arrives with this many waiting is not answered, so a server that
+/// floods requests and takes no replies holds this many of them in memory,
+/// not one per request.
 const MAX_SERVER_REPLIES_UNWRITTEN: usize = 16;
 
 const WRITE_STALLED_MSG: &str = "control TCP write made no progress for the write timeout";
@@ -341,8 +346,7 @@ pub(crate) struct ClientEngine {
     /// The URI of the last PLAY the server accepted, which the pings go
     /// to: the session's aggregate URI.
     ping_uri: Option<String>,
-    /// Replies to server requests queued since the stream last held no
-    /// unwritten byte: no fewer than are unwritten.
+    /// Replies to server requests the stream has not wholly taken yet.
     replies_unwritten: usize,
     /// The server ended the session with a teardown notice or a redirect.
     ended_by_server: bool,
@@ -547,6 +551,7 @@ impl ClientEngine {
             bytes: bytes.into(),
             txn: Some(id),
             is_ping: false,
+            is_reply: false,
         });
         Ok(id)
     }
@@ -724,12 +729,10 @@ impl ClientEngine {
         self.closed.is_some()
     }
 
-    /// The stream holds `unsent` bytes the last write left unwritten.
-    /// Called after each write, with every transmit polled before it.
-    pub(crate) fn handle_unsent(&mut self, unsent: u64) {
-        if unsent == 0 {
-            self.replies_unwritten = 0;
-        }
+    /// The stream has taken the last byte of one reply to a server's
+    /// request (a transmit marked `is_reply`), whatever waits behind it.
+    pub(crate) fn handle_reply_written(&mut self) {
+        self.replies_unwritten = self.replies_unwritten.saturating_sub(1);
     }
 
     /// The server has ended the session with a teardown notice or a
@@ -1287,6 +1290,7 @@ impl ClientEngine {
             bytes: bytes.into(),
             txn: None,
             is_ping: false,
+            is_reply: false,
         });
     }
 
@@ -1360,6 +1364,7 @@ impl ClientEngine {
                     bytes: bytes.into(),
                     txn: None,
                     is_ping: false,
+                    is_reply: false,
                 });
                 self.caller = Some(txn);
             }
@@ -1486,6 +1491,7 @@ impl ClientEngine {
                     bytes: bytes.into(),
                     txn: None,
                     is_ping: true,
+                    is_reply: false,
                 });
             }
             Err(e) => {

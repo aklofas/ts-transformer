@@ -5771,11 +5771,13 @@ fn server_requests_beyond_the_reply_bound_are_not_answered() {
             t0,
         );
     }
-    // The stream still holds some of them unwritten: nothing changes.
-    e.handle_unsent(37);
+    // Handing the replies to the stream writes none of them.
+    let queued = transmits(&mut e);
+    assert_eq!(queued.len(), 16);
+    assert!(queued.iter().all(|t| t.is_reply));
     e.handle_input(b"OPTIONS * RTSP/1.0\r\nCSeq: 1000\r\n\r\n", t0);
     e.handle_input(&teardown_notice("abc"), t0);
-    assert_eq!(transmits(&mut e).len(), 16);
+    assert!(e.poll_transmit().is_none());
     assert_eq!(e.counters().unmatched_replies, 986);
     assert!(
         matches!(
@@ -5784,11 +5786,24 @@ fn server_requests_beyond_the_reply_bound_are_not_answered() {
         ),
         "the notice ends the session though it is not answered"
     );
-    // Once the stream has written everything, requests are answered again.
-    e.handle_unsent(0);
+    // Each reply the stream has taken makes room for one more, whatever
+    // else the stream still holds.
+    for _ in 0..3 {
+        e.handle_reply_written();
+    }
+    let mut requests = Vec::new();
+    for i in 0..5 {
+        requests.extend_from_slice(
+            format!("OPTIONS * RTSP/1.0\r\nCSeq: {}\r\n\r\n", 2000 + i).as_bytes(),
+        );
+    }
     assert_eq!(
-        answers(&mut e, b"OPTIONS * RTSP/1.0\r\nCSeq: 1001\r\n\r\n"),
-        ["RTSP/1.0 200 OK\r\nCSeq: 1001\r\n\r\n"]
+        answers(&mut e, &requests),
+        [
+            "RTSP/1.0 200 OK\r\nCSeq: 2000\r\n\r\n",
+            "RTSP/1.0 200 OK\r\nCSeq: 2001\r\n\r\n",
+            "RTSP/1.0 200 OK\r\nCSeq: 2002\r\n\r\n",
+        ]
     );
 }
 

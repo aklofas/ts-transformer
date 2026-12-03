@@ -186,6 +186,7 @@ impl ClientEngine {
             bytes: request.reply(),
             txn: None,
             is_ping: false,
+            is_reply: true,
         });
     }
 

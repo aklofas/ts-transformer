@@ -1982,3 +1982,41 @@ fn a_report_to_a_closed_port_does_not_stop_the_rtcp_reads() {
         (1, 0, 0, 0)
     );
 }
+
+/// More server requests in one read than replies may wait unwritten: the
+/// first sixteen are answered and the rest are not; once those replies
+/// are on the wire the next request is answered again, and every one
+/// after it that comes when its predecessor's reply was read.
+#[test]
+fn server_requests_beyond_the_bound_go_unanswered_and_the_next_are_answered() {
+    let listener = TcpListener::bind("127.0.0.1:0").unwrap();
+    let tcp = TcpStream::connect(listener.local_addr().unwrap()).unwrap();
+    let (mut peer, _) = listener.accept().unwrap();
+    peer.set_read_timeout(Some(scaled(Duration::from_secs(5))))
+        .unwrap();
+    let mut burst = Vec::new();
+    for i in 0..40 {
+        burst.extend_from_slice(format!("OPTIONS * RTSP/1.0\r\nCSeq: {i}\r\n\r\n").as_bytes());
+    }
+    peer.write_all(&burst).unwrap();
+    // All of it is at the client before its thread reads any: one read,
+    // forty requests, no reply written in between.
+    let mut waiting = vec![0u8; burst.len() + 1];
+    wait_until("the whole burst at the client", || {
+        tcp.peek(&mut waiting).unwrap() == burst.len()
+    });
+    let h = drive(Stream::from_plain(tcp).unwrap());
+    let mut rest = Vec::new();
+    let reply = |i: usize| format!("RTSP/1.0 200 OK\r\nCSeq: {i}\r\n\r\n").into_bytes();
+    for i in 0..16 {
+        assert_eq!(read_head(&mut peer, &mut rest), reply(i), "request {i}");
+    }
+    // A seventeenth reply would come ahead of this one's.
+    for i in 1000..1040 {
+        peer.write_all(format!("OPTIONS * RTSP/1.0\r\nCSeq: {i}\r\n\r\n").as_bytes())
+            .unwrap();
+        assert_eq!(read_head(&mut peer, &mut rest), reply(i), "request {i}");
+    }
+    assert_eq!(h.end_reason.get(), None);
+    h.stop_and_join();
+}

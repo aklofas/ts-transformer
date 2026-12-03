@@ -534,6 +534,8 @@ struct Segment {
     end: u64,
     txn: Option<TxnId>,
     is_ping: bool,
+    /// A reply to a server's request: the engine counts the unwritten ones.
+    is_reply: bool,
 }
 
 enum Flow {
@@ -812,6 +814,7 @@ impl Driver {
                 end: self.queued,
                 txn: t.txn,
                 is_ping: t.is_ping,
+                is_reply: t.is_reply,
             });
         }
         // Media goes behind the engine's own bytes, one whole frame at a
@@ -837,6 +840,7 @@ impl Driver {
                     end: self.queued,
                     txn: None,
                     is_ping: false,
+                    is_reply: false,
                 });
             }
         }
@@ -847,7 +851,6 @@ impl Driver {
         let unsent = self.queued - written;
         // After the flush, so a drain cannot end while bytes are unwritten.
         self.media.publish_unsent(unsent);
-        self.engine.handle_unsent(unsent);
         // The kernel took enough to make room and will not report it again.
         self.media_more = at_watermark && unsent < MEDIA_WATERMARK;
         while self.segments.front().is_some_and(|s| s.end <= written) {
@@ -856,6 +859,9 @@ impl Driver {
             };
             if segment.is_ping {
                 self.pings_unwritten = self.pings_unwritten.saturating_sub(1);
+            }
+            if segment.is_reply {
+                self.engine.handle_reply_written();
             }
             if let Some(txn) = segment.txn {
                 self.mark_written(txn);

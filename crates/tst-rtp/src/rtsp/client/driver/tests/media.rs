@@ -1123,3 +1123,69 @@ mod tls {
         peer.join().unwrap();
     }
 }
+
+/// A publisher whose link is at capacity always has media waiting on the
+/// stream. The server's requests are still answered, each of them: a reply
+/// counts against the bound of unwritten replies only until the stream
+/// has taken it, whatever waits behind it.
+///
+/// The peer reads 4 KiB every 20 ms, so the stream never runs empty while
+/// frames are queued, and sends a request every 100 ms: far more of them
+/// than the bound, and never more than a few unanswered at a time (a reply
+/// waits behind the media already on the stream, a third of a second of
+/// the peer's reading).
+#[cfg(target_os = "linux")]
+#[test]
+fn a_publisher_with_a_standing_backlog_answers_every_server_request() {
+    use std::sync::atomic::AtomicUsize;
+
+    const REQUESTS: usize = 30;
+    const LEN: usize = 100;
+    let (client, mut peer) = small_buffer_pair();
+    let h = drive(Stream::from_plain(client).unwrap());
+    let _unhang = unhang(&h.cancel);
+    let mut rest = Vec::new();
+    recording(&h, &mut peer, &mut rest);
+    let answered = Arc::new(AtomicUsize::new(0));
+    let seen = answered.clone();
+    let reader = std::thread::spawn(move || {
+        let mut units = Units::paced(rest, 4096, Duration::from_millis(20));
+        let mut asked = 0usize;
+        let mut last_asked = Instant::now();
+        let mut replies = Vec::new();
+        while let Some(unit) = units.next(&mut peer) {
+            if let Unit::Request(head) = unit {
+                replies.push(String::from_utf8(head).unwrap());
+                seen.store(replies.len(), Ordering::Release);
+            }
+            if asked < REQUESTS && last_asked.elapsed() >= Duration::from_millis(100) {
+                last_asked = Instant::now();
+                peer.write_all(
+                    format!("SET_PARAMETER * RTSP/1.0\r\nCSeq: {asked}\r\n\r\n").as_bytes(),
+                )
+                .unwrap();
+                asked += 1;
+            }
+        }
+        replies
+    });
+    let deadline = Instant::now() + scaled(Duration::from_secs(8));
+    let mut seq = 0;
+    while answered.load(Ordering::Acquire) < REQUESTS && Instant::now() < deadline {
+        send(&h, media_frame(seq, LEN)).unwrap();
+        seq += 1;
+    }
+    let got = answered.load(Ordering::Acquire);
+    // The stream held media the whole time: the queue filled, so frames
+    // were waiting behind every reply.
+    assert_eq!(h.media.high_water(), MEDIA_QUEUE_BOUND);
+    h.stop_and_join();
+    let replies = reader.join().unwrap();
+    assert_eq!(got, REQUESTS, "{got} of {REQUESTS} requests answered");
+    for (i, reply) in replies.iter().take(REQUESTS).enumerate() {
+        assert_eq!(
+            reply,
+            &format!("RTSP/1.0 501 Not Implemented\r\nCSeq: {i}\r\n\r\n")
+        );
+    }
+}
