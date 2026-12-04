@@ -291,7 +291,6 @@ impl RtspClient {
                 };
                 let _ = self.driver.send(Command::UdpRtcp(UdpRtcpSpec {
                     media,
-                    new_session: held.is_none(),
                     socket: rtcp,
                     rtcp: RtcpSink {
                         stats: rtcp_stats.clone(),

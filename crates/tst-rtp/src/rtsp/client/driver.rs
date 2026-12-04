@@ -97,9 +97,6 @@ pub(crate) struct RouteSpec {
 pub(crate) struct UdpRtcpSpec {
     /// The media's number in its session (the n-th SETUP URI is media n).
     pub media: usize,
-    /// The media is the first of a session: the sockets of an earlier
-    /// session's medias are closed first.
-    pub new_session: bool,
     pub socket: std::net::UdpSocket,
     pub rtcp: RtcpSink,
     pub pin: Option<SourcePins>,
@@ -1020,12 +1017,16 @@ impl Driver {
     /// A SETUP's reply has started a session. When the life at hand is
     /// that of a session that was (it ended, or a session started on it
     /// before), the new session gets one of its own, and what the thread
-    /// still holds of the old session goes: its receivers' queues close
-    /// and its RTCP sockets close. An old session without a reason (its
-    /// TEARDOWN was refused or never answered) is one the client gave up:
-    /// it gets the cancel before its queues close, so its receivers read
-    /// the cancel and not a broken queue. The client reads the new life
-    /// when it reads the reply.
+    /// still holds of the old session goes: its receivers' queues close.
+    /// An old session without a reason (its TEARDOWN was refused or never
+    /// answered) is one the client gave up: it gets the cancel before its
+    /// queues close, so its receivers read the cancel and not a broken
+    /// queue. The client reads the new life when it reads the reply.
+    ///
+    /// The old session's RTCP sockets are closed by now. A session starts
+    /// only on an engine that holds none, and each way the engine comes to
+    /// hold none releases them: a TEARDOWN's submission, an expiry, and
+    /// the server's end of the session.
     fn begin_session(&mut self) {
         if self.session_begun || self.shared.life.has_ended() {
             self.shared.life.record(EndReason::Cancelled);
@@ -1034,7 +1035,6 @@ impl Driver {
             for sinks in self.routes.iter_mut().flatten() {
                 sinks.media = None;
             }
-            self.release_udp_rtcp(|_| true);
         }
         self.session_begun = true;
     }
@@ -1057,11 +1057,8 @@ impl Driver {
     }
 
     /// Watch `spec`'s socket for its media, in place of the one that media
-    /// had; the first media of a session closes every earlier one's.
+    /// had.
     fn install_udp_rtcp(&mut self, spec: UdpRtcpSpec) {
-        if spec.new_session {
-            self.release_udp_rtcp(|_| true);
-        }
         self.release_udp_rtcp(|media| media == spec.media);
         if let Err(e) = spec.socket.set_nonblocking(true) {
             tracing::warn!(target: "tst_rtp::client::driver", error = %e, "the session's RTCP socket cannot be read");

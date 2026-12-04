@@ -788,10 +788,11 @@ fn a_multicast_session_reads_no_rtcp_and_sends_none() {
     assert_eq!(transport.rtcp_stats().sr_packets_received, 0);
 }
 
-/// A client that set up a new session closes the RTCP sockets of the one
-/// before, all its medias': after a TEARDOWN the server refused (the client
-/// forgets the session all the same), the first SETUP of a new session
-/// releases the old second media's RTCP port.
+/// A client that set up a new session holds no RTCP socket of the one
+/// before, of any of its medias: a TEARDOWN closes them, also one the
+/// server refused (the client forgets the session all the same), so after
+/// the first SETUP of a new session the old second media's RTCP port is
+/// free.
 #[test]
 fn a_new_session_closes_the_rtcp_sockets_of_the_one_before() {
     let sdp = mp2t_medias(2);
