@@ -109,6 +109,33 @@ fn header_field(line: &str) -> Option<(&str, &str)> {
     Some((name.trim(), value.trim()))
 }
 
+/// The headers of a header block, names in lower case: `lines` are
+/// [`header_lines`]' lines behind the start line. The error is the detail
+/// both parsers refuse the message with: a line that is no header, or a
+/// header [`insert_header_strict`] takes only once.
+fn read_headers<'a>(
+    lines: impl Iterator<Item = Cow<'a, str>>,
+) -> Result<HashMap<String, String>, &'static str> {
+    let mut headers = HashMap::new();
+    for line in lines {
+        if line.is_empty() {
+            continue;
+        }
+        let (name, value) = header_field(&line).ok_or("malformed header line")?;
+        insert_header_strict(&mut headers, name.to_ascii_lowercase(), value.to_string())?;
+    }
+    Ok(headers)
+}
+
+/// The headers of a message, as [`RtspRequest::parse`] and
+/// [`RtspResponse::parse`] read them (names in lower case); `None` for a
+/// header block they refuse. `header_text` is the message up to its
+/// `CRLFCRLF`, start line included. For a reader that classifies a message
+/// neither parser takes, so that it acts on no header block they refuse.
+pub(crate) fn headers_as_parsed(header_text: &str) -> Option<HashMap<String, String>> {
+    read_headers(header_lines(header_text).skip(1)).ok()
+}
+
 /// Scan raw RTSP header text (everything before the terminating CRLFCRLF) for
 /// the `Content-Length` value, applying the same strict rules as
 /// [`parse_content_length`] plus duplicate-header rejection.
@@ -662,17 +689,7 @@ impl RtspResponse {
             }
         };
 
-        let mut headers: HashMap<String, String> = HashMap::new();
-        for line in lines {
-            if line.is_empty() {
-                continue;
-            }
-            let (k, v) = header_field(&line).ok_or(RtspError::BadResponse {
-                detail: "malformed header line",
-            })?;
-            insert_header_strict(&mut headers, k.to_ascii_lowercase(), v.to_string())
-                .map_err(|detail| RtspError::BadResponse { detail })?;
-        }
+        let headers = read_headers(lines).map_err(|detail| RtspError::BadResponse { detail })?;
 
         let content_length =
             parse_content_length(headers.get("content-length").map(String::as_str))
@@ -824,17 +841,7 @@ impl RtspRequest {
         };
 
         // 3. Parse headers.
-        let mut headers: HashMap<String, String> = HashMap::new();
-        for line in lines {
-            if line.is_empty() {
-                continue;
-            }
-            let (name, value) = header_field(&line).ok_or(RtspError::BadResponse {
-                detail: "malformed header line",
-            })?;
-            insert_header_strict(&mut headers, name.to_ascii_lowercase(), value.to_string())
-                .map_err(|detail| RtspError::BadResponse { detail })?;
-        }
+        let headers = read_headers(lines).map_err(|detail| RtspError::BadResponse { detail })?;
 
         // 4. Read body per Content-Length, if any.
         //

@@ -1,7 +1,7 @@
 //! A request the server sends on the control connection: as much of it as
 //! the client reads, and the reply it gets.
 
-use crate::rtsp::message::first_clean_cseq;
+use crate::rtsp::message::{first_clean_cseq, headers_as_parsed};
 
 /// The longest `CSeq` that is echoed: the digits of a 64-bit count. A
 /// longer one is answered without `CSeq`, so a reply stays a few dozen
@@ -40,7 +40,9 @@ impl ServerRequest {
     /// Read `msg`, one complete RTSP message, as a server's request: its
     /// first line is `METHOD SP URI SP RTSP/1.0` (or `RTSP/2.0`), the
     /// method uppercase letters and underscores. `None` for anything else,
-    /// a reply included.
+    /// a reply included, and for a header block the crate's parsers refuse
+    /// (a line that is no header, a second `CSeq` or `Session`): such a
+    /// message is not acted on.
     pub(super) fn parse(msg: &[u8]) -> Option<Self> {
         let header_end = msg
             .windows(4)
@@ -59,19 +61,24 @@ impl ServerRequest {
         if !is_token || uri.is_empty() || parts.next().is_some() {
             return None;
         }
+        let headers = headers_as_parsed(head)?;
+        // The code of the `Notice` header: its first word.
+        let notice = || headers.get("notice")?.split_whitespace().next();
         let asked = match method {
             "OPTIONS" | "GET_PARAMETER" => Asked::Liveness,
-            "ANNOUNCE" if notice_code(head).as_deref() == Some("5402") => Asked::Teardown,
+            "ANNOUNCE" if notice() == Some("5402") => Asked::Teardown,
             "REDIRECT" => Asked::Redirect {
-                location: header_value(head, "location")
+                location: headers
+                    .get("location")
                     .filter(|l| !l.is_empty() && !l.contains(char::is_control))
-                    .map(|l| without_userinfo(&l)),
+                    .map(|l| without_userinfo(l)),
             },
             _ => Asked::Other,
         };
         Some(Self {
             asked,
-            session: header_value(head, "session")
+            session: headers
+                .get("session")
                 .map(|s| s.split(';').next().unwrap_or_default().trim().to_string()),
             version,
             cseq: first_clean_cseq(head).filter(|c| c.len() <= MAX_ECHOED_CSEQ_DIGITS),
@@ -95,35 +102,6 @@ impl ServerRequest {
         out.push_str("\r\n");
         out.into_bytes()
     }
-}
-
-/// The value of the first header `name` (lowercase) in `head`, the message
-/// up to its `CRLFCRLF`. A line that starts with a space or a tab continues
-/// the header before it, joined with one space, as the crate's header
-/// parsers read it.
-fn header_value(head: &str, name: &str) -> Option<String> {
-    let mut lines = head.split("\r\n").skip(1).peekable();
-    while let Some(line) = lines.next() {
-        let Some((n, v)) = line.split_once(':') else {
-            continue;
-        };
-        if line.starts_with([' ', '\t']) || !n.trim().eq_ignore_ascii_case(name) {
-            continue;
-        }
-        let mut value = v.to_string();
-        while let Some(more) = lines.next_if(|l| l.starts_with([' ', '\t'])) {
-            value.push(' ');
-            value.push_str(more.trim_start_matches([' ', '\t']));
-        }
-        return Some(value.trim().to_string());
-    }
-    None
-}
-
-/// The code of the request's `Notice` header: the header's first word.
-fn notice_code(head: &str) -> Option<String> {
-    let notice = header_value(head, "notice")?;
-    notice.split_whitespace().next().map(str::to_string)
 }
 
 /// `location` without a user name and password: of `scheme://authority`,
@@ -163,6 +141,44 @@ mod tests {
             assert_eq!(ServerRequest::parse(msg.as_bytes()), None, "{msg:?}");
         }
         assert_eq!(ServerRequest::parse(b"OPTIONS \xff RTSP/1.0\r\n\r\n"), None);
+    }
+
+    /// A header block the crate's request parser refuses is no request,
+    /// whatever its first line asks: a continuation line with no header
+    /// before it, a line without a colon, a second `CSeq` or `Session`.
+    #[test]
+    fn a_header_block_the_request_parser_refuses_is_no_request() {
+        use crate::rtsp::message::RtspRequest;
+
+        for headers in [
+            " X: y\r\nCSeq: 3",
+            "\tLocation: rtsp://first/x\r\nCSeq: 3",
+            " and more\r\nCSeq: 3",
+            "CSeq: 3\r\nno colon here",
+            "CSeq: 3\r\nCSeq: 4",
+            "CSeq: 3\r\nSession: a\r\nSession: b",
+        ] {
+            let block = format!("{headers}\r\nLocation: rtsp://other/x\r\n\r\n");
+            let known = format!("OPTIONS rtsp://h/x RTSP/1.0\r\n{block}");
+            assert!(RtspRequest::parse(known.as_bytes()).is_err(), "{headers:?}");
+            for method in ["REDIRECT", "ANNOUNCE", "OPTIONS", "SET_PARAMETER"] {
+                let msg = format!("{method} rtsp://h/x RTSP/1.0\r\n{block}");
+                assert_eq!(
+                    ServerRequest::parse(msg.as_bytes()),
+                    None,
+                    "{method} {headers:?}"
+                );
+            }
+        }
+        // A repeated header that may repeat is read as the parser reads
+        // it: the values joined.
+        assert_eq!(
+            parsed("REDIRECT rtsp://h/x RTSP/1.0\r\nLocation: rtsp://a/x\r\nLocation: rtsp://b/x\r\n\r\n")
+                .asked,
+            Asked::Redirect {
+                location: Some("rtsp://a/x, rtsp://b/x".to_string())
+            }
+        );
     }
 
     #[test]

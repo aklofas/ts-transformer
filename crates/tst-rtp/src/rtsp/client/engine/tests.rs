@@ -5758,6 +5758,31 @@ fn a_redirect_ends_the_session_with_its_location() {
     assert!(e.poll_transmit().is_none());
 }
 
+/// A server request whose header block the request parser refuses is not
+/// acted on and not answered: a `REDIRECT` and a teardown notice whose
+/// first header line is a continuation leave the session as it was.
+#[test]
+fn a_server_request_with_a_malformed_header_block_ends_no_session() {
+    let t0 = Instant::now();
+    let mut e = ClientEngine::new(cfg(None));
+    e.enable_keepalive(Some(Duration::from_secs(1)), t0);
+    run_setup(&mut e, "abc", t0);
+    let due = e.poll_timeout();
+    for request in [
+        "REDIRECT rtsp://h/x RTSP/1.0\r\n X: y\r\nCSeq: 3\r\nLocation: rtsp://other/x\r\n\r\n",
+        "ANNOUNCE rtsp://h/x RTSP/1.0\r\n\tX: y\r\nCSeq: 4\r\nNotice: 5402 \"x\"\r\nSession: abc\r\n\r\n",
+    ] {
+        assert!(
+            answers(&mut e, request.as_bytes()).is_empty(),
+            "{request:?}"
+        );
+        assert!(events(&mut e).is_empty(), "{request:?}");
+    }
+    assert!(!e.ended_by_server());
+    assert_eq!(e.poll_timeout(), due, "the pings go on");
+    assert_eq!(e.counters().unmatched_replies, 2);
+}
+
 /// A server that sends requests and takes no replies is answered up to the
 /// bound and no further, and the two requests that end a session still do.
 #[test]
