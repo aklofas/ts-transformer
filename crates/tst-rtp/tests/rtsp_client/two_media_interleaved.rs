@@ -521,3 +521,31 @@ fn the_next_sessions_start_ends_the_receivers_of_a_session_given_up_as_a_cancel(
     assert_eq!(zero.end_reason(), Some(EndReason::Cancelled));
     assert_eq!(one.end_reason(), Some(EndReason::Cancelled));
 }
+
+/// One role per connection: a client that held a play session announces
+/// nothing afterwards, also once that session is torn down and the server
+/// keeps the connection. The ANNOUNCE is refused before it is written, so
+/// a publisher's session is always its client's first and only one, and
+/// the end reason and liveness a push reads are that session's own.
+#[test]
+fn a_client_that_played_is_refused_an_announce_also_after_its_teardown() {
+    let peer = peer(vec![AS_ASKED], vec!["200 OK"]);
+    let (mut client, sdp) = client_of(&peer);
+    let played = set_up(&mut client, &sdp, 0).unwrap();
+    client.teardown().unwrap();
+    drop(played);
+    let announced = client.announce(&tst_rtp::PushDescription::Mp2t);
+    assert!(
+        matches!(&announced, Err(RtspError::NotAllowed { .. })),
+        "{announced:?}"
+    );
+    // The peer answers every request, and has read each one the client
+    // has an answer to.
+    client.options().unwrap();
+    let methods: Vec<String> = peer
+        .requests
+        .try_iter()
+        .map(|r| method_of(&r).to_string())
+        .collect();
+    assert_eq!(methods, ["SETUP", "TEARDOWN", "OPTIONS"]);
+}
