@@ -99,8 +99,9 @@ const CLOSE_TEARDOWN_BOUND: Duration = Duration::from_millis(500);
 /// session starts.
 ///
 /// Requests the server sends on the control connection are answered by
-/// the client's thread and never reach a caller: `200 OK` to `OPTIONS` and
-/// `GET_PARAMETER`, `501 Not Implemented` to every other method. At most
+/// the client's thread and never reach a caller: `200 OK` to `OPTIONS`,
+/// `GET_PARAMETER`, `REDIRECT` and a teardown notice, `501 Not Implemented`
+/// to every other request. At most
 /// 16 replies wait for the connection to take them, whatever else waits
 /// behind them; a request that arrives beyond them is not answered. Two
 /// requests end the session at once, whether or not their reply is
