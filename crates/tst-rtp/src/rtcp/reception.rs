@@ -98,8 +98,10 @@ impl Reception {
     }
 
     /// The receiver hands out a packet of `ssrc`, sequence number `seq` and
-    /// RTP timestamp `timestamp`, which arrived at `now`.
-    pub(crate) fn on_packet(&mut self, ssrc: u32, seq: u16, timestamp: u32, now: Instant) {
+    /// RTP timestamp `timestamp`, which arrived at `now`. `true`: the
+    /// packet is the first of a source, which the reports are about from
+    /// here on.
+    pub(crate) fn on_packet(&mut self, ssrc: u32, seq: u16, timestamp: u32, now: Instant) -> bool {
         let elapsed = now.saturating_duration_since(self.origin);
         // The arrival time in timestamp units, modulo 2^32 like a timestamp,
         // in 64-bit arithmetic: the receive loop pays it for every packet.
@@ -109,14 +111,15 @@ impl Reception {
             .wrapping_mul(rate)
             .wrapping_add(u64::from(elapsed.subsec_nanos()) * rate / 1_000_000_000)
             as u32;
-        let source = match &mut self.source {
-            Some(source) if source.ssrc == ssrc => source,
-            slot => slot.insert(Source::new(ssrc, seq)),
+        let (source, new) = match &mut self.source {
+            Some(source) if source.ssrc == ssrc => (source, false),
+            slot => (slot.insert(Source::new(ssrc, seq)), true),
         };
         if source.update_seq(seq) {
             source.update_jitter(arrival, timestamp);
         }
         self.published.write(source);
+        new
     }
 }
 
@@ -539,14 +542,24 @@ mod tests {
         let (mut reception, mut reporter) = fed([1, 2, 5]);
         assert_eq!(reporter.report().unwrap().cumulative_lost, 2);
         let t0 = Instant::now();
-        for seq in [700, 701, 702] {
-            reception.on_packet(0x5150_0002, seq, 0, t0);
+        // Only the source's first packet says "a new source".
+        let new = [700, 701, 702].map(|seq| reception.on_packet(0x5150_0002, seq, 0, t0));
+        assert_eq!(new, [true, false, false]);
+        assert!(
+            reception.on_packet(SSRC, 6, 0, t0),
+            "the first source again"
+        );
+        assert!(reception.on_packet(0x5150_0002, 703, 0, t0));
+        let report = reporter.report();
+        assert_eq!(report, None, "one packet of a source is not valid yet");
+        for seq in [704, 705] {
+            assert!(!reception.on_packet(0x5150_0002, seq, 0, t0));
         }
         let report = reporter.report().unwrap();
         assert_eq!(report.ssrc, 0x5150_0002);
         assert_eq!(
             (report.extended_highest_seq, report.cumulative_lost),
-            (702, 0)
+            (705, 0)
         );
     }
 

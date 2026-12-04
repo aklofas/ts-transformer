@@ -391,6 +391,10 @@ pub struct RtpRecvTransport {
     /// which the RTSP client's thread sends receiver reports from; `None`
     /// but on an RTSP session over UDP ([`Self::set_rtcp_cell`]).
     reception: Option<Reception>,
+    /// Where a transport without the one-SSRC latch publishes the source
+    /// it hands out, which is the source `reception` is about; `None` with
+    /// a latch, which publishes the SSRC it takes itself.
+    handed_out: Option<TakenSsrc>,
 }
 
 /// How long the taken SSRC must have been quiet, counted inside receive
@@ -398,8 +402,9 @@ pub struct RtpRecvTransport {
 /// same reading time, the one switch a PLAY arms stays armed.
 const SSRC_RELATCH_IDLE: Duration = Duration::from_secs(1);
 
-/// The SSRC an MPEG-TS receiver has taken, published for the RTSP client's
-/// thread: a route's sender-report anchor follows the source the
+/// The SSRC a session's receiver has taken (the one-SSRC latch) or hands
+/// out (a receiver without it, MPEG-TS or H.264), published for the RTSP
+/// client's thread: a route's sender-report anchor follows the source the
 /// application receives. Empty until the receiver takes one.
 #[derive(Clone, Debug, Default)]
 pub(crate) struct TakenSsrc(Arc<AtomicU64>);
@@ -408,7 +413,7 @@ impl TakenSsrc {
     /// Set above the 32 SSRC bits once an SSRC is taken.
     const TAKEN: u64 = 1 << 32;
 
-    fn publish(&self, ssrc: u32) {
+    pub(crate) fn publish(&self, ssrc: u32) {
         self.0
             .store(Self::TAKEN | u64::from(ssrc), Ordering::Release);
     }
@@ -822,6 +827,7 @@ impl RtpRecvTransport {
             ssrc_latch: Some(SsrcLatch::default()),
             play_generation: None,
             reception: None,
+            handed_out: None,
         })
     }
 
@@ -864,6 +870,7 @@ impl RtpRecvTransport {
             ssrc_latch: None,
             play_generation: None,
             reception: None,
+            handed_out: None,
         })
     }
 
@@ -910,6 +917,7 @@ impl RtpRecvTransport {
             ssrc_latch: None,
             play_generation: None,
             reception: None,
+            handed_out: None,
         }
     }
 
@@ -1029,6 +1037,8 @@ impl RtpRecvTransport {
     /// latch takes (the one it holds already too) into `taken`, which that
     /// thread's sender-report anchor follows, and count each packet handed
     /// out into `reception`, which its receiver reports are made from.
+    /// Without a latch every SSRC is handed out, and `taken` gets the
+    /// source the statistics are about: the anchor follows the reports.
     /// Used by
     /// [`crate::rtsp::client::session::RtspSession::into_recv_transport`]
     /// after [`Self::latch_one_ssrc`].
@@ -1042,11 +1052,14 @@ impl RtpRecvTransport {
         self.rtcp_stats = stats;
         self.ssrc = ssrc;
         self.reception = Some(reception);
-        if let Some(latch) = self.ssrc_latch.as_mut() {
-            if let Some(held) = latch.taken.get() {
-                taken.publish(held);
+        match self.ssrc_latch.as_mut() {
+            Some(latch) => {
+                if let Some(held) = latch.taken.get() {
+                    taken.publish(held);
+                }
+                latch.taken = taken;
             }
-            latch.taken = taken;
+            None => self.handed_out = Some(taken),
         }
     }
 
@@ -1356,7 +1369,11 @@ impl RtpRecvTransport {
             // reports of an RTSP session over UDP.
             if let Some(reception) = self.reception.as_mut() {
                 let h = &parsed.header;
-                reception.on_packet(h.ssrc, h.seq, h.timestamp, now);
+                if reception.on_packet(h.ssrc, h.seq, h.timestamp, now)
+                    && let Some(taken) = &self.handed_out
+                {
+                    taken.publish(h.ssrc);
+                }
             }
             if payload.len() > buf.len() {
                 // Caller buf too small. Treat as broken, since the recv shell

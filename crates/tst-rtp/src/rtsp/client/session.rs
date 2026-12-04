@@ -258,8 +258,10 @@ impl RtspSession {
                 if let Some(pin) = &self.source_pin {
                     receiver.take_media_after_play(self.play_generation.clone(), pin.start_play);
                 }
-                if let Some(reception) = self.reception.take() {
-                    receiver.set_reception(reception);
+                if let (Some((_, _, taken_ssrc)), Some(reception)) =
+                    (self.rtcp.take(), self.reception.take())
+                {
+                    receiver.set_reception(reception, taken_ssrc);
                 }
                 receiver
             }

@@ -92,7 +92,7 @@ use crate::rtcp::reception::Reception;
 use crate::transport::{
     MEDIA_QUEUE_CLOSED, RECV_SCRATCH_LEN, RtpConnectError, RtpStats, Source, udp_err_to_connect,
 };
-use crate::transport::{SourcePins, record_end};
+use crate::transport::{SourcePins, TakenSsrc, record_end};
 use crate::url::RtpUrl;
 use tst_core::transport::{EndReason, EndReasonHandle};
 
@@ -211,6 +211,9 @@ pub struct H264Receiver {
     /// which the RTSP client's thread sends receiver reports from; `None`
     /// but on an RTSP session over UDP ([`Self::set_reception`]).
     reception: Option<Reception>,
+    /// Where the source `reception` is about is published, for the RTSP
+    /// client's thread: its sender-report anchor follows it.
+    taken: Option<TakenSsrc>,
 }
 
 impl H264Receiver {
@@ -312,6 +315,7 @@ impl H264Receiver {
             recv_timeout: None,
             end_reason: EndReasonHandle::default(),
             reception: None,
+            taken: None,
         })
     }
 
@@ -346,6 +350,7 @@ impl H264Receiver {
             recv_timeout: None,
             end_reason: EndReasonHandle::default(),
             reception: None,
+            taken: None,
         }
     }
 
@@ -445,12 +450,17 @@ impl H264Receiver {
     }
 
     /// Count each packet fed to the depacketizer into `reception`, which
-    /// the RTSP client's thread makes the session's receiver reports from.
+    /// the RTSP client's thread makes the session's receiver reports from,
+    /// and publish the source the statistics are about into `taken`, which
+    /// that thread's sender-report anchor follows (RFC 3550 section 6.4.1:
+    /// a report's LSR and DLSR are about the reported source's last sender
+    /// report).
     /// Used by
     /// [`crate::rtsp::client::session::RtspSession::into_h264_receiver`]
     /// on a UDP session.
-    pub(crate) fn set_reception(&mut self, reception: Reception) {
+    pub(crate) fn set_reception(&mut self, reception: Reception, taken: TakenSsrc) {
         self.reception = Some(reception);
+        self.taken = Some(taken);
     }
 
     /// [`Self::recv_au`] with a deadline. Returns
@@ -622,7 +632,11 @@ impl H264Receiver {
             // ── Reception statistics (RFC 3550 A.1, A.8) ─────────────────
             if let Some(reception) = self.reception.as_mut() {
                 let h = &parsed.header;
-                reception.on_packet(h.ssrc, h.seq, h.timestamp, Instant::now());
+                if reception.on_packet(h.ssrc, h.seq, h.timestamp, Instant::now())
+                    && let Some(taken) = &self.taken
+                {
+                    taken.publish(h.ssrc);
+                }
             }
 
             // ── Feed depacketizer ─────────────────────────────────────────

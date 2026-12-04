@@ -15,8 +15,8 @@ use std::time::{Duration, Instant};
 
 use tst_core::transport::RecvTransport;
 use tst_rtp::{
-    ReceiverReport, RtcpStats, RtpRecvTransport, RtspClient, RtspClientBuilder, RtspMediaSource,
-    RtspSession, SdesPacket, Sdp, SenderReport,
+    ReceiverReport, ReportBlock, RtcpStats, RtpRecvTransport, RtspClient, RtspClientBuilder,
+    RtspMediaSource, RtspSession, SdesPacket, Sdp, SenderReport,
 };
 use tst_test_helpers::timing::scaled;
 
@@ -647,6 +647,125 @@ fn an_h264_udp_session_sends_receiver_reports() {
         panic!("one report block: {rr:?}")
     };
     assert_eq!((block.ssrc, block.extended_highest_seq), (MEDIA_SSRC, 3));
+}
+
+/// The block of the first receiver report `socket` receives within
+/// `within` that is about `ssrc` and names `last_sr` as that source's last
+/// sender report. A report made before the client's thread had read the
+/// sender report is passed over; at the deadline the last block read is
+/// returned, for the caller to fail on.
+fn report_naming(socket: &UdpSocket, within: Duration, ssrc: u32, last_sr: u32) -> ReportBlock {
+    let deadline = Instant::now() + within;
+    let mut last = None;
+    loop {
+        let left = deadline.saturating_duration_since(Instant::now());
+        if left.is_zero() {
+            return last.unwrap_or_else(|| panic!("no receiver report within {within:?}"));
+        }
+        let mut buf = [0u8; 2048];
+        socket.set_read_timeout(Some(left)).unwrap();
+        let Ok((n, _)) = socket.recv_from(&mut buf) else {
+            continue;
+        };
+        let (rr, _) = ReceiverReport::decode(&buf[..n]).expect("a receiver report first");
+        let [block] = rr.report_blocks[..] else {
+            panic!("one report block: {rr:?}")
+        };
+        if (block.ssrc, block.last_sr) == (ssrc, last_sr) {
+            return block;
+        }
+        last = Some(block);
+    }
+}
+
+/// RFC 3550 §6.4.1: LSR and DLSR are about the reported source's last
+/// sender report. The H.264 receiver of a UDP session tells the client's
+/// thread whose packets it hands out, as the MPEG-TS receiver does: a
+/// sender report of another source that came first does not keep the
+/// anchor, and the report about the source the receiver hands out names
+/// that source's sender report and the time since it.
+#[test]
+fn an_h264_udp_sessions_report_names_the_sender_report_of_the_source_it_hands_out() {
+    const OTHER: u32 = 0x5150_0001;
+    let server = rtcp_server("");
+    let url = format!("rtsp://{SERVER}:{}/live?transport=udp", server.port);
+    let mut client = RtspClient::connect(&url).unwrap();
+    let (session, config) = client
+        .setup_h264_auto(&Sdp::parse(H264_SDP).unwrap())
+        .unwrap();
+    let (rtp_port, rtcp_port) = server
+        .client_ports
+        .recv_timeout(scaled(Duration::from_secs(5)))
+        .unwrap();
+    let mut receiver = session.into_h264_receiver(config);
+    client.play().unwrap();
+    // Another source's report first, on the same path as the media
+    // source's below, so it is read first.
+    server
+        .rtcp
+        .send_to(&sender_report(OTHER, 0x1111), (SERVER, rtcp_port))
+        .unwrap();
+    for seq in 1..=3 {
+        send_from(SERVER, rtp_port, &media_packet(MEDIA_SSRC, seq, true));
+    }
+    for _ in 1..=3 {
+        receiver
+            .recv_au_timeout(scaled(Duration::from_secs(5)))
+            .unwrap()
+            .expect("an access unit");
+    }
+    server
+        .rtcp
+        .send_to(&sender_report(MEDIA_SSRC, 0x2222), (SERVER, rtcp_port))
+        .unwrap();
+    let block = report_naming(
+        &server.rtcp,
+        scaled(Duration::from_secs(10)),
+        MEDIA_SSRC,
+        0x2222,
+    );
+    assert_eq!(
+        (block.ssrc, block.last_sr),
+        (MEDIA_SSRC, 0x2222),
+        "{block:?}"
+    );
+    assert!(block.delay_since_last_sr > 0, "{block:?}");
+}
+
+/// The same on the path without the one-SSRC latch: with
+/// `RtspMediaSource::Any` the MPEG-TS receiver hands out every SSRC, and
+/// when the stream moves to another source the anchor moves with the
+/// reports: the new source's sender report is the anchor, where the first
+/// source's was before, and the report about the new source names it.
+#[test]
+fn with_any_media_source_the_reports_timing_follows_a_source_change() {
+    const NEXT: u32 = 0x5150_00CC;
+    let server = rtcp_server("");
+    let (mut client, session, (rtp_port, rtcp_port)) =
+        set_up_with(&server, |b| b.media_source(RtspMediaSource::Any));
+    let mut transport = session.into_recv_transport();
+    client.play().unwrap();
+    for (n, (ssrc, mid)) in [(MEDIA_SSRC, 0x1111), (NEXT, 0x2222)]
+        .into_iter()
+        .enumerate()
+    {
+        for seq in 1..=2 {
+            send_from(SERVER, rtp_port, &media_packet(ssrc, seq, false));
+        }
+        read_ts(&mut transport, 2);
+        server
+            .rtcp
+            .send_to(&sender_report(ssrc, mid), (SERVER, rtcp_port))
+            .unwrap();
+        let stats = rtcp_stats_when(&transport, |s| s.sr_packets_received > n as u64);
+        assert_eq!(stats.last_sr_anchor.map(|a| a.last_sr_ntp_mid), Some(mid));
+    }
+    let (rr, _, _) = next_report(&server.rtcp, scaled(Duration::from_secs(10)));
+    let [block] = rr.report_blocks[..] else {
+        panic!("one report block: {rr:?}")
+    };
+    assert_eq!((block.ssrc, block.last_sr), (NEXT, 0x2222), "{block:?}");
+    assert!(block.delay_since_last_sr > 0, "{block:?}");
 }
 
 /// An SDP of `n` MPEG-TS medias, `trackID=0` to `n - 1`.
