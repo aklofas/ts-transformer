@@ -49,10 +49,14 @@ impl SessionLife {
     }
 
     /// A slot for the receiver of one more media of the session. It holds
-    /// the session's reason when the session has ended already.
+    /// the session's reason when the session has ended already. The slots
+    /// nobody holds any more (a media set up again, its earlier session
+    /// value and receiver gone) are let go here, so a session holds as
+    /// many as it has holders, not as many as it has had SETUPs.
     pub(crate) fn media_slot(&self) -> EndReasonHandle {
         let slot = EndReasonHandle::default();
         let mut medias = self.medias.lock().unwrap_or_else(|e| e.into_inner());
+        medias.retain(EndReasonHandle::is_shared);
         if let Some(reason) = self.end_reason.get() {
             slot.record(reason);
         }
@@ -69,6 +73,12 @@ impl SessionLife {
     /// The reason phrase of the `454` that expired the session, if one did.
     pub(crate) fn expired(&self) -> Option<String> {
         self.expired.get().cloned()
+    }
+
+    /// How many media slots the life holds.
+    #[cfg(test)]
+    pub(crate) fn media_slots(&self) -> usize {
+        self.medias.lock().unwrap_or_else(|e| e.into_inner()).len()
     }
 
     pub(crate) fn is_dead(&self) -> bool {
@@ -123,6 +133,29 @@ mod tests {
         assert_eq!(life.end_reason.get(), Some(EndReason::CleanTeardown));
         // A media set up on a session that has ended reads why.
         assert_eq!(life.media_slot().get(), Some(EndReason::CleanTeardown));
+    }
+
+    /// A session keeps no slot nobody reads: one whose session value and
+    /// receiver are gone is dropped at the next media's slot, however often
+    /// a media is set up again, while a slot still held, by its receiver or
+    /// by a handle taken from it, is told what ends the session.
+    #[test]
+    fn a_session_keeps_only_the_slots_somebody_still_holds() {
+        let life = SessionLife::default();
+        let held = life.media_slot();
+        // A handle taken from a receiver that is dropped afterwards.
+        let dropped_receiver = life.media_slot();
+        let handle_of_a_dropped_receiver = dropped_receiver.clone();
+        drop(dropped_receiver);
+        for _ in 0..1_000 {
+            drop(life.media_slot());
+        }
+        let last = life.media_slot();
+        assert_eq!(life.media_slots(), 3);
+        life.record(EndReason::CleanTeardown);
+        for slot in [&held, &handle_of_a_dropped_receiver, &last] {
+            assert_eq!(slot.get(), Some(EndReason::CleanTeardown));
+        }
     }
 
     #[test]

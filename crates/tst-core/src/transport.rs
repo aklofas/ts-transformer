@@ -680,6 +680,16 @@ impl EndReasonHandle {
     pub fn get(&self) -> Option<EndReason> {
         self.0.get().cloned()
     }
+
+    /// Whether another clone of this handle exists. A holder that keeps
+    /// handles only to record into them can let go of one that is not
+    /// shared: nobody is left to read it, and nobody can come, since a
+    /// clone is made from a clone.
+    #[doc(hidden)]
+    #[must_use]
+    pub fn is_shared(&self) -> bool {
+        std::sync::Arc::strong_count(&self.0) > 1
+    }
 }
 
 // ============================================================
@@ -1102,6 +1112,17 @@ mod end_reason_debug_tests {
 #[cfg(all(test, feature = "std"))]
 mod end_reason_tests {
     use super::{EndReason, EndReasonHandle, RecvTransport, TransportError};
+
+    #[test]
+    fn a_handle_is_shared_while_a_clone_of_it_lives() {
+        let h = EndReasonHandle::default();
+        assert!(!h.is_shared());
+        let clone = h.clone();
+        assert!(h.is_shared());
+        assert!(clone.is_shared());
+        drop(clone);
+        assert!(!h.is_shared());
+    }
 
     #[test]
     fn first_writer_wins_and_clones_share_the_cell() {

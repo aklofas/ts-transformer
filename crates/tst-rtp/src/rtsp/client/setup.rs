@@ -739,6 +739,53 @@ mod tests {
         Some(cseq)
     }
 
+    /// A long session that sets one media up again and again holds no
+    /// end-reason slot of a session value or receiver that is gone: after
+    /// 1 000 SETUPs of the one media, each value dropped, the session's
+    /// life holds the slot of the one still held and no other.
+    #[test]
+    fn a_media_set_up_again_and_again_leaves_no_slot_behind() {
+        const SETUPS: usize = 1_000;
+        let listener = TcpListener::bind("127.0.0.1:0").unwrap();
+        let port = listener.local_addr().unwrap().port();
+        let peer = std::thread::spawn(move || {
+            let (mut sock, _) = listener.accept().unwrap();
+            sock.set_read_timeout(Some(Duration::from_secs(10))).ok();
+            while let Some(cseq) = request_cseq(&mut sock) {
+                sock.write_all(
+                    format!(
+                        "RTSP/1.0 200 OK\r\nCSeq: {cseq}\r\nSession: S1;timeout=60\r\n\
+                         Transport: RTP/AVP/TCP;unicast;interleaved=0-1\r\n\r\n"
+                    )
+                    .as_bytes(),
+                )
+                .unwrap();
+            }
+        });
+        let mut client =
+            RtspClient::connect(&format!("rtsp://127.0.0.1:{port}/x?transport=tcp")).unwrap();
+        let sdp = Sdp::parse(SDP).unwrap();
+        let first = client.setup(&sdp.media[0]).unwrap().into_recv_transport();
+        for n in 0..SETUPS {
+            let session = client.setup(&sdp.media[0]);
+            assert!(session.is_ok(), "SETUP {n}: {:?}", session.err());
+        }
+        let last = client.setup(&sdp.media[0]).unwrap();
+        // The first receiver, still held, and the last session value.
+        assert_eq!(client.current_life().media_slots(), 2);
+        // Each still reads what ends the session.
+        let last = last.into_recv_transport();
+        client.teardown().unwrap();
+        for held in [&first, &last] {
+            assert_eq!(
+                held.end_reason(),
+                Some(tst_core::transport::EndReason::CleanTeardown)
+            );
+        }
+        drop(client);
+        peer.join().unwrap();
+    }
+
     /// A receiver report on the interleaved RTCP channel whose block names
     /// the session's SSRC reaches the stats of the transport the session
     /// becomes: the client's thread matches against the SSRC the transport
