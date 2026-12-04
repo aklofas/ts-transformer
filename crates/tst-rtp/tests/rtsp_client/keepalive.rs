@@ -709,9 +709,14 @@ mod expired_session {
             assert!(client.is_session_alive(), "{teardown}");
             assert_eq!(second.end_reason(), None, "{teardown}");
             // The first session's receiver reads its own session's end: the
-            // clean teardown, or nothing for a TEARDOWN the server refused.
-            let ended = (teardown == "200 OK").then_some(EndReason::CleanTeardown);
-            assert_eq!(first.end_reason(), ended, "{teardown}");
+            // clean teardown, or, for a session the client gave up with a
+            // TEARDOWN the server refused, the client's cancel.
+            let ended = if teardown == "200 OK" {
+                EndReason::CleanTeardown
+            } else {
+                EndReason::Cancelled
+            };
+            assert_eq!(first.end_reason(), Some(ended), "{teardown}");
             drop(client);
             peer.join().unwrap();
         }

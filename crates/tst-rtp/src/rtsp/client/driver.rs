@@ -1021,11 +1021,14 @@ impl Driver {
     /// that of a session that was (it ended, or a session started on it
     /// before), the new session gets one of its own, and what the thread
     /// still holds of the old session goes: its receivers' queues close
-    /// (their slots keep the old session's reason, or none) and its RTCP
-    /// sockets close. The client reads the new life when it reads the
-    /// reply.
+    /// and its RTCP sockets close. An old session without a reason (its
+    /// TEARDOWN was refused or never answered) is one the client gave up:
+    /// it gets the cancel before its queues close, so its receivers read
+    /// the cancel and not a broken queue. The client reads the new life
+    /// when it reads the reply.
     fn begin_session(&mut self) {
         if self.session_begun || self.shared.life.has_ended() {
+            self.shared.life.record(EndReason::Cancelled);
             self.shared.life = SessionLife::default();
             self.shared.later.set(self.shared.life.clone());
             for sinks in self.routes.iter_mut().flatten() {

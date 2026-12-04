@@ -466,3 +466,58 @@ fn a_dropped_client_reads_as_the_cancel_on_every_media_left() {
         assert_eq!(media.end_reason(), Some(EndReason::Cancelled), "{name}");
     }
 }
+
+/// A session the client has given up, with a TEARDOWN the server refused,
+/// leaves its receivers nothing to wait for once the next session starts:
+/// at that session's first accepted SETUP the earlier session ends for
+/// them as the client's cancel, every media's, also the one whose route
+/// the new session does not use. They read the cancel on every call, as
+/// after a client's drop, and keep that reason when the client is dropped.
+#[test]
+fn the_next_sessions_start_ends_the_receivers_of_a_session_given_up_as_a_cancel() {
+    use tst_core::transport::{EndReason, TransportError};
+
+    let peer = peer(
+        vec![
+            AS_ASKED,
+            AS_ASKED,
+            Answer {
+                pair: None,
+                session: "S2",
+            },
+        ],
+        vec!["500 Internal Server Error"],
+    );
+    let (mut client, sdp) = client_of(&peer);
+    let mut zero = set_up(&mut client, &sdp, 0).unwrap().into_recv_transport();
+    let mut one = set_up(&mut client, &sdp, 1).unwrap().into_recv_transport();
+    client.play().unwrap();
+    assert_eq!(markers(&mut zero, 3), b"000");
+    assert_eq!(markers(&mut one, 3), b"111");
+    assert!(client.teardown().is_err());
+    assert_eq!(
+        zero.end_reason(),
+        None,
+        "a refused TEARDOWN records nothing"
+    );
+
+    // The new session sets up one media, on the first route.
+    let mut next = set_up(&mut client, &sdp, 2).unwrap().into_recv_transport();
+    for (name, old) in [("zero", &mut zero), ("one", &mut one)] {
+        let mut buf = vec![0u8; old.max_payload()];
+        for call in 0..2 {
+            let end = old.recv_bytes(&mut buf);
+            assert!(
+                matches!(end, Err(TransportError::ExplicitClose)),
+                "{name}, call {call}: {end:?}"
+            );
+        }
+        assert_eq!(old.end_reason(), Some(EndReason::Cancelled), "{name}");
+    }
+    client.play().unwrap();
+    assert_eq!(markers(&mut next, 3), b"222");
+    assert_eq!(next.end_reason(), None);
+    drop(client);
+    assert_eq!(zero.end_reason(), Some(EndReason::Cancelled));
+    assert_eq!(one.end_reason(), Some(EndReason::Cancelled));
+}

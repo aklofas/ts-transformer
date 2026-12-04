@@ -9,9 +9,10 @@ use tst_core::transport::EndReason;
 impl RtspClient {
     /// Send TEARDOWN, to the URI PLAY goes to (the session's aggregate URI:
     /// see [`Self::describe`]). After this returns the session is gone. A
-    /// new SETUP on this client starts another, but without keepalive
-    /// pings: they stop for good once a TEARDOWN is sent, so build a fresh
-    /// client per session.
+    /// new SETUP on this client starts another, a whole session with its
+    /// own keepalive pings, liveness and end reason. A server may close
+    /// the connection after a TEARDOWN: a further session then needs a new
+    /// client.
     ///
     /// If no session is currently established (no prior successful
     /// SETUP, or [`Self::teardown`] already ran), this is a no-op that
@@ -25,11 +26,18 @@ impl RtspClient {
     /// what is queued. On a client whose cancel is set, `Cancelled` is
     /// recorded before the TEARDOWN is written, so when the receiver ends
     /// (the server accepts the TEARDOWN or closes the connection, or the
-    /// client is closed or dropped) it ends as a cancel; a refused
-    /// TEARDOWN leaves it receiving until then. A reason recorded earlier
-    /// stays (first writer wins). The reason is this session's: a session
-    /// the client sets up afterwards has its own, and this session's
-    /// receivers keep reading this one.
+    /// client is closed or dropped) it ends as a cancel. A reason recorded
+    /// earlier stays (first writer wins). The reason is this session's: a
+    /// session the client sets up afterwards has its own, and this
+    /// session's receivers keep reading this one.
+    ///
+    /// A TEARDOWN the server refuses or does not answer records no reason
+    /// and leaves a receiver receiving, until the client is closed or
+    /// dropped or sets up its next session. The start of that session ends
+    /// this one for its receivers as a cancel: the session the client gave
+    /// up gets `Cancelled` when it has no reason yet, an interleaved
+    /// receiver of it reads the cancel on every call, and a receiver over
+    /// UDP reads the reason while its own socket stays open.
     ///
     /// # Errors
     ///

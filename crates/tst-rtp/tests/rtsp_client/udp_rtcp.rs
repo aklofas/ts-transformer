@@ -813,3 +813,41 @@ fn a_new_session_closes_the_rtcp_sockets_of_the_one_before() {
         UdpSocket::bind(("0.0.0.0", ports[1].1)).ok()
     });
 }
+
+/// A receiver over UDP of a session the client gave up, with a TEARDOWN
+/// the server refused, reads the client's cancel as its reason once the
+/// next session has started. Its own socket is not touched: a packet that
+/// still comes to it is handed out.
+#[test]
+fn a_udp_receiver_of_a_session_given_up_reads_the_cancel_and_keeps_its_socket() {
+    use tst_core::transport::EndReason;
+
+    let sdp = mp2t_medias(2);
+    let server = rtcp_server_with(2, SetupReply::Unicast(""), "500 Internal Server Error");
+    let url = format!("rtsp://{SERVER}:{}/live?transport=udp", server.port);
+    let mut client = RtspClient::connect(&url).unwrap();
+    let mut old = client
+        .setup(&sdp.media[0])
+        .map_err(|e| format!("{e:?}"))
+        .unwrap()
+        .into_recv_transport();
+    let (rtp_port, _) = server
+        .client_ports
+        .recv_timeout(scaled(Duration::from_secs(5)))
+        .unwrap();
+    client.play().unwrap();
+    send_from(SERVER, rtp_port, &media_packet(MEDIA_SSRC, 1, false));
+    read_ts(&mut old, 1);
+    assert!(client.teardown().is_err(), "the TEARDOWN is refused");
+    assert_eq!(old.end_reason(), None);
+
+    let new = client
+        .setup(&sdp.media[1])
+        .map_err(|e| format!("{e:?}"))
+        .unwrap()
+        .into_recv_transport();
+    assert_eq!(old.end_reason(), Some(EndReason::Cancelled));
+    assert_eq!(new.end_reason(), None);
+    send_from(SERVER, rtp_port, &media_packet(MEDIA_SSRC, 2, false));
+    read_ts(&mut old, 1);
+}
