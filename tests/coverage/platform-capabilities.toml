@@ -58,6 +58,23 @@ Linux only. The other multicast tests in the file run on every platform.
 """
 
 [[platform_skip]]
+file = "crates/tst-rtp/tests/rtsp_server/multicast.rs"
+platform = "windows-msvc"
+capability = "multicast_mount_loopback_delivery"
+class = "gap"
+note = """
+`our_client_plays_a_multicast_mount_across_pause_and_play` is
+`#[cfg(not(target_os = "windows"))]`: on the Windows CI runner none of the
+datagrams a multicast mount sent with `iface=127.0.0.1` reached a member of the
+group on the loopback (the receiver's counters stayed 0 for ten seconds). The
+RTSP client's side is covered there: `rtsp_client/multicast_pull.rs` receives a
+group from a sender bound to 127.0.0.1. The mount's sender binds the wildcard
+address, sets IP_MULTICAST_IF and connects to the group; which of these keeps
+its datagrams off the loopback on Windows has not been measured. `gap` (the
+server's sender), found by this test's first run on Windows.
+"""
+
+[[platform_skip]]
 file = "crates/tst-webrtc/tests/net_whep/wildcard.rs"
 platform = "macos-arm64,windows-msvc"
 capability = "whep_wildcard_linux_addresses"
