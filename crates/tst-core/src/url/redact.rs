@@ -105,48 +105,70 @@ pub fn redact_url(url: &str) -> String {
 /// its query's keys only. [`redact_url`] hides the values of seven key
 /// names; another party's token may go under any name.
 ///
-/// What [`redact_url`] hides is hidden first. Then, of the text between
-/// `://` and the first `?`, everything up to the last `@` is cut; of the
-/// query behind that `?`, each value is replaced by `<redacted>` and a
-/// part without `=`, which may be a bare token, is replaced whole (an
-/// empty part and an empty value stay). A fragment behind the query goes
-/// with its last value. Like `redact_url` it errs toward hiding: a path
-/// that holds an `@` loses what stands before it.
+/// Of the text behind `://`, everything up to the last `@` is cut. Of the
+/// query or fragment behind the first `?` or `#` that follows, each value
+/// is replaced by `<redacted>` and a part without `=`, which may be a bare
+/// token, is replaced whole (an empty part and an empty value stay). A
+/// fragment behind the query goes with its last value. What [`redact_url`]
+/// hides is hidden too.
+///
+/// When the last `@` stands behind a `?` or `#`, the text does not say
+/// whether it is part of a query value or of a password that holds that
+/// character, so nothing of either reading is shown: the text behind the
+/// `@` up to the next `&` is hidden whole (the host in the one reading,
+/// the rest of a value in the other), and the parts after it keep their
+/// key names.
+///
+/// Like `redact_url` it errs toward hiding: a path that holds an `@` loses
+/// what stands before it.
 ///
 /// For `Debug` impls here and for the bindings.
 #[doc(hidden)]
 #[must_use]
 pub fn redact_foreign_url(url: &str) -> String {
-    let redacted = redact_url(url);
-    let after_scheme = redacted.find("://").map_or(0, |i| i + 3);
-    let (scheme, rest) = redacted.split_at(after_scheme);
-    let (head, query) = match rest.split_once('?') {
-        Some((head, query)) => (head, Some(query)),
-        None => (rest, None),
+    // The structure is read from the text as it came: `redact_url` reads
+    // an `@` behind a `?` as the end of a password and takes the `?` away
+    // with it, which would leave the rest of the query looking like a host.
+    let after_scheme = url.find("://").map_or(0, |i| i + 3);
+    let (scheme, rest) = url.split_at(after_scheme);
+    let (cut, shown) = match rest.rsplit_once('@') {
+        Some((cut, shown)) => (cut, shown),
+        None => ("", rest),
     };
-    let mut out = String::with_capacity(redacted.len());
+    let mut out = String::with_capacity(url.len());
     out.push_str(scheme);
-    out.push_str(head.rsplit_once('@').map_or(head, |(_, host)| host));
-    if let Some(query) = query {
-        out.push('?');
-        for (i, part) in query.split('&').enumerate() {
-            if i > 0 {
-                out.push('&');
-            }
-            match part.split_once('=') {
-                Some((key, value)) => {
-                    out.push_str(key);
-                    out.push('=');
-                    if !value.is_empty() {
-                        out.push_str(REDACTED);
-                    }
+    if cut.contains(['?', '#']) {
+        push_key_names(shown, true, &mut out);
+    } else if let Some(at) = shown.find(['?', '#']) {
+        out.push_str(&shown[..=at]);
+        push_key_names(&shown[at + 1..], false, &mut out);
+    } else {
+        out.push_str(shown);
+    }
+    redact_url(&out)
+}
+
+/// `parts`, the `&`-separated parts of a query, with each value replaced by
+/// `<redacted>` and each part without `=` replaced whole; an empty part and
+/// an empty value stay. With `first_whole` the first part is replaced whole
+/// whatever it holds.
+fn push_key_names(parts: &str, first_whole: bool, out: &mut String) {
+    for (i, part) in parts.split('&').enumerate() {
+        if i > 0 {
+            out.push('&');
+        }
+        match part.split_once('=') {
+            _ if part.is_empty() => {}
+            Some((key, value)) if !(first_whole && i == 0) => {
+                out.push_str(key);
+                out.push('=');
+                if !value.is_empty() {
+                    out.push_str(REDACTED);
                 }
-                None if part.is_empty() => {}
-                None => out.push_str(REDACTED),
             }
+            _ => out.push_str(REDACTED),
         }
     }
-    out
 }
 
 /// Where a span opened by quote `q` ends: the last `q` at or after `from`
@@ -404,8 +426,7 @@ mod tests {
                 "rtsp://other.example/x?t0ken&k=&&a=b#frag",
                 "rtsp://other.example/x?<redacted>&k=&&a=<redacted>",
             ),
-            // A password with a raw `?` or `/` in it.
-            ("rtsp://u:p?x@other.example/x", "rtsp://other.example/x"),
+            // A password with a raw `/` in it.
             (
                 "rtsp://u:p/w@other.example/x?k=v",
                 "rtsp://other.example/x?k=<redacted>",
@@ -416,6 +437,82 @@ mod tests {
         ] {
             assert_eq!(redact_foreign_url(url), shown, "{url}");
         }
+    }
+
+    /// An `@` behind the first `?` may stand in a query value or in a
+    /// password that holds a raw `?`: the text cannot tell which. Neither
+    /// reading shows a value, a user name or a password: what stands
+    /// before the `@` goes, the part behind it up to the next `&` (the
+    /// rest of a value, or the host) is hidden whole, and the parts after
+    /// that keep their key names only.
+    #[test]
+    fn a_foreign_url_with_an_at_sign_behind_its_first_question_mark_shows_no_value() {
+        for (url, shown) in [
+            (
+                "rtsp://other.example:8554/live?mail=a@b&channel=s3cret",
+                "rtsp://<redacted>&channel=<redacted>",
+            ),
+            (
+                "rtsp://other.example/live?mail=a@b&t0ken&k=&x=s3cret#frag",
+                "rtsp://<redacted>&<redacted>&k=&x=<redacted>",
+            ),
+            ("rtsp://other.example/x?a@s3cret", "rtsp://<redacted>"),
+            ("rtsp://other.example/x?k=a@", "rtsp://"),
+            // The password reading of the same shape.
+            ("rtsp://u:p?x@other.example/x", "rtsp://<redacted>"),
+            (
+                "rtsp://u:p?x@other.example/x?k=s3cret&a=b",
+                "rtsp://<redacted>&a=<redacted>",
+            ),
+            // A value that is itself a URL with userinfo.
+            (
+                "rtsp://other.example/x?next=http://u:p@site/cb?t=s3cret&z=1",
+                "rtsp://<redacted>&z=<redacted>",
+            ),
+        ] {
+            assert_eq!(redact_foreign_url(url), shown, "{url}");
+        }
+    }
+
+    /// An `@` in a path cuts what stands before it, a fragment is hidden
+    /// like a query, an IPv6 host stays, and a secret key's value is hidden
+    /// wherever `redact_url` hides it.
+    #[test]
+    fn a_foreign_url_with_a_fragment_an_ipv6_host_or_an_at_sign_in_its_path() {
+        for (url, shown) in [
+            ("rtsp://other.example/a@b/c?k=v", "rtsp://b/c?k=<redacted>"),
+            (
+                "rtsp://[2001:db8::1]:8554/x?k=v&t0ken",
+                "rtsp://[2001:db8::1]:8554/x?k=<redacted>&<redacted>",
+            ),
+            ("rtsp://u:p@[::1]:554/x", "rtsp://[::1]:554/x"),
+            (
+                "rtsp://other.example/x#t0ken",
+                "rtsp://other.example/x#<redacted>",
+            ),
+            (
+                "rtsp://other.example/x#k=s3cret&a=b",
+                "rtsp://other.example/x#k=<redacted>&a=<redacted>",
+            ),
+            ("rtsp://other.example/x#a@s3cret", "rtsp://<redacted>"),
+            (
+                "rtsp://other.example/x;token=s3cret",
+                "rtsp://other.example/x;token=<redacted>",
+            ),
+        ] {
+            assert_eq!(redact_foreign_url(url), shown, "{url}");
+        }
+    }
+
+    /// `redact_url` hides seven key names and a password, as documented:
+    /// with an `@` behind the first `?` it reads the text up to that `@` as
+    /// a password, and a secret key's value behind it is hidden too.
+    #[test]
+    fn an_at_sign_in_a_query_value_hides_what_stands_before_it_and_a_secret_key_behind_it() {
+        assert_eq!(
+            redact_url("rtsp://other.example:8554/live?mail=a@b&token=s3cret&channel=9"),
+            "rtsp://other.example:<redacted>@b&token=<redacted>&channel=9"
+        );
     }
 
     #[test]
