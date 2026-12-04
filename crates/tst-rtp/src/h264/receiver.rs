@@ -202,7 +202,7 @@ pub struct H264Receiver {
     recv_timeout: Option<Duration>,
     /// Structured record of why the session ended — see
     /// `RtpRecvTransport::end_reason`'s doc for the same split between
-    /// an RTSP-shared slot (set via [`Self::set_end_reason_slot`]) and a
+    /// an RTSP session's slot (set via [`Self::set_end_reason_slot`]) and a
     /// fresh slot for a plain `rtp://` receiver, written only by
     /// [`Self::close`] / an explicit [`Self::cancel_handle`] fire and by a
     /// hard receive error (`TransportFailed`).
@@ -414,7 +414,7 @@ impl H264Receiver {
 
     /// Replace this receiver's end-reason slot with `slot`. Used by
     /// [`crate::rtsp::client::session::RtspSession::into_h264_receiver`]
-    /// to swap in the owning `RtspClient`'s shared slot — mirrors
+    /// to swap in this media's slot in its session's life — mirrors
     /// `RtpRecvTransport::set_end_reason_slot`.
     pub(crate) fn set_end_reason_slot(&mut self, slot: EndReasonHandle) {
         self.end_reason = slot;

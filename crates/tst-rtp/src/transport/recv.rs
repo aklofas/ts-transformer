@@ -1004,9 +1004,9 @@ impl RtpRecvTransport {
     /// Replace this transport's end-reason slot with `slot`.
     ///
     /// Used by [`crate::rtsp::client::session::RtspSession::into_recv_transport`]
-    /// to swap in the owning `RtspClient`'s shared slot — so
-    /// [`Self::end_reason`] reports the SAME reason the RTSP client's
-    /// thread recorded, rather than the
+    /// to swap in this media's slot in its session's life — so
+    /// [`Self::end_reason`] reports the reason the RTSP client's thread
+    /// recorded for the session, rather than the
     /// fresh (always-empty) slot every constructor starts with. A plain
     /// `rtp://` transport (built via [`Self::listen`] et al., with no
     /// owning `RtspClient`) never has this called — its slot stays the
@@ -1087,11 +1087,10 @@ impl RtpRecvTransport {
         }
     }
 
-    /// Share the owning `RtspClient`'s PLAY count with this transport, as
-    /// its end-reason slot is shared: a server may start a new SSRC at
-    /// every PLAY, and each new count arms one switch, so the new source's
-    /// first packet is taken at once instead of after the old one's quiet
-    /// second.
+    /// Share the owning `RtspClient`'s PLAY count with this transport: a
+    /// server may start a new SSRC at every PLAY, and each new count arms
+    /// one switch, so the new source's first packet is taken at once
+    /// instead of after the old one's quiet second.
     /// Used by [`crate::rtsp::client::session::RtspSession::into_recv_transport`].
     pub(crate) fn set_play_generation(&mut self, generation: Arc<AtomicU64>) {
         self.play_generation = Some(generation);

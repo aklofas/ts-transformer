@@ -578,10 +578,10 @@ pub unsafe extern "C" fn tst_rtsp_session_into_demux_receiver(
         // For UDP: wraps the SETUP-allocated UDP socket pair.
         // For TCP-interleaved: wraps the mpsc::Receiver<Bytes> the client's
         // thread fills.
-        // into_recv_transport() also swaps in the owning RtspClient's shared
-        // end-reason slot (see its doc), so end_reason_handle() below
+        // into_recv_transport() also swaps in this media's end-reason slot
+        // in its session's life (see its doc), so end_reason_handle() below
         // captures a handle onto reasons recorded by the RTSP client's
-        // thread too, not just this transport's own close.
+        // thread for the session too, not just this transport's own close.
         let transport = rtsp_session.into_recv_transport();
 
         // Step 3: wrap in DemuxReceiver with caller-supplied config. Both

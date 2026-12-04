@@ -388,8 +388,8 @@ impl tst_pipeline::binding::Close for H264Held {
 
 impl PyH264Receiver {
     /// Crate-private constructor used by `PyRtspSession::into_h264_receiver`.
-    /// `receiver` already carries the owning RtspClient's shared
-    /// end-reason slot (swapped in by `RtspSession::into_h264_receiver`
+    /// `receiver` already carries its media's end-reason slot in its
+    /// session's life (swapped in by `RtspSession::into_h264_receiver`
     /// before this constructor is ever called).
     pub(crate) fn from_h264_receiver(receiver: H264Receiver, client: Option<KeepAlive>) -> Self {
         let cancel = CancelSource::new(receiver.cancel_handle());
