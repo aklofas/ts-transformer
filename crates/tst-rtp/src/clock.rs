@@ -12,7 +12,7 @@
 //! receivers use the RTP timestamp for jitter/RTCP synchronization, not
 //! for content playback timing (which the inner PES PTS owns).
 //!
-//! RFC 2250 §3.3 has the marker bit set when the timestamp is
+//! RFC 2250 §2.1 has the marker bit set when the timestamp is
 //! discontinuous. The clock only moves forward with elapsed time, so its
 //! timestamps never jump and the sender never sets the bit.
 

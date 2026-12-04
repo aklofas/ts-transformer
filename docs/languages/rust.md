@@ -363,10 +363,11 @@ client was dropped, or when the client's cancel had fired before it sent
 its TEARDOWN (`teardown()` and `close()` on a cancelled client), whatever
 the server then does. A session that had already ended for its own
 reason (a keepalive answered `454`, a wire failure, a framing violation,
-the peer's close) keeps that reason and that outcome. The client has one
-reason slot, so build a fresh client per session. A receiver on a UDP
+the peer's close) keeps that reason and that outcome. Each session has
+its own reason: a session set up after another reads none until it ends,
+and the earlier session's receivers keep theirs. A receiver on a UDP
 session has its own socket and is not ended by any of this; its
-`end_reason()` reads the client's reason.
+`end_reason()` reads its session's reason.
 
 **The URL, the media source and the media ports.** A query key the client
 does not know (`?channel=1&subtype=0` on a camera) is the server's: it is
@@ -382,7 +383,7 @@ reply names an `ssrc=`, that SSRC alone (the H.264 receiver too); without
 one, a PLAY lets a new source take over only within 256 sequence numbers
 of the `seq=` its reply's `RTP-Info` names. What the pin drops is counted
 in `RtpStats::source_rejected`, another SSRC in `ssrc_rejected`.
-`RtspClientBuilder::media_source` changes it: `RtspMediaSource::Ip(addr)`
+`RtspClientBuilder::media_source` (Provisional) changes it: `RtspMediaSource::Ip(addr)`
 names the one address (`connect()` refuses one no datagram can come
 from), `RtspMediaSource::Any` takes every sender's media, every SSRC
 merged, as before 0.11.0. The session's media sockets are bound in the control
@@ -678,9 +679,10 @@ the cookbook recipe, with what mediamtx and ffmpeg do with a push, is
   timeout unless `keepalive_interval` sets another cadence, from
   `RtspClientBuilder::connect` and from `RtspClient::connect` alike;
   `no_auto_keepalive(true)` turns it off. A ping is a `GET_PARAMETER`
-  without a body, sent to the URI of the last accepted PLAY, once the
-  server's `Public` header lists that method; otherwise, and after a server
-  refuses a ping with `405` or `501`, it is an `OPTIONS` to the request URL.
+  without a body, once the server's `Public` header lists that method;
+  otherwise, and after a server refuses a ping with `405` or `501`, it is an
+  `OPTIONS`. After an accepted PLAY either goes to that PLAY's URI, before
+  one to the request URL.
   A push's first ping is an `OPTIONS`, because a push sends none of its own.
   mediamtx 1.21.4 ends a recording publisher after 10 s without a byte while
   it advertises 55 s, so a push that can go quiet sets `keepalive_interval`

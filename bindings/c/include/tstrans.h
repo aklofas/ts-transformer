@@ -9788,7 +9788,7 @@ void tst_rtsp_client_builder_auth_digest_sha256(struct tst_rtsp_client_builder_t
 
 #if defined(TST_HAS_RTP)
 /**
- * Choose the senders an RTSP session over UDP takes its media from.
+ * Choose the senders an RTSP session over UDP takes its media from (Provisional).
  *
  * `kind` is one of the `TST_RTSP_MEDIA_SOURCE_*` values:
  * - `TST_RTSP_MEDIA_SOURCE_SETUP_REPLY` (the default): the RTSP server's
@@ -9800,9 +9800,10 @@ void tst_rtsp_client_builder_auth_digest_sha256(struct tst_rtsp_client_builder_t
  *   other address family than the control connection) is ignored. A host
  *   name there is resolved once, at SETUP:
  *   one that gives no address of the control connection's family by the
- *   request's deadline is ignored with a warning and the server's own
- *   address is taken; `TST_RTSP_MEDIA_SOURCE_ANY` or `_IP` takes the
- *   media from other addresses.
+ *   request's deadline is ignored, with no error (the C library has no
+ *   view of the Rust library's log), and the server's own address is
+ *   taken; `TST_RTSP_MEDIA_SOURCE_ANY` or `_IP` takes the media from other
+ *   addresses.
  * - `TST_RTSP_MEDIA_SOURCE_IP`: only `ip`, a NUL-terminated IPv4 or IPv6
  *   address literal (`"192.0.2.7"`, `"2001:db8::7"`), whatever the reply
  *   says; one no datagram can come from (an unspecified, multicast or

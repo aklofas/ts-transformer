@@ -1,7 +1,8 @@
 //! Fluent builder for [`RtspClient`]: auth credentials, keepalive and
 //! timeout overrides, TLS roots.
 //!
-//! **Stability: Stable** — see the
+//! **Stability: Stable**, except [`RtspMediaSource`] and
+//! [`RtspClientBuilder::media_source`], which are Provisional — see the
 //! [API stability reference](https://github.com/aklofas/ts-transformer/blob/main/docs/reference/api-stability.md).
 
 use std::net::IpAddr;
@@ -47,6 +48,8 @@ use crate::url::{RtspTransportPref, RtspUrl, RtspVersion};
 /// [`RtpStats::ssrc_rejected`](crate::RtpStats::ssrc_rejected), and a
 /// stream seen then (an earlier session still aimed at the port pair) is
 /// not taken by the MPEG-TS receiver in the second after a PLAY.
+///
+/// **Stability: Provisional.**
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Default)]
 #[non_exhaustive]
 pub enum RtspMediaSource {
@@ -258,6 +261,8 @@ impl RtspClientBuilder {
     /// SETUP stops waiting for it (its deadline, a cancel), that thread
     /// lives on until the system resolver returns, which cannot be
     /// cancelled.
+    ///
+    /// **Stability: Provisional.**
     pub fn media_source(mut self, source: RtspMediaSource) -> Self {
         self.media_source = source;
         self

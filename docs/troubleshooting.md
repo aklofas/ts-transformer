@@ -570,9 +570,9 @@ reads its own socket, keeps returning what arrives there and, with
 nothing arriving, waits as any RTP receive does (up to its receive
 timeout, if one is set). Its `end_reason()` can name the control
 connection's end while it is still receiving, and after a peer close, a
-reset, a write stall, a framing violation, a keepalive `454` or a
-keepalive ping that could not be encoded,
-`RtspClient::is_session_alive()` returns false. Poll either (or
+reset, a write stall, a framing violation, a keepalive `454`, a
+keepalive ping that could not be encoded, the server's teardown notice or
+a `REDIRECT`, `RtspClient::is_session_alive()` returns false. Poll either (or
 `RtpRecvTransport::end_reason_handle()`) if a UDP session must stop with
 its control connection. The reasons tell apart a handful of cases that
 otherwise all look like the same disconnect from the caller's side: the
@@ -619,11 +619,11 @@ then returns `Err(TransportError::Broken)` once and
 Python, `RtpException(BROKEN)` on the JVM), as the transport and the
 shells report it; `end_reason()` names it. A receiver on a UDP session
 has its own socket and is not ended by any of this; its `end_reason()`
-reads the client's reason.
+reads its session's reason.
 
-An `RtspClient` has one reason slot, so a client reused for a second
-session after the first one ended reads the first session's reason:
-build a fresh client per session.
+Each session of an `RtspClient` has its own reason: a client reused for a
+second session after the first one ended reads none for the second until
+it ends, and the first session's receivers keep theirs.
 
 Fix: call `end_reason()` on the transport or receiver after a recv
 returns `None`/`EndOfStream` or a terminal error, and match on the
@@ -638,7 +638,9 @@ match transport.end_reason() {
     Some(EndReason::KeepaliveFailed { msg }) => eprintln!("keepalive died: {msg}"),
     Some(EndReason::TransportFailed { msg }) => eprintln!("wire broke: {msg}"),
     Some(EndReason::ProtocolError { msg }) => eprintln!("peer misbehaved: {msg}"),
-    Some(EndReason::Redirected { location }) => eprintln!("moved to {location:?}"),
+    // `Debug` hides the location's user name, password and query values; the
+    // field holds the location whole, for a caller that follows it.
+    Some(reason @ EndReason::Redirected { .. }) => eprintln!("moved: {reason:?}"),
     Some(EndReason::Cancelled) => { /* we asked for this */ }
     // `EndReason` is `#[non_exhaustive]` and shared by every receive
     // surface, so a match outside the crate needs a wildcard arm.

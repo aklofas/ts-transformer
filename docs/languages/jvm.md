@@ -2632,7 +2632,7 @@ try (RtspSession session = RtspClient.connect(cfg);
   `rtspVersion` reach the client as settings, not as URL text.
   `RtspClientConfig.toString()` shows the server's keys by name,
   `key=<redacted>`.
-- **Media source and UDP ports.** `mediaSource(MediaSource)` chooses the
+- **Media source and UDP ports.** `mediaSource(MediaSource)` (Provisional) chooses the
   senders a session over UDP takes its media from:
   `MediaSource.setupReply()` (the default: the server's own address and
   the address the SETUP reply names in `source=`), `MediaSource.any()`

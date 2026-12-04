@@ -1372,7 +1372,7 @@ with RtspClient.connect(cfg) as session:
   raw `@` behind the `?` raises `RtspError(PROTOCOL)` (write `%40`), and a
   fragment in the path or the query is never sent. `repr(RtspClientConfig)`
   shows the server's keys by name, `key=<redacted>`.
-- **Media source and UDP ports.** `media_source` chooses the senders a
+- **Media source and UDP ports.** `media_source` (Provisional) chooses the senders a
   session over UDP takes its media from: `"setup-reply"` (the default: the
   server's own address and the address the SETUP reply names in
   `source=`), `"any"` (every sender, every SSRC merged, as before 0.11.0),
