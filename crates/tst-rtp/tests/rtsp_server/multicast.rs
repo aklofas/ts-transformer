@@ -115,10 +115,19 @@ fn our_client_plays_a_multicast_mount_across_pause_and_play() {
     assert_eq!(session.transport_kind(), tst_rtp::RtspTransportKind::Udp);
     let mut transport = session.into_recv_transport();
     let mut buf = vec![0u8; transport.max_payload()];
-    // Before the first PLAY the group's datagrams are dropped and counted.
-    let got = transport.recv_bytes(&mut buf);
-    assert!(got.is_err(), "{got:?}");
-    assert!(transport.rtp_stats().ssrc_rejected > 0);
+    // Before the first PLAY the group's datagrams are dropped and counted,
+    // and nothing is handed out. The mount's first datagram comes at its
+    // pusher's pace, so the reads go on until one was counted.
+    let give_up = Instant::now() + scaled(Duration::from_secs(10));
+    while transport.rtp_stats().ssrc_rejected == 0 {
+        let got = transport.recv_bytes(&mut buf);
+        assert!(got.is_err(), "handed out before the first PLAY: {got:?}");
+        assert!(
+            Instant::now() < give_up,
+            "no group datagram arrived before the first PLAY: {:?}",
+            transport.rtp_stats()
+        );
+    }
     // Reads until a TS packet is handed out, or panics at the deadline.
     let mut a_packet = |transport: &mut tst_rtp::RtpRecvTransport, what: &str| {
         let give_up = Instant::now() + scaled(Duration::from_secs(10));

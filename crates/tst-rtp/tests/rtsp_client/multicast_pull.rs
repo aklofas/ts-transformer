@@ -174,8 +174,21 @@ fn a_multicast_session_takes_nothing_before_the_first_play() {
         seq += 1;
     };
     send(b'X');
+    // Read until the datagram was dropped and counted: how soon the
+    // loopback hands it to the socket is not this test's to assume.
+    let give_up = Instant::now() + scaled(Duration::from_secs(10));
+    while transport.rtp_stats().ssrc_rejected == 0 {
+        assert_eq!(next_marker(&mut transport), None);
+        assert!(
+            Instant::now() < give_up,
+            "the group's datagram did not arrive before the first PLAY: {:?}",
+            transport.rtp_stats()
+        );
+    }
     assert_eq!(next_marker(&mut transport), None);
     assert_eq!(transport.rtp_stats().ssrc_rejected, 1);
+    // From here on each read waits for a packet the test has sent.
+    transport.set_recv_timeout(Some(scaled(Duration::from_secs(5))));
     client.play().unwrap();
     // One packet: a stream held against the session at its first PLAY
     // would have it refused, and nothing else would come.
