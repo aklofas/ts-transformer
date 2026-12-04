@@ -8,6 +8,10 @@ use crate::rtsp::message::{first_clean_cseq, headers_as_parsed};
 /// bytes whatever the request carried.
 const MAX_ECHOED_CSEQ_DIGITS: usize = 20;
 
+/// The longest first word read as a method: more than twice the longest
+/// method of RTSP 1.0 and 2.0 (`GET_PARAMETER`, 13 bytes).
+const MAX_METHOD_LEN: usize = 32;
+
 /// What a server's request asks of the client.
 // No `Debug` outside the tests: a redirect's location can carry a token.
 #[cfg_attr(test, derive(Debug, PartialEq, Eq))]
@@ -39,7 +43,8 @@ pub(super) struct ServerRequest {
 impl ServerRequest {
     /// Read `msg`, one complete RTSP message, as a server's request: its
     /// first line is `METHOD SP URI SP RTSP/1.0` (or `RTSP/2.0`), the
-    /// method uppercase letters and underscores. `None` for anything else,
+    /// method a token of at most 32 bytes (RFC 2326 section 6.1:
+    /// `extension-method = token`). `None` for anything else,
     /// a reply included, and for a header block the crate's parsers refuse
     /// (a line that is no header, a second `CSeq` or `Session`): such a
     /// message is not acted on.
@@ -56,9 +61,7 @@ impl ServerRequest {
             "RTSP/2.0" => "RTSP/2.0",
             _ => return None,
         };
-        let is_token =
-            !method.is_empty() && method.bytes().all(|b| b.is_ascii_uppercase() || b == b'_');
-        if !is_token || uri.is_empty() || parts.next().is_some() {
+        if !is_method_token(method) || uri.is_empty() || parts.next().is_some() {
             return None;
         }
         let headers = headers_as_parsed(head)?;
@@ -104,6 +107,17 @@ impl ServerRequest {
     }
 }
 
+/// Whether `method` is a `token` (RFC 2326 section 15.1, RFC 7826 section
+/// 20.1: one or more characters of US-ASCII but control characters, the
+/// space and the separators `( ) < > @ , ; : \ " / [ ] ? = { }`) no longer
+/// than [`MAX_METHOD_LEN`].
+fn is_method_token(method: &str) -> bool {
+    (1..=MAX_METHOD_LEN).contains(&method.len())
+        && method
+            .bytes()
+            .all(|b| b.is_ascii_graphic() && !b"()<>@,;:\\\"/[]?={}".contains(&b))
+}
+
 /// `location` without a user name and password: of `scheme://authority`,
 /// what the authority holds up to its last `@` is cut. The path and the
 /// query stay as the server sent them.
@@ -130,7 +144,6 @@ mod tests {
         for msg in [
             "RTSP/1.0 200 OK\r\nCSeq: 1\r\n\r\n",
             "RTSP/1.0 404 Not Found\r\n\r\n",
-            "options * RTSP/1.0\r\n\r\n",
             "OPTIONS * RTSP/1.1\r\n\r\n",
             "OPTIONS  RTSP/1.0\r\n\r\n",
             "OPTIONS * RTSP/1.0 x\r\n\r\n",
@@ -141,6 +154,58 @@ mod tests {
             assert_eq!(ServerRequest::parse(msg.as_bytes()), None, "{msg:?}");
         }
         assert_eq!(ServerRequest::parse(b"OPTIONS \xff RTSP/1.0\r\n\r\n"), None);
+    }
+
+    /// RFC 2326 section 6.1: a method is a `token`, so an extension method
+    /// may hold digits, a hyphen, lower-case letters and the other token
+    /// characters. Each is a request the client does not implement.
+    #[test]
+    fn an_extension_method_of_any_token_characters_is_a_request() {
+        for method in [
+            "X-KEEPALIVE",
+            "GET_PARAMETER2",
+            "m3u8",
+            "options",
+            "PLAY.NOTIFY",
+            "!#$%&'*+-.^_`|~",
+            "ABCDEFGHIJKLMNOPQRSTUVWXYZ012345",
+        ] {
+            let msg = format!("{method} rtsp://h/x RTSP/1.0\r\nCSeq: 9\r\n\r\n");
+            assert_eq!(parsed(&msg).asked, Asked::Other, "{method:?}");
+        }
+    }
+
+    /// A first word that is no token, or a longer one than any method, is
+    /// no request.
+    #[test]
+    fn a_first_word_that_is_no_method_token_is_no_request() {
+        for method in [
+            "RTSP/1.0",
+            "OPT(IONS",
+            "OPT)IONS",
+            "A<B",
+            "A>B",
+            "A@B",
+            "A,B",
+            "A;B",
+            "A:B",
+            "A\\B",
+            "A\"B",
+            "A[B",
+            "A]B",
+            "A?B",
+            "A=B",
+            "A{B",
+            "A}B",
+            "A\tB",
+            "A\u{7f}B",
+            "A\u{1}B",
+            "OPTI\u{d6}NS",
+            "ABCDEFGHIJKLMNOPQRSTUVWXYZ0123456",
+        ] {
+            let msg = format!("{method} rtsp://h/x RTSP/1.0\r\nCSeq: 9\r\n\r\n");
+            assert_eq!(ServerRequest::parse(msg.as_bytes()), None, "{method:?}");
+        }
     }
 
     /// A header block the crate's request parser refuses is no request,

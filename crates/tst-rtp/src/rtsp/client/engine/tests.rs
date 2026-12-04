@@ -5628,6 +5628,24 @@ fn other_server_requests_are_answered_501() {
     assert!(events(&mut e).is_empty(), "none of them ends the session");
 }
 
+/// A method the client has never heard of is still a method: one with a
+/// hyphen or a digit in its name is answered `501` like any other.
+#[test]
+fn an_extension_method_with_a_hyphen_or_a_digit_is_answered_501() {
+    let mut e = ClientEngine::new(cfg(None));
+    let mut input = b"X-KEEPALIVE rtsp://cam.example/live RTSP/1.0\r\nCSeq: 9\r\n\r\n".to_vec();
+    input.extend_from_slice(b"GET_PARAMETER2 rtsp://cam.example/live RTSP/2.0\r\nCSeq: 10\r\n\r\n");
+    assert_eq!(
+        answers(&mut e, &input),
+        [
+            "RTSP/1.0 501 Not Implemented\r\nCSeq: 9\r\n\r\n",
+            "RTSP/2.0 501 Not Implemented\r\nCSeq: 10\r\n\r\n",
+        ]
+    );
+    assert!(events(&mut e).is_empty());
+    assert_eq!(e.counters().unmatched_replies, 0);
+}
+
 /// Only a `CSeq` of digits is put back on the wire, and only a short one.
 #[test]
 fn a_dirty_cseq_is_not_echoed() {
