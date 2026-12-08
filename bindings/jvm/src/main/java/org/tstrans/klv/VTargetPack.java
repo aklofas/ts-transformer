@@ -392,5 +392,7 @@ public record VTargetPack(
     public VTargetPack {
         unknown = Lists.snapshot(unknown);
         fieldErrors = Lists.snapshot(fieldErrors);
+        imapbSpecials = Lists.snapshot(imapbSpecials);
+        zeroLengthTags = Lists.snapshot(zeroLengthTags);
     }
 }

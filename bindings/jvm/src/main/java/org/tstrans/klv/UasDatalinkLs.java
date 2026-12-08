@@ -1592,6 +1592,7 @@ public record UasDatalinkLs(
         fieldErrors = Lists.snapshot(fieldErrors);
         sentinelTags = Lists.snapshot(sentinelTags);
         imapbSpecials = Lists.snapshot(imapbSpecials);
+        zeroLengthTags = Lists.snapshot(zeroLengthTags);
         controlCommands = Lists.snapshot(controlCommands);
         sdccFlps = Lists.snapshot(sdccFlps);
         controlCommandVerification = Lists.snapshotOrNull(controlCommandVerification);

@@ -218,5 +218,7 @@ public record VmtiLs(
         targets = Lists.snapshot(targets);
         unknown = Lists.snapshot(unknown);
         fieldErrors = Lists.snapshot(fieldErrors);
+        imapbSpecials = Lists.snapshot(imapbSpecials);
+        zeroLengthTags = Lists.snapshot(zeroLengthTags);
     }
 }
