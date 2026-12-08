@@ -467,12 +467,20 @@ crate::binding_record! {
         /// Item 99: MISB ST 1602 Composite Imaging Local Set bytes.
         /// Pass-through bytes; interior typing deferred.
         pub composite_imaging_local_set: Option<Vec<u8>>,
-        /// Item 100: MISB ST 1607 Segment Local Set bytes. Pass-through
-        /// bytes; interior typing deferred.
-        pub segment_local_set: Option<Vec<u8>>,
-        /// Item 101: MISB ST 1607 Amend Local Set bytes. Pass-through
-        /// bytes; interior typing deferred.
-        pub amend_local_set: Option<Vec<u8>>,
+        /// Item 100: MISB ST 1607 Segment Local Set bytes, one entry per
+        /// occurrence in wire order: the item is multi-use (ST 0601.19
+        /// "Multiples Allowed"). Pass-through bytes; interior typing
+        /// deferred. An empty entry is not a set: the encoder writes it as a
+        /// zero-length item, which a decoder drops and the strict encoder
+        /// refuses.
+        @[custom] pub segment_local_sets: Vec<Vec<u8>>,
+        /// Item 101: MISB ST 1607 Amend Local Set bytes, one entry per
+        /// occurrence in wire order: the item is multi-use (ST 0601.19
+        /// "Multiples Allowed"). Pass-through bytes; interior typing
+        /// deferred. An empty entry is not a set: the encoder writes it as a
+        /// zero-length item, which a decoder drops and the strict encoder
+        /// refuses.
+        @[custom] pub amend_local_sets: Vec<Vec<u8>>,
 
         // Raw scalar & string items (tags 39, 60-62, 70, 72, 106-108, 129, 135)
         pub outside_air_temp_c: Option<i8>,
@@ -883,8 +891,8 @@ impl Default for UasDatalinkLs {
             range_image_local_set: None,
             geo_registration_local_set: None,
             composite_imaging_local_set: None,
-            segment_local_set: None,
-            amend_local_set: None,
+            segment_local_sets: Vec::new(),
+            amend_local_sets: Vec::new(),
             outside_air_temp_c: None,
             weapon_load: None,
             weapon_fired: None,

@@ -133,12 +133,14 @@ fn edit_value(
 /// - Tag 65 is NOT auto-injected (unlike `encode_with`); deleting a
 ///   tag is not supported.
 /// - **Exception:** Tag 115 (Control Command,
-///   `UasDatalinkLs::control_commands: Vec<..>`) and Tag 102 (SDCC-FLP,
-///   `UasDatalinkLs::sdcc_flps: Vec<..>`) are MULTI-INSTANCE and are not
+///   `UasDatalinkLs::control_commands: Vec<..>`), Tag 102 (SDCC-FLP,
+///   `UasDatalinkLs::sdcc_flps: Vec<..>`) and Tags 100 and 101 (the
+///   Segment and Amend Local Sets, `UasDatalinkLs::segment_local_sets` /
+///   `amend_local_sets: Vec<..>`) are MULTI-INSTANCE and are not
 ///   patchable — `encode_tag_value` cannot represent a multi-value field
-///   as a single TLV, so `edits.control_commands` / `edits.sdcc_flps`
-///   are ignored and any existing Tag 115 / Tag 102 occurrences are
-///   copied verbatim.
+///   as a single TLV, so `edits.control_commands` / `edits.sdcc_flps` /
+///   `edits.segment_local_sets` / `edits.amend_local_sets` are ignored and
+///   any existing occurrences of those tags are copied verbatim.
 ///
 /// # Errors
 /// [`KlvPatchError::Decode`] when the input cannot be walked

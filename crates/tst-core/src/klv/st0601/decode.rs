@@ -132,7 +132,8 @@ pub fn decode_strict(buf: &[u8]) -> Result<UasDatalinkLs, KlvDecodeError> {
 /// - ST 0601.13-24: each non-multiple ST 0601 item appears at most
 ///   once per packet. The strict walker rejects duplicate
 ///   occurrences of known typed tags via
-///   [`KlvDecodeError::DuplicateTag`]. Unknown tags (outside the
+///   [`KlvDecodeError::DuplicateTag`]; the four multi-use items (100,
+///   101, 102 and 115) may repeat. Unknown tags (outside the
 ///   typed table) are allowed to repeat: ST 0601.13 only mandates
 ///   once-per-packet for defined items.
 /// - ST 0107.5 §6.3.1 / §6.3.2: BER-OID tag bytes and BER length
@@ -143,11 +144,12 @@ pub fn decode_strict(buf: &[u8]) -> Result<UasDatalinkLs, KlvDecodeError> {
 ///   anywhere inside the body trips
 ///   [`KlvDecodeError::NonCanonicalTag`] / [`KlvDecodeError::NonCanonicalLength`].
 /// - The item profile: Item 2 is 8 bytes and Item 65 one byte (a
-///   zero-length item is "unknown" and does not stand for either); an
+///   zero-length item is "unknown" and does not stand for either); a
+///   multi-use item (100, 101, 102, 115) is never zero-length (ST 0601.19
+///   section 6.5, ST 0107.4-19); an
 ///   SDCC-FLP (Item 102) uses Mode 2 Parse Control (ST 0601.10-22) and
 ///   has a header ST 1010 defines (no reserved Parse Control bit, a matrix
-///   size its bytes hold and ST 1010 bounds; a zero-length Item 102 is
-///   "unknown"); a
+///   size its bytes hold and ST 1010 bounds); a
 ///   Control Command (Item 115) carries no Command Time or an 8-byte one;
 ///   wavelength id 0 is alone in the Active Wavelength List (Item 121,
 ///   ST 0601.17-38); no Metadata Substream ID (Item 143) at the root
@@ -288,17 +290,16 @@ fn strict_body_walk(
             });
         }
         // Duplicate-tag check — only meaningful for typed tags
-        // that fit in u8 AND are present in the ST 0601 table. Tags 115
-        // and 102 are exempted: they are the spec's only two items with
-        // "Multiples Allowed" = Yes (ST 0601.19 Table 1), so repeating
-        // them is conformant, not a violation of the once-per-packet
-        // rule. (Tag 102 is typed via `UasDatalinkLs::sdcc_flps` —
-        // see `decode_inner`'s running tag-list capture in
-        // `apply_tag`.)
+        // that fit in u8 AND are present in the ST 0601 table. Tags 100,
+        // 101, 102 and 115 are exempted: they are the spec's only four
+        // items with "Multiples Allowed" = Yes (ST 0601.19 Table 1), so
+        // repeating them is conformant, not a violation of the
+        // once-per-packet rule. (Tag 102 is typed via
+        // `UasDatalinkLs::sdcc_flps` — see `decode_inner`'s running
+        // tag-list capture in `apply_tag`.)
         if let Ok(tag_u8) = u8::try_from(tag)
             && lookup(tag_u8).is_some()
-            && tag_u8 != 115
-            && tag_u8 != 102
+            && !matches!(tag_u8, 100 | 101 | 102 | 115)
         {
             if seen[tag_u8 as usize] {
                 return Err(KlvDecodeError::DuplicateTag {
@@ -346,8 +347,11 @@ pub(super) fn profile_violation(tag: u32, value: &[u8]) -> Option<&'static str> 
             .take(4)
             .any(|&pct| pct > 100)
             .then_some("Image Horizon Pixel Pack coordinates are percentages, 0 to 100"),
-        // A zero-length item is "unknown" and adds no occurrence.
-        102 if value.is_empty() => None,
+        // A multi-use item is single-use's opposite in ST 0107.4-19: no
+        // zero-length occurrence (the other decoders drop one).
+        100 | 101 | 102 | 115 if value.is_empty() => {
+            Some("a multi-use item is never zero-length (ST 0601.19 section 6.5)")
+        }
         102 => {
             let mode_1 = crate::klv::length::read_ber_oid_u64(value)
                 .is_ok_and(|(_, rest)| rest.first().is_some_and(|pc| pc & 0x80 == 0));
@@ -521,17 +525,16 @@ fn item_start(body: &[u8], index: usize) -> usize {
 }
 
 /// `true` for a tag the once-per-packet rule covers: a defined item other
-/// than the checksum (handled apart) and the two multi-instance tags.
+/// than the checksum (handled apart) and the four multi-use tags.
 fn is_single_use(tag: u8) -> bool {
-    !matches!(tag, 1 | 102 | 115) && lookup(tag).is_some()
+    !matches!(tag, 1 | 100 | 101 | 102 | 115) && lookup(tag).is_some()
 }
 
 /// `true` for a defined item that may be sent with a zero length (ST
 /// 0601.19 section 6.5, ST 0107.4-16 and -19): a single-use item that is not
-/// mandatory (Items 2 and 65). Items 100 and 101 are multi-use in the
-/// standard, so they are left out too.
+/// mandatory (Items 2 and 65).
 pub(super) fn may_be_zero_length(tag: u8) -> bool {
-    is_single_use(tag) && !matches!(tag, 2 | 65 | 100 | 101)
+    is_single_use(tag) && !matches!(tag, 2 | 65)
 }
 
 /// Lists a zero-length occurrence of `tag` in `zero_length_tags`, when the
@@ -687,14 +690,16 @@ fn apply_tag(
     };
     // ST 0107.5 §6.3.4: a zero-length optional item means "unknown" — the
     // field stays unset, the tag is listed and no error is raised. Items 2
-    // and 65 are mandatory; 102 and 115 are multi-instance and have the
+    // and 65 are mandatory; 100, 101, 102 and 115 are multi-use and have the
     // same rule in their own handler.
-    if f.value.is_empty() && !matches!(tag, 2 | 65 | 102 | 115) {
+    if f.value.is_empty() && !matches!(tag, 2 | 65 | 100 | 101 | 102 | 115) {
         list_zero_length_item(record, tag_u8);
         return Ok(());
     }
     match (spec.encoding, tag) {
-        (Encoding::Pack, 102 | 115) => return apply_multi_instance(record, f, tags_seen),
+        (Encoding::RawBytes, 100 | 101) | (Encoding::Pack, 102 | 115) => {
+            return apply_multi_instance(record, f, tags_seen);
+        }
         (Encoding::Pack, _) => return apply_pack(record, f),
         _ => {}
     }
@@ -958,10 +963,11 @@ fn end_rows_at_wide_tags(body: &[u8], record: &mut UasDatalinkLs) {
     }
 }
 
-/// Tags 102 and 115 — MULTI-INSTANCE (ST 0601.19 Table 1 "Multiples
-/// Allowed" = Yes): every occurrence appends, it never overwrites. Out of
-/// line: few sets carry either item, and the walk's per-item path is
-/// shorter without this body in it (`benches/ir.rs`, `st0601_decode`).
+/// Tags 100, 101, 102 and 115 — MULTI-INSTANCE (ST 0601.19 Table 1
+/// "Multiples Allowed" = Yes): every occurrence appends, it never
+/// overwrites. Out of line: few sets carry any of them, and the walk's
+/// per-item path is shorter without this body in it (`benches/ir.rs`,
+/// `st0601_decode`).
 #[inline(never)]
 fn apply_multi_instance(
     record: &mut UasDatalinkLs,
@@ -994,6 +1000,8 @@ fn apply_multi_instance(
                 bytes: f.value.to_vec(),
             });
         }
+        100 => record.segment_local_sets.push(f.value.to_vec()),
+        101 => record.amend_local_sets.push(f.value.to_vec()),
         _ => record
             .control_commands
             .push(packs::parse_control_command(f.value)?),

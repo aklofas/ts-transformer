@@ -250,6 +250,50 @@ pub(crate) fn uas_datalink_ls_sentinel_tags_from_py(obj: &Bound<'_, PyAny>) -> P
     obj.getattr(intern!(obj.py(), "sentinel_tags"))?.extract()
 }
 
+/// `Vec<Vec<u8>>` crosses as a tuple of `bytes`, one per occurrence.
+fn byte_strings_to_py(py: Python<'_>, v: &[Vec<u8>]) -> PyResult<Py<PyAny>> {
+    Ok(PyTuple::new(py, v.iter().map(|b| PyBytes::new(py, b)))?
+        .into_any()
+        .unbind())
+}
+
+/// The attribute `attr` of `obj`, an iterable of byte strings.
+fn byte_strings_from_py(
+    obj: &Bound<'_, PyAny>,
+    attr: &Bound<'_, pyo3::types::PyString>,
+) -> PyResult<Vec<Vec<u8>>> {
+    obj.getattr(attr)?
+        .try_iter()?
+        .map(|b| b?.extract::<Vec<u8>>())
+        .collect()
+}
+
+pub(crate) fn uas_datalink_ls_segment_local_sets_to_py(
+    py: Python<'_>,
+    v: &[Vec<u8>],
+) -> PyResult<Py<PyAny>> {
+    byte_strings_to_py(py, v)
+}
+
+pub(crate) fn uas_datalink_ls_segment_local_sets_from_py(
+    obj: &Bound<'_, PyAny>,
+) -> PyResult<Vec<Vec<u8>>> {
+    byte_strings_from_py(obj, intern!(obj.py(), "segment_local_sets"))
+}
+
+pub(crate) fn uas_datalink_ls_amend_local_sets_to_py(
+    py: Python<'_>,
+    v: &[Vec<u8>],
+) -> PyResult<Py<PyAny>> {
+    byte_strings_to_py(py, v)
+}
+
+pub(crate) fn uas_datalink_ls_amend_local_sets_from_py(
+    obj: &Bound<'_, PyAny>,
+) -> PyResult<Vec<Vec<u8>>> {
+    byte_strings_from_py(obj, intern!(obj.py(), "amend_local_sets"))
+}
+
 /// `Vec<(u32, ImapbSpecial)>` crosses as a tuple of `(tag, code, payload)`.
 /// `code` names the `ImapbSpecial` family; `payload` is the NaN id or signal
 /// (0 for the codes that carry none).

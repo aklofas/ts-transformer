@@ -2091,26 +2091,22 @@ pub(crate) fn build_uas_datalink_ls<'l>(
             &[JValue::Object(&o14)],
         )?;
     }
-    if let Some(v) = &r.segment_local_set {
-        let o15 = crate::jutil::wrap_heap_byte_buffer(env, v)
-            .map_err(|()| jni::errors::Error::JavaException)?;
-        env.call_method(
-            &b,
-            jni_str!("segmentLocalSet"),
-            jni_sig!("(Ljava/nio/ByteBuffer;)Lorg/tstrans/klv/UasDatalinkLs$Builder;"),
-            &[JValue::Object(&o15)],
-        )?;
-    }
-    if let Some(v) = &r.amend_local_set {
-        let o16 = crate::jutil::wrap_heap_byte_buffer(env, v)
-            .map_err(|()| jni::errors::Error::JavaException)?;
-        env.call_method(
-            &b,
-            jni_str!("amendLocalSet"),
-            jni_sig!("(Ljava/nio/ByteBuffer;)Lorg/tstrans/klv/UasDatalinkLs$Builder;"),
-            &[JValue::Object(&o16)],
-        )?;
-    }
+    let segment_local_sets =
+        crate::custom::build_uas_datalink_ls_segment_local_sets(env, &r.segment_local_sets)?;
+    env.call_method(
+        &b,
+        jni_str!("segmentLocalSets"),
+        jni_sig!("(Ljava/util/List;)Lorg/tstrans/klv/UasDatalinkLs$Builder;"),
+        &[JValue::Object(&segment_local_sets)],
+    )?;
+    let amend_local_sets =
+        crate::custom::build_uas_datalink_ls_amend_local_sets(env, &r.amend_local_sets)?;
+    env.call_method(
+        &b,
+        jni_str!("amendLocalSets"),
+        jni_sig!("(Ljava/util/List;)Lorg/tstrans/klv/UasDatalinkLs$Builder;"),
+        &[JValue::Object(&amend_local_sets)],
+    )?;
     if let Some(v) = &r.outside_air_temp_c {
         env.call_method(
             &b,
@@ -2144,12 +2140,12 @@ pub(crate) fn build_uas_datalink_ls<'l>(
         )?;
     }
     if let Some(v) = &r.alternate_platform_name {
-        let o17 = env.new_string(v)?;
+        let o15 = env.new_string(v)?;
         env.call_method(
             &b,
             jni_str!("alternatePlatformName"),
             jni_sig!("(Ljava/lang/String;)Lorg/tstrans/klv/UasDatalinkLs$Builder;"),
-            &[JValue::Object(&o17)],
+            &[JValue::Object(&o15)],
         )?;
     }
     if let Some(v) = &r.event_start_time_us {
@@ -2161,48 +2157,48 @@ pub(crate) fn build_uas_datalink_ls<'l>(
         )?;
     }
     if let Some(v) = &r.stream_designator {
-        let o18 = env.new_string(v)?;
+        let o16 = env.new_string(v)?;
         env.call_method(
             &b,
             jni_str!("streamDesignator"),
             jni_sig!("(Ljava/lang/String;)Lorg/tstrans/klv/UasDatalinkLs$Builder;"),
-            &[JValue::Object(&o18)],
+            &[JValue::Object(&o16)],
         )?;
     }
     if let Some(v) = &r.operational_base {
-        let o19 = env.new_string(v)?;
+        let o17 = env.new_string(v)?;
         env.call_method(
             &b,
             jni_str!("operationalBase"),
             jni_sig!("(Ljava/lang/String;)Lorg/tstrans/klv/UasDatalinkLs$Builder;"),
-            &[JValue::Object(&o19)],
+            &[JValue::Object(&o17)],
         )?;
     }
     if let Some(v) = &r.broadcast_source {
-        let o20 = env.new_string(v)?;
+        let o18 = env.new_string(v)?;
         env.call_method(
             &b,
             jni_str!("broadcastSource"),
             jni_sig!("(Ljava/lang/String;)Lorg/tstrans/klv/UasDatalinkLs$Builder;"),
-            &[JValue::Object(&o20)],
+            &[JValue::Object(&o18)],
         )?;
     }
     if let Some(v) = &r.target_id {
-        let o21 = env.new_string(v)?;
+        let o19 = env.new_string(v)?;
         env.call_method(
             &b,
             jni_str!("targetId"),
             jni_sig!("(Ljava/lang/String;)Lorg/tstrans/klv/UasDatalinkLs$Builder;"),
-            &[JValue::Object(&o21)],
+            &[JValue::Object(&o19)],
         )?;
     }
     if let Some(v) = &r.communications_method {
-        let o22 = env.new_string(v)?;
+        let o20 = env.new_string(v)?;
         env.call_method(
             &b,
             jni_str!("communicationsMethod"),
             jni_sig!("(Ljava/lang/String;)Lorg/tstrans/klv/UasDatalinkLs$Builder;"),
-            &[JValue::Object(&o22)],
+            &[JValue::Object(&o20)],
         )?;
     }
     let icing_detected =
@@ -2230,7 +2226,7 @@ pub(crate) fn build_uas_datalink_ls<'l>(
         &[JValue::Object(&operational_mode)],
     )?;
     if let Some(v) = &r.image_horizon {
-        let o23 = env
+        let o21 = env
             .with_local_frame_returning_local::<_, JObject, jni::errors::Error>(16, |env| {
                 build_image_horizon_pixels(env, v)
             })?;
@@ -2240,7 +2236,7 @@ pub(crate) fn build_uas_datalink_ls<'l>(
             jni_sig!(
                 "(Lorg/tstrans/klv/ImageHorizonPixels;)Lorg/tstrans/klv/UasDatalinkLs$Builder;"
             ),
-            &[JValue::Object(&o23)],
+            &[JValue::Object(&o21)],
         )?;
     }
     let control_commands =
@@ -2252,7 +2248,7 @@ pub(crate) fn build_uas_datalink_ls<'l>(
             )?;
             for item in r.control_commands.iter() {
                 env.with_local_frame::<_, (), jni::errors::Error>(16, |env| {
-                    let o24 = env
+                    let o22 = env
                         .with_local_frame_returning_local::<_, JObject, jni::errors::Error>(
                             16,
                             |env| build_control_command(env, item),
@@ -2261,7 +2257,7 @@ pub(crate) fn build_uas_datalink_ls<'l>(
                         &list,
                         jni_str!("add"),
                         jni_sig!("(Ljava/lang/Object;)Z"),
-                        &[JValue::Object(&o24)],
+                        &[JValue::Object(&o22)],
                     )?;
                     Ok(())
                 })?;
@@ -2275,6 +2271,42 @@ pub(crate) fn build_uas_datalink_ls<'l>(
         &[JValue::Object(&control_commands)],
     )?;
     if let Some(v) = &r.control_command_verification {
+        let o23 =
+            env.with_local_frame_returning_local::<_, JObject, jni::errors::Error>(16, |env| {
+                let list = env.new_object(
+                    crate::jutil::FindClass(jni_str!("java/util/ArrayList")),
+                    jni_sig!("()V"),
+                    &[],
+                )?;
+                for item in v.iter() {
+                    env.with_local_frame::<_, (), jni::errors::Error>(16, |env| {
+                        let o24 = env
+                            .call_static_method(
+                                crate::jutil::FindClass(jni_str!("java/lang/Long")),
+                                jni_str!("valueOf"),
+                                jni_sig!("(J)Ljava/lang/Long;"),
+                                &[JValue::Long(*item as i64)],
+                            )?
+                            .l()?;
+                        env.call_method(
+                            &list,
+                            jni_str!("add"),
+                            jni_sig!("(Ljava/lang/Object;)Z"),
+                            &[JValue::Object(&o24)],
+                        )?;
+                        Ok(())
+                    })?;
+                }
+                Ok(list)
+            })?;
+        env.call_method(
+            &b,
+            jni_str!("controlCommandVerification"),
+            jni_sig!("(Ljava/util/List;)Lorg/tstrans/klv/UasDatalinkLs$Builder;"),
+            &[JValue::Object(&o23)],
+        )?;
+    }
+    if let Some(v) = &r.active_wavelengths {
         let o25 =
             env.with_local_frame_returning_local::<_, JObject, jni::errors::Error>(16, |env| {
                 let list = env.new_object(
@@ -2305,49 +2337,13 @@ pub(crate) fn build_uas_datalink_ls<'l>(
             })?;
         env.call_method(
             &b,
-            jni_str!("controlCommandVerification"),
+            jni_str!("activeWavelengths"),
             jni_sig!("(Ljava/util/List;)Lorg/tstrans/klv/UasDatalinkLs$Builder;"),
             &[JValue::Object(&o25)],
         )?;
     }
-    if let Some(v) = &r.active_wavelengths {
-        let o27 =
-            env.with_local_frame_returning_local::<_, JObject, jni::errors::Error>(16, |env| {
-                let list = env.new_object(
-                    crate::jutil::FindClass(jni_str!("java/util/ArrayList")),
-                    jni_sig!("()V"),
-                    &[],
-                )?;
-                for item in v.iter() {
-                    env.with_local_frame::<_, (), jni::errors::Error>(16, |env| {
-                        let o28 = env
-                            .call_static_method(
-                                crate::jutil::FindClass(jni_str!("java/lang/Long")),
-                                jni_str!("valueOf"),
-                                jni_sig!("(J)Ljava/lang/Long;"),
-                                &[JValue::Long(*item as i64)],
-                            )?
-                            .l()?;
-                        env.call_method(
-                            &list,
-                            jni_str!("add"),
-                            jni_sig!("(Ljava/lang/Object;)Z"),
-                            &[JValue::Object(&o28)],
-                        )?;
-                        Ok(())
-                    })?;
-                }
-                Ok(list)
-            })?;
-        env.call_method(
-            &b,
-            jni_str!("activeWavelengths"),
-            jni_sig!("(Ljava/util/List;)Lorg/tstrans/klv/UasDatalinkLs$Builder;"),
-            &[JValue::Object(&o27)],
-        )?;
-    }
     if let Some(v) = &r.sensor_frame_rate {
-        let o29 = env
+        let o27 = env
             .with_local_frame_returning_local::<_, JObject, jni::errors::Error>(16, |env| {
                 build_sensor_frame_rate(env, v)
             })?;
@@ -2355,11 +2351,11 @@ pub(crate) fn build_uas_datalink_ls<'l>(
             &b,
             jni_str!("sensorFrameRate"),
             jni_sig!("(Lorg/tstrans/klv/SensorFrameRate;)Lorg/tstrans/klv/UasDatalinkLs$Builder;"),
-            &[JValue::Object(&o29)],
+            &[JValue::Object(&o27)],
         )?;
     }
     if let Some(v) = &r.metadata_substream_id {
-        let o30 = env
+        let o28 = env
             .with_local_frame_returning_local::<_, JObject, jni::errors::Error>(16, |env| {
                 build_metadata_substream_id(env, v)
             })?;
@@ -2369,11 +2365,11 @@ pub(crate) fn build_uas_datalink_ls<'l>(
             jni_sig!(
                 "(Lorg/tstrans/klv/MetadataSubstreamId;)Lorg/tstrans/klv/UasDatalinkLs$Builder;"
             ),
-            &[JValue::Object(&o30)],
+            &[JValue::Object(&o28)],
         )?;
     }
     if let Some(v) = &r.country_codes {
-        let o31 = env
+        let o29 = env
             .with_local_frame_returning_local::<_, JObject, jni::errors::Error>(16, |env| {
                 build_country_codes(env, v)
             })?;
@@ -2381,11 +2377,11 @@ pub(crate) fn build_uas_datalink_ls<'l>(
             &b,
             jni_str!("countryCodes"),
             jni_sig!("(Lorg/tstrans/klv/CountryCodes;)Lorg/tstrans/klv/UasDatalinkLs$Builder;"),
-            &[JValue::Object(&o31)],
+            &[JValue::Object(&o29)],
         )?;
     }
     if let Some(v) = &r.wavelengths_list {
-        let o32 =
+        let o30 =
             env.with_local_frame_returning_local::<_, JObject, jni::errors::Error>(16, |env| {
                 let list = env.new_object(
                     crate::jutil::FindClass(jni_str!("java/util/ArrayList")),
@@ -2394,7 +2390,7 @@ pub(crate) fn build_uas_datalink_ls<'l>(
                 )?;
                 for item in v.iter() {
                     env.with_local_frame::<_, (), jni::errors::Error>(16, |env| {
-                        let o33 = env
+                        let o31 = env
                             .with_local_frame_returning_local::<_, JObject, jni::errors::Error>(
                                 16,
                                 |env| build_wavelength_record(env, item),
@@ -2403,7 +2399,7 @@ pub(crate) fn build_uas_datalink_ls<'l>(
                             &list,
                             jni_str!("add"),
                             jni_sig!("(Ljava/lang/Object;)Z"),
-                            &[JValue::Object(&o33)],
+                            &[JValue::Object(&o31)],
                         )?;
                         Ok(())
                     })?;
@@ -2414,11 +2410,11 @@ pub(crate) fn build_uas_datalink_ls<'l>(
             &b,
             jni_str!("wavelengthsList"),
             jni_sig!("(Ljava/util/List;)Lorg/tstrans/klv/UasDatalinkLs$Builder;"),
-            &[JValue::Object(&o32)],
+            &[JValue::Object(&o30)],
         )?;
     }
     if let Some(v) = &r.airbase_locations {
-        let o34 = env
+        let o32 = env
             .with_local_frame_returning_local::<_, JObject, jni::errors::Error>(16, |env| {
                 build_airbase_locations(env, v)
             })?;
@@ -2426,11 +2422,11 @@ pub(crate) fn build_uas_datalink_ls<'l>(
             &b,
             jni_str!("airbaseLocations"),
             jni_sig!("(Lorg/tstrans/klv/AirbaseLocations;)Lorg/tstrans/klv/UasDatalinkLs$Builder;"),
-            &[JValue::Object(&o34)],
+            &[JValue::Object(&o32)],
         )?;
     }
     if let Some(v) = &r.payload_list {
-        let o35 = env
+        let o33 = env
             .with_local_frame_returning_local::<_, JObject, jni::errors::Error>(16, |env| {
                 build_payload_list(env, v)
             })?;
@@ -2438,10 +2434,43 @@ pub(crate) fn build_uas_datalink_ls<'l>(
             &b,
             jni_str!("payloadList"),
             jni_sig!("(Lorg/tstrans/klv/PayloadList;)Lorg/tstrans/klv/UasDatalinkLs$Builder;"),
-            &[JValue::Object(&o35)],
+            &[JValue::Object(&o33)],
         )?;
     }
     if let Some(v) = &r.weapons_stores {
+        let o34 =
+            env.with_local_frame_returning_local::<_, JObject, jni::errors::Error>(16, |env| {
+                let list = env.new_object(
+                    crate::jutil::FindClass(jni_str!("java/util/ArrayList")),
+                    jni_sig!("()V"),
+                    &[],
+                )?;
+                for item in v.iter() {
+                    env.with_local_frame::<_, (), jni::errors::Error>(16, |env| {
+                        let o35 = env
+                            .with_local_frame_returning_local::<_, JObject, jni::errors::Error>(
+                                16,
+                                |env| build_weapons_store(env, item),
+                            )?;
+                        env.call_method(
+                            &list,
+                            jni_str!("add"),
+                            jni_sig!("(Ljava/lang/Object;)Z"),
+                            &[JValue::Object(&o35)],
+                        )?;
+                        Ok(())
+                    })?;
+                }
+                Ok(list)
+            })?;
+        env.call_method(
+            &b,
+            jni_str!("weaponsStores"),
+            jni_sig!("(Ljava/util/List;)Lorg/tstrans/klv/UasDatalinkLs$Builder;"),
+            &[JValue::Object(&o34)],
+        )?;
+    }
+    if let Some(v) = &r.waypoint_list {
         let o36 =
             env.with_local_frame_returning_local::<_, JObject, jni::errors::Error>(16, |env| {
                 let list = env.new_object(
@@ -2454,7 +2483,7 @@ pub(crate) fn build_uas_datalink_ls<'l>(
                         let o37 = env
                             .with_local_frame_returning_local::<_, JObject, jni::errors::Error>(
                                 16,
-                                |env| build_weapons_store(env, item),
+                                |env| build_waypoint(env, item),
                             )?;
                         env.call_method(
                             &list,
@@ -2469,46 +2498,13 @@ pub(crate) fn build_uas_datalink_ls<'l>(
             })?;
         env.call_method(
             &b,
-            jni_str!("weaponsStores"),
+            jni_str!("waypointList"),
             jni_sig!("(Ljava/util/List;)Lorg/tstrans/klv/UasDatalinkLs$Builder;"),
             &[JValue::Object(&o36)],
         )?;
     }
-    if let Some(v) = &r.waypoint_list {
-        let o38 =
-            env.with_local_frame_returning_local::<_, JObject, jni::errors::Error>(16, |env| {
-                let list = env.new_object(
-                    crate::jutil::FindClass(jni_str!("java/util/ArrayList")),
-                    jni_sig!("()V"),
-                    &[],
-                )?;
-                for item in v.iter() {
-                    env.with_local_frame::<_, (), jni::errors::Error>(16, |env| {
-                        let o39 = env
-                            .with_local_frame_returning_local::<_, JObject, jni::errors::Error>(
-                                16,
-                                |env| build_waypoint(env, item),
-                            )?;
-                        env.call_method(
-                            &list,
-                            jni_str!("add"),
-                            jni_sig!("(Ljava/lang/Object;)Z"),
-                            &[JValue::Object(&o39)],
-                        )?;
-                        Ok(())
-                    })?;
-                }
-                Ok(list)
-            })?;
-        env.call_method(
-            &b,
-            jni_str!("waypointList"),
-            jni_sig!("(Ljava/util/List;)Lorg/tstrans/klv/UasDatalinkLs$Builder;"),
-            &[JValue::Object(&o38)],
-        )?;
-    }
     if let Some(v) = &r.view_domain {
-        let o40 = env
+        let o38 = env
             .with_local_frame_returning_local::<_, JObject, jni::errors::Error>(16, |env| {
                 build_view_domain(env, v)
             })?;
@@ -2516,7 +2512,7 @@ pub(crate) fn build_uas_datalink_ls<'l>(
             &b,
             jni_str!("viewDomain"),
             jni_sig!("(Lorg/tstrans/klv/ViewDomain;)Lorg/tstrans/klv/UasDatalinkLs$Builder;"),
-            &[JValue::Object(&o40)],
+            &[JValue::Object(&o38)],
         )?;
     }
     let sdcc_flps =
@@ -2528,7 +2524,7 @@ pub(crate) fn build_uas_datalink_ls<'l>(
             )?;
             for item in r.sdcc_flps.iter() {
                 env.with_local_frame::<_, (), jni::errors::Error>(16, |env| {
-                    let o41 = env
+                    let o39 = env
                         .with_local_frame_returning_local::<_, JObject, jni::errors::Error>(
                             16,
                             |env| build_sdcc_flp_field(env, item),
@@ -2537,7 +2533,7 @@ pub(crate) fn build_uas_datalink_ls<'l>(
                         &list,
                         jni_str!("add"),
                         jni_sig!("(Ljava/lang/Object;)Z"),
-                        &[JValue::Object(&o41)],
+                        &[JValue::Object(&o39)],
                     )?;
                     Ok(())
                 })?;
@@ -4333,33 +4329,9 @@ pub(crate) fn read_uas_datalink_ls(
     } else {
         Some(crate::jutil::read_byte_buffer(env, &o114)?)
     };
+    let segment_local_sets = crate::custom::read_uas_datalink_ls_segment_local_sets(env, obj)?;
+    let amend_local_sets = crate::custom::read_uas_datalink_ls_amend_local_sets(env, obj)?;
     let o115 = env
-        .call_method(
-            obj,
-            jni_str!("segmentLocalSet"),
-            jni_sig!("()Ljava/nio/ByteBuffer;"),
-            &[],
-        )?
-        .l()?;
-    let segment_local_set = if o115.is_null() {
-        None
-    } else {
-        Some(crate::jutil::read_byte_buffer(env, &o115)?)
-    };
-    let o116 = env
-        .call_method(
-            obj,
-            jni_str!("amendLocalSet"),
-            jni_sig!("()Ljava/nio/ByteBuffer;"),
-            &[],
-        )?
-        .l()?;
-    let amend_local_set = if o116.is_null() {
-        None
-    } else {
-        Some(crate::jutil::read_byte_buffer(env, &o116)?)
-    };
-    let o117 = env
         .call_method(
             obj,
             jni_str!("outsideAirTempC"),
@@ -4367,17 +4339,17 @@ pub(crate) fn read_uas_datalink_ls(
             &[],
         )?
         .l()?;
-    let outside_air_temp_c = if o117.is_null() {
+    let outside_air_temp_c = if o115.is_null() {
         None
     } else {
         Some({
             let n = env
-                .call_method(&o117, jni_str!("intValue"), jni_sig!("()I"), &[])?
+                .call_method(&o115, jni_str!("intValue"), jni_sig!("()I"), &[])?
                 .i()?;
             crate::jutil::checked_i8(env, i64::from(n), "UasDatalinkLs.outsideAirTempC")?
         })
     };
-    let o118 = env
+    let o116 = env
         .call_method(
             obj,
             jni_str!("weaponLoad"),
@@ -4385,17 +4357,17 @@ pub(crate) fn read_uas_datalink_ls(
             &[],
         )?
         .l()?;
-    let weapon_load = if o118.is_null() {
+    let weapon_load = if o116.is_null() {
         None
     } else {
         Some({
             let n = env
-                .call_method(&o118, jni_str!("intValue"), jni_sig!("()I"), &[])?
+                .call_method(&o116, jni_str!("intValue"), jni_sig!("()I"), &[])?
                 .i()?;
             crate::jutil::checked_u16(env, i64::from(n), "UasDatalinkLs.weaponLoad")?
         })
     };
-    let o119 = env
+    let o117 = env
         .call_method(
             obj,
             jni_str!("weaponFired"),
@@ -4403,17 +4375,17 @@ pub(crate) fn read_uas_datalink_ls(
             &[],
         )?
         .l()?;
-    let weapon_fired = if o119.is_null() {
+    let weapon_fired = if o117.is_null() {
         None
     } else {
         Some({
             let n = env
-                .call_method(&o119, jni_str!("intValue"), jni_sig!("()I"), &[])?
+                .call_method(&o117, jni_str!("intValue"), jni_sig!("()I"), &[])?
                 .i()?;
             crate::jutil::checked_u8(env, i64::from(n), "UasDatalinkLs.weaponFired")?
         })
     };
-    let o120 = env
+    let o118 = env
         .call_method(
             obj,
             jni_str!("laserPrfCode"),
@@ -4421,17 +4393,17 @@ pub(crate) fn read_uas_datalink_ls(
             &[],
         )?
         .l()?;
-    let laser_prf_code = if o120.is_null() {
+    let laser_prf_code = if o118.is_null() {
         None
     } else {
         Some({
             let n = env
-                .call_method(&o120, jni_str!("intValue"), jni_sig!("()I"), &[])?
+                .call_method(&o118, jni_str!("intValue"), jni_sig!("()I"), &[])?
                 .i()?;
             crate::jutil::checked_u16(env, i64::from(n), "UasDatalinkLs.laserPrfCode")?
         })
     };
-    let o121 = env
+    let o119 = env
         .call_method(
             obj,
             jni_str!("alternatePlatformName"),
@@ -4439,15 +4411,15 @@ pub(crate) fn read_uas_datalink_ls(
             &[],
         )?
         .l()?;
-    let alternate_platform_name = if o121.is_null() {
+    let alternate_platform_name = if o119.is_null() {
         None
     } else {
         Some({
-            let s122 = env.as_cast::<jni::objects::JString>(&o121)?;
-            s122.try_to_string(env)?
+            let s120 = env.as_cast::<jni::objects::JString>(&o119)?;
+            s120.try_to_string(env)?
         })
     };
-    let o123 = env
+    let o121 = env
         .call_method(
             obj,
             jni_str!("eventStartTimeUs"),
@@ -4455,15 +4427,15 @@ pub(crate) fn read_uas_datalink_ls(
             &[],
         )?
         .l()?;
-    let event_start_time_us = if o123.is_null() {
+    let event_start_time_us = if o121.is_null() {
         None
     } else {
         Some(
-            (env.call_method(&o123, jni_str!("longValue"), jni_sig!("()J"), &[])?
+            (env.call_method(&o121, jni_str!("longValue"), jni_sig!("()J"), &[])?
                 .j()?) as u64,
         )
     };
-    let o124 = env
+    let o122 = env
         .call_method(
             obj,
             jni_str!("streamDesignator"),
@@ -4471,7 +4443,23 @@ pub(crate) fn read_uas_datalink_ls(
             &[],
         )?
         .l()?;
-    let stream_designator = if o124.is_null() {
+    let stream_designator = if o122.is_null() {
+        None
+    } else {
+        Some({
+            let s123 = env.as_cast::<jni::objects::JString>(&o122)?;
+            s123.try_to_string(env)?
+        })
+    };
+    let o124 = env
+        .call_method(
+            obj,
+            jni_str!("operationalBase"),
+            jni_sig!("()Ljava/lang/String;"),
+            &[],
+        )?
+        .l()?;
+    let operational_base = if o124.is_null() {
         None
     } else {
         Some({
@@ -4482,12 +4470,12 @@ pub(crate) fn read_uas_datalink_ls(
     let o126 = env
         .call_method(
             obj,
-            jni_str!("operationalBase"),
+            jni_str!("broadcastSource"),
             jni_sig!("()Ljava/lang/String;"),
             &[],
         )?
         .l()?;
-    let operational_base = if o126.is_null() {
+    let broadcast_source = if o126.is_null() {
         None
     } else {
         Some({
@@ -4498,12 +4486,12 @@ pub(crate) fn read_uas_datalink_ls(
     let o128 = env
         .call_method(
             obj,
-            jni_str!("broadcastSource"),
+            jni_str!("targetId"),
             jni_sig!("()Ljava/lang/String;"),
             &[],
         )?
         .l()?;
-    let broadcast_source = if o128.is_null() {
+    let target_id = if o128.is_null() {
         None
     } else {
         Some({
@@ -4514,12 +4502,12 @@ pub(crate) fn read_uas_datalink_ls(
     let o130 = env
         .call_method(
             obj,
-            jni_str!("targetId"),
+            jni_str!("communicationsMethod"),
             jni_sig!("()Ljava/lang/String;"),
             &[],
         )?
         .l()?;
-    let target_id = if o130.is_null() {
+    let communications_method = if o130.is_null() {
         None
     } else {
         Some({
@@ -4527,26 +4515,10 @@ pub(crate) fn read_uas_datalink_ls(
             s131.try_to_string(env)?
         })
     };
-    let o132 = env
-        .call_method(
-            obj,
-            jni_str!("communicationsMethod"),
-            jni_sig!("()Ljava/lang/String;"),
-            &[],
-        )?
-        .l()?;
-    let communications_method = if o132.is_null() {
-        None
-    } else {
-        Some({
-            let s133 = env.as_cast::<jni::objects::JString>(&o132)?;
-            s133.try_to_string(env)?
-        })
-    };
     let icing_detected = crate::custom::read_uas_datalink_ls_icing_detected(env, obj)?;
     let sensor_fov_name = crate::custom::read_uas_datalink_ls_sensor_fov_name(env, obj)?;
     let operational_mode = crate::custom::read_uas_datalink_ls_operational_mode(env, obj)?;
-    let o134 = env
+    let o132 = env
         .call_method(
             obj,
             jni_str!("imageHorizon"),
@@ -4554,12 +4526,12 @@ pub(crate) fn read_uas_datalink_ls(
             &[],
         )?
         .l()?;
-    let image_horizon = if o134.is_null() {
+    let image_horizon = if o132.is_null() {
         None
     } else {
-        Some(read_image_horizon_pixels(env, &o134)?)
+        Some(read_image_horizon_pixels(env, &o132)?)
     };
-    let o135 = env
+    let o133 = env
         .call_method(
             obj,
             jni_str!("controlCommands"),
@@ -4569,26 +4541,26 @@ pub(crate) fn read_uas_datalink_ls(
         .l()?;
     let control_commands = {
         let size = env
-            .call_method(&o135, jni_str!("size"), jni_sig!("()I"), &[])?
+            .call_method(&o133, jni_str!("size"), jni_sig!("()I"), &[])?
             .i()?;
         let mut items = Vec::with_capacity(size.max(0) as usize);
         for i in 0..size {
             let item = env.with_local_frame(16, |env| -> jni::errors::Result<_> {
-                let e136 = env
+                let e134 = env
                     .call_method(
-                        &o135,
+                        &o133,
                         jni_str!("get"),
                         jni_sig!("(I)Ljava/lang/Object;"),
                         &[JValue::Int(i)],
                     )?
                     .l()?;
-                read_control_command(env, &e136)
+                read_control_command(env, &e134)
             })?;
             items.push(item);
         }
         items
     };
-    let o137 = env
+    let o135 = env
         .call_method(
             obj,
             jni_str!("controlCommandVerification"),
@@ -4596,7 +4568,42 @@ pub(crate) fn read_uas_datalink_ls(
             &[],
         )?
         .l()?;
-    let control_command_verification = if o137.is_null() {
+    let control_command_verification = if o135.is_null() {
+        None
+    } else {
+        Some({
+            let size = env
+                .call_method(&o135, jni_str!("size"), jni_sig!("()I"), &[])?
+                .i()?;
+            let mut items = Vec::with_capacity(size.max(0) as usize);
+            for i in 0..size {
+                let item = env.with_local_frame(16, |env| -> jni::errors::Result<_> {
+                    let e136 = env
+                        .call_method(
+                            &o135,
+                            jni_str!("get"),
+                            jni_sig!("(I)Ljava/lang/Object;"),
+                            &[JValue::Int(i)],
+                        )?
+                        .l()?;
+                    Ok((env
+                        .call_method(&e136, jni_str!("longValue"), jni_sig!("()J"), &[])?
+                        .j()?) as u64)
+                })?;
+                items.push(item);
+            }
+            items
+        })
+    };
+    let o137 = env
+        .call_method(
+            obj,
+            jni_str!("activeWavelengths"),
+            jni_sig!("()Ljava/util/List;"),
+            &[],
+        )?
+        .l()?;
+    let active_wavelengths = if o137.is_null() {
         None
     } else {
         Some({
@@ -4626,52 +4633,17 @@ pub(crate) fn read_uas_datalink_ls(
     let o139 = env
         .call_method(
             obj,
-            jni_str!("activeWavelengths"),
-            jni_sig!("()Ljava/util/List;"),
-            &[],
-        )?
-        .l()?;
-    let active_wavelengths = if o139.is_null() {
-        None
-    } else {
-        Some({
-            let size = env
-                .call_method(&o139, jni_str!("size"), jni_sig!("()I"), &[])?
-                .i()?;
-            let mut items = Vec::with_capacity(size.max(0) as usize);
-            for i in 0..size {
-                let item = env.with_local_frame(16, |env| -> jni::errors::Result<_> {
-                    let e140 = env
-                        .call_method(
-                            &o139,
-                            jni_str!("get"),
-                            jni_sig!("(I)Ljava/lang/Object;"),
-                            &[JValue::Int(i)],
-                        )?
-                        .l()?;
-                    Ok((env
-                        .call_method(&e140, jni_str!("longValue"), jni_sig!("()J"), &[])?
-                        .j()?) as u64)
-                })?;
-                items.push(item);
-            }
-            items
-        })
-    };
-    let o141 = env
-        .call_method(
-            obj,
             jni_str!("sensorFrameRate"),
             jni_sig!("()Lorg/tstrans/klv/SensorFrameRate;"),
             &[],
         )?
         .l()?;
-    let sensor_frame_rate = if o141.is_null() {
+    let sensor_frame_rate = if o139.is_null() {
         None
     } else {
-        Some(read_sensor_frame_rate(env, &o141)?)
+        Some(read_sensor_frame_rate(env, &o139)?)
     };
-    let o142 = env
+    let o140 = env
         .call_method(
             obj,
             jni_str!("metadataSubstreamId"),
@@ -4679,12 +4651,12 @@ pub(crate) fn read_uas_datalink_ls(
             &[],
         )?
         .l()?;
-    let metadata_substream_id = if o142.is_null() {
+    let metadata_substream_id = if o140.is_null() {
         None
     } else {
-        Some(read_metadata_substream_id(env, &o142)?)
+        Some(read_metadata_substream_id(env, &o140)?)
     };
-    let o143 = env
+    let o141 = env
         .call_method(
             obj,
             jni_str!("countryCodes"),
@@ -4692,12 +4664,12 @@ pub(crate) fn read_uas_datalink_ls(
             &[],
         )?
         .l()?;
-    let country_codes = if o143.is_null() {
+    let country_codes = if o141.is_null() {
         None
     } else {
-        Some(read_country_codes(env, &o143)?)
+        Some(read_country_codes(env, &o141)?)
     };
-    let o144 = env
+    let o142 = env
         .call_method(
             obj,
             jni_str!("wavelengthsList"),
@@ -4705,32 +4677,32 @@ pub(crate) fn read_uas_datalink_ls(
             &[],
         )?
         .l()?;
-    let wavelengths_list = if o144.is_null() {
+    let wavelengths_list = if o142.is_null() {
         None
     } else {
         Some({
             let size = env
-                .call_method(&o144, jni_str!("size"), jni_sig!("()I"), &[])?
+                .call_method(&o142, jni_str!("size"), jni_sig!("()I"), &[])?
                 .i()?;
             let mut items = Vec::with_capacity(size.max(0) as usize);
             for i in 0..size {
                 let item = env.with_local_frame(16, |env| -> jni::errors::Result<_> {
-                    let e145 = env
+                    let e143 = env
                         .call_method(
-                            &o144,
+                            &o142,
                             jni_str!("get"),
                             jni_sig!("(I)Ljava/lang/Object;"),
                             &[JValue::Int(i)],
                         )?
                         .l()?;
-                    read_wavelength_record(env, &e145)
+                    read_wavelength_record(env, &e143)
                 })?;
                 items.push(item);
             }
             items
         })
     };
-    let o146 = env
+    let o144 = env
         .call_method(
             obj,
             jni_str!("airbaseLocations"),
@@ -4738,12 +4710,12 @@ pub(crate) fn read_uas_datalink_ls(
             &[],
         )?
         .l()?;
-    let airbase_locations = if o146.is_null() {
+    let airbase_locations = if o144.is_null() {
         None
     } else {
-        Some(read_airbase_locations(env, &o146)?)
+        Some(read_airbase_locations(env, &o144)?)
     };
-    let o147 = env
+    let o145 = env
         .call_method(
             obj,
             jni_str!("payloadList"),
@@ -4751,12 +4723,12 @@ pub(crate) fn read_uas_datalink_ls(
             &[],
         )?
         .l()?;
-    let payload_list = if o147.is_null() {
+    let payload_list = if o145.is_null() {
         None
     } else {
-        Some(read_payload_list(env, &o147)?)
+        Some(read_payload_list(env, &o145)?)
     };
-    let o148 = env
+    let o146 = env
         .call_method(
             obj,
             jni_str!("weaponsStores"),
@@ -4764,7 +4736,40 @@ pub(crate) fn read_uas_datalink_ls(
             &[],
         )?
         .l()?;
-    let weapons_stores = if o148.is_null() {
+    let weapons_stores = if o146.is_null() {
+        None
+    } else {
+        Some({
+            let size = env
+                .call_method(&o146, jni_str!("size"), jni_sig!("()I"), &[])?
+                .i()?;
+            let mut items = Vec::with_capacity(size.max(0) as usize);
+            for i in 0..size {
+                let item = env.with_local_frame(16, |env| -> jni::errors::Result<_> {
+                    let e147 = env
+                        .call_method(
+                            &o146,
+                            jni_str!("get"),
+                            jni_sig!("(I)Ljava/lang/Object;"),
+                            &[JValue::Int(i)],
+                        )?
+                        .l()?;
+                    read_weapons_store(env, &e147)
+                })?;
+                items.push(item);
+            }
+            items
+        })
+    };
+    let o148 = env
+        .call_method(
+            obj,
+            jni_str!("waypointList"),
+            jni_sig!("()Ljava/util/List;"),
+            &[],
+        )?
+        .l()?;
+    let waypoint_list = if o148.is_null() {
         None
     } else {
         Some({
@@ -4782,7 +4787,7 @@ pub(crate) fn read_uas_datalink_ls(
                             &[JValue::Int(i)],
                         )?
                         .l()?;
-                    read_weapons_store(env, &e149)
+                    read_waypoint(env, &e149)
                 })?;
                 items.push(item);
             }
@@ -4792,50 +4797,17 @@ pub(crate) fn read_uas_datalink_ls(
     let o150 = env
         .call_method(
             obj,
-            jni_str!("waypointList"),
-            jni_sig!("()Ljava/util/List;"),
-            &[],
-        )?
-        .l()?;
-    let waypoint_list = if o150.is_null() {
-        None
-    } else {
-        Some({
-            let size = env
-                .call_method(&o150, jni_str!("size"), jni_sig!("()I"), &[])?
-                .i()?;
-            let mut items = Vec::with_capacity(size.max(0) as usize);
-            for i in 0..size {
-                let item = env.with_local_frame(16, |env| -> jni::errors::Result<_> {
-                    let e151 = env
-                        .call_method(
-                            &o150,
-                            jni_str!("get"),
-                            jni_sig!("(I)Ljava/lang/Object;"),
-                            &[JValue::Int(i)],
-                        )?
-                        .l()?;
-                    read_waypoint(env, &e151)
-                })?;
-                items.push(item);
-            }
-            items
-        })
-    };
-    let o152 = env
-        .call_method(
-            obj,
             jni_str!("viewDomain"),
             jni_sig!("()Lorg/tstrans/klv/ViewDomain;"),
             &[],
         )?
         .l()?;
-    let view_domain = if o152.is_null() {
+    let view_domain = if o150.is_null() {
         None
     } else {
-        Some(read_view_domain(env, &o152)?)
+        Some(read_view_domain(env, &o150)?)
     };
-    let o153 = env
+    let o151 = env
         .call_method(
             obj,
             jni_str!("sdccFlps"),
@@ -4845,20 +4817,20 @@ pub(crate) fn read_uas_datalink_ls(
         .l()?;
     let sdcc_flps = {
         let size = env
-            .call_method(&o153, jni_str!("size"), jni_sig!("()I"), &[])?
+            .call_method(&o151, jni_str!("size"), jni_sig!("()I"), &[])?
             .i()?;
         let mut items = Vec::with_capacity(size.max(0) as usize);
         for i in 0..size {
             let item = env.with_local_frame(16, |env| -> jni::errors::Result<_> {
-                let e154 = env
+                let e152 = env
                     .call_method(
-                        &o153,
+                        &o151,
                         jni_str!("get"),
                         jni_sig!("(I)Ljava/lang/Object;"),
                         &[JValue::Int(i)],
                     )?
                     .l()?;
-                read_sdcc_flp_field(env, &e154)
+                read_sdcc_flp_field(env, &e152)
             })?;
             items.push(item);
         }
@@ -4983,8 +4955,8 @@ pub(crate) fn read_uas_datalink_ls(
         range_image_local_set,
         geo_registration_local_set,
         composite_imaging_local_set,
-        segment_local_set,
-        amend_local_set,
+        segment_local_sets,
+        amend_local_sets,
         outside_air_temp_c,
         weapon_load,
         weapon_fired,

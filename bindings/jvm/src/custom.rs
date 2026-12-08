@@ -28,8 +28,8 @@ use tst_core::klv::st0605::TimeStatus;
 use tst_core::klv::st0806::{RvtAoiType, RvtPoiType};
 
 use crate::jutil::{
-    build_field_errors, build_long_list, build_unknown_list, checked_u8, read_byte_buffer,
-    read_long_list, read_nullable_int, read_unknown_list, wrap_heap_byte_buffer,
+    build_field_errors, build_long_list, build_unknown_list, checked_u8, null_field,
+    read_byte_buffer, read_long_list, read_nullable_int, read_unknown_list, wrap_heap_byte_buffer,
 };
 
 /// Throws `IllegalArgumentException` and returns the error that carries it.
@@ -207,6 +207,100 @@ pub(crate) fn read_uas_datalink_ls_sentinel_tags(
     obj: &JObject<'_>,
 ) -> jni::errors::Result<Vec<u32>> {
     read_sentinel_tags(env, obj, "UasDatalinkLs")
+}
+
+/// `Vec<Vec<u8>>` crosses as a `List<ByteBuffer>`, one heap buffer per
+/// occurrence.
+fn build_byte_buffer_list<'l>(
+    env: &mut Env<'l>,
+    v: &[Vec<u8>],
+) -> jni::errors::Result<JObject<'l>> {
+    let list = env.new_object(
+        FindClass(jni_str!("java/util/ArrayList")),
+        jni_sig!("()V"),
+        &[],
+    )?;
+    for bytes in v {
+        env.with_local_frame(4, |env| -> jni::errors::Result<()> {
+            let buf = wrap_heap_byte_buffer(env, bytes)
+                .map_err(|()| jni::errors::Error::JavaException)?;
+            env.call_method(
+                &list,
+                jni_str!("add"),
+                jni_sig!("(Ljava/lang/Object;)Z"),
+                &[JValue::Object(&buf)],
+            )?;
+            Ok(())
+        })?;
+    }
+    Ok(list)
+}
+
+/// The `List<ByteBuffer>` the accessor `accessor` of a `UasDatalinkLs`
+/// returns, each buffer's remaining bytes; a null entry is refused.
+fn read_byte_buffer_list(
+    env: &mut Env<'_>,
+    obj: &JObject<'_>,
+    accessor: &str,
+) -> jni::errors::Result<Vec<Vec<u8>>> {
+    let list = env
+        .call_method(
+            obj,
+            JNIString::from(accessor),
+            jni_sig!("()Ljava/util/List;"),
+            &[],
+        )?
+        .l()?;
+    let size = env
+        .call_method(&list, jni_str!("size"), jni_sig!("()I"), &[])?
+        .i()?;
+    let mut out = Vec::with_capacity(size.max(0) as usize);
+    for i in 0..size {
+        let bytes = env.with_local_frame(8, |env| -> jni::errors::Result<Vec<u8>> {
+            let item = env
+                .call_method(
+                    &list,
+                    jni_str!("get"),
+                    jni_sig!("(I)Ljava/lang/Object;"),
+                    &[JValue::Int(i)],
+                )?
+                .l()?;
+            if item.is_null() {
+                return Err(null_field(env, &format!("UasDatalinkLs.{accessor} entry")));
+            }
+            read_byte_buffer(env, &item)
+        })?;
+        out.push(bytes);
+    }
+    Ok(out)
+}
+
+pub(crate) fn build_uas_datalink_ls_segment_local_sets<'l>(
+    env: &mut Env<'l>,
+    v: &[Vec<u8>],
+) -> jni::errors::Result<JObject<'l>> {
+    build_byte_buffer_list(env, v)
+}
+
+pub(crate) fn read_uas_datalink_ls_segment_local_sets(
+    env: &mut Env<'_>,
+    obj: &JObject<'_>,
+) -> jni::errors::Result<Vec<Vec<u8>>> {
+    read_byte_buffer_list(env, obj, "segmentLocalSets")
+}
+
+pub(crate) fn build_uas_datalink_ls_amend_local_sets<'l>(
+    env: &mut Env<'l>,
+    v: &[Vec<u8>],
+) -> jni::errors::Result<JObject<'l>> {
+    build_byte_buffer_list(env, v)
+}
+
+pub(crate) fn read_uas_datalink_ls_amend_local_sets(
+    env: &mut Env<'_>,
+    obj: &JObject<'_>,
+) -> jni::errors::Result<Vec<Vec<u8>>> {
+    read_byte_buffer_list(env, obj, "amendLocalSets")
 }
 
 /// `Vec<(u32, ImapbSpecial)>` crosses as a `List<ImapbSpecialEntry>` of

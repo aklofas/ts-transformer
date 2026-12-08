@@ -224,7 +224,8 @@ fn encode_to_vec_into(
 ///   coded-value domains (for example wavelength id 0 beside another id,
 ///   a root Metadata Substream ID, a Mode 1 SDCC-FLP, a zero Positioning
 ///   Method Source, a reserved Generic Flag Data bit, a Platform Status
-///   code above 12 or an Image Horizon coordinate above 100 %), and with
+///   code above 12, an Image Horizon coordinate above 100 % or an empty
+///   occurrence of the multi-use Item 100 or 101), and with
 ///   `tag: 102` for an SDCC-FLP whose header ST 1010 does not define or an
 ///   Item 102 pack that cannot be placed after the items it refines.
 /// - All [`KlvEncodeError`] variants that [`encode_to_vec`] can return,
@@ -598,7 +599,14 @@ pub(super) fn each_typed_field<F: FnMut(u8, usize)>(record: &UasDatalinkLs, mut 
             pack_len(record, spec.id)
         } else {
             // The checksum row has no accessor; the caller appends it.
-            let Some(get) = spec.get else { continue };
+            // Items 100 and 101 are multi-use: each occurrence at the row's
+            // turn.
+            let Some(get) = spec.get else {
+                for set in multi_use_sets(record, spec.id) {
+                    visit(spec.id, set.len());
+                }
+                continue;
+            };
             // A populated field is written as its value, or (`resolve`'s
             // exception) as the overflow signal at its place: the two have
             // the row's default length.
@@ -624,6 +632,16 @@ pub(super) fn each_typed_field<F: FnMut(u8, usize)>(record: &UasDatalinkLs, mut 
     // which the once-per-tag TAGS loop above cannot express.
     for cmd in &record.control_commands {
         visit(115, packs::control_command_len(cmd));
+    }
+}
+
+/// The occurrences of the multi-use raw row `tag` (Items 100 and 101), in
+/// the record's order; none for any other row.
+fn multi_use_sets(record: &UasDatalinkLs, tag: u8) -> &[Vec<u8>] {
+    match tag {
+        100 => &record.segment_local_sets,
+        101 => &record.amend_local_sets,
+        _ => &[],
     }
 }
 
@@ -1040,14 +1058,18 @@ fn write_typed_fields(
 ) -> Result<(), KlvEncodeError> {
     debug_assert!(body.is_empty(), "the typed fields open the body");
     for spec in TAGS {
-        if spec.id == 1 {
-            continue;
-        }
-        if spec.id == 102 {
-            continue; // MULTI-INSTANCE — handled below
-        }
-        if spec.id == 115 {
-            continue; // MULTI-INSTANCE — handled below
+        match spec.id {
+            // The checksum is appended last; 102 and 115 are
+            // MULTI-INSTANCE — handled below.
+            1 | 102 | 115 => continue,
+            // MULTI-INSTANCE too: every occurrence at the row's turn.
+            100 | 101 => {
+                for set in multi_use_sets(record, spec.id) {
+                    emit_ber_oid_tlv(u32::from(spec.id), set, body)?;
+                }
+                continue;
+            }
+            _ => {}
         }
         if let Some(value) =
             encode_tag_value(record, spec, Some(opts.version), opts.out_of_range_policy)?

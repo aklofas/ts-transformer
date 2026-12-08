@@ -1134,6 +1134,8 @@ fn the_big_record_is_declared_in_struct_order_with_its_residue_marked() {
             "miis_core_id",
             "platform_status",
             "sensor_control_mode",
+            "segment_local_sets",
+            "amend_local_sets",
             "icing_detected",
             "sensor_fov_name",
             "operational_mode",

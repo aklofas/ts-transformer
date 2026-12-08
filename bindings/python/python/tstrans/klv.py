@@ -1627,10 +1627,18 @@ class UasDatalinkLs:
       deferred.
     - ``composite_imaging_local_set`` — Item 99: MISB ST 1602 Composite
       Imaging Local Set bytes. Pass-through bytes; interior typing deferred.
-    - ``segment_local_set`` — Item 100: MISB ST 1607 Segment Local Set
-      bytes. Pass-through bytes; interior typing deferred.
-    - ``amend_local_set`` — Item 101: MISB ST 1607 Amend Local Set bytes.
-      Pass-through bytes; interior typing deferred.
+    - ``segment_local_sets`` — Item 100: MISB ST 1607 Segment Local Set
+      bytes, one entry per occurrence in wire order: the item is multi-use
+      (ST 0601.19 "Multiples Allowed"). Pass-through bytes; interior typing
+      deferred. An empty entry is not a set: the encoder writes it as a
+      zero-length item, which a decoder drops and the strict encoder
+      refuses.
+    - ``amend_local_sets`` — Item 101: MISB ST 1607 Amend Local Set bytes,
+      one entry per occurrence in wire order: the item is multi-use (ST
+      0601.19 "Multiples Allowed"). Pass-through bytes; interior typing
+      deferred. An empty entry is not a set: the encoder writes it as a
+      zero-length item, which a decoder drops and the strict encoder
+      refuses.
     - ``weapon_load`` — Item 60: Weapon Load — bit-packed nibbles
       (high→low): store station, store substation, weapon type, weapon
       variant. Kept as a raw opaque 16-bit integer, not a sub-struct —
@@ -1896,8 +1904,8 @@ class UasDatalinkLs:
     range_image_local_set: bytes | None = None
     geo_registration_local_set: bytes | None = None
     composite_imaging_local_set: bytes | None = None
-    segment_local_set: bytes | None = None
-    amend_local_set: bytes | None = None
+    segment_local_sets: tuple[bytes, ...] = ()
+    amend_local_sets: tuple[bytes, ...] = ()
     outside_air_temp_c: int | None = None
     weapon_load: int | None = None
     weapon_fired: int | None = None

@@ -273,10 +273,14 @@ import java.util.Optional;
  *     Pass-through bytes; interior typing deferred.
  * @param compositeImagingLocalSet Item 99: MISB ST 1602 Composite Imaging Local Set bytes.
  *     Pass-through bytes; interior typing deferred.
- * @param segmentLocalSet Item 100: MISB ST 1607 Segment Local Set bytes. Pass-through bytes;
- *     interior typing deferred.
- * @param amendLocalSet Item 101: MISB ST 1607 Amend Local Set bytes. Pass-through bytes; interior
- *     typing deferred.
+ * @param segmentLocalSets Item 100: MISB ST 1607 Segment Local Set bytes, one entry per occurrence
+ *     in wire order: the item is multi-use (ST 0601.19 "Multiples Allowed"). Pass-through bytes;
+ *     interior typing deferred. An empty entry is not a set: the encoder writes it as a zero-length
+ *     item, which a decoder drops and the strict encoder refuses.
+ * @param amendLocalSets Item 101: MISB ST 1607 Amend Local Set bytes, one entry per occurrence in
+ *     wire order: the item is multi-use (ST 0601.19 "Multiples Allowed"). Pass-through bytes;
+ *     interior typing deferred. An empty entry is not a set: the encoder writes it as a zero-length
+ *     item, which a decoder drops and the strict encoder refuses.
  * @param weaponLoad Item 60: Weapon Load — bit-packed nibbles (high→low): store station, store
  *     substation, weapon type, weapon variant. Kept as a raw opaque 16-bit integer, not a
  *     sub-struct — callers needing individual nibbles shift and mask this value themselves.
@@ -519,8 +523,8 @@ public record UasDatalinkLs(
         ByteBuffer rangeImageLocalSet,
         ByteBuffer geoRegistrationLocalSet,
         ByteBuffer compositeImagingLocalSet,
-        ByteBuffer segmentLocalSet,
-        ByteBuffer amendLocalSet,
+        List<ByteBuffer> segmentLocalSets,
+        List<ByteBuffer> amendLocalSets,
         Integer outsideAirTempC,
         Integer weaponLoad,
         Integer weaponFired,
@@ -670,8 +674,8 @@ public record UasDatalinkLs(
         private ByteBuffer rangeImageLocalSet;
         private ByteBuffer geoRegistrationLocalSet;
         private ByteBuffer compositeImagingLocalSet;
-        private ByteBuffer segmentLocalSet;
-        private ByteBuffer amendLocalSet;
+        private List<ByteBuffer> segmentLocalSets = java.util.Collections.emptyList();
+        private List<ByteBuffer> amendLocalSets = java.util.Collections.emptyList();
         private Integer outsideAirTempC;
         private Integer weaponLoad;
         private Integer weaponFired;
@@ -1384,15 +1388,15 @@ public record UasDatalinkLs(
             return this;
         }
 
-        /** Sets segmentLocalSet. */
-        public Builder segmentLocalSet(ByteBuffer v) {
-            this.segmentLocalSet = v;
+        /** Sets segmentLocalSets. */
+        public Builder segmentLocalSets(List<ByteBuffer> v) {
+            this.segmentLocalSets = v;
             return this;
         }
 
-        /** Sets amendLocalSet. */
-        public Builder amendLocalSet(ByteBuffer v) {
-            this.amendLocalSet = v;
+        /** Sets amendLocalSets. */
+        public Builder amendLocalSets(List<ByteBuffer> v) {
+            this.amendLocalSets = v;
             return this;
         }
 
@@ -1596,7 +1600,7 @@ public record UasDatalinkLs(
 
         /** Builds the record. */
         public UasDatalinkLs build() {
-            return new UasDatalinkLs(universalLabel, declaredVersion, missionId, platformTailNumber, platformDesignation, imageSourceSensor, imageCoordinateSystem, platformCallSign, uasLsVersion, timestampUs, platformHeadingDeg, platformPitchDeg, platformRollDeg, platformTrueAirspeed, platformIndicatedAirspeed, platformPitchFullDeg, platformRollFullDeg, miisCoreId, platformAngleOfAttackDeg, sensorLatDeg, sensorLonDeg, sensorAltM, sensorEllipsoidHeightM, sensorHfovDeg, sensorVfovDeg, sensorRelAzDeg, sensorRelElDeg, sensorRelRollDeg, slantRangeM, targetWidthM, frameCenterLatDeg, frameCenterLonDeg, frameCenterElevM, frameCenterEllipsoidHeightM, cornerLatOffsetP1Deg, cornerLonOffsetP1Deg, cornerLatOffsetP2Deg, cornerLonOffsetP2Deg, cornerLatOffsetP3Deg, cornerLonOffsetP3Deg, cornerLatOffsetP4Deg, cornerLonOffsetP4Deg, cornerLatP1Deg, cornerLonP1Deg, cornerLatP2Deg, cornerLonP2Deg, cornerLatP3Deg, cornerLonP3Deg, cornerLatP4Deg, cornerLonP4Deg, targetLocationLatDeg, targetLocationLonDeg, targetLocationElevM, targetTrackGateWidthPx, targetTrackGateHeightPx, targetErrorCe90M, targetErrorLe90M, windDirectionDeg, windSpeed, staticPressureMbar, densityAltitudeM, differentialPressureMbar, airfieldBarometricPressureMbar, airfieldElevationM, relativeHumidityPct, platformVerticalSpeed, platformSideslipDeg, platformGroundSpeed, groundRangeM, platformFuelRemainingKg, platformMagneticHeadingDeg, platformAngleOfAttackFullDeg, platformSideslipFullDeg, alternatePlatformLatDeg, alternatePlatformLonDeg, alternatePlatformAltM, alternatePlatformHeadingDeg, alternatePlatformEllipsoidHeightM, sensorNorthVelocity, sensorEastVelocity, targetWidthExtendedM, densityAltitudeExtendedM, sensorEllipsoidHeightExtendedM, alternatePlatformEllipsoidHeightExtendedM, rangeToRecoveryKm, platformCourseAngleDeg, altitudeAglM, radarAltimeterM, sensorAzimuthRateDps, sensorElevationRateDps, sensorRollRateDps, miStoragePercentFull, transmissionFrequencyMhz, zoomPercentage, timeAirborneS, propulsionUnitSpeedRpm, navsatsInView, positioningMethodSource, platformStatusCode, sensorControlModeCode, takeOffTimeUs, miStorageCapacityGb, leapSeconds, correctionOffsetUs, activePayloads, genericFlagData, securityLocalSet, rvt, vmti, sarMiLocalSet, rangeImageLocalSet, geoRegistrationLocalSet, compositeImagingLocalSet, segmentLocalSet, amendLocalSet, outsideAirTempC, weaponLoad, weaponFired, laserPrfCode, alternatePlatformName, eventStartTimeUs, streamDesignator, operationalBase, broadcastSource, targetId, communicationsMethod, icingDetectedCode, sensorFovNameCode, operationalModeCode, imageHorizon, controlCommands, controlCommandVerification, activeWavelengths, sensorFrameRate, metadataSubstreamId, countryCodes, wavelengthsList, airbaseLocations, payloadList, weaponsStores, waypointList, viewDomain, sdccFlps, unknown, fieldErrors, sentinelTags, imapbSpecials, zeroLengthTags);
+            return new UasDatalinkLs(universalLabel, declaredVersion, missionId, platformTailNumber, platformDesignation, imageSourceSensor, imageCoordinateSystem, platformCallSign, uasLsVersion, timestampUs, platformHeadingDeg, platformPitchDeg, platformRollDeg, platformTrueAirspeed, platformIndicatedAirspeed, platformPitchFullDeg, platformRollFullDeg, miisCoreId, platformAngleOfAttackDeg, sensorLatDeg, sensorLonDeg, sensorAltM, sensorEllipsoidHeightM, sensorHfovDeg, sensorVfovDeg, sensorRelAzDeg, sensorRelElDeg, sensorRelRollDeg, slantRangeM, targetWidthM, frameCenterLatDeg, frameCenterLonDeg, frameCenterElevM, frameCenterEllipsoidHeightM, cornerLatOffsetP1Deg, cornerLonOffsetP1Deg, cornerLatOffsetP2Deg, cornerLonOffsetP2Deg, cornerLatOffsetP3Deg, cornerLonOffsetP3Deg, cornerLatOffsetP4Deg, cornerLonOffsetP4Deg, cornerLatP1Deg, cornerLonP1Deg, cornerLatP2Deg, cornerLonP2Deg, cornerLatP3Deg, cornerLonP3Deg, cornerLatP4Deg, cornerLonP4Deg, targetLocationLatDeg, targetLocationLonDeg, targetLocationElevM, targetTrackGateWidthPx, targetTrackGateHeightPx, targetErrorCe90M, targetErrorLe90M, windDirectionDeg, windSpeed, staticPressureMbar, densityAltitudeM, differentialPressureMbar, airfieldBarometricPressureMbar, airfieldElevationM, relativeHumidityPct, platformVerticalSpeed, platformSideslipDeg, platformGroundSpeed, groundRangeM, platformFuelRemainingKg, platformMagneticHeadingDeg, platformAngleOfAttackFullDeg, platformSideslipFullDeg, alternatePlatformLatDeg, alternatePlatformLonDeg, alternatePlatformAltM, alternatePlatformHeadingDeg, alternatePlatformEllipsoidHeightM, sensorNorthVelocity, sensorEastVelocity, targetWidthExtendedM, densityAltitudeExtendedM, sensorEllipsoidHeightExtendedM, alternatePlatformEllipsoidHeightExtendedM, rangeToRecoveryKm, platformCourseAngleDeg, altitudeAglM, radarAltimeterM, sensorAzimuthRateDps, sensorElevationRateDps, sensorRollRateDps, miStoragePercentFull, transmissionFrequencyMhz, zoomPercentage, timeAirborneS, propulsionUnitSpeedRpm, navsatsInView, positioningMethodSource, platformStatusCode, sensorControlModeCode, takeOffTimeUs, miStorageCapacityGb, leapSeconds, correctionOffsetUs, activePayloads, genericFlagData, securityLocalSet, rvt, vmti, sarMiLocalSet, rangeImageLocalSet, geoRegistrationLocalSet, compositeImagingLocalSet, segmentLocalSets, amendLocalSets, outsideAirTempC, weaponLoad, weaponFired, laserPrfCode, alternatePlatformName, eventStartTimeUs, streamDesignator, operationalBase, broadcastSource, targetId, communicationsMethod, icingDetectedCode, sensorFovNameCode, operationalModeCode, imageHorizon, controlCommands, controlCommandVerification, activeWavelengths, sensorFrameRate, metadataSubstreamId, countryCodes, wavelengthsList, airbaseLocations, payloadList, weaponsStores, waypointList, viewDomain, sdccFlps, unknown, fieldErrors, sentinelTags, imapbSpecials, zeroLengthTags);
         }
     }
 // END GENERATED by print-records (UasDatalinkLs)
@@ -1616,6 +1620,8 @@ public record UasDatalinkLs(
         sentinelTags = Lists.snapshot(sentinelTags);
         imapbSpecials = Lists.snapshot(imapbSpecials);
         zeroLengthTags = Lists.snapshot(zeroLengthTags);
+        segmentLocalSets = Lists.snapshot(segmentLocalSets);
+        amendLocalSets = Lists.snapshot(amendLocalSets);
         controlCommands = Lists.snapshot(controlCommands);
         sdccFlps = Lists.snapshot(sdccFlps);
         controlCommandVerification = Lists.snapshotOrNull(controlCommandVerification);

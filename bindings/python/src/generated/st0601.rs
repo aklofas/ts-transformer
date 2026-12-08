@@ -916,12 +916,14 @@ pub(crate) fn uas_datalink_ls_to_py(
             PyBytes::new(py, v),
         )?;
     }
-    if let Some(v) = &r.segment_local_set {
-        kwargs.set_item(intern!(py, "segment_local_set"), PyBytes::new(py, v))?;
-    }
-    if let Some(v) = &r.amend_local_set {
-        kwargs.set_item(intern!(py, "amend_local_set"), PyBytes::new(py, v))?;
-    }
+    kwargs.set_item(
+        intern!(py, "segment_local_sets"),
+        crate::custom::uas_datalink_ls_segment_local_sets_to_py(py, &r.segment_local_sets)?,
+    )?;
+    kwargs.set_item(
+        intern!(py, "amend_local_sets"),
+        crate::custom::uas_datalink_ls_amend_local_sets_to_py(py, &r.amend_local_sets)?,
+    )?;
     if let Some(v) = &r.outside_air_temp_c {
         kwargs.set_item(intern!(py, "outside_air_temp_c"), *v)?;
     }
@@ -1953,22 +1955,8 @@ pub(crate) fn uas_datalink_ls_from_py(
                 Some(v.extract()?)
             }
         },
-        segment_local_set: {
-            let v = obj.getattr(intern!(py, "segment_local_set"))?;
-            if v.is_none() {
-                None
-            } else {
-                Some(v.extract()?)
-            }
-        },
-        amend_local_set: {
-            let v = obj.getattr(intern!(py, "amend_local_set"))?;
-            if v.is_none() {
-                None
-            } else {
-                Some(v.extract()?)
-            }
-        },
+        segment_local_sets: crate::custom::uas_datalink_ls_segment_local_sets_from_py(obj)?,
+        amend_local_sets: crate::custom::uas_datalink_ls_amend_local_sets_from_py(obj)?,
         outside_air_temp_c: {
             let v = obj.getattr(intern!(py, "outside_air_temp_c"))?;
             if v.is_none() {

@@ -2838,8 +2838,6 @@ fn ranged_nested_set_bytes_move_from_unknown_to_named_fields() {
         (97, |r| r.range_image_local_set.as_deref()),
         (98, |r| r.geo_registration_local_set.as_deref()),
         (99, |r| r.composite_imaging_local_set.as_deref()),
-        (100, |r| r.segment_local_set.as_deref()),
-        (101, |r| r.amend_local_set.as_deref()),
     ];
     let payload = [0xDE, 0xAD, 0xBE, 0xEF];
     for &(tag, get) in cases {
@@ -6831,4 +6829,220 @@ fn sdcc_placement_of_zero_length_items_takes_a_bounded_number_of_steps() {
     rec.zero_length_tags.retain(|&t| t != 143);
     rec.sdcc_flps.retain(|f| f.preceding_tags != [143]);
     assert!(encode_strict_compliance(&rec).is_ok());
+}
+
+// ---------------------------------------------------------------------------
+// Items 100 and 101: multi-use, every occurrence kept
+// ---------------------------------------------------------------------------
+
+/// Two nested-set byte strings, opaque to every decoder and encoder.
+fn segment_bytes() -> (Vec<u8>, Vec<u8>) {
+    (
+        vec![
+            0x81, 0x0F, 0x02, 0x00, 0x01, 0x0D, 0x04, 0x10, 0x00, 0x00, 0x00,
+        ],
+        vec![
+            0x81, 0x0F, 0x02, 0x00, 0x02, 0x0D, 0x04, 0x20, 0x00, 0x00, 0x00,
+        ],
+    )
+}
+
+#[test]
+fn two_segment_and_two_amend_sets_survive_a_round_trip() {
+    let (a, b) = segment_bytes();
+    // The encoder's order: Items 100 and 101 come after Item 65.
+    let wire = wrap_st0601(
+        &[
+            tlv(2, &1u64.to_be_bytes()),
+            tlv(65, &[19]),
+            tlv(100, &a),
+            tlv(100, &b),
+            tlv(101, &b),
+            tlv(101, &a),
+        ]
+        .concat(),
+    );
+    for (name, decoder) in DECODERS {
+        let rec = decoder(&wire).unwrap_or_else(|e| panic!("{name}: {e:?}"));
+        assert_eq!(rec.segment_local_sets, [a.clone(), b.clone()], "{name}");
+        assert_eq!(rec.amend_local_sets, [b.clone(), a.clone()], "{name}");
+        assert!(rec.field_errors.is_empty(), "{name}");
+        assert!(rec.zero_length_tags.is_empty(), "{name}");
+        assert_eq!(encode_sized(&rec), wire, "{name}");
+    }
+    let strict = decode_strict_compliance(&wire).unwrap();
+    assert_eq!(encode_strict_compliance(&strict).unwrap(), wire);
+}
+
+#[test]
+fn a_zero_length_segment_or_amend_occurrence_adds_none_and_keeps_the_others() {
+    let (a, _) = segment_bytes();
+    let wire = wrap_st0601(
+        &[
+            tlv(2, &1u64.to_be_bytes()),
+            tlv(65, &[19]),
+            tlv(100, &a),
+            tlv(100, &[]),
+            tlv(101, &[]),
+        ]
+        .concat(),
+    );
+    for (name, decoder) in &DECODERS[..3] {
+        let rec = decoder(&wire).unwrap();
+        assert_eq!(rec.segment_local_sets, core::slice::from_ref(&a), "{name}");
+        assert!(rec.amend_local_sets.is_empty(), "{name}");
+        assert!(rec.zero_length_tags.is_empty(), "{name}");
+        assert!(rec.field_errors.is_empty(), "{name}");
+        assert_eq!(
+            item_lengths(&encode_sized(&rec)),
+            [(2, 8), (65, 1), (100, a.len()), (1, 2)],
+            "{name}"
+        );
+    }
+}
+
+#[test]
+fn the_strict_encoder_refuses_an_empty_segment_or_amend_occurrence() {
+    let (a, _) = segment_bytes();
+    let segment = UasDatalinkLs {
+        segment_local_sets: vec![a.clone(), vec![]],
+        ..timestamped()
+    };
+    let amend = UasDatalinkLs {
+        amend_local_sets: vec![vec![], a.clone()],
+        ..timestamped()
+    };
+    for (tag, rec) in [(100, segment), (101, amend)] {
+        assert!(
+            matches!(
+                encode_strict_compliance(&rec),
+                Err(KlvEncodeError::InvalidFieldValue { tag: t, .. }) if t == tag
+            ),
+            "Item {tag}: {:?}",
+            encode_strict_compliance(&rec)
+        );
+        // The ordinary encoders write what the record lists.
+        assert!(item_lengths(&encode_sized(&rec)).contains(&(tag, 0)));
+    }
+}
+
+#[test]
+fn the_strict_decoder_refuses_a_zero_length_multi_use_item() {
+    for tag in [100u8, 101, 102, 115] {
+        let wire =
+            wrap_st0601(&[tlv(2, &1u64.to_be_bytes()), tlv(65, &[19]), tlv(tag, &[])].concat());
+        assert!(
+            matches!(
+                decode_strict_compliance(&wire),
+                Err(KlvDecodeError::ComplianceViolation { tag: t, .. }) if t == u32::from(tag)
+            ),
+            "Item {tag}: {:?}",
+            decode_strict_compliance(&wire)
+        );
+        // The other decoders drop the occurrence.
+        let rec = decode(&wire).unwrap();
+        assert!(rec.field_errors.is_empty(), "Item {tag}");
+        assert_eq!(
+            item_lengths(&encode_to_vec(&rec).unwrap()).len(),
+            3,
+            "Item {tag}"
+        );
+    }
+}
+
+#[test]
+fn patch_copies_every_segment_and_amend_occurrence_and_ignores_the_edits_lists() {
+    let (a, b) = segment_bytes();
+    let wire = wrap_st0601(
+        &[
+            tlv(2, &1u64.to_be_bytes()),
+            tlv(100, &a),
+            tlv(65, &[19]),
+            tlv(100, &b),
+            tlv(101, &a),
+        ]
+        .concat(),
+    );
+    assert_eq!(patch(&wire, &UasDatalinkLs::default()).unwrap(), wire);
+    assert_eq!(patch(&wire, &decode(&wire).unwrap()).unwrap(), wire);
+    let edit = UasDatalinkLs {
+        segment_local_sets: vec![vec![0x09]],
+        amend_local_sets: vec![vec![0x09]],
+        sensor_lat_deg: Some(1.0),
+        ..Default::default()
+    };
+    let out = patch(&wire, &edit).unwrap();
+    assert_eq!(
+        item_lengths(&out),
+        [
+            (2, 8),
+            (100, a.len()),
+            (65, 1),
+            (100, b.len()),
+            (101, a.len()),
+            (13, 4),
+            (1, 2)
+        ]
+    );
+    let back = decode(&out).unwrap();
+    assert_eq!(back.segment_local_sets, [a.clone(), b.clone()]);
+    assert_eq!(back.amend_local_sets, [a]);
+}
+
+#[test]
+fn an_sdcc_pack_after_a_segment_set_keeps_its_rows_and_both_occurrences() {
+    let (a, b) = segment_bytes();
+    let source = sdcc_set(&[
+        I(2),
+        I(13),
+        Sdcc::Raw(tlv(100, &a)),
+        P(2),
+        Sdcc::Raw(tlv(100, &b)),
+        I(65),
+    ]);
+    let rec = decode(&source).unwrap();
+    assert_eq!(rows(&rec), [vec![13, 100]]);
+    assert_eq!(rec.segment_local_sets, [a.clone(), b.clone()]);
+    let out = encode_sized(&rec);
+    assert_eq!(wire_tags(&out), [2, 13, 100, 102, 65, 100, 1]);
+    let again = decode(&out).unwrap();
+    assert_eq!(rows(&again), [vec![13, 100]]);
+    assert_eq!(again.segment_local_sets, [a, b]);
+    assert_eq!(encode_to_vec(&again).unwrap(), out);
+    assert_eq!(encode_strict_compliance(&rec).unwrap(), out);
+}
+
+#[test]
+fn tag_100_or_101_in_unknown_is_refused() {
+    for tag in [100u32, 101] {
+        let rec = UasDatalinkLs {
+            unknown: vec![OwnedRawField {
+                tag,
+                value: vec![0x01],
+            }],
+            ..timestamped()
+        };
+        assert!(
+            matches!(
+                encode_to_vec(&rec),
+                Err(KlvEncodeError::ReservedTagInUnknown { tag: t }) if t == tag
+            ),
+            "Item {tag}"
+        );
+    }
+}
+
+#[test]
+fn every_one_of_many_segment_occurrences_is_kept() {
+    // 65 536 occurrences: each one is written and read back, in order.
+    let sets: Vec<Vec<u8>> = (0..1u32 << 16).map(|i| i.to_be_bytes().to_vec()).collect();
+    let rec = UasDatalinkLs {
+        segment_local_sets: sets.clone(),
+        ..timestamped()
+    };
+    let out = encode_sized(&rec);
+    assert_eq!(out.len(), encoded_len(&rec));
+    let back = decode(&out).unwrap();
+    assert_eq!(back.segment_local_sets.len(), 1 << 16);
+    assert_eq!(back.segment_local_sets, sets);
 }

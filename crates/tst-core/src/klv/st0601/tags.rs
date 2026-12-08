@@ -1656,22 +1656,18 @@ pub(crate) const TAGS: &[TagSpec] = &[
         name: "Segment Local Set",
         encoding: Encoding::RawBytes,
         range: None,
-        get: Some(|r| r.segment_local_set.clone().map(FieldValue::Bytes)),
-        set: Some(|r, v| {
-            r.segment_local_set = Some(v.bytes(100)?);
-            Ok(())
-        }),
+        // Multi-use: `segment_local_sets`, one entry per occurrence.
+        get: None,
+        set: None,
     },
     TagSpec {
         id: 101,
         name: "Amend Local Set",
         encoding: Encoding::RawBytes,
         range: None,
-        get: Some(|r| r.amend_local_set.clone().map(FieldValue::Bytes)),
-        set: Some(|r, v| {
-            r.amend_local_set = Some(v.bytes(101)?);
-            Ok(())
-        }),
+        // Multi-use: `amend_local_sets`, one entry per occurrence.
+        get: None,
+        set: None,
     },
     TagSpec {
         id: 102,
@@ -2324,10 +2320,11 @@ pub(super) mod tests {
 
     // --- accessor-table completeness ---
 
-    /// Rows with no scalar field: the checksum, the pack rows (including
-    /// the multi-instance tags 102 and 115).
+    /// Rows with no scalar field: the checksum, the multi-use raw rows 100
+    /// and 101, the pack rows (including the multi-instance tags 102 and
+    /// 115).
     const NO_SCALAR: &[u8] = &[
-        1, 81, 102, 115, 116, 121, 122, 127, 128, 130, 138, 140, 141, 142, 143,
+        1, 81, 100, 101, 102, 115, 116, 121, 122, 127, 128, 130, 138, 140, 141, 142, 143,
     ];
 
     fn is_ranged(spec: &TagSpec) -> bool {

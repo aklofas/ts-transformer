@@ -96,7 +96,8 @@
 //! (`range_image_local_set`, ST 1002), tag 98
 //! (`geo_registration_local_set`, ST 1601), tag 99
 //! (`composite_imaging_local_set`, ST 1602), tags 100–101
-//! (`segment_local_set` / `amend_local_set`, ST 1607).
+//! (`segment_local_sets` / `amend_local_sets`, ST 1607: multi-use items,
+//! one entry per occurrence).
 //!
 //! **Tags preserved as `unknown` (`OwnedRawField`):** any tag not in
 //! the groups above — only 1 of the 143 spec items remains untyped:
