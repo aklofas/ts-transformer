@@ -2051,8 +2051,9 @@ and the two below.
   back at its place. `SecurityLs`, `RvtLs`, `RvtPoi` and `RvtAoi` do not:
   their decoders leave the field unset, the same state as an item that
   was never sent, so a re-encode leaves the item out. A zero-length
-  Item 102 or 115 occurrence and a zero-length nested occurrence inside
-  an RVT set are not kept either.
+  nested occurrence inside an RVT set is not kept either. A zero-length
+  Item 102, 115, 100 or 101 occurrence is not kept by design: a multi-use
+  item is never zero-length (ST 0107.4-19).
 - **Why deferred:** Each record needs a field and a signature change in
   its Python and JVM twins, and no consumer has asked to re-emit such an
   item from those sets.

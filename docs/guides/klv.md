@@ -289,7 +289,7 @@ A zero-length known optional ST 0601 item means "unknown" (ST 0107.5
 copy in `unknown`, and its tag is listed in `zero_length_tags`. Every
 encoder writes a listed item back with a zero length at its place, so a
 relay keeps it, and an Item 102 pack that names it is placed after it. A
-populated field, a sentinel or an IMAP special for the item wins over its
+populated field, and a sentinel or an IMAP special of the row's kind, win over its
 entry; an entry for Item 1, 2, 65, 100, 101, 102 or 115, or for a tag the
 set does not define, writes nothing. Tags 2 and 65 keep mandatory-field
 validation. For a repeated single-use typed tag, only the last wire
