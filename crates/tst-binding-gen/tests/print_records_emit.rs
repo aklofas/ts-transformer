@@ -1083,7 +1083,7 @@ fn the_big_record_is_declared_in_struct_order_with_its_residue_marked() {
     let reg = schema::records();
     let e = named(&reg, "UasDatalinkLs");
     let names: Vec<&str> = e.schema.fields.iter().map(|f| f.name).collect();
-    assert_eq!(names.len(), 147);
+    assert_eq!(names.len(), 148);
     assert_eq!(
         &names[..5],
         &[
@@ -1101,7 +1101,8 @@ fn the_big_record_is_declared_in_struct_order_with_its_residue_marked() {
             "unknown",
             "field_errors",
             "sentinel_tags",
-            "imapb_specials"
+            "imapb_specials",
+            "zero_length_tags"
         ]
     );
     // The declaration order is the order of the struct in the source.
@@ -1139,7 +1140,8 @@ fn the_big_record_is_declared_in_struct_order_with_its_residue_marked() {
             "unknown",
             "field_errors",
             "sentinel_tags",
-            "imapb_specials"
+            "imapb_specials",
+            "zero_length_tags"
         ]
     );
     // The five coded enums carry the `…Code` host name.
@@ -1194,8 +1196,8 @@ fn the_big_record_is_declared_in_struct_order_with_its_residue_marked() {
 fn the_big_record_reserves_at_least_the_capacity_the_hand_written_one_did() {
     let reg = schema::records();
     let jvm = emit_jvm_rs::record_pair(&reg, named(&reg, "UasDatalinkLs")).unwrap();
-    assert!(jvm.contains("ensure_local_capacity(326)"), "2 * 147 + 32");
-    assert!(emit_jvm_rs::capacity(147) >= 320);
+    assert!(jvm.contains("ensure_local_capacity(328)"), "2 * 148 + 32");
+    assert!(emit_jvm_rs::capacity(148) >= 320);
 }
 
 #[test]
