@@ -1354,6 +1354,36 @@ fn a_custom_enum_row_names_its_host_types_and_an_unknown_custom_type_is_refused(
 }
 
 tst_core::binding_record! {
+    /// A list of byte strings, one per occurrence of a multi-use item.
+    #[derive(Debug, Clone, PartialEq)]
+    pub struct ByteStringsFixture {
+        pub id: u8,
+        @[custom] pub sets: Vec<Vec<u8>>,
+    }
+}
+
+#[test]
+fn a_list_of_byte_strings_is_a_custom_row() {
+    let reg = vec![entry(ByteStringsFixture::BINDING_SCHEMA, Direction::Both)];
+    let py = emit_pyi::py_block(&reg, &reg[0]).unwrap();
+    assert!(py.contains("    sets: tuple[bytes, ...] = ()\n"), "{py}");
+    let pyi = emit_pyi::pyi_block(&reg, &reg[0]).unwrap();
+    assert!(pyi.contains("    sets: tuple[bytes, ...] = ...\n"), "{pyi}");
+    let java = emit_java::block(&reg, &reg[0]).unwrap();
+    assert!(java.contains("List<ByteBuffer> sets"), "{java}");
+    let rs = emit_jvm_rs::record_pair(&reg, &reg[0]).unwrap();
+    assert!(
+        rs.contains("crate::custom::build_byte_strings_fixture_sets(env, &r.sets)"),
+        "{rs}"
+    );
+    let py_rs = emit_py::record_pair(&reg, &reg[0]).unwrap();
+    assert!(
+        py_rs.contains("crate::custom::byte_strings_fixture_sets_from_py(obj)"),
+        "{py_rs}"
+    );
+}
+
+tst_core::binding_record! {
     /// First paragraph, with a `code` span.
     ///
     /// Second paragraph: a < b & c > d, an @param word and a [`Link`].

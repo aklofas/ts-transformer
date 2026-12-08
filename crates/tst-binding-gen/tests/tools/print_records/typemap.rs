@@ -299,6 +299,18 @@ const CUSTOM: &[CustomRow] = &[
         java_default: Some(EMPTY_LIST),
         prim: None,
     },
+    // One byte string per occurrence of a multi-use raw item.
+    CustomRow {
+        rust: "Vec<Vec<u8>>",
+        py: "tuple[bytes, ...]",
+        java: "List<ByteBuffer>",
+        sig: "Ljava/util/List;",
+        py_rs: "",
+        py_copy: false,
+        py_default: Some("()"),
+        java_default: Some(EMPTY_LIST),
+        prim: None,
+    },
     CustomRow {
         rust: "Vec<KlvFieldError>",
         py: "tuple[KlvFieldError, ...]",
