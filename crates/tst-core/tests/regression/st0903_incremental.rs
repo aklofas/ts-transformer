@@ -138,27 +138,25 @@ fn st0903_10_1_11_horizontal_fov_180_deg_boundary() {
 //
 // ST 0903.6 §9.1.1 sends an ST 1201 special value (an out-of-range
 // signal, "Invalid") in place of the measurement: the lenient ST 0903
-// walker (`klv::st0903::decode::decode`) leaves the field unset and keeps
-// the special in `imapb_specials`, which the encoders write back; it is not
-// a field error. A pattern outside the special-value space that decodes past
+// walker (`klv::st0903::decode::decode`) keeps the special in
+// `imapb_specials`, which the encoders write back, and leaves the field
+// unset, or for an out-of-range signal at that end of the range (ST 1201's
+// default); it is not a field error. A pattern outside the special-value space that decodes past
 // the range is a field error. Tests below pin both for the FOV tags (the
 // only top-level IMAPB tags in the VMTI LS).
 
 /// Inject a hand-built §7.2.3 Table 2 BelowMin signal (byte0=0xE0)
-/// into Tag 11 (`horizontal_fov`). The lenient walker leaves
-/// `horizontal_fov` unset (it cannot synthesize a concrete f64) and keeps
+/// into Tag 11 (`horizontal_fov`). The lenient walker sets
+/// `horizontal_fov` to the range's minimum (ST 1201.5's default) and keeps
 /// the signal, a legal value, in `imapb_specials`.
 #[test]
-fn st0903_lenient_walker_treats_below_min_signal_as_unset() {
+fn st0903_lenient_walker_reads_below_min_signal_as_the_minimum() {
     // Hand-build a minimal embedded-VMTI body with Tag 11 carrying
     // the §7.2.3 Table 2 BelowMin pattern.
     // Body structure: [tag=0x0B] [len=0x02] [value 0xE0 0x00].
     let body = [0x0B, 0x02, 0xE0, 0x00];
     let decoded = st0903::decode(&body).unwrap();
-    assert_eq!(
-        decoded.horizontal_fov, None,
-        "BelowMin signal must not synthesize a concrete f64"
-    );
+    assert_eq!(decoded.horizontal_fov, Some(0.0));
     assert_eq!(decoded.imapb_specials, [(11, ImapbSpecial::BelowMin)]);
     assert!(
         decoded.field_errors.is_empty(),
@@ -168,7 +166,8 @@ fn st0903_lenient_walker_treats_below_min_signal_as_unset() {
 }
 
 /// Inject a §7.2.3 Table 2 PositiveInfinity signal (byte0=0xC8) into
-/// Tag 12 (`vertical_fov`). Same lenient-walker contract.
+/// Tag 12 (`vertical_fov`). An infinity is not an out-of-range signal: the
+/// field stays unset beside the entry.
 #[test]
 fn st0903_lenient_walker_treats_positive_infinity_signal_as_unset() {
     let body = [0x0C, 0x02, 0xC8, 0x00];

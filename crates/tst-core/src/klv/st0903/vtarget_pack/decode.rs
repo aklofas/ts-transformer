@@ -2,6 +2,7 @@
 
 use super::model::{PackEncoding, VTargetPack, VTargetPackError, pack_lookup};
 use crate::error::KlvFieldError;
+use crate::klv::st0903::decode::range_end;
 
 /// Decode a single VTargetPack from `bytes`. Returns the decoded pack
 /// and the number of bytes consumed.
@@ -24,9 +25,10 @@ use crate::error::KlvFieldError;
 /// item is mandatory (ST 0903.6 §10.2), so the strict reader accepts it too.
 ///
 /// An IMAPB item (10 to 16) sent as an ST 1201 special (ST 0903.6 §9.1.1)
-/// is legal: its field is unset and the special is kept in
-/// `pack.imapb_specials`, which [`super::write_pack`] writes back. The strict
-/// reader keeps it too.
+/// is legal: the special is kept in `pack.imapb_specials`, which
+/// [`super::write_pack`] writes back, and the field is unset, or for an
+/// out-of-range signal at that end of the range. The strict reader keeps it
+/// too.
 pub(crate) fn read_pack(bytes: &[u8]) -> Result<(VTargetPack, usize), VTargetPackError> {
     read_pack_inner(bytes, /* strict = */ false)
 }
@@ -132,10 +134,12 @@ fn read_pack_inner(bytes: &[u8], strict: bool) -> Result<(VTargetPack, usize), V
     }
 
     // The last occurrence of a tag decides. A special, a zero-length or a
-    // refused occurrence drops what an earlier one listed as it is read; a
-    // value, the common case, is not slowed by a look at the lists: this
-    // pass drops the entries of every item that ended with its field set.
-    if has_entries(&pack) {
+    // refused occurrence, and a value of an IMAPB item, drop what an earlier
+    // one listed as they are read; any other value, the common case, is not
+    // slowed by a look at the lists: this pass drops the entries of every
+    // other item that ended with its field set (only a zero-length entry
+    // can be there: a special is listed for IMAPB items only).
+    if !pack.zero_length_tags.is_empty() {
         drop_entries_of_set_items(&mut pack);
     }
 
@@ -289,10 +293,16 @@ fn decode_field(
             let v = match decode_imapb(&params, value)
                 .map_err(|_| VTargetPackError::MalformedImapb { tag })?
             {
-                DecodedImapb::Value(v) => Some(v),
+                // A value drops what an earlier occurrence listed here, not in
+                // the end pass: the field it sets can be the range end an
+                // out-of-range signal leaves beside its entry.
+                DecodedImapb::Value(v) => {
+                    forget(pack, tag);
+                    Some(v)
+                }
                 DecodedImapb::Special(special) => {
                     keep_special(pack, tag, special);
-                    None
+                    range_end(special, min, max)
                 }
                 _ => return Err(VTargetPackError::MalformedImapb { tag }),
             };
@@ -374,21 +384,21 @@ fn forget_entries(pack: &mut VTargetPack, tag: u32) {
     pack.zero_length_tags.retain(|&t| t != tag);
 }
 
-/// Drop the entries of the items whose field is set: a later occurrence
-/// with a value decided them.
+/// Drop the zero-length entries of the items whose field a value set (see
+/// [`decided_by_a_value`]): a later occurrence decided them.
 #[cold]
 #[inline(never)]
 fn drop_entries_of_set_items(pack: &mut VTargetPack) {
-    let mut specials = core::mem::take(&mut pack.imapb_specials);
-    specials.retain(|e| !is_set(pack, e.0));
-    pack.imapb_specials = specials;
     let mut zero_length = core::mem::take(&mut pack.zero_length_tags);
-    zero_length.retain(|&t| !is_set(pack, t));
+    zero_length.retain(|&t| !decided_by_a_value(pack, t));
     pack.zero_length_tags = zero_length;
 }
 
-/// Whether the field of the pack item `tag` is set.
-fn is_set(pack: &VTargetPack, tag: u32) -> bool {
+/// Whether the field of the pack item `tag` is set, for an item whose value
+/// occurrence does not drop what an earlier one listed. Not Items 10 to 16:
+/// their values drop it as they are read, and their field holds the range
+/// end beside an out-of-range signal's entry.
+fn decided_by_a_value(pack: &VTargetPack, tag: u32) -> bool {
     match tag {
         1 => pack.centroid_pixel.is_some(),
         2 => pack.bbox_top_left_pixel.is_some(),
@@ -399,13 +409,6 @@ fn is_set(pack: &VTargetPack, tag: u32) -> bool {
         7 => pack.percentage_of_target_pixels.is_some(),
         8 => pack.target_color.is_some(),
         9 => pack.target_intensity.is_some(),
-        10 => pack.centroid_lat_offset.is_some(),
-        11 => pack.centroid_lon_offset.is_some(),
-        12 => pack.centroid_hae.is_some(),
-        13 => pack.bbox_top_left_lat_offset.is_some(),
-        14 => pack.bbox_top_left_lon_offset.is_some(),
-        15 => pack.bbox_bottom_right_lat_offset.is_some(),
-        16 => pack.bbox_bottom_right_lon_offset.is_some(),
         17 => pack.target_location.is_some(),
         18 => pack.geospatial_contour_series.is_some(),
         19 => pack.centroid_pix_row.is_some(),

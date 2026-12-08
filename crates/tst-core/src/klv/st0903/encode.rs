@@ -31,10 +31,12 @@ use alloc::vec::Vec;
 /// 11, 12, 13, 101, 102, 103); Tag 7 (`motionImageryFrameNumber`) is
 /// deprecated in v6 and never emitted. An unset IMAPB item (Item 11 or 12,
 /// Items 10 to 16 of a pack) with an entry in `imapb_specials` is written at
-/// its place as the last entry's special, at the item's length; else an
+/// its place as the last entry's special, at the item's length (and so is a
+/// field that holds the range end its last entry, an out-of-range signal,
+/// stands for: what a decode of the signal leaves); else an
 /// unset item listed in `zero_length_tags` is written at its place with a
 /// zero length (every item but the checksum and the mandatory Items 4 and 6;
-/// Item 101 only while `targets` is empty). A set field wins, and an entry for another tag writes nothing.
+/// Item 101 only while `targets` is empty). Any other set field wins, and an entry for another tag writes nothing.
 /// Preserved `unknown` tags are appended last, each with its BER-OID tag
 /// (ST 0107.5 §6; ST 0903.6 §9.2).
 ///
@@ -110,12 +112,16 @@ fn encode_body(ls: &VmtiLs, out: &mut Vec<u8>, standalone: bool) -> Result<(), K
         unset.emit(out, 10)?;
     }
     // Top-level FOV tags use IMAPB(0, 180, 2) per §10.1.11 + §10.1.12.
-    if let Some(v) = ls.horizontal_fov {
+    if let Some(v) = ls.horizontal_fov
+        && !unset.signals_end(11, v, 0.0, 180.0)
+    {
         emit_imapb_n(out, 11, v, 0.0, 180.0, 2)?;
     } else {
         unset.emit_imapb(out, 11, 2)?;
     }
-    if let Some(v) = ls.vertical_fov {
+    if let Some(v) = ls.vertical_fov
+        && !unset.signals_end(12, v, 0.0, 180.0)
+    {
         emit_imapb_n(out, 12, v, 0.0, 180.0, 2)?;
     } else {
         unset.emit_imapb(out, 12, 2)?;

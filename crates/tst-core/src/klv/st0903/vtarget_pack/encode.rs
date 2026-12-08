@@ -16,7 +16,9 @@ pub(crate) fn unset_items(pack: &VTargetPack) -> UnsetItems<7> {
 /// Fields are emitted in ascending tag order (1, 2, 3, ..., 23, 101,
 /// 104, 105, 106, 107), then any preserved `unknown` tags last per
 /// ST 0107.5 §6. An unset Item 10 to 16 with an entry in `imapb_specials`
-/// is written at its place as the last entry's special; else an unset item
+/// is written at its place as the last entry's special, and so is one whose
+/// field holds the range end its last entry, an out-of-range signal, stands
+/// for; else an unset item
 /// listed in `zero_length_tags` is written there with a zero length.
 pub(crate) fn write_pack(pack: &VTargetPack, out: &mut Vec<u8>) -> Result<usize, KlvEncodeError> {
     use crate::klv::length::write_ber_oid_u64;
@@ -137,37 +139,51 @@ pub(crate) fn write_pack(pack: &VTargetPack, out: &mut Vec<u8>) -> Result<usize,
     // IMAPB fields. Tags 10/11/13/14/15/16 use 3-byte IMAPB per
     // §10.2.2.11/.12/.14/.15/.16/.17 over [-19.2°, 19.2°]. Tag 12
     // uses 2-byte IMAPB per §10.2.2.13 over [-900 m, 19000 m].
-    if let Some(v) = pack.centroid_lat_offset {
+    if let Some(v) = pack.centroid_lat_offset
+        && !unset.signals_end(10, v, -19.2, 19.2)
+    {
         emit_imapb_n(out, 10, v, -19.2, 19.2, 3)?;
     } else {
         unset.emit_imapb(out, 10, 3)?;
     }
-    if let Some(v) = pack.centroid_lon_offset {
+    if let Some(v) = pack.centroid_lon_offset
+        && !unset.signals_end(11, v, -19.2, 19.2)
+    {
         emit_imapb_n(out, 11, v, -19.2, 19.2, 3)?;
     } else {
         unset.emit_imapb(out, 11, 3)?;
     }
-    if let Some(v) = pack.centroid_hae {
+    if let Some(v) = pack.centroid_hae
+        && !unset.signals_end(12, v, -900.0, 19000.0)
+    {
         emit_imapb_n(out, 12, v, -900.0, 19000.0, 2)?;
     } else {
         unset.emit_imapb(out, 12, 2)?;
     }
-    if let Some(v) = pack.bbox_top_left_lat_offset {
+    if let Some(v) = pack.bbox_top_left_lat_offset
+        && !unset.signals_end(13, v, -19.2, 19.2)
+    {
         emit_imapb_n(out, 13, v, -19.2, 19.2, 3)?;
     } else {
         unset.emit_imapb(out, 13, 3)?;
     }
-    if let Some(v) = pack.bbox_top_left_lon_offset {
+    if let Some(v) = pack.bbox_top_left_lon_offset
+        && !unset.signals_end(14, v, -19.2, 19.2)
+    {
         emit_imapb_n(out, 14, v, -19.2, 19.2, 3)?;
     } else {
         unset.emit_imapb(out, 14, 3)?;
     }
-    if let Some(v) = pack.bbox_bottom_right_lat_offset {
+    if let Some(v) = pack.bbox_bottom_right_lat_offset
+        && !unset.signals_end(15, v, -19.2, 19.2)
+    {
         emit_imapb_n(out, 15, v, -19.2, 19.2, 3)?;
     } else {
         unset.emit_imapb(out, 15, 3)?;
     }
-    if let Some(v) = pack.bbox_bottom_right_lon_offset {
+    if let Some(v) = pack.bbox_bottom_right_lon_offset
+        && !unset.signals_end(16, v, -19.2, 19.2)
+    {
         emit_imapb_n(out, 16, v, -19.2, 19.2, 3)?;
     } else {
         unset.emit_imapb(out, 16, 3)?;

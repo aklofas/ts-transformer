@@ -65,6 +65,18 @@ impl<const N: usize> UnsetItems<N> {
         self.specials.get(i as usize).copied().flatten()
     }
 
+    /// Whether the IMAPB item `tag`, whose field holds `v` in the range `min`
+    /// to `max`, is written as the out-of-range signal its last entry is: the
+    /// field holds that end of the range (what a decode of the signal
+    /// leaves). Any other value is written as the value.
+    pub(super) fn signals_end(&self, tag: u8, v: f64, min: f64, max: f64) -> bool {
+        match self.special(u32::from(tag)) {
+            Some(ImapbSpecial::BelowMin) => v == min,
+            Some(ImapbSpecial::AboveMax) => v == max,
+            _ => false,
+        }
+    }
+
     /// Whether a special is written for any of the IMAPB items whose field is
     /// unset (a set field is written either way).
     pub(super) fn any_special(&self) -> bool {

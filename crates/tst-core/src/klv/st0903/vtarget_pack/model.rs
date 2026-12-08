@@ -379,8 +379,10 @@ crate::binding_record! {
         ///
         /// An item sent as an ST 1201 special (ST 0903.6 §9.1.1: "below
         /// minimum", "above maximum", "Invalid") is legal and leaves this
-        /// field unset; the special is kept in [`Self::imapb_specials`] and
-        /// written back. The same holds for Tags 11 to 16.
+        /// field unset, but "below minimum" and "above maximum" leave the
+        /// range's end in it (ST 1201's default); the special is kept in
+        /// [`Self::imapb_specials`] and written back. The same holds for Tags
+        /// 11 to 16.
         pub centroid_lat_offset: Option<f64>,
         /// Tag 11 `targetLocationOffsetLon` per §10.2.2.12 — IMAPB(-19.2°, 19.2°, 3).
         /// Unset for a special, see [`Self::centroid_lat_offset`].
@@ -459,10 +461,14 @@ crate::binding_record! {
         /// Items that were sent as an ST 1201 special value (below the minimum,
         /// above the maximum, an infinity, a NaN, a user-defined value such as
         /// the VMTI "Invalid" signal), as (tag, special) entries. A decode lists
-        /// the special and leaves the item's field unset; the encoder writes it
-        /// back at the item's fixed length. A populated field wins over an
-        /// entry. The last entry for a tag decides. An entry for a tag that is
-        /// not one of the set's IMAPB items writes nothing.
+        /// the special and leaves the item's field unset; for the two
+        /// out-of-range signals (below the minimum, above the maximum) the
+        /// field holds that end of the range beside the entry (ST 1201's
+        /// default), and the encoder writes the signal while the field still
+        /// holds it; the encoder writes it back at the item's fixed length. A
+        /// populated field wins over an entry, except that signal. The last
+        /// entry for a tag decides. An entry for a tag that is not one of the
+        /// set's IMAPB items writes nothing.
         ///
         /// The IMAPB items of a pack are Items 10 to 16: Item 12 two bytes,
         /// the others three. ST 0903.6's "Invalid" signal is

@@ -36,7 +36,8 @@ import java.util.List;
  *     (IMAPB(0, 180, 2)).
  *
  *     An item sent as an ST 1201 special (ST 0903.6 §9.1.1: "below minimum", "above maximum",
- *     "Invalid") is legal and leaves this field unset; the special is kept in {@code imapbSpecials}
+ *     "Invalid") is legal and leaves this field unset, but "below minimum" and "above maximum"
+ *     leave the range's end in it (ST 1201's default); the special is kept in {@code imapbSpecials}
  *     and written back.
  * @param verticalFov Tag 12 {@code vmtiVerticalFov} per ST 0903.6 §10.1.12, in degrees (IMAPB(0,
  *     180, 2)). Unset for a special, as {@code horizontalFov}.
@@ -47,10 +48,12 @@ import java.util.List;
  *     the list empty; the encoders do not read it.
  * @param imapbSpecials Items that were sent as an ST 1201 special value (below the minimum, above
  *     the maximum, an infinity, a NaN, a user-defined value such as the VMTI "Invalid" signal), as
- *     (tag, special) entries. A decode lists the special and leaves the item's field unset; the
- *     encoder writes it back at the item's fixed length. A populated field wins over an entry. The
- *     last entry for a tag decides. An entry for a tag that is not one of the set's IMAPB items
- *     writes nothing.
+ *     (tag, special) entries. A decode lists the special and leaves the item's field unset; for the
+ *     two out-of-range signals (below the minimum, above the maximum) the field holds that end of
+ *     the range beside the entry (ST 1201's default), and the encoder writes the signal while the
+ *     field still holds it; the encoder writes it back at the item's fixed length. A populated
+ *     field wins over an entry, except that signal. The last entry for a tag decides. An entry for
+ *     a tag that is not one of the set's IMAPB items writes nothing.
  *
  *     The IMAPB items of this set are Items 11 and 12, two bytes each; ST 0903.6 §9.1.1 has a VMTI
  *     system send these signals in place of the measurement. ST 0903.6's "Invalid" signal is the

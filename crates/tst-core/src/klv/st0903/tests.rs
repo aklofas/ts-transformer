@@ -1577,10 +1577,11 @@ fn lenient_and_strict_decode_list_the_same_specials() {
     bytes.extend_from_slice(&[0x0B, 0x02, 0xE1, 0x00]);
     let (lenient, strict) = (decode(&bytes).unwrap(), decode_strict(&bytes).unwrap());
     for ls in [&lenient, &strict] {
-        assert_eq!(ls.horizontal_fov, None);
+        // Above maximum: the range's end beside the entry; "Invalid": unset.
+        assert_eq!(ls.horizontal_fov, Some(180.0));
         assert_eq!(ls.imapb_specials, [(11, ImapbSpecial::AboveMax)]);
         let t = &ls.targets[0];
-        assert_eq!(t.centroid_hae, None);
+        assert_eq!(t.centroid_hae, Some(19000.0));
         assert_eq!(t.bbox_top_left_lat_offset, None);
         assert_eq!(
             t.imapb_specials,
@@ -1600,7 +1601,7 @@ fn a_relayed_special_is_written_back() {
         0xE1, 0x00,
     ];
     let ls = decode(&bytes).unwrap();
-    assert_eq!(ls.targets[0].centroid_hae, None);
+    assert_eq!(ls.targets[0].centroid_hae, Some(19000.0));
     assert_eq!(ls.targets[0].imapb_specials, [(12, ImapbSpecial::AboveMax)]);
     assert_eq!(encode_to_vec(&ls).unwrap(), bytes);
 }
@@ -1608,17 +1609,23 @@ fn a_relayed_special_is_written_back() {
 #[test]
 fn a_special_is_not_a_field_error() {
     // A special is the item's legal value: the lenient decode keeps it and
-    // lists nothing, at the top level and in a pack.
-    for (first, special) in [
-        (0xE0u8, ImapbSpecial::BelowMin),
-        (0xE8, ImapbSpecial::NegativeInfinity),
-        (0xE1, ImapbSpecial::AboveMax),
-        (0xC8, ImapbSpecial::PositiveInfinity),
-        (0xD0, ImapbSpecial::PositiveQuietNaN { nan_id: 0 }),
-        (0xC1, invalid(2)),
+    // lists nothing, at the top level and in a pack. The two out-of-range
+    // signals leave the range's end in the field (ST 1201's default).
+    for (first, special, top, hae) in [
+        (0xE0u8, ImapbSpecial::BelowMin, Some(0.0), Some(-900.0)),
+        (0xE8, ImapbSpecial::NegativeInfinity, None, None),
+        (0xE1, ImapbSpecial::AboveMax, Some(180.0), Some(19000.0)),
+        (0xC8, ImapbSpecial::PositiveInfinity, None, None),
+        (
+            0xD0,
+            ImapbSpecial::PositiveQuietNaN { nan_id: 0 },
+            None,
+            None,
+        ),
+        (0xC1, invalid(2), None, None),
     ] {
         let ls = decode(&[0x0C, 0x02, first, 0x00]).unwrap();
-        assert_eq!(ls.vertical_fov, None);
+        assert_eq!(ls.vertical_fov, top, "{first:#04x}");
         assert!(
             ls.field_errors.is_empty(),
             "{first:#04x}: {:?}",
@@ -1627,7 +1634,7 @@ fn a_special_is_not_a_field_error() {
         assert_eq!(ls.imapb_specials, [(12, special)], "{first:#04x}");
         let ls = decode(&with_packs(&[&[0x01, 0x0C, 0x02, first, 0x00]])).unwrap();
         let t = &ls.targets[0];
-        assert_eq!(t.centroid_hae, None);
+        assert_eq!(t.centroid_hae, hae, "{first:#04x}");
         assert!(
             t.field_errors.is_empty(),
             "{first:#04x}: {:?}",
@@ -1639,11 +1646,12 @@ fn a_special_is_not_a_field_error() {
 
 #[test]
 fn a_special_after_a_value_unsets_it() {
-    // The last occurrence decides; a special leaves no measurement.
-    let bytes = [0x0B, 0x02, 0x2D, 0x00, 0x0B, 0x02, 0xE1, 0x00];
+    // The last occurrence decides; a special that is not an out-of-range
+    // signal (here an infinity) leaves no measurement.
+    let bytes = [0x0B, 0x02, 0x2D, 0x00, 0x0B, 0x02, 0xC8, 0x00];
     let ls = decode(&bytes).unwrap();
     assert_eq!(ls.horizontal_fov, None);
-    let pack = [0x01, 0x0C, 0x02, 0x10, 0x00, 0x0C, 0x02, 0xE0, 0x00];
+    let pack = [0x01, 0x0C, 0x02, 0x10, 0x00, 0x0C, 0x02, 0xE8, 0x00];
     let ls = decode(&with_packs(&[&pack])).unwrap();
     assert_eq!(ls.targets[0].centroid_hae, None);
 }
@@ -2144,6 +2152,38 @@ fn imapb_field(ls: &VmtiLs, in_pack: bool, tag: u32) -> Option<f64> {
     }
 }
 
+/// The range of the IMAPB item `tag`, at the top level or in a pack.
+fn imapb_range(in_pack: bool, tag: u32) -> (f64, f64) {
+    match (in_pack, tag) {
+        (false, _) => (0.0, 180.0),
+        (true, 12) => (-900.0, 19000.0),
+        (true, _) => (-19.2, 19.2),
+    }
+}
+
+/// Set the field of the IMAPB item `tag`, at the top level or in the first
+/// pack.
+fn set_imapb_field(ls: &mut VmtiLs, in_pack: bool, tag: u32, v: Option<f64>) {
+    if !in_pack {
+        if tag == 11 {
+            ls.horizontal_fov = v;
+        } else {
+            ls.vertical_fov = v;
+        }
+        return;
+    }
+    let t = &mut ls.targets[0];
+    match tag {
+        10 => t.centroid_lat_offset = v,
+        11 => t.centroid_lon_offset = v,
+        12 => t.centroid_hae = v,
+        13 => t.bbox_top_left_lat_offset = v,
+        14 => t.bbox_top_left_lon_offset = v,
+        15 => t.bbox_bottom_right_lat_offset = v,
+        _ => t.bbox_bottom_right_lon_offset = v,
+    }
+}
+
 /// The specials listed at the top level or in the first pack.
 fn listed_specials(ls: &VmtiLs, in_pack: bool) -> &[(u32, ImapbSpecial)] {
     if in_pack {
@@ -2170,8 +2210,14 @@ fn every_special_on_every_imapb_item_is_written_back() {
             let mut value = vec![0u8; len];
             encode_imapb_special(special, len, &mut value).unwrap();
             let wire = body_with(in_pack, &[item(tag, &value)]);
+            let (min, max) = imapb_range(in_pack, tag);
+            let field = match special {
+                ImapbSpecial::BelowMin => Some(min),
+                ImapbSpecial::AboveMax => Some(max),
+                _ => None,
+            };
             for ls in [decode(&wire).unwrap(), decode_strict(&wire).unwrap()] {
-                assert_eq!(imapb_field(&ls, in_pack, tag), None, "{what}");
+                assert_eq!(imapb_field(&ls, in_pack, tag), field, "{what}");
                 assert_eq!(listed_specials(&ls, in_pack), [(tag, special)], "{what}");
                 let written = encode_to_vec(&ls).unwrap();
                 assert_eq!(written, wire, "{what}");
@@ -2303,7 +2349,7 @@ fn the_strict_pair_agrees_on_special_only_fovs_packs_and_standalone_offsets() {
     let mut ls = full_standalone_ls();
     ls.horizontal_fov = None;
     ls.vertical_fov = None;
-    ls.imapb_specials = vec![(11, ImapbSpecial::BelowMin), (12, invalid(2))];
+    ls.imapb_specials = vec![(11, ImapbSpecial::PositiveInfinity), (12, invalid(2))];
     let bytes = encode_standalone_strict_compliance(&ls).expect("a special is the item's value");
     let mut decoded = decode_standalone_strict(&bytes).expect("strict decode accepts it");
     decoded.checksum = None;
@@ -2321,7 +2367,7 @@ fn the_strict_pair_agrees_on_special_only_fovs_packs_and_standalone_offsets() {
     ));
 
     // A pack whose only item is a special is not empty.
-    let only = with_target(|t| t.imapb_specials = vec![(12, ImapbSpecial::AboveMax)]);
+    let only = with_target(|t| t.imapb_specials = vec![(12, invalid(2))]);
     for encode in strict_encoders() {
         encode(&only).unwrap_or_else(|e| panic!("{e:?}"));
     }
@@ -2391,10 +2437,18 @@ fn a_repeated_item_leaves_only_the_last_occurrences_state() {
     // pack; a refused occurrence leaves no entry either.
     use Occurrence::*;
     for in_pack in [false, true] {
+        // Specials that leave the field unset; the out-of-range signals,
+        // which leave the range's end, are in
+        // `a_value_at_the_range_end_after_an_out_of_range_signal_leaves_no_entry`.
         let (tag, value, special, sent) = if in_pack {
-            (12u32, [0x10, 0x00], [0xE0, 0x00], ImapbSpecial::BelowMin)
+            (12u32, [0x10, 0x00], [0xC1, 0x00], invalid(2))
         } else {
-            (11, [0x2D, 0x00], [0xE1, 0x00], ImapbSpecial::AboveMax)
+            (
+                11,
+                [0x2D, 0x00],
+                [0xC8, 0x00],
+                ImapbSpecial::PositiveInfinity,
+            )
         };
         let occurrence = |o: Occurrence| match o {
             Value => item(tag, &value),
@@ -3056,4 +3110,139 @@ fn vtarget_pack_equality_compares_both_lists() {
         ..bare.clone()
     };
     assert_ne!(special, bare);
+}
+
+// ------------------------------------------------------------------
+// The out-of-range signals leave the range's end in the field (ST 1201's
+// default), and the encoder writes the signal while the field holds it.
+// ------------------------------------------------------------------
+
+#[test]
+fn an_out_of_range_signal_sets_the_range_end_and_is_written_back() {
+    for (in_pack, tag, len) in IMAPB_ITEMS {
+        let (min, max) = imapb_range(in_pack, tag);
+        let inside = min / 2.0 + max / 2.0;
+        for (special, end, other_end) in [
+            (ImapbSpecial::BelowMin, min, max),
+            (ImapbSpecial::AboveMax, max, min),
+        ] {
+            let what = format!("pack {in_pack}, Item {tag} = {special:?}");
+            let mut value = vec![0u8; len];
+            encode_imapb_special(special, len, &mut value).unwrap();
+            let wire = body_with(in_pack, &[item(tag, &value)]);
+            let ls = decode(&wire).unwrap();
+            assert_eq!(decode_strict(&wire).unwrap(), ls, "{what}");
+            assert_eq!(imapb_field(&ls, in_pack, tag), Some(end), "{what}");
+            assert_eq!(listed_specials(&ls, in_pack), [(tag, special)], "{what}");
+            assert!(ls.field_errors.is_empty(), "{what}");
+            // Decode then encode is byte-identical: the signal, not the end.
+            assert_eq!(encode_to_vec(&ls).unwrap(), wire, "{what}");
+            assert_eq!(encoded_len(&ls), wire.len(), "{what}");
+            // The caller changes the field: the value is written.
+            let mut changed = ls.clone();
+            set_imapb_field(&mut changed, in_pack, tag, Some(inside));
+            let written = encode_to_vec(&changed).unwrap();
+            assert_eq!(encoded_len(&changed), written.len(), "{what}");
+            let again = decode(&written).unwrap();
+            let read = imapb_field(&again, in_pack, tag).unwrap();
+            assert!(
+                (read - inside).abs() < (max - min) / 1000.0,
+                "{what}: {read}"
+            );
+            assert!(listed_specials(&again, in_pack).is_empty(), "{what}");
+            // The other end of the range beside the entry is a value too.
+            let mut other = ls.clone();
+            set_imapb_field(&mut other, in_pack, tag, Some(other_end));
+            let again = decode(&encode_to_vec(&other).unwrap()).unwrap();
+            assert!(listed_specials(&again, in_pack).is_empty(), "{what}");
+            // The caller clears the field: the signal is written.
+            let mut cleared = ls.clone();
+            set_imapb_field(&mut cleared, in_pack, tag, None);
+            assert_eq!(encode_to_vec(&cleared).unwrap(), wire, "{what}");
+            assert_eq!(encoded_len(&cleared), wire.len(), "{what}");
+        }
+    }
+}
+
+#[test]
+fn a_value_at_the_range_end_after_an_out_of_range_signal_leaves_no_entry() {
+    // Item 11 at the top level: 00 00 is the value 0, its range's minimum.
+    let value = [0x0B, 0x02, 0x00, 0x00];
+    let signal = [0x0B, 0x02, 0xE0, 0x00];
+    let with = |items: &[&[u8]]| {
+        let mut bytes = minimal_strict_ls_bytes();
+        for i in items {
+            bytes.extend_from_slice(i);
+        }
+        bytes
+    };
+    assert_eq!(decode(&with(&[&value])).unwrap().horizontal_fov, Some(0.0));
+    // The signal, then the value: the value decides, no entry.
+    let ls = decode(&with(&[&signal, &value])).unwrap();
+    assert_eq!(ls.horizontal_fov, Some(0.0));
+    assert!(ls.imapb_specials.is_empty(), "{:?}", ls.imapb_specials);
+    assert_eq!(encode_to_vec(&ls).unwrap(), with(&[&value]));
+    // The value, then the signal: the signal decides, the end and the entry.
+    let ls = decode(&with(&[&value, &signal])).unwrap();
+    assert_eq!(ls.horizontal_fov, Some(0.0));
+    assert_eq!(ls.imapb_specials, [(11, ImapbSpecial::BelowMin)]);
+    assert_eq!(encode_to_vec(&ls).unwrap(), with(&[&signal]));
+    // In a pack, Item 12: above maximum, then a value, then the reverse.
+    let pack = [0x01, 0x0C, 0x02, 0xE1, 0x00, 0x0C, 0x02, 0x10, 0x00];
+    let ls = decode(&with_packs(&[&pack])).unwrap();
+    assert!(ls.targets[0].imapb_specials.is_empty());
+    assert!(ls.targets[0].centroid_hae.is_some_and(|v| v < 19000.0));
+    let pack = [0x01, 0x0C, 0x02, 0x10, 0x00, 0x0C, 0x02, 0xE1, 0x00];
+    let ls = decode(&with_packs(&[&pack])).unwrap();
+    assert_eq!(ls.targets[0].centroid_hae, Some(19000.0));
+    assert_eq!(ls.targets[0].imapb_specials, [(12, ImapbSpecial::AboveMax)]);
+}
+
+#[test]
+fn the_strict_pair_agrees_on_out_of_range_signals() {
+    // A field at the range's end is a value for the standalone mandatory
+    // items: both sides accept a set whose Items 11 and 12 are the signals,
+    // and the strict encoder writes the signals back.
+    let mut ls = full_standalone_ls();
+    ls.horizontal_fov = None;
+    ls.vertical_fov = None;
+    ls.imapb_specials = vec![(11, ImapbSpecial::BelowMin), (12, ImapbSpecial::AboveMax)];
+    let packet = encode_to_vec_standalone(&ls).unwrap();
+    let decoded = decode_standalone_strict(&packet).expect("the signals are values");
+    assert_eq!(decoded.horizontal_fov, Some(0.0));
+    assert_eq!(decoded.vertical_fov, Some(180.0));
+    let rewritten = encode_standalone_strict_compliance(&decoded).expect("and to the encoder");
+    assert_eq!(rewritten, packet);
+    // A standalone pack's offset item is refused whatever it holds, a field
+    // at the minimum too; embedded carriage keeps it.
+    for tag in [10u32, 11, 13, 14, 15, 16] {
+        let mut ls = with_target(|t| t.centroid_pixel = Some(100));
+        ls.targets[0].imapb_specials = vec![(tag, ImapbSpecial::BelowMin)];
+        let body = encode_to_vec(&ls).unwrap();
+        assert_eq!(
+            strict_pair(&body),
+            [
+                ["ok".to_string(), "ok".to_string()],
+                [format!("rule {tag}"), format!("rule {tag}")]
+            ],
+            "Item {tag} below its minimum"
+        );
+        let decoded = decode(&body).unwrap();
+        assert_eq!(imapb_field(&decoded, true, tag), Some(-19.2), "Item {tag}");
+    }
+}
+
+#[test]
+fn a_value_after_a_zero_length_occurrence_leaves_no_entry() {
+    // An item that is not an IMAPB item: the end of the walk drops the entry
+    // a zero-length occurrence left when a later value decided. Item 3 at
+    // the top level, Item 4 in a pack.
+    let mut bytes = minimal_strict_ls_bytes();
+    bytes.extend_from_slice(&[0x03, 0x00, 0x03, 0x01, b'a']);
+    let ls = decode(&bytes).unwrap();
+    assert_eq!(ls.vmti_system_name.as_deref(), Some("a"));
+    assert!(ls.zero_length_tags.is_empty(), "{:?}", ls.zero_length_tags);
+    let ls = decode(&with_packs(&[&[0x01, 0x04, 0x00, 0x04, 0x01, 0x05]])).unwrap();
+    assert_eq!(ls.targets[0].priority, Some(5));
+    assert!(ls.targets[0].zero_length_tags.is_empty());
 }

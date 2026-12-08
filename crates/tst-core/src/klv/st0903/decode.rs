@@ -43,10 +43,12 @@ use core::ops::Range;
 ///
 /// An item sent as an ST 1201 special (ST 0903.6 §9.1.1: a signal such as
 /// "above maximum" or "Invalid" in place of the measurement; Items 11 and
-/// 12, and Items 10 to 16 of a VTarget pack) is a legal value: its field is
-/// left unset and the special is kept in [`VmtiLs::imapb_specials`] (a
-/// pack's in that pack's list), which the encoders write back. It is not a
-/// field error.
+/// 12, and Items 10 to 16 of a VTarget pack) is a legal value: the special
+/// is kept in [`VmtiLs::imapb_specials`] (a pack's in that pack's list),
+/// which the encoders write back, and the field is left unset, or for
+/// "below minimum" and "above maximum" set to that end of the range (ST
+/// 1201.5's default, as the ST 0601 record reads them). It is not a field
+/// error.
 ///
 /// # What a decoded set no longer carries
 ///
@@ -277,10 +279,16 @@ pub fn decode(bytes: &[u8]) -> Result<VmtiLs, KlvDecodeError> {
                 // `imapb_specials`. A reserved pattern or an out-of-range
                 // result is a field error.
                 let v = match decode_imapb(&params, value) {
-                    Ok(DecodedImapb::Value(v)) => Some(v),
+                    // A value drops what an earlier occurrence listed here, not
+                    // in the end pass: the field it sets can be the range end
+                    // an out-of-range signal leaves beside its entry.
+                    Ok(DecodedImapb::Value(v)) => {
+                        forget(&mut ls, tag);
+                        Some(v)
+                    }
                     Ok(DecodedImapb::Special(special)) => {
                         keep_special(&mut ls, tag, special);
-                        None
+                        range_end(special, min, max)
                     }
                     _ => {
                         reject(
@@ -319,10 +327,12 @@ pub fn decode(bytes: &[u8]) -> Result<VmtiLs, KlvDecodeError> {
     }
 
     // The last occurrence of a tag decides. A special, a zero-length or a
-    // refused occurrence drops what an earlier one listed as it is read; a
-    // value, the common case, is not slowed by a look at the lists: this
-    // pass drops the entries of every item that ended with its field set.
-    if has_entries(&ls) {
+    // refused occurrence, and a value of an IMAPB item, drop what an earlier
+    // one listed as they are read; any other value, the common case, is not
+    // slowed by a look at the lists: this pass drops the entries of every
+    // other item that ended with its field set (only a zero-length entry
+    // can be there: a special is listed for IMAPB items only).
+    if !ls.zero_length_tags.is_empty() {
         drop_entries_of_set_items(&mut ls);
     }
 
@@ -373,6 +383,23 @@ fn keep_special(ls: &mut VmtiLs, tag: u8, special: crate::klv::imapb::ImapbSpeci
     ls.imapb_specials.push((u32::from(tag), special));
 }
 
+/// The field an ST 1201 special leaves in an IMAPB item of range `min` to
+/// `max`: the range's end for the two out-of-range signals (ST 1201.5's
+/// default, as the ST 0601 record reads them), nothing for every other
+/// special.
+pub(super) fn range_end(
+    special: crate::klv::imapb::ImapbSpecial,
+    min: f64,
+    max: f64,
+) -> Option<f64> {
+    use crate::klv::imapb::ImapbSpecial;
+    match special {
+        ImapbSpecial::BelowMin => Some(min),
+        ImapbSpecial::AboveMax => Some(max),
+        _ => None,
+    }
+}
+
 /// Whether `ls` lists a special or a zero-length item.
 fn has_entries(ls: &VmtiLs) -> bool {
     !ls.imapb_specials.is_empty() || !ls.zero_length_tags.is_empty()
@@ -393,21 +420,21 @@ fn forget_entries(ls: &mut VmtiLs, tag: u32) {
     ls.zero_length_tags.retain(|&t| t != tag);
 }
 
-/// Drop the entries of the items whose field is set: a later occurrence
-/// with a value decided them.
+/// Drop the zero-length entries of the items whose field a value set (see
+/// [`decided_by_a_value`]): a later occurrence decided them.
 #[cold]
 #[inline(never)]
 fn drop_entries_of_set_items(ls: &mut VmtiLs) {
-    let mut specials = core::mem::take(&mut ls.imapb_specials);
-    specials.retain(|e| !is_set(ls, e.0));
-    ls.imapb_specials = specials;
     let mut zero_length = core::mem::take(&mut ls.zero_length_tags);
-    zero_length.retain(|&t| !is_set(ls, t));
+    zero_length.retain(|&t| !decided_by_a_value(ls, t));
     ls.zero_length_tags = zero_length;
 }
 
-/// Whether the field of the top-level item `tag` is set.
-fn is_set(ls: &VmtiLs, tag: u32) -> bool {
+/// Whether the field of the top-level item `tag` is set, for an item whose
+/// value occurrence does not drop what an earlier one listed. Not Items 11
+/// and 12: their values drop it as they are read, and their field holds
+/// the range end beside an out-of-range signal's entry.
+fn decided_by_a_value(ls: &VmtiLs, tag: u32) -> bool {
     match tag {
         2 => ls.precision_time_stamp.is_some(),
         3 => ls.vmti_system_name.is_some(),
@@ -417,8 +444,6 @@ fn is_set(ls: &VmtiLs, tag: u32) -> bool {
         8 => ls.frame_width.is_some(),
         9 => ls.frame_height.is_some(),
         10 => ls.source_sensor.is_some(),
-        11 => ls.horizontal_fov.is_some(),
-        12 => ls.vertical_fov.is_some(),
         13 => ls.miis_id.is_some(),
         101 => !ls.targets.is_empty(),
         102 => ls.algorithm_series.is_some(),
@@ -522,9 +547,10 @@ fn decode_vtarget_series(
 /// offset. The strict encoders refuse the same records, but for a record
 /// with several defects the two may name different ones.
 ///
-/// A special is a legal value (ST 0903.6 §9.1.1): it is accepted, its field
-/// is unset, and it is kept in [`VmtiLs::imapb_specials`] (a pack's in that
-/// pack's list), as [`decode`] keeps it. The strict encoders write the kept
+/// A special is a legal value (ST 0903.6 §9.1.1): it is accepted and kept in
+/// [`VmtiLs::imapb_specials`] (a pack's in that pack's list), and its field
+/// is unset or, for an out-of-range signal, at that end of the range, as
+/// [`decode`] leaves it. The strict encoders write the kept
 /// specials and zero-length items back and refuse what this function
 /// refuses: a special counts as the item's value, a zero-length entry does
 /// not stand for a required item, a pack that holds only such items is not
@@ -764,7 +790,7 @@ fn decode_strict_at(bytes: &[u8], base: usize) -> Result<StrictBody, KlvDecodeEr
                     DecodedImapb::Value(v) => Some(v),
                     DecodedImapb::Special(special) => {
                         ls.imapb_specials.push((tag as u32, special));
-                        None
+                        range_end(special, min, max)
                     }
                     _ => {
                         return Err(KlvDecodeError::FieldError(KlvFieldError::InvalidLength {
