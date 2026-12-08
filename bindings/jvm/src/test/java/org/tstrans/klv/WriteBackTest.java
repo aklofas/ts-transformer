@@ -164,4 +164,52 @@ class WriteBackTest {
         assertEquals(List.of(new ImapbSpecialEntry(11, "below_min", 0L)), back.imapbSpecials());
         assertNotEquals(rec, new VmtiLs.Builder().precisionTimeStamp(1_700_000_000_000_000L).versionNumber(6).build());
     }
+
+    @Test
+    void vmtiAboveMaximumSignalLeavesTheRangeEndBesideItsEntry() throws Exception {
+        byte[] wire = vmtiWire(bytes(11, 2, 0xE1, 0));
+        VmtiLs decoded = Klv.decodeVmti(wire);
+        assertEquals(180.0, decoded.horizontalFov());
+        assertEquals(List.of(new ImapbSpecialEntry(11, "above_max", 0L)), decoded.imapbSpecials());
+        assertTrue(decoded.fieldErrors().isEmpty());
+        assertArrayEquals(wire, Klv.encodeVmti(decoded));
+    }
+
+    @Test
+    void vmtiAChangedFieldIsWrittenAsItsValue() throws Exception {
+        VmtiLs decoded = Klv.decodeVmti(vmtiWire(bytes(11, 2, 0xE1, 0)));
+        VmtiLs changed = new VmtiLs.Builder()
+                .precisionTimeStamp(decoded.precisionTimeStamp())
+                .versionNumber(6)
+                .horizontalFov(90.0)
+                .imapbSpecials(decoded.imapbSpecials())
+                .build();
+        VmtiLs back = Klv.decodeVmti(Klv.encodeVmti(changed));
+        assertEquals(90.0, back.horizontalFov(), 0.01);
+        assertTrue(back.imapbSpecials().isEmpty());
+    }
+
+    @Test
+    void vmtiPackBelowMinimumSignalLeavesTheRangeEndBesideItsEntry() throws Exception {
+        byte[] pack = bytes(1, 0x0C, 2, 0xE0, 0);
+        byte[] series = concat(bytes(pack.length), pack);
+        byte[] wire = vmtiWire(concat(bytes(101, series.length), series));
+        VmtiLs decoded = Klv.decodeVmti(wire);
+        VTargetPack p = decoded.targets().get(0);
+        assertEquals(-900.0, p.centroidHae());
+        assertEquals(List.of(new ImapbSpecialEntry(12, "below_min", 0L)), p.imapbSpecials());
+        assertArrayEquals(wire, Klv.encodeVmti(decoded));
+    }
+
+    @Test
+    void anEmptySegmentEntryIsLeftOutByTheEncoderAndRefusedByTheStrictOne() throws Exception {
+        List<ByteBuffer> two = List.of(ByteBuffer.wrap(bytes('a')), ByteBuffer.wrap(bytes('b')));
+        byte[] wire = Klv.encodeUasDatalink(uas().segmentLocalSets(two).build());
+        UasDatalinkLs withEmpty = uas()
+                .segmentLocalSets(List.of(
+                        ByteBuffer.wrap(bytes('a')), ByteBuffer.wrap(new byte[0]), ByteBuffer.wrap(bytes('b'))))
+                .build();
+        assertArrayEquals(wire, Klv.encodeUasDatalink(withEmpty));
+        assertThrows(org.tstrans.KlvEncodeException.class, () -> Klv.encodeUasDatalinkStrictCompliance(withEmpty));
+    }
 }
