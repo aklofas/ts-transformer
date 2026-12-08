@@ -58,17 +58,23 @@ import java.util.List;
  *     leave the range's end in it (ST 1201's default); the special is kept in {@code imapbSpecials}
  *     and written back. The same holds for Tags 11 to 16.
  * @param centroidLonOffset Tag 11 {@code targetLocationOffsetLon} per §10.2.2.12 — IMAPB(-19.2°,
- *     19.2°, 3). Unset for a special, see {@code centroidLatOffset}.
- * @param centroidHae Tag 12 {@code targetHae} per §10.2.2.13 — IMAPB(-900 m, 19000 m, 2). Unset for
- *     a special, see {@code centroidLatOffset}.
+ *     19.2°, 3). For a special see {@code centroidLatOffset}: the range's end for an out-of-range
+ *     signal, else unset.
+ * @param centroidHae Tag 12 {@code targetHae} per §10.2.2.13 — IMAPB(-900 m, 19000 m, 2). For a
+ *     special see {@code centroidLatOffset}: the range's end for an out-of-range signal, else
+ *     unset.
  * @param bboxTopLeftLatOffset Tag 13 {@code boundingBoxTopLeftLatOffset} per §10.2.2.14 —
- *     IMAPB(-19.2°, 19.2°, 3). Unset for a special, see {@code centroidLatOffset}.
+ *     IMAPB(-19.2°, 19.2°, 3). For a special see {@code centroidLatOffset}: the range's end for an
+ *     out-of-range signal, else unset.
  * @param bboxTopLeftLonOffset Tag 14 {@code boundingBoxTopLeftLonOffset} per §10.2.2.15 —
- *     IMAPB(-19.2°, 19.2°, 3). Unset for a special, see {@code centroidLatOffset}.
+ *     IMAPB(-19.2°, 19.2°, 3). For a special see {@code centroidLatOffset}: the range's end for an
+ *     out-of-range signal, else unset.
  * @param bboxBottomRightLatOffset Tag 15 {@code boundingBoxBottomRightLatOffset} per §10.2.2.16 —
- *     IMAPB(-19.2°, 19.2°, 3). Unset for a special, see {@code centroidLatOffset}.
+ *     IMAPB(-19.2°, 19.2°, 3). For a special see {@code centroidLatOffset}: the range's end for an
+ *     out-of-range signal, else unset.
  * @param bboxBottomRightLonOffset Tag 16 {@code boundingBoxBottomRightLonOffset} per §10.2.2.17 —
- *     IMAPB(-19.2°, 19.2°, 3). Unset for a special, see {@code centroidLatOffset}.
+ *     IMAPB(-19.2°, 19.2°, 3). For a special see {@code centroidLatOffset}: the range's end for an
+ *     out-of-range signal, else unset.
  * @param targetLocation Tag 17 {@code targetLocation} per §10.2.2.18 — Defined Length Truncation
  *     Pack pass-through bytes (typed inner deferred).
  * @param geospatialContourSeries Tag 18 {@code geospatialContourSeries} per §10.2.2.19 — Series of

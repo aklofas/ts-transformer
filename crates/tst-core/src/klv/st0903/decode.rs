@@ -275,9 +275,10 @@ pub fn decode(bytes: &[u8]) -> Result<VmtiLs, KlvDecodeError> {
                 };
                 // ST 0903.6 §9.1.1: an ST 1201 special (an out-of-range
                 // signal, "Invalid") is sent in place of the measurement:
-                // a legal value that leaves the field unset and is kept in
-                // `imapb_specials`. A reserved pattern or an out-of-range
-                // result is a field error.
+                // a legal value, kept in `imapb_specials`, that leaves the
+                // range's end in the field for an out-of-range signal and
+                // the field unset for every other special. A reserved
+                // pattern or an out-of-range result is a field error.
                 let v = match decode_imapb(&params, value) {
                     // A value drops what an earlier occurrence listed here, not
                     // in the end pass: the field it sets can be the range end
@@ -375,7 +376,8 @@ fn keep_zero_length(ls: &mut VmtiLs, tag: u8, listed: bool) {
 }
 
 /// The typed top-level item `tag` sent as `special`, listed in place of
-/// what an earlier occurrence listed (its field is unset by the caller).
+/// what an earlier occurrence listed (the caller sets its field: the
+/// range's end for an out-of-range signal, else unset).
 #[cold]
 #[inline(never)]
 fn keep_special(ls: &mut VmtiLs, tag: u8, special: crate::klv::imapb::ImapbSpecial) {
@@ -781,9 +783,10 @@ fn decode_strict_at(bytes: &[u8], base: usize) -> Result<StrictBody, KlvDecodeEr
                     max,
                     length: expected_len,
                 };
-                // ST 0903.6 §9.1.1: an ST 1201 special is a legal value
-                // that leaves the field unset and is kept in
-                // `imapb_specials`. A reserved pattern or an out-of-range
+                // ST 0903.6 §9.1.1: an ST 1201 special is a legal value,
+                // kept in `imapb_specials`, that leaves the range's end in the
+                // field for an out-of-range signal and the field unset for
+                // every other special. A reserved pattern or an out-of-range
                 // result is refused as `InvalidLength` (the nearest existing
                 // error).
                 let v = match decode_imapb(&params, value).map_err(KlvDecodeError::FieldError)? {

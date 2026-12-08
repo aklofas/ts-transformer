@@ -41,7 +41,7 @@ use alloc::vec::Vec;
 /// (ST 0107.5 §6; ST 0903.6 §9.2).
 ///
 /// Round-trip property: `decode(encode_to_vec(&ls)?)?` reproduces all
-/// typed fields, the specials and zero-length items of the unset items and
+/// typed fields, the specials and zero-length items the encoders write and
 /// the preserved unknowns of `ls` (modulo IMAPB quantization on `horizontal_fov` /
 /// `vertical_fov`, the dropped `checksum` field, and one entry per tag in
 /// tag order). `field_errors` is a decode-time diagnostic and is not
@@ -182,7 +182,8 @@ fn encode_body(ls: &VmtiLs, out: &mut Vec<u8>, standalone: bool) -> Result<(), K
 }
 
 /// What `ls`'s `imapb_specials` and `zero_length_tags` make the encoders
-/// write for an item whose field is unset. A mandatory item always has a
+/// write for an item whose field is unset (or holds the range end its
+/// out-of-range signal stands for). A mandatory item always has a
 /// positive length (ST 0107.4-16): an entry for Item 4 or 6, and in
 /// standalone carriage for Item 2, 11, 12 or 13, writes nothing.
 fn unset_items(ls: &VmtiLs, standalone: bool) -> UnsetItems<2> {

@@ -346,7 +346,8 @@ fn keep_zero_length(pack: &mut VTargetPack, tag: u8) {
 }
 
 /// The pack item `tag` sent as `special`, listed in place of what an
-/// earlier occurrence listed (its field is unset by the caller).
+/// earlier occurrence listed (the caller sets its field: the range's end
+/// for an out-of-range signal, else unset).
 #[cold]
 #[inline(never)]
 fn keep_special(pack: &mut VTargetPack, tag: u32, special: crate::klv::imapb::ImapbSpecial) {

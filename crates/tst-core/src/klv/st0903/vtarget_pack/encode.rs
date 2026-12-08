@@ -6,7 +6,8 @@ use crate::klv::st0903::emit::UnsetItems;
 use alloc::vec::Vec;
 
 /// What `pack`'s `imapb_specials` and `zero_length_tags` make the encoders
-/// write for an item whose field is unset.
+/// write for an item whose field is unset (or holds the range end its
+/// out-of-range signal stands for).
 pub(crate) fn unset_items(pack: &VTargetPack) -> UnsetItems<7> {
     UnsetItems::new(10, &pack.imapb_specials, &pack.zero_length_tags)
 }

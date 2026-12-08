@@ -40,7 +40,8 @@ import java.util.List;
  *     leave the range's end in it (ST 1201's default); the special is kept in {@code imapbSpecials}
  *     and written back.
  * @param verticalFov Tag 12 {@code vmtiVerticalFov} per ST 0903.6 §10.1.12, in degrees (IMAPB(0,
- *     180, 2)). Unset for a special, as {@code horizontalFov}.
+ *     180, 2)). For a special as {@code horizontalFov}: the range's end for an out-of-range signal,
+ *     else unset.
  * @param fieldErrors What the lenient decode met in the top-level items and no encoder writes back:
  *     an item that does not decode, a framing error (tag 0, or tag 101 inside the series). An item
  *     sent as an ST 1201 special is a legal value, kept in {@code imapbSpecials}, not listed here.

@@ -402,22 +402,28 @@ class VTargetPack:
       the special is kept in ``imapb_specials`` and written back. The same
       holds for Tags 11 to 16.
     - ``centroid_lon_offset`` — Tag 11 ``targetLocationOffsetLon`` per
-      §10.2.2.12 — IMAPB(-19.2°, 19.2°, 3). Unset for a special, see
-      ``centroid_lat_offset``.
+      §10.2.2.12 — IMAPB(-19.2°, 19.2°, 3). For a special see
+      ``centroid_lat_offset``: the range's end for an out-of-range signal,
+      else unset.
     - ``centroid_hae`` — Tag 12 ``targetHae`` per §10.2.2.13 — IMAPB(-900 m,
-      19000 m, 2). Unset for a special, see ``centroid_lat_offset``.
+      19000 m, 2). For a special see ``centroid_lat_offset``: the range's
+      end for an out-of-range signal, else unset.
     - ``bbox_top_left_lat_offset`` — Tag 13 ``boundingBoxTopLeftLatOffset``
-      per §10.2.2.14 — IMAPB(-19.2°, 19.2°, 3). Unset for a special, see
-      ``centroid_lat_offset``.
+      per §10.2.2.14 — IMAPB(-19.2°, 19.2°, 3). For a special see
+      ``centroid_lat_offset``: the range's end for an out-of-range signal,
+      else unset.
     - ``bbox_top_left_lon_offset`` — Tag 14 ``boundingBoxTopLeftLonOffset``
-      per §10.2.2.15 — IMAPB(-19.2°, 19.2°, 3). Unset for a special, see
-      ``centroid_lat_offset``.
+      per §10.2.2.15 — IMAPB(-19.2°, 19.2°, 3). For a special see
+      ``centroid_lat_offset``: the range's end for an out-of-range signal,
+      else unset.
     - ``bbox_bottom_right_lat_offset`` — Tag 15
       ``boundingBoxBottomRightLatOffset`` per §10.2.2.16 — IMAPB(-19.2°,
-      19.2°, 3). Unset for a special, see ``centroid_lat_offset``.
+      19.2°, 3). For a special see ``centroid_lat_offset``: the range's end
+      for an out-of-range signal, else unset.
     - ``bbox_bottom_right_lon_offset`` — Tag 16
       ``boundingBoxBottomRightLonOffset`` per §10.2.2.17 — IMAPB(-19.2°,
-      19.2°, 3). Unset for a special, see ``centroid_lat_offset``.
+      19.2°, 3). For a special see ``centroid_lat_offset``: the range's end
+      for an out-of-range signal, else unset.
     - ``target_location`` — Tag 17 ``targetLocation`` per §10.2.2.18 —
       Defined Length Truncation Pack pass-through bytes (typed inner
       deferred).
@@ -600,8 +606,8 @@ class VmtiLs:
       and "above maximum" leave the range's end in it (ST 1201's default);
       the special is kept in ``imapb_specials`` and written back.
     - ``vertical_fov`` — Tag 12 ``vmtiVerticalFov`` per ST 0903.6 §10.1.12,
-      in degrees (IMAPB(0, 180, 2)). Unset for a special, as
-      ``horizontal_fov``.
+      in degrees (IMAPB(0, 180, 2)). For a special as ``horizontal_fov``:
+      the range's end for an out-of-range signal, else unset.
     - ``field_errors`` — What the lenient decode met in the top-level items
       and no encoder writes back: an item that does not decode, a framing
       error (tag 0, or tag 101 inside the series). An item sent as an ST

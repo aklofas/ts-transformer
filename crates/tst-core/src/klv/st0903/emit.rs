@@ -12,8 +12,9 @@ use crate::klv::length::{write_ber, write_var_uint_min_into};
 use alloc::vec::Vec;
 
 /// What a record's `imapb_specials` and `zero_length_tags` make an encoder
-/// write for an item whose field is unset, read once per record: the lists
-/// are caller input, so no item scans them. Holds the last special for each
+/// write for an item whose field is unset (or, for an IMAPB item, holds the
+/// range end its out-of-range signal stands for), read once per record: the
+/// lists are caller input, so no item scans them. Holds the last special for each
 /// of the `N` IMAPB items `first..first + N`, and the listed zero-length
 /// tags as one bit per tag (a tag above 255 names no item). The encoder asks
 /// only for the items it writes, so an entry for any other tag writes
@@ -108,8 +109,9 @@ impl<const N: usize> UnsetItems<N> {
         if self.zero_length(tag) { 2 } else { 0 }
     }
 
-    /// Write the IMAPB item `tag`, whose field is unset: its special at
-    /// `length`, else a zero length when it is listed.
+    /// Write the IMAPB item `tag`, whose field is unset or holds the range end
+    /// its out-of-range signal stands for: its special at `length`, else a
+    /// zero length when it is listed.
     pub(super) fn emit_imapb(
         &self,
         out: &mut Vec<u8>,

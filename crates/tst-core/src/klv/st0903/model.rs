@@ -60,7 +60,8 @@ crate::binding_record! {
         /// `imapb_specials` and written back.
         pub horizontal_fov: Option<f64>,
         /// Tag 12 `vmtiVerticalFov` per ST 0903.6 §10.1.12, in degrees
-        /// (IMAPB(0, 180, 2)). Unset for a special, as `horizontal_fov`.
+        /// (IMAPB(0, 180, 2)). For a special as `horizontal_fov`: the range's
+        /// end for an out-of-range signal, else unset.
         pub vertical_fov: Option<f64>,
         pub miis_id: Option<Vec<u8>>,
         pub targets: Vec<VTargetPack>,

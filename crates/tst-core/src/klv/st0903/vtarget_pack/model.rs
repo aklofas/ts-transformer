@@ -385,25 +385,31 @@ crate::binding_record! {
         /// 11 to 16.
         pub centroid_lat_offset: Option<f64>,
         /// Tag 11 `targetLocationOffsetLon` per §10.2.2.12 — IMAPB(-19.2°, 19.2°, 3).
-        /// Unset for a special, see [`Self::centroid_lat_offset`].
+        /// For a special see [`Self::centroid_lat_offset`]: the range's end for
+        /// an out-of-range signal, else unset.
         pub centroid_lon_offset: Option<f64>,
         /// Tag 12 `targetHae` per §10.2.2.13 — IMAPB(-900 m, 19000 m, 2).
-        /// Unset for a special, see [`Self::centroid_lat_offset`].
+        /// For a special see [`Self::centroid_lat_offset`]: the range's end for
+        /// an out-of-range signal, else unset.
         pub centroid_hae: Option<f64>,
         /// Tag 13 `boundingBoxTopLeftLatOffset` per §10.2.2.14 —
         /// IMAPB(-19.2°, 19.2°, 3).
-        /// Unset for a special, see [`Self::centroid_lat_offset`].
+        /// For a special see [`Self::centroid_lat_offset`]: the range's end for
+        /// an out-of-range signal, else unset.
         pub bbox_top_left_lat_offset: Option<f64>,
         /// Tag 14 `boundingBoxTopLeftLonOffset` per §10.2.2.15 — IMAPB(-19.2°, 19.2°, 3).
-        /// Unset for a special, see [`Self::centroid_lat_offset`].
+        /// For a special see [`Self::centroid_lat_offset`]: the range's end for
+        /// an out-of-range signal, else unset.
         pub bbox_top_left_lon_offset: Option<f64>,
         /// Tag 15 `boundingBoxBottomRightLatOffset` per §10.2.2.16 —
         /// IMAPB(-19.2°, 19.2°, 3).
-        /// Unset for a special, see [`Self::centroid_lat_offset`].
+        /// For a special see [`Self::centroid_lat_offset`]: the range's end for
+        /// an out-of-range signal, else unset.
         pub bbox_bottom_right_lat_offset: Option<f64>,
         /// Tag 16 `boundingBoxBottomRightLonOffset` per §10.2.2.17 —
         /// IMAPB(-19.2°, 19.2°, 3).
-        /// Unset for a special, see [`Self::centroid_lat_offset`].
+        /// For a special see [`Self::centroid_lat_offset`]: the range's end for
+        /// an out-of-range signal, else unset.
         pub bbox_bottom_right_lon_offset: Option<f64>,
         /// Tag 17 `targetLocation` per §10.2.2.18 — Defined Length
         /// Truncation Pack pass-through bytes (typed inner deferred).
