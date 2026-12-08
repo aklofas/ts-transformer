@@ -2153,6 +2153,15 @@ fn listed_specials(ls: &VmtiLs, in_pack: bool) -> &[(u32, ImapbSpecial)] {
     }
 }
 
+/// The tags listed zero-length at the top level or in the first pack.
+fn listed_zero_length(ls: &VmtiLs, in_pack: bool) -> &[u32] {
+    if in_pack {
+        &ls.targets[0].zero_length_tags
+    } else {
+        &ls.zero_length_tags
+    }
+}
+
 #[test]
 fn every_special_on_every_imapb_item_is_written_back() {
     for (in_pack, tag, len) in IMAPB_ITEMS {
@@ -2226,7 +2235,7 @@ fn an_entry_for_another_tag_writes_nothing() {
     // At the top level Item 10 is the source sensor and Item 13 the MIIS
     // identifier, not IMAPB items.
     let top = VmtiLs {
-        imapb_specials: entries(&[0, 1, 2, 3, 4, 10, 13, 101, 255, 256, 300, u32::MAX]),
+        imapb_specials: entries(&[0, 1, 2, 3, 4, 10, 13, 101, 255, 256, 267, 300, u32::MAX]),
         ..Default::default()
     };
     assert_eq!(encode_to_vec(&top).unwrap(), Vec::<u8>::new());
@@ -2371,13 +2380,15 @@ enum Occurrence {
     Value,
     Special,
     ZeroLength,
+    /// One byte where the item takes two: a field error.
+    Refused,
 }
 
 #[test]
 fn a_repeated_item_leaves_only_the_last_occurrences_state() {
-    // The lenient decoders apply every occurrence in wire order; each one
-    // first forgets what an earlier one left. Item 11 at the top level,
-    // Item 12 in a pack.
+    // The lenient decoders apply every occurrence in wire order; what an
+    // earlier one left does not stay. Item 11 at the top level, Item 12 in a
+    // pack; a refused occurrence leaves no entry either.
     use Occurrence::*;
     for in_pack in [false, true] {
         let (tag, value, special, sent) = if in_pack {
@@ -2389,9 +2400,10 @@ fn a_repeated_item_leaves_only_the_last_occurrences_state() {
             Value => item(tag, &value),
             Special => item(tag, &special),
             ZeroLength => item(tag, &[]),
+            Refused => item(tag, &value[..1]),
         };
-        for first in [Value, Special, ZeroLength] {
-            for last in [Value, Special, ZeroLength] {
+        for first in [Value, Special, ZeroLength, Refused] {
+            for last in [Value, Special, ZeroLength, Refused] {
                 let what = format!("pack {in_pack}: {first:?} then {last:?}");
                 let both = decode(&body_with(in_pack, &[occurrence(first), occurrence(last)]));
                 let ls = both.unwrap();
@@ -2408,6 +2420,8 @@ fn a_repeated_item_leaves_only_the_last_occurrences_state() {
                 let specials: &[(u32, ImapbSpecial)] =
                     if last == Special { &[(tag, sent)] } else { &[] };
                 assert_eq!(listed_specials(&ls, in_pack), specials, "{what}");
+                let zero_length: &[u32] = if last == ZeroLength { &[tag] } else { &[] };
+                assert_eq!(listed_zero_length(&ls, in_pack), zero_length, "{what}");
                 assert_eq!(decode(&encode_to_vec(&ls).unwrap()).unwrap(), ls, "{what}");
             }
         }
@@ -2445,5 +2459,433 @@ fn a_long_special_list_is_read_once_and_its_last_entry_decides() {
         (10..=16)
             .map(|t| (t, ImapbSpecial::AboveMax))
             .collect::<Vec<_>>()
+    );
+}
+
+// ------------------------------------------------------------------
+// Zero-length items kept in `zero_length_tags` and written back (ST 0107).
+// ------------------------------------------------------------------
+
+/// The top-level items an encoder writes zero-length: every known item but
+/// the checksum, which no encoder writes from the record.
+const ZERO_LENGTH_TOP: [u32; 14] = [2, 3, 4, 5, 6, 8, 9, 10, 11, 12, 13, 101, 102, 103];
+
+/// A body in the encoder's order: version 6, no targets reported, and
+/// `tag` with a zero length at its place (in place of Item 4 or 6).
+fn top_with_zero_length(tag: u32) -> Vec<u8> {
+    let mut items = vec![(4u32, vec![6u8]), (6, vec![0])];
+    items.retain(|(t, _)| *t != tag);
+    items.push((tag, vec![]));
+    items.sort_by_key(|(t, _)| *t);
+    items.iter().flat_map(|(t, v)| item(*t, v)).collect()
+}
+
+/// A strict-minimal body whose one pack (target 1) holds a priority and
+/// `tag` with a zero length at its place (in place of the priority).
+fn pack_with_zero_length(tag: u32) -> Vec<u8> {
+    let mut items = vec![(4u32, vec![5u8])];
+    items.retain(|(t, _)| *t != tag);
+    items.push((tag, vec![]));
+    items.sort_by_key(|(t, _)| *t);
+    let mut pack = vec![0x01];
+    pack.extend(items.iter().flat_map(|(t, v)| item(*t, v)));
+    with_packs(&[&pack])
+}
+
+#[test]
+fn a_zero_length_item_is_kept_and_written_back_at_its_place() {
+    use crate::klv::st0903::vtarget_pack::model::PACK_TAGS;
+    let top = ZERO_LENGTH_TOP.map(|t| (false, t, top_with_zero_length(t)));
+    let packs = PACK_TAGS.iter().map(|spec| {
+        (
+            true,
+            u32::from(spec.id),
+            pack_with_zero_length(spec.id.into()),
+        )
+    });
+    for (in_pack, tag, wire) in top.into_iter().chain(packs) {
+        let what = format!("pack {in_pack}, Item {tag}");
+        let ls = decode(&wire).unwrap();
+        assert_eq!(listed_zero_length(&ls, in_pack), [tag], "{what}");
+        assert!(ls.field_errors.is_empty(), "{what}: {:?}", ls.field_errors);
+        let written = encode_to_vec(&ls).unwrap();
+        assert_eq!(written, wire, "{what}");
+        assert_eq!(encoded_len(&ls), written.len(), "{what}");
+        let again = decode(&written).unwrap();
+        assert_eq!(again, ls, "{what}");
+        assert_eq!(encode_to_vec(&again).unwrap(), written, "{what}");
+        // The strict decoder lists it too, where it accepts the set (a
+        // zero-length Item 4 or 6 is missing to it).
+        if let Ok(strict) = decode_strict(&wire) {
+            assert_eq!(strict, ls, "{what}");
+        } else {
+            assert!(!in_pack && (tag == 4 || tag == 6), "{what}");
+        }
+    }
+    // Item 101 is the series: written zero-length only while there is no
+    // target.
+    let ls = VmtiLs {
+        zero_length_tags: vec![101],
+        ..Default::default()
+    };
+    assert_eq!(encode_to_vec(&ls).unwrap(), [0x65, 0x00]);
+}
+
+#[test]
+fn a_set_field_or_a_special_wins_over_a_zero_length_entry() {
+    let top = VmtiLs {
+        vmti_system_name: Some("a".into()),
+        horizontal_fov: Some(45.0),
+        targets: vec![VTargetPack {
+            target_id: 1,
+            priority: Some(5),
+            ..Default::default()
+        }],
+        ..Default::default()
+    };
+    let mut listed = top.clone();
+    listed.zero_length_tags = vec![3, 11, 101];
+    listed.targets[0].zero_length_tags = vec![4];
+    assert_eq!(
+        encode_to_vec(&listed).unwrap(),
+        encode_to_vec(&top).unwrap()
+    );
+    assert_eq!(encoded_len(&listed), encoded_len(&top));
+    // A special entry for the same unset item wins over the zero-length one.
+    let special = VmtiLs {
+        imapb_specials: vec![(12, ImapbSpecial::AboveMax)],
+        zero_length_tags: vec![12],
+        targets: vec![VTargetPack {
+            target_id: 1,
+            imapb_specials: vec![(13, ImapbSpecial::BelowMin)],
+            zero_length_tags: vec![13],
+            ..Default::default()
+        }],
+        ..Default::default()
+    };
+    assert_eq!(
+        encode_to_vec(&special).unwrap(),
+        [
+            0x0C, 0x02, 0xE1, 0x00, 0x65, 0x07, 0x06, 0x01, 0x0D, 0x03, 0xE0, 0x00, 0x00
+        ]
+    );
+    // A special entry for a tag that is not an IMAPB item does not stop the
+    // zero-length one.
+    let other = VmtiLs {
+        imapb_specials: vec![(3, ImapbSpecial::AboveMax)],
+        zero_length_tags: vec![3],
+        ..Default::default()
+    };
+    assert_eq!(encode_to_vec(&other).unwrap(), [0x03, 0x00]);
+}
+
+#[test]
+fn a_zero_length_entry_for_another_tag_writes_nothing() {
+    // Item 1, the checksum, is never written from the record; the others
+    // are not items of the set (7 is deprecated, 14 to 100 unassigned).
+    let top = VmtiLs {
+        // 259 and 357 are 3 and 101 plus 256.
+        zero_length_tags: vec![0, 1, 7, 14, 100, 104, 255, 256, 259, 357, u32::MAX],
+        ..Default::default()
+    };
+    assert_eq!(encode_to_vec(&top).unwrap(), Vec::<u8>::new());
+    assert_eq!(encoded_len(&top), 0);
+    let standalone = encode_to_vec_standalone(&top).unwrap();
+    assert_eq!(
+        standalone.len(),
+        16 + 1 + 4,
+        "the label, the length, the checksum"
+    );
+    // In a pack: 21, 102 and 103 are deprecated, 24 to 100 unassigned.
+    let pack = VmtiLs {
+        targets: vec![VTargetPack {
+            target_id: 1,
+            zero_length_tags: vec![0, 21, 24, 100, 102, 103, 108, 255, 256, 260, u32::MAX],
+            ..Default::default()
+        }],
+        ..Default::default()
+    };
+    assert_eq!(encode_to_vec(&pack).unwrap(), [0x65, 0x02, 0x01, 0x01]);
+    assert_eq!(encoded_len(&pack), 4);
+}
+
+#[test]
+fn a_long_zero_length_list_is_read_once() {
+    // The list is caller input: 2^20 copies of one tag write it once, and
+    // 2^20 tags that name no item, ending in every eligible one, write what
+    // the list without them writes.
+    let ls = VmtiLs {
+        zero_length_tags: vec![3; 1 << 20],
+        ..Default::default()
+    };
+    assert_eq!(encode_to_vec(&ls).unwrap(), [0x03, 0x00]);
+    assert_eq!(encoded_len(&ls), 2);
+    let mut junk: Vec<u32> = (0..(1u32 << 20))
+        .map(|i| [0, 1, 7, 14, 256, 70_000][i as usize % 6])
+        .collect();
+    junk.extend(ZERO_LENGTH_TOP);
+    let long = VmtiLs {
+        zero_length_tags: junk,
+        ..Default::default()
+    };
+    let short = VmtiLs {
+        zero_length_tags: ZERO_LENGTH_TOP.to_vec(),
+        ..Default::default()
+    };
+    let written = encode_to_vec(&long).unwrap();
+    assert_eq!(written, encode_to_vec(&short).unwrap());
+    assert_eq!(written.len(), 2 * ZERO_LENGTH_TOP.len());
+    assert_eq!(encoded_len(&long), written.len());
+}
+
+/// What a strict decoder or encoder says of a set, in one vocabulary: "ok",
+/// "missing <tag>", "rule <tag>" (a record or carriage rule naming the
+/// item), "empty pack".
+fn verdict<T>(r: Result<T, impl Into<Verdict>>) -> String {
+    match r {
+        Ok(_) => "ok".into(),
+        Err(e) => e.into().0,
+    }
+}
+
+struct Verdict(String);
+
+impl From<KlvDecodeError> for Verdict {
+    fn from(e: KlvDecodeError) -> Self {
+        Verdict(match e {
+            KlvDecodeError::St0903MissingRequiredTag { tag } => format!("missing {tag}"),
+            KlvDecodeError::ComplianceViolation { tag, .. } => format!("rule {tag}"),
+            KlvDecodeError::St0903InvalidVTargetPack {
+                reason: VTargetPackError::Empty,
+                ..
+            } => "empty pack".into(),
+            e => format!("{e:?}"),
+        })
+    }
+}
+
+impl From<KlvEncodeError> for Verdict {
+    fn from(e: KlvEncodeError) -> Self {
+        Verdict(match e {
+            KlvEncodeError::MissingMandatoryItem { tag, .. } => format!("missing {tag}"),
+            KlvEncodeError::InvalidFieldValue { tag, .. }
+            | KlvEncodeError::ForbiddenStandaloneOffset { tag } => format!("rule {tag}"),
+            KlvEncodeError::VTargetPackEmpty { .. } => "empty pack".into(),
+            e => format!("{e:?}"),
+        })
+    }
+}
+
+/// [decoder, encoder] verdicts, embedded then standalone.
+type Verdicts = [[String; 2]; 2];
+
+/// A standalone packet of `body`: label, length, body, checksum.
+fn standalone_packet(body: &[u8]) -> Vec<u8> {
+    let mut out = VMTI_LS_UL.to_vec();
+    assert!(body.len() + 4 < 128);
+    out.push((body.len() + 4) as u8);
+    out.extend_from_slice(body);
+    out.extend_from_slice(&[1, 2]);
+    let sum = crate::klv::checksum::checksum_running_sum_16(&out);
+    out.extend_from_slice(&sum.to_be_bytes());
+    out
+}
+
+/// The strict pair on `body` and on the record a lenient decode makes of
+/// it, embedded then standalone: [decoder, encoder] for each carriage.
+/// Both directions: the strict decoders also read what the ordinary
+/// encoders write of the record.
+fn strict_pair(body: &[u8]) -> Verdicts {
+    let ls = decode(body).unwrap();
+    let pair = [
+        [
+            verdict(decode_strict(body)),
+            verdict(encode_strict_compliance(&ls)),
+        ],
+        [
+            verdict(decode_standalone_strict(&standalone_packet(body))),
+            verdict(encode_standalone_strict_compliance(&ls)),
+        ],
+    ];
+    assert_eq!(
+        verdict(decode_strict(&encode_to_vec(&ls).unwrap())),
+        pair[0][0],
+        "the strict decoder on the encoder's output"
+    );
+    assert_eq!(
+        verdict(decode_standalone_strict(
+            &encode_to_vec_standalone(&ls).unwrap()
+        )),
+        pair[1][0],
+        "the standalone strict decoder on the encoder's output"
+    );
+    pair
+}
+
+#[test]
+fn the_strict_pair_agrees_on_zero_length_items() {
+    // One row per line of the measured table: a body of the full standalone
+    // record with one change, then what the strict decoder and the strict
+    // encoder say, embedded and standalone. The encoder must refuse exactly
+    // what the decoder refuses.
+    let base: Vec<(u32, Vec<u8>)> = {
+        let body = encode_to_vec(&full_standalone_ls()).unwrap();
+        let mut out = Vec::new();
+        let mut b = &body[..];
+        while let Some((&tag, rest)) = b.split_first() {
+            let (len, value) = crate::klv::length::read_ber(rest).unwrap();
+            out.push((u32::from(tag), value[..len].to_vec()));
+            b = &value[len..];
+        }
+        out
+    };
+    let body = |changes: &[(u32, Vec<u8>)]| -> Vec<u8> {
+        let mut items = base.clone();
+        for (tag, v) in changes {
+            match items.iter_mut().find(|(t, _)| t == tag) {
+                Some(slot) => slot.1 = v.clone(),
+                None => items.push((*tag, v.clone())),
+            }
+        }
+        items.sort_by_key(|(t, _)| *t);
+        items.iter().flat_map(|(t, v)| item(*t, v)).collect()
+    };
+    let pack = |p: &[u8]| {
+        let mut s = vec![p.len() as u8];
+        s.extend_from_slice(p);
+        (101u32, s)
+    };
+    let ok = || ["ok".to_string(), "ok".to_string()];
+    let both = |v: &str| [v.to_string(), v.to_string()];
+    let rows: Vec<(&str, Vec<u8>, Verdicts)> = vec![
+        (
+            "zero-length Item 4",
+            body(&[(4, vec![])]),
+            [both("missing 4"), both("missing 4")],
+        ),
+        (
+            "zero-length Item 6",
+            body(&[(6, vec![])]),
+            [both("missing 6"), both("missing 6")],
+        ),
+        (
+            "zero-length Item 2",
+            body(&[(2, vec![])]),
+            [ok(), both("missing 2")],
+        ),
+        (
+            "zero-length Item 11",
+            body(&[(11, vec![])]),
+            [ok(), both("missing 11")],
+        ),
+        (
+            "zero-length Item 12",
+            body(&[(12, vec![])]),
+            [ok(), both("missing 12")],
+        ),
+        (
+            "zero-length Item 13",
+            body(&[(13, vec![])]),
+            [ok(), both("missing 13")],
+        ),
+        ("zero-length Item 3", body(&[(3, vec![])]), [ok(), ok()]),
+        (
+            "zero-length Item 8 beside a pixel number",
+            body(&[(8, vec![])]),
+            [both("rule 1"), both("rule 1")],
+        ),
+        (
+            "Items 11 and 12 as specials",
+            body(&[(11, vec![0xE0, 0]), (12, vec![0xC8, 0])]),
+            [ok(), ok()],
+        ),
+        (
+            "pack: only its id",
+            body(&[pack(&[1])]),
+            [both("empty pack"), both("empty pack")],
+        ),
+        (
+            "pack: only a zero-length Item 4",
+            body(&[pack(&[1, 4, 0])]),
+            [ok(), ok()],
+        ),
+        (
+            "pack: only a special in Item 12",
+            body(&[pack(&[1, 12, 2, 0xE0, 0])]),
+            [ok(), ok()],
+        ),
+        (
+            "pack: only a special in Item 10",
+            body(&[pack(&[1, 10, 3, 0xE0, 0, 0])]),
+            [ok(), both("rule 10")],
+        ),
+        (
+            "pack: pixel and a zero-length Item 10",
+            body(&[pack(&[1, 1, 1, 100, 10, 0])]),
+            [ok(), both("rule 10")],
+        ),
+        (
+            "pack: pixel and a special in Item 10",
+            body(&[pack(&[1, 1, 1, 100, 10, 3, 0xE0, 0, 0])]),
+            [ok(), both("rule 10")],
+        ),
+        (
+            "pack: pixel and a zero-length Item 12",
+            body(&[pack(&[1, 1, 1, 100, 12, 0])]),
+            [ok(), ok()],
+        ),
+        (
+            "pack: pixel and a zero-length Item 11",
+            body(&[pack(&[1, 1, 1, 100, 11, 0])]),
+            [ok(), both("rule 11")],
+        ),
+        (
+            "pack: pixel and a zero-length Item 13",
+            body(&[pack(&[1, 1, 1, 100, 13, 0])]),
+            [ok(), both("rule 13")],
+        ),
+        (
+            "pack: pixel and a zero-length Item 14",
+            body(&[pack(&[1, 1, 1, 100, 14, 0])]),
+            [ok(), both("rule 14")],
+        ),
+        (
+            "pack: pixel and a zero-length Item 15",
+            body(&[pack(&[1, 1, 1, 100, 15, 0])]),
+            [ok(), both("rule 15")],
+        ),
+        (
+            "pack: pixel and a zero-length Item 16",
+            body(&[pack(&[1, 1, 1, 100, 16, 0])]),
+            [ok(), both("rule 16")],
+        ),
+    ];
+    for (what, body, expected) in rows {
+        assert_eq!(strict_pair(&body), expected, "{what}");
+    }
+}
+
+#[test]
+fn a_zero_length_checksum_is_not_listed() {
+    // No encoder writes Item 1 from the record, so neither decoder lists it.
+    let bytes = [0x01, 0x00, 0x04, 0x01, 0x06, 0x06, 0x01, 0x00];
+    for ls in [decode(&bytes).unwrap(), decode_strict(&bytes).unwrap()] {
+        assert!(ls.zero_length_tags.is_empty(), "{:?}", ls.zero_length_tags);
+        assert_eq!(encode_to_vec(&ls).unwrap(), bytes[2..]);
+    }
+}
+
+#[test]
+fn a_series_whose_packs_all_fail_decides_item_101() {
+    // Its last occurrence carries a value: the zero-length one before it
+    // does not stay, although no target is left.
+    let mut bytes = minimal_strict_ls_bytes();
+    bytes.extend_from_slice(&[0x65, 0x00, 0x65, 0x01, 0x00]);
+    let ls = decode(&bytes).unwrap();
+    assert!(ls.targets.is_empty());
+    assert!(ls.zero_length_tags.is_empty(), "{:?}", ls.zero_length_tags);
+    assert_eq!(
+        ls.field_errors,
+        [KlvFieldError::TruncatedField { tag: 101 }]
     );
 }

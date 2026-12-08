@@ -834,9 +834,10 @@ fn u64_typed_fields_never_silently_truncate_on_encode() {
 
 #[test]
 fn a_zero_length_pack_item_is_unknown() {
-    // Every defined item, of every encoding: its field stays unset, and no
-    // field error is recorded. No pack item is mandatory (ST 0903.6 §10.2:
-    // the "other TLV items are optional"), so the strict reader accepts it.
+    // Every defined item, of every encoding: its field stays unset, its tag
+    // is listed in `zero_length_tags`, and no field error is recorded. No
+    // pack item is mandatory (ST 0903.6 §10.2: the "other TLV items are
+    // optional"), so the strict reader accepts it.
     for spec in PACK_TAGS {
         let bytes = [0x01, spec.id, 0x00];
         for read in [read_pack, read_pack_strict] {
@@ -847,6 +848,7 @@ fn a_zero_length_pack_item_is_unknown() {
                 pack,
                 VTargetPack {
                     target_id: 1,
+                    zero_length_tags: vec![u32::from(spec.id)],
                     ..Default::default()
                 },
                 "item {}",
@@ -855,9 +857,10 @@ fn a_zero_length_pack_item_is_unknown() {
             assert!(pack.field_errors.is_empty(), "item {}", spec.id);
         }
     }
-    // An unknown item of no bytes is kept as it is.
+    // An unknown item of no bytes is kept as it is, and not listed.
     let (pack, _) = read_pack(&[0x01, 21, 0x00]).unwrap();
     assert_eq!(pack.unknown.len(), 1);
+    assert!(pack.zero_length_tags.is_empty());
 }
 
 #[test]

@@ -19,8 +19,9 @@ use crate::error::KlvFieldError;
 /// `pack.unknown` per ST 0107.5 §6 future-proof skip rule.
 ///
 /// A zero-length item means "unknown" (ST 0107.4-17), as at the top level:
-/// its field is unset, with no field error. No pack item is mandatory
-/// (ST 0903.6 §10.2), so the strict reader accepts it too.
+/// its field is unset, with no field error, and its tag is kept in
+/// `pack.zero_length_tags`, which [`super::write_pack`] writes back. No pack
+/// item is mandatory (ST 0903.6 §10.2), so the strict reader accepts it too.
 ///
 /// An IMAPB item (10 to 16) sent as an ST 1201 special (ST 0903.6 §9.1.1)
 /// is legal: its field is unset and the special is kept in
@@ -107,12 +108,6 @@ fn read_pack_inner(bytes: &[u8], strict: bool) -> Result<(VTargetPack, usize), V
         cursor = &cursor[declared_len..];
         consumed += declared_len;
 
-        // The last occurrence of a tag decides: an entry an earlier one
-        // left goes before this one is applied.
-        if !pack.imapb_specials.is_empty() {
-            forget(&mut pack, tag);
-        }
-
         // ST 0107.4-17: a zero-length item means "value unknown". It is an
         // occurrence of its tag like any other, so as the last one it leaves
         // the field unset. Tested here, where the length is read: in the
@@ -121,6 +116,8 @@ fn read_pack_inner(bytes: &[u8], strict: bool) -> Result<(VTargetPack, usize), V
         // bytes goes on to `pack.unknown`.
         if declared_len == 0 && pack_lookup(tag_byte).is_some() {
             unset(&mut pack, tag_byte);
+            forget(&mut pack, tag);
+            pack.zero_length_tags.push(tag);
             continue;
         }
 
@@ -133,8 +130,17 @@ fn read_pack_inner(bytes: &[u8], strict: bool) -> Result<(VTargetPack, usize), V
             // occurrence of a tag decides, so a value an earlier one gave
             // does not stay (only a defined item is refused).
             unset(&mut pack, tag_byte);
+            forget(&mut pack, tag);
             pack.field_errors.push(field_error(e, value.len()));
         }
+    }
+
+    // The last occurrence of a tag decides. A special, a zero-length or a
+    // refused occurrence drops what an earlier one listed as it is read; a
+    // value, the common case, is not slowed by a look at the lists: this
+    // pass drops the entries of every item that ended with its field set.
+    if has_entries(&pack) {
+        drop_entries_of_set_items(&mut pack);
     }
 
     Ok((pack, consumed))
@@ -289,6 +295,7 @@ fn decode_field(
             {
                 DecodedImapb::Value(v) => Some(v),
                 DecodedImapb::Special(special) => {
+                    forget(pack, tag);
                     pack.imapb_specials.push((tag, special));
                     None
                 }
@@ -322,13 +329,71 @@ fn decode_field(
     Ok(())
 }
 
-/// Drop the entries of the pack item `tag`: an earlier occurrence left
-/// them, and the one being read decides. Out of line: the item loop pays
-/// only for the emptiness test.
+/// Whether `pack` lists a special or a zero-length item.
+fn has_entries(pack: &VTargetPack) -> bool {
+    !pack.imapb_specials.is_empty() || !pack.zero_length_tags.is_empty()
+}
+
+/// Drop what an earlier occurrence of the pack item `tag` listed: the
+/// occurrence being read decides.
+fn forget(pack: &mut VTargetPack, tag: u32) {
+    if has_entries(pack) {
+        forget_entries(pack, tag);
+    }
+}
+
 #[cold]
 #[inline(never)]
-fn forget(pack: &mut VTargetPack, tag: u32) {
+fn forget_entries(pack: &mut VTargetPack, tag: u32) {
     pack.imapb_specials.retain(|e| e.0 != tag);
+    pack.zero_length_tags.retain(|&t| t != tag);
+}
+
+/// Drop the entries of the items whose field is set: a later occurrence
+/// with a value decided them.
+#[cold]
+#[inline(never)]
+fn drop_entries_of_set_items(pack: &mut VTargetPack) {
+    let mut specials = core::mem::take(&mut pack.imapb_specials);
+    specials.retain(|e| !is_set(pack, e.0));
+    pack.imapb_specials = specials;
+    let mut zero_length = core::mem::take(&mut pack.zero_length_tags);
+    zero_length.retain(|&t| !is_set(pack, t));
+    pack.zero_length_tags = zero_length;
+}
+
+/// Whether the field of the pack item `tag` is set.
+fn is_set(pack: &VTargetPack, tag: u32) -> bool {
+    match tag {
+        1 => pack.centroid_pixel.is_some(),
+        2 => pack.bbox_top_left_pixel.is_some(),
+        3 => pack.bbox_bottom_right_pixel.is_some(),
+        4 => pack.priority.is_some(),
+        5 => pack.confidence_level.is_some(),
+        6 => pack.history.is_some(),
+        7 => pack.percentage_of_target_pixels.is_some(),
+        8 => pack.target_color.is_some(),
+        9 => pack.target_intensity.is_some(),
+        10 => pack.centroid_lat_offset.is_some(),
+        11 => pack.centroid_lon_offset.is_some(),
+        12 => pack.centroid_hae.is_some(),
+        13 => pack.bbox_top_left_lat_offset.is_some(),
+        14 => pack.bbox_top_left_lon_offset.is_some(),
+        15 => pack.bbox_bottom_right_lat_offset.is_some(),
+        16 => pack.bbox_bottom_right_lon_offset.is_some(),
+        17 => pack.target_location.is_some(),
+        18 => pack.geospatial_contour_series.is_some(),
+        19 => pack.centroid_pix_row.is_some(),
+        20 => pack.centroid_pix_col.is_some(),
+        22 => pack.algorithm_id.is_some(),
+        23 => pack.detection_status.is_some(),
+        101 => pack.vmask.is_some(),
+        104 => pack.vtracker.is_some(),
+        105 => pack.vchip.is_some(),
+        106 => pack.vchip_series.is_some(),
+        107 => pack.vobject_series.is_some(),
+        _ => false,
+    }
 }
 
 /// Unset the field of the defined pack item `tag`.

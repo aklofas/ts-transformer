@@ -476,7 +476,24 @@ crate::binding_record! {
         /// their values.
         @[custom]
         pub imapb_specials: Vec<(u32, crate::klv::imapb::ImapbSpecial)>,
-        /// Tags of the items sent with a zero length ("unknown").
+        /// Tags of the items that were sent with a zero length, which a receiver
+        /// reads as "the value is unknown" (MISB ST 0107). A decode lists each
+        /// such tag once and leaves the item's field unset; the encoder writes
+        /// each listed item with a zero length at the item's place. A populated
+        /// field wins over an entry. An entry for a tag that cannot be sent with
+        /// a zero length writes nothing. Two rules of ST 0107 are the caller's,
+        /// because the encoder sees one set: a zero-length item is meant only
+        /// after the item was reported with a value, and a zero-length nested
+        /// set or pack is discouraged.
+        ///
+        /// Every item of the pack table can be sent with a zero length; an
+        /// item that is not in the table, sent so, stays in `unknown`. The
+        /// nested sets and packs of a pack are Items 17, 18, 101 and 104 to 107.
+        /// For Items 10 to 16 a special entry wins over a zero-length one. A
+        /// pack that holds only zero-length items is not empty to the strict
+        /// encoders, as the strict decoders accept it; the strict encoder of a
+        /// standalone set refuses a zero-length entry for Items 10, 11 and 13 to
+        /// 16, as it refuses their values.
         @[custom]
         pub zero_length_tags: Vec<u32>,
     }

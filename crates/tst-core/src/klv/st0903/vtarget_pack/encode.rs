@@ -5,10 +5,10 @@ use crate::error::KlvEncodeError;
 use crate::klv::st0903::emit::UnsetItems;
 use alloc::vec::Vec;
 
-/// What `pack`'s `imapb_specials` makes the encoders write for Items 10 to
-/// 16 when their field is unset.
+/// What `pack`'s `imapb_specials` and `zero_length_tags` make the encoders
+/// write for an item whose field is unset.
 pub(crate) fn unset_items(pack: &VTargetPack) -> UnsetItems<7> {
-    UnsetItems::new(10, &pack.imapb_specials)
+    UnsetItems::new(10, &pack.imapb_specials, &pack.zero_length_tags)
 }
 
 /// Encode a single VTargetPack into `out`. Returns bytes written.
@@ -16,7 +16,8 @@ pub(crate) fn unset_items(pack: &VTargetPack) -> UnsetItems<7> {
 /// Fields are emitted in ascending tag order (1, 2, 3, ..., 23, 101,
 /// 104, 105, 106, 107), then any preserved `unknown` tags last per
 /// ST 0107.5 §6. An unset Item 10 to 16 with an entry in `imapb_specials`
-/// is written at its place as the last entry's special.
+/// is written at its place as the last entry's special; else an unset item
+/// listed in `zero_length_tags` is written there with a zero length.
 pub(crate) fn write_pack(pack: &VTargetPack, out: &mut Vec<u8>) -> Result<usize, KlvEncodeError> {
     use crate::klv::length::write_ber_oid_u64;
     use crate::klv::pack::{emit_one_byte_tlv, is_typed_tag};
@@ -62,6 +63,8 @@ pub(crate) fn write_pack(pack: &VTargetPack, out: &mut Vec<u8>) -> Result<usize,
             });
         }
         emit_var_u64(out, 1, v)?;
+    } else {
+        unset.emit(out, 1)?;
     }
     if let Some(v) = pack.bbox_top_left_pixel {
         if v > V6_MAX {
@@ -74,6 +77,8 @@ pub(crate) fn write_pack(pack: &VTargetPack, out: &mut Vec<u8>) -> Result<usize,
             });
         }
         emit_var_u64(out, 2, v)?;
+    } else {
+        unset.emit(out, 2)?;
     }
     if let Some(v) = pack.bbox_bottom_right_pixel {
         if v > V6_MAX {
@@ -86,21 +91,33 @@ pub(crate) fn write_pack(pack: &VTargetPack, out: &mut Vec<u8>) -> Result<usize,
             });
         }
         emit_var_u64(out, 3, v)?;
+    } else {
+        unset.emit(out, 3)?;
     }
     if let Some(v) = pack.priority {
         emit_tlv(out, 4, &[v])?;
+    } else {
+        unset.emit(out, 4)?;
     }
     if let Some(v) = pack.confidence_level {
         emit_tlv(out, 5, &[v])?;
+    } else {
+        unset.emit(out, 5)?;
     }
     if let Some(v) = pack.history {
         emit_var(out, 6, v as u32)?;
+    } else {
+        unset.emit(out, 6)?;
     }
     if let Some(v) = pack.percentage_of_target_pixels {
         emit_tlv(out, 7, &[v])?;
+    } else {
+        unset.emit(out, 7)?;
     }
     if let Some(v) = pack.target_color {
         emit_tlv(out, 8, &v)?;
+    } else {
+        unset.emit(out, 8)?;
     }
     if let Some(v) = pack.target_intensity {
         if v as u64 > V3_MAX {
@@ -113,6 +130,8 @@ pub(crate) fn write_pack(pack: &VTargetPack, out: &mut Vec<u8>) -> Result<usize,
             });
         }
         emit_var(out, 9, v)?;
+    } else {
+        unset.emit(out, 9)?;
     }
 
     // IMAPB fields. Tags 10/11/13/14/15/16 use 3-byte IMAPB per
@@ -156,9 +175,13 @@ pub(crate) fn write_pack(pack: &VTargetPack, out: &mut Vec<u8>) -> Result<usize,
 
     if let Some(ref bytes) = pack.target_location {
         emit_tlv(out, 17, bytes)?;
+    } else {
+        unset.emit(out, 17)?;
     }
     if let Some(ref bytes) = pack.geospatial_contour_series {
         emit_tlv(out, 18, bytes)?;
+    } else {
+        unset.emit(out, 18)?;
     }
     if let Some(v) = pack.centroid_pix_row {
         if v > V4_MAX {
@@ -171,6 +194,8 @@ pub(crate) fn write_pack(pack: &VTargetPack, out: &mut Vec<u8>) -> Result<usize,
             });
         }
         emit_var_u64(out, 19, v)?;
+    } else {
+        unset.emit(out, 19)?;
     }
     if let Some(v) = pack.centroid_pix_col {
         if v > V4_MAX {
@@ -183,6 +208,8 @@ pub(crate) fn write_pack(pack: &VTargetPack, out: &mut Vec<u8>) -> Result<usize,
             });
         }
         emit_var_u64(out, 20, v)?;
+    } else {
+        unset.emit(out, 20)?;
     }
     if let Some(v) = pack.algorithm_id {
         if v as u64 > V3_MAX {
@@ -195,24 +222,38 @@ pub(crate) fn write_pack(pack: &VTargetPack, out: &mut Vec<u8>) -> Result<usize,
             });
         }
         emit_var(out, 22, v)?;
+    } else {
+        unset.emit(out, 22)?;
     }
     if let Some(v) = pack.detection_status {
         emit_tlv(out, 23, &[v])?;
+    } else {
+        unset.emit(out, 23)?;
     }
     if let Some(ref bytes) = pack.vmask {
         emit_tlv(out, 101, bytes)?;
+    } else {
+        unset.emit(out, 101)?;
     }
     if let Some(ref bytes) = pack.vtracker {
         emit_tlv(out, 104, bytes)?;
+    } else {
+        unset.emit(out, 104)?;
     }
     if let Some(ref bytes) = pack.vchip {
         emit_tlv(out, 105, bytes)?;
+    } else {
+        unset.emit(out, 105)?;
     }
     if let Some(ref bytes) = pack.vchip_series {
         emit_tlv(out, 106, bytes)?;
+    } else {
+        unset.emit(out, 106)?;
     }
     if let Some(ref bytes) = pack.vobject_series {
         emit_tlv(out, 107, bytes)?;
+    } else {
+        unset.emit(out, 107)?;
     }
 
     // Unknown tags preserved last (ST 0107.5 §6), each as the one tag
@@ -246,30 +287,48 @@ pub(crate) fn encoded_len(pack: &VTargetPack) -> usize {
     let mut total = ber_oid_len_u64(pack.target_id);
     if let Some(v) = pack.centroid_pixel {
         total += tlv_len(var_uint_min_len(v));
+    } else {
+        total += unset.len(1);
     }
     if let Some(v) = pack.bbox_top_left_pixel {
         total += tlv_len(var_uint_min_len(v));
+    } else {
+        total += unset.len(2);
     }
     if let Some(v) = pack.bbox_bottom_right_pixel {
         total += tlv_len(var_uint_min_len(v));
+    } else {
+        total += unset.len(3);
     }
     if pack.priority.is_some() {
         total += tlv_len(1);
+    } else {
+        total += unset.len(4);
     }
     if pack.confidence_level.is_some() {
         total += tlv_len(1);
+    } else {
+        total += unset.len(5);
     }
     if let Some(v) = pack.history {
         total += tlv_len(var_uint_min_len(v as u64));
+    } else {
+        total += unset.len(6);
     }
     if pack.percentage_of_target_pixels.is_some() {
         total += tlv_len(1);
+    } else {
+        total += unset.len(7);
     }
     if pack.target_color.is_some() {
         total += tlv_len(3);
+    } else {
+        total += unset.len(8);
     }
     if let Some(v) = pack.target_intensity {
         total += tlv_len(var_uint_min_len(v as u64));
+    } else {
+        total += unset.len(9);
     }
     if pack.centroid_lat_offset.is_some() {
         total += tlv_len(3);
@@ -308,36 +367,58 @@ pub(crate) fn encoded_len(pack: &VTargetPack) -> usize {
     }
     if let Some(ref b) = pack.target_location {
         total += tlv_len(b.len());
+    } else {
+        total += unset.len(17);
     }
     if let Some(ref b) = pack.geospatial_contour_series {
         total += tlv_len(b.len());
+    } else {
+        total += unset.len(18);
     }
     if let Some(v) = pack.centroid_pix_row {
         total += tlv_len(var_uint_min_len(v));
+    } else {
+        total += unset.len(19);
     }
     if let Some(v) = pack.centroid_pix_col {
         total += tlv_len(var_uint_min_len(v));
+    } else {
+        total += unset.len(20);
     }
     if let Some(v) = pack.algorithm_id {
         total += tlv_len(var_uint_min_len(v as u64));
+    } else {
+        total += unset.len(22);
     }
     if pack.detection_status.is_some() {
         total += tlv_len(1);
+    } else {
+        total += unset.len(23);
     }
     if let Some(ref b) = pack.vmask {
         total += tlv_len(b.len());
+    } else {
+        total += unset.len(101);
     }
     if let Some(ref b) = pack.vtracker {
         total += tlv_len(b.len());
+    } else {
+        total += unset.len(104);
     }
     if let Some(ref b) = pack.vchip {
         total += tlv_len(b.len());
+    } else {
+        total += unset.len(105);
     }
     if let Some(ref b) = pack.vchip_series {
         total += tlv_len(b.len());
+    } else {
+        total += unset.len(106);
     }
     if let Some(ref b) = pack.vobject_series {
         total += tlv_len(b.len());
+    } else {
+        total += unset.len(107);
     }
     // Unknown tags: one tag byte + BER length + value (mirrors `write_pack`).
     for field in &pack.unknown {

@@ -19,7 +19,9 @@ use core::ops::Range;
 /// are preserved in [`VmtiLs::unknown`] per ST 0107.5 §6 future-proof skip
 /// rule. A zero-length item means "unknown" (ST 0107.4-17): its field
 /// is left unset, with no field error, at the top level and inside a
-/// VTarget pack; one NUL is the empty string (ST 0107.5 §6.3.3.2). Of a
+/// VTarget pack, and its tag is kept in [`VmtiLs::zero_length_tags`] (a
+/// pack's in that pack's list; not the checksum's), which the encoders
+/// write back; one NUL is the empty string (ST 0107.5 §6.3.3.2). Of a
 /// repeated tag the last occurrence decides: when that one is zero-length
 /// or does not decode, the field is unset, and neither an earlier value nor
 /// an earlier special stays.
@@ -48,16 +50,16 @@ use core::ops::Range;
 ///
 /// # What a decoded set no longer carries
 ///
-/// The encoders write the fields that are set, the kept specials and the
-/// `unknown` items. A relay that decodes a set and encodes the record
-/// therefore does not forward:
+/// The encoders write the fields that are set, the kept specials and
+/// zero-length items, and the `unknown` items. A relay that decodes a set
+/// and encodes the record therefore does not forward:
 /// - An item that does not decode (a wrong length, text that is not UTF-8,
 ///   a reserved IMAPB pattern): its field is unset beside its entry in
 ///   `field_errors`. A name over its character cap is listed too, but kept.
-/// - What leaves no entry: a zero-length item of a defined tag, every
-///   occurrence of a repeated defined tag but the last, an unknown tag wider
-///   than 32 bits, and the checksum as it was sent (the embedded encoders
-///   omit the item, the standalone ones compute their own).
+/// - What leaves no entry: every occurrence of a repeated defined tag but
+///   the last, an unknown tag wider than 32 bits, and the checksum as it
+///   was sent, zero-length or not (the embedded encoders omit the item, the
+///   standalone ones compute their own).
 /// - Everything from a framing error on: the rest of the set
 ///   (`TruncatedField` with tag 0), or the pack it is in or the rest of the
 ///   series (`TruncatedField` with tag 101).
@@ -117,17 +119,16 @@ pub fn decode(bytes: &[u8]) -> Result<VmtiLs, KlvDecodeError> {
             continue;
         };
 
-        // The last occurrence of a tag decides: an entry an earlier one
-        // left goes before this one is applied.
-        if !ls.imapb_specials.is_empty() {
-            forget(&mut ls, tag);
-        }
-
         // ST 0107.4-17: a zero-length item means "value unknown". It is
         // an occurrence of its tag like any other, so as the last one it
-        // leaves the field unset.
+        // leaves the field unset; its tag is kept in `zero_length_tags`
+        // (the checksum's is not: no encoder writes it from the record).
         if value.is_empty() {
             clear_item(&mut ls, tag);
+            forget(&mut ls, tag);
+            if tag != 1 {
+                ls.zero_length_tags.push(u32::from(tag));
+            }
             continue;
         }
 
@@ -280,6 +281,7 @@ pub fn decode(bytes: &[u8]) -> Result<VmtiLs, KlvDecodeError> {
                 let v = match decode_imapb(&params, value) {
                     Ok(DecodedImapb::Value(v)) => Some(v),
                     Ok(DecodedImapb::Special(special)) => {
+                        forget(&mut ls, tag);
                         ls.imapb_specials.push((tag as u32, special));
                         None
                     }
@@ -305,6 +307,9 @@ pub fn decode(bytes: &[u8]) -> Result<VmtiLs, KlvDecodeError> {
             Encoding::RawBytes => match tag {
                 13 => ls.miis_id = Some(value.to_vec()),
                 101 => {
+                    // A series whose packs all fail leaves no target, so the
+                    // end pass below cannot tell it decided.
+                    forget(&mut ls, tag);
                     ls.targets = decode_vtarget_series(value, &mut ls.field_errors);
                 }
                 102 => ls.algorithm_series = Some(value.to_vec()),
@@ -312,6 +317,14 @@ pub fn decode(bytes: &[u8]) -> Result<VmtiLs, KlvDecodeError> {
                 _ => unreachable!("RawBytes dispatch missing tag {tag}"),
             },
         }
+    }
+
+    // The last occurrence of a tag decides. A special, a zero-length or a
+    // refused occurrence drops what an earlier one listed as it is read; a
+    // value, the common case, is not slowed by a look at the lists: this
+    // pass drops the entries of every item that ended with its field set.
+    if has_entries(&ls) {
+        drop_entries_of_set_items(&mut ls);
     }
 
     Ok(ls)
@@ -334,16 +347,62 @@ fn string_item(s: &str) -> String {
 #[cold]
 fn reject(ls: &mut VmtiLs, tag: u8, e: KlvFieldError) {
     clear_item(ls, tag);
+    forget(ls, tag);
     ls.field_errors.push(e);
 }
 
-/// Drop the entries of the typed top-level item `tag`: an earlier
-/// occurrence left them, and the one being read decides. Out of line: the
-/// item loop pays only for the emptiness test.
+/// Whether `ls` lists a special or a zero-length item.
+fn has_entries(ls: &VmtiLs) -> bool {
+    !ls.imapb_specials.is_empty() || !ls.zero_length_tags.is_empty()
+}
+
+/// Drop what an earlier occurrence of the typed top-level item `tag` listed:
+/// the occurrence being read decides.
+fn forget(ls: &mut VmtiLs, tag: u8) {
+    if has_entries(ls) {
+        forget_entries(ls, u32::from(tag));
+    }
+}
+
 #[cold]
 #[inline(never)]
-fn forget(ls: &mut VmtiLs, tag: u8) {
-    ls.imapb_specials.retain(|e| e.0 != u32::from(tag));
+fn forget_entries(ls: &mut VmtiLs, tag: u32) {
+    ls.imapb_specials.retain(|e| e.0 != tag);
+    ls.zero_length_tags.retain(|&t| t != tag);
+}
+
+/// Drop the entries of the items whose field is set: a later occurrence
+/// with a value decided them.
+#[cold]
+#[inline(never)]
+fn drop_entries_of_set_items(ls: &mut VmtiLs) {
+    let mut specials = core::mem::take(&mut ls.imapb_specials);
+    specials.retain(|e| !is_set(ls, e.0));
+    ls.imapb_specials = specials;
+    let mut zero_length = core::mem::take(&mut ls.zero_length_tags);
+    zero_length.retain(|&t| !is_set(ls, t));
+    ls.zero_length_tags = zero_length;
+}
+
+/// Whether the field of the top-level item `tag` is set.
+fn is_set(ls: &VmtiLs, tag: u32) -> bool {
+    match tag {
+        2 => ls.precision_time_stamp.is_some(),
+        3 => ls.vmti_system_name.is_some(),
+        4 => ls.version_number.is_some(),
+        5 => ls.total_targets_in_frame.is_some(),
+        6 => ls.num_targets_reported.is_some(),
+        8 => ls.frame_width.is_some(),
+        9 => ls.frame_height.is_some(),
+        10 => ls.source_sensor.is_some(),
+        11 => ls.horizontal_fov.is_some(),
+        12 => ls.vertical_fov.is_some(),
+        13 => ls.miis_id.is_some(),
+        101 => !ls.targets.is_empty(),
+        102 => ls.algorithm_series.is_some(),
+        103 => ls.ontology_series.is_some(),
+        _ => false,
+    }
 }
 
 /// Unset the field of the typed top-level item `tag`.
@@ -430,7 +489,8 @@ fn decode_vtarget_series(
 /// A zero-length item means "unknown" (ST 0107.4-17): accepted for an
 /// optional item, and a required item sent so is missing (ST 0107.4-16).
 /// No item of a VTarget pack is required (ST 0903.6 §10.2), so there it is
-/// always accepted.
+/// always accepted. Its tag is kept in [`VmtiLs::zero_length_tags`] (a
+/// pack's in that pack's list), as [`decode`] keeps it.
 ///
 /// **Record rules** (as the strict encoders apply them): no zero where an
 /// item's range starts at one, a pixel number needs the frame width, a
@@ -442,11 +502,11 @@ fn decode_vtarget_series(
 ///
 /// A special is a legal value (ST 0903.6 §9.1.1): it is accepted, its field
 /// is unset, and it is kept in [`VmtiLs::imapb_specials`] (a pack's in that
-/// pack's list), as [`decode`] keeps it; the strict encoders write it back
-/// and count it as the item's value. A zero-length item decodes to an unset
-/// field, so the strict encoders can refuse a record this function
-/// accepted when such items were all a pack held (`VTargetPackEmpty`): a
-/// relay forwards the original bytes.
+/// pack's list), as [`decode`] keeps it. The strict encoders write the kept
+/// specials and zero-length items back and refuse what this function
+/// refuses: a special counts as the item's value, a zero-length entry does
+/// not stand for a required item, a pack that holds only such items is not
+/// empty, and a standalone pack's offset item is refused whatever it holds.
 ///
 /// Unknown tags are still preserved in [`VmtiLs::unknown`] per
 /// ST 0107.5 §6 future-proof skip rule (strict mode is about
@@ -575,8 +635,11 @@ fn decode_strict_at(bytes: &[u8], base: usize) -> Result<StrictBody, KlvDecodeEr
 
         // ST 0107.4-17: a zero-length item means "value unknown": the
         // field stays unset and the item is not present for the
-        // required-item check.
+        // required-item check. Its tag is kept, as `decode` keeps it.
         if value.is_empty() {
+            if tag != 1 {
+                ls.zero_length_tags.push(u32::from(tag));
+            }
             continue;
         }
         present[tag as usize] = true;

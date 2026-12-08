@@ -6,6 +6,7 @@ use crate::error::KlvEncodeError;
 use crate::klv::pack::{emit_ber_oid_tlv, is_typed_tag};
 use crate::klv::st0903::emit::UnsetItems;
 use crate::klv::st0903::model::VmtiLs;
+use crate::klv::st0903::vtarget_pack::model::PACK_TAGS;
 use crate::klv::st0903::{VMTI_LS_UL, rules, vtarget_pack};
 use alloc::vec::Vec;
 
@@ -29,14 +30,16 @@ use alloc::vec::Vec;
 /// 11, 12, 13, 101, 102, 103); Tag 7 (`motionImageryFrameNumber`) is
 /// deprecated in v6 and never emitted. An unset IMAPB item (Item 11 or 12,
 /// Items 10 to 16 of a pack) with an entry in `imapb_specials` is written at
-/// its place as the last entry's special, at the item's length; a set field
-/// wins, and an entry for another tag writes nothing. Preserved `unknown`
-/// tags are appended last, each with its BER-OID tag (ST 0107.5 §6;
-/// ST 0903.6 §9.2).
+/// its place as the last entry's special, at the item's length; else an
+/// unset item listed in `zero_length_tags` is written at its place with a
+/// zero length (every item but the checksum; Item 101 only while `targets`
+/// is empty). A set field wins, and an entry for another tag writes nothing.
+/// Preserved `unknown` tags are appended last, each with its BER-OID tag
+/// (ST 0107.5 §6; ST 0903.6 §9.2).
 ///
 /// Round-trip property: `decode(encode_to_vec(&ls)?)?` reproduces all
-/// typed fields, the specials of the unset IMAPB items and the preserved
-/// unknowns of `ls` (modulo IMAPB quantization on `horizontal_fov` /
+/// typed fields, the specials and zero-length items of the unset items and
+/// the preserved unknowns of `ls` (modulo IMAPB quantization on `horizontal_fov` /
 /// `vertical_fov`, the dropped `checksum` field, and one entry per tag in
 /// tag order). `field_errors` is a decode-time diagnostic and is not
 /// emitted on encode.
@@ -61,27 +64,43 @@ pub fn encode(ls: &VmtiLs, out: &mut Vec<u8>) -> Result<(), KlvEncodeError> {
     // Tag 7 (deprecated) is intentionally skipped (no struct field).
     if let Some(v) = ls.precision_time_stamp {
         emit_tlv(out, 2, &v.to_be_bytes())?;
+    } else {
+        unset.emit(out, 2)?;
     }
     if let Some(ref s) = ls.vmti_system_name {
         emit_tlv(out, 3, string_value(s))?;
+    } else {
+        unset.emit(out, 3)?;
     }
     if let Some(v) = ls.version_number {
         emit_var(out, 4, v as u32)?;
+    } else {
+        unset.emit(out, 4)?;
     }
     if let Some(v) = ls.total_targets_in_frame {
         emit_v3(out, 5, v)?;
+    } else {
+        unset.emit(out, 5)?;
     }
     if let Some(v) = ls.num_targets_reported {
         emit_v3(out, 6, v)?;
+    } else {
+        unset.emit(out, 6)?;
     }
     if let Some(v) = ls.frame_width {
         emit_v3(out, 8, v)?;
+    } else {
+        unset.emit(out, 8)?;
     }
     if let Some(v) = ls.frame_height {
         emit_v3(out, 9, v)?;
+    } else {
+        unset.emit(out, 9)?;
     }
     if let Some(ref s) = ls.source_sensor {
         emit_tlv(out, 10, string_value(s))?;
+    } else {
+        unset.emit(out, 10)?;
     }
     // Top-level FOV tags use IMAPB(0, 180, 2) per §10.1.11 + §10.1.12.
     if let Some(v) = ls.horizontal_fov {
@@ -96,6 +115,8 @@ pub fn encode(ls: &VmtiLs, out: &mut Vec<u8>) -> Result<(), KlvEncodeError> {
     }
     if let Some(ref bytes) = ls.miis_id {
         emit_tlv(out, 13, bytes)?;
+    } else {
+        unset.emit(out, 13)?;
     }
 
     // VTargetSeries (Tag 101). Each pack is BER-length-prefixed inside
@@ -111,13 +132,19 @@ pub fn encode(ls: &VmtiLs, out: &mut Vec<u8>) -> Result<(), KlvEncodeError> {
             series.extend_from_slice(&pack_bytes);
         }
         emit_tlv(out, 101, &series)?;
+    } else {
+        unset.emit(out, 101)?;
     }
 
     if let Some(ref bytes) = ls.algorithm_series {
         emit_tlv(out, 102, bytes)?;
+    } else {
+        unset.emit(out, 102)?;
     }
     if let Some(ref bytes) = ls.ontology_series {
         emit_tlv(out, 103, bytes)?;
+    } else {
+        unset.emit(out, 103)?;
     }
 
     // Unknown tags last (preserves them per ST 0107.5 §6). Tag IDs use
@@ -141,10 +168,10 @@ pub fn encode(ls: &VmtiLs, out: &mut Vec<u8>) -> Result<(), KlvEncodeError> {
     Ok(())
 }
 
-/// What `ls`'s `imapb_specials` makes the encoders write for Items 11 and
-/// 12 when their field is unset.
+/// What `ls`'s `imapb_specials` and `zero_length_tags` make the encoders
+/// write for an item whose field is unset.
 fn unset_items(ls: &VmtiLs) -> UnsetItems<2> {
-    UnsetItems::new(11, &ls.imapb_specials)
+    UnsetItems::new(11, &ls.imapb_specials, &ls.zero_length_tags)
 }
 
 /// The value bytes of a string item. The empty string is one NUL (ST
@@ -283,27 +310,43 @@ pub fn encoded_len(ls: &VmtiLs) -> usize {
     // size contribution.
     if ls.precision_time_stamp.is_some() {
         total += tlv_len(8);
+    } else {
+        total += unset.len(2);
     }
     if let Some(ref s) = ls.vmti_system_name {
         total += tlv_len(string_value(s).len());
+    } else {
+        total += unset.len(3);
     }
     if let Some(v) = ls.version_number {
         total += tlv_len(var_uint_min_len(v as u64));
+    } else {
+        total += unset.len(4);
     }
     if let Some(v) = ls.total_targets_in_frame {
         total += tlv_len(var_uint_min_len(v as u64));
+    } else {
+        total += unset.len(5);
     }
     if let Some(v) = ls.num_targets_reported {
         total += tlv_len(var_uint_min_len(v as u64));
+    } else {
+        total += unset.len(6);
     }
     if let Some(v) = ls.frame_width {
         total += tlv_len(var_uint_min_len(v as u64));
+    } else {
+        total += unset.len(8);
     }
     if let Some(v) = ls.frame_height {
         total += tlv_len(var_uint_min_len(v as u64));
+    } else {
+        total += unset.len(9);
     }
     if let Some(ref s) = ls.source_sensor {
         total += tlv_len(string_value(s).len());
+    } else {
+        total += unset.len(10);
     }
     if ls.horizontal_fov.is_some() {
         total += tlv_len(2);
@@ -317,6 +360,8 @@ pub fn encoded_len(ls: &VmtiLs) -> usize {
     }
     if let Some(ref bytes) = ls.miis_id {
         total += tlv_len(bytes.len());
+    } else {
+        total += unset.len(13);
     }
     if !ls.targets.is_empty() {
         let mut series_len = 0usize;
@@ -325,12 +370,18 @@ pub fn encoded_len(ls: &VmtiLs) -> usize {
             series_len += ber_len(pack_len) + pack_len;
         }
         total += tlv_len(series_len);
+    } else {
+        total += unset.len(101);
     }
     if let Some(ref bytes) = ls.algorithm_series {
         total += tlv_len(bytes.len());
+    } else {
+        total += unset.len(102);
     }
     if let Some(ref bytes) = ls.ontology_series {
         total += tlv_len(bytes.len());
+    } else {
+        total += unset.len(103);
     }
     // Unknown tags use BER-OID tag + BER length + value (mirrors the
     // `write_ber_oid` emit in `encode`). For tags ≤ 127 (the §10.1
@@ -354,13 +405,15 @@ pub fn encoded_len(ls: &VmtiLs) -> usize {
 ///
 /// # Validation applied (embedded mode)
 ///
-/// **Required top-level items** (symmetric with [`super::decode_strict`]):
+/// **Required top-level items** (symmetric with [`super::decode_strict`];
+/// a zero-length entry does not stand for one):
 /// - Tag 4 `version_number` — "VMTI LS Version Number" (ST 0903.5-99, unconditionally required).
 /// - Tag 6 `num_targets_reported` — "Number of Targets Reported" (ST 0903.4-19).
 ///
 /// **Per VTargetPack:**
 /// - Each pack must have ≥1 TLV item the encoder writes beyond `target_id`
-///   (ST 0903.4-10): a field, an `unknown` entry or a special; empty packs
+///   (ST 0903.4-10): a field, an `unknown` entry, a special or a zero-length
+///   item (`decode_strict` accepts a pack that holds only one); empty packs
 ///   → [`KlvEncodeError::VTargetPackEmpty`].
 /// - `target_id` values must be unique across `ls.targets`
 ///   (ST 0903.6-126); duplicates → [`KlvEncodeError::DuplicateTargetId`].
@@ -432,8 +485,8 @@ pub fn encode_strict_compliance(ls: &VmtiLs) -> Result<Vec<u8>, KlvEncodeError> 
 /// **Forbidden per-pack offset tags** (ST 0903.6-116): offset tags
 /// 10/11/13/14/15/16 (parent-relative; meaningless without an ST 0601
 /// parent) must be absent from every [`VTargetPack`](vtarget_pack::VTargetPack) in `ls.targets`:
-/// neither set nor written as a special. Tag 12 (`centroid_hae`) is
-/// absolute height — not forbidden.
+/// neither set nor written as a special or a zero-length item. Tag 12
+/// (`centroid_hae`) is absolute height — not forbidden.
 ///
 /// **Then:** an Active-Moving, Active-Stopped or Active-Coasting target
 /// needs a `target_location` (ST 0903.6-130), and `miis_id` must be an
@@ -621,8 +674,9 @@ fn validate_standalone(ls: &VmtiLs) -> Result<(), KlvEncodeError> {
 }
 
 /// Returns `true` if the encoder writes at least one TLV item beyond the
-/// leading `target_id` BER-OID: a typed field, an `unknown` entry, or a
-/// special `unset` holds for an unset IMAPB item.
+/// leading `target_id` BER-OID: a typed field, an `unknown` entry, or what
+/// `unset` holds for an unset item (a special, a listed zero-length item;
+/// `decode_strict` accepts a pack that holds only the latter).
 ///
 /// # keep in sync with VTargetPack fields
 /// Every Option field in VTargetPack (excluding `target_id` and
@@ -661,11 +715,12 @@ fn has_any_tlv(
         || pack.vobject_series.is_some()
         || !pack.unknown.is_empty()
         || unset.any_special()
+        || PACK_TAGS.iter().any(|spec| unset.zero_length(spec.id))
 }
 
 /// Returns the tag number of the first forbidden standalone offset tag
-/// the encoder writes for the pack (its field, or the special `unset`
-/// holds for it), or `None` if the pack is clean.
+/// the encoder writes for the pack (its field, or what `unset` holds for
+/// it: a special or a zero-length item), or `None` if the pack is clean.
 ///
 /// Forbidden tags per ST 0903.6-116: 10/11/13/14/15/16
 /// (parent-relative lat/lon offsets), whatever they hold, as
@@ -684,6 +739,8 @@ fn first_forbidden_offset(
         (16, pack.bbox_bottom_right_lon_offset),
     ]
     .into_iter()
-    .find(|&(tag, field)| field.is_some() || unset.special(tag).is_some())
+    .find(|&(tag, field)| {
+        field.is_some() || unset.special(tag).is_some() || unset.zero_length(tag as u8)
+    })
     .map(|(tag, _)| tag)
 }
