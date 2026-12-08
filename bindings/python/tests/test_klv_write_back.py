@@ -5,6 +5,9 @@ zero-length items (`zero_length_tags`), ST 1201 specials of the ST 0903 sets
 
 import dataclasses
 
+import pytest
+
+from tstrans.exceptions import KlvEncodeError
 from tstrans.klv import (
     UasDatalinkLs,
     VmtiLs,
@@ -148,4 +151,44 @@ def test_vmti_encode_writes_the_lists_of_a_constructed_record():
     back = decode_vmti(encode_vmti(rec))
     assert back.zero_length_tags == (5,)
     assert back.imapb_specials == ((11, "below_min", 0),)
+
+
+# ---------------------------------------------------------------------------
+# Out-of-range signals leave the range end in the field; empty multi-use entries
+# ---------------------------------------------------------------------------
+
+
+def test_vmti_above_maximum_signal_leaves_the_range_end_beside_its_entry():
+    wire = _vmti_wire(bytes([11, 2, 0xE1, 0]))
+    rec = decode_vmti(wire)
+    assert rec.horizontal_fov == 180.0
+    assert rec.imapb_specials == ((11, "above_max", 0),)
+    assert rec.field_errors == ()
+    assert encode_vmti(rec) == wire
+
+
+def test_vmti_a_changed_field_is_written_as_its_value():
+    rec = dataclasses.replace(decode_vmti(_vmti_wire(bytes([11, 2, 0xE1, 0]))), horizontal_fov=90.0)
+    back = decode_vmti(encode_vmti(rec))
+    assert back.horizontal_fov == pytest.approx(90.0, abs=0.01)
+    assert back.imapb_specials == ()
+
+
+def test_vmti_pack_below_minimum_signal_leaves_the_range_end_beside_its_entry():
+    wire = _vmti_with_pack(bytes([1, 0x0C, 2, 0xE0, 0]))
+    rec = decode_vmti(wire)
+    pack = rec.targets[0]
+    assert pack.centroid_hae == -900.0
+    assert pack.imapb_specials == ((12, "below_min", 0),)
+    assert encode_vmti(rec) == wire
+    changed = dataclasses.replace(rec, targets=(dataclasses.replace(pack, centroid_hae=100.0),))
+    assert decode_vmti(encode_vmti(changed)).targets[0].imapb_specials == ()
+
+
+def test_an_empty_segment_entry_is_left_out_by_the_encoder_and_refused_by_the_strict_one():
+    wire = _uas_wire(b"\x64\x01a\x64\x01b")
+    rec = dataclasses.replace(decode_uas_datalink(wire), segment_local_sets=(b"a", b"", b"b"))
+    assert encode_uas_datalink(rec) == wire
+    with pytest.raises(KlvEncodeError):
+        encode_uas_datalink_strict_compliance(rec)
 
