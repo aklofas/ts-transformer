@@ -306,7 +306,12 @@ in wire order: `segment_local_sets` and `amend_local_sets`
 `sdcc_flps` and `control_commands` do for Items 102 and 115. The encoders
 write every non-empty occurrence at the item's place; an empty one (an empty
 byte string, an Item 102 pack without bytes) is left out, since a multi-use
-item is never zero-length. A zero-length occurrence of
+item is never zero-length. An Item 102 pack that names a Segment or Amend
+occurrence does not reorder them: the items it follows are written where the
+first such occurrence is written, so a decode of the encoder's output gives
+both lists in the record's order; when the order cannot be kept, the pack that
+would join two occurrences, or one and Item 2, is not placed (written after the
+typed items; `encode_strict_compliance` refuses it). A zero-length occurrence of
 Item 100, 101, 102 or 115 adds nothing to a list in the lenient decoders
 and is refused by `decode_strict_compliance`; `encode_strict_compliance`
 refuses an empty occurrence of Item 100 or 101 as it refuses one of
@@ -964,7 +969,10 @@ carries more than once (an unknown tag, Item 115), a row names the tag,
 not the item: the encoder writes the pack after the first item of that
 tag its other rows fit, which need not be the one it followed, and the
 strict encoder does not refuse that; such a set can also end with a
-pack that is not placed. A relay that must keep such a pack with its
+pack that is not placed. For Items 100 and 101 this holds for which
+occurrence a pack follows, while the order of their occurrences is kept;
+for Item 115 and a repeated unknown tag a re-encode can still change the
+order of the occurrences, as it could in 0.10.0. A relay that must keep such a pack with its
 item forwards the original bytes, or uses `patch`, which keeps every
 item where it is. Edit an item a pack refines and the pack, written
 after it, now refines the new value with the old value's accuracies:
