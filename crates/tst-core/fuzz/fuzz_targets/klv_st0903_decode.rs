@@ -7,16 +7,34 @@
 //! checksum, which `encode_to_vec` intentionally drops — the muxer
 //! handles it externally). The standalone decoders get the same input,
 //! and what `encode_to_vec_standalone` writes must pass
-//! `decode_standalone`; for an input `decode_standalone` accepts, the
-//! same round trip holds in standalone carriage.
+//! `decode_standalone`; the same round trip holds in standalone carriage,
+//! for the input and for the input wrapped as a standalone packet (the
+//! label, a length and a checksum the target computes, so that an input
+//! reaches the standalone decoder without guessing its checksum).
 
 #![no_main]
 use libfuzzer_sys::fuzz_target;
 use tst_core::klv::ImapbSpecial;
+use tst_core::klv::checksum::checksum_running_sum_16;
+use tst_core::klv::length::write_ber;
 use tst_core::klv::st0903::{
-    VTargetPack, VmtiLs, decode, decode_standalone, decode_standalone_strict, decode_strict,
-    encode_strict_compliance, encode_to_vec, encode_to_vec_standalone,
+    VMTI_LS_UL, VTargetPack, VmtiLs, decode, decode_standalone, decode_standalone_strict,
+    decode_strict, encode_strict_compliance, encode_to_vec, encode_to_vec_standalone,
 };
+
+/// `body` as a standalone packet with its checksum: the label, the length,
+/// the body, Tag 1.
+fn standalone_packet(body: &[u8]) -> Option<Vec<u8>> {
+    let mut out = VMTI_LS_UL.to_vec();
+    let mut len = [0u8; 9];
+    let n = write_ber(body.len() + 4, &mut len).ok()?;
+    out.extend_from_slice(&len[..n]);
+    out.extend_from_slice(body);
+    out.extend_from_slice(&[1, 2]);
+    let sum = checksum_running_sum_16(&out);
+    out.extend_from_slice(&sum.to_be_bytes());
+    Some(out)
+}
 
 /// The rule a decode keeps for the two lists, at the top level and in each
 /// pack: a tag has at most one entry across `imapb_specials` and
@@ -128,10 +146,18 @@ fuzz_target!(|data: &[u8]| {
     let _ = decode_strict(data);
     let _ = decode_standalone_strict(data);
 
-    // Standalone carriage with itself: decode → encode → decode.
-    if let Ok(mut s1) = decode_standalone(data)
-        && let Ok(bytes) = encode_to_vec_standalone(&s1)
+    // Standalone carriage with itself: decode → encode → decode, on the
+    // input and on the input wrapped as a packet.
+    for packet in [Some(data.to_vec()), standalone_packet(data)]
+        .into_iter()
+        .flatten()
     {
+        let Ok(mut s1) = decode_standalone(&packet) else {
+            continue;
+        };
+        let Ok(bytes) = encode_to_vec_standalone(&s1) else {
+            continue;
+        };
         let mut s2 = decode_standalone(&bytes).expect("our standalone output must verify");
         assert_one_entry_per_unset_item(&s1, true);
         assert_one_entry_per_unset_item(&s2, true);
