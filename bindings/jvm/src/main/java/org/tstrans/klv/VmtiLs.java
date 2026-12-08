@@ -67,13 +67,14 @@ import java.util.List;
  *     one set: a zero-length item is meant only after the item was reported with a value, and a
  *     zero-length nested set or pack is discouraged.
  *
- *     Every item of this set can be sent with a zero length but the checksum (Item 1): the decoders
- *     do not list it, and no encoder writes it from the record. Item 101 is written with a zero
- *     length only while {@code targets} is empty; the nested sets of the set are Items 101 to 103.
- *     For Item 11 or 12 a special entry wins over a zero-length one. A zero-length entry does not
- *     stand for a mandatory item (Items 4 and 6; in standalone carriage also Items 2, 11, 12 and
- *     13): the strict encoders refuse the set without the item's value, as the strict decoders read
- *     the item as missing.
+ *     The tags that cannot be sent with a zero length are the checksum (Item 1), which no encoder
+ *     writes from the record, and the mandatory Items 4 and 6, and in standalone carriage also
+ *     Items 2, 11, 12 and 13: a mandatory item always has a positive length (ST 0107.4-16). A
+ *     decoder does not list them for its carriage, and the encoders of that carriage write nothing
+ *     for an entry naming them (the strict encoders report the missing item). Item 101 is written
+ *     with a zero length only while {@code targets} is empty; the nested sets of the set are Items
+ *     101 to 103. For Item 11 or 12 a special entry wins over a zero-length one, and is written in
+ *     every carriage.
  */
 public record VmtiLs(
         Integer checksum,

@@ -4,7 +4,7 @@
 use crate::error::{KlvDecodeError, KlvFieldError};
 use crate::klv::pack::OwnedRawField;
 use crate::klv::st0903::model::VmtiLs;
-use crate::klv::st0903::tags::{Encoding, TAGS, lookup};
+use crate::klv::st0903::tags::{Encoding, STANDALONE_REQUIRED, TAGS, lookup};
 use crate::klv::st0903::{rules, vtarget_pack};
 use alloc::string::{String, ToString};
 use alloc::vec::Vec;
@@ -20,8 +20,8 @@ use core::ops::Range;
 /// rule. A zero-length item means "unknown" (ST 0107.4-17): its field
 /// is left unset, with no field error, at the top level and inside a
 /// VTarget pack, and its tag is kept in [`VmtiLs::zero_length_tags`] (a
-/// pack's in that pack's list; not the checksum's), which the encoders
-/// write back; one NUL is the empty string (ST 0107.5 §6.3.3.2). Of a
+/// pack's in that pack's list; not for the checksum or the mandatory Items
+/// 4 and 6), which the encoders write back; one NUL is the empty string (ST 0107.5 §6.3.3.2). Of a
 /// repeated tag the last occurrence decides: when that one is zero-length
 /// or does not decode, the field is unset, and neither an earlier value nor
 /// an earlier special stays.
@@ -122,11 +122,13 @@ pub fn decode(bytes: &[u8]) -> Result<VmtiLs, KlvDecodeError> {
         // ST 0107.4-17: a zero-length item means "value unknown". It is
         // an occurrence of its tag like any other, so as the last one it
         // leaves the field unset; its tag is kept in `zero_length_tags`
-        // (the checksum's is not: no encoder writes it from the record).
+        // (not the checksum's, which no encoder writes from the record, nor
+        // a mandatory item's, which always has a positive length:
+        // ST 0107.4-16).
         if value.is_empty() {
             clear_item(&mut ls, tag);
             forget(&mut ls, tag);
-            if tag != 1 {
+            if tag != 1 && !spec.required {
                 ls.zero_length_tags.push(u32::from(tag));
             }
             continue;
@@ -635,7 +637,8 @@ fn decode_strict_at(bytes: &[u8], base: usize) -> Result<StrictBody, KlvDecodeEr
 
         // ST 0107.4-17: a zero-length item means "value unknown": the
         // field stays unset and the item is not present for the
-        // required-item check. Its tag is kept, as `decode` keeps it.
+        // required-item check. Its tag is kept, as `decode` keeps it (a
+        // required item sent so fails the check below, so is never listed).
         if value.is_empty() {
             if tag != 1 {
                 ls.zero_length_tags.push(u32::from(tag));
@@ -880,6 +883,10 @@ fn decode_vtarget_series_strict(
 /// the body is decoded as [`decode`] does. Bytes after the declared
 /// length are not read.
 ///
+/// Items 2, 11, 12 and 13 are mandatory in this carriage, so one sent with a
+/// zero length is not listed in [`VmtiLs::zero_length_tags`] (ST 0107.4-16),
+/// as Items 4 and 6 in every carriage; [`decode`] lists them.
+///
 /// This is the decode twin of [`super::encode_to_vec_standalone`]; for an
 /// embedded set (no label, no checksum) use [`decode`].
 ///
@@ -901,7 +908,12 @@ fn decode_vtarget_series_strict(
 /// [`VmtiLs::checksum`]. [`decode_standalone_strict`] refuses it.
 pub fn decode_standalone(bytes: &[u8]) -> Result<VmtiLs, KlvDecodeError> {
     let (body, _) = standalone_body(bytes, false)?;
-    decode(body)
+    let mut ls = decode(body)?;
+    // Mandatory in this carriage: a zero-length one is not listed
+    // (ST 0107.4-16), as for Items 4 and 6 in both.
+    ls.zero_length_tags
+        .retain(|&t| !STANDALONE_REQUIRED.iter().any(|&r| u32::from(r) == t));
+    Ok(ls)
 }
 
 /// [`decode_standalone`] with every rule of [`decode_strict`] on the body,
@@ -928,7 +940,7 @@ pub fn decode_standalone(bytes: &[u8]) -> Result<VmtiLs, KlvDecodeError> {
 pub fn decode_standalone_strict(bytes: &[u8]) -> Result<VmtiLs, KlvDecodeError> {
     let (body, base) = standalone_body(bytes, true)?;
     let strict = decode_strict_at(body, base)?;
-    for tag in [2u8, 11, 12, 13] {
+    for tag in STANDALONE_REQUIRED {
         if !strict.present[usize::from(tag)] {
             return Err(KlvDecodeError::St0903MissingRequiredTag { tag });
         }

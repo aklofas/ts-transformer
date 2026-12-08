@@ -6,6 +6,7 @@ use crate::error::KlvEncodeError;
 use crate::klv::pack::{emit_ber_oid_tlv, is_typed_tag};
 use crate::klv::st0903::emit::UnsetItems;
 use crate::klv::st0903::model::VmtiLs;
+use crate::klv::st0903::tags::{STANDALONE_REQUIRED, TAGS};
 use crate::klv::st0903::vtarget_pack::model::PACK_TAGS;
 use crate::klv::st0903::{VMTI_LS_UL, rules, vtarget_pack};
 use alloc::vec::Vec;
@@ -32,8 +33,8 @@ use alloc::vec::Vec;
 /// Items 10 to 16 of a pack) with an entry in `imapb_specials` is written at
 /// its place as the last entry's special, at the item's length; else an
 /// unset item listed in `zero_length_tags` is written at its place with a
-/// zero length (every item but the checksum; Item 101 only while `targets`
-/// is empty). A set field wins, and an entry for another tag writes nothing.
+/// zero length (every item but the checksum and the mandatory Items 4 and 6;
+/// Item 101 only while `targets` is empty). A set field wins, and an entry for another tag writes nothing.
 /// Preserved `unknown` tags are appended last, each with its BER-OID tag
 /// (ST 0107.5 §6; ST 0903.6 §9.2).
 ///
@@ -54,10 +55,16 @@ use alloc::vec::Vec;
 /// - [`KlvEncodeError::RecordTooLarge`] if a TLV's declared length
 ///   would overflow BER encoding.
 pub fn encode(ls: &VmtiLs, out: &mut Vec<u8>) -> Result<(), KlvEncodeError> {
+    encode_body(ls, out, false)
+}
+
+/// [`encode`] of the body of a set in standalone carriage when
+/// `standalone`, where Items 2, 11, 12 and 13 are mandatory too.
+fn encode_body(ls: &VmtiLs, out: &mut Vec<u8>, standalone: bool) -> Result<(), KlvEncodeError> {
     use crate::klv::length::write_ber;
     use crate::klv::st0903::emit::{emit_imapb_n, emit_tlv, emit_var};
 
-    let unset = unset_items(ls);
+    let unset = unset_items(ls, standalone);
     // Embedded-VMTI body: Tag 1 (checkSum) is omitted per ST 0903.6-120.
     // Tag 2 (precisionTimeStamp) first per ST 0903.4-14 — since Tag 1
     // is now absent, ascending-tag-order naturally places Tag 2 first.
@@ -169,9 +176,20 @@ pub fn encode(ls: &VmtiLs, out: &mut Vec<u8>) -> Result<(), KlvEncodeError> {
 }
 
 /// What `ls`'s `imapb_specials` and `zero_length_tags` make the encoders
-/// write for an item whose field is unset.
-fn unset_items(ls: &VmtiLs) -> UnsetItems<2> {
-    UnsetItems::new(11, &ls.imapb_specials, &ls.zero_length_tags)
+/// write for an item whose field is unset. A mandatory item always has a
+/// positive length (ST 0107.4-16): an entry for Item 4 or 6, and in
+/// standalone carriage for Item 2, 11, 12 or 13, writes nothing.
+fn unset_items(ls: &VmtiLs, standalone: bool) -> UnsetItems<2> {
+    let mut unset = UnsetItems::new(11, &ls.imapb_specials, &ls.zero_length_tags);
+    for spec in TAGS.iter().filter(|spec| spec.required) {
+        unset.never_zero_length(spec.id);
+    }
+    if standalone {
+        for tag in STANDALONE_REQUIRED {
+            unset.never_zero_length(tag);
+        }
+    }
+    unset
 }
 
 /// The value bytes of a string item. The empty string is one NUL (ST
@@ -218,6 +236,10 @@ pub fn encode_to_vec(ls: &VmtiLs) -> Result<Vec<u8>, KlvEncodeError> {
 /// computes the checksum from the assembled framing; any value the
 /// caller stored in [`VmtiLs::checksum`] is ignored.
 ///
+/// In this carriage Items 2, 11, 12 and 13 are mandatory too, so an entry
+/// in `zero_length_tags` naming them writes nothing (ST 0107.4-16); a
+/// special for Item 11 or 12 is still written.
+///
 /// The function writes directly into `out`, returning the number of
 /// bytes written. Use [`encode_to_vec_standalone`] when the caller
 /// has no pre-sized buffer.
@@ -234,7 +256,7 @@ pub fn encode_standalone(ls: &VmtiLs, out: &mut [u8]) -> Result<usize, KlvEncode
     // Build the body (no Tag 1, no UL) into a temporary Vec — exactly
     // what `encode` produces today.
     let mut body: Vec<u8> = Vec::with_capacity(256);
-    encode(ls, &mut body)?;
+    encode_body(ls, &mut body, true)?;
 
     // Tag 1 TLV is 4 bytes: tag (0x01) + length (0x02) + 2-byte value.
     const TAG1_TLV_LEN: usize = 4;
@@ -289,7 +311,7 @@ pub fn encode_to_vec_standalone(ls: &VmtiLs) -> Result<Vec<u8>, KlvEncodeError> 
 /// `ls` — body + 16 (UL) + outer BER length + 4 (Tag 1 TLV).
 pub fn encoded_len_standalone(ls: &VmtiLs) -> usize {
     use crate::klv::length::ber_len;
-    let body_len = encoded_len(ls);
+    let body_len = body_len(ls, true);
     // Tag 1 TLV is always exactly 4 bytes (tag + len + 2-byte value).
     let body_len_with_checksum = body_len + 4;
     16 + ber_len(body_len_with_checksum) + body_len_with_checksum
@@ -298,13 +320,18 @@ pub fn encoded_len_standalone(ls: &VmtiLs) -> usize {
 /// Number of wire bytes that [`encode`] would produce for `ls`. Mirrors
 /// `encode`'s field-by-field structure so the two cannot drift.
 pub fn encoded_len(ls: &VmtiLs) -> usize {
+    body_len(ls, false)
+}
+
+/// [`encoded_len`] of the body [`encode_body`] writes.
+fn body_len(ls: &VmtiLs, standalone: bool) -> usize {
     use crate::klv::length::{ber_len, ber_oid_len, var_uint_min_len};
 
     fn tlv_len(value_len: usize) -> usize {
         1 /* tag */ + ber_len(value_len) + value_len
     }
 
-    let unset = unset_items(ls);
+    let unset = unset_items(ls, standalone);
     let mut total = 0usize;
     // Tag 1 (checkSum) is omitted by `encode` per ST 0903.6-120; no
     // size contribution.
@@ -636,7 +663,7 @@ fn repeated(tag: u32) -> KlvEncodeError {
 fn validate_standalone(ls: &VmtiLs) -> Result<(), KlvEncodeError> {
     // Standalone-required top-level items: {2, 11, 12, 13}. A special is
     // the value of Item 11 or 12, as `decode_standalone_strict` reads it.
-    let unset = unset_items(ls);
+    let unset = unset_items(ls, true);
     if ls.precision_time_stamp.is_none() {
         return Err(KlvEncodeError::MissingMandatoryItem {
             tag: 2,

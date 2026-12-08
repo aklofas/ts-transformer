@@ -183,6 +183,12 @@ pub(crate) const TAGS: &[TagSpec] = &[
     },
 ];
 
+/// The items mandatory in standalone carriage only (ST 0903.6-117, -122,
+/// -123, -125): the standalone strict decoder requires them, and no
+/// standalone decoder or encoder lists or writes them with a zero length
+/// (ST 0107.4-16: a mandatory item always has a positive length).
+pub(crate) const STANDALONE_REQUIRED: [u8; 4] = [2, 11, 12, 13];
+
 pub(crate) fn lookup(tag: u8) -> Option<&'static TagSpec> {
     TAGS.iter().find(|t| t.id == tag)
 }

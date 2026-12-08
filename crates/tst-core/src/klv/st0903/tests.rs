@@ -8,8 +8,8 @@ use super::model::VmtiLs;
 use crate::error::{KlvDecodeError, KlvEncodeError, KlvFieldError};
 use crate::klv::imapb::{ImapbSpecial, encode_imapb_special};
 use crate::klv::pack::OwnedRawField;
-use crate::klv::st0903::decode_standalone_strict;
 use crate::klv::st0903::vtarget_pack::{VTargetPack, VTargetPackError};
+use crate::klv::st0903::{decode_standalone, decode_standalone_strict};
 use crate::test_prelude::*;
 
 /// Build a minimal LS containing only Tag 1 (Checksum) + Tag 2 (PTS)
@@ -2466,12 +2466,18 @@ fn a_long_special_list_is_read_once_and_its_last_entry_decides() {
 // Zero-length items kept in `zero_length_tags` and written back (ST 0107).
 // ------------------------------------------------------------------
 
-/// The top-level items an encoder writes zero-length: every known item but
-/// the checksum, which no encoder writes from the record.
-const ZERO_LENGTH_TOP: [u32; 14] = [2, 3, 4, 5, 6, 8, 9, 10, 11, 12, 13, 101, 102, 103];
+/// The top-level items an embedded encoder writes zero-length: every known
+/// item but the checksum, which no encoder writes from the record, and the
+/// mandatory Items 4 and 6.
+const ZERO_LENGTH_TOP: [u32; 12] = [2, 3, 5, 8, 9, 10, 11, 12, 13, 101, 102, 103];
+
+/// The items mandatory in standalone carriage only (ST 0903.6-117, -122,
+/// -123, -125).
+const STANDALONE_MANDATORY: [u32; 4] = [2, 11, 12, 13];
 
 /// A body in the encoder's order: version 6, no targets reported, and
-/// `tag` with a zero length at its place (in place of Item 4 or 6).
+/// `tag` with a zero length at its place (in place of Item 4 or 6, which
+/// leaves the item missing).
 fn top_with_zero_length(tag: u32) -> Vec<u8> {
     let mut items = vec![(4u32, vec![6u8]), (6, vec![0])];
     items.retain(|(t, _)| *t != tag);
@@ -2514,13 +2520,8 @@ fn a_zero_length_item_is_kept_and_written_back_at_its_place() {
         let again = decode(&written).unwrap();
         assert_eq!(again, ls, "{what}");
         assert_eq!(encode_to_vec(&again).unwrap(), written, "{what}");
-        // The strict decoder lists it too, where it accepts the set (a
-        // zero-length Item 4 or 6 is missing to it).
-        if let Ok(strict) = decode_strict(&wire) {
-            assert_eq!(strict, ls, "{what}");
-        } else {
-            assert!(!in_pack && (tag == 4 || tag == 6), "{what}");
-        }
+        // The strict decoder lists it too.
+        assert_eq!(decode_strict(&wire).unwrap(), ls, "{what}");
     }
     // Item 101 is the series: written zero-length only while there is no
     // target.
@@ -2691,20 +2692,23 @@ fn standalone_packet(body: &[u8]) -> Vec<u8> {
     out
 }
 
-/// The strict pair on `body` and on the record a lenient decode makes of
-/// it, embedded then standalone: [decoder, encoder] for each carriage.
+/// The strict pair on `body` and on the record the lenient decoder of the
+/// same carriage makes of it, embedded then standalone: [decoder, encoder]
+/// for each carriage.
 /// Both directions: the strict decoders also read what the ordinary
 /// encoders write of the record.
 fn strict_pair(body: &[u8]) -> Verdicts {
     let ls = decode(body).unwrap();
+    let packet = standalone_packet(body);
+    let standalone = decode_standalone(&packet).unwrap();
     let pair = [
         [
             verdict(decode_strict(body)),
             verdict(encode_strict_compliance(&ls)),
         ],
         [
-            verdict(decode_standalone_strict(&standalone_packet(body))),
-            verdict(encode_standalone_strict_compliance(&ls)),
+            verdict(decode_standalone_strict(&packet)),
+            verdict(encode_standalone_strict_compliance(&standalone)),
         ],
     ];
     assert_eq!(
@@ -2714,7 +2718,7 @@ fn strict_pair(body: &[u8]) -> Verdicts {
     );
     assert_eq!(
         verdict(decode_standalone_strict(
-            &encode_to_vec_standalone(&ls).unwrap()
+            &encode_to_vec_standalone(&standalone).unwrap()
         )),
         pair[1][0],
         "the standalone strict decoder on the encoder's output"
@@ -2888,4 +2892,132 @@ fn a_series_whose_packs_all_fail_decides_item_101() {
         ls.field_errors,
         [KlvFieldError::TruncatedField { tag: 101 }]
     );
+}
+
+// ------------------------------------------------------------------
+// A mandatory item always has a positive length (ST 0107.4-16).
+// ------------------------------------------------------------------
+
+/// `ls` with its checksum unset: the standalone decoders read it from the
+/// wire and the standalone encoders compute their own.
+fn without_checksum(mut ls: VmtiLs) -> VmtiLs {
+    ls.checksum = None;
+    ls
+}
+
+#[test]
+fn a_mandatory_item_is_never_listed_or_written_with_a_zero_length() {
+    // Items 4 and 6 are mandatory in every carriage: no decoder lists them
+    // sent zero-length (the lenient one leaves the field unset, the strict
+    // ones read the item as missing), and no encoder writes an entry naming
+    // them.
+    for tag in [4u32, 6] {
+        let body = top_with_zero_length(tag);
+        let ls = decode(&body).unwrap();
+        assert!(
+            ls.zero_length_tags.is_empty(),
+            "Item {tag}: {:?}",
+            ls.zero_length_tags
+        );
+        let standalone = decode_standalone(&standalone_packet(&body)).unwrap();
+        assert!(standalone.zero_length_tags.is_empty(), "Item {tag}");
+        assert!(matches!(
+            decode_strict(&body),
+            Err(KlvDecodeError::St0903MissingRequiredTag { tag: t }) if u32::from(t) == tag
+        ));
+    }
+    let listed = VmtiLs {
+        zero_length_tags: vec![4, 6],
+        ..Default::default()
+    };
+    assert_eq!(encode_to_vec(&listed).unwrap(), Vec::<u8>::new());
+    assert_eq!(encoded_len(&listed), 0);
+    assert_eq!(
+        encode_to_vec_standalone(&listed).unwrap(),
+        encode_to_vec_standalone(&VmtiLs::default()).unwrap()
+    );
+    assert_eq!(encoded_len_standalone(&listed), 16 + 1 + 4);
+    // The strict encoders still report the missing item.
+    let mut full = full_standalone_ls();
+    full.version_number = None;
+    full.zero_length_tags = vec![4];
+    for encode in strict_encoders() {
+        assert!(matches!(
+            encode(&full),
+            Err(KlvEncodeError::MissingMandatoryItem { tag: 4, .. })
+        ));
+    }
+}
+
+#[test]
+fn standalone_carriage_neither_lists_nor_writes_its_mandatory_items_zero_length() {
+    // Items 2, 11, 12 and 13 are mandatory in standalone carriage only: the
+    // embedded decoders and encoders keep and write them zero-length, the
+    // standalone ones do not. The round trip holds in each carriage.
+    for tag in STANDALONE_MANDATORY {
+        let what = format!("Item {tag}");
+        let body = top_with_zero_length(tag);
+        let packet = standalone_packet(&body);
+        let embedded = decode(&body).unwrap();
+        assert_eq!(embedded.zero_length_tags, [tag], "{what}");
+        let standalone = decode_standalone(&packet).unwrap();
+        assert!(standalone.zero_length_tags.is_empty(), "{what}");
+        // The standalone strict decoder reads it as missing (the row of each
+        // item is in `the_strict_pair_agrees_on_zero_length_items`).
+        assert!(matches!(
+            decode_standalone_strict(&packet),
+            Err(KlvDecodeError::St0903MissingRequiredTag { .. })
+        ));
+
+        let listed = VmtiLs {
+            zero_length_tags: vec![tag],
+            ..Default::default()
+        };
+        assert_eq!(encode_to_vec(&listed).unwrap(), [tag as u8, 0x00], "{what}");
+        let written = encode_to_vec_standalone(&listed).unwrap();
+        assert_eq!(
+            written,
+            encode_to_vec_standalone(&VmtiLs::default()).unwrap(),
+            "{what}"
+        );
+        assert_eq!(encoded_len_standalone(&listed), written.len(), "{what}");
+        let mut full = full_standalone_ls();
+        full.zero_length_tags = vec![tag];
+        match tag {
+            2 => full.precision_time_stamp = None,
+            11 => full.horizontal_fov = None,
+            12 => full.vertical_fov = None,
+            _ => full.miis_id = None,
+        }
+        assert!(
+            matches!(
+                encode_standalone_strict_compliance(&full),
+                Err(KlvEncodeError::MissingMandatoryItem { tag: t, .. }) if u32::from(t) == tag
+            ),
+            "{what}"
+        );
+
+        // The round trip, embedded with embedded and standalone with
+        // standalone.
+        let again = decode(&encode_to_vec(&embedded).unwrap()).unwrap();
+        assert_eq!(again, embedded, "{what}");
+        let again = decode_standalone(&encode_to_vec_standalone(&standalone).unwrap()).unwrap();
+        assert_eq!(
+            without_checksum(again),
+            without_checksum(standalone),
+            "{what}"
+        );
+        let from_embedded = decode_standalone(&encode_to_vec_standalone(&embedded).unwrap());
+        assert!(from_embedded.unwrap().zero_length_tags.is_empty(), "{what}");
+    }
+    // A special for Item 11 or 12 has a positive length: written standalone.
+    let special = VmtiLs {
+        imapb_specials: vec![(11, ImapbSpecial::BelowMin)],
+        zero_length_tags: vec![11, 12],
+        ..Default::default()
+    };
+    let packet = encode_to_vec_standalone(&special).unwrap();
+    let decoded = decode_standalone(&packet).unwrap();
+    assert_eq!(decoded.imapb_specials, [(11, ImapbSpecial::BelowMin)]);
+    assert!(decoded.zero_length_tags.is_empty());
 }

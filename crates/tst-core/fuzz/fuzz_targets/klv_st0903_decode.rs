@@ -7,7 +7,8 @@
 //! checksum, which `encode_to_vec` intentionally drops — the muxer
 //! handles it externally). The standalone decoders get the same input,
 //! and what `encode_to_vec_standalone` writes must pass
-//! `decode_standalone`.
+//! `decode_standalone`; for an input `decode_standalone` accepts, the
+//! same round trip holds in standalone carriage.
 
 #![no_main]
 use libfuzzer_sys::fuzz_target;
@@ -20,11 +21,17 @@ use tst_core::klv::st0903::{
 /// The rule a decode keeps for the two lists, at the top level and in each
 /// pack: a tag has at most one entry across `imapb_specials` and
 /// `zero_length_tags`, and none beside a set field. It is what lets the
-/// round trip below compare the lists in tag order.
-fn assert_one_entry_per_unset_item(ls: &VmtiLs) {
+/// round trip below compare the lists in tag order. And no zero-length
+/// entry names an item mandatory in the carriage decoded (ST 0107.4-16):
+/// the checksum, Items 4 and 6, standalone also Items 2, 11, 12 and 13.
+fn assert_one_entry_per_unset_item(ls: &VmtiLs, standalone: bool) {
     entries_are_single_and_unset(&ls.imapb_specials, &ls.zero_length_tags, |tag| {
         top_level_is_set(ls, tag)
     });
+    for &tag in &ls.zero_length_tags {
+        let mandatory = matches!(tag, 1 | 4 | 6) || (standalone && matches!(tag, 2 | 11 | 12 | 13));
+        assert!(!mandatory, "the mandatory item {tag} is listed zero-length");
+    }
     for t in &ls.targets {
         entries_are_single_and_unset(&t.imapb_specials, &t.zero_length_tags, |tag| {
             pack_item_is_set(t, tag)
@@ -102,12 +109,37 @@ fn pack_item_is_set(t: &VTargetPack, tag: u32) -> bool {
     }
 }
 
+/// Once a record is shown to keep the rule above: the checksum unset (the
+/// encoders compute their own or omit it) and the lists in tag order (a
+/// decode lists them in wire order, the encoder writes in tag order).
+fn normalise(ls: &mut VmtiLs) {
+    ls.checksum = None;
+    ls.imapb_specials.sort_by_key(|e| e.0);
+    ls.zero_length_tags.sort_unstable();
+    for t in &mut ls.targets {
+        t.imapb_specials.sort_by_key(|e| e.0);
+        t.zero_length_tags.sort_unstable();
+    }
+}
+
 fuzz_target!(|data: &[u8]| {
     // Lenient + strict decoders: panic-freedom probe (preserves
     // pre-Phase-6 coverage on decode_strict).
     let _ = decode_strict(data);
-    let _ = decode_standalone(data);
     let _ = decode_standalone_strict(data);
+
+    // Standalone carriage with itself: decode → encode → decode.
+    if let Ok(mut s1) = decode_standalone(data)
+        && let Ok(bytes) = encode_to_vec_standalone(&s1)
+    {
+        let mut s2 = decode_standalone(&bytes).expect("our standalone output must verify");
+        assert_one_entry_per_unset_item(&s1, true);
+        assert_one_entry_per_unset_item(&s2, true);
+        normalise(&mut s1);
+        normalise(&mut s2);
+        assert_eq!(s1, s2, "ST 0903 standalone round-trip mismatch");
+    }
+
     let Ok(mut ls1) = decode(data) else {
         return;
     };
@@ -136,19 +168,9 @@ fuzz_target!(|data: &[u8]| {
         Err(_) => return,
     };
     let mut ls2 = decode(&bytes).expect("decode-after-encode must succeed");
-    // A decode lists the kept specials and zero-length items in wire order
-    // and the encoder writes the items in tag order. Once both records are
-    // shown to keep the rule above, the lists are compared in tag order.
-    assert_one_entry_per_unset_item(&ls1);
-    assert_one_entry_per_unset_item(&ls2);
-    for ls in [&mut ls1, &mut ls2] {
-        ls.checksum = None;
-        ls.imapb_specials.sort_by_key(|e| e.0);
-        ls.zero_length_tags.sort_unstable();
-        for t in &mut ls.targets {
-            t.imapb_specials.sort_by_key(|e| e.0);
-            t.zero_length_tags.sort_unstable();
-        }
-    }
+    assert_one_entry_per_unset_item(&ls1, false);
+    assert_one_entry_per_unset_item(&ls2, false);
+    normalise(&mut ls1);
+    normalise(&mut ls2);
     assert_eq!(ls1, ls2, "ST 0903 round-trip mismatch");
 });

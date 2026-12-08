@@ -71,6 +71,12 @@ impl<const N: usize> UnsetItems<N> {
         self.specials.iter().any(Option::is_some)
     }
 
+    /// Write nothing for an entry naming `tag`: the item is mandatory in
+    /// the carriage being written.
+    pub(super) fn never_zero_length(&mut self, tag: u8) {
+        self.zero_length[usize::from(tag / 64)] &= !(1 << (tag % 64));
+    }
+
     /// Whether `tag` is listed zero-length.
     pub(super) fn zero_length(&self, tag: u8) -> bool {
         self.zero_length[usize::from(tag / 64)] & (1 << (tag % 64)) != 0
