@@ -1254,22 +1254,25 @@ class SdccFlpField:
     of the packs, read in the list's order, say which item directly follows
     which; items linked that way form a block, written where the encoder
     would write the first of its items (the single-use fields are written in
-    ascending tag order), and each pack follows the item of its last row. So
-    a set that came in any order, whose packs each follow the items they
-    refine, keeps every pack with its rows after a decode and an encode,
-    also when packs share items, and a set whose items are in the encoder's
-    order is re-encoded with every pack where it was. Both hold for every
-    pack that has rows and names no tag the set carries more than once (a
-    pack of matrix size 0 names no item and is written after the typed
-    fields). For a tag the set carries more than once (an unknown tag, or
-    Item 115) a row names the tag, not the item, so the encoder cannot know
-    which occurrence a pack followed: a row takes the item its pack's other
-    rows fit, or the first one no row has named, so the pack is written
-    after the first item of that tag its other rows fit, which need not be
-    the one it followed, and the strict compliance encoder does not refuse
-    that; such a set can also end with a pack that is not placed. A relay
-    that must keep such a pack with its item forwards the original bytes, or
-    patches them, which keeps every item where it is.
+    ascending tag order), and each pack follows the item of its last row. A
+    block that holds a Segment or Amend occurrence (Item 100 or 101) is
+    written where the encoder writes the first of them instead (a block with
+    Item 2 stays first), so the occurrences of each of the two items keep
+    the order of their list. So a set that came in any order, whose packs
+    each follow the items they refine, keeps every pack with its rows after
+    a decode and an encode, also when packs share items, and a set whose
+    items are in the encoder's order is re-encoded with every pack where it
+    was. Both hold for every pack that has rows and names no tag the set
+    carries more than once (a pack of matrix size 0 names no item and is
+    written after the typed fields). For a tag the set carries more than
+    once (an unknown tag, or Item 115) a row names the tag, not the item, so
+    the encoder cannot know which occurrence a pack followed: a row takes
+    the item its pack's other rows fit, or the first one no row has named,
+    so the pack is written after the first item of that tag its other rows
+    fit, which need not be the one it followed, and the strict compliance
+    encoder does not refuse that; such a set can also end with a pack that
+    is not placed. A relay that must keep such a pack with its item forwards
+    the original bytes, or patches them, which keeps every item where it is.
 
     **An occurrence that cannot be placed** is still written by the ordinary
     encoders, after the single-use typed fields, where 0.10.0 wrote every
@@ -1285,10 +1288,12 @@ class SdccFlpField:
     than the record has items of that tag; when its rows contradict an
     occurrence before it in the list (another item already follows, or
     precedes, one of its items); when its rows would put an item before Item
-    2; and when it has fewer rows than its matrix size and they are not the
-    start of the set. Edit an item a pack refines and the pack, written
-    after it, now refines the new value with the old value's accuracies:
-    that is the caller's business.
+    2; when it has fewer rows than its matrix size and they are not the
+    start of the set; and when the blocks would write the Segment or the
+    Amend occurrences out of their lists' order and its rows would put two
+    of them, or one and Item 2, into one block. Edit an item a pack refines
+    and the pack, written after it, now refines the new value with the old
+    value's accuracies: that is the caller's business.
 
     - ``preceding_tags`` — Wire-order item tags immediately preceding this
       occurrence (see struct doc for the capture rule). Empty for a matrix
@@ -1662,15 +1667,19 @@ class UasDatalinkLs:
     - ``segment_local_sets`` — Item 100: MISB ST 1607 Segment Local Set
       bytes, one entry per occurrence in wire order: the item is multi-use
       (ST 0601.19 "Multiples Allowed"). Pass-through bytes; interior typing
-      deferred. An empty entry is not a set: the encoder leaves it out (a
-      multi-use item is never zero-length) and the strict encoder refuses
-      it.
+      deferred. The encoders write the entries in the list's order, also
+      when an Item 102 pack names one (see ``SdccFlpField``), so a decode of
+      their output gives the same list. An empty entry is not a set: the
+      encoder leaves it out (a multi-use item is never zero-length) and the
+      strict encoder refuses it.
     - ``amend_local_sets`` — Item 101: MISB ST 1607 Amend Local Set bytes,
       one entry per occurrence in wire order: the item is multi-use (ST
       0601.19 "Multiples Allowed"). Pass-through bytes; interior typing
-      deferred. An empty entry is not a set: the encoder leaves it out (a
-      multi-use item is never zero-length) and the strict encoder refuses
-      it.
+      deferred. The encoders write the entries in the list's order, also
+      when an Item 102 pack names one (see ``SdccFlpField``), so a decode of
+      their output gives the same list. An empty entry is not a set: the
+      encoder leaves it out (a multi-use item is never zero-length) and the
+      strict encoder refuses it.
     - ``weapon_load`` — Item 60: Weapon Load — bit-packed nibbles
       (high→low): store station, store substation, weapon type, weapon
       variant. Kept as a raw opaque 16-bit integer, not a sub-struct —

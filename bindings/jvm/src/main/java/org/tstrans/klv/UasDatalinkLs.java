@@ -275,12 +275,16 @@ import java.util.Optional;
  *     Pass-through bytes; interior typing deferred.
  * @param segmentLocalSets Item 100: MISB ST 1607 Segment Local Set bytes, one entry per occurrence
  *     in wire order: the item is multi-use (ST 0601.19 "Multiples Allowed"). Pass-through bytes;
- *     interior typing deferred. An empty entry is not a set: the encoder leaves it out (a multi-use
- *     item is never zero-length) and the strict encoder refuses it.
+ *     interior typing deferred. The encoders write the entries in the list's order, also when an
+ *     Item 102 pack names one (see {@code SdccFlpField}), so a decode of their output gives the
+ *     same list. An empty entry is not a set: the encoder leaves it out (a multi-use item is never
+ *     zero-length) and the strict encoder refuses it.
  * @param amendLocalSets Item 101: MISB ST 1607 Amend Local Set bytes, one entry per occurrence in
  *     wire order: the item is multi-use (ST 0601.19 "Multiples Allowed"). Pass-through bytes;
- *     interior typing deferred. An empty entry is not a set: the encoder leaves it out (a multi-use
- *     item is never zero-length) and the strict encoder refuses it.
+ *     interior typing deferred. The encoders write the entries in the list's order, also when an
+ *     Item 102 pack names one (see {@code SdccFlpField}), so a decode of their output gives the
+ *     same list. An empty entry is not a set: the encoder leaves it out (a multi-use item is never
+ *     zero-length) and the strict encoder refuses it.
  * @param weaponLoad Item 60: Weapon Load — bit-packed nibbles (high→low): store station, store
  *     substation, weapon type, weapon variant. Kept as a raw opaque 16-bit integer, not a
  *     sub-struct — callers needing individual nibbles shift and mask this value themselves.
