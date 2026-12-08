@@ -50,7 +50,15 @@ fuzz_target!(|data: &[u8]| {
         Err(_) => return,
     };
     let mut ls2 = decode(&bytes).expect("decode-after-encode must succeed");
-    ls1.checksum = None;
-    ls2.checksum = None;
+    // A decode lists the kept specials in wire order and the encoder writes
+    // the items in tag order; after a decode a tag has at most one entry, so
+    // the lists are compared in tag order.
+    for ls in [&mut ls1, &mut ls2] {
+        ls.checksum = None;
+        ls.imapb_specials.sort_by_key(|e| e.0);
+        for t in &mut ls.targets {
+            t.imapb_specials.sort_by_key(|e| e.0);
+        }
+    }
     assert_eq!(ls1, ls2, "ST 0903 round-trip mismatch");
 });

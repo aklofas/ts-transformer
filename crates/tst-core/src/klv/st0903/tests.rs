@@ -6,7 +6,9 @@ use super::encode::{
 };
 use super::model::VmtiLs;
 use crate::error::{KlvDecodeError, KlvEncodeError, KlvFieldError};
+use crate::klv::imapb::{ImapbSpecial, encode_imapb_special};
 use crate::klv::pack::OwnedRawField;
+use crate::klv::st0903::decode_standalone_strict;
 use crate::klv::st0903::vtarget_pack::{VTargetPack, VTargetPackError};
 use crate::test_prelude::*;
 
@@ -1566,96 +1568,72 @@ fn vtarget_strict_refuses_out_of_range_u8_values() {
 }
 
 #[test]
-fn vmti_specials_unset_their_field_and_a_lenient_decode_lists_them() {
+fn lenient_and_strict_decode_list_the_same_specials() {
     // ST 0903.6 §9.1.1: IMAP_ABOVE_MAXIMUM is sent in place of the
     // measurement, and 0xC1 padded to the item's length is "Invalid": legal
-    // values, so strict decode accepts them. The lenient decode lists each
-    // one with its item's tag and range, since no encoder writes it back.
+    // values. Both decoders leave the field unset and keep the special.
     let pack = [0x01, 0x0C, 0x02, 0xE1, 0x00, 0x0D, 0x03, 0xC1, 0x00, 0x00];
     let mut bytes = with_packs(&[&pack]);
     bytes.extend_from_slice(&[0x0B, 0x02, 0xE1, 0x00]);
     let (lenient, strict) = (decode(&bytes).unwrap(), decode_strict(&bytes).unwrap());
     for ls in [&lenient, &strict] {
         assert_eq!(ls.horizontal_fov, None);
+        assert_eq!(ls.imapb_specials, [(11, ImapbSpecial::AboveMax)]);
         let t = &ls.targets[0];
         assert_eq!(t.centroid_hae, None);
         assert_eq!(t.bbox_top_left_lat_offset, None);
+        assert_eq!(
+            t.imapb_specials,
+            [(12, ImapbSpecial::AboveMax), (13, invalid(3))]
+        );
+        assert!(ls.field_errors.is_empty() && t.field_errors.is_empty());
     }
-    assert!(strict.field_errors.is_empty() && strict.targets[0].field_errors.is_empty());
-    assert_eq!(
-        lenient.field_errors,
-        [KlvFieldError::OutOfRange {
-            tag: 11,
-            value: f64::INFINITY,
-            min: 0.0,
-            max: 180.0
-        }]
-    );
-    let listed = &lenient.targets[0].field_errors;
-    assert_eq!(
-        listed[0],
-        KlvFieldError::OutOfRange {
-            tag: 12,
-            value: f64::INFINITY,
-            min: -900.0,
-            max: 19000.0
-        }
-    );
-    assert!(
-        matches!(listed[1], KlvFieldError::OutOfRange { tag: 13, value, min, max }
-            if value.is_nan() && min == -19.2 && max == 19.2),
-        "{listed:?}"
-    );
-    assert_eq!(listed.len(), 2);
+    assert_eq!(lenient, strict);
 }
 
 #[test]
-fn a_relayed_special_is_listed_and_not_written_back() {
+fn a_relayed_special_is_written_back() {
     // targetHae = IMAP_ABOVE_MAXIMUM in a pack that also holds a confidence
-    // level: the decoded record has no field for it, so the encoder writes a
-    // shorter set, and only `field_errors` says an item was there.
+    // level: a relay that decodes and encodes the set forwards the special.
     let bytes = [
         0x04, 0x01, 0x05, 0x06, 0x01, 0x01, 0x65, 0x09, 0x08, 0x01, 0x05, 0x01, 0x32, 0x0C, 0x02,
         0xE1, 0x00,
     ];
     let ls = decode(&bytes).unwrap();
     assert_eq!(ls.targets[0].centroid_hae, None);
-    assert!(
-        matches!(
-            ls.targets[0].field_errors[..],
-            [KlvFieldError::OutOfRange { tag: 12, .. }]
-        ),
-        "{:?}",
-        ls.targets[0].field_errors
-    );
-    let relayed = encode_to_vec(&ls).unwrap();
-    assert_eq!(relayed.len(), bytes.len() - 4);
-    let again = decode(&relayed).unwrap();
-    assert_eq!(again, ls);
-    assert!(again.targets[0].field_errors.is_empty());
+    assert_eq!(ls.targets[0].imapb_specials, [(12, ImapbSpecial::AboveMax)]);
+    assert_eq!(encode_to_vec(&ls).unwrap(), bytes);
 }
 
 #[test]
-fn a_listed_special_says_which_side_of_the_range_it_signals() {
-    // Below minimum and negative infinity, above maximum and positive
-    // infinity, and no side for a NaN or the "Invalid" signal.
-    for (first, sign) in [
-        (0xE0u8, Some(f64::NEG_INFINITY)),
-        (0xE8, Some(f64::NEG_INFINITY)),
-        (0xE1, Some(f64::INFINITY)),
-        (0xC8, Some(f64::INFINITY)),
-        (0xD0, None),
-        (0xC1, None),
+fn a_special_is_not_a_field_error() {
+    // A special is the item's legal value: the lenient decode keeps it and
+    // lists nothing, at the top level and in a pack.
+    for (first, special) in [
+        (0xE0u8, ImapbSpecial::BelowMin),
+        (0xE8, ImapbSpecial::NegativeInfinity),
+        (0xE1, ImapbSpecial::AboveMax),
+        (0xC8, ImapbSpecial::PositiveInfinity),
+        (0xD0, ImapbSpecial::PositiveQuietNaN { nan_id: 0 }),
+        (0xC1, invalid(2)),
     ] {
         let ls = decode(&[0x0C, 0x02, first, 0x00]).unwrap();
         assert_eq!(ls.vertical_fov, None);
-        let [KlvFieldError::OutOfRange { tag: 12, value, .. }] = ls.field_errors[..] else {
-            panic!("{first:#04x}: {:?}", ls.field_errors);
-        };
-        match sign {
-            Some(side) => assert_eq!(value, side, "{first:#04x}"),
-            None => assert!(value.is_nan(), "{first:#04x}"),
-        }
+        assert!(
+            ls.field_errors.is_empty(),
+            "{first:#04x}: {:?}",
+            ls.field_errors
+        );
+        assert_eq!(ls.imapb_specials, [(12, special)], "{first:#04x}");
+        let ls = decode(&with_packs(&[&[0x01, 0x0C, 0x02, first, 0x00]])).unwrap();
+        let t = &ls.targets[0];
+        assert_eq!(t.centroid_hae, None);
+        assert!(
+            t.field_errors.is_empty(),
+            "{first:#04x}: {:?}",
+            t.field_errors
+        );
+        assert_eq!(t.imapb_specials, [(12, special)], "{first:#04x}");
     }
 }
 
@@ -2079,4 +2057,393 @@ fn vmti_encoders_name_the_item_of_an_out_of_range_imapb_value() {
             "tag {tag}: {err:?}"
         );
     }
+}
+
+// ------------------------------------------------------------------
+// ST 1201 specials kept in `imapb_specials` and written back (ST 0903.6
+// §9.1.1).
+// ------------------------------------------------------------------
+
+/// The nine IMAPB items: (in a pack, tag, wire length).
+const IMAPB_ITEMS: [(bool, u32, usize); 9] = [
+    (false, 11, 2),
+    (false, 12, 2),
+    (true, 10, 3),
+    (true, 11, 3),
+    (true, 12, 2),
+    (true, 13, 3),
+    (true, 14, 3),
+    (true, 15, 3),
+    (true, 16, 3),
+];
+
+/// ST 0903.6 §9.1.1's "Invalid": the user-defined special `0xC1` padded
+/// with zero bytes to the item's `len`.
+fn invalid(len: usize) -> ImapbSpecial {
+    ImapbSpecial::UserDefined {
+        signal: 1 << (8 * len - 8),
+    }
+}
+
+/// The specials an item of `len` bytes carries: both overflow signals,
+/// both infinities, a quiet and a signalling NaN and a user-defined special
+/// with the widest payload the length holds, and "Invalid".
+fn specials_at(len: usize) -> [ImapbSpecial; 8] {
+    let widest = (1u64 << (8 * len - 5)) - 1;
+    [
+        ImapbSpecial::BelowMin,
+        ImapbSpecial::AboveMax,
+        ImapbSpecial::PositiveInfinity,
+        ImapbSpecial::NegativeInfinity,
+        ImapbSpecial::PositiveQuietNaN { nan_id: widest },
+        ImapbSpecial::NegativeSignalingNaN { signal: widest },
+        ImapbSpecial::UserDefined { signal: widest },
+        invalid(len),
+    ]
+}
+
+/// The bytes of one item.
+fn item(tag: u32, value: &[u8]) -> Vec<u8> {
+    let mut out = vec![tag as u8, value.len() as u8];
+    out.extend_from_slice(value);
+    out
+}
+
+/// A body in the encoder's order: the strict-minimal items, then `items`
+/// at the top level, or in the pack of target 1 after its priority.
+fn body_with(in_pack: bool, items: &[Vec<u8>]) -> Vec<u8> {
+    if in_pack {
+        let mut pack = vec![0x01, 0x04, 0x01, 0x05];
+        pack.extend(items.iter().flatten());
+        with_packs(&[&pack])
+    } else {
+        let mut bytes = minimal_strict_ls_bytes();
+        bytes.extend(items.iter().flatten());
+        bytes
+    }
+}
+
+/// The field of the IMAPB item `tag`, at the top level or in the first pack.
+fn imapb_field(ls: &VmtiLs, in_pack: bool, tag: u32) -> Option<f64> {
+    if !in_pack {
+        return if tag == 11 {
+            ls.horizontal_fov
+        } else {
+            ls.vertical_fov
+        };
+    }
+    let t = &ls.targets[0];
+    match tag {
+        10 => t.centroid_lat_offset,
+        11 => t.centroid_lon_offset,
+        12 => t.centroid_hae,
+        13 => t.bbox_top_left_lat_offset,
+        14 => t.bbox_top_left_lon_offset,
+        15 => t.bbox_bottom_right_lat_offset,
+        _ => t.bbox_bottom_right_lon_offset,
+    }
+}
+
+/// The specials listed at the top level or in the first pack.
+fn listed_specials(ls: &VmtiLs, in_pack: bool) -> &[(u32, ImapbSpecial)] {
+    if in_pack {
+        &ls.targets[0].imapb_specials
+    } else {
+        &ls.imapb_specials
+    }
+}
+
+#[test]
+fn every_special_on_every_imapb_item_is_written_back() {
+    for (in_pack, tag, len) in IMAPB_ITEMS {
+        for special in specials_at(len) {
+            let what = format!("pack {in_pack}, Item {tag} = {special:?}");
+            let mut value = vec![0u8; len];
+            encode_imapb_special(special, len, &mut value).unwrap();
+            let wire = body_with(in_pack, &[item(tag, &value)]);
+            for ls in [decode(&wire).unwrap(), decode_strict(&wire).unwrap()] {
+                assert_eq!(imapb_field(&ls, in_pack, tag), None, "{what}");
+                assert_eq!(listed_specials(&ls, in_pack), [(tag, special)], "{what}");
+                let written = encode_to_vec(&ls).unwrap();
+                assert_eq!(written, wire, "{what}");
+                assert_eq!(encoded_len(&ls), written.len(), "{what}");
+                let again = decode(&written).unwrap();
+                assert_eq!(again, ls, "{what}");
+                assert_eq!(encode_to_vec(&again).unwrap(), written, "{what}");
+            }
+        }
+    }
+    // "Invalid" at both widths is `C1` padded with zero bytes.
+    let top = VmtiLs {
+        imapb_specials: vec![(12, invalid(2))],
+        ..Default::default()
+    };
+    assert_eq!(encode_to_vec(&top).unwrap(), [0x0C, 0x02, 0xC1, 0x00]);
+    let pack = VmtiLs {
+        targets: vec![VTargetPack {
+            target_id: 1,
+            imapb_specials: vec![(13, invalid(3))],
+            ..Default::default()
+        }],
+        ..Default::default()
+    };
+    assert_eq!(
+        encode_to_vec(&pack).unwrap(),
+        [0x65, 0x07, 0x06, 0x01, 0x0D, 0x03, 0xC1, 0x00, 0x00]
+    );
+}
+
+#[test]
+fn a_set_value_wins_over_an_entry() {
+    let top = VmtiLs {
+        horizontal_fov: Some(45.0),
+        ..Default::default()
+    };
+    let with_entry = VmtiLs {
+        imapb_specials: vec![(11, ImapbSpecial::BelowMin)],
+        ..top.clone()
+    };
+    assert_eq!(
+        encode_to_vec(&with_entry).unwrap(),
+        encode_to_vec(&top).unwrap()
+    );
+    assert_eq!(encoded_len(&with_entry), encoded_len(&top));
+    let pack = with_target(|t| t.centroid_hae = Some(100.0));
+    let mut with_entry = pack.clone();
+    with_entry.targets[0].imapb_specials = vec![(12, ImapbSpecial::AboveMax)];
+    assert_eq!(
+        encode_to_vec(&with_entry).unwrap(),
+        encode_to_vec(&pack).unwrap()
+    );
+    assert_eq!(encoded_len(&with_entry), encoded_len(&pack));
+}
+
+#[test]
+fn an_entry_for_another_tag_writes_nothing() {
+    let entries = |tags: &[u32]| -> Vec<(u32, ImapbSpecial)> {
+        tags.iter().map(|&t| (t, ImapbSpecial::BelowMin)).collect()
+    };
+    // At the top level Item 10 is the source sensor and Item 13 the MIIS
+    // identifier, not IMAPB items.
+    let top = VmtiLs {
+        imapb_specials: entries(&[0, 1, 2, 3, 4, 10, 13, 101, 255, 256, 300, u32::MAX]),
+        ..Default::default()
+    };
+    assert_eq!(encode_to_vec(&top).unwrap(), Vec::<u8>::new());
+    assert_eq!(encoded_len(&top), 0);
+    let pack = VmtiLs {
+        targets: vec![VTargetPack {
+            target_id: 1,
+            imapb_specials: entries(&[0, 1, 4, 8, 9, 17, 21, 101, 107, 255, 256, u32::MAX]),
+            ..Default::default()
+        }],
+        ..Default::default()
+    };
+    assert_eq!(encode_to_vec(&pack).unwrap(), [0x65, 0x02, 0x01, 0x01]);
+    assert_eq!(encoded_len(&pack), 4);
+}
+
+#[test]
+fn a_payload_too_wide_for_the_item_is_out_of_range() {
+    // "Invalid" of a three-byte item does not fit a two-byte one: the
+    // signal 0x1_0000 needs 17 payload bits, Item 12 holds 11.
+    let mut top = full_standalone_ls();
+    top.vertical_fov = None;
+    top.imapb_specials = vec![(12, invalid(3))];
+    let encoders: [Encoder; 4] = [
+        encode_to_vec,
+        encode_to_vec_standalone,
+        encode_strict_compliance,
+        encode_standalone_strict_compliance,
+    ];
+    for encode in encoders {
+        let err = encode(&top).unwrap_err();
+        assert!(
+            matches!(err, KlvEncodeError::OutOfRange { tag: 12, .. }),
+            "{err:?}"
+        );
+    }
+    // Sized at the item's length, as one that fits.
+    let mut fits = top.clone();
+    fits.imapb_specials = vec![(12, invalid(2))];
+    assert_eq!(encoded_len(&top), encoded_len(&fits));
+    // In a pack: Item 12 (two bytes) and Item 10 (three bytes, 19 payload
+    // bits).
+    for (tag, special) in [
+        (12u32, invalid(3)),
+        (10, ImapbSpecial::UserDefined { signal: 1 << 19 }),
+    ] {
+        let ls = with_target(|t| {
+            t.centroid_pixel = Some(100);
+            t.imapb_specials = vec![(tag, special)];
+        });
+        for encode in [encode_to_vec as Encoder, encode_strict_compliance] {
+            let err = encode(&ls).unwrap_err();
+            assert!(
+                matches!(err, KlvEncodeError::OutOfRange { tag: t, .. } if t == tag),
+                "Item {tag}: {err:?}"
+            );
+        }
+    }
+}
+
+#[test]
+fn the_strict_pair_agrees_on_special_only_fovs_packs_and_standalone_offsets() {
+    // Items 11 and 12 of a standalone set sent as specials are on the wire
+    // with a value: both standalone strict sides accept them.
+    let mut ls = full_standalone_ls();
+    ls.horizontal_fov = None;
+    ls.vertical_fov = None;
+    ls.imapb_specials = vec![(11, ImapbSpecial::BelowMin), (12, invalid(2))];
+    let bytes = encode_standalone_strict_compliance(&ls).expect("a special is the item's value");
+    let mut decoded = decode_standalone_strict(&bytes).expect("strict decode accepts it");
+    decoded.checksum = None;
+    assert_eq!(decoded, ls);
+    encode_standalone_strict_compliance(&decoded).expect("and the decoded record");
+    // Without them both sides refuse the set.
+    ls.imapb_specials.clear();
+    assert!(matches!(
+        encode_standalone_strict_compliance(&ls),
+        Err(KlvEncodeError::MissingMandatoryItem { tag: 11, .. })
+    ));
+    assert!(matches!(
+        decode_standalone_strict(&encode_to_vec_standalone(&ls).unwrap()),
+        Err(KlvDecodeError::St0903MissingRequiredTag { tag: 11 })
+    ));
+
+    // A pack whose only item is a special is not empty.
+    let only = with_target(|t| t.imapb_specials = vec![(12, ImapbSpecial::AboveMax)]);
+    for encode in strict_encoders() {
+        encode(&only).unwrap_or_else(|e| panic!("{e:?}"));
+    }
+    let decoded = decode_strict(&encode_to_vec(&only).unwrap()).unwrap();
+    assert_eq!(decoded.targets, only.targets);
+    let wire = with_packs(&[&[0x01, 0x0C, 0x02, 0xE1, 0x00]]);
+    let decoded = decode_strict(&wire).unwrap();
+    encode_strict_compliance(&decoded).expect("the strict encoder writes what it read");
+    // Without it the pack is empty to both.
+    assert!(matches!(
+        encode_strict_compliance(&with_target(|_| {})),
+        Err(KlvEncodeError::VTargetPackEmpty { target_id: 1 })
+    ));
+    assert_eq!(
+        strict_pack_error(&with_packs(&[&[0x01]])),
+        VTargetPackError::Empty
+    );
+
+    // Standalone carriage omits a pack's offset items whatever they hold
+    // (ST 0903.6-116), a special too; embedded carriage keeps them.
+    for tag in [10u32, 11, 13, 14, 15, 16] {
+        let ls = with_target(|t| {
+            t.centroid_pixel = Some(100);
+            t.imapb_specials = vec![(tag, invalid(3))];
+        });
+        assert!(
+            matches!(
+                encode_standalone_strict_compliance(&ls),
+                Err(KlvEncodeError::ForbiddenStandaloneOffset { tag: t }) if t == tag
+            ),
+            "Item {tag}"
+        );
+        assert!(
+            matches!(
+                decode_standalone_strict(&encode_to_vec_standalone(&ls).unwrap()),
+                Err(KlvDecodeError::ComplianceViolation { tag: t, .. }) if t == tag
+            ),
+            "Item {tag}"
+        );
+        encode_strict_compliance(&ls).unwrap_or_else(|e| panic!("Item {tag}: {e:?}"));
+    }
+    // Item 12, the height, is absolute: kept in standalone carriage.
+    let hae = with_target(|t| {
+        t.centroid_pixel = Some(100);
+        t.imapb_specials = vec![(12, invalid(2))];
+    });
+    let bytes = encode_standalone_strict_compliance(&hae).unwrap();
+    assert_eq!(
+        decode_standalone_strict(&bytes).unwrap().targets,
+        hae.targets
+    );
+}
+
+#[derive(Clone, Copy, Debug, PartialEq)]
+enum Occurrence {
+    Value,
+    Special,
+    ZeroLength,
+}
+
+#[test]
+fn a_repeated_item_leaves_only_the_last_occurrences_state() {
+    // The lenient decoders apply every occurrence in wire order; each one
+    // first forgets what an earlier one left. Item 11 at the top level,
+    // Item 12 in a pack.
+    use Occurrence::*;
+    for in_pack in [false, true] {
+        let (tag, value, special, sent) = if in_pack {
+            (12u32, [0x10, 0x00], [0xE0, 0x00], ImapbSpecial::BelowMin)
+        } else {
+            (11, [0x2D, 0x00], [0xE1, 0x00], ImapbSpecial::AboveMax)
+        };
+        let occurrence = |o: Occurrence| match o {
+            Value => item(tag, &value),
+            Special => item(tag, &special),
+            ZeroLength => item(tag, &[]),
+        };
+        for first in [Value, Special, ZeroLength] {
+            for last in [Value, Special, ZeroLength] {
+                let what = format!("pack {in_pack}: {first:?} then {last:?}");
+                let both = decode(&body_with(in_pack, &[occurrence(first), occurrence(last)]));
+                let ls = both.unwrap();
+                assert_eq!(
+                    ls,
+                    decode(&body_with(in_pack, &[occurrence(last)])).unwrap(),
+                    "{what}"
+                );
+                assert_eq!(
+                    imapb_field(&ls, in_pack, tag).is_some(),
+                    last == Value,
+                    "{what}"
+                );
+                let specials: &[(u32, ImapbSpecial)] =
+                    if last == Special { &[(tag, sent)] } else { &[] };
+                assert_eq!(listed_specials(&ls, in_pack), specials, "{what}");
+                assert_eq!(decode(&encode_to_vec(&ls).unwrap()).unwrap(), ls, "{what}");
+            }
+        }
+    }
+}
+
+#[test]
+fn a_long_special_list_is_read_once_and_its_last_entry_decides() {
+    // The list is caller input: 2^20 entries for Item 11 write one item,
+    // the last entry's.
+    let mut list = vec![(11u32, ImapbSpecial::BelowMin); (1 << 20) - 1];
+    list.push((11, ImapbSpecial::AboveMax));
+    let ls = VmtiLs {
+        imapb_specials: list,
+        ..Default::default()
+    };
+    assert_eq!(encode_to_vec(&ls).unwrap(), [0x0B, 0x02, 0xE1, 0x00]);
+    assert_eq!(encoded_len(&ls), 4);
+    // In a pack: 2^20 entries of other tags, then one for each IMAPB item.
+    let mut list: Vec<(u32, ImapbSpecial)> = (0..(1u32 << 20) - 7)
+        .map(|i| (17 + i % 300, ImapbSpecial::BelowMin))
+        .collect();
+    list.extend((10..=16).map(|t| (t, ImapbSpecial::AboveMax)));
+    let ls = VmtiLs {
+        targets: vec![VTargetPack {
+            target_id: 1,
+            imapb_specials: list,
+            ..Default::default()
+        }],
+        ..Default::default()
+    };
+    let decoded = decode(&encode_to_vec(&ls).unwrap()).unwrap();
+    assert_eq!(
+        decoded.targets[0].imapb_specials,
+        (10..=16)
+            .map(|t| (t, ImapbSpecial::AboveMax))
+            .collect::<Vec<_>>()
+    );
 }

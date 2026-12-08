@@ -2,13 +2,21 @@
 
 use super::model::VTargetPack;
 use crate::error::KlvEncodeError;
+use crate::klv::st0903::emit::UnsetItems;
 use alloc::vec::Vec;
+
+/// What `pack`'s `imapb_specials` makes the encoders write for Items 10 to
+/// 16 when their field is unset.
+pub(crate) fn unset_items(pack: &VTargetPack) -> UnsetItems<7> {
+    UnsetItems::new(10, &pack.imapb_specials)
+}
 
 /// Encode a single VTargetPack into `out`. Returns bytes written.
 ///
 /// Fields are emitted in ascending tag order (1, 2, 3, ..., 23, 101,
 /// 104, 105, 106, 107), then any preserved `unknown` tags last per
-/// ST 0107.5 §6.
+/// ST 0107.5 §6. An unset Item 10 to 16 with an entry in `imapb_specials`
+/// is written at its place as the last entry's special.
 pub(crate) fn write_pack(pack: &VTargetPack, out: &mut Vec<u8>) -> Result<usize, KlvEncodeError> {
     use crate::klv::length::write_ber_oid_u64;
     use crate::klv::pack::{emit_one_byte_tlv, is_typed_tag};
@@ -25,6 +33,7 @@ pub(crate) fn write_pack(pack: &VTargetPack, out: &mut Vec<u8>) -> Result<usize,
     const V6_MAX: u64 = (1u64 << 48) - 1; // 281_474_976_710_655
 
     let start = out.len();
+    let unset = unset_items(pack);
 
     // 1. BER-OID Target ID. Table 10 makes it V9: 63 bits, so an id of
     //    2^63 or more has no wire form (and no JVM `long` carries it).
@@ -111,24 +120,38 @@ pub(crate) fn write_pack(pack: &VTargetPack, out: &mut Vec<u8>) -> Result<usize,
     // uses 2-byte IMAPB per §10.2.2.13 over [-900 m, 19000 m].
     if let Some(v) = pack.centroid_lat_offset {
         emit_imapb_n(out, 10, v, -19.2, 19.2, 3)?;
+    } else {
+        unset.emit_imapb(out, 10, 3)?;
     }
     if let Some(v) = pack.centroid_lon_offset {
         emit_imapb_n(out, 11, v, -19.2, 19.2, 3)?;
+    } else {
+        unset.emit_imapb(out, 11, 3)?;
     }
     if let Some(v) = pack.centroid_hae {
         emit_imapb_n(out, 12, v, -900.0, 19000.0, 2)?;
+    } else {
+        unset.emit_imapb(out, 12, 2)?;
     }
     if let Some(v) = pack.bbox_top_left_lat_offset {
         emit_imapb_n(out, 13, v, -19.2, 19.2, 3)?;
+    } else {
+        unset.emit_imapb(out, 13, 3)?;
     }
     if let Some(v) = pack.bbox_top_left_lon_offset {
         emit_imapb_n(out, 14, v, -19.2, 19.2, 3)?;
+    } else {
+        unset.emit_imapb(out, 14, 3)?;
     }
     if let Some(v) = pack.bbox_bottom_right_lat_offset {
         emit_imapb_n(out, 15, v, -19.2, 19.2, 3)?;
+    } else {
+        unset.emit_imapb(out, 15, 3)?;
     }
     if let Some(v) = pack.bbox_bottom_right_lon_offset {
         emit_imapb_n(out, 16, v, -19.2, 19.2, 3)?;
+    } else {
+        unset.emit_imapb(out, 16, 3)?;
     }
 
     if let Some(ref bytes) = pack.target_location {
@@ -219,6 +242,7 @@ pub(crate) fn encoded_len(pack: &VTargetPack) -> usize {
         1 /* tag */ + ber_len(value_len) + value_len
     }
 
+    let unset = unset_items(pack);
     let mut total = ber_oid_len_u64(pack.target_id);
     if let Some(v) = pack.centroid_pixel {
         total += tlv_len(var_uint_min_len(v));
@@ -249,24 +273,38 @@ pub(crate) fn encoded_len(pack: &VTargetPack) -> usize {
     }
     if pack.centroid_lat_offset.is_some() {
         total += tlv_len(3);
+    } else {
+        total += unset.imapb_len(10, 3);
     }
     if pack.centroid_lon_offset.is_some() {
         total += tlv_len(3);
+    } else {
+        total += unset.imapb_len(11, 3);
     }
     if pack.centroid_hae.is_some() {
         total += tlv_len(2);
+    } else {
+        total += unset.imapb_len(12, 2);
     }
     if pack.bbox_top_left_lat_offset.is_some() {
         total += tlv_len(3);
+    } else {
+        total += unset.imapb_len(13, 3);
     }
     if pack.bbox_top_left_lon_offset.is_some() {
         total += tlv_len(3);
+    } else {
+        total += unset.imapb_len(14, 3);
     }
     if pack.bbox_bottom_right_lat_offset.is_some() {
         total += tlv_len(3);
+    } else {
+        total += unset.imapb_len(15, 3);
     }
     if pack.bbox_bottom_right_lon_offset.is_some() {
         total += tlv_len(3);
+    } else {
+        total += unset.imapb_len(16, 3);
     }
     if let Some(ref b) = pack.target_location {
         total += tlv_len(b.len());

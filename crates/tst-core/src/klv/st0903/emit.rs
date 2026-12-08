@@ -7,9 +7,101 @@
 //! same helpers when they land.
 
 use crate::error::KlvEncodeError;
-use crate::klv::imapb::{ImapbParams, encode_imapb};
+use crate::klv::imapb::{ImapbParams, ImapbSpecial, encode_imapb, encode_imapb_special};
 use crate::klv::length::{write_ber, write_var_uint_min_into};
 use alloc::vec::Vec;
+
+/// What a record's `imapb_specials` makes an encoder write for an IMAPB item
+/// whose field is unset, read once per record: the list is caller input, so
+/// no item scans it. Holds the last special for each of the `N` IMAPB items
+/// `first..first + N`; an entry for any other tag writes nothing.
+pub(crate) struct UnsetItems<const N: usize> {
+    first: u32,
+    specials: [Option<ImapbSpecial>; N],
+}
+
+impl<const N: usize> UnsetItems<N> {
+    /// One pass over `specials` from its end: the last entry for a tag
+    /// decides.
+    pub(super) fn new(first: u32, specials: &[(u32, ImapbSpecial)]) -> Self {
+        let mut unset = Self {
+            first,
+            specials: [None; N],
+        };
+        let mut open = N;
+        for &(tag, special) in specials.iter().rev() {
+            if open == 0 {
+                break;
+            }
+            if let Some(slot) = tag
+                .checked_sub(first)
+                .and_then(|i| unset.specials.get_mut(i as usize))
+                && slot.is_none()
+            {
+                *slot = Some(special);
+                open -= 1;
+            }
+        }
+        unset
+    }
+
+    /// The special written for the IMAPB item `tag` when its field is unset.
+    pub(super) fn special(&self, tag: u32) -> Option<ImapbSpecial> {
+        let i = tag.checked_sub(self.first)?;
+        self.specials.get(i as usize).copied().flatten()
+    }
+
+    /// Whether a special is written for any of the IMAPB items whose field is
+    /// unset (a set field is written either way).
+    pub(super) fn any_special(&self) -> bool {
+        self.specials.iter().any(Option::is_some)
+    }
+
+    /// Write the IMAPB item `tag`, whose field is unset, at its `length`.
+    pub(super) fn emit_imapb(
+        &self,
+        out: &mut Vec<u8>,
+        tag: u8,
+        length: usize,
+    ) -> Result<(), KlvEncodeError> {
+        let Some(special) = self.special(u32::from(tag)) else {
+            return Ok(());
+        };
+        let mut buf = [0u8; 8];
+        encode_imapb_special(special, length, &mut buf).map_err(|e| name_item(e, tag))?;
+        emit_tlv(out, tag, &buf[..length])
+    }
+
+    /// The bytes [`Self::emit_imapb`] writes; a special the length does not
+    /// hold is sized at the length, and fails when written.
+    pub(super) fn imapb_len(&self, tag: u8, length: usize) -> usize {
+        if self.special(u32::from(tag)).is_some() {
+            2 + length
+        } else {
+            0
+        }
+    }
+}
+
+/// `e` from the shared IMAPB encoder, which knows no tag, naming the item.
+fn name_item(e: KlvEncodeError, tag: u8) -> KlvEncodeError {
+    match e {
+        KlvEncodeError::OutOfRange {
+            value,
+            min,
+            max,
+            hint,
+            ..
+        } => KlvEncodeError::OutOfRange {
+            tag: u32::from(tag),
+            value,
+            min,
+            max,
+            hint,
+        },
+        e => e,
+    }
+}
 
 /// Emit a `[tag][BER length][value]` TLV to `out`.
 pub(super) fn emit_tlv(out: &mut Vec<u8>, tag: u8, value: &[u8]) -> Result<(), KlvEncodeError> {
@@ -48,21 +140,7 @@ pub(super) fn emit_imapb_n(
 ) -> Result<(), KlvEncodeError> {
     let mut buf = vec![0u8; length];
     // `encode_imapb` knows no tag: a value out of range names this item.
-    encode_imapb(&ImapbParams { min, max, length }, value, &mut buf).map_err(|e| match e {
-        KlvEncodeError::OutOfRange {
-            value,
-            min,
-            max,
-            hint,
-            ..
-        } => KlvEncodeError::OutOfRange {
-            tag: u32::from(tag),
-            value,
-            min,
-            max,
-            hint,
-        },
-        e => e,
-    })?;
+    encode_imapb(&ImapbParams { min, max, length }, value, &mut buf)
+        .map_err(|e| name_item(e, tag))?;
     emit_tlv(out, tag, &buf)
 }

@@ -54,9 +54,8 @@ import java.util.List;
  *     19.2°, 3 bytes).
  *
  *     An item sent as an ST 1201 special (ST 0903.6 §9.1.1: "below minimum", "above maximum",
- *     "Invalid") is legal and leaves this field unset. The lenient decode lists it in {@code
- *     fieldErrors}; the encoders write only a set field, so they do not write the special back (the
- *     ST 0601 record keeps a list for that; this one has none). The same holds for Tags 11 to 16.
+ *     "Invalid") is legal and leaves this field unset; the special is kept in {@code imapbSpecials}
+ *     and written back. The same holds for Tags 11 to 16.
  * @param centroidLonOffset Tag 11 {@code targetLocationOffsetLon} per §10.2.2.12 — IMAPB(-19.2°,
  *     19.2°, 3). Unset for a special, see {@code centroidLatOffset}.
  * @param centroidHae Tag 12 {@code targetHae} per §10.2.2.13 — IMAPB(-900 m, 19000 m, 2). Unset for
@@ -99,10 +98,23 @@ import java.util.List;
  * @param unknown Tags not in the pack tag table (deprecated 21/102/103, future additions).
  *     Preserved per ST 0107.5 §6 future-proof skip rule.
  * @param fieldErrors What the lenient decode met in this pack's items and no encoder writes back:
- *     an item that does not decode (a wrong length, a reserved IMAPB pattern), and an item sent as
- *     an ST 1201 special, a legal value listed as an out-of-range entry with its tag. The field of
- *     each is unset. The strict decoders leave the list empty; the encoders do not read it.
- * @param imapbSpecials Items sent as an ST 1201 special value, as (tag, special) entries.
+ *     an item that does not decode (a wrong length, a reserved IMAPB pattern); its field is unset.
+ *     An item sent as an ST 1201 special is a legal value, kept in {@code imapbSpecials}, not
+ *     listed here. The strict decoders leave the list empty; the encoders do not read it.
+ * @param imapbSpecials Items that were sent as an ST 1201 special value (below the minimum, above
+ *     the maximum, an infinity, a NaN, a user-defined value such as the VMTI "Invalid" signal), as
+ *     (tag, special) entries. A decode lists the special and leaves the item's field unset; the
+ *     encoder writes it back at the item's fixed length. A populated field wins over an entry. The
+ *     last entry for a tag decides. An entry for a tag that is not one of the set's IMAPB items
+ *     writes nothing.
+ *
+ *     The IMAPB items of a pack are Items 10 to 16: Item 12 two bytes, the others three. ST
+ *     0903.6's "Invalid" signal is the user-defined special with the signal 0x100 on a two-byte
+ *     item (Items 11 and 12 of the VMTI set, Item 12 of a VTarget pack) and with the signal
+ *     0x1_0000 on a three-byte item (Items 10, 11 and 13 to 16 of a VTarget pack); an entry is
+ *     written at the item's length, so the value for the other width is a different signal or is
+ *     refused. The strict encoder of a standalone set refuses an entry for Items 10, 11 and 13 to
+ *     16, as it refuses their values.
  * @param zeroLengthTags Tags of the items sent with a zero length ("unknown").
  */
 public record VTargetPack(

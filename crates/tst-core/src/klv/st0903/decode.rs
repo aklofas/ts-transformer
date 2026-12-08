@@ -21,7 +21,8 @@ use core::ops::Range;
 /// is left unset, with no field error, at the top level and inside a
 /// VTarget pack; one NUL is the empty string (ST 0107.5 §6.3.3.2). Of a
 /// repeated tag the last occurrence decides: when that one is zero-length
-/// or does not decode, the field is unset (an earlier value does not stay).
+/// or does not decode, the field is unset, and neither an earlier value nor
+/// an earlier special stays.
 ///
 /// Tags are walked as BER-OID per ST 0107.5 §6.3.1 — defined tags 1..=103
 /// fit in one byte (`write_ber_oid(N) == [N]` for `N ≤ 127`), but a future
@@ -38,20 +39,18 @@ use core::ops::Range;
 /// Use [`decode_strict`] for spec-validation use cases that
 /// reject any of the above.
 ///
+/// An item sent as an ST 1201 special (ST 0903.6 §9.1.1: a signal such as
+/// "above maximum" or "Invalid" in place of the measurement; Items 11 and
+/// 12, and Items 10 to 16 of a VTarget pack) is a legal value: its field is
+/// left unset and the special is kept in [`VmtiLs::imapb_specials`] (a
+/// pack's in that pack's list), which the encoders write back. It is not a
+/// field error.
+///
 /// # What a decoded set no longer carries
 ///
-/// The encoders write the fields that are set and the `unknown` items. A
-/// relay that decodes a set and encodes the record therefore does not
-/// forward:
-/// - An item sent as an ST 1201 special (ST 0903.6 §9.1.1: a signal such as
-///   "above maximum" or "Invalid" in place of the measurement; Items 11 and
-///   12, and Items 10 to 16 of a VTarget pack). It is a legal value: its
-///   field is left unset, and the item is listed in `field_errors` as
-///   [`KlvFieldError::OutOfRange`] with its tag and range, the value being
-///   negative infinity for "below minimum" and −∞, positive infinity for
-///   "above maximum" and +∞, and NaN for every other special. The ST 0601
-///   record keeps its specials in a list and writes them back; the VMTI
-///   records have no such list.
+/// The encoders write the fields that are set, the kept specials and the
+/// `unknown` items. A relay that decodes a set and encodes the record
+/// therefore does not forward:
 /// - An item that does not decode (a wrong length, text that is not UTF-8,
 ///   a reserved IMAPB pattern): its field is unset beside its entry in
 ///   `field_errors`. A name over its character cap is listed too, but kept.
@@ -117,6 +116,12 @@ pub fn decode(bytes: &[u8]) -> Result<VmtiLs, KlvDecodeError> {
             });
             continue;
         };
+
+        // The last occurrence of a tag decides: an entry an earlier one
+        // left goes before this one is applied.
+        if !ls.imapb_specials.is_empty() {
+            forget(&mut ls, tag);
+        }
 
         // ST 0107.4-17: a zero-length item means "value unknown". It is
         // an occurrence of its tag like any other, so as the last one it
@@ -269,14 +274,13 @@ pub fn decode(bytes: &[u8]) -> Result<VmtiLs, KlvDecodeError> {
                 };
                 // ST 0903.6 §9.1.1: an ST 1201 special (an out-of-range
                 // signal, "Invalid") is sent in place of the measurement:
-                // a legal value that leaves the field unset. No encoder
-                // writes it back, so it is listed. A reserved pattern or an
-                // out-of-range result is a field error.
+                // a legal value that leaves the field unset and is kept in
+                // `imapb_specials`. A reserved pattern or an out-of-range
+                // result is a field error.
                 let v = match decode_imapb(&params, value) {
                     Ok(DecodedImapb::Value(v)) => Some(v),
                     Ok(DecodedImapb::Special(special)) => {
-                        ls.field_errors
-                            .push(special_field_error(tag as u32, special, min, max));
+                        ls.imapb_specials.push((tag as u32, special));
                         None
                     }
                     _ => {
@@ -323,31 +327,6 @@ fn string_item(s: &str) -> String {
     }
 }
 
-/// What a lenient decode lists for the item `tag` sent as an ST 1201 special
-/// (ST 0903.6 §9.1.1): no value in the item's range `min` to `max`. The
-/// `value` tells which side the special signals: negative infinity for
-/// "below minimum" and −∞, positive infinity for "above maximum" and +∞,
-/// NaN for every other special ("Invalid" among them).
-pub(super) fn special_field_error(
-    tag: u32,
-    special: crate::klv::imapb::ImapbSpecial,
-    min: f64,
-    max: f64,
-) -> KlvFieldError {
-    use crate::klv::imapb::ImapbSpecial;
-    let value = match special {
-        ImapbSpecial::BelowMin | ImapbSpecial::NegativeInfinity => f64::NEG_INFINITY,
-        ImapbSpecial::AboveMax | ImapbSpecial::PositiveInfinity => f64::INFINITY,
-        _ => f64::NAN,
-    };
-    KlvFieldError::OutOfRange {
-        tag,
-        value,
-        min,
-        max,
-    }
-}
-
 /// A lenient decode's answer to an occurrence of the typed top-level item
 /// `tag` that does not decode: the field error, and the field unset. The
 /// last occurrence of a tag decides, so a value an earlier one gave does not
@@ -356,6 +335,15 @@ pub(super) fn special_field_error(
 fn reject(ls: &mut VmtiLs, tag: u8, e: KlvFieldError) {
     clear_item(ls, tag);
     ls.field_errors.push(e);
+}
+
+/// Drop the entries of the typed top-level item `tag`: an earlier
+/// occurrence left them, and the one being read decides. Out of line: the
+/// item loop pays only for the emptiness test.
+#[cold]
+#[inline(never)]
+fn forget(ls: &mut VmtiLs, tag: u8) {
+    ls.imapb_specials.retain(|e| e.0 != u32::from(tag));
 }
 
 /// Unset the field of the typed top-level item `tag`.
@@ -452,13 +440,13 @@ fn decode_vtarget_series(
 /// offset. The strict encoders refuse the same records, but for a record
 /// with several defects the two may name different ones.
 ///
-/// An IMAP special and a zero-length item decode to an unset field, so the
-/// strict encoders can refuse a record this function accepted, when a
-/// special was the only value of a mandatory item, or such items were all
-/// a pack held (`MissingMandatoryItem`, `VTargetPackEmpty`): a relay
-/// forwards the original bytes. A special is a legal value (ST 0903.6
-/// §9.1.1), so it is accepted, and this function fills no `field_errors`:
-/// only [`decode`] lists the items sent so, which no encoder writes back.
+/// A special is a legal value (ST 0903.6 §9.1.1): it is accepted, its field
+/// is unset, and it is kept in [`VmtiLs::imapb_specials`] (a pack's in that
+/// pack's list), as [`decode`] keeps it; the strict encoders write it back
+/// and count it as the item's value. A zero-length item decodes to an unset
+/// field, so the strict encoders can refuse a record this function
+/// accepted when such items were all a pack held (`VTargetPackEmpty`): a
+/// relay forwards the original bytes.
 ///
 /// Unknown tags are still preserved in [`VmtiLs::unknown`] per
 /// ST 0107.5 §6 future-proof skip rule (strict mode is about
@@ -682,12 +670,16 @@ fn decode_strict_at(bytes: &[u8], base: usize) -> Result<StrictBody, KlvDecodeEr
                     length: expected_len,
                 };
                 // ST 0903.6 §9.1.1: an ST 1201 special is a legal value
-                // that leaves the field unset. A reserved pattern or an
-                // out-of-range result is refused as `InvalidLength` (the
-                // nearest existing error).
+                // that leaves the field unset and is kept in
+                // `imapb_specials`. A reserved pattern or an out-of-range
+                // result is refused as `InvalidLength` (the nearest existing
+                // error).
                 let v = match decode_imapb(&params, value).map_err(KlvDecodeError::FieldError)? {
                     DecodedImapb::Value(v) => Some(v),
-                    DecodedImapb::Special(_) => None,
+                    DecodedImapb::Special(special) => {
+                        ls.imapb_specials.push((tag as u32, special));
+                        None
+                    }
                     _ => {
                         return Err(KlvDecodeError::FieldError(KlvFieldError::InvalidLength {
                             tag: tag as u32,

@@ -4,6 +4,7 @@
 
 use crate::error::KlvEncodeError;
 use crate::klv::pack::{emit_ber_oid_tlv, is_typed_tag};
+use crate::klv::st0903::emit::UnsetItems;
 use crate::klv::st0903::model::VmtiLs;
 use crate::klv::st0903::{VMTI_LS_UL, rules, vtarget_pack};
 use alloc::vec::Vec;
@@ -26,19 +27,25 @@ use alloc::vec::Vec;
 ///
 /// Fields are emitted in ascending tag order (2, 3, 4, 5, 6, 8, 9, 10,
 /// 11, 12, 13, 101, 102, 103); Tag 7 (`motionImageryFrameNumber`) is
-/// deprecated in v6 and never emitted. Preserved `unknown` tags are
-/// appended last, each with its BER-OID tag (ST 0107.5 §6; ST 0903.6 §9.2).
+/// deprecated in v6 and never emitted. An unset IMAPB item (Item 11 or 12,
+/// Items 10 to 16 of a pack) with an entry in `imapb_specials` is written at
+/// its place as the last entry's special, at the item's length; a set field
+/// wins, and an entry for another tag writes nothing. Preserved `unknown`
+/// tags are appended last, each with its BER-OID tag (ST 0107.5 §6;
+/// ST 0903.6 §9.2).
 ///
 /// Round-trip property: `decode(encode_to_vec(&ls)?)?` reproduces all
-/// typed fields and preserved unknowns of `ls` (modulo IMAPB
-/// quantization on `horizontal_fov` / `vertical_fov` and the dropped
-/// `checksum` field). `field_errors` is a decode-time diagnostic and
-/// is not emitted on encode.
+/// typed fields, the specials of the unset IMAPB items and the preserved
+/// unknowns of `ls` (modulo IMAPB quantization on `horizontal_fov` /
+/// `vertical_fov`, the dropped `checksum` field, and one entry per tag in
+/// tag order). `field_errors` is a decode-time diagnostic and is not
+/// emitted on encode.
 ///
 /// # Errors
 /// - [`KlvEncodeError::OutOfRange`] if `horizontal_fov` /
 ///   `vertical_fov` (or any per-target IMAPB float field) falls
-///   outside its declared range (with that item's tag), or if Item 5, 6,
+///   outside its declared range, or a special written for one carries a
+///   payload its length does not hold (with that item's tag), or if Item 5, 6,
 ///   8 or 9 is above 16 777 215 (V3: three bytes), and with tag 0 for a
 ///   `target_id` of 2^63 or more (ST 0903.6 Table 10: V9).
 /// - [`KlvEncodeError::RecordTooLarge`] if a TLV's declared length
@@ -47,6 +54,7 @@ pub fn encode(ls: &VmtiLs, out: &mut Vec<u8>) -> Result<(), KlvEncodeError> {
     use crate::klv::length::write_ber;
     use crate::klv::st0903::emit::{emit_imapb_n, emit_tlv, emit_var};
 
+    let unset = unset_items(ls);
     // Embedded-VMTI body: Tag 1 (checkSum) is omitted per ST 0903.6-120.
     // Tag 2 (precisionTimeStamp) first per ST 0903.4-14 — since Tag 1
     // is now absent, ascending-tag-order naturally places Tag 2 first.
@@ -78,9 +86,13 @@ pub fn encode(ls: &VmtiLs, out: &mut Vec<u8>) -> Result<(), KlvEncodeError> {
     // Top-level FOV tags use IMAPB(0, 180, 2) per §10.1.11 + §10.1.12.
     if let Some(v) = ls.horizontal_fov {
         emit_imapb_n(out, 11, v, 0.0, 180.0, 2)?;
+    } else {
+        unset.emit_imapb(out, 11, 2)?;
     }
     if let Some(v) = ls.vertical_fov {
         emit_imapb_n(out, 12, v, 0.0, 180.0, 2)?;
+    } else {
+        unset.emit_imapb(out, 12, 2)?;
     }
     if let Some(ref bytes) = ls.miis_id {
         emit_tlv(out, 13, bytes)?;
@@ -127,6 +139,12 @@ pub fn encode(ls: &VmtiLs, out: &mut Vec<u8>) -> Result<(), KlvEncodeError> {
     }
 
     Ok(())
+}
+
+/// What `ls`'s `imapb_specials` makes the encoders write for Items 11 and
+/// 12 when their field is unset.
+fn unset_items(ls: &VmtiLs) -> UnsetItems<2> {
+    UnsetItems::new(11, &ls.imapb_specials)
 }
 
 /// The value bytes of a string item. The empty string is one NUL (ST
@@ -259,6 +277,7 @@ pub fn encoded_len(ls: &VmtiLs) -> usize {
         1 /* tag */ + ber_len(value_len) + value_len
     }
 
+    let unset = unset_items(ls);
     let mut total = 0usize;
     // Tag 1 (checkSum) is omitted by `encode` per ST 0903.6-120; no
     // size contribution.
@@ -288,9 +307,13 @@ pub fn encoded_len(ls: &VmtiLs) -> usize {
     }
     if ls.horizontal_fov.is_some() {
         total += tlv_len(2);
+    } else {
+        total += unset.imapb_len(11, 2);
     }
     if ls.vertical_fov.is_some() {
         total += tlv_len(2);
+    } else {
+        total += unset.imapb_len(12, 2);
     }
     if let Some(ref bytes) = ls.miis_id {
         total += tlv_len(bytes.len());
@@ -336,8 +359,9 @@ pub fn encoded_len(ls: &VmtiLs) -> usize {
 /// - Tag 6 `num_targets_reported` — "Number of Targets Reported" (ST 0903.4-19).
 ///
 /// **Per VTargetPack:**
-/// - Each pack must have ≥1 populated TLV field beyond `target_id`
-///   (ST 0903.4-10); empty packs → [`KlvEncodeError::VTargetPackEmpty`].
+/// - Each pack must have ≥1 TLV item the encoder writes beyond `target_id`
+///   (ST 0903.4-10): a field, an `unknown` entry or a special; empty packs
+///   → [`KlvEncodeError::VTargetPackEmpty`].
 /// - `target_id` values must be unique across `ls.targets`
 ///   (ST 0903.6-126); duplicates → [`KlvEncodeError::DuplicateTargetId`].
 /// - `priority`, `confidence_level`, `percentage_of_target_pixels` and
@@ -402,10 +426,14 @@ pub fn encode_strict_compliance(ls: &VmtiLs) -> Result<Vec<u8>, KlvEncodeError> 
 /// - Tag 12 `vertical_fov` — "VMTI Vertical FOV" (ST 0903.6-123).
 /// - Tag 13 `miis_id` — "MIIS Core Identifier" (ST 0903.6-125).
 ///
+/// A special in `imapb_specials` is the value of Item 11 or 12, as
+/// [`super::decode_standalone_strict`] reads it.
+///
 /// **Forbidden per-pack offset tags** (ST 0903.6-116): offset tags
 /// 10/11/13/14/15/16 (parent-relative; meaningless without an ST 0601
-/// parent) must be absent from every [`VTargetPack`](vtarget_pack::VTargetPack) in `ls.targets`.
-/// Tag 12 (`centroid_hae`) is absolute height — not forbidden.
+/// parent) must be absent from every [`VTargetPack`](vtarget_pack::VTargetPack) in `ls.targets`:
+/// neither set nor written as a special. Tag 12 (`centroid_hae`) is
+/// absolute height — not forbidden.
 ///
 /// **Then:** an Active-Moving, Active-Stopped or Active-Coasting target
 /// needs a `target_location` (ST 0903.6-130), and `miis_id` must be an
@@ -498,7 +526,7 @@ fn validate_vtargets(ls: &VmtiLs) -> Result<(), KlvEncodeError> {
     // Per-pack checks: ≥1 TLV + unique target_id.
     let mut seen_ids = alloc::collections::BTreeSet::new();
     for pack in &ls.targets {
-        if !has_any_tlv(pack) {
+        if !has_any_tlv(pack, &vtarget_pack::unset_items(pack)) {
             return Err(KlvEncodeError::VTargetPackEmpty {
                 target_id: pack.target_id,
             });
@@ -553,20 +581,22 @@ fn repeated(tag: u32) -> KlvEncodeError {
 /// Validate constraints that apply only to STANDALONE VMTI carriage.
 /// Called after [`validate_vtargets`] by [`encode_standalone_strict_compliance`].
 fn validate_standalone(ls: &VmtiLs) -> Result<(), KlvEncodeError> {
-    // Standalone-required top-level items: {2, 11, 12, 13}.
+    // Standalone-required top-level items: {2, 11, 12, 13}. A special is
+    // the value of Item 11 or 12, as `decode_standalone_strict` reads it.
+    let unset = unset_items(ls);
     if ls.precision_time_stamp.is_none() {
         return Err(KlvEncodeError::MissingMandatoryItem {
             tag: 2,
             name: "Precision Time Stamp",
         });
     }
-    if ls.horizontal_fov.is_none() {
+    if ls.horizontal_fov.is_none() && unset.special(11).is_none() {
         return Err(KlvEncodeError::MissingMandatoryItem {
             tag: 11,
             name: "VMTI Horizontal FOV",
         });
     }
-    if ls.vertical_fov.is_none() {
+    if ls.vertical_fov.is_none() && unset.special(12).is_none() {
         return Err(KlvEncodeError::MissingMandatoryItem {
             tag: 12,
             name: "VMTI Vertical FOV",
@@ -583,22 +613,25 @@ fn validate_standalone(ls: &VmtiLs) -> Result<(), KlvEncodeError> {
     // offsets require a parent ST 0601 telemetry frame, which standalone
     // VMTI lacks. Tag 12 (centroid_hae) is ABSOLUTE height — not forbidden.
     for pack in &ls.targets {
-        if let Some(tag) = first_forbidden_offset(pack) {
+        if let Some(tag) = first_forbidden_offset(pack, &vtarget_pack::unset_items(pack)) {
             return Err(KlvEncodeError::ForbiddenStandaloneOffset { tag });
         }
     }
     Ok(())
 }
 
-/// Returns `true` if the pack has at least one TLV item beyond the
-/// leading `target_id` BER-OID. A pack is empty iff ALL typed Option
-/// fields are `None` AND `unknown` is empty.
+/// Returns `true` if the encoder writes at least one TLV item beyond the
+/// leading `target_id` BER-OID: a typed field, an `unknown` entry, or a
+/// special `unset` holds for an unset IMAPB item.
 ///
 /// # keep in sync with VTargetPack fields
 /// Every Option field in VTargetPack (excluding `target_id` and
 /// `field_errors`) must appear in this OR-chain. When a new typed field
 /// is added to VTargetPack, add it here.
-fn has_any_tlv(pack: &crate::klv::st0903::vtarget_pack::VTargetPack) -> bool {
+fn has_any_tlv(
+    pack: &crate::klv::st0903::vtarget_pack::VTargetPack,
+    unset: &UnsetItems<7>,
+) -> bool {
     pack.centroid_pixel.is_some()
         || pack.bbox_top_left_pixel.is_some()
         || pack.bbox_bottom_right_pixel.is_some()
@@ -627,32 +660,30 @@ fn has_any_tlv(pack: &crate::klv::st0903::vtarget_pack::VTargetPack) -> bool {
         || pack.vchip_series.is_some()
         || pack.vobject_series.is_some()
         || !pack.unknown.is_empty()
+        || unset.any_special()
 }
 
 /// Returns the tag number of the first forbidden standalone offset tag
-/// found in the pack, or `None` if the pack is clean.
+/// the encoder writes for the pack (its field, or the special `unset`
+/// holds for it), or `None` if the pack is clean.
 ///
 /// Forbidden tags per ST 0903.6-116: 10/11/13/14/15/16
-/// (parent-relative lat/lon offsets). Tag 12 (centroid_hae) is absolute
-/// height — NOT forbidden.
-fn first_forbidden_offset(pack: &crate::klv::st0903::vtarget_pack::VTargetPack) -> Option<u32> {
-    if pack.centroid_lat_offset.is_some() {
-        return Some(10);
-    }
-    if pack.centroid_lon_offset.is_some() {
-        return Some(11);
-    }
-    if pack.bbox_top_left_lat_offset.is_some() {
-        return Some(13);
-    }
-    if pack.bbox_top_left_lon_offset.is_some() {
-        return Some(14);
-    }
-    if pack.bbox_bottom_right_lat_offset.is_some() {
-        return Some(15);
-    }
-    if pack.bbox_bottom_right_lon_offset.is_some() {
-        return Some(16);
-    }
-    None
+/// (parent-relative lat/lon offsets), whatever they hold, as
+/// `decode_standalone_strict` reads them. Tag 12 (centroid_hae) is
+/// absolute height — NOT forbidden.
+fn first_forbidden_offset(
+    pack: &crate::klv::st0903::vtarget_pack::VTargetPack,
+    unset: &UnsetItems<7>,
+) -> Option<u32> {
+    [
+        (10, pack.centroid_lat_offset),
+        (11, pack.centroid_lon_offset),
+        (13, pack.bbox_top_left_lat_offset),
+        (14, pack.bbox_top_left_lon_offset),
+        (15, pack.bbox_bottom_right_lat_offset),
+        (16, pack.bbox_bottom_right_lon_offset),
+    ]
+    .into_iter()
+    .find(|&(tag, field)| field.is_some() || unset.special(tag).is_some())
+    .map(|(tag, _)| tag)
 }

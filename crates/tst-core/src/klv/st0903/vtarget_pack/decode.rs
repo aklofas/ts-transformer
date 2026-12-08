@@ -2,7 +2,6 @@
 
 use super::model::{PackEncoding, VTargetPack, VTargetPackError, pack_lookup};
 use crate::error::KlvFieldError;
-use crate::klv::st0903::decode::special_field_error;
 
 /// Decode a single VTargetPack from `bytes`. Returns the decoded pack
 /// and the number of bytes consumed.
@@ -24,10 +23,9 @@ use crate::klv::st0903::decode::special_field_error;
 /// (ST 0903.6 §10.2), so the strict reader accepts it too.
 ///
 /// An IMAPB item (10 to 16) sent as an ST 1201 special (ST 0903.6 §9.1.1)
-/// is legal: its field is unset, and this reader lists the item in
-/// `pack.field_errors` (`OutOfRange` with its tag and range), because
-/// [`super::write_pack`] writes only set fields and so does not write it
-/// back.
+/// is legal: its field is unset and the special is kept in
+/// `pack.imapb_specials`, which [`super::write_pack`] writes back. The strict
+/// reader keeps it too.
 pub(crate) fn read_pack(bytes: &[u8]) -> Result<(VTargetPack, usize), VTargetPackError> {
     read_pack_inner(bytes, /* strict = */ false)
 }
@@ -108,6 +106,12 @@ fn read_pack_inner(bytes: &[u8], strict: bool) -> Result<(VTargetPack, usize), V
         let value = &cursor[..declared_len];
         cursor = &cursor[declared_len..];
         consumed += declared_len;
+
+        // The last occurrence of a tag decides: an entry an earlier one
+        // left goes before this one is applied.
+        if !pack.imapb_specials.is_empty() {
+            forget(&mut pack, tag);
+        }
 
         // ST 0107.4-17: a zero-length item means "value unknown". It is an
         // occurrence of its tag like any other, so as the last one it leaves
@@ -285,13 +289,7 @@ fn decode_field(
             {
                 DecodedImapb::Value(v) => Some(v),
                 DecodedImapb::Special(special) => {
-                    // No encoder writes the special back, so the lenient
-                    // reader lists the item; the strict one has nothing to
-                    // refuse and fills no `field_errors`.
-                    if !strict {
-                        pack.field_errors
-                            .push(special_field_error(tag, special, min, max));
-                    }
+                    pack.imapb_specials.push((tag, special));
                     None
                 }
                 _ => return Err(VTargetPackError::MalformedImapb { tag }),
@@ -322,6 +320,15 @@ fn decode_field(
         }
     }
     Ok(())
+}
+
+/// Drop the entries of the pack item `tag`: an earlier occurrence left
+/// them, and the one being read decides. Out of line: the item loop pays
+/// only for the emptiness test.
+#[cold]
+#[inline(never)]
+fn forget(pack: &mut VTargetPack, tag: u32) {
+    pack.imapb_specials.retain(|e| e.0 != tag);
 }
 
 /// Unset the field of the defined pack item `tag`.

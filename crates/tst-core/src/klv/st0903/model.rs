@@ -55,10 +55,8 @@ crate::binding_record! {
         ///
         /// An item sent as an ST 1201 special (ST 0903.6 §9.1.1: "below
         /// minimum", "above maximum", "Invalid") is legal and leaves this
-        /// field unset. The lenient decode lists it in `field_errors`; the
-        /// encoders write only a set field, so they do not write the special
-        /// back (the ST 0601 record keeps a list for that; this one has
-        /// none).
+        /// field unset; the special is kept in `imapb_specials` and written
+        /// back.
         pub horizontal_fov: Option<f64>,
         /// Tag 12 `vmtiVerticalFov` per ST 0903.6 §10.1.12, in degrees
         /// (IMAPB(0, 180, 2)). Unset for a special, as `horizontal_fov`.
@@ -69,14 +67,30 @@ crate::binding_record! {
         pub ontology_series: Option<Vec<u8>>,
         @[custom] pub unknown: Vec<OwnedRawField>,
         /// What the lenient decode met in the top-level items and no encoder
-        /// writes back: an item that does not decode, an item sent as an
-        /// ST 1201 special (a legal value, listed as an out-of-range entry
-        /// with its tag), a framing error (tag 0, or tag 101 inside the
-        /// series). A pack's own items are listed in that pack's
-        /// `field_errors`. The strict decoders leave the list empty; the
-        /// encoders do not read it.
+        /// writes back: an item that does not decode, a framing error (tag 0,
+        /// or tag 101 inside the series). An item sent as an ST 1201 special
+        /// is a legal value, kept in `imapb_specials`, not listed here. A
+        /// pack's own items are listed in that pack's `field_errors`. The
+        /// strict decoders leave the list empty; the encoders do not read it.
         @[custom] pub field_errors: Vec<KlvFieldError>,
-        /// Items sent as an ST 1201 special value, as (tag, special) entries.
+        /// Items that were sent as an ST 1201 special value (below the minimum,
+        /// above the maximum, an infinity, a NaN, a user-defined value such as
+        /// the VMTI "Invalid" signal), as (tag, special) entries. A decode lists
+        /// the special and leaves the item's field unset; the encoder writes it
+        /// back at the item's fixed length. A populated field wins over an
+        /// entry. The last entry for a tag decides. An entry for a tag that is
+        /// not one of the set's IMAPB items writes nothing.
+        ///
+        /// The IMAPB items of this set are Items 11 and 12, two bytes each;
+        /// ST 0903.6 §9.1.1 has a VMTI system send these signals in place of
+        /// the measurement. ST 0903.6's "Invalid" signal is
+        /// the user-defined special with the signal 0x100 on a two-byte item
+        /// (Items 11 and 12 of the VMTI set, Item 12 of a VTarget pack) and
+        /// with the signal 0x1_0000 on a three-byte item (Items 10, 11 and 13
+        /// to 16 of a VTarget pack); an entry is written at the item's length,
+        /// so the value for the other width is a different signal or is
+        /// refused. The strict encoders count an entry
+        /// as the item's value.
         @[custom] pub imapb_specials: Vec<(u32, crate::klv::imapb::ImapbSpecial)>,
         /// Tags of the items sent with a zero length ("unknown").
         @[custom] pub zero_length_tags: Vec<u32>,
