@@ -1411,6 +1411,9 @@ struct Linked {
     /// The first placed occurrence that follows the item.
     first_pack: Option<usize>,
     written: bool,
+    /// For the first and the last item of a chain: how many of its items
+    /// are anchors, Item 2 or a Segment or Amend occurrence (saturating).
+    anchors: u8,
 }
 
 /// What the placement keeps for a tag that has items in the body.
@@ -1441,6 +1444,15 @@ struct TagItems {
 /// set that came in any order whose packs each follow the items they
 /// refine keeps every pack with its rows.
 ///
+/// A block that holds a Segment or Amend occurrence (Item 100 or 101) is
+/// written where the encoder writes the first of them instead (a block
+/// with Item 2 stays first), so the occurrences of each tag keep the
+/// record's order and a decode of the output gives the two lists in that
+/// order. When some block would write them out of that order, the
+/// placement runs again with at most one of these anchors (Item 2, a
+/// Segment or Amend occurrence) per block: a pack whose rows would put two
+/// into one block cannot be placed then.
+///
 /// A row finds its item in one step. As many leading rows as possible are
 /// the last items of the chain the pack before ended in
 /// ([`Self::overlap`]). After that a row takes the item linked after the
@@ -1457,7 +1469,8 @@ struct TagItems {
 /// never removed, so a placed pack keeps its rows; of a tag's items the
 /// named ones are the first in the encoder's order; nothing is ever
 /// linked in front of Item 2, which the encoder writes first (ST
-/// 0601.8-09), so its chain is the first block.
+/// 0601.8-09), so its chain is the first block; in the second run a chain
+/// holds at most one anchor.
 ///
 /// Work: one pass over an occurrence's rows to find its items, one to
 /// link them, one over as many items of the latest chain for the overlap,
@@ -1497,12 +1510,14 @@ struct SdccPlacer<'a> {
     /// The body in its new order, and how many of its entries are packs.
     plan: Vec<Placed>,
     packs_planned: usize,
+    /// A chain may hold at most one anchor ([`Self::find_items`]).
+    one_anchor: bool,
     #[cfg(test)]
     steps: usize,
 }
 
 impl<'a> SdccPlacer<'a> {
-    fn new(occ: &'a [super::model::SdccFlpField], body: &'a [u8]) -> Self {
+    fn new(occ: &'a [super::model::SdccFlpField], body: &'a [u8], one_anchor: bool) -> Self {
         let mut items: Vec<(u32, &[u8])> = Vec::new();
         let mut packs: Vec<&[u8]> = Vec::with_capacity(occ.len());
         let mut after_packs = None;
@@ -1529,6 +1544,7 @@ impl<'a> SdccPlacer<'a> {
                 taken_by: 0,
                 first_pack: None,
                 written: false,
+                anchors: u8::from(matches!(items[i].0, 2 | 100 | 101)),
             })
             .collect();
         for (i, &(tag, _)) in items.iter().enumerate().rev() {
@@ -1556,6 +1572,7 @@ impl<'a> SdccPlacer<'a> {
             border: Vec::new(),
             plan: Vec::new(),
             packs_planned: 0,
+            one_anchor,
             #[cfg(test)]
             steps: 0,
         }
@@ -1586,9 +1603,31 @@ impl<'a> SdccPlacer<'a> {
                 self.next_pack[k] = self.linked[item].first_pack.replace(k);
             }
         }
-        for i in 0..self.items.len() {
+        // A block with Segment or Amend occurrences waits for the first of
+        // them: its other items are written when the walk reaches it.
+        let mut waits = vec![false; self.items.len()];
+        for start in 0..self.items.len() {
+            if self.linked[start].before.is_some()
+                || self.linked[start].anchors == 0
+                || self.items[start].0 == 2
+            {
+                continue;
+            }
+            let mut first = usize::MAX;
+            let mut item = Some(start);
+            while let Some(i) = item {
+                self.step(1);
+                if matches!(self.items[i].0, 100 | 101) {
+                    first = first.min(i);
+                }
+                waits[i] = true;
+                item = self.linked[i].after;
+            }
+            waits[first] = false;
+        }
+        for (i, &wait) in waits.iter().enumerate() {
             self.step(1);
-            if !self.linked[i].written {
+            if !wait && !self.linked[i].written {
                 self.write(i);
             }
         }
@@ -1625,10 +1664,15 @@ impl<'a> SdccPlacer<'a> {
                 {
                     // `item` ends a chain and `next` starts one: one chain.
                     let (first, last) = (self.linked[item].far_end, self.linked[next].far_end);
+                    let anchors = self.linked[item]
+                        .anchors
+                        .saturating_add(self.linked[next].anchors);
                     self.linked[item].after = Some(next);
                     self.linked[next].before = Some(item);
                     self.linked[first].far_end = last;
                     self.linked[last].far_end = first;
+                    self.linked[first].anchors = anchors;
+                    self.linked[last].anchors = anchors;
                 }
             }
             self.follows[k] = path.last().copied();
@@ -1640,7 +1684,8 @@ impl<'a> SdccPlacer<'a> {
     /// The item of each row of `rows`, into `path`; `false` when a row has
     /// none (the tag has no item left to take, the item linked after the
     /// row before has another tag, an item would be taken twice, the link
-    /// would close a chain on itself or put an item in front of Item 2).
+    /// would close a chain on itself or put an item in front of Item 2), or
+    /// when the chains the path joins would hold two anchors.
     fn find_items(&mut self, k: usize, rows: &[u32], path: &mut Vec<usize>) -> bool {
         if rows.is_empty() {
             return false;
@@ -1649,6 +1694,10 @@ impl<'a> SdccPlacer<'a> {
         // The first item of the chain the path is in, known from the first
         // time the path leaves a chain's end.
         let mut chain_start = None;
+        // The anchors of the chains the path joins, counted from the first
+        // time it leaves a chain's end: that end and each chain start it
+        // links holds its chain's count.
+        let mut anchors: Option<usize> = None;
         for at in 0..rows.len() {
             self.step(1);
             let tag = rows[at];
@@ -1659,7 +1708,15 @@ impl<'a> SdccPlacer<'a> {
                     Some(after) => Some(after),
                     None => {
                         let start = *chain_start.get_or_insert(self.linked[before].far_end);
-                        self.item_to_link(tag, start, rows.get(at + 1).copied())
+                        let next = self.item_to_link(tag, start, rows.get(at + 1).copied());
+                        if let Some(next) = next {
+                            let joined = usize::from(self.linked[next].anchors);
+                            anchors = Some(
+                                anchors.unwrap_or(usize::from(self.linked[before].anchors))
+                                    + joined,
+                            );
+                        }
+                        next
                     }
                 }
             } else {
@@ -1686,6 +1743,26 @@ impl<'a> SdccPlacer<'a> {
             }
             if at >= path.len() {
                 path.push(item);
+            }
+        }
+        !self.one_anchor || anchors.is_none_or(|n| n <= 1)
+    }
+
+    /// `true` when the planned body writes the Segment and the Amend
+    /// occurrences each in the record's order (the encoder's order of a
+    /// tag's items).
+    fn keeps_the_record_order(&mut self) -> bool {
+        let mut last = [None::<usize>; 2];
+        for p in 0..self.plan.len() {
+            self.step(1);
+            if let Placed::Item(i) = self.plan[p]
+                && let tag @ (100 | 101) = self.items[i].0
+            {
+                let slot = &mut last[usize::from(tag == 101)];
+                if slot.is_some_and(|before| before > i) {
+                    return false;
+                }
+                *slot = Some(i);
             }
         }
         true
@@ -1875,8 +1952,12 @@ fn place_sdcc_packs(
     // Only the written packs: a pack without bytes is not in `body`, and its
     // rows link nothing.
     let packs = written_packs(record);
-    let mut placer = SdccPlacer::new(&packs, body);
+    let mut placer = SdccPlacer::new(&packs, body, false);
     placer.run();
+    if !placer.keeps_the_record_order() {
+        placer = SdccPlacer::new(&packs, body, true);
+        placer.run();
+    }
     placer.finish(body.len(), strict)
 }
 
@@ -1887,7 +1968,13 @@ pub(super) fn sdcc_placement_steps(record: &UasDatalinkLs) -> usize {
     write_typed_fields(record, &EncodeConfig::default(), &mut body).expect("encodes");
     write_unknown_fields(record, &mut body).expect("encodes");
     let packs = written_packs(record);
-    let mut placer = SdccPlacer::new(&packs, &body);
+    let mut placer = SdccPlacer::new(&packs, &body, false);
     placer.run();
-    placer.steps
+    let mut steps = 0;
+    if !placer.keeps_the_record_order() {
+        steps = placer.steps;
+        placer = SdccPlacer::new(&packs, &body, true);
+        placer.run();
+    }
+    steps + placer.steps
 }

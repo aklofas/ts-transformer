@@ -7006,7 +7006,9 @@ fn an_sdcc_pack_after_a_segment_set_keeps_its_rows_and_both_occurrences() {
     assert_eq!(rows(&rec), [vec![13, 100]]);
     assert_eq!(rec.segment_local_sets, [a.clone(), b.clone()]);
     let out = encode_sized(&rec);
-    assert_eq!(wire_tags(&out), [2, 13, 100, 102, 65, 100, 1]);
+    // The block of Item 13, the first occurrence and the pack is written at
+    // the first occurrence's place.
+    assert_eq!(wire_tags(&out), [2, 65, 13, 100, 102, 100, 1]);
     let again = decode(&out).unwrap();
     assert_eq!(rows(&again), [vec![13, 100]]);
     assert_eq!(again.segment_local_sets, [a, b]);
@@ -7282,4 +7284,244 @@ fn an_empty_sdcc_pack_is_skipped_and_the_packs_around_it_keep_their_rows() {
         [2, 13, 14, 15, 65, 1]
     );
     assert!(sdcc_placement_steps(&only_empty) <= 8 * 5);
+}
+
+// ---------------------------------------------------------------------------
+// Items 100 and 101 keep the record's order through the Item 102 placement
+// ---------------------------------------------------------------------------
+
+/// The Segment and the Amend lists of a record, as one value to compare.
+fn multi_use_lists(rec: &UasDatalinkLs) -> (Vec<Vec<u8>>, Vec<Vec<u8>>) {
+    (rec.segment_local_sets.clone(), rec.amend_local_sets.clone())
+}
+
+/// Decode `source`, encode with every ordinary encoder, decode again: the
+/// lists and the rows are kept, the second encode is byte-identical, and
+/// the strict pair writes the same bytes. Returns the encoder's output.
+fn keeps_the_record_order(source: &[u8]) -> Vec<u8> {
+    let rec = decode(source).unwrap();
+    let out = ordinary_encodes(&rec);
+    let again = decode(&out).unwrap();
+    assert_eq!(multi_use_lists(&again), multi_use_lists(&rec));
+    assert_eq!(rows(&again), rows(&rec));
+    assert_eq!(encode_to_vec(&again).unwrap(), out);
+    let strict = decode_strict_compliance(source).unwrap();
+    assert_eq!(encode_strict_compliance(&strict).unwrap(), out);
+    assert!(decode_strict_compliance(&out).is_ok());
+    out
+}
+
+#[test]
+fn two_packs_keep_the_record_order_of_segment_and_amend_occurrences() {
+    for tag in [100u8, 101] {
+        let a = Sdcc::Raw(tlv(tag, &[0xAA]));
+        let b = || Sdcc::Raw(tlv(tag, &[0xBB]));
+        // Each pack names Item 13 or Item 3 and an occurrence: the blocks
+        // are written at the occurrences' places, A's first.
+        let source = sdcc_set(&[I(2), I(13), a, P(2), I(3), b(), P(2), I(65)]);
+        let out = keeps_the_record_order(&source);
+        assert_eq!(
+            wire_tags(&out),
+            [2, 65, 13, u32::from(tag), 102, 3, u32::from(tag), 102, 1],
+            "Item {tag}"
+        );
+        // A third occurrence no pack names, between the two.
+        let source = sdcc_set(&[
+            I(2),
+            I(13),
+            Sdcc::Raw(tlv(tag, &[0xAA])),
+            P(2),
+            Sdcc::Raw(tlv(tag, &[0xCC])),
+            I(3),
+            b(),
+            P(2),
+            I(65),
+        ]);
+        let out = keeps_the_record_order(&source);
+        let rec = decode(&out).unwrap();
+        let list = if tag == 100 {
+            rec.segment_local_sets
+        } else {
+            rec.amend_local_sets
+        };
+        assert_eq!(list, [vec![0xAA], vec![0xCC], vec![0xBB]], "Item {tag}");
+    }
+}
+
+/// A pack whose rows name a Segment and an Amend occurrence: the block is
+/// written at the Segment occurrence's place, and both lists keep their
+/// order; so is a block of Item 2 and the first occurrence, which stays
+/// first.
+#[test]
+fn a_pack_naming_a_segment_and_an_amend_occurrence_keeps_both_lists_in_order() {
+    let source = sdcc_set(&[
+        I(2),
+        Sdcc::Raw(tlv(100, &[0xA0])),
+        Sdcc::Raw(tlv(101, &[0xA1])),
+        P(2),
+        I(3),
+        Sdcc::Raw(tlv(100, &[0xB0])),
+        Sdcc::Raw(tlv(101, &[0xB1])),
+        P(2),
+        I(65),
+    ]);
+    let out = keeps_the_record_order(&source);
+    assert_eq!(wire_tags(&out), [2, 3, 65, 100, 101, 102, 102, 100, 101, 1]);
+    let source = sdcc_set(&[I(2), Sdcc::Raw(tlv(100, &[0xA0])), P(2), I(65)]);
+    assert_eq!(keeps_the_record_order(&source), source);
+}
+
+/// When the blocks would write a tag's occurrences out of the record's
+/// order, a block holds at most one anchor (Item 2, a Segment or Amend
+/// occurrence): the pack that joins two cannot be placed, and the lists
+/// keep their order.
+#[test]
+fn a_block_that_would_write_an_occurrence_out_of_order_is_not_placed() {
+    // The second pack's block holds the first Segment and the second Amend
+    // occurrence; written at the Segment's place, its Amend would come
+    // before the first one.
+    let source = sdcc_set(&[
+        I(2),
+        I(3),
+        Sdcc::Raw(tlv(101, &[0xA1])),
+        P(2),
+        Sdcc::Raw(tlv(100, &[0xA0])),
+        Sdcc::Raw(tlv(101, &[0xB1])),
+        P(2),
+        I(65),
+    ]);
+    let rec = decode(&source).unwrap();
+    assert_eq!(rows(&rec), [vec![3, 101], vec![100, 101]]);
+    let out = ordinary_encodes(&rec);
+    let again = decode(&out).unwrap();
+    assert_eq!(multi_use_lists(&again), multi_use_lists(&rec));
+    // The first pack keeps its rows; the second is written after the typed
+    // items.
+    assert_eq!(wire_tags(&out), [2, 65, 100, 3, 101, 102, 101, 102, 1]);
+    assert!(matches!(
+        encode_strict_compliance(&rec),
+        Err(KlvEncodeError::InvalidFieldValue { tag: 102, .. })
+    ));
+}
+
+/// Generated sets with one to three Segment and Amend occurrences among the
+/// reference items, in random order, and packs that name the items before
+/// them: the lists keep the record's order whatever is placed; in a set
+/// whose packs are all placed every pack keeps its rows (the packs come back
+/// in wire order) and the set re-encodes to the same bytes; the strict pair
+/// agrees.
+#[test]
+fn segment_and_amend_occurrences_keep_their_order_in_generated_sets() {
+    let reference: Vec<u32> = sdcc_reference_items().iter().map(|(t, _)| *t).collect();
+    let mut g = Seeded(0x0100_0101_0102_0100);
+    let (mut placed, mut unplaced, mut named_twice) = (0, 0, 0);
+    for case in 0..3000 {
+        let mut parts: Vec<Sdcc> = reference[1..].iter().map(|&t| I(t)).collect();
+        for n in 0..1 + g.below(3) {
+            let tag = if g.below(2) == 0 { 100 } else { 101 };
+            parts.push(Sdcc::Raw(tlv(tag, &[case as u8, n as u8, 0x5A])));
+        }
+        for i in (1..parts.len()).rev() {
+            parts.swap(i, g.below(i + 1));
+        }
+        let mut with_packs = vec![I(2)];
+        for part in parts {
+            with_packs.push(part);
+            if g.below(3) == 0 {
+                with_packs.push(P(1 + g.below(3) as u8));
+            }
+        }
+        if !with_packs.iter().any(|p| matches!(p, Sdcc::Pack(_))) {
+            with_packs.push(P(1));
+        }
+        let source = sdcc_set(&with_packs);
+        let rec = decode(&source).unwrap();
+        let out = ordinary_encodes(&rec);
+        let again = decode(&out).unwrap();
+        assert_eq!(
+            multi_use_lists(&again),
+            multi_use_lists(&rec),
+            "case {case}: {:?}",
+            wire_tags(&out)
+        );
+        match encode_strict_compliance(&rec) {
+            Ok(strict_out) => {
+                placed += 1;
+                assert_eq!(strict_out, out, "case {case}");
+                // The packs come back in wire order: each keeps its rows.
+                let sorted = |mut r: Vec<Vec<u32>>| {
+                    r.sort();
+                    r
+                };
+                assert_eq!(sorted(rows(&again)), sorted(rows(&rec)), "case {case}");
+                // Two packs that name one multi-use tag do not say which of
+                // its occurrences each refines, and the second encode can
+                // choose another (see `SdccFlpField`).
+                let named = |t: u32| {
+                    rec.sdcc_flps
+                        .iter()
+                        .filter(|f| f.preceding_tags.contains(&t))
+                        .count()
+                };
+                if named(100) > 1 || named(101) > 1 {
+                    named_twice += 1;
+                    continue;
+                }
+                let twice = encode_to_vec(&again).unwrap();
+                assert!(
+                    twice == out,
+                    "case {case}: {:?} -> {:?} -> {:?}, rows {:?} -> {:?}",
+                    wire_tags(&source),
+                    wire_tags(&out),
+                    wire_tags(&twice),
+                    rows(&rec),
+                    rows(&again)
+                );
+                let strict = decode_strict_compliance(&out).unwrap();
+                assert_eq!(
+                    multi_use_lists(&strict),
+                    multi_use_lists(&rec),
+                    "case {case}"
+                );
+            }
+            Err(e) => {
+                unplaced += 1;
+                assert!(
+                    matches!(e, KlvEncodeError::InvalidFieldValue { tag: 102, .. }),
+                    "case {case}: {e:?}"
+                );
+            }
+        }
+    }
+    assert!(
+        placed > 2500 && unplaced > 0 && named_twice > 0,
+        "{placed} {unplaced} {named_twice}"
+    );
+}
+
+/// The placement stays within its step bound when many blocks hold a
+/// Segment occurrence.
+#[test]
+fn sdcc_placement_of_blocks_with_segment_occurrences_takes_bounded_steps() {
+    let mut rec = timestamped();
+    for g in 0..1024u32 {
+        rec.unknown.push(OwnedRawField {
+            tag: 2000 + g,
+            value: vec![0x01],
+        });
+        rec.segment_local_sets.push(g.to_be_bytes().to_vec());
+        rec.sdcc_flps.push(SdccFlpField {
+            preceding_tags: vec![2000 + g, 100],
+            bytes: sdcc_pack(2),
+        });
+    }
+    let items = 2 + rec.unknown.len() + rec.segment_local_sets.len();
+    let row_count: usize = rec.sdcc_flps.iter().map(|f| f.preceding_tags.len()).sum();
+    let bound = 8 * (items + row_count + rec.sdcc_flps.len());
+    let steps = sdcc_placement_steps(&rec);
+    assert!(steps <= bound, "{steps} steps, bound {bound}");
+    let out = encode_to_vec(&rec).unwrap();
+    let back = decode(&out).unwrap();
+    assert_eq!(back.segment_local_sets, rec.segment_local_sets);
+    assert_eq!(rows(&back), rows(&rec));
 }

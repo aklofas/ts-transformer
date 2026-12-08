@@ -470,16 +470,20 @@ crate::binding_record! {
         /// Item 100: MISB ST 1607 Segment Local Set bytes, one entry per
         /// occurrence in wire order: the item is multi-use (ST 0601.19
         /// "Multiples Allowed"). Pass-through bytes; interior typing
-        /// deferred. An empty entry is not a set: the encoder leaves it out
-        /// (a multi-use item is never zero-length) and the strict encoder
-        /// refuses it.
+        /// deferred. The encoders write the entries in the list's order, also
+        /// when an Item 102 pack names one (see [`SdccFlpField`]), so a
+        /// decode of their output gives the same list. An empty entry is not
+        /// a set: the encoder leaves it out (a multi-use item is never
+        /// zero-length) and the strict encoder refuses it.
         @[custom] pub segment_local_sets: Vec<Vec<u8>>,
         /// Item 101: MISB ST 1607 Amend Local Set bytes, one entry per
         /// occurrence in wire order: the item is multi-use (ST 0601.19
         /// "Multiples Allowed"). Pass-through bytes; interior typing
-        /// deferred. An empty entry is not a set: the encoder leaves it out
-        /// (a multi-use item is never zero-length) and the strict encoder
-        /// refuses it.
+        /// deferred. The encoders write the entries in the list's order, also
+        /// when an Item 102 pack names one (see [`SdccFlpField`]), so a
+        /// decode of their output gives the same list. An empty entry is not
+        /// a set: the encoder leaves it out (a multi-use item is never
+        /// zero-length) and the strict encoder refuses it.
         @[custom] pub amend_local_sets: Vec<Vec<u8>>,
 
         // Raw scalar & string items (tags 39, 60-62, 70, 72, 106-108, 129, 135)
@@ -728,7 +732,10 @@ crate::binding_record! {
     /// follows which; items linked that way form a block, written where the
     /// encoder would write the first of its items (the single-use fields
     /// are written in ascending tag order), and each pack follows the item
-    /// of its last row. So a set that came in any order, whose packs each
+    /// of its last row. A block that holds a Segment or Amend occurrence
+    /// (Item 100 or 101) is written where the encoder writes the first of
+    /// them instead (a block with Item 2 stays first), so the occurrences
+    /// of each of the two items keep the order of their list. So a set that came in any order, whose packs each
     /// follow the items they refine, keeps every pack with its rows after a
     /// decode and an encode, also when packs share items, and a set whose
     /// items are in the encoder's order is re-encoded with every pack where
@@ -759,9 +766,11 @@ crate::binding_record! {
     /// it) or is named more often than the record
     /// has items of that tag; when its rows contradict an occurrence before
     /// it in the list (another item already follows, or precedes, one of
-    /// its items); when its rows would put an item before Item 2; and when
-    /// it has fewer rows than its matrix size and they are not the start of
-    /// the set. Edit an item a pack refines and the pack, written after it,
+    /// its items); when its rows would put an item before Item 2; when it
+    /// has fewer rows than its matrix size and they are not the start of
+    /// the set; and when the blocks would write the Segment or the Amend
+    /// occurrences out of their lists' order and its rows would put two of
+    /// them, or one and Item 2, into one block. Edit an item a pack refines and the pack, written after it,
     /// now refines the new value with the old value's accuracies: that is
     /// the caller's business.
     #[derive(Debug, Clone, PartialEq)]
