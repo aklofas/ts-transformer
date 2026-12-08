@@ -559,7 +559,8 @@ class St0601Test {
         assertNull(rec.communicationsMethod());
         assertNull(rec.rvt());
         assertNull(rec.sarMiLocalSet());
-        assertNull(rec.amendLocalSet());
+        assertTrue(rec.segmentLocalSets().isEmpty());
+        assertTrue(rec.amendLocalSets().isEmpty());
         assertNull(rec.icingDetectedCode());
         assertNull(rec.icingDetected());
         assertNull(rec.sensorFovNameCode());
@@ -701,8 +702,8 @@ class St0601Test {
                 .rangeImageLocalSet(java.nio.ByteBuffer.wrap(rangeImageBytes))
                 .geoRegistrationLocalSet(java.nio.ByteBuffer.wrap(geoRegBytes))
                 .compositeImagingLocalSet(java.nio.ByteBuffer.wrap(compositeBytes))
-                .segmentLocalSet(java.nio.ByteBuffer.wrap(segmentBytes))
-                .amendLocalSet(java.nio.ByteBuffer.wrap(amendBytes))
+                .segmentLocalSets(java.util.List.of(java.nio.ByteBuffer.wrap(segmentBytes)))
+                .amendLocalSets(java.util.List.of(java.nio.ByteBuffer.wrap(amendBytes)))
                 .build();
 
         byte[] wire = Klv.encodeUasDatalink(rec);
@@ -713,8 +714,10 @@ class St0601Test {
         assertArrayEquals(rangeImageBytes, bufToArray(decoded.rangeImageLocalSet()));
         assertArrayEquals(geoRegBytes, bufToArray(decoded.geoRegistrationLocalSet()));
         assertArrayEquals(compositeBytes, bufToArray(decoded.compositeImagingLocalSet()));
-        assertArrayEquals(segmentBytes, bufToArray(decoded.segmentLocalSet()));
-        assertArrayEquals(amendBytes, bufToArray(decoded.amendLocalSet()));
+        assertEquals(1, decoded.segmentLocalSets().size());
+        assertEquals(1, decoded.amendLocalSets().size());
+        assertArrayEquals(segmentBytes, bufToArray(decoded.segmentLocalSets().get(0)));
+        assertArrayEquals(amendBytes, bufToArray(decoded.amendLocalSets().get(0)));
     }
 
     /**
