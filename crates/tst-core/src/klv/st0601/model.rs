@@ -1415,12 +1415,12 @@ pub struct Corners {
 /// (Items 26 to 33). An item sent as "no value" (a sentinel, or an IMAPB
 /// special: see [`UasDatalinkLs::sentinel_tags`] and
 /// [`UasDatalinkLs::imapb_specials`]) ends its chain: the view is `None`,
-/// it does not fall back to a less preferred item. An item sent with a
-/// zero length ([`UasDatalinkLs::zero_length_tags`]) does not: the chain
-/// goes on past it. That includes an item
+/// it does not fall back to a less preferred item. That includes an item
 /// sent as an overflow signal, whose field holds the range end beside its
 /// entry: the view is `None` while the field holds a number (Item 104 in
-/// [`UasDatalinkLs::sensor_position`]). An offset corner's longitude is
+/// [`UasDatalinkLs::sensor_position`]). An item sent with a zero length
+/// ([`UasDatalinkLs::zero_length_tags`]) does not end its chain: it goes on
+/// past it. An offset corner's longitude is
 /// folded into (-180, 180].
 impl UasDatalinkLs {
     /// `true` when the encoder writes `tag`'s sentinel or IMAPB special,

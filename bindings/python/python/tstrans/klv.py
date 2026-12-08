@@ -2340,9 +2340,14 @@ def patch_uas_datalink(raw: bytes, edits: UasDatalinkLs | dict[str, object]) -> 
     ``UasDatalinkLs`` itself — ``None`` fields leave the input
     untouched. Tags outside the typed model can be replaced through the
     ``unknown`` field: ``{"unknown": ((200, b"..."),)}``. An edit is
-    what the encoder writes for the item: a set field's value, or the
+    what the encoder writes for the item: a set field's value, the
     sentinel or IMAP special that a ``sentinel_tags`` /
-    ``imapb_specials`` entry replays for an unset field. An existing
+    ``imapb_specials`` entry replays for an unset field, or a zero-length
+    item for a ``zero_length_tags`` entry (an entry for a tag that cannot
+    be sent with a zero length, or for an item the edit gives bytes,
+    writes nothing). An edit's ``segment_local_sets`` /
+    ``amend_local_sets`` are ignored: like ``sdcc_flps`` and
+    ``control_commands``, the input's occurrences are copied. An existing
     item is never moved; a new Item 2 (Precision Time Stamp) is written
     first (ST 0601.8-09), the other edited tags absent from the input
     are inserted in tag order before the trailing checksum. A tag named
