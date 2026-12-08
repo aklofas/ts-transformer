@@ -615,7 +615,9 @@ pub(super) fn each_typed_field<F: FnMut(u8, usize)>(record: &UasDatalinkLs, mut 
             // turn.
             let Some(get) = spec.get else {
                 for set in multi_use_sets(record, spec.id) {
-                    visit(spec.id, set.len());
+                    if !set.is_empty() {
+                        visit(spec.id, set.len());
+                    }
                 }
                 continue;
             };
@@ -636,8 +638,10 @@ pub(super) fn each_typed_field<F: FnMut(u8, usize)>(record: &UasDatalinkLs, mut 
     // Tag 102 (SDCC-FLP) is also MULTI-INSTANCE (ST 0601.19 Table 1
     // "Multiples Allowed" = Yes) — one TLV per `sdcc_flps` entry with bytes,
     // sized by its already-captured raw bytes (no re-derivation).
-    for field in written_packs(record).iter() {
-        visit(102, field.bytes.len());
+    for field in &record.sdcc_flps {
+        if !field.bytes.is_empty() {
+            visit(102, field.bytes.len());
+        }
     }
     // Tag 115 (Control Command) is MULTI-INSTANCE (ST 0601.19 Table 1
     // "Multiples Allowed" = Yes) — one TLV per `control_commands` entry,
@@ -647,20 +651,20 @@ pub(super) fn each_typed_field<F: FnMut(u8, usize)>(record: &UasDatalinkLs, mut 
     }
 }
 
-/// The occurrences of the multi-use raw row `tag` (Items 100 and 101) the
-/// encoders write, in the record's order: every one but an empty one (a
-/// multi-use item is never zero-length); none for any other row.
-fn multi_use_sets(record: &UasDatalinkLs, tag: u8) -> impl Iterator<Item = &Vec<u8>> {
-    let sets: &[Vec<u8>] = match tag {
+/// The occurrences of the multi-use raw row `tag` (Items 100 and 101), in
+/// the record's order; none for any other row. The encoders skip an empty
+/// one: a multi-use item is never zero-length.
+fn multi_use_sets(record: &UasDatalinkLs, tag: u8) -> &[Vec<u8>] {
+    match tag {
         100 => &record.segment_local_sets,
         101 => &record.amend_local_sets,
         _ => &[],
-    };
-    sets.iter().filter(|set| !set.is_empty())
+    }
 }
 
-/// The Item 102 occurrences the encoders write and place: every one but a
-/// pack without bytes (a multi-use item is never zero-length).
+/// The Item 102 occurrences the encoders write and the placement places:
+/// every one but a pack without bytes (a multi-use item is never
+/// zero-length).
 fn written_packs(record: &UasDatalinkLs) -> Cow<'_, [super::model::SdccFlpField]> {
     if record.sdcc_flps.iter().any(|f| f.bytes.is_empty()) {
         written_packs_without_empty(record)
@@ -1090,6 +1094,23 @@ fn zero_length_items_len(record: &UasDatalinkLs) -> usize {
     zero_length_len(&ZeroLengthItems::of(record))
 }
 
+/// Write every occurrence of the multi-use raw row `tag` (Items 100 and
+/// 101) but an empty one, in the record's order. Out of line, so the
+/// per-row loop stays as small as it is without them.
+#[inline(never)]
+fn write_multi_use_sets(
+    record: &UasDatalinkLs,
+    tag: u8,
+    body: &mut Vec<u8>,
+) -> Result<(), KlvEncodeError> {
+    for set in multi_use_sets(record, tag) {
+        if !set.is_empty() {
+            emit_ber_oid_tlv(u32::from(tag), set, body)?;
+        }
+    }
+    Ok(())
+}
+
 fn write_typed_fields(
     record: &UasDatalinkLs,
     opts: &EncodeConfig,
@@ -1103,9 +1124,7 @@ fn write_typed_fields(
             1 | 102 | 115 => continue,
             // MULTI-INSTANCE too: every occurrence at the row's turn.
             100 | 101 => {
-                for set in multi_use_sets(record, spec.id) {
-                    emit_ber_oid_tlv(u32::from(spec.id), set, body)?;
-                }
+                write_multi_use_sets(record, spec.id, body)?;
                 continue;
             }
             _ => {}
@@ -1127,8 +1146,10 @@ fn write_typed_fields(
     // bytes, not re-derived from a parsed `SdccFlp`). Written together
     // here; `place_sdcc_packs` then moves each after the items its
     // `preceding_tags` name.
-    for field in written_packs(record).iter() {
-        emit_ber_oid_tlv(102, &field.bytes, body)?;
+    for field in &record.sdcc_flps {
+        if !field.bytes.is_empty() {
+            emit_ber_oid_tlv(102, &field.bytes, body)?;
+        }
     }
     // Tag 115 (Control Command) is MULTI-INSTANCE — one TLV per
     // `record.control_commands` entry, in push order. Mirror of the
@@ -1845,6 +1866,7 @@ impl<'a> SdccPlacer<'a> {
 /// the item of a later row); one whose rows would put an item in front of
 /// Item 2; and one with fewer rows than its matrix has whose rows are not
 /// the start of the set.
+#[inline(never)]
 fn place_sdcc_packs(
     record: &UasDatalinkLs,
     body: &[u8],
