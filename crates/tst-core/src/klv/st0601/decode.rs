@@ -526,6 +526,26 @@ fn is_single_use(tag: u8) -> bool {
     !matches!(tag, 1 | 102 | 115) && lookup(tag).is_some()
 }
 
+/// `true` for a defined item that may be sent with a zero length (ST
+/// 0601.19 section 6.5, ST 0107.4-16 and -19): a single-use item that is not
+/// mandatory (Items 2 and 65). Items 100 and 101 are multi-use in the
+/// standard, so they are left out too.
+pub(super) fn may_be_zero_length(tag: u8) -> bool {
+    is_single_use(tag) && !matches!(tag, 2 | 65 | 100 | 101)
+}
+
+/// Lists a zero-length occurrence of `tag` in `zero_length_tags`, when the
+/// item may be sent so. Only a single-use tag's last occurrence is applied,
+/// so a decode lists each tag once. Out of line: the walk's per-item path
+/// stays as it is.
+#[cold]
+#[inline(never)]
+fn list_zero_length_item(record: &mut UasDatalinkLs, tag: u8) {
+    if may_be_zero_length(tag) {
+        record.zero_length_tags.push(u32::from(tag));
+    }
+}
+
 /// The ordinal (1-based) of each single-use tag's last occurrence in `body`,
 /// 0 for a tag that does not occur. A framing error ends the count; the walk
 /// reports it with its own offsets.
@@ -666,10 +686,11 @@ fn apply_tag(
         return Ok(());
     };
     // ST 0107.5 §6.3.4: a zero-length optional item means "unknown" — the
-    // field stays unset and no error is raised. Items 2 and 65 are
-    // mandatory; 102 and 115 are multi-instance and have the same rule in
-    // their own handler.
+    // field stays unset, the tag is listed and no error is raised. Items 2
+    // and 65 are mandatory; 102 and 115 are multi-instance and have the
+    // same rule in their own handler.
     if f.value.is_empty() && !matches!(tag, 2 | 65 | 102 | 115) {
+        list_zero_length_item(record, tag_u8);
         return Ok(());
     }
     match (spec.encoding, tag) {

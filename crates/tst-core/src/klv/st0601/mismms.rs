@@ -10,7 +10,11 @@
 //! content OR when `record.unknown` contains an entry with that tag number
 //! and a non-empty value. Zero-length wire values do NOT satisfy presence
 //! and additionally produce a [`MismmsViolation::ZeroLengthItem`] (ST 0902.8-05).
-//! This applies to both typed fields and unknown entries.
+//! This applies to every way a record holds one: a typed field set to empty
+//! bytes or an empty pack, an item the encoder writes zero-length from
+//! [`UasDatalinkLs::zero_length_tags`] (an entry it does not write, for a
+//! field that is set, for example, is not reported), and an unknown entry
+//! with an empty value.
 //!
 //! **Alternation groups** (Note 1):
 //! - Tags 6 | 90 — inclusive-or (either satisfies the requirement).
@@ -41,7 +45,7 @@
 //! but are NOT enforced by this function.
 
 use crate::klv::st0102;
-use crate::klv::st0601::encode::{each_typed_field, is_signalled};
+use crate::klv::st0601::encode::{ZeroLengthItems, each_typed_field, is_signalled};
 use crate::klv::st0601::model::UasDatalinkLs;
 use alloc::vec::Vec;
 
@@ -66,8 +70,9 @@ pub enum MismmsViolation {
     #[error("MISMMS Security LS (Tag 48) missing required sub-item: Tag {tag} ({name})")]
     MissingSecurityItem { tag: u8, name: &'static str },
 
-    /// Tag `tag` has a zero-length wire value (from either a typed field or a
-    /// `record.unknown` entry), which does NOT satisfy MISMMS presence (ST 0902.8-05).
+    /// Tag `tag` has a zero-length wire value (from a typed field, an entry of
+    /// `record.zero_length_tags` the encoder writes, or a `record.unknown`
+    /// entry), which does NOT satisfy MISMMS presence (ST 0902.8-05).
     #[error("MISMMS Tag {tag} has zero-length wire value (does not satisfy presence)")]
     ZeroLengthItem { tag: u8 },
 
@@ -245,6 +250,13 @@ pub fn validate_mismms(record: &UasDatalinkLs) -> Vec<MismmsViolation> {
             && is_signalled(record, tag)
         {
             typed_present[usize::from(tag)] = true;
+        }
+    }
+    // An item the encoder writes with a zero length from `zero_length_tags`
+    // is on the wire as a zero-length value: reported, and not present.
+    if !record.zero_length_tags.is_empty() {
+        for tag in ZeroLengthItems::of(record).iter() {
+            violations.push(MismmsViolation::ZeroLengthItem { tag });
         }
     }
 

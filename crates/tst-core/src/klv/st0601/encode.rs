@@ -9,6 +9,7 @@ use alloc::borrow::Cow;
 use alloc::collections::BTreeMap;
 use alloc::vec::Vec;
 
+use super::decode::may_be_zero_length;
 use super::mapping::encode_fixed_range;
 use super::model::{EncodeConfig, OutOfRangePolicy, UasDatalinkLs};
 use super::packs;
@@ -29,9 +30,11 @@ use super::tags::{Encoding, FieldValue, LinearRange, TAGS, TagSpec, lookup as lo
 /// or coded-value domain is written. They refuse a value outside its range
 /// (under the default policy), a value over its item's cap, a typed or
 /// structural tag in `unknown`, and a location with a height or one
-/// coordinate but not both (see the errors below). An Item 102 pack goes
-/// after the items it refines, or after the typed items when it cannot be
-/// placed (see [`SdccFlpField`](super::SdccFlpField)).
+/// coordinate but not both (see the errors below). An item
+/// [`UasDatalinkLs::zero_length_tags`] lists is written with a zero length
+/// at its place. An Item 102 pack goes after the items it refines, or after
+/// the typed items when it cannot be placed (see
+/// [`SdccFlpField`](super::SdccFlpField)).
 ///
 /// [`encode_strict_compliance`] cleans every string, the strings inside
 /// packs too (ST 0107.3-12, -13), and refuses a record without Item 2, an
@@ -49,15 +52,18 @@ use super::tags::{Encoding, FieldValue, LinearRange, TAGS, TagSpec, lookup as lo
 ///
 /// # Encoding the encoder's own output again
 ///
-/// A decode of what an encoder wrote encodes to the same bytes, with three
+/// A decode of what an encoder wrote encodes to the same bytes, with two
 /// exceptions. An Item 102 pack that could not be placed is written after
 /// the typed fields; a decode gives it the items before it there as its
 /// rows, and the next encode places it after those, which can move it and
 /// the packs around it. When the packs name a tag the set carries more than
 /// once, the rows do not say which of its items is meant, and the second
 /// encode can choose another (see [`SdccFlpField`](super::SdccFlpField) for
-/// both). A View Domain (Item 142) that holds none of its three pairs is
-/// written zero-length, which reads back as an unset field.
+/// both). An item written with a zero length (one
+/// [`UasDatalinkLs::zero_length_tags`] lists, a field that holds empty
+/// bytes or an empty pack, a View Domain (Item 142) that holds none of its
+/// three pairs) reads back as an unset field listed there, which writes the
+/// same bytes.
 ///
 /// # Errors
 /// - [`KlvEncodeError::BufferTooSmall`] if `out.len()` is less than the
@@ -276,6 +282,9 @@ pub fn encoded_len_with(record: &UasDatalinkLs, _opts: &EncodeConfig) -> usize {
         body_len += ber_oid_len(tag as u32) + ber_len(value_len) + value_len;
     });
     body_len += replayed_signals_len(record);
+    if !record.zero_length_tags.is_empty() {
+        body_len += zero_length_items_len(record);
+    }
     for f in &record.unknown {
         body_len += ber_oid_len(f.tag) + ber_len(f.value.len()) + f.value.len();
     }
@@ -336,6 +345,11 @@ impl Signal {
 /// `AboveMax` is written at the item's place too: one signal has one place,
 /// whichever of the two states the record is in. Every other replayed
 /// signal follows the typed fields.
+///
+/// An item this rule gives no bytes is written with a zero length, at its
+/// place, when `zero_length_tags` lists it and it may be sent so: that last
+/// level is decided for the whole record at once by
+/// [`ZeroLengthItems::of`], so the list is read once per call, not per row.
 pub(super) fn resolve(record: &UasDatalinkLs, spec: &TagSpec) -> Option<ItemSource> {
     if let Some(v) = spec.get.and_then(|get| get(record)) {
         return Some(match replayed_overflow_signal(record, spec, &v) {
@@ -356,6 +370,54 @@ pub(super) fn resolve(record: &UasDatalinkLs, spec: &TagSpec) -> Option<ItemSour
             .contains(&tag)
             .then_some(ItemSource::Sentinel),
         _ => None,
+    }
+}
+
+/// The items the encoder writes with a zero length, one bit per tag: each
+/// tag `zero_length_tags` lists whose item may be sent so
+/// ([`may_be_zero_length`]) and gets no bytes from [`resolve`] (its field,
+/// a pack row's included, is unset and no sentinel or special of the row's
+/// kind is listed for it). Sizing, writing, `patch` and the MISMMS check
+/// all take the items from here.
+#[derive(Clone, Copy, Default)]
+pub(crate) struct ZeroLengthItems([u64; 4]);
+
+impl ZeroLengthItems {
+    /// The items `record` writes zero-length: one pass over the list (a tag
+    /// above 255 names no row, and a tag listed twice is one bit), then one
+    /// over the rows it names.
+    #[inline(never)]
+    pub(crate) fn of(record: &UasDatalinkLs) -> Self {
+        let mut listed = Self::default();
+        for &tag in &record.zero_length_tags {
+            if let Ok(tag) = u8::try_from(tag) {
+                listed.insert(tag);
+            }
+        }
+        let mut written = Self::default();
+        for tag in listed.iter() {
+            if may_be_zero_length(tag)
+                && let Some(spec) = lookup_tag(tag)
+                && resolve(record, spec).is_none()
+                && pack_len(record, tag).is_none()
+            {
+                written.insert(tag);
+            }
+        }
+        written
+    }
+
+    fn insert(&mut self, tag: u8) {
+        self.0[usize::from(tag >> 6)] |= 1 << (tag & 63);
+    }
+
+    pub(crate) fn contains(&self, tag: u8) -> bool {
+        self.0[usize::from(tag >> 6)] & (1 << (tag & 63)) != 0
+    }
+
+    /// The tags, ascending.
+    pub(crate) fn iter(&self) -> impl Iterator<Item = u8> + '_ {
+        (0..=u8::MAX).filter(|&tag| self.contains(tag))
     }
 }
 
@@ -923,6 +985,54 @@ fn insert_unset_overflow_signals(
     result
 }
 
+/// Write each zero-length item ([`ZeroLengthItems`]) into `typed`, the
+/// single-instance items just written in ascending tag order, at its item's
+/// place: before the first item of a higher tag. One pass over `typed`. Out
+/// of line and after the fact, so the per-row loop of a record without such
+/// items stays as it is.
+#[inline(never)]
+fn insert_zero_length_items(
+    record: &UasDatalinkLs,
+    typed: &mut Vec<u8>,
+) -> Result<(), KlvEncodeError> {
+    let items = ZeroLengthItems::of(record);
+    let mut tags = items.iter().peekable();
+    if tags.peek().is_none() {
+        return Ok(());
+    }
+    let mut out = Vec::with_capacity(typed.len() + zero_length_len(&items));
+    let mut copied = 0;
+    for f in Iter::local_set(typed) {
+        let f = f.expect("the encoder writes a valid body");
+        while let Some(tag) = tags.next_if(|&tag| u32::from(tag) < f.tag) {
+            emit_ber_oid_tlv(u32::from(tag), &[], &mut out)?;
+        }
+        let end = (f.value.as_ptr() as usize - typed.as_ptr() as usize) + f.value.len();
+        out.extend_from_slice(&typed[copied..end]);
+        copied = end;
+    }
+    for tag in tags {
+        emit_ber_oid_tlv(u32::from(tag), &[], &mut out)?;
+    }
+    *typed = out;
+    Ok(())
+}
+
+/// The TLV bytes of `items`: each tag and a zero length.
+fn zero_length_len(items: &ZeroLengthItems) -> usize {
+    items
+        .iter()
+        .map(|tag| ber_oid_len(u32::from(tag)) + ber_len(0))
+        .sum()
+}
+
+/// The TLV bytes of the zero-length items, as [`insert_zero_length_items`]
+/// writes them. Out of line, like [`replayed_signals_len`].
+#[inline(never)]
+fn zero_length_items_len(record: &UasDatalinkLs) -> usize {
+    zero_length_len(&ZeroLengthItems::of(record))
+}
+
 fn write_typed_fields(
     record: &UasDatalinkLs,
     opts: &EncodeConfig,
@@ -947,6 +1057,9 @@ fn write_typed_fields(
     }
     if !record.imapb_specials.is_empty() {
         insert_unset_overflow_signals(record, body)?;
+    }
+    if !record.zero_length_tags.is_empty() {
+        insert_zero_length_items(record, body)?;
     }
     // Tag 102 (SDCC-FLP) is MULTI-INSTANCE — one TLV per
     // `record.sdcc_flps` entry, emitted verbatim (the raw captured

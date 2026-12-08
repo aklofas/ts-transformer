@@ -5331,20 +5331,14 @@ fn an_sdcc_group_with_a_sentinel_item_is_kept() {
 }
 
 #[test]
-fn an_sdcc_group_with_a_zero_length_item_is_written_after_the_typed_items_or_refused() {
-    // A zero-length item is "unknown" and not written again: the pack's
-    // row has no item.
+fn an_sdcc_group_with_a_zero_length_item_is_kept() {
+    // A zero-length item is written again at its place: the pack's row
+    // has its item.
     let source = sdcc_set(&[I(2), Sdcc::Raw(vec![0x0D, 0x00]), I(14), P(2), I(15), I(65)]);
     let rec = decode(&source).unwrap();
     assert_eq!(rows(&rec), [vec![13, 14]]);
-    assert_eq!(
-        wire_tags(&encode_to_vec(&rec).unwrap()),
-        [2, 14, 15, 65, 102, 1]
-    );
-    assert!(matches!(
-        encode_strict_compliance(&rec),
-        Err(KlvEncodeError::InvalidFieldValue { tag: 102, .. })
-    ));
+    assert_eq!(encode_to_vec(&rec).unwrap(), source);
+    assert_eq!(encode_strict_compliance(&rec).unwrap(), source);
 }
 
 #[test]
@@ -6267,11 +6261,9 @@ fn the_strict_pair_agrees_on_an_sdcc_header_st1010_does_not_define() {
     assert_eq!(encode_strict_compliance(&rec).unwrap(), source);
 }
 
-/// Over generated sets with every kind of pack: what the strict decoder
-/// accepts the strict encoder writes back, unless a pack cannot be placed
-/// (the one refusal of the encoder that is about the record, not about an
-/// item: its `# Errors` names it); and what the strict encoder writes the
-/// strict decoder accepts.
+/// Over generated sets with every kind of pack and zero-length items: what
+/// the strict decoder accepts the strict encoder writes back, and what the
+/// strict encoder writes the strict decoder accepts.
 #[test]
 fn what_the_strict_decoder_accepts_the_strict_encoder_writes() {
     let reference: Vec<u32> = sdcc_reference_items().iter().map(|(t, _)| *t).collect();
@@ -6292,7 +6284,7 @@ fn what_the_strict_decoder_accepts_the_strict_encoder_writes() {
         for &tag in &reference[1..] {
             match g.below(8) {
                 0 => {}
-                // Sent zero-length: unknown, and not written back.
+                // Sent zero-length: kept, and written back at its place.
                 1 if tag != 65 => parts.push(Sdcc::Raw(vec![tag as u8, 0x00])),
                 _ => parts.push(I(tag)),
             }
@@ -6327,7 +6319,7 @@ fn what_the_strict_decoder_accepts_the_strict_encoder_writes() {
         }
     }
     assert!(
-        both > 500 && refused > 500 && unplaced > 100,
+        unplaced == 0 && both > 1000 && refused > 500,
         "{both} {refused} {unplaced}"
     );
 }
@@ -6403,4 +6395,440 @@ fn two_sdcc_packs_after_the_same_items_of_one_tag_both_follow_them() {
     assert_eq!(rows(&rec), [vec![150, 150, 150], vec![150, 150, 150]]);
     assert_eq!(encode_to_vec(&rec).unwrap(), source);
     assert_eq!(encode_strict_compliance(&rec).unwrap(), source);
+}
+
+// ---------------------------------------------------------------------------
+// Zero-length items: kept on the record and written back at their place
+// ---------------------------------------------------------------------------
+
+/// The rows an item of which may be sent with a zero length: every row but
+/// the checksum, the mandatory Items 2 and 65 and the multi-use Items 100,
+/// 101, 102 and 115 (ST 0601.19 section 6.5).
+fn zero_length_rows() -> Vec<u8> {
+    TAGS.iter()
+        .map(|s| s.id)
+        .filter(|t| !matches!(t, 1 | 2 | 65 | 100 | 101 | 102 | 115))
+        .collect()
+}
+
+/// The tags and value lengths of an encoded set's body, in wire order.
+fn item_lengths(encoded: &[u8]) -> Vec<(u32, usize)> {
+    let (len, body) = crate::klv::length::read_ber(&encoded[16..]).unwrap();
+    crate::klv::pack::Iter::local_set(&body[..len])
+        .map(|f| f.unwrap())
+        .map(|f| (f.tag, f.value.len()))
+        .collect()
+}
+
+/// Encodes `rec`, checks `encoded_len` against what was written, and
+/// returns the bytes.
+fn encode_sized(rec: &UasDatalinkLs) -> Vec<u8> {
+    let out = encode_to_vec(rec).unwrap();
+    assert_eq!(out.len(), encoded_len(rec), "encoded_len");
+    out
+}
+
+type Decoder = fn(&[u8]) -> Result<UasDatalinkLs, KlvDecodeError>;
+
+const DECODERS: [(&str, Decoder); 4] = [
+    ("decode", decode),
+    ("decode_unchecked", decode_unchecked),
+    ("decode_strict", decode_strict),
+    ("decode_strict_compliance", decode_strict_compliance),
+];
+
+#[test]
+fn a_zero_length_item_is_written_back_at_its_place() {
+    let stamp = tlv(2, &1u64.to_be_bytes());
+    let version = tlv(65, &[19]);
+    let rows = zero_length_rows();
+    assert_eq!(rows.len(), 135);
+    for &tag in &rows {
+        // The encoder's order: Item 2 first, then ascending tags.
+        let item = tlv(tag, &[]);
+        let body = if tag < 65 {
+            [stamp.clone(), item, version.clone()].concat()
+        } else {
+            [stamp.clone(), version.clone(), item].concat()
+        };
+        let wire = wrap_st0601(&body);
+        for (name, decoder) in DECODERS {
+            if name == "decode_strict_compliance" && tag == 143 {
+                // No Metadata Substream ID at the root, whatever its length.
+                assert!(decoder(&wire).is_err());
+                continue;
+            }
+            let rec = decoder(&wire).unwrap_or_else(|e| panic!("{name} tag {tag}: {e:?}"));
+            assert_eq!(rec.zero_length_tags, [u32::from(tag)], "{name} tag {tag}");
+            assert!(rec.field_errors.is_empty(), "{name} tag {tag}");
+            let out = encode_sized(&rec);
+            assert_eq!(out, wire, "{name} tag {tag}");
+            let again = decode(&out).unwrap();
+            assert_eq!(again.zero_length_tags, [u32::from(tag)], "{name} tag {tag}");
+            assert_eq!(encode_to_vec(&again).unwrap(), out, "{name} tag {tag}");
+        }
+    }
+}
+
+#[test]
+fn a_pack_naming_a_zero_length_item_is_placed_after_it() {
+    let source = sdcc_set(&[
+        I(2),
+        I(13),
+        I(14),
+        Sdcc::Raw(tlv(15, &[])),
+        P(3),
+        I(5),
+        Sdcc::Raw(tlv(200, &[])),
+        I(65),
+    ]);
+    let rec = decode(&source).unwrap();
+    assert_eq!(rows(&rec), [vec![13, 14, 15]]);
+    assert_eq!(rec.zero_length_tags, [15]);
+    let out = encode_sized(&rec);
+    assert_eq!(
+        item_lengths(&out),
+        [
+            (2, 8),
+            (5, 2),
+            (13, 4),
+            (14, 4),
+            (15, 0),
+            (102, 15),
+            (65, 1),
+            (200, 0),
+            (1, 2)
+        ]
+    );
+    let again = decode(&out).unwrap();
+    assert_eq!(rows(&again), [vec![13, 14, 15]]);
+    let twice = encode_to_vec(&again).unwrap();
+    assert_eq!(twice, out);
+    assert_eq!(rows(&decode(&twice).unwrap()), [vec![13, 14, 15]]);
+    // The strict pair agrees on the set.
+    let strict = decode_strict_compliance(&source).unwrap();
+    assert_eq!(encode_strict_compliance(&strict).unwrap(), out);
+    assert_eq!(encode_strict_compliance(&rec).unwrap(), out);
+}
+
+#[test]
+fn a_populated_field_and_a_signal_win_over_a_zero_length_entry() {
+    use crate::klv::imapb::ImapbSpecial;
+    // Each item as (tag, sent with a zero length).
+    type Case = (&'static str, UasDatalinkLs, &'static [(u32, bool)]);
+    let cases: [Case; 6] = [
+        (
+            "a set field",
+            UasDatalinkLs {
+                sensor_alt_m: Some(100.0),
+                zero_length_tags: vec![15],
+                ..timestamped()
+            },
+            &[(2, false), (15, false), (65, false), (1, false)],
+        ),
+        (
+            "a sentinel of a signed row",
+            UasDatalinkLs {
+                sentinel_tags: vec![13],
+                zero_length_tags: vec![13],
+                ..timestamped()
+            },
+            &[(2, false), (65, false), (13, false), (1, false)],
+        ),
+        (
+            "a special of an IMAPB row",
+            UasDatalinkLs {
+                imapb_specials: vec![(96, ImapbSpecial::PositiveInfinity)],
+                zero_length_tags: vec![96],
+                ..timestamped()
+            },
+            &[(2, false), (65, false), (96, false), (1, false)],
+        ),
+        (
+            "an overflow signal of an unset field, at its place",
+            UasDatalinkLs {
+                imapb_specials: vec![(96, ImapbSpecial::BelowMin)],
+                zero_length_tags: vec![96, 95, 97],
+                ..timestamped()
+            },
+            &[
+                (2, false),
+                (65, false),
+                (95, true),
+                (96, false),
+                (97, true),
+                (1, false),
+            ],
+        ),
+        (
+            "a sentinel entry of the wrong kind decides nothing",
+            UasDatalinkLs {
+                sentinel_tags: vec![15],
+                zero_length_tags: vec![15],
+                ..timestamped()
+            },
+            &[(2, false), (15, true), (65, false), (1, false)],
+        ),
+        (
+            "a set pack",
+            UasDatalinkLs {
+                image_horizon: Some(ImageHorizonPixels {
+                    x0_pct: 1,
+                    y0_pct: 2,
+                    x1_pct: 3,
+                    y1_pct: 4,
+                    start_lat_deg: None,
+                    start_lon_deg: None,
+                    end_lat_deg: None,
+                    end_lon_deg: None,
+                }),
+                zero_length_tags: vec![81],
+                ..timestamped()
+            },
+            &[(2, false), (65, false), (81, false), (1, false)],
+        ),
+    ];
+    for (name, rec, want) in cases {
+        let out = encode_sized(&rec);
+        let shape: Vec<(u32, bool)> = item_lengths(&out)
+            .into_iter()
+            .map(|(tag, len)| (tag, len == 0))
+            .collect();
+        assert_eq!(shape, want, "{name}");
+        let again = decode(&out).unwrap();
+        assert_eq!(encode_to_vec(&again).unwrap(), out, "{name}");
+    }
+}
+
+#[test]
+fn zero_length_entries_for_other_tags_write_nothing() {
+    let listed = UasDatalinkLs {
+        zero_length_tags: vec![
+            1,
+            2,
+            65,
+            100,
+            101,
+            102,
+            115,
+            300,
+            66,
+            0,
+            255,
+            u32::MAX,
+            15,
+            15,
+            15,
+        ],
+        ..timestamped()
+    };
+    let out = encode_sized(&listed);
+    assert_eq!(item_lengths(&out), [(2, 8), (15, 0), (65, 1), (1, 2)]);
+    // Without a time stamp, the mandatory items are not written zero-length.
+    let bare = UasDatalinkLs {
+        zero_length_tags: vec![2, 65, 3],
+        ..Default::default()
+    };
+    assert_eq!(
+        item_lengths(&encode_sized(&bare)),
+        [(3, 0), (65, 1), (1, 2)]
+    );
+    // On the wire: a zero-length mandatory or multi-use item adds no entry,
+    // and a zero-length unknown tag stays in `unknown`.
+    let stamp = tlv(2, &1u64.to_be_bytes());
+    for tag in [100u8, 101, 102, 115, 200] {
+        let wire = wrap_st0601(&[stamp.clone(), tlv(65, &[19]), tlv(tag, &[])].concat());
+        let rec = decode(&wire).unwrap();
+        assert!(rec.zero_length_tags.is_empty(), "tag {tag}");
+        if tag == 200 {
+            assert_eq!(
+                rec.unknown,
+                [OwnedRawField {
+                    tag: 200,
+                    value: vec![]
+                }]
+            );
+            assert_eq!(encode_to_vec(&rec).unwrap(), wire);
+        }
+    }
+    let wire = wrap_st0601(&[tlv(2, &[]), tlv(65, &[])].concat());
+    let rec = decode(&wire).unwrap();
+    assert!(rec.zero_length_tags.is_empty());
+    assert_eq!(rec.field_errors.len(), 2);
+}
+
+#[test]
+fn a_zero_length_last_occurrence_decides() {
+    let stamp = tlv(2, &1u64.to_be_bytes());
+    let value = tlv(15, &[0x10, 0x00]);
+    let empty = |tag: u8| tlv(tag, &[]);
+    let version = tlv(65, &[19]);
+    let cases: [(Vec<u8>, Option<()>, Vec<u32>); 3] = [
+        (
+            [stamp.clone(), value.clone(), empty(15), version.clone()].concat(),
+            None,
+            vec![15],
+        ),
+        (
+            [stamp.clone(), empty(15), value.clone(), version.clone()].concat(),
+            Some(()),
+            vec![],
+        ),
+        (
+            [
+                stamp.clone(),
+                empty(15),
+                empty(16),
+                empty(15),
+                empty(15),
+                version.clone(),
+            ]
+            .concat(),
+            None,
+            vec![16, 15],
+        ),
+    ];
+    for (body, alt, listed) in cases {
+        let wire = wrap_st0601(&body);
+        for (name, decoder) in &DECODERS[..3] {
+            let rec = decoder(&wire).unwrap();
+            assert_eq!(rec.sensor_alt_m.map(|_| ()), alt, "{name} {listed:?}");
+            assert_eq!(rec.zero_length_tags, listed, "{name}");
+        }
+    }
+}
+
+#[test]
+fn views_cot_and_mismms_do_not_read_zero_length_entries() {
+    use super::mismms::{MismmsViolation, validate_mismms};
+    use crate::klv::st0805::{CotConfig, platform_position_xml};
+    let without = UasDatalinkLs {
+        platform_designation: Some("P".into()),
+        mission_id: Some("M".into()),
+        sensor_lat_deg: Some(10.0),
+        sensor_lon_deg: Some(20.0),
+        sensor_alt_m: Some(1500.0),
+        ..timestamped()
+    };
+    let with = UasDatalinkLs {
+        zero_length_tags: vec![75, 16],
+        ..without.clone()
+    };
+    // The view falls back past the zero-length Item 75 to the MSL Item 15.
+    assert_eq!(with.sensor_position(), without.sensor_position());
+    assert_eq!(with.sensor_position().map(|p| p.alt_m), Some(1500.0));
+    assert_eq!(
+        with.sensor_position_datum(),
+        without.sensor_position_datum()
+    );
+    // CoT takes the same height.
+    assert_eq!(
+        platform_position_xml(&with, &CotConfig::default(), 0).unwrap(),
+        platform_position_xml(&without, &CotConfig::default(), 0).unwrap()
+    );
+    // A zero-length item satisfies no MISMMS presence...
+    assert_eq!(mismms_missing(&with), mismms_missing(&without));
+    assert!(mismms_missing(&with).contains(&16));
+    // ...and is reported as one, as a zero-length wire value is.
+    let zero_length = |rec: &UasDatalinkLs| -> Vec<u8> {
+        validate_mismms(rec)
+            .into_iter()
+            .filter_map(|v| match v {
+                MismmsViolation::ZeroLengthItem { tag } => Some(tag),
+                _ => None,
+            })
+            .collect()
+    };
+    assert_eq!(zero_length(&with), [16, 75]);
+    assert!(zero_length(&without).is_empty());
+    // An entry the encoder does not write is not reported.
+    let decided = UasDatalinkLs {
+        zero_length_tags: vec![15, 300],
+        ..without.clone()
+    };
+    assert!(zero_length(&decided).is_empty());
+}
+
+#[test]
+fn every_eligible_tag_listed_at_once() {
+    let rows = zero_length_rows();
+    let all = UasDatalinkLs {
+        zero_length_tags: rows.iter().map(|&t| u32::from(t)).collect(),
+        ..timestamped()
+    };
+    let out = encode_sized(&all);
+    let items = item_lengths(&out);
+    assert_eq!(items.len(), 135 + 3);
+    assert_eq!(items[0], (2, 8));
+    assert_eq!(items[items.len() - 1], (1, 2));
+    let body = &items[1..items.len() - 1];
+    assert!(body.windows(2).all(|w| w[0].0 < w[1].0), "ascending");
+    assert!(body.iter().all(|&(t, len)| (t == 65) == (len == 1)));
+    let again = decode(&out).unwrap();
+    let mut listed = again.zero_length_tags.clone();
+    listed.sort_unstable();
+    assert_eq!(listed, all.zero_length_tags);
+    assert!(again.field_errors.is_empty());
+    assert_eq!(encode_to_vec(&again).unwrap(), out);
+    // A long list writes what its distinct eligible tags write.
+    let one = UasDatalinkLs {
+        zero_length_tags: vec![15],
+        ..timestamped()
+    };
+    let many_15 = UasDatalinkLs {
+        zero_length_tags: vec![15; 1 << 20],
+        ..timestamped()
+    };
+    assert_eq!(encode_sized(&many_15), encode_to_vec(&one).unwrap());
+    let junk_then_all = UasDatalinkLs {
+        zero_length_tags: (300..300 + (1u32 << 20))
+            .chain(all.zero_length_tags.iter().copied())
+            .collect(),
+        ..timestamped()
+    };
+    assert_eq!(encode_sized(&junk_then_all), out);
+}
+
+/// The placement's work stays bounded when the packs name zero-length
+/// items.
+#[test]
+fn sdcc_placement_of_zero_length_items_takes_a_bounded_number_of_steps() {
+    let tags: Vec<u32> = zero_length_rows().iter().map(|&t| u32::from(t)).collect();
+    let mut rec = UasDatalinkLs {
+        zero_length_tags: tags.clone(),
+        ..timestamped()
+    };
+    // One pack per zero-length item, then 4 096 refining the same three.
+    for &tag in &tags {
+        rec.sdcc_flps.push(SdccFlpField {
+            preceding_tags: vec![tag],
+            bytes: sdcc_pack(1),
+        });
+    }
+    rec.sdcc_flps.extend(core::iter::repeat_n(
+        SdccFlpField {
+            preceding_tags: vec![13, 14, 15],
+            bytes: sdcc_pack(3),
+        },
+        4096,
+    ));
+    let items = 2 + tags.len();
+    let row_count: usize = rec.sdcc_flps.iter().map(|f| f.preceding_tags.len()).sum();
+    let bound = 8 * (items + row_count + rec.sdcc_flps.len());
+    let steps = sdcc_placement_steps(&rec);
+    assert!(steps <= bound, "{steps} steps, bound {bound}");
+    // Every pack keeps its rows; the packs come back in wire order.
+    let sorted = |mut r: Vec<Vec<u32>>| {
+        r.sort();
+        r
+    };
+    let out = encode_to_vec(&rec).unwrap();
+    assert_eq!(sorted(rows(&decode(&out).unwrap())), sorted(rows(&rec)));
+    assert!(
+        encode_strict_compliance(&rec).is_err(),
+        "Item 143 at the root"
+    );
+    rec.zero_length_tags.retain(|&t| t != 143);
+    rec.sdcc_flps.retain(|f| f.preceding_tags != [143]);
+    assert!(encode_strict_compliance(&rec).is_ok());
 }

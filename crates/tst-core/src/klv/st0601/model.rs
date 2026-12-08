@@ -556,11 +556,12 @@ crate::binding_record! {
         /// with this list filled for a value that breaks none of the rules
         /// they check (an item of the wrong length, for example). A parser
         /// diagnostic: it is not re-encoded. A zero-length optional item is "unknown" (ST 0107.5
-        /// §6.3.4): the field stays unset (a zero-length Item 102 or 115
-        /// adds no entry to its list) and no error is recorded. When a
+        /// §6.3.4): the field stays unset, the tag is listed in
+        /// [`Self::zero_length_tags`] and no error is recorded (a
+        /// zero-length Item 100, 101, 102 or 115 adds nothing). When a
         /// single-use tag repeats, the last occurrence wins and earlier ones
-        /// leave no trace in the typed field, `sentinel_tags` or
-        /// `imapb_specials`.
+        /// leave no trace in the typed field, `sentinel_tags`,
+        /// `imapb_specials` or `zero_length_tags`.
         @[custom] pub field_errors: Vec<KlvFieldError>,
 
         /// Tags whose wire value was the INT_MIN sentinel for their signed linear
@@ -578,7 +579,8 @@ crate::binding_record! {
         /// is written once, at its last entry. The encoder writes the
         /// single-use typed fields in ascending tag order (an IMAPB overflow
         /// signal among them, at its item's place: see
-        /// [`Self::imapb_specials`]), then the Item 102 packs that could not
+        /// [`Self::imapb_specials`], and each zero-length item: see
+        /// [`Self::zero_length_tags`]), then the Item 102 packs that could not
         /// be placed (a placed one follows the items it refines, which it
         /// takes with it: see [`SdccFlpField`]) and the Item 115 commands,
         /// then the replayed sentinels in list order, then the other
@@ -644,7 +646,39 @@ crate::binding_record! {
         /// tags ARE typed, so a malformed value is a decode error, not a
         /// pass-through.
         @[custom] pub imapb_specials: Vec<(u32, crate::klv::imapb::ImapbSpecial)>,
-        /// Tags of the items sent with a zero length ("unknown").
+
+        /// Tags of the items that were sent with a zero length, which a
+        /// receiver reads as "the value is unknown" (MISB ST 0107). A decode
+        /// lists each such tag once and leaves the item's field unset; the
+        /// encoder writes each listed item with a zero length at the item's
+        /// place. A populated field wins over an entry. An entry for a tag that
+        /// cannot be sent with a zero length writes nothing. Two rules of ST
+        /// 0107 are the caller's, because the encoder sees one set: a
+        /// zero-length item is meant only after the item was reported with a
+        /// value, and a zero-length nested set or pack is discouraged.
+        ///
+        /// The items that cannot be sent with a zero length are the
+        /// mandatory Items 1, 2 and 65 (a zero-length Item 2 or 65 is a
+        /// field error) and the four multi-use Items 100, 101, 102 and 115
+        /// (ST 0601.19 section 6.5: a zero-length occurrence of one adds
+        /// nothing). A zero-length item of a tag the set does not define is
+        /// kept in `unknown`. A sentinel or an IMAP special listed for the
+        /// item wins over an entry too, but only one of the row's kind: a
+        /// sentinel listed for an unsigned row decides nothing, and the item
+        /// is written with a zero length. A field that holds empty bytes or an
+        /// empty pack is written with a zero length as well, and a decode of
+        /// that gives the unset field and an entry here: the bytes stay the
+        /// same.
+        ///
+        /// A decode lists the tags in the wire order of their last
+        /// occurrences. The encoder writes the same bytes whatever the order
+        /// and however often a tag is listed, but records that differ only
+        /// in the order compare unequal.
+        ///
+        /// The composite views and the CoT converters do not take a listed
+        /// item as sent: a view that prefers it falls back as for an absent
+        /// item. The MISMMS check reports a listed item the encoder writes
+        /// as a zero-length item that satisfies no presence.
         @[custom] pub zero_length_tags: Vec<u32>,
     }
 }
@@ -710,8 +744,8 @@ crate::binding_record! {
     /// cannot be placed when `preceding_tags` is empty (except that a matrix
     /// of size 0, which refines nothing, is accepted by the strict encoder
     /// where it stands); when a named item is not written (its field is
-    /// unset, as after a decode of a zero-length item, and no sentinel or
-    /// special is replayed for it) or is named more often than the record
+    /// unset and no sentinel, special or zero-length entry is written for
+    /// it) or is named more often than the record
     /// has items of that tag; when its rows contradict an occurrence before
     /// it in the list (another item already follows, or precedes, one of
     /// its items); when its rows would put an item before Item 2; and when
@@ -1370,7 +1404,9 @@ pub struct Corners {
 /// (Items 26 to 33). An item sent as "no value" (a sentinel, or an IMAPB
 /// special: see [`UasDatalinkLs::sentinel_tags`] and
 /// [`UasDatalinkLs::imapb_specials`]) ends its chain: the view is `None`,
-/// it does not fall back to a less preferred item. That includes an item
+/// it does not fall back to a less preferred item. An item sent with a
+/// zero length ([`UasDatalinkLs::zero_length_tags`]) does not: the chain
+/// goes on past it. That includes an item
 /// sent as an overflow signal, whose field holds the range end beside its
 /// entry: the view is `None` while the field holds a number (Item 104 in
 /// [`UasDatalinkLs::sensor_position`]). An offset corner's longitude is
