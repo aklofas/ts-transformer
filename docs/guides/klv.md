@@ -304,13 +304,15 @@ Items 100 and 101 (Segment and Amend Local Sets) are multi-use items
 in wire order: `segment_local_sets` and `amend_local_sets`
 (`Vec<Vec<u8>>`; Python `tuple[bytes, ...]`, JVM `List<ByteBuffer>`), as
 `sdcc_flps` and `control_commands` do for Items 102 and 115. The encoders
-write every occurrence at the item's place. A zero-length occurrence of
+write every non-empty occurrence at the item's place; an empty one (an empty
+byte string, an Item 102 pack without bytes) is left out, since a multi-use
+item is never zero-length. A zero-length occurrence of
 Item 100, 101, 102 or 115 adds nothing to a list in the lenient decoders
 and is refused by `decode_strict_compliance`; `encode_strict_compliance`
 refuses an empty occurrence of Item 100 or 101 as it refuses one of
 Item 102. The set's own content (ST 1607's MSID rule, the typing of the
 nested sets) is not checked.
-`decode_strict_compliance` rejects duplicate typed tags except 102 and 115,
+`decode_strict_compliance` rejects duplicate typed tags except 100, 101, 102 and 115,
 which allow multiple instances. An encoded empty optional value can
 therefore decode back as unset.
 
@@ -754,10 +756,14 @@ a repeated item. An ST 1201 IMAP special in a
 VTarget Pack's IMAPB item or in Item 11 or 12 is legal and leaves the
 field unset (ST 0903.6 §9.1.1 sends the signal in place of the
 measurement). Both decoders keep it in `imapb_specials` of the set or
-the pack, with no field error, and every encoder writes it back at the
-item's length, so a relay forwards the signal (a special that the item's
+the pack, with no field error; the field stays unset, but for
+`IMAP_BELOW_MINIMUM` and `IMAP_ABOVE_MAXIMUM`, which leave that end of the
+range in it (ST 1201.5's default, as for ST 0601). Every encoder writes
+the entry back at the item's length (for those two signals while the field
+still holds that end, a changed field as its value), so a relay forwards the signal (a special that the item's
 length cannot hold is `OutOfRange`). A set field wins over an entry of
-either list. The strict encoders refuse what the strict decoders refuse: a
+either list, but for that range end. The lists are in wire order and
+equality sees the order. The strict encoders refuse what the strict decoders refuse: a
 zero-length entry never stands for a mandatory item
 (`MissingMandatoryItem`), a special is the value of a standalone set's
 Item 11 or 12 and a pack holding only a special or zero-length items is

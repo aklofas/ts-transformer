@@ -366,7 +366,8 @@ fn encode_precision_timestamp_py(py: Python<'_>, pack: &Bound<'_, PyAny>) -> PyR
 /// `.field_errors`; a zero-length item, at the top level or in a VTarget
 /// pack, is "unknown": its field stays `None` and its tag is listed in
 /// `.zero_length_tags`; the last occurrence of a repeated tag decides; and
-/// an item sent as an ST 1201 special leaves its field `None` and is kept
+/// an item sent as an ST 1201 special leaves its field `None` (below
+/// minimum and above maximum set it to that end of the range) and is kept
 /// in `.imapb_specials`, not listed as a field error. The encoders write
 /// both lists back. With `strict=True`, raises `KlvError` with kind
 /// `MISSING_REQUIRED_TAG` for a missing Item 4 or 6 (a zero-length one

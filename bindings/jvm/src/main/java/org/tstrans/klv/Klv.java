@@ -209,9 +209,10 @@ public final class Klv {
      * failures in {@link VmtiLs#fieldErrors()}. A zero-length item, at the top level
      * or in a VTarget pack, is "unknown": its field stays {@code null} and its tag is
      * listed in {@code zeroLengthTags()}; the last occurrence of a repeated tag
-     * decides; an item sent as an ST 1201 special leaves its field {@code null} and
-     * is kept in {@code imapbSpecials()}, not listed as a field error. The encoders
-     * write both lists back. Mirrors tst-py's {@code decode_vmti(buf)}.
+     * decides; an item sent as an ST 1201 special leaves its field {@code null} (below
+     * minimum and above maximum set it to that end of the range) and is kept in
+     * {@code imapbSpecials()}, not listed as a field error. The encoders write both
+     * lists back. Mirrors tst-py's {@code decode_vmti(buf)}.
      *
      * @param buf ST 0903 body bytes (no UL / outer BER length)
      * @return the decoded {@link VmtiLs}

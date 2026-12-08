@@ -2644,8 +2644,10 @@ parseable even when an error `message` contains commas. A column holds
 what the record's field holds: an ST 0601 IMAPB item sent as
 `IMAP_BELOW_MINIMUM` or `IMAP_ABOVE_MAXIMUM` holds that end of its
 range (the signal stays in the `imapb_specials` column), an item sent as
-another special or as a sentinel is empty, and so is a VMTI item sent as
-an IMAP special (it stays in the `imapb_specials` column). The
+another special or as a sentinel is empty; a VMTI item sent as
+`IMAP_BELOW_MINIMUM` or `IMAP_ABOVE_MAXIMUM` holds that end of its range
+too, and one sent as another special is empty (the special stays in the
+`imapb_specials` column). The
 `zero_length_tags` columns list the items sent with a zero length, and
 `segment_local_sets` and `amend_local_sets` hold one entry per occurrence
 of Items 100 and 101.
