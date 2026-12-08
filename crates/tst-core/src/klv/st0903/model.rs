@@ -91,6 +91,12 @@ crate::binding_record! {
         /// so the value for the other width is a different signal or is
         /// refused. The strict encoders count an entry
         /// as the item's value.
+        ///
+        /// A decode lists the entries in the wire order of their last
+        /// occurrences. The encoder writes the same bytes whatever the order
+        /// of the entries for different tags (of several for one tag the last
+        /// decides), but records that differ only in the order compare
+        /// unequal.
         @[custom] pub imapb_specials: Vec<(u32, crate::klv::imapb::ImapbSpecial)>,
         /// Tags of the items that were sent with a zero length, which a receiver
         /// reads as "the value is unknown" (MISB ST 0107). A decode lists each
@@ -112,6 +118,11 @@ crate::binding_record! {
         /// length only while `targets` is empty; the nested sets of the set are
         /// Items 101 to 103. For Item 11 or 12 a special entry wins over a
         /// zero-length one, and is written in every carriage.
+        ///
+        /// A decode lists the tags in the wire order of their last
+        /// occurrences. The encoder writes the same bytes whatever the order
+        /// and however often a tag is listed, but records that differ only
+        /// in the order compare unequal.
         @[custom] pub zero_length_tags: Vec<u32>,
     }
 }

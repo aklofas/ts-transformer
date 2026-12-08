@@ -474,6 +474,12 @@ crate::binding_record! {
         /// refused. The strict encoder of a standalone
         /// set refuses an entry for Items 10, 11 and 13 to 16, as it refuses
         /// their values.
+        ///
+        /// A decode lists the entries in the wire order of their last
+        /// occurrences. The encoder writes the same bytes whatever the order
+        /// of the entries for different tags (of several for one tag the last
+        /// decides), but records that differ only in the order compare
+        /// unequal.
         @[custom]
         pub imapb_specials: Vec<(u32, crate::klv::imapb::ImapbSpecial)>,
         /// Tags of the items that were sent with a zero length, which a receiver
@@ -494,6 +500,11 @@ crate::binding_record! {
         /// encoders, as the strict decoders accept it; the strict encoder of a
         /// standalone set refuses a zero-length entry for Items 10, 11 and 13 to
         /// 16, as it refuses their values.
+        ///
+        /// A decode lists the tags in the wire order of their last
+        /// occurrences. The encoder writes the same bytes whatever the order
+        /// and however often a tag is listed, but records that differ only
+        /// in the order compare unequal.
         @[custom]
         pub zero_length_tags: Vec<u32>,
     }

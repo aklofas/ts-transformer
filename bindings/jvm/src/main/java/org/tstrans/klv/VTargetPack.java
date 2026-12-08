@@ -115,6 +115,10 @@ import java.util.List;
  *     written at the item's length, so the value for the other width is a different signal or is
  *     refused. The strict encoder of a standalone set refuses an entry for Items 10, 11 and 13 to
  *     16, as it refuses their values.
+ *
+ *     A decode lists the entries in the wire order of their last occurrences. The encoder writes
+ *     the same bytes whatever the order of the entries for different tags (of several for one tag
+ *     the last decides), but records that differ only in the order compare unequal.
  * @param zeroLengthTags Tags of the items that were sent with a zero length, which a receiver reads
  *     as "the value is unknown" (MISB ST 0107). A decode lists each such tag once and leaves the
  *     item's field unset; the encoder writes each listed item with a zero length at the item's
@@ -129,6 +133,10 @@ import java.util.List;
  *     pack that holds only zero-length items is not empty to the strict encoders, as the strict
  *     decoders accept it; the strict encoder of a standalone set refuses a zero-length entry for
  *     Items 10, 11 and 13 to 16, as it refuses their values.
+ *
+ *     A decode lists the tags in the wire order of their last occurrences. The encoder writes the
+ *     same bytes whatever the order and however often a tag is listed, but records that differ only
+ *     in the order compare unequal.
  */
 public record VTargetPack(
         long targetId,
