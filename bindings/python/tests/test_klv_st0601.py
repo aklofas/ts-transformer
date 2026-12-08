@@ -216,7 +216,6 @@ def test_wpa_new_fields_default_to_none():
         "communications_method",
         "rvt",
         "sar_mi_local_set",
-        "amend_local_set",
         "icing_detected",
         "sensor_fov_name",
         "operational_mode",

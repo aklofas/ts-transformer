@@ -277,3 +277,16 @@ def test_klv_to_dataframe_rejects_invalid_mode() -> None:
         klv_to_dataframe(records, mode="target")  # missing 's'
     with pytest.raises(ValueError, match="mode must be"):
         klv_to_dataframe(records, mode="summmary")  # typo
+
+
+def test_klv_to_dataframe_gains_the_write_back_columns():
+    """The lists a decode keeps for an encode are data fields, so they are
+    columns of their record's frame (the list-valued ones hold the tuple)."""
+    uas = klv_to_dataframe([_uas_full()])
+    for name in ("zero_length_tags", "segment_local_sets", "amend_local_sets", "imapb_specials"):
+        assert name in uas.columns, name
+    assert "segment_local_set" not in uas.columns
+    assert "amend_local_set" not in uas.columns
+    vmti = klv_to_dataframe([VmtiLs(precision_time_stamp=1_700_000_000_000_000, version_number=6)])
+    for name in ("zero_length_tags", "imapb_specials"):
+        assert name in vmti.columns, name

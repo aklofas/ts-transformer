@@ -344,8 +344,6 @@ _BYTES_FIELDS = [
     "range_image_local_set",
     "geo_registration_local_set",
     "composite_imaging_local_set",
-    "segment_local_set",
-    "amend_local_set",
 ]
 
 
