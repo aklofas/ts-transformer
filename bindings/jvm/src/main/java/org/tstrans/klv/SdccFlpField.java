@@ -49,12 +49,12 @@ import java.util.List;
  * instead (and refuses a pack whose header ST 1010 does not define). An occurrence cannot be placed
  * when {@code precedingTags} is empty (except that a matrix of size 0, which refines nothing, is
  * accepted by the strict encoder where it stands); when a named item is not written (its field is
- * unset, as after a decode of a zero-length item, and no sentinel or special is replayed for it) or
- * is named more often than the record has items of that tag; when its rows contradict an occurrence
- * before it in the list (another item already follows, or precedes, one of its items); when its
- * rows would put an item before Item 2; and when it has fewer rows than its matrix size and they
- * are not the start of the set. Edit an item a pack refines and the pack, written after it, now
- * refines the new value with the old value's accuracies: that is the caller's business.
+ * unset and no sentinel, special or zero-length entry is written for it) or is named more often
+ * than the record has items of that tag; when its rows contradict an occurrence before it in the
+ * list (another item already follows, or precedes, one of its items); when its rows would put an
+ * item before Item 2; and when it has fewer rows than its matrix size and they are not the start of
+ * the set. Edit an item a pack refines and the pack, written after it, now refines the new value
+ * with the old value's accuracies: that is the caller's business.
  *
  * @param precedingTags Wire-order item tags immediately preceding this occurrence (see struct doc
  *     for the capture rule). Empty for a matrix of size 0 or an occurrence no item precedes; fewer

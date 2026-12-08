@@ -318,10 +318,10 @@ import java.util.Optional;
  *     the strict decoder and the strict compliance decoder return {@code Ok} with this list filled
  *     for a value that breaks none of the rules they check (an item of the wrong length, for
  *     example). A parser diagnostic: it is not re-encoded. A zero-length optional item is "unknown"
- *     (ST 0107.5 §6.3.4): the field stays unset (a zero-length Item 102 or 115 adds no entry to its
- *     list) and no error is recorded. When a single-use tag repeats, the last occurrence wins and
- *     earlier ones leave no trace in the typed field, {@code sentinelTags} or {@code
- *     imapbSpecials}.
+ *     (ST 0107.5 §6.3.4): the field stays unset, the tag is listed in {@code zeroLengthTags} and no
+ *     error is recorded (a zero-length Item 100, 101, 102 or 115 adds nothing). When a single-use
+ *     tag repeats, the last occurrence wins and earlier ones leave no trace in the typed field,
+ *     {@code sentinelTags}, {@code imapbSpecials} or {@code zeroLengthTags}.
  * @param sentinelTags Tags whose wire value was the INT_MIN sentinel for their signed linear
  *     mapping. INT_MIN is a spec-defined signal (not an error), so the corresponding typed field is
  *     left unset and the tag is recorded here instead of in {@code fieldErrors}.
@@ -334,12 +334,12 @@ import java.util.Optional;
  *     row's width); an entry for any other row writes nothing. A tag listed more than once is
  *     written once, at its last entry. The encoder writes the single-use typed fields in ascending
  *     tag order (an IMAPB overflow signal among them, at its item's place: see {@code
- *     imapbSpecials}), then the Item 102 packs that could not be placed (a placed one follows the
- *     items it refines, which it takes with it: see {@code SdccFlpField}) and the Item 115
- *     commands, then the replayed sentinels in list order, then the other replayed IMAP specials,
- *     then {@code unknown} fields in caller order; it adds Tag 65 (version) when the record has
- *     none, and the trailing checksum. The sentinel round-trips; the bytes need not match the
- *     input's.
+ *     imapbSpecials}, and each zero-length item: see {@code zeroLengthTags}), then the Item 102
+ *     packs that could not be placed (a placed one follows the items it refines, which it takes
+ *     with it: see {@code SdccFlpField}) and the Item 115 commands, then the replayed sentinels in
+ *     list order, then the other replayed IMAP specials, then {@code unknown} fields in caller
+ *     order; it adds Tag 65 (version) when the record has none, and the trailing checksum. The
+ *     sentinel round-trips; the bytes need not match the input's.
  *
  *     The composite views and the CoT converters take an item the encoder would write as its
  *     sentinel as sent with no value: a view that prefers such an item has no value.
@@ -380,7 +380,30 @@ import java.util.Optional;
  *     OutOfRange}. This differs from {@code unknown}/{@code patch()}, which preserve raw bytes
  *     verbatim for genuinely untyped tags — these tags ARE typed, so a malformed value is a decode
  *     error, not a pass-through.
- * @param zeroLengthTags Tags of the items sent with a zero length ("unknown").
+ * @param zeroLengthTags Tags of the items that were sent with a zero length, which a receiver reads
+ *     as "the value is unknown" (MISB ST 0107). A decode lists each such tag once and leaves the
+ *     item's field unset; the encoder writes each listed item with a zero length at the item's
+ *     place. A populated field wins over an entry. An entry for a tag that cannot be sent with a
+ *     zero length writes nothing. Two rules of ST 0107 are the caller's, because the encoder sees
+ *     one set: a zero-length item is meant only after the item was reported with a value, and a
+ *     zero-length nested set or pack is discouraged.
+ *
+ *     The items that cannot be sent with a zero length are the mandatory Items 1, 2 and 65 (a
+ *     zero-length Item 2 or 65 is a field error) and the four multi-use Items 100, 101, 102 and 115
+ *     (ST 0601.19 section 6.5: a zero-length occurrence of one adds nothing). A zero-length item of
+ *     a tag the set does not define is kept in {@code unknown}. A sentinel or an IMAP special
+ *     listed for the item wins over an entry too, but only one of the row's kind: a sentinel listed
+ *     for an unsigned row decides nothing, and the item is written with a zero length. A field that
+ *     holds empty bytes or an empty pack is written with a zero length as well, and a decode of
+ *     that gives the unset field and an entry here: the bytes stay the same.
+ *
+ *     A decode lists the tags in the wire order of their last occurrences. The encoder writes the
+ *     same bytes whatever the order and however often a tag is listed, but records that differ only
+ *     in the order compare unequal.
+ *
+ *     The composite views and the CoT converters do not take a listed item as sent: a view that
+ *     prefers it falls back as for an absent item. The MISMMS check reports a listed item the
+ *     encoder writes as a zero-length item that satisfies no presence.
  */
 public record UasDatalinkLs(
         ByteBuffer universalLabel,
