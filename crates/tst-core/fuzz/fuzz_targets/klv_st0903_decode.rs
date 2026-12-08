@@ -38,36 +38,66 @@ fn standalone_packet(body: &[u8]) -> Option<Vec<u8>> {
 
 /// The rule a decode keeps for the two lists, at the top level and in each
 /// pack: a tag has at most one entry across `imapb_specials` and
-/// `zero_length_tags`, and none beside a set field. It is what lets the
+/// `zero_length_tags`, and none beside a set field but an out-of-range
+/// signal beside the range end it leaves in its field. It is what lets the
 /// round trip below compare the lists in tag order. And no zero-length
 /// entry names an item mandatory in the carriage decoded (ST 0107.4-16):
 /// the checksum, Items 4 and 6, standalone also Items 2, 11, 12 and 13.
 fn assert_one_entry_per_unset_item(ls: &VmtiLs, standalone: bool) {
-    entries_are_single_and_unset(&ls.imapb_specials, &ls.zero_length_tags, |tag| {
-        top_level_is_set(ls, tag)
-    });
+    entries_are_single_and_unset(
+        &ls.imapb_specials,
+        &ls.zero_length_tags,
+        |tag| top_level_is_set(ls, tag),
+        |tag| match tag {
+            11 => Some((ls.horizontal_fov, 0.0, 180.0)),
+            12 => Some((ls.vertical_fov, 0.0, 180.0)),
+            _ => None,
+        },
+    );
     for &tag in &ls.zero_length_tags {
         let mandatory = matches!(tag, 1 | 4 | 6) || (standalone && matches!(tag, 2 | 11 | 12 | 13));
         assert!(!mandatory, "the mandatory item {tag} is listed zero-length");
     }
     for t in &ls.targets {
-        entries_are_single_and_unset(&t.imapb_specials, &t.zero_length_tags, |tag| {
-            pack_item_is_set(t, tag)
-        });
+        entries_are_single_and_unset(
+            &t.imapb_specials,
+            &t.zero_length_tags,
+            |tag| pack_item_is_set(t, tag),
+            |tag| match tag {
+                10 => Some((t.centroid_lat_offset, -19.2, 19.2)),
+                11 => Some((t.centroid_lon_offset, -19.2, 19.2)),
+                12 => Some((t.centroid_hae, -900.0, 19000.0)),
+                13 => Some((t.bbox_top_left_lat_offset, -19.2, 19.2)),
+                14 => Some((t.bbox_top_left_lon_offset, -19.2, 19.2)),
+                15 => Some((t.bbox_bottom_right_lat_offset, -19.2, 19.2)),
+                16 => Some((t.bbox_bottom_right_lon_offset, -19.2, 19.2)),
+                _ => None,
+            },
+        );
     }
 }
 
+/// `imapb` gives an IMAPB item's field and range.
 fn entries_are_single_and_unset(
     specials: &[(u32, ImapbSpecial)],
     zero_length_tags: &[u32],
     is_set: impl Fn(u32) -> bool,
+    imapb: impl Fn(u32) -> Option<(Option<f64>, f64, f64)>,
 ) {
     let mut seen = std::collections::BTreeSet::new();
-    for tag in specials
-        .iter()
-        .map(|e| e.0)
-        .chain(zero_length_tags.iter().copied())
-    {
+    for &(tag, special) in specials {
+        assert!(seen.insert(tag), "tag {tag} has two entries");
+        let end_held = match (imapb(tag), special) {
+            (Some((Some(v), min, _)), ImapbSpecial::BelowMin) => v == min,
+            (Some((Some(v), _, max)), ImapbSpecial::AboveMax) => v == max,
+            _ => false,
+        };
+        assert!(
+            !is_set(tag) || end_held,
+            "tag {tag} has a special beside its set field"
+        );
+    }
+    for &tag in zero_length_tags {
         assert!(seen.insert(tag), "tag {tag} has two entries");
         assert!(!is_set(tag), "tag {tag} has an entry beside its set field");
     }
