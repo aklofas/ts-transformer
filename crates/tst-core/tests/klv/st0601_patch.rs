@@ -1,8 +1,7 @@
-//! `st0601::patch`: edits that replay a sentinel or an IMAP special, a new
-//! time stamp written first, the bytes `patch` and `encode_to_vec` give one
-//! item, and the cost of many distinct tags.
-
-use std::time::{Duration, Instant};
+//! `st0601::patch`: edits that replay a sentinel or an IMAP special or write
+//! a zero-length item, a new time stamp written first, and the bytes `patch`
+//! and `encode_to_vec` give one item. (The cost of many distinct tags is
+//! counted in the unit tests: `patch_takes_a_bounded_number_of_steps_per_item`.)
 
 use tst_core::error::{KlvDecodeError, KlvPatchError};
 use tst_core::klv::ImapbSpecial;
@@ -167,76 +166,6 @@ fn patch_with_a_mid_body_checksum_and_no_item_2() {
     let sum = checksum_running_sum_16(&out[..at]);
     assert_eq!(&out[at..at + 2], &sum.to_be_bytes());
     let _read = decode_unchecked(&out).unwrap();
-}
-
-/// Time of the fastest of three runs.
-fn best_of_three(f: impl Fn()) -> Duration {
-    (0..3)
-        .map(|_| {
-            let t = Instant::now();
-            f();
-            t.elapsed()
-        })
-        .min()
-        .unwrap()
-}
-
-/// A set of `n` distinct unknown items: zero-length, three-byte tags.
-fn many_unknown_tags(n: u32) -> Vec<u8> {
-    let mut body = Vec::with_capacity(n as usize * 4);
-    for i in 0..n {
-        let tag = 0x4000 + i;
-        body.extend_from_slice(&[
-            0x80 | ((tag >> 14) & 0x7F) as u8,
-            0x80 | ((tag >> 7) & 0x7F) as u8,
-            (tag & 0x7F) as u8,
-            0,
-        ]);
-    }
-    let mut out = UL.to_vec();
-    let len = body.len();
-    out.extend_from_slice(&[0x83, (len >> 16) as u8, (len >> 8) as u8, len as u8]);
-    out.extend_from_slice(&body);
-    out
-}
-
-#[test]
-fn patch_many_distinct_unknown_tags_is_linear() {
-    // Four times the tags takes about four times as long when the walk is
-    // linear; a walk that compares each tag with every tag seen so far, or
-    // looks each one up in a list of the edit's unknown items, takes about
-    // sixteen times as long. Two edits: an empty one, and the decoded set
-    // itself (decode, change a field, patch: the edit then carries every
-    // unknown item of the input).
-    let ratio = |small_n: u32, large_n: u32, edit_of: &dyn Fn(&[u8]) -> UasDatalinkLs| {
-        let (small, large) = (many_unknown_tags(small_n), many_unknown_tags(large_n));
-        let (small_edit, large_edit) = (edit_of(&small), edit_of(&large));
-        let t_small = best_of_three(|| {
-            patch(&small, &small_edit).unwrap();
-        });
-        let t_large = best_of_three(|| {
-            patch(&large, &large_edit).unwrap();
-        });
-        (
-            t_large.as_secs_f64() / t_small.as_secs_f64(),
-            t_small,
-            t_large,
-        )
-    };
-    let (r, t_small, t_large) = ratio(1 << 15, 1 << 17, &|_| UasDatalinkLs::default());
-    assert!(
-        r < 8.0,
-        "an empty edit: 2^17 tags took {t_large:?}, 2^15 took {t_small:?}: ratio {r:.1}"
-    );
-    let decoded = |set: &[u8]| UasDatalinkLs {
-        platform_heading_deg: Some(12.0),
-        ..decode_unchecked(set).unwrap()
-    };
-    let (r, t_small, t_large) = ratio(1 << 13, 1 << 15, &decoded);
-    assert!(
-        r < 8.0,
-        "the decoded set as the edit: 2^15 tags took {t_large:?}, 2^13 took {t_small:?}: ratio {r:.1}"
-    );
 }
 
 #[test]

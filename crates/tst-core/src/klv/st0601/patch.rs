@@ -31,6 +31,27 @@ fn rebase_decode_error_offset(mut e: KlvDecodeError, base: usize) -> KlvDecodeEr
     e
 }
 
+#[cfg(test)]
+std::thread_local! {
+    /// The steps [`patch`] took on this thread.
+    static STEPS: core::cell::Cell<usize> = const { core::cell::Cell::new(0) };
+}
+
+/// Count one step of work (tests bound the total); nothing outside tests.
+#[inline(always)]
+fn step() {
+    #[cfg(test)]
+    STEPS.with(|s| s.set(s.get() + 1));
+}
+
+/// The steps [`patch`] takes for `raw` and `edits`.
+#[cfg(test)]
+pub(super) fn patch_steps(raw: &[u8], edits: &UasDatalinkLs) -> usize {
+    STEPS.with(|s| s.set(0));
+    patch(raw, edits).expect("patches");
+    STEPS.with(|s| s.get())
+}
+
 /// The tags met in the input: a bitmap for the one-byte tags, a set for
 /// the rest, so the walk stays linear in the number of distinct tags (a
 /// list scanned per item made it quadratic for a peer's set).
@@ -48,6 +69,7 @@ impl SeenTags {
     }
 
     fn insert(&mut self, tag: u32) {
+        step();
         match usize::try_from(tag) {
             Ok(i) if i < 256 => self.low[i] = true,
             _ => {
@@ -57,6 +79,7 @@ impl SeenTags {
     }
 
     fn contains(&self, tag: u32) -> bool {
+        step();
         match usize::try_from(tag) {
             Ok(i) if i < 256 => self.low[i],
             _ => self.high.contains(&tag),
@@ -73,6 +96,7 @@ fn edit_value(
     zero_length: &ZeroLengthItems,
     spec: &TagSpec,
 ) -> Result<Option<Vec<u8>>, KlvEncodeError> {
+    step();
     // patch keeps strict range behavior; policy is an encode-entry option
     if let Some(value) = encode_tag_value(edits, spec, None, OutOfRangePolicy::Error)? {
         return Ok(Some(value));
@@ -83,6 +107,12 @@ fn edit_value(
         _ if zero_length.contains(spec.id) => Ok(Some(Vec::new())),
         _ => Ok(None),
     }
+}
+
+/// The edit's value for the unknown tag `tag`, if it has one.
+fn unknown_edit<'a>(unknown_edits: &BTreeMap<u32, &'a [u8]>, tag: u32) -> Option<&'a [u8]> {
+    step();
+    unknown_edits.get(&tag).copied()
 }
 
 /// Patch named tags in a raw ST 0601 local set; every other TLV is
@@ -200,6 +230,7 @@ pub fn patch(raw: &[u8], edits: &UasDatalinkLs) -> Result<Vec<u8>, KlvPatchError
     // input item made that walk quadratic.
     let mut unknown_edits: BTreeMap<u32, &[u8]> = BTreeMap::new();
     for f in &edits.unknown {
+        step();
         unknown_edits.entry(f.tag).or_insert(&f.value);
     }
     // (offset in new_body, header byte count) of the LAST tag-1 TLV;
@@ -211,6 +242,7 @@ pub fn patch(raw: &[u8], edits: &UasDatalinkLs) -> Result<Vec<u8>, KlvPatchError
 
     let mut pos = 0usize;
     while pos < body.len() {
+        step();
         let rest = &body[pos..];
         // A tag wider than 32 bits (`None`) is an unknown item lenient
         // decode steps over; it is copied verbatim below.
@@ -266,7 +298,7 @@ pub fn patch(raw: &[u8], edits: &UasDatalinkLs) -> Result<Vec<u8>, KlvPatchError
                 Some(value) => emit_ber_oid_tlv(tag, &value, &mut new_body)?,
                 None => new_body.extend_from_slice(tlv),
             }
-        } else if let Some(value) = unknown_edits.get(&tag) {
+        } else if let Some(value) = unknown_edit(&unknown_edits, tag) {
             emit_ber_oid_tlv(tag, value, &mut new_body)?;
         } else {
             new_body.extend_from_slice(tlv);
@@ -289,6 +321,7 @@ pub fn patch(raw: &[u8], edits: &UasDatalinkLs) -> Result<Vec<u8>, KlvPatchError
         new_body.splice(0..0, first);
     }
     for spec in TAGS {
+        step();
         if spec.id == 1 || spec.id == 2 || seen.contains(u32::from(spec.id)) {
             continue;
         }
@@ -297,6 +330,7 @@ pub fn patch(raw: &[u8], edits: &UasDatalinkLs) -> Result<Vec<u8>, KlvPatchError
         }
     }
     for f in &edits.unknown {
+        step();
         if !seen.contains(f.tag) {
             emit_ber_oid_tlv(f.tag, &f.value, &mut new_body)?;
         }

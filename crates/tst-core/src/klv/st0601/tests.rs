@@ -10,7 +10,7 @@ use super::model::{
 use super::packs::{
     ControlCommand, ImageHorizonPixels, MetadataSubstreamId, PayloadType, SensorFrameRate,
 };
-use super::patch::patch;
+use super::patch::{patch, patch_steps};
 use super::tags::tests::sample_value;
 use super::tags::{Encoding, FieldValue, TAGS, TagSpec};
 use crate::error::{KlvDecodeError, KlvEncodeError, KlvPatchError};
@@ -7045,4 +7045,98 @@ fn every_one_of_many_segment_occurrences_is_kept() {
     let back = decode(&out).unwrap();
     assert_eq!(back.segment_local_sets.len(), 1 << 16);
     assert_eq!(back.segment_local_sets, sets);
+}
+
+// ---------------------------------------------------------------------------
+// patch: the work is counted, not timed
+// ---------------------------------------------------------------------------
+
+/// A set of `n` distinct unknown items: zero-length, three-byte tags.
+fn many_unknown_tags(n: u32) -> Vec<u8> {
+    let mut body = Vec::with_capacity(n as usize * 4);
+    for i in 0..n {
+        let tag = 0x4000 + i;
+        body.extend_from_slice(&[
+            0x80 | ((tag >> 14) & 0x7F) as u8,
+            0x80 | ((tag >> 7) & 0x7F) as u8,
+            (tag & 0x7F) as u8,
+            0,
+        ]);
+    }
+    let mut out = UniversalLabel::ST_0601_LS.0.to_vec();
+    let len = body.len();
+    out.extend_from_slice(&[0x83, (len >> 16) as u8, (len >> 8) as u8, len as u8]);
+    out.extend_from_slice(&body);
+    out
+}
+
+/// `patch` takes a fixed number of steps per input item, per entry of the
+/// edit's unknown items and per row of the table, so four times the items
+/// add three times the steps of the smaller set beyond the fixed part; a
+/// walk that scanned a growing list per item would add far more. Two edits:
+/// an empty one, and the decoded set itself (decode, change a field, patch:
+/// the edit then carries every unknown item of the input).
+#[test]
+fn patch_takes_a_bounded_number_of_steps_per_item() {
+    let decoded = |set: &[u8]| UasDatalinkLs {
+        platform_heading_deg: Some(12.0),
+        ..decode_unchecked(set).unwrap()
+    };
+    let steps = |n: u32, decoded_edit: bool| {
+        let set = many_unknown_tags(n);
+        let edit = if decoded_edit {
+            decoded(&set)
+        } else {
+            UasDatalinkLs::default()
+        };
+        let steps = patch_steps(&set, &edit);
+        let bound = 4 * (n as usize + edit.unknown.len() + TAGS.len());
+        assert!(steps <= bound, "{n} items: {steps} steps, bound {bound}");
+        steps
+    };
+    for n in [1u32 << 10, 1 << 13, 1 << 15] {
+        let grown = 3 * n as usize;
+        // Per input item: the walk, its seen-tags insert and the probe of
+        // the edit's unknown items.
+        assert_eq!(steps(4 * n, false) - steps(n, false), 3 * grown, "{n}");
+        // Per entry of the edit's unknown items too: its index insert, the
+        // append loop and that loop's seen-tags probe.
+        assert_eq!(steps(4 * n, true) - steps(n, true), 6 * grown, "{n}");
+    }
+    // The big set: an empty edit writes the input; the decoded edit keeps
+    // every item and writes the changed field.
+    let set = many_unknown_tags(1 << 17);
+    assert_eq!(patch(&set, &UasDatalinkLs::default()).unwrap(), set);
+    let edit = decoded(&set);
+    let back = decode_unchecked(&patch(&set, &edit).unwrap()).unwrap();
+    assert_eq!(back.unknown, edit.unknown);
+    assert_eq!(back.unknown.len(), 1 << 17);
+    assert!(back.platform_heading_deg.is_some());
+}
+
+/// An edit's list of zero-length tags is read once: its length does not
+/// change the steps per input item.
+#[test]
+fn a_long_zero_length_list_in_the_edit_costs_no_step_per_item() {
+    // 4 096 occurrences of Item 16.
+    let body: Vec<u8> = [tlv(2, &1u64.to_be_bytes())]
+        .into_iter()
+        .chain(core::iter::repeat_n(tlv(16, &[0x10, 0x00]), 4096))
+        .flatten()
+        .collect();
+    let set = wrap_st0601(&body);
+    let short = UasDatalinkLs {
+        zero_length_tags: vec![15],
+        ..Default::default()
+    };
+    let long = UasDatalinkLs {
+        zero_length_tags: vec![15; 1 << 20],
+        ..Default::default()
+    };
+    let steps = patch_steps(&set, &long);
+    assert_eq!(steps, patch_steps(&set, &short));
+    let bound = 4 * (4097 + TAGS.len());
+    assert!(steps <= bound, "{steps} steps, bound {bound}");
+    let out = patch(&set, &long).unwrap();
+    assert_eq!(decode(&out).unwrap().zero_length_tags, [15]);
 }
