@@ -344,12 +344,13 @@ fn decode_standalone_strict_accepts_our_strict_output() {
 
 #[test]
 fn the_standalone_presence_gate_counts_a_special_as_present() {
-    // Item 11 = IMAP_ABOVE_MAXIMUM (ST 0903.6 §9.1.1): on the wire with a
-    // value, so present, though its field holds no measurement.
+    // Item 11 = positive infinity, an ST 1201 special (ST 0903.6 §9.1.1): on
+    // the wire with a value, so present, though its field holds no
+    // measurement (an out-of-range signal would leave the range's end).
     let mut ls = standalone_record();
     ls.horizontal_fov = None;
     let mut body = st0903::encode_to_vec(&ls).unwrap();
-    body.extend_from_slice(&[0x0B, 0x02, 0xE1, 0x00]);
+    body.extend_from_slice(&[0x0B, 0x02, 0xC8, 0x00]);
     let decoded = st0903::decode_standalone_strict(&checksummed(&body)).unwrap();
     assert_eq!(decoded.horizontal_fov, None);
     // Absent, or zero-length ("unknown"), it is missing.
