@@ -385,14 +385,16 @@ mean **Deferred**. An entry whose feature has shipped must never read
 ## Typed ST 0601 nested local sets (ST 1206 / ST 1002 / ST 1601 / ST 1602 / ST 1607 Segment + Amend)
 
 - **Status:** Pass-through. The six remaining named-but-opaque nested
-  Local Sets on `UasDatalinkLs` are `Option<Vec<u8>>` raw bytes today:
+  Local Sets on `UasDatalinkLs` are raw bytes today (`Option<Vec<u8>>`,
+  or a list for the multi-use ones):
   tag 95 (`sar_mi_local_set`, ST 1206 SAR Motion Imagery), tag 97
   (`range_image_local_set`, ST 1002 Range Image), tag 98
   (`geo_registration_local_set`, ST 1601 Geo-Registration), tag 99
   (`composite_imaging_local_set`, ST 1602 Composite Imaging), and
-  tags 100–101 (`segment_local_set` / `amend_local_set`, ST 1607
-  Segment and Amend). Tag 73 (RVT / ST 0806) is no longer on this
-  list — see the `klv::st0806` entry in the Resolved appendix.
+  tags 100–101 (`segment_local_sets` / `amend_local_sets`, a list of
+  raw bytes per occurrence, ST 1607 Segment and Amend). Tag 73 (RVT /
+  ST 0806) is no longer on this list — see the `klv::st0806` entry in
+  the Resolved appendix.
 - **Why deferred:** Same reasoning as the VMTI nested-LS entry above —
   the substrate supports typing each one, but every set is its own
   per-tag table to write and maintain, and no consumer has asked for
@@ -2041,42 +2043,22 @@ and the two below.
   SDCC-FLP occurrences for items it chooses, or reports a pack whose
   matrix does not match the items it names.
 
-## Explicit "unknown" items that survive a re-encode
+## Explicit "unknown" items of the ST 0102 and RVT records
 
-- **Status:** Not implemented. A zero-length KLV item means "unknown"
-  (ST 0107.4-16, -17): the typed decoders leave its field unset, the
-  same state as an item that was never sent, so a re-encode leaves the
-  item out instead of writing it again as zero-length.
-- **Why deferred:** Keeping it needs a record field per set (a list of
-  tags sent as unknown), a signature change for every typed record and
-  its Python and JVM twins, and an encoder rule for a tag that is both
-  in the list and set. It would also let an ST 0601 Item 102 pack that
-  names such an item be written after it: today the item is not
-  written, so the pack cannot be placed, the ordinary encoders write it
-  after the typed items and `encode_strict_compliance` refuses the
-  record.
+- **Status:** Partly implemented. A zero-length KLV item means "unknown"
+  (ST 0107.4-16, -17). `UasDatalinkLs`, `VmtiLs` and `VTargetPack` list
+  such an item's tag in `zero_length_tags` and every encoder writes it
+  back at its place. `SecurityLs`, `RvtLs`, `RvtPoi` and `RvtAoi` do not:
+  their decoders leave the field unset, the same state as an item that
+  was never sent, so a re-encode leaves the item out. A zero-length
+  Item 102 or 115 occurrence and a zero-length nested occurrence inside
+  an RVT set are not kept either.
+- **Why deferred:** Each record needs a field and a signature change in
+  its Python and JVM twins, and no consumer has asked to re-emit such an
+  item from those sets.
 - **Trigger to revisit:** A relay that must re-emit a producer's
-  explicit "unknown" items, or a consumer that needs to tell "sent as
-  unknown" from "not sent".
-
-## VTarget Pack and VMTI IMAP specials kept across a re-encode
-
-- **Status:** Not implemented. An ST 1201 IMAP special value (an
-  out-of-range signal, "Invalid", an infinity, NaN) in a VTarget Pack's
-  IMAPB item or in VMTI Item 11 or 12 leaves its field unset (ST 0903.6
-  §9.1.1 sends the signal in place of the measurement); the lenient
-  decode lists it in `field_errors` as `KlvFieldError::OutOfRange`, the
-  strict decode accepts it, and no encoder writes it back: a re-encode
-  leaves the item out, and the strict encoders refuse a record whose
-  special was a mandatory item's or a pack's only value. ST 0601 keeps
-  its specials in `UasDatalinkLs::imapb_specials` and writes them back;
-  VMTI has no such field.
-- **Why deferred:** A field like ST 0601's on `VmtiLs` and
-  `VTargetPack` (written back at the item's place, as ST 0601 does)
-  changes both records and their Python and JVM twins. A relay forwards
-  the original bytes meanwhile.
-- **Trigger to revisit:** A VMTI relay that must re-encode records
-  whose producer sends IMAP specials.
+  explicit "unknown" items of those sets, or a consumer that needs to
+  tell "sent as unknown" from "not sent" there.
 
 ## Unknown KLV tags wider than 32 bits: kept, or counted
 

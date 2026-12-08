@@ -284,12 +284,32 @@ bytes wide, in every decode; under the verifying decoders a checksum
 that is missing, repeated, not the last item or wrong; missing mandatory
 tags under `decode_strict_compliance`).
 
-A zero-length known optional ST 0601 item means "unknown": its typed field
-stays unset, with no `field_errors` entry and no copy in `unknown`. Tags 2
-and 65 keep mandatory-field validation; a zero-length Item 102 or 115
-adds no entry to `sdcc_flps` or `control_commands`. For a repeated
-single-use typed tag, only the last wire
-occurrence is decoded, even if it is empty or malformed.
+A zero-length known optional ST 0601 item means "unknown" (ST 0107.5
+§6.3.4): its typed field stays unset, with no `field_errors` entry and no
+copy in `unknown`, and its tag is listed in `zero_length_tags`. Every
+encoder writes a listed item back with a zero length at its place, so a
+relay keeps it, and an Item 102 pack that names it is placed after it. A
+populated field, a sentinel or an IMAP special for the item wins over its
+entry; an entry for Item 1, 2, 65, 100, 101, 102 or 115, or for a tag the
+set does not define, writes nothing. Tags 2 and 65 keep mandatory-field
+validation. For a repeated single-use typed tag, only the last wire
+occurrence is decoded, even if it is empty or malformed. To drop the
+items as a re-encode did before, clear `zero_length_tags`. The two ST 0107
+rules that a zero-length item is meant only after the item was reported
+with a value, and that a zero-length nested set or pack is discouraged,
+are the caller's: the encoder sees one set.
+
+Items 100 and 101 (Segment and Amend Local Sets) are multi-use items
+(ST 0601.19, "Multiples Allowed"), so the record holds every occurrence
+in wire order: `segment_local_sets` and `amend_local_sets`
+(`Vec<Vec<u8>>`; Python `tuple[bytes, ...]`, JVM `List<ByteBuffer>`), as
+`sdcc_flps` and `control_commands` do for Items 102 and 115. The encoders
+write every occurrence at the item's place. A zero-length occurrence of
+Item 100, 101, 102 or 115 adds nothing to a list in the lenient decoders
+and is refused by `decode_strict_compliance`; `encode_strict_compliance`
+refuses an empty occurrence of Item 100 or 101 as it refuses one of
+Item 102. The set's own content (ST 1607's MSID rule, the typing of the
+nested sets) is not checked.
 `decode_strict_compliance` rejects duplicate typed tags except 102 and 115,
 which allow multiple instances. An encoded empty optional value can
 therefore decode back as unset.
@@ -469,8 +489,12 @@ and the Tag 1 checksum is recomputed (only if the input carries one).
 Edited tags absent from the input are inserted before the trailing
 checksum, except a time stamp (Tag 2), which is inserted as the set's
 first item (ST 0601.8-09); an item already in the input is never moved.
-An edit's `sentinel_tags` and `imapb_specials` entries for fields it
-leaves unset are applied too, with the bytes the encoder writes. Tags
+An edit's `sentinel_tags`, `imapb_specials` and `zero_length_tags` entries
+for fields it leaves unset are applied too, with the bytes the encoder
+writes (a listed item the input carries is rewritten with a zero length in
+place; an absent one is inserted with the other new items). The
+occurrences of Items 100, 101, 102 and 115 are copied from the input,
+whatever the edit holds. Tags
 outside the typed model can be replaced via the
 `unknown` field (`{"unknown": ((tag, value_bytes),)}`). Editing a tag
 canonicalizes that one TLV's encoding even when the value is
@@ -716,19 +740,29 @@ no row and column and not both bounding-box corners.
 In both decoders a zero-length item, at the top level and inside a
 VTarget Pack, means "unknown" (its field unset, no field error;
 `decode_strict` refuses only a zero-length Item 4 or 6), and one NUL
-reads as `""` (the encoders write `Some("")` that way). In `decode` the
+reads as `""` (the encoders write `Some("")` that way). A zero-length
+item is kept: its tag is listed in `zero_length_tags` of the set or the
+pack, and every encoder writes it back with a zero length at its place.
+A mandatory item is never listed or written that way (ST 0107.4-16):
+Items 4 and 6 in every carriage, and in standalone carriage also Items
+2, 11, 12 and 13. A zero-length item of a pack that the pack table does
+not define stays in `unknown`. In `decode` the
 last occurrence of a repeated tag decides (one that does not decode
-leaves the field unset beside its field error); `decode_strict` refuses
+leaves the field unset beside its field error, and an earlier
+occurrence's entry in either list is dropped); `decode_strict` refuses
 a repeated item. An ST 1201 IMAP special in a
 VTarget Pack's IMAPB item or in Item 11 or 12 is legal and leaves the
 field unset (ST 0903.6 §9.1.1 sends the signal in place of the
-measurement): `decode` lists it in `field_errors` as
-`KlvFieldError::OutOfRange` with the item's tag and the side of the
-range it signals (NaN when it names none), and `decode_strict` accepts
-it and lists nothing. No encoder writes such a special back, unlike
-ST 0601, which keeps a list of them: the strict encoders refuse a
-record whose special was a mandatory item's or a pack's only value, and
-a relay forwards the original bytes.
+measurement). Both decoders keep it in `imapb_specials` of the set or
+the pack, with no field error, and every encoder writes it back at the
+item's length, so a relay forwards the signal (a special that the item's
+length cannot hold is `OutOfRange`). A set field wins over an entry of
+either list. The strict encoders refuse what the strict decoders refuse: a
+zero-length entry never stands for a mandatory item
+(`MissingMandatoryItem`), a special is the value of a standalone set's
+Item 11 or 12 and a pack holding only a special or zero-length items is
+not empty, and a special or zero-length entry for a standalone pack's
+Items 10, 11 or 13 to 16 is `ForbiddenStandaloneOffset`.
 
 ### Encoding
 
@@ -911,7 +945,7 @@ and an encode, also when packs share items, as long as no pack names a
 tag the set carries more than once. A pack of matrix size 0 names no
 item and is written after the typed items. A pack that cannot be
 placed (`preceding_tags` is empty; a named item is not written, for
-example one sent zero-length, or is named more often than the record
+example one whose field the caller cleared, or is named more often than the record
 has items of its tag; its rows contradict an earlier pack's; they would
 put an item before Item 2; or it has fewer rows than its matrix and
 they are not the start of the set) is written after the typed items,
@@ -1178,12 +1212,11 @@ Each item below maps to an entry in
 - Streaming / chunked decode — today is buffer-in / buffer-out; a
   growable streaming decoder lands behind an explicit consumer ask.
   See [project/deferred-features.md](/docs/project/deferred-features.md).
-- Record fields that would keep more across a re-encode: explicit
-  "unknown" items, VMTI IMAP specials, unknown tags wider than 32 bits
-  (or a count of them), a datum field on `GeoPoint` and the MSL fallback
-  as a `CotConfig` field; and a typed SDCC-FLP builder for ST 0601
-  Item 102, with a record of which occurrence of a repeated tag a pack
-  refines. See [project/deferred-features.md](/docs/project/deferred-features.md).
+- Record fields that would keep more across a re-encode: zero-length
+  items of the ST 0102 and RVT records, unknown tags wider than 32 bits (or a count of
+  them), a datum field on `GeoPoint` and the MSL fallback as a
+  `CotConfig` field; and a typed SDCC-FLP builder for ST 0601 Item 102,
+  with a record of which occurrence of a repeated tag a pack refines. See [project/deferred-features.md](/docs/project/deferred-features.md).
 
 ## See also
 

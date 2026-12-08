@@ -207,10 +207,11 @@ public final class Klv {
      * <p>{@code buf} is body-only — no Universal Label or outer BER length wrapper.
      * Lenient mode tolerates missing required tags and surfaces per-field decode
      * failures in {@link VmtiLs#fieldErrors()}. A zero-length item, at the top level
-     * or in a VTarget pack, is "unknown"; the last occurrence of a repeated tag
+     * or in a VTarget pack, is "unknown": its field stays {@code null} and its tag is
+     * listed in {@code zeroLengthTags()}; the last occurrence of a repeated tag
      * decides; an item sent as an ST 1201 special leaves its field {@code null} and
-     * is listed in {@link VmtiLs#fieldErrors()} with kind {@code OUT_OF_RANGE} (no
-     * encoder writes it back). Mirrors tst-py's {@code decode_vmti(buf)}.
+     * is kept in {@code imapbSpecials()}, not listed as a field error. The encoders
+     * write both lists back. Mirrors tst-py's {@code decode_vmti(buf)}.
      *
      * @param buf ST 0903 body bytes (no UL / outer BER length)
      * @return the decoded {@link VmtiLs}

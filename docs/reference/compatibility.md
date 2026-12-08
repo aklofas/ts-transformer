@@ -321,7 +321,7 @@ The generic SMPTE/MISB substrate underneath the typed layers.
 | BER long-form length (1–8 octets) | ✅ Full | Indefinite-length form rejected (not allowed in KLV). |
 | BER-OID length (base-128 self-terminating) | ✅ Full | `length::write_ber_oid` / `read_ber_oid`. |
 | 16-bit running-sum checksum (ST 0601 §6.8) | ✅ Full | `checksum::checksum_running_sum_16`. |
-| **MISB ST 1201.5** — IMAPB integer↔float mapping | ✅ Full | `imapb` matches §7.1.2 / §7.2 forward and inverse; §7.1.3 / §7.2.3 special values (±∞, quiet / signaling NaN, IMAP_BELOW_MINIMUM / IMAP_ABOVE_MAXIMUM, user-defined) modelled both directions via `DecodedImapb::Special(ImapbSpecial)` + `encode_imapb_special`. Typed ST 0903 fields read normal-range values via `DecodedImapb::value()` (specials surface as field-unavailable). |
+| **MISB ST 1201.5** — IMAPB integer↔float mapping | ✅ Full | `imapb` matches §7.1.2 / §7.2 forward and inverse; §7.1.3 / §7.2.3 special values (±∞, quiet / signaling NaN, IMAP_BELOW_MINIMUM / IMAP_ABOVE_MAXIMUM, user-defined) modelled both directions via `DecodedImapb::Special(ImapbSpecial)` + `encode_imapb_special`. Typed ST 0903 fields read normal-range values via `DecodedImapb::value()`; a special leaves the field unset and is kept in `imapb_specials` of `VmtiLs` / `VTargetPack`, which every ST 0903 encoder writes back. |
 | Universal-label introspection | ✅ Full | `UniversalLabel::oid` / `category` / `registry` / `structure` / `version_byte` / `is_st0601_family`. |
 | `Iter::local_set` / `Iter::universal_set` | ✅ Full | Universal-set iterator currently exposes `tag: 0` synthetic ID; UL bytes accessor is a future tightening. |
 | `OwnedRawField` pass-through | ✅ Full | Unknown / non-typed tags preserved verbatim, round-trip safe. |
@@ -378,7 +378,7 @@ coarser grain to avoid drifting per-tag detail out of sync).
 | 47 | Generic flag bitfield | ✅ Full |
 | 81, 102, 115–116, 121–122, 127–128, 130, 138, 140–143 | Pack & list items (Appendix Table C1 — `ImageHorizonPixels`, `SdccFlpField`, `ControlCommand`, id lists, `CountryCodes`, `WavelengthRecord`, `AirbaseLocations`, `PayloadList`, `WeaponsStore`, `Waypoint`, `ViewDomain`, `MetadataSubstreamId`) | ✅ Full — item 102's `SdccFlpField.bytes` is a sibling-decoded raw pack, parsed via `klv::st1010::decode_sdcc_flp` |
 | 48, 73, 74, 94 | Sibling-decoded nested local sets | ✅ Bytes pass-through; typed via `klv::st0102`/`klv::st0806`/`klv::st0903`/`klv::st1204` |
-| 95, 97–101 | Named nested-set byte fields (SAR MI / Range Image / Geo-Registration / Composite Imaging / Segment / Amend) | 🔁 Pass-through — dedicated struct field, interior bytes not yet decoded |
+| 95, 97–101 | Named nested-set byte fields (SAR MI / Range Image / Geo-Registration / Composite Imaging / Segment / Amend) | 🔁 Pass-through — dedicated struct field, interior bytes not yet decoded; Items 100 and 101 are multi-use, one entry per occurrence (`segment_local_sets`, `amend_local_sets`) |
 | 66 | (deprecated placeholder) | 🔁 Pass-through via `unknown` (permanently, by design) |
 | any other tag | forward-compat | 🔁 Pass-through via `unknown` (ST 0107.5 future-proof skip) |
 
@@ -416,7 +416,7 @@ on its own, and end at an item sent as a sentinel or IMAPB special.
 
 | Spec / Feature | Status | Notes |
 | --- | --- | --- |
-| VMTI Local Set decode/encode (ST 0903.6) | ✅ Full | Typed top-level `VmtiLs` + per-target `VTargetPack`; 7 nested/sibling LSes (`VMask`, `VTracker`, `VChip`, `VChipSeries`, `VObjectSeries`, Algorithm Series, Ontology Series) pass-through. Universal Set form deferred. |
+| VMTI Local Set decode/encode (ST 0903.6) | ✅ Full | Typed top-level `VmtiLs` + per-target `VTargetPack`; 7 nested/sibling LSes (`VMask`, `VTracker`, `VChip`, `VChipSeries`, `VObjectSeries`, Algorithm Series, Ontology Series) pass-through. A zero-length item (`zero_length_tags`) and an ST 1201 special (`imapb_specials`) are kept on the record and written back. Universal Set form deferred. |
 | Sibling-layer composition with `klv::st0601` | ✅ Full | ST 0601 Tag 74 stays `Option<Vec<u8>>`; consumers call `klv::st0903::decode` on inner bytes (no coupling between parent and inner decoders). |
 | Standalone-PID dispatch | ✅ Full | `VMTI_LS_UL` 16-byte UL constant exposed for VMTI on its own KLV PID (separate from any ST 0601 stream); `decode_standalone` / `decode_standalone_strict` decode such a packet and verify its checksum. |
 | `decode` (lenient) | ✅ Full | Tolerates missing tags, malformed sub-records (in `field_errors`), unknown tags (in `unknown` per ST 0107.5 §6). |

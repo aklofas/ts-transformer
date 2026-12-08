@@ -364,10 +364,11 @@ fn encode_precision_timestamp_py(py: Python<'_>, pack: &Bound<'_, PyAny>) -> PyR
 /// Decode an ST 0903 VMTI LS. `buf` is **body-only** (no UL / outer
 /// BER length wrapper). The lenient form records a malformed item in
 /// `.field_errors`; a zero-length item, at the top level or in a VTarget
-/// pack, is "unknown"; the last occurrence of a repeated tag decides; and
-/// an item sent as an ST 1201 special leaves its field `None` and is
-/// listed in `.field_errors` with kind `OUT_OF_RANGE` (no encoder writes
-/// it back). With `strict=True`, raises `KlvError` with kind
+/// pack, is "unknown": its field stays `None` and its tag is listed in
+/// `.zero_length_tags`; the last occurrence of a repeated tag decides; and
+/// an item sent as an ST 1201 special leaves its field `None` and is kept
+/// in `.imapb_specials`, not listed as a field error. The encoders write
+/// both lists back. With `strict=True`, raises `KlvError` with kind
 /// `MISSING_REQUIRED_TAG` for a missing Item 4 or 6 (a zero-length one
 /// counts as missing), `DUPLICATE_TAG` for a repeated top-level item, and
 /// `MALFORMED_BYTES` for malformed UTF-8, a malformed VTarget pack (a
