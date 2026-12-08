@@ -1069,6 +1069,10 @@ pub(crate) fn uas_datalink_ls_to_py(
         intern!(py, "imapb_specials"),
         crate::custom::uas_datalink_ls_imapb_specials_to_py(py, &r.imapb_specials)?,
     )?;
+    kwargs.set_item(
+        intern!(py, "zero_length_tags"),
+        crate::custom::uas_datalink_ls_zero_length_tags_to_py(py, &r.zero_length_tags)?,
+    )?;
     Ok(cls.call((), Some(&kwargs))?.unbind())
 }
 
@@ -2180,5 +2184,6 @@ pub(crate) fn uas_datalink_ls_from_py(
         field_errors: crate::custom::uas_datalink_ls_field_errors_from_py(obj)?,
         sentinel_tags: crate::custom::uas_datalink_ls_sentinel_tags_from_py(obj)?,
         imapb_specials: crate::custom::uas_datalink_ls_imapb_specials_from_py(obj)?,
+        zero_length_tags: crate::custom::uas_datalink_ls_zero_length_tags_from_py(obj)?,
     })
 }

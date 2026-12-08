@@ -459,6 +459,12 @@ crate::binding_record! {
         /// the encoders do not read it.
         @[custom]
         pub field_errors: Vec<crate::error::KlvFieldError>,
+        /// Items sent as an ST 1201 special value, as (tag, special) entries.
+        @[custom]
+        pub imapb_specials: Vec<(u32, crate::klv::imapb::ImapbSpecial)>,
+        /// Tags of the items sent with a zero length ("unknown").
+        @[custom]
+        pub zero_length_tags: Vec<u32>,
     }
 }
 
@@ -498,5 +504,7 @@ impl PartialEq for VTargetPack {
             && self.vchip_series == other.vchip_series
             && self.vobject_series == other.vobject_series
             && self.unknown == other.unknown
+            && self.imapb_specials == other.imapb_specials
+            && self.zero_length_tags == other.zero_length_tags
     }
 }

@@ -84,6 +84,8 @@ fn populated_pack_round_trips() {
         vobject_series: Some(vec![0x03, 0x04]),
         unknown: vec![],
         field_errors: vec![],
+        imapb_specials: vec![],
+        zero_length_tags: vec![],
     };
     let bytes = {
         let mut b = Vec::new();

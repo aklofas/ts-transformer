@@ -644,6 +644,8 @@ crate::binding_record! {
         /// tags ARE typed, so a malformed value is a decode error, not a
         /// pass-through.
         @[custom] pub imapb_specials: Vec<(u32, crate::klv::imapb::ImapbSpecial)>,
+        /// Tags of the items sent with a zero length ("unknown").
+        @[custom] pub zero_length_tags: Vec<u32>,
     }
 }
 
@@ -881,6 +883,7 @@ impl Default for UasDatalinkLs {
             field_errors: Vec::new(),
             sentinel_tags: Vec::new(),
             imapb_specials: Vec::new(),
+            zero_length_tags: Vec::new(),
         }
     }
 }

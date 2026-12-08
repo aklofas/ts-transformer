@@ -535,10 +535,21 @@ fn read_sentinel_tags(
     obj: &JObject<'_>,
     record: &str,
 ) -> jni::errors::Result<Vec<u32>> {
+    read_tag_list(env, obj, "sentinelTags", record)
+}
+
+/// The list of tags that the accessor `accessor` of a record returns, each
+/// entry a `u32`.
+fn read_tag_list(
+    env: &mut Env<'_>,
+    obj: &JObject<'_>,
+    accessor: &str,
+    record: &str,
+) -> jni::errors::Result<Vec<u32>> {
     let list = env
         .call_method(
             obj,
-            jni_str!("sentinelTags"),
+            JNIString::from(accessor),
             jni_sig!("()Ljava/util/List;"),
             &[],
         )?
@@ -548,7 +559,7 @@ fn read_sentinel_tags(
         let tag = u32::try_from(v).map_err(|_| {
             illegal_argument(
                 env,
-                format!("{record}.sentinelTags entry out of u32 range: {v}"),
+                format!("{record}.{accessor} entry out of u32 range: {v}"),
             )
         })?;
         out.push(tag);
@@ -789,4 +800,74 @@ fn build_double_array<'l>(env: &mut Env<'l>, v: &[f64]) -> jni::errors::Result<J
     let arr = env.new_double_array(v.len())?;
     arr.set_region(env, 0, v)?;
     Ok(arr.into())
+}
+
+pub(crate) fn build_uas_datalink_ls_zero_length_tags<'l>(
+    env: &mut Env<'l>,
+    v: &[u32],
+) -> jni::errors::Result<JObject<'l>> {
+    build_long_list(env, v.iter().map(|&t| i64::from(t)))
+}
+
+pub(crate) fn read_uas_datalink_ls_zero_length_tags(
+    env: &mut Env<'_>,
+    obj: &JObject<'_>,
+) -> jni::errors::Result<Vec<u32>> {
+    read_tag_list(env, obj, "zeroLengthTags", "UasDatalinkLs")
+}
+
+pub(crate) fn build_vmti_ls_imapb_specials<'l>(
+    env: &mut Env<'l>,
+    v: &[(u32, ImapbSpecial)],
+) -> jni::errors::Result<JObject<'l>> {
+    build_uas_datalink_ls_imapb_specials(env, v)
+}
+
+pub(crate) fn read_vmti_ls_imapb_specials(
+    env: &mut Env<'_>,
+    obj: &JObject<'_>,
+) -> jni::errors::Result<Vec<(u32, ImapbSpecial)>> {
+    read_uas_datalink_ls_imapb_specials(env, obj)
+}
+
+pub(crate) fn build_vmti_ls_zero_length_tags<'l>(
+    env: &mut Env<'l>,
+    v: &[u32],
+) -> jni::errors::Result<JObject<'l>> {
+    build_long_list(env, v.iter().map(|&t| i64::from(t)))
+}
+
+pub(crate) fn read_vmti_ls_zero_length_tags(
+    env: &mut Env<'_>,
+    obj: &JObject<'_>,
+) -> jni::errors::Result<Vec<u32>> {
+    read_tag_list(env, obj, "zeroLengthTags", "VmtiLs")
+}
+
+pub(crate) fn build_v_target_pack_imapb_specials<'l>(
+    env: &mut Env<'l>,
+    v: &[(u32, ImapbSpecial)],
+) -> jni::errors::Result<JObject<'l>> {
+    build_uas_datalink_ls_imapb_specials(env, v)
+}
+
+pub(crate) fn read_v_target_pack_imapb_specials(
+    env: &mut Env<'_>,
+    obj: &JObject<'_>,
+) -> jni::errors::Result<Vec<(u32, ImapbSpecial)>> {
+    read_uas_datalink_ls_imapb_specials(env, obj)
+}
+
+pub(crate) fn build_v_target_pack_zero_length_tags<'l>(
+    env: &mut Env<'l>,
+    v: &[u32],
+) -> jni::errors::Result<JObject<'l>> {
+    build_long_list(env, v.iter().map(|&t| i64::from(t)))
+}
+
+pub(crate) fn read_v_target_pack_zero_length_tags(
+    env: &mut Env<'_>,
+    obj: &JObject<'_>,
+) -> jni::errors::Result<Vec<u32>> {
+    read_tag_list(env, obj, "zeroLengthTags", "VTargetPack")
 }

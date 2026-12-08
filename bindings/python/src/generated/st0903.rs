@@ -108,6 +108,14 @@ pub(crate) fn v_target_pack_to_py(
         intern!(py, "field_errors"),
         crate::custom::v_target_pack_field_errors_to_py(py, &r.field_errors)?,
     )?;
+    kwargs.set_item(
+        intern!(py, "imapb_specials"),
+        crate::custom::v_target_pack_imapb_specials_to_py(py, &r.imapb_specials)?,
+    )?;
+    kwargs.set_item(
+        intern!(py, "zero_length_tags"),
+        crate::custom::v_target_pack_zero_length_tags_to_py(py, &r.zero_length_tags)?,
+    )?;
     Ok(cls.call((), Some(&kwargs))?.unbind())
 }
 
@@ -328,6 +336,8 @@ pub(crate) fn v_target_pack_from_py(
         },
         unknown: crate::custom::v_target_pack_unknown_from_py(obj)?,
         field_errors: crate::custom::v_target_pack_field_errors_from_py(obj)?,
+        imapb_specials: crate::custom::v_target_pack_imapb_specials_from_py(obj)?,
+        zero_length_tags: crate::custom::v_target_pack_zero_length_tags_from_py(obj)?,
     })
 }
 
@@ -393,6 +403,14 @@ pub(crate) fn vmti_ls_to_py(
     kwargs.set_item(
         intern!(py, "field_errors"),
         crate::custom::vmti_ls_field_errors_to_py(py, &r.field_errors)?,
+    )?;
+    kwargs.set_item(
+        intern!(py, "imapb_specials"),
+        crate::custom::vmti_ls_imapb_specials_to_py(py, &r.imapb_specials)?,
+    )?;
+    kwargs.set_item(
+        intern!(py, "zero_length_tags"),
+        crate::custom::vmti_ls_zero_length_tags_to_py(py, &r.zero_length_tags)?,
     )?;
     Ok(cls.call((), Some(&kwargs))?.unbind())
 }
@@ -520,5 +538,7 @@ pub(crate) fn vmti_ls_from_py(obj: &Bound<'_, PyAny>) -> PyResult<tst_core::klv:
         },
         unknown: crate::custom::vmti_ls_unknown_from_py(obj)?,
         field_errors: crate::custom::vmti_ls_field_errors_from_py(obj)?,
+        imapb_specials: crate::custom::vmti_ls_imapb_specials_from_py(obj)?,
+        zero_length_tags: crate::custom::vmti_ls_zero_length_tags_from_py(obj)?,
     })
 }

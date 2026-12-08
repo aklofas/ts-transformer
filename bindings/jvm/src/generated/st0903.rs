@@ -10,7 +10,7 @@ pub(crate) fn build_v_target_pack<'l>(
     env: &mut Env<'l>,
     r: &tst_core::klv::st0903::VTargetPack,
 ) -> jni::errors::Result<JObject<'l>> {
-    env.ensure_local_capacity(92)?;
+    env.ensure_local_capacity(96)?;
     let b = env.new_object(
         crate::jutil::FindClass(jni_str!("org/tstrans/klv/VTargetPack$Builder")),
         jni_sig!("()V"),
@@ -267,6 +267,21 @@ pub(crate) fn build_v_target_pack<'l>(
         jni_sig!("(Ljava/util/List;)Lorg/tstrans/klv/VTargetPack$Builder;"),
         &[JValue::Object(&field_errors)],
     )?;
+    let imapb_specials = crate::custom::build_v_target_pack_imapb_specials(env, &r.imapb_specials)?;
+    env.call_method(
+        &b,
+        jni_str!("imapbSpecials"),
+        jni_sig!("(Ljava/util/List;)Lorg/tstrans/klv/VTargetPack$Builder;"),
+        &[JValue::Object(&imapb_specials)],
+    )?;
+    let zero_length_tags =
+        crate::custom::build_v_target_pack_zero_length_tags(env, &r.zero_length_tags)?;
+    env.call_method(
+        &b,
+        jni_str!("zeroLengthTags"),
+        jni_sig!("(Ljava/util/List;)Lorg/tstrans/klv/VTargetPack$Builder;"),
+        &[JValue::Object(&zero_length_tags)],
+    )?;
     let obj = env
         .call_method(
             &b,
@@ -282,7 +297,7 @@ pub(crate) fn read_v_target_pack(
     env: &mut Env<'_>,
     obj: &JObject<'_>,
 ) -> jni::errors::Result<tst_core::klv::st0903::VTargetPack> {
-    env.ensure_local_capacity(92)?;
+    env.ensure_local_capacity(96)?;
     let target_id = env
         .call_method(obj, jni_str!("targetId"), jni_sig!("()J"), &[])?
         .j()?;
@@ -699,6 +714,8 @@ pub(crate) fn read_v_target_pack(
     };
     let unknown = crate::custom::read_v_target_pack_unknown(env, obj)?;
     let field_errors = crate::custom::read_v_target_pack_field_errors(env, obj)?;
+    let imapb_specials = crate::custom::read_v_target_pack_imapb_specials(env, obj)?;
+    let zero_length_tags = crate::custom::read_v_target_pack_zero_length_tags(env, obj)?;
     Ok(tst_core::klv::st0903::VTargetPack {
         target_id,
         centroid_pixel,
@@ -730,6 +747,8 @@ pub(crate) fn read_v_target_pack(
         vobject_series,
         unknown,
         field_errors,
+        imapb_specials,
+        zero_length_tags,
     })
 }
 
@@ -737,7 +756,7 @@ pub(crate) fn build_vmti_ls<'l>(
     env: &mut Env<'l>,
     r: &tst_core::klv::st0903::VmtiLs,
 ) -> jni::errors::Result<JObject<'l>> {
-    env.ensure_local_capacity(66)?;
+    env.ensure_local_capacity(70)?;
     let b = env.new_object(
         crate::jutil::FindClass(jni_str!("org/tstrans/klv/VmtiLs$Builder")),
         jni_sig!("()V"),
@@ -908,6 +927,20 @@ pub(crate) fn build_vmti_ls<'l>(
         jni_sig!("(Ljava/util/List;)Lorg/tstrans/klv/VmtiLs$Builder;"),
         &[JValue::Object(&field_errors)],
     )?;
+    let imapb_specials = crate::custom::build_vmti_ls_imapb_specials(env, &r.imapb_specials)?;
+    env.call_method(
+        &b,
+        jni_str!("imapbSpecials"),
+        jni_sig!("(Ljava/util/List;)Lorg/tstrans/klv/VmtiLs$Builder;"),
+        &[JValue::Object(&imapb_specials)],
+    )?;
+    let zero_length_tags = crate::custom::build_vmti_ls_zero_length_tags(env, &r.zero_length_tags)?;
+    env.call_method(
+        &b,
+        jni_str!("zeroLengthTags"),
+        jni_sig!("(Ljava/util/List;)Lorg/tstrans/klv/VmtiLs$Builder;"),
+        &[JValue::Object(&zero_length_tags)],
+    )?;
     let obj = env
         .call_method(
             &b,
@@ -923,7 +956,7 @@ pub(crate) fn read_vmti_ls(
     env: &mut Env<'_>,
     obj: &JObject<'_>,
 ) -> jni::errors::Result<tst_core::klv::st0903::VmtiLs> {
-    env.ensure_local_capacity(66)?;
+    env.ensure_local_capacity(70)?;
     let o1 = env
         .call_method(
             obj,
@@ -1182,6 +1215,8 @@ pub(crate) fn read_vmti_ls(
     };
     let unknown = crate::custom::read_vmti_ls_unknown(env, obj)?;
     let field_errors = crate::custom::read_vmti_ls_field_errors(env, obj)?;
+    let imapb_specials = crate::custom::read_vmti_ls_imapb_specials(env, obj)?;
+    let zero_length_tags = crate::custom::read_vmti_ls_zero_length_tags(env, obj)?;
     Ok(tst_core::klv::st0903::VmtiLs {
         checksum,
         precision_time_stamp,
@@ -1200,5 +1235,7 @@ pub(crate) fn read_vmti_ls(
         ontology_series,
         unknown,
         field_errors,
+        imapb_specials,
+        zero_length_tags,
     })
 }

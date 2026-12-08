@@ -1162,7 +1162,7 @@ pub(crate) fn build_uas_datalink_ls<'l>(
     env: &mut Env<'l>,
     r: &tst_core::klv::st0601::UasDatalinkLs,
 ) -> jni::errors::Result<JObject<'l>> {
-    env.ensure_local_capacity(326)?;
+    env.ensure_local_capacity(328)?;
     let b = env.new_object(
         crate::jutil::FindClass(jni_str!("org/tstrans/klv/UasDatalinkLs$Builder")),
         jni_sig!("()V"),
@@ -2579,6 +2579,14 @@ pub(crate) fn build_uas_datalink_ls<'l>(
         jni_sig!("(Ljava/util/List;)Lorg/tstrans/klv/UasDatalinkLs$Builder;"),
         &[JValue::Object(&imapb_specials)],
     )?;
+    let zero_length_tags =
+        crate::custom::build_uas_datalink_ls_zero_length_tags(env, &r.zero_length_tags)?;
+    env.call_method(
+        &b,
+        jni_str!("zeroLengthTags"),
+        jni_sig!("(Ljava/util/List;)Lorg/tstrans/klv/UasDatalinkLs$Builder;"),
+        &[JValue::Object(&zero_length_tags)],
+    )?;
     let obj = env
         .call_method(
             &b,
@@ -2594,7 +2602,7 @@ pub(crate) fn read_uas_datalink_ls(
     env: &mut Env<'_>,
     obj: &JObject<'_>,
 ) -> jni::errors::Result<tst_core::klv::st0601::UasDatalinkLs> {
-    env.ensure_local_capacity(326)?;
+    env.ensure_local_capacity(328)?;
     let universal_label = crate::custom::read_uas_datalink_ls_universal_label(env, obj)?;
     let declared_version = env
         .call_method(obj, jni_str!("declaredVersion"), jni_sig!("()I"), &[])?
@@ -4860,6 +4868,7 @@ pub(crate) fn read_uas_datalink_ls(
     let field_errors = crate::custom::read_uas_datalink_ls_field_errors(env, obj)?;
     let sentinel_tags = crate::custom::read_uas_datalink_ls_sentinel_tags(env, obj)?;
     let imapb_specials = crate::custom::read_uas_datalink_ls_imapb_specials(env, obj)?;
+    let zero_length_tags = crate::custom::read_uas_datalink_ls_zero_length_tags(env, obj)?;
     Ok(tst_core::klv::st0601::UasDatalinkLs {
         universal_label,
         declared_version,
@@ -5008,5 +5017,6 @@ pub(crate) fn read_uas_datalink_ls(
         field_errors,
         sentinel_tags,
         imapb_specials,
+        zero_length_tags,
     })
 }
