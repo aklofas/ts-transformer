@@ -3056,7 +3056,7 @@ pub tst_core::klv::st0601::UasDatalinkLs::alternate_platform_lat_deg: core::opti
 pub tst_core::klv::st0601::UasDatalinkLs::alternate_platform_lon_deg: core::option::Option<f64>
 pub tst_core::klv::st0601::UasDatalinkLs::alternate_platform_name: core::option::Option<alloc::string::String>
 pub tst_core::klv::st0601::UasDatalinkLs::altitude_agl_m: core::option::Option<f64>
-pub tst_core::klv::st0601::UasDatalinkLs::amend_local_set: core::option::Option<alloc::vec::Vec<u8>>
+pub tst_core::klv::st0601::UasDatalinkLs::amend_local_sets: alloc::vec::Vec<alloc::vec::Vec<u8>>
 pub tst_core::klv::st0601::UasDatalinkLs::broadcast_source: core::option::Option<alloc::string::String>
 pub tst_core::klv::st0601::UasDatalinkLs::communications_method: core::option::Option<alloc::string::String>
 pub tst_core::klv::st0601::UasDatalinkLs::composite_imaging_local_set: core::option::Option<alloc::vec::Vec<u8>>
@@ -3140,7 +3140,7 @@ pub tst_core::klv::st0601::UasDatalinkLs::rvt: core::option::Option<alloc::vec::
 pub tst_core::klv::st0601::UasDatalinkLs::sar_mi_local_set: core::option::Option<alloc::vec::Vec<u8>>
 pub tst_core::klv::st0601::UasDatalinkLs::sdcc_flps: alloc::vec::Vec<tst_core::klv::st0601::SdccFlpField>
 pub tst_core::klv::st0601::UasDatalinkLs::security_local_set: core::option::Option<alloc::vec::Vec<u8>>
-pub tst_core::klv::st0601::UasDatalinkLs::segment_local_set: core::option::Option<alloc::vec::Vec<u8>>
+pub tst_core::klv::st0601::UasDatalinkLs::segment_local_sets: alloc::vec::Vec<alloc::vec::Vec<u8>>
 pub tst_core::klv::st0601::UasDatalinkLs::sensor_alt_m: core::option::Option<f64>
 pub tst_core::klv::st0601::UasDatalinkLs::sensor_azimuth_rate_dps: core::option::Option<f64>
 pub tst_core::klv::st0601::UasDatalinkLs::sensor_control_mode: core::option::Option<tst_core::klv::st0601::SensorControlMode>
@@ -3189,6 +3189,7 @@ pub tst_core::klv::st0601::UasDatalinkLs::weapon_load: core::option::Option<u16>
 pub tst_core::klv::st0601::UasDatalinkLs::weapons_stores: core::option::Option<alloc::vec::Vec<tst_core::klv::st0601::WeaponsStore>>
 pub tst_core::klv::st0601::UasDatalinkLs::wind_direction_deg: core::option::Option<f64>
 pub tst_core::klv::st0601::UasDatalinkLs::wind_speed: core::option::Option<f64>
+pub tst_core::klv::st0601::UasDatalinkLs::zero_length_tags: alloc::vec::Vec<u32>
 pub tst_core::klv::st0601::UasDatalinkLs::zoom_percentage: core::option::Option<f64>
 impl tst_core::UasDatalinkLs
 pub fn tst_core::UasDatalinkLs::corners(&self) -> core::option::Option<tst_core::klv::st0601::Corners>
@@ -3701,6 +3702,7 @@ pub tst_core::klv::st0903::VTargetPack::detection_status: core::option::Option<u
 pub tst_core::klv::st0903::VTargetPack::field_errors: alloc::vec::Vec<tst_core::error::KlvFieldError>
 pub tst_core::klv::st0903::VTargetPack::geospatial_contour_series: core::option::Option<alloc::vec::Vec<u8>>
 pub tst_core::klv::st0903::VTargetPack::history: core::option::Option<u16>
+pub tst_core::klv::st0903::VTargetPack::imapb_specials: alloc::vec::Vec<(u32, tst_core::klv::imapb::ImapbSpecial)>
 pub tst_core::klv::st0903::VTargetPack::percentage_of_target_pixels: core::option::Option<u8>
 pub tst_core::klv::st0903::VTargetPack::priority: core::option::Option<u8>
 pub tst_core::klv::st0903::VTargetPack::target_color: core::option::Option<[u8; 3]>
@@ -3713,6 +3715,7 @@ pub tst_core::klv::st0903::VTargetPack::vchip_series: core::option::Option<alloc
 pub tst_core::klv::st0903::VTargetPack::vmask: core::option::Option<alloc::vec::Vec<u8>>
 pub tst_core::klv::st0903::VTargetPack::vobject_series: core::option::Option<alloc::vec::Vec<u8>>
 pub tst_core::klv::st0903::VTargetPack::vtracker: core::option::Option<alloc::vec::Vec<u8>>
+pub tst_core::klv::st0903::VTargetPack::zero_length_tags: alloc::vec::Vec<u32>
 impl core::clone::Clone for tst_core::klv::VTargetPack
 pub fn tst_core::klv::VTargetPack::clone(&self) -> tst_core::klv::VTargetPack
 impl core::cmp::PartialEq for tst_core::klv::VTargetPack
@@ -3735,6 +3738,7 @@ pub tst_core::klv::st0903::VmtiLs::field_errors: alloc::vec::Vec<tst_core::error
 pub tst_core::klv::st0903::VmtiLs::frame_height: core::option::Option<u32>
 pub tst_core::klv::st0903::VmtiLs::frame_width: core::option::Option<u32>
 pub tst_core::klv::st0903::VmtiLs::horizontal_fov: core::option::Option<f64>
+pub tst_core::klv::st0903::VmtiLs::imapb_specials: alloc::vec::Vec<(u32, tst_core::klv::imapb::ImapbSpecial)>
 pub tst_core::klv::st0903::VmtiLs::miis_id: core::option::Option<alloc::vec::Vec<u8>>
 pub tst_core::klv::st0903::VmtiLs::num_targets_reported: core::option::Option<u32>
 pub tst_core::klv::st0903::VmtiLs::ontology_series: core::option::Option<alloc::vec::Vec<u8>>
@@ -3746,6 +3750,7 @@ pub tst_core::klv::st0903::VmtiLs::unknown: alloc::vec::Vec<tst_core::klv::pack:
 pub tst_core::klv::st0903::VmtiLs::version_number: core::option::Option<u16>
 pub tst_core::klv::st0903::VmtiLs::vertical_fov: core::option::Option<f64>
 pub tst_core::klv::st0903::VmtiLs::vmti_system_name: core::option::Option<alloc::string::String>
+pub tst_core::klv::st0903::VmtiLs::zero_length_tags: alloc::vec::Vec<u32>
 impl core::clone::Clone for tst_core::klv::VmtiLs
 pub fn tst_core::klv::VmtiLs::clone(&self) -> tst_core::klv::VmtiLs
 impl core::cmp::PartialEq for tst_core::klv::VmtiLs
@@ -4529,6 +4534,7 @@ pub tst_core::klv::VTargetPack::detection_status: core::option::Option<u8>
 pub tst_core::klv::VTargetPack::field_errors: alloc::vec::Vec<tst_core::error::KlvFieldError>
 pub tst_core::klv::VTargetPack::geospatial_contour_series: core::option::Option<alloc::vec::Vec<u8>>
 pub tst_core::klv::VTargetPack::history: core::option::Option<u16>
+pub tst_core::klv::VTargetPack::imapb_specials: alloc::vec::Vec<(u32, tst_core::klv::imapb::ImapbSpecial)>
 pub tst_core::klv::VTargetPack::percentage_of_target_pixels: core::option::Option<u8>
 pub tst_core::klv::VTargetPack::priority: core::option::Option<u8>
 pub tst_core::klv::VTargetPack::target_color: core::option::Option<[u8; 3]>
@@ -4541,6 +4547,7 @@ pub tst_core::klv::VTargetPack::vchip_series: core::option::Option<alloc::vec::V
 pub tst_core::klv::VTargetPack::vmask: core::option::Option<alloc::vec::Vec<u8>>
 pub tst_core::klv::VTargetPack::vobject_series: core::option::Option<alloc::vec::Vec<u8>>
 pub tst_core::klv::VTargetPack::vtracker: core::option::Option<alloc::vec::Vec<u8>>
+pub tst_core::klv::VTargetPack::zero_length_tags: alloc::vec::Vec<u32>
 impl core::clone::Clone for tst_core::klv::VTargetPack
 pub fn tst_core::klv::VTargetPack::clone(&self) -> tst_core::klv::VTargetPack
 impl core::cmp::PartialEq for tst_core::klv::VTargetPack
@@ -4563,6 +4570,7 @@ pub tst_core::klv::VmtiLs::field_errors: alloc::vec::Vec<tst_core::error::KlvFie
 pub tst_core::klv::VmtiLs::frame_height: core::option::Option<u32>
 pub tst_core::klv::VmtiLs::frame_width: core::option::Option<u32>
 pub tst_core::klv::VmtiLs::horizontal_fov: core::option::Option<f64>
+pub tst_core::klv::VmtiLs::imapb_specials: alloc::vec::Vec<(u32, tst_core::klv::imapb::ImapbSpecial)>
 pub tst_core::klv::VmtiLs::miis_id: core::option::Option<alloc::vec::Vec<u8>>
 pub tst_core::klv::VmtiLs::num_targets_reported: core::option::Option<u32>
 pub tst_core::klv::VmtiLs::ontology_series: core::option::Option<alloc::vec::Vec<u8>>
@@ -4574,6 +4582,7 @@ pub tst_core::klv::VmtiLs::unknown: alloc::vec::Vec<tst_core::klv::pack::OwnedRa
 pub tst_core::klv::VmtiLs::version_number: core::option::Option<u16>
 pub tst_core::klv::VmtiLs::vertical_fov: core::option::Option<f64>
 pub tst_core::klv::VmtiLs::vmti_system_name: core::option::Option<alloc::string::String>
+pub tst_core::klv::VmtiLs::zero_length_tags: alloc::vec::Vec<u32>
 impl core::clone::Clone for tst_core::klv::VmtiLs
 pub fn tst_core::klv::VmtiLs::clone(&self) -> tst_core::klv::VmtiLs
 impl core::cmp::PartialEq for tst_core::klv::VmtiLs
@@ -8478,7 +8487,7 @@ pub tst_core::UasDatalinkLs::alternate_platform_lat_deg: core::option::Option<f6
 pub tst_core::UasDatalinkLs::alternate_platform_lon_deg: core::option::Option<f64>
 pub tst_core::UasDatalinkLs::alternate_platform_name: core::option::Option<alloc::string::String>
 pub tst_core::UasDatalinkLs::altitude_agl_m: core::option::Option<f64>
-pub tst_core::UasDatalinkLs::amend_local_set: core::option::Option<alloc::vec::Vec<u8>>
+pub tst_core::UasDatalinkLs::amend_local_sets: alloc::vec::Vec<alloc::vec::Vec<u8>>
 pub tst_core::UasDatalinkLs::broadcast_source: core::option::Option<alloc::string::String>
 pub tst_core::UasDatalinkLs::communications_method: core::option::Option<alloc::string::String>
 pub tst_core::UasDatalinkLs::composite_imaging_local_set: core::option::Option<alloc::vec::Vec<u8>>
@@ -8562,7 +8571,7 @@ pub tst_core::UasDatalinkLs::rvt: core::option::Option<alloc::vec::Vec<u8>>
 pub tst_core::UasDatalinkLs::sar_mi_local_set: core::option::Option<alloc::vec::Vec<u8>>
 pub tst_core::UasDatalinkLs::sdcc_flps: alloc::vec::Vec<tst_core::klv::st0601::SdccFlpField>
 pub tst_core::UasDatalinkLs::security_local_set: core::option::Option<alloc::vec::Vec<u8>>
-pub tst_core::UasDatalinkLs::segment_local_set: core::option::Option<alloc::vec::Vec<u8>>
+pub tst_core::UasDatalinkLs::segment_local_sets: alloc::vec::Vec<alloc::vec::Vec<u8>>
 pub tst_core::UasDatalinkLs::sensor_alt_m: core::option::Option<f64>
 pub tst_core::UasDatalinkLs::sensor_azimuth_rate_dps: core::option::Option<f64>
 pub tst_core::UasDatalinkLs::sensor_control_mode: core::option::Option<tst_core::klv::st0601::SensorControlMode>
@@ -8611,6 +8620,7 @@ pub tst_core::UasDatalinkLs::weapon_load: core::option::Option<u16>
 pub tst_core::UasDatalinkLs::weapons_stores: core::option::Option<alloc::vec::Vec<tst_core::klv::st0601::WeaponsStore>>
 pub tst_core::UasDatalinkLs::wind_direction_deg: core::option::Option<f64>
 pub tst_core::UasDatalinkLs::wind_speed: core::option::Option<f64>
+pub tst_core::UasDatalinkLs::zero_length_tags: alloc::vec::Vec<u32>
 pub tst_core::UasDatalinkLs::zoom_percentage: core::option::Option<f64>
 impl tst_core::UasDatalinkLs
 pub fn tst_core::UasDatalinkLs::corners(&self) -> core::option::Option<tst_core::klv::st0601::Corners>
