@@ -16,7 +16,9 @@ import java.util.List;
  * fits the pack's own bytes (Parse Control plus the ST 1010 size bound); otherwise the occurrence
  * is recorded as a {@code TruncatedField} and not captured. The ordinary encoders write
  * caller-supplied {@code sdcc_flps} bytes verbatim, so a pack whose matrix cannot fit is written
- * and a decode then records that field error; the strict compliance encoder refuses it.
+ * and a decode then records that field error; the strict compliance encoder refuses it. An entry
+ * without bytes is not written (a multi-use item is never zero-length) and is not placed, so its
+ * rows link nothing; the strict compliance encoder refuses it.
  *
  * **Capture semantics (decode):** {@code precedingTags} is the {@code N} wire-order item tags —
  * known or unknown, but never another Tag 102 — immediately before this occurrence, where {@code N}
