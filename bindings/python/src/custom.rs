@@ -784,7 +784,8 @@ pub(crate) fn uas_datalink_ls_zero_length_tags_to_py(
 pub(crate) fn uas_datalink_ls_zero_length_tags_from_py(
     obj: &Bound<'_, PyAny>,
 ) -> PyResult<Vec<u32>> {
-    obj.getattr(intern!(obj.py(), "zero_length_tags"))?.extract()
+    obj.getattr(intern!(obj.py(), "zero_length_tags"))?
+        .extract()
 }
 
 pub(crate) fn vmti_ls_imapb_specials_to_py(
@@ -828,8 +829,6 @@ pub(crate) fn v_target_pack_zero_length_tags_to_py(
     uas_datalink_ls_sentinel_tags_to_py(py, v)
 }
 
-pub(crate) fn v_target_pack_zero_length_tags_from_py(
-    obj: &Bound<'_, PyAny>,
-) -> PyResult<Vec<u32>> {
+pub(crate) fn v_target_pack_zero_length_tags_from_py(obj: &Bound<'_, PyAny>) -> PyResult<Vec<u32>> {
     uas_datalink_ls_zero_length_tags_from_py(obj)
 }
