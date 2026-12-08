@@ -17,7 +17,8 @@ use crate::klv::length::{read_ber, read_ber_oid, rebase_offset, skip_ber_oid, wr
 use crate::klv::pack::emit_ber_oid_tlv;
 
 use super::encode::{
-    ItemSource, encode_tag_value, imapb_special_value_bytes, resolve, sentinel_value_bytes,
+    ItemSource, ZeroLengthItems, encode_tag_value, imapb_special_value_bytes, resolve,
+    sentinel_value_bytes,
 };
 use super::model::{OutOfRangePolicy, UasDatalinkLs};
 use super::tags::{TAGS, TagSpec, lookup};
@@ -64,9 +65,14 @@ impl SeenTags {
 }
 
 /// The bytes the edit record gives the typed item `spec`, as the encoder
-/// writes them: its value, or the sentinel or IMAP special it replays;
-/// `None` when the edit leaves the item alone.
-fn edit_value(edits: &UasDatalinkLs, spec: &TagSpec) -> Result<Option<Vec<u8>>, KlvEncodeError> {
+/// writes them: its value, the sentinel or IMAP special it replays, or no
+/// bytes for an item it writes zero-length (`zero_length`, the edit's
+/// [`ZeroLengthItems`]); `None` when the edit leaves the item alone.
+fn edit_value(
+    edits: &UasDatalinkLs,
+    zero_length: &ZeroLengthItems,
+    spec: &TagSpec,
+) -> Result<Option<Vec<u8>>, KlvEncodeError> {
     // patch keeps strict range behavior; policy is an encode-entry option
     if let Some(value) = encode_tag_value(edits, spec, None, OutOfRangePolicy::Error)? {
         return Ok(Some(value));
@@ -74,6 +80,7 @@ fn edit_value(edits: &UasDatalinkLs, spec: &TagSpec) -> Result<Option<Vec<u8>>, 
     match resolve(edits, spec) {
         Some(ItemSource::Sentinel) => Ok(Some(sentinel_value_bytes(spec))),
         Some(ItemSource::Special(special)) => imapb_special_value_bytes(spec, special).map(Some),
+        _ if zero_length.contains(spec.id) => Ok(Some(Vec::new())),
         _ => Ok(None),
     }
 }
@@ -85,8 +92,11 @@ fn edit_value(edits: &UasDatalinkLs, spec: &TagSpec) -> Result<Option<Vec<u8>>, 
 ///
 /// Semantics:
 /// - An edit is what the encoder writes for the item: a set field's value,
-///   or the sentinel or IMAP special an entry of `edits.sentinel_tags` /
-///   `edits.imapb_specials` replays for an unset field.
+///   the sentinel or IMAP special an entry of `edits.sentinel_tags` /
+///   `edits.imapb_specials` replays for an unset field, or a zero-length
+///   item for an entry of `edits.zero_length_tags` (an entry for a tag that
+///   cannot be sent with a zero length, or for an item the edit gives bytes,
+///   writes nothing).
 /// - An edited tag PRESENT in the input is re-encoded in place (every
 ///   occurrence, if the input carries non-compliant duplicates); an
 ///   existing item is never moved.
@@ -175,6 +185,13 @@ pub fn patch(raw: &[u8], edits: &UasDatalinkLs) -> Result<Vec<u8>, KlvPatchError
     // byte spans, non-canonical length encodings included.
     let mut new_body: Vec<u8> = Vec::with_capacity(body.len() + 64);
     let mut seen = SeenTags::new();
+    // The items the edit writes zero-length, found once, so that the walk
+    // does not read the edit's list per input item.
+    let zero_length = if edits.zero_length_tags.is_empty() {
+        ZeroLengthItems::default()
+    } else {
+        ZeroLengthItems::of(edits)
+    };
     // The edit's unknown items by tag, the FIRST per tag, built once: one
     // entry per unknown item of the edit. A decoded set used as the edit
     // carries every unknown item of the input, and a list scanned per
@@ -243,7 +260,7 @@ pub fn patch(raw: &[u8], edits: &UasDatalinkLs) -> Result<Vec<u8>, KlvPatchError
                 new_body.extend_from_slice(&tlv[header_len..]);
             }
         } else if let Some(spec) = u8::try_from(tag).ok().and_then(lookup) {
-            match edit_value(edits, spec)? {
+            match edit_value(edits, &zero_length, spec)? {
                 Some(value) => emit_ber_oid_tlv(tag, &value, &mut new_body)?,
                 None => new_body.extend_from_slice(tlv),
             }
@@ -260,7 +277,7 @@ pub fn patch(raw: &[u8], edits: &UasDatalinkLs) -> Result<Vec<u8>, KlvPatchError
     // moves with the bytes after it.
     if !seen.contains(2)
         && let Some(spec) = lookup(2)
-        && let Some(value) = edit_value(edits, spec)?
+        && let Some(value) = edit_value(edits, &zero_length, spec)?
     {
         let mut first = Vec::new();
         emit_ber_oid_tlv(2, &value, &mut first)?;
@@ -273,7 +290,7 @@ pub fn patch(raw: &[u8], edits: &UasDatalinkLs) -> Result<Vec<u8>, KlvPatchError
         if spec.id == 1 || spec.id == 2 || seen.contains(u32::from(spec.id)) {
             continue;
         }
-        if let Some(value) = edit_value(edits, spec)? {
+        if let Some(value) = edit_value(edits, &zero_length, spec)? {
             emit_ber_oid_tlv(u32::from(spec.id), &value, &mut new_body)?;
         }
     }

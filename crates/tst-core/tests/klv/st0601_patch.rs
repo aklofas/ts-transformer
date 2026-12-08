@@ -422,3 +422,60 @@ fn patch_and_encode_agree_for_every_replay_class() {
         assert_eq!(entries(&p), entries(&e), "{what}: the decoded entries");
     }
 }
+
+const ALTITUDE: (u8, &[u8]) = (15, &[0x10, 0x00]);
+
+#[test]
+fn patch_writes_an_edits_zero_length_entries() {
+    // A listed tag the input carries is rewritten zero-length in place; an
+    // absent one is appended after the input's items, in tag order among
+    // the appended items, before the trailing checksum (as every absent
+    // edit is). A tag that cannot be sent zero-length writes nothing.
+    let raw = set_of(&[MISSION, LAT, ALTITUDE, VERSION], true);
+    let edits = UasDatalinkLs {
+        zero_length_tags: vec![17, 15, 300, 2, 65, 16, 102],
+        ..UasDatalinkLs::default()
+    };
+    let out = patch(&raw, &edits).unwrap();
+    assert_eq!(tags(&out), [3, 13, 15, 65, 16, 17, 1]);
+    assert_eq!(item_value(&out, 15), Some(vec![]));
+    assert_eq!(item_value(&out, 16), Some(vec![]));
+    assert_eq!(item_value(&out, 17), Some(vec![]));
+    assert_eq!(item_value(&out, 65), Some(vec![19]));
+    let back = decode(&out).unwrap();
+    assert_eq!(back.sensor_alt_m, None);
+    assert_eq!(back.zero_length_tags, [15, 16, 17]);
+}
+
+#[test]
+fn a_value_or_a_signal_in_the_edit_wins_over_its_zero_length_entry() {
+    let raw = set_of(&[MISSION, LAT, ALTITUDE, VERSION], true);
+    let edits = UasDatalinkLs {
+        sensor_alt_m: Some(100.0),
+        sentinel_tags: vec![13],
+        zero_length_tags: vec![13, 15],
+        ..UasDatalinkLs::default()
+    };
+    let out = patch(&raw, &edits).unwrap();
+    assert_eq!(tags(&out), [3, 13, 15, 65, 1]);
+    assert_eq!(item_value(&out, 13), Some(vec![0x80, 0, 0, 0]));
+    let encoded = encode_to_vec(&edits).unwrap();
+    assert_eq!(item_value(&out, 15), item_value(&encoded, 15));
+    let back = decode(&out).unwrap();
+    assert!(back.zero_length_tags.is_empty());
+}
+
+#[test]
+fn patch_of_a_set_with_zero_length_items_by_its_decode_is_the_identity() {
+    // A set without a repeated single-use tag (a repeat is rewritten as its
+    // last occurrence decides, as for a value).
+    for raw in [
+        set_of(&[MISSION, (13, &[]), ALTITUDE, (48, &[]), VERSION], true),
+        set_of(&[(15, &[]), MISSION, VERSION, (94, &[]), (81, &[])], true),
+        set_of(&[(16, &[]), (66, &[]), VERSION], false),
+    ] {
+        let decoded = decode_unchecked(&raw).unwrap();
+        assert!(!decoded.zero_length_tags.is_empty());
+        assert_eq!(patch(&raw, &decoded).unwrap(), raw);
+    }
+}
