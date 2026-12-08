@@ -3021,3 +3021,39 @@ fn standalone_carriage_neither_lists_nor_writes_its_mandatory_items_zero_length(
     assert_eq!(decoded.imapb_specials, [(11, ImapbSpecial::BelowMin)]);
     assert!(decoded.zero_length_tags.is_empty());
 }
+
+// ------------------------------------------------------------------
+// The two lists take part in equality.
+// ------------------------------------------------------------------
+
+#[test]
+fn vmti_ls_equality_compares_both_lists() {
+    let zero_length = VmtiLs {
+        zero_length_tags: vec![3],
+        ..Default::default()
+    };
+    assert_ne!(zero_length, VmtiLs::default());
+    let special = VmtiLs {
+        imapb_specials: vec![(11, ImapbSpecial::BelowMin)],
+        ..Default::default()
+    };
+    assert_ne!(special, VmtiLs::default());
+}
+
+#[test]
+fn vtarget_pack_equality_compares_both_lists() {
+    let bare = VTargetPack {
+        target_id: 1,
+        ..Default::default()
+    };
+    let zero_length = VTargetPack {
+        zero_length_tags: vec![4],
+        ..bare.clone()
+    };
+    assert_ne!(zero_length, bare);
+    let special = VTargetPack {
+        imapb_specials: vec![(12, ImapbSpecial::AboveMax)],
+        ..bare.clone()
+    };
+    assert_ne!(special, bare);
+}
