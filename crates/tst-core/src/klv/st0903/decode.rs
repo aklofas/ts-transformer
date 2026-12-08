@@ -126,11 +126,7 @@ pub fn decode(bytes: &[u8]) -> Result<VmtiLs, KlvDecodeError> {
         // a mandatory item's, which always has a positive length:
         // ST 0107.4-16).
         if value.is_empty() {
-            clear_item(&mut ls, tag);
-            forget(&mut ls, tag);
-            if tag != 1 && !spec.required {
-                ls.zero_length_tags.push(u32::from(tag));
-            }
+            keep_zero_length(&mut ls, tag, tag != 1 && !spec.required);
             continue;
         }
 
@@ -283,8 +279,7 @@ pub fn decode(bytes: &[u8]) -> Result<VmtiLs, KlvDecodeError> {
                 let v = match decode_imapb(&params, value) {
                     Ok(DecodedImapb::Value(v)) => Some(v),
                     Ok(DecodedImapb::Special(special)) => {
-                        forget(&mut ls, tag);
-                        ls.imapb_specials.push((tag as u32, special));
+                        keep_special(&mut ls, tag, special);
                         None
                     }
                     _ => {
@@ -309,10 +304,12 @@ pub fn decode(bytes: &[u8]) -> Result<VmtiLs, KlvDecodeError> {
             Encoding::RawBytes => match tag {
                 13 => ls.miis_id = Some(value.to_vec()),
                 101 => {
+                    ls.targets = decode_vtarget_series(value, &mut ls.field_errors);
                     // A series whose packs all fail leaves no target, so the
                     // end pass below cannot tell it decided.
-                    forget(&mut ls, tag);
-                    ls.targets = decode_vtarget_series(value, &mut ls.field_errors);
+                    if ls.targets.is_empty() {
+                        forget(&mut ls, tag);
+                    }
                 }
                 102 => ls.algorithm_series = Some(value.to_vec()),
                 103 => ls.ontology_series = Some(value.to_vec()),
@@ -351,6 +348,29 @@ fn reject(ls: &mut VmtiLs, tag: u8, e: KlvFieldError) {
     clear_item(ls, tag);
     forget(ls, tag);
     ls.field_errors.push(e);
+}
+
+/// The typed top-level item `tag` sent with a zero length: its field unset,
+/// what an earlier occurrence listed dropped, and its tag listed when
+/// `listed`. Out of line, as the next one: the item loop's code stays the
+/// value path's.
+#[cold]
+#[inline(never)]
+fn keep_zero_length(ls: &mut VmtiLs, tag: u8, listed: bool) {
+    clear_item(ls, tag);
+    forget(ls, tag);
+    if listed {
+        ls.zero_length_tags.push(u32::from(tag));
+    }
+}
+
+/// The typed top-level item `tag` sent as `special`, listed in place of
+/// what an earlier occurrence listed (its field is unset by the caller).
+#[cold]
+#[inline(never)]
+fn keep_special(ls: &mut VmtiLs, tag: u8, special: crate::klv::imapb::ImapbSpecial) {
+    forget(ls, tag);
+    ls.imapb_specials.push((u32::from(tag), special));
 }
 
 /// Whether `ls` lists a special or a zero-length item.

@@ -115,9 +115,7 @@ fn read_pack_inner(bytes: &[u8], strict: bool) -> Result<(VTargetPack, usize), V
         // (`benches/ir.rs`) six instructions an item. An unknown item of no
         // bytes goes on to `pack.unknown`.
         if declared_len == 0 && pack_lookup(tag_byte).is_some() {
-            unset(&mut pack, tag_byte);
-            forget(&mut pack, tag);
-            pack.zero_length_tags.push(tag);
+            keep_zero_length(&mut pack, tag_byte);
             continue;
         }
 
@@ -129,9 +127,7 @@ fn read_pack_inner(bytes: &[u8], strict: bool) -> Result<(VTargetPack, usize), V
             // (`SecurityLs::field_errors`, `VmtiLs::field_errors`). The last
             // occurrence of a tag decides, so a value an earlier one gave
             // does not stay (only a defined item is refused).
-            unset(&mut pack, tag_byte);
-            forget(&mut pack, tag);
-            pack.field_errors.push(field_error(e, value.len()));
+            refuse(&mut pack, tag_byte, field_error(e, value.len()));
         }
     }
 
@@ -295,8 +291,7 @@ fn decode_field(
             {
                 DecodedImapb::Value(v) => Some(v),
                 DecodedImapb::Special(special) => {
-                    forget(pack, tag);
-                    pack.imapb_specials.push((tag, special));
+                    keep_special(pack, tag, special);
                     None
                 }
                 _ => return Err(VTargetPackError::MalformedImapb { tag }),
@@ -327,6 +322,36 @@ fn decode_field(
         }
     }
     Ok(())
+}
+
+/// The pack item `tag` sent with a zero length: its field unset, its tag
+/// listed in place of what an earlier occurrence listed. Out of line, as
+/// the next two: the item loop's code stays the value path's.
+#[cold]
+#[inline(never)]
+fn keep_zero_length(pack: &mut VTargetPack, tag: u8) {
+    unset(pack, tag);
+    forget(pack, u32::from(tag));
+    pack.zero_length_tags.push(u32::from(tag));
+}
+
+/// The pack item `tag` sent as `special`, listed in place of what an
+/// earlier occurrence listed (its field is unset by the caller).
+#[cold]
+#[inline(never)]
+fn keep_special(pack: &mut VTargetPack, tag: u32, special: crate::klv::imapb::ImapbSpecial) {
+    forget(pack, tag);
+    pack.imapb_specials.push((tag, special));
+}
+
+/// A lenient read's answer to an occurrence of the pack item `tag` that
+/// does not decode: the field error, the field unset, no entry left.
+#[cold]
+#[inline(never)]
+fn refuse(pack: &mut VTargetPack, tag: u8, e: KlvFieldError) {
+    unset(pack, tag);
+    forget(pack, u32::from(tag));
+    pack.field_errors.push(e);
 }
 
 /// Whether `pack` lists a special or a zero-length item.
