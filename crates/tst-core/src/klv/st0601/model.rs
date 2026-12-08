@@ -470,16 +470,16 @@ crate::binding_record! {
         /// Item 100: MISB ST 1607 Segment Local Set bytes, one entry per
         /// occurrence in wire order: the item is multi-use (ST 0601.19
         /// "Multiples Allowed"). Pass-through bytes; interior typing
-        /// deferred. An empty entry is not a set: the encoder writes it as a
-        /// zero-length item, which a decoder drops and the strict encoder
-        /// refuses.
+        /// deferred. An empty entry is not a set: the encoder leaves it out
+        /// (a multi-use item is never zero-length) and the strict encoder
+        /// refuses it.
         @[custom] pub segment_local_sets: Vec<Vec<u8>>,
         /// Item 101: MISB ST 1607 Amend Local Set bytes, one entry per
         /// occurrence in wire order: the item is multi-use (ST 0601.19
         /// "Multiples Allowed"). Pass-through bytes; interior typing
-        /// deferred. An empty entry is not a set: the encoder writes it as a
-        /// zero-length item, which a decoder drops and the strict encoder
-        /// refuses.
+        /// deferred. An empty entry is not a set: the encoder leaves it out
+        /// (a multi-use item is never zero-length) and the strict encoder
+        /// refuses it.
         @[custom] pub amend_local_sets: Vec<Vec<u8>>,
 
         // Raw scalar & string items (tags 39, 60-62, 70, 72, 106-108, 129, 135)
@@ -708,7 +708,10 @@ crate::binding_record! {
     /// [`crate::error::KlvFieldError::TruncatedField`] and not captured. The
     /// ordinary encoders write caller-supplied `sdcc_flps` bytes verbatim, so
     /// a pack whose matrix cannot fit is written and a decode then records
-    /// that field error; the strict compliance encoder refuses it.
+    /// that field error; the strict compliance encoder refuses it. An entry
+    /// without bytes is not written (a multi-use item is never zero-length)
+    /// and is not placed, so its rows link nothing; the strict compliance
+    /// encoder refuses it.
     ///
     /// **Capture semantics (decode):** `preceding_tags` is the `N` wire-order
     /// item tags — known or unknown, but never another Tag 102 — immediately

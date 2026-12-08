@@ -319,6 +319,10 @@ fn strict_body_walk(
     Ok(items)
 }
 
+/// Why a zero-length occurrence of Item 100, 101, 102 or 115 is refused.
+pub(super) const MULTI_USE_NEVER_ZERO_LENGTH: &str =
+    "a multi-use item is never zero-length (ST 0601.19 section 6.5)";
+
 /// The per-item rules of the compliance profile (ST 0601.19 and the
 /// ST 0107 rules it invokes): why `value` breaks the rule for `tag`, or
 /// `None` when it breaks none. A value too short to judge is left to the
@@ -349,9 +353,7 @@ pub(super) fn profile_violation(tag: u32, value: &[u8]) -> Option<&'static str> 
             .then_some("Image Horizon Pixel Pack coordinates are percentages, 0 to 100"),
         // A multi-use item is single-use's opposite in ST 0107.4-19: no
         // zero-length occurrence (the other decoders drop one).
-        100 | 101 | 102 | 115 if value.is_empty() => {
-            Some("a multi-use item is never zero-length (ST 0601.19 section 6.5)")
-        }
+        100 | 101 | 102 | 115 if value.is_empty() => Some(MULTI_USE_NEVER_ZERO_LENGTH),
         102 => {
             let mode_1 = crate::klv::length::read_ber_oid_u64(value)
                 .is_ok_and(|(_, rest)| rest.first().is_some_and(|pc| pc & 0x80 == 0));

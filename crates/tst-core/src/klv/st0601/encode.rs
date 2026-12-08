@@ -32,8 +32,11 @@ use super::tags::{Encoding, FieldValue, LinearRange, TAGS, TagSpec, lookup as lo
 /// structural tag in `unknown`, and a location with a height or one
 /// coordinate but not both (see the errors below). An item
 /// [`UasDatalinkLs::zero_length_tags`] lists is written with a zero length
-/// at its place. An Item 102 pack goes after the items it refines, or after
-/// the typed items when it cannot be placed (see
+/// at its place. An empty occurrence of a multi-use item (an empty entry of
+/// `segment_local_sets` or `amend_local_sets`, an Item 102 pack without
+/// bytes) is not written: a multi-use item is never zero-length (ST
+/// 0601.19 section 6.5). An Item 102 pack goes after the items it refines,
+/// or after the typed items when it cannot be placed (see
 /// [`SdccFlpField`](super::SdccFlpField)).
 ///
 /// [`encode_strict_compliance`] cleans every string, the strings inside
@@ -248,13 +251,22 @@ pub fn encode_strict_compliance(record: &UasDatalinkLs) -> Result<Vec<u8>, KlvEn
     // "" encodes as [0x00].
     let mut r = record.clone();
     sanitize_strings_st0601(&mut r);
-    // An entry without bytes would be written as a zero-length Item 102,
-    // which is no pack: a decode reads it as "unknown" and drops it.
+    // An entry without bytes is no pack, and the ordinary encoders leave it
+    // out: refused, not dropped.
     if r.sdcc_flps.iter().any(|f| f.bytes.is_empty()) {
         return Err(KlvEncodeError::InvalidFieldValue {
             tag: 102,
             reason: "the SDCC-FLP header is not one ST 1010 defines",
         });
+    }
+    // An empty Segment or Amend set: the ordinary encoders leave it out.
+    for (tag, sets) in [(100, &r.segment_local_sets), (101, &r.amend_local_sets)] {
+        if sets.iter().any(Vec::is_empty) {
+            return Err(KlvEncodeError::InvalidFieldValue {
+                tag,
+                reason: super::decode::MULTI_USE_NEVER_ZERO_LENGTH,
+            });
+        }
     }
     let out = encode_to_vec_into(&r, &EncodeConfig::default(), true)?;
     // The per-item rules are the compliance decode's, judged on the bytes
@@ -622,9 +634,9 @@ pub(super) fn each_typed_field<F: FnMut(u8, usize)>(record: &UasDatalinkLs, mut 
         }
     }
     // Tag 102 (SDCC-FLP) is also MULTI-INSTANCE (ST 0601.19 Table 1
-    // "Multiples Allowed" = Yes) — one TLV per `sdcc_flps` entry, sized
-    // by its already-captured raw bytes (no re-derivation).
-    for field in &record.sdcc_flps {
+    // "Multiples Allowed" = Yes) — one TLV per `sdcc_flps` entry with bytes,
+    // sized by its already-captured raw bytes (no re-derivation).
+    for field in written_packs(record).iter() {
         visit(102, field.bytes.len());
     }
     // Tag 115 (Control Command) is MULTI-INSTANCE (ST 0601.19 Table 1
@@ -635,14 +647,41 @@ pub(super) fn each_typed_field<F: FnMut(u8, usize)>(record: &UasDatalinkLs, mut 
     }
 }
 
-/// The occurrences of the multi-use raw row `tag` (Items 100 and 101), in
-/// the record's order; none for any other row.
-fn multi_use_sets(record: &UasDatalinkLs, tag: u8) -> &[Vec<u8>] {
-    match tag {
+/// The occurrences of the multi-use raw row `tag` (Items 100 and 101) the
+/// encoders write, in the record's order: every one but an empty one (a
+/// multi-use item is never zero-length); none for any other row.
+fn multi_use_sets(record: &UasDatalinkLs, tag: u8) -> impl Iterator<Item = &Vec<u8>> {
+    let sets: &[Vec<u8>] = match tag {
         100 => &record.segment_local_sets,
         101 => &record.amend_local_sets,
         _ => &[],
+    };
+    sets.iter().filter(|set| !set.is_empty())
+}
+
+/// The Item 102 occurrences the encoders write and place: every one but a
+/// pack without bytes (a multi-use item is never zero-length).
+fn written_packs(record: &UasDatalinkLs) -> Cow<'_, [super::model::SdccFlpField]> {
+    if record.sdcc_flps.iter().any(|f| f.bytes.is_empty()) {
+        written_packs_without_empty(record)
+    } else {
+        Cow::Borrowed(&record.sdcc_flps)
     }
+}
+
+/// [`written_packs`] for a record with a pack without bytes. Out of line:
+/// no record the decoders build has one.
+#[cold]
+#[inline(never)]
+fn written_packs_without_empty(record: &UasDatalinkLs) -> Cow<'_, [super::model::SdccFlpField]> {
+    Cow::Owned(
+        record
+            .sdcc_flps
+            .iter()
+            .filter(|f| !f.bytes.is_empty())
+            .cloned()
+            .collect(),
+    )
 }
 
 /// The wire length of one scalar row's value. A string or an integer is
@@ -1084,11 +1123,11 @@ fn write_typed_fields(
         insert_zero_length_items(record, body)?;
     }
     // Tag 102 (SDCC-FLP) is MULTI-INSTANCE — one TLV per
-    // `record.sdcc_flps` entry, emitted verbatim (the raw captured
+    // `record.sdcc_flps` entry with bytes, emitted verbatim (the raw captured
     // bytes, not re-derived from a parsed `SdccFlp`). Written together
     // here; `place_sdcc_packs` then moves each after the items its
     // `preceding_tags` name.
-    for field in &record.sdcc_flps {
+    for field in written_packs(record).iter() {
         emit_ber_oid_tlv(102, &field.bytes, body)?;
     }
     // Tag 115 (Control Command) is MULTI-INSTANCE — one TLV per
@@ -1811,7 +1850,10 @@ fn place_sdcc_packs(
     body: &[u8],
     strict: bool,
 ) -> Result<Vec<u8>, KlvEncodeError> {
-    let mut placer = SdccPlacer::new(&record.sdcc_flps, body);
+    // Only the written packs: a pack without bytes is not in `body`, and its
+    // rows link nothing.
+    let packs = written_packs(record);
+    let mut placer = SdccPlacer::new(&packs, body);
     placer.run();
     placer.finish(body.len(), strict)
 }
@@ -1822,7 +1864,8 @@ pub(super) fn sdcc_placement_steps(record: &UasDatalinkLs) -> usize {
     let mut body = Vec::new();
     write_typed_fields(record, &EncodeConfig::default(), &mut body).expect("encodes");
     write_unknown_fields(record, &mut body).expect("encodes");
-    let mut placer = SdccPlacer::new(&record.sdcc_flps, &body);
+    let packs = written_packs(record);
+    let mut placer = SdccPlacer::new(&packs, &body);
     placer.run();
     placer.steps
 }

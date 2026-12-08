@@ -6921,8 +6921,10 @@ fn the_strict_encoder_refuses_an_empty_segment_or_amend_occurrence() {
             "Item {tag}: {:?}",
             encode_strict_compliance(&rec)
         );
-        // The ordinary encoders write what the record lists.
-        assert!(item_lengths(&encode_sized(&rec)).contains(&(tag, 0)));
+        // The ordinary encoders leave the empty occurrence out.
+        let items = item_lengths(&encode_sized(&rec));
+        assert!(items.contains(&(tag, a.len())), "Item {tag}");
+        assert!(!items.contains(&(tag, 0)), "Item {tag}");
     }
 }
 
@@ -7139,4 +7141,145 @@ fn a_long_zero_length_list_in_the_edit_costs_no_step_per_item() {
     assert!(steps <= bound, "{steps} steps, bound {bound}");
     let out = patch(&set, &long).unwrap();
     assert_eq!(decode(&out).unwrap().zero_length_tags, [15]);
+}
+
+// ---------------------------------------------------------------------------
+// An empty occurrence of a multi-use item is not written
+// ---------------------------------------------------------------------------
+
+/// The four ordinary encoders' output for `rec`, each checked against
+/// `encoded_len`; they must agree.
+fn ordinary_encodes(rec: &UasDatalinkLs) -> Vec<u8> {
+    let out = encode_sized(rec);
+    assert_eq!(
+        encode_to_vec_with(rec, &EncodeConfig::default()).unwrap(),
+        out
+    );
+    let mut buf = vec![0u8; encoded_len_with(rec, &EncodeConfig::default())];
+    assert_eq!(encode(rec, &mut buf).unwrap(), out.len());
+    assert_eq!(buf, out);
+    assert_eq!(
+        encode_with(rec, &EncodeConfig::default(), &mut buf).unwrap(),
+        out.len()
+    );
+    assert_eq!(buf, out);
+    out
+}
+
+#[test]
+fn an_empty_segment_or_amend_occurrence_is_skipped_by_every_ordinary_encoder() {
+    let (a, b) = segment_bytes();
+    let rec = UasDatalinkLs {
+        segment_local_sets: vec![a.clone(), vec![], b.clone()],
+        amend_local_sets: vec![vec![], b.clone(), vec![]],
+        ..timestamped()
+    };
+    let out = ordinary_encodes(&rec);
+    assert_eq!(
+        item_lengths(&out),
+        [
+            (2, 8),
+            (65, 1),
+            (100, a.len()),
+            (100, b.len()),
+            (101, b.len()),
+            (1, 2)
+        ]
+    );
+    let back = decode(&out).unwrap();
+    assert_eq!(back.segment_local_sets, [a.clone(), b.clone()]);
+    assert_eq!(back.amend_local_sets, [b]);
+    assert_eq!(encode_to_vec(&back).unwrap(), out);
+    // Nothing is written, so nothing is reported as a zero-length item.
+    assert!(
+        !super::mismms::validate_mismms(&rec)
+            .iter()
+            .any(|v| matches!(
+                v,
+                super::mismms::MismmsViolation::ZeroLengthItem { tag: 100 | 101 }
+            ))
+    );
+    // The strict encoder refuses each.
+    for (tag, rec) in [
+        (
+            100,
+            UasDatalinkLs {
+                segment_local_sets: vec![a.clone(), vec![]],
+                ..timestamped()
+            },
+        ),
+        (
+            101,
+            UasDatalinkLs {
+                amend_local_sets: vec![vec![]],
+                ..timestamped()
+            },
+        ),
+    ] {
+        assert!(
+            matches!(
+                encode_strict_compliance(&rec),
+                Err(KlvEncodeError::InvalidFieldValue { tag: t, .. }) if t == tag
+            ),
+            "Item {tag}: {:?}",
+            encode_strict_compliance(&rec)
+        );
+    }
+}
+
+#[test]
+fn an_empty_sdcc_pack_is_skipped_and_the_packs_around_it_keep_their_rows() {
+    // The empty pack's rows would put Item 15 before Item 13 if they were
+    // linked: a skipped pack links nothing.
+    let rec = UasDatalinkLs {
+        sensor_lat_deg: Some(10.0),
+        sensor_lon_deg: Some(20.0),
+        sensor_alt_m: Some(100.0),
+        sdcc_flps: vec![
+            SdccFlpField {
+                preceding_tags: vec![13, 14],
+                bytes: sdcc_pack(2),
+            },
+            SdccFlpField {
+                preceding_tags: vec![15, 13],
+                bytes: vec![],
+            },
+            SdccFlpField {
+                preceding_tags: vec![15],
+                bytes: sdcc_pack(1),
+            },
+        ],
+        ..timestamped()
+    };
+    let out = ordinary_encodes(&rec);
+    assert_eq!(wire_tags(&out), [2, 13, 14, 102, 15, 102, 65, 1]);
+    assert!(item_lengths(&out).iter().all(|&(_, len)| len > 0));
+    let back = decode(&out).unwrap();
+    assert_eq!(rows(&back), [vec![13, 14], vec![15]]);
+    assert_eq!(encode_to_vec(&back).unwrap(), out);
+    assert!(
+        !super::mismms::validate_mismms(&rec)
+            .iter()
+            .any(|v| matches!(
+                v,
+                super::mismms::MismmsViolation::ZeroLengthItem { tag: 102 }
+            ))
+    );
+    assert!(matches!(
+        encode_strict_compliance(&rec),
+        Err(KlvEncodeError::InvalidFieldValue { tag: 102, .. })
+    ));
+    // Every pack empty: none is written, and the placement has nothing to do.
+    let only_empty = UasDatalinkLs {
+        sdcc_flps: vec![SdccFlpField {
+            preceding_tags: vec![13],
+            bytes: vec![],
+        }],
+        ..rec.clone()
+    };
+    assert_eq!(
+        wire_tags(&ordinary_encodes(&only_empty)),
+        [2, 13, 14, 15, 65, 1]
+    );
+    assert!(sdcc_placement_steps(&only_empty) <= 8 * 5);
 }
