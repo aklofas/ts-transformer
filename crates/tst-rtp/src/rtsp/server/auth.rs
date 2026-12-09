@@ -306,6 +306,25 @@ fn verify_digest(
         });
     }
 
+    // An answer must use the challenge's algorithm (RFC 7616 section 3.4); one
+    // that names another, a `-sess` variant included (never offered), is
+    // refused like a wrong realm, whatever its response. An answer without
+    // `algorithm` is verified under the challenge's.
+    if let Some(named) = params.get("algorithm") {
+        let offered = if scheme == AuthScheme::DigestSha256 {
+            "SHA-256"
+        } else {
+            "MD5"
+        };
+        if !named.eq_ignore_ascii_case(offered) {
+            return Err(AuthVerifyError::BadDigestSyntax {
+                detail: format!(
+                    "algorithm mismatch: client sent '{named}', server offered '{offered}'"
+                ),
+            });
+        }
+    }
+
     // An answer without `qop` is the RFC 2069 form: it carries no nonce
     // count to check, so the count is neither read nor advanced. The server
     // always offers qop=auth, so unless the caller allowed this form it is a
@@ -738,7 +757,10 @@ mod tests {
                 &mut 0,
             )
             .unwrap_err();
-            assert!(matches!(e, AuthVerifyError::SchemeMismatch), "{auth}: {e:?}");
+            assert!(
+                matches!(e, AuthVerifyError::SchemeMismatch),
+                "{auth}: {e:?}"
+            );
         }
     }
 
@@ -751,8 +773,9 @@ mod tests {
                  uri=\"rtsp://x\", response=\"any\", algorithm=MD5, \
                  nc=00000001, cnonce=\"c\", qop=auth"
             );
-            let e = verify_authorization(Some(&auth), "DESCRIBE", "rtsp://x", &cfg, "fresh", &mut 0)
-                .unwrap_err();
+            let e =
+                verify_authorization(Some(&auth), "DESCRIBE", "rtsp://x", &cfg, "fresh", &mut 0)
+                    .unwrap_err();
             assert!(matches!(e, AuthVerifyError::StaleNonce), "{user}: {e:?}");
         }
     }
@@ -1282,7 +1305,6 @@ mod tests {
             "rtsp://server/live",
         );
         check_with(&right, AuthScheme::DigestSha256, true, "n1", &mut 0).unwrap();
-        // What GStreamer 1.24 sends to a SHA-256 challenge: the MD5 form.
         let md5 = no_qop_header(
             AuthScheme::DigestMd5,
             "admin",
@@ -1290,7 +1312,130 @@ mod tests {
             "n1",
             "rtsp://server/live",
         );
+        // What GStreamer 1.24 sends to a SHA-256 challenge: the MD5 form with
+        // no `algorithm`, read under the challenge's SHA-256: the hash fails.
+        let gstreamer = md5.replace(", algorithm=MD5", "");
+        assert!(!gstreamer.contains("algorithm"), "{gstreamer}");
+        let e = check_with(&gstreamer, AuthScheme::DigestSha256, true, "n1", &mut 0).unwrap_err();
+        assert!(matches!(e, AuthVerifyError::WrongDigestResponse), "{e:?}");
+        // The same answer naming MD5 is refused for the algorithm it names.
         let e = check_with(&md5, AuthScheme::DigestSha256, true, "n1", &mut 0).unwrap_err();
+        assert!(
+            matches!(&e, AuthVerifyError::BadDigestSyntax { detail } if detail.contains("algorithm")),
+            "{e:?}"
+        );
+    }
+
+    /// A Digest answer over `admin` / `secret` with `qop=auth`, its response
+    /// computed under `hash`, followed by `algorithm` as written (`""` for
+    /// none).
+    fn answer_under(hash: AuthScheme, user: &str, algorithm: &str) -> String {
+        let (nonce, nc, cnonce, uri) = ("abc123", "00000001", "deadbeef", "rtsp://server/live");
+        let response = compute_digest_response(
+            hash,
+            user,
+            "tst-rtp",
+            &SecretString::new("secret".into()),
+            "DESCRIBE",
+            uri,
+            nonce,
+            nc,
+            cnonce,
+            "auth",
+        );
+        format!(
+            "Digest username=\"{user}\", realm=\"tst-rtp\", nonce=\"{nonce}\", \
+             uri=\"{uri}\", response=\"{response}\", nc={nc}, cnonce=\"{cnonce}\", \
+             qop=auth{algorithm}"
+        )
+    }
+
+    fn is_algorithm_mismatch(e: &AuthVerifyError) -> bool {
+        matches!(e, AuthVerifyError::BadDigestSyntax { detail } if detail.contains("algorithm"))
+    }
+
+    #[test]
+    fn an_answer_naming_another_algorithm_is_refused_before_the_user_lookup() {
+        use AuthScheme::{DigestMd5 as Md5, DigestSha256 as Sha256};
+        for (server, hash, named) in [
+            (Sha256, Md5, ", algorithm=MD5"),
+            (Md5, Sha256, ", algorithm=SHA-256"),
+            // Named wrong, hashed right: the name alone refuses it.
+            (Sha256, Sha256, ", algorithm=MD5"),
+            (Md5, Md5, ", algorithm=SHA-256"),
+            (Md5, Md5, ", algorithm=SHA-512-256"),
+            (Md5, Md5, ", algorithm=\"\""),
+            (Md5, Md5, ", algorithm="),
+        ] {
+            for user in ["admin", "nobody"] {
+                let header = answer_under(hash, user, named);
+                let mut hwm = 0;
+                let e = check_with(&header, server, false, "abc123", &mut hwm).unwrap_err();
+                assert!(
+                    is_algorithm_mismatch(&e),
+                    "{server:?} {user} {named}: {e:?}"
+                );
+                // Refused like a wrong realm: no nonce count is used up.
+                assert_eq!(hwm, 0, "{server:?} {user} {named}");
+            }
+        }
+    }
+
+    #[test]
+    fn a_session_variant_is_refused_as_a_mismatch() {
+        use AuthScheme::{DigestMd5 as Md5, DigestSha256 as Sha256};
+        // Hashed as the plain variant and labelled `-sess`, and hashed as the
+        // session variant by our own client.
+        for (server, named) in [
+            (Md5, ", algorithm=MD5-sess"),
+            (Sha256, ", algorithm=SHA-256-sess"),
+        ] {
+            let header = answer_under(server, "admin", named);
+            let e = check_with(&header, server, false, "abc123", &mut 0).unwrap_err();
+            assert!(is_algorithm_mismatch(&e), "{named}: {e:?}");
+        }
+        use crate::rtsp::auth::DigestAlgorithm;
+        for (algorithm, scheme) in [
+            (DigestAlgorithm::Md5Sess, Md5),
+            (DigestAlgorithm::Sha256Sess, Sha256),
+        ] {
+            let (res, hwm) = client_server_roundtrip(algorithm, scheme, "s3cret", "s3cret");
+            let e = res.unwrap_err();
+            assert!(is_algorithm_mismatch(&e), "{scheme:?}: {e:?}");
+            assert_eq!(hwm, 0);
+        }
+    }
+
+    #[test]
+    fn the_algorithm_is_read_in_any_case_quoted_or_not() {
+        use AuthScheme::{DigestMd5 as Md5, DigestSha256 as Sha256};
+        for (server, named) in [
+            (Md5, ", algorithm=MD5"),
+            (Md5, ", algorithm=md5"),
+            // ffprobe 6.1 quotes it.
+            (Md5, ", algorithm=\"MD5\""),
+            (Sha256, ", algorithm=SHA-256"),
+            (Sha256, ", algorithm=sha-256"),
+            (Sha256, ", algorithm=\"Sha-256\""),
+            (Sha256, ", algorithm = SHA-256"),
+        ] {
+            let header = answer_under(server, "admin", named);
+            let mut hwm = 0;
+            check_with(&header, server, false, "abc123", &mut hwm)
+                .unwrap_or_else(|e| panic!("{named}: {e:?}"));
+            assert_eq!(hwm, 1, "{named}");
+        }
+    }
+
+    #[test]
+    fn an_answer_without_algorithm_is_read_under_the_challenges() {
+        use AuthScheme::{DigestMd5 as Md5, DigestSha256 as Sha256};
+        for server in [Md5, Sha256] {
+            let right = answer_under(server, "admin", "");
+            check_with(&right, server, false, "abc123", &mut 0).unwrap();
+        }
+        let md5_to_sha256 = answer_under(Md5, "admin", "");
+        let e = check_with(&md5_to_sha256, Sha256, false, "abc123", &mut 0).unwrap_err();
         assert!(matches!(e, AuthVerifyError::WrongDigestResponse), "{e:?}");
     }
 

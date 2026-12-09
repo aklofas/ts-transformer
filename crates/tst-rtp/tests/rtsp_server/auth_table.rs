@@ -593,7 +593,8 @@ fn the_scheme_name_is_matched_in_any_case() {
             let wrong = format!("{scheme} {}", b64(b"admin:wrong"));
             assert_challenged(&answer_to(&basic, Some(&wrong)), "Basic", &wrong);
         }
-        let digest_to_basic = "digest username=\"admin\", realm=\"table\", nonce=\"x\", uri=\"x\", response=\"x\"";
+        let digest_to_basic =
+            "digest username=\"admin\", realm=\"table\", nonce=\"x\", uri=\"x\", response=\"x\"";
         assert_challenged(
             &answer_to(&basic, Some(digest_to_basic)),
             "Basic",
@@ -607,8 +608,8 @@ fn the_scheme_name_is_matched_in_any_case() {
         for scheme in ["digest", "DIGEST", "dIgEsT"] {
             let mut tcp = connect(&digest);
             let nonce = first_nonce(&digest, &mut tcp);
-            let answer = digest_answer("admin", "secret", &nonce, &uri, true)
-                .replacen("Digest", scheme, 1);
+            let answer =
+                digest_answer("admin", "secret", &nonce, &uri, true).replacen("Digest", scheme, 1);
             let response = try_request(&mut tcp, &describe_request(port, 2, Some(&answer)))
                 .expect("the server answered");
             assert!(
@@ -628,6 +629,107 @@ fn the_scheme_name_is_matched_in_any_case() {
         assert_eq!(param(challenge, "nonce"), nonce);
         digest.stop().ok();
     }
+}
+
+/// An answer that names another algorithm than the challenge's, a wrong
+/// password in a lower-case scheme and a wrong password with whitespace
+/// around `=` are refused credentials like any other: each is challenged
+/// again with the connection's nonce, counts once on the rule and is one of
+/// the connection's three 401s (the first request, without credentials, is
+/// another). A stale nonce in the new spellings is still no strike and no
+/// count.
+#[test]
+fn the_new_spellings_are_counted_like_any_refused_credential() {
+    let refused = |server: &RtspServer| {
+        server
+            .mount_rules()
+            .auth_failures("/live")
+            .expect("the rule")
+            .read
+    };
+
+    let basic = server(Source::Rule, AuthScheme::Basic, "admin", "secret");
+    let wrong = format!("basic {}", b64(b"admin:wrong"));
+    assert_challenged(&answer_to(&basic, Some(&wrong)), "Basic", &wrong);
+    assert_eq!(refused(&basic), 1);
+    basic.stop().ok();
+
+    let digest = server(Source::Rule, AuthScheme::DigestMd5, "admin", "secret");
+    let port = digest.local_addr().expect("local_addr").port();
+    let uri = format!("rtsp://127.0.0.1:{port}/live");
+    let refused_on_one_connection = |answers: &[&dyn Fn(&str) -> String], count_before: u64| {
+        let mut tcp = connect(&digest);
+        let nonce = first_nonce(&digest, &mut tcp);
+        for (i, build) in answers.iter().enumerate() {
+            let answer = build(&nonce);
+            let response = try_request(
+                &mut tcp,
+                &describe_request(port, 2 + i as u32, Some(&answer)),
+            )
+            .unwrap_or_else(|| panic!("{answer}: closed instead of answering"));
+            assert_challenged(&response, "Digest", &answer);
+            let challenge = header(&response, "WWW-Authenticate");
+            assert!(!challenge.contains("stale"), "{answer}: {challenge}");
+            assert_eq!(param(challenge, "nonce"), nonce, "{answer}");
+            assert_eq!(refused(&digest), count_before + i as u64 + 1, "{answer}");
+        }
+        tcp
+    };
+    let lower_case =
+        |n: &str| digest_answer("admin", "wrong", n, &uri, true).replacen("Digest", "digest", 1);
+    let spaced = |n: &str| {
+        digest_answer("admin", "wrong", n, &uri, true)
+            .replace("nc=00000001", "nc=00000002")
+            .replace('=', " = ")
+    };
+    let other_algorithm =
+        |n: &str| digest_answer("admin", "secret", n, &uri, true) + ", algorithm=SHA-256";
+    let mut tcp = refused_on_one_connection(&[&lower_case, &spaced], 0);
+    assert_eq!(
+        try_request(&mut tcp, &describe_request(port, 4, None)),
+        None,
+        "after the third 401"
+    );
+    let mut tcp = refused_on_one_connection(&[&other_algorithm], 2);
+    let third = try_request(&mut tcp, &describe_request(port, 3, None)).expect("the third 401");
+    assert!(status(&third).contains("401"), "{third:?}");
+    assert_eq!(
+        try_request(&mut tcp, &describe_request(port, 4, None)),
+        None
+    );
+
+    let mut tcp = connect(&digest);
+    let mut nonce = first_nonce(&digest, &mut tcp);
+    let stale = [
+        digest_answer("admin", "secret", "foreign", &uri, true).replacen("Digest", "DIGEST", 1),
+        digest_answer("admin", "secret", "foreign", &uri, true).replace('=', " = "),
+    ];
+    for (i, answer) in stale.iter().enumerate() {
+        let response = try_request(
+            &mut tcp,
+            &describe_request(port, 2 + i as u32, Some(answer)),
+        )
+        .unwrap_or_else(|| panic!("{answer}: closed instead of answering"));
+        assert_challenged(&response, "Digest", answer);
+        let challenge = header(&response, "WWW-Authenticate");
+        assert!(challenge.ends_with(", stale=true"), "{answer}: {challenge}");
+        let fresh = param(challenge, "nonce");
+        assert_ne!(fresh, nonce, "{answer}");
+        nonce = fresh;
+        assert_eq!(refused(&digest), 3, "{answer}");
+    }
+    // The two stale answers were no strikes: two more 401s are answered.
+    for cseq in 4..=5 {
+        let response = try_request(&mut tcp, &describe_request(port, cseq, None))
+            .unwrap_or_else(|| panic!("request {cseq}: closed instead of answering"));
+        assert!(status(&response).contains("401"), "{cseq}: {response:?}");
+    }
+    assert_eq!(
+        try_request(&mut tcp, &describe_request(port, 6, None)),
+        None
+    );
+    assert_eq!(refused(&digest), 3);
+    digest.stop().ok();
 }
 
 /// Three refused requests on one connection end it; the third is still
