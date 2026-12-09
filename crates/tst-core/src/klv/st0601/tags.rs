@@ -2201,9 +2201,49 @@ pub(crate) fn lookup(id: u8) -> Option<&'static TagSpec> {
     }
 }
 
+/// `true` for an item an SDCC-FLP (Item 102) may refine: the 33 items ST
+/// 0601.19 Table 1 marks "Y" in its SDCC column (each item's own table says
+/// "Allowed in SDCC Pack? Yes" for the same 33). Any other tag, one the
+/// standard does not define included, is not allowed.
+pub(crate) fn allowed_in_sdcc_pack(tag: u32) -> bool {
+    matches!(
+        tag,
+        5..=9
+            | 13..=22
+            | 50..=52
+            | 64
+            | 75
+            | 79
+            | 80
+            | 90..=93
+            | 96
+            | 104
+            | 113
+            | 114
+            | 117..=119
+    )
+}
+
 #[cfg(test)]
 pub(super) mod tests {
     use super::*;
+
+    /// ST 0601.19 Table 1 marks 33 items "Y" in its SDCC column; none is the
+    /// checksum, a mandatory item or a multi-use one.
+    #[test]
+    fn thirty_three_defined_items_are_allowed_in_an_sdcc_pack() {
+        let allowed: Vec<u32> = (0..=65_535).filter(|&t| allowed_in_sdcc_pack(t)).collect();
+        assert_eq!(allowed.len(), 33, "{allowed:?}");
+        for &tag in &allowed {
+            assert!(
+                u8::try_from(tag).is_ok_and(|t| lookup(t).is_some()),
+                "{tag}"
+            );
+        }
+        for tag in [1, 2, 65, 100, 101, 102, 115] {
+            assert!(!allowed_in_sdcc_pack(tag), "{tag}");
+        }
+    }
 
     #[test]
     fn ranged_encodings_have_range() {

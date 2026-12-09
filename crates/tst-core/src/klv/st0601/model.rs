@@ -726,6 +726,14 @@ crate::binding_record! {
     /// the items after it. A zero-length Item 102 is "unknown" (ST 0107.5
     /// §6.3.4) and is not captured.
     ///
+    /// **Items a pack may refine:** ST 0601.19 Table 1 allows 33 items in
+    /// an SDCC pack: Items 5 to 9, 13 to 22, 50 to 52, 64, 75, 79, 80, 90 to
+    /// 93, 96, 104, 113, 114 and 117 to 119. The ordinary decoders and
+    /// encoders read and write a pack whatever its rows name; the strict
+    /// compliance pair refuses one that refines any other item (Item 2,
+    /// Item 65, a multi-use item, a tag the standard does not define),
+    /// naming the first such row.
+    ///
     /// **Encode:** each occurrence is written right after the items its
     /// `preceding_tags` name, in that order (ST 0601.19 §8.102.1). The rows
     /// of the packs, read in the list's order, say which item directly
@@ -747,9 +755,9 @@ crate::binding_record! {
     /// the encoder cannot know which occurrence a pack followed: a row
     /// takes the item its pack's other rows fit, or the first one no row
     /// has named, so the pack is written after the first item of that tag
-    /// its other rows fit, which need not be the one it followed, and the
-    /// strict compliance encoder does not refuse that; such a set can also
-    /// end with a pack that is not placed. For Items 100 and 101 that is
+    /// its other rows fit, which need not be the one it followed; such a set
+    /// can also end with a pack that is not placed (no such tag is one a
+    /// pack may refine: the strict compliance encoder refuses the record). For Items 100 and 101 that is
     /// only a matter of which occurrence a pack follows: their occurrences
     /// keep the order of their lists through a re-encode (above). For Item
     /// 115 and a repeated unknown tag a re-encode can also change the order

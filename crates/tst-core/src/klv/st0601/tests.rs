@@ -1,4 +1,6 @@
-use super::decode::{decode, decode_strict, decode_strict_compliance, decode_unchecked};
+use super::decode::{
+    NOT_ALLOWED_IN_SDCC_PACK, decode, decode_strict, decode_strict_compliance, decode_unchecked,
+};
 use super::encode::{
     encode, encode_strict_compliance, encode_to_vec, encode_to_vec_with, encode_with, encoded_len,
     encoded_len_with, sdcc_placement_steps,
@@ -3734,7 +3736,10 @@ fn repeated_sdcc_history_cannot_expand_quadratically() {
         body.extend(tlv(102, &pack));
     }
     let wire = wrap_st0601(&body);
-    let decoded = decode_strict_compliance(&wire).expect("framing and checksum are valid");
+    // An unknown item is not allowed in a pack: the compliance decode
+    // refuses the set at the first one (after Items 2 and 65).
+    assert_eq!(row_refused(&wire), Err((258, 33)));
+    let decoded = decode_strict(&wire).expect("framing and checksum are valid");
     assert_eq!(decoded.sdcc_flps.len(), n, "every occurrence is captured");
     assert!(
         decoded
@@ -5275,7 +5280,9 @@ fn an_sdcc_pack_with_fewer_items_before_it_than_its_matrix_size_is_kept() {
     let rec = decode(&source).unwrap();
     assert_eq!(rows(&rec), [vec![2, 13]]);
     assert_eq!(encode_to_vec(&rec).unwrap(), source);
-    assert_eq!(encode_strict_compliance(&rec).unwrap(), source);
+    // Such a pack refines Item 2, which the strict pair refuses in a pack.
+    assert_eq!(row_refused(&source), Err((2, 17)));
+    assert!(strict_refuses_the_row(&rec));
 }
 
 #[test]
@@ -5482,7 +5489,8 @@ fn sdcc_placement_takes_a_bounded_number_of_steps_per_item_and_row() {
         );
         let out = encode_to_vec(&rec).unwrap();
         assert_eq!(rows(&decode(&out).unwrap()), rows(&rec));
-        assert!(encode_strict_compliance(&rec).is_ok());
+        // Unknown items are not allowed in a pack.
+        assert!(strict_refuses_the_row(&rec));
     }
     // 4 096 occurrences refining the same three items.
     let rec = UasDatalinkLs {
@@ -5532,21 +5540,12 @@ fn sdcc_placement_takes_a_bounded_number_of_steps_per_item_and_row() {
 
 #[test]
 fn an_sdcc_pack_that_extends_a_group_taken_forward_follows_it_at_once() {
-    // The second pack refines the unknown item the first took forward, and
+    // The second pack refines Item 15, which the first took forward, and
     // Item 14: it is written right after the first, before Item 6, which
     // the encoder would write next.
-    let source = sdcc_set(&[
-        I(2),
-        I(5),
-        Sdcc::Raw(tlv(150, &[0x01])),
-        P(2),
-        I(14),
-        P(2),
-        I(6),
-        I(65),
-    ]);
+    let source = sdcc_set(&[I(2), I(5), I(15), P(2), I(14), P(2), I(6), I(65)]);
     let rec = decode(&source).unwrap();
-    assert_eq!(rows(&rec), [vec![5, 150], vec![150, 14]]);
+    assert_eq!(rows(&rec), [vec![5, 15], vec![15, 14]]);
     assert_eq!(encode_to_vec(&rec).unwrap(), source);
     assert_eq!(encode_strict_compliance(&rec).unwrap(), source);
 }
@@ -5574,10 +5573,11 @@ fn an_sdcc_pack_overlaps_the_items_written_before_it_takes_another_of_a_repeated
                 bytes: sdcc_pack(second_matrix),
             },
         ];
-        let out = encode_strict_compliance(&rec).unwrap();
+        let out = encode_to_vec(&rec).unwrap();
         assert_eq!(wire_tags(&out), [2, 150, 102, 300, 102, 65, 150, 1]);
-        assert_eq!(encode_to_vec(&rec).unwrap(), out);
         assert_eq!(rows(&decode(&out).unwrap()), rows(&rec));
+        // Item 2 and unknown items are not allowed in a pack.
+        assert!(strict_refuses_the_row(&rec));
     }
 }
 
@@ -5597,18 +5597,24 @@ impl Seeded {
 /// packs after any of them, each refining the items right before it, is
 /// re-encoded to the bytes it came in: every pack keeps its place, also a
 /// pack inside the rows of a later, wider one, and two packs after one item.
+/// The second half of the cases refine only items Table 1 allows in a pack.
 #[test]
 fn a_set_in_the_encoders_order_with_packs_re_encodes_to_the_same_bytes() {
     let reference: Vec<u32> = sdcc_reference_items().iter().map(|(t, _)| *t).collect();
     let mut g = Seeded(0x0601_0102_0601_0102);
-    let (mut packs, mut short, mut nested) = (0, 0, 0);
-    for case in 0..1500 {
+    let (mut packs, mut short, mut nested, mut strict) = (0, 0, 0, 0);
+    for case in 0..3000 {
+        let allowed_only = case >= 1500;
         // Items 2 and 65 (the encoder always writes them) and two thirds
-        // of the others.
+        // of the others (of those allowed in a pack, in the second half).
         let tags: Vec<u32> = reference
             .iter()
             .copied()
-            .filter(|&t| t == 2 || t == 65 || g.below(3) != 0)
+            .filter(|&t| {
+                t == 2
+                    || t == 65
+                    || ((!allowed_only || SDCC_ALLOWED.contains(&t)) && g.below(3) != 0)
+            })
             .collect();
         let mut parts = Vec::new();
         let mut order = Vec::new();
@@ -5617,11 +5623,18 @@ fn a_set_in_the_encoders_order_with_packs_re_encodes_to_the_same_bytes() {
         for (at, &tag) in tags.iter().enumerate() {
             parts.push(I(tag));
             order.push(tag);
+            if allowed_only && (at == 0 || tag == 65) {
+                continue;
+            }
             // Up to two packs after the item, each of matrix size 1 to 4:
             // the rows are that many items, or every item so far when there
             // are fewer (a capture shorter than its matrix).
             for _ in 0..[0, 0, 1, 1, 2][g.below(5)] {
-                let n = 1 + g.below(4);
+                let n = if allowed_only {
+                    1 + g.below(at.min(4))
+                } else {
+                    1 + g.below(4)
+                };
                 parts.push(P(n as u8));
                 order.push(102);
                 packs += 1;
@@ -5643,25 +5656,32 @@ fn a_set_in_the_encoders_order_with_packs_re_encodes_to_the_same_bytes() {
             source,
             "case {case}: {order:?}"
         );
-        assert_eq!(
-            encode_strict_compliance(&rec).unwrap(),
-            source,
-            "case {case}: {order:?}"
-        );
+        // The strict encoder writes the same bytes when every pack refines
+        // items Table 1 allows in one, and refuses the first other one.
+        if first_row_not_allowed(&rec).is_none() {
+            strict += 1;
+            assert_eq!(
+                encode_strict_compliance(&rec).unwrap(),
+                source,
+                "case {case}: {order:?}"
+            );
+        } else {
+            assert!(strict_refuses_the_row(&rec), "case {case}: {order:?}");
+        }
     }
     // The generator met each shape often.
     assert!(
-        packs > 3000 && short > 300 && nested > 300,
-        "{packs} {short} {nested}"
+        packs > 4500 && short > 300 && nested > 600 && strict > 1000,
+        "{packs} {short} {nested} {strict}"
     );
 }
 
 /// A record for the placement properties: Item 2 (mostly), Item 65 and a
 /// random choice of typed items, a sentinel item, repeated unknown tags and
 /// Item 115s, with up to four packs whose rows are drawn from tags the
-/// record has or lacks, Item 2 at any row, and repeats. The first standard
+/// record has or lacks (`row_tags`), and repeats. The first standard
 /// deviation of pack `k` is `k + 1`, so each pack's bytes are its own.
-fn random_record_with_packs(g: &mut Seeded) -> UasDatalinkLs {
+fn random_record_with_packs(g: &mut Seeded, row_tags: &[u32]) -> UasDatalinkLs {
     let mut rec = UasDatalinkLs {
         timestamp_us: (g.below(8) != 0).then_some(1),
         mission_id: (g.below(2) == 0).then(|| "M".into()),
@@ -5690,12 +5710,9 @@ fn random_record_with_packs(g: &mut Seeded) -> UasDatalinkLs {
             time_us: None,
         });
     }
-    const ROW_TAGS: [u32; 19] = [
-        2, 2, 3, 5, 6, 7, 13, 14, 15, 23, 65, 115, 150, 150, 200, 300, 99, 1, 102,
-    ];
     for k in 0..g.below(5) {
         let rows: Vec<u32> = (0..g.below(5))
-            .map(|_| ROW_TAGS[g.below(ROW_TAGS.len())])
+            .map(|_| row_tags[g.below(row_tags.len())])
             .collect();
         // Mostly a matrix of as many rows; sometimes one more (a capture
         // shorter than its matrix).
@@ -5711,6 +5728,16 @@ fn random_record_with_packs(g: &mut Seeded) -> UasDatalinkLs {
     }
     rec
 }
+
+/// Row tags for `random_record_with_packs`: Item 2 at any row, items the
+/// record may have or never has, repeated unknown tags and Item 115.
+const ROW_TAGS: [u32; 19] = [
+    2, 2, 3, 5, 6, 7, 13, 14, 15, 23, 65, 115, 150, 150, 200, 300, 99, 1, 102,
+];
+
+/// Row tags Table 1 allows in a pack: items the record may have, and two
+/// (16, 64) it never has.
+const ALLOWED_ROW_TAGS: [u32; 9] = [5, 6, 7, 13, 13, 14, 15, 16, 64];
 
 /// The whole TLVs of an encoded set's body, in wire order.
 fn wire_items(encoded: &[u8]) -> Vec<(u32, Vec<u8>)> {
@@ -5751,12 +5778,19 @@ fn every_pack_follows_its_rows(rec: &UasDatalinkLs, encoded: &[u8]) -> bool {
 
 /// Over generated records: the placement only reorders the items, and a
 /// record the strict encoder accepts has every pack after exactly its rows.
+/// The second half of the records' packs name only items Table 1 allows in
+/// one.
 #[test]
 fn placement_only_reorders_and_strict_output_has_every_pack_after_its_rows() {
     let mut g = Seeded(0x0102_0601_0102_0601);
     let (mut accepted, mut refused, mut moved) = (0, 0, 0);
-    for case in 0..4000 {
-        let rec = random_record_with_packs(&mut g);
+    for case in 0..8000 {
+        let pool: &[u32] = if case < 4000 {
+            &ROW_TAGS
+        } else {
+            &ALLOWED_ROW_TAGS
+        };
+        let rec = random_record_with_packs(&mut g, pool);
         let out = encode_to_vec(&rec).unwrap();
         // The same record with no rows: every pack where 0.10.0 wrote it.
         let mut unplaced = rec.clone();
@@ -5786,12 +5820,15 @@ fn placement_only_reorders_and_strict_output_has_every_pack_after_its_rows() {
             }
             Err(e) => {
                 refused += 1;
+                // Item 2 is checked first, then the items the packs name.
                 assert!(
-                    matches!(
-                        e,
-                        KlvEncodeError::InvalidFieldValue { tag: 102, .. }
-                            | KlvEncodeError::MissingMandatoryItem { tag: 2, .. }
-                    ),
+                    if rec.timestamp_us.is_none() {
+                        matches!(e, KlvEncodeError::MissingMandatoryItem { tag: 2, .. })
+                    } else if first_row_not_allowed(&rec).is_some() {
+                        strict_refuses_the_row(&rec)
+                    } else {
+                        matches!(e, KlvEncodeError::InvalidFieldValue { tag: 102, .. })
+                    },
                     "case {case}: {e:?}"
                 );
             }
@@ -5816,7 +5853,8 @@ fn an_sdcc_pack_never_moves_another_item_in_front_of_item_2() {
         ..timestamped()
     };
     // Item 2 as a later row: the pack is written after the typed items,
-    // where 0.10.0 wrote it, and the strict encoder refuses it.
+    // where 0.10.0 wrote it. (Items 2 and 65 are not allowed in a pack: the
+    // strict pair refuses each of these records.)
     for rows in [[5, 2], [65, 2]] {
         let rec = rec(&rows);
         assert_eq!(
@@ -5824,37 +5862,37 @@ fn an_sdcc_pack_never_moves_another_item_in_front_of_item_2() {
             [2, 5, 65, 102, 1],
             "{rows:?}"
         );
-        assert!(
-            matches!(
-                encode_strict_compliance(&rec),
-                Err(KlvEncodeError::InvalidFieldValue { tag: 102, .. })
-            ),
-            "{rows:?}"
-        );
+        assert!(strict_refuses_the_row(&rec), "{rows:?}");
     }
     // Item 2 as the first row, or not named: placed.
-    for (rows, order) in [
+    for (named, order) in [
         ([2, 5], [2, 5, 102, 65, 1]),
         ([5, 65], [2, 5, 65, 102, 1]),
         ([2, 65], [2, 65, 102, 5, 1]),
     ] {
-        let rec = rec(&rows);
-        assert_eq!(wire_tags(&encode_to_vec(&rec).unwrap()), order, "{rows:?}");
-        let strict = encode_strict_compliance(&rec).unwrap();
-        assert_eq!(wire_tags(&strict), order, "{rows:?}");
-        assert!(decode_strict_compliance(&strict).is_ok(), "{rows:?}");
+        let rec = rec(&named);
+        let out = encode_to_vec(&rec).unwrap();
+        assert_eq!(wire_tags(&out), order, "{named:?}");
+        assert_eq!(rows(&decode(&out).unwrap()), [named.to_vec()]);
+        assert!(strict_refuses_the_row(&rec), "{named:?}");
     }
 }
 
 /// Over generated records: whatever the packs name, the ordinary encoder
 /// writes Item 2 first when the record has one, and what the strict encoder
-/// writes its own compliance decode accepts.
+/// writes its own compliance decode accepts. The second half of the
+/// records' packs name only items Table 1 allows in one.
 #[test]
 fn item_2_stays_first_and_strict_output_passes_the_compliance_decode() {
     let mut g = Seeded(0x0002_0102_0002_0102);
     let (mut with_item_2, mut naming_item_2, mut accepted) = (0, 0, 0);
-    for case in 0..4000 {
-        let rec = random_record_with_packs(&mut g);
+    for case in 0..8000 {
+        let pool: &[u32] = if case < 4000 {
+            &ROW_TAGS
+        } else {
+            &ALLOWED_ROW_TAGS
+        };
+        let rec = random_record_with_packs(&mut g, pool);
         let out = encode_to_vec(&rec).unwrap();
         if rec.timestamp_us.is_some() {
             with_item_2 += 1;
@@ -5878,7 +5916,7 @@ fn item_2_stays_first_and_strict_output_passes_the_compliance_decode() {
         }
     }
     assert!(
-        with_item_2 > 3000 && naming_item_2 > 1000 && accepted > 1000,
+        with_item_2 > 6000 && naming_item_2 > 1000 && accepted > 1000,
         "{with_item_2} {naming_item_2} {accepted}"
     );
 }
@@ -6001,9 +6039,9 @@ fn a_reencode_of_the_encoders_own_output_is_byte_identical() {
 /// the rows say which item directly follows which, so both keep their rows.
 #[test]
 fn two_sdcc_packs_that_share_an_item_keep_their_rows() {
-    let source = sdcc_set(&[I(2), I(23), I(13), I(14), P(3), I(5), P(3), I(65)]);
+    let source = sdcc_set(&[I(2), I(15), I(13), I(14), P(3), I(5), P(3), I(65)]);
     let rec = decode(&source).unwrap();
-    assert_eq!(rows(&rec), [vec![23, 13, 14], vec![13, 14, 5]]);
+    assert_eq!(rows(&rec), [vec![15, 13, 14], vec![13, 14, 5]]);
     // The four items are one block, written where the encoder writes the
     // first of them (Item 5): here that is the order they came in.
     assert_eq!(encode_to_vec(&rec).unwrap(), source);
@@ -6013,8 +6051,9 @@ fn two_sdcc_packs_that_share_an_item_keep_their_rows() {
 /// The items of a set in ANY order (Item 2 first), with packs after any of
 /// them, each refining the one to four items before it or every item so
 /// far: a decode and an encode keep every pack with its rows, the strict
-/// encoder accepts the record, and the encoder's output is re-encoded to
-/// the same bytes.
+/// encoder accepts the record when its packs refine only items Table 1
+/// allows in one (in the second half of the cases, always), and the
+/// encoder's output is re-encoded to the same bytes.
 #[test]
 fn a_set_in_any_order_keeps_every_pack_with_its_rows() {
     let reference: Vec<u32> = sdcc_reference_items().iter().map(|(t, _)| *t).collect();
@@ -6028,15 +6067,23 @@ fn a_set_in_any_order_keeps_every_pack_with_its_rows() {
         packs.sort();
         packs
     };
-    let (mut packs, mut shared, mut moved) = (0, 0, 0);
-    for case in 0..3000 {
+    let (mut packs, mut shared, mut moved, mut strict) = (0, 0, 0, 0);
+    for case in 0..6000 {
+        // The second half: only items Table 1 allows in a pack are refined.
+        let allowed_only = case >= 3000;
         // Item 2, then the others shuffled, an unknown item among them.
         let mut tags: Vec<u32> = reference
             .iter()
             .copied()
-            .filter(|&t| t != 2 && (t == 65 || g.below(3) != 0))
+            .filter(|&t| {
+                t != 2
+                    && (t == 65
+                        || ((!allowed_only || SDCC_ALLOWED.contains(&t)) && g.below(3) != 0))
+            })
             .collect();
-        tags.push(150);
+        if !allowed_only {
+            tags.push(150);
+        }
         for i in (1..tags.len()).rev() {
             tags.swap(i, g.below(i + 1));
         }
@@ -6054,10 +6101,13 @@ fn a_set_in_any_order_keeps_every_pack_with_its_rows() {
             order.push(tag);
             for _ in 0..[0, 0, 1, 1, 2][g.below(5)] {
                 let n = 1 + g.below(4);
+                let begins = (at + 1).saturating_sub(n);
+                if allowed_only && (begins == 0 || tags[begins..=at].contains(&65)) {
+                    continue;
+                }
                 parts.push(P(n as u8));
                 order.push(102);
                 packs += 1;
-                let begins = (at + 1).saturating_sub(n);
                 shared += usize::from(reach != usize::MAX && begins < at && reach <= at);
                 reach = reach.min(begins);
             }
@@ -6069,13 +6119,20 @@ fn a_set_in_any_order_keeps_every_pack_with_its_rows() {
         let back = decode(&out).unwrap();
         assert_eq!(sorted(&back), sorted(&rec), "case {case}: {order:?}");
         assert_eq!(encode_to_vec(&back).unwrap(), out, "case {case}: {order:?}");
-        let strict = encode_strict_compliance(&rec).unwrap();
-        assert_eq!(strict, out, "case {case}: {order:?}");
-        assert!(decode_strict_compliance(&strict).is_ok(), "case {case}");
+        // The strict encoder writes the same bytes when every pack refines
+        // items Table 1 allows in one, and refuses the first other one.
+        if first_row_not_allowed(&rec).is_none() {
+            strict += 1;
+            let strict = encode_strict_compliance(&rec).unwrap();
+            assert_eq!(strict, out, "case {case}: {order:?}");
+            assert!(decode_strict_compliance(&strict).is_ok(), "case {case}");
+        } else {
+            assert!(strict_refuses_the_row(&rec), "case {case}: {order:?}");
+        }
     }
     assert!(
-        packs > 6000 && shared > 1000 && moved > 1000,
-        "{packs} {shared} {moved}"
+        packs > 7000 && shared > 1000 && moved > 1000 && strict > 1000,
+        "{packs} {shared} {moved} {strict}"
     );
 }
 
@@ -6261,7 +6318,9 @@ fn the_strict_pair_agrees_on_an_sdcc_header_st1010_does_not_define() {
 
 /// Over generated sets with every kind of pack and zero-length items: what
 /// the strict decoder accepts the strict encoder writes back, and what the
-/// strict encoder writes the strict decoder accepts.
+/// strict encoder writes the strict decoder accepts; a set the decoder
+/// refuses for an item a pack refines, its record the encoder refuses for
+/// the same item.
 #[test]
 fn what_the_strict_decoder_accepts_the_strict_encoder_writes() {
     let reference: Vec<u32> = sdcc_reference_items().iter().map(|(t, _)| *t).collect();
@@ -6276,7 +6335,7 @@ fn what_the_strict_decoder_accepts_the_strict_encoder_writes() {
         &[0x00, 0x80, 0x04],
     ];
     let mut g = Seeded(0x0102_1010_0102_1010);
-    let (mut both, mut refused, mut unplaced) = (0, 0, 0);
+    let (mut both, mut by_rows, mut refused, mut unplaced) = (0, 0, 0, 0);
     for case in 0..4000 {
         let mut parts = vec![I(2)];
         for &tag in &reference[1..] {
@@ -6313,12 +6372,304 @@ fn what_the_strict_decoder_accepts_the_strict_encoder_writes() {
                     );
                 }
             },
+            // A pack that refines an item Table 1 does not allow in one: the
+            // decoder names the first row of the lenient decode's
+            // `preceding_tags` that is not allowed, and the strict encoder
+            // refuses that record for the same item.
+            Err(KlvDecodeError::ComplianceViolation { tag, reason, .. })
+                if reason == NOT_ALLOWED_IN_SDCC_PACK =>
+            {
+                by_rows += 1;
+                let lenient = decode(&source).unwrap();
+                assert_eq!(first_row_not_allowed(&lenient), Some(tag), "case {case}");
+                assert!(strict_refuses_the_row(&lenient), "case {case}");
+            }
             Err(_) => refused += 1,
         }
     }
     assert!(
-        unplaced == 0 && both > 1000 && refused > 500,
-        "{both} {refused} {unplaced}"
+        unplaced == 0 && both > 500 && by_rows > 300 && refused > 500,
+        "{both} {by_rows} {refused} {unplaced}"
+    );
+}
+
+// ---------------------------------------------------------------------------
+// Item 102: the items a pack may refine (ST 0601.19 Table 1, SDCC column)
+// ---------------------------------------------------------------------------
+
+/// The 33 items ST 0601.19 Table 1 marks "Y" in its SDCC column.
+const SDCC_ALLOWED: [u32; 33] = [
+    5, 6, 7, 8, 9, 13, 14, 15, 16, 17, 18, 19, 20, 21, 22, 50, 51, 52, 64, 75, 79, 80, 90, 91, 92,
+    93, 96, 104, 113, 114, 117, 118, 119,
+];
+
+/// The first item `rec`'s packs name, in the record's order, that Table 1
+/// does not allow in an SDCC-FLP.
+fn first_row_not_allowed(rec: &UasDatalinkLs) -> Option<u32> {
+    rec.sdcc_flps
+        .iter()
+        .flat_map(|f| &f.preceding_tags)
+        .copied()
+        .find(|t| !SDCC_ALLOWED.contains(t))
+}
+
+/// `true` when the strict encoder refuses `rec` for that first item.
+fn strict_refuses_the_row(rec: &UasDatalinkLs) -> bool {
+    let named = first_row_not_allowed(rec);
+    named.is_some()
+        && matches!(
+            encode_strict_compliance(rec),
+            Err(KlvEncodeError::InvalidFieldValue { tag, reason })
+                if Some(tag) == named && reason == NOT_ALLOWED_IN_SDCC_PACK
+        )
+}
+
+/// Each item of an encoded set: its tag and the buffer offset where it
+/// starts.
+fn item_starts(encoded: &[u8]) -> Vec<(u32, usize)> {
+    let (_, body) = crate::klv::length::read_ber(&encoded[16..]).unwrap();
+    let mut at = encoded.len() - body.len();
+    wire_items(encoded)
+        .into_iter()
+        .map(|(tag, item)| {
+            let start = at;
+            at += item.len();
+            (tag, start)
+        })
+        .collect()
+}
+
+/// `decode_strict_compliance` of `set`: `Ok(())`, or the tag and offset it
+/// names when it refuses a pack's row. Any other error fails the test.
+fn row_refused(set: &[u8]) -> Result<(), (u32, usize)> {
+    match decode_strict_compliance(set) {
+        Ok(_) => Ok(()),
+        Err(KlvDecodeError::ComplianceViolation {
+            tag,
+            offset,
+            reason,
+        }) if reason == NOT_ALLOWED_IN_SDCC_PACK => Err((tag, offset)),
+        Err(e) => panic!("{e:?}"),
+    }
+}
+
+/// The compliance decode refuses a pack that refines an item Table 1 does
+/// not allow in one, naming that item and where it starts: a defined item
+/// marked "N", the mandatory Items 2 (here for a matrix larger than the
+/// items before it) and 65, the multi-use Items 100 and 115, and unknown
+/// items of a tag below and above 255. The other decoders read the set.
+#[test]
+fn the_compliance_decode_refuses_a_pack_that_refines_an_item_not_allowed_in_one() {
+    let raw = |tag: u32, value: &[u8]| Sdcc::Raw(ls_item(tag, value));
+    for (named, parts) in [
+        (3, vec![I(2), I(3), I(13), P(2), I(65)]),
+        (2, vec![I(2), I(13), P(3), I(65)]),
+        (65, vec![I(2), I(65), I(13), P(2)]),
+        (100, vec![I(2), raw(100, &[0x01]), I(13), P(2), I(65)]),
+        (
+            115,
+            vec![I(2), raw(115, &[0x01, 0x01, b'A']), I(13), P(2), I(65)],
+        ),
+        (150, vec![I(2), raw(150, &[0x01]), I(13), P(2), I(65)]),
+        (300, vec![I(2), raw(300, &[0x01]), I(13), P(2), I(65)]),
+    ] {
+        let set = sdcc_set(&parts);
+        let at = item_starts(&set)
+            .iter()
+            .find(|(t, _)| *t == named)
+            .unwrap()
+            .1;
+        assert_eq!(row_refused(&set), Err((named, at)), "Item {named}");
+        assert!(decode_strict(&set).is_ok(), "Item {named}");
+    }
+}
+
+/// With more than one such row the first pack in wire order is judged, and
+/// in it the first such row: here Item 23, though the second pack names
+/// Item 3, which comes before it.
+#[test]
+fn the_compliance_decode_names_the_first_such_row_of_the_first_such_pack() {
+    let set = sdcc_set(&[I(2), I(5), P(1), I(3), I(13), I(23), P(1), P(3), I(65)]);
+    let (tag, at) = item_starts(&set)[5];
+    assert_eq!(tag, 23);
+    assert_eq!(row_refused(&set), Err((23, at)));
+}
+
+/// A pack is never a row: a pack right after another refines the items
+/// before both, as the lenient decode's `preceding_tags` say, and is
+/// judged by them.
+#[test]
+fn a_pack_right_after_another_is_judged_by_the_items_before_both() {
+    let allowed = sdcc_set(&[I(2), I(5), I(13), P(1), P(2), I(65)]);
+    let rec = decode_strict_compliance(&allowed).unwrap();
+    assert_eq!(rows(&rec), [vec![13], vec![5, 13]]);
+    assert_eq!(encode_strict_compliance(&rec).unwrap(), allowed);
+    let not_allowed = sdcc_set(&[I(2), I(13), P(1), P(2), I(65)]);
+    assert_eq!(
+        rows(&decode(&not_allowed).unwrap()),
+        [vec![13], vec![2, 13]]
+    );
+    assert_eq!(row_refused(&not_allowed), Err((2, 17)));
+}
+
+/// Over every defined item that may be sent zero-length: a pack refining it
+/// is accepted exactly when Table 1 marks it "Y" (a zero-length item stands
+/// as a row like any other).
+#[test]
+fn the_compliance_decode_follows_table_1s_sdcc_column_item_by_item() {
+    let (mut allowed, mut refused) = (0, 0);
+    for spec in TAGS {
+        let tag = u32::from(spec.id);
+        // Item 143 is refused at the root whatever its length.
+        if !super::decode::may_be_zero_length(spec.id) || tag == 143 {
+            continue;
+        }
+        let set = sdcc_set(&[I(2), Sdcc::Raw(ls_item(tag, &[])), P(1), I(65)]);
+        if SDCC_ALLOWED.contains(&tag) {
+            allowed += 1;
+            assert_eq!(row_refused(&set), Ok(()), "Item {tag}");
+        } else {
+            refused += 1;
+            assert_eq!(row_refused(&set), Err((tag, 27)), "Item {tag}");
+        }
+    }
+    assert_eq!(allowed, 33);
+    assert!(refused > 90, "{refused}");
+}
+
+/// A pack whose rows are all items Table 1 allows is accepted, every one of
+/// the 33 sent zero-length too, and so is a matrix of size 0, which refines
+/// nothing.
+#[test]
+fn the_compliance_pair_accepts_a_pack_of_allowed_items_and_a_matrix_of_size_0() {
+    let typed = sdcc_set(&[
+        I(2),
+        I(3),
+        I(5),
+        I(6),
+        I(7),
+        I(13),
+        I(14),
+        I(15),
+        P(6),
+        I(65),
+    ]);
+    let mut every = vec![I(2)];
+    every.extend(SDCC_ALLOWED.iter().map(|&t| Sdcc::Raw(ls_item(t, &[]))));
+    every.extend([P(33), I(65)]);
+    let every = sdcc_set(&every);
+    for set in [typed, every] {
+        let rec = decode_strict_compliance(&set).unwrap();
+        assert!(
+            rows(&rec)[0].iter().all(|t| SDCC_ALLOWED.contains(t)),
+            "{:?}",
+            rows(&rec)
+        );
+        assert_eq!(encode_strict_compliance(&rec).unwrap(), set);
+    }
+    let size_0 = sdcc_set(&[I(2), I(3), P(0), I(65)]);
+    let rec = decode_strict_compliance(&size_0).unwrap();
+    assert_eq!(rows(&rec), [Vec::<u32>::new()]);
+    assert!(decode_strict_compliance(&encode_strict_compliance(&rec).unwrap()).is_ok());
+}
+
+/// A set refused for another reason keeps that error: the rows are judged
+/// after every other check of the compliance decode.
+#[test]
+fn a_set_refused_for_another_reason_keeps_its_error_whatever_its_packs_refine() {
+    let mode_1 = Sdcc::Raw(tlv(102, &[0x01, 0x10, 0x00]));
+    let mut wrong_label = sdcc_set(&[I(2), I(3), P(1), I(65)]);
+    wrong_label[8] ^= 0xFF;
+    let mut wrong_sum = sdcc_set(&[I(2), I(3), P(1), I(65)]);
+    *wrong_sum.last_mut().unwrap() ^= 0x01;
+    for (want, set) in [
+        (
+            "ComplianceViolation { tag: 102",
+            sdcc_set(&[I(2), I(3), mode_1, I(65)]),
+        ),
+        ("Tag2NotFirst", sdcc_set(&[I(3), P(1), I(2), I(65)])),
+        ("MissingTag65", sdcc_set(&[I(2), I(3), P(1)])),
+        (
+            "DuplicateTag { tag: 3",
+            sdcc_set(&[I(2), I(3), I(3), P(1), I(65)]),
+        ),
+        ("UnexpectedUniversalLabel", wrong_label),
+        ("ChecksumMismatch", wrong_sum),
+    ] {
+        let got = format!("{:?}", decode_strict_compliance(&set).map(|_| ()));
+        assert!(got.starts_with(&format!("Err({want}")), "{want}: {got}");
+    }
+}
+
+/// The strict encoder refuses a record whose pack names an item Table 1
+/// does not allow in one, with the first such tag in the record's order,
+/// before it places anything; the ordinary encoders write it as before.
+#[test]
+fn the_strict_encode_refuses_a_pack_that_names_an_item_not_allowed_in_one() {
+    let rec = |packs: &[&[u32]]| UasDatalinkLs {
+        mission_id: Some("M".into()),
+        sensor_lat_deg: Some(10.0),
+        sensor_lon_deg: Some(20.0),
+        frame_center_lat_deg: Some(10.1),
+        segment_local_sets: vec![vec![0x01]],
+        control_commands: vec![ControlCommand {
+            id: 1,
+            command: "C".into(),
+            time_us: None,
+        }],
+        unknown: vec![
+            OwnedRawField {
+                tag: 150,
+                value: vec![0x01],
+            },
+            OwnedRawField {
+                tag: 300,
+                value: vec![0x02],
+            },
+        ],
+        sdcc_flps: packs
+            .iter()
+            .map(|rows| SdccFlpField {
+                preceding_tags: rows.to_vec(),
+                bytes: sdcc_pack(rows.len() as u8),
+            })
+            .collect(),
+        ..timestamped()
+    };
+    for (named, packs) in [
+        (3, &[&[13, 3][..]][..]),
+        (2, &[&[2, 13][..]]),
+        (65, &[&[13, 65][..]]),
+        (1, &[&[13, 1][..]]),
+        (100, &[&[100, 13][..]]),
+        (101, &[&[13, 101][..]]),
+        (102, &[&[13, 102][..]]),
+        (115, &[&[115, 13][..]]),
+        (150, &[&[13, 150][..]]),
+        (300, &[&[300][..]]),
+        (3, &[&[3, 23][..]]),
+        (23, &[&[13, 14][..], &[23][..], &[3][..]]),
+    ] {
+        let rec = rec(packs);
+        assert!(
+            matches!(
+                encode_strict_compliance(&rec),
+                Err(KlvEncodeError::InvalidFieldValue { tag, reason })
+                    if tag == named && reason == NOT_ALLOWED_IN_SDCC_PACK
+            ),
+            "{packs:?}: {:?}",
+            encode_strict_compliance(&rec).map(|_| ())
+        );
+        assert!(encode_to_vec(&rec).is_ok(), "{packs:?}");
+    }
+    // Allowed items, one of them sent zero-length, and a matrix of size 0.
+    let mut ok = rec(&[&[16, 13, 14], &[]]);
+    ok.zero_length_tags = vec![16];
+    ok.sdcc_flps[1].bytes = sdcc_pack(0);
+    let out = encode_strict_compliance(&ok).unwrap();
+    assert_eq!(
+        rows(&decode_strict_compliance(&out).unwrap())[0],
+        [16, 13, 14]
     );
 }
 
@@ -6378,7 +6729,8 @@ fn sdcc_rows_tell_two_items_of_one_tag_apart_where_they_can() {
     for (name, source) in [("joins", joins), ("goes on", goes_on)] {
         let rec = decode(&source).unwrap();
         assert_eq!(encode_to_vec(&rec).unwrap(), source, "{name}");
-        assert_eq!(encode_strict_compliance(&rec).unwrap(), source, "{name}");
+        // An unknown item is not allowed in a pack.
+        assert!(strict_refuses_the_row(&rec), "{name}");
     }
 }
 
@@ -6392,7 +6744,8 @@ fn two_sdcc_packs_after_the_same_items_of_one_tag_both_follow_them() {
     let rec = decode(&source).unwrap();
     assert_eq!(rows(&rec), [vec![150, 150, 150], vec![150, 150, 150]]);
     assert_eq!(encode_to_vec(&rec).unwrap(), source);
-    assert_eq!(encode_strict_compliance(&rec).unwrap(), source);
+    // An unknown item is not allowed in a pack.
+    assert!(strict_refuses_the_row(&rec));
 }
 
 // ---------------------------------------------------------------------------
@@ -6824,10 +7177,11 @@ fn sdcc_placement_of_zero_length_items_takes_a_bounded_number_of_steps() {
     assert_eq!(sorted(rows(&decode(&out).unwrap())), sorted(rows(&rec)));
     assert!(
         encode_strict_compliance(&rec).is_err(),
-        "Item 143 at the root"
+        "Item 143 at the root, packs refining items not allowed in one"
     );
     rec.zero_length_tags.retain(|&t| t != 143);
-    rec.sdcc_flps.retain(|f| f.preceding_tags != [143]);
+    rec.sdcc_flps
+        .retain(|f| f.preceding_tags.iter().all(|t| SDCC_ALLOWED.contains(t)));
     assert!(encode_strict_compliance(&rec).is_ok());
 }
 
@@ -7013,7 +7367,8 @@ fn an_sdcc_pack_after_a_segment_set_keeps_its_rows_and_both_occurrences() {
     assert_eq!(rows(&again), [vec![13, 100]]);
     assert_eq!(again.segment_local_sets, [a, b]);
     assert_eq!(encode_to_vec(&again).unwrap(), out);
-    assert_eq!(encode_strict_compliance(&rec).unwrap(), out);
+    // A Segment occurrence is not allowed in a pack.
+    assert!(strict_refuses_the_row(&rec));
 }
 
 #[test]
@@ -7296,8 +7651,10 @@ fn multi_use_lists(rec: &UasDatalinkLs) -> (Vec<Vec<u8>>, Vec<Vec<u8>>) {
 }
 
 /// Decode `source`, encode with every ordinary encoder, decode again: the
-/// lists and the rows are kept, the second encode is byte-identical, and
-/// the strict pair writes the same bytes. Returns the encoder's output.
+/// lists and the rows are kept and the second encode is byte-identical. A
+/// pack here names a Segment or Amend occurrence, which Table 1 does not
+/// allow in one: the strict pair refuses the set, its record and the
+/// output. Returns the encoder's output.
 fn keeps_the_record_order(source: &[u8]) -> Vec<u8> {
     let rec = decode(source).unwrap();
     let out = ordinary_encodes(&rec);
@@ -7305,9 +7662,9 @@ fn keeps_the_record_order(source: &[u8]) -> Vec<u8> {
     assert_eq!(multi_use_lists(&again), multi_use_lists(&rec));
     assert_eq!(rows(&again), rows(&rec));
     assert_eq!(encode_to_vec(&again).unwrap(), out);
-    let strict = decode_strict_compliance(source).unwrap();
-    assert_eq!(encode_strict_compliance(&strict).unwrap(), out);
-    assert!(decode_strict_compliance(&out).is_ok());
+    assert!(row_refused(source).is_err());
+    assert!(strict_refuses_the_row(&rec));
+    assert!(row_refused(&out).is_err());
     out
 }
 
@@ -7398,10 +7755,9 @@ fn a_block_that_would_write_an_occurrence_out_of_order_is_not_placed() {
     // The first pack keeps its rows; the second is written after the typed
     // items.
     assert_eq!(wire_tags(&out), [2, 65, 100, 3, 101, 102, 101, 102, 1]);
-    assert!(matches!(
-        encode_strict_compliance(&rec),
-        Err(KlvEncodeError::InvalidFieldValue { tag: 102, .. })
-    ));
+    // Item 3 and the Segment and Amend occurrences are not allowed in a
+    // pack: the strict encoder refuses the record for Item 3.
+    assert!(strict_refuses_the_row(&rec));
 }
 
 /// Generated sets with one to three Segment and Amend occurrences among the
@@ -7414,7 +7770,7 @@ fn a_block_that_would_write_an_occurrence_out_of_order_is_not_placed() {
 fn segment_and_amend_occurrences_keep_their_order_in_generated_sets() {
     let reference: Vec<u32> = sdcc_reference_items().iter().map(|(t, _)| *t).collect();
     let mut g = Seeded(0x0100_0101_0102_0100);
-    let (mut placed, mut unplaced, mut named_twice) = (0, 0, 0);
+    let (mut placed, mut unplaced, mut named_twice, mut strict_ok) = (0, 0, 0, 0);
     for case in 0..3000 {
         let mut parts: Vec<Sdcc> = reference[1..].iter().map(|&t| I(t)).collect();
         for n in 0..1 + g.below(3) {
@@ -7424,15 +7780,24 @@ fn segment_and_amend_occurrences_keep_their_order_in_generated_sets() {
         for i in (1..parts.len()).rev() {
             parts.swap(i, g.below(i + 1));
         }
+        // Each pack's first standard deviation is its number, so each
+        // pack's bytes are its own.
+        let pack = |n: u8, k: usize| {
+            let mut bytes = sdcc_pack(n);
+            bytes[3..7].copy_from_slice(&(k as f32 + 1.0).to_be_bytes());
+            Sdcc::Raw(tlv(102, &bytes))
+        };
         let mut with_packs = vec![I(2)];
+        let mut k = 0;
         for part in parts {
             with_packs.push(part);
             if g.below(3) == 0 {
-                with_packs.push(P(1 + g.below(3) as u8));
+                with_packs.push(pack(1 + g.below(3) as u8, k));
+                k += 1;
             }
         }
-        if !with_packs.iter().any(|p| matches!(p, Sdcc::Pack(_))) {
-            with_packs.push(P(1));
+        if k == 0 {
+            with_packs.push(pack(1, k));
         }
         let source = sdcc_set(&with_packs);
         let rec = decode(&source).unwrap();
@@ -7444,58 +7809,67 @@ fn segment_and_amend_occurrences_keep_their_order_in_generated_sets() {
             "case {case}: {:?}",
             wire_tags(&out)
         );
-        match encode_strict_compliance(&rec) {
-            Ok(strict_out) => {
-                placed += 1;
-                assert_eq!(strict_out, out, "case {case}");
-                // The packs come back in wire order: each keeps its rows.
-                let sorted = |mut r: Vec<Vec<u32>>| {
-                    r.sort();
-                    r
-                };
-                assert_eq!(sorted(rows(&again)), sorted(rows(&rec)), "case {case}");
-                // Two packs that name one multi-use tag do not say which of
-                // its occurrences each refines, and the second encode can
-                // choose another (see `SdccFlpField`).
-                let named = |t: u32| {
-                    rec.sdcc_flps
-                        .iter()
-                        .filter(|f| f.preceding_tags.contains(&t))
-                        .count()
-                };
-                if named(100) > 1 || named(101) > 1 {
-                    named_twice += 1;
-                    continue;
-                }
-                let twice = encode_to_vec(&again).unwrap();
-                assert!(
-                    twice == out,
-                    "case {case}: {:?} -> {:?} -> {:?}, rows {:?} -> {:?}",
-                    wire_tags(&source),
-                    wire_tags(&out),
-                    wire_tags(&twice),
-                    rows(&rec),
-                    rows(&again)
-                );
-                let strict = decode_strict_compliance(&out).unwrap();
-                assert_eq!(
-                    multi_use_lists(&strict),
-                    multi_use_lists(&rec),
-                    "case {case}"
-                );
-            }
-            Err(e) => {
-                unplaced += 1;
-                assert!(
-                    matches!(e, KlvEncodeError::InvalidFieldValue { tag: 102, .. }),
-                    "case {case}: {e:?}"
-                );
-            }
+        // The strict pair: a pack that refines an item Table 1 does not
+        // allow in one is refused by name; otherwise the strict encoder
+        // writes the same bytes, or refuses a pack it cannot place.
+        let strict = encode_strict_compliance(&rec);
+        if first_row_not_allowed(&rec).is_some() {
+            assert!(strict_refuses_the_row(&rec), "case {case}");
+        } else if let Ok(strict) = &strict {
+            strict_ok += 1;
+            assert_eq!(strict, &out, "case {case}");
+            assert_eq!(
+                multi_use_lists(&decode_strict_compliance(strict).unwrap()),
+                multi_use_lists(&rec),
+                "case {case}"
+            );
+        } else {
+            assert!(
+                matches!(
+                    strict,
+                    Err(KlvEncodeError::InvalidFieldValue { tag: 102, .. })
+                ),
+                "case {case}: {strict:?}"
+            );
         }
+        if !every_pack_follows_its_rows(&rec, &out) {
+            unplaced += 1;
+            continue;
+        }
+        placed += 1;
+        // The packs come back in wire order: each keeps its rows.
+        let sorted = |mut r: Vec<Vec<u32>>| {
+            r.sort();
+            r
+        };
+        assert_eq!(sorted(rows(&again)), sorted(rows(&rec)), "case {case}");
+        // Two packs that name one multi-use tag do not say which of its
+        // occurrences each refines, and the second encode can choose another
+        // (see `SdccFlpField`).
+        let named = |t: u32| {
+            rec.sdcc_flps
+                .iter()
+                .filter(|f| f.preceding_tags.contains(&t))
+                .count()
+        };
+        if named(100) > 1 || named(101) > 1 {
+            named_twice += 1;
+            continue;
+        }
+        let twice = encode_to_vec(&again).unwrap();
+        assert!(
+            twice == out,
+            "case {case}: {:?} -> {:?} -> {:?}, rows {:?} -> {:?}",
+            wire_tags(&source),
+            wire_tags(&out),
+            wire_tags(&twice),
+            rows(&rec),
+            rows(&again)
+        );
     }
     assert!(
-        placed > 2500 && unplaced > 0 && named_twice > 0,
-        "{placed} {unplaced} {named_twice}"
+        placed > 2500 && unplaced > 0 && named_twice > 0 && strict_ok > 50,
+        "{placed} {unplaced} {named_twice} {strict_ok}"
     );
 }
 

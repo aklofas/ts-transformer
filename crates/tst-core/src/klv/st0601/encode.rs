@@ -13,7 +13,9 @@ use super::decode::may_be_zero_length;
 use super::mapping::encode_fixed_range;
 use super::model::{EncodeConfig, OutOfRangePolicy, UasDatalinkLs};
 use super::packs;
-use super::tags::{Encoding, FieldValue, LinearRange, TAGS, TagSpec, lookup as lookup_tag};
+use super::tags::{
+    Encoding, FieldValue, LinearRange, TAGS, TagSpec, allowed_in_sdcc_pack, lookup as lookup_tag,
+};
 
 /// Encode a UAS Datalink Local Set into the caller-provided buffer per
 /// MISB ST 0601. Returns the number of bytes written.
@@ -231,6 +233,12 @@ fn encode_to_vec_into(
 ///   occurrence of the multi-use Item 100 or 101), and with
 ///   `tag: 102` for an SDCC-FLP whose header ST 1010 does not define or an
 ///   Item 102 pack that cannot be placed after the items it refines.
+/// - [`KlvEncodeError::InvalidFieldValue`] with the item's tag, checked
+///   before the packs are placed, for the first tag in the record's
+///   [`SdccFlpField::preceding_tags`](super::SdccFlpField::preceding_tags)
+///   (pack by pack, row by row) that
+///   ST 0601.19 Table 1 does not allow in an SDCC pack (the rule
+///   [`super::decode_strict_compliance`] lists).
 /// - All [`KlvEncodeError`] variants that [`encode_to_vec`] can return,
 ///   surfaced verbatim from the underlying encode path once the strict
 ///   precondition gate passes.
@@ -268,16 +276,42 @@ pub fn encode_strict_compliance(record: &UasDatalinkLs) -> Result<Vec<u8>, KlvEn
             });
         }
     }
+    // A pack refines only items ST 0601.19 allows in one: refused by name
+    // before the placement, which would otherwise refuse a pack naming an
+    // item the record lacks for not being placed.
+    if let Some(&tag) = r
+        .sdcc_flps
+        .iter()
+        .flat_map(|f| &f.preceding_tags)
+        .find(|&&t| !allowed_in_sdcc_pack(t))
+    {
+        return Err(KlvEncodeError::InvalidFieldValue {
+            tag,
+            reason: super::decode::NOT_ALLOWED_IN_SDCC_PACK,
+        });
+    }
     let out = encode_to_vec_into(&r, &EncodeConfig::default(), true)?;
     // The per-item rules are the compliance decode's, judged on the bytes
     // this encoder wrote, so the pair agrees by construction.
     let (len, after_len) =
         crate::klv::length::read_ber(&out[16..]).expect("the encoder writes a valid outer length");
-    for f in crate::klv::pack::Iter::local_set(&after_len[..len]) {
-        let f = f.expect("the encoder writes a valid body");
+    let items = || {
+        crate::klv::pack::Iter::local_set(&after_len[..len])
+            .map(|f| f.expect("the encoder writes a valid body"))
+    };
+    for f in items() {
         if let Some(reason) = super::decode::profile_violation(f.tag, f.value) {
             return Err(KlvEncodeError::InvalidFieldValue { tag: f.tag, reason });
         }
+    }
+    if !r.sdcc_flps.is_empty()
+        && let Some((_, tag)) =
+            super::decode::sdcc_row_not_allowed(items().map(|f| (f.tag, f.value)))
+    {
+        return Err(KlvEncodeError::InvalidFieldValue {
+            tag,
+            reason: super::decode::NOT_ALLOWED_IN_SDCC_PACK,
+        });
     }
     Ok(out)
 }

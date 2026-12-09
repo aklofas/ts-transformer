@@ -15,7 +15,7 @@ use alloc::vec::Vec;
 use super::mapping::decode_fixed_range;
 use super::model::{SdccFlpField, UasDatalinkLs};
 use super::packs;
-use super::tags::{Encoding, FieldValue, TagSpec, lookup};
+use super::tags::{Encoding, FieldValue, TagSpec, allowed_in_sdcc_pack, lookup};
 
 /// Decode a UAS Datalink Local Set per MISB ST 0601.
 ///
@@ -158,6 +158,12 @@ pub fn decode_strict(buf: &[u8]) -> Result<UasDatalinkLs, KlvDecodeError> {
 ///   0 to 8 (the item's Table 4; its header row says 7), Item 77 0 to 5,
 ///   Item 124 has a bit set, Item 125 is 0 to 12, Item 126 0 to 6, and the
 ///   four Item 81 coordinates are percentages, 0 to 100.
+/// - The items an SDCC-FLP refines: each of the N items before an Item 102
+///   pack of matrix size N (its [`SdccFlpField::preceding_tags`], as
+///   [`decode`] reads them) is one ST 0601.19 Table 1 allows in an SDCC
+///   pack: Items 5 to 9, 13 to 22, 50 to 52, 64, 75, 79, 80, 90 to 93, 96,
+///   104, 113, 114 and 117 to 119. Any other item, one the standard does not
+///   define included, is refused. A matrix of size 0 refines nothing.
 ///
 /// `Ok` promises these rules and nothing more: a value that breaks no
 /// listed rule but does not decode (a wrong Required Length, invalid
@@ -186,7 +192,10 @@ pub fn decode_strict(buf: &[u8]) -> Result<UasDatalinkLs, KlvDecodeError> {
 ///   encoding in the outer length or the body is non-canonical.
 /// - [`KlvDecodeError::ComplianceViolation`] with the item's tag and the
 ///   buffer offset where it starts, for the first item that breaks the
-///   item profile or its coded-value domain.
+///   item profile or its coded-value domain; when no item does, for the
+///   first item that the first such Item 102 pack in wire order refines and
+///   Table 1 does not allow in an SDCC pack. A set refused by any other
+///   rule here reports that rule's error.
 pub fn decode_strict_compliance(buf: &[u8]) -> Result<UasDatalinkLs, KlvDecodeError> {
     // Step 1: walk the LS body strictly and record tag order WITHOUT
     // ST 0601 typed-decode. The walker uses the canonical-encoding
@@ -243,9 +252,21 @@ pub fn decode_strict_compliance(buf: &[u8]) -> Result<UasDatalinkLs, KlvDecodeEr
     // already cleared the strict-BER + duplicate gates above, so the
     // permissive iterator inside `decode_inner` will see the same
     // bytes without surfacing a stricter error.
-    decode_inner(
+    let record = decode_inner(
         buf, /* verify_checksum */ true, /* strict_ul */ true,
-    )
+    )?;
+    // Step 3: the items each Item 102 pack refines, judged last so that a
+    // set refused for another reason keeps that error.
+    if !record.sdcc_flps.is_empty()
+        && let Some((at, tag)) = sdcc_row_not_allowed(items.iter().map(|i| (i.tag, i.value)))
+    {
+        return Err(KlvDecodeError::ComplianceViolation {
+            tag,
+            offset: items[at].offset,
+            reason: NOT_ALLOWED_IN_SDCC_PACK,
+        });
+    }
+    Ok(record)
 }
 
 /// One item met by [`strict_body_walk`]: its tag, the buffer offset where
@@ -322,6 +343,40 @@ fn strict_body_walk(
 /// Why a zero-length occurrence of Item 100, 101, 102 or 115 is refused.
 pub(super) const MULTI_USE_NEVER_ZERO_LENGTH: &str =
     "a multi-use item is never zero-length (ST 0601.19 section 6.5)";
+
+/// Why an item an SDCC-FLP (Item 102) refines is refused when ST 0601.19
+/// does not allow it in one.
+pub(super) const NOT_ALLOWED_IN_SDCC_PACK: &str =
+    "an SDCC-FLP refines it, and ST 0601.19 Table 1 does not allow it in one";
+
+/// The first item an SDCC-FLP (Item 102) refines that ST 0601.19 does not
+/// allow in one ([`allowed_in_sdcc_pack`]): its index in `items` (each
+/// item's tag and value, in wire order) and its tag, for the first such
+/// pack in wire order and, in it, the first such row.
+///
+/// A pack refines the items before it, as many as its matrix size and fewer
+/// when fewer precede, not counting the packs: the rows the lenient decode
+/// records in [`SdccFlpField::preceding_tags`]. A pack whose matrix size
+/// `st1010::peek_matrix_size` cannot read refines nothing, as that decode
+/// captures no rows for it. The checksum, the last item of a set the
+/// callers accept, precedes no pack.
+pub(super) fn sdcc_row_not_allowed<'a>(
+    items: impl Iterator<Item = (u32, &'a [u8])>,
+) -> Option<(usize, u32)> {
+    // The index and tag of each item that is not a pack.
+    let mut rows: Vec<(usize, u32)> = Vec::new();
+    for (i, (tag, value)) in items.enumerate() {
+        if tag != 102 {
+            rows.push((i, tag));
+        } else if let Some(n) = crate::klv::st1010::peek_matrix_size(value) {
+            let refined = &rows[rows.len().saturating_sub(n)..];
+            if let Some(&row) = refined.iter().find(|(_, t)| !allowed_in_sdcc_pack(*t)) {
+                return Some(row);
+            }
+        }
+    }
+    None
+}
 
 /// The per-item rules of the compliance profile (ST 0601.19 and the
 /// ST 0107 rules it invokes): why `value` breaks the rule for `tag`, or
