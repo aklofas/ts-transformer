@@ -347,6 +347,42 @@ pub(crate) fn unregister_session(state: &Arc<ServerState>, entry: &Arc<ActiveSes
 /// `bind`/`build`, dropped in `Drop`). All public methods are sync; the
 /// runtime is hidden from callers.
 ///
+/// # Protocol subset
+///
+/// The server speaks RTSP 1.0 (RFC 2326) and serves OPTIONS, DESCRIBE,
+/// ANNOUNCE, SETUP, PLAY, RECORD, PAUSE, TEARDOWN and GET_PARAMETER; any
+/// other method is answered `501 Not Implemented`. GET_PARAMETER is a
+/// liveness ping: a body is ignored, and the answer is an empty `200` that
+/// names the connection's session.
+///
+/// Request headers every method honours:
+///
+/// - `Require`: the server supports no option tag, so a request that names
+///   any is answered `551 Option not supported` with the tags in
+///   `Unsupported`. `Proxy-Require` is for proxies and is ignored.
+/// - `Timestamp` is echoed on the reply (one that holds a control byte other
+///   than a tab is not).
+/// - `Connection: close`: the connection is closed after the reply.
+/// - `Session`: on PLAY, PAUSE, RECORD, TEARDOWN and GET_PARAMETER, an id
+///   that is not the connection's is `454 Session Not Found`. A request
+///   without the header is accepted: a session lives on the one connection
+///   that set it up.
+///
+/// A PLAY reply's `RTP-Info` names a unicast stream by the URI of its SETUP;
+/// a multicast PLAY reply has none (the group's stream did not start at
+/// that PLAY).
+///
+/// SETUP answers a `Transport` list with the first spec in it the server can
+/// serve, and `461 Unsupported Transport` when there is none; `RTP/SAVP`
+/// (SRTP) is not served. A UDP reader's RTP goes to the IP of its control
+/// connection's peer at the `client_port` it named; no address is learned
+/// from the media path (no NAT traversal). A UDP
+/// publisher's media is admitted by source IP, the port re-latched from the
+/// packets, so a host that shares the publisher's IP can inject packets:
+/// for a mount whose integrity matters, publish TCP-interleaved over
+/// `rtsps://` (see
+/// [TLS and UDP media](https://github.com/aklofas/ts-transformer/blob/main/docs/cookbook/receiving/rtsp-publish-ingest.md#tls-and-udp-media)).
+///
 /// # Closing
 ///
 /// Three shutdown patterns:

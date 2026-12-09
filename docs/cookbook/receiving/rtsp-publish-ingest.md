@@ -265,7 +265,8 @@ credential the server does not use.
   read); a PLAY,
   PAUSE, RECORD or TEARDOWN on a connection with no session answers the
   rule's status on a `Refuse` path, where a path with no mount and no rule
-  answers `454`, `454`, `455` and `200`; and where the other paths ask for a
+  answers `454`, `454`, `455` and `200` (`454` to each when the request
+  names a session); and where the other paths ask for a
   credential, a `Refuse` path answers its status where they answer `401`.
   `Refuse` is an access rule, not a way to keep a name secret.
 - **The builder's `default_mount_rule` guards the first ANNOUNCE.** A rule set

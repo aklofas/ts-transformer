@@ -148,7 +148,8 @@ pub enum MountPolicy {
     /// path has a rule: an ANNOUNCE without a body reads `404` where a
     /// missing path reads `400` (`455` from a reader), and an `Idle`
     /// connection's PLAY, PAUSE, RECORD or TEARDOWN reads the rule's status
-    /// where a missing path reads `454`, `454`, `455` or `200`. On a server
+    /// where a missing path reads `454`, `454`, `455` or `200` (`454` for
+    /// each when the request names a session). On a server
     /// whose default rule asks for a credential, a
     /// request without one reads the rule's status where every other path
     /// reads `401`.
