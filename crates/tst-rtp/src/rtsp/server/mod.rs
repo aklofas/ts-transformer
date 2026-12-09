@@ -369,7 +369,9 @@ pub(crate) fn unregister_session(state: &Arc<ServerState>, entry: &Arc<ActiveSes
 ///   read (one that holds a control byte other than a tab, a first header
 ///   line that begins with a space or a tab, a line without a colon, a
 ///   second `CSeq` or `Session`), which echoes only a `CSeq` that is
-///   digits, nor on the `413` to a request over its size limits.
+///   digits, nor on the `413` to a request the framer refuses (a head over
+///   64 KiB or not UTF-8, a `Content-Length` malformed, repeated or over
+///   1 MiB).
 /// - `Connection: close`: the connection is closed after the reply, on the
 ///   same replies as `Timestamp`; a request whose headers the server does
 ///   not read keeps it open. A `413`, a `453` at the reader cap, the third

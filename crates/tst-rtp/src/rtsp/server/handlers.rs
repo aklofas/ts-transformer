@@ -482,7 +482,8 @@ fn transport_refusal(
 ///   a reason other than being malformed; reader or publisher.
 /// - 455 Method Not Valid in This State — a reader-direction SETUP (no
 ///   `mode=record`) on a session that announced a publisher; one
-///   connection holds one role.
+///   connection holds one role. Also a playing or paused reader's second
+///   SETUP for a transport the server can serve (one it cannot serve is 461).
 /// - 453 Not Enough Bandwidth — a reader's SETUP while every reader slot
 ///   is held ([`RtspServerBuilder::max_readers`](crate::RtspServerBuilder::max_readers));
 ///   the connection is closed after the reply. Checked after every status
