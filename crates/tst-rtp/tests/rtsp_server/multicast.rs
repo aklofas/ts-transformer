@@ -66,13 +66,9 @@ fn multicast_mount_describes_with_group_in_sdp() {
 /// this client's PAUSE (the server sends to the group for every reader):
 /// the receiver goes on handing it out across the PAUSE and the next PLAY.
 ///
-/// Not on Windows: on the Windows CI runner none of the mount's datagrams
-/// reached a member of the group on the loopback (every counter of the
-/// receiver stayed 0 for ten seconds), while the same client receives a
-/// group from a sender bound to 127.0.0.1 there (`rtsp_client/multicast_pull.rs`).
-/// The mount sends from a socket bound to the wildcard address; which of its
-/// socket calls keeps the datagrams off the loopback on Windows is not known.
-#[cfg(not(target_os = "windows"))]
+/// The mount is pushed before the client joins its group, so its first
+/// sends find no member: on Windows they fail, and the mount must go on
+/// sending after them.
 #[test]
 fn our_client_plays_a_multicast_mount_across_pause_and_play() {
     use tst_core::transport::RecvTransport;
