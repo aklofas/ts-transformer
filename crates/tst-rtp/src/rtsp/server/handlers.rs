@@ -700,6 +700,7 @@ pub(crate) fn handle_setup(
         session_id: session_id.clone(),
         mount_path,
         mount: mount.identity(),
+        setup_uri: req.uri.clone(),
         transport: reader_transport,
         playback: Playback::Ready,
         rtp,
@@ -801,9 +802,9 @@ pub(crate) fn compute_udp_play_target(peer: SocketAddr, client_rtp_port: u16) ->
 /// - 500 Internal Server Error — mounts mutex poisoned, or required
 ///   UDP socket pair missing despite the transport being UDP.
 ///
-/// On 200: returns Session + RTP-Info headers. For multicast mounts the
-/// per-mount sender drives sends, so PLAY just confirms;
-/// no per-peer task is spawned. For TCP-interleaved unicast the
+/// On 200: returns Session, and for a unicast reader RTP-Info. For
+/// multicast mounts the per-mount sender drives sends, so PLAY just
+/// confirms; no per-peer task is spawned. For TCP-interleaved unicast the
 /// per-session `SessionWriter` (populated by `serve_connection`, plain TCP
 /// or TLS) is cloned into `PeerTransport::Interleaved` so
 /// the per-peer fanout task can write RFC 7826 §14 `$<channel><len>`
@@ -818,7 +819,7 @@ pub(crate) fn handle_play(
     state: &Arc<ServerState>,
     session: &mut ServerSessionState,
 ) -> RtspResponse {
-    let (session_id, mount_path, own_mount, transport, rtp) = match &session.role {
+    let (session_id, mount_path, own_mount, setup_uri, transport, rtp) = match &session.role {
         // A publisher session never plays (one role per session).
         Role::Publisher(_) => return handle_not_valid_in_state(req),
         Role::Idle => return error_response(req, 454, "Session Not Found"),
@@ -826,6 +827,7 @@ pub(crate) fn handle_play(
             r.session_id.clone(),
             r.mount_path.clone(),
             r.mount.clone(),
+            r.setup_uri.clone(),
             r.transport.clone(),
             r.rtp.clone(),
         ),
@@ -850,12 +852,12 @@ pub(crate) fn handle_play(
 
     // Multicast mounts: the per-mount sender already drives
     // sends to the group. PLAY just confirms; no per-peer task spawn.
-    // seq/rtptime are not meaningful for a multicast mount (the server
-    // has been sending since the mount was created); report zeros per
-    // the shared-stream convention.
+    // The reply names no RTP-Info: the group's stream did not start at this
+    // PLAY, so it has no first packet a `seq` and an `rtptime` could name
+    // (RFC 2326 §12.33).
     let is_multicast = mount.is_multicast();
     if is_multicast {
-        return play_response_ok(req, &session_id, 0, 0);
+        return play_ok(req, &session_id);
     }
 
     // Unicast PLAY: subscribe + spawn per-peer fanout.
@@ -895,7 +897,7 @@ pub(crate) fn handle_play(
             }
         }
         // The multicast mount returned above.
-        ReaderTransport::Multicast => return play_response_ok(req, &session_id, 0, 0),
+        ReaderTransport::Multicast => return play_ok(req, &session_id),
     };
     // A second PLAY without PAUSE (RFC 7826 §13.4 allows it) replaces the
     // fanout; a detached old task would keep streaming to the same peer
@@ -933,35 +935,37 @@ pub(crate) fn handle_play(
         };
     }
 
-    play_response_ok(req, &session_id, initial_seq, initial_rtptime)
+    play_response_ok(req, &session_id, &setup_uri, initial_seq, initial_rtptime)
 }
 
-/// Build a 200 OK PLAY response with Session + RTP-Info headers.
-/// RTP-Info per RFC 7826 §18.45 — the `url` tag is required; `seq` and
-/// `rtptime` are anchors clients can use for jitter-buffer initialization.
-/// `initial_seq` and `initial_rtptime` must match the values handed to
-/// `spawn_peer_fanout` so the client's jitter buffer is seeded with the
-/// actual first-packet coordinates, not zeros.
+/// A 200 OK to PLAY that names the session.
+fn play_ok(req: &RtspRequest, session_id: &str) -> RtspResponse {
+    let mut resp = ok_response(req);
+    resp.headers.insert("session".into(), session_id.into());
+    resp
+}
+
+/// [`play_ok`] with the `RTP-Info` of a unicast reader's stream (RFC 2326
+/// §12.33, RFC 7826 §18.45): `url` is the URI of the stream's SETUP
+/// request; `seq` and `rtptime` are the values handed to
+/// `spawn_peer_fanout`.
 ///
-/// `initial_seq` is exact — the fanout's first packet carries exactly this
-/// sequence number. `initial_rtptime` is a snapshot taken just before the
-/// fanout spawns: the first packet's RTP timestamp is this value plus the
-/// scheduling delay until the first send (bounded by one event-loop cycle),
-/// which is within RFC 7826 §18.45's intent of describing the first packet.
+/// `initial_seq` is exact: the fanout's first packet carries it.
+/// `initial_rtptime` is the session's RTP clock read at PLAY; a packet
+/// carries the clock read when it is sent, so the first one carries this
+/// value plus the time until the mount next emits (on an idle mount, until
+/// its next push).
 fn play_response_ok(
     req: &RtspRequest,
     session_id: &str,
+    setup_uri: &str,
     initial_seq: u16,
     initial_rtptime: u32,
 ) -> RtspResponse {
-    let mut resp = ok_response(req);
-    resp.headers.insert("session".into(), session_id.into());
+    let mut resp = play_ok(req, session_id);
     resp.headers.insert(
         "rtp-info".into(),
-        format!(
-            "url={};seq={};rtptime={}",
-            req.uri, initial_seq, initial_rtptime
-        ),
+        format!("url={setup_uri};seq={initial_seq};rtptime={initial_rtptime}"),
     );
     resp
 }
@@ -1699,6 +1703,7 @@ mod tests {
             session_id: "sid".into(),
             mount_path: "/live".into(),
             mount: crate::rtsp::server::mount::MountIdentity::none(),
+            setup_uri: String::new(),
             transport: ReaderTransport::Multicast,
             playback: Playback::Ready,
             rtp: crate::rtsp::server::session::ReaderRtp::new(),
@@ -1732,15 +1737,19 @@ mod tests {
         );
         assert_eq!(d.headers["content-length"], d.body.len().to_string());
 
-        let play = play_response_ok(&make_req(RtspMethod::Play, "rtsp://h/live"), "sid", 7, 9);
+        let play_req = make_req(RtspMethod::Play, "rtsp://h/live");
+        let play = play_response_ok(&play_req, "sid", "rtsp://h/live/trackID=0", 7, 9);
         assert_eq!(keys(&play), ["cseq", "rtp-info", "server", "session"]);
         assert_eq!(play.headers["session"], "sid");
         assert_eq!(
             play.headers["rtp-info"],
-            "url=rtsp://h/live;seq=7;rtptime=9"
+            "url=rtsp://h/live/trackID=0;seq=7;rtptime=9"
         );
+        // A multicast reader's PLAY names no RTP-Info.
+        let multicast_play = play_ok(&play_req, "sid");
+        assert_eq!(keys(&multicast_play), ["cseq", "server", "session"]);
 
-        for r in [&opt, &gp_idle, &gp, &td, &d, &play] {
+        for r in [&opt, &gp_idle, &gp, &td, &d, &play, &multicast_play] {
             assert_eq!((r.status, r.reason.as_str()), (200, "OK"));
             assert_eq!(r.version, RtspVersion::V1_0);
             assert_eq!(r.headers["cseq"], "1");
@@ -2561,6 +2570,7 @@ mod tests {
             session_id: "abc".into(),
             mount_path: "/live".into(),
             mount: crate::rtsp::server::mount::MountIdentity::none(),
+            setup_uri: String::new(),
             transport: ReaderTransport::Multicast,
             playback: Playback::Ready,
             rtp: crate::rtsp::server::session::ReaderRtp::new(),
@@ -2601,6 +2611,7 @@ mod tests {
             session_id: "abc123".into(),
             mount_path: "/live".into(),
             mount: crate::rtsp::server::mount::MountIdentity::none(),
+            setup_uri: String::new(),
             transport: ReaderTransport::Multicast,
             playback: Playback::Ready,
             rtp: crate::rtsp::server::session::ReaderRtp::new(),
@@ -2621,7 +2632,7 @@ mod tests {
     #[test]
     fn play_response_ok_embeds_initial_seq_and_rtptime() {
         let req = make_req(RtspMethod::Play, "rtsp://127.0.0.1:8554/live");
-        let resp = play_response_ok(&req, "sid123", 0xBEEF, 12345);
+        let resp = play_response_ok(&req, "sid123", "rtsp://127.0.0.1:8554/live", 0xBEEF, 12345);
         assert_eq!(resp.status, 200);
         let rtp_info = resp
             .headers

@@ -599,6 +599,7 @@ mod tests {
             session_id: "1".into(),
             mount_path: "/live".into(),
             mount: crate::rtsp::server::mount::MountIdentity::none(),
+            setup_uri: String::new(),
             transport: ReaderTransport::Multicast,
             playback: Playback::Ready,
             rtp: crate::rtsp::server::session::ReaderRtp::new(),

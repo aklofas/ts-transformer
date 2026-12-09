@@ -328,6 +328,9 @@ pub(crate) struct ReaderSession {
     /// The mount the SETUP found at `mount_path`: PLAY plays it only while
     /// it is still the one at that path.
     pub(crate) mount: MountIdentity,
+    /// The URI of the SETUP request, which a PLAY reply's `RTP-Info` names
+    /// the stream by (RFC 2326 §12.33).
+    pub(crate) setup_uri: String,
     pub(crate) transport: ReaderTransport,
     pub(crate) playback: Playback,
     /// The session's one RTP source, made at SETUP and used by every PLAY.
@@ -449,8 +452,9 @@ pub struct ServerSessionState {
     /// role ends ([`Self::end_role`]) and by the session's `Drop`. Only a
     /// reader holds one: a publisher's role is entered from `Idle`.
     pub(crate) reader_slot: Option<ReaderSlot>,
-    /// Set when a reader's SETUP was refused for want of a reader slot:
-    /// the connection is closed once that reply is written.
+    /// Set when a reader's SETUP was refused for want of a reader slot, by a
+    /// request whose `Connection` lists `close`, and at a third refused
+    /// credential: the connection is closed once that reply is written.
     pub(crate) close_after_reply: bool,
 }
 
@@ -558,6 +562,7 @@ impl ServerSessionState {
                 session_id: String::new(),
                 mount_path: String::new(),
                 mount: MountIdentity::none(),
+                setup_uri: String::new(),
                 transport: ReaderTransport::Multicast,
                 playback: Playback::Ready,
                 rtp: ReaderRtp::new(),
@@ -1097,7 +1102,7 @@ where
             }
             let bytes = response.encode();
             // Every reply (this one, the unparseable-request reply, the 413
-            // and the TEARDOWN close) goes through `write_bounded`, the one
+            // and the close after a reply) goes through `write_bounded`, the one
             // bounded writer: it serializes against the fanout task on the
             // writer lock under the same idle bound and cancels as the
             // read. A fanout this very request retired (PAUSE, TEARDOWN, a
@@ -1141,9 +1146,6 @@ where
                     break 'serve;
                 }
             }
-            if session.close_after_reply {
-                return Ok(());
-            }
             // The 401 that says "answer again under the new nonce" refuses no
             // credential: it neither raises the count nor resets it. Before
             // a session the admission deadline still closes a peer that
@@ -1156,7 +1158,7 @@ where
                         peer = %peer,
                         "3 auth failures; closing session"
                     );
-                    return Ok(());
+                    session.close_after_reply = true;
                 }
             } else if (200..=299).contains(&response.status) {
                 // Only reset the failure counter on a successful (2xx) response
@@ -1171,9 +1173,14 @@ where
                     session.auth_failures = 0;
                 }
             }
-            if req.method == RtspMethod::Teardown && response.status == 200 {
-                // Clean close after TEARDOWN. `shutdown` lives on the
-                // write half; the bounded writer serializes it against any
+            if session.close_after_reply
+                || (req.method == RtspMethod::Teardown && response.status == 200)
+            {
+                // The connection ends after this reply: an accepted TEARDOWN,
+                // `Connection: close`, a reader refused at the cap, a third
+                // refused credential. One clean close for all: `shutdown`
+                // lives on the write half (over TLS it sends close_notify
+                // first); the bounded writer serializes it against any
                 // in-flight fanout write (the fanout exits on session
                 // cancel; the lock is the safety net) without waiting on a
                 // parked one past the bound.
@@ -1321,15 +1328,24 @@ fn unparseable_reply_bytes(reply: &crate::rtsp::message::UnparseableRequestReply
 /// handler reads anything else of the request.
 ///
 /// Every reply carries the request's `Timestamp` back unchanged (RFC 2326
-/// §12.38), and a request whose `Connection` lists `close` has the
-/// connection closed once its reply is written.
+/// §12.38), unless it holds a control byte other than a tab, and a request
+/// whose `Connection` lists `close` has the connection closed once its
+/// reply is written.
 pub(crate) fn dispatch(
     req: &RtspRequest,
     state: &Arc<ServerState>,
     session: &mut ServerSessionState,
 ) -> crate::rtsp::message::RtspResponse {
     let mut response = admit_and_handle(req, state, session);
-    if let Some(timestamp) = req.headers.get("timestamp") {
+    // The request parser ends a line only at CRLF, so a bare CR or LF can
+    // sit inside a value; echoed, it would end the reply's header line early
+    // and start one the server never wrote. A tab is white space the
+    // header's grammar allows.
+    if let Some(timestamp) = req.headers.get("timestamp")
+        && !timestamp
+            .bytes()
+            .any(|b| b.is_ascii_control() && b != b'\t')
+    {
         response
             .headers
             .insert("timestamp".into(), timestamp.clone());
@@ -2352,6 +2368,7 @@ mod session_tests {
             session_id: "abc".into(),
             mount_path: "/live".into(),
             mount: crate::rtsp::server::mount::MountIdentity::none(),
+            setup_uri: String::new(),
             transport: ReaderTransport::Multicast,
             playback: Playback::Ready,
             rtp: ReaderRtp::new(),

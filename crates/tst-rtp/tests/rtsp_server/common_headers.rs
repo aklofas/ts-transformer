@@ -1,7 +1,7 @@
 //! The request headers the server reads on every method: `Require` and
 //! `Proxy-Require` (RFC 2326 §12.32 / §12.27), `Timestamp` (§12.38),
-//! `Connection` (RFC 7826 §18.11) and `Session` (RFC 2326 §12.37), over
-//! raw sockets.
+//! `Connection` (RFC 7826 §18.11) and `Session` (RFC 2326 §12.37), and the
+//! PLAY reply's `RTP-Info` (§12.33), over raw sockets.
 
 use std::io::{ErrorKind, Read};
 use std::net::TcpStream;
@@ -467,5 +467,176 @@ fn a_551_and_a_454_count_no_refused_credential() {
         ),
     );
     assert_eq!(status(&r), 200, "the connection was struck: {r}");
+    server.stop().ok();
+}
+
+/// A `Timestamp` value that holds a control byte is not echoed: a bare CR
+/// or LF in it (the request parser ends a line only at CRLF) would end the
+/// reply's header line early and start one the server did not write. A
+/// tab, the white space allowed before the delay (RFC 2326 §12.38, §15.1),
+/// is echoed.
+#[test]
+fn a_timestamp_with_a_control_byte_is_not_echoed() {
+    let (server, port) = live_server();
+    let mut tcp = connect(port);
+    for (cseq, ts) in [
+        (1, "4\rInjected: cr"),
+        (2, "4\nInjected: lf"),
+        (3, "4\u{1}"),
+        (4, "4\u{7f}"),
+    ] {
+        let r = request(
+            &mut tcp,
+            &format!(
+                "OPTIONS rtsp://127.0.0.1:{port}/live RTSP/1.0\r\nCSeq: {cseq}\r\nTimestamp: {ts}\r\n\r\n"
+            ),
+        );
+        assert_eq!(status(&r), 200, "{r:?}");
+        assert!(
+            !r.to_ascii_lowercase().contains("timestamp") && !r.contains("Injected"),
+            "{r:?}"
+        );
+    }
+    let r = request(
+        &mut tcp,
+        &format!(
+            "OPTIONS rtsp://127.0.0.1:{port}/live RTSP/1.0\r\nCSeq: 5\r\nTimestamp: 4\t0.5\r\n\r\n"
+        ),
+    );
+    assert_eq!(try_header(&r, "Timestamp"), Some("4\t0.5"), "{r:?}");
+    server.stop().ok();
+}
+
+/// A PLAY reply's `RTP-Info` names the stream by the URI of its SETUP
+/// (RFC 2326 §12.33; RFC 7826 §18.45: "MUST be the same as used in the
+/// SETUP request for this media stream"), whatever URI the PLAY was sent
+/// to, with the stream's `seq` and `rtptime`.
+#[test]
+fn rtp_info_names_the_setup_uri() {
+    let (server, port) = live_server();
+    let mut tcp = connect(port);
+    let sid = setup_reader(&mut tcp, port, 1, "");
+    for (cseq, path) in [(2, "/live"), (3, "/live/")] {
+        let r = in_session(&mut tcp, port, "PLAY", path, cseq, &sid);
+        assert_eq!(status(&r), 200, "{r}");
+        let info = header(&r, "RTP-Info");
+        let rest = info
+            .strip_prefix(&format!("url=rtsp://127.0.0.1:{port}/live/trackID=0;seq="))
+            .unwrap_or_else(|| panic!("PLAY {path}: {info}"));
+        let (seq, rtptime) = rest.split_once(";rtptime=").unwrap();
+        seq.parse::<u16>().unwrap();
+        rtptime.parse::<u32>().unwrap();
+    }
+    server.stop().ok();
+}
+
+/// Our client's `play()` takes the `RTP-Info` entry whose `url` is its
+/// first SETUP's URI: from our server it reads that entry's `seq` and
+/// `rtptime`.
+#[test]
+fn our_clients_play_reads_the_entry_of_its_setup() {
+    let (server, port) = live_server();
+    let mut client =
+        tst_rtp::RtspClient::connect(&format!("rtsp://127.0.0.1:{port}/live")).unwrap();
+    let sdp = client.describe().unwrap();
+    let _session = client.setup_mp2t_auto(&sdp).unwrap();
+    let info = client.play().unwrap();
+    let setup_uri = format!("rtsp://127.0.0.1:{port}/live/trackID=0");
+    assert_eq!(info.url.as_deref(), Some(setup_uri.as_str()), "{info:?}");
+    assert!(info.seq.is_some() && info.rtptime.is_some(), "{info:?}");
+    server.stop().ok();
+}
+
+/// A multicast PLAY reply carries no `RTP-Info`: the group's stream did not
+/// start at this PLAY, so it has no first packet a `seq` and an `rtptime`
+/// could name (RFC 2326 §12.33).
+#[test]
+fn a_multicast_play_names_no_rtp_info() {
+    let server = RtspServer::bind("rtsp://127.0.0.1:0").unwrap();
+    server
+        .add_multicast_mount(
+            "/mc",
+            make_muxer_cfg(),
+            "rtp://239.55.56.30:55150?ttl=1&iface=127.0.0.1",
+        )
+        .unwrap();
+    server.start().unwrap();
+    let port = server.local_addr().unwrap().port();
+    let mut tcp = connect(port);
+    let r = request(
+        &mut tcp,
+        &format!(
+            "SETUP rtsp://127.0.0.1:{port}/mc/trackID=0 RTSP/1.0\r\nCSeq: 1\r\nTransport: RTP/AVP;multicast\r\n\r\n"
+        ),
+    );
+    assert_eq!(status(&r), 200, "{r}");
+    let sid = session_id(&r);
+    let r = in_session(&mut tcp, port, "PLAY", "/mc", 2, &sid);
+    assert_eq!(status(&r), 200, "{r}");
+    assert_eq!(session_id(&r), sid);
+    assert!(try_header(&r, "RTP-Info").is_none(), "{r}");
+    server.stop().ok();
+}
+
+/// Over `rtsps://` a close after a reply is a clean TLS close, as after a
+/// TEARDOWN: the peer reads close_notify, not a TCP end without it (which
+/// rustls reports as an error). After a `Connection: close` reply, and
+/// after the third refused credential.
+#[cfg(feature = "rtsp-server-tls")]
+#[test]
+fn a_close_after_a_reply_over_tls_sends_close_notify() {
+    use crate::fixtures::tls_certs::SelfSignedCert;
+
+    let certs = SelfSignedCert::generate();
+    let mut b = tst_rtp::RtspServerBuilder::new("rtsps://127.0.0.1:0").unwrap();
+    b.tls_cert(certs.cert_path.clone(), certs.key_path.clone());
+    let server = b.build().unwrap();
+    server.add_mount("/live", make_muxer_cfg()).unwrap();
+    server.start().unwrap();
+    let port = server.local_addr().unwrap().port();
+    let tls_to_server = || {
+        let roots = tst_core::net::tls::load_root_store(certs.root_pem.as_bytes()).unwrap();
+        let config = rustls::ClientConfig::builder()
+            .with_root_certificates(roots)
+            .with_no_client_auth();
+        let name = rustls::pki_types::ServerName::try_from("127.0.0.1").unwrap();
+        let conn = rustls::ClientConnection::new(std::sync::Arc::new(config), name).unwrap();
+        rustls::StreamOwned::new(conn, connect(port))
+    };
+    let url = format!("rtsps://127.0.0.1:{port}/live");
+
+    let mut tls = tls_to_server();
+    let r = request(
+        &mut tls,
+        &format!("OPTIONS {url} RTSP/1.0\r\nCSeq: 1\r\nConnection: close\r\n\r\n"),
+    );
+    assert_eq!(status(&r), 200, "{r}");
+    let end = tls.read_to_end(&mut Vec::new());
+    assert!(matches!(end, Ok(0)), "after Connection: close: {end:?}");
+
+    let rules = server.mount_rules();
+    rules
+        .set(
+            "/live",
+            MountRule::both(MountPolicy::Require(vec![MountCredential::new(
+                "viewer",
+                SecretString::new("pw".into()),
+            )])),
+        )
+        .unwrap();
+    rules.set_challenge(AuthScheme::Basic, "lab").unwrap();
+    let mut tls = tls_to_server();
+    for cseq in 1..=3 {
+        // "viewer:x".
+        let r = request(
+            &mut tls,
+            &format!(
+                "DESCRIBE {url} RTSP/1.0\r\nCSeq: {cseq}\r\nAuthorization: Basic dmlld2VyOng=\r\n\r\n"
+            ),
+        );
+        assert_eq!(status(&r), 401, "{r}");
+    }
+    let end = tls.read_to_end(&mut Vec::new());
+    assert!(matches!(end, Ok(0)), "after the third 401: {end:?}");
     server.stop().ok();
 }
