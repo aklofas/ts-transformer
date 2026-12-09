@@ -543,6 +543,38 @@ fn malformed_authorization_headers_are_challenged_again() {
     digest.stop().ok();
 }
 
+/// The first challenge's nonce on a fresh connection.
+fn first_nonce(server: &RtspServer, tcp: &mut TcpStream) -> String {
+    let port = server.local_addr().expect("local_addr").port();
+    let first = try_request(tcp, &describe_request(port, 1, None)).expect("first answer");
+    param(header(&first, "WWW-Authenticate"), "nonce")
+}
+
+/// Whitespace on either side of a Digest parameter's `=` is taken (RFC 7235
+/// `auth-param`'s BWS); a quoted value keeps its own spaces.
+#[test]
+fn a_digest_answer_with_whitespace_around_the_equals_signs_is_admitted() {
+    for source in SOURCES {
+        let server = server(source, AuthScheme::DigestMd5, "a b", "secret");
+        let port = server.local_addr().expect("local_addr").port();
+        let uri = format!("rtsp://127.0.0.1:{port}/live");
+        let mut tcp = connect(&server);
+        let nonce = first_nonce(&server, &mut tcp);
+        let answer = digest_answer("a b", "secret", &nonce, &uri, true)
+            .replace('=', " = ")
+            .replace("nc = ", "nc=\t");
+        assert!(answer.contains("username = \"a b\""), "{answer}");
+        let response = try_request(&mut tcp, &describe_request(port, 2, Some(&answer)))
+            .expect("the server answered");
+        assert!(
+            status(&response).contains("200"),
+            "{source:?}: {:?}",
+            status(&response)
+        );
+        server.stop().ok();
+    }
+}
+
 /// Three refused requests on one connection end it; the third is still
 /// answered.
 #[test]

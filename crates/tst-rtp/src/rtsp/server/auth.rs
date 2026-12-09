@@ -446,6 +446,11 @@ fn parse_kv_pairs(input: &str) -> std::collections::HashMap<String, String> {
         }
         let key = input[key_start..i].trim().to_ascii_lowercase();
         i += 1; // skip '='
+        // RFC 7235 `auth-param`: `token BWS "=" BWS ...`; the whitespace
+        // before the `=` left the key in the trim above.
+        while i < bytes.len() && (bytes[i] == b' ' || bytes[i] == b'\t') {
+            i += 1;
+        }
         if i < bytes.len() && bytes[i] == b'"' {
             i += 1;
             let val_start = i;
@@ -1271,6 +1276,34 @@ mod tests {
         let m = parse_kv_pairs(r#"UserName="Admin", ALGORITHM=Sha-256"#);
         assert_eq!(m.get("username").map(String::as_str), Some("Admin"));
         assert_eq!(m.get("algorithm").map(String::as_str), Some("Sha-256"));
+    }
+
+    #[test]
+    fn parse_kv_pairs_skips_whitespace_around_the_equals_sign() {
+        let m = parse_kv_pairs(
+            "username = \"admin\", nc= 00000001, qop =auth, uri=\t\" rtsp://cam/a b \", \
+             cnonce \t=\t \"c\", d= ,e=5",
+        );
+        assert_eq!(m.get("username").map(String::as_str), Some("admin"));
+        assert_eq!(m.get("nc").map(String::as_str), Some("00000001"));
+        assert_eq!(m.get("qop").map(String::as_str), Some("auth"));
+        // A quoted value keeps its own spaces.
+        assert_eq!(m.get("uri").map(String::as_str), Some(" rtsp://cam/a b "));
+        assert_eq!(m.get("cnonce").map(String::as_str), Some("c"));
+        assert_eq!(m.get("d").map(String::as_str), Some(""));
+        assert_eq!(m.get("e").map(String::as_str), Some("5"));
+    }
+
+    #[test]
+    fn a_digest_answer_with_whitespace_around_the_equals_signs_verifies() {
+        let cfg = digest_md5_cfg();
+        let header = digest_header("admin", "admin", &cfg.password)
+            .replace("=", " = ")
+            .replace("nc = ", "nc =\t");
+        assert!(header.contains("username = \"admin\""), "{header}");
+        let mut hwm = 0;
+        check_with(&header, AuthScheme::DigestMd5, false, "abc123", &mut hwm).unwrap();
+        assert_eq!(hwm, 1);
     }
 
     // ── Combined client-build → server-verify round-trip ────────────────
