@@ -313,11 +313,8 @@ pub(crate) fn handle_setup_record(
     // A later track's SETUP on this connection must name the session id
     // the first SETUP already allocated — the Session header is optional
     // on the first SETUP (no id exists yet) but must match once one does.
-    // The comparison is on the id token before any `;timeout=` parameter
-    // (RFC 2326 §12.37), which a client may echo back.
-    if let Some(sid) = session.session_id()
-        && let Some(hdr) = req.headers.get("session")
-        && hdr.split(';').next().unwrap_or("").trim() != sid
+    if session.session_id().is_some()
+        && crate::rtsp::server::handlers::names_another_session(req, session)
     {
         return error_response(req, 454, "Session Not Found");
     }
@@ -433,6 +430,8 @@ pub(crate) fn handle_setup_record(
 ///
 /// Rejection codes:
 /// - 401 Unauthorized — auth check fails.
+/// - 454 Session Not Found — refused in `dispatch` before this runs: the
+///   `Session` header names another session.
 /// - 455 Method Not Valid in This State — no publisher on this session,
 ///   its announced tracks aren't all SETUP yet, or the mount no longer
 ///   holds this session's publisher slot (removed or closed meanwhile).

@@ -172,6 +172,17 @@ pub(crate) fn gated_method(method: RtspMethod) -> Option<&'static str> {
     }
 }
 
+/// Whether the request's `Session` header names a session this connection
+/// does not hold: an id that is not the connection's, or any id on a
+/// connection that has none. The id is the token before any `;timeout=`
+/// (RFC 2326 §12.37), which a client may send back. A request without the
+/// header names none.
+pub(crate) fn names_another_session(req: &RtspRequest, session: &ServerSessionState) -> bool {
+    req.headers
+        .get("session")
+        .is_some_and(|hdr| Some(hdr.split(';').next().unwrap_or("").trim()) != session.session_id())
+}
+
 /// Admit a gated request against the mount rules, before its handler runs.
 /// Returns `Ok(())` if the request may proceed; otherwise the response to
 /// send: the `Refuse` status (no challenge; it is not a 401, so it never
@@ -779,7 +790,9 @@ pub(crate) fn compute_udp_play_target(peer: SocketAddr, client_rtp_port: u16) ->
 ///
 /// Rejection codes:
 /// - 401 Unauthorized — auth check fails.
-/// - 454 Session Not Found — the session is `Idle` (PLAY before SETUP).
+/// - 454 Session Not Found — the session is `Idle` (PLAY before SETUP),
+///   or (refused in `dispatch` before this runs) the `Session` header
+///   names another session.
 /// - 455 Method Not Valid in This State — the session announced a
 ///   publisher (one role per connection).
 /// - 404 Not Found — the reader's mount was removed after its SETUP, or
@@ -970,7 +983,9 @@ fn play_response_ok(
 ///
 /// Rejection codes:
 /// - 401 Unauthorized — auth check fails.
-/// - 454 Session Not Found — PAUSE before SETUP.
+/// - 454 Session Not Found — PAUSE before SETUP, or (refused in
+///   `dispatch` before this runs) the `Session` header names another
+///   session.
 pub(crate) fn handle_pause(
     req: &RtspRequest,
     _state: &Arc<ServerState>,
@@ -1009,13 +1024,16 @@ pub(crate) fn handle_pause(
 ///
 /// Cancels the fanout task and clears all session state. The per-session
 /// dispatcher in `session.rs` observes the 200 OK + TEARDOWN method
-/// and closes the TCP cleanly. Always returns 200 OK after auth so the
+/// and closes the TCP cleanly. Always returns 200 OK once it runs, so the
 /// client gets a clean ack — even if no SETUP ever happened, TEARDOWN is
 /// idempotent in the sense that "session is gone" is the same observable
 /// either way.
 ///
 /// Rejection codes:
 /// - 401 Unauthorized — auth check fails.
+/// - 454 Session Not Found — refused in `dispatch` before this runs: the
+///   `Session` header names another session (a TEARDOWN without one is
+///   answered 200).
 pub(crate) fn handle_teardown(
     req: &RtspRequest,
     _state: &Arc<ServerState>,
@@ -1038,8 +1056,9 @@ pub(crate) fn handle_teardown(
     resp
 }
 
-/// GET_PARAMETER handler — v1 echoes 200 OK with cseq + session header
-/// (used by client-initiated keepalive pings).
+/// GET_PARAMETER handler — a 200 OK naming the connection's session, if it
+/// has one (used by client-initiated keepalive pings). A request whose
+/// `Session` names another session was refused in `dispatch`.
 #[allow(unused_variables)]
 pub(crate) fn handle_get_parameter(
     req: &RtspRequest,
@@ -1047,8 +1066,8 @@ pub(crate) fn handle_get_parameter(
     session: &mut ServerSessionState,
 ) -> RtspResponse {
     let mut resp = ok_response(req);
-    if let Some(sid) = req.headers.get("session") {
-        resp.headers.insert("session".into(), sid.clone());
+    if let Some(sid) = session.session_id() {
+        resp.headers.insert("session".into(), sid.to_owned());
     }
     resp
 }
@@ -1670,11 +1689,27 @@ mod tests {
         let opt = handle_options(&make_req(RtspMethod::Options, "/"), &state);
         assert_eq!(keys(&opt), ["cseq", "public", "server"]);
 
+        // GET_PARAMETER names the connection's session, never the request's.
         let mut gp_req = make_req(RtspMethod::GetParameter, "/");
         gp_req.headers.insert("session".into(), "abc".into());
-        let gp = handle_get_parameter(&gp_req, &state, &mut session);
+        let gp_idle = handle_get_parameter(&gp_req, &state, &mut session);
+        assert_eq!(keys(&gp_idle), ["cseq", "server"]);
+        let mut reader = ServerSessionState::new();
+        reader.set_role(Role::Reader(ReaderSession {
+            session_id: "sid".into(),
+            mount_path: "/live".into(),
+            mount: crate::rtsp::server::mount::MountIdentity::none(),
+            transport: ReaderTransport::Multicast,
+            playback: Playback::Ready,
+            rtp: crate::rtsp::server::session::ReaderRtp::new(),
+        }));
+        let gp = handle_get_parameter(
+            &make_req(RtspMethod::GetParameter, "/"),
+            &state,
+            &mut reader,
+        );
         assert_eq!(keys(&gp), ["cseq", "server", "session"]);
-        assert_eq!(gp.headers["session"], "abc");
+        assert_eq!(gp.headers["session"], "sid");
 
         let td = handle_teardown(&make_req(RtspMethod::Teardown, "/"), &state, &mut session);
         assert_eq!(keys(&td), ["cseq", "server"]);
@@ -1705,7 +1740,7 @@ mod tests {
             "url=rtsp://h/live;seq=7;rtptime=9"
         );
 
-        for r in [&opt, &gp, &td, &d, &play] {
+        for r in [&opt, &gp_idle, &gp, &td, &d, &play] {
             assert_eq!((r.status, r.reason.as_str()), (200, "OK"));
             assert_eq!(r.version, RtspVersion::V1_0);
             assert_eq!(r.headers["cseq"], "1");
@@ -2506,6 +2541,52 @@ mod tests {
         remove_live_mount(&state);
         add_live_mount(&state);
         assert_a_play_on_a_lost_mount_ends_the_role(&state, &mut a);
+    }
+
+    /// A `Session` header names another session when its id (the token
+    /// before `;`, trimmed) is not the connection's, or when the connection
+    /// has none; no header names none.
+    #[test]
+    fn names_another_session_compares_the_id_before_its_parameters() {
+        let with = |sid: Option<&str>| {
+            let mut req = make_req(RtspMethod::Play, "rtsp://h/live");
+            if let Some(sid) = sid {
+                req.headers.insert("session".into(), sid.into());
+            }
+            req
+        };
+        let idle = ServerSessionState::new();
+        let mut reader = ServerSessionState::new();
+        reader.set_role(Role::Reader(ReaderSession {
+            session_id: "abc".into(),
+            mount_path: "/live".into(),
+            mount: crate::rtsp::server::mount::MountIdentity::none(),
+            transport: ReaderTransport::Multicast,
+            playback: Playback::Ready,
+            rtp: crate::rtsp::server::session::ReaderRtp::new(),
+        }));
+        for (sid, on_idle, on_reader) in [
+            (None, false, false),
+            (Some("abc"), true, false),
+            (Some("abc;timeout=60"), true, false),
+            (Some(" abc ; timeout=60"), true, false),
+            (Some("abcd"), true, true),
+            (Some("ab"), true, true),
+            (Some("ABC"), true, true),
+            (Some(""), true, true),
+            (Some(";abc"), true, true),
+        ] {
+            assert_eq!(
+                names_another_session(&with(sid), &idle),
+                on_idle,
+                "{sid:?} on idle"
+            );
+            assert_eq!(
+                names_another_session(&with(sid), &reader),
+                on_reader,
+                "{sid:?} on reader abc"
+            );
+        }
     }
 
     /// TEARDOWN clears session state and returns 200 OK even after only

@@ -106,6 +106,7 @@ unchanged (310) and the test leaf-name multiset is byte-identical before/after
 | `rtsp_server_shutdown.rs` | `rtsp_server/shutdown.rs` |
 | `rtsp_server_tls.rs` | `rtsp_server/tls.rs` |
 | (new) | `rtsp_server/tls_handshake_timeout.rs` |
+| (new) | `rtsp_server/common_headers.rs` (the headers every request shares: `Require` answered `551` with `Unsupported`, `Proxy-Require` ignored, `Timestamp` echoed, `Connection: close`, a `Session` that names another session answered `454`; admission before both refusals) |
 | (new) | `rtsp_server/udp_media.rs` |
 | (new) | `rtsp_server/describe_sdp.rs` (the DESCRIBE body's `o=` and `c=` name the connection's address: wildcard, IPv6 and dual-stack binds) |
 | (new) | `rtsp_server/setup_ssrc.rs` (the SETUP reply names the reader session's `ssrc=`: a raw reader over UDP and over TCP-interleaved reads that SSRC in the RTP after PLAY and after PAUSE and PLAY; this library's client takes only that source beside a second stream from the server's address; a multicast mount's reply names none) |

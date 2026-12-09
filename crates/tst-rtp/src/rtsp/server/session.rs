@@ -1319,7 +1319,36 @@ fn unparseable_reply_bytes(reply: &crate::rtsp::message::UnparseableRequestReply
 /// Dispatch an RTSP request to the appropriate handler, after admitting
 /// it: a gated method passes the mount rules here, once, before its
 /// handler reads anything else of the request.
+///
+/// Every reply carries the request's `Timestamp` back unchanged (RFC 2326
+/// §12.38), and a request whose `Connection` lists `close` has the
+/// connection closed once its reply is written.
 pub(crate) fn dispatch(
+    req: &RtspRequest,
+    state: &Arc<ServerState>,
+    session: &mut ServerSessionState,
+) -> crate::rtsp::message::RtspResponse {
+    let mut response = admit_and_handle(req, state, session);
+    if let Some(timestamp) = req.headers.get("timestamp") {
+        response
+            .headers
+            .insert("timestamp".into(), timestamp.clone());
+    }
+    if req.headers.get("connection").is_some_and(|v| {
+        v.split(',')
+            .any(|token| token.trim().eq_ignore_ascii_case("close"))
+    }) {
+        session.close_after_reply = true;
+    }
+    response
+}
+
+/// Admission, then the checks every method shares, then the method's
+/// handler. A `551` or a `454` is decided only for an admitted request (a
+/// peer that has not authenticated is challenged first) and refuses no
+/// credential: it is not counted on the rule, and it changes nothing on the
+/// session.
+fn admit_and_handle(
     req: &RtspRequest,
     state: &Arc<ServerState>,
     session: &mut ServerSessionState,
@@ -1328,6 +1357,36 @@ pub(crate) fn dispatch(
         && let Err(refusal) = handlers::authorize_request(req, state, session, method)
     {
         return refusal;
+    }
+    // The server supports no option tag: every one a `Require` names is
+    // refused (RFC 2326 §12.32, RFC 7826 §18.43). `Proxy-Require` is for
+    // proxies and is not read.
+    if let Some(require) = req.headers.get("require") {
+        let tags: Vec<&str> = require
+            .split(',')
+            .map(str::trim)
+            .filter(|tag| !tag.is_empty())
+            .collect();
+        if !tags.is_empty() {
+            let mut refusal = handlers::error_response(req, 551, "Option not supported");
+            refusal
+                .headers
+                .insert("unsupported".into(), tags.join(", "));
+            return refusal;
+        }
+    }
+    // A request without a `Session` header still names the connection's
+    // session; one that names another is refused (RFC 2326 §12.37).
+    if matches!(
+        req.method,
+        RtspMethod::Play
+            | RtspMethod::Pause
+            | RtspMethod::Record
+            | RtspMethod::Teardown
+            | RtspMethod::GetParameter
+    ) && handlers::names_another_session(req, session)
+    {
+        return handlers::error_response(req, 454, "Session Not Found");
     }
     match req.method {
         RtspMethod::Options => handlers::handle_options(req, state),
@@ -2238,6 +2297,156 @@ mod session_tests {
             closed_at >= Duration::from_secs(29) && closed_at <= Duration::from_secs(32),
             "closed {closed_at:?} after it opened; the admission deadline is 30 s"
         );
+    }
+
+    /// A `551` or a `454` is no session: a connection that collects only
+    /// those, one every 7 s, is closed at the admission deadline, 30 s after
+    /// it opened.
+    #[tokio::test(start_paused = true)]
+    async fn refused_requires_and_sessions_do_not_hold_a_connection_past_the_admission_deadline() {
+        use std::time::Duration;
+
+        let (mut c, _task) = duplex_session(crate::rtsp::server::test_state());
+        let t0 = tokio::time::Instant::now();
+        let mut closed_at = None;
+        for cseq in 1..=7u32 {
+            if cseq > 1
+                && duplex_closed_within(&mut c, Duration::from_secs(7))
+                    .await
+                    .is_some()
+            {
+                closed_at = Some(t0.elapsed());
+                break;
+            }
+            let (req, want) = if cseq % 2 == 1 {
+                (
+                    format!("OPTIONS rtsp://h/live RTSP/1.0\r\nCSeq: {cseq}\r\nRequire: x\r\n\r\n"),
+                    "RTSP/1.0 551",
+                )
+            } else {
+                (
+                    format!(
+                        "GET_PARAMETER rtsp://h/live RTSP/1.0\r\nCSeq: {cseq}\r\nSession: x\r\n\r\n"
+                    ),
+                    "RTSP/1.0 454",
+                )
+            };
+            let r = duplex_exchange(&mut c, &req).await;
+            assert!(r.starts_with(want), "request {cseq}: {r}");
+        }
+        let closed_at = closed_at.expect("a connection with no session outlived 42 s");
+        assert!(
+            closed_at >= Duration::from_secs(29) && closed_at <= Duration::from_secs(32),
+            "closed {closed_at:?} after it opened; the admission deadline is 30 s"
+        );
+    }
+
+    /// A request refused with `454` or `551` changes nothing on the session:
+    /// a wrong-id PAUSE leaves the reader playing, a wrong-id TEARDOWN keeps
+    /// its session, a `Require` on a right-id TEARDOWN neither.
+    #[tokio::test]
+    async fn a_refused_request_leaves_the_session_as_it_was() {
+        let state = crate::rtsp::server::test_state();
+        let mut session = ServerSessionState::new();
+        session.set_role(Role::Reader(ReaderSession {
+            session_id: "abc".into(),
+            mount_path: "/live".into(),
+            mount: crate::rtsp::server::mount::MountIdentity::none(),
+            transport: ReaderTransport::Multicast,
+            playback: Playback::Ready,
+            rtp: ReaderRtp::new(),
+        }));
+        session.install_test_fanout(tokio::spawn(std::future::pending::<()>()));
+        let ask = |session: &mut ServerSessionState, method, sid: &str, extra: &[(&str, &str)]| {
+            let mut req = RtspRequest::new(method, "rtsp://h/live", crate::url::RtspVersion::V1_0);
+            req.headers.insert("cseq".into(), "1".into());
+            if !sid.is_empty() {
+                req.headers.insert("session".into(), sid.into());
+            }
+            for (k, v) in extra {
+                req.headers.insert((*k).into(), (*v).into());
+            }
+            dispatch(&req, &state, session)
+        };
+        let r = ask(&mut session, RtspMethod::Pause, "abcd", &[]);
+        assert_eq!((r.status, r.reason.as_str()), (454, "Session Not Found"));
+        assert!(session.is_playing(), "a wrong-id PAUSE paused the reader");
+        let r = ask(&mut session, RtspMethod::Teardown, "ab", &[]);
+        assert_eq!(r.status, 454);
+        let r = ask(
+            &mut session,
+            RtspMethod::Teardown,
+            "abc",
+            &[("require", "x")],
+        );
+        assert_eq!(r.status, 551);
+        assert_eq!(r.headers.get("unsupported").map(String::as_str), Some("x"));
+        assert_eq!(
+            session.session_id(),
+            Some("abc"),
+            "a refused TEARDOWN ended it"
+        );
+        assert!(session.is_playing());
+        assert!(!session.close_after_reply);
+        // An empty `Require` names no option.
+        let r = ask(
+            &mut session,
+            RtspMethod::Pause,
+            "abc",
+            &[("require", " , ")],
+        );
+        assert_eq!(r.status, 200);
+        assert!(!session.is_playing());
+    }
+
+    /// The reply to a request that carries `Timestamp` carries it back
+    /// unchanged, a refused credential's `401` too.
+    #[test]
+    fn a_challenge_echoes_the_timestamp() {
+        let state = make_state_with_basic_auth();
+        let mut session = ServerSessionState::new();
+        let mut req = RtspRequest::new(
+            RtspMethod::Describe,
+            "rtsp://h/live",
+            crate::url::RtspVersion::V1_0,
+        );
+        req.headers.insert("cseq".into(), "1".into());
+        req.headers.insert("timestamp".into(), "77 .1".into());
+        let r = dispatch(&req, &state, &mut session);
+        assert_eq!(r.status, 401);
+        assert_eq!(
+            r.headers.get("timestamp").map(String::as_str),
+            Some("77 .1")
+        );
+    }
+
+    /// `Connection: close` is a token of a comma-separated list, matched in
+    /// any case; the reply is answered and the connection closed after it.
+    #[test]
+    fn connection_close_is_a_token_of_the_list() {
+        let state = crate::rtsp::server::test_state();
+        for (value, close) in [
+            ("close", true),
+            ("Close", true),
+            ("keep-alive, CLOSE ", true),
+            (" close ,keep-alive", true),
+            ("keep-alive", false),
+            ("closed", false),
+            ("x-close", false),
+            ("", false),
+        ] {
+            let mut session = ServerSessionState::new();
+            let mut req = RtspRequest::new(
+                RtspMethod::Options,
+                "rtsp://h/live",
+                crate::url::RtspVersion::V1_0,
+            );
+            req.headers.insert("cseq".into(), "1".into());
+            req.headers.insert("connection".into(), value.into());
+            let r = dispatch(&req, &state, &mut session);
+            assert_eq!(r.status, 200);
+            assert_eq!(session.close_after_reply, close, "Connection: {value:?}");
+        }
     }
 
     /// A 401 that answers a stale nonce is not a strike, and it does not
@@ -3316,6 +3525,17 @@ mod session_tests {
                 Announced { .. } | PublisherSetup { .. } | Recording { .. }
             );
             let has_session = matches!(model, ReaderSetup { .. } | Playing { .. } | Paused { .. });
+            // A `Session` header that names another session than the
+            // connection's (or any, on a connection without one) is refused
+            // before the method's handler runs, and changes nothing.
+            if wrong_sid
+                && matches!(
+                    call,
+                    Call::Play | Call::Pause | Call::Record | Call::Teardown | Call::GetParameter
+                )
+            {
+                return (454, model);
+            }
             // A publisher's SETUP naming another mount answers like a
             // missing mount.
             if let (
