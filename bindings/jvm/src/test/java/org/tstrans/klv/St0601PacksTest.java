@@ -302,13 +302,17 @@ class St0601PacksTest {
     void strictComplianceAllowsRepeated115And102() throws KlvDecodeException {
         // Multiples Allowed = Yes items must not trip the once-per-packet
         // DuplicateTag check under strict compliance — exercises BOTH
-        // carve-out tags (115 and 102).
+        // carve-out tags (115 and 102). Each pack refines Items 13, 14 and
+        // 15, which ST 0601.19 Table 1 allows in an SDCC-FLP.
         byte[] pack = hex("03 84 04 3F800000 40000000 40800000 3F000000 00000000 BF000000");
         byte[] timestampBytes = ByteBuffer.allocate(8).putLong(1_700_000_000_000_000L).array();
         byte[] body = concat(
                 tlv(2, timestampBytes),
                 tlv(115, hex("05 11 466C7920746F20576179706F696E742031")),
                 tlv(115, hex("07 03 41 42 43")),
+                tlv(13, new byte[4]),
+                tlv(14, new byte[4]),
+                tlv(15, new byte[2]),
                 tlv(102, pack),
                 tlv(102, pack),
                 tlv(65, new byte[] {19}));

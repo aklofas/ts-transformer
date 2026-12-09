@@ -236,11 +236,16 @@ def test_strict_compliance_allows_repeated_115_and_102():
     # Multiples Allowed = Yes items must not trip the once-per-packet
     # DuplicateTag check under strict compliance — exercises BOTH carve-out
     # tags (115 and 102), not just 115, despite the test's original name.
+    # Each pack refines Items 13, 14 and 15, which ST 0601.19 Table 1 allows
+    # in an SDCC-FLP.
     pack = _hex("03 84 04 3F800000 40000000 40800000 3F000000 00000000 BF000000")
     body = (
         _tlv(2, (1_700_000_000_000_000).to_bytes(8, "big"))
         + _tlv(115, _hex("05 11 466C7920746F20576179706F696E742031"))
         + _tlv(115, _hex("07 03 41 42 43"))
+        + _tlv(13, bytes(4))
+        + _tlv(14, bytes(4))
+        + _tlv(15, bytes(2))
         + _tlv(102, pack)
         + _tlv(102, pack)
         + _tlv(65, bytes([19]))
