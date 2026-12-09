@@ -475,8 +475,9 @@ pub(crate) fn validate_mount_path(path: &str) -> Result<(), RtspServerError> {
         });
     }
     // An on-demand ANNOUNCE hands this function the request URI's path
-    // verbatim, and `RtspRequest::parse` only requires UTF-8, so a peer can
-    // put NUL, TAB, CR, LF or DEL here. Such a name would reach the
+    // verbatim (a peer's request reaches it holding no control byte but TAB:
+    // the request parser refuses the rest), and a caller's `add_*_mount`
+    // path may hold any. Such a name would reach the
     // hand-rolled Notice 5402 request line, every log line, and the C
     // binding's `CString` (which cannot hold a NUL, so the C caller could
     // never name the mount to remove it). Refuse the whole control range.
