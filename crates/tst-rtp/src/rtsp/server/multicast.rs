@@ -270,7 +270,12 @@ pub(crate) async fn build_multicast_send_socket(
 /// is its only sender.
 ///
 /// `sent` counts each RTP packet once, when its send to the group returned
-/// `Ok`, however many readers the group has.
+/// `Ok`, however many readers the group has. A send that fails loses that
+/// packet only: the group has no peer that could have gone, so the sender
+/// goes on with the next frame. Windows refuses a send out of the loopback
+/// interface (`WSAENETUNREACH`) while no socket on the host is a member of
+/// the group there, so a mount that is pushed before its first reader joins
+/// sees its first sends fail.
 // Eight positional arguments, each a spawn-time constant with one caller
 // (`add_multicast_mount`), as for `spawn_peer_fanout`.
 #[allow(clippy::too_many_arguments)]
@@ -287,6 +292,8 @@ pub(crate) fn spawn_multicast_sender(
     tokio::spawn(async move {
         let clock = RtpClock::new(0);
         let mut seq = initial_seq;
+        // One warning per run of failed sends, not one per packet.
+        let mut failing = false;
         loop {
             // Biased, the ends first: frames still queued when the mount is
             // removed (or the server ends) are not sent to the group after
@@ -303,15 +310,22 @@ pub(crate) fn spawn_multicast_sender(
                             .encode_into(&mut datagram);
                         datagram.extend_from_slice(&payload);
                         seq = seq.wrapping_add(1);
-                        if let Err(e) = socket.send(&datagram).await {
-                            tracing::warn!(
-                                target: "tst_rtp::server::multicast",
-                                error = %e,
-                                "multicast send failed; exiting"
-                            );
-                            return;
+                        match socket.send(&datagram).await {
+                            Ok(_) => {
+                                sent.add(datagram.len());
+                                failing = false;
+                            }
+                            Err(e) => {
+                                if !failing {
+                                    tracing::warn!(
+                                        target: "tst_rtp::server::multicast",
+                                        error = %e,
+                                        "multicast send failed; packets are lost until a send succeeds"
+                                    );
+                                }
+                                failing = true;
+                            }
                         }
-                        sent.add(datagram.len());
                     }
                     Err(broadcast::error::RecvError::Lagged(n)) => {
                         drop_counter.add(n);
@@ -477,30 +491,51 @@ mod tests {
         cancel.cancel();
     }
 
-    /// A send that fails ends the sender and counts nothing: a socket that
-    /// was never connected has no group to send to.
+    /// A send that fails loses that packet only: it counts nothing, and the
+    /// sender goes on with the next frame. A datagram over the largest UDP
+    /// payload fails on every platform, and the frames are sent in order, so
+    /// the failed send has happened when the next frame arrives.
     #[tokio::test]
-    async fn a_failed_multicast_send_is_not_counted() {
+    async fn a_failed_multicast_send_is_not_counted_and_the_next_frame_is_sent() {
+        let receiver = UdpSocket::bind("127.0.0.1:0").await.unwrap();
         let socket = UdpSocket::bind("127.0.0.1:0").await.unwrap();
+        socket
+            .connect(receiver.local_addr().unwrap())
+            .await
+            .unwrap();
         let (tx, rx) = broadcast::channel::<Bytes>(8);
         let sent = Arc::new(SentCounters::default());
-        let task = spawn_multicast_sender(
+        let cancel = CancellationToken::new();
+        let _task = spawn_multicast_sender(
             rx,
             Arc::new(socket),
-            CancellationToken::new(),
+            cancel.clone(),
             CancellationToken::new(),
             1,
             1,
             Arc::new(PeerDropCounter::default()),
             Arc::clone(&sent),
         );
+        tx.send(Bytes::from(vec![0x47; 70_000])).unwrap();
         tx.send(Bytes::from_static(&[0x47; 188])).unwrap();
-        tokio::time::timeout(std::time::Duration::from_secs(10), task)
+        let mut buf = [0u8; 2048];
+        let n = tokio::time::timeout(std::time::Duration::from_secs(10), receiver.recv(&mut buf))
             .await
-            .expect("the sender ends on the failed send")
+            .expect("the frame after the failed send within the deadline")
             .unwrap();
-        assert_eq!(sent.packets.load(std::sync::atomic::Ordering::Acquire), 0);
-        assert_eq!(sent.bytes.load(std::sync::atomic::Ordering::Relaxed), 0);
+        assert_eq!(n, RTP_HEADER_LEN + 188);
+        // The add follows the send, so wait for it with a deadline.
+        let deadline = tokio::time::Instant::now() + std::time::Duration::from_secs(10);
+        while sent.packets.load(std::sync::atomic::Ordering::Acquire) < 1 {
+            assert!(tokio::time::Instant::now() < deadline, "packet not counted");
+            tokio::task::yield_now().await;
+        }
+        assert_eq!(sent.packets.load(std::sync::atomic::Ordering::Acquire), 1);
+        assert_eq!(
+            sent.bytes.load(std::sync::atomic::Ordering::Relaxed),
+            (RTP_HEADER_LEN + 188) as u64
+        );
+        cancel.cancel();
     }
 
     /// Frames dropped for a lagging sender are not sent, so they are not
