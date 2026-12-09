@@ -308,10 +308,17 @@ mod tests {
         ] {
             assert_eq!(location(sent).as_deref(), Some(kept), "{sent}");
         }
-        // No location to follow: absent, empty, or one with a control
-        // character in it.
+        // No location to follow: absent, empty, or one with HT in it, the
+        // one control character a header may carry. Any other refuses the
+        // whole request.
         assert_eq!(location(""), None);
-        assert_eq!(location("rtsp://other/x\ny"), None);
+        assert_eq!(location("rtsp://other/x\ty"), None);
+        assert_eq!(
+            ServerRequest::parse(
+                b"REDIRECT rtsp://h/x RTSP/1.0\r\nCSeq: 3\r\nLocation: rtsp://other/x\ny\r\n\r\n"
+            ),
+            None
+        );
         assert_eq!(
             parsed("REDIRECT rtsp://h/x RTSP/1.0\r\nCSeq: 3\r\n\r\n").asked,
             Asked::Redirect { location: None }
