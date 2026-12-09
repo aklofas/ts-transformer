@@ -1,7 +1,8 @@
 //! The request headers the server reads on every method: `Require` and
 //! `Proxy-Require` (RFC 2326 §12.32 / §12.27), `Timestamp` (§12.38),
 //! `Connection` (RFC 7826 §18.11) and `Session` (RFC 2326 §12.37), and the
-//! PLAY reply's `RTP-Info` (§12.33), over raw sockets.
+//! PLAY reply's `RTP-Info` (§12.33) and the DESCRIBE reply's `Content-Base`
+//! (§C.1.1), over raw sockets.
 
 use std::io::{ErrorKind, Read};
 use std::net::TcpStream;
@@ -545,19 +546,66 @@ fn a_multicast_play_names_no_rtp_info() {
 /// TEARDOWN: the peer reads close_notify, not a TCP end without it (which
 /// rustls reports as an error). After a `Connection: close` reply, and
 /// after the third refused credential.
-#[cfg(feature = "rtsp-server-tls")]
+/// The DESCRIBE reply's `Content-Base` is absolute and holds no query:
+/// the mount under the request URI's scheme and host, or under the
+/// connection's address for a relative URI, and one `/`. A SETUP resolved
+/// against it reaches the mount, and so does one in the form the base had
+/// before, with the control behind the query.
 #[test]
-fn a_close_after_a_reply_over_tls_sends_close_notify() {
-    use crate::fixtures::tls_certs::SelfSignedCert;
+fn content_base_is_absolute_and_query_free_and_both_setup_forms_play() {
+    let (server, port) = live_server();
+    let base = format!("rtsp://127.0.0.1:{port}/live/");
+    let mut tcp = connect(port);
+    for (cseq, uri) in [
+        (1, format!("rtsp://127.0.0.1:{port}/live?x=1")),
+        (2, "/live?x=1".to_owned()),
+    ] {
+        let r = request(
+            &mut tcp,
+            &format!("DESCRIBE {uri} RTSP/1.0\r\nCSeq: {cseq}\r\n\r\n"),
+        );
+        assert_eq!(status(&r), 200, "{r}");
+        assert_eq!(header(&r, "Content-Base"), base, "DESCRIBE {uri}");
+    }
+    for setup in [
+        format!("{base}trackID=0"),
+        format!("rtsp://127.0.0.1:{port}/live?x=1/trackID=0"),
+    ] {
+        let mut tcp = connect(port);
+        let r = request(
+            &mut tcp,
+            &format!(
+                "SETUP {setup} RTSP/1.0\r\nCSeq: 1\r\n\
+                 Transport: RTP/AVP/TCP;unicast;interleaved=0-1\r\n\r\n"
+            ),
+        );
+        assert_eq!(status(&r), 200, "SETUP {setup}: {r}");
+        let sid = session_id(&r);
+        let r = request(
+            &mut tcp,
+            &format!("PLAY {base} RTSP/1.0\r\nCSeq: 2\r\nSession: {sid}\r\n\r\n"),
+        );
+        assert_eq!(status(&r), 200, "PLAY after SETUP {setup}: {r}");
+    }
+    server.stop().ok();
+}
 
-    let certs = SelfSignedCert::generate();
+/// A started `rtsps://` server with one muxer-backed mount at `/live`, and
+/// a way to open a TLS connection to it.
+#[cfg(feature = "rtsp-server-tls")]
+fn tls_live_server() -> (
+    RtspServer,
+    u16,
+    impl Fn() -> rustls::StreamOwned<rustls::ClientConnection, TcpStream>,
+) {
+    let certs = crate::fixtures::tls_certs::SelfSignedCert::generate();
     let mut b = tst_rtp::RtspServerBuilder::new("rtsps://127.0.0.1:0").unwrap();
     b.tls_cert(certs.cert_path.clone(), certs.key_path.clone());
     let server = b.build().unwrap();
     server.add_mount("/live", make_muxer_cfg()).unwrap();
     server.start().unwrap();
     let port = server.local_addr().unwrap().port();
-    let tls_to_server = || {
+    let tls_to_server = move || {
         let roots = tst_core::net::tls::load_root_store(certs.root_pem.as_bytes()).unwrap();
         let config = rustls::ClientConfig::builder()
             .with_root_certificates(roots)
@@ -566,6 +614,29 @@ fn a_close_after_a_reply_over_tls_sends_close_notify() {
         let conn = rustls::ClientConnection::new(std::sync::Arc::new(config), name).unwrap();
         rustls::StreamOwned::new(conn, connect(port))
     };
+    (server, port, tls_to_server)
+}
+
+/// Over `rtsps://`, the `Content-Base` of a relative request URI is under
+/// the server's scheme, `rtsps`.
+#[cfg(feature = "rtsp-server-tls")]
+#[test]
+fn content_base_of_a_relative_uri_over_tls_is_rtsps() {
+    let (server, port, tls_to_server) = tls_live_server();
+    let mut tls = tls_to_server();
+    let r = request(&mut tls, "DESCRIBE /live RTSP/1.0\r\nCSeq: 1\r\n\r\n");
+    assert_eq!(status(&r), 200, "{r}");
+    assert_eq!(
+        header(&r, "Content-Base"),
+        format!("rtsps://127.0.0.1:{port}/live/")
+    );
+    server.stop().ok();
+}
+
+#[cfg(feature = "rtsp-server-tls")]
+#[test]
+fn a_close_after_a_reply_over_tls_sends_close_notify() {
+    let (server, port, tls_to_server) = tls_live_server();
     let url = format!("rtsps://127.0.0.1:{port}/live");
 
     let mut tls = tls_to_server();

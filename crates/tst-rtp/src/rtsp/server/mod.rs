@@ -367,6 +367,12 @@ pub(crate) fn unregister_session(state: &Arc<ServerState>, entry: &Arc<ActiveSes
 ///   without the header is accepted: a session lives on the one connection
 ///   that set it up.
 ///
+/// A DESCRIBE reply's `Content-Base` is absolute and holds no query: the
+/// mount under the request URI's scheme and host (for a relative URI, the
+/// server's scheme and the address the request arrived on), ending in `/`.
+/// A client that resolves the description's controls against it sends
+/// SETUP, PLAY and TEARDOWN without the query of the URL it described.
+///
 /// A PLAY reply's `RTP-Info` names a unicast stream by the URI of its SETUP;
 /// a multicast PLAY reply has none (the group's stream did not start at
 /// that PLAY).

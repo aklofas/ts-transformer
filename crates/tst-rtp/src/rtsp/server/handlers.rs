@@ -304,7 +304,7 @@ pub(crate) fn handle_options(req: &RtspRequest, state: &Arc<ServerState>) -> Rts
 /// 2. Extract mount path from request URI; look up in state.mounts.
 /// 3. 404 if mount not registered.
 /// 4. 200 OK with `Content-Type: application/sdp` + SDP body from
-///    `Sdp::build_for_mount`.
+///    `Sdp::build_for_mount`, and a `Content-Base` ([`content_base`]).
 pub(crate) fn handle_describe(
     req: &RtspRequest,
     state: &Arc<ServerState>,
@@ -348,16 +348,56 @@ pub(crate) fn handle_describe(
         .insert("content-type".into(), "application/sdp".into());
     resp.headers
         .insert("content-length".into(), body.len().to_string());
-    // RFC 7826 §D: Content-Base anchors relative a=control: URIs in the SDP
-    // body so third-party clients (VLC, ffplay) resolve SETUP URLs correctly.
-    // The value is the request URI with a trailing slash appended.
-    let content_base = {
-        let uri = req.uri.trim_end_matches('/');
-        format!("{uri}/")
-    };
-    resp.headers.insert("content-base".into(), content_base);
+    // RFC 2326 C.1.1: a client resolves the description's `a=control` URIs
+    // against Content-Base, so it is absolute (a client may ignore a
+    // relative one; ours does) and holds no query: against `…/live?x=1/` an
+    // RFC 3986 resolver makes `trackID=0` into `…/trackID=0`, off the
+    // mount, and a client that appends puts it inside the query.
+    let tls = matches!(
+        state.builder.bind_url.scheme(),
+        crate::url::RtspScheme::Rtsps
+    );
+    resp.headers.insert(
+        "content-base".into(),
+        content_base(&req.uri, &mount_path, tls, local_addr),
+    );
     resp.body = body;
     resp
+}
+
+/// The `Content-Base` of a DESCRIBE reply for the mount at `mount_path`:
+/// the scheme and host of an absolute request URI, else the server's
+/// scheme and the address the request arrived on; then the mount's path
+/// and exactly one `/`.
+fn content_base(uri: &str, mount_path: &str, tls: bool, local_addr: SocketAddr) -> String {
+    let origin = absolute_origin(uri).unwrap_or_else(|| {
+        let scheme = if tls { "rtsps" } else { "rtsp" };
+        let port = local_addr.port();
+        match local_addr.ip().to_canonical() {
+            std::net::IpAddr::V4(ip) => format!("{scheme}://{ip}:{port}"),
+            std::net::IpAddr::V6(ip) => format!("{scheme}://[{ip}]:{port}"),
+        }
+    });
+    format!("{origin}{}/", mount_path.trim_end_matches('/'))
+}
+
+/// `scheme://host[:port]` of an absolute `rtsp` or `rtsps` URI, without a
+/// userinfo (RFC 7826 §20.2.1's `rtsp-URI` has none); `None` for any other
+/// URI and for one with an empty host.
+fn absolute_origin(uri: &str) -> Option<String> {
+    let scheme_len = ["rtsp://", "rtsps://"]
+        .into_iter()
+        .find(|s| {
+            uri.get(..s.len())
+                .is_some_and(|h| h.eq_ignore_ascii_case(s))
+        })?
+        .len();
+    let rest = &uri[scheme_len..];
+    let authority = &rest[..rest.find(['/', '?', '#']).unwrap_or(rest.len())];
+    let host = authority
+        .rsplit_once('@')
+        .map_or(authority, |(_, host)| host);
+    (!host.is_empty()).then(|| format!("{}{host}", &uri[..scheme_len]))
 }
 
 /// Allocate a fresh even/odd TCP-interleaved channel pair for a reader
@@ -1662,18 +1702,106 @@ mod tests {
 
     // ── DESCRIBE Content-Base test ───────────────────────────────────────
 
+    /// The DESCRIBE reply's `Content-Base`, which a client resolves the
+    /// description's `a=control` URIs against (RFC 2326 C.1.1), is the
+    /// mount under the scheme and host of an absolute request URI, with
+    /// exactly one trailing `/`: no query (against `…/live?x=1/` a control
+    /// resolves off the mount or inside the query), no userinfo (RFC 7826
+    /// §20.2.1's `rtsp-URI` has none), no control segment.
     #[test]
     fn describe_response_includes_content_base_with_trailing_slash() {
         let state = make_state_with_mount();
-        let req = make_req(RtspMethod::Describe, "rtsp://127.0.0.1:8554/live");
-        let mut session = ServerSessionState::new();
-        let resp = handle_describe(&req, &state, &mut session);
-        assert_eq!(resp.status, 200);
-        // RFC 7826 §D: DESCRIBE response MUST include Content-Base so
-        // third-party clients resolve relative a=control: URIs correctly.
+        for (uri, base) in [
+            ("rtsp://127.0.0.1:8554/live", "rtsp://127.0.0.1:8554/live/"),
+            (
+                "rtsp://127.0.0.1:8554/live?x=1",
+                "rtsp://127.0.0.1:8554/live/",
+            ),
+            (
+                "rtsp://127.0.0.1:8554/live/?x=1/y",
+                "rtsp://127.0.0.1:8554/live/",
+            ),
+            (
+                "rtsp://viewer:pw@cam.example:554/live",
+                "rtsp://cam.example:554/live/",
+            ),
+            (
+                "rtsp://[2001:db8::1]:554/live",
+                "rtsp://[2001:db8::1]:554/live/",
+            ),
+            ("rtsps://cam.example/live", "rtsps://cam.example/live/"),
+            (
+                "rtsp://cam.example/live/trackID=0",
+                "rtsp://cam.example/live/",
+            ),
+        ] {
+            let req = make_req(RtspMethod::Describe, uri);
+            let mut session = ServerSessionState::new();
+            let resp = handle_describe(&req, &state, &mut session);
+            assert_eq!(resp.status, 200, "{uri}");
+            assert_eq!(
+                resp.headers.get("content-base").map(String::as_str),
+                Some(base),
+                "{uri}"
+            );
+        }
+    }
+
+    /// A relative request URI, or an absolute one without a host, gives a
+    /// `Content-Base` under the server's scheme and the address the request
+    /// arrived on: canonical (an IPv4 client of a dual-stack listener reads
+    /// IPv4), an IPv6 one bracketed and without its zone.
+    #[test]
+    fn describe_content_base_of_a_relative_uri_names_the_connections_address() {
+        let state = make_state_with_mount();
+        for uri in ["/live", "/live?x=1", "rtsp:///live"] {
+            let req = make_req(RtspMethod::Describe, uri);
+            let resp = handle_describe(&req, &state, &mut ServerSessionState::new());
+            assert_eq!(
+                resp.headers.get("content-base").map(String::as_str),
+                Some("rtsp://127.0.0.1:8554/live/"),
+                "{uri}"
+            );
+        }
+        let scoped = std::net::SocketAddrV6::new("fe80::1".parse().unwrap(), 8554, 0, 3);
+        for (local, base) in [
+            ("[::1]:8554".parse().unwrap(), "rtsp://[::1]:8554/live/"),
+            (
+                "[::ffff:192.0.2.7]:8554".parse().unwrap(),
+                "rtsp://192.0.2.7:8554/live/",
+            ),
+            (SocketAddr::V6(scoped), "rtsp://[fe80::1]:8554/live/"),
+        ] {
+            let mut session = ServerSessionState::new();
+            session.local_addr = Some(local);
+            let req = make_req(RtspMethod::Describe, "/live");
+            let resp = handle_describe(&req, &state, &mut session);
+            assert_eq!(
+                resp.headers.get("content-base").map(String::as_str),
+                Some(base),
+                "{local}"
+            );
+        }
+        let tls = crate::rtsp::server::test_state_with(
+            crate::rtsp::server::RtspServerBuilder::new("rtsps://127.0.0.1:0").unwrap(),
+        );
+        let live = MountState::new(
+            "/live",
+            MountKind::Unicast,
+            test_muxer_cfg(),
+            256,
+            tls.ended(),
+        )
+        .expect("mount state constructs");
+        tls.mounts
+            .lock()
+            .unwrap()
+            .insert("/live".into(), MountEntry::Local(live));
+        let req = make_req(RtspMethod::Describe, "/live");
+        let resp = handle_describe(&req, &tls, &mut ServerSessionState::new());
         assert_eq!(
             resp.headers.get("content-base").map(String::as_str),
-            Some("rtsp://127.0.0.1:8554/live/"),
+            Some("rtsps://127.0.0.1:8554/live/"),
         );
     }
 
@@ -1757,43 +1885,41 @@ mod tests {
         }
     }
 
+    /// A mount at the root has the bare origin and its `/` as base.
+    #[test]
+    fn content_base_of_the_root_mount_is_the_origin_and_a_slash() {
+        let local = "127.0.0.1:8554".parse().unwrap();
+        assert_eq!(
+            content_base("rtsp://h:1/", "/", false, local),
+            "rtsp://h:1/"
+        );
+        assert_eq!(
+            content_base("/", "/", true, local),
+            "rtsps://127.0.0.1:8554/"
+        );
+    }
+
     /// Content-Base idempotency: a request URI that already ends with `/`
-    /// must resolve to the same mount as the slash-free form, and the
-    /// response Content-Base must have exactly one trailing slash — not `//`.
-    ///
-    /// `extract_mount_path` normalizes trailing slashes, so both
-    /// `rtsp://…/live` and `rtsp://…/live/` map to the same mount registered
-    /// at `"/live"`.
+    /// (or with several) resolves to the same mount as the slash-free form,
+    /// and the reply's Content-Base has exactly one trailing slash, not `//`.
     #[test]
     fn describe_content_base_no_double_slash_when_uri_already_has_trailing_slash() {
-        // Mount is registered at "/live" (no trailing slash).
-        // Both "/live" and "/live/" URIs must find it after normalization.
         let state = make_state_with_mount();
-
-        // Non-trailing-slash form.
-        let req_no_slash = make_req(RtspMethod::Describe, "rtsp://127.0.0.1:8554/live");
-        let mut session = ServerSessionState::new();
-        let resp = handle_describe(&req_no_slash, &state, &mut session);
-        assert_eq!(resp.status, 200, "no-slash form must find mount");
-        assert_eq!(
-            resp.headers.get("content-base").map(String::as_str),
-            Some("rtsp://127.0.0.1:8554/live/"),
-            "Content-Base must append exactly one trailing slash"
-        );
-
-        // Trailing-slash form: same mount, same Content-Base (not "…/live//").
-        let req_slash = make_req(RtspMethod::Describe, "rtsp://127.0.0.1:8554/live/");
-        let mut session2 = ServerSessionState::new();
-        let resp2 = handle_describe(&req_slash, &state, &mut session2);
-        assert_eq!(
-            resp2.status, 200,
-            "trailing-slash form must find the same mount"
-        );
-        assert_eq!(
-            resp2.headers.get("content-base").map(String::as_str),
-            Some("rtsp://127.0.0.1:8554/live/"),
-            "Content-Base must have exactly one trailing slash, not '//'"
-        );
+        for uri in [
+            "rtsp://127.0.0.1:8554/live",
+            "rtsp://127.0.0.1:8554/live/",
+            "rtsp://127.0.0.1:8554/live//",
+            "/live/",
+        ] {
+            let req = make_req(RtspMethod::Describe, uri);
+            let resp = handle_describe(&req, &state, &mut ServerSessionState::new());
+            assert_eq!(resp.status, 200, "{uri}");
+            assert_eq!(
+                resp.headers.get("content-base").map(String::as_str),
+                Some("rtsp://127.0.0.1:8554/live/"),
+                "{uri}"
+            );
+        }
     }
 
     // ── SETUP handler tests ───────────────────────────────────────────────
