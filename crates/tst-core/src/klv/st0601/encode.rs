@@ -193,6 +193,10 @@ pub fn encode_to_vec_with(
     encode_to_vec_into(record, opts, false)
 }
 
+/// The strict encoders' refusal of an Item 102 pack the placement cannot
+/// place after the items it refines.
+const SDCC_NOT_PLACED: &str = "an SDCC-FLP follows the items it refines (ST 0601.19 §8.102.1)";
+
 fn encode_to_vec_into(
     record: &UasDatalinkLs,
     opts: &EncodeConfig,
@@ -233,12 +237,16 @@ fn encode_to_vec_into(
 ///   occurrence of the multi-use Item 100 or 101), and with
 ///   `tag: 102` for an SDCC-FLP whose header ST 1010 does not define or an
 ///   Item 102 pack that cannot be placed after the items it refines.
-/// - [`KlvEncodeError::InvalidFieldValue`] with the item's tag, checked
-///   before the packs are placed, for the first tag in the record's
+/// - [`KlvEncodeError::InvalidFieldValue`] with the item's tag for the
+///   first tag in the record's
 ///   [`SdccFlpField::preceding_tags`](super::SdccFlpField::preceding_tags)
-///   (pack by pack, row by row) that
-///   ST 0601.19 Table 1 does not allow in an SDCC pack (the rule
-///   [`super::decode_strict_compliance`] lists).
+///   (pack by pack, row by row; every entry, also one beyond the pack's
+///   matrix size) that ST 0601.19 Table 1 does not allow in an SDCC pack
+///   (the rule [`super::decode_strict_compliance`] lists). It is judged
+///   after every other rule, as by the compliance decode, so a record
+///   refused for another reason keeps that error (a value out of range, a
+///   reserved tag in `unknown`, a Mode 1 pack), except that it takes the
+///   place of the refusal of a pack that cannot be placed.
 /// - All [`KlvEncodeError`] variants that [`encode_to_vec`] can return,
 ///   surfaced verbatim from the underlying encode path once the strict
 ///   precondition gate passes.
@@ -276,21 +284,32 @@ pub fn encode_strict_compliance(record: &UasDatalinkLs) -> Result<Vec<u8>, KlvEn
             });
         }
     }
-    // A pack refines only items ST 0601.19 allows in one: refused by name
-    // before the placement, which would otherwise refuse a pack naming an
-    // item the record lacks for not being placed.
-    if let Some(&tag) = r
-        .sdcc_flps
-        .iter()
-        .flat_map(|f| &f.preceding_tags)
-        .find(|&&t| !allowed_in_sdcc_pack(t))
-    {
-        return Err(KlvEncodeError::InvalidFieldValue {
-            tag,
-            reason: super::decode::NOT_ALLOWED_IN_SDCC_PACK,
-        });
-    }
-    let out = encode_to_vec_into(&r, &EncodeConfig::default(), true)?;
+    // A pack refines only items ST 0601.19 allows in one. The record's rows
+    // are judged after every other rule, as the compliance decode judges a
+    // set's, so a record refused for another reason keeps that error; but
+    // a pack the placement cannot place is refused for such a row when it
+    // names one (an item the record lacks, say), the more exact reason.
+    let row_not_allowed = || {
+        r.sdcc_flps
+            .iter()
+            .flat_map(|f| &f.preceding_tags)
+            .copied()
+            .find(|&t| !allowed_in_sdcc_pack(t))
+            .map(|tag| KlvEncodeError::InvalidFieldValue {
+                tag,
+                reason: super::decode::NOT_ALLOWED_IN_SDCC_PACK,
+            })
+    };
+    let out = match encode_to_vec_into(&r, &EncodeConfig::default(), true) {
+        Err(KlvEncodeError::InvalidFieldValue { tag: 102, reason })
+            if reason == SDCC_NOT_PLACED =>
+        {
+            return Err(
+                row_not_allowed().unwrap_or(KlvEncodeError::InvalidFieldValue { tag: 102, reason })
+            );
+        }
+        out => out?,
+    };
     // The per-item rules are the compliance decode's, judged on the bytes
     // this encoder wrote, so the pair agrees by construction.
     let (len, after_len) =
@@ -304,6 +323,14 @@ pub fn encode_strict_compliance(record: &UasDatalinkLs) -> Result<Vec<u8>, KlvEn
             return Err(KlvEncodeError::InvalidFieldValue { tag: f.tag, reason });
         }
     }
+    if let Some(e) = row_not_allowed() {
+        return Err(e);
+    }
+    // A guard: the compliance decode's rows check on the bytes written. The
+    // placement makes it unreachable today (a pack is written right after
+    // exactly the items its record names, or refused, and the record's rows
+    // were judged above), so a mutation gate expects it to survive; it is
+    // what keeps the pair in agreement if the placement changes.
     if !r.sdcc_flps.is_empty()
         && let Some((_, tag)) =
             super::decode::sdcc_row_not_allowed(items().map(|f| (f.tag, f.value)))
@@ -1936,7 +1963,7 @@ impl<'a> SdccPlacer<'a> {
         {
             return Err(KlvEncodeError::InvalidFieldValue {
                 tag: 102,
-                reason: "an SDCC-FLP follows the items it refines (ST 0601.19 §8.102.1)",
+                reason: SDCC_NOT_PLACED,
             });
         }
         let mut at = self

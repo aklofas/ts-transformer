@@ -5540,9 +5540,25 @@ fn sdcc_placement_takes_a_bounded_number_of_steps_per_item_and_row() {
 
 #[test]
 fn an_sdcc_pack_that_extends_a_group_taken_forward_follows_it_at_once() {
-    // The second pack refines Item 15, which the first took forward, and
+    // The second pack refines the unknown item the first took forward, and
     // Item 14: it is written right after the first, before Item 6, which
     // the encoder would write next.
+    let source = sdcc_set(&[
+        I(2),
+        I(5),
+        Sdcc::Raw(tlv(150, &[0x01])),
+        P(2),
+        I(14),
+        P(2),
+        I(6),
+        I(65),
+    ]);
+    let rec = decode(&source).unwrap();
+    assert_eq!(rows(&rec), [vec![5, 150], vec![150, 14]]);
+    assert_eq!(encode_to_vec(&rec).unwrap(), source);
+    // An unknown item is not allowed in a pack.
+    assert!(strict_refuses_the_row(&rec));
+    // The same shape with Item 15 taken forward: the strict pair writes it.
     let source = sdcc_set(&[I(2), I(5), I(15), P(2), I(14), P(2), I(6), I(65)]);
     let rec = decode(&source).unwrap();
     assert_eq!(rows(&rec), [vec![5, 15], vec![15, 14]]);
@@ -6320,7 +6336,8 @@ fn the_strict_pair_agrees_on_an_sdcc_header_st1010_does_not_define() {
 /// the strict decoder accepts the strict encoder writes back, and what the
 /// strict encoder writes the strict decoder accepts; a set the decoder
 /// refuses for an item a pack refines, its record the encoder refuses for
-/// the same item.
+/// the same item. The second half of the cases put only items Table 1
+/// allows in a pack before the packs.
 #[test]
 fn what_the_strict_decoder_accepts_the_strict_encoder_writes() {
     let reference: Vec<u32> = sdcc_reference_items().iter().map(|(t, _)| *t).collect();
@@ -6336,17 +6353,34 @@ fn what_the_strict_decoder_accepts_the_strict_encoder_writes() {
     ];
     let mut g = Seeded(0x0102_1010_0102_1010);
     let (mut both, mut by_rows, mut refused, mut unplaced) = (0, 0, 0, 0);
-    for case in 0..4000 {
+    for case in 0..8000 {
+        // The second half: only items Table 1 allows in a pack come before
+        // a pack, and no pack reaches Item 2.
+        let allowed_only = case >= 4000;
         let mut parts = vec![I(2)];
+        let mut written = 0;
         for &tag in &reference[1..] {
+            if allowed_only && tag != 65 && !SDCC_ALLOWED.contains(&tag) {
+                continue;
+            }
             match g.below(8) {
                 0 => {}
                 // Sent zero-length: kept, and written back at its place.
-                1 if tag != 65 => parts.push(Sdcc::Raw(vec![tag as u8, 0x00])),
-                _ => parts.push(I(tag)),
+                1 if tag != 65 => {
+                    parts.push(Sdcc::Raw(vec![tag as u8, 0x00]));
+                    written += 1;
+                }
+                _ => {
+                    parts.push(I(tag));
+                    written += 1;
+                }
             }
             if g.below(4) == 0 {
-                parts.push(Sdcc::Raw(tlv(102, packs[g.below(packs.len())])));
+                let pack = packs[g.below(packs.len())];
+                if allowed_only && (tag == 65 || usize::from(pack[0]) > written) {
+                    continue;
+                }
+                parts.push(Sdcc::Raw(tlv(102, pack)));
             }
         }
         if !parts.iter().any(|p| matches!(p, Sdcc::Item(65))) {
@@ -6388,7 +6422,7 @@ fn what_the_strict_decoder_accepts_the_strict_encoder_writes() {
         }
     }
     assert!(
-        unplaced == 0 && both > 500 && by_rows > 300 && refused > 500,
+        unplaced == 0 && both > 1000 && by_rows > 300 && refused > 500,
         "{both} {by_rows} {refused} {unplaced}"
     );
 }
@@ -6485,11 +6519,22 @@ fn the_compliance_decode_refuses_a_pack_that_refines_an_item_not_allowed_in_one(
 }
 
 /// With more than one such row the first pack in wire order is judged, and
-/// in it the first such row: here Item 23, though the second pack names
-/// Item 3, which comes before it.
+/// in it the first such row: here Item 23 of the pack after Items 23 and
+/// 24, though the next pack names Item 3, which comes before it.
 #[test]
 fn the_compliance_decode_names_the_first_such_row_of_the_first_such_pack() {
-    let set = sdcc_set(&[I(2), I(5), P(1), I(3), I(13), I(23), P(1), P(3), I(65)]);
+    let set = sdcc_set(&[
+        I(2),
+        I(5),
+        P(1),
+        I(3),
+        I(13),
+        I(23),
+        I(24),
+        P(2),
+        P(4),
+        I(65),
+    ]);
     let (tag, at) = item_starts(&set)[5];
     assert_eq!(tag, 23);
     assert_eq!(row_refused(&set), Err((23, at)));
@@ -6670,6 +6715,75 @@ fn the_strict_encode_refuses_a_pack_that_names_an_item_not_allowed_in_one() {
     assert_eq!(
         rows(&decode_strict_compliance(&out).unwrap())[0],
         [16, 13, 14]
+    );
+}
+
+/// A record with Item 3 (not allowed in a pack), Item 13 and a pack of
+/// matrix size 1 naming Item 3, Mode 2 or Mode 1.
+fn a_pack_naming_item_3(mode_1: bool) -> UasDatalinkLs {
+    let mut bytes = vec![1];
+    if mode_1 {
+        bytes.push(0x40);
+    } else {
+        bytes.extend([0x80, 0x04]);
+    }
+    bytes.extend(1.0f32.to_be_bytes());
+    UasDatalinkLs {
+        mission_id: Some("M".into()),
+        sensor_lat_deg: Some(10.0),
+        sdcc_flps: vec![SdccFlpField {
+            preceding_tags: vec![3],
+            bytes,
+        }],
+        ..timestamped()
+    }
+}
+
+/// A record the strict encoder refuses for another reason keeps that error
+/// whatever its packs refine, as a set the compliance decode refuses for
+/// another reason does: here a value out of its item's range.
+#[test]
+fn the_strict_encode_keeps_an_out_of_range_error_beside_a_row_not_allowed() {
+    let rec = UasDatalinkLs {
+        sensor_lon_deg: Some(500.0),
+        ..a_pack_naming_item_3(false)
+    };
+    let e = encode_strict_compliance(&rec);
+    assert!(
+        matches!(e, Err(KlvEncodeError::OutOfRange { tag: 14, .. })),
+        "{e:?}"
+    );
+    assert!(strict_refuses_the_row(&a_pack_naming_item_3(false)));
+}
+
+/// The same for a reserved tag in `unknown`.
+#[test]
+fn the_strict_encode_keeps_a_reserved_tag_error_beside_a_row_not_allowed() {
+    let rec = UasDatalinkLs {
+        unknown: vec![OwnedRawField {
+            tag: 13,
+            value: vec![1],
+        }],
+        ..a_pack_naming_item_3(false)
+    };
+    let e = encode_strict_compliance(&rec);
+    assert!(
+        matches!(e, Err(KlvEncodeError::ReservedTagInUnknown { tag: 13 })),
+        "{e:?}"
+    );
+}
+
+/// The same for a pack in Mode 1: the item profile's Mode 2 rule.
+#[test]
+fn the_strict_encode_keeps_the_mode_2_error_of_a_pack_naming_a_row_not_allowed() {
+    let e = encode_strict_compliance(&a_pack_naming_item_3(true));
+    assert!(
+        matches!(
+            e,
+            Err(KlvEncodeError::InvalidFieldValue { tag: 102, reason })
+                if reason.contains("Mode 2 Parse Control")
+        ),
+        "{e:?}"
     );
 }
 
