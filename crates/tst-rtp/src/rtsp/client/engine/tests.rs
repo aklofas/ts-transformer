@@ -2062,6 +2062,29 @@ fn rtsp_response_closes_engine_on_malformed_content_length() {
     }
 }
 
+/// A first line that reads like a `Content-Length` header is no header: the
+/// message ends at its blank line and is counted, and the reply behind it
+/// answers the request instead of being taken as a body. A value there that
+/// does not parse ends nothing either.
+#[test]
+fn a_start_line_that_reads_as_content_length_frames_no_body() {
+    let real = b"RTSP/1.0 200 OK\r\nCSeq: 1\r\n\r\n";
+    for first in [
+        format!("Content-Length: {}", real.len()),
+        "Content-Length: nope".into(),
+    ] {
+        let t0 = Instant::now();
+        let mut e = interleaved();
+        let a = e.submit(spec(RtspMethod::Options, URI), None, t0).unwrap();
+        let mut raw = format!("{first}\r\nCSeq: 1\r\n\r\n").into_bytes();
+        raw.extend_from_slice(real);
+        e.handle_input(&raw, t0);
+        assert_eq!(reply(&mut e, a).unwrap().status, 200, "{first:?}");
+        assert_eq!(e.counters().unmatched_replies, 1, "{first:?}");
+        assert_eq!(e.counters().malformed_frames, 0, "{first:?}");
+    }
+}
+
 /// Port of `pump_closes_on_unterminated_header_flood`.
 #[test]
 fn engine_closes_on_unterminated_header_flood() {

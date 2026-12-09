@@ -112,6 +112,52 @@ fn an_extension_method_of_any_token_characters_gets_501_and_the_next_request_is_
     server.stop().ok();
 }
 
+/// The heads of the next `count` messages on `tcp`, in order, however the
+/// reads split them.
+fn read_heads(tcp: &mut TcpStream, count: usize) -> Vec<String> {
+    let mut buf = Vec::new();
+    let mut chunk = [0u8; 1024];
+    let mut heads = Vec::new();
+    while heads.len() < count {
+        if let Some(end) = buf.windows(4).position(|w| w == b"\r\n\r\n") {
+            let head: Vec<u8> = buf.drain(..end + 4).collect();
+            heads.push(String::from_utf8_lossy(&head).into_owned());
+            continue;
+        }
+        let n = tcp.read(&mut chunk).unwrap_or_else(|e| {
+            panic!(
+                "reply {} of {count} did not come: {e}; got {heads:?}",
+                heads.len() + 1
+            )
+        });
+        assert!(n > 0, "server closed the connection; got {heads:?}");
+        buf.extend_from_slice(&chunk[..n]);
+    }
+    heads
+}
+
+/// A first line that reads like a `Content-Length` header is no header: the
+/// message ends at its blank line, it is answered 400, and the request
+/// behind it is read as a request, not as a body.
+#[test]
+fn a_start_line_that_reads_as_content_length_frames_no_body() {
+    let server = RtspServer::bind("rtsp://127.0.0.1:0").unwrap();
+    server.start().unwrap();
+    let mut tcp = connect(&server);
+
+    let options = b"OPTIONS rtsp://127.0.0.1/live RTSP/1.0\r\nCSeq: 2\r\n\r\n";
+    let mut wire = format!("Content-Length: {}\r\nCSeq: 1\r\n\r\n", options.len()).into_bytes();
+    wire.extend_from_slice(options);
+    wire.extend_from_slice(b"OPTIONS rtsp://127.0.0.1/live RTSP/1.0\r\nCSeq: 3\r\n\r\n");
+    tcp.write_all(&wire).unwrap();
+
+    let heads = read_heads(&mut tcp, 3);
+    assert_status_and_cseq(&heads[0], "RTSP/1.0 400 ", "1");
+    assert_status_and_cseq(&heads[1], "RTSP/1.0 200 OK", "2");
+    assert_status_and_cseq(&heads[2], "RTSP/1.0 200 OK", "3");
+    server.stop().ok();
+}
+
 /// A request line that is not `<METHOD> <uri> RTSP/x.y` → 400, CSeq still
 /// echoed when it is a clean number, and the connection keeps serving.
 #[test]

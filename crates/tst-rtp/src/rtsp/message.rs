@@ -136,19 +136,20 @@ pub(crate) fn headers_as_parsed(header_text: &str) -> Option<HashMap<String, Str
     read_headers(header_lines(header_text).skip(1)).ok()
 }
 
-/// Scan raw RTSP header text (everything before the terminating CRLFCRLF) for
-/// the `Content-Length` value, applying the same strict rules as
-/// [`parse_content_length`] plus duplicate-header rejection.
+/// Scan raw RTSP header text (everything before the terminating CRLFCRLF,
+/// start line included) for the `Content-Length` value, applying the same
+/// strict rules as [`parse_content_length`] plus duplicate-header rejection.
 ///
 /// Used by the framing decision, which scans header lines directly
 /// rather than building a [`HashMap`]. Tokenizes via [`header_lines`] and
-/// [`header_field`] so it agrees byte-for-byte with the HashMap parsers'
-/// view. Returns the strict
+/// [`header_field`] and skips the start line, as both parsers do, so it
+/// agrees byte-for-byte with the HashMap parsers' view: a start line that
+/// reads like a header declares no body. Returns the strict
 /// body length on success, or an error detail string on a
 /// malformed/oversized/duplicate Content-Length.
 pub(crate) fn content_length_from_header_text(header_text: &str) -> Result<usize, &'static str> {
     let mut found = None;
-    for line in header_lines(header_text) {
+    for line in header_lines(header_text).skip(1) {
         let Some((name, value)) = header_field(&line) else {
             continue;
         };
@@ -1551,29 +1552,52 @@ mod tests {
 
     // Every `rtsp_frame_decision` caller reads the body length through
     // `content_length_from_header_text`. Lock its behavior across every
-    // branch here.
+    // branch here, on header text that starts with its start line as the
+    // framer passes it.
     #[test]
     fn content_length_from_header_text_strict() {
-        assert_eq!(content_length_from_header_text("CSeq: 1").unwrap(), 0);
-        assert_eq!(
-            content_length_from_header_text("Content-Length: 5").unwrap(),
-            5
-        );
+        let cl = |headers: &str| {
+            content_length_from_header_text(&format!("RTSP/1.0 200 OK\r\n{headers}"))
+        };
+        assert_eq!(cl("CSeq: 1").unwrap(), 0);
+        assert_eq!(cl("Content-Length: 5").unwrap(), 5);
         // Case-insensitive header name.
+        assert_eq!(cl("content-length: 7").unwrap(), 7);
+        assert!(cl("Content-Length: nope").is_err());
+        assert!(cl("Content-Length: 18446744073709551615").is_err());
+        assert!(cl(&format!("Content-Length: {}", MAX_RTSP_BODY_BYTES + 1)).is_err());
+        assert!(cl("Content-Length: 5\r\nContent-Length: 0").is_err());
+    }
+
+    /// The start line is no header, whatever it reads like: a first line
+    /// `Content-Length: 5` declares no body, as neither parser reads a
+    /// header from it. The framer the server's read loop and the client
+    /// share ends such a message at its blank line.
+    #[test]
+    fn a_start_line_that_reads_as_content_length_declares_no_body() {
+        for first in [
+            "Content-Length: 5",
+            "content-length:5",
+            "Content-Length: nope",
+        ] {
+            let head = format!("{first}\r\nCSeq: 1");
+            assert_eq!(content_length_from_header_text(&head), Ok(0), "{first:?}");
+            let raw = format!("{head}\r\n\r\nABCDERTSP/1.0 200 OK\r\nCSeq: 1\r\n\r\n");
+            assert_eq!(
+                rtsp_frame_decision(raw.as_bytes()),
+                RtspFraming::Complete {
+                    total_len: head.len() + 4
+                },
+                "{first:?}"
+            );
+            assert!(RtspResponse::parse(raw.as_bytes()).is_err(), "{first:?}");
+            assert!(RtspRequest::parse(raw.as_bytes()).is_err(), "{first:?}");
+        }
+        // A header behind it is still read.
         assert_eq!(
-            content_length_from_header_text("content-length: 7").unwrap(),
-            7
+            content_length_from_header_text("Content-Length: 5\r\nContent-Length: 2"),
+            Ok(2)
         );
-        assert!(content_length_from_header_text("Content-Length: nope").is_err());
-        assert!(content_length_from_header_text("Content-Length: 18446744073709551615").is_err());
-        assert!(
-            content_length_from_header_text(&format!(
-                "Content-Length: {}",
-                MAX_RTSP_BODY_BYTES + 1
-            ))
-            .is_err()
-        );
-        assert!(content_length_from_header_text("Content-Length: 5\r\nContent-Length: 0").is_err());
     }
 
     /// The scanner must tokenize on `\r\n` exactly like the
@@ -1585,7 +1609,7 @@ mod tests {
         // "X: a\nContent-Length: 5" is a SINGLE \r\n-line whose value happens to
         // contain a `\n`; the embedded "Content-Length: 5" is part of the X
         // value, not its own header. The HashMap parser sees header `x` only.
-        let header_text = "X: a\nContent-Length: 5";
+        let header_text = "RTSP/1.0 200 OK\r\nX: a\nContent-Length: 5";
         assert_eq!(
             content_length_from_header_text(header_text).unwrap(),
             0,
@@ -1602,7 +1626,7 @@ mod tests {
     #[test]
     fn content_length_rejects_leading_plus() {
         assert!(parse_content_length(Some("+5")).is_err());
-        assert!(content_length_from_header_text("Content-Length: +5").is_err());
+        assert!(content_length_from_header_text("RTSP/1.0 200 OK\r\nContent-Length: +5").is_err());
         let raw = b"RTSP/1.0 200 OK\r\nContent-Length: +5\r\n\r\n";
         assert!(RtspResponse::parse(raw).is_err());
         let req = b"SETUP rtsp://x/y RTSP/1.0\r\nCSeq: 2\r\nContent-Length: +5\r\n\r\n";
