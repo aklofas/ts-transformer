@@ -253,3 +253,47 @@ fn a_publisher_list_is_answered_with_the_first_spec_the_server_can_serve() {
     }
     server.stop().unwrap();
 }
+
+/// The transport is chosen before the reader's state is checked: a reader
+/// that plays or is paused, set up again, reads `461` for a transport the
+/// server cannot serve and `455` for one it can.
+#[test]
+fn a_playing_or_paused_readers_second_setup_reads_461_for_a_transport_it_cannot_serve() {
+    let server = server_with_multicast();
+    let port = server.local_addr().unwrap().port();
+    // A port nobody sends to: only its number goes into the requests.
+    let client = UdpSocket::bind("127.0.0.1:0").unwrap();
+    let cp = client.local_addr().unwrap().port();
+    let udp = format!("RTP/AVP;unicast;client_port={cp}-{}", cp.saturating_add(1));
+    let savp = format!("RTP/SAVP;unicast;client_port={cp}-{}", cp.saturating_add(1));
+    let mut p = RawPublisher::connect(port);
+    let live = p.uri("/live");
+    let ask = |p: &mut RawPublisher, request: String| {
+        p.write_raw(request.as_bytes());
+        p.read_responses(1)
+    };
+    let setup = |cseq: u32, transport: &str| {
+        format!("SETUP {live}/trackID=0 RTSP/1.0\r\nCSeq: {cseq}\r\nTransport: {transport}\r\n\r\n")
+    };
+    let r = ask(&mut p, setup(1, &udp));
+    assert_eq!(status_code(&r), 200, "{r}");
+    let sid = try_header(&r, "Session")
+        .and_then(|s| s.split(';').next())
+        .unwrap()
+        .to_owned();
+    let mut cseq = 1;
+    for method in ["PLAY", "PAUSE"] {
+        cseq += 1;
+        let r = ask(
+            &mut p,
+            format!("{method} {live} RTSP/1.0\r\nCSeq: {cseq}\r\nSession: {sid}\r\n\r\n"),
+        );
+        assert_eq!(status_code(&r), 200, "{method}: {r}");
+        for (transport, want) in [(&savp, 461), (&udp, 455)] {
+            cseq += 1;
+            let r = ask(&mut p, setup(cseq, transport));
+            assert_eq!(status_code(&r), want, "after {method}, {transport}: {r}");
+        }
+    }
+    server.stop().unwrap();
+}
