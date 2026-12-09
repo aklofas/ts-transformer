@@ -209,11 +209,20 @@ pub(crate) fn verify_credentials_with(
     }
 }
 
+/// The parameters of an `Authorization` value whose scheme word is `scheme`,
+/// matched in any ASCII case (RFC 7235 section 2.1, RFC 2617 section 1.2);
+/// `None` for another scheme or a scheme word with nothing after it.
+fn strip_scheme<'a>(auth_header: &'a str, scheme: &str) -> Option<&'a str> {
+    let (token, params) = auth_header.split_once(' ')?;
+    if token.eq_ignore_ascii_case(scheme) {
+        Some(params.trim())
+    } else {
+        None
+    }
+}
+
 fn verify_basic(auth_header: &str, credentials: &[Credential<'_>]) -> Result<(), AuthVerifyError> {
-    let value = auth_header
-        .strip_prefix("Basic ")
-        .ok_or(AuthVerifyError::SchemeMismatch)?
-        .trim();
+    let value = strip_scheme(auth_header, "Basic").ok_or(AuthVerifyError::SchemeMismatch)?;
     use base64::Engine;
     let decoded = base64::engine::general_purpose::STANDARD
         .decode(value)
@@ -266,9 +275,7 @@ fn verify_digest(
     nc_hwm: &mut u32,
 ) -> Result<(), AuthVerifyError> {
     let (scheme, expected_realm) = (ctx.scheme, ctx.realm);
-    let value = auth_header
-        .strip_prefix("Digest ")
-        .ok_or(AuthVerifyError::SchemeMismatch)?;
+    let value = strip_scheme(auth_header, "Digest").ok_or(AuthVerifyError::SchemeMismatch)?;
     let params = parse_kv_pairs(value);
     let username = params.get("username").map(String::as_str).unwrap_or("");
     let nonce_attr = params.get("nonce").map(String::as_str).unwrap_or("");
@@ -678,6 +685,76 @@ mod tests {
         let e =
             verify_authorization(Some(auth), "DESCRIBE", "rtsp://x", &cfg, "", &mut 0).unwrap_err();
         assert!(matches!(e, AuthVerifyError::SchemeMismatch));
+    }
+
+    #[test]
+    fn the_scheme_token_is_matched_in_any_case() {
+        let cfg = basic_cfg();
+        let pair = basic_header("admin:secret");
+        for scheme in ["Basic", "basic", "BASIC", "bAsIc"] {
+            let auth = pair.replacen("Basic", scheme, 1);
+            verify_authorization(Some(&auth), "DESCRIBE", "rtsp://x", &cfg, "", &mut 0)
+                .unwrap_or_else(|e| panic!("{auth}: {e:?}"));
+        }
+        let cfg = digest_md5_cfg();
+        let answer = digest_header("admin", "admin", &cfg.password);
+        for scheme in ["Digest", "digest", "DIGEST", "dIgEsT"] {
+            let auth = answer.replacen("Digest", scheme, 1);
+            let mut hwm = 0;
+            verify_authorization(
+                Some(&auth),
+                "DESCRIBE",
+                "rtsp://server/live",
+                &cfg,
+                "abc123",
+                &mut hwm,
+            )
+            .unwrap_or_else(|e| panic!("{auth}: {e:?}"));
+            assert_eq!(hwm, 1);
+        }
+    }
+
+    #[test]
+    fn another_scheme_in_any_case_is_still_a_scheme_mismatch() {
+        let basic = basic_cfg();
+        let digest = digest_md5_cfg();
+        let digest_answer = digest_header("admin", "admin", &digest.password);
+        let basic_answer = basic_header("admin:secret");
+        for (auth, cfg) in [
+            (digest_answer.replacen("Digest", "digest", 1), &basic),
+            (basic_answer.replacen("Basic", "basic", 1), &digest),
+            (basic_answer.replacen("Basic", "Basicx", 1), &basic),
+            // The scheme and its parameters are split at a space only.
+            (basic_answer.replacen("Basic ", "Basic\t", 1), &basic),
+            ("basic".to_owned(), &basic),
+            ("DIGEST".to_owned(), &digest),
+        ] {
+            let e = verify_authorization(
+                Some(&auth),
+                "DESCRIBE",
+                "rtsp://server/live",
+                cfg,
+                "abc123",
+                &mut 0,
+            )
+            .unwrap_err();
+            assert!(matches!(e, AuthVerifyError::SchemeMismatch), "{auth}: {e:?}");
+        }
+    }
+
+    #[test]
+    fn a_stale_nonce_in_a_lower_case_scheme_is_still_stale_for_any_user() {
+        let cfg = digest_md5_cfg();
+        for user in ["admin", "nobody"] {
+            let auth = format!(
+                "digest username=\"{user}\", realm=\"tst-rtp\", nonce=\"stale\", \
+                 uri=\"rtsp://x\", response=\"any\", algorithm=MD5, \
+                 nc=00000001, cnonce=\"c\", qop=auth"
+            );
+            let e = verify_authorization(Some(&auth), "DESCRIBE", "rtsp://x", &cfg, "fresh", &mut 0)
+                .unwrap_err();
+            assert!(matches!(e, AuthVerifyError::StaleNonce), "{user}: {e:?}");
+        }
     }
 
     #[test]

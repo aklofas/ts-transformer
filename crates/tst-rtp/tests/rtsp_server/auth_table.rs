@@ -575,6 +575,61 @@ fn a_digest_answer_with_whitespace_around_the_equals_signs_is_admitted() {
     }
 }
 
+/// The scheme word of an `Authorization` header is matched in any case (RFC
+/// 7235 section 2.1); a scheme that is not the server's stays refused with
+/// the server's own challenge, in any case.
+#[test]
+fn the_scheme_name_is_matched_in_any_case() {
+    for source in SOURCES {
+        let basic = server(source, AuthScheme::Basic, "admin", "secret");
+        for scheme in ["basic", "BASIC", "bAsIc"] {
+            let right = format!("{scheme} {}", b64(b"admin:secret"));
+            let response = answer_to(&basic, Some(&right));
+            assert!(
+                status(&response).contains("200"),
+                "{source:?} {right}: {:?}",
+                status(&response)
+            );
+            let wrong = format!("{scheme} {}", b64(b"admin:wrong"));
+            assert_challenged(&answer_to(&basic, Some(&wrong)), "Basic", &wrong);
+        }
+        let digest_to_basic = "digest username=\"admin\", realm=\"table\", nonce=\"x\", uri=\"x\", response=\"x\"";
+        assert_challenged(
+            &answer_to(&basic, Some(digest_to_basic)),
+            "Basic",
+            digest_to_basic,
+        );
+        basic.stop().ok();
+
+        let digest = server(source, AuthScheme::DigestMd5, "admin", "secret");
+        let port = digest.local_addr().expect("local_addr").port();
+        let uri = format!("rtsp://127.0.0.1:{port}/live");
+        for scheme in ["digest", "DIGEST", "dIgEsT"] {
+            let mut tcp = connect(&digest);
+            let nonce = first_nonce(&digest, &mut tcp);
+            let answer = digest_answer("admin", "secret", &nonce, &uri, true)
+                .replacen("Digest", scheme, 1);
+            let response = try_request(&mut tcp, &describe_request(port, 2, Some(&answer)))
+                .expect("the server answered");
+            assert!(
+                status(&response).contains("200"),
+                "{source:?} {scheme}: {:?}",
+                status(&response)
+            );
+        }
+        let mut tcp = connect(&digest);
+        let nonce = first_nonce(&digest, &mut tcp);
+        let basic_to_digest = format!("basic {}", b64(b"admin:secret"));
+        let response = try_request(&mut tcp, &describe_request(port, 2, Some(&basic_to_digest)))
+            .expect("the server answered");
+        assert_challenged(&response, "Digest", &basic_to_digest);
+        let challenge = header(&response, "WWW-Authenticate");
+        assert!(!challenge.contains("stale"), "{challenge}");
+        assert_eq!(param(challenge, "nonce"), nonce);
+        digest.stop().ok();
+    }
+}
+
 /// Three refused requests on one connection end it; the third is still
 /// answered.
 #[test]
