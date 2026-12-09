@@ -1899,6 +1899,21 @@ mod tests {
         );
     }
 
+    /// A URI's scheme is read in any case (RFC 7826 §20.2.1, RFC 3986
+    /// §3.1): an absolute request URI spelt `RTSP://` or `Rtsps://` gives
+    /// the base its own origin, not the address the request arrived on.
+    #[test]
+    fn content_base_reads_the_scheme_in_any_case() {
+        let local = "127.0.0.1:8554".parse().unwrap();
+        for (uri, tls) in [("RTSP://h:1/live", false), ("Rtsps://h:1/live", true)] {
+            let base = content_base(uri, "/live", tls, local);
+            assert!(
+                base.to_ascii_lowercase().ends_with("://h:1/live/"),
+                "{uri}: {base}"
+            );
+        }
+    }
+
     /// Content-Base idempotency: a request URI that already ends with `/`
     /// (or with several) resolves to the same mount as the slash-free form,
     /// and the reply's Content-Base has exactly one trailing slash, not `//`.

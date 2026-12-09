@@ -2381,7 +2381,9 @@ mod session_tests {
 
     /// A request refused with `454` or `551` changes nothing on the session:
     /// a wrong-id PAUSE leaves the reader playing, a wrong-id TEARDOWN keeps
-    /// its session, a `Require` on a right-id TEARDOWN neither.
+    /// its session, a `Require` on a right-id TEARDOWN neither. A request
+    /// with a `Require` and a wrong id reads `551`: the option is refused
+    /// first.
     #[tokio::test]
     async fn a_refused_request_leaves_the_session_as_it_was() {
         let state = crate::rtsp::server::test_state();
@@ -2412,6 +2414,8 @@ mod session_tests {
         assert!(session.is_playing(), "a wrong-id PAUSE paused the reader");
         let r = ask(&mut session, RtspMethod::Teardown, "ab", &[]);
         assert_eq!(r.status, 454);
+        let r = ask(&mut session, RtspMethod::Pause, "ab", &[("require", "x")]);
+        assert_eq!(r.status, 551);
         let r = ask(
             &mut session,
             RtspMethod::Teardown,
