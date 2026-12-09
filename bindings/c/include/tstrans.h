@@ -10767,7 +10767,7 @@ void tst_rtsp_server_builder_accept_unregistered_publishers(struct TstRtspServer
 #if defined(TST_HAS_RTP)
 /**
  * Whether sessions may carry media over UDP: a reader's or a publisher's
- * SETUP with a transport that is not TCP-interleaved, and multicast
+ * SETUP that offers no TCP-interleaved transport, and multicast
  * mounts. A server that does not allow it answers such a SETUP
  * `461 Unsupported Transport`; an interleaved SETUP is served as before.
  *

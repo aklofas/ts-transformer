@@ -351,9 +351,12 @@ pub(crate) fn unregister_session(state: &Arc<ServerState>, entry: &Arc<ActiveSes
 ///
 /// The server speaks RTSP 1.0 (RFC 2326) and serves OPTIONS, DESCRIBE,
 /// ANNOUNCE, SETUP, PLAY, RECORD, PAUSE, TEARDOWN and GET_PARAMETER; any
-/// other method is answered `501 Not Implemented`. GET_PARAMETER is a
-/// liveness ping: a body is ignored, and the answer is an empty `200` that
-/// names the connection's session.
+/// other method (methods are case-sensitive) is answered `501 Not
+/// Implemented`. A request whose request line or a header holds a control
+/// byte other than a tab is answered `400 Bad Request`, whatever its
+/// method, and nothing of it is echoed. GET_PARAMETER is a liveness ping: a
+/// body is ignored, and the answer is an empty `200` that names the
+/// connection's session.
 ///
 /// Request headers every method honours:
 ///
@@ -362,8 +365,9 @@ pub(crate) fn unregister_session(state: &Arc<ServerState>, entry: &Arc<ActiveSes
 ///   `Unsupported`. `Proxy-Require` is for proxies and is ignored.
 /// - `Timestamp` is echoed on the reply.
 /// - `Connection: close`: the connection is closed after the reply.
-/// - `Session`: on PLAY, PAUSE, RECORD, TEARDOWN and GET_PARAMETER, an id
-///   that is not the connection's is `454 Session Not Found`. A request
+/// - `Session`: on PLAY, PAUSE, RECORD, TEARDOWN and GET_PARAMETER, and on
+///   a publisher's SETUP after its first, an id that is not the
+///   connection's is `454 Session Not Found`. A request
 ///   without the header is accepted: a session lives on the one connection
 ///   that set it up.
 ///
@@ -378,8 +382,12 @@ pub(crate) fn unregister_session(state: &Arc<ServerState>, entry: &Arc<ActiveSes
 /// that PLAY).
 ///
 /// SETUP answers a `Transport` list with the first spec in it the server can
-/// serve, and `461 Unsupported Transport` when there is none; `RTP/SAVP`
-/// (SRTP) is not served. A UDP reader's RTP goes to the IP of its control
+/// serve for the mount, and `461 Unsupported Transport` when there is none
+/// (`400 Bad Request` when the first spec is malformed and none can be
+/// served). A profile other than `RTP/AVP` (`RTP/SAVP`, SRTP) is not served,
+/// nor `multicast` on a unicast mount; a `unicast` or unmarked spec on a
+/// multicast mount is served the mount's group. A UDP reader's RTP goes to
+/// the IP of its control
 /// connection's peer at the `client_port` it named; no address is learned
 /// from the media path (no NAT traversal). A UDP
 /// publisher's media is admitted by source IP, the port re-latched from the

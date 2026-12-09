@@ -355,8 +355,8 @@ protects nothing.
 
 On an `rtsps://` server only the RTSP connection is encrypted: media over
 UDP would leave it as plain RTP. So by default an `rtsps://` server allows
-no UDP media: it answers `461 Unsupported Transport` to every SETUP whose
-transport is not TCP-interleaved, a reader's or a publisher's, and refuses
+no UDP media: it answers `461 Unsupported Transport` to every SETUP that
+offers no TCP-interleaved transport, a reader's or a publisher's, and refuses
 `add_multicast_mount` with `InvalidConfig`. The `461` comes after the
 credential check and the mount lookup, so it tells a peer nothing that a
 `401` or `404` would hide. A reader that asks for UDP first, such as

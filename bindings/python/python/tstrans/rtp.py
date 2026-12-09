@@ -236,7 +236,7 @@ class RtspServerConfig:
 
     allow_udp_media: Optional[bool] = None
     """Whether sessions may carry media over UDP: a reader's or a
-    publisher's SETUP with a transport that is not TCP-interleaved, and
+    publisher's SETUP that offers no TCP-interleaved transport, and
     multicast mounts. A server that does not allow it answers such a SETUP
     `461 Unsupported Transport`. `None` (the default) allows it on an
     `rtsp://` bind and NOT on an `rtsps://` bind, so that an `rtsps://`

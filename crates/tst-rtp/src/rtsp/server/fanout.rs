@@ -142,8 +142,10 @@ impl PeerDropCounter {
 /// SRTP, but matches the convention). `clock` is the session's 90 kHz
 /// timestamp source. The caller snapshots `clock.now_ticks()` and `seq`
 /// before calling this function and reports them in the PLAY `RTP-Info`
-/// `rtptime` and `seq` fields (RFC 7826 §18.45), so the RTP timestamps in
-/// the first packets correspond to what the client was told to expect.
+/// `rtptime` and `seq` fields (RFC 7826 §18.45). `seq` is the first
+/// packet's exactly; a packet carries the clock read when it is sent, so
+/// the first one carries `rtptime` plus the time until the mount next
+/// emits.
 ///
 /// `sent` counts each RTP packet once its send or write returned `Ok`.
 // Nine positional arguments: the two cancel tokens, the three RTP seeds
@@ -583,13 +585,13 @@ mod tests {
             .unwrap();
     }
 
-    /// The first RTP packet's sequence number must equal `initial_seq` and
-    /// the caller's clock snapshot (`initial_rtptime`) must correspond to
-    /// the timestamp embedded in that packet.
+    /// The first RTP packet's sequence number equals `initial_seq`, and its
+    /// timestamp is the clock read when it is sent: at most the time until
+    /// the send past the caller's clock snapshot (`initial_rtptime`).
     ///
-    /// This is the property required by RFC 7826 §18.45 / RFC 2326 §12.33:
-    /// the server's PLAY `RTP-Info` `seq=` and `rtptime=` fields describe
-    /// the first packet the client will receive, not hardcoded zeros.
+    /// RFC 7826 §18.45 / RFC 2326 §12.33: the server's PLAY `RTP-Info`
+    /// `seq=` and `rtptime=` fields describe the stream from its first
+    /// packet, not hardcoded zeros.
     #[tokio::test]
     async fn first_rtp_packet_seq_matches_initial_seq() {
         let peer = UdpSocket::bind("127.0.0.1:0").await.unwrap();

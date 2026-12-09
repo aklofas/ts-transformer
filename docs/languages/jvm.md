@@ -2863,7 +2863,8 @@ try (RtspServer server = RtspServer.start(cfg);
   `RtspServer.start(config)` — never a server that looks started but can't
   complete a handshake.
 - **UDP media.** An `rtsps://` server sends and takes media only inside its
-  TLS connection: a reader's or a publisher's SETUP that asks for UDP reads
+  TLS connection: a reader's or a publisher's SETUP that offers no
+  TCP-interleaved transport reads
   `461 Unsupported Transport` (a client then falls back to TCP-interleaved
   or fails). `RtspServerConfig.builder().allowUdpMedia(true)` serves UDP
   there again, unencrypted, as through 0.10.0; `allowUdpMedia(false)` makes

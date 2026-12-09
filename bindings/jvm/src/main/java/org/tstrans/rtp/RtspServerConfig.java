@@ -121,7 +121,7 @@ public final class RtspServerConfig {
 
     /**
      * Whether sessions may carry media over UDP, if set: a reader's or a publisher's SETUP
-     * with a transport that is not TCP-interleaved, and multicast mounts. A server that does
+     * that offers no TCP-interleaved transport, and multicast mounts. A server that does
      * not allow it answers such a SETUP {@code 461 Unsupported Transport}. Empty (the
      * default) means yes on an {@code rtsp://} bind and NO on an {@code rtsps://} bind, so
      * that an {@code rtsps://} server sends and takes media only inside the TLS connection.
@@ -269,8 +269,8 @@ public final class RtspServerConfig {
         }
 
         /**
-         * Allow or refuse media over UDP: a reader's or a publisher's SETUP with a transport
-         * that is not TCP-interleaved (refused with {@code 461 Unsupported Transport}), and
+         * Allow or refuse media over UDP: a reader's or a publisher's SETUP that offers no
+         * TCP-interleaved transport (refused with {@code 461 Unsupported Transport}), and
          * multicast mounts. Unset, it is allowed on an {@code rtsp://} bind and refused on an
          * {@code rtsps://} bind. {@code allowUdpMedia(true)} on an {@code rtsps://} server
          * restores the behaviour of 0.10.0, in which the media travels unencrypted; {@code

@@ -1543,7 +1543,7 @@ other than `/` or a query (`"0.0.0.0:8554/live"`, `"…?transport=tcp"`) is
 refused the same way: mounts are added with the `add_*_mount` calls, and
 `allow_udp_media` decides whether media may go over UDP. An `rtsps://` server sends and takes media
 only inside the TLS connection: it answers `461 Unsupported Transport` to a
-reader's or a publisher's SETUP that asks for UDP (clients such as
+reader's or a publisher's SETUP that offers no TCP-interleaved transport (clients such as
 GStreamer's `rtspsrc` then fall back to TCP-interleaved by themselves), and
 `add_multicast_mount` raises `RtspError(MOUNT)` there (a multicast mount
 sends to its group without any session). `allow_udp_media=True` allows UDP

@@ -363,7 +363,7 @@ impl RtspServerBuilder {
     }
 
     /// Whether sessions may carry media over UDP: a reader's or a
-    /// publisher's SETUP with a transport that is not TCP-interleaved, and
+    /// publisher's SETUP that offers no TCP-interleaved transport, and
     /// multicast mounts. A server that does not allow it answers such a
     /// SETUP `461 Unsupported Transport`.
     ///

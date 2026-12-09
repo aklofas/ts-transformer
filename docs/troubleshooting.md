@@ -858,11 +858,12 @@ the last-error text, Python `RtspError` and the JVM `RtspException` of kind
 
 **Diagnosis:** an `rtsps://` server allows no media over UDP by default,
 since that media would leave the TLS connection unencrypted. It answers
-`461` to every SETUP whose transport is not TCP-interleaved, and refuses to
+`461` to every SETUP that offers no TCP-interleaved transport, and refuses to
 add a multicast mount. A client that asks for UDP first and falls back
 (GStreamer's `rtspsrc`) gets TCP-interleaved on the same connection; one that
 forces UDP (`?transport=udp`, `TransportPref.UDP`, C transport preference 1)
-is refused.
+is refused. On any server, a SETUP whose transports all ask for SRTP
+(`RTP/SAVP`) or for `multicast` on a unicast mount is answered `461` too.
 
 **Fix:** let the client use TCP-interleaved (drop `?transport=udp`, or use
 the default `TransportPref.AUTO`; GStreamer `protocols=tcp`). If the media may travel
@@ -886,6 +887,20 @@ never matches.
 `tst_rtsp_server_builder_accept_digest_without_qop(builder, true)`) and a
 Digest MD5 challenge, or use Basic over `rtsps://`. The option gives up
 replay protection inside one connection for answers without `qop`.
+
+**A request is answered `551 Option not supported` or `454 Session Not Found`**
+
+**Symptom:** a request that carries `Require` is answered `551` with the
+tags in `Unsupported`; a PLAY, PAUSE, RECORD, TEARDOWN or GET_PARAMETER is
+answered `454`.
+
+**Diagnosis:** the server supports no `Require` option tag, on any method.
+A `454` means the request's `Session` names a session that is not the
+connection's (another connection's, or one the server has ended); a request
+without a `Session` header is taken for the connection's own session.
+
+**Fix:** drop the `Require` header; send each session's requests on the
+connection that set it up, with its id or without a `Session` header.
 
 **A reader is answered `453 Not Enough Bandwidth` and disconnected**
 
@@ -999,7 +1014,8 @@ nothing is published.
 
 **Diagnosis:** the server does not take a track the description announces.
 This library's `RtspServer` takes one MPEG-TS track, one H.264 track, or H.264
-with one KLV track; it answers `415` to an H.265 track. mediamtx 1.21.4 takes
+with one KLV track; it answers `415` to an H.265 track and to a track whose
+`rtpmap` clock rate is not 90000. mediamtx 1.21.4 takes
 MPEG-TS, and H.264 or H.265 with or without KLV.
 
 **Fix:** announce a shape the server takes. To carry H.265 (or audio) to

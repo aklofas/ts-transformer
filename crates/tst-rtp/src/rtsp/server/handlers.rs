@@ -2754,7 +2754,7 @@ mod tests {
 
     /// play_response_ok must embed the caller-supplied seq and rtptime values,
     /// not hardcoded zeros.  This is the server side of RFC 7826 §18.45: the
-    /// PLAY response RTP-Info header must describe the actual first packet.
+    /// PLAY response RTP-Info header carries the values the fanout starts from.
     #[test]
     fn play_response_ok_embeds_initial_seq_and_rtptime() {
         let req = make_req(RtspMethod::Play, "rtsp://127.0.0.1:8554/live");
