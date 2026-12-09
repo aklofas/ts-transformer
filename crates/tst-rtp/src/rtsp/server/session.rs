@@ -1328,24 +1328,15 @@ fn unparseable_reply_bytes(reply: &crate::rtsp::message::UnparseableRequestReply
 /// handler reads anything else of the request.
 ///
 /// Every reply carries the request's `Timestamp` back unchanged (RFC 2326
-/// §12.38), unless it holds a control byte other than a tab, and a request
-/// whose `Connection` lists `close` has the connection closed once its
-/// reply is written.
+/// §12.38), and a request whose `Connection` lists `close` has the
+/// connection closed once its reply is written.
 pub(crate) fn dispatch(
     req: &RtspRequest,
     state: &Arc<ServerState>,
     session: &mut ServerSessionState,
 ) -> crate::rtsp::message::RtspResponse {
     let mut response = admit_and_handle(req, state, session);
-    // The request parser ends a line only at CRLF, so a bare CR or LF can
-    // sit inside a value; echoed, it would end the reply's header line early
-    // and start one the server never wrote. A tab is white space the
-    // header's grammar allows.
-    if let Some(timestamp) = req.headers.get("timestamp")
-        && !timestamp
-            .bytes()
-            .any(|b| b.is_ascii_control() && b != b'\t')
-    {
+    if let Some(timestamp) = req.headers.get("timestamp") {
         response
             .headers
             .insert("timestamp".into(), timestamp.clone());

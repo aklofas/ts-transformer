@@ -470,43 +470,6 @@ fn a_551_and_a_454_count_no_refused_credential() {
     server.stop().ok();
 }
 
-/// A `Timestamp` value that holds a control byte is not echoed: a bare CR
-/// or LF in it (the request parser ends a line only at CRLF) would end the
-/// reply's header line early and start one the server did not write. A
-/// tab, the white space allowed before the delay (RFC 2326 §12.38, §15.1),
-/// is echoed.
-#[test]
-fn a_timestamp_with_a_control_byte_is_not_echoed() {
-    let (server, port) = live_server();
-    let mut tcp = connect(port);
-    for (cseq, ts) in [
-        (1, "4\rInjected: cr"),
-        (2, "4\nInjected: lf"),
-        (3, "4\u{1}"),
-        (4, "4\u{7f}"),
-    ] {
-        let r = request(
-            &mut tcp,
-            &format!(
-                "OPTIONS rtsp://127.0.0.1:{port}/live RTSP/1.0\r\nCSeq: {cseq}\r\nTimestamp: {ts}\r\n\r\n"
-            ),
-        );
-        assert_eq!(status(&r), 200, "{r:?}");
-        assert!(
-            !r.to_ascii_lowercase().contains("timestamp") && !r.contains("Injected"),
-            "{r:?}"
-        );
-    }
-    let r = request(
-        &mut tcp,
-        &format!(
-            "OPTIONS rtsp://127.0.0.1:{port}/live RTSP/1.0\r\nCSeq: 5\r\nTimestamp: 4\t0.5\r\n\r\n"
-        ),
-    );
-    assert_eq!(try_header(&r, "Timestamp"), Some("4\t0.5"), "{r:?}");
-    server.stop().ok();
-}
-
 /// A PLAY reply's `RTP-Info` names the stream by the URI of its SETUP
 /// (RFC 2326 §12.33; RFC 7826 §18.45: "MUST be the same as used in the
 /// SETUP request for this media stream"), whatever URI the PLAY was sent

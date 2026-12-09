@@ -360,8 +360,7 @@ pub(crate) fn unregister_session(state: &Arc<ServerState>, entry: &Arc<ActiveSes
 /// - `Require`: the server supports no option tag, so a request that names
 ///   any is answered `551 Option not supported` with the tags in
 ///   `Unsupported`. `Proxy-Require` is for proxies and is ignored.
-/// - `Timestamp` is echoed on the reply (one that holds a control byte other
-///   than a tab is not).
+/// - `Timestamp` is echoed on the reply.
 /// - `Connection: close`: the connection is closed after the reply.
 /// - `Session`: on PLAY, PAUSE, RECORD, TEARDOWN and GET_PARAMETER, an id
 ///   that is not the connection's is `454 Session Not Found`. A request
