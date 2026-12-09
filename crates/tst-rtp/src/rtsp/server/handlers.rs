@@ -2541,6 +2541,35 @@ mod tests {
         assert!(session.close_after_reply);
     }
 
+    /// The reader slot is taken before any transport is allocated, so a
+    /// reader refused by the cap costs the server no socket. A server
+    /// without a local address cannot allocate a UDP port pair (500); over
+    /// the cap the same SETUP reads 453, so the cap was checked first.
+    #[test]
+    fn a_reader_over_the_cap_is_refused_before_its_transport_is_allocated() {
+        let setup = || {
+            let mut req = make_req(RtspMethod::Setup, "rtsp://127.0.0.1:8554/live");
+            req.headers.insert(
+                "transport".into(),
+                "RTP/AVP;unicast;client_port=5004-5005".into(),
+            );
+            req
+        };
+        for (max_readers, status) in [(None, 500), (Some(0), 453)] {
+            let mut builder = crate::RtspServerBuilder::new("rtsp://127.0.0.1:0").unwrap();
+            if let Some(cap) = max_readers {
+                builder.max_readers(cap);
+            }
+            let state = crate::rtsp::server::test_state_with(builder);
+            add_live_mount(&state);
+            *state.local_addr.lock().unwrap() = None;
+            let mut session = ServerSessionState::new();
+            let resp = handle_setup(&setup(), &state, &mut session);
+            assert_eq!(resp.status, status, "max_readers {max_readers:?}");
+            assert!(matches!(session.role, Role::Idle));
+        }
+    }
+
     /// client_port=65535 has no valid RTCP companion (65536 overflows
     /// u16). The single-value form (`client_port=65535`) must be rejected
     /// with 400 rather than fabricating a wrapped companion.
