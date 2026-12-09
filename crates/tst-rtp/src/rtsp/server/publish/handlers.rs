@@ -350,8 +350,10 @@ pub(crate) fn handle_setup_record(
 
     let (transport_response_header, track_transport) = match parsed.kind {
         RtspTransportKind::Udp => {
-            // `handle_setup` chose no UDP spec without a pair; kept should
-            // that ever change.
+            // Nothing reaches this: `transport_refusal` refuses unicast UDP
+            // without a `client_port` pair, a publisher's as a reader's, so
+            // `handle_setup` hands over no such spec. It stays a `461`, not a
+            // panic, should that change.
             let Some(client_port) = parsed.client_port else {
                 return error_response(req, 461, "Unsupported Transport");
             };

@@ -598,8 +598,10 @@ pub(crate) fn handle_setup(
                 m,
             );
         }
-        // A local (muxer-backed) mount never accepts a publisher: refused by
-        // `transport_refusal` above, and here again should that ever change.
+        // Nothing reaches this arm: `transport_refusal` refuses `mode=record`
+        // against a local (muxer-backed) mount, so `choose_transport` hands
+        // back no such spec. It stays so that a change there cannot make a
+        // local mount take a publisher.
         (MountEntry::Local(_), true) => {
             return error_response(req, 461, "Unsupported Transport");
         }
@@ -936,7 +938,12 @@ pub(crate) fn handle_play(
                 probe: state.interleaved_writes.clone(),
             }
         }
-        // The multicast mount returned above.
+        // Nothing reaches this arm: a reader holds a multicast transport only
+        // when its SETUP found a multicast mount, this PLAY found that same
+        // mount (or ended the role above) and a mount's kind never changes,
+        // so the PLAY of a multicast reader returned above. It stays,
+        // answering as that return does, so that the match names every
+        // transport.
         ReaderTransport::Multicast => return play_ok(req, &session_id),
     };
     // A second PLAY without PAUSE (RFC 7826 §13.4 allows it) replaces the
