@@ -87,6 +87,31 @@ fn unsupported_method_gets_501_and_the_next_request_is_served() {
     server.stop().ok();
 }
 
+/// An extension method is any `token` (RFC 2326 section 6.1): one with a
+/// hyphen, a digit or a dot is a method we do not implement → 501 with the
+/// request's CSeq, and the request behind it is served.
+#[test]
+fn an_extension_method_of_any_token_characters_gets_501_and_the_next_request_is_served() {
+    let server = RtspServer::bind("rtsp://127.0.0.1:0").unwrap();
+    server.start().unwrap();
+    let mut tcp = connect(&server);
+
+    for (cseq, method) in ["X-KEEPALIVE", "SETUP2", "FOO.BAR"].into_iter().enumerate() {
+        let cseq = (2 * cseq + 1).to_string();
+        let req = format!("{method} rtsp://127.0.0.1/live RTSP/1.0\r\nCSeq: {cseq}\r\n\r\n");
+        tcp.write_all(req.as_bytes()).unwrap();
+        let first = read_head(&mut tcp, method);
+        assert_status_and_cseq(&first, "RTSP/1.0 501 ", &cseq);
+
+        let next = (cseq.parse::<u32>().unwrap() + 1).to_string();
+        let req = format!("OPTIONS rtsp://127.0.0.1/live RTSP/1.0\r\nCSeq: {next}\r\n\r\n");
+        tcp.write_all(req.as_bytes()).unwrap();
+        let second = read_head(&mut tcp, "OPTIONS after the extension method");
+        assert_status_and_cseq(&second, "RTSP/1.0 200 OK", &next);
+    }
+    server.stop().ok();
+}
+
 /// A request line that is not `<METHOD> <uri> RTSP/x.y` → 400, CSeq still
 /// echoed when it is a clean number, and the connection keeps serving.
 #[test]

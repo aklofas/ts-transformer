@@ -343,11 +343,23 @@ pub(crate) mod scanned {
     }
 }
 
+/// Whether `method` is a `token` (RFC 2326 sections 6.1 and 15.1, RFC 7826
+/// section 20.1: `extension-method = token`, one or more characters of
+/// US-ASCII but control characters, the space and the separators
+/// `( ) < > @ , ; : \ " / [ ] ? = { }`). The one method rule of the server's
+/// classifier and the client's reading of a server's request.
+pub(crate) fn is_method_token(method: &str) -> bool {
+    !method.is_empty()
+        && method
+            .bytes()
+            .all(|b| b.is_ascii_graphic() && !b"()<>@,;:\\\"/[]?={}".contains(&b))
+}
+
 /// What the server answers when a buffer holds a COMPLETE request frame
 /// (per [`rtsp_frame_decision`]) that [`RtspRequest::parse`] nevertheless
 /// rejects: `501 Not Implemented` for a well-formed request line whose
-/// method token we do not implement (`SET_PARAMETER`, `REDIRECT`,
-/// …), `400 Bad Request` for everything else. `cseq` echoes the
+/// method, any [`is_method_token`], we do not implement (`SET_PARAMETER`,
+/// `REDIRECT`, `X-KEEPALIVE`, …), `400 Bad Request` for everything else. `cseq` echoes the
 /// request's `CSeq` only when it is present and a clean `1*DIGIT` value —
 /// never a value we would have to sanitize before putting it on the wire.
 ///
@@ -383,8 +395,7 @@ pub(crate) fn classify_unparseable_request(frame: &[u8]) -> UnparseableRequestRe
     let method = parts.next().unwrap_or("");
     let has_uri = parts.next().is_some_and(|u| !u.is_empty());
     let known_version = matches!(parts.next(), Some("RTSP/1.0") | Some("RTSP/2.0"));
-    let method_is_token =
-        !method.is_empty() && method.bytes().all(|b| b.is_ascii_uppercase() || b == b'_');
+    let method_is_token = is_method_token(method);
     let implemented = matches!(
         method,
         "OPTIONS"
@@ -1938,6 +1949,61 @@ mod request_parse_tests {
                 b"SET_PARAMETER rtsp://h/pub RTSP/1.0\r\nCSeq: 7\r\n\r\n",
             );
             assert_eq!(r.status, 501);
+        }
+
+        /// RFC 2326 section 6.1: `extension-method = token`. A method of
+        /// any token characters that we do not implement is a 501, a long
+        /// one and a lower-case one included (methods are case-sensitive).
+        #[test]
+        fn classify_an_extension_method_of_any_token_characters_is_501() {
+            for method in [
+                "X-KEEPALIVE",
+                "SETUP2",
+                "FOO.BAR",
+                "options",
+                "!#$%&'*+-.^_`|~",
+                "ABCDEFGHIJKLMNOPQRSTUVWXYZ0123456789",
+            ] {
+                let frame = format!("{method} rtsp://x/y RTSP/1.0\r\nCSeq: 4\r\n\r\n");
+                let r = classify_unparseable_request(frame.as_bytes());
+                assert_eq!(
+                    (r.status, r.cseq.as_deref()),
+                    (501, Some("4")),
+                    "{method:?}"
+                );
+            }
+        }
+
+        /// A first word that is no token is no method: 400.
+        #[test]
+        fn classify_a_first_word_that_is_no_token_is_400() {
+            for method in [
+                "RTSP/1.0",
+                "OPT(IONS",
+                "A<B",
+                "A@B",
+                "A,B",
+                "A;B",
+                "A:B",
+                "A\\B",
+                "A\"B",
+                "A[B",
+                "A?B",
+                "A=B",
+                "A{B",
+                "A\tB",
+                "A\u{7f}B",
+                "A\u{1}B",
+                "OPTI\u{d6}NS",
+            ] {
+                let frame = format!("{method} rtsp://x/y RTSP/1.0\r\nCSeq: 4\r\n\r\n");
+                let r = classify_unparseable_request(frame.as_bytes());
+                assert_eq!(
+                    (r.status, r.cseq.as_deref()),
+                    (400, Some("4")),
+                    "{method:?}"
+                );
+            }
         }
 
         #[test]

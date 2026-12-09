@@ -1,7 +1,7 @@
 //! A request the server sends on the control connection: as much of it as
 //! the client reads, and the reply it gets.
 
-use crate::rtsp::message::{first_clean_cseq, headers_as_parsed};
+use crate::rtsp::message::{first_clean_cseq, headers_as_parsed, is_method_token};
 
 /// The longest `CSeq` that is echoed: the digits of a 64-bit count. A
 /// longer one is answered without `CSeq`, so a reply stays a few dozen
@@ -61,7 +61,11 @@ impl ServerRequest {
             "RTSP/2.0" => "RTSP/2.0",
             _ => return None,
         };
-        if !is_method_token(method) || uri.is_empty() || parts.next().is_some() {
+        if method.len() > MAX_METHOD_LEN
+            || !is_method_token(method)
+            || uri.is_empty()
+            || parts.next().is_some()
+        {
             return None;
         }
         let headers = headers_as_parsed(head)?;
@@ -105,17 +109,6 @@ impl ServerRequest {
         out.push_str("\r\n");
         out.into_bytes()
     }
-}
-
-/// Whether `method` is a `token` (RFC 2326 section 15.1, RFC 7826 section
-/// 20.1: one or more characters of US-ASCII but control characters, the
-/// space and the separators `( ) < > @ , ; : \ " / [ ] ? = { }`) no longer
-/// than [`MAX_METHOD_LEN`].
-fn is_method_token(method: &str) -> bool {
-    (1..=MAX_METHOD_LEN).contains(&method.len())
-        && method
-            .bytes()
-            .all(|b| b.is_ascii_graphic() && !b"()<>@,;:\\\"/[]?={}".contains(&b))
 }
 
 /// `location` without a user name and password: of `scheme://authority`,
