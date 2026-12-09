@@ -45,6 +45,8 @@ mod session_keepalive;
 mod reader_rtcp;
 #[path = "rtsp_server/setup_ssrc.rs"]
 mod setup_ssrc;
+#[path = "rtsp_server/setup_transport.rs"]
+mod setup_transport;
 #[path = "rtsp_server/reader_cap.rs"]
 mod reader_cap;
 #[path = "rtsp_server/shutdown.rs"]

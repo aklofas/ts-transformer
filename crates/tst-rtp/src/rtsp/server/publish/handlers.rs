@@ -280,10 +280,12 @@ fn create_on_demand_mount(
 ///   already allocated (a later track's SETUP on the wrong connection).
 /// - 404 Not Found — the SETUP URI's control segment doesn't name any
 ///   track this ANNOUNCE declared.
-/// - 461 Unsupported Transport — a unicast UDP SETUP with no
-///   `client_port=` (mirrors the reader path's same refusal), or any
-///   transport other than TCP-interleaved on a server that does not allow
-///   UDP media (refused by `handle_setup` before this function runs).
+/// - 461 Unsupported Transport — no spec of the request's `Transport` can
+///   be served (refused by `handle_setup` before this function runs, which
+///   hands this function the spec it chose): a unicast UDP spec with no
+///   `client_port=`, any transport other than TCP-interleaved on a server
+///   that does not allow UDP media, a profile other than `RTP/AVP`, or
+///   `multicast`.
 /// - 500 Internal Server Error — UDP bind failure, no free interleaved
 ///   channel pair, or `local_addr` not yet set.
 pub(crate) fn handle_setup_record(
@@ -351,6 +353,8 @@ pub(crate) fn handle_setup_record(
 
     let (transport_response_header, track_transport) = match parsed.kind {
         RtspTransportKind::Udp => {
+            // `handle_setup` chose no UDP spec without a pair; kept should
+            // that ever change.
             let Some(client_port) = parsed.client_port else {
                 return error_response(req, 461, "Unsupported Transport");
             };

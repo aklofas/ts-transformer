@@ -365,6 +365,52 @@ pub(crate) fn next_interleaved_pair() -> Option<(u8, u8)> {
     base.checked_add(1).map(|companion| (base, companion))
 }
 
+/// Why this server cannot serve the transport-spec `spec` of a SETUP for
+/// `mount`, or `None` when it can (the `461` of [`handle_setup`]): one
+/// reading for every spec of a request's list, reader or publisher.
+/// - A profile other than `RTP/AVP` over UDP or TCP (`RTP/SAVP`,
+///   `RTP/AVPF`, …): the server sends and takes plain RTP only.
+/// - A transport that is not TCP-interleaved on a server that does not
+///   allow media over UDP
+///   ([`RtspServerBuilder::allow_udp_media`](crate::RtspServerBuilder::allow_udp_media);
+///   by default an `rtsps://` server, whose media would otherwise leave the
+///   TLS connection).
+/// - `mode=record` against a local (muxer-backed) mount: only a publish
+///   mount accepts a publisher.
+/// - TCP-interleaved against a multicast mount (RFC 7826 §13.3).
+/// - `multicast` against a unicast mount, or unicast UDP without a
+///   `client_port` pair: the server fans RTP out to `client_port.0` and
+///   RTCP to `client_port.1`, and an absent pair cannot be defaulted to
+///   `0-0` (that would point the fan-out at privileged port 0). A
+///   malformed pair does not parse: [`TransportRefusal::Malformed`].
+///
+/// A multicast mount serves its group to a `unicast` or unmarked UDP spec
+/// as well: this library's client asks for `unicast` and plays the group
+/// the reply names.
+fn transport_refusal(
+    spec: &crate::rtsp::transport_negotiation::TransportResponse,
+    mount: &MountEntry,
+    udp_media_allowed: bool,
+) -> Option<&'static str> {
+    use crate::rtsp::transport_negotiation::RtspTransportKind;
+    let interleaved = spec.kind == RtspTransportKind::TcpInterleaved;
+    if !spec.rtp_avp {
+        Some("the profile is not RTP/AVP")
+    } else if !interleaved && !udp_media_allowed {
+        Some("this server does not allow media over UDP")
+    } else if spec.mode.as_deref() == Some("record") && matches!(mount, MountEntry::Local(_)) {
+        Some("mode=record against a local mount")
+    } else if mount.is_multicast() {
+        interleaved.then_some("TCP-interleaved against a multicast mount")
+    } else if spec.multicast {
+        Some("multicast against a unicast mount")
+    } else if !interleaved && spec.client_port.is_none() {
+        Some("unicast UDP without client_port")
+    } else {
+        None
+    }
+}
+
 /// SETUP handler — RFC 7826 §10.4 / RFC 2326 §12.10. Auth-gated.
 /// Allocates per-session transport (UDP socket pair or interleaved
 /// channel pair); returns 200 with Session + Transport response.
@@ -378,17 +424,14 @@ pub(crate) fn next_interleaved_pair() -> Option<(u8, u8)> {
 /// - 401 Unauthorized — auth check fails (via `authorize_request`).
 /// - 404 Not Found — mount path not registered, or a publisher session's
 ///   SETUP outside the mount it announced (answered like a missing mount).
-/// - 400 Bad Request — Transport header missing or malformed.
+/// - 400 Bad Request — Transport header missing, or its first spec
+///   malformed and no later spec served.
+/// - 461 Unsupported Transport — no spec of the Transport header can be
+///   served for this mount (see [`transport_refusal`]), the first one for
+///   a reason other than being malformed; reader or publisher.
 /// - 455 Method Not Valid in This State — a reader-direction SETUP (no
 ///   `mode=record`) on a session that announced a publisher; one
 ///   connection holds one role.
-/// - 461 Unsupported Transport — a transport that is not TCP-interleaved
-///   on a server that does not allow media over UDP
-///   ([`RtspServerBuilder::allow_udp_media`](crate::RtspServerBuilder::allow_udp_media);
-///   by default an `rtsps://` server), reader or publisher;
-///   TCP-interleaved against a multicast mount (RFC 7826 §13.3); or
-///   `mode=record` against a local (muxer-backed) mount — only a publish
-///   mount accepts a publisher.
 /// - 453 Not Enough Bandwidth — a reader's SETUP while every reader slot
 ///   is held ([`RtspServerBuilder::max_readers`](crate::RtspServerBuilder::max_readers));
 ///   the connection is closed after the reply. Checked after every status
@@ -441,11 +484,14 @@ pub(crate) fn handle_setup(
     };
     drop(mounts);
 
-    // Parse the Transport request header. The wire response stays a bare
-    // 400 either way (a client gains nothing from the distinction); the
+    // Read the Transport request header: its specs in the client's order
+    // of preference, of which the first this server can serve for this
+    // mount is chosen (`choose_transport`). Here, after admission and the
+    // lookup, a refusal reveals nothing about the path. The wire response
+    // is a bare 400 or 461 (a client gains nothing from the detail); the
     // debug lines exist so a server operator can tell a missing header
-    // from a malformed one — the parse layer's own debug line (see
-    // `parse_u16_pair`) names which specific check failed.
+    // from a malformed or an unserved one — the parse layer's own debug
+    // line (see `parse_u16_pair`) names which specific check failed.
     let transport_str = match req.headers.get("transport") {
         Some(t) => t.as_str(),
         None => {
@@ -456,11 +502,15 @@ pub(crate) fn handle_setup(
             return error_response(req, 400, "Bad Request");
         }
     };
-    let parsed = match crate::rtsp::transport_negotiation::parse_transport_response(transport_str) {
+    use crate::rtsp::transport_negotiation::{TransportRefusal, choose_transport};
+    let udp_media_allowed = state.builder.udp_media_allowed();
+    let parsed = match choose_transport(transport_str, |spec| {
+        transport_refusal(spec, &mount, udp_media_allowed)
+    }) {
         Ok(p) => p,
-        Err(_) => {
-            // Debug-capture (`?`): the header is untrusted wire input;
-            // escape control characters instead of logging them raw.
+        // Debug-capture (`?`): the header is untrusted wire input;
+        // escape control characters instead of logging them raw.
+        Err(TransportRefusal::Malformed) => {
             tracing::debug!(
                 target: "tst_rtp::server",
                 transport = ?transport_str,
@@ -468,22 +518,16 @@ pub(crate) fn handle_setup(
             );
             return error_response(req, 400, "Bad Request");
         }
+        Err(TransportRefusal::Unserved(why)) => {
+            tracing::debug!(
+                target: "tst_rtp::server",
+                transport = ?transport_str,
+                why,
+                "SETUP rejected 461: no transport this server can serve"
+            );
+            return error_response(req, 461, "Unsupported Transport");
+        }
     };
-
-    // A server that does not allow media over UDP (by default an `rtsps://`
-    // one, whose media would otherwise leave the TLS connection) refuses
-    // every transport that is not interleaved, reader or publisher. Here,
-    // after admission and the lookup, it reveals nothing about the path.
-    if !state.builder.udp_media_allowed()
-        && parsed.kind != crate::rtsp::transport_negotiation::RtspTransportKind::TcpInterleaved
-    {
-        tracing::debug!(
-            target: "tst_rtp::server",
-            transport = ?transport_str,
-            "SETUP rejected 461: this server does not allow media over UDP"
-        );
-        return error_response(req, 461, "Unsupported Transport");
-    }
 
     // Route a publisher's SETUP (`mode=record`) to the publish handlers;
     // a reader's SETUP (no `mode=`, or any value other than "record")
@@ -503,7 +547,8 @@ pub(crate) fn handle_setup(
                 m,
             );
         }
-        // A local (muxer-backed) mount never accepts a publisher.
+        // A local (muxer-backed) mount never accepts a publisher: refused by
+        // `transport_refusal` above, and here again should that ever change.
         (MountEntry::Local(_), true) => {
             return error_response(req, 461, "Unsupported Transport");
         }
@@ -523,28 +568,8 @@ pub(crate) fn handle_setup(
         Role::Idle | Role::Reader(_) => {}
     }
 
-    // Per RFC 7826 §13.3: TCP-interleaved is incompatible with multicast.
     let is_multicast = mount.is_multicast();
-    if is_multicast
-        && matches!(
-            parsed.kind,
-            crate::rtsp::transport_negotiation::RtspTransportKind::TcpInterleaved
-        )
-    {
-        return error_response(req, 461, "Unsupported Transport");
-    }
-
     use crate::rtsp::transport_negotiation::RtspTransportKind;
-    // Unicast UDP REQUIRES a valid client_port pair — the server fans RTP
-    // out to client_port.0 (RTP) and RTCP to client_port.1. A missing
-    // client_port can't be silently defaulted to 0-0 (that would point the
-    // fan-out at privileged port 0). Reject with 461 Unsupported
-    // Transport. (Malformed/reversed/out-of-range pairs are already
-    // rejected as 400 by parse_transport_response above; this guards the
-    // *absent* case.)
-    if parsed.kind == RtspTransportKind::Udp && !is_multicast && parsed.client_port.is_none() {
-        return error_response(req, 461, "Unsupported Transport");
-    }
 
     // A reader holds one of the server's reader slots until its role ends.
     // The slot is taken after every refusal of the request itself and

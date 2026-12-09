@@ -130,13 +130,14 @@ pub(crate) const REFUSED: [(&str, u16, bool); 7] = [
     ),
 ];
 
-/// What a server that allows UDP media answers.
+/// What a server that allows UDP media answers. A unicast mount serves no
+/// spec that asks for multicast delivery.
 pub(crate) const ALLOWED: [(&str, u16, bool); 7] = [
     ("reader unicast UDP", 200, true),
     (
         "reader multicast word with client_port, unicast mount",
-        200,
-        true,
+        461,
+        false,
     ),
     ("reader interleaved", 200, false),
     ("reader interleaved with a client_port", 200, false),

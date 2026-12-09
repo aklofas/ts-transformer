@@ -599,3 +599,44 @@ fn this_librarys_client_ends_on_interleaved_against_a_tls_server() {
     }
     server.stop().ok();
 }
+
+/// An `rtsps://` server asked for a list of transports, UDP first, answers
+/// with the interleaved spec of the list, reader or publisher, instead of
+/// refusing the UDP one: it takes the first spec it can serve.
+#[test]
+fn a_tls_server_answers_a_list_with_its_interleaved_spec() {
+    use crate::fixtures::raw_rtsp::try_header;
+    use crate::fixtures::raw_rtsp_publisher::{RawPublisher, SDP_MP2T};
+    let certs = SelfSignedCert::generate();
+    let server = tls_server(&certs, None);
+    let port = server.local_addr().expect("local_addr").port();
+    let reply = crate::udp_media::reader_setup(
+        RawPublisher::connect_tls(port, roots(&certs)),
+        "/live",
+        "RTP/AVP;unicast;client_port=6000-6001,RTP/AVP/TCP;unicast;interleaved=0-1",
+    );
+    assert!(reply.starts_with("RTSP/1.0 200 "), "{reply}");
+    let transport = try_header(&reply, "Transport").unwrap_or_default();
+    assert!(
+        transport.starts_with("RTP/AVP/TCP;unicast;interleaved="),
+        "{transport}"
+    );
+
+    let mut p = RawPublisher::connect_tls(port, roots(&certs));
+    assert_eq!(p.announce("/pub", SDP_MP2T), 200);
+    let req = format!(
+        "SETUP {}/streamid=0 RTSP/1.0\r\nCSeq: 9\r\nTransport: \
+         RTP/AVP;unicast;client_port=6000-6001;mode=record,\
+         RTP/AVP/TCP;unicast;interleaved=0-1;mode=record\r\n\r\n",
+        p.uri("/pub")
+    );
+    p.write_raw(req.as_bytes());
+    let reply = p.read_responses(1);
+    assert!(reply.starts_with("RTSP/1.0 200 "), "{reply}");
+    let transport = try_header(&reply, "Transport").unwrap_or_default();
+    assert!(
+        transport.starts_with("RTP/AVP/TCP;unicast;interleaved="),
+        "{transport}"
+    );
+    server.stop().ok();
+}

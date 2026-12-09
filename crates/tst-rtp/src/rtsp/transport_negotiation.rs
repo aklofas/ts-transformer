@@ -41,16 +41,73 @@ pub(crate) struct TransportResponse {
     /// `mode="PLAY"`). `None` when absent — a reader's SETUP omits it.
     #[cfg(feature = "rtsp-server")]
     pub mode: Option<String>,
+    /// The profile, the first field, is `RTP/AVP` over UDP or TCP (see
+    /// [`avp_lower_transport`]): the only one the server serves.
+    #[cfg(feature = "rtsp-server")]
+    pub rtp_avp: bool,
+    /// The spec carries the `multicast` word.
+    #[cfg(feature = "rtsp-server")]
+    pub multicast: bool,
 }
 
-/// Parse a `Transport:` header value (server response OR client SETUP
-/// request — the syntax is shared per RFC 7826 §18.54). The server reads a
-/// client's SETUP request with it; the client reads a reply with
+/// Why the server answers a SETUP request's `Transport` with no spec of
+/// its list: the first spec's own refusal (see [`choose_transport`]).
+#[cfg(feature = "rtsp-server")]
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub(crate) enum TransportRefusal {
+    /// The spec does not parse: `400 Bad Request`.
+    Malformed,
+    /// The server cannot serve the spec, for the reason given: `461
+    /// Unsupported Transport`.
+    Unserved(&'static str),
+}
+
+/// The spec of a SETUP request's `Transport:` header value the server
+/// serves: the first of the list (comma separated outside quoted values,
+/// in the client's order of preference: RFC 2326 §12.39, RFC 7826 §18.54)
+/// that parses with [`parse_transport_response`] and for which `refusal`
+/// gives no reason. When no spec qualifies, the first spec's own refusal,
+/// so a list of one is answered as that spec alone. A malformed spec is
+/// passed over like one the server cannot serve: the reply names the one
+/// spec chosen, so the client always learns which was taken.
+#[cfg(feature = "rtsp-server")]
+pub(crate) fn choose_transport(
+    header_value: &str,
+    mut refusal: impl FnMut(&TransportResponse) -> Option<&'static str>,
+) -> Result<TransportResponse, TransportRefusal> {
+    let mut judge = |spec: &str| {
+        let spec = parse_transport_response(spec).map_err(|_| TransportRefusal::Malformed)?;
+        match refusal(&spec) {
+            None => Ok(spec),
+            Some(why) => Err(TransportRefusal::Unserved(why)),
+        }
+    };
+    let mut specs = split_outside_quotes(header_value, b',');
+    judge(specs.next().unwrap_or_default())
+        .or_else(|first| specs.find_map(|spec| judge(spec).ok()).ok_or(first))
+}
+
+/// The lower transport of an `RTP/AVP` profile, ASCII case-insensitive:
+/// `RTP/AVP` and `RTP/AVP/UDP` are UDP, `RTP/AVP/TCP` is interleaved;
+/// `None` for any other profile (`RTP/SAVP`, `RTP/AVPF`, …).
+fn avp_lower_transport(profile: &str) -> Option<RtspTransportKind> {
+    match profile.trim().to_ascii_lowercase().as_str() {
+        "rtp/avp" | "rtp/avp/udp" => Some(RtspTransportKind::Udp),
+        "rtp/avp/tcp" => Some(RtspTransportKind::TcpInterleaved),
+        _ => None,
+    }
+}
+
+/// Parse one transport-spec of a `Transport:` header value (server response
+/// OR client SETUP request — the syntax is shared per RFC 7826 §18.54). The
+/// server reads each spec of a client's SETUP request with it, through
+/// [`choose_transport`]; the client reads a reply with
 /// [`parse_setup_reply`].
 ///
 /// Recognized keys: `client_port=`, `server_port=` (validated, not kept),
-/// `interleaved=`, `mode=`. The kind is inferred from the presence of
-/// `RTP/AVP/TCP` or `interleaved=`.
+/// `interleaved=`, `mode=`, and the `multicast` word. The kind is inferred
+/// from the presence of `RTP/AVP/TCP` or `interleaved=`; whether the
+/// profile is one the server serves is kept apart, in `rtp_avp`.
 ///
 /// Parsing is **strict** and parameter names are matched
 /// **case-insensitively** (RFC 7826 §18.54: Transport parameter names are
@@ -79,11 +136,19 @@ pub(crate) fn parse_transport_response(header_value: &str) -> Result<TransportRe
     let mut interleaved = None;
     #[cfg(feature = "rtsp-server")]
     let mut mode = None;
+    #[cfg(feature = "rtsp-server")]
+    let rtp_avp = avp_lower_transport(header_value.split(';').next().unwrap_or_default()).is_some();
+    #[cfg(feature = "rtsp-server")]
+    let mut multicast = false;
     for part in header_value.split(';') {
         let part = part.trim();
         // Split the `key=value` once; match the key case-insensitively
         // per RFC 7826 §18.54 while preserving the original value casing.
         let Some((key, value)) = part.split_once('=') else {
+            #[cfg(feature = "rtsp-server")]
+            {
+                multicast |= part.eq_ignore_ascii_case("multicast");
+            }
             continue;
         };
         let key = key.trim().to_ascii_lowercase();
@@ -118,6 +183,10 @@ pub(crate) fn parse_transport_response(header_value: &str) -> Result<TransportRe
         interleaved,
         #[cfg(feature = "rtsp-server")]
         mode,
+        #[cfg(feature = "rtsp-server")]
+        rtp_avp,
+        #[cfg(feature = "rtsp-server")]
+        multicast,
     })
 }
 
@@ -176,11 +245,10 @@ pub(crate) fn parse_setup_reply(header_value: &str) -> Result<ReplyTransport, Rt
     if split_outside_quotes(header_value, b',').nth(1).is_some() {
         return Err(RtspError::UnsupportedTransport);
     }
-    let kind = match fields.next().map(str::to_ascii_lowercase).as_deref() {
-        Some("rtp/avp" | "rtp/avp/udp") => RtspTransportKind::Udp,
-        Some("rtp/avp/tcp") => RtspTransportKind::TcpInterleaved,
-        _ => return Err(RtspError::UnsupportedTransport),
-    };
+    let kind = fields
+        .next()
+        .and_then(avp_lower_transport)
+        .ok_or(RtspError::UnsupportedTransport)?;
     let mut reply = ReplyTransport {
         kind,
         interleaved: None,
@@ -875,6 +943,107 @@ mod tests {
         assert_eq!(t.kind, RtspTransportKind::Udp);
         #[cfg(feature = "rtsp-server")]
         assert_eq!(t.client_port, Some((5004, 5005)));
+    }
+
+    // --- the server's reading of a SETUP request ---
+
+    /// The profile is the spec's first field, ASCII case-insensitive; only
+    /// `RTP/AVP` over UDP or TCP is served. The `multicast` word is kept.
+    #[cfg(feature = "rtsp-server")]
+    #[test]
+    fn the_request_profile_and_delivery_are_read() {
+        for (h, rtp_avp, multicast) in [
+            ("RTP/AVP;unicast;client_port=1-2", true, false),
+            ("rtp/avp/udp;client_port=1-2", true, false),
+            ("RTP/AVP/TCP;interleaved=0-1", true, false),
+            ("RTP/AVP;MULTICAST;client_port=1-2", true, true),
+            ("RTP/SAVP;unicast;client_port=1-2", false, false),
+            ("RTP/SAVPF;unicast;client_port=1-2", false, false),
+            ("RTP/AVPF;unicast;client_port=1-2", false, false),
+            ("RAW/RAW/UDP;multicast", false, true),
+            ("unicast;RTP/AVP;client_port=1-2", false, false),
+            ("", false, false),
+        ] {
+            let t = parse_transport_response(h).unwrap();
+            assert_eq!((t.rtp_avp, t.multicast), (rtp_avp, multicast), "{h:?}");
+        }
+    }
+
+    /// RFC 2326 §12.39 and RFC 7826 §18.54: a request lists its specs
+    /// comma separated, in order of preference. The first one `refusal`
+    /// passes is chosen; when none passes, the first spec's own refusal is
+    /// the answer, as it is for a list of one.
+    #[cfg(feature = "rtsp-server")]
+    #[test]
+    fn the_first_spec_the_server_can_serve_is_chosen() {
+        let tcp_only = |t: &TransportResponse| {
+            (t.kind != RtspTransportKind::TcpInterleaved).then_some("not interleaved")
+        };
+        let chosen = |h: &str| choose_transport(h, tcp_only).map(|t| t.interleaved);
+        let udp = "RTP/AVP;unicast;client_port=5004-5005";
+        let tcp = "RTP/AVP/TCP;unicast;interleaved=2-3";
+        assert_eq!(chosen(&format!("{udp},{tcp}")), Ok(Some((2, 3))));
+        assert_eq!(chosen(&format!("{tcp},{udp}")), Ok(Some((2, 3))));
+        assert_eq!(chosen(&format!("{udp} , {tcp}")), Ok(Some((2, 3))));
+        assert_eq!(
+            chosen(&format!("{tcp},RTP/AVP/TCP;interleaved=4-5")),
+            Ok(Some((2, 3)))
+        );
+        assert_eq!(chosen(tcp), Ok(Some((2, 3))));
+        // None can be served: the first spec's refusal.
+        assert_eq!(
+            chosen(udp),
+            Err(TransportRefusal::Unserved("not interleaved"))
+        );
+        assert_eq!(
+            chosen(&format!("{udp},RTP/AVP;client_port=9-8")),
+            Err(TransportRefusal::Unserved("not interleaved"))
+        );
+        assert_eq!(
+            chosen(&format!("RTP/AVP;client_port=9-8,{udp}")),
+            Err(TransportRefusal::Malformed)
+        );
+        assert_eq!(
+            chosen("RTP/AVP/TCP;interleaved=x"),
+            Err(TransportRefusal::Malformed)
+        );
+        // A malformed spec is skipped when a later one can be served.
+        assert_eq!(
+            chosen(&format!("RTP/AVP/TCP;interleaved=3-2,{tcp}")),
+            Ok(Some((2, 3)))
+        );
+    }
+
+    /// A comma inside a quoted value separates nothing: the spec is read
+    /// whole, as one.
+    #[cfg(feature = "rtsp-server")]
+    #[test]
+    fn a_quoted_comma_separates_no_specs() {
+        let any = |_: &TransportResponse| None::<&'static str>;
+        let t = choose_transport(r#"RTP/AVP;unicast;source="a,b";client_port=6-7"#, any).unwrap();
+        assert_eq!(t.client_port, Some((6, 7)));
+        let t = choose_transport(r#"RTP/AVP/TCP;mode="PLAY,RECORD";interleaved=0-1"#, any).unwrap();
+        assert_eq!(t.mode.as_deref(), Some("play,record"));
+    }
+
+    /// A long hostile list is read in one pass: every spec once.
+    #[cfg(feature = "rtsp-server")]
+    #[test]
+    fn a_long_request_list_is_read_in_one_pass() {
+        let h = "RTP/SAVP;a=b,".repeat(64 * 1024 / 13);
+        let mut judged = 0;
+        let start = std::time::Instant::now();
+        let r = choose_transport(&h, |_| {
+            judged += 1;
+            Some("no")
+        });
+        assert_eq!(r.map(|_| ()), Err(TransportRefusal::Unserved("no")));
+        assert_eq!(judged, 64 * 1024 / 13 + 1);
+        assert!(
+            start.elapsed() < tst_test_helpers::timing::scaled(std::time::Duration::from_secs(1)),
+            "took {:?}",
+            start.elapsed()
+        );
     }
 
     // --- the client's reading of a SETUP reply ---
