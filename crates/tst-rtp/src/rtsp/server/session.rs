@@ -1037,10 +1037,13 @@ where
                     );
                     buf.drain(..total_len);
                     rtsp_consumed = true;
-                    let bytes = unparseable_reply_bytes(&reply);
+                    let mut response = unparseable_reply(&reply);
+                    if let Some(headers) = &reply.headers {
+                        honour_timestamp_and_connection(headers, &mut response, &mut session);
+                    }
                     match write_bounded(
                         &write_half,
-                        &bytes,
+                        &response.encode(),
                         reply_bound(idle_bound, admission_deadline),
                         publish_window(&state, &session),
                         &state.cancel_token,
@@ -1066,6 +1069,23 @@ where
                                 ),
                             }
                             break 'serve;
+                        }
+                    }
+                    if session.close_after_reply {
+                        // The clean close of a parsed request's reply (below).
+                        match write_bounded(
+                            &write_half,
+                            &[],
+                            reply_bound(idle_bound, admission_deadline),
+                            publish_window(&state, &session),
+                            &state.cancel_token,
+                            &session_entry.cancel,
+                            true,
+                        )
+                        .await
+                        {
+                            Some(_) => return Ok(()),
+                            None => break 'serve,
                         }
                     }
                     continue;
@@ -1303,10 +1323,12 @@ async fn reject_if_over_cap(
     }
 }
 
-/// Wire bytes for an [`crate::rtsp::message::UnparseableRequestReply`]:
+/// The reply to an [`crate::rtsp::message::UnparseableRequestReply`]:
 /// CSeq echoed when it was clean, `Server:` like every other response,
 /// `Content-Length: 0` so the client's framing needs no guess.
-fn unparseable_reply_bytes(reply: &crate::rtsp::message::UnparseableRequestReply) -> bytes::Bytes {
+fn unparseable_reply(
+    reply: &crate::rtsp::message::UnparseableRequestReply,
+) -> crate::rtsp::message::RtspResponse {
     let mut headers = std::collections::HashMap::new();
     if let Some(cseq) = &reply.cseq {
         headers.insert("cseq".to_string(), cseq.clone());
@@ -1320,34 +1342,43 @@ fn unparseable_reply_bytes(reply: &crate::rtsp::message::UnparseableRequestReply
         headers,
         body: bytes::Bytes::new(),
     }
-    .encode()
 }
 
 /// Dispatch an RTSP request to the appropriate handler, after admitting
 /// it: a gated method passes the mount rules here, once, before its
-/// handler reads anything else of the request.
-///
-/// Every reply carries the request's `Timestamp` back unchanged (RFC 2326
-/// §12.38), and a request whose `Connection` lists `close` has the
-/// connection closed once its reply is written.
+/// handler reads anything else of the request. Every reply honours the
+/// request's `Timestamp` and `Connection` ([`honour_timestamp_and_connection`]).
 pub(crate) fn dispatch(
     req: &RtspRequest,
     state: &Arc<ServerState>,
     session: &mut ServerSessionState,
 ) -> crate::rtsp::message::RtspResponse {
     let mut response = admit_and_handle(req, state, session);
-    if let Some(timestamp) = req.headers.get("timestamp") {
+    honour_timestamp_and_connection(&req.headers, &mut response, session);
+    response
+}
+
+/// The two request headers every reply honours, whatever its status: the
+/// request's `Timestamp` goes back on the reply unchanged (RFC 2326
+/// §12.38), and a `Connection` that lists `close` has the connection closed
+/// once the reply is written. `request_headers` are a parsed request's, or
+/// those of a request answered unparsed whose head the request parser reads.
+fn honour_timestamp_and_connection(
+    request_headers: &std::collections::HashMap<String, String>,
+    response: &mut crate::rtsp::message::RtspResponse,
+    session: &mut ServerSessionState,
+) {
+    if let Some(timestamp) = request_headers.get("timestamp") {
         response
             .headers
             .insert("timestamp".into(), timestamp.clone());
     }
-    if req.headers.get("connection").is_some_and(|v| {
+    if request_headers.get("connection").is_some_and(|v| {
         v.split(',')
             .any(|token| token.trim().eq_ignore_ascii_case("close"))
     }) {
         session.close_after_reply = true;
     }
-    response
 }
 
 /// Admission, then the checks every method shares, then the method's

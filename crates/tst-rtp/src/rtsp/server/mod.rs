@@ -354,17 +354,26 @@ pub(crate) fn unregister_session(state: &Arc<ServerState>, entry: &Arc<ActiveSes
 /// other method (methods are case-sensitive) is answered `501 Not
 /// Implemented`. A request whose request line or a header holds a control
 /// byte other than a tab is answered `400 Bad Request`, whatever its
-/// method, and nothing of it is echoed. GET_PARAMETER is a liveness ping: a
-/// body is ignored, and the answer is an empty `200` that names the
-/// connection's session.
+/// method, and of it only a `CSeq` that is digits is echoed. GET_PARAMETER
+/// is a liveness ping: a body is ignored, and the answer is an empty `200`
+/// that names the connection's session.
 ///
 /// Request headers every method honours:
 ///
 /// - `Require`: the server supports no option tag, so a request that names
 ///   any is answered `551 Option not supported` with the tags in
 ///   `Unsupported`. `Proxy-Require` is for proxies and is ignored.
-/// - `Timestamp` is echoed on the reply.
-/// - `Connection: close`: the connection is closed after the reply.
+/// - `Timestamp` is echoed on the reply, also on the `501` to a method the
+///   server does not implement and the `400` to a start line it cannot
+///   read. Not on the `400` or `501` to a request whose headers it does not
+///   read (one that holds a control byte other than a tab, a first header
+///   line that begins with a space or a tab, a line without a colon, a
+///   second `CSeq` or `Session`), which echoes only a `CSeq` that is
+///   digits, nor on the `413` to a request over its size limits.
+/// - `Connection: close`: the connection is closed after the reply, on the
+///   same replies as `Timestamp`; a request whose headers the server does
+///   not read keeps it open. A `413`, a `453` at the reader cap, the third
+///   refused credential and an accepted TEARDOWN close it in any case.
 /// - `Session`: on PLAY, PAUSE, RECORD, TEARDOWN and GET_PARAMETER, and on
 ///   a publisher's SETUP after its first, an id that is not the
 ///   connection's is `454 Session Not Found`. A request

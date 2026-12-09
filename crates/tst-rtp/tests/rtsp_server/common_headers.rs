@@ -9,7 +9,10 @@ use std::net::TcpStream;
 use std::time::Duration;
 
 use secrecy::SecretString;
-use tst_rtp::{AuthScheme, MountCredential, MountPolicy, MountRule, RtspServer};
+use tst_rtp::{
+    AuthScheme, MountCredential, MountPolicy, MountRule, RefuseStatus, RtspServer,
+    RtspServerBuilder,
+};
 
 use crate::fixtures::raw_rtsp::{
     header, in_session, make_muxer_cfg, request, scaled, session_id, try_header,
@@ -141,13 +144,38 @@ fn proxy_require_is_ignored() {
     server.stop().ok();
 }
 
-/// `Timestamp` comes back byte for byte on every reply to a request the
-/// server parsed, a success or a refusal (RFC 2326 §12.38: "MUST echo the
-/// exact same value"); a request it could not parse is answered without
-/// it.
+/// Rules on `server` that answer a DESCRIBE of `/gated` without the
+/// credential `401` and one of `/busy` `503`, both at admission.
+fn gate_and_busy(server: &RtspServer) {
+    let rules = server.mount_rules();
+    rules
+        .set(
+            "/gated",
+            MountRule::both(MountPolicy::Require(vec![MountCredential::new(
+                "viewer",
+                SecretString::new("pw".into()),
+            )])),
+        )
+        .unwrap();
+    rules
+        .set(
+            "/busy",
+            MountRule::both(MountPolicy::Refuse(RefuseStatus::ServiceUnavailable)),
+        )
+        .unwrap();
+    rules.set_challenge(AuthScheme::Basic, "lab").unwrap();
+}
+
+/// `Timestamp` comes back byte for byte on every reply, a success or a
+/// refusal (RFC 2326 §12.38: "MUST echo the exact same value"), also on the
+/// `501` to a method the server does not implement and the `400` to a start
+/// line it cannot read. A request whose head the request parser refuses (a
+/// control byte, a line that is no header) is answered without it: nothing
+/// of such a request is echoed.
 #[test]
 fn timestamp_is_echoed_on_every_reply() {
     let (server, port) = live_server();
+    gate_and_busy(&server);
     let mut tcp = connect(port);
     let ts = "3.25e2  0.5";
     let ask = |tcp: &mut TcpStream, line: &str, extra: &str| {
@@ -160,13 +188,34 @@ fn timestamp_is_echoed_on_every_reply() {
     for (line, extra, want) in [
         (format!("OPTIONS {url}/live"), "", 200),
         (format!("DESCRIBE {url}/none"), "", 404),
+        (format!("DESCRIBE {url}/gated"), "", 401),
+        (format!("DESCRIBE {url}/busy"), "", 503),
+        // No `Transport`: the SETUP handler's own 400.
+        (format!("SETUP {url}/live/trackID=0"), "", 400),
         (format!("OPTIONS {url}/live"), "Require: x\r\n", 551),
         (format!("PLAY {url}/live"), "Session: nobody\r\n", 454),
         (format!("PAUSE {url}/live"), "", 454),
+        // Answered without being parsed: a method the server does not
+        // implement, and a start line without a URI.
+        (format!("SET_PARAMETER {url}/live"), "", 501),
+        ("OPTIONS".to_owned(), "", 400),
     ] {
         let r = ask(&mut tcp, &line, extra);
         assert_eq!(status(&r), want, "{line}: {r}");
         assert_eq!(try_header(&r, "Timestamp"), Some(ts), "{line}: {r}");
+    }
+    for (line, extra, want) in [
+        (format!("OPTIONS {url}/live"), "X-Note: a\x01b\r\n", 400),
+        (format!("OPTIONS {url}/live"), "no colon here\r\n", 400),
+        (
+            format!("SET_PARAMETER {url}/live"),
+            "no colon here\r\n",
+            501,
+        ),
+    ] {
+        let r = ask(&mut tcp, &line, extra);
+        assert_eq!(status(&r), want, "{line} {extra:?}: {r}");
+        assert!(try_header(&r, "Timestamp").is_none(), "{extra:?}: {r}");
     }
     let sid = setup_reader(&mut tcp, port, 10, "");
     let r = ask(
@@ -176,20 +225,71 @@ fn timestamp_is_echoed_on_every_reply() {
     );
     assert_eq!(status(&r), 200, "{r}");
     assert_eq!(try_header(&r, "Timestamp"), Some(ts), "{r}");
-
-    // A method the server does not implement is no parsed request.
-    let r = ask(&mut tcp, &format!("SET_PARAMETER {url}/live"), "");
-    assert_eq!(status(&r), 501, "{r}");
-    assert!(try_header(&r, "Timestamp").is_none(), "{r}");
+    // The accepted TEARDOWN, after which the connection closes.
+    let r = ask(
+        &mut tcp,
+        &format!("TEARDOWN {url}/live"),
+        &format!("Session: {sid}\r\n"),
+    );
+    assert_eq!(status(&r), 200, "{r}");
+    assert_eq!(try_header(&r, "Timestamp"), Some(ts), "{r}");
     server.stop().ok();
 }
 
 /// `Connection: close` (the token in any case, anywhere in the list): the
-/// reply is written, then the connection is closed. Without the token the
-/// connection stays.
+/// reply is written, then the connection is closed, whatever the reply: a
+/// success, a refusal, the `501` to a method the server does not implement
+/// and the `400` to a start line it cannot read. Without the token the
+/// connection stays, and so it does after the `400` to a request whose head
+/// the request parser refuses (a control byte, a line that is no header),
+/// whose `Connection` header is not read.
 #[test]
 fn connection_close_ends_the_connection_after_the_reply() {
     let (server, port) = live_server();
+    gate_and_busy(&server);
+    let url = format!("rtsp://127.0.0.1:{port}");
+    for (line, extra, want, closed) in [
+        (format!("DESCRIBE {url}/none"), "", 404, true),
+        (format!("DESCRIBE {url}/gated"), "", 401, true),
+        (format!("DESCRIBE {url}/busy"), "", 503, true),
+        (format!("SETUP {url}/live/trackID=0"), "", 400, true),
+        (format!("OPTIONS {url}/live"), "Require: x\r\n", 551, true),
+        (format!("PLAY {url}/live"), "Session: nobody\r\n", 454, true),
+        (format!("SET_PARAMETER {url}/live"), "", 501, true),
+        ("OPTIONS".to_owned(), "", 400, true),
+        (
+            format!("OPTIONS {url}/live"),
+            "X-Note: a\x01b\r\n",
+            400,
+            false,
+        ),
+        (
+            format!("OPTIONS {url}/live"),
+            "no colon here\r\n",
+            400,
+            false,
+        ),
+    ] {
+        let mut tcp = connect(port);
+        let r = request(
+            &mut tcp,
+            &format!("{line} RTSP/1.0\r\nCSeq: 1\r\n{extra}Connection: close\r\n\r\n"),
+        );
+        assert_eq!(status(&r), want, "{line} {extra:?}: {r}");
+        if closed {
+            assert!(
+                closed_by_server(&mut tcp),
+                "{line} {extra:?}: still open after the {want}"
+            );
+        } else {
+            let r = request(
+                &mut tcp,
+                &format!("OPTIONS {url}/live RTSP/1.0\r\nCSeq: 2\r\n\r\n"),
+            );
+            assert_eq!(status(&r), 200, "{extra:?}: the next request: {r}");
+        }
+    }
+
     let mut tcp = connect(port);
     let r = request(
         &mut tcp,
@@ -224,6 +324,63 @@ fn connection_close_ends_the_connection_after_the_reply() {
         closed_by_server(&mut tcp),
         "still open after the PLAY reply"
     );
+    server.stop().ok();
+}
+
+/// Three replies close the connection without `Connection: close`: a `453`
+/// at the reader cap and the third refused credential, which carry the
+/// request's `Timestamp`, and the `413` to a request over the framing caps,
+/// whose head the server does not read and which carries none.
+#[test]
+fn the_replies_that_always_close_carry_the_timestamp_but_the_413() {
+    let mut b = RtspServerBuilder::new("rtsp://127.0.0.1:0").unwrap();
+    b.max_readers(0);
+    let server = b.build().unwrap();
+    server.add_mount("/live", make_muxer_cfg()).unwrap();
+    server.start().unwrap();
+    gate_and_busy(&server);
+    let port = server.local_addr().unwrap().port();
+    let url = format!("rtsp://127.0.0.1:{port}");
+    let ts = "8 .25";
+
+    let mut tcp = connect(port);
+    let r = request(
+        &mut tcp,
+        &format!(
+            "SETUP {url}/live/trackID=0 RTSP/1.0\r\nCSeq: 1\r\nTimestamp: {ts}\r\n\
+             Transport: RTP/AVP/TCP;unicast;interleaved=0-1\r\n\r\n"
+        ),
+    );
+    assert_eq!(status(&r), 453, "{r}");
+    assert_eq!(try_header(&r, "Timestamp"), Some(ts), "{r}");
+    assert!(closed_by_server(&mut tcp), "still open after the 453");
+
+    let mut tcp = connect(port);
+    for cseq in 1..=3 {
+        // "viewer:x".
+        let r = request(
+            &mut tcp,
+            &format!(
+                "DESCRIBE {url}/gated RTSP/1.0\r\nCSeq: {cseq}\r\nTimestamp: {ts}\r\n\
+                 Authorization: Basic dmlld2VyOng=\r\n\r\n"
+            ),
+        );
+        assert_eq!(status(&r), 401, "{r}");
+        assert_eq!(try_header(&r, "Timestamp"), Some(ts), "{r}");
+    }
+    assert!(closed_by_server(&mut tcp), "still open after the third 401");
+
+    let mut tcp = connect(port);
+    let r = request(
+        &mut tcp,
+        &format!(
+            "OPTIONS {url}/live RTSP/1.0\r\nCSeq: 1\r\nTimestamp: {ts}\r\n\
+             Content-Length: 99999999\r\n\r\n"
+        ),
+    );
+    assert_eq!(status(&r), 413, "{r}");
+    assert!(try_header(&r, "Timestamp").is_none(), "{r}");
+    assert!(closed_by_server(&mut tcp), "still open after the 413");
     server.stop().ok();
 }
 
@@ -542,10 +699,6 @@ fn a_multicast_play_names_no_rtp_info() {
     server.stop().ok();
 }
 
-/// Over `rtsps://` a close after a reply is a clean TLS close, as after a
-/// TEARDOWN: the peer reads close_notify, not a TCP end without it (which
-/// rustls reports as an error). After a `Connection: close` reply, and
-/// after the third refused credential.
 /// The DESCRIBE reply's `Content-Base` is absolute and holds no query:
 /// the mount under the request URI's scheme and host, or under the
 /// connection's address for a relative URI, and one `/`. A SETUP resolved
@@ -590,17 +743,20 @@ fn content_base_is_absolute_and_query_free_and_both_setup_forms_play() {
     server.stop().ok();
 }
 
-/// A started `rtsps://` server with one muxer-backed mount at `/live`, and
-/// a way to open a TLS connection to it.
+/// A started `rtsps://` server with one muxer-backed mount at `/live`,
+/// built after `configure`, and a way to open a TLS connection to it.
 #[cfg(feature = "rtsp-server-tls")]
-fn tls_live_server() -> (
+fn tls_live_server(
+    configure: impl FnOnce(&mut RtspServerBuilder),
+) -> (
     RtspServer,
     u16,
     impl Fn() -> rustls::StreamOwned<rustls::ClientConnection, TcpStream>,
 ) {
     let certs = crate::fixtures::tls_certs::SelfSignedCert::generate();
-    let mut b = tst_rtp::RtspServerBuilder::new("rtsps://127.0.0.1:0").unwrap();
+    let mut b = RtspServerBuilder::new("rtsps://127.0.0.1:0").unwrap();
     b.tls_cert(certs.cert_path.clone(), certs.key_path.clone());
+    configure(&mut b);
     let server = b.build().unwrap();
     server.add_mount("/live", make_muxer_cfg()).unwrap();
     server.start().unwrap();
@@ -622,7 +778,7 @@ fn tls_live_server() -> (
 #[cfg(feature = "rtsp-server-tls")]
 #[test]
 fn content_base_of_a_relative_uri_over_tls_is_rtsps() {
-    let (server, port, tls_to_server) = tls_live_server();
+    let (server, port, tls_to_server) = tls_live_server(|_| {});
     let mut tls = tls_to_server();
     let r = request(&mut tls, "DESCRIBE /live RTSP/1.0\r\nCSeq: 1\r\n\r\n");
     assert_eq!(status(&r), 200, "{r}");
@@ -633,44 +789,71 @@ fn content_base_of_a_relative_uri_over_tls_is_rtsps() {
     server.stop().ok();
 }
 
+/// Over `rtsps://` a close after a reply is a clean TLS close, as after a
+/// TEARDOWN: the peer reads close_notify, not a TCP end without it (which
+/// rustls reports as an error). After a `Connection: close` reply, the
+/// `501` to a request with `Connection: close`, a `453` at the reader cap,
+/// the third refused credential and a `413`.
 #[cfg(feature = "rtsp-server-tls")]
 #[test]
 fn a_close_after_a_reply_over_tls_sends_close_notify() {
-    let (server, port, tls_to_server) = tls_live_server();
-    let url = format!("rtsps://127.0.0.1:{port}/live");
-
-    let mut tls = tls_to_server();
-    let r = request(
-        &mut tls,
-        &format!("OPTIONS {url} RTSP/1.0\r\nCSeq: 1\r\nConnection: close\r\n\r\n"),
-    );
-    assert_eq!(status(&r), 200, "{r}");
-    let end = tls.read_to_end(&mut Vec::new());
-    assert!(matches!(end, Ok(0)), "after Connection: close: {end:?}");
-
-    let rules = server.mount_rules();
-    rules
-        .set(
-            "/live",
-            MountRule::both(MountPolicy::Require(vec![MountCredential::new(
-                "viewer",
-                SecretString::new("pw".into()),
-            )])),
-        )
-        .unwrap();
-    rules.set_challenge(AuthScheme::Basic, "lab").unwrap();
-    let mut tls = tls_to_server();
-    for cseq in 1..=3 {
-        // "viewer:x".
-        let r = request(
-            &mut tls,
-            &format!(
-                "DESCRIBE {url} RTSP/1.0\r\nCSeq: {cseq}\r\nAuthorization: Basic dmlld2VyOng=\r\n\r\n"
-            ),
-        );
-        assert_eq!(status(&r), 401, "{r}");
+    let (server, port, tls_to_server) = tls_live_server(|b| {
+        b.max_readers(0);
+    });
+    gate_and_busy(&server);
+    let url = format!("rtsps://127.0.0.1:{port}");
+    let rows = [
+        (
+            "Connection: close",
+            vec![format!(
+                "OPTIONS {url}/live RTSP/1.0\r\nCSeq: 1\r\nConnection: close\r\n\r\n"
+            )],
+            200,
+        ),
+        (
+            "the 501 to Connection: close",
+            vec![format!(
+                "SET_PARAMETER {url}/live RTSP/1.0\r\nCSeq: 1\r\nConnection: close\r\n\r\n"
+            )],
+            501,
+        ),
+        (
+            "the 453",
+            vec![format!(
+                "SETUP {url}/live/trackID=0 RTSP/1.0\r\nCSeq: 1\r\n\
+                 Transport: RTP/AVP/TCP;unicast;interleaved=0-1\r\n\r\n"
+            )],
+            453,
+        ),
+        (
+            "the third 401",
+            (1..=3)
+                .map(|cseq| {
+                    // "viewer:x".
+                    format!(
+                        "DESCRIBE {url}/gated RTSP/1.0\r\nCSeq: {cseq}\r\n\
+                         Authorization: Basic dmlld2VyOng=\r\n\r\n"
+                    )
+                })
+                .collect(),
+            401,
+        ),
+        (
+            "the 413",
+            vec![format!(
+                "OPTIONS {url}/live RTSP/1.0\r\nCSeq: 1\r\nContent-Length: 99999999\r\n\r\n"
+            )],
+            413,
+        ),
+    ];
+    for (what, requests, want) in rows {
+        let mut tls = tls_to_server();
+        for req in &requests {
+            let r = request(&mut tls, req);
+            assert_eq!(status(&r), want, "{what}: {r}");
+        }
+        let end = tls.read_to_end(&mut Vec::new());
+        assert!(matches!(end, Ok(0)), "after {what}: {end:?}");
     }
-    let end = tls.read_to_end(&mut Vec::new());
-    assert!(matches!(end, Ok(0)), "after the third 401: {end:?}");
     server.stop().ok();
 }

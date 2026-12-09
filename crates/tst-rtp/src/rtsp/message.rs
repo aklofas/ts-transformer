@@ -396,6 +396,11 @@ pub(crate) fn is_method_token(method: &str) -> bool {
 /// ([`request_head_holds_control_byte`]), `400 Bad Request` for everything else. `cseq` echoes the
 /// request's `CSeq` only when it is present and a clean `1*DIGIT` value —
 /// never a value we would have to sanitize before putting it on the wire.
+/// `headers` are the request's headers as [`RtspRequest::parse`] reads them
+/// ([`headers_as_parsed`]), from which the server honours `Timestamp` and
+/// `Connection` as on a parsed request's reply; `None` for a head that
+/// reader refuses (a control byte, a line that is no header, a second
+/// `CSeq` or `Session`), of which nothing is honoured.
 ///
 /// Only the server session loop constructs one, hence `rtsp-server`-gated
 /// (the client never answers a request — this struct would be dead code in
@@ -405,29 +410,32 @@ pub(crate) struct UnparseableRequestReply {
     pub(crate) status: u16,
     pub(crate) reason: &'static str,
     pub(crate) cseq: Option<String>,
+    pub(crate) headers: Option<HashMap<String, String>>,
 }
 
 /// Classify a complete-but-unparseable request frame. See
 /// [`UnparseableRequestReply`]. Never fails: garbage classifies as 400.
 #[cfg(feature = "rtsp-server")]
 pub(crate) fn classify_unparseable_request(frame: &[u8]) -> UnparseableRequestReply {
-    let bad_request = |cseq| UnparseableRequestReply {
+    let bad_request = |cseq, headers| UnparseableRequestReply {
         status: 400,
         reason: "Bad Request",
         cseq,
+        headers,
     };
     let header_end = frame
         .windows(4)
         .position(|w| w == b"\r\n\r\n")
         .unwrap_or(frame.len());
     let Ok(header_text) = core::str::from_utf8(&frame[..header_end]) else {
-        return bad_request(None);
+        return bad_request(None, None);
     };
     let request_line = header_lines(header_text).next().unwrap_or_default();
     let cseq = first_clean_cseq(header_text);
     if request_head_holds_control_byte(header_text) {
-        return bad_request(cseq);
+        return bad_request(cseq, None);
     }
+    let headers = headers_as_parsed(header_text);
     let mut parts = request_line.splitn(3, ' ');
     let method = parts.next().unwrap_or("");
     let has_uri = parts.next().is_some_and(|u| !u.is_empty());
@@ -450,9 +458,10 @@ pub(crate) fn classify_unparseable_request(frame: &[u8]) -> UnparseableRequestRe
             status: 501,
             reason: "Not Implemented",
             cseq,
+            headers,
         }
     } else {
-        bad_request(cseq)
+        bad_request(cseq, headers)
     }
 }
 
