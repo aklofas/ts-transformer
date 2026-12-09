@@ -239,6 +239,27 @@ mod tests {
         );
     }
 
+    /// A server's request whose request line or a header holds a control
+    /// byte other than HT is no request, as the crate's request parser
+    /// refuses it: nothing in it is acted on and no reply is written. HT
+    /// inside a value is no control byte.
+    #[test]
+    fn a_control_byte_in_a_server_request_makes_it_no_request() {
+        for msg in [
+            "OPTIONS rtsp://h/x\rInjected RTSP/1.0\r\nCSeq: 3\r\n\r\n",
+            "OPTIONS rtsp://h/x RTSP/1.0\r\nCSeq: 3\r\nSession: s\rInjected: x\r\n\r\n",
+            "ANNOUNCE rtsp://h/x RTSP/1.0\r\nCSeq: 3\r\nNotice: 5402\nInjected\r\n\r\n",
+            "REDIRECT rtsp://h/x RTSP/1.0\r\nCSeq: 3\r\nLocation: rtsp://a/x\r\nX: \u{1b}[2J\r\n\r\n",
+            "REDIRECT rtsp://h/x RTSP/1.0\r\nCSeq: 3\u{0}\r\nLocation: rtsp://a/x\r\n\r\n",
+        ] {
+            assert_eq!(ServerRequest::parse(msg.as_bytes()), None, "{msg:?}");
+        }
+        assert_eq!(
+            parsed("OPTIONS rtsp://h/x RTSP/1.0\r\nCSeq: 3\r\nX: a\tb\r\n\r\n").asked,
+            Asked::Liveness
+        );
+    }
+
     #[test]
     fn only_a_notice_of_code_5402_is_the_teardown() {
         let notice = |value: &str| {

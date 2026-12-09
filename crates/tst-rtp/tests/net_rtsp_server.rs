@@ -25,6 +25,8 @@ mod auth_table;
 mod bind;
 #[path = "rtsp_server/concurrent.rs"]
 mod concurrent;
+#[path = "rtsp_server/control_bytes.rs"]
+mod control_bytes;
 #[path = "rtsp_server/lagging_peer.rs"]
 mod lagging_peer;
 #[path = "rtsp_server/loopback_interleaved.rs"]

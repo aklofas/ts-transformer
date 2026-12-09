@@ -136,13 +136,36 @@ fn read_headers<'a>(
     Ok(headers)
 }
 
-/// The headers of a message, as [`RtspRequest::parse`] and
-/// [`RtspResponse::parse`] read them (names in lower case); `None` for a
-/// header block they refuse. `header_text` is the message up to its
-/// `CRLFCRLF`, start line included. For a reader that classifies a message
-/// neither parser takes, so that it acts on no header block they refuse.
+/// The headers of a request, as [`RtspRequest::parse`] reads them (names in
+/// lower case); `None` for a head it refuses: a line that is no header, a
+/// repeated single-valued header, a control byte inside a line
+/// ([`request_head_holds_control_byte`]). `header_text` is the message up to
+/// its `CRLFCRLF`, start line included. For a reader of a request whose
+/// method that parser does not take, so that it acts on no head that parser
+/// refuses.
 pub(crate) fn headers_as_parsed(header_text: &str) -> Option<HashMap<String, String>> {
+    if request_head_holds_control_byte(header_text) {
+        return None;
+    }
     read_headers(header_lines(header_text).skip(1)).ok()
+}
+
+/// Whether a request's head (`header_text`: up to its `CRLFCRLF`, request
+/// line included) holds a control byte other than HT inside a line. RFC 2326
+/// section 15.1 and RFC 7826 section 20.1 give a header value `TEXT` and
+/// `LWS` alone, `TEXT` being any octet but a control character (0x00 to
+/// 0x1F and 0x7F), and a request URI has none either. The CR LF that ends a
+/// line or folds one is no such byte; a CR or an LF that ends no line is.
+/// Lines end at CR LF exactly, as in [`header_lines`].
+///
+/// The one rule of every reader of a request: [`RtspRequest::parse`] and the
+/// classifier of a request it refuses on the server, [`headers_as_parsed`]
+/// for the client's reading of a server's request. A request that holds such
+/// a byte is refused whole, so no handler copies one into a reply.
+fn request_head_holds_control_byte(header_text: &str) -> bool {
+    header_text
+        .split("\r\n")
+        .any(|line| line.bytes().any(|b| b.is_ascii_control() && b != b'\t'))
 }
 
 /// Scan raw RTSP header text (everything before the terminating CRLFCRLF,
@@ -369,7 +392,8 @@ pub(crate) fn is_method_token(method: &str) -> bool {
 /// (per [`rtsp_frame_decision`]) that [`RtspRequest::parse`] nevertheless
 /// rejects: `501 Not Implemented` for a well-formed request line whose
 /// method, any [`is_method_token`], we do not implement (`SET_PARAMETER`,
-/// `REDIRECT`, `X-KEEPALIVE`, …), `400 Bad Request` for everything else. `cseq` echoes the
+/// `REDIRECT`, `X-KEEPALIVE`, …) in a head without a control byte
+/// ([`request_head_holds_control_byte`]), `400 Bad Request` for everything else. `cseq` echoes the
 /// request's `CSeq` only when it is present and a clean `1*DIGIT` value —
 /// never a value we would have to sanitize before putting it on the wire.
 ///
@@ -401,6 +425,9 @@ pub(crate) fn classify_unparseable_request(frame: &[u8]) -> UnparseableRequestRe
     };
     let request_line = header_lines(header_text).next().unwrap_or_default();
     let cseq = first_clean_cseq(header_text);
+    if request_head_holds_control_byte(header_text) {
+        return bad_request(cseq);
+    }
     let mut parts = request_line.splitn(3, ' ');
     let method = parts.next().unwrap_or("");
     let has_uri = parts.next().is_some_and(|u| !u.is_empty());
@@ -815,6 +842,13 @@ impl RtspRequest {
             std::str::from_utf8(header_bytes).map_err(|_| RtspError::BadResponse {
                 detail: "non-UTF8 RTSP request",
             })?;
+        // A control byte inside the request line or a header refuses the
+        // whole request, so no handler echoes one into a reply.
+        if request_head_holds_control_byte(header_text) {
+            return Err(RtspError::BadResponse {
+                detail: "control byte in the request line or a header",
+            });
+        }
 
         // 2. Parse request line: "METHOD URI VERSION".
         let mut lines = header_lines(header_text);
@@ -1828,6 +1862,71 @@ mod request_parse_tests {
         assert_eq!(n, raw.len());
     }
 
+    /// RFC 2326 section 15.1, RFC 7826 section 20.1: header text is `TEXT`
+    /// and `LWS`, `TEXT` any octet but a control character (0x00 to 0x1F,
+    /// 0x7F). A control byte other than HT in the request line or in a
+    /// header line, a CR or an LF that ends no line included, refuses the
+    /// request, and so does the header reader of a server's request.
+    #[test]
+    fn a_control_byte_inside_a_request_head_refuses_the_request() {
+        let controls = (0u8..0x20).filter(|&b| b != b'\t').chain([0x7f]);
+        for c in controls.map(char::from) {
+            for (head, place) in [
+                (
+                    format!("DESCRIBE rtsp://h/live{c}x RTSP/1.0\r\nCSeq: 1"),
+                    "the request URI",
+                ),
+                (format!("OPTIONS * RTSP/1.0\r\nCSeq: 1{c}x"), "the CSeq"),
+                (
+                    format!("OPTIONS * RTSP/1.0\r\nCSeq: 1\r\nUser-Agent: a{c}b"),
+                    "a value",
+                ),
+                (
+                    format!("OPTIONS * RTSP/1.0\r\nCSeq: 1\r\nUser-Agent: ab{c}"),
+                    "a value's last byte",
+                ),
+                (
+                    format!("OPTIONS * RTSP/1.0\r\nCSeq: 1\r\nUser-Agent: a\r\n b{c}c"),
+                    "a folded value",
+                ),
+                (
+                    format!("OPTIONS * RTSP/1.0\r\nCSeq: 1\r\nX{c}Y: b"),
+                    "a name",
+                ),
+            ] {
+                let wire = format!("{head}\r\n\r\n");
+                assert!(
+                    matches!(
+                        RtspRequest::parse(wire.as_bytes()),
+                        Err(RtspError::BadResponse {
+                            detail: "control byte in the request line or a header"
+                        })
+                    ),
+                    "{place} {c:?}"
+                );
+                assert_eq!(headers_as_parsed(&head), None, "{place} {c:?}");
+            }
+        }
+    }
+
+    /// HT inside a value, a folded line, the CR LF that ends each line and
+    /// bytes above 0x7F are no control bytes: the request is read.
+    #[test]
+    fn a_tab_a_fold_and_non_ascii_text_are_no_control_bytes() {
+        for (header, value) in [
+            ("User-Agent: a\tb", "a\tb"),
+            ("User-Agent: a\r\n\tb", "a b"),
+            ("User-Agent: a\r\n   b", "a b"),
+            ("User-Agent: caf\u{e9}", "caf\u{e9}"),
+        ] {
+            let head = format!("OPTIONS * RTSP/1.0\r\nCSeq: 1\r\n{header}");
+            let (req, _) = RtspRequest::parse(format!("{head}\r\n\r\n").as_bytes())
+                .unwrap_or_else(|e| panic!("{header:?}: {e}"));
+            assert_eq!(req.headers["user-agent"], value, "{header:?}");
+            assert_eq!(headers_as_parsed(&head).unwrap()["user-agent"], value);
+        }
+    }
+
     #[test]
     fn parse_setup_with_transport_header() {
         let raw = b"SETUP rtsp://x/y RTSP/1.0\r\n\
@@ -2028,6 +2127,32 @@ mod request_parse_tests {
                     (501, Some("4")),
                     "{method:?}"
                 );
+            }
+        }
+
+        /// A control byte other than HT in the request line or a header is a
+        /// 400 whatever the method, and only a CSeq of clean digits is
+        /// echoed.
+        #[test]
+        fn classify_a_control_byte_in_the_head_is_400() {
+            for (frame, cseq) in [
+                (
+                    "X-FOO rtsp://h/a\rInjected RTSP/1.0\r\nCSeq: 7\r\n\r\n",
+                    Some("7"),
+                ),
+                (
+                    "SET_PARAMETER rtsp://h/a\u{1b} RTSP/1.0\r\nCSeq: 7\r\n\r\n",
+                    Some("7"),
+                ),
+                (
+                    "SET_PARAMETER rtsp://h/a RTSP/1.0\r\nCSeq: 7\r\nX: a\nInjected: b\r\n\r\n",
+                    Some("7"),
+                ),
+                ("OPTIONS * RTSP/1.0\r\nCSeq: 7\rInjected: cr\r\n\r\n", None),
+                ("OPTIONS * RTSP/1.0\r\nCSeq: 7\nInjected: lf\r\n\r\n", None),
+            ] {
+                let r = classify_unparseable_request(frame.as_bytes());
+                assert_eq!((r.status, r.cseq.as_deref()), (400, cseq), "{frame:?}");
             }
         }
 
