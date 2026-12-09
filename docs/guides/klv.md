@@ -154,9 +154,13 @@ and coded values (an 8-byte Item 2 and a 1-byte Item 65, the codes the
 standard defines in Items 34, 47, 63, 77, 125 and 126, the Image
 Horizon percentages, a Mode 2 SDCC-FLP whose header ST 1010 defines, a
 Control Command time of 8 bytes when the command has one,
-the wavelength and positioning-source rules, no Item 143 at the root)
-and refuses a breach with `KlvDecodeError::ComplianceViolation { tag,
-offset, reason }`. Its `Ok` promises these rules only: a value that
+the wavelength and positioning-source rules, no Item 143 at the root,
+and an SDCC-FLP that refines only items ST 0601.19 Table 1 allows in an
+SDCC pack: Items 5 to 9, 13 to 22, 50 to 52, 64, 75, 79, 80, 90 to 93,
+96, 104, 113, 114 and 117 to 119) and refuses a breach with
+`KlvDecodeError::ComplianceViolation { tag, offset, reason }` (for a
+pack, the tag and offset of the first item it refines that Table 1 does
+not allow; that check comes after every other). Its `Ok` promises these rules only: a value that
 fails its own item's decode is still a `field_errors` entry.
 
 The recommended pattern is to walk the ladder top-down — try
@@ -446,13 +450,14 @@ The producer contract, in short:
 - **`encode_strict_compliance`** also requires Item 2, refuses an item
   `decode_strict_compliance` would refuse by its profile or coded
   values (`KlvEncodeError::InvalidFieldValue { tag, reason }`), refuses
-  an Item 102 pack it cannot place or whose header ST 1010 does not
-  define, and cleans every string, those inside packs included, as
+  an Item 102 pack whose `preceding_tags` name an item Table 1 does not
+  allow in an SDCC pack (with that item's tag), one it cannot place or
+  whose header ST 1010 does not define, and cleans every string, those inside packs included, as
   ST 0107.3-12 / -13 ask.
 - **The decoders**: `decode` and `decode_strict` require one final
   checksum; `decode_strict_compliance` adds the ordering, presence and
-  profile rules above (an SDCC-FLP header ST 1010 defines among them),
-  and does not check the strings inside packs.
+  profile rules above (an SDCC-FLP header ST 1010 defines and the items
+  Table 1 allows a pack to refine among them), and does not check the strings inside packs.
 - **`patch`** writes a time stamp it adds first (ST 0601.8-09) and never
   moves an item already in the input.
 

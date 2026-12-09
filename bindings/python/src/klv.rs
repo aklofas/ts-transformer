@@ -595,8 +595,10 @@ fn encode_sdcc_flp_mode2_py(
 ///   Tag 65 present / no duplicate tags / canonical BER, and each item's
 ///   profile and coded values (an 8-byte Item 2, a 1-byte Item 65, the
 ///   codes the standard defines, an SDCC-FLP in Mode 2 with a header
-///   ST 1010 defines, a Control Command time of 8 bytes when present:
-///   kind `MALFORMED_BYTES`). Implies `strict=True`.
+///   ST 1010 defines that refines only items ST 0601.19 Table 1 allows in
+///   an SDCC pack (Items 5 to 9, 13 to 22, 50 to 52, 64, 75, 79, 80, 90 to
+///   93, 96, 104, 113, 114, 117 to 119), a Control Command time of 8 bytes
+///   when present: kind `MALFORMED_BYTES`). Implies `strict=True`.
 #[pyfunction]
 #[pyo3(
     name = "decode_uas_datalink",
@@ -709,8 +711,10 @@ fn encode_uas_datalink_py(
 /// `KlvEncodeError` with kind `MISSING_MANDATORY_ITEM` if a required tag
 /// is absent, and `OUT_OF_RANGE` for an item
 /// `decode_uas_datalink(buf, compliance=True)` would refuse by its profile
-/// or coded values, an Item 102 pack it cannot place after the items it
-/// names, or an SDCC-FLP header ST 1010 does not define, besides what
+/// or coded values, an Item 102 pack whose `preceding_tags` name an item
+/// ST 0601.19 Table 1 does not allow in an SDCC pack, one it cannot place
+/// after the items it names, or an SDCC-FLP header ST 1010 does not define,
+/// besides what
 /// `encode_uas_datalink` raises. It cleans every string, those inside
 /// packs included (ST 0107.3-12, -13).
 #[pyfunction]
