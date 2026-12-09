@@ -66,6 +66,15 @@ pub(crate) fn parse_content_length(value: Option<&str>) -> Result<usize, &'stati
     Ok(n)
 }
 
+/// `value` as a number when it is digits alone (`1*DIGIT`): `str::parse`
+/// would also take a leading `+`.
+fn parse_digits<T: std::str::FromStr>(value: &str) -> Option<T> {
+    if value.is_empty() || !value.bytes().all(|b| b.is_ascii_digit()) {
+        return None;
+    }
+    value.parse().ok()
+}
+
 /// Split raw RTSP header text (everything before the terminating CRLFCRLF) into
 /// its logical lines: the start line, then one line per header.
 ///
@@ -731,7 +740,7 @@ impl RtspResponse {
     }
 
     pub fn cseq(&self) -> Option<u32> {
-        self.headers.get("cseq")?.trim().parse().ok()
+        parse_digits(self.headers.get("cseq")?.trim())
     }
 
     pub fn session_id(&self) -> Option<&str> {
@@ -748,7 +757,7 @@ impl RtspResponse {
             if let Some((name, value)) = part.split_once('=')
                 && name.trim().eq_ignore_ascii_case("timeout")
             {
-                return value.trim().parse().ok();
+                return parse_digits(value.trim());
             }
         }
         None
@@ -1390,6 +1399,30 @@ mod tests {
             let raw = format!("RTSP/1.0 200 OK\r\nCSeq: 1\r\nSession: {session}\r\n\r\n");
             let (resp, _) = RtspResponse::parse(raw.as_bytes()).unwrap();
             assert_eq!(resp.session_timeout_secs(), None, "{session:?}");
+        }
+    }
+
+    /// `CSeq` and the `Session` timeout are digits alone (RFC 7826 section
+    /// 20.2.3: `cseq-nr = 1*9DIGIT`, `delta-seconds = 1*19DIGIT`): a sign,
+    /// as `str::parse` would take, is no value.
+    #[test]
+    fn the_reply_cseq_and_session_timeout_are_digits_only() {
+        let reply = |headers: &str| {
+            let raw = format!("RTSP/1.0 200 OK\r\n{headers}\r\n\r\n");
+            RtspResponse::parse(raw.as_bytes()).unwrap().0
+        };
+        assert_eq!(reply("CSeq: 7").cseq(), Some(7));
+        assert_eq!(reply("CSeq: 007").cseq(), Some(7));
+        for cseq in ["+7", "-7", "7x", "", "4294967296"] {
+            assert_eq!(reply(&format!("CSeq: {cseq}")).cseq(), None, "{cseq:?}");
+        }
+        assert_eq!(
+            reply("CSeq: 1\r\nSession: abc;timeout=10").session_timeout_secs(),
+            Some(10)
+        );
+        for timeout in ["+10", "-10", " +10", "1e3", ""] {
+            let r = reply(&format!("CSeq: 1\r\nSession: abc;timeout={timeout}"));
+            assert_eq!(r.session_timeout_secs(), None, "{timeout:?}");
         }
     }
 
