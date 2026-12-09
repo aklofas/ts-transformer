@@ -1242,6 +1242,37 @@ mod tests {
         assert_eq!(m.get("uri").map(String::as_str), Some("rtsp://cam/x"));
     }
 
+    #[test]
+    fn parse_kv_pairs_keeps_the_last_of_a_repeated_parameter() {
+        let m = parse_kv_pairs(r#"nc=00000001, nc="00000002", realm=a, realm=b"#);
+        assert_eq!(m.get("nc").map(String::as_str), Some("00000002"));
+        assert_eq!(m.get("realm").map(String::as_str), Some("b"));
+    }
+
+    #[test]
+    fn parse_kv_pairs_reads_an_unterminated_quote_to_the_end() {
+        let m = parse_kv_pairs(r#"a=1, uri="rtsp://cam/x, b=2"#);
+        assert_eq!(m.get("a").map(String::as_str), Some("1"));
+        assert_eq!(m.get("uri").map(String::as_str), Some("rtsp://cam/x, b=2"));
+        assert_eq!(m.get("b"), None);
+    }
+
+    #[test]
+    fn parse_kv_pairs_reads_an_empty_value_as_empty() {
+        let m = parse_kv_pairs(r#"a=, b="", c=3, d="#);
+        assert_eq!(m.get("a").map(String::as_str), Some(""));
+        assert_eq!(m.get("b").map(String::as_str), Some(""));
+        assert_eq!(m.get("c").map(String::as_str), Some("3"));
+        assert_eq!(m.get("d").map(String::as_str), Some(""));
+    }
+
+    #[test]
+    fn parse_kv_pairs_lowercases_the_key_and_keeps_the_value_case() {
+        let m = parse_kv_pairs(r#"UserName="Admin", ALGORITHM=Sha-256"#);
+        assert_eq!(m.get("username").map(String::as_str), Some("Admin"));
+        assert_eq!(m.get("algorithm").map(String::as_str), Some("Sha-256"));
+    }
+
     // ── Combined client-build → server-verify round-trip ────────────────
 
     /// Exercise the PUBLIC `build_digest_response` client builder against the
