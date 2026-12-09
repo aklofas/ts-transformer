@@ -2013,26 +2013,28 @@ and the two below.
   `preceding_tags`, the items the occurrence refines (the "Refined
   Source List" binding, ST 0601.19 §8.102). The encoders write each
   occurrence right after the items its `preceding_tags` name, and
-  `encode_strict_compliance` refuses an occurrence it cannot place there
-  or whose header ST 1010 does not define (see the `SdccFlpField`
-  rustdoc in `klv::st0601::model`). What is not built: a typed builder
-  that takes standard deviations and correlations for named items and
-  returns the pack and its position; a check that a pack's matrix size
-  equals the number of items it names; and the ST 0601.19 Table 1
-  check of which items an SDCC-FLP may refine ("SDCC FLP" = Y). The
+  `encode_strict_compliance` refuses an occurrence it cannot place there,
+  whose header ST 1010 does not define, or whose `preceding_tags` name
+  an item the ST 0601.19 Table 1 column "SDCC FLP" does not mark Y
+  (`decode_strict_compliance` refuses a set with such a pack too; see
+  the `SdccFlpField` rustdoc in `klv::st0601::model`). What is not
+  built: a typed builder that takes standard deviations and correlations
+  for named items and returns the pack and its position; and a check
+  that a pack's matrix size equals the number of items it names. The
   lower-level `klv::st1010::encode_sdcc_flp_mode2` writes one
   self-contained pack from caller-supplied slices and knows nothing of
   the Local Set around it. For a tag that repeats (an unknown tag,
   Item 115) `preceding_tags` names tags, not items, so the rows do not
   say which item a pack refines: the encoder writes the pack after the
   first item of that tag its other rows fit, which need not be the one
-  it followed (the strict encoder accepts that), and such a set can end
-  with a pack that is not placed. Recording which occurrence a pack
+  it followed, and such a set can end with a pack that is not placed (no
+  such tag is one a pack may refine: the strict compliance encoder
+  refuses the record). Recording which occurrence a pack
   refines is not built either: it needs a new field on the record, like
   the other record fields this page defers.
 - **Why deferred:** A caller that builds a record today pairs the pack
   from `encode_sdcc_flp_mode2` with the `preceding_tags` it refines,
-  and the encoder places it. A builder, the two checks and a pack that
+  and the encoder places it. A builder, the matrix-size check and a pack that
   stays with one occurrence of a repeated tag need the model to say
   which item instances a pack refines (a new public field on
   `SdccFlpField` and its Python and JVM records); no consumer has asked

@@ -715,8 +715,11 @@ fn encode_uas_datalink_py(
 /// ST 0601.19 Table 1 does not allow in an SDCC pack, one it cannot place
 /// after the items it names, or an SDCC-FLP header ST 1010 does not define,
 /// besides what
-/// `encode_uas_datalink` raises. It cleans every string, those inside
-/// packs included (ST 0107.3-12, -13).
+/// `encode_uas_datalink` raises. It judges the items a pack names after
+/// every other rule, so a record refused for another reason keeps that
+/// error, except that a not-allowed item takes the place of the refusal of
+/// a pack it cannot place. It cleans every string, those inside packs
+/// included (ST 0107.3-12, -13).
 #[pyfunction]
 #[pyo3(name = "encode_uas_datalink_strict_compliance")]
 fn encode_uas_datalink_strict_compliance_py(

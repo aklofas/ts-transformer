@@ -1312,7 +1312,10 @@ class SdccFlpField:
       occurrence (see struct doc for the capture rule). Empty for a matrix
       of size 0 or an occurrence no item precedes; fewer than the matrix
       size when fewer items precede it, or fewer since an item stepped over
-      for its tag (legal, if degenerate, and not an error).
+      for its tag (legal, if degenerate, and not an error). In a
+      caller-built record the encoders place the pack after EVERY named
+      item, so the strict compliance encoder judges every entry, also
+      entries beyond the pack's matrix size; a decode reads back the last N.
     - ``bytes`` — Raw SDCC-FLP pack bytes, exactly as they appeared on the
       wire — decode with the ST 1010 SDCC-FLP decoder."""
 

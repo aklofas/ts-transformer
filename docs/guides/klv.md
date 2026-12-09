@@ -160,7 +160,11 @@ SDCC pack: Items 5 to 9, 13 to 22, 50 to 52, 64, 75, 79, 80, 90 to 93,
 96, 104, 113, 114 and 117 to 119) and refuses a breach with
 `KlvDecodeError::ComplianceViolation { tag, offset, reason }` (for a
 pack, the tag and offset of the first item it refines that Table 1 does
-not allow; that check comes after every other). Its `Ok` promises these rules only: a value that
+not allow; that check comes after every other, so a set refused for
+another reason keeps that error). The pair judges WHICH items a pack
+refines, not that the pack immediately follows them: a pack right after
+another pack is judged by the items before both (ST 1010.2-13 says
+"preceded by"). Its `Ok` promises these rules only: a value that
 fails its own item's decode is still a `field_errors` entry.
 
 The recommended pattern is to walk the ladder top-down — try
@@ -453,7 +457,13 @@ The producer contract, in short:
   an Item 102 pack whose `preceding_tags` name an item Table 1 does not
   allow in an SDCC pack (with that item's tag), one it cannot place or
   whose header ST 1010 does not define, and cleans every string, those inside packs included, as
-  ST 0107.3-12 / -13 ask.
+  ST 0107.3-12 / -13 ask. It judges the items a pack names after every
+  other rule, as the compliance decode does, so a record refused for
+  another reason keeps that error, except that a not-allowed item takes
+  the place of the refusal of a pack it cannot place. It judges EVERY
+  entry of a caller-built `preceding_tags`, also entries beyond the
+  pack's matrix size, since the encoders place the pack after every
+  named item; a decode reads back the last N.
 - **The decoders**: `decode` and `decode_strict` require one final
   checksum; `decode_strict_compliance` adds the ordering, presence and
   profile rules above (an SDCC-FLP header ST 1010 defines and the items
@@ -972,9 +982,9 @@ record, as it refuses a pack whose header ST 1010 does not define, and
 `decode_strict_compliance` refuses that header too. For a tag the set
 carries more than once (an unknown tag, Item 115), a row names the tag,
 not the item: the encoder writes the pack after the first item of that
-tag its other rows fit, which need not be the one it followed, and the
-strict encoder does not refuse that; such a set can also end with a
-pack that is not placed. For Items 100 and 101 this holds for which
+tag its other rows fit, which need not be the one it followed; such a
+set can also end with a pack that is not placed (no such tag is one a
+pack may refine: the strict compliance encoder refuses the record). For Items 100 and 101 this holds for which
 occurrence a pack follows, while the order of their occurrences is kept;
 for Item 115 and a repeated unknown tag a re-encode can still change the
 order of the occurrences, as it could in 0.10.0. A relay that must keep such a pack with its
