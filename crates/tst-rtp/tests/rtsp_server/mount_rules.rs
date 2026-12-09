@@ -844,8 +844,9 @@ fn a_streaming_publishers_keepalive_ignores_a_rule_change_but_teardown_sees_it()
 /// A reader's TEARDOWN keys on the mount it set up and reads, whatever
 /// its URI says: aimed at an unruled path, it still answers `/a`'s Refuse
 /// status and ends the role, so the next TEARDOWN finds an idle session
-/// keyed on its own (open) URI. Raw socket: `RtspClient::teardown`
-/// clears its session whatever the status.
+/// keyed on its own (open) URI, admitted, whose `Session` names no session
+/// left: `454`. Raw socket: `RtspClient::teardown` clears its session
+/// whatever the status.
 #[test]
 fn a_readers_teardown_is_keyed_on_its_setup_mount() {
     let server = started_with_mount(RtspServerBuilder::new("rtsp://127.0.0.1:0").unwrap());
@@ -894,7 +895,7 @@ fn a_readers_teardown_is_keyed_on_its_setup_mount() {
     let r = teardown(&mut tcp, 2);
     assert_eq!(status(&r), 503, "keyed on the SETUP mount: {r}");
     let r = teardown(&mut tcp, 3);
-    assert_eq!(status(&r), 200, "the refused TEARDOWN ended the role: {r}");
+    assert_eq!(status(&r), 454, "the refused TEARDOWN ended the role: {r}");
     server.stop().unwrap();
 }
 
