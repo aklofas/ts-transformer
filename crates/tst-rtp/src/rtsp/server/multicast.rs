@@ -538,6 +538,84 @@ mod tests {
         cancel.cancel();
     }
 
+    /// Counts the sender's warnings of a failed send (those that carry an
+    /// `error` field).
+    struct FailedSendWarnings(Arc<std::sync::atomic::AtomicUsize>);
+
+    impl tracing::Subscriber for FailedSendWarnings {
+        fn enabled(&self, _: &tracing::Metadata<'_>) -> bool {
+            true
+        }
+        fn new_span(&self, _: &tracing::span::Attributes<'_>) -> tracing::span::Id {
+            tracing::span::Id::from_u64(1)
+        }
+        fn record(&self, _: &tracing::span::Id, _: &tracing::span::Record<'_>) {}
+        fn record_follows_from(&self, _: &tracing::span::Id, _: &tracing::span::Id) {}
+        fn event(&self, event: &tracing::Event<'_>) {
+            let m = event.metadata();
+            if *m.level() == tracing::Level::WARN
+                && m.target() == "tst_rtp::server::multicast"
+                && m.fields().field("error").is_some()
+            {
+                self.0.fetch_add(1, std::sync::atomic::Ordering::Relaxed);
+            }
+        }
+        fn enter(&self, _: &tracing::span::Id) {}
+        fn exit(&self, _: &tracing::span::Id) {}
+    }
+
+    /// One warning per run of failed sends: three failures in a row give
+    /// one, and a failure after a successful send gives the next. The test
+    /// runtime has one thread, so the sender task logs to the subscriber
+    /// this thread sets; a datagram over the largest UDP payload fails on
+    /// every platform, and the frames are sent in order, so each failure
+    /// has been logged when the frame behind it arrives.
+    #[tokio::test]
+    async fn a_run_of_failed_multicast_sends_gives_one_warning() {
+        let warnings = Arc::new(std::sync::atomic::AtomicUsize::new(0));
+        // With a single subscriber alive, a callsite another test's thread
+        // reaches first is cached as of no interest to anyone; a second
+        // one makes every callsite ask each subscriber.
+        let _second = tracing::Dispatch::new(tracing::subscriber::NoSubscriber::default());
+        let _logs = tracing::subscriber::set_default(FailedSendWarnings(Arc::clone(&warnings)));
+        let receiver = UdpSocket::bind("127.0.0.1:0").await.unwrap();
+        let socket = UdpSocket::bind("127.0.0.1:0").await.unwrap();
+        socket
+            .connect(receiver.local_addr().unwrap())
+            .await
+            .unwrap();
+        let (tx, rx) = broadcast::channel::<Bytes>(16);
+        let cancel = CancellationToken::new();
+        let _task = spawn_multicast_sender(
+            rx,
+            Arc::new(socket),
+            cancel.clone(),
+            CancellationToken::new(),
+            1,
+            1,
+            Arc::new(PeerDropCounter::default()),
+            Arc::new(SentCounters::default()),
+        );
+        let fails = || Bytes::from(vec![0x47; 70_000]);
+        let mut buf = [0u8; 2048];
+        for (failures, warned) in [(3, 1), (1, 2)] {
+            for _ in 0..failures {
+                tx.send(fails()).unwrap();
+            }
+            tx.send(Bytes::from_static(&[0x47; 188])).unwrap();
+            tokio::time::timeout(std::time::Duration::from_secs(10), receiver.recv(&mut buf))
+                .await
+                .expect("the frame after the failed sends within the deadline")
+                .unwrap();
+            assert_eq!(
+                warnings.load(std::sync::atomic::Ordering::Relaxed),
+                warned,
+                "after {failures} failed sends and a sent frame"
+            );
+        }
+        cancel.cancel();
+    }
+
     /// Frames dropped for a lagging sender are not sent, so they are not
     /// counted: a backlog of five on a channel of two sends and counts two.
     #[tokio::test]
