@@ -504,7 +504,8 @@ the cookbook recipe is
 | H.264 plus one KLV track (`smpte336m/90000`) | TS re-muxed by the server, video on PID 0x100, KLV on PID 0x101 (async, with PTS) |
 
 Any other announce answers `415`: audio, H.265, two video tracks, KLV
-without video, or an H.264 or KLV track whose clock rate is not 90000.
+without video, or an MPEG-TS, H.264 or KLV track whose `rtpmap` clock rate
+is not 90000.
 ffmpeg pushes the H.264 shape only and refuses KLV (`Unsupported codec
 klv`); to push KLV, use GStreamer (`rtpmp2tpay`, or `rtph264pay` plus
 `rtpklvpay`) or send the TS over SRT or UDP.

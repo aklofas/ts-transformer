@@ -114,9 +114,9 @@ KLV track (`rtpklvpay`), or send the TS over SRT or UDP instead of RTSP.
 | H.264 plus one KLV track (`smpte336m/90000`) | TS re-muxed by the server: video on PID 0x100, KLV on PID 0x101 (async, with PTS) |
 
 Anything else answers `415 Unsupported Media Type`: audio, H.265, two video
-tracks, KLV without video, or an H.264 or KLV track whose clock rate is not
-90000. On the re-muxed shapes the TS starts at the first keyframe; earlier
-access units are dropped and counted in `aus_dropped`.
+tracks, KLV without video, or an MPEG-TS, H.264 or KLV track whose `rtpmap`
+clock rate is not 90000. On the re-muxed shapes the TS starts at the first
+keyframe; earlier access units are dropped and counted in `aus_dropped`.
 
 ### One publisher per name, and generations
 

@@ -61,9 +61,10 @@ fn rtpmap_encoding(media: &SdpMedia, pt: u8) -> Option<(String, Option<u32>)> {
     })
 }
 
-/// The clock rate the elementary adapter assumes for H.264 (RFC 6184
-/// §8.2.1 mandates it) and KLV (its aligner and fallback count KLV ticks
-/// at the video rate).
+/// The clock rate of every accepted track: MP2T's (RFC 3551 §6, Table 5),
+/// the one the elementary adapter assumes for H.264 (RFC 6184 §8.2.1
+/// mandates it) and KLV (its aligner and fallback count KLV ticks at the
+/// video rate).
 const ELEMENTARY_CLOCK_RATE: u32 = 90_000;
 
 fn classify_track(index: usize, m: &SdpMedia) -> Result<AnnouncedTrack, ShapeReject> {
@@ -78,12 +79,12 @@ fn classify_track(index: usize, m: &SdpMedia) -> Result<AnnouncedTrack, ShapeRej
     }
     let enc = rtpmap_encoding(m, pt);
     let kind = match (pt, enc.as_ref().map(|(n, r)| (n.as_str(), *r))) {
-        (33, None) | (_, Some(("mp2t", _))) => TrackKind::Mp2t,
+        (33, None) | (_, Some(("mp2t", Some(ELEMENTARY_CLOCK_RATE)))) => TrackKind::Mp2t,
         (_, Some(("h264", Some(ELEMENTARY_CLOCK_RATE)))) => TrackKind::H264,
         (_, Some(("smpte336m", Some(ELEMENTARY_CLOCK_RATE)))) => TrackKind::Klv,
-        (_, Some(("h264" | "smpte336m", _))) => {
+        (_, Some(("mp2t" | "h264" | "smpte336m", _))) => {
             return Err(ShapeReject::Unsupported(
-                "H264 or smpte336m clock rate is not 90000",
+                "MP2T, H264 or smpte336m clock rate is not 90000",
             ));
         }
         _ => {
@@ -280,6 +281,29 @@ mod tests {
                 "{body}"
             );
         }
+    }
+
+    /// RFC 3551 section 6, Table 5: payload type 33, MP2T, has a clock of
+    /// 90 000 Hz. An `rtpmap` naming another clock, or none, is refused as
+    /// H.264 and KLV are.
+    #[test]
+    fn mp2t_clock_rates_other_than_90000_are_415() {
+        for body in [
+            "m=video 0 RTP/AVP 96\na=rtpmap:96 MP2T/1000\na=control:a\n",
+            "m=video 0 RTP/AVP 96\na=rtpmap:96 MP2T/48000\na=control:a\n",
+            "m=video 0 RTP/AVP 96\na=rtpmap:96 MP2T\na=control:a\n",
+            "m=video 0 RTP/AVP 33\na=rtpmap:33 MP2T/1000\na=control:a\n",
+        ] {
+            let s = sdp(&format!("{HEAD}{body}"));
+            assert!(
+                matches!(classify_announce(&s), Err(ShapeReject::Unsupported(_))),
+                "{body}"
+            );
+        }
+        let s = sdp(&format!(
+            "{HEAD}m=video 0 RTP/AVP 33\na=rtpmap:33 mp2t/90000\na=control:a\n"
+        ));
+        assert_eq!(classify_announce(&s).unwrap().shape, PublishShape::Mp2t);
     }
 
     #[test]
