@@ -287,8 +287,10 @@ pub fn encode_strict_compliance(record: &UasDatalinkLs) -> Result<Vec<u8>, KlvEn
     // A pack refines only items ST 0601.19 allows in one. The record's rows
     // are judged after every other rule, as the compliance decode judges a
     // set's, so a record refused for another reason keeps that error; but
-    // a pack the placement cannot place is refused for such a row when it
-    // names one (an item the record lacks, say), the more exact reason.
+    // when the placement cannot place a pack and any pack of the record
+    // names such a row, the row is reported (the placement does not say
+    // which pack it refused, and a pack naming an item the record lacks is
+    // the usual one).
     let row_not_allowed = || {
         r.sdcc_flps
             .iter()
