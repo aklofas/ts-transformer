@@ -106,6 +106,46 @@ impl<'a> Iterator for CompoundPackets<'a> {
     }
 }
 
+/// Whether `datagram` is one whole RTCP compound that opens with a sender
+/// or a receiver report (RFC 3550 appendix A.2): every byte walks as a
+/// member ([`compound_packets`] leaves nothing), and the first member
+/// decodes as an SR or an RR. An empty datagram has no first member.
+#[cfg(any(test, feature = "rtsp-server"))]
+pub(crate) fn is_report_compound(datagram: &[u8]) -> bool {
+    let mut members = compound_packets(datagram);
+    let opens_with_a_report = members.next().and_then(report_blocks).is_some();
+    members.by_ref().for_each(drop);
+    opens_with_a_report && members.rest().is_empty()
+}
+
+/// Whether `datagram` is a report compound ([`is_report_compound`]) in
+/// which the sender or receiver is reporting on the source `ssrc`: a report
+/// block of one of its SR or RR members names `ssrc`. A receiver that has
+/// received nothing sends a report without blocks (RFC 3550 section 6.4.2),
+/// which reports on no source; a member that does not decode names nothing.
+#[cfg(any(test, feature = "rtsp-server"))]
+pub(crate) fn reports_on(datagram: &[u8], ssrc: u32) -> bool {
+    is_report_compound(datagram)
+        && compound_packets(datagram)
+            .filter_map(report_blocks)
+            .any(|blocks| blocks.iter().any(|b| b.ssrc == ssrc))
+}
+
+/// The report blocks of `member` when it decodes as a sender or a receiver
+/// report; `None` for any other member.
+#[cfg(any(test, feature = "rtsp-server"))]
+fn report_blocks(member: &[u8]) -> Option<Vec<ReportBlock>> {
+    match member.get(1) {
+        Some(200) => SenderReport::decode(member)
+            .ok()
+            .map(|(r, _)| r.report_blocks),
+        Some(201) => ReceiverReport::decode(member)
+            .ok()
+            .map(|(r, _)| r.report_blocks),
+        _ => None,
+    }
+}
+
 /// Where a report's content ends: its declared `total` bytes, less the
 /// padding when P is set (RFC 3550 §6.4.1: the last octet counts the
 /// padding octets, itself included). `None` when that count is 0 or eats
@@ -887,6 +927,170 @@ mod tests {
             rr.push(pad);
             let refused = std::panic::catch_unwind(|| ReceiverReport::decode(&rr).is_err());
             assert_eq!(refused.ok(), Some(true), "RR pad {pad}");
+        }
+    }
+
+    // --- Report compounds: what a reader's or a publisher's RTCP must be ---
+
+    const OURS: u32 = 0x5EED_0001;
+
+    /// An RR from `reporter` with one report block per SSRC in `on`.
+    fn rr_on(reporter: u32, on: &[u32]) -> Vec<u8> {
+        ReceiverReport {
+            ssrc: reporter,
+            report_blocks: on
+                .iter()
+                .map(|&ssrc| ReportBlock {
+                    ssrc,
+                    ..dummy_block()
+                })
+                .collect(),
+        }
+        .encode()
+        .unwrap()
+    }
+
+    /// An SR from `sender` with one report block per SSRC in `on`.
+    fn sr_on(sender: u32, on: &[u32]) -> Vec<u8> {
+        SenderReport {
+            ssrc: sender,
+            ntp_timestamp: 1,
+            rtp_timestamp: 2,
+            sender_packet_count: 3,
+            sender_octet_count: 4,
+            report_blocks: on
+                .iter()
+                .map(|&ssrc| ReportBlock {
+                    ssrc,
+                    ..dummy_block()
+                })
+                .collect(),
+        }
+        .encode()
+        .unwrap()
+    }
+
+    fn sdes(ssrc: u32) -> Vec<u8> {
+        SdesPacket {
+            ssrc,
+            cname: "reader@host".into(),
+        }
+        .encode()
+        .unwrap()
+    }
+
+    /// `(is_report_compound, reports_on(OURS))` of the concatenated parts.
+    fn judged(parts: &[&[u8]]) -> (bool, bool) {
+        let datagram = parts.concat();
+        (is_report_compound(&datagram), reports_on(&datagram, OURS))
+    }
+
+    /// What real readers send: an RR or SR whose block names the source,
+    /// then an SDES (and any other member, whose type is not checked).
+    #[test]
+    fn a_report_on_our_source_with_its_sdes_is_a_report_on_it() {
+        let app = [0x80, 204, 0x00, 0x02, 0, 0, 0, 7, b'n', b'a', b'm', b'e'];
+        let bye = [0x81, 203, 0x00, 0x01, 0, 0, 0, 7];
+        assert_eq!(judged(&[&rr_on(7, &[OURS]), &sdes(7)]), (true, true));
+        assert_eq!(judged(&[&sr_on(7, &[9, OURS]), &sdes(7)]), (true, true));
+        assert_eq!(judged(&[&rr_on(7, &[OURS])]), (true, true));
+        assert_eq!(
+            judged(&[&rr_on(7, &[OURS]), &sdes(7), &app, &bye]),
+            (true, true)
+        );
+        // The 31st block of the largest report.
+        let mut many: Vec<u32> = (100..130).collect();
+        many.push(OURS);
+        assert_eq!(judged(&[&rr_on(7, &many)]), (true, true));
+    }
+
+    /// The block may be in any SR or RR member: a report without blocks,
+    /// then a report on our source.
+    #[test]
+    fn a_report_on_our_source_behind_an_empty_one_is_a_report_on_it() {
+        assert_eq!(judged(&[&rr_on(7, &[]), &rr_on(7, &[OURS])]), (true, true));
+        assert_eq!(judged(&[&rr_on(7, &[]), &sr_on(7, &[OURS])]), (true, true));
+    }
+
+    /// A report without blocks (ffmpeg's right after SETUP, any receiver
+    /// that has received nothing, a paused reader), a report on another
+    /// source, and our SSRC as the REPORTER's are reports on no source of
+    /// ours.
+    #[test]
+    fn a_report_that_names_no_block_of_ours_is_no_report_on_us() {
+        assert_eq!(judged(&[&rr_on(0, &[])]), (true, false));
+        assert_eq!(judged(&[&rr_on(7, &[]), &sdes(7)]), (true, false));
+        assert_eq!(judged(&[&rr_on(7, &[OURS + 1])]), (true, false));
+        assert_eq!(judged(&[&sr_on(OURS, &[])]), (true, false));
+        assert_eq!(judged(&[&rr_on(OURS, &[7])]), (true, false));
+        // Our SSRC in an SDES chunk names no report block.
+        assert_eq!(judged(&[&rr_on(7, &[]), &sdes(OURS)]), (true, false));
+    }
+
+    /// The first member must decode as a report (RFC 3550 appendix A.2):
+    /// none at all, an SDES or a BYE first, a header-only RR (which the
+    /// walk frames and the decoder refuses), an RC its length cannot hold.
+    #[test]
+    fn a_compound_that_does_not_open_with_a_report_is_none() {
+        let bye = [0x81, 203, 0x00, 0x01, 0, 0, 0, 7];
+        let header_only_rr = [0x80, 201, 0x00, 0x00];
+        let rc_past_length = [0x9F, 201, 0x00, 0x01, 0, 0, 0, 7];
+        assert_eq!(judged(&[]), (false, false));
+        assert_eq!(judged(&[&sdes(7), &rr_on(7, &[OURS])]), (false, false));
+        assert_eq!(judged(&[&bye, &rr_on(7, &[OURS])]), (false, false));
+        assert_eq!(
+            judged(&[&header_only_rr, &rr_on(7, &[OURS])]),
+            (false, false)
+        );
+        assert_eq!(
+            judged(&[&rc_past_length, &rr_on(7, &[OURS])]),
+            (false, false)
+        );
+    }
+
+    /// Every byte must walk: junk behind a good member, a few bytes too
+    /// short for a header, a member whose length runs past the datagram, a
+    /// member of version 3, before or after the report on us.
+    #[test]
+    fn a_datagram_that_does_not_walk_whole_is_none() {
+        let good = rr_on(7, &[OURS]);
+        let junk = [0xFF_u8; 8];
+        let mut cut = sdes(7);
+        cut.truncate(cut.len() - 4);
+        let mut v3 = rr_on(7, &[OURS]);
+        v3[0] = (v3[0] & 0x3F) | 0xC0;
+        assert_eq!(judged(&[&good, &junk]), (false, false));
+        assert_eq!(judged(&[&good, &[0x80, 202, 0x00]]), (false, false));
+        assert_eq!(judged(&[&good, &cut]), (false, false));
+        assert_eq!(judged(&[&good[..good.len() - 4]]), (false, false));
+        assert_eq!(judged(&[&v3]), (false, false));
+        assert_eq!(judged(&[&good, &v3]), (false, false));
+    }
+
+    /// Padding is read by the decoders (RFC 3550 section 6.4.1): a padded
+    /// member whose last octet counts its padding walks and decodes, one
+    /// whose count is 0 or eats the report does not decode.
+    #[test]
+    fn padding_decides_by_the_decoders_rule() {
+        // A padded last member behind the report on us.
+        let mut padded_sdes = sdes(7);
+        padded_sdes[0] |= 0x20;
+        let words = u16::from_be_bytes([padded_sdes[2], padded_sdes[3]]) + 1;
+        padded_sdes[2..4].copy_from_slice(&words.to_be_bytes());
+        padded_sdes.extend([0, 0, 0, 4]);
+        assert_eq!(judged(&[&rr_on(7, &[OURS]), &padded_sdes]), (true, true));
+        // A padded first report: the decoder takes it.
+        let mut padded_rr = rr_on(7, &[OURS]);
+        padded_rr[0] |= 0x20;
+        let words = u16::from_be_bytes([padded_rr[2], padded_rr[3]]) + 1;
+        padded_rr[2..4].copy_from_slice(&words.to_be_bytes());
+        padded_rr.extend([0, 0, 0, 4]);
+        assert_eq!(judged(&[&padded_rr]), (true, true));
+        // A pad count of 0, and one that eats the report block.
+        for count in [0, 28] {
+            let mut bad = padded_rr.clone();
+            *bad.last_mut().unwrap() = count;
+            assert_eq!(judged(&[&bad]), (false, false), "pad count {count}");
         }
     }
 }

@@ -287,6 +287,16 @@ fn post_setup_idle_bound(session_timeout: std::time::Duration) -> std::time::Dur
     session_timeout.saturating_add((session_timeout / 2).max(std::time::Duration::from_secs(2)))
 }
 
+/// The read buffer for a UDP reader's RTCP: a datagram that fills it may
+/// have been cut and is not read as liveness. A report with its SDES is
+/// about 100 bytes, one with the most report blocks (31) under 1 KiB.
+const READER_RTCP_BUF: usize = 2048;
+
+/// After a receive error on a UDP reader's RTCP socket the next receive
+/// waits this long, so a socket that failed on every receive could not
+/// spin the session loop.
+const READER_RTCP_ERROR_PAUSE: std::time::Duration = std::time::Duration::from_millis(10);
+
 /// How a reader's SETUP-allocated transport reaches the client.
 #[derive(Clone)]
 pub(crate) enum ReaderTransport {
@@ -509,6 +519,22 @@ impl ServerSessionState {
     pub(crate) fn publisher_mut(&mut self) -> Option<&mut PublishSession> {
         match &mut self.role {
             Role::Publisher(p) => Some(p),
+            _ => None,
+        }
+    }
+
+    /// A UDP reader's RTCP socket and the SSRC its session sends as: where
+    /// the session loop reads the reader's reports, and the source they must
+    /// report on to be liveness. `None` for every other role: a
+    /// TCP-interleaved reader's reports arrive on its connection, a multicast
+    /// reader's go to the group and are never read.
+    pub(crate) fn reader_rtcp(&self) -> Option<(Arc<tokio::net::UdpSocket>, u32)> {
+        match &self.role {
+            Role::Reader(ReaderSession {
+                transport: ReaderTransport::Udp { sockets, .. },
+                rtp,
+                ..
+            }) => Some((sockets.1.clone(), rtp.ssrc)),
             _ => None,
         }
     }
@@ -776,6 +802,25 @@ where
     // cannot be seen from outside; it keeps the per-read wait right on its
     // own.
     let mut quiet_since = tokio::time::Instant::now();
+    // A UDP reader's RTCP is liveness (RFC 7826 section 10.5): a datagram
+    // on its session's RTCP socket moves `quiet_since` when it comes from
+    // the control connection's IP (the port is not compared: RFC 3550
+    // section 6.4 lets it differ, NAT rewrites it), walks whole as an RTCP
+    // compound that opens with a sender or receiver report, and one of its
+    // reports names the session's SSRC in a report block, the test RFC 7826
+    // section 10.5 gives: the client "is reporting on the server's RTP
+    // sender sources". That moves nothing else: no deadline of the admission
+    // or of a message in progress, no strike, no statistic, no log line.
+    // Anything else is ignored, and so is a receive error (Windows reports
+    // an oversized datagram and an ICMP port unreachable as one), which never
+    // ends the session. So a report without blocks keeps nothing: ffmpeg
+    // sends one right after SETUP, every receiver that has received nothing
+    // sends one (RFC 3550 section 6.4.2), a paused reader's lose their
+    // block; such a reader, and a multicast reader, whose reports go to the
+    // group, keep their sessions with RTSP requests. Read one datagram a
+    // wake of the loop below; its buffer is allocated for a UDP reader only.
+    let mut rtcp_buf: Vec<u8> = Vec::new();
+    let mut rtcp_error_at: Option<tokio::time::Instant> = None;
 
     'serve: loop {
         // Cancellation guard — hard cancel exits the loop immediately,
@@ -835,6 +880,13 @@ where
             read_bound = read_bound.min(d.saturating_duration_since(tokio::time::Instant::now()));
         }
         let mut chunk = [0u8; 4096];
+        // Taken from the role on every pass: a TEARDOWN, a refused PLAY or a
+        // new SETUP changes it between passes.
+        let reader_rtcp = session.reader_rtcp();
+        if reader_rtcp.is_some() && rtcp_buf.is_empty() {
+            rtcp_buf.resize(READER_RTCP_BUF, 0);
+        }
+        let rtcp_resume = rtcp_error_at.map(|t| t + READER_RTCP_ERROR_PAUSE);
         let n = tokio::select! {
             r = read_half.read(&mut chunk) => match r {
                 Ok(0) => {
@@ -846,6 +898,35 @@ where
                     tracing::warn!(target: "tst_rtp::server", peer = %peer, error = %e, "read failed");
                     break;
                 }
+            },
+            // One datagram, then the loop goes round: every deadline above is
+            // recomputed from its own instant, and the select is not biased,
+            // so a request ready at the same time is taken first four times
+            // in five.
+            r = async {
+                if let Some(t) = rtcp_resume {
+                    tokio::time::sleep_until(t).await;
+                }
+                match &reader_rtcp {
+                    Some((socket, _)) => socket.recv_from(&mut rtcp_buf).await,
+                    None => std::future::pending().await,
+                }
+            }, if reader_rtcp.is_some() => {
+                match r {
+                    Ok((len, from)) => {
+                        rtcp_error_at = None;
+                        let live = len < rtcp_buf.len()
+                            && publish::udp_ingest::same_ip(from, peer.ip())
+                            && reader_rtcp.as_ref().is_some_and(|(_, ssrc)| {
+                                crate::rtcp::reports_on(&rtcp_buf[..len], *ssrc)
+                            });
+                        if live {
+                            quiet_since = tokio::time::Instant::now();
+                        }
+                    }
+                    Err(_) => rtcp_error_at = Some(tokio::time::Instant::now()),
+                }
+                continue 'serve;
             },
             _ = tokio::time::sleep(read_bound) => {
                 // A publisher's media is liveness too: a TCP-interleaved
@@ -1470,6 +1551,56 @@ mod session_tests {
             post_setup_idle_bound(Duration::ZERO),
             Duration::from_secs(2)
         );
+    }
+
+    /// The RTCP socket the session loop reads is the role's: a UDP
+    /// reader's with its SSRC, none for a multicast or TCP-interleaved
+    /// reader, a publisher or a connection without a role, and none once
+    /// the role has ended.
+    #[tokio::test]
+    async fn only_a_udp_reader_role_has_an_rtcp_socket_to_read() {
+        use crate::rtsp::transport_negotiation::RtspTransportKind;
+        let reader = |transport| {
+            Role::Reader(ReaderSession {
+                session_id: "s".into(),
+                mount_path: "/live".into(),
+                mount: MountIdentity::none(),
+                setup_uri: "rtsp://h/live".into(),
+                transport,
+                playback: Playback::Ready,
+                rtp: ReaderRtp::new(),
+            })
+        };
+        let mut session = ServerSessionState::new();
+        assert!(session.reader_rtcp().is_none(), "Idle");
+        let rtp = Arc::new(tokio::net::UdpSocket::bind("127.0.0.1:0").await.unwrap());
+        let rtcp = Arc::new(tokio::net::UdpSocket::bind("127.0.0.1:0").await.unwrap());
+        session.set_role(reader(ReaderTransport::Udp {
+            sockets: (rtp, rtcp.clone()),
+            negotiated: TransportResponse {
+                kind: RtspTransportKind::Udp,
+                client_port: Some((5000, 5001)),
+                interleaved: None,
+                mode: None,
+                rtp_avp: true,
+                multicast: false,
+            },
+        }));
+        let ssrc = match &session.role {
+            Role::Reader(r) => r.rtp.ssrc,
+            _ => unreachable!(),
+        };
+        let (socket, named) = session.reader_rtcp().expect("a UDP reader");
+        assert!(Arc::ptr_eq(&socket, &rtcp));
+        assert_eq!(named, ssrc);
+        drop(socket);
+        session.end_role_keeping_the_connection();
+        assert!(session.reader_rtcp().is_none(), "after the role ended");
+        assert_eq!(Arc::strong_count(&rtcp), 1, "the role let the socket go");
+        session.set_role(reader(ReaderTransport::Multicast));
+        assert!(session.reader_rtcp().is_none(), "a multicast reader");
+        session.set_role(reader(ReaderTransport::Interleaved { channels: (0, 1) }));
+        assert!(session.reader_rtcp().is_none(), "a TCP-interleaved reader");
     }
 
     /// Spin up a local TCP listener, accept one connection, run the
