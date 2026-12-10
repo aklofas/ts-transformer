@@ -71,6 +71,10 @@ pub(super) enum Admit {
     /// A new SSRC taken in place of the one the track was known by: a
     /// source restart.
     Switched,
+    /// The first SSRC the track takes, other than the one a sender report
+    /// made it known by: no source change, but that report described
+    /// another sender's clock.
+    FirstUnlikeReport,
 }
 
 /// The one source a publish track takes its packets from, per publisher
@@ -112,6 +116,8 @@ pub(super) struct TrackSource {
     /// never touches the latch: reports alone must neither hold a track
     /// against a new source nor make the first packets wait.
     ssrc: Option<u32>,
+    /// The latch has taken an RTP source.
+    took_rtp: bool,
 }
 
 impl TrackSource {
@@ -126,9 +132,15 @@ impl TrackSource {
     /// garbage must not take a track or keep one live.
     pub(super) fn admit(&mut self, ssrc: u32, now: Instant) -> Admit {
         if !self.latch.admit_packet(ssrc, 0, now, || true) {
-            Admit::Refused
-        } else if self.ssrc.replace(ssrc).is_some_and(|old| old != ssrc) {
-            Admit::Switched
+            return Admit::Refused;
+        }
+        let took_rtp = std::mem::replace(&mut self.took_rtp, true);
+        if self.ssrc.replace(ssrc).is_some_and(|old| old != ssrc) {
+            if took_rtp {
+                Admit::Switched
+            } else {
+                Admit::FirstUnlikeReport
+            }
         } else {
             // The held source sent after the RECORD: it started no new
             // source there, so the switch that RECORD armed is spent.
@@ -243,7 +255,7 @@ impl PublishAdapter for Mp2tAdapter {
                 self.mount.tick(|s| s.source_rejected += 1);
                 return;
             }
-            Admit::Same => {}
+            Admit::Same | Admit::FirstUnlikeReport => {}
             Admit::Switched => self.mount.tick(|s| s.ssrc_changes += 1),
         }
         // One copy of the packet; readers get slices of it.

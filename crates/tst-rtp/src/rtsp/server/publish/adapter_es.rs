@@ -503,11 +503,13 @@ impl PublishAdapter for EsAdapter {
                 return;
             }
             Admit::Same => false,
-            Admit::Switched => true,
+            Admit::Switched => {
+                self.mount.tick(|s| s.ssrc_changes += 1);
+                true
+            }
+            // Not a change of source, but the report's clock must go.
+            Admit::FirstUnlikeReport => true,
         };
-        if restarted {
-            self.mount.tick(|s| s.ssrc_changes += 1);
-        }
         match route {
             Route::Video => {
                 self.ssrc.get_or_insert(ssrc);
@@ -1443,10 +1445,11 @@ mod tests {
             "the first report's source is the track's until a packet says otherwise"
         );
         // The first packet is another SSRC's: taken at once, no wait, and
-        // counted as the source change it is (the report's clock goes).
+        // not counted as a source change, as the track had taken no source
+        // before; the report's clock goes all the same.
         a.on_rtp(0, &payload::single(1, 90_000, 0x65, 400, VIDEO_PT));
         let s = mount.stats_snapshot();
-        assert_eq!((s.ssrc_changes, s.source_rejected), (1, 0));
+        assert_eq!((s.ssrc_changes, s.source_rejected), (0, 0));
         assert_eq!(s.aus_emitted, 1);
         assert_eq!(s.alignment, ClockAlignment::Pending);
     }
