@@ -256,6 +256,10 @@ mod tests {
                 prop_assert_eq!(&in_effect, &pairs(&one_cache));
                 // Each of the two stores stays inside the budget.
                 prop_assert!(sets.in_band_bytes <= max_bytes);
+                prop_assert_eq!(
+                    sets.in_band.values().map(Vec::len).sum::<usize>(),
+                    sets.in_band_bytes
+                );
                 prop_assert!(sets.configured.retained_bytes() <= max_bytes);
             }
         }
