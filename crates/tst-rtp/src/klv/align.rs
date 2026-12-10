@@ -425,13 +425,19 @@ impl Aligner {
         let (Some((ntp_v, rtp_v)), Some((ntp_k, rtp_k))) = (self.video.sr, self.klv.sr) else {
             return;
         };
-        // NTP values are 32.32 fixed-point seconds; the delta in 90 kHz
-        // ticks is computed in i128 to avoid overflow, then narrowed. The
-        // shift floors, so the offset is never late. The guard of two NTP
+        // NTP values are 32.32 fixed-point seconds, and the seconds wrap to
+        // zero in 2036. Only the difference of the pair is used, so it is
+        // taken modulo 2^64 and read as signed (RFC 3550 §4: modular
+        // arithmetic makes the wraparound irrelevant while the two times
+        // are within 68 years of each other): a pair on both sides of the
+        // wrap gives the delta it would give a second earlier. The delta in
+        // 90 kHz ticks is computed in i128 to avoid overflow, then narrowed.
+        // The shift floors, so the offset is never late. The guard of two NTP
         // units (each report's time was itself cut to one) lifts a delta that
         // the sender's own truncation left just under a whole tick, and is
         // far too small to lift one that is really short.
-        let ntp_delta_ticks = ((((ntp_k as i128) - (ntp_v as i128)) * 90_000) + 180_000) >> 32;
+        let ntp_delta = ntp_k.wrapping_sub(ntp_v) as i64;
+        let ntp_delta_ticks = ((i128::from(ntp_delta) * 90_000) + 180_000) >> 32;
         let candidate = (rtp_v - rtp_k) + ntp_delta_ticks as i64;
         if self
             .rejected_offset
@@ -914,6 +920,92 @@ mod tests {
                 assert!(offset <= 0, "offset {offset} for {t_v} and {t_k}");
             }
         }
+    }
+
+    /// The offset a lone report pair gives: the video report at `ntp_v`,
+    /// the KLV report at `ntp_k`, both RTP stamps fixed.
+    fn offset_of_pair(ntp_v: u64, ntp_k: u64) -> i64 {
+        let mut a = Aligner::new();
+        a.on_video_sr(&sr(ntp_v >> 32, ntp_v as u32, 180_000));
+        a.on_klv_sr(&sr(ntp_k >> 32, ntp_k as u32, 500_000));
+        a.offset.expect("both reports are known")
+    }
+
+    #[test]
+    fn a_report_pair_straddling_the_ntp_era_wrap_gives_the_same_offset_as_one_second_earlier() {
+        const SECOND: u64 = 1 << 32;
+        const HALF: u64 = 1 << 31;
+        // The KLV report one second after the video report: 90 000 ticks.
+        let expected = (180_000 - 500_000) + 90_000;
+        // Both in the old era: 1.5 s and 0.5 s before the wrap.
+        let v = 0u64.wrapping_sub(SECOND + HALF);
+        assert_eq!(offset_of_pair(v, v.wrapping_add(SECOND)), expected);
+        // One second later the KLV report is in the new era.
+        let v = 0u64.wrapping_sub(HALF);
+        assert_eq!(v.wrapping_add(SECOND), HALF, "the pair straddles the wrap");
+        assert_eq!(offset_of_pair(v, v.wrapping_add(SECOND)), expected);
+        // And the other way round: the video report is the later one.
+        let k = 0u64.wrapping_sub(HALF);
+        assert_eq!(
+            offset_of_pair(k.wrapping_add(SECOND), k),
+            (180_000 - 500_000) - 90_000
+        );
+    }
+
+    #[test]
+    fn a_mapping_keeps_its_line_and_counts_no_step_across_the_ntp_era_wrap() {
+        // One clock on both tracks, a video report every second on the
+        // second and a KLV report half a second after it, from 3 s before
+        // the era wrap to 3 s after it: the video report at the wrap is
+        // paired with the KLV report half a second before it.
+        let mut a = Aligner::caught_up();
+        let now = Instant::now();
+        a.on_video_au(0, 0);
+        let start = 0u64.wrapping_sub(3 << 32);
+        for t in 0..6u32 {
+            let ntp = start.wrapping_add(u64::from(t) << 32);
+            a.on_video_sr(&sr(ntp >> 32, 0, t * 90_000));
+            a.on_klv_sr(&sr(ntp >> 32, 1 << 31, 7_000 + t * 90_000 + 45_000));
+            let k = 7_000 + t * 90_000 + 60_000;
+            assert_eq!(
+                a.on_klv_unit(unit(k), now),
+                vec![(unit(k), i64::from(t) * 90_000 + 60_000)],
+                "t = {t} s"
+            );
+        }
+        assert_eq!((a.mode(), a.steps()), (ClockAlignment::SenderReport, 0));
+    }
+
+    #[test]
+    fn report_times_half_the_ntp_range_apart_are_read_as_the_earlier_one_and_never_overflow() {
+        // 2^63 NTP units apart there is no nearer reading: the modular
+        // difference is the negative one, 2^31 s, whichever report is which.
+        let far = -(1i64 << 31) * 90_000;
+        assert_eq!(offset_of_pair(0, 1 << 63), (180_000 - 500_000) + far);
+        assert_eq!(offset_of_pair(1 << 63, 0), (180_000 - 500_000) + far);
+        // The extremes of both fields together.
+        let mut a = Aligner::new();
+        a.on_video_sr(&sr(0, 0, u32::MAX));
+        a.on_klv_sr(&sr(1 << 31, 0, 0));
+        assert!(a.offset.is_some());
+    }
+
+    #[test]
+    fn a_report_without_a_wallclock_against_a_real_one_is_still_abandoned_as_implausible() {
+        // RFC 3550 §6.4.1 lets a sender without a wallclock send an NTP
+        // time of zero. Against a real wallclock (December 2026) the pair
+        // is years apart under any reading: no rule of its own, the
+        // plausibility check abandons it at its first placement.
+        let mut a = Aligner::new();
+        let t0 = Instant::now();
+        a.on_video_au(90_000, 0);
+        a.on_video_muxed(0);
+        a.on_video_sr(&sr(4_005_000_000, 0, 180_000));
+        a.on_klv_sr(&sr(0, 0, 500_000));
+        assert_eq!(a.mode(), ClockAlignment::SenderReport);
+        let out = a.on_klv_unit(unit(500_000), t0);
+        assert_eq!((a.mode(), a.steps()), (ClockAlignment::Provisional, 1));
+        assert_eq!(out, vec![(unit(500_000), 0)]);
     }
 
     #[test]
