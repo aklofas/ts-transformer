@@ -58,7 +58,7 @@ use crate::h264::{H264Au, H264Depacketizer, H264DepayConfig, ParameterSetInjecti
 use crate::klv::align::{Aligner, ClockAlignment};
 use crate::klv::depacketizer::{KlvDepacketizer, KlvUnit};
 use crate::packet::{RTP_HEADER_LEN, RtpHeader};
-use crate::rtcp::SenderReport;
+use crate::rtcp::{SenderReport, compound_packets};
 use crate::rtsp::server::mount::RTP_PAYLOAD_SIZE;
 
 use super::adapter::{PublishAdapter, synth_rtp_packet};
@@ -514,21 +514,38 @@ impl PublishAdapter for EsAdapter {
     }
 
     fn on_rtcp(&mut self, track: usize, packet: &[u8]) {
-        // Only a sender report steers anything; a compound packet starts
-        // with one (RFC 3550 §6.1), and other types are ignored.
-        if packet.len() < 2 || packet[1] != RTCP_PT_SR {
-            return;
-        }
-        let sr = match SenderReport::decode(packet) {
-            Ok((sr, _)) => sr,
-            Err(e) => {
-                tracing::debug!(
+        // Only a sender report steers anything, and a compound packet may
+        // carry it behind a receiver report (RFC 3550 §6.1: the first
+        // member is a report, SR or RR). The first member that decodes as
+        // one is taken; a second is not looked at, and other types are
+        // ignored. Nothing is taken from a datagram whose members do not
+        // add up to its length (RFC 3550 appendix A.2's validity check): a
+        // clock mapping is not read out of a packet that is partly not RTCP.
+        let mut members = compound_packets(packet);
+        let mut sr = None;
+        for member in members.by_ref() {
+            if sr.is_some() || member[1] != RTCP_PT_SR {
+                continue;
+            }
+            match SenderReport::decode(member) {
+                Ok((report, _)) => sr = Some(report),
+                Err(e) => tracing::debug!(
                     target: "tst_rtp::server::publish",
                     error = ?e,
                     "undecodable RTCP sender report from publisher; ignored"
-                );
-                return;
+                ),
             }
+        }
+        if !members.rest().is_empty() {
+            tracing::debug!(
+                target: "tst_rtp::server::publish",
+                unframed = members.rest().len(),
+                "RTCP from publisher does not frame to its end; ignored"
+            );
+            return;
+        }
+        let Some(sr) = sr else {
+            return;
         };
         // A report describes its sender's clock: only the track's current
         // source may steer it. A report from any other SSRC (a restarted
@@ -1142,6 +1159,107 @@ mod tests {
         assert_eq!(s.alignment, ClockAlignment::SenderReport);
         assert_eq!(s.alignment_steps, 0);
         assert_eq!(s.ssrc_changes, 0);
+    }
+
+    /// An empty receiver report (RFC 3550 §6.4.2), the member a compound
+    /// may start with.
+    const RR: [u8; 8] = [0x80, 201, 0, 1, 0, 0, 0, 1];
+    /// A source description with a one-letter CNAME (RFC 3550 §6.5).
+    const SDES: [u8; 12] = [0x81, 202, 0, 2, 0, 0, 0, 1, 1, 1, b'a', 0];
+
+    /// Where a KLV unit stamped 500 000 lands past the IDR at video RTP
+    /// 90 000, and the alignment that put it there, with `video` and `klv`
+    /// as the two tracks' RTCP before any media. The reports
+    /// `sr(100, 0, 180_000)` and `sr(100, 1 << 31, 500_000)` put it at
+    /// 135 000; first-packet coincidence at 0.
+    fn placed_with_rtcp(video: &[u8], klv: &[u8]) -> (i64, ClockAlignment) {
+        let mount = PublishMountState::new("/p", 8, Default::default());
+        let mut t = app_transport(&mount);
+        let mut a = EsAdapter::new(mount.clone(), &video_track(), Some(&klv_track())).unwrap();
+        a.on_rtcp(0, video);
+        a.on_rtcp(1, klv);
+        a.on_rtp(0, &payload::single(1, 90_000, 0x65, 400, VIDEO_PT));
+        a.on_rtp(1, &klv_packet(1, 500_000, &klv_set(7)));
+        a.flush();
+        let d = demux_app(&mut t);
+        assert_eq!((d.video.len(), d.klv.len()), (1, 1));
+        (
+            d.klv[0].0.as_ticks() - d.video[0].as_ticks(),
+            mount.stats_snapshot().alignment,
+        )
+    }
+
+    const BY_REPORTS: (i64, ClockAlignment) = (135_000, ClockAlignment::SenderReport);
+    const BY_COINCIDENCE: (i64, ClockAlignment) = (0, ClockAlignment::Provisional);
+
+    #[test]
+    fn a_sender_report_behind_a_receiver_report_is_taken() {
+        let (video, klv) = (sr(100, 0, 180_000), sr(100, 1 << 31, 500_000));
+        assert_eq!(placed_with_rtcp(&video, &klv), BY_REPORTS, "alone");
+        // RFC 3550 §6.1: a compound starts with a report, SR or RR.
+        let behind = |sr: &[u8]| [&RR[..], sr, &SDES].concat();
+        assert_eq!(placed_with_rtcp(&behind(&video), &behind(&klv)), BY_REPORTS);
+    }
+
+    #[test]
+    fn the_first_member_that_decodes_as_a_sender_report_is_the_one_taken() {
+        let video = sr(100, 0, 180_000);
+        let (klv, other) = (sr(100, 1 << 31, 500_000), sr(100, 1 << 31, 600_000));
+        // Two reports in one compound: the second is not looked at.
+        assert_eq!(
+            placed_with_rtcp(&video, &[&klv[..], &other].concat()),
+            BY_REPORTS
+        );
+        // A member with a report's type that does not decode (the padding
+        // bit with a padding count of zero) is not the first report.
+        let mut bad = other.clone();
+        bad[0] |= 0x20;
+        *bad.last_mut().unwrap() = 0;
+        assert_eq!(
+            placed_with_rtcp(&video, &[&bad[..], &klv, &other].concat()),
+            BY_REPORTS
+        );
+        assert_eq!(placed_with_rtcp(&video, &bad), BY_COINCIDENCE);
+    }
+
+    #[test]
+    fn a_padded_sender_report_at_the_end_of_a_compound_is_taken() {
+        let video = sr(100, 0, 180_000);
+        // Four padding octets, the last one counting them, inside the
+        // member's own length (RFC 3550 §6.4.1).
+        let mut padded = sr(100, 1 << 31, 500_000);
+        padded[0] |= 0x20;
+        padded[3] += 1;
+        padded.extend_from_slice(&[0, 0, 0, 4]);
+        assert_eq!(placed_with_rtcp(&video, &padded), BY_REPORTS);
+        assert_eq!(
+            placed_with_rtcp(&video, &[&RR[..], &padded].concat()),
+            BY_REPORTS
+        );
+    }
+
+    #[test]
+    fn a_compound_that_does_not_frame_to_its_end_steers_nothing() {
+        let video = sr(100, 0, 180_000);
+        let klv = sr(100, 1 << 31, 500_000);
+        for (what, tail) in [
+            (
+                "a member whose length runs past the datagram",
+                &[0x80, 202, 0, 9, 0, 0, 0, 1][..],
+            ),
+            ("stray bytes shorter than a header", &[0x80, 202, 0][..]),
+            ("a member of another version", &[0x40, 202, 0, 0][..]),
+        ] {
+            for head in [&[][..], &RR[..]] {
+                assert_eq!(
+                    placed_with_rtcp(&video, &[head, &klv, tail].concat()),
+                    BY_COINCIDENCE,
+                    "{what}"
+                );
+            }
+        }
+        // A sender report cut short frames nothing at all.
+        assert_eq!(placed_with_rtcp(&video, &klv[..20]), BY_COINCIDENCE);
     }
 
     /// `(pid, pcr, pts)` for every TS packet in `frames` (application-side
