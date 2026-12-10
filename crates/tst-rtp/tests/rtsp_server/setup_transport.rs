@@ -335,7 +335,10 @@ fn every_udp_server_port_pair_is_even_with_rtcp_on_the_next_port() {
         p.write_raw(req.as_bytes());
         let r = p.read_responses(1);
         assert_eq!(status_code(&r), 200, "{r}");
-        pairs.push(("reader", server_port_pair(try_header(&r, "Transport").unwrap())));
+        pairs.push((
+            "reader",
+            server_port_pair(try_header(&r, "Transport").unwrap()),
+        ));
         readers.push(p);
     }
     // One publish mount takes one publisher at a time: each TEARDOWN frees
@@ -352,7 +355,10 @@ fn every_udp_server_port_pair_is_even_with_rtcp_on_the_next_port() {
         .iter()
         .filter(|(_, (rtp, rtcp))| rtp % 2 != 0 || u32::from(*rtcp) != u32::from(*rtp) + 1)
         .collect();
-    assert!(wrong.is_empty(), "pairs that are not even-odd neighbours: {wrong:?}");
+    assert!(
+        wrong.is_empty(),
+        "pairs that are not even-odd neighbours: {wrong:?}"
+    );
     drop(readers);
     server.stop().unwrap();
 }
