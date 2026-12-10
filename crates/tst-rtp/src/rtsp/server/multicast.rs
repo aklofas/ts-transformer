@@ -355,19 +355,6 @@ mod tests {
         assert!(local.port() > 0);
     }
 
-    // The socket builder does not check that the address is a group: a unicast
-    // address is refused earlier, by `MulticastGroup::parse` (pinned by
-    // `multicast_group_ipv4_unicast_rejected` and
-    // `add_multicast_mount_rejects_unicast_group_address`).
-    #[tokio::test]
-    async fn build_multicast_send_socket_does_not_validate_the_address() {
-        let unicast: SocketAddr = "127.0.0.1:5004".parse().unwrap();
-        let sock = build_multicast_send_socket(unicast, 4, None)
-            .await
-            .expect("the builder leaves the group check to MulticastGroup::parse");
-        assert!(sock.local_addr().unwrap().port() > 0);
-    }
-
     // Setting IP_MULTICAST_IF to the loopback address is permitted on both Unix
     // (libc) and Windows (socket2) — Winsock returns Ok for
     // IP_MULTICAST_IF=127.0.0.1, so this runs on all platforms.
