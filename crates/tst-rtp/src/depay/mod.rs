@@ -115,11 +115,13 @@ pub struct DepayConfig {
     /// hold at most that many bytes, and so do the sets kept from
     /// `initial_parameter_sets` alone, so up to twice that can be held in
     /// parameter sets. A set that would take the sets in effect past it is
-    /// not kept (it still reaches the decoder in the access unit it came in),
-    /// so a key frame grows by at most that many bytes and a start code per
-    /// injected set. Injected sets count toward the access unit they are
-    /// written into (four bytes of start code each on top): a key frame
-    /// whose missing sets do not fit beside it is dropped as oversize.
+    /// not kept: it still reaches the decoder in the access unit it came in,
+    /// and when the source sent it in-band for an id already held, the body
+    /// held before for that id stays in effect and is the one injected. A
+    /// key frame therefore grows by at most that many bytes plus four bytes
+    /// a set (each injected set's start code). Injected sets count toward
+    /// the access unit they are written into: a key frame whose missing sets
+    /// do not fit beside it is dropped as oversize.
     ///
     /// A value of `0` is degenerate: every non-empty AU exceeds a zero cap and
     /// is dropped, so nothing is ever emitted. The Python and JVM config

@@ -17,8 +17,9 @@ use tst_core::codec::parameter_set_cache::{CacheInsert, ParameterSetCache, Param
 /// source sent in-band, else the configured one.
 ///
 /// The sets in effect hold at most `max_bytes` together (NAL bytes, no
-/// start codes), and so do the configured sets alone; what is retained is
-/// therefore at most twice `max_bytes`.
+/// start codes; the depacketizer gives its parameter-set budget, 64 KiB or
+/// `max_au_bytes` when smaller), and so do the configured sets alone; what
+/// is retained is therefore at most twice `max_bytes`.
 pub(super) struct ParameterSets {
     codec: VideoCodec,
     max_bytes: usize,

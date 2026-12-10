@@ -96,8 +96,11 @@ const ANNEXB_START_CODE: [u8; 4] = [0, 0, 0, 1];
 
 /// Bytes the parameter sets in effect may hold together (NAL bytes, no start
 /// codes), announced and in-band alike; `max_au_bytes` when that is smaller.
-/// Every set is injected into every bare key frame, so this bounds what a
-/// peer's announcement can add to each one. Real streams hold tens of bytes.
+/// Every set is injected into every bare key frame, so a peer's announcement
+/// can add to each one at most this plus four bytes a set (its start code).
+/// A set that does not fit is not kept; an in-band body refused for an id
+/// already held leaves the body held before in effect. Real streams hold
+/// tens of bytes.
 const PARAMETER_SET_BUDGET: usize = 64 * 1024;
 
 /// Whether a parameter set is small enough to retain in the cache.
