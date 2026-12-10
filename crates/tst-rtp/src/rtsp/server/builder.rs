@@ -269,6 +269,17 @@ impl RtspServerBuilder {
     /// Advertise this session timeout to clients via the `Session:
     /// <id>;timeout=N` response header. Clients are expected to send
     /// keepalive pings at timeout/2. Defaults to 60 s.
+    ///
+    /// A session that shows no liveness for the timeout plus half of it (at
+    /// least 2 s) is closed. Liveness is a request or an interleaved frame
+    /// on its connection, a publisher's media, and RTCP (RFC 7826 §10.5):
+    /// over UDP, a datagram on the session's RTCP port from the control
+    /// connection's IP that is a whole RTCP compound opening with a sender or
+    /// receiver report; a reader's must also report on the session's source,
+    /// a report block naming the `ssrc=` of its SETUP reply. A receiver
+    /// report without blocks, what a reader sends while it receives nothing,
+    /// does not keep a reader's session, and a multicast reader's reports go
+    /// to the group: such readers keep their sessions with RTSP requests.
     pub fn session_timeout(&mut self, t: Duration) -> &mut Self {
         self.session_timeout = t;
         self
