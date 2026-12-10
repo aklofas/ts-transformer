@@ -508,7 +508,7 @@ fn a_klv_source_restart_under_provisional_alignment_stays_on_the_video_line() {
     let restart_au = sent.len();
     tick(&mut p, &mut sent, (NEW_KLV_SSRC, restart_au, NEW_KLV_TS0));
     let s = stats_when(&mount, scaled(Duration::from_secs(5)), |s| {
-        s.ssrc_changes == 1
+        s.ssrc_changes == 1 && s.alignment == ClockAlignment::Pending
     });
     assert_eq!(s.ssrc_changes, 1);
     assert_eq!(s.alignment, ClockAlignment::Pending);
@@ -689,10 +689,18 @@ fn record_request(p: &RawPublisher) -> Vec<u8> {
     .into_bytes()
 }
 
-/// The mount's statistics once it has received `packets` RTP packets.
-fn stats_after(mount: &PublishMountHandle, packets: u64) -> PublishMountStats {
+/// The mount's statistics once it has received `packets` RTP packets and
+/// `settled` holds. A packet is counted as received before the track
+/// decides what to do with it, so `settled` names what the LAST packet
+/// sent leaves behind (the packets before it are done by then: one track
+/// lock orders them).
+fn stats_after(
+    mount: &PublishMountHandle,
+    packets: u64,
+    settled: impl Fn(&PublishMountStats) -> bool,
+) -> PublishMountStats {
     let s = stats_when(mount, scaled(Duration::from_secs(5)), |s| {
-        s.rtp_packets_received == packets
+        s.rtp_packets_received == packets && settled(s)
     });
     assert_eq!(s.rtp_packets_received, packets);
     s
@@ -740,7 +748,7 @@ fn a_track_takes_one_source_at_a_time() {
     }
     p.write_raw(&wire);
     let received = 2 * (video.len() as u64 + 3);
-    let s = stats_after(&mount, received);
+    let s = stats_after(&mount, received, |s| s.source_rejected == received / 2);
     assert_eq!(s.source_rejected, received / 2, "every second packet");
     assert_eq!((s.ssrc_changes, s.malformed_packets), (0, 0));
     assert_eq!(
@@ -759,7 +767,9 @@ fn a_track_takes_one_source_at_a_time() {
     }
     p.write_raw(&wire);
     assert!(p.read_responses(1).starts_with("RTSP/1.0 200"));
-    let s = stats_after(&mount, received + 3);
+    let s = stats_after(&mount, received + 3, |s| {
+        s.source_rejected == received / 2 + 2
+    });
     assert_eq!(s.ssrc_changes, 1, "the switch the RECORD armed");
     assert_eq!(s.source_rejected, received / 2 + 2, "and only that one");
     assert_eq!(s.klv_units_dropped, 3, "the old KLV source's held units");
@@ -769,7 +779,7 @@ fn a_track_takes_one_source_at_a_time() {
     // second sender's video is taken.
     std::thread::sleep(Duration::from_millis(1_100));
     p.send_frame(v_rtp, &as_ssrc(&video[0], SECOND_SSRC));
-    let s = stats_after(&mount, received + 4);
+    let s = stats_after(&mount, received + 4, |s| s.ssrc_changes == 2);
     assert_eq!(s.ssrc_changes, 2);
     assert_eq!(s.source_rejected, received / 2 + 2);
     assert_eq!(p.teardown("/pub"), 200);
@@ -801,7 +811,7 @@ fn a_refused_record_arms_no_switch() {
     ));
     p.write_raw(&wire);
     assert!(p.read_responses(1).starts_with("RTSP/1.0 455"));
-    let s = stats_after(&mount, 2);
+    let s = stats_after(&mount, 2, |s| s.source_rejected == 1);
     assert_eq!((s.ssrc_changes, s.source_rejected), (0, 1));
     server.stop().ok();
 }
@@ -830,7 +840,7 @@ fn an_mpeg_ts_publisher_is_one_source_at_a_time() {
         wire.extend(frame(ch, &rtp(i, SECOND_SSRC)));
     }
     p.write_raw(&wire);
-    let s = stats_after(&mount, 16);
+    let s = stats_after(&mount, 16, |s| s.source_rejected == 8);
     assert_eq!((s.source_rejected, s.ssrc_changes), (8, 0));
     assert_eq!((s.frames_emitted, s.malformed_packets), (8, 0));
 
@@ -840,7 +850,7 @@ fn an_mpeg_ts_publisher_is_one_source_at_a_time() {
     }
     p.write_raw(&wire);
     assert!(p.read_responses(1).starts_with("RTSP/1.0 200"));
-    let s = stats_after(&mount, 19);
+    let s = stats_after(&mount, 19, |s| s.source_rejected == 10);
     assert_eq!((s.source_rejected, s.ssrc_changes), (10, 1));
     assert_eq!(s.frames_emitted, 9);
     assert_eq!(p.teardown("/pub"), 200);
