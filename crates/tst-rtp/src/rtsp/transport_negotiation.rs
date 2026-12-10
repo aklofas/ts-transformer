@@ -105,9 +105,10 @@ fn avp_lower_transport(profile: &str) -> Option<RtspTransportKind> {
 /// [`parse_setup_reply`].
 ///
 /// Recognized keys: `client_port=`, `server_port=` (validated, not kept),
-/// `interleaved=`, `mode=`, and the `multicast` word. The kind is inferred
-/// from the presence of `RTP/AVP/TCP` or `interleaved=`; whether the
-/// profile is one the server serves is kept apart, in `rtp_avp`.
+/// `interleaved=`, `mode=`, and the `multicast` word, each only outside
+/// quoted values. The kind is inferred from an `RTP/AVP/TCP` profile or an
+/// `interleaved=` parameter; whether the profile is one the server serves
+/// is kept apart, in `rtp_avp`.
 ///
 /// Parsing is **strict** and parameter names are matched
 /// **case-insensitively** (RFC 7826 §18.54: Transport parameter names are
@@ -125,8 +126,11 @@ fn avp_lower_transport(profile: &str) -> Option<RtspTransportKind> {
 /// malformed.
 #[cfg(any(test, feature = "rtsp-server"))]
 pub(crate) fn parse_transport_response(header_value: &str) -> Result<TransportResponse, RtspError> {
-    let lower = header_value.to_ascii_lowercase();
-    let kind = if lower.contains("rtp/avp/tcp") || lower.contains("interleaved=") {
+    // A `;` inside a quoted value separates nothing, as a `,` there does in
+    // `choose_transport`: nothing inside quotes is read as a parameter.
+    let mut fields = split_outside_quotes(header_value, b';');
+    let profile = fields.next().unwrap_or_default();
+    let mut kind = if profile.to_ascii_lowercase().contains("rtp/avp/tcp") {
         RtspTransportKind::TcpInterleaved
     } else {
         RtspTransportKind::Udp
@@ -137,10 +141,10 @@ pub(crate) fn parse_transport_response(header_value: &str) -> Result<TransportRe
     #[cfg(feature = "rtsp-server")]
     let mut mode = None;
     #[cfg(feature = "rtsp-server")]
-    let rtp_avp = avp_lower_transport(header_value.split(';').next().unwrap_or_default()).is_some();
+    let rtp_avp = avp_lower_transport(profile).is_some();
     #[cfg(feature = "rtsp-server")]
     let mut multicast = false;
-    for part in header_value.split(';') {
+    for part in std::iter::once(profile).chain(fields) {
         let part = part.trim();
         // Split the `key=value` once; match the key case-insensitively
         // per RFC 7826 §18.54 while preserving the original value casing.
@@ -167,7 +171,10 @@ pub(crate) fn parse_transport_response(header_value: &str) -> Result<TransportRe
                     client_port = Some(_pair);
                 }
             }
-            "interleaved" => interleaved = Some(parse_u8_pair(value)?),
+            "interleaved" => {
+                interleaved = Some(parse_u8_pair(value)?);
+                kind = RtspTransportKind::TcpInterleaved;
+            }
             // Quotes stripped (RFC 2326 shows `mode="PLAY"`; ffmpeg sends
             // the bare `mode=record`), lowercased so callers can compare
             // against the one case-normalized literal "record".
@@ -1024,6 +1031,53 @@ mod tests {
         assert_eq!(t.client_port, Some((6, 7)));
         let t = choose_transport(r#"RTP/AVP/TCP;mode="PLAY,RECORD";interleaved=0-1"#, any).unwrap();
         assert_eq!(t.mode.as_deref(), Some("play,record"));
+    }
+
+    /// A `;` inside a quoted value separates no parameters, as a `,` there
+    /// separates no specs: nothing inside quotes is read as a parameter or
+    /// decides the transport.
+    #[cfg(feature = "rtsp-server")]
+    #[test]
+    fn a_quoted_semicolon_separates_no_parameters() {
+        let any = |_: &TransportResponse| None::<&'static str>;
+        let t = choose_transport(
+            r#"RTP/AVP/TCP;unicast;x-note="a;multicast;b";interleaved=0-1"#,
+            any,
+        )
+        .unwrap();
+        assert!(!t.multicast);
+        assert_eq!(
+            (t.kind, t.interleaved),
+            (RtspTransportKind::TcpInterleaved, Some((0, 1)))
+        );
+        let t = choose_transport(
+            r#"RTP/AVP;unicast;client_port=6-7;x-note="a;client_port=8-9""#,
+            any,
+        )
+        .unwrap();
+        assert_eq!(t.client_port, Some((6, 7)));
+        let t = choose_transport(
+            r#"RTP/AVP;unicast;x-note="a;interleaved=2-3";client_port=6-7"#,
+            any,
+        )
+        .unwrap();
+        assert_eq!(
+            (t.kind, t.interleaved, t.client_port),
+            (RtspTransportKind::Udp, None, Some((6, 7)))
+        );
+        let t = choose_transport(
+            r#"RTP/AVP/TCP;unicast;interleaved=0-1;x-note="a;mode=record""#,
+            any,
+        )
+        .unwrap();
+        assert_eq!(t.mode, None);
+        // A malformed pair inside quotes is no pair.
+        let t = choose_transport(
+            r#"RTP/AVP;unicast;client_port=6-7;x-note="a;client_port=x""#,
+            any,
+        )
+        .unwrap();
+        assert_eq!(t.client_port, Some((6, 7)));
     }
 
     /// A long hostile list is read in one pass: every spec once.
