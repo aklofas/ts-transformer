@@ -2,7 +2,8 @@
 //! §12.39 `destination=`, `port=`): the session's receivers join the group
 //! on the loopback interface and take its media from the server's
 //! address, one SSRC at a time, after the client's first PLAY; TEARDOWN
-//! leaves the group. A scripted peer answers SETUP with the group; the
+//! leaves the group, and so does a SETUP after the server ended the
+//! session. A scripted peer answers SETUP with the group; the
 //! test sends the group's datagrams itself. Each test has a group and port
 //! of its own. A host without loopback multicast skips (the MULTICAST
 //! capability), as the `rtp://` multicast tests do; the tests that send
@@ -374,4 +375,74 @@ fn a_teardown_leaves_the_group() {
         .map(|r| method_of(&r).to_string())
         .collect();
     assert_eq!(methods, ["SETUP", "TEARDOWN"]);
+}
+
+/// A SETUP after the server ended the session leaves the ended session's
+/// group, also when its receiver lives on: the next session is a whole one,
+/// a member of its own group only.
+#[cfg(target_os = "linux")]
+#[test]
+fn a_setup_after_the_server_ended_the_session_leaves_its_group() {
+    use crate::fixtures::wait_for;
+    const GROUP: Ipv4Addr = Ipv4Addr::new(239, 55, 56, 9);
+    const NEXT_GROUP: Ipv4Addr = Ipv4Addr::new(239, 55, 56, 10);
+    let listener = TcpListener::bind("127.0.0.1:0").unwrap();
+    let port = listener.local_addr().unwrap().port();
+    let (notify_tx, notify) = mpsc::channel::<()>();
+    let peer = std::thread::spawn(move || {
+        let (mut sock, _) = listener.accept().unwrap();
+        let mut leftover = Vec::new();
+        let mut groups = [(GROUP, 55136, "MC1"), (NEXT_GROUP, 55138, "MC2")].into_iter();
+        while let Some(req) = next_request(&mut sock, &mut leftover) {
+            let cseq = cseq_of(&req);
+            let reply = match method_of(&req) {
+                "SETUP" => {
+                    let (group, media_port, sid) = groups.next().unwrap();
+                    format!(
+                        "RTSP/1.0 200 OK\r\nCSeq: {cseq}\r\nSession: {sid};timeout=60\r\n\
+                         Transport: RTP/AVP;multicast;destination={group};port={media_port}-{};ttl=1\r\n\r\n",
+                        media_port + 1
+                    )
+                }
+                // The client's answer to the notice.
+                "RTSP/1.0" => continue,
+                _ => format!("RTSP/1.0 200 OK\r\nCSeq: {cseq}\r\n\r\n"),
+            };
+            if sock.write_all(reply.as_bytes()).is_err() {
+                return;
+            }
+            if notify.try_recv().is_ok() {
+                // Asked for after the first session is set up: the server
+                // ends that session with a teardown notice.
+                let _ = sock.write_all(
+                    b"ANNOUNCE rtsp://127.0.0.1/live RTSP/1.0\r\nCSeq: 1\r\n\
+                      Notice: 5402 \"Server-Initiated TEARDOWN\"\r\nSession: MC1\r\n\r\n",
+                );
+            }
+        }
+    });
+    let mut client = RtspClient::connect(&format!(
+        "rtsp://127.0.0.1:{port}/live?transport=udp&recv_timeout=2000"
+    ))
+    .unwrap();
+    let Some(session) = joined(&mut client, MP2T_SDP) else {
+        return;
+    };
+    let _transport = session.into_recv_transport();
+    assert_eq!(loopback_members(GROUP), 1);
+    notify_tx.send(()).unwrap();
+    // The peer writes the notice behind its answer to this request.
+    client.options().unwrap();
+    wait_for(scaled(Duration::from_secs(5)), || {
+        (!client.is_session_alive()).then_some(())
+    });
+
+    let Some(next) = joined(&mut client, MP2T_SDP) else {
+        return;
+    };
+    assert_eq!(loopback_members(GROUP), 0);
+    assert_eq!(loopback_members(NEXT_GROUP), 1);
+    drop(next);
+    drop(client);
+    peer.join().unwrap();
 }
