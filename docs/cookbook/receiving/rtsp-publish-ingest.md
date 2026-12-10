@@ -174,17 +174,24 @@ Each track of a publisher session (the video track, the KLV track, an
 MPEG-TS publisher's one track) takes one RTP source (SSRC) at a time: the
 SSRC of its first valid packet, then another only once that one has sent
 nothing for a second, or at once for the first new SSRC within a second
-after a `RECORD` the server answered `200`. A packet of another SSRC while
-the track's own source is live is dropped and counted in `source_rejected`
-(and in `rtp_packets_received`); a switch the track takes counts in
-`ssrc_changes`. So a publisher that restarts its encoder inside one session
-sends `RECORD` before the new source's first packet, or stops the old
-source a second earlier: otherwise the new source's first second is
-dropped, and its picture starts at its next key frame after that. A track
-slower than one packet a second refuses nothing, and the first source is
-whoever sends the first valid packet: the rule keeps a second sender from
-breaking up a running stream, it does not authenticate the first. A new
-publisher session starts with no source.
+after a `RECORD` the server answered `200`, unless the track's own source
+has sent since that `RECORD` (a source that goes on sending started no new
+one). A packet of another SSRC while the track's own source is live is
+dropped and counted in `source_rejected` (and in `rtp_packets_received`); a
+switch the track takes counts in `ssrc_changes`. So a publisher that
+restarts its encoder inside one session stops the old source, then sends
+`RECORD`, then starts the new one, or stops the old source a second
+earlier: otherwise the new source's first second is dropped, and its
+picture starts at its next key frame after that. Over UDP a packet of the
+old source still in flight when the server handles the `RECORD` counts as
+the old source sending after it, and the new source then waits for the
+quiet second. A track slower than one packet a second refuses nothing, and
+the first source is whoever sends the first valid packet: the rule keeps a
+second sender from breaking up a running stream, across a `RECORD` too
+once the stream's own source has sent after it (over UDP a second sender's
+packet that lands between the `RECORD` and that packet still takes the
+track), it does not authenticate the first. A new publisher session starts
+with no source.
 
 ### Per-name credentials and refusing a publisher
 

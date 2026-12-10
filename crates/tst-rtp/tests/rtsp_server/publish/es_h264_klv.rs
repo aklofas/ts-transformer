@@ -856,3 +856,38 @@ fn an_mpeg_ts_publisher_is_one_source_at_a_time() {
     assert_eq!(p.teardown("/pub"), 200);
     server.stop().ok();
 }
+
+/// A RECORD while the publisher's source goes on sending arms no switch a
+/// second sender can take: the source's first packet after the RECORD
+/// shows it started no new source, so the second sender's packets
+/// interleaved with it are refused as without a RECORD and the running
+/// stream is not broken up.
+#[test]
+fn a_second_sender_does_not_break_up_a_running_stream_across_a_record() {
+    let server = RtspServer::bind("rtsp://127.0.0.1:0").unwrap();
+    let mount = server.add_publish_mount("/pub").unwrap();
+    server.start().unwrap();
+    let port = server.local_addr().unwrap().port();
+    let mut p = RawPublisher::connect(port);
+    assert_eq!(p.announce("/pub", SDP_MP2T), 200);
+    let (status, ch) = p.setup_interleaved("/pub", "streamid=0");
+    assert_eq!(status, 200);
+    let ch = ch.expect("interleaved channel");
+    assert_eq!(p.record("/pub"), 200);
+
+    let bundles = ts_fixture_packets(8);
+    let rtp = |i: usize, ssrc: u32| rtp_wrap(i as u16, 3_003 * i as u32, ssrc, 33, &bundles[i]);
+    let mut wire = frame(ch, &rtp(0, VIDEO_SSRC));
+    wire.extend(record_request(&p));
+    for i in 1..bundles.len() {
+        wire.extend(frame(ch, &rtp(i, VIDEO_SSRC)));
+        wire.extend(frame(ch, &rtp(i, SECOND_SSRC)));
+    }
+    p.write_raw(&wire);
+    assert!(p.read_responses(1).starts_with("RTSP/1.0 200"));
+    let s = stats_after(&mount, 15, |s| s.source_rejected == 7);
+    assert_eq!((s.source_rejected, s.ssrc_changes), (7, 0));
+    assert_eq!((s.frames_emitted, s.malformed_packets), (8, 0));
+    assert_eq!(p.teardown("/pub"), 200);
+    server.stop().ok();
+}

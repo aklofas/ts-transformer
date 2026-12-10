@@ -544,10 +544,11 @@ klv`); to push KLV, use GStreamer (`rtpmp2tpay`, or `rtph264pay` plus
 - **One SSRC per track.** Each track of a publisher session takes one RTP
   source at a time: another SSRC is taken once the held one has sent
   nothing for a second, or at once within a second after a `RECORD` the
-  server answered `200`; until then its packets are dropped and counted in
-  `source_rejected`. A publisher that restarts its encoder inside one
-  session sends `RECORD` first, or stops the old source a second earlier;
-  see the [recipe](/docs/cookbook/receiving/rtsp-publish-ingest.md).
+  server answered `200` unless the held one has sent since; until then its
+  packets are dropped and counted in `source_rejected`. A publisher that
+  restarts its encoder inside one session stops the old source, then sends
+  `RECORD`, then starts the new one, or stops the old source a second
+  earlier; see the [recipe](/docs/cookbook/receiving/rtsp-publish-ingest.md).
 - **What keeps a session.** A session ends after its timeout
   (`RtspServerBuilder::session_timeout`, 60 s) plus half of it (that half
   at least 2 s) without a request or an interleaved frame on its
