@@ -2397,7 +2397,9 @@ typedef struct tst_mount_stats_t {
  *   datagrams from an IP other than the publisher's control connection, and
  *   RTP packets of another SSRC while a track's own source is live (a track
  *   takes one SSRC at a time: another only once that one has been quiet for
- *   a second, or at once for the first new SSRC after an accepted RECORD).
+ *   a second, or at once for the first new SSRC within a second after a
+ *   RECORD the server answered 200, unless the track's own source has sent
+ *   since that RECORD).
  *   A packet refused for its SSRC is also counted in `rtp_packets_received`
  *   and `bytes_received`.
  * - `frames_emitted`: frames emitted to PLAY readers and the application
@@ -10754,7 +10756,7 @@ void tst_rtsp_server_builder_accept_digest_without_qop(struct TstRtspServerBuild
  * server after its publisher leaves, until `tst_rtsp_server_remove_mount`
  * removes it; at most 256 exist at once, and an ANNOUNCE that would create
  * one more answers `503`. A connected elementary-track publisher can hold
- * about 46 MB, so configure auth and size
+ * about 47 MB, so configure auth and size
  * `tst_rtsp_server_builder_max_sessions` before enabling this on a
  * reachable port.
  *
@@ -11133,7 +11135,9 @@ void tst_rtsp_server_builder_publish_idle_timeout(struct TstRtspServerBuilder *b
  * The server advertises this value to clients in the `Session:
  * <id>;timeout=N` response header. Clients are expected to send keepalive
  * pings at `N/2`; sessions that exceed `N` without any request may be
- * dropped (server policy). Defaults to 60 s.
+ * dropped (server policy). RTCP from a UDP reader or publisher also keeps
+ * a session (the rule is the Rust `RtspServerBuilder::session_timeout`'s).
+ * Defaults to 60 s.
  *
  * `secs` is used as-is. A value of 0 does not disable the timeout: SETUP
  * advertises `timeout=0` and idle readers are reaped after 2 s (the
