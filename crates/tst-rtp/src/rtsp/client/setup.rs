@@ -115,6 +115,11 @@ impl RtspClient {
     /// and the server's new reply replaces it. A TEARDOWN ends them all: the
     /// next session's media start again at `0-1`.
     ///
+    /// A session that is over (the server expired it or ended it with a
+    /// teardown notice or a `REDIRECT`, or the connection ended) is forgotten
+    /// first, and the multicast groups it joined are left, as a TEARDOWN
+    /// leaves them; this happens also when this SETUP then fails.
+    ///
     /// # Errors
     ///
     /// - [`RtspError::UnsupportedTransport`] for a fifth media over

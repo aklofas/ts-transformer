@@ -1353,10 +1353,15 @@ mean **Deferred**. An entry whose feature has shipped must never read
   takes its value only from a report block about the client's own SSRC, and
   the receive-only client sends no RTP, so no peer reports on it and the
   counter stays 0. A publisher's sender reports place KLV on the video
-  timeline of a publish mount. Not built: receiver reports from a
-  TCP-interleaved session, a multicast session's RTCP (it reads and sends
-  none), RTCP on a bare `rtp://` receiver (it binds no companion port),
-  the server reading a reader's receiver reports, RTCP BYE, the timer
+  timeline of a publish mount. The RTSP server reads a UDP reader's and a
+  UDP publisher's RTCP as the session's liveness and for nothing else (see
+  the session idle bound in
+  [the resource policy](/docs/reference/resource-policy.md)). Not built:
+  receiver reports from a TCP-interleaved session, a multicast session's
+  RTCP (it reads and sends none), RTCP on a bare `rtp://` receiver (it binds
+  no companion port), the server acting on a reader's receiver reports
+  (statistics, a reader's RTCP BYE), the server's own sender reports to its
+  readers, RTCP BYE, the timer
   reconsideration of RFC 3550 §6.3, and a round-trip time (`rtt_us` reports
   0 everywhere: the side that sent the sender report computes it).
 - **Why deferred:** Each remaining piece needs a consumer: a server that
@@ -1580,13 +1585,15 @@ mean **Deferred**. An entry whose feature has shipped must never read
   receiver and an RTSP client's TCP-interleaved session take one SSRC at a
   time, and so does an RTSP client's UDP session while it is pinned (to
   its server's addresses by default, or to the one `RtspMediaSource::Ip`
-  names), while one whose media source is `Any` takes every SSRC. No
-  receive path emits RTCP.
+  names), while one whose media source is `Any` takes every SSRC. Of the
+  receive paths only an RTSP client's UDP session emits RTCP (receiver
+  reports, see RTCP statistics reporting).
 - **Why deferred:** A jitter buffer requires a configurable depth and a
   flush strategy that interacts with the access-unit boundary rules (a
   reordered FU-A fragment may arrive after the next AU's start). The
   design is non-trivial. RTCP SR/RR reception exists on the interleaved
-  MPEG-TS path; only the RTSP push client emits RTCP (sender reports).
+  MPEG-TS path; the RTSP push client emits sender reports and an RTSP
+  client's UDP session receiver reports.
 - **Large-payload handling (resolved in 0.3.0).** Receive-side
   `max_payload()` now reports each transport's *deliverable ceiling*
   (RTP: 65523; SRT: at least the 1456 live-mode wire max; RIST/UDP:
@@ -1675,7 +1682,8 @@ mean **Deferred**. An entry whose feature has shipped must never read
 - **Status:** Deferred. A publisher pushing into `RtspServer` (ANNOUNCE /
   RECORD) gets no RTCP receiver reports back. The server reads the
   publisher's RTCP sender reports, which place KLV on the video clock, and
-  ignores every other RTCP packet.
+  over UDP takes a whole report from the publisher's IP address as the
+  session's liveness; nothing else of its RTCP is used.
 - **Why deferred:** Sending reports needs per-track loss and jitter
   accounting on the ingest path, and nothing consumes it today. A
   TCP-interleaved push has no packet loss to report, and the publishers

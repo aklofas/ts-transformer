@@ -25,8 +25,9 @@
 //! so the unit captured at the video origin can otherwise be implied a tick
 //! early. How close that is to the unit's frame is up to the sender's
 //! reports: for a sender whose reports are tick-exact (this library's push
-//! client and ffmpeg 6.1, measured) the placement is exact and no unit is
-//! late; a sender whose reports carry an error of their own (GStreamer
+//! client and ffmpeg 6.1, measured; ffmpeg with another track in the KLV
+//! track's place, since it sends no KLV) the placement is exact and no
+//! unit is late; a sender whose reports carry an error of their own (GStreamer
 //! 1.24.2: up to 2 ticks, measured) can be placed that much after its
 //! frame as well as before it. A later report pair
 //! always recomputes the mapping and may move KLV units' PTS as a result

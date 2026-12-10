@@ -541,6 +541,20 @@ klv`); to push KLV, use GStreamer (`rtpmp2tpay`, or `rtph264pay` plus
   blocks the calling thread: never call it from inside a tokio runtime.
 - **One role per connection.** A reader SETUP or PLAY on a publisher's
   connection, or an ANNOUNCE on a reader's, answers `455`.
+- **One SSRC per track.** Each track of a publisher session takes one RTP
+  source at a time: another SSRC is taken once the held one has sent
+  nothing for a second, or at once within a second after a `RECORD` the
+  server answered `200`; until then its packets are dropped and counted in
+  `source_rejected`. A publisher that restarts its encoder inside one
+  session sends `RECORD` first, or stops the old source a second earlier;
+  see the [recipe](/docs/cookbook/receiving/rtsp-publish-ingest.md).
+- **What keeps a session.** A session ends after its timeout
+  (`RtspServerBuilder::session_timeout`, 60 s) plus half of it (that half
+  at least 2 s) without a request or an interleaved frame on its
+  connection, a publisher's RTP packet or, over UDP, an RTCP report from
+  the peer's IP address on the session's RTCP port (a reader's must name
+  the session's SSRC in a report block); see the
+  [resource policy](/docs/reference/resource-policy.md).
 - **One credential set, or per-mount rules.** Readers and publishers authenticate against the
   server's single `auth_basic` / `auth_digest_*` credential, or against a
   per-mount rule from `RtspServer::mount_rules()` (credentials, open, or a
@@ -574,7 +588,9 @@ the mount's life across publishers:
 
 - `rtp_packets_received`, `bytes_received`, `malformed_packets`, and
   `source_rejected` (UDP datagrams from an IP other than the publisher's
-  control connection).
+  control connection, and RTP packets of another SSRC while a track's own
+  source is live: a track takes one SSRC at a time, see the
+  [recipe](/docs/cookbook/receiving/rtsp-publish-ingest.md)).
 - `frames_emitted`, `frames_dropped_app` (the application queue was full:
   it holds one maximum-size 8 MiB access unit, re-muxed, so it fills only
   when the application stops reading) and `frames_dropped_readers`.

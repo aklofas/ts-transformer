@@ -159,12 +159,32 @@ toward the 256-mount bound, until it is removed.
 `RtspServerBuilder::publish_idle_timeout(Duration)` is off by default; zero
 leaves it unset. After RECORD it ends a publisher's session when no valid
 RTP packet (a decodable header with the announced payload type) arrives for
-that long, timed from RECORD or the last such packet. RTSP keepalives and
-RTCP do not re-arm it, so it ends a publisher that keeps its session alive
-while sending no media.
+that long, timed from RECORD or the last such packet (a packet a track
+refuses for its SSRC, below, re-arms it too). RTSP keepalives and RTCP do
+not re-arm it, so it ends a publisher that keeps its session alive while
+sending no media. Without it, a publisher keeps its session with requests,
+media or RTCP: over UDP an RTCP report from the publisher's IP address
+counts (see the session idle bound in the
+[resource policy](/docs/reference/resource-policy.md)).
 
 One connection holds one role: a reader SETUP or PLAY on a publisher's
 connection, or an ANNOUNCE on a reader's, answers `455`.
+
+Each track of a publisher session (the video track, the KLV track, an
+MPEG-TS publisher's one track) takes one RTP source (SSRC) at a time: the
+SSRC of its first valid packet, then another only once that one has sent
+nothing for a second, or at once for the first new SSRC within a second
+after a `RECORD` the server answered `200`. A packet of another SSRC while
+the track's own source is live is dropped and counted in `source_rejected`
+(and in `rtp_packets_received`); a switch the track takes counts in
+`ssrc_changes`. So a publisher that restarts its encoder inside one session
+sends `RECORD` before the new source's first packet, or stops the old
+source a second earlier: otherwise the new source's first second is
+dropped, and its picture starts at its next key frame after that. A track
+slower than one packet a second refuses nothing, and the first source is
+whoever sends the first valid packet: the rule keeps a second sender from
+breaking up a running stream, it does not authenticate the first. A new
+publisher session starts with no source.
 
 ### Per-name credentials and refusing a publisher
 
@@ -305,8 +325,12 @@ KLV units are placed on the video timeline using the publisher's RTCP sender
 reports: the two tracks' reports give the offset from the KLV track's RTP
 clock to the video's, rounded down to a whole 90 kHz tick (with a guard for
 the sender's own rounding of each report's time), so a unit's PTS is never
-later than the sender stamped it and is exact for a sender whose reports are
-tick-exact, as this library's push client's are.
+later than the sender's own reports put it. It is exact for a sender whose
+reports are tick-exact (this library's push client and ffmpeg 6.1,
+measured; ffmpeg with another track in the KLV track's place, since it
+sends no KLV); a sender whose reports carry an error of their own (GStreamer
+1.24.2, measured: up to 2 ticks late, never more than 3 ticks off) has its
+units land that many ticks before or after their frame's PTS.
 `PublishMountStats::alignment` reads `Pending` while KLV is held for
 alignment, `SenderReport` once reports for both tracks arrived, and
 `Provisional` when two seconds passed without them and the server fell back

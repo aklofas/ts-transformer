@@ -26,14 +26,14 @@ hold, at worst:
 | Buffer | Bytes |
 |---|---:|
 | the access unit being reassembled | 8 388 608 |
-| the depacketizer's parameter sets (the announced ones and the ones sent in-band, 2 × 8 388 608) | 16 777 216 |
+| the depacketizer's parameter sets (the announced ones and the ones sent in-band, 2 × 65 536) | 131 072 |
 | the re-muxer's packet queue (91 182 × 188 B) | 17 142 216 |
 | the re-muxer's PES scratch | 8 388 608 |
 | the KLV alignment hold | 4 194 304 |
 | the application queue (6 577 × 1 328 B) | 8 734 256 |
-| **total** | **63 625 208 (about 63.6 MB)** |
+| **total** | **46 979 064 (about 47.0 MB)** |
 
-At the default 64 sessions that is about 4.1 GB. These figures are computed
+At the default 64 sessions that is about 3.0 GB. These figures are computed
 and test-pinned in one place in the source; change a bound there and this
 table with it.
 
@@ -63,6 +63,22 @@ connection whose session ends while it stays open is closed 30 s later
 unless it sets up again. Interleaved
 frames on a connection that has not announced or set up (no publisher or
 reader role) are dropped and do not count as activity for the idle bound.
+
+**Session idle bound.** A session is closed when it shows no activity for
+its advertised timeout (`session_timeout`, 60 s by default) plus half of it
+(that half at least 2 s). Activity is a request or an interleaved frame on
+its connection, a publisher's RTP packet of an announced payload type, and
+over UDP an RTCP datagram on the session's RTCP port that comes from the
+control connection's IP address (the port is not compared) and is a whole
+compound packet opening with a sender or receiver report. A reader's report
+must also carry a report block on the session's own source, the `ssrc=` of
+its SETUP reply. So a reader whose reports carry no block (one that has
+received nothing, or is paused) and a multicast reader, whose reports go to
+the group, keep their sessions with RTSP requests (GET_PARAMETER or
+OPTIONS). Such a datagram moves no other deadline and is counted nowhere.
+UDP does not prove who sent a datagram: a host that can send from the
+peer's IP address, and for a reader knows the session's SSRC, can keep that
+session.
 
 **Reader slot.** With `max_readers` set, a reader's SETUP reserves one
 reader slot with the same compare-exchange, after every check of the
@@ -98,7 +114,10 @@ the 256-mount cap until it is removed.
 **Publish idle bound.** `publish_idle_timeout` is off by default; zero leaves
 it unset. After RECORD it ends a session that receives no valid RTP packet
 for the configured duration, even if RTSP keepalives continue. RTCP does not re-arm it; only an RTP
-packet with a decodable header and the announced payload type re-arms it.
+packet with a decodable header and the announced payload type re-arms it,
+whatever its SSRC: a packet a track refuses because another source holds it
+re-arms it too. A UDP publisher's RTCP keeps the RTSP session alive (see
+the session idle bound above), not this bound.
 Rust takes a `Duration`, C seconds, Python and the JVM milliseconds.
 
 ## Queues
