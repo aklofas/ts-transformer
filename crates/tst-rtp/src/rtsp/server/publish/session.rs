@@ -260,6 +260,8 @@ impl PublishSession {
     /// that session alive instead, and the bound then runs from when it
     /// was heard. Never for the publish idle timeout, which counts media
     /// alone; `None` before the first packet or report (the stamps are 0).
+    /// Strictly less than `d`: at `d` the bound has run out, and a session
+    /// kept then would wake that arm again at once.
     pub(crate) fn heard_within(&self, d: Duration) -> Option<Duration> {
         let last = self
             .last_media_ms

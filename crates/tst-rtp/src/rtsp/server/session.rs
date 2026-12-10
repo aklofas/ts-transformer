@@ -959,8 +959,10 @@ where
                 // a TCP-interleaved publisher's RTCP frames are reads. The
                 // bound runs from when it was last heard, not from this
                 // wake (else a packet anywhere inside the bound would buy a
-                // whole new one), and never from before the last read: the
-                // publish idle timeout wakes this arm too.
+                // whole new one). This arm runs once the bound from the
+                // last read has passed, so what was heard inside the bound
+                // came after that read: the `max` only absorbs the media
+                // stamps' millisecond rounding.
                 if let Some(ago) = session.publisher().and_then(|p| p.heard_within(idle_bound)) {
                     let now = tokio::time::Instant::now();
                     quiet_since = quiet_since.max(now.checked_sub(ago).unwrap_or(now));
