@@ -456,7 +456,7 @@ fn parse_kv_pairs(input: &str) -> std::collections::HashMap<String, String> {
     let bytes = input.as_bytes();
     let mut i = 0usize;
     while i < bytes.len() {
-        while i < bytes.len() && (bytes[i] == b' ' || bytes[i] == b',') {
+        while i < bytes.len() && matches!(bytes[i], b' ' | b'\t' | b',') {
             i += 1;
         }
         let key_start = i;
@@ -493,7 +493,8 @@ fn parse_kv_pairs(input: &str) -> std::collections::HashMap<String, String> {
             }
         } else {
             let val_start = i;
-            while i < bytes.len() && bytes[i] != b',' && bytes[i] != b' ' {
+            // A space or a tab ends an unquoted value, as a comma does.
+            while i < bytes.len() && !matches!(bytes[i], b',' | b' ' | b'\t') {
                 i += 1;
             }
             out.insert(key, input[val_start..i].to_string());
@@ -1514,6 +1515,42 @@ mod tests {
         assert_eq!(m.get("cnonce").map(String::as_str), Some("c"));
         assert_eq!(m.get("d").map(String::as_str), Some(""));
         assert_eq!(m.get("e").map(String::as_str), Some("5"));
+    }
+
+    /// A tab ends an unquoted value as a space does; a quoted value keeps
+    /// its own.
+    #[test]
+    fn parse_kv_pairs_ends_an_unquoted_value_at_a_tab() {
+        let m = parse_kv_pairs("a=\"x\ty \", b=1\t, c=2\t\t,\td=3");
+        assert_eq!(m.get("a").map(String::as_str), Some("x\ty "));
+        assert_eq!(m.get("b").map(String::as_str), Some("1"));
+        assert_eq!(m.get("c").map(String::as_str), Some("2"));
+        assert_eq!(m.get("d").map(String::as_str), Some("3"));
+    }
+
+    /// A tab between an unquoted value and the next comma is whitespace,
+    /// not part of the value: the answer verifies whichever of the three
+    /// unquoted parameters it follows.
+    #[test]
+    fn a_digest_answer_with_a_tab_after_an_unquoted_value_verifies() {
+        let cfg = digest_md5_cfg();
+        let header = digest_header("admin", "admin", &cfg.password);
+        let mut refused = Vec::new();
+        for tabbed in [
+            header.replace("algorithm=MD5,", "algorithm=MD5\t,"),
+            header.replace("nc=00000001,", "nc=00000001\t,"),
+            header
+                .replace(", qop=auth", "")
+                .replace("algorithm=MD5,", "algorithm=MD5, qop=auth\t,"),
+        ] {
+            assert!(tabbed.contains("\t,"), "{tabbed}");
+            let mut hwm = 0;
+            let verdict = check_with(&tabbed, AuthScheme::DigestMd5, false, "abc123", &mut hwm);
+            if verdict.is_err() || hwm != 1 {
+                refused.push(format!("{tabbed:?}: {verdict:?}"));
+            }
+        }
+        assert!(refused.is_empty(), "{refused:#?}");
     }
 
     #[test]
