@@ -80,7 +80,8 @@ A UDP reader's RTCP port is read, whatever arrives on it: a flood of
 datagrams there costs one pass of the session's loop per datagram and
 delays no reply. UDP does not prove who sent a datagram: a host that can send from the
 peer's IP address, and for a reader knows the session's SSRC, can keep that
-session.
+session, and for a reader's session the media the server sends to the
+reader's address.
 
 **Reader slot.** With `max_readers` set, a reader's SETUP reserves one
 reader slot with the same compare-exchange, after every check of the

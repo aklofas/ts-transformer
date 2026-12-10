@@ -214,6 +214,11 @@ public final class RtspServerConfig {
          * @param v the cap, {@code 0} or more ({@link #build()} refuses a negative one)
          */
         public Builder maxReaders(int v) { this.maxReaders = v; return this; }
+        /**
+         * The session timeout the server advertises, in seconds (default 60). RTCP from a UDP
+         * reader or publisher also keeps a session (the rule is the Rust
+         * {@code RtspServerBuilder::session_timeout}'s).
+         */
         public Builder sessionTimeoutSecs(long v) { this.sessionTimeoutSecs = v; return this; }
         public Builder fanoutCapacity(int v) { this.fanoutCapacity = v; return this; }
         public Builder gracefulShutdownDrainMs(long v) { this.gracefulShutdownDrainMs = v; return this; }
@@ -230,8 +235,8 @@ public final class RtspServerConfig {
          * {@link #auth} when it is set, can create mounts. Up to 64 handles wait for
          * {@link RtspServer#nextPublisher(long)} and the server holds up to 256
          * on-demand mounts; an ANNOUNCE past either bound answers {@code 503}. A
-         * connected elementary-track publisher can hold about 46 MB at worst, about
-         * 4.6 GB at the default {@code maxSessions} of 100, so set {@link #auth} and
+         * connected elementary-track publisher can hold about 47 MB at worst, about
+         * 4.7 GB at the default {@code maxSessions} of 100, so set {@link #auth} and
          * size {@code maxSessions} before enabling this on a reachable port.
          */
         public Builder acceptUnregisteredPublishers(boolean v) {

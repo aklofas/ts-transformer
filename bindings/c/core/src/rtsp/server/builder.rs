@@ -397,7 +397,7 @@ pub unsafe extern "C" fn tst_rtsp_server_builder_max_readers(
 /// server after its publisher leaves, until `tst_rtsp_server_remove_mount`
 /// removes it; at most 256 exist at once, and an ANNOUNCE that would create
 /// one more answers `503`. A connected elementary-track publisher can hold
-/// about 46 MB, so configure auth and size
+/// about 47 MB, so configure auth and size
 /// `tst_rtsp_server_builder_max_sessions` before enabling this on a
 /// reachable port.
 ///
@@ -548,7 +548,9 @@ pub unsafe extern "C" fn tst_rtsp_server_builder_accept_digest_without_qop(
 /// The server advertises this value to clients in the `Session:
 /// <id>;timeout=N` response header. Clients are expected to send keepalive
 /// pings at `N/2`; sessions that exceed `N` without any request may be
-/// dropped (server policy). Defaults to 60 s.
+/// dropped (server policy). RTCP from a UDP reader or publisher also keeps
+/// a session (the rule is the Rust `RtspServerBuilder::session_timeout`'s).
+/// Defaults to 60 s.
 ///
 /// `secs` is used as-is. A value of 0 does not disable the timeout: SETUP
 /// advertises `timeout=0` and idle readers are reaped after 2 s (the

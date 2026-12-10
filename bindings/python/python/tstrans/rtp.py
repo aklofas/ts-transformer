@@ -180,7 +180,8 @@ class RtspServerConfig:
 
     session_timeout_secs: int = 60
     """Advertised session timeout (seconds). Clients are expected to
-    keepalive at timeout/2."""
+    keepalive at timeout/2. RTCP from a UDP reader or publisher also keeps
+    a session (the rule is the Rust `RtspServerBuilder::session_timeout`'s)."""
 
     fanout_capacity: int = 256
     """Per-mount broadcast channel capacity (frames). Slow peers drop
@@ -204,7 +205,7 @@ class RtspServerConfig:
     """Accept an ANNOUNCE on a path with no registered mount by creating
     a publish mount there on demand; `RtspServer.next_publisher()` hands
     each one to the application. Off by default. A connected
-    elementary publisher can hold about 46 MB at worst, about 4.6 GB at
+    elementary publisher can hold about 47 MB at worst, about 4.7 GB at
     this config's default `max_sessions` of 100, so configure `auth` and
     size `max_sessions` before turning this on for a reachable port."""
 
