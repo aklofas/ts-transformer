@@ -277,9 +277,10 @@ platform = "macos-arm64,windows-msvc"
 capability = "loopback_multicast_receive"
 class = "portability"
 note = """
-Three tests are `#[cfg(target_os = "linux")]`: one sends to the session's group
-from 127.0.0.2, which only Linux answers on by default; one reads the kernel's
-membership table (`/proc/net/igmp`) to show TEARDOWN leaves the group; one
+Four tests are `#[cfg(target_os = "linux")]`: one sends to the session's group
+from 127.0.0.2, which only Linux answers on by default; two read the kernel's
+membership table (`/proc/net/igmp`) to show TEARDOWN, and a SETUP after the
+server ended the session, leave the group; one
 shows another group's datagrams on the same port are not taken, which holds
 where a receiver binds the group's address and clears IP_MULTICAST_ALL (Linux;
 Windows binds the wildcard). The other tests run everywhere and skip through

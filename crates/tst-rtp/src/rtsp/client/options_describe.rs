@@ -202,7 +202,8 @@ impl RtspClient {
 
     /// Forget a session that is over for the client's thread (the server
     /// expired it, ended it with a teardown notice or a `REDIRECT`, or the
-    /// connection ended): its id and the SETUP URIs noted for it. Called by
+    /// connection ended): its id, the SETUP URIs noted for it and the
+    /// multicast groups it joined (as a TEARDOWN leaves them). Called by
     /// a SETUP before it notes anything of the session it sets up, so that
     /// it starts one: its media are numbered from the first again, and the
     /// reply gives it a life of its own. Until then the client holds the
@@ -211,6 +212,7 @@ impl RtspClient {
         if !self.is_session_alive() {
             self.session_id = None;
             self.controls.session_ended();
+            self.multicast_groups.leave_all();
         }
     }
 
