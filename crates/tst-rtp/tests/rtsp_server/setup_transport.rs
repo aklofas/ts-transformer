@@ -297,3 +297,62 @@ fn a_playing_or_paused_readers_second_setup_reads_461_for_a_transport_it_cannot_
     }
     server.stop().unwrap();
 }
+
+/// The `server_port` pair of a UDP SETUP reply.
+fn server_port_pair(transport: &str) -> (u16, u16) {
+    let pair = transport
+        .split(';')
+        .find_map(|p| p.trim().strip_prefix("server_port="))
+        .unwrap_or_else(|| panic!("server_port in {transport}"));
+    let (rtp, rtcp) = pair.split_once('-').expect("an RTP-RTCP pair");
+    (rtp.parse().unwrap(), rtcp.parse().unwrap())
+}
+
+/// RFC 3550 section 11: RTP SHOULD use an even port and RTCP the next one
+/// up, and a client that derives the pair from one port by that rule sends
+/// its RTCP to the even port's neighbour. Every pair a UDP SETUP is
+/// answered with, a reader's and a publisher's, is even with RTCP on the
+/// next port. Kernel picks are odd about half the time, so 16 of each
+/// would all be even by chance once in 2^32 runs.
+#[test]
+fn every_udp_server_port_pair_is_even_with_rtcp_on_the_next_port() {
+    let server = started(RtspServerBuilder::new("rtsp://127.0.0.1:0").unwrap());
+    let port = server.local_addr().unwrap().port();
+    // A port nobody sends to: only its number goes into the requests.
+    let client = UdpSocket::bind("127.0.0.1:0").unwrap();
+    let cp = client.local_addr().unwrap().port();
+    let mut pairs = Vec::new();
+    // Each reader keeps its connection, so its pair stays allocated and the
+    // next SETUP gets a fresh one.
+    let mut readers = Vec::new();
+    for _ in 0..16 {
+        let mut p = RawPublisher::connect(port);
+        let req = format!(
+            "SETUP {}/trackID=0 RTSP/1.0\r\nCSeq: 1\r\nTransport: RTP/AVP;unicast;client_port={cp}-{}\r\n\r\n",
+            p.uri("/live"),
+            cp.saturating_add(1)
+        );
+        p.write_raw(req.as_bytes());
+        let r = p.read_responses(1);
+        assert_eq!(status_code(&r), 200, "{r}");
+        pairs.push(("reader", server_port_pair(try_header(&r, "Transport").unwrap())));
+        readers.push(p);
+    }
+    // One publish mount takes one publisher at a time: each TEARDOWN frees
+    // the slot for the next.
+    for _ in 0..16 {
+        let mut p = RawPublisher::connect(port);
+        assert_eq!(p.announce("/pub", SDP_MP2T), 200);
+        let (status, ports) = p.setup_udp("/pub", "streamid=0", cp);
+        assert_eq!(status, 200);
+        pairs.push(("publisher", ports.expect("server_port in the reply")));
+        assert_eq!(p.teardown("/pub"), 200);
+    }
+    let wrong: Vec<_> = pairs
+        .iter()
+        .filter(|(_, (rtp, rtcp))| rtp % 2 != 0 || u32::from(*rtcp) != u32::from(*rtp) + 1)
+        .collect();
+    assert!(wrong.is_empty(), "pairs that are not even-odd neighbours: {wrong:?}");
+    drop(readers);
+    server.stop().unwrap();
+}
