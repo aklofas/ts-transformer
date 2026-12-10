@@ -79,17 +79,31 @@ pub(crate) struct PublishSession {
     /// through its own `select!`'s cancel arm) and then aborts any
     /// still running, as a backstop.
     pub(crate) udp_tasks: Vec<tokio::task::JoinHandle<()>>,
-    /// Instant-based millis of the last RTP packet accepted on any
-    /// track — written by the session loop's interleaved `$` arm
-    /// and by the UDP ingest tasks; read by [`Self::media_within`].
-    /// `AtomicU64` so a UDP ingest task can update it without taking a
-    /// lock.
-    pub(crate) last_media_ms: Arc<AtomicU64>,
+    /// When the publisher was last heard on its media path: its last
+    /// accepted RTP packet and, apart, its last RTCP report over UDP.
+    /// Written by the session loop's interleaved `$` arm and by the UDP
+    /// ingest tasks without a lock; read by [`Self::media_within`],
+    /// [`Self::rtcp_within`] and [`Self::idle_for`].
+    pub(crate) last_media_ms: Arc<MediaStamps>,
     /// Makes [`Self::end`] idempotent — TEARDOWN calls it explicitly and
     /// `Drop` calls it again on every exit path; the second call must be
     /// a no-op (in particular, must not double-bump the mount's
     /// publisher generation).
     ended: bool,
+}
+
+/// [`PublishSession::now_ms`] stamps of what a publisher sent last; 0
+/// until it sends one.
+#[derive(Debug, Default)]
+pub(crate) struct MediaStamps {
+    /// The last RTP packet a track accepted: liveness, and the clock of the
+    /// publish idle timeout, which counts media alone.
+    pub(crate) rtp: AtomicU64,
+    /// The last datagram on a UDP track's RTCP port that came from the
+    /// publisher's IP, walked whole and opened with a sender or receiver
+    /// report: liveness only, as a TCP-interleaved publisher's RTCP frames
+    /// are reads of its connection.
+    pub(crate) rtcp: AtomicU64,
 }
 
 /// Process-wide epoch for [`PublishSession::now_ms`]. Values derived from
@@ -127,7 +141,7 @@ impl PublishSession {
             adapter_ended: Arc::new(AtomicBool::new(false)),
             udp_cancel: CancellationToken::new(),
             udp_tasks: Vec::new(),
-            last_media_ms: Arc::new(AtomicU64::new(0)),
+            last_media_ms: Arc::new(MediaStamps::default()),
             ended: false,
         }
     }
@@ -230,8 +244,8 @@ impl PublishSession {
     /// Milliseconds since the process-wide media-liveness epoch. Shared
     /// by the session loop's interleaved `$`-frame arm and the UDP
     /// ingest tasks — both stamp [`Self::last_media_ms`] with this same
-    /// clock, so [`Self::media_within`] never compares values taken from
-    /// two different origins.
+    /// clock, so [`Self::media_within`] and [`Self::rtcp_within`] never
+    /// compare values taken from two different origins.
     pub(crate) fn now_ms() -> u64 {
         MEDIA_CLOCK_EPOCH.elapsed().as_millis() as u64
     }
@@ -242,9 +256,21 @@ impl PublishSession {
     /// as bytes on the control socket, but a UDP-transport publisher
     /// sends its RTP on a different socket that read loop never
     /// touches — this is what keeps that session alive instead. Never
-    /// "recent" before the first packet (`last_media_ms == 0`).
+    /// "recent" before the first packet (the stamp is 0).
     pub(crate) fn media_within(&self, d: Duration) -> bool {
-        let last = self.last_media_ms.load(Ordering::Relaxed);
+        Self::within(&self.last_media_ms.rtp, d)
+    }
+
+    /// Whether a UDP track's RTCP report arrived within `d` of now (see
+    /// [`MediaStamps::rtcp`]): liveness for the session loop's idle arm
+    /// beside [`Self::media_within`], never for the publish idle timeout.
+    pub(crate) fn rtcp_within(&self, d: Duration) -> bool {
+        Self::within(&self.last_media_ms.rtcp, d)
+    }
+
+    /// Whether `stamp` is set and no older than `d`.
+    fn within(stamp: &AtomicU64, d: Duration) -> bool {
+        let last = stamp.load(Ordering::Relaxed);
         if last == 0 {
             return false;
         }
@@ -261,7 +287,7 @@ impl PublishSession {
     }
 
     /// Time since the later of RECORD and the last media packet; `None`
-    /// before RECORD.
+    /// before RECORD. RTCP does not count.
     pub(crate) fn idle_for(&self) -> Option<Duration> {
         if !self.recording {
             return None;
@@ -269,7 +295,7 @@ impl PublishSession {
         let since = self
             .recording_since_ms
             .load(Ordering::Relaxed)
-            .max(self.last_media_ms.load(Ordering::Relaxed));
+            .max(self.last_media_ms.rtp.load(Ordering::Relaxed));
         Some(Duration::from_millis(Self::now_ms().saturating_sub(since)))
     }
 

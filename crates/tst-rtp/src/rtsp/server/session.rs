@@ -955,9 +955,11 @@ where
                     // flowing: the request has time left.
                     continue 'serve;
                 }
+                // A UDP publisher's RTCP reports are its liveness too, as
+                // a TCP-interleaved publisher's RTCP frames are reads.
                 let media_recent = session
                     .publisher()
-                    .is_some_and(|p| p.media_within(idle_bound));
+                    .is_some_and(|p| p.media_within(idle_bound) || p.rtcp_within(idle_bound));
                 if media_recent {
                     quiet_since = tokio::time::Instant::now();
                     continue 'serve;
@@ -1046,6 +1048,7 @@ where
                             {
                                 publish
                                     .last_media_ms
+                                    .rtp
                                     .store(PublishSession::now_ms(), Ordering::Relaxed);
                             }
                         }

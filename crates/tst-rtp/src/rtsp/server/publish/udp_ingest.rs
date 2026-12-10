@@ -10,7 +10,7 @@
 //! the IP half of it ([`same_ip`]) before reaching the adapter.
 
 use std::net::{IpAddr, SocketAddr};
-use std::sync::atomic::{AtomicBool, AtomicU64, Ordering};
+use std::sync::atomic::{AtomicBool, Ordering};
 use std::sync::{Arc, Mutex};
 
 use tokio::net::UdpSocket;
@@ -20,7 +20,7 @@ use crate::packet::RtpHeader;
 
 use super::adapter::PublishAdapter;
 use super::mount::PublishMountState;
-use super::session::PublishSession;
+use super::session::{MediaStamps, PublishSession};
 
 /// What [`admit`] decided for one RTP datagram.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -134,7 +134,7 @@ pub(crate) fn spawn_udp_ingest(
     adapter: Arc<Mutex<Box<dyn PublishAdapter>>>,
     ended: Arc<AtomicBool>,
     mount: Arc<PublishMountState>,
-    last_media_ms: Arc<AtomicU64>,
+    last_media_ms: Arc<MediaStamps>,
     cancel: CancellationToken,
 ) -> tokio::task::JoinHandle<()> {
     tokio::spawn(async move {
@@ -156,7 +156,7 @@ pub(crate) fn spawn_udp_ingest(
                             }
                             Admit::RejectGarbage => {}
                             Admit::Accept => {
-                                last_media_ms.store(PublishSession::now_ms(), Ordering::Relaxed);
+                                last_media_ms.rtp.store(PublishSession::now_ms(), Ordering::Relaxed);
                             }
                         }
                         if !deliver(&adapter, &ended, track, packet, false) {
@@ -182,6 +182,11 @@ pub(crate) fn spawn_udp_ingest(
                         mount.tick(|s| s.source_rejected += 1);
                         continue;
                     }
+                    // A report keeps the session alive while its media
+                    // pauses; it does not count as media.
+                    if crate::rtcp::is_report_compound(&rtcp_buf[..n]) {
+                        last_media_ms.rtcp.store(PublishSession::now_ms(), Ordering::Relaxed);
+                    }
                     if !deliver(&adapter, &ended, track, &rtcp_buf[..n], true) {
                         break;
                     }
@@ -195,6 +200,7 @@ pub(crate) fn spawn_udp_ingest(
 mod tests {
     use super::*;
     use crate::rtsp::server::publish::adapter::Mp2tAdapter;
+    use std::sync::atomic::AtomicU64;
     use std::time::Duration;
 
     #[test]
@@ -283,7 +289,7 @@ mod tests {
             adapter,
             Arc::new(AtomicBool::new(false)),
             mount.clone(),
-            Arc::new(AtomicU64::new(0)),
+            Arc::new(MediaStamps::default()),
             cancel.clone(),
         );
         let s = tokio::net::UdpSocket::bind("127.0.0.1:0").await.unwrap();
@@ -316,6 +322,80 @@ mod tests {
         assert_eq!(rtcp_from_loopback("10.0.0.5").await, (0, 1));
     }
 
+    /// A UDP publisher's RTCP from its IP stamps the RTCP liveness, never
+    /// the media clock, and only when it walks whole and opens with a
+    /// sender or receiver report; every such datagram still reaches the
+    /// adapter as before.
+    #[tokio::test]
+    async fn udp_rtcp_stamps_liveness_only_for_a_whole_report() {
+        let sr = crate::rtcp::SenderReport {
+            ssrc: 1,
+            ntp_timestamp: 2,
+            rtp_timestamp: 3,
+            sender_packet_count: 4,
+            sender_octet_count: 5,
+            report_blocks: vec![],
+        }
+        .encode()
+        .unwrap();
+        let rr_without_blocks = vec![0x80, 201, 0, 1, 0, 0, 0, 1];
+        let sdes_first = [&[0x81, 202, 0, 1, 0, 0, 0, 1][..], &sr].concat();
+        let junk_behind = [&sr[..], &[0xFF; 8]].concat();
+        // A stamp of 0 reads as "never": let the epoch pass its first ms.
+        while PublishSession::now_ms() == 0 {
+            std::hint::spin_loop();
+        }
+        for (datagram, stamped) in [
+            (sr.clone(), true),
+            (rr_without_blocks, true),
+            (sdes_first, false),
+            (junk_behind, false),
+            (vec![0x80, 200, 0, 6], false),
+        ] {
+            let mount = PublishMountState::new("/p", 8, Default::default());
+            let delivered = Arc::new(AtomicU64::new(0));
+            let adapter: Arc<Mutex<Box<dyn PublishAdapter>>> =
+                Arc::new(Mutex::new(Box::new(RtcpCounter(delivered.clone()))));
+            let rtp = Arc::new(tokio::net::UdpSocket::bind("127.0.0.1:0").await.unwrap());
+            let rtcp = Arc::new(tokio::net::UdpSocket::bind("127.0.0.1:0").await.unwrap());
+            let target = rtcp.local_addr().unwrap();
+            let stamps = Arc::new(MediaStamps::default());
+            let cancel = CancellationToken::new();
+            let j = spawn_udp_ingest(
+                1,
+                rtp,
+                rtcp,
+                "127.0.0.1".parse().unwrap(),
+                33,
+                adapter,
+                Arc::new(AtomicBool::new(false)),
+                mount,
+                stamps.clone(),
+                cancel.clone(),
+            );
+            let s = tokio::net::UdpSocket::bind("127.0.0.1:0").await.unwrap();
+            s.send_to(&datagram, target).await.unwrap();
+            tokio::time::timeout(Duration::from_secs(5), async {
+                while delivered.load(Ordering::Relaxed) == 0 {
+                    tokio::time::sleep(Duration::from_millis(5)).await;
+                }
+            })
+            .await
+            .expect("the datagram reached the adapter");
+            assert_eq!(
+                stamps.rtcp.load(Ordering::Relaxed) > 0,
+                stamped,
+                "{datagram:02x?}"
+            );
+            assert_eq!(stamps.rtp.load(Ordering::Relaxed), 0, "{datagram:02x?}");
+            cancel.cancel();
+            tokio::time::timeout(Duration::from_secs(2), j)
+                .await
+                .unwrap()
+                .unwrap();
+        }
+    }
+
     #[tokio::test]
     async fn udp_ingest_relatches_a_same_ip_port_change_and_counts_garbage_as_malformed() {
         let mount = PublishMountState::new("/p", 8, Default::default());
@@ -324,7 +404,7 @@ mod tests {
         let rtp = Arc::new(tokio::net::UdpSocket::bind("127.0.0.1:0").await.unwrap());
         let rtcp = Arc::new(tokio::net::UdpSocket::bind("127.0.0.1:0").await.unwrap());
         let target = rtp.local_addr().unwrap();
-        let last = Arc::new(AtomicU64::new(0));
+        let last = Arc::new(MediaStamps::default());
         let cancel = CancellationToken::new();
         let j = spawn_udp_ingest(
             0,
@@ -357,7 +437,7 @@ mod tests {
         assert_eq!(s.frames_emitted, 3);
         assert_eq!(s.source_rejected, 0);
         assert_eq!(s.malformed_packets, 1);
-        assert!(last.load(Ordering::Relaxed) > 0);
+        assert!(last.rtp.load(Ordering::Relaxed) > 0);
         cancel.cancel();
         tokio::time::timeout(Duration::from_secs(2), j)
             .await
