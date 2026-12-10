@@ -61,7 +61,7 @@ use crate::packet::{RTP_HEADER_LEN, RtpHeader};
 use crate::rtcp::{SenderReport, compound_packets};
 use crate::rtsp::server::mount::RTP_PAYLOAD_SIZE;
 
-use super::adapter::{PublishAdapter, synth_rtp_packet};
+use super::adapter::{Admit, PublishAdapter, TrackSource, synth_rtp_packet};
 use super::mount::PublishMountState;
 use super::shape::AnnouncedTrack;
 
@@ -92,24 +92,15 @@ const RTCP_PT_SR: u8 = 200;
 struct KlvTrack {
     index: usize,
     payload_type: u8,
-    /// The KLV track's current SSRC (see [`latch_ssrc`]).
-    ssrc: Option<u32>,
+    /// The one source the KLV track takes its packets and reports from.
+    source: TrackSource,
     depay: KlvDepacketizer,
     /// `depay.stats().units_dropped` already folded into the mount stats.
     dropped_seen: u64,
 }
 
-/// Latch `ssrc` as a track's current source. Returns `true` when it
-/// replaces a different one: a source restart. The first SSRC a track
-/// sees, from an RTP packet or a sender report (ffmpeg sends its first
-/// report before any media), latches without counting.
-fn latch_ssrc(current: &mut Option<u32>, ssrc: u32) -> bool {
-    let changed = current.is_some_and(|c| c != ssrc);
-    *current = Some(ssrc);
-    changed
-}
-
 /// Which announced track a packet's `track` index names.
+#[derive(Clone, Copy)]
 enum Route {
     Video,
     Klv,
@@ -121,9 +112,9 @@ pub(crate) struct EsAdapter {
     mount: Arc<PublishMountState>,
     video_index: usize,
     video_pt: u8,
-    /// The video track's current SSRC (see [`latch_ssrc`]); unlike
-    /// `ssrc`, it follows a source restart.
-    video_ssrc: Option<u32>,
+    /// The one source the video track takes its packets and reports
+    /// from; unlike `ssrc`, it follows a source restart.
+    video_source: TrackSource,
     h264: H264Depacketizer,
     /// `h264.stats().aus_dropped` already folded into the mount stats.
     h264_dropped_seen: u64,
@@ -148,8 +139,8 @@ pub(crate) struct EsAdapter {
     /// reordered (B-frame) AU.
     max_video_pts: Option<i64>,
     out: Box<[u8; RTP_PAYLOAD_SIZE]>,
-    /// Time source for the aligner's fallback window: `Instant::now`
-    /// outside tests.
+    /// Time source for the aligner's fallback window and the tracks'
+    /// source latches: `Instant::now` outside tests.
     now: Box<dyn Fn() -> Instant + Send>,
 }
 
@@ -247,13 +238,13 @@ impl EsAdapter {
             mount,
             video_index: video.index,
             video_pt: video.payload_type,
-            video_ssrc: None,
+            video_source: TrackSource::default(),
             h264: H264Depacketizer::new(depay),
             h264_dropped_seen: 0,
             klv: klv.map(|t| KlvTrack {
                 index: t.index,
                 payload_type: t.payload_type,
-                ssrc: None,
+                source: TrackSource::default(),
                 depay: KlvDepacketizer::new(),
                 dropped_seen: 0,
             }),
@@ -272,7 +263,8 @@ impl EsAdapter {
     }
 
     /// Test-only: replace the time source, so a test can advance a fake
-    /// clock through the aligner's fallback window.
+    /// clock through the aligner's fallback window or a source latch's
+    /// quiet second.
     #[cfg(test)]
     fn set_clock(&mut self, now: impl Fn() -> Instant + Send + 'static) {
         self.now = Box::new(now);
@@ -285,6 +277,14 @@ impl EsAdapter {
             Some(Route::Klv)
         } else {
             None
+        }
+    }
+
+    /// The source of the track `route` names.
+    fn source_mut(&mut self, route: Route) -> Option<&mut TrackSource> {
+        match route {
+            Route::Video => Some(&mut self.video_source),
+            Route::Klv => self.klv.as_mut().map(|k| &mut k.source),
         }
     }
 
@@ -485,28 +485,48 @@ impl PublishAdapter for EsAdapter {
         };
         let payload = &packet[parsed.payload_offset..parsed.payload_end];
         let ssrc = parsed.header.ssrc;
+        // The track's one source is asked last: a packet refused above
+        // neither takes a track nor keeps its source live.
+        let now = (self.now)();
+        let Some(source) = self.source_mut(route) else {
+            return;
+        };
+        let restarted = match source.admit(ssrc, now) {
+            Admit::Refused => {
+                tracing::debug!(
+                    target: "tst_rtp::server::publish",
+                    ssrc,
+                    current = ?source.ssrc(),
+                    "elementary publisher packet from a second SSRC while the first is live; dropped"
+                );
+                self.mount.tick(|s| s.source_rejected += 1);
+                return;
+            }
+            Admit::Same => false,
+            Admit::Switched => true,
+        };
+        if restarted {
+            self.mount.tick(|s| s.ssrc_changes += 1);
+        }
         match route {
             Route::Video => {
                 self.ssrc.get_or_insert(ssrc);
                 // A source restart: the depacketizer re-anchors on its own
                 // (keeping PTS monotonic); the aligner must forget the old
                 // source's clock before any of the new one's reports.
-                if latch_ssrc(&mut self.video_ssrc, ssrc) {
+                if restarted {
                     self.aligner.on_video_source_change();
-                    self.mount.tick(|s| s.ssrc_changes += 1);
                 }
                 self.h264.feed(&parsed.header, payload);
                 self.drain_video();
             }
             Route::Klv => {
+                if restarted {
+                    self.aligner.on_klv_source_change();
+                }
                 if let Some(k) = self.klv.as_mut() {
-                    if latch_ssrc(&mut k.ssrc, ssrc) {
-                        self.aligner.on_klv_source_change();
-                        self.mount.tick(|s| s.ssrc_changes += 1);
-                    }
                     k.depay.feed(&parsed.header, payload);
                 }
-                let now = (self.now)();
                 self.drain_klv(now);
             }
         }
@@ -547,33 +567,36 @@ impl PublishAdapter for EsAdapter {
         let Some(sr) = sr else {
             return;
         };
-        // A report describes its sender's clock: only the track's current
-        // source may steer it. A report from any other SSRC (a restarted
-        // source whose first RTP packet has not arrived yet) is ignored.
-        let current = match self.route(track) {
-            Some(Route::Video) => &mut self.video_ssrc,
-            Some(Route::Klv) => match self.klv.as_mut() {
-                Some(k) => &mut k.ssrc,
-                None => return,
-            },
-            None => return,
+        // A report describes its sender's clock: only the track's own
+        // source may steer it.
+        let Some(route) = self.route(track) else {
+            return;
         };
-        if current.is_some_and(|c| c != sr.ssrc) {
+        let Some(source) = self.source_mut(route) else {
+            return;
+        };
+        if !source.takes_report_of(sr.ssrc) {
             tracing::debug!(
                 target: "tst_rtp::server::publish",
                 ssrc = sr.ssrc,
-                current = ?*current,
+                current = ?source.ssrc(),
                 "RTCP sender report from a foreign SSRC; ignored"
             );
             return;
         }
-        current.get_or_insert(sr.ssrc);
-        match self.route(track) {
-            Some(Route::Video) => self.aligner.on_video_sr(&sr),
-            Some(Route::Klv) => self.aligner.on_klv_sr(&sr),
-            None => return,
+        match route {
+            Route::Video => self.aligner.on_video_sr(&sr),
+            Route::Klv => self.aligner.on_klv_sr(&sr),
         }
         self.sync_stats();
+    }
+
+    fn on_record(&mut self) {
+        let now = (self.now)();
+        self.video_source.on_record(now);
+        if let Some(k) = self.klv.as_mut() {
+            k.source.on_record(now);
+        }
     }
 
     fn flush(&mut self) {
@@ -1086,7 +1109,9 @@ mod tests {
         a.on_rtp(1, &klv_packet(1, 77_000, &klv_set(1)));
         a.on_rtp(1, &klv_packet(2, 77_900, &klv_set(2)));
         assert_eq!(mount.stats_snapshot().klv_units_dropped, 0, "held");
-        // The KLV payloader restarts: new SSRC, new random origin.
+        // The KLV payloader restarts after a RECORD: new SSRC, new random
+        // origin, taken at once.
+        a.on_record();
         a.on_rtp(
             1,
             &with_ssrc(klv_packet(500, 3_000_000_000, &klv_set(3)), 0xBEEF),
@@ -1097,6 +1122,7 @@ mod tests {
         );
         let s = mount.stats_snapshot();
         assert_eq!(s.ssrc_changes, 1, "one change, however many packets follow");
+        assert_eq!(s.source_rejected, 0);
         assert_eq!(s.klv_units_dropped, 2, "the old source's held units");
         assert_eq!(s.alignment, ClockAlignment::Pending);
         // The fallback places the new source from its own first unit, at
@@ -1113,23 +1139,318 @@ mod tests {
         assert_eq!(mount.stats_snapshot().klv_units_emitted, 2);
     }
 
-    #[test]
-    fn a_video_ssrc_change_is_counted_once() {
+    /// A fake clock for an adapter: `set` moves it to that many
+    /// milliseconds after its start.
+    #[derive(Clone)]
+    struct FakeClock {
+        t0: Instant,
+        now: Arc<std::sync::Mutex<Instant>>,
+    }
+    impl FakeClock {
+        fn on(a: &mut EsAdapter) -> Self {
+            let t0 = Instant::now();
+            let now = Arc::new(std::sync::Mutex::new(t0));
+            let c = now.clone();
+            a.set_clock(move || *c.lock().unwrap());
+            Self { t0, now }
+        }
+        fn set(&self, ms: u64) {
+            *self.now.lock().unwrap() = self.t0 + Duration::from_millis(ms);
+        }
+    }
+
+    const QUIET_MS: u64 = crate::transport::SSRC_RELATCH_IDLE.as_millis() as u64;
+    const OTHER: u32 = 0xBEEF;
+
+    /// P slice `i` of a video source that starts at RTP `ts0`, as `ssrc`.
+    fn p_slice(ssrc: u32, ts0: u32, i: u16) -> Vec<u8> {
+        with_ssrc(
+            payload::single(100 + i, ts0 + 3_003 * u32::from(i), 0x41, 300, VIDEO_PT),
+            ssrc,
+        )
+    }
+
+    /// A video-only adapter on a fake clock whose source has sent an IDR
+    /// and a P slice at 0 ms.
+    fn live_video() -> (EsAdapter, Arc<PublishMountState>, FakeClock) {
         let mount = PublishMountState::new("/p", 8, Default::default());
         let mut a = EsAdapter::new(mount.clone(), &video_track(), None).unwrap();
+        let clock = FakeClock::on(&mut a);
         a.on_rtp(0, &payload::single(1, 0, 0x65, 400, VIDEO_PT));
         a.on_rtp(0, &payload::single(2, 3_003, 0x41, 300, VIDEO_PT));
+        (a, mount, clock)
+    }
+
+    #[test]
+    fn a_video_ssrc_change_after_a_quiet_second_is_counted_once() {
+        let (mut a, mount, clock) = live_video();
+        // Exactly one second of quiet is enough.
+        clock.set(QUIET_MS);
         for i in 0..3u16 {
-            let p = payload::single(
-                100 + i,
-                9_000_000 + 3_003 * u32::from(i),
-                0x41,
-                300,
-                VIDEO_PT,
-            );
-            a.on_rtp(0, &with_ssrc(p, 0xBEEF));
+            a.on_rtp(0, &p_slice(OTHER, 9_000_000, i));
         }
+        let s = mount.stats_snapshot();
+        assert_eq!((s.ssrc_changes, s.source_rejected), (1, 0));
+        assert_eq!(s.aus_emitted, 5, "the new source is depacketized");
+    }
+
+    #[test]
+    fn a_second_video_ssrc_while_the_first_is_live_is_refused_and_counted() {
+        let (mut a, mount, clock) = live_video();
+        // At once, and one millisecond short of the quiet second.
+        a.on_rtp(0, &p_slice(OTHER, 9_000_000, 0));
+        clock.set(QUIET_MS - 1);
+        a.on_rtp(0, &p_slice(OTHER, 9_000_000, 1));
+        let s = mount.stats_snapshot();
+        assert_eq!((s.ssrc_changes, s.source_rejected), (0, 2));
+        assert_eq!(s.aus_emitted, 2, "nothing of the second source is muxed");
+        assert_eq!(s.rtp_packets_received, 4, "a refused packet is received");
+        assert_eq!(s.malformed_packets, 0);
+        // The first source goes on as if nothing had come between: its
+        // next slice continues the sequence and the PTS line.
+        a.on_rtp(0, &payload::single(3, 6_006, 0x41, 300, VIDEO_PT));
+        let s = mount.stats_snapshot();
+        assert_eq!((s.aus_emitted, s.aus_dropped), (3, 0));
+        // Only a taken packet moves the latch's "last seen": the second
+        // source is taken a second after the first one's last packet.
+        clock.set(QUIET_MS - 1 + QUIET_MS);
+        a.on_rtp(0, &p_slice(OTHER, 9_000_000, 2));
         assert_eq!(mount.stats_snapshot().ssrc_changes, 1);
+    }
+
+    #[test]
+    fn two_video_sources_interleaved_give_the_first_one_only() {
+        let (mut a, mount, clock) = live_video();
+        for i in 0..30u16 {
+            clock.set(10 * u64::from(i) + 5);
+            a.on_rtp(0, &p_slice(OTHER, 9_000_000, i));
+            clock.set(10 * u64::from(i) + 10);
+            a.on_rtp(
+                0,
+                &payload::single(3 + i, 3_003 * (2 + u32::from(i)), 0x41, 300, VIDEO_PT),
+            );
+        }
+        let s = mount.stats_snapshot();
+        assert_eq!((s.ssrc_changes, s.source_rejected), (0, 30));
+        assert_eq!((s.aus_emitted, s.aus_dropped), (32, 0));
+    }
+
+    #[test]
+    fn a_record_arms_one_switch_for_one_second() {
+        let (mut a, mount, clock) = live_video();
+        let counts = |m: &Arc<PublishMountState>| {
+            let s = m.stats_snapshot();
+            (s.ssrc_changes, s.source_rejected)
+        };
+        // A RECORD (after a PAUSE, or repeated), then another SSRC at
+        // once: taken, although the first source was live a moment ago.
+        clock.set(100);
+        a.on_record();
+        // The held source's packets still pass and do not use the switch.
+        a.on_rtp(0, &payload::single(3, 6_006, 0x41, 300, VIDEO_PT));
+        assert_eq!(counts(&mount), (0, 0));
+        clock.set(110);
+        a.on_rtp(0, &p_slice(OTHER, 9_000_000, 0));
+        assert_eq!(counts(&mount), (1, 0));
+        // Once: a third SSRC, and the first one coming back, are refused
+        // while the new source is live.
+        clock.set(120);
+        a.on_rtp(0, &p_slice(0xCAFE, 5_000_000, 0));
+        a.on_rtp(0, &payload::single(4, 9_009, 0x41, 300, VIDEO_PT));
+        assert_eq!(counts(&mount), (1, 2));
+        // A switch that is not taken within the second is gone.
+        clock.set(2_000);
+        a.on_rtp(0, &p_slice(OTHER, 9_000_000, 1));
+        a.on_record();
+        clock.set(2_900);
+        a.on_rtp(0, &p_slice(OTHER, 9_000_000, 2));
+        clock.set(2_000 + QUIET_MS);
+        a.on_rtp(0, &p_slice(0xCAFE, 5_000_000, 1));
+        assert_eq!(counts(&mount), (1, 3));
+    }
+
+    #[test]
+    fn the_first_record_arms_nothing_and_the_first_valid_packet_takes_the_track() {
+        let mount = PublishMountState::new("/p", 8, Default::default());
+        let mut a = EsAdapter::new(mount.clone(), &video_track(), None).unwrap();
+        let clock = FakeClock::on(&mut a);
+        a.on_record();
+        clock.set(10);
+        a.on_rtp(0, &payload::single(1, 0, 0x65, 400, VIDEO_PT));
+        // No second sender takes the track in the RECORD's first second.
+        clock.set(20);
+        a.on_rtp(0, &p_slice(OTHER, 9_000_000, 0));
+        let s = mount.stats_snapshot();
+        assert_eq!((s.ssrc_changes, s.source_rejected), (0, 1));
+        assert_eq!(s.aus_emitted, 1);
+    }
+
+    #[test]
+    fn garbage_of_another_ssrc_neither_takes_a_track_nor_counts_as_a_source_refusal() {
+        let mount = PublishMountState::new("/p", 8, Default::default());
+        let mut a = EsAdapter::new(mount.clone(), &video_track(), None).unwrap();
+        let _clock = FakeClock::on(&mut a);
+        // The wrong payload type and a cut header, both as another SSRC,
+        // before the track has a source: neither takes it.
+        let wrong_pt = with_ssrc(payload::single(1, 0, 0x65, 400, KLV_PT), OTHER);
+        a.on_rtp(0, &wrong_pt);
+        a.on_rtp(0, &wrong_pt[..11]);
+        a.on_rtp(0, &payload::single(1, 0, 0x65, 400, VIDEO_PT));
+        let s = mount.stats_snapshot();
+        assert_eq!((s.malformed_packets, s.source_rejected), (2, 0));
+        assert_eq!((s.aus_emitted, s.ssrc_changes), (1, 0));
+        // And while it has one: counted as malformed, as before, not as
+        // a packet of a second source.
+        a.on_rtp(0, &wrong_pt);
+        let s = mount.stats_snapshot();
+        assert_eq!((s.malformed_packets, s.source_rejected), (3, 0));
+    }
+
+    /// An adapter with a KLV track on a fake clock: an IDR and two KLV
+    /// units of the first source at 0 ms, held for lack of reports. The
+    /// mount's application side is not read.
+    fn live_klv() -> (EsAdapter, Arc<PublishMountState>, FakeClock) {
+        live_klv_on(PublishMountState::new("/p", 8, Default::default()))
+    }
+    fn live_klv_on(
+        mount: Arc<PublishMountState>,
+    ) -> (EsAdapter, Arc<PublishMountState>, FakeClock) {
+        let mut a = EsAdapter::new(mount.clone(), &video_track(), Some(&klv_track())).unwrap();
+        let clock = FakeClock::on(&mut a);
+        a.on_rtp(0, &payload::single(1, 1_000, 0x65, 400, VIDEO_PT));
+        a.on_rtp(1, &klv_packet(1, 77_000, &klv_set(1)));
+        a.on_rtp(1, &klv_packet(2, 77_900, &klv_set(2)));
+        (a, mount, clock)
+    }
+
+    #[test]
+    fn a_second_klv_ssrc_while_the_first_is_live_is_refused_and_restarts_nothing() {
+        let mount = PublishMountState::new("/p", 8, Default::default());
+        let mut t = app_transport(&mount);
+        let (mut a, mount, clock) = live_klv_on(mount);
+        clock.set(QUIET_MS - 1);
+        a.on_rtp(
+            1,
+            &with_ssrc(klv_packet(500, 3_000_000_000, &klv_set(3)), OTHER),
+        );
+        let s = mount.stats_snapshot();
+        assert_eq!((s.ssrc_changes, s.source_rejected), (0, 1));
+        assert_eq!(s.klv_units_dropped, 0, "the held units stay held");
+        // The first source's next unit continues its own sequence, and the
+        // flush places all three from the first one, at the line's start.
+        a.on_rtp(1, &klv_packet(3, 78_800, &klv_set(4)));
+        a.flush();
+        let d = demux_app(&mut t);
+        let rel: Vec<i64> = d
+            .klv
+            .iter()
+            .map(|(p, _)| p.as_ticks() - d.video[0].as_ticks())
+            .collect();
+        assert_eq!(rel, [0, 900, 1_800]);
+        assert_eq!(mount.stats_snapshot().klv_units_dropped, 0);
+    }
+
+    #[test]
+    fn the_quiet_second_is_measured_per_track() {
+        let (mut a, mount, clock) = live_klv();
+        // The video source stays live; the KLV source has been quiet for a
+        // second: another KLV SSRC is taken, another video SSRC is not.
+        clock.set(QUIET_MS - 1);
+        a.on_rtp(0, &payload::single(2, 4_003, 0x41, 300, VIDEO_PT));
+        clock.set(QUIET_MS);
+        a.on_rtp(0, &p_slice(OTHER, 9_000_000, 0));
+        a.on_rtp(
+            1,
+            &with_ssrc(klv_packet(500, 3_000_000_000, &klv_set(3)), OTHER),
+        );
+        let s = mount.stats_snapshot();
+        assert_eq!((s.ssrc_changes, s.source_rejected), (1, 1));
+        assert_eq!(s.klv_units_dropped, 2, "the old KLV source's held units");
+        assert_eq!(s.alignment, ClockAlignment::Pending);
+    }
+
+    #[test]
+    fn one_ssrc_on_both_tracks_and_ssrc_zero_are_sources_like_any_other() {
+        // The helpers above already give both tracks one SSRC. Here the
+        // video source is SSRC 0 and the KLV source restarts as SSRC 0.
+        let mount = PublishMountState::new("/p", 8, Default::default());
+        let mut a = EsAdapter::new(mount.clone(), &video_track(), Some(&klv_track())).unwrap();
+        let clock = FakeClock::on(&mut a);
+        a.on_rtp(
+            0,
+            &with_ssrc(payload::single(1, 1_000, 0x65, 400, VIDEO_PT), 0),
+        );
+        a.on_rtp(1, &klv_packet(1, 77_000, &klv_set(1)));
+        // Another video SSRC against a live SSRC 0: refused.
+        a.on_rtp(0, &p_slice(OTHER, 9_000_000, 0));
+        // SSRC 0 against the live KLV source: refused, then taken after
+        // the quiet second, and counted as the change it is.
+        let zero = with_ssrc(klv_packet(500, 3_000_000_000, &klv_set(2)), 0);
+        a.on_rtp(1, &zero);
+        let s = mount.stats_snapshot();
+        assert_eq!((s.ssrc_changes, s.source_rejected), (0, 2));
+        clock.set(QUIET_MS);
+        a.on_rtp(1, &zero);
+        let s = mount.stats_snapshot();
+        assert_eq!((s.ssrc_changes, s.source_rejected), (1, 2));
+    }
+
+    #[test]
+    fn a_clock_that_steps_back_refuses_a_second_source_and_keeps_the_first() {
+        let (mut a, mount, clock) = live_video();
+        clock.set(5_000);
+        a.on_rtp(0, &payload::single(3, 6_006, 0x41, 300, VIDEO_PT));
+        // Five seconds back: no time has passed as far as the latch can
+        // tell, so the first source is live.
+        clock.set(0);
+        a.on_rtp(0, &p_slice(OTHER, 9_000_000, 0));
+        a.on_rtp(0, &payload::single(4, 9_009, 0x41, 300, VIDEO_PT));
+        let s = mount.stats_snapshot();
+        assert_eq!((s.ssrc_changes, s.source_rejected), (0, 1));
+        assert_eq!((s.aus_emitted, s.aus_dropped), (4, 0));
+    }
+
+    #[test]
+    fn sender_reports_neither_hold_a_track_nor_take_it() {
+        let (mut a, mount, clock) = live_klv();
+        // A report of the held KLV source just before its quiet second
+        // ends does not keep the track; a report of the second source
+        // steers nothing and takes nothing.
+        clock.set(QUIET_MS - 1);
+        a.on_rtcp(1, &sr(100, 0, 77_000));
+        a.on_rtcp(1, &sr_from(OTHER, 100, 0, 3_000_000_000));
+        let newcomer = with_ssrc(klv_packet(500, 3_000_000_000, &klv_set(3)), OTHER);
+        a.on_rtp(1, &newcomer);
+        let s = mount.stats_snapshot();
+        assert_eq!((s.ssrc_changes, s.source_rejected), (0, 1));
+        clock.set(QUIET_MS);
+        a.on_rtp(1, &newcomer);
+        let s = mount.stats_snapshot();
+        assert_eq!((s.ssrc_changes, s.source_rejected), (1, 1));
+    }
+
+    #[test]
+    fn the_first_packet_takes_the_track_whatever_a_report_named() {
+        let mount = PublishMountState::new("/p", 8, Default::default());
+        let mut a = EsAdapter::new(mount.clone(), &video_track(), Some(&klv_track())).unwrap();
+        let _clock = FakeClock::on(&mut a);
+        // A report names one SSRC before any media; a second report from
+        // another is foreign to it.
+        a.on_rtcp(0, &sr_from(OTHER, 100, 0, 180_000));
+        a.on_rtcp(0, &sr(100, 0, 90_000));
+        a.on_rtcp(1, &sr(100, 0, 500_000));
+        assert_eq!(
+            mount.stats_snapshot().alignment,
+            ClockAlignment::SenderReport,
+            "the first report's source is the track's until a packet says otherwise"
+        );
+        // The first packet is another SSRC's: taken at once, no wait, and
+        // counted as the source change it is (the report's clock goes).
+        a.on_rtp(0, &payload::single(1, 90_000, 0x65, 400, VIDEO_PT));
+        let s = mount.stats_snapshot();
+        assert_eq!((s.ssrc_changes, s.source_rejected), (1, 0));
+        assert_eq!(s.aus_emitted, 1);
+        assert_eq!(s.alignment, ClockAlignment::Pending);
     }
 
     #[test]

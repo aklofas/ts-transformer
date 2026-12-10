@@ -400,7 +400,7 @@ pub struct RtpRecvTransport {
 /// How long the taken SSRC must have been quiet, counted inside receive
 /// calls, before a packet of another SSRC is taken; also how long, in the
 /// same reading time, the one switch a PLAY arms stays armed.
-const SSRC_RELATCH_IDLE: Duration = Duration::from_secs(1);
+pub(crate) const SSRC_RELATCH_IDLE: Duration = Duration::from_secs(1);
 
 /// The SSRC a session's receiver has taken (the one-SSRC latch) or hands
 /// out (a receiver without it, MPEG-TS or H.264), published for the RTSP
@@ -496,7 +496,7 @@ const EARLY_SSRCS: usize = 4;
 
 /// The one SSRC an MPEG-TS receiver takes, and when it was last seen.
 #[derive(Debug, Default)]
-struct SsrcLatch {
+pub(crate) struct SsrcLatch {
     ssrc: Option<u32>,
     /// Where each SSRC taken is published.
     taken: TakenSsrc,
@@ -565,7 +565,7 @@ impl SsrcLatch {
     /// (the ones queued before the PLAY come first). On a session over UDP
     /// it is armed while none is held too: there the PLAY reply's window
     /// also decides which stream is taken first.
-    fn note_play_generation(&mut self, generation: u64, now: Instant) {
+    pub(crate) fn note_play_generation(&mut self, generation: u64, now: Instant) {
         if generation != self.play_generation {
             self.play_generation = generation;
             self.reply_waited = false;
@@ -605,7 +605,13 @@ impl SsrcLatch {
     /// window takes it, and a reply without `seq=` disarms it), or when the
     /// held one has been quiet for `SSRC_RELATCH_IDLE` (or none is held)
     /// and no switch is armed. `stop` ends a wait for the PLAY's reply.
-    fn admit_packet(&mut self, ssrc: u32, seq: u16, now: Instant, stop: impl Fn() -> bool) -> bool {
+    pub(crate) fn admit_packet(
+        &mut self,
+        ssrc: u32,
+        seq: u16,
+        now: Instant,
+        stop: impl Fn() -> bool,
+    ) -> bool {
         if self.before_play {
             if !self.group
                 && !self.early.contains(&Some(ssrc))

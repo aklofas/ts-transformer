@@ -12,8 +12,14 @@ package org.tstrans.rtp;
  * @param bytesReceived Bytes of those RTP packets, headers included.
  * @param malformedPackets Packets dropped as unusable: not RTP, the wrong payload type, an invalid
  *     MP2T payload, or an interleaved frame on an unknown channel.
- * @param sourceRejected UDP datagrams dropped because they came from an IP other than the
- *     publisher's control connection.
+ * @param sourceRejected Packets dropped because they were not from the publisher's source: UDP
+ *     datagrams from an IP other than the publisher's control connection, and RTP packets of
+ *     another SSRC while a track's own source is live. A track takes one SSRC at a time: the first
+ *     valid packet's, then another only once that one has been quiet for a second, or at once for
+ *     the first new SSRC after a RECORD the server accepted (see {@code ssrcChanges}). A track that
+ *     sends less than one packet a second is quiet between its packets, so it refuses nothing. A
+ *     packet refused for its SSRC is also counted in {@code rtpPacketsReceived} and {@code
+ *     bytesReceived}; a datagram from another IP is not.
  * @param framesEmitted Frames emitted to the mount's sinks (PLAY readers and the application
  *     transport).
  * @param framesDroppedApp Frames dropped because the application transport's queue was full. The
@@ -37,11 +43,13 @@ package org.tstrans.rtp;
  *     the muxer.
  * @param alignment How the current publisher's tracks are aligned to one clock.
  * @param alignmentSteps Times a new clock mapping replaced the previous one.
- * @param ssrcChanges Source restarts on an elementary publisher's tracks: each time a video or KLV
- *     track's RTP SSRC changed mid-session, counted once per change per track. The track's
- *     depacketizer and its clock alignment restart (KLV units held at that moment are dropped and
- *     counted in {@code klvUnitsDropped}); RTCP sender reports are only taken from a track's
- *     current SSRC.
+ * @param ssrcChanges Source restarts taken on a publisher's tracks: each time a track (an
+ *     elementary publisher's video or KLV track, an MPEG-TS publisher's one track) took a new RTP
+ *     SSRC in place of its current one mid-session, counted once per change per track. Packets of
+ *     another SSRC that were refused change nothing and are counted in {@code sourceRejected}
+ *     instead. On an elementary track the depacketizer and its clock alignment restart (KLV units
+ *     held at that moment are dropped and counted in {@code klvUnitsDropped}); RTCP sender reports
+ *     are only taken from a track's current SSRC.
  * @param generation Publishers that have ended on this mount.
  * @param peerCount Live PLAY readers subscribed to the mount's fan-out.
  */

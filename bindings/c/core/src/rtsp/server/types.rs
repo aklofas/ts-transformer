@@ -154,8 +154,13 @@ pub enum TstRtspClockAlignment {
 ///   (headers included in the bytes), counted before validation.
 /// - `malformed_packets`: dropped as unusable (not RTP, wrong payload type,
 ///   invalid MP2T payload, unknown interleaved channel).
-/// - `source_rejected`: UDP datagrams from an IP other than the publisher's
-///   control connection.
+/// - `source_rejected`: packets not from the publisher's source: UDP
+///   datagrams from an IP other than the publisher's control connection, and
+///   RTP packets of another SSRC while a track's own source is live (a track
+///   takes one SSRC at a time: another only once that one has been quiet for
+///   a second, or at once for the first new SSRC after an accepted RECORD).
+///   A packet refused for its SSRC is also counted in `rtp_packets_received`
+///   and `bytes_received`.
 /// - `frames_emitted`: frames emitted to PLAY readers and the application
 ///   transport.
 /// - `frames_dropped_app`: frames dropped because the application
@@ -168,7 +173,9 @@ pub enum TstRtspClockAlignment {
 ///   publisher.
 /// - `alignment`: how the current publisher's tracks are aligned.
 /// - `alignment_steps`: times a new clock mapping replaced the previous one.
-/// - `ssrc_changes`: source restarts on an elementary publisher's tracks.
+/// - `ssrc_changes`: source restarts taken on a publisher's tracks (a new
+///   SSRC in place of a track's current one, elementary or MPEG-TS); refused
+///   packets are counted in `source_rejected` instead.
 /// - `generation`: publishers that have ended on this mount.
 /// - `peer_count`: live PLAY readers on the mount.
 #[repr(C)]

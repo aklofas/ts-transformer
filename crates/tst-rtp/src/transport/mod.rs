@@ -25,6 +25,11 @@ pub(crate) use recv::{MEDIA_QUEUE_CLOSED, RECV_SCRATCH_LEN, Source, record_end};
 // bare plane has no publisher, so the re-export follows the server feature.
 #[cfg(feature = "rtsp-server")]
 pub(crate) use recv::is_valid_mp2t_payload;
+// A publish track takes one SSRC at a time by the receiver's own latch.
+#[cfg(all(test, feature = "rtsp-server"))]
+pub(crate) use recv::SSRC_RELATCH_IDLE;
+#[cfg(feature = "rtsp-server")]
+pub(crate) use recv::SsrcLatch;
 pub(crate) use recv::{PlaySeq, SourcePins, TakenSsrc};
 pub use recv::{RtpRecvTransport, RtpStats, RtpStatsHandle};
 pub(crate) use rtcp_ingest::ingest_rtcp_packet;
