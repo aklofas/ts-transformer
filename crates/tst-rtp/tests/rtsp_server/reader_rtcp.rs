@@ -325,6 +325,33 @@ fn a_udp_reader_that_sends_only_receiver_reports_keeps_its_session_until_they_st
     let _ = server.stop();
 }
 
+/// A receiver report may carry 31 report blocks (its report count is five
+/// bits): one of about 800 bytes whose block on the session's source comes
+/// last keeps the session as a short one does.
+#[test]
+fn a_udp_readers_report_of_thirty_one_blocks_keeps_its_session() {
+    let (server, port) = short_timeout_server();
+    let r = UdpReader::play(port);
+    let mut on: Vec<u32> = (1..=30).map(|i| 0x0BAD_0000 + i).collect();
+    on.push(r.ssrc);
+    let report = report_on(0x1234_5678, &on);
+    assert!(report.len() > 750, "{}", report.len());
+    let until = r.answered + 2 * BOUND;
+    let closed_at = watch(
+        &mut r.tcp.try_clone().unwrap(),
+        2 * BOUND + scaled(Duration::from_secs(10)),
+        || r.report(&report),
+        || Instant::now() >= until,
+    );
+    assert!(
+        closed_at.is_none(),
+        "closed {:?} after PLAY while its {}-byte reports kept coming (bound {BOUND:?})",
+        closed_at.map(|t| t - r.answered),
+        report.len()
+    );
+    let _ = server.stop();
+}
+
 /// Where a class's datagram goes, and from where.
 #[derive(Clone, Copy)]
 enum Path {

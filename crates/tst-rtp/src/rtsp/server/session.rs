@@ -294,7 +294,8 @@ const READER_RTCP_BUF: usize = 2048;
 
 /// After a receive error on a UDP reader's RTCP socket the next receive
 /// waits this long, so a socket that failed on every receive could not
-/// spin the session loop.
+/// spin the session loop. No test reaches it: a receive on this unconnected
+/// socket does not fail on Linux.
 const READER_RTCP_ERROR_PAUSE: std::time::Duration = std::time::Duration::from_millis(10);
 
 /// How a reader's SETUP-allocated transport reaches the client.

@@ -377,6 +377,61 @@ fn a_teardown_leaves_the_group() {
     assert_eq!(methods, ["SETUP", "TEARDOWN"]);
 }
 
+/// A second SETUP in a live session keeps the first media's group: only a
+/// session that is over leaves its groups.
+#[cfg(target_os = "linux")]
+#[test]
+fn a_second_setup_in_a_live_session_keeps_the_first_medias_group() {
+    const GROUP: Ipv4Addr = Ipv4Addr::new(239, 55, 56, 11);
+    const SECOND_GROUP: Ipv4Addr = Ipv4Addr::new(239, 55, 56, 12);
+    const TWO_MEDIA_SDP: &[u8] = b"v=0\r\no=- 0 0 IN IP4 127.0.0.1\r\ns=x\r\nt=0 0\r\n\
+        m=video 0 RTP/AVP 33\r\na=control:trackID=0\r\n\
+        m=video 0 RTP/AVP 33\r\na=control:trackID=1\r\n";
+    let listener = TcpListener::bind("127.0.0.1:0").unwrap();
+    let port = listener.local_addr().unwrap().port();
+    let peer = std::thread::spawn(move || {
+        let (mut sock, _) = listener.accept().unwrap();
+        let mut leftover = Vec::new();
+        let mut groups = [(GROUP, 55142), (SECOND_GROUP, 55144)].into_iter();
+        while let Some(req) = next_request(&mut sock, &mut leftover) {
+            let cseq = cseq_of(&req);
+            let reply = match method_of(&req) {
+                "SETUP" => {
+                    let (group, media_port) = groups.next().unwrap();
+                    format!(
+                        "RTSP/1.0 200 OK\r\nCSeq: {cseq}\r\nSession: MC1;timeout=60\r\n\
+                         Transport: RTP/AVP;multicast;destination={group};port={media_port}-{};ttl=1\r\n\r\n",
+                        media_port + 1
+                    )
+                }
+                _ => format!("RTSP/1.0 200 OK\r\nCSeq: {cseq}\r\n\r\n"),
+            };
+            if sock.write_all(reply.as_bytes()).is_err() {
+                return;
+            }
+        }
+    });
+    let mut client = RtspClient::connect(&format!(
+        "rtsp://127.0.0.1:{port}/live?transport=udp&recv_timeout=2000"
+    ))
+    .unwrap();
+    let Some(first) = joined(&mut client, TWO_MEDIA_SDP) else {
+        return;
+    };
+    let _first = first.into_recv_transport();
+    assert_eq!(loopback_members(GROUP), 1);
+    let sdp = Sdp::parse(TWO_MEDIA_SDP).unwrap();
+    let _second = client.setup(&sdp.media[1]).unwrap().into_recv_transport();
+    assert_eq!(loopback_members(SECOND_GROUP), 1);
+    assert_eq!(
+        loopback_members(GROUP),
+        1,
+        "the second SETUP of a live session left the first media's group"
+    );
+    drop(client);
+    peer.join().unwrap();
+}
+
 /// A SETUP after the server ended the session leaves the ended session's
 /// group, also when its receiver lives on: the next session is a whole one,
 /// a member of its own group only.
