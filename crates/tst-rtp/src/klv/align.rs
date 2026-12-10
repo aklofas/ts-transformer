@@ -21,9 +21,14 @@
 //! not re-adopted). A mapping that has validated is kept through later
 //! video stalls. A unit placed less than [`STEP_TOLERANCE_TICKS`] before
 //! PTS 0 lands on PTS 0: the report offset is rounded to whole ticks (down,
-//! so a unit is never placed later than its sender sent it, and exactly for
-//! a sender whose reports are tick-exact), so the unit captured at the
-//! video origin can otherwise be implied a tick early. A later report pair
+//! so a unit is never placed later than the sender's own reports put it),
+//! so the unit captured at the video origin can otherwise be implied a tick
+//! early. How close that is to the unit's frame is up to the sender's
+//! reports: for a sender whose reports are tick-exact (this library's push
+//! client and ffmpeg 6.1, measured) the placement is exact and no unit is
+//! late; a sender whose reports carry an error of their own (GStreamer
+//! 1.24.2: up to 2 ticks, measured) can be placed that much after its
+//! frame as well as before it. A later report pair
 //! always recomputes the mapping and may move KLV units' PTS as a result
 //! (no continuity requirement for metadata); a move of more than
 //! [`STEP_TOLERANCE_TICKS`] ticks [`Aligner::steps`].
@@ -207,8 +212,10 @@ struct VideoOrigin {
 ///
 /// The sender-report offset is rounded to whole ticks (each report's RTP
 /// stamp is rounded on its own, and the NTP delta floors, never rounding up
-/// past the sender's own instant), so the unit captured at the video origin
-/// can be implied a tick or two before PTS 0, which the adapter drops as
+/// past the instant the sender's reports name), so the unit captured at the
+/// video origin can be implied a tick or two before PTS 0 (and, by a
+/// sender whose reports carry an error of their own, a tick or two after
+/// its frame: see the module docs), which the adapter drops as
 /// "placed before the video origin". Within
 /// [`STEP_TOLERANCE_TICKS`] before the origin (less than 1 ms, so exactly that many ticks is excluded) it IS the origin; anything
 /// earlier keeps its negative PTS for the adapter to drop.
@@ -440,10 +447,13 @@ impl Aligner {
         // are within 68 years of each other): a pair on both sides of the
         // wrap gives the delta it would give a second earlier. The delta in
         // 90 kHz ticks is computed in i128 to avoid overflow, then narrowed.
-        // The shift floors, so the offset is never late. The guard of two NTP
-        // units (each report's time was itself cut to one) lifts a delta that
-        // the sender's own truncation left just under a whole tick, and is
-        // far too small to lift one that is really short.
+        // The shift floors, so the offset is never later than the sender's
+        // own reports put it: no unit is late for a sender whose reports are
+        // tick-exact, while a sender whose reports carry an error of their
+        // own can still be placed that much after its frame. The guard of
+        // two NTP units (each report's time was itself cut to one) lifts a
+        // delta that the sender's own truncation left just under a whole
+        // tick, and is far too small to lift one that is really short.
         let ntp_delta = ntp_k.wrapping_sub(ntp_v) as i64;
         let ntp_delta_ticks = ((i128::from(ntp_delta) * 90_000) + 180_000) >> 32;
         let candidate = (rtp_v - rtp_k) + ntp_delta_ticks as i64;
