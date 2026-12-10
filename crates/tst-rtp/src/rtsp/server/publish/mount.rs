@@ -825,13 +825,14 @@ mod tests {
     #[test]
     fn emit_before_take_reaches_readers_only_a_late_taker_sees_no_backlog() {
         let m = PublishMountState::new("/p", 16, Default::default());
-        for _ in 0..5 {
-            m.emit(rtp_mp2t(1).slice(12..), rtp_mp2t(1));
+        for packets in 1..=5 {
+            let early = rtp_mp2t(packets);
+            m.emit(early.slice(12..), early.clone());
         }
         let mut t = PublishMountHandle { state: m.clone() }
             .into_recv_transport()
             .unwrap();
-        let sixth = rtp_mp2t(1);
+        let sixth = rtp_mp2t(6);
         m.emit(sixth.slice(12..), sixth.clone());
         let mut buf = vec![0u8; 4096];
         let n = t.recv_bytes(&mut buf).unwrap();
