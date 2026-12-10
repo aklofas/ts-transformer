@@ -166,8 +166,10 @@ impl crate::depay::core::Format for H264 {
 ///
 /// The cached sets together hold at most 64 KiB, or
 /// [`max_au_bytes`](H264DepayConfig::max_au_bytes) when that is smaller (a set
-/// that would take the cache past it is not cached), and the seeded sets are
-/// kept beside them under the same bound.
+/// that would take the cache past it is not cached: for an id already cached,
+/// the body cached before stays), and the seeded sets are kept beside them
+/// under the same bound. An IDR AU therefore grows by at most that bound plus
+/// four bytes a set.
 ///
 /// When [`ParameterSetInjection::BeforeIdr`](crate::depay::ParameterSetInjection::BeforeIdr) is active (the default), every
 /// IDR AU receives each cached set whose id it does not carry itself — SPS
@@ -1444,6 +1446,22 @@ mod tests {
             d.next_au().unwrap().annexb,
             annexb(&[SPS0, &same_size, IDR])
         );
+    }
+
+    /// An in-band body refused for an id already held leaves the body held
+    /// before in effect: it is the one injected into the next bare key frame
+    /// (the refused body reaches the decoder only in its own access unit).
+    #[test]
+    fn a_refused_in_band_body_leaves_the_body_held_before_in_effect() {
+        let held = pps_of_len(0, BUDGET - SPS0.len());
+        let mut d = depay_inject(vec![SPS0.into(), held.clone()]);
+        let mut refused = pps_of_len(0, BUDGET - SPS0.len() + 1);
+        *refused.last_mut().unwrap() = 0xBB;
+        d.feed(&hdr(1, 1000, true), &refused);
+        assert_eq!(d.next_au().unwrap().annexb, annexb(&[&refused]));
+        d.feed(&hdr(2, 4000, true), IDR);
+        assert_eq!(d.next_au().unwrap().annexb, annexb(&[SPS0, &held, IDR]));
+        assert_eq!(d.stats().parameter_set_updates, 0);
     }
 
     /// A `max_au_bytes` under the budget bounds the parameter sets instead.
