@@ -1353,9 +1353,9 @@ mean **Deferred**. An entry whose feature has shipped must never read
   takes its value only from a report block about the client's own SSRC, and
   the receive-only client sends no RTP, so no peer reports on it and the
   counter stays 0. A publisher's sender reports place KLV on the video
-  timeline of a publish mount. The RTSP server reads a UDP reader's and a
-  UDP publisher's RTCP as the session's liveness and for nothing else (see
-  the session idle bound in
+  timeline of a publish mount. The RTSP server reads a UDP reader's RTCP as
+  the session's liveness and for nothing else, and a UDP publisher's as its
+  liveness besides the sender reports above (see the session idle bound in
   [the resource policy](/docs/reference/resource-policy.md)). Not built:
   receiver reports from a TCP-interleaved session, a multicast session's
   RTCP (it reads and sends none), RTCP on a bare `rtp://` receiver (it binds

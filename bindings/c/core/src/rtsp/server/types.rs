@@ -158,7 +158,9 @@ pub enum TstRtspClockAlignment {
 ///   datagrams from an IP other than the publisher's control connection, and
 ///   RTP packets of another SSRC while a track's own source is live (a track
 ///   takes one SSRC at a time: another only once that one has been quiet for
-///   a second, or at once for the first new SSRC after an accepted RECORD).
+///   a second, or at once for the first new SSRC within a second after a
+///   RECORD the server answered 200, unless the track's own source has sent
+///   since that RECORD).
 ///   A packet refused for its SSRC is also counted in `rtp_packets_received`
 ///   and `bytes_received`.
 /// - `frames_emitted`: frames emitted to PLAY readers and the application

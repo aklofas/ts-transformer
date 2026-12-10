@@ -571,8 +571,9 @@ tst_core::binding_record! {
         /// connection, and RTP packets of another SSRC while a track's own
         /// source is live. A track takes one SSRC at a time: the first valid
         /// packet's, then another only once that one has been quiet for a
-        /// second, or at once for the first new SSRC after a RECORD the
-        /// server accepted (see [`Self::ssrc_changes`]). A track that sends
+        /// second, or at once for the first new SSRC within a second after a
+        /// RECORD the server answered 200, unless the track's own source has
+        /// sent since that RECORD (see [`Self::ssrc_changes`]). A track that sends
         /// less than one packet a second is quiet between its packets, so it
         /// refuses nothing. A packet refused for its SSRC is also counted in
         /// [`Self::rtp_packets_received`] and [`Self::bytes_received`]; a
