@@ -283,7 +283,8 @@ fn interleaved_play_over_rtsps_delivers_ts() {
     server.stop().ok();
 }
 
-/// `stop()` sends the RFC 7826 §13.5.1 Notice 5402 ANNOUNCE to a TLS
+/// `stop()` sends the `Notice: 5402` `ANNOUNCE` (a convention of deployed servers, in no RFC)
+/// to a TLS
 /// session too, then closes the TLS session cleanly (close_notify, not a
 /// bare TCP FIN).
 #[test]

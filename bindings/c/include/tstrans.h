@@ -10978,8 +10978,9 @@ void tst_rtsp_server_builder_end_publish_mount_on_publisher_exit(struct TstRtspS
  * Set the graceful-shutdown drain window in milliseconds.
  *
  * When `tst_rtsp_server_stop` is called, the server runs these phases in
- * order. Each session gets an RFC 7826 §13.5.1 Notice 5402
- * ("Server-Initiated TEARDOWN") ANNOUNCE, with the write bounded at 1 s;
+ * order. Each session gets a `Notice: 5402`
+ * `ANNOUNCE` ("Server-Initiated TEARDOWN"; a convention of deployed servers,
+ * in no RFC), with the write bounded at 1 s;
  * sessions are notified serially. The server then waits for the sessions
  * to end, for at most `ms` milliseconds plus a 500 ms scheduling margin.
  * Each session's write half is then shut down, bounded at 500 ms and also
@@ -11408,8 +11409,9 @@ int tst_rtsp_server_next_publisher(struct TstRtspServer *server,
  * connection still waiting in the socket's backlog when it closes is reset
  * without an answer.
  *
- * 1. For each active session: sends RFC 7826 §13.5.1 Notice 5402
- *    "Server-Initiated TEARDOWN" ANNOUNCE over the session's TCP
+ * 1. For each active session: sends the `Notice: 5402`
+ *    `ANNOUNCE` ("Server-Initiated TEARDOWN"; a convention of deployed servers,
+ *    in no RFC) over the session's TCP
  *    control channel (best-effort, at most 1 s per session, sessions
  *    notified serially), then cancels the per-session token.
  * 2. Fires the global cancel token, which ends the sessions.

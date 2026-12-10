@@ -1,5 +1,5 @@
 //! RtspServer graceful + hard shutdown integration tests. Exercises the
-//! registry/cancel path; the RFC 7826 §13.5.1 Notice 5402 wire
+//! registry/cancel path; the `Notice: 5402` `ANNOUNCE` wire
 //! transmission is covered by `notice_5402.rs`.
 
 use std::io::{Read, Write};

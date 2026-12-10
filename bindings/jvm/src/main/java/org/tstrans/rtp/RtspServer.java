@@ -15,8 +15,9 @@ import org.tstrans.mpegts.MuxerConfig;
  * tokio Runtime for its lifetime, held inside the native box — there is no
  * JNI-side async handling.
  *
- * <p><b>Closing:</b> {@link #close()} performs a graceful stop (RFC 7826 §13.5.1
- * Notice 5402 server-initiated teardown of active sessions) then frees the native
+ * <p><b>Closing:</b> {@link #close()} performs a graceful stop (a {@code Notice: 5402} ANNOUNCE,
+ * a convention of deployed servers and in no RFC, tells active sessions the server is tearing
+ * them down) then frees the native
  * server. Use try-with-resources. {@link #stop(long)} is the explicit graceful
  * shutdown; {@link #cancelHandle()} returns a cross-thread hard-cancel. All
  * three ({@code stop()}, {@code close()} and the hard cancel) end publish

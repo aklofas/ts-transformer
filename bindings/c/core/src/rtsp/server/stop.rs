@@ -16,8 +16,9 @@
 //! # Two-phase server lifecycle
 //!
 //! Mirrors the `tst_publisher_finish` / `tst_publisher_free` pattern:
-//! 1. `tst_rtsp_server_stop` — sends RFC 7826 §13.5.1 Notice 5402
-//!    "Server-Initiated TEARDOWN" to each session, cancels all sessions,
+//! 1. `tst_rtsp_server_stop` — sends the `Notice: 5402` `ANNOUNCE`
+//!    ("Server-Initiated TEARDOWN"; a convention of deployed servers, in no
+//!    RFC) to each session, cancels all sessions,
 //!    fires the global cancel, waits for the sessions to end, and shuts
 //!    each session's write half. The phases and their bounds are listed on
 //!    `tst_rtsp_server_stop`. Sets the inner `Option` to `None`.
@@ -283,8 +284,9 @@ pub unsafe extern "C" fn tst_rtsp_cancel_handle_free(handle: *mut TstRtspCancelH
 /// connection still waiting in the socket's backlog when it closes is reset
 /// without an answer.
 ///
-/// 1. For each active session: sends RFC 7826 §13.5.1 Notice 5402
-///    "Server-Initiated TEARDOWN" ANNOUNCE over the session's TCP
+/// 1. For each active session: sends the `Notice: 5402`
+///    `ANNOUNCE` ("Server-Initiated TEARDOWN"; a convention of deployed servers,
+///    in no RFC) over the session's TCP
 ///    control channel (best-effort, at most 1 s per session, sessions
 ///    notified serially), then cancels the per-session token.
 /// 2. Fires the global cancel token, which ends the sessions.

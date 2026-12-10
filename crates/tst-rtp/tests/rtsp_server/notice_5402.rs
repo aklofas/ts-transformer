@@ -1,5 +1,5 @@
-//! RFC 7826 §13.5.1 Notice 5402
-//! ("Server-Initiated TEARDOWN") wire delivery.
+//! `Notice: 5402` `ANNOUNCE` ("Server-Initiated TEARDOWN"; a convention of
+//! deployed servers, in no RFC) wire delivery.
 //!
 //! Drives a raw TCP client through OPTIONS / DESCRIBE / SETUP / PLAY
 //! against a real `RtspServer`, then calls `server.stop()` on a worker
