@@ -231,7 +231,6 @@ impl H264Depacketizer {
 mod tests {
     use super::*;
     use crate::depay::ParameterSetInjection;
-    use crate::depay::core::PARAMETER_SET_BUDGET;
     use tst_core::mpegts::common::Pts90khz;
 
     fn hdr(seq: u16, ts: u32, marker: bool) -> RtpHeader {
@@ -1348,6 +1347,10 @@ mod tests {
         assert_eq!(au.annexb, annexb(&all));
     }
 
+    /// The bytes the parameter sets in effect may hold, as the docs state
+    /// them.
+    const BUDGET: usize = 64 * 1024;
+
     /// A PPS with `pic_parameter_set_id` `id`, `len` bytes long.
     fn pps_of_len(id: u32, len: usize) -> Vec<u8> {
         let mut nal = [&[0x68][..], &ue_then_stop(id)].concat();
@@ -1366,7 +1369,7 @@ mod tests {
         let mut sprop = vec![SPS0.to_vec()];
         sprop.extend(pps.iter().cloned());
         let mut d = depay_inject(sprop);
-        let kept = (PARAMETER_SET_BUDGET - SPS0.len()) / PPS_LEN;
+        let kept = (BUDGET - SPS0.len()) / PPS_LEN;
         let mut expected: Vec<&[u8]> = vec![SPS0];
         expected.extend(pps[..kept].iter().map(Vec::as_slice));
         expected.push(IDR);
@@ -1375,7 +1378,7 @@ mod tests {
             let au = d.next_au().expect("the key frame");
             let growth = au.annexb.len() - annexb(&[IDR]).len();
             assert!(
-                growth <= PARAMETER_SET_BUDGET + 4 * (kept + 1),
+                growth <= BUDGET + 4 * (kept + 1),
                 "a bare key frame of {} bytes",
                 au.annexb.len()
             );
@@ -1395,7 +1398,7 @@ mod tests {
             d.feed(&hdr(i as u16, 3000 * i as u32, true), set);
             assert_eq!(d.next_au().unwrap().annexb, annexb(&[set]));
         }
-        let kept = (PARAMETER_SET_BUDGET - SPS0.len() - PPS0.len()) / PPS_LEN;
+        let kept = (BUDGET - SPS0.len() - PPS0.len()) / PPS_LEN;
         assert_eq!(d.stats().parameter_set_updates, kept as u64);
         d.feed(&hdr(255, 3000 * 255, true), IDR);
         let mut expected: Vec<&[u8]> = vec![SPS0, PPS0];
@@ -1409,12 +1412,12 @@ mod tests {
     /// one byte more the set given last is not.
     #[test]
     fn announced_sets_of_exactly_the_budget_are_kept_and_one_byte_more_is_not() {
-        let fill = pps_of_len(0, PARAMETER_SET_BUDGET - SPS0.len());
+        let fill = pps_of_len(0, BUDGET - SPS0.len());
         let mut d = depay_inject(vec![SPS0.into(), fill.clone(), fill.clone()]);
         d.feed(&hdr(1, 1000, true), IDR);
         assert_eq!(d.next_au().unwrap().annexb, annexb(&[SPS0, &fill, IDR]));
 
-        let over = pps_of_len(0, PARAMETER_SET_BUDGET - SPS0.len() + 1);
+        let over = pps_of_len(0, BUDGET - SPS0.len() + 1);
         let mut d = depay_inject(vec![SPS0.into(), over]);
         d.feed(&hdr(1, 1000, true), IDR);
         assert_eq!(d.next_au().unwrap().annexb, annexb(&[SPS0, IDR]));
@@ -1425,14 +1428,14 @@ mod tests {
     /// and the body in effect stays.
     #[test]
     fn an_in_band_body_for_a_held_id_takes_its_room_at_a_full_budget() {
-        let full = pps_of_len(0, PARAMETER_SET_BUDGET - SPS0.len());
+        let full = pps_of_len(0, BUDGET - SPS0.len());
         let mut d = depay_inject(vec![SPS0.into(), full]);
-        let mut same_size = pps_of_len(0, PARAMETER_SET_BUDGET - SPS0.len());
+        let mut same_size = pps_of_len(0, BUDGET - SPS0.len());
         *same_size.last_mut().unwrap() = 0xBB;
         d.feed(&hdr(1, 1000, true), &same_size);
         d.next_au().unwrap();
         assert_eq!(d.stats().parameter_set_updates, 1);
-        let larger = pps_of_len(0, PARAMETER_SET_BUDGET - SPS0.len() + 1);
+        let larger = pps_of_len(0, BUDGET - SPS0.len() + 1);
         d.feed(&hdr(2, 4000, true), &larger);
         d.next_au().unwrap();
         assert_eq!(d.stats().parameter_set_updates, 1);
@@ -1449,7 +1452,7 @@ mod tests {
         let pps0 = pps_of_len(0, 20_000);
         let mut d = H264Depacketizer::new(H264DepayConfig {
             initial_parameter_sets: vec![SPS0.into(), pps0.clone(), pps_of_len(1, 20_000)],
-            max_au_bytes: PARAMETER_SET_BUDGET / 2,
+            max_au_bytes: BUDGET / 2,
             ..H264DepayConfig::default()
         });
         d.feed(&hdr(1, 1000, true), IDR);
@@ -1461,7 +1464,7 @@ mod tests {
     /// kept and takes no room: the whole budget is left for the others.
     #[test]
     fn sets_without_a_readable_id_take_no_room_in_the_budget() {
-        let full = pps_of_len(0, PARAMETER_SET_BUDGET - SPS0.len());
+        let full = pps_of_len(0, BUDGET - SPS0.len());
         let mut d = depay_inject(vec![
             Vec::new(),
             vec![0x68],

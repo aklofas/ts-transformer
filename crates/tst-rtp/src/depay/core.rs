@@ -98,7 +98,7 @@ const ANNEXB_START_CODE: [u8; 4] = [0, 0, 0, 1];
 /// codes), announced and in-band alike; `max_au_bytes` when that is smaller.
 /// Every set is injected into every bare key frame, so this bounds what a
 /// peer's announcement can add to each one. Real streams hold tens of bytes.
-pub(crate) const PARAMETER_SET_BUDGET: usize = 64 * 1024;
+const PARAMETER_SET_BUDGET: usize = 64 * 1024;
 
 /// Whether a parameter set is small enough to retain in the cache.
 ///
