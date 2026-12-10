@@ -541,8 +541,9 @@ impl PublishAdapter for EsAdapter {
         // member is a report, SR or RR). The first member that decodes as
         // one is taken; a second is not looked at, and other types are
         // ignored. Nothing is taken from a datagram whose members do not
-        // add up to its length (RFC 3550 appendix A.2's validity check): a
-        // clock mapping is not read out of a packet that is partly not RTCP.
+        // add up to its length: a clock mapping is not read out of a packet
+        // that is partly not RTCP. Nothing else is checked: the first sender
+        // report in any position is taken, whatever member comes first.
         let mut members = compound_packets(packet);
         let mut sr = None;
         for member in members.by_ref() {

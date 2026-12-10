@@ -107,9 +107,11 @@ impl<'a> Iterator for CompoundPackets<'a> {
 }
 
 /// Whether `datagram` is one whole RTCP compound that opens with a sender
-/// or a receiver report (RFC 3550 appendix A.2): every byte walks as a
-/// member ([`compound_packets`] leaves nothing), and the first member
-/// decodes as an SR or an RR. An empty datagram has no first member.
+/// or a receiver report: the members add up to the datagram's length (every
+/// byte walks as a member of version 2, [`compound_packets`] leaves
+/// nothing), and the first member decodes as an SR or an RR. Nothing else
+/// is checked (not the padding bit of the first member). An empty datagram
+/// has no first member.
 #[cfg(any(test, feature = "rtsp-server"))]
 pub(crate) fn is_report_compound(datagram: &[u8]) -> bool {
     let mut members = compound_packets(datagram);
