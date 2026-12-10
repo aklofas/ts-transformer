@@ -830,6 +830,53 @@ fn a_udp_publisher_that_sends_only_sender_reports_keeps_its_session_until_they_s
     let _ = server.stop();
 }
 
+/// A UDP publisher's session ends one idle bound after the last datagram
+/// that kept it, as a UDP reader's does: the bound runs from the report's
+/// own instant. Before, a report anywhere inside the bound bought a whole
+/// new bound from the moment the session loop next looked, so the session
+/// ended up to twice the bound after it.
+#[test]
+fn a_udp_publishers_session_ends_one_bound_after_its_last_report() {
+    let (server, port) = short_timeout_server();
+    let client = UdpSocket::bind("127.0.0.1:0").unwrap();
+    let cp = client.local_addr().unwrap().port();
+    let mut p = RawPublisher::connect(port);
+    assert_eq!(p.announce("/pub", SDP_MP2T), 200);
+    let (status, ports) = p.setup_udp("/pub", "streamid=0", cp);
+    assert_eq!(status, 200);
+    let (_, server_rtcp) = ports.unwrap();
+    assert_eq!(p.record("/pub"), 200);
+    let recorded = Instant::now();
+    let report = sr_packet(0xABCD, 1, 0, 0);
+    // `read_until` waits one tick for bytes that never come, or the close.
+    let closed_within_a_tick =
+        |p: &mut RawPublisher| p.read_until(b"\0never\0", Instant::now() + TICK).1;
+    // Reports for half a second after RECORD, then none: the loop first
+    // looks a bound after RECORD and finds the last one inside it.
+    let mut last = recorded;
+    while recorded.elapsed() < Duration::from_millis(500) {
+        client.send_to(&report, ("127.0.0.1", server_rtcp)).unwrap();
+        last = Instant::now();
+        assert!(!closed_within_a_tick(&mut p), "closed while reporting");
+    }
+    while !closed_within_a_tick(&mut p) {
+        assert!(
+            last.elapsed() < 2 * BOUND + scaled(Duration::from_secs(10)),
+            "a publisher without media or reports was never reaped"
+        );
+    }
+    let after = last.elapsed();
+    assert!(
+        after >= BOUND - TICK - Duration::from_millis(300),
+        "closed {after:?} after the last report, before the bound {BOUND:?}"
+    );
+    assert!(
+        after <= BOUND + scaled(Duration::from_millis(1_500)),
+        "closed {after:?} after the last report, well past the bound {BOUND:?}"
+    );
+    let _ = server.stop();
+}
+
 /// A publisher's RTCP keeps its session, not its publish: the opt-in
 /// publish idle timeout counts RTP media alone, over UDP as over
 /// TCP-interleaved, so a UDP publisher that sends only sender reports is

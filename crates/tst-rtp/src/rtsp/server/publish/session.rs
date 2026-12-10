@@ -82,8 +82,8 @@ pub(crate) struct PublishSession {
     /// When the publisher was last heard on its media path: its last
     /// accepted RTP packet and, apart, its last RTCP report over UDP.
     /// Written by the session loop's interleaved `$` arm and by the UDP
-    /// ingest tasks without a lock; read by [`Self::media_within`],
-    /// [`Self::rtcp_within`] and [`Self::idle_for`].
+    /// ingest tasks without a lock; read by [`Self::heard_within`] and
+    /// [`Self::idle_for`].
     pub(crate) last_media_ms: Arc<MediaStamps>,
     /// Makes [`Self::end`] idempotent — TEARDOWN calls it explicitly and
     /// `Drop` calls it again on every exit path; the second call must be
@@ -244,37 +244,33 @@ impl PublishSession {
     /// Milliseconds since the process-wide media-liveness epoch. Shared
     /// by the session loop's interleaved `$`-frame arm and the UDP
     /// ingest tasks — both stamp [`Self::last_media_ms`] with this same
-    /// clock, so [`Self::media_within`] and [`Self::rtcp_within`] never
-    /// compare values taken from two different origins.
+    /// clock, so [`Self::heard_within`] never compares values taken from
+    /// two different origins.
     pub(crate) fn now_ms() -> u64 {
         MEDIA_CLOCK_EPOCH.elapsed().as_millis() as u64
     }
 
-    /// Whether RTP media arrived on this publisher within `d` of now.
-    /// Read by the session loop's idle-timeout arm: a TCP-interleaved
-    /// publisher's frames already re-arm the read-idle sleep by landing
-    /// as bytes on the control socket, but a UDP-transport publisher
-    /// sends its RTP on a different socket that read loop never
-    /// touches — this is what keeps that session alive instead. Never
-    /// "recent" before the first packet (the stamp is 0).
-    pub(crate) fn media_within(&self, d: Duration) -> bool {
-        Self::within(&self.last_media_ms.rtp, d)
-    }
-
-    /// Whether a UDP track's RTCP report arrived within `d` of now (see
-    /// [`MediaStamps::rtcp`]): liveness for the session loop's idle arm
-    /// beside [`Self::media_within`], never for the publish idle timeout.
-    pub(crate) fn rtcp_within(&self, d: Duration) -> bool {
-        Self::within(&self.last_media_ms.rtcp, d)
-    }
-
-    /// Whether `stamp` is set and no older than `d`.
-    fn within(stamp: &AtomicU64, d: Duration) -> bool {
-        let last = stamp.load(Ordering::Relaxed);
+    /// How long ago this publisher was last heard on its media path, its
+    /// last RTP packet or (see [`MediaStamps::rtcp`]) its last RTCP report
+    /// over UDP, when that is less than `d`. Read by the session loop's
+    /// idle-timeout arm: a TCP-interleaved publisher's frames already
+    /// re-arm the read-idle sleep by landing as bytes on the control
+    /// socket, but a UDP-transport publisher sends its RTP and RTCP on
+    /// other sockets that read loop never touches — this is what keeps
+    /// that session alive instead, and the bound then runs from when it
+    /// was heard. Never for the publish idle timeout, which counts media
+    /// alone; `None` before the first packet or report (the stamps are 0).
+    pub(crate) fn heard_within(&self, d: Duration) -> Option<Duration> {
+        let last = self
+            .last_media_ms
+            .rtp
+            .load(Ordering::Relaxed)
+            .max(self.last_media_ms.rtcp.load(Ordering::Relaxed));
         if last == 0 {
-            return false;
+            return None;
         }
-        Self::now_ms().saturating_sub(last) <= d.as_millis() as u64
+        let ago = Self::now_ms().saturating_sub(last);
+        (ago < d.as_millis() as u64).then(|| Duration::from_millis(ago))
     }
 
     /// Stamp the moment RECORD starts the publisher (first RECORD only).
