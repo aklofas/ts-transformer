@@ -23,8 +23,9 @@ import org.tstrans.RtspException;
 
 /**
  * The three ways to end an {@link RtspServer} and what each leaves behind: {@link
- * RtspServer#close()} and {@link RtspServer#stop()} send a PLAY session the RFC 7826
- * §13.5.1 Notice 5402 ANNOUNCE before its connection closes; the hard cancel ({@link
+ * RtspServer#close()} and {@link RtspServer#stop()} send a PLAY session the
+ * {@code Notice: 5402} ANNOUNCE (a convention of deployed servers, in no RFC) before its connection
+ * closes; the hard cancel ({@link
  * RtspServerCancelHandle#cancel()}) closes it with no Notice and refuses pushes, mount
  * registration and rule edits at once.
  *

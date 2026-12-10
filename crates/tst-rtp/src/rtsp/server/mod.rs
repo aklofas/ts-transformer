@@ -120,8 +120,8 @@ pub(crate) struct ServerState {
     pub(crate) local_addr: std::sync::Mutex<Option<SocketAddr>>,
     /// Active session registry — populated by `session::serve_connection`
     /// on accept, removed on session end. Used by `stop()` to fan out the
-    /// graceful-shutdown per-session cancel and the RFC 7826 §13.5.1
-    /// Notice 5402 ("Server-Initiated TEARDOWN") message.
+    /// graceful-shutdown per-session cancel and the `Notice: 5402` `ANNOUNCE` (a convention of
+    /// deployed servers, in no RFC).
     pub(crate) sessions: std::sync::Mutex<Vec<Arc<ActiveSession>>>,
     /// Server-allocated CSeq counter for server-initiated requests
     /// (the only one today is the Notice 5402 ANNOUNCE in `stop()`).
@@ -557,8 +557,9 @@ fn seq_from(fill: impl FnOnce(&mut [u8]) -> Result<(), getrandom::Error>) -> u16
 }
 
 /// Build the wire bytes for a server-initiated `ANNOUNCE` request
-/// carrying the RFC 7826 §13.5.1 Notice 5402 ("Server-Initiated
-/// TEARDOWN") header. Hand-rolled rather than going through
+/// carrying `Notice: 5402` ("Server-Initiated TEARDOWN"; a convention of
+/// deployed servers, defined in neither RFC 2326 nor RFC 7826). Hand-rolled
+/// rather than going through
 /// [`crate::rtsp::message::RtspRequest`] because the latter normalises
 /// headers via a HashMap (unordered iteration) and we want the wire
 /// form to be deterministic + readable.
@@ -575,9 +576,10 @@ pub(crate) fn build_notice_5402_announce(
     cseq: u64,
     server_value: &str,
 ) -> Vec<u8> {
-    // RFC 7826 §13.5.1 / RFC 2326 §10.4 — Notice ("Notice") response
-    // header on a server-initiated ANNOUNCE conveys an end-of-stream
-    // condition. 5402 = "Server-Initiated TEARDOWN".
+    // The `Notice` header on a server-initiated ANNOUNCE conveys an
+    // end-of-stream condition: a convention of deployed servers, defined in
+    // neither RFC 2326 nor RFC 7826 (RFC 7826's own form is a server
+    // TEARDOWN with `Terminate-Reason`). 5402 = "Server-Initiated TEARDOWN".
     let mut out = Vec::with_capacity(256);
     out.extend_from_slice(b"ANNOUNCE rtsp://");
     out.extend_from_slice(host.as_bytes());
@@ -939,9 +941,9 @@ impl RtspServer {
     /// publisher slot is released and can never be claimed again.
     ///
     /// Every session that has completed a SETUP on the mount, readers and
-    /// a publish mount's publisher alike, is sent the RFC 7826 §13.5.1
-    /// Notice 5402
-    /// ("Server-Initiated TEARDOWN") ANNOUNCE and then cancelled, as
+    /// a publish mount's publisher alike, is sent the
+    /// `Notice: 5402` `ANNOUNCE` (a convention of deployed servers, in no RFC)
+    /// and then cancelled, as
     /// [`Self::stop`] does for every session; each cancelled session closes
     /// its connection. A reader's stream therefore ends because its
     /// session ended. The Notice writes are best-effort and bounded at 1 s
@@ -1364,8 +1366,8 @@ impl RtspServer {
     /// the socket is closed unless that runtime was too busy to run the
     /// listener in time (it then closes as soon as it runs). A connection
     /// still waiting in the socket's backlog when it closes is reset without
-    /// an answer. It sends an RFC 7826 §13.5.1 Notice 5402
-    /// ("Server-Initiated TEARDOWN") ANNOUNCE over each session's TCP
+    /// an answer. It sends the `Notice: 5402` `ANNOUNCE`
+    /// (a convention of deployed servers, in no RFC) over each session's TCP
     /// control channel, then cancels each session's per-session token,
     /// fires the global `cancel_token`, and waits for every session task to
     /// end — at most `graceful_shutdown_drain` plus 500 ms — to let
@@ -1548,7 +1550,8 @@ impl RtspServer {
         Ok(())
     }
 
-    /// Send the RFC 7826 §13.5.1 Notice 5402 ANNOUNCE over each of
+    /// Send the `Notice: 5402` `ANNOUNCE` (a convention of deployed servers, in no RFC) over
+    /// each of
     /// `sessions`' TCP control channel, then cancel each session. Shared
     /// by [`Self::stop`] (every session) and [`Self::remove_mount`] (the
     /// sessions on one mount). Callers hold no server lock.

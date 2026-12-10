@@ -1240,8 +1240,8 @@ class RtspServer:
 
     The underlying `tst_rtp::RtspServer` owns a tokio Runtime that lives
     for the server's lifetime; `__exit__` (or explicit `.stop()`) sends
-    an RFC 7826 §13.5.1 Notice 5402 ("Server-Initiated TEARDOWN") to
-    each active session before closing.
+    a `Notice: 5402` `ANNOUNCE` ("Server-Initiated TEARDOWN"; a convention of
+    deployed servers, in no RFC) to each active session before closing.
 
     A server collected without `stop()` is stopped with the GIL released
     (the collecting thread waits the drain window).

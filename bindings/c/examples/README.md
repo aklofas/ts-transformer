@@ -187,7 +187,7 @@ Key concepts demonstrated:
 - Unicast mount registration (`tst_rtsp_server_add_unicast_mount`) and how
   it differs from the SRT point-to-point sender.
 - Signal-safe shutdown: `tst_rtsp_server_cancel_handle` + SIGINT handler,
-  followed by `tst_rtsp_server_stop` (graceful drain + RFC 7826 Notice 5402)
+  followed by `tst_rtsp_server_stop` (graceful drain + the `Notice: 5402` ANNOUNCE)
   from the main thread.
 - Per-mount stats polling (`tst_rtsp_mount_get_stats`) and server stats
   (`tst_rtsp_server_get_stats`).

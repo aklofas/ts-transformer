@@ -35,9 +35,10 @@
  *   muxer output — there is no server-side recording or ring buffer.
  *
  * GRACEFUL DRAIN (Notice 5402):
- *   When tst_rtsp_server_stop is called, the server sends an RFC 7826
- *   §13.5.1 "Server-Initiated TEARDOWN" ANNOUNCE over each active session's
- *   TCP control channel, giving clients a heads-up before dropping them.
+ *   When tst_rtsp_server_stop is called, the server sends an ANNOUNCE
+ *   carrying "Notice: 5402" (Server-Initiated TEARDOWN; a convention of
+ *   deployed servers, in no RFC) over each active session's TCP control
+ *   channel, giving clients a heads-up before dropping them.
  *   It then waits for the sessions to end, for at most the drain window
  *   (set here to 2000 ms) plus a 500 ms margin.
  *   The drain_ms argument of tst_rtsp_server_stop is ignored: the drain
