@@ -1236,7 +1236,7 @@ mod tests {
     }
 
     #[test]
-    fn a_record_arms_one_switch_for_one_second() {
+    fn a_record_arms_one_switch_until_the_held_source_sends() {
         let (mut a, mount, clock) = live_video();
         let counts = |m: &Arc<PublishMountState>| {
             let s = m.stats_snapshot();
@@ -1246,9 +1246,6 @@ mod tests {
         // once: taken, although the first source was live a moment ago.
         clock.set(100);
         a.on_record();
-        // The held source's packets still pass and do not use the switch.
-        a.on_rtp(0, &payload::single(3, 6_006, 0x41, 300, VIDEO_PT));
-        assert_eq!(counts(&mount), (0, 0));
         clock.set(110);
         a.on_rtp(0, &p_slice(OTHER, 9_000_000, 0));
         assert_eq!(counts(&mount), (1, 0));
@@ -1258,13 +1255,14 @@ mod tests {
         a.on_rtp(0, &p_slice(0xCAFE, 5_000_000, 0));
         a.on_rtp(0, &payload::single(4, 9_009, 0x41, 300, VIDEO_PT));
         assert_eq!(counts(&mount), (1, 2));
-        // A switch that is not taken within the second is gone.
+        // A RECORD while the source goes on sending: its packet after the
+        // RECORD spends the switch, and a second sender is refused.
         clock.set(2_000);
         a.on_rtp(0, &p_slice(OTHER, 9_000_000, 1));
         a.on_record();
-        clock.set(2_900);
+        clock.set(2_100);
         a.on_rtp(0, &p_slice(OTHER, 9_000_000, 2));
-        clock.set(2_000 + QUIET_MS);
+        clock.set(2_200);
         a.on_rtp(0, &p_slice(0xCAFE, 5_000_000, 1));
         assert_eq!(counts(&mount), (1, 3));
     }

@@ -668,6 +668,13 @@ impl SsrcLatch {
         self.last_seen = Some(now);
         true
     }
+
+    /// Drops the switch a PLAY count armed, if it is still armed. For the
+    /// RTSP server's publish tracks, whose held source may go on sending
+    /// after a RECORD; the client's latch never calls it.
+    pub(crate) fn disarm_switch(&mut self) {
+        self.switch_armed_at = None;
+    }
 }
 
 tst_core::binding_record! {

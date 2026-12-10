@@ -90,6 +90,15 @@ pub(super) enum Admit {
 /// defaults. The rule is the library's own, stricter than RFC 3550 and
 /// allowed by it (§6.2.1 lets a receiver hold a new SSRC back).
 ///
+/// One difference from the client: a packet of the held SSRC after the
+/// RECORD spends the switch that RECORD armed. On the client only the
+/// server can send; a publish track can be sent to by any host that can
+/// send from the publisher's address, and a source that goes on sending
+/// after a RECORD started no new one, so a second sender cannot take the
+/// track from it there. Over UDP a packet of the old source still in
+/// flight when the RECORD is handled spends the switch too: the new source
+/// then waits for the quiet second, as without a RECORD.
+///
 /// A track slower than one packet a second is quiet between any two of its
 /// packets, so the latch protects only faster ones.
 #[derive(Debug, Default)]
@@ -121,6 +130,9 @@ impl TrackSource {
         } else if self.ssrc.replace(ssrc).is_some_and(|old| old != ssrc) {
             Admit::Switched
         } else {
+            // The held source sent after the RECORD: it started no new
+            // source there, so the switch that RECORD armed is spent.
+            self.latch.disarm_switch();
             Admit::Same
         }
     }
@@ -497,14 +509,35 @@ mod tests {
         // at once, and only that one.
         at(100);
         a.on_record();
-        a.on_rtp(0, &rtp(33, &ts(1)));
         at(110);
         a.on_rtp(0, &rtp_from(OTHER, &ts(1)));
-        assert_eq!(counts(&m), (3, 1, 1));
+        assert_eq!(counts(&m), (2, 1, 1));
         at(120);
         a.on_rtp(0, &rtp(33, &ts(1)));
         a.on_rtp(0, &rtp_from(7, &ts(1)));
-        assert_eq!(counts(&m), (3, 1, 3));
+        assert_eq!(counts(&m), (2, 1, 3));
+    }
+
+    #[test]
+    fn a_packet_of_the_held_source_after_a_record_spends_its_switch() {
+        let m = mount();
+        let mut a = Mp2tAdapter::new(m.clone(), 33);
+        let at = fake_clock(&mut a);
+        a.on_rtp(0, &rtp(33, &ts(1)));
+        // A RECORD while the source sends, and the source goes on: it
+        // started no new source, so a second sender's packet inside the
+        // second the RECORD armed is refused as without a RECORD.
+        at(10);
+        a.on_record();
+        at(20);
+        a.on_rtp(0, &rtp(33, &ts(1)));
+        at(30);
+        a.on_rtp(0, &rtp_from(OTHER, &ts(1)));
+        assert_eq!(counts(&m), (2, 0, 1));
+        // The quiet second still hands the track over.
+        at(20 + QUIET_MS);
+        a.on_rtp(0, &rtp_from(OTHER, &ts(1)));
+        assert_eq!(counts(&m), (3, 1, 1));
     }
 
     #[test]
