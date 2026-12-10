@@ -116,10 +116,12 @@ pub struct DepayConfig {
     /// `initial_parameter_sets` alone, so up to twice that can be held in
     /// parameter sets. A set that would take the sets in effect past it is
     /// not kept: it still reaches the decoder in the access unit it came in,
-    /// and when the source sent it in-band for an id already held, the body
-    /// held before for that id stays in effect and is the one injected. A
-    /// key frame therefore grows by at most that many bytes plus four bytes
-    /// a set (each injected set's start code). Injected sets count toward
+    /// and when the source sent it in-band for an id in effect (announced or
+    /// sent before), that id is out of effect until the source changes:
+    /// nothing is injected for it, since the source has replaced the body
+    /// held before. A body that fits later is kept for it again. A key
+    /// frame therefore grows by at most that many bytes plus four bytes a
+    /// set (each injected set's start code). Injected sets count toward
     /// the access unit they are written into: a key frame whose missing sets
     /// do not fit beside it is dropped as oversize.
     ///

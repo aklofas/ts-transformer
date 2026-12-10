@@ -1426,8 +1426,9 @@ mod tests {
     }
 
     /// Another body for a held id takes the old body's room: at a full
-    /// budget a body of the same size is taken, one a byte larger is not,
-    /// and the body in effect stays.
+    /// budget a body of the same size is taken, and one a byte larger is
+    /// not and takes the id out of effect: the in-band body it replaces is
+    /// not injected either.
     #[test]
     fn an_in_band_body_for_a_held_id_takes_its_room_at_a_full_budget() {
         let full = pps_of_len(0, BUDGET - SPS0.len());
@@ -1442,17 +1443,16 @@ mod tests {
         d.next_au().unwrap();
         assert_eq!(d.stats().parameter_set_updates, 1);
         d.feed(&hdr(3, 7000, true), IDR);
-        assert_eq!(
-            d.next_au().unwrap().annexb,
-            annexb(&[SPS0, &same_size, IDR])
-        );
+        assert_eq!(d.next_au().unwrap().annexb, annexb(&[SPS0, IDR]));
     }
 
-    /// An in-band body refused for an id already held leaves the body held
-    /// before in effect: it is the one injected into the next bare key frame
-    /// (the refused body reaches the decoder only in its own access unit).
+    /// An in-band body refused for an announced id takes that id out of
+    /// effect: nothing is injected for it (the announced body describes what
+    /// the source has replaced), and the refused body reaches the decoder
+    /// only in its own access unit. A body that fits is kept for the id
+    /// again, and a new source starts from the announced sets.
     #[test]
-    fn a_refused_in_band_body_leaves_the_body_held_before_in_effect() {
+    fn a_refused_in_band_body_takes_its_announced_id_out_of_effect() {
         let held = pps_of_len(0, BUDGET - SPS0.len());
         let mut d = depay_inject(vec![SPS0.into(), held.clone()]);
         let mut refused = pps_of_len(0, BUDGET - SPS0.len() + 1);
@@ -1460,8 +1460,35 @@ mod tests {
         d.feed(&hdr(1, 1000, true), &refused);
         assert_eq!(d.next_au().unwrap().annexb, annexb(&[&refused]));
         d.feed(&hdr(2, 4000, true), IDR);
-        assert_eq!(d.next_au().unwrap().annexb, annexb(&[SPS0, &held, IDR]));
+        assert_eq!(d.next_au().unwrap().annexb, annexb(&[SPS0, IDR]));
         assert_eq!(d.stats().parameter_set_updates, 0);
+
+        let fits = pps_of_len(0, 8);
+        d.feed(&hdr(3, 7000, true), &fits);
+        d.next_au().unwrap();
+        d.feed(&hdr(4, 10_000, true), IDR);
+        assert_eq!(d.next_au().unwrap().annexb, annexb(&[SPS0, &fits, IDR]));
+        assert_eq!(d.stats().parameter_set_updates, 1);
+
+        let mut h = hdr(1, 50_000, true);
+        h.ssrc = 0xDEAD;
+        d.feed(&h, IDR);
+        assert_eq!(d.next_au().unwrap().annexb, annexb(&[SPS0, &held, IDR]));
+    }
+
+    /// An in-band body too large for an access unit is refused before the
+    /// budget is asked, and takes its id out of effect the same way.
+    #[test]
+    fn an_in_band_body_over_max_au_bytes_takes_its_id_out_of_effect() {
+        let mut d = H264Depacketizer::new(H264DepayConfig {
+            initial_parameter_sets: vec![SPS0.into(), PPS0.into()],
+            max_au_bytes: 64,
+            ..H264DepayConfig::default()
+        });
+        d.feed(&hdr(1, 1000, true), &pps_of_len(0, 61));
+        assert!(d.next_au().is_none(), "the set's own unit is over the cap");
+        d.feed(&hdr(2, 4000, true), IDR);
+        assert_eq!(d.next_au().unwrap().annexb, annexb(&[SPS0, IDR]));
     }
 
     /// A `max_au_bytes` under the budget bounds the parameter sets instead.
