@@ -378,6 +378,58 @@ fn klv_falls_back_to_provisional_alignment_without_sender_reports() {
     server.stop().ok();
 }
 
+/// A publisher whose KLV fills the server's hold (4 MiB) in less than the
+/// two-second fallback window, with video and no sender reports: the units
+/// at the front of the hold are dropped for room all the time, and the
+/// fallback still engages two seconds after the first unit. 60 000-byte
+/// units 60 times a second are 3.6 MB a second; a runner too slow to send
+/// that fast reaches `Provisional` the ordinary way.
+#[test]
+fn klv_faster_than_the_hold_still_falls_back_to_provisional_alignment() {
+    let server = RtspServer::bind("rtsp://127.0.0.1:0").unwrap();
+    let mount = server.add_publish_mount("/pub").unwrap();
+    server.start().unwrap();
+    let port = server.local_addr().unwrap().port();
+
+    let (mut p, (v_rtp, _), (k_rtp, _)) = two_track_publisher(port);
+    for pkt in h264_rtp_packets(AUS, VIDEO_PT, 7, VIDEO_SSRC, VIDEO_TS0) {
+        p.send_frame(v_rtp, &pkt);
+    }
+    // One KLV triplet: a 16-byte key, a three-byte BER length, the value.
+    let mut unit = klv_unit(0)[..16].to_vec();
+    unit.extend_from_slice(&[0x82, 0xEA, 0x4D]);
+    unit.resize(60_000, 0x5A);
+    let deadline = Instant::now() + scaled(Duration::from_secs(8));
+    let mut sent = 0u32;
+    while mount.stats().alignment != ClockAlignment::Provisional {
+        assert!(
+            Instant::now() < deadline,
+            "alignment never fell back to Provisional ({sent} units sent, stats {:?})",
+            mount.stats()
+        );
+        p.send_frame(
+            k_rtp,
+            &klv_rtp_packet(
+                900 + sent as u16,
+                KLV_TS0 + sent * 1_500,
+                KLV_SSRC,
+                KLV_PT,
+                &unit,
+            ),
+        );
+        sent += 1;
+        std::thread::sleep(Duration::from_micros(16_667));
+    }
+    // The first frames have been muxed, so the oldest units placed leave.
+    let s = stats_when(&mount, scaled(Duration::from_secs(5)), |s| {
+        s.klv_units_emitted > 0
+    });
+    assert!(s.klv_units_emitted > 0, "{s:?}");
+    assert_eq!(s.alignment, ClockAlignment::Provisional);
+    assert_eq!(p.teardown("/pub"), 200);
+    server.stop().ok();
+}
+
 /// The KLV payloader restarts mid-session under `Provisional` alignment
 /// (a new SSRC with a new random RTP origin) while video keeps flowing.
 /// The publisher sends one video AU and then one KLV unit every 100 ms,

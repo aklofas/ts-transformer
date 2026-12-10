@@ -32,7 +32,7 @@
 //!
 //! ```text
 //!   Pending ───── both reports known ─────────────────────► SenderReport
-//!   Pending ───── 2 s from the oldest held unit,
+//!   Pending ───── 2 s from the first unit of the hold,
 //!                 video origin known ─────────────────────► Provisional
 //!   Provisional ─ a report pair arrives ──────────────────► SenderReport
 //!   SenderReport  a later pair replaces the mapping; a move of more
@@ -113,7 +113,7 @@ pub enum ClockAlignment {
     SenderReport,
 }
 
-/// How long [`Aligner`] waits, from the oldest held KLV unit, for sender
+/// How long [`Aligner`] waits, from the first KLV unit it holds, for sender
 /// reports on both tracks before falling back to first-packet coincidence.
 pub(crate) const ALIGN_FALLBACK: Duration = Duration::from_secs(2);
 
@@ -250,16 +250,23 @@ pub(crate) struct Aligner {
     /// The depacketizer's PTS zero, from [`Self::on_video_au`].
     video_origin: Option<VideoOrigin>,
     /// Unwrapped RTP timestamp of the first KLV unit since the aligner
-    /// started (or since the video line was re-anchored), moved to the
-    /// oldest unit still held when [`Self::evict_stale`] ages units out or
-    /// [`Self::drop_oldest`] drops them before an offset is known — the
-    /// anchor for first-packet-coincidence fallback.
+    /// started (or since the video line was re-anchored) — the anchor for
+    /// first-packet-coincidence fallback. While no video origin exists it
+    /// moves to the oldest unit still held when [`Self::evict_stale`] ages
+    /// units out or [`Self::drop_oldest`] drops them before an offset is
+    /// known: those units never meet the first frame. Once the video has
+    /// started it stays, also when the unit itself is dropped for room.
     klv_first: Option<i64>,
+    /// When the fallback window began: the arrival of the first unit of
+    /// the current hold (a unit queued into an empty hold starts a new
+    /// window). It moves with `klv_first`, and only then: a unit dropped
+    /// for room after the video has started leaves it where it is, or a
+    /// publisher that fills the hold in less than [`ALIGN_FALLBACK`] would
+    /// never reach the end of the window.
+    wait_started: Option<Instant>,
     /// KLV units held until alignment is known. Bounded at
     /// [`ALIGN_HOLD_MAX_UNITS`] and [`ALIGN_HOLD_MAX_BYTES`], drop-oldest;
     /// while no video origin exists, also at [`ALIGN_FALLBACK`] of age.
-    /// The oldest held unit's `at` is the clock the fallback window runs
-    /// against.
     hold: VecDeque<Held>,
     /// Sum of `hold`'s payload lengths.
     held_bytes: usize,
@@ -315,6 +322,7 @@ impl Aligner {
             klv: TrackClock::new(),
             video_origin: None,
             klv_first: None,
+            wait_started: None,
             hold: VecDeque::new(),
             held_bytes: 0,
             mode: ClockAlignment::Pending,
@@ -512,6 +520,9 @@ impl Aligner {
     pub(crate) fn on_klv_unit(&mut self, u: KlvUnit, now: Instant) -> Vec<(KlvUnit, i64)> {
         let t_k = self.klv.unwrap(u.rtp_timestamp);
         self.klv_first.get_or_insert(t_k);
+        if self.hold.is_empty() {
+            self.wait_started = Some(now);
+        }
         self.held_bytes += u.bytes.len();
         self.hold.push_back(Held {
             unit: u,
@@ -528,9 +539,14 @@ impl Aligner {
 
     /// Drop the oldest unit the aligner holds, counting it: the front of
     /// `placed` if any (it arrived before everything in `hold`), else the
-    /// front of `hold`. While no offset is known the dropped held unit was
-    /// the fallback anchor (`klv_first`), so the anchor moves to the
-    /// oldest unit still held, as in [`Self::evict_stale`].
+    /// front of `hold`. While no offset is known and no video origin
+    /// exists, the dropped held unit will not meet the first frame, so the
+    /// fallback anchor (`klv_first`) and the fallback window's start move
+    /// to the oldest unit still held, as in [`Self::evict_stale`]. Once
+    /// the video has started both stay: the first unit did meet the video
+    /// (moving the anchor would place every unit early by the span that
+    /// was dropped), and the window must end although the hold never
+    /// spans it.
     fn drop_oldest(&mut self) {
         if let Some(p) = self.placed.pop_front() {
             self.placed_bytes -= p.unit.bytes.len();
@@ -538,8 +554,9 @@ impl Aligner {
         } else if let Some(h) = self.hold.pop_front() {
             self.held_bytes -= h.unit.bytes.len();
             self.dropped += 1;
-            if self.offset.is_none() {
+            if self.offset.is_none() && self.video_origin.is_none() {
                 self.klv_first = self.hold.front().map(|h| h.t_k);
+                self.wait_started = self.hold.front().map(|h| h.at);
             }
         }
     }
@@ -556,12 +573,14 @@ impl Aligner {
     /// [`ALIGN_FALLBACK`]. Placed units have their own age bound, in
     /// [`Self::take_due`].
     ///
-    /// An eviction also moves the fallback anchor (`klv_first`) to the
-    /// oldest unit still held, or clears it when nothing is held so the
-    /// next unit sets it: the fallback places by first-packet
-    /// coincidence, and the evicted units are no longer the first ones
-    /// the video will meet. Nothing placed depends on the old anchor,
-    /// since evictions happen only before any video origin exists.
+    /// An eviction also moves the fallback anchor (`klv_first`) and the
+    /// fallback window's start to the oldest unit still held, or clears
+    /// them when nothing is held so the next unit sets them: the fallback
+    /// places by first-packet coincidence, and the evicted units are no
+    /// longer the first ones the video will meet. A window left running
+    /// from an evicted unit would end at the first frame, before a report
+    /// pair sent with it could be used. Nothing placed depends on the old
+    /// anchor, since evictions happen only before any video origin exists.
     fn evict_stale(&mut self, now: Instant) {
         if self.video_origin.is_some() {
             return;
@@ -579,19 +598,21 @@ impl Aligner {
         }
         if evicted {
             self.klv_first = self.hold.front().map(|h| h.t_k);
+            self.wait_started = self.hold.front().map(|h| h.at);
         }
     }
 
     /// If no offset is known yet and [`ALIGN_FALLBACK`] has elapsed since
-    /// the first held unit, establish the first-packet-coincidence offset
+    /// the first unit of the hold arrived (`wait_started`; an empty hold
+    /// has no window), establish the first-packet-coincidence offset
     /// (the anchor unit, `klv_first`, lands at the video line's PTS 0, or where the
     /// line was re-anchored — see `VideoOrigin::fallback_anchor`). This is always the first establishment of
     /// an offset, so it never counts a step.
     fn maybe_engage_fallback(&mut self, now: Instant) {
-        if self.offset.is_some() {
+        if self.offset.is_some() || self.hold.is_empty() {
             return;
         }
-        let Some(started) = self.hold.front().map(|h| h.at) else {
+        let Some(started) = self.wait_started else {
             return;
         };
         if now.saturating_duration_since(started) >= ALIGN_FALLBACK {
@@ -1123,10 +1144,11 @@ mod tests {
     }
 
     #[test]
-    fn the_fallback_anchors_on_the_oldest_unit_left_by_the_unit_budget() {
+    fn the_fallback_anchor_stays_on_the_first_unit_when_the_unit_budget_drops_it() {
         // No reports: the hold overflows before the fallback window ends,
-        // so the oldest units go. The fallback must anchor on the oldest
-        // unit still held, not on a dropped one.
+        // so the oldest units go. The video had started, so the first unit
+        // did meet the first frame: the fallback still anchors on it, and
+        // the units left keep their distance from it.
         let mut a = Aligner::caught_up();
         let t0 = Instant::now();
         a.on_video_au(0, 0);
@@ -1137,8 +1159,8 @@ mod tests {
         let placed = a.poll(t0 + ALIGN_FALLBACK);
         assert_eq!(a.mode(), ClockAlignment::Provisional);
         assert_eq!(placed.len(), ALIGN_HOLD_MAX_UNITS);
-        assert_eq!(placed[0], (unit(50), 0), "the oldest kept unit at PTS 0");
-        assert_eq!(placed[1], (unit(60), 10));
+        assert_eq!(placed[0], (unit(50), 50), "the oldest kept unit");
+        assert_eq!(placed[1], (unit(60), 60));
     }
 
     fn big_unit(ts: u32, len: usize) -> KlvUnit {
@@ -1166,6 +1188,114 @@ mod tests {
             a.hold.front().unwrap().unit.rtp_timestamp,
             (100 - kept) as u32
         );
+    }
+
+    /// The KLV ceiling of the muxer, about 64 KiB: at 60 units a second
+    /// the byte budget holds 64 of them, 1.07 s.
+    const LARGE: usize = 65_527;
+    /// When the 60 Hz source's unit `i` arrives, and its RTP timestamp.
+    fn at_60hz(t0: Instant, i: u32) -> (Instant, u32) {
+        (t0 + Duration::from_micros(u64::from(i) * 16_667), i * 1_500)
+    }
+
+    #[test]
+    fn the_fallback_engages_two_seconds_after_the_first_unit_under_continuous_budget_eviction() {
+        // More than 2 MiB of KLV a second with a video origin and no
+        // reports: the first unit is dropped for room long before the
+        // window ends, and so is every unit that follows it to the front.
+        let mut a = Aligner::caught_up();
+        let t0 = Instant::now();
+        a.on_video_au(0, 0);
+        let mut out = Vec::new();
+        for i in 0..=130u32 {
+            let (now, rtp) = at_60hz(t0, i);
+            out.extend(a.on_klv_unit(big_unit(rtp, LARGE), now));
+            let want = if now.duration_since(t0) >= ALIGN_FALLBACK {
+                ClockAlignment::Provisional
+            } else {
+                ClockAlignment::Pending
+            };
+            assert_eq!(a.mode(), want, "after unit {i}");
+        }
+        // The first unit met the first frame (KLV RTP 0 at PTS 0), so every
+        // unit belongs at the PTS its own timestamp names, the first one
+        // placed included: it is the oldest the budget had left.
+        let kept = (ALIGN_HOLD_MAX_BYTES / LARGE) as u32;
+        assert_eq!(out[0].0.rtp_timestamp, (121 - kept) * 1_500);
+        assert_eq!(out.len() as u32, kept + 10);
+        for (u, pts) in &out {
+            assert_eq!(*pts, i64::from(u.rtp_timestamp));
+        }
+        assert_eq!(a.dropped(), u64::from(121 - kept));
+    }
+
+    #[test]
+    fn budget_evictions_before_any_video_move_the_fallback_anchor_and_its_wait() {
+        // The same source three seconds before the video: the units dropped
+        // for room never meet the first frame, so the anchor and the wait
+        // follow the oldest unit left, as they do when units age out.
+        let mut a = Aligner::caught_up();
+        let t0 = Instant::now();
+        for i in 0..180u32 {
+            let (now, rtp) = at_60hz(t0, i);
+            assert!(a.on_klv_unit(big_unit(rtp, LARGE), now).is_empty());
+        }
+        let (anchor_at, anchor_rtp) = (a.hold[0].at, a.hold[0].unit.rtp_timestamp);
+        a.on_video_au(1_000_000, 0);
+        let mut out = Vec::new();
+        for i in 180..360u32 {
+            let (now, rtp) = at_60hz(t0, i);
+            out.extend(a.on_klv_unit(big_unit(rtp, LARGE), now));
+            // Not at the first unit after the first frame: two seconds from
+            // the oldest unit that was left when the video started, however
+            // many are dropped for room after it.
+            let want = if now.duration_since(anchor_at) >= ALIGN_FALLBACK {
+                ClockAlignment::Provisional
+            } else {
+                ClockAlignment::Pending
+            };
+            assert_eq!(a.mode(), want, "after unit {i}");
+        }
+        assert!(!out.is_empty());
+        for (u, pts) in &out {
+            assert_eq!(*pts, i64::from(u.rtp_timestamp - anchor_rtp));
+        }
+    }
+
+    #[test]
+    fn units_aged_out_before_the_video_move_the_fallback_wait_to_the_oldest_unit_left() {
+        // One unit a second from t = 0, the video from t = 4.5 s: the units
+        // of t = 0, 1 and 2 s aged out, so the wait runs from the unit of
+        // t = 3 s and the first frame does not end it.
+        let mut a = Aligner::caught_up();
+        let t0 = Instant::now();
+        for i in 0..5u32 {
+            let now = t0 + Duration::from_secs(u64::from(i));
+            assert!(a.on_klv_unit(unit(i * 90_000), now).is_empty());
+        }
+        a.on_video_au(1_000_000, 0);
+        assert!(a.poll(t0 + Duration::from_millis(4_500)).is_empty());
+        assert_eq!(a.mode(), ClockAlignment::Pending);
+        let placed = a.poll(t0 + Duration::from_secs(5));
+        assert_eq!(a.mode(), ClockAlignment::Provisional);
+        assert_eq!(placed, vec![(unit(270_000), 0), (unit(360_000), 90_000)]);
+    }
+
+    #[test]
+    fn a_hold_that_was_emptied_starts_a_new_fallback_wait() {
+        let mut a = Aligner::caught_up();
+        let t0 = Instant::now();
+        let ms = |n: u64| t0 + Duration::from_millis(n);
+        a.on_video_au(0, 0);
+        assert!(a.on_klv_unit(unit(0), ms(0)).is_empty());
+        assert!(a.on_klv_unit(unit(900), ms(1_500)).is_empty());
+        // A new KLV source: the held units go, and the wait with them.
+        a.on_klv_source_change();
+        assert!(a.on_klv_unit(unit(5_000_000), ms(1_700)).is_empty());
+        assert!(a.poll(ms(3_699)).is_empty());
+        assert_eq!(a.mode(), ClockAlignment::Pending);
+        assert_eq!(a.poll(ms(3_700)).len(), 1);
+        assert_eq!(a.mode(), ClockAlignment::Provisional);
     }
 
     #[test]
