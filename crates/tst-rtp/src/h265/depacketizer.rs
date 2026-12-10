@@ -115,6 +115,7 @@ impl H265Depacketizer {
 mod tests {
     use super::*;
     use crate::depay::ParameterSetInjection;
+    use crate::depay::core::PARAMETER_SET_BUDGET;
     use crate::h265::packetizer::{MIN_MAX_PAYLOAD, packetize};
     use proptest::prelude::*;
 
@@ -446,6 +447,45 @@ mod tests {
             let (au, slice) = one_picture(other);
             assert_eq!(au.annexb, annexb(&[&slice]), "type {other}");
             assert!(!au.key_frame, "type {other}");
+        }
+    }
+
+    /// A peer that announces far more parameter-set bytes than a stream
+    /// uses (four PPS of 30 000 bytes) grows each bare key frame by at most
+    /// the budget and a start code per set: the sets are kept in the order
+    /// given until the budget is used.
+    #[test]
+    fn a_large_announced_h265_list_grows_a_bare_key_frame_by_at_most_the_budget() {
+        const PPS_LEN: usize = 30_000;
+        // pps_pic_parameter_set_id 0 to 3: ue(v) and a stop bit in one byte.
+        let pps: Vec<Vec<u8>> = [0xC0, 0x50, 0x70, 0x24]
+            .into_iter()
+            .map(|id_byte| {
+                let mut nal = vec![0x44, 0x01, id_byte];
+                nal.resize(PPS_LEN, 0xAA);
+                nal
+            })
+            .collect();
+        let mut announced = vec![VPS.to_vec(), SPS.to_vec()];
+        announced.extend(pps.iter().cloned());
+        let mut d = H265Depacketizer::new(DepayConfig {
+            initial_parameter_sets: announced,
+            ..DepayConfig::default()
+        });
+        let kept = (PARAMETER_SET_BUDGET - VPS.len() - SPS.len()) / PPS_LEN;
+        let mut expected: Vec<&[u8]> = vec![VPS, SPS];
+        expected.extend(pps[..kept].iter().map(Vec::as_slice));
+        expected.push(IDR);
+        for seq in 1..=3 {
+            d.feed(&hdr(seq, true), IDR);
+            let au = d.next_au().expect("the key frame");
+            let growth = au.annexb.len() - annexb(&[IDR]).len();
+            assert!(
+                growth <= PARAMETER_SET_BUDGET + 4 * (kept + 2),
+                "a bare key frame of {} bytes",
+                au.annexb.len()
+            );
+            assert_eq!(au.annexb, annexb(&expected));
         }
     }
 }
