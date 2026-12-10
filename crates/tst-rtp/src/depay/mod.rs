@@ -91,8 +91,10 @@ pub struct DepayConfig {
     /// id (the last body given for an id is kept when it fits; a set whose
     /// id cannot be read is not kept). Seeded into the cache at construction, used by
     /// [`ParameterSetInjection::BeforeIdr`], and restored when the SSRC
-    /// changes. Sets beyond [`max_au_bytes`](Self::max_au_bytes) in total
-    /// are not kept.
+    /// changes. They are taken in the order given, each one when it fits
+    /// beside the ones taken before it inside 64 KiB (NAL bytes, no start
+    /// codes; [`max_au_bytes`](Self::max_au_bytes) when that is smaller); a
+    /// set that does not fit is not kept.
     pub initial_parameter_sets: Vec<Vec<u8>>,
     /// Maximum combined byte count for a single AU's accumulation buffers
     /// (`au_buf` + the open FU-A buffer). When this limit is exceeded the
@@ -107,13 +109,17 @@ pub struct DepayConfig {
     /// `au_buf` to grow without limit. The default (8 MiB) is generous for
     /// any real H.264 AU; lower the value in memory-constrained environments.
     ///
-    /// The same number bounds the parameter sets the depacketizer keeps: the
-    /// cached sets hold at most this many bytes together, and so do the
-    /// sets kept from [`initial_parameter_sets`](Self::initial_parameter_sets),
-    /// so up to twice this value can be held in parameter sets. Injected
-    /// sets count toward the access unit they are written into (four bytes of
-    /// start code each on top): a key frame whose missing sets do not fit beside
-    /// it is dropped as oversize.
+    /// The parameter sets the depacketizer keeps are held to 64 KiB, or to
+    /// this value when it is smaller: the sets in effect (in-band and from
+    /// [`initial_parameter_sets`](Self::initial_parameter_sets) together)
+    /// hold at most that many bytes, and so do the sets kept from
+    /// `initial_parameter_sets` alone, so up to twice that can be held in
+    /// parameter sets. A set that would take the sets in effect past it is
+    /// not kept (it still reaches the decoder in the access unit it came in),
+    /// so a key frame grows by at most that many bytes and a start code per
+    /// injected set. Injected sets count toward the access unit they are
+    /// written into (four bytes of start code each on top): a key frame
+    /// whose missing sets do not fit beside it is dropped as oversize.
     ///
     /// A value of `0` is degenerate: every non-empty AU exceeds a zero cap and
     /// is dropped, so nothing is ever emitted. The Python and JVM config

@@ -94,6 +94,12 @@ const TS_REANCHOR_AHEAD_TICKS: i64 = 324_000_000;
 /// Annex B framing start code prepended to each NALU.
 const ANNEXB_START_CODE: [u8; 4] = [0, 0, 0, 1];
 
+/// Bytes the parameter sets in effect may hold together (NAL bytes, no start
+/// codes), announced and in-band alike; `max_au_bytes` when that is smaller.
+/// Every set is injected into every bare key frame, so this bounds what a
+/// peer's announcement can add to each one. Real streams hold tens of bytes.
+pub(crate) const PARAMETER_SET_BUDGET: usize = 64 * 1024;
+
 /// Whether a parameter set is small enough to retain in the cache.
 ///
 /// A parameter set whose Annex-B-framed length (`start code + NALU`) exceeds
@@ -109,7 +115,8 @@ pub(crate) struct Core<F: Format> {
     /// no start code): the sets of `initial_parameter_sets`, kept for the
     /// depacketizer's life, and over them the sets the source sent in-band,
     /// which an SSRC change drops. The sets in effect hold at most
-    /// `max_au_bytes`, and so do the configured ones alone.
+    /// [`PARAMETER_SET_BUDGET`] (`max_au_bytes` when smaller), and so do the
+    /// configured ones alone.
     ps: ParameterSets,
     stats: DepayStats,
 
@@ -180,7 +187,7 @@ impl<F: Format> Core<F> {
         let max_au_bytes = config.max_au_bytes;
         let ps = ParameterSets::new(
             F::CODEC,
-            max_au_bytes,
+            PARAMETER_SET_BUDGET.min(max_au_bytes),
             config
                 .initial_parameter_sets
                 .iter()
