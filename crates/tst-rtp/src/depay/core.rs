@@ -99,8 +99,8 @@ const ANNEXB_START_CODE: [u8; 4] = [0, 0, 0, 1];
 /// Every set is injected into every bare key frame, so a peer's announcement
 /// can add to each one at most this plus four bytes a set (its start code).
 /// A set that does not fit is not kept; an in-band body refused for an id
-/// already held leaves the body held before in effect. Real streams hold
-/// tens of bytes.
+/// already in effect takes that id out of effect until the source changes
+/// (nothing is injected for it). Real streams hold tens of bytes.
 const PARAMETER_SET_BUDGET: usize = 64 * 1024;
 
 /// Whether a parameter set is small enough to retain in the cache.
@@ -564,8 +564,11 @@ impl<F: Format> Core<F> {
                 self.au_ps_keys.push(key);
             }
             // Only a set that fits the AU cap (see ps_within_cap); the
-            // counter ticks only when the cache changed.
-            if ps_within_cap(bytes.len(), self.config.max_au_bytes) && self.ps.offer(key, bytes) {
+            // counter ticks only when the cache changed. A set refused here
+            // takes its id out of effect, as one the budget refuses does.
+            if !ps_within_cap(bytes.len(), self.config.max_au_bytes) {
+                self.ps.withdraw(key);
+            } else if self.ps.offer(key, bytes) {
                 self.stats.parameter_set_updates += 1;
             }
         }

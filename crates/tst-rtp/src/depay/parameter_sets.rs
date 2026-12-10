@@ -9,26 +9,32 @@
 //! publisher choose the server's work per packet.)
 
 use core::cmp::Ordering;
+use std::collections::{BTreeMap, BTreeSet};
 
 use tst_core::codec::VideoCodec;
-use tst_core::codec::parameter_set_cache::{CacheInsert, ParameterSetCache, ParameterSetKey};
+use tst_core::codec::parameter_set_cache::{ParameterSetCache, ParameterSetKey};
 
 /// The sets in effect for one source: for each kind and id the body the
-/// source sent in-band, else the configured one.
+/// source sent in-band, else the configured one, unless an in-band body for
+/// it was refused (see [`Self::withdraw`]).
 ///
 /// The sets in effect hold at most `max_bytes` together (NAL bytes, no
 /// start codes; the depacketizer gives its parameter-set budget, 64 KiB or
 /// `max_au_bytes` when smaller), and so do the configured sets alone; what
 /// is retained is therefore at most twice `max_bytes`.
 pub(super) struct ParameterSets {
-    codec: VideoCodec,
     max_bytes: usize,
     /// The sets given at construction. Never changed afterwards.
     configured: ParameterSetCache,
-    /// The sets the current source sent in-band.
-    in_band: ParameterSetCache,
-    /// Bytes of the configured sets whose key an in-band set holds too: they
-    /// are retained and not in effect.
+    /// The sets the current source sent in-band, by key.
+    in_band: BTreeMap<ParameterSetKey, Vec<u8>>,
+    /// The NAL bytes of `in_band`.
+    in_band_bytes: usize,
+    /// The keys the current source's refused bodies took out of effect: a
+    /// configured set under one of them is not in effect.
+    withdrawn: BTreeSet<ParameterSetKey>,
+    /// Bytes of the configured sets that are not in effect: an in-band set
+    /// holds their key, or their key is withdrawn.
     superseded_bytes: usize,
 }
 
@@ -46,46 +52,75 @@ impl ParameterSets {
             sets.insert(nal);
         }
         Self {
-            codec,
             max_bytes,
             configured: sets,
-            in_band: ParameterSetCache::new(codec, max_bytes),
+            in_band: BTreeMap::new(),
+            in_band_bytes: 0,
+            withdrawn: BTreeSet::new(),
             superseded_bytes: 0,
         }
+    }
+
+    /// The configured set under `key`, unless the key is withdrawn (an
+    /// in-band set under it still takes precedence).
+    fn configured_in_effect(&self, key: ParameterSetKey) -> Option<&[u8]> {
+        self.configured
+            .get(key)
+            .filter(|_| !self.withdrawn.contains(&key))
     }
 
     /// Takes the in-band parameter set `nal` (whose key is `key`) as the set
     /// in effect for its kind and id. `true` when that changed the sets in
     /// effect: a new id, or another body for an id. `false` when the same
     /// body is in effect already, and when the set would take the sets in
-    /// effect past `max_bytes` (it is then not kept).
+    /// effect past `max_bytes`: it is then not kept, and the body in effect
+    /// for its key, if any, is withdrawn.
     pub(super) fn offer(&mut self, key: ParameterSetKey, nal: &[u8]) -> bool {
-        let in_band = self.in_band.get(key);
-        let configured_len = self.configured.get(key).map_or(0, <[u8]>::len);
-        let in_effect = in_band.or_else(|| self.configured.get(key));
+        let in_band_len = self.in_band.get(&key).map(Vec::len);
+        let configured = self.configured_in_effect(key);
+        let in_effect = self.in_band.get(&key).map(Vec::as_slice).or(configured);
         if in_effect == Some(nal) {
             return false;
         }
-        let bytes_in_effect = self.configured.retained_bytes() - self.superseded_bytes
-            + self.in_band.retained_bytes();
-        if bytes_in_effect - in_effect.map_or(0, <[u8]>::len) + nal.len() > self.max_bytes {
+        let in_effect_len = in_effect.map(<[u8]>::len);
+        let configured_len = configured.map_or(0, <[u8]>::len);
+        let bytes_in_effect =
+            self.configured.retained_bytes() - self.superseded_bytes + self.in_band_bytes;
+        if bytes_in_effect - in_effect_len.unwrap_or(0) + nal.len() > self.max_bytes {
+            if in_effect_len.is_some() {
+                self.withdraw(key);
+            }
             return false;
         }
-        let first_for_its_key = in_band.is_none();
-        let kept = matches!(
-            self.in_band.insert(nal),
-            CacheInsert::Added | CacheInsert::Replaced
-        );
-        if kept && first_for_its_key {
+        if in_band_len.is_none() {
             self.superseded_bytes += configured_len;
         }
-        kept
+        self.in_band_bytes = self.in_band_bytes - in_band_len.unwrap_or(0) + nal.len();
+        self.in_band.insert(key, nal.to_vec());
+        true
     }
 
-    /// Drops every in-band set: the configured sets are in effect again.
-    /// Costs what the in-band sets hold, nothing for the configured ones.
+    /// Takes `key` out of effect until the source changes: the source sent
+    /// a body for it that is not kept. The body in effect before must not
+    /// be injected either: the source has replaced it, and the pictures
+    /// after it may name what only the new body describes. The refused body
+    /// still reaches the decoder in the access unit it came in.
+    pub(super) fn withdraw(&mut self, key: ParameterSetKey) {
+        if let Some(nal) = self.in_band.remove(&key) {
+            self.in_band_bytes -= nal.len();
+        } else if let Some(len) = self.configured_in_effect(key).map(<[u8]>::len) {
+            self.superseded_bytes += len;
+        }
+        self.withdrawn.insert(key);
+    }
+
+    /// Drops every in-band set and withdrawal: the configured sets are in
+    /// effect again. Costs what the in-band sets hold, nothing for the
+    /// configured ones.
     pub(super) fn forget_in_band(&mut self) {
-        self.in_band = ParameterSetCache::new(self.codec, self.max_bytes);
+        self.in_band.clear();
+        self.in_band_bytes = 0;
+        self.withdrawn.clear();
         self.superseded_bytes = 0;
     }
 
@@ -96,8 +131,13 @@ impl ParameterSets {
             .configured
             .keys()
             .zip(self.configured.iter())
+            .filter(|(key, _)| !self.withdrawn.contains(key))
             .peekable();
-        let mut in_band = self.in_band.keys().zip(self.in_band.iter()).peekable();
+        let mut in_band = self
+            .in_band
+            .iter()
+            .map(|(key, nal)| (*key, nal.as_slice()))
+            .peekable();
         core::iter::from_fn(move || match (configured.peek(), in_band.peek()) {
             (Some((c, _)), Some((i, _))) => match c.cmp(i) {
                 Ordering::Less => configured.next(),
@@ -116,7 +156,7 @@ impl ParameterSets {
 #[cfg(test)]
 mod tests {
     use proptest::prelude::*;
-    use tst_core::codec::parameter_set_cache::parameter_set_key;
+    use tst_core::codec::parameter_set_cache::{CacheInsert, parameter_set_key};
 
     use super::*;
 
@@ -156,11 +196,27 @@ mod tests {
         cache.keys().zip(cache.iter().map(<[u8]>::to_vec)).collect()
     }
 
+    /// `cache` without the set under `key`.
+    fn without(
+        cache: &ParameterSetCache,
+        key: ParameterSetKey,
+        max_bytes: usize,
+    ) -> ParameterSetCache {
+        let mut rest = ParameterSetCache::new(VideoCodec::H264, max_bytes);
+        for (k, nal) in pairs(cache) {
+            if k != key {
+                rest.insert(&nal);
+            }
+        }
+        rest
+    }
+
     proptest! {
         /// Keeping the in-band sets apart is not observable: the sets in
         /// effect, and whether an in-band set changed them, are those of one
-        /// cache that starts as a copy of the configured sets and is put
-        /// back to such a copy at every change of source.
+        /// cache that starts as a copy of the configured sets, drops the set
+        /// under the key of a set it cannot keep, and is put back to such a
+        /// copy at every change of source.
         #[test]
         fn the_sets_in_effect_are_those_of_one_cache_reset_to_a_copy(
             configured in proptest::collection::vec(any_set(), 0..6),
@@ -181,10 +237,14 @@ mod tests {
                 match step {
                     Step::Offer(nal) => {
                         let key = parameter_set_key(VideoCodec::H264, &nal).expect("a keyed set");
-                        let changed = matches!(
-                            one_cache.insert(&nal),
-                            CacheInsert::Added | CacheInsert::Replaced
-                        );
+                        let changed = match one_cache.insert(&nal) {
+                            CacheInsert::Added | CacheInsert::Replaced => true,
+                            CacheInsert::OverBudget => {
+                                one_cache = without(&one_cache, key, max_bytes);
+                                false
+                            }
+                            _ => false,
+                        };
                         prop_assert_eq!(sets.offer(key, &nal), changed);
                     }
                     Step::NewSource => {
@@ -195,7 +255,7 @@ mod tests {
                 let in_effect: Vec<_> = sets.iter().map(|(k, nal)| (k, nal.to_vec())).collect();
                 prop_assert_eq!(&in_effect, &pairs(&one_cache));
                 // Each of the two stores stays inside the budget.
-                prop_assert!(sets.in_band.retained_bytes() <= max_bytes);
+                prop_assert!(sets.in_band_bytes <= max_bytes);
                 prop_assert!(sets.configured.retained_bytes() <= max_bytes);
             }
         }
