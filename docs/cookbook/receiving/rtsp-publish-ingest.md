@@ -188,9 +188,10 @@ the old source sending after it, and the new source then waits for the
 quiet second. A track slower than one packet a second refuses nothing, and
 the first source is whoever sends the first valid packet: the rule keeps a
 second sender from breaking up a running stream, across a `RECORD` too
-once the stream's own source has sent after it (over UDP a second sender's
-packet that lands between the `RECORD` and that packet still takes the
-track), it does not authenticate the first. A new publisher session starts
+once the track's own source has sent after it (a packet of another SSRC
+that arrives between the `RECORD` and that track's own next packet still
+takes the track, over UDP or on the connection), it does not authenticate
+the first. A new publisher session starts
 with no source.
 
 ### Per-name credentials and refusing a publisher

@@ -98,8 +98,9 @@ pub(super) enum Admit {
 /// RECORD spends the switch that RECORD armed. On the client only the
 /// server can send; a publish track can be sent to by any host that can
 /// send from the publisher's address, and a source that goes on sending
-/// after a RECORD started no new one, so a second sender cannot take the
-/// track from it there. Over UDP a packet of the old source still in
+/// after a RECORD started no new one, so once it has sent after the RECORD
+/// a second sender cannot take the track from it there (a packet of another
+/// SSRC that arrives first still does, on any transport). Over UDP a packet of the old source still in
 /// flight when the RECORD is handled spends the switch too: the new source
 /// then waits for the quiet second, as without a RECORD.
 ///
