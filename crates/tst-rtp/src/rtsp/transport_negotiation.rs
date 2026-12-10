@@ -1078,6 +1078,13 @@ mod tests {
         )
         .unwrap();
         assert_eq!(t.client_port, Some((6, 7)));
+        // Outside quotes, `interleaved=` still means TCP-interleaved
+        // whatever the profile's lower transport says.
+        let t = choose_transport("RTP/AVP;unicast;interleaved=0-1", any).unwrap();
+        assert_eq!(
+            (t.kind, t.interleaved),
+            (RtspTransportKind::TcpInterleaved, Some((0, 1)))
+        );
     }
 
     /// A long hostile list is read in one pass: every spec once.
