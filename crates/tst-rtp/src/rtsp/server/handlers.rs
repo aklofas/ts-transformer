@@ -674,8 +674,9 @@ pub(crate) fn handle_setup(
                 // Guard: group port 65535 has no valid RTCP companion
                 // port (65536 overflows u16). Emit a single-port range
                 // in that case rather than wrapping to 0. Mirrors the
-                // guard in transport_negotiation::bind_udp_pair (rtp_port ==
-                // u16::MAX) and the transport.rs companion-port fallbacks.
+                // guard in transport_negotiation::bind_rtp_rtcp_pair
+                // (rtp_port == u16::MAX) and the transport.rs
+                // companion-port fallbacks.
                 let port_range = match group.port().checked_add(1) {
                     Some(rtcp_port) => format!("{}-{}", group.port(), rtcp_port),
                     None => group.port().to_string(),
@@ -787,7 +788,9 @@ pub(crate) fn generate_session_id() -> String {
 }
 
 /// Bind a fresh server-side UDP RTP+RTCP socket pair on `bind_ip` through
-/// the shared allocator (kernel-picked RTP port, RTCP on RTP+1).
+/// the client's allocator: an even kernel-picked RTP port, RTCP on RTP+1
+/// (RFC 3550 section 11), so a peer that derives the pair from one port
+/// sends its RTCP where it is read.
 ///
 /// Returns `(rtp_socket, rtcp_socket, rtp_port)`. Each socket is wrapped
 /// as `Arc<tokio::net::UdpSocket>` so it can be cloned into the
@@ -802,8 +805,9 @@ pub(crate) fn bind_server_udp_pair(
     ),
     std::io::Error,
 > {
+    use crate::rtsp::transport_negotiation::{PortChoice, bind_rtp_rtcp_pair};
     let (rtp_std, rtcp_std, rtp_port) =
-        crate::rtsp::transport_negotiation::bind_udp_pair(bind_ip, 0)
+        bind_rtp_rtcp_pair(bind_ip, PortChoice::KernelPick { even: true })
             .map_err(std::io::Error::other)?;
     rtp_std.set_nonblocking(true)?;
     rtcp_std.set_nonblocking(true)?;

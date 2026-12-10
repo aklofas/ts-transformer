@@ -451,76 +451,6 @@ fn parse_u8_pair_detail(value: &str) -> Result<(u8, u8), &'static str> {
     Ok((lo, hi))
 }
 
-/// The RTP port attempt `attempt` asks for: port 0 (a fresh kernel pick)
-/// every time when `start` is 0, else `start + 2 * attempt`, or `None` once
-/// that would overflow `u16`.
-#[cfg(any(test, feature = "rtsp-server"))]
-fn candidate_port(start: u16, attempt: u16) -> Option<u16> {
-    if start == 0 {
-        return Some(0);
-    }
-    attempt
-        .checked_mul(2)
-        .and_then(|off| start.checked_add(off))
-}
-
-/// Bind a UDP RTP+RTCP port pair on `bind_ip`; the RTCP socket sits on
-/// RTP+1 (RFC 3550 §11).
-///
-/// Returns `(rtp_socket, rtcp_socket, rtp_port)`. With `start == 0` the
-/// kernel picks the RTP port and up to 16 fresh picks are tried until the
-/// neighbouring odd port is free (the server's allocation). With a
-/// non-zero `start` up to 8 candidate even-port pairs `start`, `start + 2`,
-/// … are tried and the first pair where both ports bind cleanly is returned.
-/// The client binds its pairs with [`bind_rtp_rtcp_pair`].
-///
-/// # Errors
-///
-/// [`RtspError::UnsupportedTransport`] if `start` is so close to
-/// `u16::MAX` that no candidate pair fits without overflowing (the
-/// companion RTCP port is always RTP+1).
-/// [`RtspError::Io`] with `AddrInUse` if every candidate pair fails to bind,
-/// or the kernel-picked ports never left room for the companion.
-#[cfg(any(test, feature = "rtsp-server"))]
-pub(crate) fn bind_udp_pair(
-    bind_ip: IpAddr,
-    start: u16,
-) -> Result<(UdpSocket, UdpSocket, u16), RtspError> {
-    let kernel_picks = start == 0;
-    let attempts: u16 = if kernel_picks { 16 } else { 8 };
-    let mut bound_overflow = false;
-    for attempt in 0..attempts {
-        // Companion port+1 is checked below, and the candidate here, so a
-        // `start` near 65535 returns a typed error instead of wrapping.
-        let Some(want) = candidate_port(start, attempt) else {
-            bound_overflow = true;
-            break;
-        };
-        let Ok(rtp) = UdpSocket::bind(SocketAddr::new(bind_ip, want)) else {
-            continue;
-        };
-        let Ok(port) = rtp.local_addr().map(|a| a.port()) else {
-            continue;
-        };
-        let Some(rtcp_port) = port.checked_add(1) else {
-            // A kernel pick can land on 65535; the next pick will not.
-            // A fixed start has no further candidate that fits.
-            if kernel_picks {
-                continue;
-            }
-            bound_overflow = true;
-            break;
-        };
-        if let Ok(rtcp) = UdpSocket::bind(SocketAddr::new(bind_ip, rtcp_port)) {
-            return Ok((rtp, rtcp, port));
-        }
-    }
-    if bound_overflow {
-        return Err(RtspError::UnsupportedTransport);
-    }
-    Err(RtspError::Io(std::io::ErrorKind::AddrInUse))
-}
-
 /// How [`bind_rtp_rtcp_pair`] picks the RTP port.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub(crate) enum PortChoice {
@@ -701,56 +631,6 @@ mod tests {
         assert!(r.is_err(), "65535 companion overflow must be an error");
     }
 
-    /// A kernel-picked pair asks the kernel afresh on every attempt; it
-    /// never walks fixed low ports. (Walking `0 + 2k` would bind ports 2, 4,
-    /// ... instead of retrying.)
-    #[test]
-    fn a_kernel_picked_pair_retries_with_port_zero() {
-        for attempt in 0..16 {
-            assert_eq!(candidate_port(0, attempt), Some(0), "attempt {attempt}");
-        }
-        let (rtp, rtcp, port) = bind_udp_pair(IpAddr::V4(Ipv4Addr::LOCALHOST), 0).unwrap();
-        assert!(
-            port >= 1024,
-            "a fresh kernel pick, not a fixed low port: {port}"
-        );
-        assert_eq!(rtp.local_addr().unwrap().port(), port);
-        assert_eq!(rtcp.local_addr().unwrap().port(), port + 1);
-    }
-
-    /// A fixed start walks `start + 2k`, skipping a pair whose RTP port is
-    /// taken.
-    #[test]
-    fn a_fixed_start_walks_even_candidates() {
-        assert_eq!(candidate_port(5004, 0), Some(5004));
-        assert_eq!(candidate_port(5004, 3), Some(5010));
-        assert_eq!(candidate_port(65534, 1), None);
-        let any = IpAddr::V4(Ipv4Addr::UNSPECIFIED);
-        let (a, b, first) = bind_udp_pair(any, 40_000).unwrap();
-        // 40 000 is now taken (or was already): the next call moves on by 2k.
-        let (_c, _d, second) = bind_udp_pair(any, first).unwrap();
-        assert!(
-            second >= first + 2 && (second - first) % 2 == 0,
-            "{first} -> {second}"
-        );
-        drop((a, b));
-    }
-
-    /// A fixed start whose companion port is taken moves on to the next
-    /// candidate: hold P+1, ask from P, get a pair at P+2k (k >= 1).
-    #[test]
-    fn a_fixed_start_retries_past_a_taken_companion_port() {
-        let ip = IpAddr::V4(Ipv4Addr::LOCALHOST);
-        let (held_rtp, held_rtcp, p) = bind_udp_pair(ip, 0).unwrap();
-        // Free P but keep P+1 held, so the pair at P cannot complete.
-        drop(held_rtp);
-        let (rtp, rtcp, port) = bind_udp_pair(ip, p).unwrap();
-        assert!(port >= p + 2 && (port - p) % 2 == 0, "start {p} -> {port}");
-        assert_eq!(rtp.local_addr().unwrap().port(), port);
-        assert_eq!(rtcp.local_addr().unwrap().port(), port + 1);
-        drop(held_rtcp);
-    }
-
     /// The even RTP ports of a range whose RTCP port is in it too.
     #[test]
     fn the_even_rtp_ports_of_a_range() {
@@ -773,30 +653,6 @@ mod tests {
             assert_eq!(port % 2, 0);
             assert_eq!(rtp.local_addr().unwrap().port(), *port);
             assert_eq!(rtcp.local_addr().unwrap().port(), port + 1);
-        }
-    }
-
-    #[test]
-    fn bind_udp_pair_rejects_start_at_max_port() {
-        // start == 65535 → the very first companion (port+1) overflows.
-        // Must Err cleanly instead of wrapping/panicking.
-        let r = bind_udp_pair(IpAddr::V4(Ipv4Addr::UNSPECIFIED), 65535);
-        assert!(
-            r.is_err(),
-            "bind_udp_pair(IpAddr::V4(Ipv4Addr::UNSPECIFIED), 65535) must Err, not wrap"
-        );
-    }
-
-    #[test]
-    fn bind_udp_pair_at_65534_does_not_wrap() {
-        // start == 65534: attempt 0 gives port 65534 / companion 65535
-        // (both valid u16, may bind); attempt 1 would be 65536 which must
-        // NOT wrap to 0 — the loop breaks cleanly. So this returns either
-        // Ok (bound 65534) or Err (AddrInUse / overflow), NEVER a panic or
-        // a wrapped port-0 binding.
-        let r = bind_udp_pair(IpAddr::V4(Ipv4Addr::UNSPECIFIED), 65534);
-        if let Ok((_, _, port)) = r {
-            assert_eq!(port, 65534, "must bind 65534, never a wrapped 0");
         }
     }
 
