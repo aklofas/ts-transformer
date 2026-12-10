@@ -464,6 +464,13 @@ pub(crate) fn handle_record(
         return error_response(req, 503, "Service Unavailable");
     }
     publish.mark_recording();
+    // A publisher may start a new source at a RECORD: every one answered
+    // 200 lets each track take one switch to another SSRC at once.
+    publish
+        .adapter
+        .lock()
+        .unwrap_or_else(|e| e.into_inner())
+        .on_record();
     for idx in 0..publish.tracks.len() {
         let track = &publish.tracks[idx];
         if track.udp_spawned {

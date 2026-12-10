@@ -5,6 +5,10 @@
 //! on PID 0x100 and KLV on PID 0x101, placing each KLV unit on the video
 //! PTS line from the two tracks' RTCP sender reports (spec §2 "Track
 //! alignment"), or by first-packet coincidence when the reports never come.
+//!
+//! The last tests are about the one source a publish track takes at a
+//! time (one SSRC per track per publisher session); the MPEG-TS shape's
+//! twin sits with them.
 
 use std::time::{Duration, Instant};
 
@@ -431,7 +435,11 @@ fn klv_faster_than_the_hold_still_falls_back_to_provisional_alignment() {
 }
 
 /// The KLV payloader restarts mid-session under `Provisional` alignment
-/// (a new SSRC with a new random RTP origin) while video keeps flowing.
+/// (a new SSRC with a new random RTP origin) while video keeps flowing. A
+/// track takes one source at a time, so the publisher announces the
+/// restart the way the rule admits: a RECORD, which lets each track take
+/// one new source at once (without it the new source's units would be
+/// refused until the old one had been quiet for a second).
 /// The publisher sends one video AU and then one KLV unit every 100 ms,
 /// both tracks advancing [`H264_AU_STEP`] ticks per send, so first-packet
 /// coincidence puts every unit exactly on the PTS of the AU sent with it.
@@ -495,7 +503,8 @@ fn a_klv_source_restart_under_provisional_alignment_stays_on_the_video_line() {
         assert!(Instant::now() < deadline, "never Provisional");
         tick(&mut p, &mut sent, (KLV_SSRC, 0, KLV_TS0));
     }
-    // The KLV payloader restarts.
+    // The KLV payloader restarts, behind a RECORD.
+    assert_eq!(p.record("/pub"), 200);
     let restart_au = sent.len();
     tick(&mut p, &mut sent, (NEW_KLV_SSRC, restart_au, NEW_KLV_TS0));
     let s = stats_when(&mount, scaled(Duration::from_secs(5)), |s| {
@@ -517,7 +526,7 @@ fn a_klv_source_restart_under_provisional_alignment_stays_on_the_video_line() {
     });
     assert_eq!(s.klv_units_emitted, total, "every unit is released");
     assert_eq!(s.klv_units_dropped, 0);
-    assert_eq!(s.ssrc_changes, 1);
+    assert_eq!((s.ssrc_changes, s.source_rejected), (1, 0));
     assert_eq!(s.alignment, ClockAlignment::Provisional);
 
     let events = demux_until_quiet(
@@ -660,4 +669,180 @@ fn held_klv_and_open_au_reach_the_app_on_stop(server: &RtspServer, mount: &Publi
         units,
         "every flushed KLV unit reaches the application"
     );
+}
+
+/// `pkt` as another sender would stamp it.
+fn as_ssrc(pkt: &[u8], ssrc: u32) -> Vec<u8> {
+    let mut pkt = pkt.to_vec();
+    pkt[8..12].copy_from_slice(&ssrc.to_be_bytes());
+    pkt
+}
+
+/// A RECORD request for `/pub` on `p`'s session, to pipeline in front of
+/// `$` frames in one write.
+fn record_request(p: &RawPublisher) -> Vec<u8> {
+    format!(
+        "RECORD {} RTSP/1.0\r\nCSeq: 900\r\nSession: {}\r\n\r\n",
+        p.uri("/pub"),
+        p.session_id()
+    )
+    .into_bytes()
+}
+
+/// The mount's statistics once it has received `packets` RTP packets.
+fn stats_after(mount: &PublishMountHandle, packets: u64) -> PublishMountStats {
+    let s = stats_when(mount, scaled(Duration::from_secs(5)), |s| {
+        s.rtp_packets_received == packets
+    });
+    assert_eq!(s.rtp_packets_received, packets);
+    s
+}
+
+const SECOND_SSRC: u32 = 0x3333_0003;
+const THIRD_SSRC: u32 = 0x4444_0004;
+
+/// Each track takes ONE source at a time. A second sender's packets on a
+/// track whose source is live are refused and counted, on both tracks, and
+/// restart nothing; a RECORD lets a track take one new source at once, and
+/// only one; a source that has been quiet for a second gives way to the
+/// next valid packet's.
+///
+/// Every refusal here is decided between two frames of ONE write, so no
+/// stall can stretch it into the quiet second; the quiet second itself is
+/// slept through after the server has counted the old source's last packet.
+#[test]
+fn a_track_takes_one_source_at_a_time() {
+    let server = RtspServer::bind("rtsp://127.0.0.1:0").unwrap();
+    let mount = server.add_publish_mount("/pub").unwrap();
+    server.start().unwrap();
+    let port = server.local_addr().unwrap().port();
+    let (mut p, (v_rtp, _), (k_rtp, _)) = two_track_publisher(port);
+
+    // Two senders interleaved, packet by packet, on both tracks.
+    let video = h264_rtp_packets(20, VIDEO_PT, 7, VIDEO_SSRC, VIDEO_TS0);
+    let klv = |seq: u16, ssrc: u32| {
+        klv_rtp_packet(
+            seq,
+            KLV_TS0 + u32::from(seq) * KLV_STEP,
+            ssrc,
+            KLV_PT,
+            &klv_unit(u32::from(seq)),
+        )
+    };
+    let mut wire = Vec::new();
+    for pkt in &video {
+        wire.extend(frame(v_rtp, pkt));
+        wire.extend(frame(v_rtp, &as_ssrc(pkt, SECOND_SSRC)));
+    }
+    for seq in 0..3u16 {
+        wire.extend(frame(k_rtp, &klv(seq, KLV_SSRC)));
+        wire.extend(frame(k_rtp, &klv(seq, SECOND_SSRC)));
+    }
+    p.write_raw(&wire);
+    let received = 2 * (video.len() as u64 + 3);
+    let s = stats_after(&mount, received);
+    assert_eq!(s.source_rejected, received / 2, "every second packet");
+    assert_eq!((s.ssrc_changes, s.malformed_packets), (0, 0));
+    assert_eq!(
+        (s.aus_emitted, s.aus_dropped),
+        (20, 0),
+        "the first source's video, whole"
+    );
+    assert_eq!(s.klv_units_dropped, 0, "the held units stay held");
+    assert_eq!(s.alignment, ClockAlignment::Pending);
+
+    // A RECORD, then on the KLV track the second sender, a third, and the
+    // first again: the RECORD's one switch goes to the second.
+    let mut wire = record_request(&p);
+    for ssrc in [SECOND_SSRC, THIRD_SSRC, KLV_SSRC] {
+        wire.extend(frame(k_rtp, &klv(3, ssrc)));
+    }
+    p.write_raw(&wire);
+    assert!(p.read_responses(1).starts_with("RTSP/1.0 200"));
+    let s = stats_after(&mount, received + 3);
+    assert_eq!(s.ssrc_changes, 1, "the switch the RECORD armed");
+    assert_eq!(s.source_rejected, received / 2 + 2, "and only that one");
+    assert_eq!(s.klv_units_dropped, 3, "the old KLV source's held units");
+
+    // The video source has now been quiet for more than a second (the
+    // server had counted its last packet before this sleep began): the
+    // second sender's video is taken.
+    std::thread::sleep(Duration::from_millis(1_100));
+    p.send_frame(v_rtp, &as_ssrc(&video[0], SECOND_SSRC));
+    let s = stats_after(&mount, received + 4);
+    assert_eq!(s.ssrc_changes, 2);
+    assert_eq!(s.source_rejected, received / 2 + 2);
+    assert_eq!(p.teardown("/pub"), 200);
+    server.stop().ok();
+}
+
+/// Only a RECORD the server accepts arms a switch. The KLV track is SET
+/// UP and already has a source when a RECORD arrives that is refused (455:
+/// the video track is not set up yet): the second sender's unit behind it
+/// is refused like any other.
+#[test]
+fn a_refused_record_arms_no_switch() {
+    let server = RtspServer::bind("rtsp://127.0.0.1:0").unwrap();
+    let mount = server.add_publish_mount("/pub").unwrap();
+    server.start().unwrap();
+    let port = server.local_addr().unwrap().port();
+    let mut p = RawPublisher::connect(port);
+    assert_eq!(p.announce("/pub", SDP_H264_KLV), 200);
+    let (status, pair) = p.setup_interleaved_pair("/pub", "stream=1");
+    assert_eq!(status, 200);
+    let (k_rtp, _) = pair.expect("klv pair");
+
+    let unit = klv_unit(0);
+    let mut wire = frame(k_rtp, &klv_rtp_packet(1, KLV_TS0, KLV_SSRC, KLV_PT, &unit));
+    wire.extend(record_request(&p));
+    wire.extend(frame(
+        k_rtp,
+        &klv_rtp_packet(1, KLV_TS0, SECOND_SSRC, KLV_PT, &unit),
+    ));
+    p.write_raw(&wire);
+    assert!(p.read_responses(1).starts_with("RTSP/1.0 455"));
+    let s = stats_after(&mount, 2);
+    assert_eq!((s.ssrc_changes, s.source_rejected), (0, 1));
+    server.stop().ok();
+}
+
+/// The MPEG-TS shape's one track takes one source at a time too: a second
+/// sender's packets are refused and counted while the first is live, and
+/// reach neither the application nor a reader; a RECORD arms one switch.
+#[test]
+fn an_mpeg_ts_publisher_is_one_source_at_a_time() {
+    let server = RtspServer::bind("rtsp://127.0.0.1:0").unwrap();
+    let mount = server.add_publish_mount("/pub").unwrap();
+    server.start().unwrap();
+    let port = server.local_addr().unwrap().port();
+    let mut p = RawPublisher::connect(port);
+    assert_eq!(p.announce("/pub", SDP_MP2T), 200);
+    let (status, ch) = p.setup_interleaved("/pub", "streamid=0");
+    assert_eq!(status, 200);
+    let ch = ch.expect("interleaved channel");
+    assert_eq!(p.record("/pub"), 200);
+
+    let bundles = ts_fixture_packets(8);
+    let rtp = |i: usize, ssrc: u32| rtp_wrap(i as u16, 3_003 * i as u32, ssrc, 33, &bundles[i]);
+    let mut wire = Vec::new();
+    for i in 0..bundles.len() {
+        wire.extend(frame(ch, &rtp(i, VIDEO_SSRC)));
+        wire.extend(frame(ch, &rtp(i, SECOND_SSRC)));
+    }
+    p.write_raw(&wire);
+    let s = stats_after(&mount, 16);
+    assert_eq!((s.source_rejected, s.ssrc_changes), (8, 0));
+    assert_eq!((s.frames_emitted, s.malformed_packets), (8, 0));
+
+    let mut wire = record_request(&p);
+    for ssrc in [SECOND_SSRC, THIRD_SSRC, VIDEO_SSRC] {
+        wire.extend(frame(ch, &rtp(0, ssrc)));
+    }
+    p.write_raw(&wire);
+    assert!(p.read_responses(1).starts_with("RTSP/1.0 200"));
+    let s = stats_after(&mount, 19);
+    assert_eq!((s.source_rejected, s.ssrc_changes), (10, 1));
+    assert_eq!(s.frames_emitted, 9);
+    assert_eq!(p.teardown("/pub"), 200);
+    server.stop().ok();
 }

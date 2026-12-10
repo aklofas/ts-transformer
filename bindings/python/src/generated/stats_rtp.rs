@@ -363,8 +363,17 @@ pub struct PublishMountStats {
     /// Packets dropped as unusable: not RTP, the wrong payload type, an
     /// invalid MP2T payload, or an interleaved frame on an unknown channel.
     pub malformed_packets: u64,
-    /// UDP datagrams dropped because they came from an IP other than the
-    /// publisher's control connection.
+    /// Packets dropped because they were not from the publisher's source:
+    /// UDP datagrams from an IP other than the publisher's control
+    /// connection, and RTP packets of another SSRC while a track's own
+    /// source is live. A track takes one SSRC at a time: the first valid
+    /// packet's, then another only once that one has been quiet for a
+    /// second, or at once for the first new SSRC after a RECORD the server
+    /// accepted (see `ssrc_changes`). A track that sends less than one
+    /// packet a second is quiet between its packets, so it refuses nothing.
+    /// A packet refused for its SSRC is also counted in
+    /// `rtp_packets_received` and `bytes_received`; a datagram from another
+    /// IP is not.
     pub source_rejected: u64,
     /// Frames emitted to the mount's sinks (PLAY readers and the
     /// application transport).
@@ -403,12 +412,15 @@ pub struct PublishMountStats {
     pub alignment: crate::rtp::publish::ClockAlignmentPy,
     /// Times a new clock mapping replaced the previous one.
     pub alignment_steps: u64,
-    /// Source restarts on an elementary publisher's tracks: each time a
-    /// video or KLV track's RTP SSRC changed mid-session, counted once per
-    /// change per track. The track's depacketizer and its clock alignment
-    /// restart (KLV units held at that moment are dropped and counted in
-    /// `klv_units_dropped`); RTCP sender reports are only taken from a
-    /// track's current SSRC.
+    /// Source restarts taken on a publisher's tracks: each time a track (an
+    /// elementary publisher's video or KLV track, an MPEG-TS publisher's
+    /// one track) took a new RTP SSRC in place of its current one
+    /// mid-session, counted once per change per track. Packets of another
+    /// SSRC that were refused change nothing and are counted in
+    /// `source_rejected` instead. On an elementary track the depacketizer
+    /// and its clock alignment restart (KLV units held at that moment are
+    /// dropped and counted in `klv_units_dropped`); RTCP sender reports are
+    /// only taken from a track's current SSRC.
     pub ssrc_changes: u64,
     /// Publishers that have ended on this mount.
     pub generation: u64,
