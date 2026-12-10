@@ -916,6 +916,9 @@ pub(crate) fn handle_play(
             sockets,
             negotiated,
         } => {
+            // The fanout sends on the RTP socket; the role keeps the pair,
+            // and the session loop reads the reader's reports on the RTCP
+            // socket for as long as the role holds it.
             let (rtp_sock, _rtcp_sock) = sockets;
             // SETUP (handle_setup) already rejected a UDP unicast without a
             // client_port (461). Defense-in-depth: never fall back to a

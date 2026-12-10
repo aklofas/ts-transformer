@@ -8,7 +8,9 @@
 //! RTCP is also liveness (RFC 7826 §10.5): a reader's reports keep its
 //! session past the idle bound on either transport, a UDP reader's only when
 //! they come from the control connection's IP, walk whole, open with a
-//! report and report on the session's own source.
+//! report and report on the session's own source; a UDP publisher's sender
+//! or receiver reports keep its session too, but not past its publish idle
+//! timeout, which counts media alone.
 
 use std::io::{ErrorKind, Read, Write};
 use std::net::{TcpStream, UdpSocket};
@@ -19,6 +21,7 @@ use tst_rtp::{RtspServer, RtspServerBuilder};
 
 use crate::fixtures::raw_rtsp::scaled;
 use crate::fixtures::raw_rtsp::{header, make_muxer_cfg, request, session_id};
+use crate::fixtures::raw_rtsp_publisher::{RawPublisher, SDP_MP2T, sr_packet};
 
 /// The RTCP channel of an `interleaved=A-B` Transport answer.
 fn rtcp_channel_of(transport: &str) -> u8 {
@@ -778,6 +781,90 @@ fn a_flood_on_a_udp_readers_rtcp_port_holds_up_no_reply_and_keeps_no_session() {
         closed_at - junk_only >= BOUND - Duration::from_millis(300),
         "closed {:?} after the flood turned to junk, before the bound {BOUND:?}",
         closed_at - junk_only
+    );
+    let _ = server.stop();
+}
+
+/// A UDP publisher whose RTP pauses keeps its session with RTCP: a sender
+/// report from the publisher's IP that walks whole is liveness, as its
+/// media is. Before, only an admitted RTP datagram was, and the publisher
+/// was reaped at the idle bound with its reports flowing.
+#[test]
+fn a_udp_publisher_that_sends_only_sender_reports_keeps_its_session_until_they_stop() {
+    let (server, port) = short_timeout_server();
+    let client = UdpSocket::bind("127.0.0.1:0").unwrap();
+    let cp = client.local_addr().unwrap().port();
+    let mut p = RawPublisher::connect(port);
+    assert_eq!(p.announce("/pub", SDP_MP2T), 200);
+    let (status, ports) = p.setup_udp("/pub", "streamid=0", cp);
+    assert_eq!(status, 200);
+    let (_, server_rtcp) = ports.unwrap();
+    assert_eq!(p.record("/pub"), 200);
+    let recorded = Instant::now();
+    let report = sr_packet(0xABCD, 1, 0, 0);
+    // `read_until` waits one tick for bytes that never come, or the close.
+    let closed_within_a_tick =
+        |p: &mut RawPublisher| p.read_until(b"\0never\0", Instant::now() + TICK).1;
+    while recorded.elapsed() < 2 * BOUND {
+        client.send_to(&report, ("127.0.0.1", server_rtcp)).unwrap();
+        assert!(
+            !closed_within_a_tick(&mut p),
+            "closed {:?} after RECORD while its sender reports kept coming (bound {BOUND:?})",
+            recorded.elapsed()
+        );
+    }
+    let stopped = Instant::now();
+    while !closed_within_a_tick(&mut p) {
+        assert!(
+            stopped.elapsed() < BOUND + scaled(Duration::from_secs(10)),
+            "a publisher without media or reports was never reaped"
+        );
+    }
+    assert!(
+        stopped.elapsed() >= BOUND - TICK - Duration::from_millis(300),
+        "closed {:?} after the last report, before the bound {BOUND:?}",
+        stopped.elapsed()
+    );
+    let _ = server.stop();
+}
+
+/// A publisher's RTCP keeps its session, not its publish: the opt-in
+/// publish idle timeout counts RTP media alone, over UDP as over
+/// TCP-interleaved, so a UDP publisher that sends only sender reports is
+/// still ended by it.
+#[test]
+fn a_udp_publishers_sender_reports_do_not_hold_off_its_publish_idle_timeout() {
+    let idle = Duration::from_secs(2);
+    let mut b = RtspServerBuilder::new("rtsp://127.0.0.1:0").unwrap();
+    b.publish_idle_timeout(idle);
+    let server = b.build().unwrap();
+    server.add_publish_mount("/pub").unwrap();
+    server.start().unwrap();
+    let port = server.local_addr().unwrap().port();
+    let client = UdpSocket::bind("127.0.0.1:0").unwrap();
+    let cp = client.local_addr().unwrap().port();
+    let mut p = RawPublisher::connect(port);
+    assert_eq!(p.announce("/pub", SDP_MP2T), 200);
+    let (status, ports) = p.setup_udp("/pub", "streamid=0", cp);
+    assert_eq!(status, 200);
+    let (_, server_rtcp) = ports.unwrap();
+    assert_eq!(p.record("/pub"), 200);
+    let recorded = Instant::now();
+    let report = sr_packet(0xABCD, 1, 0, 0);
+    loop {
+        client.send_to(&report, ("127.0.0.1", server_rtcp)).unwrap();
+        if p.read_until(b"\0never\0", Instant::now() + TICK).1 {
+            break;
+        }
+        assert!(
+            recorded.elapsed() < idle + scaled(Duration::from_secs(10)),
+            "a publisher that sends only sender reports outlived its publish idle timeout {idle:?}"
+        );
+    }
+    assert!(
+        recorded.elapsed() >= idle - Duration::from_millis(300),
+        "closed {:?} after RECORD, before the publish idle timeout {idle:?}",
+        recorded.elapsed()
     );
     let _ = server.stop();
 }
