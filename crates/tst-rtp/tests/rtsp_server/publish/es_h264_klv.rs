@@ -191,6 +191,66 @@ fn klv_is_aligned_to_video_by_sender_reports() {
     server.stop().ok();
 }
 
+/// Each track's sender report arrives behind a receiver report in one
+/// compound packet (RFC 3550 §6.1 lets a compound start with either): the
+/// tracks are aligned by the reports all the same, and the unit sent after
+/// them lands at the spec-formula PTS without a step.
+#[test]
+fn sender_reports_behind_receiver_reports_align_the_tracks() {
+    let server = RtspServer::bind("rtsp://127.0.0.1:0").unwrap();
+    let mount = server.add_publish_mount("/pub").unwrap();
+    server.start().unwrap();
+    let port = server.local_addr().unwrap().port();
+    let mut app_t = mount.clone().into_recv_transport().unwrap();
+    // Quiet detector, deliberately unscaled (same as above).
+    app_t.set_recv_timeout(Some(Duration::from_secs(2)));
+    let mut app = DemuxReceiver::new(app_t);
+
+    let (mut p, (v_rtp, v_rtcp), (k_rtp, k_rtcp)) = two_track_publisher(port);
+    // An empty receiver report from `ssrc`, then the sender report.
+    let behind_rr = |ssrc: u32, sr: Vec<u8>| {
+        let mut compound = vec![0x80, 201, 0, 1];
+        compound.extend_from_slice(&ssrc.to_be_bytes());
+        compound.extend_from_slice(&sr);
+        compound
+    };
+    p.send_frame(
+        v_rtcp,
+        &behind_rr(VIDEO_SSRC, sr_packet(VIDEO_SSRC, NTP_SECS, 0, VIDEO_SR.1)),
+    );
+    p.send_frame(
+        k_rtcp,
+        &behind_rr(KLV_SSRC, sr_packet(KLV_SSRC, NTP_SECS, 1 << 31, KLV_SR.1)),
+    );
+    for pkt in h264_rtp_packets(AUS, VIDEO_PT, 7, VIDEO_SSRC, VIDEO_TS0) {
+        p.send_frame(v_rtp, &pkt);
+    }
+    let unit = klv_unit(0);
+    p.send_frame(
+        k_rtp,
+        &klv_rtp_packet(900, KLV_TS0, KLV_SSRC, KLV_PT, &unit),
+    );
+
+    let s = stats_when(&mount, scaled(Duration::from_secs(5)), |s| {
+        s.klv_units_emitted == 1
+    });
+    assert_eq!(s.alignment, ClockAlignment::SenderReport);
+    assert_eq!((s.klv_units_emitted, s.klv_units_dropped), (1, 0));
+    assert_eq!(s.alignment_steps, 0);
+    let events = demux_until_quiet(
+        &mut app,
+        Instant::now() + scaled(Duration::from_secs(20)),
+        "app",
+    );
+    let video = video_pts(&events);
+    let klv = klv_events(&events);
+    assert_eq!(klv.len(), 1);
+    assert_eq!(klv[0].0 - video[0], spec_klv_pts(KLV_TS0));
+    assert_eq!(klv[0].1, unit);
+    assert_eq!(p.teardown("/pub"), 200);
+    server.stop().ok();
+}
+
 /// No sender reports: KLV units are held, then — once a unit arrives two
 /// seconds after the first held one — placed by first-packet coincidence
 /// (the first unit at the first video sample's PTS), and the mount
