@@ -101,7 +101,7 @@ const ANNEXB_START_CODE: [u8; 4] = [0, 0, 0, 1];
 /// A set that does not fit is not kept; an in-band body refused for an id
 /// already in effect takes that id out of effect until the source changes
 /// (nothing is injected for it). Real streams hold tens of bytes.
-const PARAMETER_SET_BUDGET: usize = 64 * 1024;
+pub(crate) const PARAMETER_SET_BUDGET: usize = 64 * 1024;
 
 /// Whether a parameter set is small enough to retain in the cache.
 ///
