@@ -611,12 +611,14 @@ fn a_udp_readers_reports_keep_the_session_it_holds_now() {
     r.setup();
     assert_ne!(r.ssrc, old_ssrc, "a second SETUP makes a new source");
     r.in_session("PLAY");
-    let give_up = BOUND + scaled(Duration::from_secs(10));
-    // Each phase sends the current session's reports for a second past the
-    // bound of the request that began it.
+    // Tight enough that a session the old reports keep fails the last
+    // assertion inside the test's time budget.
+    let give_up = BOUND + scaled(Duration::from_secs(3));
+    // Each phase sends the current session's reports for half a second past
+    // the bound of the request that began it.
     let keep_for_a_bound = |r: &mut UdpReader, what: &str| {
         let report = report_on(7, &[r.ssrc]);
-        let until = r.answered + BOUND + Duration::from_secs(1);
+        let until = r.answered + BOUND + Duration::from_millis(500);
         let closed_at = watch(
             &mut r.tcp.try_clone().unwrap(),
             give_up,
