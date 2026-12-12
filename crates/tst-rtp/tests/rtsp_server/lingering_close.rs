@@ -143,7 +143,12 @@ impl Peer {
     }
 }
 
-/// The reset `tcp` holds, if any (see [`Peer::reset`]).
+/// The reset `tcp` holds, if any (see [`Peer::reset`]). A reset is read
+/// through the socket's pending error, which not every platform sets
+/// without a call in progress, so the no-reset assertions rest on the end
+/// being read as a clean end and on every write being taken. A test that
+/// expects a reset also writes once more after the server has ended the
+/// session: that write fails after a reset on every platform.
 fn held_reset(tcp: &TcpStream) -> Option<std::io::ErrorKind> {
     for _ in 0..20 {
         if let Ok(Some(e)) = tcp.take_error() {
@@ -475,7 +480,10 @@ fn a_peer_that_keeps_sending_after_the_end_is_cut_off() {
     assert_eq!(end, Ok(()));
     let flood = peer.write(&vec![0u8; 8 << 20]);
     until_no_session(&server);
-    let reset = flood.err().or_else(|| peer.reset());
+    let reset = flood
+        .err()
+        .or_else(|| peer.reset())
+        .or_else(|| peer.write(&media(peer.channel, 1)).err());
     assert!(
         reset.is_some(),
         "an 8 MiB flood after the end was read whole"
@@ -507,11 +515,17 @@ fn a_publisher_slow_to_stop_sending_is_not_reset() {
 fn the_hard_cancel_closes_at_once() {
     let (server, port) = server(|_| {});
     let peer = recording_publisher(port);
+    let (write, channel) = (peer.write.clone(), peer.channel);
     server.cancel_handle().cancel();
     let seen = peer.finish(|| until_no_session(&server));
+    let second = write
+        .lock()
+        .unwrap()
+        .write_all(&media(channel, 2))
+        .map_err(|e| e.kind());
     assert!(
-        seen.after_end.is_err() || seen.reset.is_some(),
-        "the server read on after its hard cancel: {seen:?}"
+        seen.after_end.is_err() || seen.reset.is_some() || second.is_err(),
+        "the server read on after its hard cancel: {seen:?}, then {second:?}"
     );
 }
 
