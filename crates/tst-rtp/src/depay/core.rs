@@ -101,14 +101,16 @@ const ANNEXB_START_CODE: [u8; 4] = [0, 0, 0, 1];
 /// A set that does not fit is not kept; an in-band body refused for an id
 /// already in effect takes that id out of effect until the source changes
 /// or until a body for it that fits arrives (nothing is injected for it
-/// meanwhile). Real streams hold tens of bytes.
+/// meanwhile). A set sent in fragments and cut off by `max_au_bytes`: see
+/// `drop_oversize_fragment`. Real streams hold tens of bytes.
 pub(crate) const PARAMETER_SET_BUDGET: usize = 64 * 1024;
 
 /// Bytes from the start of a fragmented unit dropped for size in which its
 /// parameter-set key is looked for: more than [`parameter_set_key`] reads
-/// for an id in range (at most 135, for an H.265 SPS whose
-/// `profile_tier_level` describes six sub-layers, emulation-prevention bytes
-/// included).
+/// for an id in range. That is at most 131 bytes, for an H.265 SPS of id 15
+/// whose `profile_tier_level` describes six sub-layers with every profile
+/// and level byte zero: 2 header bytes, 89 RBSP bytes and the 40
+/// emulation-prevention bytes its two runs of zero bytes take.
 const PS_KEY_WINDOW: usize = 256;
 
 /// Whether a parameter set is small enough to retain in the cache.
@@ -586,7 +588,8 @@ impl<F: Format> Core<F> {
         // whose id cannot be read passes through in-band and is never cached.
         // The cache is updated before the cap is asked about the AU: a
         // parameter set that fits the cap alone is kept even when the AU it
-        // arrives in is dropped for size.
+        // arrives in is dropped for size. That holds for a whole unit: one in
+        // fragments is lost with its AU (see `drop_oversize_fragment`).
         let ps_key = parameter_set_key(F::CODEC, bytes);
         if let Some(key) = ps_key {
             if !self.au_ps_keys.contains(&key) {
