@@ -169,7 +169,7 @@ impl crate::depay::core::Format for H264 {
 /// that would take the cache past it is not cached, and one sent in-band for
 /// an id already cached takes that id out of effect: nothing is injected for
 /// it until the SSRC changes or a body for it that fits arrives; what differs
-/// for a set sent in fragments and cut off by the cap is stated at
+/// for a set in an access unit dropped for size is stated at
 /// [`max_au_bytes`](H264DepayConfig::max_au_bytes)), and the seeded sets are
 /// kept beside them under the same bound. An IDR AU therefore
 /// grows by at most that bound plus four bytes a set.
