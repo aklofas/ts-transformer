@@ -107,10 +107,11 @@ pub(crate) const PARAMETER_SET_BUDGET: usize = 64 * 1024;
 
 /// Bytes from the start of a fragmented unit dropped for size in which its
 /// parameter-set key is looked for: more than [`parameter_set_key`] reads
-/// for an id in range. That is at most 131 bytes, for an H.265 SPS of id 15
+/// for an id in range. That is at most 133 bytes, for an H.265 SPS of id 15
 /// whose `profile_tier_level` describes six sub-layers with every profile
-/// and level byte zero: 2 header bytes, 89 RBSP bytes and the 40
-/// emulation-prevention bytes its two runs of zero bytes take.
+/// and level byte zero: 2 header bytes, 89 RBSP bytes and one
+/// emulation-prevention byte after each of the 42 pairs of zero bytes (a
+/// conformant stream needs 40; the reader strips all 42).
 const PS_KEY_WINDOW: usize = 256;
 
 /// Whether a parameter set is small enough to retain in the cache.
@@ -589,7 +590,8 @@ impl<F: Format> Core<F> {
         // The cache is updated before the cap is asked about the AU: a
         // parameter set that fits the cap alone is kept even when the AU it
         // arrives in is dropped for size. That holds for a whole unit: one in
-        // fragments is lost with its AU (see `drop_oversize_fragment`).
+        // fragments that a fragment takes past the cap is lost with its AU
+        // (see `drop_oversize_fragment`).
         let ps_key = parameter_set_key(F::CODEC, bytes);
         if let Some(key) = ps_key {
             if !self.au_ps_keys.contains(&key) {

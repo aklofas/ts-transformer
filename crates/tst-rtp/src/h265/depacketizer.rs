@@ -535,10 +535,11 @@ mod tests {
         }
     }
 
-    /// The SPS whose id is read last, `len` bytes long: six sub-layers whose
-    /// profile and level bytes are all zero (an emulation-prevention byte
-    /// after each pair of them) and id 15, so that its id ends at its 131st
-    /// byte.
+    /// The SPS whose id is read last among conformant sets, `len` bytes long:
+    /// six sub-layers whose profile and level bytes are all zero and id 15,
+    /// so that its id ends at its 131st byte. Its two runs of zero bytes, 6
+    /// and 36 pairs, carry an emulation-prevention byte after 5 of the 6 and
+    /// 35 of the 36 pairs, where a conformant stream needs one.
     fn sps_with_the_furthest_id(len: usize) -> Vec<u8> {
         // `n` zero bytes, escaped, behind a byte that is not zero.
         let zeros = |n: usize| {
@@ -557,8 +558,8 @@ mod tests {
         nal
     }
 
-    /// The window a dropped fragment's id is read from holds the furthest id
-    /// in range.
+    /// The window a dropped fragment's id is read from holds the id read last
+    /// among conformant sets.
     #[test]
     fn the_furthest_h265_sps_id_is_read_at_a_fragment_drop() {
         use tst_core::codec::parameter_set_cache::{

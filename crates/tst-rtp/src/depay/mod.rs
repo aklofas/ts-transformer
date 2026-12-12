@@ -124,14 +124,14 @@ pub struct DepayConfig {
     /// is kept for it again. A set sent in fragments whose access unit a
     /// fragment takes over this value is lost with that unit and takes its
     /// id out of effect the same way, also when the set alone would have fit
-    /// (a whole set that fits is kept then); but when the unit is dropped
-    /// before the bytes that hold the set's id have arrived (at most 131
-    /// bytes into the set), the id is not known and the body held before
-    /// stays in effect. A key frame therefore grows by at most that many
-    /// bytes plus four bytes a set (each injected set's start code).
-    /// Injected sets count toward the access unit they are written into: a
-    /// key frame whose missing sets do not fit beside it is dropped as
-    /// oversize.
+    /// (a whole set that fits is kept then). A set in an access unit already
+    /// dropped when the bytes that hold its id arrive, whole or in fragments
+    /// (a fragment can cut a set off at most 133 bytes into it), is not read:
+    /// the body held before stays in effect. A key frame therefore grows by
+    /// at most that many bytes plus four bytes a set (each injected set's
+    /// start code). Injected sets count toward the access unit they are
+    /// written into: a key frame whose missing sets do not fit beside it is
+    /// dropped as oversize.
     ///
     /// A value of `0` is degenerate: every non-empty AU exceeds a zero cap and
     /// is dropped, so nothing is ever emitted. The Python and JVM config
