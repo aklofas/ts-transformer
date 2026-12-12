@@ -73,7 +73,7 @@ pub(crate) fn register(m: &Bound<'_, PyModule>) -> PyResult<()> {
 /// `stop()`). No Notice 5402 is sent. A `stop()` after it ends what is left
 /// without the graceful path. A `cancel()` while a `stop()` (or the `with`
 /// exit) runs shortens that call only by ending, within 100 ms, the
-/// connections the server still reads after their Notice: cancel before it
+/// connections the server still reads after their last message: cancel before it
 /// for an end without the Notice.
 ///
 /// This is the server's own cancel handle; the `CancelHandle` of
@@ -972,7 +972,7 @@ impl PyRtspServer {
     /// sends no Notice and does not wait: it ends what the cancel ends and
     /// returns. A hard cancel fired while this call runs closes the publish
     /// side and ends each connection the server still reads after its
-    /// Notice, both within 100 ms, but does not otherwise shorten the call:
+    /// last message, both within 100 ms, but does not otherwise shorten the call:
     /// the Notice writes, the drain wait and the write-half shutdown of each
     /// session's connection do not read it. For an end without the Notice,
     /// cancel before `stop()`.

@@ -2829,12 +2829,13 @@ try (RtspServer server = RtspServer.start(cfg);
   cancel and ends what runs: a parked `nextPublisher` throws `CLOSED`,
   every session's connection is closed and every publish mount's receiver
   reads end of stream. A `stop()` or `close()` after it is not graceful
-  either. A cancel fired while a `stop()` or `close()` runs does not shorten
-  that call (its Notice writes, its drain wait and its connection shutdowns
-  do not read the cancel), and `cancelHandle()` throws `IllegalStateException` once
-  `close()` has begun: for an end without the Notice, take the handle and
-  cancel before `close()`. A second `close()` made while the first runs
-  returns at once, before the first has finished.
+  either. A cancel fired while a `stop()` or `close()` runs shortens that
+  call only by ending, within about 100 ms, the connections the server still
+  reads after their last message (its Notice writes, its drain wait and its
+  write-half shutdowns do not read the cancel), and `cancelHandle()` throws
+  `IllegalStateException` once `close()` has begun: for an end without the
+  Notice, take the handle and cancel before `close()`. A second `close()`
+  made while the first runs returns at once, before the first has finished.
 - **Auth.** Pass `new BasicAuth("user", "pass", "realm")` or
   `new DigestAuth("user", "pass", DigestAlgorithm.SHA256, "realm")` to
   `RtspServerConfig.builder().auth(...)`. The realm is required for server-side
