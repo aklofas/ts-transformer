@@ -762,7 +762,7 @@ async fn serve_connection<R: AsyncRead + Unpin + Send>(
     .await;
     crate::rtsp::server::unregister_session(&state, &entry);
     if let Ok(Some(bound)) = res {
-        linger(&mut read_half, bound).await;
+        linger(&mut read_half, bound, &state.hard_cancel).await;
     }
     res.map(|_| ())
 }
@@ -1392,15 +1392,28 @@ where
 /// message and the end. Nothing read here is parsed, answered or counted.
 /// The session is over when this runs: its roles, reader slot and fanout
 /// are gone and `stop()` no longer lists it; it holds its `active_sessions`
-/// slot until this returns.
-async fn linger<R: AsyncRead + Unpin>(read_half: &mut R, bound: std::time::Duration) {
+/// slot until this returns. The server's hard cancel ends it within
+/// [`HARD_CANCEL_POLL`](super::HARD_CANCEL_POLL), as it ends the rest of the
+/// server, on every exit that lingers.
+async fn linger<R: AsyncRead + Unpin>(
+    read_half: &mut R,
+    bound: std::time::Duration,
+    hard_cancel: &crate::rtsp::server::cancel::RtspServerCancelHandle,
+) {
     let deadline = tokio::time::Instant::now() + bound;
     let mut chunk = [0u8; 4096];
     let mut discarded = 0usize;
-    while discarded < LINGER_DISCARD_CAP {
+    // The hard cancel is an atomic store that wakes nothing, so the wait for
+    // a read is cut into slices of the hard-cancel watcher's period.
+    while discarded < LINGER_DISCARD_CAP && !hard_cancel.is_cancelled() {
+        let now = tokio::time::Instant::now();
+        if now >= deadline {
+            return;
+        }
+        let slice_end = deadline.min(now + super::HARD_CANCEL_POLL);
         tokio::select! {
             biased;
-            _ = tokio::time::sleep_until(deadline) => return,
+            () = tokio::time::sleep_until(slice_end) => {}
             r = read_half.read(&mut chunk) => match r {
                 Ok(0) | Err(_) => return,
                 Ok(n) => discarded += n,
@@ -3304,16 +3317,9 @@ mod session_tests {
             builder.graceful_shutdown_drain(drain);
             let state = crate::rtsp::server::test_state_with(builder);
             let (c, task) = duplex_session(state.clone());
-            let mut entry = None;
-            for _ in 0..1_000 {
-                entry = state.sessions.lock().unwrap().first().cloned();
-                if entry.is_some() {
-                    break;
-                }
-                tokio::task::yield_now().await;
-            }
+            let entry = registered_session(&state).await;
             let t0 = tokio::time::Instant::now();
-            entry.expect("the session registered").cancel.cancel();
+            entry.cancel.cancel();
             task.await.unwrap().unwrap();
             let took = t0.elapsed();
             assert!(
@@ -3322,6 +3328,72 @@ mod session_tests {
             );
             drop(c);
         }
+    }
+
+    /// The first session of `state` once its task has registered it.
+    async fn registered_session(
+        state: &Arc<ServerState>,
+    ) -> Arc<crate::rtsp::server::ActiveSession> {
+        for _ in 0..1_000 {
+            if let Some(entry) = state.sessions.lock().unwrap().first().cloned() {
+                return entry;
+            }
+            tokio::task::yield_now().await;
+        }
+        panic!("the session never registered");
+    }
+
+    /// Fire the hard cancel 30 ms into a linger that starts now, then check
+    /// that the session task, still lingering when the cancel fired, ends
+    /// within one hard-cancel poll of it and before the linger's bound.
+    async fn assert_a_hard_cancel_ends_the_linger(
+        state: &Arc<ServerState>,
+        task: tokio::task::JoinHandle<Result<(), RtspServerError>>,
+    ) {
+        let lingering_since = tokio::time::Instant::now();
+        tokio::time::sleep(std::time::Duration::from_millis(30)).await;
+        assert!(!task.is_finished(), "the connection did not linger");
+        state.hard_cancel.cancel();
+        let fired = tokio::time::Instant::now();
+        task.await.unwrap().unwrap();
+        assert!(
+            fired.elapsed() <= crate::rtsp::server::HARD_CANCEL_POLL,
+            "the linger ended {:?} after the hard cancel",
+            fired.elapsed()
+        );
+        assert!(lingering_since.elapsed() < LINGER_BOUND);
+    }
+
+    /// A hard cancel fired while a connection lingers after a closing reply
+    /// ends the linger within one poll.
+    #[tokio::test(start_paused = true)]
+    async fn a_hard_cancel_ends_a_closing_replys_linger_within_one_poll() {
+        let state = crate::rtsp::server::test_state();
+        let (mut c, task) = duplex_session(state.clone());
+        let reply = duplex_exchange(
+            &mut c,
+            "OPTIONS rtsp://127.0.0.1/test RTSP/1.0\r\nCSeq: 1\r\nConnection: close\r\n\r\n",
+        )
+        .await;
+        assert!(reply.contains(" 200 "), "{reply}");
+        let mut chunk = [0u8; 1024];
+        while c.read(&mut chunk).await.unwrap() > 0 {}
+        assert_a_hard_cancel_ends_the_linger(&state, task).await;
+        drop(c);
+    }
+
+    /// The same on the exit of the session's own cancel (`stop()`,
+    /// `remove_mount`), with a drain longer than the linger's bound.
+    #[tokio::test(start_paused = true)]
+    async fn a_hard_cancel_ends_the_cancel_exits_linger_within_one_poll() {
+        let mut builder =
+            crate::rtsp::server::builder::RtspServerBuilder::new("rtsp://127.0.0.1:0").unwrap();
+        builder.graceful_shutdown_drain(std::time::Duration::from_secs(5));
+        let state = crate::rtsp::server::test_state_with(builder);
+        let (c, task) = duplex_session(state.clone());
+        registered_session(&state).await.cancel.cancel();
+        assert_a_hard_cancel_ends_the_linger(&state, task).await;
+        drop(c);
     }
 
     /// A request whose 60 KiB header and 300-byte body arrive one byte per
