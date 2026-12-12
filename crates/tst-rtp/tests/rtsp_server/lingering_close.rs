@@ -9,8 +9,9 @@
 //! what the peer had not read yet (the last message, the end). Linux keeps
 //! them, so these raw peers ask their socket instead: each writes one more
 //! frame after it has read the end, keeps its own side open until the
-//! server has ended the session, and then reads the reset its socket
-//! holds, if any.
+//! server has ended the session, and then looks for a reset the one way
+//! that works on every platform: the socket's pending error or a write
+//! that fails (see `held_reset` and `until_reset`).
 
 use std::io::{Read, Write};
 use std::net::TcpStream;
@@ -52,7 +53,8 @@ struct Seen {
     write_failed: Option<std::io::ErrorKind>,
     /// The frame written after the end.
     after_end: Result<(), std::io::ErrorKind>,
-    /// The reset the socket held once the server had ended the session.
+    /// The reset found once the server had ended the session
+    /// ([`held_reset`]).
     reset: Option<std::io::ErrorKind>,
 }
 
@@ -117,22 +119,14 @@ impl Peer {
         (String::from_utf8_lossy(&buf).into_owned(), end)
     }
 
-    /// The reset the socket holds, if any. On loopback a reset is mostly
-    /// processed by the time the close that sent it returns; the poll, up to
-    /// 100 ms, covers one the kernel hands to another thread under load (one
-    /// round in 200 on a loaded machine needed more than 20 ms).
-    fn reset(&self) -> Option<std::io::ErrorKind> {
-        held_reset(&self.read)
-    }
-
     /// Read to the end, stop the writer, write one frame after the end,
-    /// wait for `server_ended`, then read the reset.
+    /// wait for `server_ended`, then look for a reset ([`held_reset`]).
     fn finish(mut self, server_ended: impl FnOnce()) -> Seen {
         let (read, end) = self.read_to_end();
         let write_failed = self.stop_writing();
         let after_end = self.write(&media(self.channel, 0));
         server_ended();
-        let reset = self.reset();
+        let reset = held_reset(&self.read);
         Seen {
             read,
             end,
@@ -143,24 +137,69 @@ impl Peer {
     }
 }
 
-/// The reset `tcp` holds, if any (see [`Peer::reset`]). A reset is read
-/// through the socket's pending error, which not every platform sets
-/// without a call in progress, so the no-reset assertions rest on the end
-/// being read as a clean end and on every write being taken. A test that
-/// expects a reset also writes once more after the server has ended the
-/// session: that write fails after a reset on every platform.
+/// The reset the socket's pending error shows, if any. Not every platform
+/// sets it without a call in progress (Windows does not), so no check rests
+/// on it alone: see [`probe_write`].
+fn pending_reset(tcp: &TcpStream) -> Option<std::io::ErrorKind> {
+    match tcp.take_error() {
+        Ok(Some(e)) => Some(e.kind()),
+        _ => None,
+    }
+}
+
+/// One small write, an empty interleaved frame: on every platform it fails
+/// once a reset has reached the socket.
+fn probe_write(tcp: &TcpStream) -> Option<std::io::ErrorKind> {
+    let mut w = tcp;
+    w.write_all(b"$\0\0\0").err().map(|e| e.kind())
+}
+
+/// The reset that has reached `tcp`, for a test that expects none, once
+/// the server has finished with the connection. It waits up to 100 ms for
+/// the pending error (a reset the kernel hands to another thread under
+/// load: one round in 200 on a loaded machine needed more than 20 ms), then
+/// makes a probe write, the last thing the peer does. A reset that had
+/// already arrived fails that write on every platform; one still on its way
+/// after the wait does not, and the probe itself may draw a reset that
+/// nobody reads. So the no-reset assertions rest on the end being read as a
+/// clean end, on every write being taken, and on this probe.
 fn held_reset(tcp: &TcpStream) -> Option<std::io::ErrorKind> {
     for _ in 0..20 {
-        if let Ok(Some(e)) = tcp.take_error() {
-            return Some(e.kind());
+        if let Some(e) = pending_reset(tcp) {
+            return Some(e);
         }
         std::thread::sleep(Duration::from_millis(5));
     }
-    None
+    probe_write(tcp)
+}
+
+/// How long a test that expects a reset waits for one after the write that
+/// provokes it. On loopback a reset answers that write within a round trip;
+/// unscaled, the wait stays well inside the linger's 250 ms, so a server
+/// that reads on is not taken for one that stopped.
+const RESET_WITHIN: Duration = Duration::from_millis(100);
+
+/// The reset that reaches `tcp` within [`RESET_WITHIN`] (scaled) after a
+/// write that provokes one: a probe write every 2 ms until one fails or the
+/// pending error shows it; `None` at the deadline. A probe that reaches a
+/// socket the server has closed draws a reset too, so `Some` tells that the
+/// server stopped reading by the deadline, whether its own close reset or
+/// not.
+fn until_reset(tcp: &TcpStream) -> Option<std::io::ErrorKind> {
+    let deadline = Instant::now() + scaled(RESET_WITHIN);
+    loop {
+        if let Some(e) = pending_reset(tcp).or_else(|| probe_write(tcp)) {
+            return Some(e);
+        }
+        if Instant::now() >= deadline {
+            return None;
+        }
+        std::thread::sleep(Duration::from_millis(2));
+    }
 }
 
 /// The peer read `last` and a clean end, no write of its own failed and
-/// its socket holds no reset.
+/// no reset had reached its socket by the final probe.
 fn assert_graceful(what: &str, seen: &Seen, last: &str) {
     assert!(seen.read.contains(last), "{what}: no {last:?} in {seen:?}");
     assert_eq!(seen.end, Ok(()), "{what}: {seen:?}");
@@ -479,11 +518,8 @@ fn a_peer_that_keeps_sending_after_the_end_is_cut_off() {
     assert!(read.contains("RTSP/1.0 200 OK"), "{read:?}");
     assert_eq!(end, Ok(()));
     let flood = peer.write(&vec![0u8; 8 << 20]);
+    let reset = flood.err().or_else(|| until_reset(&peer.read));
     until_no_session(&server);
-    let reset = flood
-        .err()
-        .or_else(|| peer.reset())
-        .or_else(|| peer.write(&media(peer.channel, 1)).err());
     assert!(
         reset.is_some(),
         "an 8 MiB flood after the end was read whole"
@@ -510,22 +546,21 @@ fn a_publisher_slow_to_stop_sending_is_not_reset() {
 }
 
 /// The hard cancel does not linger: a frame the peer sends after the end
-/// is answered with a reset.
+/// draws a reset within [`RESET_WITHIN`].
 #[test]
 fn the_hard_cancel_closes_at_once() {
     let (server, port) = server(|_| {});
-    let peer = recording_publisher(port);
-    let (write, channel) = (peer.write.clone(), peer.channel);
+    let mut peer = recording_publisher(port);
     server.cancel_handle().cancel();
-    let seen = peer.finish(|| until_no_session(&server));
-    let second = write
-        .lock()
-        .unwrap()
-        .write_all(&media(channel, 2))
-        .map_err(|e| e.kind());
+    let (read, end) = peer.read_to_end();
+    let reset = peer
+        .write(&media(peer.channel, 0))
+        .err()
+        .or_else(|| until_reset(&peer.read));
+    until_no_session(&server);
     assert!(
-        seen.after_end.is_err() || seen.reset.is_some() || second.is_err(),
-        "the server read on after its hard cancel: {seen:?}, then {second:?}"
+        reset.is_some(),
+        "the server read on after its hard cancel: read {read:?}, end {end:?}"
     );
 }
 
