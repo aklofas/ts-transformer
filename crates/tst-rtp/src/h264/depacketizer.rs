@@ -1592,6 +1592,41 @@ mod tests {
         }
     }
 
+    /// A set that fits the cap alone, sent in fragments into an access unit
+    /// that one of them takes past the cap, is lost with that unit and takes
+    /// its id out of effect: its body never arrived whole (sent whole, it
+    /// would be kept). The fragment that does it is the first or a later one.
+    /// A whole body that fits brings the id back.
+    #[test]
+    fn a_fragmented_body_that_fits_alone_cut_off_by_the_cap_takes_its_id_out_of_effect() {
+        let body = pps_of_len(0, 30); // 4 + 30 bytes: within the cap of 64
+        // (SEI bytes ahead of the set, the set's first fragment's data)
+        for (sei_len, first) in [(50, &body[1..20]), (40, &body[1..10])] {
+            let mut d = H264Depacketizer::new(H264DepayConfig {
+                initial_parameter_sets: vec![SPS0.into(), PPS0.into()],
+                max_au_bytes: 64,
+                ..H264DepayConfig::default()
+            });
+            let mut sei = vec![0x06];
+            sei.resize(sei_len, 0x55);
+            d.feed(&hdr(1, 1000, false), &sei);
+            d.feed(&hdr(2, 1000, false), &fua(3, true, false, 8, first));
+            d.feed(
+                &hdr(3, 1000, true),
+                &fua(3, false, true, 8, &body[1 + first.len()..]),
+            );
+            assert!(d.next_au().is_none(), "the access unit is over the cap");
+            d.feed(&hdr(4, 4000, true), IDR);
+            assert_eq!(d.next_au().unwrap().annexb, annexb(&[SPS0, IDR]));
+
+            let fits = pps_of_len(0, 8);
+            d.feed(&hdr(5, 7000, true), &fits);
+            d.next_au().unwrap();
+            d.feed(&hdr(6, 10_000, true), IDR);
+            assert_eq!(d.next_au().unwrap().annexb, annexb(&[SPS0, &fits, IDR]));
+        }
+    }
+
     /// A `max_au_bytes` under the budget bounds the parameter sets instead.
     #[test]
     fn a_max_au_bytes_under_the_budget_bounds_the_sets_instead() {
