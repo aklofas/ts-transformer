@@ -40,6 +40,19 @@ use crate::rtsp::transport_negotiation::TransportResponse;
 /// How long a session's exit path waits to shut its write half down.
 const EXIT_SHUTDOWN_BOUND: std::time::Duration = std::time::Duration::from_millis(500);
 
+/// How long a connection is read on after its last message and its FIN
+/// (see [`linger`]); on the `stop()` and `remove_mount` exit no longer than
+/// `graceful_shutdown_drain`. This library's RTSP client closes as soon as it
+/// reads the end; the bound is for a peer that does not.
+const LINGER_BOUND: std::time::Duration = std::time::Duration::from_millis(250);
+
+/// The most a lingering connection discards: a peer that sends more before
+/// it closes is cut off, with a reset. It holds [`LINGER_BOUND`] of media
+/// at about 33 Mbit/s, so for a publisher the bound decides, not the cap (a
+/// publisher at 10 Mbit/s that is 50 ms slow to read the end has sent
+/// 64 KiB by then).
+const LINGER_DISCARD_CAP: usize = 1024 * 1024;
+
 /// The write half of one RTSP session's connection — plain TCP or TLS —
 /// shared by the response writer, the interleaved fanout and
 /// `RtspServer::stop`'s Notice 5402. The mutex keeps an RTSP response and
@@ -720,7 +733,7 @@ pub(crate) async fn handle_tls_connection(
 
 async fn serve_connection<R: AsyncRead + Unpin + Send>(
     state: Arc<ServerState>,
-    read_half: R,
+    mut read_half: R,
     writer: SessionWriter,
     peer: SocketAddr,
     local: Option<SocketAddr>,
@@ -743,12 +756,15 @@ async fn serve_connection<R: AsyncRead + Unpin + Send>(
         peer,
         entry.clone(),
         session,
-        read_half,
+        &mut read_half,
         writer,
     )
     .await;
     crate::rtsp::server::unregister_session(&state, &entry);
-    res
+    if let Ok(Some(bound)) = res {
+        linger(&mut read_half, bound).await;
+    }
+    res.map(|_| ())
 }
 
 /// The RTSP request/response loop, generic over the read half so the plain
@@ -757,14 +773,21 @@ async fn serve_connection<R: AsyncRead + Unpin + Send>(
 /// Reads requests, dispatches each to its handler, writes the response,
 /// and enforces the auth-failure + TEARDOWN close semantics. The connection
 /// handler owns the writer; plain TCP and TLS sessions get the same one.
+///
+/// Returns how long to [`linger`] once the session has ended, when the
+/// connection ends after a last message and its FIN: a reply that closes
+/// (an accepted TEARDOWN, `Connection: close`, a `413`, a `453` at the
+/// reader cap, the third refused credential), or the cancel of `stop()` and
+/// `remove_mount`, which wrote the Notice. Any other end (the peer's own
+/// end, a failed write, an idle reap, a hard cancel) closes at once.
 async fn serve_requests<R>(
     state: Arc<ServerState>,
     peer: SocketAddr,
     session_entry: Arc<crate::rtsp::server::ActiveSession>,
     mut session: ServerSessionState,
-    mut read_half: R,
+    read_half: &mut R,
     write_half: SessionWriter,
-) -> Result<(), RtspServerError>
+) -> Result<Option<std::time::Duration>, RtspServerError>
 where
     R: AsyncRead + Unpin,
 {
@@ -1108,7 +1131,7 @@ where
             .await
             {
                 CapCheck::WithinCaps => {}
-                CapCheck::Answered => return Ok(()),
+                CapCheck::Answered => return Ok(Some(LINGER_BOUND)),
                 CapCheck::Stalled => break 'serve,
             }
             let RtspFraming::Complete { total_len } = decision else {
@@ -1147,7 +1170,7 @@ where
                         Some(Ok(())) => {}
                         Some(Err(e)) => {
                             tracing::warn!(target: "tst_rtp::server", peer = %peer, error = %e, "write failed");
-                            return Ok(());
+                            return Ok(None);
                         }
                         None => {
                             match expired_deadline(admission_deadline, &state, &session) {
@@ -1176,7 +1199,7 @@ where
                         )
                         .await
                         {
-                            Some(_) => return Ok(()),
+                            Some(_) => return Ok(Some(LINGER_BOUND)),
                             None => break 'serve,
                         }
                     }
@@ -1242,7 +1265,7 @@ where
                 Some(Ok(())) => {}
                 Some(Err(e)) => {
                     tracing::warn!(target: "tst_rtp::server", peer = %peer, error = %e, "write failed");
-                    return Ok(());
+                    return Ok(None);
                 }
                 None => {
                     match expired_deadline(admission_deadline, &state, &session) {
@@ -1295,7 +1318,8 @@ where
                 // first); the bounded writer serializes it against any
                 // in-flight fanout write (the fanout exits on session
                 // cancel; the lock is the safety net) without waiting on a
-                // parked one past the bound.
+                // parked one past the bound. The connection then lingers:
+                // requests behind this one are never served.
                 match write_bounded(
                     &write_half,
                     &[],
@@ -1307,7 +1331,7 @@ where
                 )
                 .await
                 {
-                    Some(_) => return Ok(()),
+                    Some(_) => return Ok(Some(LINGER_BOUND)),
                     None => break 'serve,
                 }
             }
@@ -1348,7 +1372,41 @@ where
     })
     .await;
     tracing::info!(target: "tst_rtp::server", peer = %peer, "session closed");
-    Ok(())
+    // Only `stop()` and `remove_mount` fire the session's own cancel, after
+    // its Notice: the peer may still be sending, as at a closing reply.
+    // `stop()` waits for this linger through the listener's drain, so it is
+    // held to the drain.
+    Ok(session_entry
+        .cancel
+        .is_cancelled()
+        .then(|| LINGER_BOUND.min(state.builder.graceful_shutdown_drain)))
+}
+
+/// Read and discard what the peer still sends after the session's last
+/// message and FIN, until the peer's end of stream, a read error, `bound`
+/// or [`LINGER_DISCARD_CAP`] bytes; the caller then drops the connection.
+///
+/// A socket closed with the peer's bytes unread, or that receives bytes
+/// after its close, answers with a reset instead of an orderly end, and a
+/// Windows peer that reads a reset loses what it had not read yet: the last
+/// message and the end. Nothing read here is parsed, answered or counted.
+/// The session is over when this runs: its roles, reader slot and fanout
+/// are gone and `stop()` no longer lists it; it holds its `active_sessions`
+/// slot until this returns.
+async fn linger<R: AsyncRead + Unpin>(read_half: &mut R, bound: std::time::Duration) {
+    let deadline = tokio::time::Instant::now() + bound;
+    let mut chunk = [0u8; 4096];
+    let mut discarded = 0usize;
+    while discarded < LINGER_DISCARD_CAP {
+        tokio::select! {
+            biased;
+            _ = tokio::time::sleep_until(deadline) => return,
+            r = read_half.read(&mut chunk) => match r {
+                Ok(0) | Err(_) => return,
+                Ok(n) => discarded += n,
+            },
+        }
+    }
 }
 
 /// What [`reject_if_over_cap`] found.
@@ -3140,6 +3198,130 @@ mod session_tests {
             buf.extend_from_slice(&chunk[..got]);
         }
         String::from_utf8_lossy(&buf).into_owned()
+    }
+
+    /// `test_state()` with one reader slot and a `/live` mount.
+    fn one_reader_slot_state() -> Arc<ServerState> {
+        use crate::rtsp::server::mount::{MountEntry, MountKind, MountState};
+        let mut builder =
+            crate::rtsp::server::builder::RtspServerBuilder::new("rtsp://127.0.0.1:0").unwrap();
+        builder.max_readers(1);
+        let state = crate::rtsp::server::test_state_with(builder);
+        let live = MountState::new(
+            "/live",
+            MountKind::Unicast,
+            crate::rtsp::server::test_muxer_cfg(),
+            8,
+            state.ended(),
+        )
+        .unwrap();
+        state
+            .mounts
+            .lock()
+            .unwrap()
+            .insert("/live".into(), MountEntry::Local(live));
+        state
+    }
+
+    const LIVE_SETUP: &str = "SETUP rtsp://127.0.0.1:8554/live/trackID=0 RTSP/1.0\r\nCSeq: 1\r\n\
+                              Transport: RTP/AVP/TCP;unicast;interleaved=0-1\r\n";
+
+    /// Read the duplex to the server's end, then check, without letting the
+    /// runtime idle (the paused clock then stands still, so a linger's bound
+    /// cannot pass), that no reader slot is held once the server has had
+    /// its turns while the connection still lingers: it holds its
+    /// `active_sessions` place and takes what the peer sends.
+    async fn assert_lingering_without_a_reader_slot(
+        state: &Arc<ServerState>,
+        c: &mut tokio::io::DuplexStream,
+        lingering: usize,
+    ) {
+        use tokio::io::AsyncWriteExt;
+        let mut chunk = [0u8; 1024];
+        while c.read(&mut chunk).await.unwrap() > 0 {}
+        let t0 = tokio::time::Instant::now();
+        for _ in 0..1_000 {
+            if state.active_readers.load(Ordering::Relaxed) == 0 {
+                break;
+            }
+            tokio::task::yield_now().await;
+        }
+        assert_eq!(state.active_readers.load(Ordering::Relaxed), 0);
+        c.write_all(&[0u8; 512]).await.unwrap();
+        tokio::task::yield_now().await;
+        assert_eq!(state.active_sessions.load(Ordering::Relaxed), lingering);
+        assert_eq!(t0.elapsed(), std::time::Duration::ZERO);
+    }
+
+    /// A reader that asked to close after its SETUP has given its reader
+    /// slot back while its connection lingers.
+    #[tokio::test(start_paused = true)]
+    async fn a_lingering_reader_has_given_its_slot_back() {
+        let state = one_reader_slot_state();
+        let (mut c, task) = duplex_session(state.clone());
+        let reply =
+            duplex_exchange(&mut c, &format!("{LIVE_SETUP}Connection: close\r\n\r\n")).await;
+        assert!(reply.contains(" 200 "), "{reply}");
+        assert_lingering_without_a_reader_slot(&state, &mut c, 1).await;
+        drop(c);
+        task.await.unwrap().unwrap();
+        assert_eq!(state.active_sessions.load(Ordering::Relaxed), 0);
+    }
+
+    /// A reader refused at the cap (`453`) lingers holding no reader slot:
+    /// once the reader that held the one slot has left, none is held.
+    #[tokio::test(start_paused = true)]
+    async fn a_reader_refused_at_the_cap_lingers_without_a_slot() {
+        let state = one_reader_slot_state();
+        let (mut holder, holder_task) = duplex_session(state.clone());
+        let reply = duplex_exchange(&mut holder, &format!("{LIVE_SETUP}\r\n")).await;
+        assert!(reply.contains(" 200 "), "{reply}");
+        let (mut c, task) = duplex_session(state.clone());
+        let reply = duplex_exchange(&mut c, &format!("{LIVE_SETUP}\r\n")).await;
+        assert!(reply.contains(" 453 "), "{reply}");
+        drop(holder);
+        holder_task.await.unwrap().unwrap();
+        assert_lingering_without_a_reader_slot(&state, &mut c, 1).await;
+        drop(c);
+        task.await.unwrap().unwrap();
+        assert_eq!(state.active_sessions.load(Ordering::Relaxed), 0);
+    }
+
+    /// After the session's own cancel (`stop()`, `remove_mount`) a peer that
+    /// never closes is read for `LINGER_BOUND` held to
+    /// `graceful_shutdown_drain`: with the clock paused the session task
+    /// ends that long after the cancel, the only timer it waits on.
+    #[tokio::test(start_paused = true)]
+    async fn the_cancel_exit_lingers_no_longer_than_the_drain() {
+        use std::time::Duration;
+        for (drain, lingers) in [
+            (Duration::ZERO, Duration::ZERO),
+            (Duration::from_millis(100), Duration::from_millis(100)),
+            (Duration::from_secs(5), LINGER_BOUND),
+        ] {
+            let mut builder =
+                crate::rtsp::server::builder::RtspServerBuilder::new("rtsp://127.0.0.1:0").unwrap();
+            builder.graceful_shutdown_drain(drain);
+            let state = crate::rtsp::server::test_state_with(builder);
+            let (c, task) = duplex_session(state.clone());
+            let mut entry = None;
+            for _ in 0..1_000 {
+                entry = state.sessions.lock().unwrap().first().cloned();
+                if entry.is_some() {
+                    break;
+                }
+                tokio::task::yield_now().await;
+            }
+            let t0 = tokio::time::Instant::now();
+            entry.expect("the session registered").cancel.cancel();
+            task.await.unwrap().unwrap();
+            let took = t0.elapsed();
+            assert!(
+                took >= lingers && took < lingers + Duration::from_millis(5),
+                "drain {drain:?}: the session ended {took:?} after its cancel"
+            );
+            drop(c);
+        }
     }
 
     /// A request whose 60 KiB header and 300-byte body arrive one byte per

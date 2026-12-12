@@ -332,6 +332,16 @@ impl RawPublisher {
         self.session.as_deref().expect("SETUP ran")
     }
 
+    /// The plain TCP connection, for a test that reads and writes it from
+    /// two threads. Panics on an `rtsps://` publisher.
+    pub fn into_tcp(self) -> TcpStream {
+        match self.stream {
+            Stream::Plain(t) => t,
+            #[cfg(feature = "tls")]
+            Stream::Tls(_) => panic!("into_tcp on an rtsps:// publisher"),
+        }
+    }
+
     /// Read whatever the server pushes until `needle` appears, EOF, or
     /// `deadline`. Returns `(bytes, saw_eof)`.
     pub fn read_until(&mut self, needle: &[u8], deadline: Instant) -> (Vec<u8>, bool) {

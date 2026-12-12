@@ -31,6 +31,8 @@ mod concurrent;
 mod control_bytes;
 #[path = "rtsp_server/lagging_peer.rs"]
 mod lagging_peer;
+#[path = "rtsp_server/lingering_close.rs"]
+mod lingering_close;
 #[path = "rtsp_server/loopback_interleaved.rs"]
 mod loopback_interleaved;
 #[path = "rtsp_server/loopback_udp.rs"]
