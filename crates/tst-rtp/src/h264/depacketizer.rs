@@ -1532,9 +1532,9 @@ mod tests {
         }
     }
 
-    /// A fragmented body that is lost on the way (a fragment missing, the
-    /// end never sent) takes nothing out of effect: a repeat lost on the way
-    /// is usually the body already in effect.
+    /// A fragmented body that is lost on the way (a fragment missing, one of
+    /// another type, the end never sent) takes nothing out of effect: a
+    /// repeat lost on the way is usually the body already in effect.
     #[test]
     fn a_fragmented_body_lost_on_the_way_takes_nothing_out_of_effect() {
         let body = pps_of_len(0, 30);
@@ -1548,7 +1548,46 @@ mod tests {
         d.feed(&hdr(5, 7000, false), &fua(3, true, false, 8, &body[1..10]));
         d.feed(&hdr(6, 10_000, true), IDR); // the end never came
         assert_eq!(d.next_au().unwrap().annexb, annexb(&[SPS0, PPS0, IDR]));
-        assert_eq!(d.stats().aus_dropped, 2);
+
+        d.feed(
+            &hdr(7, 13_000, false),
+            &fua(3, true, false, 8, &body[1..10]),
+        );
+        d.feed(&hdr(8, 13_000, true), &fua(3, false, true, 5, &body[10..])); // another type
+        assert!(d.next_au().is_none());
+        d.feed(&hdr(9, 16_000, true), IDR);
+        assert_eq!(d.next_au().unwrap().annexb, annexb(&[SPS0, PPS0, IDR]));
+        assert_eq!(d.stats().aus_dropped, 3);
+    }
+
+    /// A set sent in an access unit already dropped for size is not read,
+    /// whole or in fragments: nothing is taken out of effect.
+    #[test]
+    fn a_set_in_an_access_unit_already_dropped_takes_nothing_out_of_effect() {
+        let body = pps_of_len(0, 100);
+        let shapes = [
+            vec![body.clone()],
+            vec![
+                fua(3, true, false, 8, &body[1..80]),
+                fua(3, false, true, 8, &body[80..]),
+            ],
+        ];
+        for packets in shapes {
+            let mut d = H264Depacketizer::new(H264DepayConfig {
+                initial_parameter_sets: vec![SPS0.into(), PPS0.into()],
+                max_au_bytes: 64,
+                ..H264DepayConfig::default()
+            });
+            d.feed(&hdr(1, 1000, false), &[0x41; 70]); // over the cap: dropped
+            let mut seq = 1;
+            for (i, packet) in packets.iter().enumerate() {
+                seq += 1;
+                d.feed(&hdr(seq, 1000, i + 1 == packets.len()), packet);
+            }
+            assert!(d.next_au().is_none());
+            d.feed(&hdr(seq + 1, 4000, true), IDR);
+            assert_eq!(d.next_au().unwrap().annexb, annexb(&[SPS0, PPS0, IDR]));
+        }
     }
 
     /// A `max_au_bytes` under the budget bounds the parameter sets instead.

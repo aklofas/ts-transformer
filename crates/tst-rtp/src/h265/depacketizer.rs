@@ -534,4 +534,62 @@ mod tests {
             );
         }
     }
+
+    /// The SPS whose id is read last, `len` bytes long: six sub-layers whose
+    /// profile and level bytes are all zero (an emulation-prevention byte
+    /// after each pair of them) and id 15, so that its id ends at its 131st
+    /// byte.
+    fn sps_with_the_furthest_id(len: usize) -> Vec<u8> {
+        // `n` zero bytes, escaped, behind a byte that is not zero.
+        let zeros = |n: usize| {
+            let mut v = vec![0, 0];
+            for _ in 1..n / 2 {
+                v.extend([3, 0, 0]);
+            }
+            v
+        };
+        let mut nal = vec![0x42, 0x01, 0x0D]; // six sub-layers, nesting on
+        nal.extend(zeros(12)); // the general profile and level
+        nal.extend([0xFF, 0xF0]); // each sub-layer's profile and level present
+        nal.extend(zeros(6 * 12)); // the sub-layers' profiles and levels
+        nal.extend([0x08, 0x40]); // sps_seq_parameter_set_id 15
+        nal.resize(len, 0x11);
+        nal
+    }
+
+    /// The window a dropped fragment's id is read from holds the furthest id
+    /// in range.
+    #[test]
+    fn the_furthest_h265_sps_id_is_read_at_a_fragment_drop() {
+        use tst_core::codec::parameter_set_cache::{
+            ParameterSetKey, ParameterSetKind, parameter_set_key,
+        };
+
+        let replacement = sps_with_the_furthest_id(300);
+        let key = |n: usize| parameter_set_key(VideoCodec::H265, &replacement[..n]);
+        assert_eq!(
+            key(131),
+            Some(ParameterSetKey::new(ParameterSetKind::Sps, 15))
+        );
+        assert_eq!(key(130), None);
+        // An SPS of id 15 with one sub-layer.
+        let sps15 = [&SPS[..15], &[0x08, 0x40]].concat();
+        for first in [250, 10] {
+            let mut d = H265Depacketizer::new(DepayConfig {
+                initial_parameter_sets: vec![VPS.into(), sps15.clone(), PPS0.into()],
+                max_au_bytes: 200,
+                ..DepayConfig::default()
+            });
+            let (head, tail) = replacement[2..].split_at(first);
+            d.feed(&hdr(1, false), &fu(1, true, false, 33, head));
+            d.feed(&hdr(2, true), &fu(1, false, true, 33, tail));
+            assert!(d.next_au().is_none(), "the set's own unit is over the cap");
+            d.feed(&hdr(3, true), IDR);
+            assert_eq!(
+                d.next_au().unwrap().annexb,
+                annexb(&[VPS, PPS0, IDR]),
+                "a first fragment of {first} bytes"
+            );
+        }
+    }
 }
