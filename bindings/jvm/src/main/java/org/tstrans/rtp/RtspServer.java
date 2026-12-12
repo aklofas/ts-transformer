@@ -24,8 +24,9 @@ import org.tstrans.mpegts.MuxerConfig;
  * mounts' receivers (end of stream) and wake a parked {@link #nextPublisher(long)}
  * with {@code CLOSED}; only the hard cancel skips the Notice 5402 teardown and the
  * drain, and a {@code stop()} or {@code close()} after it skips them too. A hard
- * cancel fired while a {@code stop()} or {@code close()} runs does not shorten that
- * call: for an end without the Notice, cancel before {@code close()}.
+ * cancel fired while a {@code stop()} or {@code close()} runs shortens that call
+ * only by ending the connections the server still reads after their Notice: for an
+ * end without the Notice, cancel before {@code close()}.
  *
  * <p><b>Publisher role:</b> {@link #addPublishMount(String)}, {@link
  * #nextPublisher(long)} and {@link #removeMount(String)} accept encoders that push
@@ -121,9 +122,10 @@ public final class RtspServer extends NativeHandle {
      * connection (up to 500&nbsp;ms each). Idempotent. After the hard cancel
      * ({@link #cancelHandle()}) it sends no Notice, waits for no drain and returns once
      * the publish side is closed. A hard cancel fired while this call runs closes the
-     * publish side within about 100 ms but does not shorten the call: the Notice
-     * writes, the drain wait and the shutdown of each session's connection do not read
-     * it.
+     * publish side and ends each connection the server still reads after its Notice,
+     * both within about 100 ms, but does not otherwise shorten the call: the Notice
+     * writes, the drain wait and the write-half shutdown of each session's connection
+     * do not read it.
      */
     public void stop() throws RtspException { ensureOpen(); nStop(peekHandle()); }
 
@@ -336,7 +338,7 @@ public final class RtspServer extends NativeHandle {
      * is inside a call on this server, such as {@link #stop()} or {@link
      * #removeMount(String)}, {@code close()} first waits for it to return; a parked
      * {@link #nextPublisher(long)} does not hold it up. A hard cancel fired while
-     * {@code close()} runs does not shorten it (see {@link #stop(long)}); for an end
+     * {@code close()} runs shortens it only as it shortens {@link #stop()}; for an end
      * without the Notice and the drain, cancel before {@code close()}, with a handle
      * taken before it ({@link #cancelHandle()} throws once {@code close()} has begun).
      * A second {@code close()} made while the first runs returns at once, before the

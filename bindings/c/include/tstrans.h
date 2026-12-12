@@ -9599,9 +9599,10 @@ int tst_rtp_receiver_recv_ts(struct TstRtpReceiver *p,
  * 5 s when that is the last reference.
  *
  * A cancel fired while a `tst_rtsp_server_stop` runs closes the publish
- * mounts but does not shorten that stop: its Notice writes, its drain wait
- * and its write-half shutdowns do not read it. For an end without the
- * Notice, cancel before the stop.
+ * mounts and ends each connection the server still reads after its
+ * Notice, both within 100 ms, but does not otherwise shorten that stop:
+ * its Notice writes, its drain wait and its write-half shutdowns do not
+ * read it. For an end without the Notice, cancel before the stop.
  *
  * Idempotent — repeated calls are a no-op. Safe to call on NULL (no-op).
  *
