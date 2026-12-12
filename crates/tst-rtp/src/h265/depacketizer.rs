@@ -490,4 +490,48 @@ mod tests {
             assert_eq!(au.annexb, annexb(&expected));
         }
     }
+
+    /// An SPS of id 0, `len` bytes long, whose `profile_tier_level`
+    /// describes six sub-layers: its id comes only after 90 bytes.
+    fn sps_of_six_sub_layers(len: usize) -> Vec<u8> {
+        let mut nal = vec![0x42, 0x01, 0x0D]; // six sub-layers, nesting on
+        nal.extend([0x11; 12]); // the general profile and level
+        nal.extend([0xFF, 0xF0]); // each sub-layer's profile and level present
+        nal.extend([0x11; 6 * 12]); // the sub-layers' profiles and levels
+        nal.push(0xA0); // sps_seq_parameter_set_id 0
+        nal.resize(len, 0x11);
+        nal
+    }
+
+    /// A body over `max_au_bytes` that comes in fragments takes its id out
+    /// of effect when a fragment takes it past the cap, also when the id is
+    /// read only with the bytes of the fragment that does: the body sent
+    /// in-band before it is not injected.
+    #[test]
+    fn a_fragmented_h265_body_over_max_au_bytes_takes_its_id_out_of_effect() {
+        let replacement = sps_of_six_sub_layers(300);
+        // The first fragment alone takes the unit past the cap, or the end
+        // does, behind a first fragment too short to show the id.
+        for first in [250, 10] {
+            let mut d = H265Depacketizer::new(DepayConfig {
+                initial_parameter_sets: vec![VPS.into(), SPS.into(), PPS0.into()],
+                max_au_bytes: 200,
+                ..DepayConfig::default()
+            });
+            let mut in_band = SPS.to_vec();
+            *in_band.last_mut().unwrap() = 0xB0; // id 0, another body
+            d.feed(&hdr(1, true), &in_band);
+            d.next_au().unwrap();
+            let (head, tail) = replacement[2..].split_at(first);
+            d.feed(&hdr(2, false), &fu(1, true, false, 33, head));
+            d.feed(&hdr(3, true), &fu(1, false, true, 33, tail));
+            assert!(d.next_au().is_none(), "the set's own unit is over the cap");
+            d.feed(&hdr(4, true), IDR);
+            assert_eq!(
+                d.next_au().unwrap().annexb,
+                annexb(&[VPS, PPS0, IDR]),
+                "a first fragment of {first} bytes"
+            );
+        }
+    }
 }

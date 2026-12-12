@@ -104,6 +104,13 @@ const ANNEXB_START_CODE: [u8; 4] = [0, 0, 0, 1];
 /// meanwhile). Real streams hold tens of bytes.
 pub(crate) const PARAMETER_SET_BUDGET: usize = 64 * 1024;
 
+/// Bytes from the start of a fragmented unit dropped for size in which its
+/// parameter-set key is looked for: more than [`parameter_set_key`] reads
+/// for an id in range (at most 135, for an H.265 SPS whose
+/// `profile_tier_level` describes six sub-layers, emulation-prevention bytes
+/// included).
+const PS_KEY_WINDOW: usize = 256;
+
 /// Whether a parameter set is small enough to retain in the cache.
 ///
 /// A parameter set whose Annex-B-framed length (`start code + NALU`) exceeds
@@ -525,6 +532,27 @@ impl<F: Format> Core<F> {
         self.stats.aus_dropped_oversize += 1;
     }
 
+    /// Drop the open AU for size at a fragment of a unit whose bytes so far
+    /// are `held` and then `fragment`. A parameter set lost so takes its id
+    /// out of effect, as one refused whole does (see [`Self::push_nalu`]),
+    /// when those bytes show its id: its body never arrived whole (also when
+    /// it would have fit the cap alone), and the body held before may be one
+    /// it replaces. Out of line: an oversize drop is rare, and the key's
+    /// window would otherwise sit in the fragment path.
+    #[cold]
+    fn drop_oversize_fragment(&mut self, held: &[u8], fragment: &[u8]) {
+        let mut head = [0u8; PS_KEY_WINDOW];
+        let mut len = 0;
+        for (slot, byte) in head.iter_mut().zip(held.iter().chain(fragment)) {
+            *slot = *byte;
+            len += 1;
+        }
+        if let Some(key) = parameter_set_key(F::CODEC, &head[..len]) {
+            self.ps.withdraw(key);
+        }
+        self.drop_oversize();
+    }
+
     /// Push one NALU into the open AU buffer (rule 7).
     ///
     /// If the F bit is set the NALU is corrupt — discard and poison.
@@ -667,7 +695,7 @@ impl<F: Format> Core<F> {
             // cap (asked before the fragment is copied).
             let mut buf = F::fu_nal_header(payload);
             if self.would_exceed_cap(buf.len() + fragment.len()) {
-                self.drop_oversize();
+                self.drop_oversize_fragment(&buf, fragment);
                 return;
             }
             buf.reserve(fragment.len());
@@ -700,7 +728,8 @@ impl<F: Format> Core<F> {
             // Ask the cap before each append — a slow-drip attack feeds
             // small continuation fragments indefinitely.
             if self.would_exceed_cap(fragment.len()) {
-                self.drop_oversize();
+                let held = self.fu.take().unwrap_or_default();
+                self.drop_oversize_fragment(&held, fragment);
                 return;
             }
             if let Some(buf) = self.fu.as_mut() {

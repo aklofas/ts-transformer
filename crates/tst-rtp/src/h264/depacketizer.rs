@@ -1491,6 +1491,65 @@ mod tests {
         assert_eq!(d.next_au().unwrap().annexb, annexb(&[SPS0, IDR]));
     }
 
+    /// So does one that comes in fragments, whichever fragment takes it past
+    /// the cap: the first (also one that carries the whole unit) or a later
+    /// one. A body that fits brings the id back.
+    #[test]
+    fn a_fragmented_body_over_max_au_bytes_takes_its_id_out_of_effect() {
+        let body = pps_of_len(0, 100);
+        let shapes = [
+            vec![
+                fua(3, true, false, 8, &body[1..80]),
+                fua(3, false, true, 8, &body[80..]),
+            ],
+            vec![
+                fua(3, true, false, 8, &body[1..40]),
+                fua(3, false, true, 8, &body[40..]),
+            ],
+            vec![fua(3, true, true, 8, &body[1..])],
+        ];
+        for packets in shapes {
+            let mut d = H264Depacketizer::new(H264DepayConfig {
+                initial_parameter_sets: vec![SPS0.into(), PPS0.into()],
+                max_au_bytes: 64,
+                ..H264DepayConfig::default()
+            });
+            let mut seq = 0;
+            for (i, packet) in packets.iter().enumerate() {
+                seq += 1;
+                d.feed(&hdr(seq, 1000, i + 1 == packets.len()), packet);
+            }
+            assert!(d.next_au().is_none(), "the set's own unit is over the cap");
+            d.feed(&hdr(seq + 1, 4000, true), IDR);
+            assert_eq!(d.next_au().unwrap().annexb, annexb(&[SPS0, IDR]));
+
+            let fits = pps_of_len(0, 8);
+            d.feed(&hdr(seq + 2, 7000, true), &fits);
+            d.next_au().unwrap();
+            d.feed(&hdr(seq + 3, 10_000, true), IDR);
+            assert_eq!(d.next_au().unwrap().annexb, annexb(&[SPS0, &fits, IDR]));
+        }
+    }
+
+    /// A fragmented body that is lost on the way (a fragment missing, the
+    /// end never sent) takes nothing out of effect: a repeat lost on the way
+    /// is usually the body already in effect.
+    #[test]
+    fn a_fragmented_body_lost_on_the_way_takes_nothing_out_of_effect() {
+        let body = pps_of_len(0, 30);
+        let mut d = depay_inject(vec![SPS0.into(), PPS0.into()]);
+        d.feed(&hdr(1, 1000, false), &fua(3, true, false, 8, &body[1..10]));
+        d.feed(&hdr(3, 1000, true), &fua(3, false, true, 8, &body[20..])); // seq 2 lost
+        assert!(d.next_au().is_none());
+        d.feed(&hdr(4, 4000, true), IDR);
+        assert_eq!(d.next_au().unwrap().annexb, annexb(&[SPS0, PPS0, IDR]));
+
+        d.feed(&hdr(5, 7000, false), &fua(3, true, false, 8, &body[1..10]));
+        d.feed(&hdr(6, 10_000, true), IDR); // the end never came
+        assert_eq!(d.next_au().unwrap().annexb, annexb(&[SPS0, PPS0, IDR]));
+        assert_eq!(d.stats().aus_dropped, 2);
+    }
+
     /// A `max_au_bytes` under the budget bounds the parameter sets instead.
     #[test]
     fn a_max_au_bytes_under_the_budget_bounds_the_sets_instead() {
