@@ -549,7 +549,9 @@ fn a_publisher_slow_to_stop_sending_is_not_reset() {
 /// draws a reset within [`RESET_WITHIN`].
 #[test]
 fn the_hard_cancel_closes_at_once() {
-    let (server, port) = server(|_| {});
+    let (server, port) = server(|b| {
+        b.graceful_shutdown_drain(Duration::from_secs(2));
+    });
     let mut peer = recording_publisher(port);
     server.cancel_handle().cancel();
     let (read, end) = peer.read_to_end();
