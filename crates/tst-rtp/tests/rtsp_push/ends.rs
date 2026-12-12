@@ -170,8 +170,9 @@ fn a_cancel_ends_a_close_waiting_on_a_server_that_reads_slowly() {
     );
 }
 
-/// The server's `stop()` writes its teardown notice and closes at once.
-/// Whichever way the notice, the close and the push's reply to the notice
+/// The server's `stop()` writes its teardown notice, ends its side of the
+/// connection and reads on until the push closes or a short bound passes.
+/// Whichever way the notice, that end and the push's reply to the notice
 /// cross, the push reads what it read before it answered such notices: a
 /// send fails as after the peer's close, the end reason is a clean
 /// teardown, the session is dead, and `close()` reports its TEARDOWN's own

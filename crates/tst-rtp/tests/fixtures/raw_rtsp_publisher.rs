@@ -342,6 +342,16 @@ impl RawPublisher {
         }
     }
 
+    /// The rustls stream, for a test that drives it alone. Panics on a
+    /// plain `rtsp://` publisher.
+    #[cfg(feature = "tls")]
+    pub fn into_tls(self) -> rustls::StreamOwned<rustls::ClientConnection, TcpStream> {
+        match self.stream {
+            Stream::Tls(s) => *s,
+            Stream::Plain(_) => panic!("into_tls on an rtsp:// publisher"),
+        }
+    }
+
     /// Read whatever the server pushes until `needle` appears, EOF, or
     /// `deadline`. Returns `(bytes, saw_eof)`.
     pub fn read_until(&mut self, needle: &[u8], deadline: Instant) -> (Vec<u8>, bool) {

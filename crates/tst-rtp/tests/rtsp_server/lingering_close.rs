@@ -122,13 +122,7 @@ impl Peer {
     /// 100 ms, covers one the kernel hands to another thread under load (one
     /// round in 200 on a loaded machine needed more than 20 ms).
     fn reset(&self) -> Option<std::io::ErrorKind> {
-        for _ in 0..20 {
-            if let Ok(Some(e)) = self.read.take_error() {
-                return Some(e.kind());
-            }
-            std::thread::sleep(Duration::from_millis(5));
-        }
-        None
+        held_reset(&self.read)
     }
 
     /// Read to the end, stop the writer, write one frame after the end,
@@ -147,6 +141,17 @@ impl Peer {
             reset,
         }
     }
+}
+
+/// The reset `tcp` holds, if any (see [`Peer::reset`]).
+fn held_reset(tcp: &TcpStream) -> Option<std::io::ErrorKind> {
+    for _ in 0..20 {
+        if let Ok(Some(e)) = tcp.take_error() {
+            return Some(e.kind());
+        }
+        std::thread::sleep(Duration::from_millis(5));
+    }
+    None
 }
 
 /// The peer read `last` and a clean end, no write of its own failed and
@@ -259,6 +264,71 @@ fn stop_ends_a_reader_that_is_still_sending_without_a_reset() {
     let peer = playing_reader(port);
     let (seen, _) = stop_while_sending(server, peer);
     assert_graceful("stop, reader", &seen, "Notice: 5402");
+}
+
+/// The same over `rtsps://` for a publisher that keeps sending: the
+/// notice, the server's `close_notify` and the end reach it, and nothing it
+/// sends up to its own close is answered with a reset. One thread writes a
+/// frame and then reads for at most a millisecond, until the end.
+#[cfg(feature = "rtsp-server-tls")]
+#[test]
+fn stop_ends_an_rtsps_publisher_that_is_still_sending_without_a_reset() {
+    let certs = crate::fixtures::tls_certs::SelfSignedCert::generate();
+    let mut b = RtspServerBuilder::new("rtsps://127.0.0.1:0").unwrap();
+    b.tls_cert(certs.cert_path.clone(), certs.key_path.clone());
+    b.graceful_shutdown_drain(Duration::from_secs(2));
+    let server = b.build().unwrap();
+    let _ = server.add_publish_mount("/pub").unwrap();
+    server.start().unwrap();
+    let port = server.local_addr().unwrap().port();
+    let roots =
+        tst_core::net::tls::load_root_store(certs.root_pem.as_bytes()).expect("trust bundle");
+    let mut p = RawPublisher::connect_tls(port, roots);
+    assert_eq!(p.announce("/pub", SDP_MP2T), 200);
+    let (status, channel) = p.setup_interleaved("/pub", "streamid=0");
+    assert_eq!(status, 200);
+    assert_eq!(p.record("/pub"), 200);
+    let channel = channel.expect("an interleaved channel");
+    let mut tls = p.into_tls();
+    tls.get_ref()
+        .set_read_timeout(Some(Duration::from_millis(1)))
+        .unwrap();
+    let send = |tls: &mut rustls::StreamOwned<_, TcpStream>, seq| {
+        tls.write_all(&media(channel, seq))
+            .and_then(|()| tls.flush())
+            .map_err(|e| e.kind())
+    };
+    let server = Arc::new(server);
+    let stopping = server.clone();
+    let stop = std::thread::spawn(move || stopping.stop().unwrap());
+    let deadline = Instant::now() + scaled(Duration::from_secs(5));
+    let (mut read, mut chunk, mut write_failed, mut seq) = (Vec::new(), [0u8; 4096], None, 0u16);
+    let end = loop {
+        seq = seq.wrapping_add(1);
+        if write_failed.is_none() {
+            write_failed = send(&mut tls, seq).err();
+        }
+        match tls.read(&mut chunk) {
+            Ok(0) => break Ok(()),
+            Ok(n) => read.extend_from_slice(&chunk[..n]),
+            Err(e)
+                if matches!(
+                    e.kind(),
+                    std::io::ErrorKind::WouldBlock | std::io::ErrorKind::TimedOut
+                ) && Instant::now() < deadline => {}
+            Err(e) => break Err(e.kind()),
+        }
+    };
+    let after_end = send(&mut tls, 0);
+    stop.join().unwrap();
+    let seen = Seen {
+        read: String::from_utf8_lossy(&read).into_owned(),
+        end,
+        write_failed,
+        after_end,
+        reset: held_reset(tls.get_ref()),
+    };
+    assert_graceful("stop, rtsps publisher", &seen, "Notice: 5402");
 }
 
 /// `request`, then one frame right behind it in a second write; what the
