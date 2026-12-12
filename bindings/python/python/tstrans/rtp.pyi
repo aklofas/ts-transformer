@@ -822,8 +822,9 @@ class RtspServerCancelHandle:
     sessions, its listener, its multicast senders and every publish mount's
     receiver (end of stream, as after `stop()`). No Notice 5402 is sent. A
     `stop()` after it ends what is left without the graceful path. A
-    `cancel()` while a `stop()` (or the `with` exit) runs does not shorten
-    that call: cancel before it for an end without the Notice.
+    `cancel()` while a `stop()` (or the `with` exit) runs shortens that call
+    only by ending, within 100 ms, the connections the server still reads
+    after their Notice: cancel before it for an end without the Notice.
     """
 
     def cancel(self) -> None: ...

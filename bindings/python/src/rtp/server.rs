@@ -72,8 +72,9 @@ pub(crate) fn register(m: &Bound<'_, PyModule>) -> PyResult<()> {
 /// senders and every publish mount's receiver (end of stream, as after
 /// `stop()`). No Notice 5402 is sent. A `stop()` after it ends what is left
 /// without the graceful path. A `cancel()` while a `stop()` (or the `with`
-/// exit) runs does not shorten that call: cancel before it for an end
-/// without the Notice.
+/// exit) runs shortens that call only by ending, within 100 ms, the
+/// connections the server still reads after their Notice: cancel before it
+/// for an end without the Notice.
 ///
 /// This is the server's own cancel handle; the `CancelHandle` of
 /// `Sender` / `Receiver` is a distinct type.
@@ -970,9 +971,11 @@ impl PyRtspServer {
     /// bounds of their own. `drain_ms` is ignored. After a hard cancel it
     /// sends no Notice and does not wait: it ends what the cancel ends and
     /// returns. A hard cancel fired while this call runs closes the publish
-    /// side within 100 ms but does not shorten the call: the Notice writes,
-    /// the drain wait and the shutdown of each session's connection do not
-    /// read it. For an end without the Notice, cancel before `stop()`.
+    /// side and ends each connection the server still reads after its
+    /// Notice, both within 100 ms, but does not otherwise shorten the call:
+    /// the Notice writes, the drain wait and the write-half shutdown of each
+    /// session's connection do not read it. For an end without the Notice,
+    /// cancel before `stop()`.
     ///
     /// Idempotent: a second call is a no-op.
     ///
@@ -1009,9 +1012,9 @@ impl PyRtspServer {
     }
 
     /// `__exit__` calls `stop()` for graceful shutdown, so a hard cancel
-    /// fired while it runs does not shorten it either. Suppresses no
-    /// exceptions (returns `None` / falsy so any in-block exception
-    /// re-raises after cleanup).
+    /// fired while it runs shortens it only as it shortens `stop()`.
+    /// Suppresses no exceptions (returns `None` / falsy so any in-block
+    /// exception re-raises after cleanup).
     #[pyo3(signature = (exc_type=None, exc_value=None, traceback=None))]
     fn __exit__(
         &self,
