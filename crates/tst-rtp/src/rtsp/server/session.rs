@@ -50,7 +50,7 @@ const LINGER_BOUND: std::time::Duration = std::time::Duration::from_millis(250);
 /// it closes is cut off, with a reset. It holds [`LINGER_BOUND`] of media
 /// at about 33 Mbit/s, so for a publisher the bound decides, not the cap (a
 /// publisher at 10 Mbit/s that is 50 ms slow to read the end has sent
-/// 64 KiB by then).
+/// about 61 KiB by then).
 const LINGER_DISCARD_CAP: usize = 1024 * 1024;
 
 /// The write half of one RTSP session's connection — plain TCP or TLS —
@@ -777,9 +777,10 @@ async fn serve_connection<R: AsyncRead + Unpin + Send>(
 /// Returns how long to [`linger`] once the session has ended, when the
 /// connection ends after a last message and its FIN: a reply that closes
 /// (an accepted TEARDOWN, `Connection: close`, a `413`, a `453` at the
-/// reader cap, the third refused credential), or the cancel of `stop()` and
-/// `remove_mount`, which wrote the Notice. Any other end (the peer's own
-/// end, a failed write, an idle reap, a hard cancel) closes at once.
+/// reader cap, the third refused credential), or the session's own cancel,
+/// which `stop()` and `remove_mount` fire after the Notice (a connection
+/// with no SETUP yet gets no Notice). Any other end (the peer's own end, a
+/// failed write, an idle reap, a hard cancel) closes at once.
 async fn serve_requests<R>(
     state: Arc<ServerState>,
     peer: SocketAddr,
@@ -1373,7 +1374,8 @@ where
     .await;
     tracing::info!(target: "tst_rtp::server", peer = %peer, "session closed");
     // Only `stop()` and `remove_mount` fire the session's own cancel, after
-    // its Notice: the peer may still be sending, as at a closing reply.
+    // any Notice they write: the peer may still be sending, as at a closing
+    // reply.
     // `stop()` waits for this linger through the listener's drain, so it is
     // held to the drain.
     Ok(session_entry
@@ -1411,13 +1413,15 @@ async fn linger<R: AsyncRead + Unpin>(
             return;
         }
         let slice_end = deadline.min(now + super::HARD_CANCEL_POLL);
+        // The read first: bytes that arrived by the deadline are taken
+        // rather than reset (the deadline is checked at the loop top).
         tokio::select! {
             biased;
-            () = tokio::time::sleep_until(slice_end) => {}
             r = read_half.read(&mut chunk) => match r {
                 Ok(0) | Err(_) => return,
                 Ok(n) => discarded += n,
             },
+            () = tokio::time::sleep_until(slice_end) => {}
         }
     }
 }
@@ -3276,15 +3280,17 @@ mod session_tests {
             duplex_exchange(&mut c, &format!("{LIVE_SETUP}Connection: close\r\n\r\n")).await;
         assert!(reply.contains(" 200 "), "{reply}");
         assert_lingering_without_a_reader_slot(&state, &mut c, 1).await;
+        let t = tokio::time::Instant::now();
         drop(c);
         task.await.unwrap().unwrap();
+        assert_eq!(t.elapsed(), std::time::Duration::ZERO);
         assert_eq!(state.active_sessions.load(Ordering::Relaxed), 0);
     }
 
-    /// A reader refused at the cap (`453`) lingers holding no reader slot:
-    /// once the reader that held the one slot has left, none is held.
+    /// A reader refused at the cap (`453`) lingers like every closing reply;
+    /// it never took a reader slot.
     #[tokio::test(start_paused = true)]
-    async fn a_reader_refused_at_the_cap_lingers_without_a_slot() {
+    async fn a_reader_refused_at_the_cap_lingers() {
         let state = one_reader_slot_state();
         let (mut holder, holder_task) = duplex_session(state.clone());
         let reply = duplex_exchange(&mut holder, &format!("{LIVE_SETUP}\r\n")).await;
@@ -3310,7 +3316,7 @@ mod session_tests {
         for (drain, lingers) in [
             (Duration::ZERO, Duration::ZERO),
             (Duration::from_millis(100), Duration::from_millis(100)),
-            (Duration::from_secs(5), LINGER_BOUND),
+            (Duration::from_secs(5), Duration::from_millis(250)),
         ] {
             let mut builder =
                 crate::rtsp::server::builder::RtspServerBuilder::new("rtsp://127.0.0.1:0").unwrap();
