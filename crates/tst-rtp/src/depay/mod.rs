@@ -115,13 +115,20 @@ pub struct DepayConfig {
     /// hold at most that many bytes, and so do the sets kept from
     /// `initial_parameter_sets` alone, so up to twice that can be held in
     /// parameter sets. A set that would take the sets in effect past it is
-    /// not kept: it still reaches the decoder in the access unit it came in,
-    /// and when the source sent it in-band for an id in effect (announced or
-    /// sent before), that id is out of effect until the source changes:
-    /// nothing is injected for it, since the source has replaced the body
-    /// held before. A body that fits later is kept for it again. A key
-    /// frame therefore grows by at most that many bytes plus four bytes a
-    /// set (each injected set's start code). Injected sets count toward
+    /// not kept. It still reaches the decoder in the access unit it came in,
+    /// unless the set alone, with its start code, is over this value: that
+    /// access unit is then dropped. When the source sent such a set in-band
+    /// for an id in effect (announced or sent before), that id is out of
+    /// effect until the source changes: nothing is injected for it, since
+    /// the source has replaced the body held before. A body that fits later
+    /// is kept for it again. A set sent in fragments whose access unit a
+    /// fragment takes over this value is lost with that unit and takes its
+    /// id out of effect the same way, also when the set alone would have fit
+    /// (a whole set that fits is kept then); but when the unit is dropped
+    /// before the bytes that hold the set's id have arrived (at most 131
+    /// bytes into the set), the id is not known and the body held before
+    /// stays in effect. A key frame therefore grows by at most that many
+    /// bytes plus four bytes a set (each injected set's start code). Injected sets count toward
     /// the access unit they are written into: a key frame whose missing sets
     /// do not fit beside it is dropped as oversize.
     ///

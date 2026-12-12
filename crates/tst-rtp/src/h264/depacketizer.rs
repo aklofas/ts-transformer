@@ -168,8 +168,10 @@ impl crate::depay::core::Format for H264 {
 /// [`max_au_bytes`](H264DepayConfig::max_au_bytes) when that is smaller (a set
 /// that would take the cache past it is not cached, and one sent in-band for
 /// an id already cached takes that id out of effect: nothing is injected for
-/// it until the SSRC changes or a body for it that fits arrives), and the
-/// seeded sets are kept beside them under the same bound. An IDR AU therefore
+/// it until the SSRC changes or a body for it that fits arrives; what differs
+/// for a set sent in fragments and cut off by the cap is stated at
+/// [`max_au_bytes`](H264DepayConfig::max_au_bytes)), and the seeded sets are
+/// kept beside them under the same bound. An IDR AU therefore
 /// grows by at most that bound plus four bytes a set.
 ///
 /// When [`ParameterSetInjection::BeforeIdr`](crate::depay::ParameterSetInjection::BeforeIdr) is active (the default), every
@@ -1952,7 +1954,9 @@ mod tests {
 
     /// A parameter set that fits the cap alone is cached even when the access
     /// unit it arrives in is dropped for size: a camera's parameter-set update
-    /// must not be lost with the oversize picture it rides in.
+    /// must not be lost with the oversize picture it rides in. That holds for
+    /// a set sent whole: one in fragments that a fragment takes past the cap
+    /// is lost with its access unit.
     #[test]
     fn a_parameter_set_that_overflows_its_access_unit_still_updates_the_cache() {
         const CAP: usize = 64 * 1024;

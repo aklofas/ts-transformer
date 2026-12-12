@@ -103,8 +103,9 @@ impl ParameterSets {
     /// Takes `key` out of effect until the source changes: the source sent
     /// a body for it that is not kept. The body in effect before must not
     /// be injected either: the source has replaced it, and the pictures
-    /// after it may name what only the new body describes. The refused body
-    /// still reaches the decoder in the access unit it came in.
+    /// after it may name what only the new body describes. A body refused by
+    /// the budget still reaches the decoder in the access unit it came in;
+    /// one refused by `max_au_bytes` is dropped with that access unit.
     pub(super) fn withdraw(&mut self, key: ParameterSetKey) {
         if let Some(nal) = self.in_band.remove(&key) {
             self.in_band_bytes -= nal.len();
