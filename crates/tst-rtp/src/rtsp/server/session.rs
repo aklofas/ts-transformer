@@ -780,7 +780,8 @@ async fn serve_connection<R: AsyncRead + Unpin + Send>(
 /// reader cap, the third refused credential), or the session's own cancel,
 /// which `stop()` and `remove_mount` fire after the Notice (a connection
 /// with no SETUP yet gets no Notice). Any other end (the peer's own end, a
-/// failed write, an idle reap, a hard cancel) closes at once.
+/// failed write or shutdown, a shutdown that does not finish within its
+/// bound, an idle reap, a hard cancel) closes at once.
 async fn serve_requests<R>(
     state: Arc<ServerState>,
     peer: SocketAddr,
@@ -1133,6 +1134,7 @@ where
             {
                 CapCheck::WithinCaps => {}
                 CapCheck::Answered => return Ok(Some(LINGER_BOUND)),
+                CapCheck::Failed => return Ok(None),
                 CapCheck::Stalled => break 'serve,
             }
             let RtspFraming::Complete { total_len } = decision else {
@@ -1200,7 +1202,8 @@ where
                         )
                         .await
                         {
-                            Some(_) => return Ok(Some(LINGER_BOUND)),
+                            Some(Ok(())) => return Ok(Some(LINGER_BOUND)),
+                            Some(Err(_)) => return Ok(None),
                             None => break 'serve,
                         }
                     }
@@ -1319,8 +1322,9 @@ where
                 // first); the bounded writer serializes it against any
                 // in-flight fanout write (the fanout exits on session
                 // cancel; the lock is the safety net) without waiting on a
-                // parked one past the bound. The connection then lingers:
-                // requests behind this one are never served.
+                // parked one past the bound. Once the write half is shut the
+                // connection lingers (a failed flush or shutdown closes at
+                // once): requests behind this one are never served.
                 match write_bounded(
                     &write_half,
                     &[],
@@ -1332,7 +1336,8 @@ where
                 )
                 .await
                 {
-                    Some(_) => return Ok(Some(LINGER_BOUND)),
+                    Some(Ok(())) => return Ok(Some(LINGER_BOUND)),
+                    Some(Err(_)) => return Ok(None),
                     None => break 'serve,
                 }
             }
@@ -1367,9 +1372,9 @@ where
     // `write_bounded`: a cancel already fired on most of these exits and
     // would skip the FIN. Plain TCP's SHUT_WR does not block.
     drop(session);
-    let _ = tokio::time::timeout(EXIT_SHUTDOWN_BOUND, async {
+    let shut = tokio::time::timeout(EXIT_SHUTDOWN_BOUND, async {
         let mut guard = write_half.lock().await;
-        let _ = guard.shutdown().await;
+        guard.shutdown().await
     })
     .await;
     tracing::info!(target: "tst_rtp::server", peer = %peer, "session closed");
@@ -1377,11 +1382,10 @@ where
     // any Notice they write: the peer may still be sending, as at a closing
     // reply.
     // `stop()` waits for this linger through the listener's drain, so it is
-    // held to the drain.
-    Ok(session_entry
-        .cancel
-        .is_cancelled()
-        .then(|| LINGER_BOUND.min(state.builder.graceful_shutdown_drain)))
+    // held to the drain. A shutdown that failed or did not finish within its
+    // bound sent no FIN: the connection closes at once.
+    let lingers = matches!(shut, Ok(Ok(()))) && session_entry.cancel.is_cancelled();
+    Ok(lingers.then(|| LINGER_BOUND.min(state.builder.graceful_shutdown_drain)))
 }
 
 /// Read and discard what the peer still sends after the session's last
@@ -1433,6 +1437,9 @@ enum CapCheck {
     /// A violation was answered with `413` and the write half shut; the
     /// caller closes the session.
     Answered,
+    /// A violation, but the `413` write or the shutdown failed; the caller
+    /// closes the session at once.
+    Failed,
     /// A violation, but the `413` write did not finish within `bound` or a
     /// cancel won; the caller leaves the serve loop.
     Stalled,
@@ -1485,7 +1492,8 @@ async fn reject_if_over_cap(
     )
     .await
     {
-        Some(_) => CapCheck::Answered,
+        Some(Ok(())) => CapCheck::Answered,
+        Some(Err(_)) => CapCheck::Failed,
         None => CapCheck::Stalled,
     }
 }
@@ -3161,11 +3169,25 @@ mod session_tests {
     ) {
         let (client, server_end) = tokio::io::duplex(1024);
         let (read_half, write_half) = tokio::io::split(server_end);
+        (client, spawn_session(state, read_half, write_half))
+    }
+
+    /// A session task serving one connection made of `read_half` and
+    /// `write_half` against `state`.
+    fn spawn_session<R, W>(
+        state: Arc<ServerState>,
+        read_half: R,
+        write_half: W,
+    ) -> tokio::task::JoinHandle<Result<(), RtspServerError>>
+    where
+        R: AsyncRead + Send + Unpin + 'static,
+        W: AsyncWrite + Send + Unpin + 'static,
+    {
         state
             .active_sessions
             .fetch_add(1, std::sync::atomic::Ordering::Relaxed);
         let slot = SessionSlot::new(state.clone());
-        let task = tokio::spawn(serve_connection(
+        tokio::spawn(serve_connection(
             state,
             read_half,
             session_writer(write_half),
@@ -3173,8 +3195,7 @@ mod session_tests {
             None,
             slot,
             "test session opened",
-        ));
-        (client, task)
+        ))
     }
 
     /// Write one request on the duplex and read its response head.
@@ -3400,6 +3421,181 @@ mod session_tests {
         registered_session(&state).await.cancel.cancel();
         assert_a_hard_cancel_ends_the_linger(&state, task).await;
         drop(c);
+    }
+
+    /// How a [`FailingWrite`] fails.
+    #[derive(Clone, Copy, Debug)]
+    enum WriteEnd {
+        /// Every flush after the first `n` fails.
+        FlushFailsAfter(usize),
+        /// The shutdown fails.
+        ShutdownFails,
+        /// The shutdown never completes.
+        ShutdownNeverCompletes,
+    }
+
+    /// What a [`FailingWrite`] was given.
+    type Written = Arc<std::sync::Mutex<Vec<u8>>>;
+
+    /// A session's write half that keeps every byte it is given and fails
+    /// as its [`WriteEnd`] says.
+    struct FailingWrite {
+        end: WriteEnd,
+        flushes: usize,
+        written: Written,
+    }
+
+    impl AsyncWrite for FailingWrite {
+        fn poll_write(
+            self: std::pin::Pin<&mut Self>,
+            _: &mut std::task::Context<'_>,
+            buf: &[u8],
+        ) -> std::task::Poll<std::io::Result<usize>> {
+            self.written.lock().unwrap().extend_from_slice(buf);
+            std::task::Poll::Ready(Ok(buf.len()))
+        }
+
+        fn poll_flush(
+            mut self: std::pin::Pin<&mut Self>,
+            _: &mut std::task::Context<'_>,
+        ) -> std::task::Poll<std::io::Result<()>> {
+            if let WriteEnd::FlushFailsAfter(n) = self.end
+                && self.flushes >= n
+            {
+                return std::task::Poll::Ready(Err(std::io::ErrorKind::BrokenPipe.into()));
+            }
+            self.flushes += 1;
+            std::task::Poll::Ready(Ok(()))
+        }
+
+        fn poll_shutdown(
+            self: std::pin::Pin<&mut Self>,
+            _: &mut std::task::Context<'_>,
+        ) -> std::task::Poll<std::io::Result<()>> {
+            match self.end {
+                WriteEnd::FlushFailsAfter(_) => std::task::Poll::Ready(Ok(())),
+                WriteEnd::ShutdownFails => {
+                    std::task::Poll::Ready(Err(std::io::ErrorKind::BrokenPipe.into()))
+                }
+                WriteEnd::ShutdownNeverCompletes => std::task::Poll::Pending,
+            }
+        }
+    }
+
+    /// A session task over a connection that reads from the returned duplex
+    /// end and writes into a [`FailingWrite`]; the bytes it was given.
+    fn failing_write_session(
+        state: Arc<ServerState>,
+        end: WriteEnd,
+    ) -> (
+        tokio::io::DuplexStream,
+        Written,
+        tokio::task::JoinHandle<Result<(), RtspServerError>>,
+    ) {
+        let (client, server_end) = tokio::io::duplex(1024);
+        let written = Written::default();
+        let write_half = FailingWrite {
+            end,
+            flushes: 0,
+            written: written.clone(),
+        };
+        (
+            client,
+            written,
+            spawn_session(state, server_end, write_half),
+        )
+    }
+
+    /// Send `request`, whose reply ends the connection, over a write half
+    /// that fails as `end` says, the peer's side staying open and silent:
+    /// the session writes `status` and ends at once, without a linger.
+    async fn assert_a_failed_close_does_not_linger(request: &str, end: WriteEnd, status: &str) {
+        use tokio::io::AsyncWriteExt;
+        let state = crate::rtsp::server::test_state();
+        let (mut c, written, task) = failing_write_session(state.clone(), end);
+        let t0 = tokio::time::Instant::now();
+        c.write_all(request.as_bytes()).await.unwrap();
+        task.await.unwrap().unwrap();
+        assert_eq!(
+            t0.elapsed(),
+            std::time::Duration::ZERO,
+            "{end:?}: the session ended {:?} after the request",
+            t0.elapsed()
+        );
+        let written = String::from_utf8_lossy(&written.lock().unwrap()).into_owned();
+        assert!(written.starts_with(status), "{end:?}: {written:?}");
+        assert_eq!(state.active_sessions.load(Ordering::Relaxed), 0);
+        drop(c);
+    }
+
+    /// A closing reply whose flush or shutdown fails is not lingered on.
+    #[tokio::test(start_paused = true)]
+    async fn a_closing_reply_that_fails_to_shut_does_not_linger() {
+        for end in [WriteEnd::FlushFailsAfter(1), WriteEnd::ShutdownFails] {
+            assert_a_failed_close_does_not_linger(
+                "OPTIONS rtsp://127.0.0.1/test RTSP/1.0\r\nCSeq: 1\r\nConnection: close\r\n\r\n",
+                end,
+                "RTSP/1.0 200 ",
+            )
+            .await;
+        }
+    }
+
+    /// The same for the reply to an unparseable request with
+    /// `Connection: close`.
+    #[tokio::test(start_paused = true)]
+    async fn an_unparseable_requests_close_that_fails_does_not_linger() {
+        for end in [WriteEnd::FlushFailsAfter(1), WriteEnd::ShutdownFails] {
+            assert_a_failed_close_does_not_linger(
+                "FROB rtsp://127.0.0.1/test RTSP/1.0\r\nCSeq: 1\r\nConnection: close\r\n\r\n",
+                end,
+                "RTSP/1.0 501 ",
+            )
+            .await;
+        }
+    }
+
+    /// The same for a `413` whose write or shutdown fails.
+    #[tokio::test(start_paused = true)]
+    async fn a_413_that_fails_does_not_linger() {
+        for end in [WriteEnd::FlushFailsAfter(0), WriteEnd::ShutdownFails] {
+            assert_a_failed_close_does_not_linger(
+                "OPTIONS rtsp://127.0.0.1/test RTSP/1.0\r\nCSeq: 1\r\n\
+                 Content-Length: 0\r\nContent-Length: 0\r\n\r\n",
+                end,
+                "RTSP/1.0 413 ",
+            )
+            .await;
+        }
+    }
+
+    /// After the session's own cancel a shutdown that fails ends the session
+    /// at once, and one that does not complete ends it at its bound: neither
+    /// is followed by a linger.
+    #[tokio::test(start_paused = true)]
+    async fn the_cancel_exit_does_not_linger_after_a_failed_shutdown() {
+        use std::time::Duration;
+        for (end, ends_after) in [
+            (WriteEnd::ShutdownFails, Duration::ZERO),
+            (WriteEnd::ShutdownNeverCompletes, EXIT_SHUTDOWN_BOUND),
+        ] {
+            let mut builder =
+                crate::rtsp::server::builder::RtspServerBuilder::new("rtsp://127.0.0.1:0").unwrap();
+            builder.graceful_shutdown_drain(Duration::from_secs(5));
+            let state = crate::rtsp::server::test_state_with(builder);
+            let (c, _, task) = failing_write_session(state.clone(), end);
+            let entry = registered_session(&state).await;
+            let t0 = tokio::time::Instant::now();
+            entry.cancel.cancel();
+            task.await.unwrap().unwrap();
+            assert_eq!(
+                t0.elapsed(),
+                ends_after,
+                "{end:?}: the session ended {:?} after its cancel",
+                t0.elapsed()
+            );
+            drop(c);
+        }
     }
 
     /// A request whose 60 KiB header and 300-byte body arrive one byte per
