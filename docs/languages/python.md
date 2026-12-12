@@ -1583,9 +1583,10 @@ parked `next_publisher` raises it within 100 ms, and within 100 ms the
 server notices the cancel and ends its sessions, its listener, its
 multicast senders and the publish side. A `stop()` after the cancel does
 not run the graceful path. A `cancel()` while a `stop()` or the `with`
-exit runs closes the publish side but does not shorten that call (its
-Notice writes, its drain wait and its connection shutdowns do not read
-the cancel): for an end without the Notice, cancel before it.
+exit runs closes the publish side and ends, within 100 ms, the connections
+the server still reads after their last message, but does not otherwise shorten
+that call (its Notice writes, its drain wait and its write-half shutdowns
+do not read the cancel): for an end without the Notice, cancel before it.
 `RtspServer.stop(drain_ms=...)` takes an argument it ignores (the drain
 window is the config's `graceful_shutdown_drain_ms`): passing it warns
 `DeprecationWarning`, and the argument is removed in 0.12.0; call `stop()`.

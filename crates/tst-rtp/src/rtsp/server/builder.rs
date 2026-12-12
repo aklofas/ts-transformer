@@ -295,7 +295,11 @@ impl RtspServerBuilder {
     }
 
     /// Maximum drain window after `stop()` is called and the
-    /// session-end Notice has been emitted. Defaults to 100 ms.
+    /// session-end Notice has been emitted. Defaults to 100 ms. Each
+    /// session's connection is also read, and what arrives discarded, for at
+    /// most this long (and never more than 250 ms) after its Notice, so that
+    /// a client still sending reads the Notice and a clean end instead of a
+    /// reset; a client that closes first ends that wait.
     pub fn graceful_shutdown_drain(&mut self, t: Duration) -> &mut Self {
         self.graceful_shutdown_drain = t;
         self

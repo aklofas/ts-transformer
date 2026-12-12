@@ -25,7 +25,7 @@ import org.tstrans.mpegts.MuxerConfig;
  * with {@code CLOSED}; only the hard cancel skips the Notice 5402 teardown and the
  * drain, and a {@code stop()} or {@code close()} after it skips them too. A hard
  * cancel fired while a {@code stop()} or {@code close()} runs shortens that call
- * only by ending the connections the server still reads after their Notice: for an
+ * only by ending the connections the server still reads after their last message: for an
  * end without the Notice, cancel before {@code close()}.
  *
  * <p><b>Publisher role:</b> {@link #addPublishMount(String)}, {@link
@@ -122,7 +122,7 @@ public final class RtspServer extends NativeHandle {
      * connection (up to 500&nbsp;ms each). Idempotent. After the hard cancel
      * ({@link #cancelHandle()}) it sends no Notice, waits for no drain and returns once
      * the publish side is closed. A hard cancel fired while this call runs closes the
-     * publish side and ends each connection the server still reads after its Notice,
+     * publish side and ends each connection the server still reads after its last message,
      * both within about 100 ms, but does not otherwise shorten the call: the Notice
      * writes, the drain wait and the write-half shutdown of each session's connection
      * do not read it.

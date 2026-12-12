@@ -233,7 +233,7 @@ pub unsafe extern "C" fn tst_rtsp_server_cancel_handle(
 ///
 /// A cancel fired while a `tst_rtsp_server_stop` runs closes the publish
 /// mounts and ends each connection the server still reads after its
-/// Notice, both within 100 ms, but does not otherwise shorten that stop:
+/// last message, both within 100 ms, but does not otherwise shorten that stop:
 /// its Notice writes, its drain wait and its write-half shutdowns do not
 /// read it. For an end without the Notice, cancel before the stop.
 ///

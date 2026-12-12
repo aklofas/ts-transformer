@@ -14,7 +14,7 @@ import org.tstrans.NativeHandle;
  * receiver reads end of stream. A later {@link RtspServer#stop()} or {@link
  * RtspServer#close()} is not graceful either. A cancel fired while a {@code stop()}
  * or {@code close()} runs shortens that call only by ending, within about 100 ms, the
- * connections the server still reads after their Notice (its Notice writes, its
+ * connections the server still reads after their last message (its Notice writes, its
  * drain wait and its write-half shutdowns do not read the cancel): for an end
  * without the Notice, cancel before {@code close()}. Mirrors tst-py {@code
  * tstrans.rtp.RtspServerCancelHandle}. All handles obtained from one server share the

@@ -1371,8 +1371,10 @@ impl RtspServer {
     /// control channel, then cancels each session's per-session token,
     /// fires the global `cancel_token`, and waits for every session task to
     /// end — at most `graceful_shutdown_drain` plus 500 ms — to let
-    /// in-flight RTP drain. Idempotent — a second call after a completed
-    /// first call is a no-op.
+    /// in-flight RTP drain. Each session's connection is read on after its
+    /// Notice, what arrives discarded, until the client closes it, 250 ms or
+    /// `graceful_shutdown_drain` passes. Idempotent — a second call after a
+    /// completed first call is a no-op.
     ///
     /// A connection the server accepted just before `stop()` began, whose
     /// session has not started yet (a TLS handshake still running, for

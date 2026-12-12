@@ -22,7 +22,7 @@
 /// `stop()`; the mount's own cancel still reads as the cancel
 /// (`ExplicitClose`). A cancel fired while `RtspServer::stop` runs closes
 /// the publish side and ends each connection the server still reads after
-/// its Notice, both within 100 ms, but does not otherwise shorten that
+/// its last message, both within 100 ms, but does not otherwise shorten that
 /// `stop()`: its Notice writes, its drain wait and its write-half shutdowns
 /// do not read the flag.
 ///

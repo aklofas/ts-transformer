@@ -824,7 +824,7 @@ class RtspServerCancelHandle:
     `stop()` after it ends what is left without the graceful path. A
     `cancel()` while a `stop()` (or the `with` exit) runs shortens that call
     only by ending, within 100 ms, the connections the server still reads
-    after their Notice: cancel before it for an end without the Notice.
+    after their last message: cancel before it for an end without the Notice.
     """
 
     def cancel(self) -> None: ...
