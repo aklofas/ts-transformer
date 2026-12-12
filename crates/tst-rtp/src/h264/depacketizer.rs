@@ -166,10 +166,11 @@ impl crate::depay::core::Format for H264 {
 ///
 /// The cached sets together hold at most 64 KiB, or
 /// [`max_au_bytes`](H264DepayConfig::max_au_bytes) when that is smaller (a set
-/// that would take the cache past it is not cached: for an id already cached,
-/// the body cached before stays), and the seeded sets are kept beside them
-/// under the same bound. An IDR AU therefore grows by at most that bound plus
-/// four bytes a set.
+/// that would take the cache past it is not cached, and one sent in-band for
+/// an id already cached takes that id out of effect: nothing is injected for
+/// it until the SSRC changes or a body for it that fits arrives), and the
+/// seeded sets are kept beside them under the same bound. An IDR AU therefore
+/// grows by at most that bound plus four bytes a set.
 ///
 /// When [`ParameterSetInjection::BeforeIdr`](crate::depay::ParameterSetInjection::BeforeIdr) is active (the default), every
 /// IDR AU receives each cached set whose id it does not carry itself — SPS
