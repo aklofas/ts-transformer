@@ -489,6 +489,10 @@ Each carries `@Deprecated(since = "0.11.0", forRemoval = true)` and works as bef
 - **`patch` is no longer quadratic, for any edit.** `st0601::patch` (Python `patch_uas_datalink`) took time quadratic in the number of distinct tags of its input, and in the number of unknown items when the edit record was a decoded set (decode, change a field, patch); in both cases it now grows with that number times at most its logarithm, its memory bounded by the input's distinct tags and the edit's unknown items.
 - **A VMTI encoder's `OutOfRange` for an IMAPB value names its item.** The sensor field of view (Items 11, 12) and a VTarget Pack's IMAPB items were reported with tag 0 when out of range; they now carry their own tag (Python and JVM: the exception's tag), and tag 0 means only the targetId.
 
+### Fixed — tstrans-srt-sys, tstrans-rist-sys
+
+- **The `-sys` build scripts no longer rerun on every cargo call.** With the vendored libsrt, `tstrans-srt-sys`'s build script reran on every `cargo build` or `cargo test` (about four seconds each) and recompiled `tst-srt` and every crate above it, because its bindgen step watched the headers that libsrt's own install step rewrites on each run. `tstrans-rist-sys` did the same once after each clean build, with the header it stages. Both now watch only the vendored sources and the system headers they read. Both scripts now also rerun when `CC`, `CXX`, `CFLAGS` or `CXXFLAGS` changes, which the perpetual rerun had hidden.
+
 ### Fixed — tstrans-rist-sys
 
 - **The vendored librist builds with MSVC 19.52.** librist 0.2.20's `stdatomic.h` shim for MSVC calls `__has_include_next` in the same `#if` as its clang test; MSVC 19.52 (a Visual Studio 2026 build tools update) rejects that with error C7780, so the `rist` feature did not compile on Windows with that compiler. MSVC 19.51 accepts it. The build now stages the header with the call inside the clang branch; the pinned librist commit is unchanged, and a host librist found through pkg-config is used as it is.
