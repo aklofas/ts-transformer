@@ -196,6 +196,11 @@ fn main() {
     // fingerprint untouched and a cached UNINSTRUMENTED librist.a/libmbed*.a
     // silently survives into a sanitized run — an invisible false-green.
     println!("cargo:rerun-if-env-changed=TST_NATIVE_SANITIZER");
+    // The compiler variables the cmake crate (and meson) read; nothing watched
+    // them while the script reran on every call.
+    for var in ["CC", "CXX", "CFLAGS", "CXXFLAGS"] {
+        println!("cargo:rerun-if-env-changed={var}");
+    }
 
     // Symbol hygiene (hiding librist's static exports from downstream cdylib
     // export tables) is done in each cdylib crate's own build.rs, not here:
@@ -284,7 +289,7 @@ fn main() {
     let mut builder = bindgen::Builder::default()
         .header("wrapper.h")
         .rust_edition(bindgen::RustEdition::Edition2024)
-        .parse_callbacks(Box::new(bindgen::CargoCallbacks::new()))
+        .parse_callbacks(Box::new(Callbacks::new()))
         .ctypes_prefix("libc")
         .derive_debug(true)
         .derive_default(true)
@@ -826,6 +831,39 @@ fn write_if_changed(path: &Path, bytes: &[u8]) {
     }
     std::fs::write(path, bytes)
         .unwrap_or_else(|e| panic!("Failed to write {}: {e}", path.display()));
+}
+
+
+/// bindgen's `CargoCallbacks`, minus the headers under `OUT_DIR`: this script stages them
+/// on every run of this script, so watching them made cargo rerun it on
+/// every call. The vendored sources they come from are watched above.
+#[derive(Debug)]
+struct Callbacks {
+    cargo: bindgen::CargoCallbacks,
+    out_dir: PathBuf,
+}
+
+impl Callbacks {
+    fn new() -> Self {
+        Callbacks {
+            cargo: bindgen::CargoCallbacks::new(),
+            out_dir: PathBuf::from(env::var("OUT_DIR").unwrap()),
+        }
+    }
+}
+
+impl bindgen::callbacks::ParseCallbacks for Callbacks {
+    fn header_file(&self, filename: &str) {
+        self.cargo.header_file(filename);
+    }
+    fn include_file(&self, filename: &str) {
+        if !Path::new(filename).starts_with(&self.out_dir) {
+            self.cargo.include_file(filename);
+        }
+    }
+    fn read_env_var(&self, key: &str) {
+        self.cargo.read_env_var(key);
+    }
 }
 
 /// Build librist from `vendor/librist` via meson + ninja.
