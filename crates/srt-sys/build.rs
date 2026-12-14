@@ -120,10 +120,10 @@ fn apply_apple_ios(cfg: &mut cmake::Config, target: &str) {
         .define("CMAKE_FIND_ROOT_PATH_MODE_PACKAGE", "BOTH");
 }
 
-
-/// bindgen's `CargoCallbacks`, minus the headers under `OUT_DIR`: cmake's install step rewrites them
-/// on every run of this script, so watching them made cargo rerun it on
-/// every call. The vendored sources they come from are watched above.
+/// bindgen's `CargoCallbacks`, minus the headers under `OUT_DIR`: cmake's
+/// install step rewrites them on every run of this script, so watching them
+/// made cargo rerun it on every call. The vendored sources they come from are
+/// watched in `main`.
 #[derive(Debug)]
 struct Callbacks {
     cargo: bindgen::CargoCallbacks,
