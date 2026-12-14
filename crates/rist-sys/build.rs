@@ -112,6 +112,12 @@ fn build_mbedtls(sanitizer: Option<&str>) -> PathBuf {
             .define("CMAKE_MSVC_RUNTIME_LIBRARY", "MultiThreadedDLL");
     }
 
+    // cmake drops this call's definitions (the install prefix among them)
+    // when a changed CMAKE_C_COMPILER makes it reset a kept cache, so every
+    // run configures from scratch, as srt-sys's does: libsrt's configure
+    // shares its build directory and the cmake crate clears that on each run.
+    let _ = std::fs::remove_dir_all(PathBuf::from(env::var("OUT_DIR").unwrap()).join("build"));
+
     cfg.build()
 
     // (A former workaround here staged mbedTLS's private `entropy_poll.h`
@@ -196,8 +202,7 @@ fn main() {
     // fingerprint untouched and a cached UNINSTRUMENTED librist.a/libmbed*.a
     // silently survives into a sanitized run — an invisible false-green.
     println!("cargo:rerun-if-env-changed=TST_NATIVE_SANITIZER");
-    // The compiler variables the cmake crate (and meson) read; nothing watched
-    // them while the script reran on every call.
+    // The compiler variables the cmake crate and meson read.
     for var in ["CC", "CXX", "CFLAGS", "CXXFLAGS"] {
         println!("cargo:rerun-if-env-changed={var}");
     }
@@ -834,9 +839,9 @@ fn write_if_changed(path: &Path, bytes: &[u8]) {
 }
 
 /// bindgen's `CargoCallbacks`, minus the headers under `OUT_DIR`: this script
-/// stages them on every run, so watching them made cargo rerun it once more
-/// after each clean build. The vendored sources they come from are watched in
-/// `main`.
+/// writes them on every run, so watching them would make cargo rerun it once
+/// more after each clean build. The vendored sources they come from are
+/// watched in `main`.
 #[derive(Debug)]
 struct Callbacks {
     cargo: bindgen::CargoCallbacks,

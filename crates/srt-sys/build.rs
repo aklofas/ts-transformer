@@ -122,7 +122,7 @@ fn apply_apple_ios(cfg: &mut cmake::Config, target: &str) {
 
 /// bindgen's `CargoCallbacks`, minus the headers under `OUT_DIR`: cmake's
 /// install step rewrites them on every run of this script, so watching them
-/// made cargo rerun it on every call. The vendored sources they come from are
+/// would make cargo rerun it for ever. The vendored sources they come from are
 /// watched in `main`.
 #[derive(Debug)]
 struct Callbacks {
@@ -225,8 +225,7 @@ fn main() {
     // fingerprint untouched and a cached UNINSTRUMENTED libsrt.a/libmbed*.a
     // silently survives into a sanitized run — an invisible false-green.
     println!("cargo:rerun-if-env-changed=TST_NATIVE_SANITIZER");
-    // The compiler variables the cmake crate (and meson) read; nothing watched
-    // them while the script reran on every call.
+    // The compiler variables the cmake crate reads.
     for var in ["CC", "CXX", "CFLAGS", "CXXFLAGS"] {
         println!("cargo:rerun-if-env-changed={var}");
     }
