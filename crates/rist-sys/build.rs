@@ -833,10 +833,10 @@ fn write_if_changed(path: &Path, bytes: &[u8]) {
         .unwrap_or_else(|e| panic!("Failed to write {}: {e}", path.display()));
 }
 
-
-/// bindgen's `CargoCallbacks`, minus the headers under `OUT_DIR`: this script stages them
-/// on every run of this script, so watching them made cargo rerun it on
-/// every call. The vendored sources they come from are watched above.
+/// bindgen's `CargoCallbacks`, minus the headers under `OUT_DIR`: this script
+/// stages them on every run, so watching them made cargo rerun it once more
+/// after each clean build. The vendored sources they come from are watched in
+/// `main`.
 #[derive(Debug)]
 struct Callbacks {
     cargo: bindgen::CargoCallbacks,
