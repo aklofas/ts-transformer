@@ -120,6 +120,39 @@ fn apply_apple_ios(cfg: &mut cmake::Config, target: &str) {
         .define("CMAKE_FIND_ROOT_PATH_MODE_PACKAGE", "BOTH");
 }
 
+
+/// bindgen's `CargoCallbacks`, minus the headers under `OUT_DIR`: cmake's install step rewrites them
+/// on every run of this script, so watching them made cargo rerun it on
+/// every call. The vendored sources they come from are watched above.
+#[derive(Debug)]
+struct Callbacks {
+    cargo: bindgen::CargoCallbacks,
+    out_dir: PathBuf,
+}
+
+impl Callbacks {
+    fn new() -> Self {
+        Callbacks {
+            cargo: bindgen::CargoCallbacks::new(),
+            out_dir: PathBuf::from(env::var("OUT_DIR").unwrap()),
+        }
+    }
+}
+
+impl bindgen::callbacks::ParseCallbacks for Callbacks {
+    fn header_file(&self, filename: &str) {
+        self.cargo.header_file(filename);
+    }
+    fn include_file(&self, filename: &str) {
+        if !Path::new(filename).starts_with(&self.out_dir) {
+            self.cargo.include_file(filename);
+        }
+    }
+    fn read_env_var(&self, key: &str) {
+        self.cargo.read_env_var(key);
+    }
+}
+
 /// Build the vendored mbedTLS to a private install prefix.
 /// Returns the install prefix path.
 ///
@@ -192,6 +225,11 @@ fn main() {
     // fingerprint untouched and a cached UNINSTRUMENTED libsrt.a/libmbed*.a
     // silently survives into a sanitized run — an invisible false-green.
     println!("cargo:rerun-if-env-changed=TST_NATIVE_SANITIZER");
+    // The compiler variables the cmake crate (and meson) read; nothing watched
+    // them while the script reran on every call.
+    for var in ["CC", "CXX", "CFLAGS", "CXXFLAGS"] {
+        println!("cargo:rerun-if-env-changed={var}");
+    }
 
     // Symbol hygiene for downstream cdylib consumers is wired in each cdylib
     // crate's OWN build.rs, not here: a `cargo:rustc-link-arg-cdylib` directive
@@ -296,7 +334,7 @@ fn main() {
         .derive_default(true)
         .derive_copy(true)
         .layout_tests(false)
-        .parse_callbacks(Box::new(bindgen::CargoCallbacks::new()));
+        .parse_callbacks(Box::new(Callbacks::new()));
 
     // The libc crate exposes `sockaddr` / `sockaddr_storage` on Unix
     // targets, so we blocklist bindgen's auto-generated copies and
