@@ -326,7 +326,8 @@ fn a_flag_given_twice_is_refused() {
 #[test]
 fn a_judge_named_by_a_relative_path_runs() {
     // Each judge runs in its case's folder, so a relative path given on the
-    // command line must still name the build.
+    // command line must still name the build, and the record names it by
+    // its absolute path.
     let ws = Workspace::new("relative");
     let bin = Path::new(BIN);
     let name = bin.file_name().unwrap();
@@ -343,6 +344,15 @@ fn a_judge_named_by_a_relative_path_runs() {
         .output()
         .unwrap();
     assert_eq!(out.status.code(), Some(0), "{}", stdout(&out));
+    let record = ws
+        .root
+        .join("work")
+        .join("1-rejudge-five-legs")
+        .join(RECORD_NAME);
+    let record: serde_json::Value = serde_json::from_slice(&fs::read(record).unwrap()).unwrap();
+    for side in ["base", "cand"] {
+        assert_eq!(record[side]["bin"].as_str().unwrap(), BIN, "{side}");
+    }
 }
 
 #[test]
