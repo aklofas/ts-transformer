@@ -90,17 +90,20 @@ impl std::fmt::Debug for SrtSocket {
 
 /// What a caller can tell about an [`SrtSocket`] from [`SrtSocket::state`].
 ///
-/// - `Connected`: libsrt reports the connection up. This does not prove the
-///   peer is still there: when the peer closes within about 1 ms of accepting
-///   a caller that connected in libsrt's blocking mode, the caller's socket
-///   keeps reading `Connected` until its peer idle timeout, about 5 s
-///   (measured: 5 118 ms).
-/// - `Broken`: libsrt broke the connection (peer idle timeout), or the peer
-///   closed it while data it sent is still unread: the socket reads `Closed`
-///   about a second after that data has been read (measured: 1.0 s). Any state libsrt reports that is not one
-///   of the others reads `Broken` too.
+/// - `Connected`: libsrt reports the connection up; carry on. This does not
+///   prove the peer is still there: when the peer closes within about 1 ms of
+///   accepting a caller that connected in libsrt's blocking mode, the
+///   caller's socket keeps reading `Connected` until its peer idle timeout
+///   (libsrt's default, about 5 s).
+/// - `Broken`: libsrt gave up on the connection (the peer went silent past
+///   the peer idle timeout), or the peer closed it while data it sent is
+///   still unread. The link is gone, but received data may still be waiting:
+///   read until `recv` errors, then drop the socket. Once the data is read
+///   the socket reads `Closed` shortly after (about a second on a local
+///   link). Any other state libsrt reports reads `Broken` too.
 /// - `Closed`: the socket is closed or gone: the peer closed it, this side
-///   cancelled or closed it, or process exit has begun.
+///   cancelled or closed it, or process exit has begun. Nothing more can be
+///   read or sent; drop the socket.
 #[non_exhaustive]
 #[derive(Clone, Copy, Debug, PartialEq, Eq, Hash)]
 pub enum SrtSocketState {
@@ -536,13 +539,14 @@ impl SrtSocket {
 
     /// The connection's state as libsrt reports it: [`SrtSocketState`].
     ///
-    /// Never waits: it takes no lock a parked `send` or `recv` holds. Reads
-    /// `Closed` once process exit has begun, without calling libsrt.
+    /// Returns at once: it is one local query to libsrt and no packet is
+    /// exchanged. Reads `Closed` once process exit has begun, without calling
+    /// libsrt.
     ///
     /// `Connected` does not prove the peer is still there: when the peer
     /// closes within about 1 ms of accepting a caller that connected in
     /// libsrt's blocking mode, the caller's socket keeps reading `Connected`
-    /// until its peer idle timeout, about 5 s (measured: 5 118 ms). After a
+    /// until its peer idle timeout (libsrt's default, about 5 s). After a
     /// close, libsrt may reuse the socket's id (see
     /// [`cancel_handle`](Self::cancel_handle)), so the answer is about this
     /// `SrtSocket` only while it is alive.
@@ -1225,7 +1229,7 @@ mod tests {
     fn socket_state_from_raw_maps_every_libsrt_value() {
         use SrtSocketState::{Broken, Closed, Connected};
         let want = [
-            (-1_i64, Broken),
+            (-1_i64, Broken), // out of range, not a libsrt state
             (0, Broken),
             (1, Broken),
             (2, Broken),
