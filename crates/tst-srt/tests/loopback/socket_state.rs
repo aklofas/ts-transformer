@@ -16,7 +16,10 @@ fn pair() -> (SrtSocket, SrtSocket, tst_srt::SrtListener) {
             .connect(format!("127.0.0.1:{port}"))
             .expect("connect")
     });
-    let (accepted, _) = lb.listener.accept().expect("accept");
+    let (accepted, _) = lb
+        .listener
+        .accept_timeout(Duration::from_secs(5))
+        .expect("accept");
     (caller.join().expect("caller thread"), accepted, lb.listener)
 }
 
