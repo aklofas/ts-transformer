@@ -1197,8 +1197,9 @@ What it cannot show:
   says nothing about the `soak.sh` change.
 - Numbers compare as the `u64`, `i64` or `f64` they parse to, so integers
   wider than 64 bits, or decimals written past an `f64`'s precision, that
-  differ can read equal by value; the bytes line then says `no`. The judge
-  writes no such numbers today.
+  differ can read equal by value; the bytes line then says `no`. In a
+  harvest that differs elsewhere the bytes line says `no` anyway, so there
+  nothing flags such a number. The judge writes no such numbers today.
 
 The checked-in harvest `crates/tst-interop/tests/fixtures/rejudge/five-legs/`
 goes through the tool in ordinary CI, and its `soak-results.json` must stay
