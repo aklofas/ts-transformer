@@ -66,7 +66,7 @@ jobs:
       # cargo-deny runs `cargo metadata` on the runner, so it needs the toolchain.
       - uses: ./.github/actions/rust-setup
 
-      - uses: taiki-e/install-action@ba5e746c23a7afe3397118297613968c6e2d46e6 # v2
+      - uses: taiki-e/install-action@796b71f44efba433c90f3fb578eeb2fc2e0c364c # v2
         with:
           tool: cargo-deny@0.20.2
 
