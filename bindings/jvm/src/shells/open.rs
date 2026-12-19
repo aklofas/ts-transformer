@@ -91,9 +91,10 @@ fn check<'local, C>(
 
 /// Open a send transport for a shell, after [`check`] (which runs `config`).
 /// `None` with an exception pending on a failed check or open. `cancel` is
-/// the caller's `OpenCancel`: a sender dials and takes no slot, so only a
-/// cancel before or during the connect is seen, as `CLOSED` once the connect
-/// ends.
+/// the caller's `OpenCancel`: an `srt://` sender's dial takes its slot, so the
+/// object's `cancel()` ends that dial; the other schemes take none, so only a
+/// cancel before or during their connect is seen, as `CLOSED` once the
+/// connect ends.
 pub(super) fn open_send<'local, C>(
     env: &mut Env<'local>,
     url: &str,
@@ -102,7 +103,10 @@ pub(super) fn open_send<'local, C>(
 ) -> Option<(Opened<Box<dyn Transport>>, C)> {
     let (domain, slot, config) = check(env, url, cancel, config)?;
     let opened = match domain {
-        Domain::Srt => tst_srt::opener::open_sender(url),
+        Domain::Srt => match &slot {
+            Some(slot) => tst_srt::opener::open_sender_with_cancel(url, slot),
+            None => tst_srt::opener::open_sender(url),
+        },
         Domain::Rtp => tst_rtp::opener::open_sender(url),
         Domain::Udp => tst_udp::opener::open_sender(url),
         Domain::Tcp => tst_tcp::opener::open_sender(url),

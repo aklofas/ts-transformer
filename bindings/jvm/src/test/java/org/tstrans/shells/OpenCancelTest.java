@@ -514,10 +514,9 @@ class OpenCancelTest {
     // ----------------------------------------------------------------------------------------
 
     /**
-     * A cancel during a caller-mode dial does not interrupt it; the dial to a port nothing
-     * answers then times out, and the open reports the cancel instead. The dial is proven in
-     * progress by its first handshake datagram arriving at that port, past the open's check
-     * of the object.
+     * A cancel during a caller-mode dial to a port nothing answers ends it, and the open
+     * reports the cancel, never the timeout. The dial is proven in progress by its first
+     * handshake datagram arriving at that port, past the open's check of the object.
      */
     @ParameterizedTest
     @ValueSource(strings = {"Sender.open", "ManagedSender.fromUrl", "ManagedDemuxReceiver.fromUrl"})
@@ -627,30 +626,42 @@ class OpenCancelTest {
     }
 
     /**
-     * The cancel lands while the dial is held in progress; the dial then connects, but the
-     * open throws CLOSED, closes the connection and hands nothing out.
+     * How soon after the cancel a dial held in progress must have ended. The cancel closes the
+     * dialling socket, which the dial sees at its next poll (milliseconds); a dial the cancel
+     * does not reach runs to its connect timeout, 5 s here.
      */
-    @Test
+    private static final long DIAL_ENDS_WITHIN_MS = 1_000;
+
+    /**
+     * The cancel lands while the dial is held in progress at the relay: it ends the dial, and
+     * the open throws CLOSED and hands nothing out. The connection is never made, so the
+     * listener hears no SHUTDOWN when the relay lets the held handshake through afterwards.
+     */
+    @ParameterizedTest
+    @ValueSource(strings = {"Sender.open", "MuxSender.open", "ManagedSender.fromUrl"})
     @Timeout(60)
-    void aDialThatSucceedsAfterTheCancelIsClosedAgain() throws Exception {
+    void aDialHeldInProgressEndsAtTheCancel(String name) throws Exception {
         try (Listener lst = new Builder("srt://127.0.0.1:0").listener().listen();
              HeldRelay relay = new HeldRelay(lst.localAddr().getPort());
              OpenCancel oc = new OpenCancel()) {
-            Opening o = new Opening(() -> Sender.open(
+            Opening o = new Opening(() -> callerOpen(name).open(
                 "srt://127.0.0.1:" + relay.port() + "?conntimeo=5000", oc));
             try {
                 assertTrue(relay.dialSeen.await(DEADLINE_MS, TimeUnit.MILLISECONDS), "the caller never dialled");
                 assertFalse(o.result.isDone());
                 oc.cancel();
-                relay.release();
-                o.join("Sender.open");
+                o.thread.join(DIAL_ENDS_WITHIN_MS);
+                assertFalse(o.thread.isAlive(),
+                    name + ": the dial did not end within " + DIAL_ENDS_WITHIN_MS + " ms of the cancel");
                 assertSrtClosed(o.error());
                 assertNull(o.value());
-                // The dial did connect, and the open closed the connection again:
-                // libsrt sends a SHUTDOWN only on a connected socket.
-                assertTrue(relay.shutdownSeen.await(DEADLINE_MS, TimeUnit.MILLISECONDS),
-                    "no SHUTDOWN: the dial never connected");
+                relay.release();
+                // An absence, so a bounded look: libsrt sends a SHUTDOWN only on a connected
+                // socket, and a dial still alive would connect at once.
+                assertFalse(relay.shutdownSeen.await(500, TimeUnit.MILLISECONDS),
+                    "a SHUTDOWN: the dial connected");
             } finally {
+                relay.release();
                 o.thread.join(DEADLINE_MS);
                 o.closeResult();
             }

@@ -269,8 +269,18 @@ jni_native! {
             // One open path: the initial dial, the reconnect
             // factory, the attempt counter and the cancel/stats handles are composed
             // in tst-srt, once. A bad MuxerConfig stays a MuxException, as before.
-            tst_srt::shells::managed_mux_sender_from_url(&parsed, policy, muxer_cfg)
-                .map_err(ManagedOpenError::Open)
+            // Given an `OpenCancel`, the open's slot is the factory's, so the
+            // object's `cancel()` ends the first dial.
+            match &slot {
+                Some(slot) => tst_srt::shells::managed_mux_sender_from_url_with_cancel(
+                    &parsed,
+                    policy,
+                    muxer_cfg,
+                    Arc::clone(slot),
+                ),
+                None => tst_srt::shells::managed_mux_sender_from_url(&parsed, policy, muxer_cfg),
+            }
+            .map_err(ManagedOpenError::Open)
         })();
         let (inner, handles, stats) =
             match finish(slot, opened, ManagedOpenError::closed()) {

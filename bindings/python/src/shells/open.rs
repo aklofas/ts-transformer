@@ -53,9 +53,10 @@ fn unreachable_scheme<T>() -> Result<T, BindingError> {
 }
 
 /// Open a send transport for a shell, with the GIL released. `oc` is the
-/// open's cancel object (see [`crate::shells::open_cancel`]): a sender
-/// takes no slot, so only a cancel before or during the connect is seen,
-/// as `CLOSED` once it ends.
+/// open's cancel object (see [`crate::shells::open_cancel`]): an `srt://`
+/// sender's dial takes its slot, so a cancel ends that dial; the other
+/// schemes take none, so only a cancel before or during their connect is
+/// seen, as `CLOSED` once it ends.
 ///
 /// The checks run in one order for every open: the scheme (`ValueError`),
 /// the cancelled object (`CLOSED`), then `config` (the shell's
@@ -75,7 +76,7 @@ pub(crate) fn open_send<C>(
     let r = crate::util::allow_threads_parking(py, || {
         let r = match d {
             #[cfg(feature = "srt")]
-            Domain::Srt => tst_srt::opener::open_sender(url),
+            Domain::Srt => tst_srt::opener::open_sender_with_cancel(url, &slot),
             #[cfg(feature = "rtp")]
             Domain::Rtp => tst_rtp::opener::open_sender(url),
             #[cfg(feature = "udp")]

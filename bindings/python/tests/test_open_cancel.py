@@ -504,11 +504,11 @@ class _HeldRelay:
     ["Sender.open", "ManagedSender.from_url", "ManagedDemuxReceiver.from_url"],
 )
 def test_a_dial_that_fails_after_the_cancel_reports_closed(name: str) -> None:
-    """A cancel during a caller-mode dial does not interrupt it; the dial is
-    then refused by the listener, and the open reports the cancel instead
-    of the refusal. The relay holds the dial in progress until the cancel
-    has run, and the connect timeout is far longer than the test, so the
-    dial can only end by the refusal, after the cancel."""
+    """A cancel during a caller-mode dial ends it, and the open reports the
+    cancel, never the refusal the listener would give. The relay holds the
+    dial in progress until the cancel has run, and the connect timeout is
+    far longer than the test, so the dial can only end at the cancel or by
+    the refusal after it."""
     lst = srt.Builder("srt://127.0.0.1:0?mode=listener").listen()
     lst.rules().set_default(srt.ListenRule.reject(srt.RejectReason.FORBIDDEN))
     relay = _HeldRelay(lst.local_addr()[1])
@@ -530,29 +530,41 @@ def test_a_dial_that_fails_after_the_cancel_reports_closed(name: str) -> None:
         o.close_result()
 
 
-def test_a_dial_that_succeeds_after_the_cancel_is_closed_again() -> None:
-    """The cancel lands while the dial is held in progress; the dial then
-    connects, but the open raises CLOSED, closes the connection and hands
-    nothing out."""
+# How soon after the cancel a dial held in progress must have ended. The
+# cancel closes the dialling socket, which the dial sees at its next poll
+# (milliseconds); a dial the cancel does not reach runs to its connect
+# timeout, 5 s here.
+_DIAL_ENDS_WITHIN_S = 1.0
+
+
+@pytest.mark.parametrize("name", ["Sender.open", "MuxSender.open", "ManagedSender.from_url"])
+def test_a_dial_held_in_progress_ends_at_the_cancel(name: str) -> None:
+    """The cancel lands while the dial is held in progress at the relay: it
+    ends the dial, and the open raises CLOSED and hands nothing out. The
+    connection is never made, so the listener hears no SHUTDOWN when the
+    relay lets the held handshake through afterwards."""
     lst = srt.Builder("srt://127.0.0.1:0?mode=listener").listen()
     relay = _HeldRelay(lst.local_addr()[1])
     oc = OpenCancel()
-    o = _Open(lambda: shells.Sender.open(f"srt://127.0.0.1:{relay.port}?conntimeo=5000", cancel=oc))
+    url = f"srt://127.0.0.1:{relay.port}?conntimeo=5000"
+    o = _Open(lambda: CALLER_OPENS[name](url, oc))
     try:
         assert relay.dial_seen.wait(DEADLINE_S), "the caller never dialled"
         assert not o.done.is_set()
         oc.cancel()
-        relay.release()
-        o.join("Sender.open")
+        assert o.done.wait(_DIAL_ENDS_WITHIN_S), (
+            f"{name}: the dial did not end within {_DIAL_ENDS_WITHIN_S} s of the cancel"
+        )
         _assert_closed(o.error)
         assert o.result is None
-        # The dial did connect, and the open closed the connection again:
-        # libsrt sends a SHUTDOWN only on a connected socket.
-        assert relay.shutdown_seen.wait(DEADLINE_S), "no SHUTDOWN: the dial never connected"
+        relay.release()
+        # An absence, so a bounded look: libsrt sends a SHUTDOWN only on a
+        # connected socket, and a dial still alive would connect at once.
+        assert not relay.shutdown_seen.wait(0.5), "a SHUTDOWN: the dial connected"
     finally:
+        relay.close()
         o.thread.join(DEADLINE_S)
         o.close_result()
-        relay.close()
         lst.close()
 
 
