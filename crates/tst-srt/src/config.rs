@@ -47,9 +47,7 @@ pub struct SrtSocketConfig {
     /// addresses: each address gets the remaining time divided by the
     /// addresses left, and a single address gets the whole budget (see
     /// [`SrtSocket::connect_with`](crate::SrtSocket::connect_with)).
-    /// libsrt polls the connect deadline about once a second, so each
-    /// attempt against a silent address costs at least one second, and a
-    /// budget below about a second per address may not reach a later address.
+    /// Each attempt ends within about 10 ms of its share.
     /// `None` keeps libsrt's 3-second default as the budget. For radio links
     /// (LOS interruptions, antenna repointing) [`Self::sender_defaults`],
     /// [`Self::receiver_defaults`] and [`SrtUrl::connect`](crate::SrtUrl::connect)

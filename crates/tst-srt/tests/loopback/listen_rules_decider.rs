@@ -453,6 +453,53 @@ fn rules_edits_inside_the_decider_return_at_once() {
     slot.lock().unwrap().take();
 }
 
+/// A decider that dials: the dial waits on its own socket, not on the
+/// receive thread the decider runs on, so a dial to a silent port ends at
+/// its 300 ms timeout (not at libsrt's next once-a-second look at it). The
+/// caller the decider decided on then connects, and a second caller right
+/// after it: the failed dial's close did not hold the port.
+#[test]
+fn a_dial_inside_a_decider_ends_at_its_connect_timeout() {
+    require_loopback!();
+    let silent = std::net::UdpSocket::bind("127.0.0.1:0").expect("bind a silent socket");
+    let dead = silent.local_addr().expect("silent address");
+    let inside: Arc<Mutex<Option<(Duration, String)>>> = Arc::default();
+    let Loopback { mut listener, port } = {
+        let inside = inside.clone();
+        with_decider(move |hs| {
+            if hs.stream_id() == b"dial" {
+                let started = Instant::now();
+                let r = SrtSocketBuilder::new()
+                    .connect_timeout(Duration::from_millis(300))
+                    .connect(dead);
+                *inside.lock().unwrap() = Some((started.elapsed(), format!("{:?}", r.err())));
+            }
+            Some(ListenRule::Accept)
+        })
+    };
+    let _first = connect(port, Some("dial")).expect("the caller the decider dialled for connects");
+    let (took, outcome) = inside.lock().unwrap().clone().expect("the decider dialled");
+    assert_eq!(outcome, format!("{:?}", Some(SrtConnectError::TimedOut)));
+    assert!(
+        (Duration::from_millis(290)..=Duration::from_millis(700)).contains(&took),
+        "the dial inside the decider ended {took:?} after it began, its timeout is 300 ms"
+    );
+    let started = Instant::now();
+    let _second = connect(port, Some("next")).expect("a second caller connects");
+    assert!(
+        started.elapsed() < Duration::from_secs(1),
+        "the second caller took {:?}",
+        started.elapsed()
+    );
+    listener
+        .accept_timeout(accept_timeout())
+        .expect("accept the first");
+    listener
+        .accept_timeout(accept_timeout())
+        .expect("accept the second");
+    drop(silent);
+}
+
 /// Cancels the slot when dropped, so a failed assertion never leaves the
 /// accept parked.
 struct CancelOnDrop(Arc<CancelSlot>);

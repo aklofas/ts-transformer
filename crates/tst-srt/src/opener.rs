@@ -10,10 +10,11 @@
 use std::sync::Arc;
 
 use tst_core::cancel::CancelSlot;
-use tst_core::transport::{RecvTransport, Transport};
+use tst_core::transport::{RecvTransport, Transport, TransportError};
 use tst_pipeline::binding::opened::{cancel_of, recv_cancel_of};
 use tst_pipeline::binding::{BindingError, BindingErrorKind, Domain, Opened};
 
+use crate::error::SrtError;
 use crate::url::{Mode, SrtUrl};
 
 /// Open an `srt://` sender: `?mode=caller` (the default) connects.
@@ -24,6 +25,22 @@ use crate::url::{Mode, SrtUrl};
 /// # Errors
 /// `ConfigInvalid` for another mode; the URL and connect errors' kinds otherwise.
 pub fn open_sender(url: &str) -> Result<Opened<Box<dyn Transport>>, BindingError> {
+    open_sender_with_cancel(url, &Arc::new(CancelSlot::new()))
+}
+
+/// [`open_sender`] whose dial a cancel of `dial` ends. A slot cancelled
+/// before the call refuses the open with the `Closed` kind before the URL's
+/// keys are checked or its host is resolved; a cancel during the dial ends
+/// it once its address is resolved, with the same kind. A dial that had
+/// connected when the cancel came is returned (a success wins).
+///
+/// # Errors
+/// `ConfigInvalid` for another mode; `Closed` for a cancel before or during
+/// the dial; the URL and connect errors' kinds otherwise.
+pub fn open_sender_with_cancel(
+    url: &str,
+    dial: &Arc<CancelSlot>,
+) -> Result<Opened<Box<dyn Transport>>, BindingError> {
     let parsed = SrtUrl::parse(url)?;
     if parsed.mode != Mode::Caller {
         return Err(BindingError::new(
@@ -34,7 +51,10 @@ pub fn open_sender(url: &str) -> Result<Opened<Box<dyn Transport>>, BindingError
             ),
         ));
     }
-    let t = parsed.connect_recv()?;
+    if dial.is_cancelled() {
+        return Err(SrtError::Transport(TransportError::ExplicitClose).into());
+    }
+    let t = crate::shells::failure_under_cancel(parsed.connect_recv_with_slot(dial), dial)?;
     let cancel = cancel_of(&t);
     Ok(Opened::new(Box::new(t), cancel, Domain::Srt))
 }

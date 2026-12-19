@@ -715,7 +715,7 @@ impl SrtListener {
 }
 
 /// Releases a per-call epoll set on every return path.
-struct EpollSet(c_int);
+pub(crate) struct EpollSet(pub(crate) c_int);
 
 impl Drop for EpollSet {
     fn drop(&mut self) {

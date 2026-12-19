@@ -328,11 +328,27 @@ impl SrtUrl {
 
     /// Shared dial tail: an IPv6-safe `host:port` join
     /// ([`crate::addr::join_host_port`]) → [`SrtSocket::connect_with`], which
-    /// walks every resolved address → [`SrtTransport::new`].
-    fn dial(&self, cfg: &SrtSocketConfig) -> Result<SrtTransport, SrtError> {
+    /// walks every resolved address, with `slot` reaching the dial →
+    /// [`SrtTransport::new`].
+    fn dial(&self, cfg: &SrtSocketConfig, slot: &CancelSlot) -> Result<SrtTransport, SrtError> {
         let addr = crate::addr::join_host_port(&self.host, self.port);
-        let socket = SrtSocket::connect_with(cfg, addr.as_str())?;
+        let socket = SrtSocket::connect_with_slot(cfg, addr.as_str(), slot)?;
         Ok(SrtTransport::new(socket))
+    }
+
+    /// [`connect`](Self::connect), with a cancel through `slot` that ends
+    /// the dial once its address is resolved.
+    pub(crate) fn connect_with_slot(&self, slot: &CancelSlot) -> Result<SrtTransport, SrtError> {
+        self.dial(&self.socket_config(Role::Sender), slot)
+    }
+
+    /// [`connect_recv`](Self::connect_recv), with a cancel through `slot`
+    /// that ends the dial once its address is resolved.
+    pub(crate) fn connect_recv_with_slot(
+        &self,
+        slot: &CancelSlot,
+    ) -> Result<SrtTransport, SrtError> {
+        self.dial(&self.socket_config(Role::Receiver), slot)
     }
 
     /// Open this URL as a **caller** for the SENDER path: dial `host:port`
@@ -368,7 +384,7 @@ impl SrtUrl {
     ///
     /// [`SrtConnectError`]: crate::SrtConnectError
     pub fn connect(&self) -> Result<SrtTransport, SrtError> {
-        self.dial(&self.socket_config(Role::Sender))
+        self.connect_with_slot(&CancelSlot::new())
     }
 
     /// Open this URL as a **caller** for the plain/receive path: exactly
@@ -389,7 +405,7 @@ impl SrtUrl {
     /// Identical to [`connect`](Self::connect): [`SrtError::Connect`]
     /// carrying the typed [`SrtConnectError`](crate::SrtConnectError).
     pub fn connect_recv(&self) -> Result<SrtTransport, SrtError> {
-        self.dial(&self.socket_config(Role::Receiver))
+        self.connect_recv_with_slot(&CancelSlot::new())
     }
 
     /// Open this URL as a **listener**: bind `host:port` (an empty host
@@ -780,7 +796,7 @@ pub const URL_KEYS: &[QueryKey<SrtSocketConfig, SrtUrlError>] = &[
     QueryKey::new(
         "conntimeo",
         &["connect_timeout"],
-        "Deadline for the whole connect, shared across the resolved addresses; polled about once a second",
+        "Deadline for the whole connect, shared across the resolved addresses; kept to about 10 ms",
         "milliseconds",
         set_connect_timeout,
     ),

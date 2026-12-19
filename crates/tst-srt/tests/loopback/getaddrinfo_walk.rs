@@ -27,8 +27,8 @@ fn connect_walks_to_v4_when_v6_first_and_unbindable() {
     let accept = lb.spawn_accept(|sock| sock);
     accept.wait_ready();
 
-    // libsrt checks the connect deadline once a second, so a 500 ms budget
-    // is spent on the silent address and never reaches the live one.
+    // The silent address gets half of the 3 s budget, the live one the
+    // rest.
     let socket = SrtSocketBuilder::new()
         .connect_timeout(Duration::from_secs(3))
         .send_timeout(Duration::from_secs(5))
@@ -62,20 +62,20 @@ fn dead_address_gets_only_its_share_of_the_connect_budget() {
 
     assert_eq!(socket.peer_addr().unwrap(), live);
     // The silent address gets half the budget (two addresses left), 2 s,
-    // which libsrt spends as two one-second slices, so the whole connect
-    // ends inside the budget. Unscaled on purpose: a connect that gave the
-    // silent address the whole budget takes at least the budget, and the
-    // live share is the margin for the loopback handshake.
+    // so the whole connect ends inside the budget. Unscaled on purpose: a
+    // connect that gave the silent address the whole budget takes at least
+    // the budget, and the live share is the margin for the loopback
+    // handshake.
     assert!(
         elapsed < budget,
         "the whole connect must end within its 4 s budget; elapsed={elapsed:?}",
     );
-    // The silent address was dialled and waited out its 2 s share (two 1 s
-    // slices), then the live address connected.
+    // The silent address was dialled and waited out its 2 s share, then
+    // the live address connected.
     assert!(
         elapsed >= Duration::from_millis(1800),
-        "the silent address should have been given half the 4 s budget (two \
-         1 s slices); elapsed={elapsed:?}",
+        "the silent address should have been given half the 4 s budget; \
+         elapsed={elapsed:?}",
     );
     let _ = accept.join();
     drop(socket);
@@ -101,15 +101,13 @@ fn walk_over_silent_addresses_fails_within_one_budget() {
         other => panic!("expected TimedOut, got {other:?}"),
     }
     // The first address gets a third of the budget and each later one an
-    // even split of what is left, but libsrt checks the connect deadline
-    // once a second, so the last attempt can run up to a second past the
-    // budget. Unscaled on purpose: the wrong behaviour (a full budget per
-    // address) takes at least 4.5 s, so the bound is the budget plus that
-    // second plus 1.5 s of scheduling slack.
+    // even split of what is left. Unscaled on purpose: the wrong behaviour
+    // (a full budget per address) takes at least 4.5 s, so the bound is the
+    // budget plus 2.5 s of scheduling slack.
     assert!(
         elapsed < budget + Duration::from_secs(1) + Duration::from_millis(1500),
-        "three silent addresses must share one 1.5 s budget (plus libsrt's \
-         one-second deadline check and scheduling slack); elapsed={elapsed:?}",
+        "three silent addresses must share one 1.5 s budget (plus scheduling \
+         slack); elapsed={elapsed:?}",
     );
     assert!(
         elapsed >= Duration::from_millis(1200),
@@ -159,19 +157,12 @@ fn walk_dials_the_first_address_even_with_no_budget_left() {
         Err(SrtConnectError::TimedOut) => {}
         other => panic!("expected TimedOut, got {other:?}"),
     }
-    // libsrt checks a blocking connect's deadline once a second, so a dial
-    // that happened costs about a second even with nothing left to spend.
+    // A dial with nothing left to spend ends at libsrt's first look at its
+    // deadline (measured about 10 ms). Whether the second address was
+    // dialled is read off the datagrams below.
     assert!(
-        elapsed >= Duration::from_millis(800),
-        "the first address must be dialled even with a spent budget; elapsed={elapsed:?}",
-    );
-    // A second dial would cost at least two more one-second slices (about
-    // 4 s), so 3.5 s still proves the second address was not dialled while
-    // leaving 1.5 s for slow runners.
-    assert!(
-        elapsed < Duration::from_millis(3500),
-        "a spent budget must not dial the second address (a second dial would \
-         cost at least two more one-second slices, about 4 s); elapsed={elapsed:?}",
+        elapsed < Duration::from_millis(500),
+        "a dial with a spent budget must end at once; elapsed={elapsed:?}",
     );
     // Direct evidence: the first silent socket received the handshake, the
     // second received nothing.

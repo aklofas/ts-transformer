@@ -3,8 +3,8 @@
 use crate::addr::{from_sockaddr, to_sockaddr};
 use crate::config::SrtSocketConfig;
 use crate::error::{
-    IoError, OptionError, RecvError, SendError, SrtConnectError, SrtErrno, classify_connect_error,
-    is_invalid_socket, last_error, last_reject,
+    IoError, OptionError, RecvError, RejectReason, SendError, SrtConnectError, SrtErrno,
+    classify_connect_error, is_invalid_socket, last_error, last_reject,
 };
 use crate::init::ensure_initialized;
 use crate::options::Passphrase;
@@ -12,7 +12,9 @@ use os_socketaddr::OsSocketAddr;
 use std::ffi::{c_char, c_int};
 use std::mem;
 use std::net::{SocketAddr, ToSocketAddrs};
+use std::sync::Arc;
 use std::time::{Duration, Instant};
+use tst_core::cancel::CancelSlot;
 use tst_core::mpegts::common::SRT_TS_BUNDLE_BYTES;
 
 const SRT_INVALID_SOCK: srt_sys::SRTSOCKET = -1;
@@ -230,10 +232,15 @@ impl SrtSocket {
     /// for the whole connect, shared across the resolved addresses: each
     /// address gets the remaining time divided by the addresses left, and a
     /// single address gets the whole budget. A rejected handshake fails at
-    /// once and leaves the rest of the budget to the next address. libsrt
-    /// polls the connect deadline about once a second, so each attempt
-    /// against a silent address costs at least one second, and a budget
-    /// below about a second per address may not reach a later address.
+    /// once and leaves the rest of the budget to the next address. Each
+    /// attempt ends within about 10 ms of its share.
+    ///
+    /// The dial runs in libsrt's non-blocking mode and waits for its outcome
+    /// on an event set, so a listener's close right after it accepted, or a
+    /// message it sent then, reaches the caller at once. Once the address is
+    /// resolved, the dial ends when its socket is closed under it: by the
+    /// process-exit guard, or, through the bindings' and the shells' opens,
+    /// by a cancel. Resolving the address cannot be interrupted.
     ///
     /// A config that carries a
     /// [`silent_peer_timeout`](SrtSocketConfig::silent_peer_timeout) is
@@ -251,6 +258,19 @@ impl SrtSocket {
     pub fn connect_with(
         config: &SrtSocketConfig,
         addr: impl ToSocketAddrs,
+    ) -> Result<Self, SrtConnectError> {
+        Self::connect_with_slot(config, addr, &CancelSlot::new())
+    }
+
+    /// [`connect_with`](Self::connect_with), with a cancel through `slot`
+    /// that ends the dial: each attempt's socket is installed in the slot
+    /// before its handshake starts and cleared when the attempt ends, and a
+    /// slot cancelled before an attempt stops the walk. Either way the dial
+    /// fails with libsrt's "socket closed during operation" error.
+    pub(crate) fn connect_with_slot(
+        config: &SrtSocketConfig,
+        addr: impl ToSocketAddrs,
+        slot: &CancelSlot,
     ) -> Result<Self, SrtConnectError> {
         crate::config::refuse_silent_peer_window(config).map_err(SrtConnectError::InvalidOption)?;
         // Resolved before the operation starts: a lookup can block for
@@ -293,28 +313,29 @@ impl SrtSocket {
             if crate::exit_guard::is_exiting() {
                 return Err(last_err.unwrap_or_else(refused_connect));
             }
+            if slot.is_cancelled() {
+                return Err(closed_during_dial());
+            }
             let share = if total == 1 {
                 None
             } else {
                 let left = u32::try_from(total - index).unwrap_or(u32::MAX);
-                // libsrt's blocking connect waits for a reply in one-second
-                // slices (`CRcvQueue::recvfrom`, srtcore/queue.cpp) and tests
-                // the deadline only between them (`CUDT::startConnect`,
-                // srtcore/core.cpp), so an attempt against a silent address
-                // can overrun its share by up to a second; the next share
-                // comes from the time actually left.
+                // The next share comes from the time actually left, so an
+                // attempt that overran its share a little costs the later
+                // ones, not the budget.
                 let share = deadline.saturating_duration_since(Instant::now()) / left;
                 // The first address is always dialled, with whatever is left.
-                // A later address with nothing left is not: a 0 ms
-                // SRTO_CONNTIMEO would still cost libsrt's one-second poll,
-                // so a spent budget ends the walk. A sub-round-trip budget
-                // does not make the dial succeed (libsrt fails it after the
-                // induction reply, srtcore/core.cpp).
+                // A later address with nothing left is not: a spent budget
+                // ends the walk. A sub-round-trip budget does not make the
+                // dial succeed (libsrt fails it after the induction reply,
+                // srtcore/core.cpp).
                 if index > 0 && duration_to_ms(share) == 0 {
                     return Err(last_err.unwrap_or(SrtConnectError::TimedOut));
                 }
                 Some(share)
             };
+            #[cfg(test)]
+            dial_hooks::run(&dial_hooks::ATTEMPT_START, SRT_INVALID_SOCK);
             // Each iteration starts on a fresh handle. libsrt PRE options
             // must be set before srt_connect; once a handle has been
             // through a failed srt_connect we can't reuse it cleanly.
@@ -338,23 +359,19 @@ impl SrtSocket {
                 continue;
             }
 
-            // Built BEFORE the connect, not after it: the handshake can
-            // block for the whole connect timeout, and the process-exit
-            // guard can only wake a socket it knows about.
+            // Built BEFORE the dial: the process-exit guard and the slot end
+            // a dial by closing its socket, so both must know the socket
+            // before its handshake starts.
             let cancel = make_cancel_handle(handle);
             let os_addr = to_sockaddr(sa);
-            let rc = unsafe {
-                srt_sys::srt_connect(handle, os_addr.as_ptr().cast(), os_addr.len() as c_int)
-            };
+            slot.install(Arc::new(cancel.clone()));
+            let wait = share.unwrap_or(budget) + Duration::from_secs(1);
+            let outcome = dial(handle, &os_addr, &cancel, slot, wait);
+            slot.clear();
             crate::exit_guard::checkpoint(crate::exit_guard::Checkpoint::AfterBlockingCall);
-            if rc < 0 {
-                let raw = last_error();
-                // MUST read the reject reason from the live handle BEFORE
-                // srt_close: once closed, libsrt's locateSocket returns null
-                // and srt_getrejectreason always yields SRT_REJ_UNKNOWN.
-                let reason = last_reject(handle);
+            if let Err(e) = outcome {
                 cancel.close_without_cancel();
-                last_err = Some(classify_connect_error(raw, reason));
+                last_err = Some(e);
                 continue;
             }
 
@@ -1297,10 +1314,222 @@ fn classify_recv_error(raw: crate::error::RawError, buf_len: usize) -> RecvError
 /// What `connect_with` answers once process exit has started.
 /// `SrtConnectError` has no closed variant; `Other` is also what a connect
 /// cancelled by a close reports.
+/// libsrt's error for an operation whose socket was closed under it,
+/// built from its code: what a dial ended by a cancel or an exit reports.
+fn closed_during_dial() -> SrtConnectError {
+    classify_connect_error(
+        raw_error_of(srt_sys::SRT_ERRNO_SRT_ESCLOSED as c_int),
+        RejectReason::Unknown,
+    )
+}
+
+/// The error libsrt reports for `code`, with its text.
+fn raw_error_of(code: c_int) -> crate::error::RawError {
+    let ptr = unsafe { srt_sys::srt_strerror(code, 0) };
+    let message = if ptr.is_null() {
+        String::new()
+    } else {
+        unsafe { std::ffi::CStr::from_ptr(ptr) }
+            .to_string_lossy()
+            .into_owned()
+    };
+    crate::error::RawError {
+        kind: SrtErrno::from_raw(code),
+        code,
+        message,
+    }
+}
+
 fn refused_connect() -> SrtConnectError {
     SrtConnectError::Other {
         kind: SrtErrno::Unknown(0),
         message: crate::exit_guard::REFUSED.into(),
+    }
+}
+
+/// One attempt of a dial: `handle` connects to `addr` in libsrt's
+/// non-blocking mode and the outcome is read off a one-call event set, which
+/// libsrt wakes within about 10 ms of the handshake's end. A blocking
+/// `srt_connect` would hand out a connection the listener had already
+/// closed (libsrt notices only about 5 s later) and look at its deadline
+/// only once a second.
+///
+/// The socket is subscribed BEFORE `srt_connect`: libsrt posts the
+/// handshake's failure, or a fresh connection's break, once, to the event
+/// sets subscribed at that moment, and a subscription made after either
+/// never sees it (`CUDT::addEPoll`, srtcore/core.cpp).
+///
+/// `wait` bounds the wait; libsrt's own connect timeout, set on the socket,
+/// ends the attempt first. A cancel of `cancel`, through `slot` or the
+/// process-exit guard, closes the socket, which ends the wait.
+fn dial(
+    handle: srt_sys::SRTSOCKET,
+    addr: &OsSocketAddr,
+    cancel: &tst_core::ResourceCancel,
+    slot: &CancelSlot,
+    wait: Duration,
+) -> Result<(), SrtConnectError> {
+    let ended = || slot.is_cancelled() || cancel.is_cancelled() || crate::exit_guard::is_exiting();
+    if let Err(e) = set_bool(handle, srt_sys::SRT_SOCKOPT_SRTO_RCVSYN, false) {
+        return Err(if ended() {
+            closed_during_dial()
+        } else {
+            SrtConnectError::InvalidOption(e)
+        });
+    }
+    let eid = unsafe { srt_sys::srt_epoll_create() };
+    if eid < 0 {
+        return Err(failed_before_the_handshake(ended()));
+    }
+    let set = crate::listener::EpollSet(eid);
+    let events =
+        (srt_sys::SRT_EPOLL_OPT_SRT_EPOLL_OUT | srt_sys::SRT_EPOLL_OPT_SRT_EPOLL_ERR) as c_int;
+    if unsafe { srt_sys::srt_epoll_add_usock(set.0, handle, &raw const events) } < 0 {
+        return Err(failed_before_the_handshake(ended()));
+    }
+    let rc = unsafe { srt_sys::srt_connect(handle, addr.as_ptr().cast(), addr.len() as c_int) };
+    if rc < 0 {
+        let raw = last_error();
+        // MUST read the reject reason from the live handle BEFORE
+        // srt_close: once closed, libsrt's locateSocket returns null
+        // and srt_getrejectreason always yields SRT_REJ_UNKNOWN.
+        let reason = last_reject(handle);
+        return Err(if ended() {
+            closed_during_dial()
+        } else {
+            classify_connect_error(raw, reason)
+        });
+    }
+    #[cfg(test)]
+    dial_hooks::run(&dial_hooks::AFTER_CONNECT, handle);
+
+    // At most what libsrt can scale to microseconds without overflow.
+    let wait_ms = wait.as_millis().min((i64::MAX / 1000) as u128) as i64;
+    let mut ready = [srt_sys::SRT_EPOLL_EVENT { fd: 0, events: 0 }; 1];
+    #[cfg(test)]
+    dial_hooks::run(&dial_hooks::BEFORE_WAIT, handle);
+    let n = unsafe { srt_sys::srt_epoll_uwait(set.0, ready.as_mut_ptr(), 1, wait_ms) };
+    drop(set);
+    #[cfg(test)]
+    dial_hooks::run(&dial_hooks::AFTER_WAIT, handle);
+
+    // Connected: a success wins, even over a cancel that latched meanwhile.
+    // libsrt refuses the switch back to blocking on a connection that has
+    // broken since; the rules below then decide.
+    if unsafe { srt_sys::srt_getsockstate(handle) } == srt_sys::SRT_SOCKSTATUS_SRTS_CONNECTED {
+        #[cfg(test)]
+        dial_hooks::run(&dial_hooks::AFTER_CONNECTED_READ, handle);
+        if set_bool(handle, srt_sys::SRT_SOCKOPT_SRTO_RCVSYN, true).is_ok() {
+            #[cfg(test)]
+            dial_hooks::run(&dial_hooks::AFTER_SWITCH, handle);
+            return Ok(());
+        }
+    }
+    // A close under the wait: by a cancel, the exit guard, or anyone else.
+    if n < 0 || ended() {
+        return Err(closed_during_dial());
+    }
+    // Read on the live handle, before any close.
+    let reason = last_reject(handle);
+    match reason {
+        RejectReason::Unknown if n > 0 => {
+            // Reason 0 is what a connection the peer closed at once reads,
+            // and also any rejection code this libsrt does not know (NOCONN:
+            // the socket never connected). libsrt tells them apart by the
+            // statistics call. CONNLOST: connected, then broken. EINVSOCK:
+            // the socket is gone from libsrt's table, and with our own
+            // close ruled out above (and again below), libsrt dropped it on
+            // its own, which it does only to a socket that has broken
+            // (`checkBrokenSockets`, srtcore/api.cpp), and only a connected
+            // socket breaks (a rejected or timed-out dial never does, and
+            // its reason reads nonzero). Any close in the process wakes the
+            // collector that drops it, so whether it is still there is
+            // timing: one input, one outcome. It held no unread data (the
+            // collector keeps such a socket), and every call on it reads
+            // broken.
+            match stats_error(handle) {
+                srt_sys::SRT_ERRNO_SRT_ECONNLOST | srt_sys::SRT_ERRNO_SRT_EINVSOCK => {
+                    #[cfg(test)]
+                    dial_hooks::run(&dial_hooks::AFTER_STATS, handle);
+                    if ended() {
+                        return Err(closed_during_dial());
+                    }
+                    // Refused on a broken socket; the first call on it
+                    // reports the break in either mode.
+                    let _ = set_bool(handle, srt_sys::SRT_SOCKOPT_SRTO_RCVSYN, true);
+                    Ok(())
+                }
+                _ => Err(classify_connect_error(
+                    raw_error_of(srt_sys::SRT_ERRNO_SRT_ECONNREJ as c_int),
+                    reason,
+                )),
+            }
+        }
+        // libsrt's own connect timeout, or the wait's bound with no reason.
+        RejectReason::Timeout | RejectReason::Unknown => Err(SrtConnectError::TimedOut),
+        _ => Err(classify_connect_error(
+            raw_error_of(srt_sys::SRT_ERRNO_SRT_ECONNREJ as c_int),
+            reason,
+        )),
+    }
+}
+
+/// A failed event-set create or subscribe: nothing was sent.
+fn failed_before_the_handshake(ended: bool) -> SrtConnectError {
+    if ended {
+        return closed_during_dial();
+    }
+    let raw = last_error();
+    SrtConnectError::Other {
+        kind: raw.kind,
+        message: raw.message,
+    }
+}
+
+/// The error code `srt_bistats` fails with on `handle`, or 0.
+fn stats_error(handle: srt_sys::SRTSOCKET) -> c_int {
+    let mut perf: srt_sys::CBytePerfMon = unsafe { mem::zeroed() };
+    if unsafe { srt_sys::srt_bistats(handle, &raw mut perf, 0, 0) } < 0 {
+        last_error().code
+    } else {
+        0
+    }
+}
+
+/// Test hooks on a dial, run on the dialling thread with the socket (the
+/// attempt-start hook, before any socket exists, with `SRT_INVALID_SOCK`).
+/// One-shot: each is taken before it runs; a hook that must run again
+/// re-arms itself.
+#[cfg(test)]
+pub(crate) mod dial_hooks {
+    pub(crate) type Hook = std::cell::Cell<Option<fn(srt_sys::SRTSOCKET)>>;
+
+    std::thread_local! {
+        /// At an attempt's start, after the walk's checks.
+        pub(crate) static ATTEMPT_START: Hook = const { std::cell::Cell::new(None) };
+        /// Right after `srt_connect` returned.
+        pub(crate) static AFTER_CONNECT: Hook = const { std::cell::Cell::new(None) };
+        /// Right before the wait.
+        pub(crate) static BEFORE_WAIT: Hook = const { std::cell::Cell::new(None) };
+        /// Right after the wait.
+        pub(crate) static AFTER_WAIT: Hook = const { std::cell::Cell::new(None) };
+        /// After the state read `CONNECTED`, before the switch to blocking.
+        pub(crate) static AFTER_CONNECTED_READ: Hook = const { std::cell::Cell::new(None) };
+        /// After the switch to blocking succeeded.
+        pub(crate) static AFTER_SWITCH: Hook = const { std::cell::Cell::new(None) };
+        /// After the statistics call found a ready socket with no reject
+        /// reason broken or gone, before the latch is read again.
+        pub(crate) static AFTER_STATS: Hook = const { std::cell::Cell::new(None) };
+    }
+
+    pub(crate) fn run(hook: &'static std::thread::LocalKey<Hook>, handle: srt_sys::SRTSOCKET) {
+        if let Some(hook) = hook.with(std::cell::Cell::take) {
+            hook(handle);
+        }
+    }
+
+    pub(crate) fn arm(hook: &'static std::thread::LocalKey<Hook>, f: fn(srt_sys::SRTSOCKET)) {
+        hook.with(|h| h.set(Some(f)));
     }
 }
 
@@ -2003,5 +2232,432 @@ mod tests {
             super::peer_activity_of(&p),
             u64::MAX.wrapping_add(u64::from(u32::MAX))
         );
+    }
+}
+
+/// The dial's outcome rules, each driven through a hook at the point where
+/// its race lands.
+#[cfg(test)]
+mod dial_tests {
+    use super::dial_hooks::{self, arm};
+    use super::{SrtSocket, SrtSocketConfig, SrtSocketState, closed_during_dial};
+    use crate::config::SrtListenerConfig;
+    use crate::error::{RecvError, RejectReason, SendError, SrtConnectError};
+    use crate::options::Passphrase;
+    use crate::{SrtListener, SrtListenerBuilder};
+    use std::cell::{Cell, RefCell};
+    use std::net::{SocketAddr, UdpSocket};
+    use std::sync::Arc;
+    use std::sync::mpsc;
+    use std::thread;
+    use std::time::{Duration, Instant};
+    use tst_core::cancel::CancelSlot;
+    use tst_test_helpers::timing::scaled;
+
+    fn loopback() -> bool {
+        if std::env::var_os("SKIP_LOOPBACK").is_some()
+            || std::net::TcpListener::bind("127.0.0.1:0").is_err()
+        {
+            eprintln!("SKIP: loopback unavailable");
+            return false;
+        }
+        true
+    }
+
+    /// A UDP socket that never answers, and its address.
+    fn silent() -> (UdpSocket, SocketAddr) {
+        let s = UdpSocket::bind("127.0.0.1:0").expect("bind a silent socket");
+        let a = s.local_addr().expect("silent address");
+        (s, a)
+    }
+
+    fn assert_closed_during_dial(r: Result<SrtSocket, SrtConnectError>) {
+        let want = closed_during_dial();
+        match (r, &want) {
+            (
+                Err(SrtConnectError::Other { kind, message }),
+                SrtConnectError::Other {
+                    kind: want_kind,
+                    message: want_message,
+                },
+            ) if kind == *want_kind && message == *want_message => {}
+            (other, _) => panic!("expected {want:?}, got {other:?}"),
+        }
+    }
+
+    thread_local! {
+        static ATTEMPTS: Cell<usize> = const { Cell::new(0) };
+        static SLOT: RefCell<Option<Arc<CancelSlot>>> = const { RefCell::new(None) };
+        /// Asked by a hook: the peer closes its accepted connection.
+        static CLOSE_PEER: RefCell<Option<mpsc::Sender<()>>> = const { RefCell::new(None) };
+        /// Whether a hook saw the state it waited for.
+        static SAW: Cell<bool> = const { Cell::new(false) };
+        static HOOK_RETURNED: Cell<Option<Instant>> = const { Cell::new(None) };
+        static LEFT_CONNECTING: Cell<bool> = const { Cell::new(false) };
+    }
+
+    fn count_attempt(_: srt_sys::SRTSOCKET) {
+        ATTEMPTS.with(|n| n.set(n.get() + 1));
+        arm(&dial_hooks::ATTEMPT_START, count_attempt);
+    }
+
+    /// Polls `handle`'s state every millisecond until `done` holds or
+    /// `limit` has passed; whether it held.
+    fn wait_for_state(
+        handle: srt_sys::SRTSOCKET,
+        limit: Duration,
+        done: impl Fn(srt_sys::SRT_SOCKSTATUS) -> bool,
+    ) -> bool {
+        let until = Instant::now() + limit;
+        while Instant::now() < until {
+            if done(unsafe { srt_sys::srt_getsockstate(handle) }) {
+                return true;
+            }
+            thread::sleep(Duration::from_millis(1));
+        }
+        false
+    }
+
+    fn ask_the_peer_to_close() {
+        CLOSE_PEER.with(|c| {
+            if let Some(tx) = c.borrow_mut().take() {
+                let _ = tx.send(());
+            }
+        });
+    }
+
+    /// Waits (at most 1 s) until the peer's one message has reached the
+    /// dialling socket, asks the peer to close, then waits (at most 1 s)
+    /// until the socket reads BROKEN. The unread message keeps libsrt's
+    /// collector from dropping the broken socket meanwhile.
+    fn close_peer_after_its_message_then_wait_for_broken(handle: srt_sys::SRTSOCKET) {
+        let until = Instant::now() + Duration::from_secs(1);
+        loop {
+            let mut perf: srt_sys::CBytePerfMon = unsafe { std::mem::zeroed() };
+            let rc = unsafe { srt_sys::srt_bistats(handle, &raw mut perf, 0, 0) };
+            if rc == 0 && perf.pktRecvTotal >= 1 {
+                break;
+            }
+            if Instant::now() >= until {
+                return;
+            }
+            thread::sleep(Duration::from_millis(1));
+        }
+        ask_the_peer_to_close();
+        let broken = wait_for_state(handle, Duration::from_secs(1), |s| {
+            s == srt_sys::SRT_SOCKSTATUS_SRTS_BROKEN
+        });
+        SAW.with(|b| b.set(broken));
+    }
+
+    /// Asks the peer to close, then waits until libsrt has dropped the
+    /// dialling socket (it reads CLOSED or NONEXIST). The deadline covers
+    /// the collector's one-second sleep; here the peer's close in this
+    /// process wakes it at once.
+    fn close_peer_then_wait_until_gone(handle: srt_sys::SRTSOCKET) {
+        ask_the_peer_to_close();
+        let gone = wait_for_state(handle, Duration::from_secs(2), |s| {
+            s == srt_sys::SRT_SOCKSTATUS_SRTS_CLOSED || s == srt_sys::SRT_SOCKSTATUS_SRTS_NONEXIST
+        });
+        SAW.with(|b| b.set(gone));
+    }
+
+    /// A listener on loopback whose peer thread accepts one connection,
+    /// sends `message` on it if there is one, and holds it until asked
+    /// (through the returned sender) to close it.
+    fn closing_peer(
+        message: Option<&'static [u8]>,
+    ) -> (SocketAddr, mpsc::Sender<()>, thread::JoinHandle<bool>) {
+        let mut listener = SrtListener::bind_with(&SrtListenerConfig::default(), "127.0.0.1:0")
+            .expect("bind a listener");
+        let addr = listener.local_addr().expect("listener address");
+        let (close_tx, close_rx) = mpsc::channel::<()>();
+        let peer = thread::spawn(move || {
+            let mut accepted = listener.accept_timeout(scaled(Duration::from_secs(5)));
+            let mut ok = accepted.is_ok();
+            if let (Ok((socket, _)), Some(message)) = (accepted.as_mut(), message) {
+                ok &= socket.send(message).is_ok();
+            }
+            let _ = close_rx.recv_timeout(Duration::from_secs(10));
+            drop(accepted);
+            ok
+        });
+        (addr, close_tx, peer)
+    }
+
+    fn config(timeout: Duration) -> SrtSocketConfig {
+        SrtSocketConfig {
+            connect_timeout: Some(timeout),
+            ..SrtSocketConfig::default()
+        }
+    }
+
+    /// Sends until the first failure (at most 200 ms) and returns it.
+    fn first_send_error(socket: &mut SrtSocket) -> (Option<SendError>, Duration) {
+        let started = Instant::now();
+        while started.elapsed() < Duration::from_millis(200) {
+            if let Err(e) = socket.send(&[0x47; 188]) {
+                return (Some(e), started.elapsed());
+            }
+            thread::sleep(Duration::from_millis(1));
+        }
+        (None, started.elapsed())
+    }
+
+    #[test]
+    fn the_walk_stops_at_a_cancelled_slot() {
+        if !loopback() {
+            return;
+        }
+        let (silent_a, a) = silent();
+        let (silent_b, b) = silent();
+        let slot = Arc::new(CancelSlot::new());
+        let canceller = {
+            let slot = Arc::clone(&slot);
+            thread::spawn(move || {
+                silent_a
+                    .set_read_timeout(Some(Duration::from_secs(5)))
+                    .unwrap();
+                let mut buf = [0u8; 2048];
+                silent_a
+                    .recv_from(&mut buf)
+                    .expect("the first address was dialled");
+                slot.cancel();
+                Instant::now()
+            })
+        };
+        ATTEMPTS.with(|n| n.set(0));
+        arm(&dial_hooks::ATTEMPT_START, count_attempt);
+        let r = SrtSocket::connect_with_slot(
+            &config(scaled(Duration::from_secs(4))),
+            &[a, b][..],
+            &slot,
+        );
+        let ended = Instant::now();
+        let cancelled = canceller.join().expect("canceller");
+        dial_hooks::ATTEMPT_START.with(Cell::take);
+        assert_closed_during_dial(r);
+        let after = ended.saturating_duration_since(cancelled);
+        assert!(
+            after < Duration::from_millis(250),
+            "the dial ended {after:?} after the cancel"
+        );
+        silent_b
+            .set_read_timeout(Some(Duration::from_millis(500)))
+            .unwrap();
+        let mut buf = [0u8; 2048];
+        assert!(
+            silent_b.recv_from(&mut buf).is_err(),
+            "the second address was dialled after the cancel"
+        );
+        assert_eq!(ATTEMPTS.with(Cell::get), 1, "attempts begun");
+    }
+
+    const MESSAGE: &[u8] = b"sent before the close";
+
+    /// The peer sends one message and closes; `hook` sees the socket
+    /// BROKEN. The dial hands the socket out, the message is delivered on
+    /// it once due, and a send reports the break.
+    fn handed_out_broken_with_its_message(hook: &'static std::thread::LocalKey<dial_hooks::Hook>) {
+        let (addr, close_tx, peer) = closing_peer(Some(MESSAGE));
+        CLOSE_PEER.with(|c| *c.borrow_mut() = Some(close_tx));
+        SAW.with(|b| b.set(false));
+        arm(hook, close_peer_after_its_message_then_wait_for_broken);
+        let r = SrtSocket::connect_with(&config(Duration::from_secs(3)), addr);
+        let ran = hook.with(Cell::take).is_none();
+        CLOSE_PEER.with(|c| c.borrow_mut().take());
+        assert!(ran, "the hook never ran");
+        assert!(SAW.with(Cell::get), "the socket never read BROKEN");
+        let mut socket = r.expect("a connection the peer closed is handed out");
+        assert_eq!(socket.state(), SrtSocketState::Broken);
+        // A broken socket hands out a message only once it is due (the
+        // latency after it was sent) and reads CONNLOST until then.
+        let until = Instant::now() + scaled(Duration::from_secs(2));
+        let mut buf = [0u8; 1500];
+        let got = loop {
+            match socket.recv(&mut buf) {
+                Ok(n) => break &buf[..n],
+                Err(RecvError::ConnectionBroken) if Instant::now() < until => {
+                    thread::sleep(Duration::from_millis(1));
+                }
+                Err(e) => panic!("the message was not delivered: {e:?}"),
+            }
+        };
+        assert_eq!(got, MESSAGE);
+        let (e, took) = first_send_error(&mut socket);
+        assert!(
+            matches!(e, Some(SendError::ConnectionBroken)),
+            "the first send gave {e:?} after {took:?}"
+        );
+        drop(socket);
+        assert!(peer.join().expect("peer"), "the peer accepted and sent");
+    }
+
+    #[test]
+    fn a_dial_whose_peer_closed_before_the_state_read_is_handed_out() {
+        if !loopback() {
+            return;
+        }
+        handed_out_broken_with_its_message(&dial_hooks::AFTER_WAIT);
+    }
+
+    #[test]
+    fn a_refused_switch_on_a_socket_closed_at_once_is_handed_out() {
+        if !loopback() {
+            return;
+        }
+        handed_out_broken_with_its_message(&dial_hooks::AFTER_CONNECTED_READ);
+    }
+
+    /// The peer closes with nothing sent, and libsrt drops the dialling
+    /// socket before the dial reads it: still a connection, handed out
+    /// broken.
+    #[test]
+    fn a_dial_whose_socket_libsrt_already_dropped_is_handed_out_broken() {
+        if !loopback() {
+            return;
+        }
+        let (addr, close_tx, peer) = closing_peer(None);
+        CLOSE_PEER.with(|c| *c.borrow_mut() = Some(close_tx));
+        SAW.with(|b| b.set(false));
+        arm(&dial_hooks::AFTER_WAIT, close_peer_then_wait_until_gone);
+        let r = SrtSocket::connect_with(&config(Duration::from_secs(3)), addr);
+        let ran = dial_hooks::AFTER_WAIT.with(Cell::take).is_none();
+        CLOSE_PEER.with(|c| c.borrow_mut().take());
+        assert!(ran, "the hook never ran");
+        assert!(SAW.with(Cell::get), "libsrt never dropped the socket");
+        let mut socket = r.expect("a connection libsrt dropped is handed out");
+        assert_ne!(socket.state(), SrtSocketState::Connected);
+        let mut buf = [0u8; 1500];
+        let got = socket.recv(&mut buf);
+        assert!(
+            matches!(got, Err(RecvError::ConnectionBroken)),
+            "the first recv gave {got:?}"
+        );
+        let sent = socket.send(&[0x47; 188]);
+        assert!(
+            matches!(sent, Err(SendError::ConnectionBroken)),
+            "the first send gave {sent:?}"
+        );
+        drop(socket);
+        assert!(peer.join().expect("peer"), "the peer accepted");
+    }
+
+    /// A cancel that lands after the statistics call has read the
+    /// connection, before the dial hands it out, still wins.
+    #[test]
+    fn a_cancel_after_the_statistics_read_wins_over_the_hand_out() {
+        if !loopback() {
+            return;
+        }
+        let (addr, close_tx, peer) = closing_peer(None);
+        let slot = Arc::new(CancelSlot::new());
+        CLOSE_PEER.with(|c| *c.borrow_mut() = Some(close_tx));
+        SLOT.with(|s| *s.borrow_mut() = Some(Arc::clone(&slot)));
+        SAW.with(|b| b.set(false));
+        arm(&dial_hooks::AFTER_WAIT, close_peer_then_wait_until_gone);
+        arm(&dial_hooks::AFTER_STATS, cancel_the_slot);
+        let r = SrtSocket::connect_with_slot(&config(Duration::from_secs(3)), addr, &slot);
+        let ran = dial_hooks::AFTER_STATS.with(Cell::take).is_none();
+        dial_hooks::AFTER_WAIT.with(Cell::take);
+        CLOSE_PEER.with(|c| c.borrow_mut().take());
+        SLOT.with(|s| s.borrow_mut().take());
+        assert!(SAW.with(Cell::get), "libsrt never dropped the socket");
+        assert!(ran, "the hook never ran");
+        assert_closed_during_dial(r);
+        assert!(peer.join().expect("peer"), "the peer accepted");
+    }
+
+    fn cancel_the_slot(_: srt_sys::SRTSOCKET) {
+        SLOT.with(|s| {
+            if let Some(slot) = s.borrow().as_ref() {
+                slot.cancel();
+            }
+        });
+    }
+
+    #[test]
+    fn a_cancel_after_the_dial_connected_still_returns_the_connection() {
+        if !loopback() {
+            return;
+        }
+        let (addr, close_tx, peer) = closing_peer(None);
+        let slot = Arc::new(CancelSlot::new());
+        SLOT.with(|s| *s.borrow_mut() = Some(Arc::clone(&slot)));
+        arm(&dial_hooks::AFTER_SWITCH, cancel_the_slot);
+        let r = SrtSocket::connect_with_slot(&config(Duration::from_secs(3)), addr, &slot);
+        let ran = dial_hooks::AFTER_SWITCH.with(Cell::take).is_none();
+        SLOT.with(|s| s.borrow_mut().take());
+        assert!(ran, "the hook never ran");
+        assert!(slot.is_cancelled());
+        let socket = r.expect("a dial that connected before the cancel succeeds");
+        assert_eq!(socket.state(), SrtSocketState::Closed);
+        drop(socket);
+        let _ = close_tx.send(());
+        let _ = peer.join();
+    }
+
+    fn close_raw(handle: srt_sys::SRTSOCKET) {
+        unsafe { srt_sys::srt_close(handle) };
+    }
+
+    #[test]
+    fn a_close_without_a_cancel_during_the_wait_reads_socket_closed() {
+        if !loopback() {
+            return;
+        }
+        let (_silent, dead) = silent();
+        arm(&dial_hooks::BEFORE_WAIT, close_raw);
+        let started = Instant::now();
+        let r = SrtSocket::connect_with(&config(scaled(Duration::from_secs(3))), dead);
+        let took = started.elapsed();
+        let ran = dial_hooks::BEFORE_WAIT.with(Cell::take).is_none();
+        assert!(ran, "the hook never ran");
+        assert_closed_during_dial(r);
+        assert!(took < Duration::from_millis(500), "the dial took {took:?}");
+    }
+
+    fn wait_until_not_connecting(handle: srt_sys::SRTSOCKET) {
+        let left = wait_for_state(handle, Duration::from_secs(2), |s| {
+            s != srt_sys::SRT_SOCKSTATUS_SRTS_CONNECTING
+        });
+        LEFT_CONNECTING.with(|l| l.set(left));
+        HOOK_RETURNED.with(|t| t.set(Some(Instant::now())));
+    }
+
+    #[test]
+    fn a_rejection_that_lands_before_the_wait_is_still_a_rejection() {
+        if !loopback() {
+            return;
+        }
+        let mut b = SrtListenerBuilder::new();
+        b.passphrase(Passphrase::new("AAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAA").unwrap());
+        let listener = b.bind("127.0.0.1:0").expect("bind");
+        let addr = listener.local_addr().expect("listener address");
+        let mut cfg = config(Duration::from_secs(3));
+        cfg.passphrase = Some(Passphrase::new("BBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBB").unwrap());
+        LEFT_CONNECTING.with(|l| l.set(false));
+        HOOK_RETURNED.with(|t| t.set(None));
+        arm(&dial_hooks::AFTER_CONNECT, wait_until_not_connecting);
+        let r = SrtSocket::connect_with(&cfg, addr);
+        let ended = Instant::now();
+        let returned = HOOK_RETURNED.with(Cell::get).expect("the hook never ran");
+        assert!(
+            LEFT_CONNECTING.with(Cell::get),
+            "the rejection did not land within 2 s"
+        );
+        match r {
+            Err(SrtConnectError::Rejected {
+                reason: RejectReason::BadSecret,
+                ..
+            }) => {}
+            other => panic!("expected Rejected(BadSecret), got {other:?}"),
+        }
+        let after = ended.saturating_duration_since(returned);
+        assert!(
+            after < Duration::from_millis(500),
+            "the dial ended {after:?} after the rejection had landed"
+        );
+        drop(listener);
     }
 }

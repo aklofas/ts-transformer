@@ -19,9 +19,11 @@
 //!   already cancelled, so an opener that takes the slot refuses it with
 //!   `TransportError::ExplicitClose` (binding kind `CLOSED`) before it
 //!   binds or dials.
-//! - What a cancelled slot wakes is the opener's business: a listener-mode
-//!   first accept at any time; a caller-mode dial is not interrupted (the
-//!   dial runs on, and the outcome rule below decides what the host sees).
+//! - What a cancelled slot wakes is the opener's business: an SRT
+//!   listener-mode first accept at any time, an SRT caller-mode dial once
+//!   its address is resolved (the lookup runs on). A dial of another
+//!   scheme is not interrupted (it runs on, and the outcome rule below
+//!   decides what the host sees).
 //! - **One outcome rule for every open: an open reports `CLOSED` whenever
 //!   the object was cancelled by the time the open finished, whatever the
 //!   open itself did.** The open ends by calling [`OpenSlot::finish`],
@@ -33,13 +35,13 @@
 //!   slot again. This is the one place where a cancel beats a success, and
 //!   nothing is lost by it: the open has handed nothing out yet.
 //! - So the object is NOT the opened shell's cancel handle. After an open
-//!   returned, `cancel()` does nothing to its shell, a managed receiver
+//!   returned, `cancel()` does nothing to its shell, a managed shell
 //!   included (it keeps the slot for its re-accepts and re-dials, but the
 //!   object no longer holds it, so its reconnects go on); the shell's own
 //!   `cancel_handle()` is its cancel from then on.
-//! - An opener that takes no slot (every sender, every non-SRT scheme)
-//!   follows the same steps: the binding takes a slot all the same, checks
-//!   it before the open and calls `finish()` after it.
+//! - An opener that takes no slot (every non-SRT scheme) follows the same
+//!   steps: the binding takes a slot all the same, checks it before the
+//!   open and calls `finish()` after it.
 //!
 //! A binding's open, for every kind:
 //!

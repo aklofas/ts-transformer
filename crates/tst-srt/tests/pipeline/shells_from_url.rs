@@ -27,7 +27,8 @@ use tst_core::mpegts::mux::{MuxerConfig, MuxerProgramConfigBuilder, VideoCodec a
 use tst_core::transport::EndReason;
 use tst_pipeline::binding::{BindingErrorKind, ManagedHandles, OpenCancel};
 use tst_pipeline::{
-    BackoffStrategy, ManagedRecvTransport, MuxSender, Receiver, ReconnectPolicy, ShellErrorKind,
+    BackoffStrategy, ManagedRecvTransport, MuxSender, Receiver, ReconnectMode, ReconnectPolicy,
+    SenderConfig, ShellErrorKind,
 };
 use tst_srt::shells::{
     managed_demux_receiver_from_url, managed_mux_sender_from_url, managed_raw_receiver_from_url,
@@ -579,11 +580,11 @@ fn dead_dial_url(port: u16) -> SrtUrl {
     SrtUrl::parse(&format!("srt://127.0.0.1:{port}?conntimeo={ms}")).expect("parse")
 }
 
-/// A cancel that arrives while the first connect is in progress does not
-/// interrupt it, but a connect that then FAILS reports the cancel, not its
-/// own error: the same answer the listener path gives. Nothing listens on
-/// the port, so the dial can only time out; the slot is cancelled only
-/// once the dial is proven in progress (past the open's pre-dial check).
+/// A cancel that arrives while the first connect is in progress ends it,
+/// and the connect, failing, reports the cancel, not its own error: the
+/// same answer the listener path gives. Nothing listens on the port, so
+/// the dial could only time out; the slot is cancelled only once the dial
+/// is proven in progress (past the open's pre-dial check).
 #[test]
 fn caller_mode_dial_that_fails_after_its_slot_was_cancelled_reports_the_cancel() {
     require_loopback!();
@@ -614,6 +615,124 @@ fn caller_mode_dial_that_fails_after_its_slot_was_cancelled_reports_the_cancel()
             "{:?}",
             SrtError::Transport(tst_pipeline::TransportError::ExplicitClose)
         ))
+    );
+}
+
+/// Wait for a dial's first handshake datagram at a silent port: the proof
+/// that the dial is in progress.
+fn first_datagram(silent: &std::net::UdpSocket) {
+    silent
+        .set_read_timeout(Some(scaled(WATCHDOG)))
+        .expect("read timeout");
+    let mut buf = [0u8; 1500];
+    silent
+        .recv_from(&mut buf)
+        .expect("the dial's first datagram reaches the silent port");
+}
+
+/// How soon after its cancel a dial in progress must have ended. The
+/// cancel closes the dialling socket and the dial's wait sees that at its
+/// next poll (measured 0.17 to 2.5 ms); a dial the cancel does not reach
+/// runs to its connect timeout, seconds later.
+const DIAL_CANCEL_BOUND: Duration = Duration::from_millis(250);
+
+/// A slot cancel ends a caller-mode dial in progress: the open reports the
+/// cancel at once, not at the connect timeout.
+#[test]
+fn a_slot_cancel_ends_a_caller_mode_dial_in_progress() {
+    require_loopback!();
+    let (dead, port) = dead_port();
+    let url = dead_dial_url(port);
+    let slot = Arc::new(tst_pipeline::FactoryCancel::new());
+    let (tx, rx) = mpsc::channel();
+    let open = {
+        let slot = Arc::clone(&slot);
+        std::thread::spawn(move || {
+            let r = managed_receiver_from_url_with_cancel(&url, no_reconnect(), slot)
+                .map(drop)
+                .map_err(|e| format!("{e:?}"));
+            let _ = tx.send((r, Instant::now()));
+        })
+    };
+    first_datagram(&dead);
+    let fired = Instant::now();
+    slot.cancel();
+    let outcome = rx.recv_timeout(scaled(WATCHDOG));
+    open.join().expect("open thread");
+
+    let (r, returned) = outcome.expect("the dial never ended");
+    assert_eq!(
+        r,
+        Err(format!(
+            "{:?}",
+            SrtError::Transport(tst_pipeline::TransportError::ExplicitClose)
+        ))
+    );
+    let took = returned.duration_since(fired);
+    assert!(
+        took < DIAL_CANCEL_BOUND,
+        "the dial ended {took:?} after the cancel"
+    );
+}
+
+/// A plain sender open's dial ends at its slot's cancel, with the CLOSED
+/// kind: the opener the Python and JVM `Sender.open` call.
+#[test]
+fn an_open_cancel_ends_a_caller_mode_sender_open_in_progress() {
+    require_loopback!();
+    let (dead, port) = dead_port();
+    let url = format!(
+        "srt://127.0.0.1:{port}?conntimeo={}",
+        scaled(Duration::from_secs(3)).as_millis()
+    );
+    let slot = Arc::new(tst_core::cancel::CancelSlot::new());
+    let (tx, rx) = mpsc::channel();
+    let open = {
+        let slot = Arc::clone(&slot);
+        std::thread::spawn(move || {
+            let r = tst_srt::opener::open_sender_with_cancel(&url, &slot)
+                .map(drop)
+                .map_err(|e| e.kind);
+            let _ = tx.send((r, Instant::now()));
+        })
+    };
+    first_datagram(&dead);
+    let fired = Instant::now();
+    slot.cancel();
+    let outcome = rx.recv_timeout(scaled(WATCHDOG));
+    open.join().expect("open thread");
+
+    let (r, returned) = outcome.expect("the open never ended");
+    assert_eq!(r, Err(BindingErrorKind::Closed));
+    let took = returned.duration_since(fired);
+    assert!(
+        took < DIAL_CANCEL_BOUND,
+        "the open ended {took:?} after the cancel"
+    );
+}
+
+/// A sender open whose slot was cancelled before the call reports the
+/// cancel, not the configuration error its URL would earn, and dials
+/// nothing.
+#[test]
+fn a_cancelled_slot_is_reported_before_the_silent_peer_key() {
+    require_loopback!();
+    let (dead, port) = dead_port();
+    let slot = Arc::new(tst_core::cancel::CancelSlot::new());
+    slot.cancel();
+    let err = tst_srt::opener::open_sender_with_cancel(
+        &format!("srt://127.0.0.1:{port}?x-silentpeertimeout=1000"),
+        &slot,
+    )
+    .err()
+    .expect("a cancelled open must not succeed");
+    assert_eq!(err.kind, BindingErrorKind::Closed, "{err:?}");
+    dead.set_read_timeout(Some(Duration::from_millis(300)))
+        .expect("read timeout");
+    let mut buf = [0u8; 1500];
+    assert!(
+        dead.recv_from(&mut buf).is_err(),
+        "a cancelled open dialled the port"
     );
 }
 
@@ -763,6 +882,90 @@ fn managed_raw_sender_from_url_sends_the_bytes() {
     assert!(handles.end_reason.get().is_none());
     assert_eq!(stats.stats().expect("no poison").reconnect_attempts, 0);
     tx.close();
+}
+
+/// A managed sender opened without a slot still dials through one: its
+/// cancel handle ends a re-dial in progress on the sending thread. The
+/// relay is muted for every flow, the silent-peer window trips the
+/// connection about a second later, and the re-dial that follows inside
+/// the send reaches the relay and no further; its first datagram there is
+/// the proof that the dial is in progress. The re-dial's connect timeout is
+/// 10 s, so a cancel that does not reach the dial waits that out.
+#[test]
+fn a_managed_senders_cancel_ends_its_redial_to_a_silent_port() {
+    require_loopback!();
+    let lb = crate::common::Loopback::bind();
+    let port = lb.port;
+    let stop = Arc::new(AtomicBool::new(false));
+    let peer_stop = Arc::clone(&stop);
+    // Holds the accepted socket open until the test ends.
+    let accept = lb.spawn_accept(move |sock| {
+        let give_up = Instant::now() + PEER_MAX_RUNTIME;
+        while !peer_stop.load(Ordering::SeqCst) && Instant::now() < give_up {
+            std::thread::sleep(PEER_TICK);
+        }
+        drop(sock);
+    });
+    accept.wait_ready();
+    let relay = crate::relay::Relay::start(std::net::SocketAddr::from(([127, 0, 0, 1], port)));
+
+    let url = SrtUrl::parse(&format!(
+        "srt://{}?x-silentpeertimeout=1000&conntimeo=10000",
+        relay.addr()
+    ))
+    .expect("parse");
+    let policy = ReconnectPolicy::default()
+        .with_max_attempts(Some(1))
+        .with_backoff(BackoffStrategy::Constant(Duration::from_millis(1)))
+        .with_mode(ReconnectMode::Blocking);
+    let (mut tx, handles, _stats) = managed_sender_from_url(&url, policy, SenderConfig::default())
+        .expect("managed_sender_from_url");
+    for _ in 0..10 {
+        tx.send_ts(&null_ts_bundle())
+            .expect("a send before the mute");
+        std::thread::sleep(PEER_TICK);
+    }
+
+    relay.mute_all();
+    let (done_tx, done_rx) = mpsc::channel();
+    let sender = std::thread::spawn(move || {
+        let give_up = Instant::now() + PEER_MAX_RUNTIME;
+        let result = loop {
+            if let Err(e) = tx.send_ts(&null_ts_bundle()) {
+                break Some(format!("{e:?}"));
+            }
+            if Instant::now() >= give_up {
+                break None;
+            }
+            std::thread::sleep(PEER_TICK);
+        };
+        let _ = done_tx.send((result, Instant::now()));
+        tx.close();
+    });
+
+    let deadline = Instant::now() + scaled(WATCHDOG);
+    while relay.flows() < 2 {
+        assert!(
+            Instant::now() < deadline,
+            "the silent-peer trip never re-dialled"
+        );
+        std::thread::sleep(Duration::from_millis(5));
+    }
+    let fired = Instant::now();
+    handles.cancel.cancel();
+    let outcome = done_rx.recv_timeout(scaled(Duration::from_secs(15)));
+    stop.store(true, Ordering::SeqCst);
+    let _ = sender.join();
+    accept.join();
+    drop(relay);
+
+    let (result, returned) = outcome.expect("the send never returned");
+    let took = returned.duration_since(fired);
+    assert!(result.is_some(), "the sends ran to the peer's runtime");
+    assert!(
+        took < Duration::from_millis(250),
+        "the send returned {took:?} after the cancel ({result:?})"
+    );
 }
 
 /// Senders are caller-only: all three refuse `?mode=listener` with
@@ -993,9 +1196,9 @@ fn open_cancel_racing_an_open_never_leaves_it_parked() {
 }
 
 /// `cancel()` while a caller-mode managed open (the bindings'
-/// `from_url`) dials a dead port: the dial is not interrupted, and when it
-/// fails the open reports the cancel. Cancelled only once the dial is
-/// proven in progress, past the open's pre-dial check.
+/// `from_url`) dials a dead port: the dial ends, and the open reports the
+/// cancel. Cancelled only once the dial is proven in progress, past the
+/// open's pre-dial check.
 #[test]
 fn open_cancel_during_a_failing_caller_mode_dial_reports_the_cancel() {
     require_loopback!();
