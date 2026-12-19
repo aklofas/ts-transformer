@@ -535,6 +535,47 @@ mod script_judges {
         }
     }
 
+    /// The same with a staged copy swapped for a hard link to the harvest's
+    /// own file: the link is a file, in the staged folder, with the staged
+    /// bytes, so only the file's identity tells it from the copy. The tool
+    /// changes no permission in the stage, so the read-only harvest file
+    /// keeps its mode. (Its ctime moves: linking and unlinking change it.)
+    #[test]
+    fn a_judge_that_hard_links_an_input_to_the_harvest_is_not_judged_and_the_harvest_is_untouched()
+    {
+        use std::os::unix::fs::MetadataExt;
+        let mut ws = Workspace::new("hard-link");
+        let harvest = ws.harvest("archive", "harvest");
+        ws.lock(&harvest);
+        let target = harvest.join("exits.json");
+        let state = |path: &Path| {
+            let meta = fs::metadata(path).unwrap();
+            (
+                format!("mode {:o}", meta.mode()),
+                meta.mtime(),
+                meta.mtime_nsec(),
+                meta.nlink(),
+                String::from_utf8(fs::read(path).unwrap()).unwrap(),
+            )
+        };
+        let before = state(&target);
+        let plant = format!("rm -f \"$exits\"; ln '{}' \"$exits\"\n", target.display());
+        let base = judge(&ws, "base", "{}", &plant);
+        let cand = judge(&ws, "cand", "{}", "");
+        let work = ws.root.join("work");
+        let out = rejudge_with(&base, &cand, &harvest, &work);
+        let text = stdout(&out);
+        assert_eq!(state(&target), before, "the harvest's exits.json changed");
+        assert_eq!(out.status.code(), Some(2), "{text}");
+        assert!(
+            text.contains(
+                "the base judge changed its staged input: exits.json (replaced by another file)"
+            ),
+            "{text}"
+        );
+        assert!(!work.join("1-archive-harvest").join("input").exists());
+    }
+
     #[test]
     fn a_long_stream_is_printed_by_its_ends() {
         let ws = Workspace::new("long-stream");
