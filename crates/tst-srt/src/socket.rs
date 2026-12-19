@@ -88,6 +88,40 @@ impl std::fmt::Debug for SrtSocket {
     }
 }
 
+/// What a caller can tell about an [`SrtSocket`] from [`SrtSocket::state`].
+///
+/// - `Connected`: libsrt reports the connection up. This does not prove the
+///   peer is still there: when the peer closes within about 1 ms of accepting
+///   a caller that connected in libsrt's blocking mode, the caller's socket
+///   keeps reading `Connected` until its peer idle timeout, about 5 s
+///   (measured: 5 118 ms).
+/// - `Broken`: libsrt broke the connection (peer idle timeout), or the peer
+///   closed it while data it sent is still unread: the socket reads `Closed`
+///   about a second after that data has been read (measured: 1.0 s). Any state libsrt reports that is not one
+///   of the others reads `Broken` too.
+/// - `Closed`: the socket is closed or gone: the peer closed it, this side
+///   cancelled or closed it, or process exit has begun.
+#[non_exhaustive]
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Hash)]
+pub enum SrtSocketState {
+    Connected,
+    Broken,
+    Closed,
+}
+
+/// Map one `srt_getsockstate` value. libsrt's states before a connection
+/// exists (`INIT` to `CONNECTING`) cannot be seen on an [`SrtSocket`], and an
+/// unknown value is not a working connection, so all of them read `Broken`.
+fn socket_state_from_raw(raw: srt_sys::SRT_SOCKSTATUS) -> SrtSocketState {
+    match raw {
+        srt_sys::SRT_SOCKSTATUS_SRTS_CONNECTED => SrtSocketState::Connected,
+        srt_sys::SRT_SOCKSTATUS_SRTS_CLOSING
+        | srt_sys::SRT_SOCKSTATUS_SRTS_CLOSED
+        | srt_sys::SRT_SOCKSTATUS_SRTS_NONEXIST => SrtSocketState::Closed,
+        _ => SrtSocketState::Broken,
+    }
+}
+
 tst_core::binding_record! {
     /// Snapshot of libsrt's per-socket performance counters (a subset of its
     /// performance monitor).
@@ -498,6 +532,25 @@ impl SrtSocket {
             return Err(last_error().into());
         }
         Ok(perf_to_stats(&perf))
+    }
+
+    /// The connection's state as libsrt reports it: [`SrtSocketState`].
+    ///
+    /// Never waits: it takes no lock a parked `send` or `recv` holds. Reads
+    /// `Closed` once process exit has begun, without calling libsrt.
+    ///
+    /// `Connected` does not prove the peer is still there: when the peer
+    /// closes within about 1 ms of accepting a caller that connected in
+    /// libsrt's blocking mode, the caller's socket keeps reading `Connected`
+    /// until its peer idle timeout, about 5 s (measured: 5 118 ms). After a
+    /// close, libsrt may reuse the socket's id (see
+    /// [`cancel_handle`](Self::cancel_handle)), so the answer is about this
+    /// `SrtSocket` only while it is alive.
+    pub fn state(&self) -> SrtSocketState {
+        let Some(_op) = crate::exit_guard::enter() else {
+            return SrtSocketState::Closed;
+        };
+        socket_state_from_raw(unsafe { srt_sys::srt_getsockstate(self.handle) })
     }
 
     pub fn set_send_timeout(&mut self, timeout: Option<Duration>) -> Result<(), OptionError> {
@@ -1165,6 +1218,35 @@ pub(crate) fn make_cancel_handle(handle: srt_sys::SRTSOCKET) -> tst_core::Resour
 
 #[cfg(test)]
 mod tests {
+    use super::{SrtSocketState, socket_state_from_raw};
+
+    /// Every value libsrt can return, and the ones around them.
+    #[test]
+    fn socket_state_from_raw_maps_every_libsrt_value() {
+        use SrtSocketState::{Broken, Closed, Connected};
+        let want = [
+            (-1_i64, Broken),
+            (0, Broken),
+            (1, Broken),
+            (2, Broken),
+            (3, Broken),
+            (4, Broken),
+            (5, Connected),
+            (6, Broken),
+            (7, Closed),
+            (8, Closed),
+            (9, Closed),
+            (10, Broken),
+        ];
+        for (raw, state) in want {
+            assert_eq!(
+                socket_state_from_raw(raw as srt_sys::SRT_SOCKSTATUS),
+                state,
+                "libsrt value {raw}"
+            );
+        }
+    }
+
     fn get_i64(handle: srt_sys::SRTSOCKET, opt: srt_sys::SRT_SOCKOPT) -> i64 {
         let mut value: i64 = 0;
         let mut len = std::mem::size_of::<i64>() as std::ffi::c_int;

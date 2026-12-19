@@ -1793,6 +1793,24 @@ tier = "A"
 [[surface]]
 kind = "rust"
 crate = "tst-srt"
+item = "tst_srt::socket::SrtSocketState"
+owning_tests = ["crates/tst-srt/tests/loopback/socket_state.rs"]
+bindings = ["c:deferred(the bindings package after P18 A)", "python:deferred(the bindings package after P18 A)", "java:deferred(the bindings package after P18 A)", "swift:deferred", "kotlin:deferred"]
+scenario_ids = ["h264-st0601-mp"]
+tier = "A"
+
+[[surface]]
+kind = "rust"
+crate = "tst-srt"
+item = "tst_srt::socket::SrtSocket::state"
+owning_tests = ["crates/tst-srt/tests/loopback/socket_state.rs"]
+bindings = ["c:deferred(the bindings package after P18 A)", "python:deferred(the bindings package after P18 A)", "java:deferred(the bindings package after P18 A)", "swift:deferred", "kotlin:deferred"]
+scenario_ids = ["h264-st0601-mp"]
+tier = "A"
+
+[[surface]]
+kind = "rust"
+crate = "tst-srt"
 item = "tst_srt::SrtListener"
 owning_tests = ["crates/tst-srt/tests/builder/listener.rs"]
 bindings = ["java:org.tstrans.srt.Listener", "c:unaudited", "python:unaudited", "swift:deferred", "kotlin:deferred"]
