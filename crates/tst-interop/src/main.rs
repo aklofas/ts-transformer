@@ -76,6 +76,13 @@ Subcommands:
             report RUN [--markdown FILE] [--archive-row FILE]. Files are
             named by SHA-256 in every output; paths appear only in
             RUN/inventory.json.
+  rejudge   soak --base-bin FILE --cand-bin FILE --harvest DIR
+            [--harvest DIR ...] --work DIR [--outage-period-s N]
+            [--rss-slope-threshold-kb-per-hour F]
+            Run `report soak` from two builds over copies of each soak
+            harvest's inputs and list every difference between the two
+            outputs (exit 0 equal, 1 differ, 2 refused or not judged); the
+            harvest is never written, the work folder must be empty
 
 Options:
   -h, --help   Show this help message"
@@ -244,6 +251,7 @@ fn main() {
         "serve-whep" => run_serve_whep(&args[2..]),
         "report" => run_report(&args[2..]),
         "corpus" => tst_interop::corpus::cli::run(&args[2..]),
+        "rejudge" => tst_interop::rejudge::cli::run(&args[2..]),
         "pick-profiles" => run_pick_profiles(&args[2..]),
         _ => {
             eprintln!("Unknown subcommand: {}", subcommand);

@@ -1,0 +1,331 @@
+//! `tst-interop rejudge soak` end to end, with this build as both judges,
+//! over the checked-in five-leg harvest in `tests/fixtures/rejudge/`.
+
+use std::fs;
+use std::path::{Path, PathBuf};
+use std::process::{Command, Output};
+use std::sync::atomic::{AtomicUsize, Ordering};
+
+use tst_interop::rejudge::compare::{Json, compare_json};
+use tst_interop::rejudge::{ARCHIVED_NAME, Overrides, RECORD_NAME, derive_case, judge_argv};
+
+const BIN: &str = env!("CARGO_BIN_EXE_tst-interop");
+
+fn fixture() -> PathBuf {
+    Path::new(env!("CARGO_MANIFEST_DIR"))
+        .join("tests")
+        .join("fixtures")
+        .join("rejudge")
+        .join("five-legs")
+}
+
+/// A per-test folder, removed on drop after giving every file back the
+/// permissions it had before a test made it read-only (Windows refuses to
+/// delete a read-only file).
+struct Workspace {
+    root: PathBuf,
+    locked: Vec<(PathBuf, fs::Permissions)>,
+}
+
+impl Workspace {
+    fn new(tag: &str) -> Workspace {
+        static NEXT: AtomicUsize = AtomicUsize::new(0);
+        let root = std::env::temp_dir().join(format!(
+            "tst-interop-rejudge-{tag}-{}-{}",
+            std::process::id(),
+            NEXT.fetch_add(1, Ordering::Relaxed)
+        ));
+        let _ = fs::remove_dir_all(&root);
+        fs::create_dir_all(&root).unwrap();
+        Workspace {
+            root,
+            locked: Vec::new(),
+        }
+    }
+
+    /// A copy of the fixture at `<root>/<parent>/<name>`.
+    fn harvest(&self, parent: &str, name: &str) -> PathBuf {
+        let dir = self.root.join(parent).join(name);
+        copy_tree(&fixture(), &dir);
+        dir
+    }
+
+    fn lock(&mut self, dir: &Path) {
+        for file in files_under(dir) {
+            let before = fs::metadata(&file).unwrap().permissions();
+            let mut read_only = before.clone();
+            read_only.set_readonly(true);
+            fs::set_permissions(&file, read_only).unwrap();
+            self.locked.push((file, before));
+        }
+    }
+}
+
+impl Drop for Workspace {
+    fn drop(&mut self) {
+        for (file, before) in self.locked.drain(..) {
+            let _ = fs::set_permissions(&file, before);
+        }
+        let _ = fs::remove_dir_all(&self.root);
+    }
+}
+
+fn copy_tree(from: &Path, to: &Path) {
+    fs::create_dir_all(to).unwrap();
+    for entry in fs::read_dir(from).unwrap() {
+        let entry = entry.unwrap();
+        let target = to.join(entry.file_name());
+        if entry.file_type().unwrap().is_dir() {
+            copy_tree(&entry.path(), &target);
+        } else {
+            fs::write(&target, fs::read(entry.path()).unwrap()).unwrap();
+        }
+    }
+}
+
+fn files_under(dir: &Path) -> Vec<PathBuf> {
+    let mut out = Vec::new();
+    let mut pending = vec![dir.to_path_buf()];
+    while let Some(next) = pending.pop() {
+        for entry in fs::read_dir(&next).unwrap() {
+            let path = entry.unwrap().path();
+            if path.is_dir() {
+                pending.push(path);
+            } else {
+                out.push(path);
+            }
+        }
+    }
+    out.sort();
+    out
+}
+
+fn rejudge(harvest: &Path, work: &Path) -> Output {
+    Command::new(BIN)
+        .args([
+            "rejudge",
+            "soak",
+            "--base-bin",
+            BIN,
+            "--cand-bin",
+            BIN,
+            "--harvest",
+        ])
+        .arg(harvest)
+        .arg("--work")
+        .arg(work)
+        .output()
+        .unwrap()
+}
+
+fn stdout(out: &Output) -> String {
+    String::from_utf8_lossy(&out.stdout).into_owned()
+}
+
+fn last_line(out: &Output) -> String {
+    stdout(out).lines().last().unwrap_or_default().to_string()
+}
+
+#[test]
+fn the_same_judge_twice_is_equal() {
+    let ws = Workspace::new("equal");
+    let work = ws.root.join("work");
+    let out = rejudge(&fixture(), &work);
+    let text = stdout(&out);
+    assert_eq!(
+        out.status.code(),
+        Some(0),
+        "{text}\n{}",
+        String::from_utf8_lossy(&out.stderr)
+    );
+    assert_eq!(
+        last_line(&out),
+        "rejudge: 1 harvest(s): 1 equal, 0 differ, 0 not judged"
+    );
+    assert!(text.contains("  result: EQUAL"), "{text}");
+
+    let case = work.join("1-rejudge-five-legs");
+    let record: serde_json::Value =
+        serde_json::from_slice(&fs::read(case.join(RECORD_NAME)).unwrap()).unwrap();
+    let inputs = record["inputs"].as_array().unwrap();
+    assert_eq!(inputs.len(), 14, "{inputs:?}");
+    for input in inputs {
+        assert_eq!(input["sha256"].as_str().unwrap().len(), 64, "{input}");
+    }
+    assert_eq!(record["result"], "equal");
+    for side in ["base", "cand"] {
+        let run = &record[side];
+        assert_eq!(run["sha256"].as_str().unwrap().len(), 64, "{run}");
+        assert!(run["bytes"].as_u64().unwrap() > 0);
+        assert_eq!(run["argv"][0], "report");
+        assert_eq!(run["argv"][1], "soak");
+        // The fixture fails one gating verdict: the judge exits 1 on both sides.
+        assert_eq!(run["exit"], 1);
+        assert!(case.join(side).join("rejudged-results.json").is_file());
+    }
+    assert_eq!(record["base"]["sha256"], record["cand"]["sha256"]);
+    assert!(
+        !files_under(&work)
+            .iter()
+            .any(|f| f.file_name().unwrap() == ARCHIVED_NAME),
+        "a re-judged result was written under a run report's name"
+    );
+}
+
+/// The fixture's `soak-results.json` is the judge's own output for its
+/// inputs. A change to the judge's behaviour turns this red; regenerate the
+/// file from the workspace root with
+///
+/// ```text
+/// F=crates/tst-interop/tests/fixtures/rejudge/five-legs
+/// cargo run -p tst-interop -- report soak --rss $F/rss.csv \
+///   --config $F/soak-config.json --exits $F/exits.json \
+///   --proxy-stats $F/srt/proxy-stats.json --recv-report $F/srt/recv-report.json \
+///   --send-report $F/srt/send-report.json --outage-period-s 240 \
+///   --rist-proxy-stats $F/rist/proxy-stats.json \
+///   --rist-recv-report $F/rist/recv-report.json \
+///   --rist-send-report $F/rist/send-report.json --out $F/soak-results.json \
+///   --rtsp-publish-recv-report $F/rtsp-publish/recv-report.json \
+///   --publish-leg rtsp-publish-es=$F/rtsp-publish-es/recv-report.json \
+///   --whep-viewer-report $F/whep/viewer-report.json \
+///   --whep-serve-report $F/whep/serve-counters.json \
+///   --rss-slope-threshold-kb-per-hour 200
+/// ```
+///
+/// and let the pull request's diff of the file show what moved.
+#[test]
+fn the_current_judge_reproduces_the_fixture() {
+    let ws = Workspace::new("golden");
+    let case = derive_case(1, &fixture(), &Overrides::default()).unwrap();
+    let out = ws.root.join("results.json");
+    let run = Command::new(BIN)
+        .args(judge_argv(&case, &fixture(), &out))
+        .output()
+        .unwrap();
+    assert_eq!(
+        String::from_utf8_lossy(&run.stderr),
+        "report soak: overall_pass=false legs=rist, rtsp-publish, rtsp-publish-es, srt, whep \
+         (96 verdict(s), 2 provisional)\n"
+    );
+    assert_eq!(run.status.code(), Some(1));
+    let recorded = Json::parse(&fs::read(fixture().join(ARCHIVED_NAME)).unwrap()).unwrap();
+    let rejudged = Json::parse(&fs::read(&out).unwrap()).unwrap();
+    let entries = compare_json(&recorded, &rejudged, &[]);
+    assert!(
+        entries.is_empty(),
+        "the judge moved the fixture: {entries:#?}"
+    );
+}
+
+#[test]
+fn a_declared_leg_without_its_report_is_refused() {
+    let ws = Workspace::new("missing");
+    let harvest = ws.harvest("archive", "harvest");
+    fs::remove_file(harvest.join("whep").join("viewer-report.json")).unwrap();
+    let work = ws.root.join("work");
+    let out = rejudge(&harvest, &work);
+    let text = stdout(&out);
+    assert_eq!(out.status.code(), Some(2), "{text}");
+    assert!(
+        text.contains("REFUSED") && text.contains("whep/viewer-report.json"),
+        "{text}"
+    );
+    assert_eq!(
+        last_line(&out),
+        "rejudge: 1 harvest(s): 0 equal, 0 differ, 1 not judged"
+    );
+    assert!(!work.join("1-archive-harvest").join("base").exists());
+}
+
+fn assert_work_refused(harvest: &Path, work: &Path, why: &str) {
+    let before = files_under(harvest.parent().unwrap());
+    let existed = work.exists();
+    let out = rejudge(harvest, work);
+    let err = String::from_utf8_lossy(&out.stderr).into_owned();
+    assert_eq!(out.status.code(), Some(2), "{err}");
+    assert!(err.contains(why), "{err}");
+    assert_eq!(work.exists(), existed, "the refused --work was created");
+    assert_eq!(
+        files_under(harvest.parent().unwrap()),
+        before,
+        "something was written"
+    );
+}
+
+#[test]
+fn a_work_dir_inside_the_harvest_is_refused() {
+    let ws = Workspace::new("inside");
+    let harvest = ws.harvest("archive", "harvest");
+    assert_work_refused(&harvest, &harvest.join("work"), "inside the harvest");
+}
+
+#[test]
+fn a_work_dir_beside_the_harvest_is_refused() {
+    let ws = Workspace::new("beside");
+    let harvest = ws.harvest("archive", "harvest");
+    assert_work_refused(
+        &harvest,
+        &harvest.parent().unwrap().join("work"),
+        "holds the harvest",
+    );
+}
+
+#[test]
+fn a_non_empty_work_dir_is_refused() {
+    let ws = Workspace::new("non-empty");
+    let harvest = ws.harvest("archive", "harvest");
+    let work = ws.root.join("work");
+    fs::create_dir_all(&work).unwrap();
+    fs::write(work.join("kept"), "kept").unwrap();
+    assert_work_refused(&harvest, &work, "is not empty");
+    assert_eq!(files_under(&work), [work.join("kept")]);
+}
+
+#[test]
+fn a_judge_named_by_a_relative_path_runs() {
+    // Each judge runs in its case's folder, so a relative path given on the
+    // command line must still name the build.
+    let ws = Workspace::new("relative");
+    let bin = Path::new(BIN);
+    let name = bin.file_name().unwrap();
+    let out = Command::new(BIN)
+        .current_dir(bin.parent().unwrap())
+        .args(["rejudge", "soak", "--base-bin"])
+        .arg(name)
+        .arg("--cand-bin")
+        .arg(name)
+        .arg("--harvest")
+        .arg(fixture())
+        .arg("--work")
+        .arg(ws.root.join("work"))
+        .output()
+        .unwrap();
+    assert_eq!(out.status.code(), Some(0), "{}", stdout(&out));
+}
+
+#[test]
+fn a_read_only_harvest_is_judged_in_place() {
+    let mut ws = Workspace::new("read-only");
+    let harvest = ws.harvest("archive", "harvest");
+    ws.lock(&harvest);
+    let before: Vec<(PathBuf, Vec<u8>)> = files_under(&harvest)
+        .into_iter()
+        .map(|f| {
+            let bytes = fs::read(&f).unwrap();
+            (f, bytes)
+        })
+        .collect();
+    let out = rejudge(&harvest, &ws.root.join("work"));
+    assert_eq!(out.status.code(), Some(0), "{}", stdout(&out));
+    assert!(stdout(&out).contains("  result: EQUAL"));
+    for (file, bytes) in &before {
+        assert_eq!(
+            &fs::read(file).unwrap(),
+            bytes,
+            "{} changed",
+            file.display()
+        );
+        assert!(fs::metadata(file).unwrap().permissions().readonly());
+    }
+    assert_eq!(files_under(&harvest).len(), before.len());
+}

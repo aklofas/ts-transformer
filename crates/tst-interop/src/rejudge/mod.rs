@@ -1,0 +1,1130 @@
+//! `tst-interop rejudge soak`: runs the soak judge (`report soak`) from two
+//! builds over copies of a harvest's inputs and lists every difference
+//! between the two outputs. A judge refactor shows an empty list; a
+//! behaviour change shows exactly which verdicts it moves.
+//!
+//! The judges only ever see staged copies; the harvest is opened for
+//! reading, hashed before and after, and never written. A re-judged result
+//! is a diagnostic, never a run's report, so it is never written under a
+//! run report's name.
+
+use std::ffi::OsString;
+use std::fs;
+use std::path::{Path, PathBuf};
+
+use serde::Serialize;
+
+use compare::{Archived, Entry, Outcome, RunOutput};
+
+pub mod cli;
+pub mod compare;
+
+/// Paths compared for presence only: fields whose value differs between
+/// two runs of one judge on the same inputs. None today.
+pub const IDENTITY_PATHS: &[&str] = &[];
+
+/// The name each judge's output is written under.
+pub const RESULTS_NAME: &str = "rejudged-results.json";
+
+/// The name of a case's record in the work directory.
+pub const RECORD_NAME: &str = "rejudge-record.json";
+
+/// The harvest's own report: read for the two flag values and for the
+/// archived column, never written.
+pub const ARCHIVED_NAME: &str = "soak-results.json";
+
+/// Where a flag's value came from.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize)]
+#[serde(rename_all = "snake_case")]
+pub enum Source {
+    /// The harvest's own `soak-results.json`.
+    Harvest,
+    CommandLine,
+}
+
+#[derive(Debug, Clone, Serialize)]
+pub struct FlagValue<T> {
+    pub value: T,
+    pub from: Source,
+}
+
+/// Flag values given on the command line; each wins over the harvest's.
+#[derive(Debug, Clone, Default)]
+pub struct Overrides {
+    pub outage_period_s: Option<u64>,
+    pub rss_slope_threshold_kb_per_hour: Option<f64>,
+}
+
+/// One harvest to re-judge.
+#[derive(Debug, Clone)]
+pub struct Case {
+    /// `<n>-<parent dir>-<harvest dir>`, the case's folder under `--work`.
+    pub name: String,
+    pub harvest: PathBuf,
+    /// The legs `soak-config.json` declares.
+    pub legs: Vec<String>,
+    /// Every file `report soak` reads, relative to the harvest, `/`-separated.
+    pub inputs: Vec<String>,
+    /// Whether the harvest holds its own `soak-results.json`.
+    pub archived: bool,
+    pub outage_period_s: FlagValue<u64>,
+    /// `None` when the harvest's report recorded no threshold: `soak.sh`
+    /// then passed no flag.
+    pub rss_slope_threshold_kb_per_hour: Option<FlagValue<f64>>,
+    /// Lines worth printing with the case (a command-line value that won).
+    pub notes: Vec<String>,
+}
+
+impl Case {
+    fn has_leg(&self, leg: &str) -> bool {
+        self.legs.iter().any(|l| l == leg)
+    }
+}
+
+/// Reads a harvest's declared legs and its inputs, and derives the judge's
+/// two flag values. Refuses (the reason as `Err`) a harvest missing an input
+/// the judge needs, or one whose flag values cannot be derived.
+///
+/// # Errors
+/// The reason the case cannot be judged.
+pub fn derive_case(number: usize, harvest: &Path, overrides: &Overrides) -> Result<Case, String> {
+    let file_name = |p: Option<&Path>| {
+        p.and_then(Path::file_name)
+            .map(|n| n.to_string_lossy().into_owned())
+            .unwrap_or_default()
+    };
+    let name = format!(
+        "{number}-{}-{}",
+        file_name(harvest.parent()),
+        file_name(Some(harvest))
+    );
+    let config = read_json(harvest, "soak-config.json")?;
+    let Some(declared) = config.get("legs").and_then(serde_json::Value::as_object) else {
+        return Err("soak-config.json declares no legs".to_string());
+    };
+    let legs: Vec<String> = declared.keys().cloned().collect();
+
+    // `soak.sh` passes the srt and rist files on every run.
+    let mut inputs: Vec<String> = ALWAYS_READ.iter().map(|s| s.to_string()).collect();
+    for leg in &legs {
+        match leg.as_str() {
+            "srt" | "rist" => {}
+            "rtsp-publish" | "rtsp-publish-es" => {
+                inputs.push(format!("{leg}/recv-report.json"));
+                // Read beside the report when present.
+                let digest = format!("{leg}/source.sha256");
+                if under(harvest, &digest).is_file() {
+                    inputs.push(digest);
+                }
+            }
+            "whep" => {
+                inputs.push("whep/viewer-report.json".to_string());
+                inputs.push("whep/serve-counters.json".to_string());
+            }
+            other => {
+                return Err(format!(
+                    "soak-config.json declares the leg {other:?}, whose inputs rejudge does not know"
+                ));
+            }
+        }
+    }
+    if let Some(missing) = inputs.iter().find(|rel| !under(harvest, rel).is_file()) {
+        return Err(format!("{missing} is missing from the harvest"));
+    }
+
+    let archived = harvest.join(ARCHIVED_NAME).is_file();
+    let report = if archived {
+        Some(read_json(harvest, ARCHIVED_NAME)?)
+    } else {
+        None
+    };
+    let mut notes = Vec::new();
+    let recorded_outage = report.as_ref().and_then(|r| {
+        r.get("legs")?
+            .as_array()?
+            .iter()
+            .find(|l| l.get("leg").and_then(serde_json::Value::as_str) == Some("srt"))?
+            .get("outage_period_s")?
+            .as_u64()
+    });
+    let outage_period_s = match (overrides.outage_period_s, recorded_outage) {
+        (Some(value), recorded) => {
+            notes.push(format!(
+                "--outage-period-s {value} from the command line (the harvest's report: {})",
+                recorded.map_or("none".to_string(), |r| r.to_string())
+            ));
+            FlagValue {
+                value,
+                from: Source::CommandLine,
+            }
+        }
+        (None, Some(value)) => FlagValue {
+            value,
+            from: Source::Harvest,
+        },
+        (None, None) => {
+            return Err(format!(
+                "cannot derive --outage-period-s: the harvest has no {ARCHIVED_NAME} with \
+                 legs[leg=srt].outage_period_s; give --outage-period-s"
+            ));
+        }
+    };
+    // Outer `None`: not recorded; `Some(None)`: recorded as null.
+    let recorded_threshold = report
+        .as_ref()
+        .and_then(|r| r.get("rss_slope_threshold_kb_per_hour"))
+        .and_then(|v| match v {
+            serde_json::Value::Null => Some(None),
+            serde_json::Value::Number(n) => Some(n.as_f64()),
+            _ => None,
+        });
+    let rss_slope_threshold_kb_per_hour = match (
+        overrides.rss_slope_threshold_kb_per_hour,
+        recorded_threshold,
+    ) {
+        (Some(value), recorded) => {
+            notes.push(format!(
+                "--rss-slope-threshold-kb-per-hour {value} from the command line (the \
+                     harvest's report: {})",
+                match recorded {
+                    Some(Some(r)) => r.to_string(),
+                    Some(None) => "null".to_string(),
+                    None => "none".to_string(),
+                }
+            ));
+            Some(FlagValue {
+                value,
+                from: Source::CommandLine,
+            })
+        }
+        (None, Some(Some(value))) => Some(FlagValue {
+            value,
+            from: Source::Harvest,
+        }),
+        (None, Some(None)) => None,
+        (None, None) => {
+            return Err(format!(
+                "cannot derive --rss-slope-threshold-kb-per-hour: the harvest has no \
+                     {ARCHIVED_NAME} recording rss_slope_threshold_kb_per_hour; give \
+                     --rss-slope-threshold-kb-per-hour"
+            ));
+        }
+    };
+    Ok(Case {
+        name,
+        harvest: harvest.to_path_buf(),
+        legs,
+        inputs,
+        archived,
+        outage_period_s,
+        rss_slope_threshold_kb_per_hour,
+        notes,
+    })
+}
+
+/// The files `report soak` reads on every run, whichever legs ran.
+const ALWAYS_READ: &[&str] = &[
+    "rss.csv",
+    "soak-config.json",
+    "exits.json",
+    "srt/proxy-stats.json",
+    "srt/recv-report.json",
+    "srt/send-report.json",
+    "rist/proxy-stats.json",
+    "rist/recv-report.json",
+    "rist/send-report.json",
+];
+
+fn read_json(dir: &Path, rel: &str) -> Result<serde_json::Value, String> {
+    let path = under(dir, rel);
+    let text = fs::read_to_string(&path).map_err(|e| format!("read {rel}: {e}"))?;
+    serde_json::from_str(&text).map_err(|e| format!("parse {rel}: {e}"))
+}
+
+/// The argument list `soak.sh` passes `report soak`, with the inputs under
+/// `input` and the output at `out`: the same flags, spelling and order.
+pub fn judge_argv(case: &Case, input: &Path, out: &Path) -> Vec<OsString> {
+    let file = |rel: &str| under(input, rel).into_os_string();
+    let mut argv: Vec<OsString> = vec!["report".into(), "soak".into()];
+    let mut flag = |name: &str, value: OsString| {
+        argv.push(name.into());
+        argv.push(value);
+    };
+    flag("--rss", file("rss.csv"));
+    flag("--config", file("soak-config.json"));
+    flag("--exits", file("exits.json"));
+    flag("--proxy-stats", file("srt/proxy-stats.json"));
+    flag("--recv-report", file("srt/recv-report.json"));
+    flag("--send-report", file("srt/send-report.json"));
+    flag(
+        "--outage-period-s",
+        case.outage_period_s.value.to_string().into(),
+    );
+    flag("--rist-proxy-stats", file("rist/proxy-stats.json"));
+    flag("--rist-recv-report", file("rist/recv-report.json"));
+    flag("--rist-send-report", file("rist/send-report.json"));
+    flag("--out", out.as_os_str().to_owned());
+    if case.has_leg("rtsp-publish") {
+        flag(
+            "--rtsp-publish-recv-report",
+            file("rtsp-publish/recv-report.json"),
+        );
+    }
+    if case.has_leg("rtsp-publish-es") {
+        let mut leg = OsString::from("rtsp-publish-es=");
+        leg.push(file("rtsp-publish-es/recv-report.json"));
+        flag("--publish-leg", leg);
+    }
+    if case.has_leg("whep") {
+        flag("--whep-viewer-report", file("whep/viewer-report.json"));
+        flag("--whep-serve-report", file("whep/serve-counters.json"));
+    }
+    if let Some(threshold) = &case.rss_slope_threshold_kb_per_hour {
+        flag(
+            "--rss-slope-threshold-kb-per-hour",
+            threshold.value.to_string().into(),
+        );
+    }
+    argv
+}
+
+/// Resolves `--work` and refuses it when it lies inside a harvest or inside
+/// the folder that holds one, or exists and is not empty. Writes nothing.
+///
+/// # Errors
+/// The reason the directory is refused.
+pub fn check_work_dir(work: &Path, harvests: &[PathBuf]) -> Result<PathBuf, String> {
+    let resolved = resolve(work)?;
+    for harvest in harvests {
+        if resolved.starts_with(harvest) {
+            return Err(format!(
+                "--work {} lies inside the harvest {}",
+                resolved.display(),
+                harvest.display()
+            ));
+        }
+        if let Some(parent) = harvest.parent()
+            && resolved.starts_with(parent)
+        {
+            return Err(format!(
+                "--work {} lies inside {}, the folder that holds the harvest {}",
+                resolved.display(),
+                parent.display(),
+                harvest.display()
+            ));
+        }
+    }
+    if resolved.exists() {
+        let mut entries =
+            fs::read_dir(&resolved).map_err(|e| format!("read {}: {e}", resolved.display()))?;
+        if entries.next().is_some() {
+            return Err(format!("--work {} is not empty", resolved.display()));
+        }
+    }
+    Ok(resolved)
+}
+
+/// `path` with its deepest existing ancestor canonicalised and the missing
+/// part appended, so it compares with canonical harvest paths.
+fn resolve(path: &Path) -> Result<PathBuf, String> {
+    let absolute = if path.is_absolute() {
+        path.to_path_buf()
+    } else {
+        std::env::current_dir()
+            .map_err(|e| format!("current directory: {e}"))?
+            .join(path)
+    };
+    let mut existing = absolute.as_path();
+    let mut missing = Vec::new();
+    while !existing.exists() {
+        match (existing.parent(), existing.file_name()) {
+            (Some(parent), Some(name)) => {
+                missing.push(name);
+                existing = parent;
+            }
+            _ => return Err(format!("cannot resolve --work {}", path.display())),
+        }
+    }
+    let mut resolved = existing
+        .canonicalize()
+        .map_err(|e| format!("resolve {}: {e}", existing.display()))?;
+    for name in missing.into_iter().rev() {
+        resolved.push(name);
+    }
+    Ok(resolved)
+}
+
+/// A judge build: its path, SHA-256 and size.
+#[derive(Debug, Clone)]
+pub struct Binary {
+    pub path: PathBuf,
+    pub sha256: String,
+    pub bytes: u64,
+}
+
+impl Binary {
+    /// Hashes the file at `path`.
+    ///
+    /// # Errors
+    /// When the file cannot be read.
+    pub fn read(path: &Path) -> Result<Binary, String> {
+        let (sha256, bytes) = sha256_file(path)?;
+        Ok(Binary {
+            path: path.to_path_buf(),
+            sha256,
+            bytes,
+        })
+    }
+}
+
+/// Runs one judge. The tool's own runner starts the binary; a test's
+/// returns what it is told to.
+pub trait Judge {
+    /// Runs `bin` with `argv` in `cwd` and reports its exit status and
+    /// streams (`results` left `None`: the caller reads the output file).
+    ///
+    /// # Errors
+    /// When the judge could not be started.
+    fn run(&mut self, bin: &Path, argv: &[OsString], cwd: &Path) -> Result<RunOutput, String>;
+}
+
+/// Starts the judge as a process with a cleared environment.
+pub struct ProcessJudge;
+
+/// The only variables a judge sees.
+#[cfg(windows)]
+const KEPT_ENV: &[&str] = &["PATH", "SystemRoot"];
+#[cfg(not(windows))]
+const KEPT_ENV: &[&str] = &["PATH"];
+
+impl Judge for ProcessJudge {
+    fn run(&mut self, bin: &Path, argv: &[OsString], cwd: &Path) -> Result<RunOutput, String> {
+        let mut cmd = std::process::Command::new(bin);
+        cmd.args(argv)
+            .current_dir(cwd)
+            .env_clear()
+            .stdin(std::process::Stdio::null());
+        for name in KEPT_ENV {
+            if let Some(value) = std::env::var_os(name) {
+                cmd.env(name, value);
+            }
+        }
+        let out = cmd
+            .output()
+            .map_err(|e| format!("start {}: {e}", bin.display()))?;
+        Ok(RunOutput {
+            exit: out.status.code(),
+            stdout: String::from_utf8_lossy(&out.stdout).into_owned(),
+            stderr: String::from_utf8_lossy(&out.stderr).into_owned(),
+            results: None,
+        })
+    }
+}
+
+/// How a judged case came out.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum Status {
+    Equal,
+    Differ,
+    NotJudged,
+}
+
+/// A case both judges ran on.
+#[derive(Debug, Clone)]
+pub struct Judged {
+    /// `(relative path, SHA-256, bytes)` of each input, as hashed before
+    /// the runs.
+    pub inputs: Vec<(String, String, u64)>,
+    pub base: RunOutput,
+    pub cand: RunOutput,
+    pub outcome: Outcome,
+    /// The candidate's output against the harvest's own report; `None`
+    /// without one of the two.
+    pub archived: Option<Archived>,
+    pub record: PathBuf,
+}
+
+impl Judged {
+    /// Equal, differ or not judged, from the base against the candidate
+    /// only: the archived column never decides it.
+    pub fn status(&self) -> Status {
+        match self.outcome {
+            Outcome::Equal => Status::Equal,
+            Outcome::Differ(_) => Status::Differ,
+            Outcome::NotJudged => Status::NotJudged,
+        }
+    }
+}
+
+/// 0 when every case is equal, 1 when any differs and all were judged,
+/// otherwise 2.
+pub fn exit_code(statuses: &[Status]) -> i32 {
+    if statuses.contains(&Status::NotJudged) {
+        2
+    } else if statuses.contains(&Status::Differ) {
+        1
+    } else {
+        0
+    }
+}
+
+/// Runs the base and then the candidate judge on fresh read-only copies of
+/// the case's inputs under `dir`, compares the two, and writes the case's
+/// record. A harvest that changed between the two snapshots, or a judge
+/// that could not start, refuses the case.
+///
+/// # Errors
+/// The reason the case was refused.
+pub fn run_case(
+    case: &Case,
+    base: &Binary,
+    cand: &Binary,
+    dir: &Path,
+    judge: &mut dyn Judge,
+) -> Result<Judged, String> {
+    let mut hashed: Vec<&str> = case.inputs.iter().map(String::as_str).collect();
+    if case.archived {
+        hashed.push(ARCHIVED_NAME);
+    }
+    let before = snapshot(&case.harvest, &hashed)?;
+    let archived_bytes = if case.archived {
+        Some(
+            fs::read(case.harvest.join(ARCHIVED_NAME))
+                .map_err(|e| format!("read {ARCHIVED_NAME}: {e}"))?,
+        )
+    } else {
+        None
+    };
+
+    let input = dir.join("input");
+    let mut stage = Stage {
+        dir: input.clone(),
+        files: Vec::new(),
+    };
+    let mut runs = Vec::new();
+    for (side, bin) in [("base", base), ("cand", cand)] {
+        let side_dir = dir.join(side);
+        fs::create_dir_all(&side_dir).map_err(|e| format!("create {}: {e}", side_dir.display()))?;
+        let out = side_dir.join(RESULTS_NAME);
+        stage.refresh(case)?;
+        let argv = judge_argv(case, &input, &out);
+        let mut run = match judge.run(&bin.path, &argv, dir) {
+            Ok(run) => run,
+            Err(e) => {
+                stage.clear()?;
+                return Err(format!("the {side} judge could not be started: {e}"));
+            }
+        };
+        run.results = match fs::read(&out) {
+            Ok(bytes) => Some(bytes),
+            Err(e) if e.kind() == std::io::ErrorKind::NotFound => None,
+            Err(e) => {
+                stage.clear()?;
+                return Err(format!("read {}: {e}", out.display()));
+            }
+        };
+        runs.push((argv, run));
+    }
+    stage.clear()?;
+
+    let after = snapshot(&case.harvest, &hashed).map_err(|e| format!("harvest changed: {e}"))?;
+    if let Some(i) = (0..hashed.len()).find(|&i| before[i] != after[i]) {
+        return Err(format!(
+            "harvest changed: {} (sha256 {} before the runs, {} after)",
+            hashed[i], before[i].0, after[i].0
+        ));
+    }
+
+    let (cand_argv, cand_run) = runs.pop().expect("two runs");
+    let (base_argv, base_run) = runs.pop().expect("two runs");
+    let outcome = compare::compare_runs(&base_run, &cand_run, IDENTITY_PATHS);
+    let archived = match (&archived_bytes, &cand_run.results) {
+        (Some(archived), Some(results)) => {
+            Some(compare::compare_archived(archived, results, IDENTITY_PATHS))
+        }
+        _ => None,
+    };
+    let inputs: Vec<(String, String, u64)> = case
+        .inputs
+        .iter()
+        .zip(&before)
+        .map(|(rel, (sha, bytes))| (rel.clone(), sha.clone(), *bytes))
+        .collect();
+
+    let side = |bin: &Binary, argv: &[OsString], run: &RunOutput| SideRecord {
+        bin: bin.path.display().to_string(),
+        sha256: bin.sha256.clone(),
+        bytes: bin.bytes,
+        argv: argv
+            .iter()
+            .map(|a| a.to_string_lossy().into_owned())
+            .collect(),
+        exit: run.exit,
+        stdout: run.stdout.clone(),
+        stderr: run.stderr.clone(),
+        results_sha256: run.results.as_deref().map(sha256_bytes),
+    };
+    let no_entries = Vec::new();
+    let record = Record {
+        case: &case.name,
+        harvest: case.harvest.display().to_string(),
+        inputs: inputs
+            .iter()
+            .map(|(path, sha256, bytes)| InputRecord {
+                path: path.clone(),
+                sha256: sha256.clone(),
+                bytes: *bytes,
+            })
+            .collect(),
+        archived_report: case.archived.then(|| {
+            let (sha256, bytes) = before[before.len() - 1].clone();
+            InputRecord {
+                path: ARCHIVED_NAME.to_string(),
+                sha256,
+                bytes,
+            }
+        }),
+        outage_period_s: &case.outage_period_s,
+        rss_slope_threshold_kb_per_hour: case.rss_slope_threshold_kb_per_hour.as_ref(),
+        base: side(base, &base_argv, &base_run),
+        cand: side(cand, &cand_argv, &cand_run),
+        result: match outcome {
+            Outcome::Equal => "equal",
+            Outcome::Differ(_) => "differ",
+            Outcome::NotJudged => "not judged",
+        },
+        entries: match &outcome {
+            Outcome::Differ(entries) => entries,
+            _ => &no_entries,
+        },
+        archived: archived.as_ref(),
+    };
+    let record_path = dir.join(RECORD_NAME);
+    let mut text = serde_json::to_string_pretty(&record).expect("a record always serializes");
+    text.push('\n');
+    fs::write(&record_path, text).map_err(|e| format!("write {}: {e}", record_path.display()))?;
+
+    Ok(Judged {
+        inputs,
+        base: base_run,
+        cand: cand_run,
+        outcome,
+        archived,
+        record: record_path,
+    })
+}
+
+/// A case's record: what was judged, with what, and every difference.
+#[derive(Serialize)]
+struct Record<'a> {
+    case: &'a str,
+    harvest: String,
+    inputs: Vec<InputRecord>,
+    archived_report: Option<InputRecord>,
+    outage_period_s: &'a FlagValue<u64>,
+    rss_slope_threshold_kb_per_hour: Option<&'a FlagValue<f64>>,
+    base: SideRecord,
+    cand: SideRecord,
+    result: &'static str,
+    entries: &'a [Entry],
+    archived: Option<&'a Archived>,
+}
+
+#[derive(Serialize)]
+struct InputRecord {
+    path: String,
+    sha256: String,
+    bytes: u64,
+}
+
+#[derive(Serialize)]
+struct SideRecord {
+    bin: String,
+    sha256: String,
+    bytes: u64,
+    argv: Vec<String>,
+    exit: Option<i32>,
+    stdout: String,
+    stderr: String,
+    results_sha256: Option<String>,
+}
+
+/// The staged copies one judge reads, and the permissions each copy had
+/// before it was made read-only (restored before removal: Windows will not
+/// delete a read-only file).
+struct Stage {
+    dir: PathBuf,
+    files: Vec<(PathBuf, fs::Permissions)>,
+}
+
+impl Stage {
+    /// Removes the previous copy and copies every input afresh, read-only.
+    fn refresh(&mut self, case: &Case) -> Result<(), String> {
+        self.clear()?;
+        for rel in &case.inputs {
+            let from = under(&case.harvest, rel);
+            let to = under(&self.dir, rel);
+            if let Some(parent) = to.parent() {
+                fs::create_dir_all(parent)
+                    .map_err(|e| format!("create {}: {e}", parent.display()))?;
+            }
+            // Read and write rather than `fs::copy`, which would carry a
+            // read-only harvest file's permissions over to the copy.
+            let bytes = fs::read(&from).map_err(|e| format!("read {rel}: {e}"))?;
+            fs::write(&to, bytes).map_err(|e| format!("write {}: {e}", to.display()))?;
+            let writable = fs::metadata(&to)
+                .map_err(|e| format!("stat {}: {e}", to.display()))?
+                .permissions();
+            let mut read_only = writable.clone();
+            read_only.set_readonly(true);
+            fs::set_permissions(&to, read_only)
+                .map_err(|e| format!("protect {}: {e}", to.display()))?;
+            self.files.push((to, writable));
+        }
+        Ok(())
+    }
+
+    /// Gives the copies their permissions back and removes the folder.
+    fn clear(&mut self) -> Result<(), String> {
+        for (path, writable) in self.files.drain(..) {
+            fs::set_permissions(&path, writable)
+                .map_err(|e| format!("unprotect {}: {e}", path.display()))?;
+        }
+        if self.dir.exists() {
+            fs::remove_dir_all(&self.dir)
+                .map_err(|e| format!("remove {}: {e}", self.dir.display()))?;
+        }
+        Ok(())
+    }
+}
+
+/// `(SHA-256, bytes)` of each file, in order.
+fn snapshot(harvest: &Path, rels: &[&str]) -> Result<Vec<(String, u64)>, String> {
+    rels.iter()
+        .map(|rel| sha256_file(&under(harvest, rel)))
+        .collect()
+}
+
+fn sha256_bytes(bytes: &[u8]) -> String {
+    use sha2::{Digest, Sha256};
+    hex(&Sha256::digest(bytes))
+}
+
+/// `rel` (`/`-separated) under `dir`.
+fn under(dir: &Path, rel: &str) -> PathBuf {
+    rel.split('/')
+        .fold(dir.to_path_buf(), |path, part| path.join(part))
+}
+
+fn hex(bytes: &[u8]) -> String {
+    bytes.iter().map(|b| format!("{b:02x}")).collect()
+}
+
+/// The SHA-256 and length of a file, read in pieces.
+fn sha256_file(path: &Path) -> Result<(String, u64), String> {
+    use sha2::{Digest, Sha256};
+    use std::io::Read;
+    let mut file = fs::File::open(path).map_err(|e| format!("read {}: {e}", path.display()))?;
+    let mut hasher = Sha256::new();
+    let mut buf = vec![0u8; 1 << 20];
+    let mut total = 0u64;
+    loop {
+        let n = file
+            .read(&mut buf)
+            .map_err(|e| format!("read {}: {e}", path.display()))?;
+        if n == 0 {
+            break;
+        }
+        hasher.update(&buf[..n]);
+        total += n as u64;
+    }
+    Ok((hex(&hasher.finalize()), total))
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use std::sync::atomic::{AtomicUsize, Ordering};
+
+    /// A temporary directory removed on drop.
+    struct Scratch(PathBuf);
+
+    impl Scratch {
+        fn new(tag: &str) -> Scratch {
+            static NEXT: AtomicUsize = AtomicUsize::new(0);
+            let dir = std::env::temp_dir().join(format!(
+                "tst-interop-rejudge-unit-{tag}-{}-{}",
+                std::process::id(),
+                NEXT.fetch_add(1, Ordering::Relaxed)
+            ));
+            let _ = fs::remove_dir_all(&dir);
+            fs::create_dir_all(&dir).unwrap();
+            Scratch(dir)
+        }
+    }
+
+    impl Drop for Scratch {
+        fn drop(&mut self) {
+            let _ = fs::remove_dir_all(&self.0);
+        }
+    }
+
+    const FIVE_LEGS: &[&str] = &["srt", "rist", "rtsp-publish", "rtsp-publish-es", "whep"];
+
+    /// A harvest whose inputs hold placeholder text (the tests' judges never
+    /// parse them) and whose `soak-results.json` is `results`, if any.
+    fn harvest(root: &Path, legs: &[&str], results: Option<&str>) -> PathBuf {
+        let dir = root.join("archive").join("harvest");
+        fs::create_dir_all(&dir).unwrap();
+        let declared: Vec<String> = legs.iter().map(|l| format!("\"{l}\":{{}}")).collect();
+        fs::write(
+            dir.join("soak-config.json"),
+            format!("{{\"legs\":{{{}}}}}", declared.join(",")),
+        )
+        .unwrap();
+        for f in ["rss.csv", "exits.json"] {
+            fs::write(dir.join(f), f).unwrap();
+        }
+        for leg in ["srt", "rist"] {
+            for f in ["proxy-stats.json", "recv-report.json", "send-report.json"] {
+                fs::create_dir_all(dir.join(leg)).unwrap();
+                fs::write(dir.join(leg).join(f), format!("{leg} {f}")).unwrap();
+            }
+        }
+        for leg in legs {
+            match *leg {
+                "rtsp-publish" | "rtsp-publish-es" => {
+                    fs::create_dir_all(dir.join(leg)).unwrap();
+                    fs::write(dir.join(leg).join("recv-report.json"), "{}").unwrap();
+                }
+                "whep" => {
+                    fs::create_dir_all(dir.join("whep")).unwrap();
+                    fs::write(dir.join("whep").join("viewer-report.json"), "{}").unwrap();
+                    fs::write(dir.join("whep").join("serve-counters.json"), "{}").unwrap();
+                }
+                _ => {}
+            }
+        }
+        if let Some(results) = results {
+            fs::write(dir.join(ARCHIVED_NAME), results).unwrap();
+        }
+        dir
+    }
+
+    const RESULTS: &str = r#"{"rss_slope_threshold_kb_per_hour":200.0,"legs":[{"leg":"srt","outage_period_s":14400},{"leg":"rist","outage_period_s":null}],"verdicts":[{"name":"a","pass":true}],"overall_pass":true}"#;
+
+    fn binary(path: &str) -> Binary {
+        Binary {
+            path: PathBuf::from(path),
+            sha256: "00".repeat(32),
+            bytes: 1,
+        }
+    }
+
+    /// A judge that runs a closure: given the call's number (0 = base) and
+    /// its argv, it returns the exit code, the stderr text and the results
+    /// to write at `--out` (none: write nothing).
+    struct Fake<F>(F, usize);
+
+    impl<F> Judge for Fake<F>
+    where
+        F: FnMut(usize, &[OsString]) -> (i32, String, Option<String>),
+    {
+        fn run(
+            &mut self,
+            _bin: &Path,
+            argv: &[OsString],
+            _cwd: &Path,
+        ) -> Result<RunOutput, String> {
+            let call = self.1;
+            self.1 += 1;
+            let (exit, stderr, results) = (self.0)(call, argv);
+            if let Some(results) = results {
+                fs::write(flag_value(argv, "--out"), results).unwrap();
+            }
+            Ok(RunOutput {
+                exit: Some(exit),
+                stdout: String::new(),
+                stderr,
+                results: None,
+            })
+        }
+    }
+
+    fn flag_value(argv: &[OsString], flag: &str) -> PathBuf {
+        let at = argv.iter().position(|a| a == flag).unwrap();
+        PathBuf::from(&argv[at + 1])
+    }
+
+    fn flags(argv: &[OsString]) -> Vec<String> {
+        argv.iter()
+            .map(|a| a.to_string_lossy().into_owned())
+            .filter(|a| a.starts_with("--"))
+            .collect()
+    }
+
+    fn five_leg_case(root: &Path) -> Case {
+        let dir = harvest(root, FIVE_LEGS, Some(RESULTS));
+        derive_case(1, &dir, &Overrides::default()).unwrap()
+    }
+
+    #[test]
+    fn the_candidate_is_compared_with_the_base() {
+        let scratch = Scratch::new("compare");
+        let case = five_leg_case(&scratch.0);
+        let flipped = RESULTS.replace(r#""pass":true"#, r#""pass":false"#);
+        let mut judge = Fake(
+            |call: usize, _: &[OsString]| {
+                let results = if call == 0 { RESULTS } else { flipped.as_str() };
+                (0, "s".to_string(), Some(results.to_string()))
+            },
+            0,
+        );
+        let judged = run_case(
+            &case,
+            &binary("base"),
+            &binary("cand"),
+            &scratch.0.join("work").join(&case.name),
+            &mut judge,
+        )
+        .unwrap();
+        assert_eq!(judged.status(), Status::Differ);
+        let Outcome::Differ(entries) = &judged.outcome else {
+            unreachable!()
+        };
+        assert!(
+            matches!(&entries[..], [Entry::VerdictMoved { verdict, field, .. }] if verdict == "a" && field == "pass"),
+            "{entries:?}"
+        );
+        assert_eq!(exit_code(&[judged.status()]), 1);
+    }
+
+    #[test]
+    fn the_archived_column_never_sets_the_exit() {
+        let scratch = Scratch::new("archived");
+        let case = five_leg_case(&scratch.0);
+        let flipped = RESULTS.replace(r#""pass":true"#, r#""pass":false"#);
+        let mut judge = Fake(
+            |_: usize, _: &[OsString]| (1, "s".to_string(), Some(flipped.clone())),
+            0,
+        );
+        let judged = run_case(
+            &case,
+            &binary("base"),
+            &binary("cand"),
+            &scratch.0.join("work").join(&case.name),
+            &mut judge,
+        )
+        .unwrap();
+        let archived = judged.archived.as_ref().unwrap();
+        assert!(!archived.bytes_identical);
+        assert_eq!(archived.entries.len(), 1, "{:?}", archived.entries);
+        assert_eq!(judged.status(), Status::Equal);
+        assert_eq!(exit_code(&[judged.status()]), 0);
+    }
+
+    #[test]
+    fn the_argv_matches_soak_sh() {
+        let scratch = Scratch::new("argv");
+        let case = five_leg_case(&scratch.0);
+        let argv = judge_argv(&case, Path::new("in"), Path::new("out.json"));
+        assert_eq!(argv[..2], ["report", "soak"]);
+
+        // The flags `soak.sh` passes, in its order, read from its
+        // REPORT_ARGS block.
+        let soak_sh = Path::new(env!("CARGO_MANIFEST_DIR"))
+            .join("..")
+            .join("..")
+            .join("scripts")
+            .join("interop")
+            .join("soak.sh");
+        let text = fs::read_to_string(soak_sh).unwrap();
+        let start = text.find("REPORT_ARGS=(\n  report soak\n").unwrap();
+        let end = start + text[start..].find("REPORT_RC=0").unwrap();
+        let script_flags: Vec<String> = text[start..end]
+            .split(|c: char| c.is_whitespace() || c == '(' || c == ')')
+            .filter(|t| t.starts_with("--"))
+            .map(str::to_string)
+            .collect();
+        assert_eq!(flags(&argv), script_flags);
+        assert!(text[start..end].contains("--publish-leg \"rtsp-publish-es="));
+        let publish = flag_value(&argv, "--publish-leg");
+        assert!(publish.to_string_lossy().starts_with("rtsp-publish-es="));
+        assert_eq!(flag_value(&argv, "--outage-period-s"), Path::new("14400"));
+        assert_eq!(
+            flag_value(&argv, "--rss-slope-threshold-kb-per-hour"),
+            Path::new("200")
+        );
+        assert_eq!(flag_value(&argv, "--out"), Path::new("out.json"));
+        assert_eq!(
+            flag_value(&argv, "--rist-recv-report"),
+            Path::new("in").join("rist").join("recv-report.json")
+        );
+    }
+
+    #[test]
+    fn undeclared_legs_add_no_flags() {
+        let scratch = Scratch::new("two-legs");
+        let dir = harvest(&scratch.0, &["srt", "rist"], Some(RESULTS));
+        let case = derive_case(1, &dir, &Overrides::default()).unwrap();
+        assert_eq!(case.inputs.len(), 9);
+        let argv = judge_argv(&case, Path::new("in"), Path::new("out.json"));
+        assert!(
+            !flags(&argv)
+                .iter()
+                .any(|f| f.contains("publish") || f.contains("whep"))
+        );
+    }
+
+    #[test]
+    fn a_publish_legs_digest_is_an_input_when_present() {
+        let scratch = Scratch::new("digest");
+        let dir = harvest(&scratch.0, FIVE_LEGS, Some(RESULTS));
+        fs::write(dir.join("rtsp-publish").join("source.sha256"), "ab\n").unwrap();
+        let case = derive_case(1, &dir, &Overrides::default()).unwrap();
+        assert_eq!(case.inputs.len(), 14);
+        assert!(
+            case.inputs
+                .iter()
+                .any(|i| i == "rtsp-publish/source.sha256")
+        );
+        assert!(
+            !case
+                .inputs
+                .iter()
+                .any(|i| i == "rtsp-publish-es/source.sha256")
+        );
+        assert_eq!(case.name, "1-archive-harvest");
+    }
+
+    #[test]
+    fn a_null_threshold_is_omitted() {
+        let scratch = Scratch::new("null");
+        let results = RESULTS.replace("200.0", "null");
+        let dir = harvest(&scratch.0, FIVE_LEGS, Some(&results));
+        let case = derive_case(1, &dir, &Overrides::default()).unwrap();
+        assert!(case.rss_slope_threshold_kb_per_hour.is_none());
+        let argv = judge_argv(&case, Path::new("in"), Path::new("out.json"));
+        assert!(!flags(&argv).contains(&"--rss-slope-threshold-kb-per-hour".to_string()));
+    }
+
+    #[test]
+    fn an_underivable_flag_is_refused() {
+        let scratch = Scratch::new("underivable");
+        let dir = harvest(&scratch.0, FIVE_LEGS, None);
+        let err = derive_case(1, &dir, &Overrides::default()).unwrap_err();
+        assert!(err.contains("--outage-period-s"), "{err}");
+        let only_outage = Overrides {
+            outage_period_s: Some(60),
+            ..Overrides::default()
+        };
+        let err = derive_case(1, &dir, &only_outage).unwrap_err();
+        assert!(err.contains("--rss-slope-threshold-kb-per-hour"), "{err}");
+        let both = Overrides {
+            outage_period_s: Some(60),
+            rss_slope_threshold_kb_per_hour: Some(150.5),
+        };
+        let case = derive_case(1, &dir, &both).unwrap();
+        assert_eq!(case.outage_period_s.from, Source::CommandLine);
+        assert_eq!(case.notes.len(), 2, "{:?}", case.notes);
+        let argv = judge_argv(&case, Path::new("in"), Path::new("out.json"));
+        assert_eq!(flag_value(&argv, "--outage-period-s"), Path::new("60"));
+        assert_eq!(
+            flag_value(&argv, "--rss-slope-threshold-kb-per-hour"),
+            Path::new("150.5")
+        );
+    }
+
+    #[test]
+    fn a_command_line_flag_wins() {
+        let scratch = Scratch::new("wins");
+        let dir = harvest(&scratch.0, FIVE_LEGS, Some(RESULTS));
+        let overrides = Overrides {
+            outage_period_s: Some(7200),
+            rss_slope_threshold_kb_per_hour: None,
+        };
+        let case = derive_case(1, &dir, &overrides).unwrap();
+        assert_eq!(case.outage_period_s.value, 7200);
+        assert!(case.notes[0].contains("14400"), "{:?}", case.notes);
+        let threshold = case.rss_slope_threshold_kb_per_hour.unwrap();
+        assert_eq!((threshold.value, threshold.from), (200.0, Source::Harvest));
+    }
+
+    #[test]
+    fn an_unknown_leg_is_refused() {
+        let scratch = Scratch::new("unknown");
+        let dir = harvest(&scratch.0, &["srt", "rist", "hls"], Some(RESULTS));
+        let err = derive_case(1, &dir, &Overrides::default()).unwrap_err();
+        assert!(err.contains("hls"), "{err}");
+    }
+
+    #[test]
+    fn a_changed_input_is_detected() {
+        let scratch = Scratch::new("changed");
+        let case = five_leg_case(&scratch.0);
+        let rss = case.harvest.join("rss.csv");
+        let mut judge = Fake(
+            |call: usize, _: &[OsString]| {
+                if call == 0 {
+                    fs::write(&rss, "changed").unwrap();
+                }
+                (0, String::new(), Some(RESULTS.to_string()))
+            },
+            0,
+        );
+        let err = run_case(
+            &case,
+            &binary("base"),
+            &binary("cand"),
+            &scratch.0.join("work").join(&case.name),
+            &mut judge,
+        )
+        .unwrap_err();
+        assert!(
+            err.contains("harvest changed") && err.contains("rss.csv"),
+            "{err}"
+        );
+    }
+
+    #[test]
+    fn each_run_gets_a_fresh_copy() {
+        let scratch = Scratch::new("fresh");
+        let case = five_leg_case(&scratch.0);
+        let mut seen = Vec::new();
+        let mut judge = Fake(
+            |call: usize, argv: &[OsString]| {
+                let input = flag_value(argv, "--config").parent().unwrap().to_path_buf();
+                let rss = input.join("rss.csv");
+                seen.push((
+                    input.join("stray").exists(),
+                    fs::read(&rss).unwrap(),
+                    fs::metadata(&rss).unwrap().permissions().readonly(),
+                ));
+                if call == 0 {
+                    fs::write(input.join("stray"), "left by the base run").unwrap();
+                }
+                (0, String::new(), Some(RESULTS.to_string()))
+            },
+            0,
+        );
+        let dir = scratch.0.join("work").join(&case.name);
+        run_case(&case, &binary("base"), &binary("cand"), &dir, &mut judge).unwrap();
+        let rss = fs::read(case.harvest.join("rss.csv")).unwrap();
+        assert_eq!(
+            seen,
+            [(false, rss.clone(), true), (false, rss, true)],
+            "the candidate saw the base run's staged folder"
+        );
+        // The staged copies are gone once the case is done.
+        assert!(!dir.join("input").exists());
+    }
+
+    #[test]
+    fn exit_codes() {
+        use Status::*;
+        assert_eq!(exit_code(&[Equal, Equal]), 0);
+        assert_eq!(exit_code(&[Equal, Differ]), 1);
+        assert_eq!(exit_code(&[Differ, NotJudged]), 2);
+        assert_eq!(exit_code(&[NotJudged]), 2);
+    }
+}
