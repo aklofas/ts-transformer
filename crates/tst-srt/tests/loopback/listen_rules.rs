@@ -27,7 +27,7 @@ fn listener() -> (SrtListener, u16) {
     (listener, port)
 }
 
-fn connect(port: u16, stream_id: Option<&str>) -> Result<SrtSocket, SrtConnectError> {
+pub(crate) fn connect(port: u16, stream_id: Option<&str>) -> Result<SrtSocket, SrtConnectError> {
     let mut b = SrtSocketBuilder::new();
     b.connect_timeout(connect_timeout());
     if let Some(id) = stream_id {
