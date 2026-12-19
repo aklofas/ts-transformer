@@ -736,6 +736,36 @@ fn a_cancelled_slot_is_reported_before_the_silent_peer_key() {
     );
 }
 
+/// A managed sender open whose slot was cancelled before the call reports
+/// the cancel, not the configuration error it would earn otherwise: a
+/// policy the open refuses, or a listener-mode URL. The bindings' order:
+/// scheme, CLOSED, configuration, URL, dial.
+#[test]
+fn a_cancelled_slot_is_reported_before_a_managed_senders_refused_configuration() {
+    let slot = Arc::new(tst_core::cancel::CancelSlot::new());
+    slot.cancel();
+    let refused_policy = ReconnectPolicy::default()
+        .with_max_attempts(None)
+        .with_backoff(BackoffStrategy::Constant(Duration::ZERO));
+    let caller = SrtUrl::parse("srt://127.0.0.1:9?mode=caller").expect("parse");
+    let listener = SrtUrl::parse("srt://127.0.0.1:9?mode=listener").expect("parse");
+    for (what, url, policy) in [
+        ("a refused policy", &caller, refused_policy),
+        ("a listener-mode URL", &listener, ReconnectPolicy::default()),
+    ] {
+        match tst_srt::shells::managed_sender_from_url_with_cancel(
+            url,
+            policy,
+            SenderConfig::default(),
+            Arc::clone(&slot),
+        ) {
+            Err(SrtError::Transport(tst_pipeline::TransportError::ExplicitClose)) => {}
+            Err(e) => panic!("{what}: expected the cancel, got {e:?}"),
+            Ok(_) => panic!("{what}: a cancelled open must not succeed"),
+        }
+    }
+}
+
 /// The wiring a recv-side getter can get wrong by copying `successes`
 /// into `reconnect_attempts`: [`ManagedHandles::attempts`] is the factory-CALL counter, and on a
 /// stream whose peer is gone for good the two must diverge — attempts
