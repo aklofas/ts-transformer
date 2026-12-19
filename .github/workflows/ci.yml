@@ -631,7 +631,7 @@ jobs:
         if: matrix.name == 'linux-x86_64'
         run: bash scripts/check/rust/lint-fixtures.sh
 
-      - name: Install nightly toolchain (for doc lints)
+      - name: Install the pinned nightly toolchain (for doc lints)
         # Required for the cargo doc step below. Stable rustdoc 1.85
         # silently misses `rustdoc::broken_intra_doc_links` patterns
         # that nightly catches; the `cargo public-api` step independently
@@ -639,11 +639,13 @@ jobs:
         # only thing surfacing broken-link warnings (and only as printed
         # stderr, not as failures). Investigated and switched 2026-05-25
         # — see commit `f0754dc` body for the full reproduction.
+        # PINNED to the one line of scripts/lib/public-api-toolchain: a
+        # rolling `nightly` can stop compiling a dependency from one day to
+        # the next, which turns every pull request red for a reason that is
+        # not its own.
         # Linux-only, matches the cargo doc step's matrix guard.
         if: matrix.name == 'linux-x86_64'
-        uses: dtolnay/rust-toolchain@b725eda525362e7cf34af9a7243cac1e3f01a7ec # stable
-        with:
-          toolchain: nightly
+        run: rustup toolchain install "$(head -n1 scripts/lib/public-api-toolchain)" --profile minimal --no-self-update
 
       - name: cargo doc (no broken intra-doc links)
         # Linux-only — workspace-state check; running it 4× across the matrix
@@ -654,7 +656,7 @@ jobs:
         if: matrix.name == 'linux-x86_64'
         env:
           RUSTDOCFLAGS: "-D warnings"
-        run: cargo +nightly doc --workspace --no-deps --all-features
+        run: cargo "+$(head -n1 scripts/lib/public-api-toolchain)" doc --workspace --no-deps --all-features
 
       - name: cargo test --doc
         if: matrix.phase != 'features'
@@ -871,8 +873,8 @@ jobs:
           # baseline-drift incidents (2026-06/07) when the channel moved or a
           # local install rolled back. The pin is the one line of
           # scripts/lib/public-api-toolchain; the script passes it as `+<pin>`
-          # on every render, since this job also carries a rolling nightly (doc
-          # lints) and a bare +nightly would silently unpin.
+          # on every render, since a bare +nightly would silently unpin. The
+          # cargo doc step above uses the same pin.
           # To bump: pick a new date, re-render all 11 baselines with it, and
           # land both together. The script refuses a roster of other than 11.
           pin="$(head -n1 scripts/lib/public-api-toolchain)"

@@ -38,7 +38,7 @@ cargo nextest run --workspace --no-fail-fast                    # plain `cargo t
 cargo nextest run --workspace --no-default-features --no-fail-fast
 cargo nextest run --workspace --all-features --no-fail-fast
 cargo test --doc --workspace --no-fail-fast
-RUSTDOCFLAGS="-D warnings" cargo +nightly doc --workspace --no-deps --all-features
+RUSTDOCFLAGS="-D warnings" cargo "+$(head -n1 scripts/lib/public-api-toolchain)" doc --workspace --no-deps --all-features   # the nightly CI pins
 for s in $(find scripts/check embedded/scripts/check -name '*.sh' ! -name 'freertos-srt.sh' ! -name 'abi-compat.sh'); do
   bash "$s" </dev/null || echo "FAIL: $s"
 done
