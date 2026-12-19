@@ -960,9 +960,12 @@ mod tests {
         );
     }
 
+    type Dialled = (Result<(), crate::SrtConnectError>, Duration);
+
     std::thread_local! {
-        /// What the caller dialled by `dial_the_moment_listen_returns` read.
-        static DIALLED_AT_LISTEN: std::cell::RefCell<Option<Result<(), crate::SrtConnectError>>> =
+        /// What the caller dialled by `dial_the_moment_listen_returns` read,
+        /// and how long its connect took.
+        static DIALLED_AT_LISTEN: std::cell::RefCell<Option<Dialled>> =
             const { std::cell::RefCell::new(None) };
     }
 
@@ -982,7 +985,9 @@ mod tests {
         std::thread::spawn(move || {
             let mut b = SrtSocketBuilder::new();
             b.connect_timeout(Duration::from_secs(3));
-            let _ = tx.send(b.connect(("127.0.0.1", port)).map(drop));
+            let started = std::time::Instant::now();
+            let read = b.connect(("127.0.0.1", port)).map(drop);
+            let _ = tx.send((read, started.elapsed()));
         });
         let read = rx
             .recv_timeout(watchdog())
@@ -991,8 +996,9 @@ mod tests {
     }
 
     /// Bind with `builder` while a caller dials from inside `bind_with`,
-    /// right after `srt_listen`: what that caller read.
-    fn dial_at_listen(builder: &SrtListenerBuilder) -> Result<(), crate::SrtConnectError> {
+    /// right after `srt_listen`: what that caller read, and how long its
+    /// connect took.
+    fn dial_at_listen(builder: &SrtListenerBuilder) -> Dialled {
         AFTER_LISTEN.with(|h| h.set(Some(dial_the_moment_listen_returns)));
         let listener = builder.bind("127.0.0.1:0").expect("bind");
         drop(listener);
@@ -1018,7 +1024,7 @@ mod tests {
                 ))
             });
         }
-        let read = dial_at_listen(&b);
+        let (read, took) = dial_at_listen(&b);
         assert!(
             matches!(
                 read,
@@ -1029,7 +1035,14 @@ mod tests {
             ),
             "{read:?}"
         );
-        assert_eq!(calls.load(std::sync::atomic::Ordering::SeqCst), 1);
+        // A caller sends its handshake again every 250 ms until answered,
+        // and each copy that reaches a refused caller is decided again.
+        let n = calls.load(std::sync::atomic::Ordering::SeqCst);
+        if took < Duration::from_millis(250) {
+            assert_eq!(n, 1, "refused in {took:?}");
+        } else {
+            assert!(n >= 1, "refused in {took:?}, decided {n} times");
+        }
     }
 
     #[test]
@@ -1042,7 +1055,7 @@ mod tests {
         b.default_rule(crate::ListenRule::Reject(
             crate::error::RejectReason::Forbidden,
         ));
-        let read = dial_at_listen(&b);
+        let (read, _) = dial_at_listen(&b);
         assert!(
             matches!(
                 read,

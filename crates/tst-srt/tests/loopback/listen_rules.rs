@@ -15,7 +15,7 @@ fn connect_timeout() -> Duration {
     scaled(Duration::from_secs(2))
 }
 
-fn accept_timeout() -> Duration {
+pub(crate) fn accept_timeout() -> Duration {
     scaled(Duration::from_secs(2))
 }
 

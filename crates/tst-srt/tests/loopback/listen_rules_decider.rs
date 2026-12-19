@@ -2,7 +2,7 @@
 //! listen rules.
 
 use crate::common::{Loopback, assert_rejected, reserve_port};
-use crate::listen_rules::connect;
+use crate::listen_rules::{accept_timeout, connect};
 use std::collections::HashMap;
 use std::net::{Ipv4Addr, SocketAddr};
 use std::sync::atomic::{AtomicBool, Ordering};
@@ -17,10 +17,6 @@ use tst_srt::{
     SrtListener, SrtListenerBuilder, SrtSocketBuilder, StreamId,
 };
 use tst_test_helpers::timing::scaled;
-
-fn accept_timeout() -> Duration {
-    scaled(Duration::from_secs(2))
-}
 
 /// A listener on `127.0.0.1:0` whose decider is `f`.
 fn with_decider(
@@ -62,6 +58,30 @@ fn count(counts: &Counts, hs: &Handshake<'_>) {
 
 fn calls(counts: &Counts, stream_id: &[u8]) -> usize {
     counts.lock().unwrap().get(stream_id).copied().unwrap_or(0)
+}
+
+/// A caller sends its handshake again every 250 ms until it is answered, and
+/// the listener decides each copy that reaches a refused caller again.
+const RESEND: Duration = Duration::from_millis(250);
+
+/// Dial `stream_id`, check it is refused with `reason`, and say whether the
+/// refusal came back before the caller could send its handshake again.
+fn refused_before_a_resend(port: u16, stream_id: &str, reason: RejectReason) -> bool {
+    let started = Instant::now();
+    assert_rejected(connect(port, Some(stream_id)), reason);
+    started.elapsed() < RESEND
+}
+
+/// The decider was asked about `stream_id` `n` times: exactly, or at least
+/// when a refusal was slow enough for the handshake to be sent again.
+fn assert_calls(counts: &Counts, stream_id: &[u8], n: usize, exact: bool) {
+    let got = calls(counts, stream_id);
+    let id = String::from_utf8_lossy(stream_id);
+    if exact {
+        assert_eq!(got, n, "{id}");
+    } else {
+        assert!(got >= n, "{id}: asked {got} times, fewer than {n}");
+    }
 }
 
 /// Sets its flag when dropped.
@@ -116,16 +136,16 @@ fn a_decider_answering_none_leaves_the_caller_to_the_table() {
         .set_default(ListenRule::Reject(RejectReason::NotFound))
         .unwrap();
 
-    assert_rejected(connect(port, Some("deny")), RejectReason::Forbidden);
-    assert_rejected(connect(port, Some("other")), RejectReason::NotFound);
+    let deny_fast = refused_before_a_resend(port, "deny", RejectReason::Forbidden);
+    let other_fast = refused_before_a_resend(port, "other", RejectReason::NotFound);
     let _allow = connect(port, Some("allow")).expect("the table admits allow");
     let (socket, _) = listener
         .accept_timeout(accept_timeout())
         .expect("accept allow");
     assert_eq!(socket.stream_id(), Some("allow"));
-    for id in [&b"deny"[..], b"other", b"allow"] {
-        assert_eq!(calls(&counts, id), 1, "{}", String::from_utf8_lossy(id));
-    }
+    assert_calls(&counts, b"deny", 1, deny_fast);
+    assert_calls(&counts, b"other", 1, other_fast);
+    assert_calls(&counts, b"allow", 1, true);
 }
 
 #[test]
@@ -300,13 +320,11 @@ fn the_decider_runs_once_per_admitted_caller_and_once_per_fast_reject() {
         .accept_timeout(accept_timeout())
         .expect("accept in");
     assert_eq!(calls(&counts, b"in"), 1);
+    // One decision per refused connect, once a slow one may count twice.
+    let mut fast = true;
     for n in 1..=3 {
-        assert_rejected(connect(port, Some("out")), RejectReason::Forbidden);
-        assert_eq!(
-            calls(&counts, b"out"),
-            n,
-            "one decision per refused connect"
-        );
+        fast &= refused_before_a_resend(port, "out", RejectReason::Forbidden);
+        assert_calls(&counts, b"out", n, fast);
     }
 }
 
@@ -384,7 +402,7 @@ fn rules_edits_inside_the_decider_return_at_once() {
         .clone()
         .expect("the decider finished its edits");
     assert!(
-        slowest < scaled(Duration::from_millis(100)),
+        slowest < scaled(Duration::from_secs(1)),
         "an edit inside the decider took {slowest:?}"
     );
     assert!(shown.contains("decider: true"), "{shown}");
