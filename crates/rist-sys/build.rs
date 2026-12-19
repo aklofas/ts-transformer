@@ -114,8 +114,7 @@ fn build_mbedtls(sanitizer: Option<&str>) -> PathBuf {
 
     // cmake drops this call's definitions (the install prefix among them)
     // when a changed CMAKE_C_COMPILER makes it reset a kept cache, so every
-    // run configures from scratch, as srt-sys's does: libsrt's configure
-    // shares its build directory and the cmake crate clears that on each run.
+    // run configures from scratch, as srt-sys's does.
     // Each rerun of this script therefore rebuilds mbedTLS in full, and
     // librist too (see `build_vendored`); it reruns only when an input
     // watched in `main` changes.
