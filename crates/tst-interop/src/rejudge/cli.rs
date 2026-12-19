@@ -2,7 +2,7 @@
 
 use std::path::{Path, PathBuf};
 
-use super::compare::{Entry, Outcome, RunOutput, stream_text};
+use super::compare::{Entry, Outcome, RunOutput, clipped, stream_text};
 use super::{
     Binary, Overrides, ProcessJudge, Status, check_work_dir, derive_case, exit_code, run_case,
 };
@@ -217,20 +217,20 @@ fn print_run(side: &str, run: &RunOutput) {
         let lines: Vec<&str> = text.lines().collect();
         if lines.len() <= 2 * SHOWN_LINES {
             for line in &lines {
-                println!("    {name}: {line}");
+                println!("    {name}: {}", clipped(line));
             }
             continue;
         }
         // A flood is shown by its ends; the record holds every line.
         for line in &lines[..SHOWN_LINES] {
-            println!("    {name}: {line}");
+            println!("    {name}: {}", clipped(line));
         }
         println!(
             "    {name}: ... {} line(s) not shown (the record holds them all)",
             lines.len() - 2 * SHOWN_LINES
         );
         for line in &lines[lines.len() - SHOWN_LINES..] {
-            println!("    {name}: {line}");
+            println!("    {name}: {}", clipped(line));
         }
     }
 }

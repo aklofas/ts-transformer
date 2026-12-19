@@ -243,17 +243,31 @@ impl fmt::Display for Entry {
                 cand,
             } => write!(
                 f,
-                "verdict detail changed: {verdict}\nbase: {base}\ncand: {cand}"
+                "verdict detail changed: {verdict}\nbase: {}\ncand: {}",
+                clipped(&base.to_string()),
+                clipped(&cand.to_string())
             ),
             Entry::VerdictAdded { verdict } => write!(f, "verdict added: {verdict}"),
             Entry::VerdictRemoved { verdict } => write!(f, "verdict removed: {verdict}"),
-            Entry::FieldChanged { path, base, cand } => {
-                write!(f, "field changed: {}: {base} -> {cand}", shown(path))
-            }
-            Entry::FieldAdded { path, cand } => write!(f, "field added: {} = {cand}", shown(path)),
-            Entry::FieldRemoved { path, base } => {
-                write!(f, "field removed: {} (was {base})", shown(path))
-            }
+            Entry::FieldChanged { path, base, cand } => write!(
+                f,
+                "field changed: {}: {} -> {}",
+                shown(path),
+                clipped(&base.to_string()),
+                clipped(&cand.to_string())
+            ),
+            Entry::FieldAdded { path, cand } => write!(
+                f,
+                "field added: {} = {}",
+                shown(path),
+                clipped(&cand.to_string())
+            ),
+            Entry::FieldRemoved { path, base } => write!(
+                f,
+                "field removed: {} (was {})",
+                shown(path),
+                clipped(&base.to_string())
+            ),
             Entry::OrderChanged { path, base, cand } => {
                 let moved: Vec<(&String, usize, usize)> = base
                     .iter()
@@ -306,6 +320,18 @@ impl fmt::Display for Entry {
 
 /// The most of one line an entry shows.
 const SHOWN_CHARS: usize = 300;
+
+/// `text` as printed: its first [`SHOWN_CHARS`] characters and its length
+/// when it is longer, so a value or a stream line cannot flood the tool's
+/// output (the record keeps it whole).
+pub fn clipped(text: &str) -> String {
+    let chars = text.chars().count();
+    if chars <= SHOWN_CHARS {
+        return text.to_string();
+    }
+    let head: String = text.chars().take(SHOWN_CHARS).collect();
+    format!("{head}... ({chars} chars)")
+}
 
 /// Two streams shown at their first differing line, each line clipped: a
 /// judge that floods a stream must not flood the tool's output (the record
@@ -952,6 +978,22 @@ mod tests {
             cand: String::new(),
         };
         assert!(entry.to_string().len() < 1000, "{entry}");
+    }
+
+    #[test]
+    fn a_long_value_is_shown_clipped() {
+        let long = parse(&format!("[{}1]", "1,".repeat(1000)));
+        let entry = Entry::FieldRemoved {
+            path: "verdicts".to_string(),
+            base: long,
+        };
+        let text = entry.to_string();
+        assert!(
+            text.starts_with("field removed: verdicts (was [1,1,"),
+            "{text}"
+        );
+        assert!(text.ends_with("... (2003 chars))"), "{text}");
+        assert!(text.len() < 400, "{text}");
     }
 
     #[test]

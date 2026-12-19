@@ -1162,7 +1162,9 @@ the formatting differs. Each judged harvest's record (every input's SHA-256, bot
 argument lists, both builds' paths, copies, SHA-256 and size, the exits, the
 bytes line's answer and every entry) is `rejudge-record.json` in its folder
 under `--work`. A long stream is printed by its first and last ten lines and
-a changed one at its first different line; the record keeps both whole.
+a changed one at its first different line, and a printed line or value
+longer than 300 characters is cut there with its length; the record keeps
+all of it whole.
 
 The candidate's output is also compared with the harvest's own
 `soak-results.json` and printed as the "archived" column: it shows how far
