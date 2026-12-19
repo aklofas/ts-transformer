@@ -343,6 +343,7 @@ pub(crate) struct Table {
 
 impl std::fmt::Debug for ListenRules {
     fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        let decider = self.inner.decider().is_some();
         let t = self.inner.read();
         let default = match &t.default {
             ListenRule::Accept => "Accept",
@@ -353,7 +354,7 @@ impl std::fmt::Debug for ListenRules {
             .field("rules", &t.rules.len())
             .field("default", &default)
             .field("closed", &self.inner.closed.load(Ordering::Acquire))
-            .field("decider", &self.inner.decider().is_some())
+            .field("decider", &decider)
             .finish()
     }
 }
