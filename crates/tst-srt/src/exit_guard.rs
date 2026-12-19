@@ -893,6 +893,53 @@ pub(crate) mod tests {
         );
     }
 
+    /// Process exit runs none of the caller's code: the exit handler takes
+    /// a listener's decider out of its slot and never drops it.
+    #[test]
+    fn a_decider_is_not_dropped_by_the_exit_handler() {
+        const DROPPED: &str = "THE DECIDER WAS DROPPED";
+        /// Says so on stderr when dropped. A raw write on unix: the exit
+        /// handler runs after the exiting thread's thread-locals are gone.
+        struct Owned;
+        impl Drop for Owned {
+            fn drop(&mut self) {
+                #[cfg(unix)]
+                {
+                    // SAFETY: fd 2 is stderr for the process lifetime and
+                    // the buffer is a live string.
+                    let _ = unsafe { libc::write(2, DROPPED.as_ptr().cast(), DROPPED.len()) };
+                }
+                #[cfg(not(unix))]
+                eprintln!("{DROPPED}");
+            }
+        }
+        let Some(stderr) = in_own_process_capturing_stderr(
+            "exit_guard::tests::a_decider_is_not_dropped_by_the_exit_handler",
+        ) else {
+            if !loopback_available() {
+                eprintln!("SKIP: loopback unavailable");
+                return;
+            }
+            let owned = Owned;
+            let mut builder = SrtListenerBuilder::new();
+            builder.decider(move |_| {
+                let _owned = &owned;
+                None
+            });
+            let listener = builder.bind("127.0.0.1:0").expect("bind");
+            // The listener's slot now holds the decider's only reference.
+            drop(builder);
+            // Still open at exit: the exit handler is what closes it.
+            std::mem::forget(listener);
+            std::process::exit(0);
+        };
+        let stderr = String::from_utf8_lossy(&stderr);
+        assert!(
+            !stderr.contains(DROPPED),
+            "the exit handler dropped the decider: {stderr}"
+        );
+    }
+
     /// A closed socket leaves the registry, so the exit walk can neither
     /// close it twice nor grow without bound over a long-lived process.
     #[test]
