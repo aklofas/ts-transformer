@@ -241,7 +241,8 @@ both kinds ([Python](/docs/languages/python.md#what-answers-while-another-thread
 
 - `cancel()` on a flag transport is one atomic store (two on TCP: the
   cancel latch, then the liveness flag), never a wait. On SRT it runs
-  `srt_close` on the calling thread, which with linger on can take up to
+  `srt_close` on the calling thread (on another thread when fired inside a
+  listener's decider), which with linger on can take up to
   the linger time (see [The pattern](#the-pattern)). On a managed wrapper
   it latches, wakes the backoff wait and fires the live inner transport's
   handle, so it costs what that inner's cancel costs.
@@ -256,6 +257,13 @@ both kinds ([Python](/docs/languages/python.md#what-answers-while-another-thread
   descriptor is released when the transport drops. RTP drops its socket
   at `close()` (a receiver fed by an RTSP interleaved session drops its
   channel instead), so the port is free when `close()` returns.
+- An `SrtListener`'s `close()`, `Drop` and cancel wait for a decision its
+  [decider](/docs/guides/srt.md#deciding-in-code) is making on libsrt's
+  thread: a cancel fired 300 ms into a 2 s decision returned about 1.7 s
+  later. A close, `Drop` or cancel made inside a decider, of its own
+  listener or of any other SRT socket, returns at once instead: another
+  thread makes it, and the listener's own close completes after the
+  decider returns.
 - `MuxSender::close()` cancels first, then waits for a send parked on
   another thread to honour the cancel and release the sender's lock, then
   closes the transport. `MuxSender::finish()` cancels nothing: it waits
@@ -367,7 +375,7 @@ trait-object pattern above. See the **Sync vs. async** section in
 
 | Transport | Cancel handle | Notes |
 |-----------|--------------|-------|
-| SRT (`tst-srt`) | `ResourceCancel` | From `SrtSocket::cancel_handle()`, `SrtListener::cancel_handle()` or `pipeline_shell.cancel_handle()`. No poll: `cancel()` closes the socket on the calling thread, and libsrt wakes a parked send, receive or accept for the close, typically within a few milliseconds. With linger on and unsent data queued, that close (and so `cancel()`) can take up to the linger time. |
+| SRT (`tst-srt`) | `ResourceCancel` | From `SrtSocket::cancel_handle()`, `SrtListener::cancel_handle()` or `pipeline_shell.cancel_handle()`. No poll: `cancel()` closes the socket on the calling thread, and libsrt wakes a parked send, receive or accept for the close, typically within a few milliseconds. With linger on and unsent data queued, that close (and so `cancel()`) can take up to the linger time. Fired inside a listener's decider, the close is handed to another thread instead (see [What each close, stop and drop waits for](#threading-guarantees)): `cancel()` returns at once, and until that thread has closed the socket a send on it can still succeed. |
 | RTP (`tst-rtp`) | `RtpCancelHandle` | From `RtpTransport::cancel_handle()`, `RtpRecvTransport::cancel_handle()`, `H264Receiver::cancel_handle()` or the pipeline shell. A parked send or socket receive notices it at its next 100 ms socket timeout, a receive fed by an RTSP interleaved session at its next 100 ms channel wait, and `H264Receiver::recv_au` at its next 100 ms read timeout; the H.264 receiver then hands out the complete access units it holds and the one it can flush, and returns `ExplicitClose` on every later call. |
 | RTSP client and server (`tst-rtp`) | `RtspCancelHandle`, `RtspServerCancelHandle` | From `RtspClient::cancel_handle()` / `RtspServer::cancel_handle()`. On the client, a request waiting for its reply notices it within 100 ms and returns `RtspError::LocalCancel`. A request made after the cancel is still written first; if its write, its reply wait or its deadline then fails, it returns `LocalCancel` too. A request whose bytes the peer is not taking does not read the cancel until its write completes, its deadline passes or 5 s without progress end the control connection. The client's thread (`tst-rtsp-client`) reads the flag before each keepalive ping and starts no ping once it is set; it keeps reading the control connection and delivering interleaved media, since the receiver has its own `RtpCancelHandle`. On the server it is the hard cancel, on a started or a never-started server: registration and removal, rule edits, mount pushes and `start()` read it and are refused at once, a parked `next_publisher` notices it within 100 ms, and a task on the server's runtime notices it within 100 ms and ends the sessions, the listener, multicast senders and the publish side. Each publish mount's receiver then reads end of stream, as after `stop()`, in every binding; the receiver's own cancel, or its publish mount's, still reads as the cancel. A hard cancel fired while a `stop()` runs shortens that `stop()` only by ending the connections the server still reads after their last message (see [What each close, stop and drop waits for](#threading-guarantees)); see `RtspServerCancelHandle` for the detail. |
 | RTSP push (`tst-rtp`) | `RtspCancelHandle` | From `RtspPush::cancel_handle()` (`cancel_handle()` in Python, `cancelHandle()` on the JVM) or a sender shell over the push. A send waiting for room in the push's queue, `pause()` and `close()` waiting for the queue notice it within about 100 ms; the send returns `ExplicitClose`, as does every later data call. The session stays open until the push is closed or dropped. See [RTSP push](#rtsp-push-what-a-cancel-and-each-close-do). |

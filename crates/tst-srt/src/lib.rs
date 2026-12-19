@@ -46,10 +46,10 @@ pub use access_control::{AccessControl, AccessControlError, AccessKind, AccessMo
 pub use builder::{SrtListenerBuilder, SrtSocketBuilder};
 pub use config::{SrtListenerConfig, SrtSocketConfig};
 pub use error::{AcceptError, BindError, RecvError, SendError, SrtConnectError, SrtError};
-pub use listen_rules::{ListenRule, ListenRuleError, ListenRules};
+pub use listen_rules::{Handshake, ListenDecider, ListenRule, ListenRuleError, ListenRules};
 pub use listener::SrtListener;
 pub use options::{Congestion, KeyLength, MaxBandwidth, PacketFilter, Passphrase, Role, StreamId};
-pub use socket::{SrtSocket, SrtStats};
+pub use socket::{SrtSocket, SrtSocketState, SrtStats};
 pub use transport::SrtTransport;
 // `ResourceCancel` is the SRT-shaped cancellation primitive (defined
 // in `tst-core` for layering reasons but the implementation is sized for

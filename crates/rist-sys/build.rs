@@ -112,6 +112,14 @@ fn build_mbedtls(sanitizer: Option<&str>) -> PathBuf {
             .define("CMAKE_MSVC_RUNTIME_LIBRARY", "MultiThreadedDLL");
     }
 
+    // cmake drops this call's definitions (the install prefix among them)
+    // when a changed CMAKE_C_COMPILER makes it reset a kept cache, so every
+    // run configures from scratch, as srt-sys's does.
+    // Each rerun of this script therefore rebuilds mbedTLS in full, and
+    // librist too (see `build_vendored`); it reruns only when an input
+    // watched in `main` changes.
+    let _ = std::fs::remove_dir_all(PathBuf::from(env::var("OUT_DIR").unwrap()).join("build"));
+
     cfg.build()
 
     // (A former workaround here staged mbedTLS's private `entropy_poll.h`
@@ -196,6 +204,16 @@ fn main() {
     // fingerprint untouched and a cached UNINSTRUMENTED librist.a/libmbed*.a
     // silently survives into a sanitized run — an invisible false-green.
     println!("cargo:rerun-if-env-changed=TST_NATIVE_SANITIZER");
+    watch_build_tool_env();
+    // Read by `build_vendored` and handed to meson.
+    println!("cargo:rerun-if-env-changed=PKG_CONFIG_PATH");
+    // What meson itself reads for librist's C build beyond those: the
+    // preprocessor and link flags, the C linker, the archiver (and the
+    // ranlib it runs after Apple's ar) and the pkg-config program, whose
+    // answer for libmicrohttpd changes librist's configuration.
+    for var in ["CPPFLAGS", "LDFLAGS", "CC_LD", "AR", "RANLIB", "PKG_CONFIG"] {
+        println!("cargo:rerun-if-env-changed={var}");
+    }
 
     // Symbol hygiene (hiding librist's static exports from downstream cdylib
     // export tables) is done in each cdylib crate's own build.rs, not here:
@@ -284,7 +302,7 @@ fn main() {
     let mut builder = bindgen::Builder::default()
         .header("wrapper.h")
         .rust_edition(bindgen::RustEdition::Edition2024)
-        .parse_callbacks(Box::new(bindgen::CargoCallbacks::new()))
+        .parse_callbacks(Box::new(Callbacks::new()))
         .ctypes_prefix("libc")
         .derive_debug(true)
         .derive_default(true)
@@ -828,6 +846,90 @@ fn write_if_changed(path: &Path, bytes: &[u8]) {
         .unwrap_or_else(|e| panic!("Failed to write {}: {e}", path.display()));
 }
 
+/// bindgen's `CargoCallbacks`, minus the headers under `OUT_DIR`: this script
+/// writes them on every run, so watching them would make cargo rerun it once
+/// more after each clean build. The vendored sources they come from are
+/// watched in `main`.
+#[derive(Debug)]
+struct Callbacks {
+    cargo: bindgen::CargoCallbacks,
+    out_dir: PathBuf,
+}
+
+impl Callbacks {
+    fn new() -> Self {
+        Callbacks {
+            cargo: bindgen::CargoCallbacks::new(),
+            out_dir: PathBuf::from(env::var("OUT_DIR").unwrap()),
+        }
+    }
+}
+
+impl bindgen::callbacks::ParseCallbacks for Callbacks {
+    fn header_file(&self, filename: &str) {
+        self.cargo.header_file(filename);
+    }
+    fn include_file(&self, filename: &str) {
+        if !Path::new(filename).starts_with(&self.out_dir) {
+            self.cargo.include_file(filename);
+        }
+    }
+    fn read_env_var(&self, key: &str) {
+        self.cargo.read_env_var(key);
+    }
+}
+
+/// Watches every variable the cmake and cc crates read to pick the compiler
+/// and its flags (how cc splits them and, on an Apple target, the deployment
+/// target among them) and CMake's toolchain file, generator, prefix path and
+/// executable, under each name they look it up by. The cmake crate turns off
+/// cc's own rerun lines, so nothing else tells cargo about them.
+/// KEEP IN SYNC with the twin in srt-sys/build.rs.
+fn watch_build_tool_env() {
+    let target = env::var("TARGET").unwrap_or_default();
+    let host = env::var("HOST").unwrap_or_default();
+    let kind = if host == target { "HOST" } else { "TARGET" };
+    // The cmake crate turns `-` into `_`; cc turns `.` into `_` as well.
+    let target_u = target.replace('-', "_");
+    let target_u_dots = target_u.replace('.', "_");
+    for base in [
+        "CC",
+        "CXX",
+        "CFLAGS",
+        "CXXFLAGS",
+        "CMAKE_TOOLCHAIN_FILE",
+        "CMAKE_GENERATOR",
+        "CMAKE_PREFIX_PATH",
+        "CMAKE",
+    ] {
+        println!("cargo:rerun-if-env-changed={base}_{target}");
+        println!("cargo:rerun-if-env-changed={base}_{target_u}");
+        if target_u_dots != target_u {
+            println!("cargo:rerun-if-env-changed={base}_{target_u_dots}");
+        }
+        println!("cargo:rerun-if-env-changed={kind}_{base}");
+        println!("cargo:rerun-if-env-changed={base}");
+    }
+    println!("cargo:rerun-if-env-changed=CRATE_CC_NO_DEFAULTS");
+    // How cc splits the flag variables above.
+    println!("cargo:rerun-if-env-changed=CC_SHELL_ESCAPED_FLAGS");
+    // On an Apple target cc reads the deployment target of the target's
+    // system and passes it to the compiler.
+    if env::var("CARGO_CFG_TARGET_VENDOR").as_deref() == Ok("apple") {
+        let deployment_target = match env::var("CARGO_CFG_TARGET_OS").as_deref() {
+            Ok("macos") => Some("MACOSX_DEPLOYMENT_TARGET"),
+            Ok("ios") => Some("IPHONEOS_DEPLOYMENT_TARGET"),
+            Ok("tvos") => Some("TVOS_DEPLOYMENT_TARGET"),
+            Ok("watchos") => Some("WATCHOS_DEPLOYMENT_TARGET"),
+            Ok("visionos") => Some("XROS_DEPLOYMENT_TARGET"),
+            _ => None,
+        };
+        if let Some(var) = deployment_target {
+            println!("cargo:rerun-if-env-changed={var}");
+        }
+    }
+}
+
 /// Build librist from `vendor/librist` via meson + ninja.
 ///
 /// Unlike srt-sys (which uses cmake), librist is a meson project. We invoke
@@ -897,9 +999,7 @@ fn build_vendored(want_mbedtls: bool, sanitizer: Option<&str>) -> Vec<PathBuf> {
     // compile-args options shlex-split their value, so the multi-flag
     // string rides a single -Dc_args=. librist is pure C (no cpp_args
     // needed); c_link_args keeps meson's compiler sanity/feature probes
-    // linking consistently with the instrumented objects. On a cached
-    // build dir the `--reconfigure` path below picks up the changed
-    // option values and ninja rebuilds every affected object.
+    // linking consistently with the instrumented objects.
     if let Some(san) = sanitizer {
         args.push(format!("-Dc_args={san}"));
         args.push(format!("-Dc_link_args={san}"));
@@ -1008,42 +1108,23 @@ fn build_vendored(want_mbedtls: bool, sanitizer: Option<&str>) -> Vec<PathBuf> {
         None
     };
 
-    // If a previous build exists, reconfigure it instead of erroring. A
-    // reconfigure can FAIL when the existing dir was configured against a
-    // different vendored librist version — a cargo `target/` that predates a
-    // submodule bump, either local-incremental or restored from the CI cargo
-    // cache (whose key hashes Cargo.lock, which a submodule bump doesn't
-    // touch). meson's cached state doesn't survive the source jump, so
-    // self-heal: wipe the stale build dir and set up fresh. (First bitten by
-    // the librist 0.2.16 -> 0.2.18 bump, locally and on the CI cache.)
-    let reconfiguring = build_dir.join("build.ninja").exists();
-    if reconfiguring {
-        args[0] = "setup".into();
-        args.insert(1, "--reconfigure".into());
-    }
-
-    if !try_run_cmd("meson", &args, &source_dir, &meson_envs) {
-        if !reconfiguring {
-            panic!(
-                "Command `meson {}` failed (cwd={})",
-                args.join(" "),
-                source_dir.display()
-            );
-        }
-        println!(
-            "cargo:warning=rist-sys: meson reconfigure failed on a stale build dir \
-             (likely a pre-bump cargo cache); wiping {} and retrying fresh",
+    // Every run sets librist up in a clean build directory, as for mbedTLS:
+    // meson reads `CC`, `CFLAGS` and the other variables `main` watches only
+    // when it first sets a directory up, and a `--reconfigure` keeps the `-D`
+    // options of an earlier run that this one no longer passes (a sanitizer's
+    // `c_args`, say). A stale directory from an older vendored librist goes
+    // the same way.
+    match std::fs::remove_dir_all(&build_dir) {
+        Ok(()) => {}
+        Err(e) if e.kind() == std::io::ErrorKind::NotFound => {}
+        // meson answers "already configured" with success on a kept
+        // directory, so a failed removal must stop the build here.
+        Err(e) => panic!(
+            "Failed to remove meson build dir {}: {e}",
             build_dir.display()
-        );
-        std::fs::remove_dir_all(&build_dir).unwrap_or_else(|e| {
-            panic!(
-                "Failed to remove stale meson build dir {}: {e}",
-                build_dir.display()
-            )
-        });
-        args.remove(1); // drop --reconfigure
-        run_cmd("meson", &args, &source_dir, &meson_envs);
+        ),
     }
+    run_cmd("meson", &args, &source_dir, &meson_envs);
 
     // ===== meson compile =====
     run_cmd(

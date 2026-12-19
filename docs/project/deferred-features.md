@@ -245,16 +245,20 @@ mean **Deferred**. An entry whose feature has shipped must never read
   silent sender in under 5 s, or a transport other than SRT under a
   managed sender that must fail over sooner than its own error comes.
 
-## Peer-address decisions at SRT handshake time
+## SRT listener decider and socket state in the C, Python and JVM bindings
 
-- **Status:** Deferred. Listen rules are keyed by stream ID; a decision that
-  needs the caller's address is made after `accept()` returns.
-- **Why deferred:** libsrt runs the listen hook on its receiver thread, where
-  no application code may run, so the rule table holds precomputed answers
-  and cannot call back into the application per peer.
-- **Trigger to revisit:** A consumer that needs a per-peer decision before
-  `accept()`. It would also reopen an "accept once, then reject" rule, which
-  needs the same per-peer state.
+- **Status:** Deferred. Rust has both: a listener's decider
+  (`SrtListenerBuilder::decider`), which decides each caller in code at the
+  handshake from its stream ID and address, and `SrtSocket::state()`
+  (`SrtSocketState`). The C, Python and JVM listeners have no decider (C has
+  no listen rules either: see
+  [Mount rules and listen rules in the C ABI](#mount-rules-and-listen-rules-in-the-c-abi)),
+  and their sockets no `state()`.
+- **Why deferred:** The Rust shape ships first. A decider runs on libsrt's
+  receive thread for the listener's port, which reads nothing while it runs;
+  calling into another language there needs a design of its own, and the
+  socket state goes with it.
+- **Trigger to revisit:** Scheduled: the bindings follow in a later release (no release fixed).
 
 ## Peer-address decisions on RTSP requests
 
@@ -2488,6 +2492,10 @@ and the two below.
 Entries whose feature shipped, one line each: the release it landed in and
 what closed it. That release's CHANGELOG entry has the detail; nothing below
 is a deferral.
+
+### Peer-address decisions at SRT handshake time
+
+Shipped in 0.11.0 as the listener's decider — `SrtListenerBuilder::decider`, shown each caller's stream ID and address at the handshake; see the [SRT guide](/docs/guides/srt.md#deciding-in-code). Not in the bindings; see [SRT listener decider and socket state in the C, Python and JVM bindings](#srt-listener-decider-and-socket-state-in-the-c-python-and-jvm-bindings).
 
 ### Stream-ID filtering on `SrtListener`
 

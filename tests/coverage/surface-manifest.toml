@@ -1793,6 +1793,24 @@ tier = "A"
 [[surface]]
 kind = "rust"
 crate = "tst-srt"
+item = "tst_srt::socket::SrtSocketState"
+owning_tests = ["crates/tst-srt/tests/loopback/socket_state.rs"]
+bindings = ["c:deferred(the listener decider and the socket state in the bindings: docs/project/deferred-features.md)", "python:deferred(the listener decider and the socket state in the bindings: docs/project/deferred-features.md)", "java:deferred(the listener decider and the socket state in the bindings: docs/project/deferred-features.md)", "swift:deferred", "kotlin:deferred"]
+scenario_ids = ["h264-st0601-mp"]
+tier = "A"
+
+[[surface]]
+kind = "rust"
+crate = "tst-srt"
+item = "tst_srt::socket::SrtSocket::state"
+owning_tests = ["crates/tst-srt/tests/loopback/socket_state.rs"]
+bindings = ["c:deferred(the listener decider and the socket state in the bindings: docs/project/deferred-features.md)", "python:deferred(the listener decider and the socket state in the bindings: docs/project/deferred-features.md)", "java:deferred(the listener decider and the socket state in the bindings: docs/project/deferred-features.md)", "swift:deferred", "kotlin:deferred"]
+scenario_ids = ["h264-st0601-mp"]
+tier = "A"
+
+[[surface]]
+kind = "rust"
+crate = "tst-srt"
 item = "tst_srt::SrtListener"
 owning_tests = ["crates/tst-srt/tests/builder/listener.rs"]
 bindings = ["java:org.tstrans.srt.Listener", "c:unaudited", "python:unaudited", "swift:deferred", "kotlin:deferred"]
@@ -5940,6 +5958,78 @@ tier = "A"
 [[surface]]
 kind = "rust"
 crate = "tst-srt"
+item = "tst_srt::listen_rules::Handshake"
+owning_tests = ["crates/tst-srt/tests/loopback/listen_rules_decider.rs", "crates/tst-srt/tests/loopback/listen_rules_wire.rs", "crates/tst-srt/src/listen_rules.rs"]
+bindings = ["c:deferred(the listener decider and the socket state in the bindings: docs/project/deferred-features.md)", "python:deferred(the listener decider and the socket state in the bindings: docs/project/deferred-features.md)", "java:deferred(the listener decider and the socket state in the bindings: docs/project/deferred-features.md)", "swift:deferred", "kotlin:deferred"]
+scenario_ids = []
+tier = "A"
+
+[[surface]]
+kind = "rust"
+crate = "tst-srt"
+item = "tst_srt::listen_rules::Handshake::stream_id"
+owning_tests = ["crates/tst-srt/tests/loopback/listen_rules_decider.rs", "crates/tst-srt/tests/loopback/listen_rules_wire.rs"]
+bindings = ["c:deferred(the listener decider and the socket state in the bindings: docs/project/deferred-features.md)", "python:deferred(the listener decider and the socket state in the bindings: docs/project/deferred-features.md)", "java:deferred(the listener decider and the socket state in the bindings: docs/project/deferred-features.md)", "swift:deferred", "kotlin:deferred"]
+scenario_ids = []
+tier = "A"
+
+[[surface]]
+kind = "rust"
+crate = "tst-srt"
+item = "tst_srt::listen_rules::Handshake::peer_addr"
+owning_tests = ["crates/tst-srt/tests/loopback/listen_rules_decider.rs"]
+bindings = ["c:deferred(the listener decider and the socket state in the bindings: docs/project/deferred-features.md)", "python:deferred(the listener decider and the socket state in the bindings: docs/project/deferred-features.md)", "java:deferred(the listener decider and the socket state in the bindings: docs/project/deferred-features.md)", "swift:deferred", "kotlin:deferred"]
+scenario_ids = []
+tier = "A"
+
+[[surface]]
+kind = "rust"
+crate = "tst-srt"
+item = "tst_srt::listen_rules::Handshake::handshake_version"
+owning_tests = ["crates/tst-srt/tests/loopback/listen_rules_decider.rs"]
+bindings = ["c:deferred(the listener decider and the socket state in the bindings: docs/project/deferred-features.md)", "python:deferred(the listener decider and the socket state in the bindings: docs/project/deferred-features.md)", "java:deferred(the listener decider and the socket state in the bindings: docs/project/deferred-features.md)", "swift:deferred", "kotlin:deferred"]
+scenario_ids = []
+tier = "A"
+
+[[surface]]
+kind = "rust"
+crate = "tst-srt"
+item = "tst_srt::listen_rules::ListenDecider"
+owning_tests = ["crates/tst-srt/tests/loopback/listen_rules_decider.rs", "crates/tst-srt/src/listen_rules.rs"]
+bindings = ["c:deferred(the listener decider and the socket state in the bindings: docs/project/deferred-features.md)", "python:deferred(the listener decider and the socket state in the bindings: docs/project/deferred-features.md)", "java:deferred(the listener decider and the socket state in the bindings: docs/project/deferred-features.md)", "swift:deferred", "kotlin:deferred"]
+scenario_ids = []
+tier = "A"
+
+[[surface]]
+kind = "rust"
+crate = "tst-srt"
+item = "tst_srt::listen_rules::ListenDecider::new"
+owning_tests = ["crates/tst-srt/tests/loopback/listen_rules_decider.rs", "crates/tst-srt/src/listen_rules.rs"]
+bindings = ["c:deferred(the listener decider and the socket state in the bindings: docs/project/deferred-features.md)", "python:deferred(the listener decider and the socket state in the bindings: docs/project/deferred-features.md)", "java:deferred(the listener decider and the socket state in the bindings: docs/project/deferred-features.md)", "swift:deferred", "kotlin:deferred"]
+scenario_ids = []
+tier = "A"
+
+[[surface]]
+kind = "rust"
+crate = "tst-srt"
+item = "tst_srt::builder::SrtListenerBuilder::decider"
+owning_tests = ["crates/tst-srt/tests/loopback/listen_rules_decider.rs", "crates/tst-srt/tests/loopback/listen_rules_wire.rs", "crates/tst-srt/src/listener.rs"]
+bindings = ["c:deferred(the listener decider and the socket state in the bindings: docs/project/deferred-features.md)", "python:deferred(the listener decider and the socket state in the bindings: docs/project/deferred-features.md)", "java:deferred(the listener decider and the socket state in the bindings: docs/project/deferred-features.md)", "swift:deferred", "kotlin:deferred"]
+scenario_ids = []
+tier = "A"
+
+[[surface]]
+kind = "rust"
+crate = "tst-srt"
+item = "tst_srt::builder::SrtListenerBuilder::default_rule"
+owning_tests = ["crates/tst-srt/tests/loopback/listen_rules_decider.rs", "crates/tst-srt/src/listener.rs"]
+bindings = ["c:deferred(the listener decider and the socket state in the bindings: docs/project/deferred-features.md)", "python:deferred(the listener decider and the socket state in the bindings: docs/project/deferred-features.md)", "java:deferred(the listener decider and the socket state in the bindings: docs/project/deferred-features.md)", "swift:deferred", "kotlin:deferred"]
+scenario_ids = []
+tier = "A"
+
+[[surface]]
+kind = "rust"
+crate = "tst-srt"
 item = "tst_srt::listener::SrtListener::rules"
 owning_tests = ["crates/tst-srt/tests/loopback/listen_rules.rs", "crates/tst-srt/tests/loopback/listen_rules_encrypted.rs", "crates/tst-srt/src/listen_rules.rs"]
 bindings = ["c:deferred(C parity backlog — the table ports without callbacks)", "python:Listener.rules", "java:org.tstrans.srt.Listener.rules", "swift:deferred", "kotlin:deferred"]
@@ -6066,6 +6156,14 @@ tier = "A"
 [[exempt]]
 item = "tst_srt::ListenRules"
 reason = "crate-root re-export of tst_srt::listen_rules::ListenRules, covered by that item's row"
+
+[[exempt]]
+item = "tst_srt::Handshake"
+reason = "crate-root re-export of tst_srt::listen_rules::Handshake, covered by that item's row"
+
+[[exempt]]
+item = "tst_srt::ListenDecider"
+reason = "crate-root re-export of tst_srt::listen_rules::ListenDecider, covered by that item's row"
 
 [[exempt]]
 item = "tst_srt::listen_rules::ListenRules::is_empty"

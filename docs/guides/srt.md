@@ -42,6 +42,25 @@ The connection model mirrors `std::net::TcpStream` / `TcpListener`:
   and returns `(SrtSocket, SocketAddr)`.
 - Drop closes the socket. `SrtSocket::close` and `SrtListener::close` exist
   for callers who want to close before drop.
+- `SrtSocket::state()` answers `Connected`, `Broken` or `Closed` and returns
+  at once: it is one local query to libsrt and no packet is exchanged.
+  `Connected`: carry on. `Broken`: the link is gone but received data may
+  still be waiting. A message that arrived within the latency before the
+  close is handed out when it is due, and until then `recv` fails at once
+  with `ConnectionBroken`: the first error is not the end of the data. A
+  `recv` already waiting when the close arrives returns `ConnectionBroken`
+  without the message it was about to hand out, which libsrt drops: at
+  most one message is lost that way. So keep calling `recv`, pausing a few
+  milliseconds after each `ConnectionBroken`, while `state()` reads
+  `Broken`; it reads `Closed` once everything has been read (about a
+  second after the peer's close on a local link), and then drop the
+  socket. `Closed`: nothing more can be read or sent, so drop the socket; it means the peer closed the
+  socket, this side did, or process exit has begun. `Connected` does not
+  prove the peer is still there: a peer that closes within about 1 ms of
+  accepting a caller that connected in libsrt's blocking mode leaves the
+  caller reading `Connected` until its peer idle timeout (libsrt's default:
+  5 s). The answer is about that socket only while the `SrtSocket` is alive,
+  because libsrt may reuse a closed socket's id.
 
 Caller, sending five messages then closing:
 
@@ -67,7 +86,7 @@ Listener, accepting one peer and draining to EOF (compare
 
 ```rust,no_run
 use tst_srt::error::RecvError;
-use tst_srt::SrtListenerBuilder;
+use tst_srt::{SrtListenerBuilder, SrtSocketState};
 use std::time::Duration;
 
 fn main() -> Result<(), Box<dyn std::error::Error>> {
@@ -79,6 +98,11 @@ fn main() -> Result<(), Box<dyn std::error::Error>> {
     loop {
         match socket.recv(&mut buf) {
             Ok(_n) => { /* handle buf[..n] */ }
+            // The peer has closed: what it sent within the latency before
+            // its close is still handed out, each message when it is due.
+            Err(RecvError::ConnectionBroken) if socket.state() == SrtSocketState::Broken => {
+                std::thread::sleep(Duration::from_millis(5));
+            }
             Err(RecvError::ConnectionBroken) => break,
             Err(e) => return Err(Box::new(e)),
         }
@@ -443,8 +467,19 @@ fn serve() -> Result<(), Box<dyn std::error::Error>> {
   handshakes that pass the hook but never reach `accept()` can evict a
   legitimate caller's record, and `accept()` then closes that caller: an
   availability loss, never an admission.
+  When `accept()` is already waiting as the caller connects, either close
+  comes within about 1 ms of the handshake, and a caller that connected in
+  libsrt's blocking mode (every caller this library opens does) learns of it
+  only at its peer idle timeout (libsrt's default: 5 s): see
+  [Troubleshooting](/docs/troubleshooting.md).
 - **The default rule is `Accept`.** A listener whose table you never touch
   behaves exactly as it did before, including a builder-wide passphrase.
+  To refuse unknown callers from the first handshake on, set the default on
+  the builder, `SrtListenerBuilder::default_rule(ListenRule::Reject(..))`
+  (or `SrtListenerConfig::default_rule`): it is in place before the
+  listener listens. A default set with `rules().set_default` after `bind`
+  leaves a moment in which `Accept` decides. A `Reject` code libsrt cannot
+  send is refused at bind with `BindError::InvalidOption`.
 - **`Reject` codes run from 1000 to `i32::MAX - 1000`.** Lower codes
   belong to libsrt, and `set` returns `ListenRuleError::InternalReason`
   for them; a code above the upper bound is one libsrt cannot send, and
@@ -464,9 +499,18 @@ fn serve() -> Result<(), Box<dyn std::error::Error>> {
 - **There is a race window.** A rule installed after `accept()` returns does
   not cover a caller whose handshake completed in that instant. Keep the
   application's own check after `accept()` when a duplicate must never
-  get through.
-- **Decisions that need the peer address stay after `accept()`.** The
-  table is keyed by stream ID only.
+  get through. A [decider](#deciding-in-code) that marks a name taken as
+  it admits a caller closes that window among one listener's callers:
+  their handshakes are decided one at a time, on that listener's receive
+  thread. A decider shared by several listeners (an IPv4 and an IPv6
+  listener on the same port number are two) runs on each one's thread,
+  possibly at once: mark in one atomic step, an insert that reports
+  whether the name was there. A name marked for a caller that then never
+  reaches `accept()` (a wrong passphrase, a refused handshake-v4 caller, a
+  caller that gave up) stays marked until your code clears it.
+- **The table is keyed by stream ID only.** A decision that needs the
+  caller's address, a prefix or your own state goes in a
+  [decider](#deciding-in-code) or after `accept()`.
 - **The caller sees the refusal at once.** Its connect fails with
   `SrtConnectError::Rejected { reason, .. }` rather than timing out, and
   the listener's `accept()` never returns for it. A caller that sends the
@@ -477,6 +521,107 @@ The runnable version is
 [examples/receiving/srt_listener_rules.rs](/examples/receiving/srt_listener_rules.rs);
 the recipe is
 [Accept or refuse SRT callers by stream ID](/docs/cookbook/receiving/srt-listen-rules.md).
+
+### Deciding in code
+
+A listener can also decide each caller in code. Give the builder a
+closure, a decider, and the listener asks it at every handshake, before
+the listen rules. It is shown a `Handshake` (`stream_id()`, `peer_addr()`,
+`handshake_version()`) and answers `Some(rule)` to decide, or `None` to
+leave the caller to the listen rules:
+
+```rust,no_run
+use std::collections::HashSet;
+use std::sync::{Arc, RwLock};
+use tst_srt::error::RejectReason;
+use tst_srt::{ListenRule, SrtListenerBuilder};
+
+fn serve(allowed: Arc<RwLock<HashSet<Vec<u8>>>>) -> Result<(), Box<dyn std::error::Error>> {
+    let mut builder = SrtListenerBuilder::new();
+    builder.decider(move |hs| {
+        // Answer from memory: the whole port waits while this runs.
+        let known = allowed.read().is_ok_and(|set| set.contains(hs.stream_id()));
+        Some(if known {
+            ListenRule::Accept
+        } else {
+            ListenRule::Reject(RejectReason::Forbidden)
+        })
+    });
+    let mut listener = builder.bind("127.0.0.1:9000")?;
+    loop {
+        let (socket, _peer) = listener.accept()?;
+        // ... hand `socket` to a worker; another thread edits `allowed`.
+        drop(socket);
+    }
+}
+```
+
+- **It runs on libsrt's receive thread for the listener's port.** For as
+  long as it runs, the listener and every connection accepted from it
+  stand still, and later handshakes wait. On loopback at the default
+  120 ms latency, a 200 ms decision delayed an established connection's
+  deliveries by up to 210 ms, and a 2 s one made its sender drop 99
+  messages as too late. Decide from state already in memory; never block
+  or wait on I/O. A blocking call on that port (a `recv` on a connection
+  accepted from it, a `send` whose buffer is full, a connect to it) ends
+  at its own timeout, or never without one unless another thread closes
+  that socket. Editing the listen rules
+  from inside it is fine. A decision of 50 ms or more logs a warning with
+  its duration, at most one per 10 s per listener.
+- **It may close its own listener, or any other SRT socket.** A close,
+  cancel or drop made inside a decider returns at once; another thread
+  makes the close. The listener's own close completes after the decider
+  returns; a close on its port that waits for unsent data waits until
+  then, or until its linger ends; any other close takes effect right
+  away. Never wait inside a decider for a
+  close to take effect (a pipeline shell's `close()` is such a wait when a
+  send on it is parked on another thread). From the moment a decider
+  closes its listener, the listener refuses every caller with `Fallback`,
+  the one being decided included unless its rule rejects it. Each close
+  made inside a decider runs on a thread of its own for as long as the
+  close takes, up to the socket's linger when the peer leaves data
+  unacknowledged.
+- **It may not accept or bind.** `accept()`, `accept_timeout()` and a bind
+  called inside a decider, on any listener and for any address, are
+  refused at once (`AcceptError::Other`, `BindError::Other`).
+- **What it is shown comes from the caller.** `stream_id()` is untrusted
+  bytes: up to 512 of them, cut at the first NUL, empty when the caller
+  sent none (a handshake-v4 caller always), not necessarily UTF-8.
+  `peer_addr()` is the handshake's source address and proves nothing:
+  libsrt's handshake cookie carries no secret. `handshake_version()` is 5,
+  or 4 for a caller on libsrt before 1.3.0.
+- **`None` leaves the caller to the listen rules as they stand**, whose
+  default is `Accept` until you set one. A decider that must fail closed
+  answers `Some` for every caller, or the listener is built with
+  `default_rule(ListenRule::Reject(..))`.
+- **The listener's own checks still apply.** A handshake-v4 caller is
+  refused wherever a passphrase applies, whichever answer chose the rule,
+  and `accept()` still closes a socket whose stream ID differs from the one
+  the decider was shown. A panic, or a `Reject` code libsrt cannot send,
+  refuses the caller with `Fallback` and logs nothing of the stream ID; the
+  same closure is asked at the next handshake.
+- **A slow reject costs more than its length.** A refused caller is decided
+  again for each copy of its handshake libsrt still holds: a 2 s rejecting
+  decision ran three times for one caller, 6 s in all. A caller whose
+  connect timeout (3 s by default) passes during a decision gives up; if
+  the answer admits it anyway, `accept()` still hands out its dead socket.
+- **It is fixed for the listener's life**, and in place before the
+  listener listens, so no caller is decided without it. To change how
+  callers are decided while the listener runs, let the closure read state
+  it shares with your code, or answer `None` and edit the listen rules,
+  which stay editable through `SrtListener::rules`. Closing the listener
+  from another thread while a decision runs waits for that decision, and
+  so does process exit; a caller that decision admits is then refused with
+  `Fallback`. Never end the process from inside a decider: the exit closes
+  the listener on the decider's own thread, which then waits for itself,
+  and the process hangs.
+- **A listener a URL opens takes no decider.** `SrtUrl::accept_one`, and
+  the shells and receivers that open listener URLs through it, build their
+  listener from the URL alone. In Rust, take `url.listener_config()`, set
+  its `decider` and call `SrtListener::accept_one_cancellable` yourself
+  with `host:port` from the URL (an empty host is `0.0.0.0`, an IPv6 host
+  goes in brackets).
+  The C, Python and JVM bindings have no decider yet.
 
 ## Packet filters
 
@@ -902,7 +1047,7 @@ Each item below maps to an entry in
   libsrt 1.5.7 negotiates with anything 1.3 or newer.
 - Typed FEC / packet-filter builder — pass the libsrt spec string
   verbatim today.
-- Peer-address decisions at SRT handshake time — the rules table is keyed by stream ID, so a decision that needs the caller's address stays after `accept()`; see [deferred features](/docs/project/deferred-features.md).
+- A decider in the C, Python and JVM bindings: Rust has it (see [Deciding in code](#deciding-in-code)); see [deferred features](/docs/project/deferred-features.md).
 - Custom congestion-controller selection — `Live` and `File` ship.
 - Silent-peer detection on the receive side and on transports other than SRT — a managed SRT sender has it (see [Detecting a silent peer](#detecting-a-silent-peer)).
 

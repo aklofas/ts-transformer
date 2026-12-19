@@ -160,6 +160,18 @@ Fix: enable Digest on the server, or use `BasicAuth` (Rust:
 
 Fix: leave `linger` unset (`None`) for libsrt's immediate-return default, or set `SrtSocketConfig::linger = Some(Duration::ZERO)` explicitly, or use the `SrtSocketBuilder::linger(Duration)` setter to bound the wait. The C sender opens (`tst_mux_sender_open`, `tst_sender_open`, `tst_raw_sender_open`) and every managed sender (`tst_srt::shells`, which the C, Python and JVM managed senders use) open through `SrtUrl::connect`, which applies `SrtSocketConfig::merge_sender_defaults`: an unset linger becomes 5 seconds — long enough to drain a small backlog, short enough to never block reconnect noticeably. The plain Python and JVM senders open through `SrtUrl::connect_recv` with no preset, so they keep libsrt's linger-off default.
 
+**A caller keeps sending for about 5 s after the listener closed its connection, or misses the first messages the listener sent**
+
+A listener that closes a connection within about 1 ms of its handshake (a listener already waiting in `accept` gets the connection at that moment) can leave the caller unaware of the close until the caller's peer idle timeout (libsrt's default: 5 s). Until then the caller's sends succeed, a receive waits, and `SrtSocket::state()` reads `Connected`. Measured on a local link with a listener waiting in `accept`: every close at 0 and 100 µs after `accept` returned and most closes at 1 ms reached the caller only 5.11 to 5.13 s after its connect returned; a close 5 ms or more after it reached the caller at its next send. It hits a caller that connected in libsrt's blocking mode, and every caller this library opens connects that way: `SrtSocket::connect_with`, `SrtSocketBuilder::connect`, a caller-mode `srt://` URL, and the SRT senders and receivers of every binding. The cause is in libsrt: the listener's close sends one shutdown packet, and a blocking connect that is completing when it arrives discards it. libsrt sends that packet only once, so a shutdown packet lost on the network leaves the caller waiting for its idle timeout in the same way, however late the close comes. The same window can lose data. Measured on a local link, a single message the listener sent as soon as `accept` returned never reached such a caller, one sent 1 ms later usually did not, one sent 2 ms later sometimes did not, and every one sent 8 ms or more later arrived. A lost message came through when another message followed it within 300 ms (the caller asked for it again) and stayed lost when the next one came 1.2 s later; a burst of five messages sent right after `accept`, with nothing after it, was often lost whole. This library's own listener closes that early when `SrtListener::accept` or `accept_timeout` finds that an accepted connection's stream ID differs from the one the listen rules decided on (see the listen rules in the [SRT guide](/docs/guides/srt.md)).
+
+Fix, in this order:
+
+1. Refuse the caller at the handshake instead of accepting it and closing it: a listen rule that rejects it (see the [SRT listen-rules recipe](/docs/cookbook/receiving/srt-listen-rules.md)). The caller's connect then fails at once with the reject reason.
+2. If the listener must accept before it can decide, close the connection after the first message from the caller has arrived. The caller then sees the close at its next send (measured: about 130 ms after its connect returned, with a 120 ms latency, which the first message waits out). A caller that only receives sends no first message: refuse it as in 1, or close no sooner than about 10 ms after `accept` (on a local link a close 5 ms or more after `accept` reached such a caller at once).
+3. On the caller's side, a managed SRT sender opened with `x-silentpeertimeout=1000` (`ManagedTransport::with_silent_peer_timeout`) notices the silent link and dials again after about 1 s instead of 5.
+
+For the data: a listener that sends a continuous stream needs nothing. One that sends a single message or a short burst right after `accept` and then pauses should wait about 10 ms after `accept` first (on a local link every message sent 8 ms or more after `accept` arrived), or wait for the caller's first message where the caller sends one.
+
 ## TCP / TLS (`tcps://`)
 
 **`tcps://` fails with a certificate error**
@@ -420,6 +432,14 @@ To accept datagrams from one sending host only, add `?source=<ip>` to the `rtp:/
 **An `rtp://` MPEG-TS receiver drops a second sender**
 
 A second encoder sends to the same port (a test sender, a restarted encoder with a new SSRC), and its packets never arrive while the first keeps sending. The MPEG-TS receiver takes one SSRC at a time: packets of another SSRC are dropped and counted in `RtpStats::ssrc_rejected` (`ssrc_rejected` in Python, `ssrcRejected()` on the JVM, read like `source_rejected` above) until the taken SSRC has been quiet for 1 s of reading time. A pause in reading does not count, so a sender restarted during a pause in reading loses what it sent during the pause and the second after it. Fix: one sender per port; to pick the sender by its address instead, add `?source=<ip>`. The H.264 receiver has no such rule (`ssrc_rejected` stays 0): its depacketizer restarts at a new SSRC.
+
+**Every connection on an SRT listener's port stalls, or new callers time out**
+
+Established connections from one listener all stall together (messages arriving late on every receiver, and the senders' `packets_dropped_send` (`pktSndDropTotal`) rising) and new callers time out or wait seconds to connect, while other ports on the host are fine. Cause: the listener's decider (`SrtListenerBuilder::decider`) is slow. It runs on libsrt's receive thread for that port, which reads nothing while it runs: on loopback at the default 120 ms latency, a 200 ms decision delayed deliveries by up to 210 ms and a 2 s one made a sender drop 99 messages. A rejecting decision costs more, as libsrt decides a refused caller again for each copy of its handshake it holds.
+
+Diagnosis: the log shows `SRT listener: a decider took <N> ms` (at most one line per 10 s per listener) for any decision of 50 ms or more.
+
+Fix: decide from state already in memory (a set or map behind a lock the decider only reads, kept current by your own thread). Never block or wait on I/O inside the decider.
 
 ## All `UnpairedVideo`, zero `Paired`
 

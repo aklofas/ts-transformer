@@ -30,8 +30,12 @@ mod ipv6_loopback;
 mod key_length_negotiation;
 #[path = "loopback/listen_rules.rs"]
 mod listen_rules;
+#[path = "loopback/listen_rules_decider.rs"]
+mod listen_rules_decider;
 #[path = "loopback/listen_rules_encrypted.rs"]
 mod listen_rules_encrypted;
+#[path = "loopback/listen_rules_reentry.rs"]
+mod listen_rules_reentry;
 #[path = "loopback/listen_rules_wire.rs"]
 mod listen_rules_wire;
 #[path = "loopback/listener_accept_one_cancellable.rs"]
@@ -48,6 +52,10 @@ mod payload_limit;
 mod peer_eof_is_not_a_cancel;
 #[path = "loopback/peer_idle_timeout.rs"]
 mod peer_idle_timeout;
+#[path = "loopback/reaped_socket.rs"]
+mod reaped_socket;
+#[path = "loopback/socket_state.rs"]
+mod socket_state;
 #[path = "loopback/srto_sender.rs"]
 mod srto_sender;
 #[path = "loopback/url_open.rs"]

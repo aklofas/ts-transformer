@@ -120,6 +120,90 @@ fn apply_apple_ios(cfg: &mut cmake::Config, target: &str) {
         .define("CMAKE_FIND_ROOT_PATH_MODE_PACKAGE", "BOTH");
 }
 
+/// bindgen's `CargoCallbacks`, minus the headers under `OUT_DIR`: cmake's
+/// install step rewrites them on every run of this script, so watching them
+/// would make cargo rerun it for ever. The vendored sources they come from are
+/// watched in `main`.
+#[derive(Debug)]
+struct Callbacks {
+    cargo: bindgen::CargoCallbacks,
+    out_dir: PathBuf,
+}
+
+impl Callbacks {
+    fn new() -> Self {
+        Callbacks {
+            cargo: bindgen::CargoCallbacks::new(),
+            out_dir: PathBuf::from(env::var("OUT_DIR").unwrap()),
+        }
+    }
+}
+
+impl bindgen::callbacks::ParseCallbacks for Callbacks {
+    fn header_file(&self, filename: &str) {
+        self.cargo.header_file(filename);
+    }
+    fn include_file(&self, filename: &str) {
+        if !Path::new(filename).starts_with(&self.out_dir) {
+            self.cargo.include_file(filename);
+        }
+    }
+    fn read_env_var(&self, key: &str) {
+        self.cargo.read_env_var(key);
+    }
+}
+
+/// Watches every variable the cmake and cc crates read to pick the compiler
+/// and its flags (how cc splits them and, on an Apple target, the deployment
+/// target among them) and CMake's toolchain file, generator, prefix path and
+/// executable, under each name they look it up by. The cmake crate turns off
+/// cc's own rerun lines, so nothing else tells cargo about them.
+/// KEEP IN SYNC with the twin in rist-sys/build.rs.
+fn watch_build_tool_env() {
+    let target = env::var("TARGET").unwrap_or_default();
+    let host = env::var("HOST").unwrap_or_default();
+    let kind = if host == target { "HOST" } else { "TARGET" };
+    // The cmake crate turns `-` into `_`; cc turns `.` into `_` as well.
+    let target_u = target.replace('-', "_");
+    let target_u_dots = target_u.replace('.', "_");
+    for base in [
+        "CC",
+        "CXX",
+        "CFLAGS",
+        "CXXFLAGS",
+        "CMAKE_TOOLCHAIN_FILE",
+        "CMAKE_GENERATOR",
+        "CMAKE_PREFIX_PATH",
+        "CMAKE",
+    ] {
+        println!("cargo:rerun-if-env-changed={base}_{target}");
+        println!("cargo:rerun-if-env-changed={base}_{target_u}");
+        if target_u_dots != target_u {
+            println!("cargo:rerun-if-env-changed={base}_{target_u_dots}");
+        }
+        println!("cargo:rerun-if-env-changed={kind}_{base}");
+        println!("cargo:rerun-if-env-changed={base}");
+    }
+    println!("cargo:rerun-if-env-changed=CRATE_CC_NO_DEFAULTS");
+    // How cc splits the flag variables above.
+    println!("cargo:rerun-if-env-changed=CC_SHELL_ESCAPED_FLAGS");
+    // On an Apple target cc reads the deployment target of the target's
+    // system and passes it to the compiler.
+    if env::var("CARGO_CFG_TARGET_VENDOR").as_deref() == Ok("apple") {
+        let deployment_target = match env::var("CARGO_CFG_TARGET_OS").as_deref() {
+            Ok("macos") => Some("MACOSX_DEPLOYMENT_TARGET"),
+            Ok("ios") => Some("IPHONEOS_DEPLOYMENT_TARGET"),
+            Ok("tvos") => Some("TVOS_DEPLOYMENT_TARGET"),
+            Ok("watchos") => Some("WATCHOS_DEPLOYMENT_TARGET"),
+            Ok("visionos") => Some("XROS_DEPLOYMENT_TARGET"),
+            _ => None,
+        };
+        if let Some(var) = deployment_target {
+            println!("cargo:rerun-if-env-changed={var}");
+        }
+    }
+}
+
 /// Build the vendored mbedTLS to a private install prefix.
 /// Returns the install prefix path.
 ///
@@ -192,6 +276,7 @@ fn main() {
     // fingerprint untouched and a cached UNINSTRUMENTED libsrt.a/libmbed*.a
     // silently survives into a sanitized run — an invisible false-green.
     println!("cargo:rerun-if-env-changed=TST_NATIVE_SANITIZER");
+    watch_build_tool_env();
 
     // Symbol hygiene for downstream cdylib consumers is wired in each cdylib
     // crate's OWN build.rs, not here: a `cargo:rustc-link-arg-cdylib` directive
@@ -296,7 +381,7 @@ fn main() {
         .derive_default(true)
         .derive_copy(true)
         .layout_tests(false)
-        .parse_callbacks(Box::new(bindgen::CargoCallbacks::new()));
+        .parse_callbacks(Box::new(Callbacks::new()));
 
     // The libc crate exposes `sockaddr` / `sockaddr_storage` on Unix
     // targets, so we blocklist bindgen's auto-generated copies and
@@ -403,6 +488,12 @@ fn build_vendored(mbedtls_prefix: Option<&PathBuf>, sanitizer: Option<&str>) -> 
     // iOS cross-compile (macOS host only) — libsrt's CMakeLists needs
     // CMAKE_SYSTEM_NAME=iOS to take its Darwin path. No-op off apple-ios.
     apply_apple_ios(&mut cfg, &target);
+
+    // Every run configures from scratch: CMake drops this call's definitions
+    // when a changed compiler makes it reset a kept cache. With mbedTLS on,
+    // the cmake crate clears this directory anyway (its two projects share
+    // it).
+    let _ = std::fs::remove_dir_all(PathBuf::from(env::var("OUT_DIR").unwrap()).join("build"));
 
     let dst = cfg.build();
 

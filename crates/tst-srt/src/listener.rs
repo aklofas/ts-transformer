@@ -110,7 +110,14 @@ impl SrtListener {
     /// A config that carries a
     /// [`silent_peer_timeout`](crate::SrtSocketConfig::silent_peer_timeout)
     /// is refused with [`BindError::InvalidOption`] before the address is
-    /// resolved.
+    /// resolved, and so is one whose
+    /// [`default_rule`](crate::SrtListenerConfig::default_rule) is a `Reject`
+    /// code libsrt cannot send.
+    ///
+    /// Called inside a listener's [decider](crate::ListenDecider), this
+    /// returns [`BindError::Other`] at once, whatever the address: a bind of
+    /// the decider's own address there would never return, and the port
+    /// would never receive again.
     ///
     /// # Panics
     ///
@@ -124,8 +131,13 @@ impl SrtListener {
         config: &SrtListenerConfig,
         addr: impl ToSocketAddrs,
     ) -> Result<Self, BindError> {
+        if crate::listen_rules::in_decider() {
+            return Err(refused_bind_in_decider());
+        }
         crate::config::refuse_silent_peer_window(&config.socket)
             .map_err(BindError::InvalidOption)?;
+        crate::listen_rules::validate(&config.default_rule)
+            .map_err(|e| BindError::InvalidOption(OptionError::OutOfRange(e.to_string())))?;
         // Resolved before the operation starts — see `SrtSocket::connect_with`.
         let addrs: Vec<SocketAddr> = addr
             .to_socket_addrs()
@@ -172,16 +184,22 @@ impl SrtListener {
                 continue;
             }
 
-            // libsrt takes the listen hook only before srt_listen.
-            let rules =
-                match crate::listen_rules::install(handle, config.socket.passphrase.is_some()) {
-                    Ok(rules) => rules,
-                    Err(e) => {
-                        crate::exit_guard::close_socket(handle);
-                        last_err = Some(BindError::InvalidOption(e));
-                        continue;
-                    }
-                };
+            // libsrt takes the listen hook only before srt_listen; the
+            // decider and the default rule go in with it, so no handshake is
+            // decided without them.
+            let rules = match crate::listen_rules::install(
+                handle,
+                config.socket.passphrase.is_some(),
+                config.decider.clone(),
+                config.default_rule.clone(),
+            ) {
+                Ok(rules) => rules,
+                Err(e) => {
+                    crate::exit_guard::close_socket(handle);
+                    last_err = Some(BindError::InvalidOption(e));
+                    continue;
+                }
+            };
 
             let rc = unsafe { srt_sys::srt_listen(handle, config.backlog as c_int) };
             if rc < 0 {
@@ -190,6 +208,8 @@ impl SrtListener {
                 last_err = Some(raw.into());
                 continue;
             }
+            #[cfg(test)]
+            run_hook(&AFTER_LISTEN, handle);
 
             return Ok(Self {
                 handle,
@@ -203,7 +223,24 @@ impl SrtListener {
     }
 
     /// Block until an incoming connection completes the SRT handshake.
+    ///
+    /// A socket returned here and closed at once may reach a caller that
+    /// connected in libsrt's blocking mode only at its peer idle timeout
+    /// (libsrt's default: 5 s): see [`SrtSocket::close`]. Messages sent on it within
+    /// a few milliseconds of the handshake (right after an `accept` that was
+    /// already waiting) can be lost to such a caller when nothing follows
+    /// them within about a second; a continuous stream recovers them. A
+    /// connection whose stream ID differs from the one the listen rules
+    /// decided on is closed here, in that window, and the wait goes on.
+    ///
+    /// Called inside a listener's [decider](crate::ListenDecider), this
+    /// listener's or another's, it returns [`AcceptError::Other`] at once:
+    /// the decider runs on the thread that delivers a port's connections,
+    /// so an accept there would hold that port for as long as it waited.
     pub fn accept(&mut self) -> Result<(SrtSocket, SocketAddr), AcceptError> {
+        if crate::listen_rules::in_decider() {
+            return Err(refused_in_decider());
+        }
         // Held to the end of the function: wrapping the accepted socket
         // reads and sets options on it.
         let Some(_op) = crate::exit_guard::enter() else {
@@ -257,10 +294,19 @@ impl SrtListener {
     /// It never parks in a blocking `srt_accept`, because readiness can go
     /// stale before the accept runs. The epoll set is always released
     /// before this method returns.
+    ///
+    /// What [`accept`](Self::accept) says about closing a returned socket at
+    /// once, about messages sent on it right after the handshake, and about
+    /// the close of a connection whose stream ID differs from the one the
+    /// listen rules decided on holds here too, and so does the refusal
+    /// inside a listener's decider.
     pub fn accept_timeout(
         &mut self,
         timeout: Duration,
     ) -> Result<(SrtSocket, SocketAddr), AcceptError> {
+        if crate::listen_rules::in_decider() {
+            return Err(refused_in_decider());
+        }
         // Covers the epoll set and every probe with its option restore.
         let Some(_op) = crate::exit_guard::enter() else {
             return Err(AcceptError::ListenerClosed);
@@ -610,9 +656,12 @@ impl SrtListener {
     ///   the message carries the detail. A `cfg` that carries a
     ///   [`silent_peer_timeout`](crate::SrtSocketConfig::silent_peer_timeout)
     ///   is refused this way too, `Broken { "bind: …" }`, before anything is
-    ///   bound: this function has no configuration error to give.
-    ///   [`SrtUrl::accept_one`](crate::SrtUrl::accept_one) refuses it as an
-    ///   option error first.
+    ///   bound: this function has no configuration error to give
+    ///   ([`SrtUrl::accept_one`](crate::SrtUrl::accept_one) refuses that key
+    ///   as an option error first). So is one whose
+    ///   [`default_rule`](crate::SrtListenerConfig::default_rule) is a
+    ///   `Reject` code libsrt cannot send, and so is every call made inside
+    ///   a listener's [decider](crate::ListenDecider).
     pub fn accept_one_cancellable(
         cfg: &SrtListenerConfig,
         addr: &str,
@@ -683,6 +732,30 @@ fn refused_bind() -> BindError {
     }
 }
 
+/// What `bind_with` answers inside a decider, before the address is
+/// resolved. A listener bound there on the decider's own address joins the
+/// port libsrt's receive thread is serving, and that thread, the one
+/// making the call, then waits for itself for ever. One rule for every
+/// address.
+fn refused_bind_in_decider() -> BindError {
+    BindError::Other {
+        kind: crate::error::SrtErrno::Unknown(0),
+        message: "bind called inside a listener's decider".into(),
+    }
+}
+
+/// What `accept` and `accept_timeout` answer inside a decider, before any
+/// libsrt call. The decider's thread is libsrt's receive thread for its
+/// listener's port: a blocking accept on that listener could never return
+/// there, and any other accept would stall the port for as long as it
+/// waited.
+fn refused_in_decider() -> AcceptError {
+    AcceptError::Other {
+        kind: crate::error::SrtErrno::Unknown(0),
+        message: "accept called inside a listener's decider".into(),
+    }
+}
+
 impl Drop for SrtListener {
     fn drop(&mut self) {
         // No-op if explicit close() / cancel() already fired.
@@ -699,14 +772,17 @@ impl Drop for SrtListener {
 type ListenerHook = std::cell::Cell<Option<fn(srt_sys::SRTSOCKET)>>;
 
 // Test hooks, called with the listener handle on the thread running
-// `accept_timeout`. One-shot: each is taken before it runs, so it fires
-// at its first opportunity only.
+// `accept_timeout` (`AFTER_LISTEN`: `bind_with`). One-shot: each is taken
+// before it runs, so it fires at its first opportunity only.
 #[cfg(test)]
 thread_local! {
     /// Just before `srt_epoll_wait`, so after the first probe.
     static BEFORE_WAIT: ListenerHook = const { std::cell::Cell::new(None) };
     /// Right after `srt_epoll_wait` reports readiness.
     static AFTER_READINESS: ListenerHook = const { std::cell::Cell::new(None) };
+    /// In `bind_with`, on the binding thread, right after `srt_listen`
+    /// succeeded and before `bind_with` returns.
+    static AFTER_LISTEN: ListenerHook = const { std::cell::Cell::new(None) };
 }
 
 #[cfg(test)]
@@ -904,6 +980,114 @@ mod tests {
             accepted_port,
             second_local.map(|a| a.port()),
             "the accepted connection must be the second peer"
+        );
+    }
+
+    type Dialled = (Result<(), crate::SrtConnectError>, Duration);
+
+    std::thread_local! {
+        /// What the caller dialled by `dial_the_moment_listen_returns` read,
+        /// and how long its connect took.
+        static DIALLED_AT_LISTEN: std::cell::RefCell<Option<Dialled>> =
+            const { std::cell::RefCell::new(None) };
+    }
+
+    /// The `AFTER_LISTEN` hook: dial the listener from another thread and
+    /// wait for that caller's answer, so `bind_with` cannot return before
+    /// the caller is decided.
+    fn dial_the_moment_listen_returns(listener: srt_sys::SRTSOCKET) {
+        let mut os_addr = OsSocketAddr::new();
+        let mut len = os_addr.capacity() as c_int;
+        // SAFETY: a live listener; libsrt writes at most `len` bytes.
+        let rc = unsafe {
+            srt_sys::srt_getsockname(listener, os_addr.as_mut_ptr().cast(), &raw mut len)
+        };
+        assert!(rc >= 0, "srt_getsockname");
+        let port = from_sockaddr(&os_addr).expect("an IP address").port();
+        let (tx, rx) = mpsc::channel();
+        std::thread::spawn(move || {
+            let mut b = SrtSocketBuilder::new();
+            b.connect_timeout(Duration::from_secs(3));
+            let started = std::time::Instant::now();
+            let read = b.connect(("127.0.0.1", port)).map(drop);
+            let _ = tx.send((read, started.elapsed()));
+        });
+        let read = rx
+            .recv_timeout(watchdog())
+            .expect("the caller's dial ended");
+        DIALLED_AT_LISTEN.with(|r| *r.borrow_mut() = Some(read));
+    }
+
+    /// Bind with `builder` while a caller dials from inside `bind_with`,
+    /// right after `srt_listen`: what that caller read, and how long its
+    /// connect took.
+    fn dial_at_listen(builder: &SrtListenerBuilder) -> Dialled {
+        AFTER_LISTEN.with(|h| h.set(Some(dial_the_moment_listen_returns)));
+        let listener = builder.bind("127.0.0.1:0").expect("bind");
+        drop(listener);
+        DIALLED_AT_LISTEN
+            .with(|r| r.borrow_mut().take())
+            .expect("the AFTER_LISTEN hook ran")
+    }
+
+    #[test]
+    fn the_decider_decides_a_caller_that_dials_the_moment_listen_returns() {
+        if !loopback_available() {
+            eprintln!("SKIP: loopback unavailable");
+            return;
+        }
+        let calls = Arc::new(std::sync::atomic::AtomicUsize::new(0));
+        let mut b = SrtListenerBuilder::new();
+        {
+            let calls = calls.clone();
+            b.decider(move |_| {
+                calls.fetch_add(1, std::sync::atomic::Ordering::SeqCst);
+                Some(crate::ListenRule::Reject(
+                    crate::error::RejectReason::Forbidden,
+                ))
+            });
+        }
+        let (read, took) = dial_at_listen(&b);
+        assert!(
+            matches!(
+                read,
+                Err(crate::SrtConnectError::Rejected {
+                    reason: crate::error::RejectReason::Forbidden,
+                    ..
+                })
+            ),
+            "{read:?}"
+        );
+        // A caller sends its handshake again every 250 ms until answered,
+        // and each copy that reaches a refused caller is decided again.
+        let n = calls.load(std::sync::atomic::Ordering::SeqCst);
+        if took < Duration::from_millis(250) {
+            assert_eq!(n, 1, "refused in {took:?}");
+        } else {
+            assert!(n >= 1, "refused in {took:?}, decided {n} times");
+        }
+    }
+
+    #[test]
+    fn an_initial_default_rule_decides_a_caller_that_dials_the_moment_listen_returns() {
+        if !loopback_available() {
+            eprintln!("SKIP: loopback unavailable");
+            return;
+        }
+        let mut b = SrtListenerBuilder::new();
+        b.default_rule(crate::ListenRule::Reject(
+            crate::error::RejectReason::Forbidden,
+        ));
+        let (read, _) = dial_at_listen(&b);
+        assert!(
+            matches!(
+                read,
+                Err(crate::SrtConnectError::Rejected {
+                    reason: crate::error::RejectReason::Forbidden,
+                    ..
+                })
+            ),
+            "{read:?}"
         );
     }
 }

@@ -327,6 +327,8 @@ pub(crate) fn refuse_silent_peer_window(cfg: &SrtSocketConfig) -> Result<(), Opt
 /// to the listener either, but accepted sockets get it, and `recv_timeout`,
 /// from this config.
 /// Accepted sockets inherit the PRE options through libsrt.
+/// The [`decider`](Self::decider) is in place before the listener listens.
+/// So is [`default_rule`](Self::default_rule), the listen rules' default.
 #[must_use]
 #[non_exhaustive]
 #[derive(Debug, Clone)]
@@ -338,6 +340,16 @@ pub struct SrtListenerConfig {
     pub backlog: u32,
     /// Sets `SO_REUSEADDR` on the listening socket.
     pub reuse_addr: bool,
+    /// Asked at every handshake before the listen rules, for the
+    /// listener's whole life; see [`ListenDecider`](crate::ListenDecider)
+    /// for where it runs and what it must not do. `None` by default.
+    pub decider: Option<crate::listen_rules::ListenDecider>,
+    /// The listen rules' default rule from the moment the listener listens,
+    /// [`ListenRule::Accept`](crate::ListenRule::Accept) by default.
+    /// [`ListenRules::set_default`](crate::ListenRules::set_default)
+    /// replaces it later. A `Reject` code libsrt cannot send is refused at
+    /// bind with [`BindError::InvalidOption`](crate::BindError::InvalidOption).
+    pub default_rule: crate::listen_rules::ListenRule,
 }
 
 impl Default for SrtListenerConfig {
@@ -346,6 +358,8 @@ impl Default for SrtListenerConfig {
             socket: SrtSocketConfig::default(),
             backlog: 5,
             reuse_addr: true,
+            decider: None,
+            default_rule: crate::listen_rules::ListenRule::Accept,
         }
     }
 }

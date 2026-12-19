@@ -90,12 +90,16 @@ tst-core +16, tst-pipeline +3 (net zero).
 | `handshake.rs` | `loopback/handshake.rs` |
 | `ipv6_loopback.rs` | `loopback/ipv6_loopback.rs` |
 | (new) | `loopback/listen_rules.rs` |
+| (new) | `loopback/listen_rules_decider.rs` |
 | (new) | `loopback/listen_rules_encrypted.rs` |
+| (new) | `loopback/listen_rules_reentry.rs` |
 | (new) | `loopback/listen_rules_wire.rs` |
 | `listener_accept_timeout.rs` | `loopback/listener_accept_timeout.rs` |
 | (new) | `loopback/listener_cancel.rs` |
 | `maxbw_roundtrip.rs` | `loopback/maxbw_roundtrip.rs` |
 | `payload_limit.rs` | `loopback/payload_limit.rs` |
+| (new) | `loopback/reaped_socket.rs` |
+| (new) | `loopback/socket_state.rs` |
 | `srto_sender.rs` | `loopback/srto_sender.rs` |
 | (new) | `loopback/url_open.rs` |
 

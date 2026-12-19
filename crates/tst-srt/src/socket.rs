@@ -4,7 +4,7 @@ use crate::addr::{from_sockaddr, to_sockaddr};
 use crate::config::SrtSocketConfig;
 use crate::error::{
     IoError, OptionError, RecvError, SendError, SrtConnectError, SrtErrno, classify_connect_error,
-    last_error, last_reject,
+    is_invalid_socket, last_error, last_reject,
 };
 use crate::init::ensure_initialized;
 use crate::options::Passphrase;
@@ -46,6 +46,16 @@ const SRT_INVALID_SOCK: srt_sys::SRTSOCKET = -1;
 ///    [`SendError::ConnectionBroken`] / [`RecvError::ConnectionBroken`]
 ///    within one libsrt I/O cycle (~3-10 ms).
 ///
+/// When the peer closes the connection, libsrt closes this socket too, once
+/// the data it received before the close has been read, or within about a
+/// minute of the close if that data is never read (sooner in a process that
+/// closes other SRT sockets meanwhile); [`state`](Self::state) then reads
+/// `Closed`. From then on `send` and `recv` return `ConnectionBroken`,
+/// [`stats`](Self::stats) and [`local_addr`](Self::local_addr) return
+/// [`IoError::SocketClosed`] (`local_addr` already once the link is broken),
+/// and the timeout setters return [`OptionError::InvalidState`]. After
+/// `cancel_handle().cancel()`, these calls keep returning libsrt's own error.
+///
 /// ## Per-language idiom
 ///
 /// | Language | Idiom |
@@ -85,6 +95,52 @@ impl std::fmt::Debug for SrtSocket {
             )
             .field("payload_limit", &self.cached_payload_limit)
             .finish()
+    }
+}
+
+/// What a caller can tell about an [`SrtSocket`] from [`SrtSocket::state`]:
+/// whether to carry on, to read what is left and then drop the socket, or to
+/// drop it now.
+#[non_exhaustive]
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Hash)]
+pub enum SrtSocketState {
+    /// libsrt reports the connection up; carry on. This does not prove the
+    /// peer is still there: when the peer closes within about 1 ms of
+    /// accepting a caller that connected in libsrt's blocking mode, the
+    /// caller's socket keeps reading `Connected` until its peer idle timeout
+    /// (libsrt's default: 5 s).
+    Connected,
+    /// libsrt gave up on the connection (the peer went silent past the peer
+    /// idle timeout), or the peer closed it. The link is gone, but received
+    /// data may still be waiting. A message that arrived within the latency
+    /// before the close is handed out when it is due, and until then `recv`
+    /// fails at once with `ConnectionBroken`, so the first error is not the
+    /// end of the data. A `recv` already waiting when the close arrives
+    /// returns `ConnectionBroken` without the message it was about to hand
+    /// out, which libsrt drops: at most one message is lost that way. So keep
+    /// calling `recv`, pausing a few milliseconds after each
+    /// `ConnectionBroken`, while the socket reads `Broken`; it reads `Closed`
+    /// once everything has been read (about a second after the peer's close
+    /// on a local link), and then drop it. Any other state libsrt reports
+    /// reads `Broken` too.
+    Broken,
+    /// The socket is closed or gone: the peer closed it, this side cancelled
+    /// or closed it, or process exit has begun. Nothing more can be read or
+    /// sent (inside a listener's decider a send can still go through until
+    /// the deferred close is made); drop the socket.
+    Closed,
+}
+
+/// Map one `srt_getsockstate` value. libsrt's states before a connection
+/// exists (`INIT` to `CONNECTING`) cannot be seen on an [`SrtSocket`], and an
+/// unknown value is not a working connection, so all of them read `Broken`.
+fn socket_state_from_raw(raw: srt_sys::SRT_SOCKSTATUS) -> SrtSocketState {
+    match raw {
+        srt_sys::SRT_SOCKSTATUS_SRTS_CONNECTED => SrtSocketState::Connected,
+        srt_sys::SRT_SOCKSTATUS_SRTS_CLOSING
+        | srt_sys::SRT_SOCKSTATUS_SRTS_CLOSED
+        | srt_sys::SRT_SOCKSTATUS_SRTS_NONEXIST => SrtSocketState::Closed,
+        _ => SrtSocketState::Broken,
     }
 }
 
@@ -404,10 +460,12 @@ impl SrtSocket {
             return Ok(n as usize);
         }
         let raw = last_error();
+        let closed_by_libsrt = self.closed_by_libsrt(&raw);
         Err(classify_send_error(
             raw,
             buf.len(),
             self.cached_payload_limit,
+            closed_by_libsrt,
         ))
     }
 
@@ -427,6 +485,9 @@ impl SrtSocket {
             return Ok(n as usize);
         }
         let raw = last_error();
+        if self.closed_by_libsrt(&raw) {
+            return Err(RecvError::ConnectionBroken);
+        }
         Err(classify_recv_error(raw, buf.len()))
     }
 
@@ -455,7 +516,11 @@ impl SrtSocket {
             srt_sys::srt_getsockname(self.handle, os_addr.as_mut_ptr().cast(), &raw mut len)
         };
         if rc < 0 {
-            return Err(last_error().into());
+            let raw = last_error();
+            if self.closed_by_libsrt(&raw) {
+                return Err(IoError::SocketClosed);
+            }
+            return Err(raw.into());
         }
         from_sockaddr(&os_addr).map_err(|e| IoError::System(std::io::Error::other(e.to_string())))
     }
@@ -495,9 +560,40 @@ impl SrtSocket {
         let mut perf: srt_sys::CBytePerfMon = unsafe { mem::zeroed() };
         let rc = unsafe { srt_sys::srt_bistats(self.handle, &raw mut perf, 0, 0) };
         if rc < 0 {
-            return Err(last_error().into());
+            let raw = last_error();
+            if self.closed_by_libsrt(&raw) {
+                return Err(IoError::SocketClosed);
+            }
+            return Err(raw.into());
         }
         Ok(perf_to_stats(&perf))
+    }
+
+    /// The connection's state as libsrt reports it: [`SrtSocketState`].
+    ///
+    /// Returns at once: it is one local query to libsrt and no packet is
+    /// exchanged. Reads `Closed`, without calling libsrt, once this socket's
+    /// own cancel has fired (also where another thread makes the close
+    /// later: a cancel fired inside a listener's decider) or process exit
+    /// has begun.
+    ///
+    /// `Connected` does not prove the peer is still there: when the peer
+    /// closes within about 1 ms of accepting a caller that connected in
+    /// libsrt's blocking mode, the caller's socket keeps reading `Connected`
+    /// until its peer idle timeout (libsrt's default: 5 s). After a
+    /// close, libsrt may reuse the socket's id (see
+    /// [`cancel_handle`](Self::cancel_handle)), so the answer is about this
+    /// `SrtSocket` only while it is alive.
+    pub fn state(&self) -> SrtSocketState {
+        // The close a cancel asks for is made by another thread when the
+        // cancel is fired inside a listener's decider.
+        if self.cancel.is_cancelled() {
+            return SrtSocketState::Closed;
+        }
+        let Some(_op) = crate::exit_guard::enter() else {
+            return SrtSocketState::Closed;
+        };
+        socket_state_from_raw(unsafe { srt_sys::srt_getsockstate(self.handle) })
     }
 
     pub fn set_send_timeout(&mut self, timeout: Option<Duration>) -> Result<(), OptionError> {
@@ -505,7 +601,8 @@ impl SrtSocket {
             return Err(OptionError::InvalidState);
         };
         let ms = timeout.map(duration_to_ms).unwrap_or(-1);
-        set_int(self.handle, srt_sys::SRT_SOCKOPT_SRTO_SNDTIMEO, ms)
+        set_int_raw(self.handle, srt_sys::SRT_SOCKOPT_SRTO_SNDTIMEO, ms)
+            .map_err(|raw| self.option_error(raw))
     }
 
     pub fn set_recv_timeout(&mut self, timeout: Option<Duration>) -> Result<(), OptionError> {
@@ -513,7 +610,25 @@ impl SrtSocket {
             return Err(OptionError::InvalidState);
         };
         let ms = timeout.map(duration_to_ms).unwrap_or(-1);
-        set_int(self.handle, srt_sys::SRT_SOCKOPT_SRTO_RCVTIMEO, ms)
+        set_int_raw(self.handle, srt_sys::SRT_SOCKOPT_SRTO_RCVTIMEO, ms)
+            .map_err(|raw| self.option_error(raw))
+    }
+
+    /// Whether libsrt refused a call because it has closed this socket
+    /// itself (the peer closed the connection, or libsrt gave up on it) or,
+    /// for `srt_getsockname`, already because the link is broken. After
+    /// `cancel_handle().cancel()`, libsrt's refusal is reported as it comes.
+    fn closed_by_libsrt(&self, raw: &crate::error::RawError) -> bool {
+        is_invalid_socket(raw) && !self.cancel.is_cancelled()
+    }
+
+    /// A refused option set: [`OptionError::InvalidState`] on a socket
+    /// libsrt has closed, libsrt's own error otherwise.
+    fn option_error(&self, raw: crate::error::RawError) -> OptionError {
+        if self.closed_by_libsrt(&raw) {
+            return OptionError::InvalidState;
+        }
+        raw.into()
     }
 
     /// A number that moves whenever the peer was heard from: the
@@ -546,6 +661,18 @@ impl SrtSocket {
     /// cancel-handle closer. After `close()` returns, any other thread parked
     /// in `send`/`recv` on a clone of this socket's `cancel_handle()`
     /// observes `SendError::ConnectionBroken` / `RecvError::ConnectionBroken`.
+    ///
+    /// A close within about 1 ms of the connection's handshake (on an
+    /// accepted socket: right after an [`accept`](crate::SrtListener::accept)
+    /// that was already waiting) may reach a caller that connected in
+    /// libsrt's blocking mode only at its peer idle timeout (libsrt's
+    /// default: 5 s): the close sends one shutdown packet, and a blocking
+    /// connect that is completing when it arrives discards it. Every caller
+    /// this library opens connects in blocking mode. The same holds for the
+    /// close a drop makes. Refuse such a caller at the handshake with a listen
+    /// rule instead, or close after its first message has arrived. A caller
+    /// that only receives sends no first message: refuse it at the handshake,
+    /// or close no sooner than about 10 ms after the accept.
     pub fn close(self) {
         // ResourceCancel::cancel does the srt_close and is idempotent.
         self.cancel.cancel();
@@ -678,6 +805,16 @@ pub(crate) fn set_int(
     if FAIL_NEXT_SET.with(|f| f.replace(false)) {
         return Err(OptionError::OutOfRange("injected".into()));
     }
+    set_int_raw(handle, opt, value).map_err(Into::into)
+}
+
+/// [`set_int`] with libsrt's error as it came, for a caller that tells its
+/// codes apart.
+fn set_int_raw(
+    handle: srt_sys::SRTSOCKET,
+    opt: srt_sys::SRT_SOCKOPT,
+    value: i32,
+) -> Result<(), crate::error::RawError> {
     let rc = unsafe {
         srt_sys::srt_setsockflag(
             handle,
@@ -687,7 +824,7 @@ pub(crate) fn set_int(
         )
     };
     if rc < 0 {
-        return Err(last_error().into());
+        return Err(last_error());
     }
     Ok(())
 }
@@ -1112,7 +1249,12 @@ fn io_from_option_error(e: OptionError) -> IoError {
     }
 }
 
-fn classify_send_error(raw: crate::error::RawError, payload_len: usize, limit: usize) -> SendError {
+fn classify_send_error(
+    raw: crate::error::RawError,
+    payload_len: usize,
+    limit: usize,
+    closed_by_libsrt: bool,
+) -> SendError {
     // Deterministic check: if the caller's buffer obviously exceeds the
     // configured payload size, classify regardless of libsrt's specific
     // error wording (which has shifted across versions).
@@ -1121,6 +1263,11 @@ fn classify_send_error(raw: crate::error::RawError, payload_len: usize, limit: u
             actual: payload_len,
             limit,
         };
+    }
+    // After the size check: an oversized buffer is refused for its size,
+    // whatever state the socket is in.
+    if closed_by_libsrt {
+        return SendError::ConnectionBroken;
     }
     if raw.message.contains("Message has no destination address")
         || raw.message.contains("payload size")
@@ -1165,6 +1312,35 @@ pub(crate) fn make_cancel_handle(handle: srt_sys::SRTSOCKET) -> tst_core::Resour
 
 #[cfg(test)]
 mod tests {
+    use super::{SrtSocketState, socket_state_from_raw};
+
+    /// Every value libsrt can return, and the ones around them.
+    #[test]
+    fn socket_state_from_raw_maps_every_libsrt_value() {
+        use SrtSocketState::{Broken, Closed, Connected};
+        let want = [
+            (-1_i64, Broken), // out of range, not a libsrt state
+            (0, Broken),
+            (1, Broken),
+            (2, Broken),
+            (3, Broken),
+            (4, Broken),
+            (5, Connected),
+            (6, Broken),
+            (7, Closed),
+            (8, Closed),
+            (9, Closed),
+            (10, Broken),
+        ];
+        for (raw, state) in want {
+            assert_eq!(
+                socket_state_from_raw(raw as srt_sys::SRT_SOCKSTATUS),
+                state,
+                "libsrt value {raw}"
+            );
+        }
+    }
+
     fn get_i64(handle: srt_sys::SRTSOCKET, opt: srt_sys::SRT_SOCKOPT) -> i64 {
         let mut value: i64 = 0;
         let mut len = std::mem::size_of::<i64>() as std::ffi::c_int;
@@ -1767,6 +1943,7 @@ mod tests {
             socket.peer_activity().is_some(),
             "a connected socket has a reading"
         );
+        assert_eq!(socket.state(), SrtSocketState::Connected);
         crate::exit_guard::set_exiting_for_test();
 
         assert_eq!(
@@ -1774,7 +1951,36 @@ mod tests {
             None,
             "the reading entered libsrt after exit had started"
         );
+        assert_eq!(socket.state(), SrtSocketState::Closed, "state after exit");
 
+        drop(socket);
+        drop(release);
+        peer.join().expect("peer thread");
+    }
+
+    /// `state()` reads `Closed` from the socket's own cancel, before libsrt
+    /// is asked: here the cancel is latched while libsrt still reports the
+    /// connection up, as when the close is made later on another thread.
+    #[test]
+    fn state_reads_closed_once_the_cancel_has_fired_before_libsrt_closes_on_loopback() {
+        let Some((mut socket, release, peer)) = connected_preset_sender() else {
+            return;
+        };
+        // A cancel that latches and closes nothing; the real one closes the
+        // socket when it is dropped below.
+        let real = std::mem::replace(
+            &mut socket.cancel,
+            tst_core::ResourceCancel::new(i64::from(socket.handle), |_| {}),
+        );
+        socket.cancel.cancel();
+        assert_eq!(
+            unsafe { srt_sys::srt_getsockstate(socket.handle) },
+            srt_sys::SRT_SOCKSTATUS_SRTS_CONNECTED,
+            "libsrt still reports the connection up"
+        );
+        assert_eq!(socket.state(), SrtSocketState::Closed);
+
+        socket.cancel = real;
         drop(socket);
         drop(release);
         peer.join().expect("peer thread");
