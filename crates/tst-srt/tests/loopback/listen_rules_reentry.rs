@@ -16,7 +16,7 @@ use tst_core::transport::TransportError;
 use tst_srt::error::{RejectReason, SrtErrno};
 use tst_srt::{
     AcceptError, BindError, ListenRule, ListenRuleError, ListenRules, ResourceCancel, SrtListener,
-    SrtListenerBuilder, SrtListenerConfig, SrtSocket,
+    SrtListenerBuilder, SrtListenerConfig, SrtSocket, SrtSocketState,
 };
 use tst_test_helpers::timing::scaled;
 
@@ -551,4 +551,48 @@ fn bind_called_inside_a_decider_is_refused_at_once() {
     }
     assert_rejected(dialled, RejectReason::Conflict);
     drop(listener);
+}
+
+/// The close a cancel asks for is made by another thread when the cancel
+/// is fired inside a decider, and here it then waits out the linger; the
+/// socket's state says closed from the cancel on all the same.
+#[test]
+fn state_reads_closed_inside_a_decider_once_the_sockets_cancel_has_fired() {
+    require_loopback!();
+    let victim: Slot<SrtSocket> = Slot::default();
+    let states: Slot<(SrtSocketState, SrtSocketState)> = Slot::default();
+    // Linger on and unacknowledged data: the close cannot finish before the
+    // decider returns.
+    let mut b = builder();
+    b.linger(Duration::from_secs(3));
+    {
+        let (victim, states) = (victim.clone(), states.clone());
+        b.decider(move |hs| {
+            if hs.stream_id() == b"new"
+                && let Some(mut socket) = take(&victim)
+            {
+                for _ in 0..20 {
+                    let _ = socket.send(&[0x47; 1316]);
+                }
+                let before = socket.state();
+                socket.cancel_handle().cancel();
+                *states.lock().unwrap() = Some((before, socket.state()));
+            }
+            Some(ListenRule::Accept)
+        });
+    }
+    let Loopback { mut listener, port } = Loopback::bind_with(b);
+    let (mut old, mut old_accepted) = pair(&mut listener, port, "old");
+    carry_each_way(&mut old, &mut old_accepted).expect("the old connection carries data");
+    *victim.lock().unwrap() = Some(old_accepted);
+
+    let _new = connect(port, Some("new")).expect("the new caller connects");
+    assert_eq!(
+        take(&states),
+        Some((SrtSocketState::Connected, SrtSocketState::Closed)),
+        "the socket's state before and right after its cancel, inside the decider"
+    );
+    listener
+        .accept_timeout(accept_timeout())
+        .expect("the new caller is accepted");
 }
