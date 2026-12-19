@@ -258,7 +258,7 @@ mean **Deferred**. An entry whose feature has shipped must never read
   receive thread for the listener's port, which reads nothing while it runs;
   calling into another language there needs a design of its own, and the
   socket state goes with it.
-- **Trigger to revisit:** The bindings follow in a later release.
+- **Trigger to revisit:** Scheduled: the bindings follow in a later release (no release fixed).
 
 ## Peer-address decisions on RTSP requests
 
