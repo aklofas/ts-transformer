@@ -134,22 +134,28 @@ impl Latch {
     ///    The slot latches, so an inner installed after this point (a
     ///    reconnect was mid-flight) is cancelled on arrival instead of
     ///    being parked on.
+    /// 4. cancel the `factory` slot the factory dials through — the only
+    ///    thing that ends a rebuild in progress (a dial), on a worker that
+    ///    `close()` is about to join or on a Blocking caller's own thread.
+    ///    It latches too, so a factory called after this point dials
+    ///    nothing.
     ///
-    /// Takes no lock of its own and fires the target outside the slot's
-    /// lock, so it is safe from `Drop` provided the target honours the
+    /// Takes no lock of its own and fires each target outside its slot's
+    /// lock, so it is safe from `Drop` provided the targets honour the
     /// `TransportCancel` contract (an interrupt, not a wait).
-    pub(crate) fn terminal(&self, shutdown: &Shutdown, active: &CancelSlot) {
+    pub(crate) fn terminal(&self, shutdown: &Shutdown, active: &CancelSlot, factory: &CancelSlot) {
         self.closed.store(true, Ordering::Release);
         shutdown.signal();
         active.cancel();
+        factory.cancel();
     }
 
     /// A caller's cancel: latch the cancel FIRST, then the shared terminal
     /// transition, so a send woken by step 3 already reads the reason as
     /// the cancel.
-    pub(crate) fn cancel(&self, shutdown: &Shutdown, active: &CancelSlot) {
+    pub(crate) fn cancel(&self, shutdown: &Shutdown, active: &CancelSlot, factory: &CancelSlot) {
         self.set_cancelled();
-        self.terminal(shutdown, active);
+        self.terminal(shutdown, active, factory);
     }
 
     /// The terminal transition for an inner transport (or the factory) that
@@ -162,11 +168,16 @@ impl Latch {
     /// exactly that: the reason is recorded and stays as it is (`Closed`
     /// for an own close). Otherwise the inner was cancelled from outside
     /// the wrapper, which is recorded as a cancel, in `cancel`'s order.
-    pub(crate) fn inner_cancel(&self, shutdown: &Shutdown, active: &CancelSlot) {
+    pub(crate) fn inner_cancel(
+        &self,
+        shutdown: &Shutdown,
+        active: &CancelSlot,
+        factory: &CancelSlot,
+    ) {
         if self.is_closed() {
             return;
         }
-        self.cancel(shutdown, active);
+        self.cancel(shutdown, active, factory);
     }
 
     /// The error a latched-closed wrapper reports: the cancel if one fired,
@@ -409,47 +420,53 @@ pub(crate) fn install_fresh_inner<T: Transport>(
 mod tests {
     use super::*;
 
-    fn parts() -> (Latch, Shutdown, CancelSlot) {
-        (Latch::new(), Shutdown::new(), CancelSlot::new())
+    fn parts() -> (Latch, Shutdown, CancelSlot, CancelSlot) {
+        (
+            Latch::new(),
+            Shutdown::new(),
+            CancelSlot::new(),
+            CancelSlot::new(),
+        )
     }
 
     #[test]
     fn fresh_latch_is_open() {
-        let (l, _, _) = parts();
+        let (l, _, _, _) = parts();
         assert!(!l.is_closed() && !l.is_cancelled());
     }
 
     #[test]
     fn cancel_then_close_reports_explicit_close() {
-        let (l, s, a) = parts();
-        l.cancel(&s, &a);
-        l.terminal(&s, &a);
+        let (l, s, a, f) = parts();
+        l.cancel(&s, &a, &f);
+        l.terminal(&s, &a, &f);
         assert!(l.is_closed() && l.is_cancelled());
         assert!(matches!(l.error(), TransportError::ExplicitClose));
     }
 
     #[test]
     fn close_then_cancel_reports_closed() {
-        let (l, s, a) = parts();
-        l.terminal(&s, &a);
-        l.inner_cancel(&s, &a);
+        let (l, s, a, f) = parts();
+        l.terminal(&s, &a, &f);
+        l.inner_cancel(&s, &a, &f);
         assert!(l.is_closed() && !l.is_cancelled());
         assert!(matches!(l.error(), TransportError::Closed));
     }
 
     #[test]
     fn inner_cancel_on_open_latch_is_a_cancel() {
-        let (l, s, a) = parts();
-        l.inner_cancel(&s, &a);
+        let (l, s, a, f) = parts();
+        l.inner_cancel(&s, &a, &f);
         assert!(l.is_closed() && l.is_cancelled());
         assert!(matches!(l.error(), TransportError::ExplicitClose));
     }
 
     #[test]
     fn terminal_fires_the_slot() {
-        let (l, s, a) = parts();
-        l.terminal(&s, &a);
+        let (l, s, a, f) = parts();
+        l.terminal(&s, &a, &f);
         assert!(a.is_cancelled());
+        assert!(f.is_cancelled());
     }
 }
 

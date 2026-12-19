@@ -69,6 +69,9 @@ pub(crate) struct WorkerCtx<T: Transport> {
     /// installs and clears it when one is torn down, so a cancel reaches a
     /// parked drain send without touching `inner` (invariant 5).
     pub(crate) active: Arc<CancelSlot>,
+    /// The slot the factory dials through; the worker passes it to the
+    /// terminal transition it records.
+    pub(crate) factory_cancel: Arc<CancelSlot>,
     /// The wrapper's silent-peer rule, when it is armed.
     pub(crate) silent: Option<Arc<Mutex<SilentPeer>>>,
 }
@@ -240,7 +243,8 @@ pub(crate) fn worker_run<T: Transport>(ctx: WorkerCtx<T>) {
             Err(TransportError::ExplicitClose) => {
                 // The dial was cancelled, not refused: stop dialling. No
                 // lock is held here.
-                ctx.latch.inner_cancel(&ctx.shutdown, &ctx.active);
+                ctx.latch
+                    .inner_cancel(&ctx.shutdown, &ctx.active, &ctx.factory_cancel);
                 return;
             }
             Err(e) => {
@@ -456,7 +460,8 @@ pub(crate) fn worker_run<T: Transport>(ctx: WorkerCtx<T>) {
                     continue 'reconnect;
                 }
                 DrainStep::Cancelled => {
-                    ctx.latch.inner_cancel(&ctx.shutdown, &ctx.active);
+                    ctx.latch
+                        .inner_cancel(&ctx.shutdown, &ctx.active, &ctx.factory_cancel);
                     return; // the guard clears bg_active on the way out
                 }
             }
