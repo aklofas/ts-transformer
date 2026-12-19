@@ -206,9 +206,12 @@ impl SrtListener {
     ///
     /// A socket returned here and closed at once may reach a caller that
     /// connected in libsrt's blocking mode only at its peer idle timeout,
-    /// about 5 s later: see [`SrtSocket::close`]. A connection whose stream
-    /// ID differs from the one the listen rules decided on is closed here, in
-    /// that window, and the wait goes on.
+    /// about 5 s later: see [`SrtSocket::close`]. Messages sent on it within
+    /// a few milliseconds of the handshake (right after an `accept` that was
+    /// already waiting) can be lost to such a caller for good, so wait for
+    /// the caller's first message before sending. A
+    /// connection whose stream ID differs from the one the listen rules
+    /// decided on is closed here, in that window, and the wait goes on.
     pub fn accept(&mut self) -> Result<(SrtSocket, SocketAddr), AcceptError> {
         // Held to the end of the function: wrapping the accepted socket
         // reads and sets options on it.

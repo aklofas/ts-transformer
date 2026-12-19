@@ -47,8 +47,9 @@ const SRT_INVALID_SOCK: srt_sys::SRTSOCKET = -1;
 ///    within one libsrt I/O cycle (~3-10 ms).
 ///
 /// When the peer closes the connection, libsrt closes this socket too, once
-/// the data it received before the close has been read
-/// ([`state`](Self::state) then reads `Closed`). From then on `send` and
+/// the data it received before the close has been read, or about a minute
+/// after the close if that data is never read ([`state`](Self::state) then
+/// reads `Closed`). From then on `send` and
 /// `recv` return `ConnectionBroken`, [`stats`](Self::stats) and
 /// [`local_addr`](Self::local_addr) return [`IoError::SocketClosed`], and the
 /// timeout setters return [`OptionError::InvalidState`]. After a cancel or
