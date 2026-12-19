@@ -501,7 +501,7 @@ Each carries `@Deprecated(since = "0.11.0", forRemoval = true)` and works as bef
 
 ### Fixed — tstrans-srt-sys, tstrans-rist-sys
 
-- **The `-sys` build scripts no longer rerun on every cargo call.** With the vendored libsrt, `tstrans-srt-sys`'s build script reran on every `cargo build` or `cargo test` (about four seconds each) and recompiled `tst-srt` and every crate above it, because its bindgen step watched the headers that libsrt's own install step rewrites on each run. `tstrans-rist-sys` did the same once after each clean build, with the header it stages. Both now watch only the vendored sources and the system headers they read. Both scripts now also rerun when `CC`, `CXX`, `CFLAGS` or `CXXFLAGS` changes, which the perpetual rerun had hidden.
+- **The `-sys` build scripts no longer rerun on every cargo call.** With the vendored libsrt, `tstrans-srt-sys`'s build script reran on every `cargo build` or `cargo test` (about four seconds each) and recompiled `tst-srt` and every crate above it, because its bindgen step watched the headers that libsrt's own install step rewrites on each run. `tstrans-rist-sys` did the same once after each clean build, with the header it stages. Each now watches its vendored libsrt or librist tree, the mbedTLS file that carries its version, and the system headers bindgen reads. Both scripts now also rerun when a compiler, flag or CMake variable they read changes, which the perpetual rerun had hidden: `CC`, `CXX`, `CFLAGS`, `CXXFLAGS`, `CMAKE_TOOLCHAIN_FILE`, `CMAKE_GENERATOR`, `CMAKE_PREFIX_PATH` and `CMAKE`, each also in its target-specific and `HOST_` / `TARGET_` forms, and `CRATE_CC_NO_DEFAULTS`; `tstrans-rist-sys` also on `PKG_CONFIG_PATH`.
 
 ### Fixed — tstrans-rist-sys
 
