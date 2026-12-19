@@ -167,6 +167,17 @@ fn the_same_judge_twice_is_equal() {
     }
     assert_eq!(record["base"]["sha256"], record["cand"]["sha256"]);
     assert!(
+        text.contains("rejudge soak: base and cand are the same build: a determinism check, not a comparison\n"),
+        "{text}"
+    );
+    // Each judge ran from a copy taken before the first case, so a rebuild
+    // during the run cannot change what the record names.
+    let ran = PathBuf::from(record["base"]["ran"].as_str().unwrap());
+    assert!(ran.starts_with(work.join("bin")), "{}", ran.display());
+    assert_eq!(record["cand"]["ran"], record["base"]["ran"]);
+    assert_eq!(record["base"]["bin"].as_str().unwrap(), BIN);
+    assert!(fs::read(&ran).unwrap() == fs::read(BIN).unwrap());
+    assert!(
         !files_under(&work)
             .iter()
             .any(|f| f.file_name().unwrap() == ARCHIVED_NAME),
@@ -286,6 +297,33 @@ fn a_non_empty_work_dir_is_refused() {
 }
 
 #[test]
+fn a_flag_given_twice_is_refused() {
+    let ws = Workspace::new("twice");
+    let work = ws.root.join("work");
+    let out = Command::new(BIN)
+        .args([
+            "rejudge",
+            "soak",
+            "--base-bin",
+            BIN,
+            "--cand-bin",
+            BIN,
+            "--harvest",
+        ])
+        .arg(fixture())
+        .arg("--work")
+        .arg(&work)
+        .arg("--work")
+        .arg(ws.root.join("other"))
+        .output()
+        .unwrap();
+    let err = String::from_utf8_lossy(&out.stderr);
+    assert_eq!(out.status.code(), Some(2), "{err}");
+    assert!(err.contains("--work is given twice"), "{err}");
+    assert!(!work.exists());
+}
+
+#[test]
 fn a_judge_named_by_a_relative_path_runs() {
     // Each judge runs in its case's folder, so a relative path given on the
     // command line must still name the build.
@@ -387,6 +425,7 @@ mod script_judges {
             "{text}"
         );
         assert_eq!(record(&work)["output_bytes_identical"], false);
+        assert!(!text.contains("the same build"), "{text}");
     }
 
     /// Numbers compare as the `u64`, `i64` or `f64` they parse to, so two
