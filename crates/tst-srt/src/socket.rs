@@ -622,6 +622,11 @@ impl SrtSocket {
             .map_err(|raw| self.option_error(raw))
     }
 
+    /// Set `SRTO_RCVTIMEO`: how long [`recv`](Self::recv) waits for a
+    /// message before it fails with [`RecvError::TimedOut`]; `None` waits
+    /// without one. With the vendored libsrt no message is handed out
+    /// before its play time, whatever the timeout; a system libsrt hands
+    /// one out early when a timeout shorter than the latency ends the wait.
     pub fn set_recv_timeout(&mut self, timeout: Option<Duration>) -> Result<(), OptionError> {
         let Some(_op) = crate::exit_guard::enter() else {
             return Err(OptionError::InvalidState);

@@ -936,7 +936,7 @@ pub const URL_KEYS: &[QueryKey<SrtSocketConfig, SrtUrlError>] = &[
     QueryKey::new(
         "x-recvtimeout",
         &[],
-        "Receive timeout",
+        "Receive timeout; with a system libsrt, one shorter than the latency can hand a message out before its play time",
         "milliseconds",
         set_recv_timeout,
     ),

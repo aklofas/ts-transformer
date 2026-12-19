@@ -42,6 +42,11 @@ pub struct SrtSocketConfig {
 
     // Timeouts
     pub send_timeout: Option<Duration>,
+    /// `SRTO_RCVTIMEO`: how long a receive waits for a message before it
+    /// reports a timeout; `None` waits without one. With the vendored
+    /// libsrt no message is handed out before its play time (one latency
+    /// after it was sent), whatever the timeout; a system libsrt hands one
+    /// out early when a timeout shorter than the latency ends the wait.
     pub recv_timeout: Option<Duration>,
     /// The deadline for the whole connect, shared across the host's resolved
     /// addresses: each address gets the remaining time divided by the
