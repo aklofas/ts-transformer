@@ -554,15 +554,26 @@ fn serve(allowed: Arc<RwLock<HashSet<Vec<u8>>>>) -> Result<(), Box<dyn std::erro
   120 ms latency, a 200 ms decision delayed an established connection's
   deliveries by up to 210 ms, and a 2 s one made its sender drop 99
   messages as too late. Decide from state already in memory; never block
-  or wait on I/O. Editing the listen rules from inside it is fine. A
-  decision of 50 ms or more logs a warning with its duration, at most one
-  per 10 s per listener.
-- **It may close its own listener.** A close, cancel or drop of the
-  listener, or of a connection accepted from that port, made inside the
-  decider returns at once and takes effect after the decider returns; a
-  handshake already waiting on the port can still be decided first.
-  `accept()` and `accept_timeout()` called inside a decider, on any
-  listener, return `AcceptError::Other` at once.
+  or wait on I/O. A blocking call on that port (a `recv` on a connection
+  accepted from it, a `send` whose buffer is full, a connect to it) ends
+  only at its own timeout, and never without one. Editing the listen rules
+  from inside it is fine. A decision of 50 ms or more logs a warning with
+  its duration, at most one per 10 s per listener.
+- **It may close its own listener, or any other SRT socket.** A close,
+  cancel or drop made inside a decider returns at once; another thread
+  makes the close. The listener's own close completes after the decider
+  returns, as does one that waits for unsent data to be acknowledged; any
+  other close takes effect right away. Never wait inside a decider for a
+  close to take effect (a pipeline shell's `close()` is such a wait when a
+  send on it is parked on another thread). From the moment a decider
+  closes its listener, the listener refuses every caller with `Fallback`,
+  the one being decided included unless the decider rejects it. Each close
+  made inside a decider runs on a thread of its own for as long as the
+  close takes, up to the socket's linger when the peer leaves data
+  unacknowledged.
+- **It may not accept or bind.** `accept()`, `accept_timeout()` and a bind
+  called inside a decider, on any listener and for any address, are
+  refused at once (`AcceptError::Other`, `BindError::Other`).
 - **What it is shown comes from the caller.** `stream_id()` is untrusted
   bytes: up to 512 of them, cut at the first NUL, empty when the caller
   sent none (a handshake-v4 caller always), not necessarily UTF-8.
@@ -590,11 +601,16 @@ fn serve(allowed: Arc<RwLock<HashSet<Vec<u8>>>>) -> Result<(), Box<dyn std::erro
   it shares with your code, or answer `None` and edit the listen rules,
   which stay editable through `SrtListener::rules`. Closing the listener
   from another thread while a decision runs waits for that decision, and
-  so does process exit.
+  so does process exit; a caller that decision admits is then refused with
+  `Fallback`. Never end the process from inside a decider: the exit closes
+  the listener on the decider's own thread, which then waits for itself,
+  and the process hangs.
 - **A listener a URL opens takes no decider.** `SrtUrl::accept_one`, and
   the shells and receivers that open listener URLs through it, build their
   listener from the URL alone. In Rust, take `url.listener_config()`, set
-  its `decider` and call `SrtListener::accept_one_cancellable` yourself.
+  its `decider` and call `SrtListener::accept_one_cancellable` yourself
+  with `host:port` from the URL (an empty host is `0.0.0.0`, an IPv6 host
+  goes in brackets).
   The C, Python and JVM bindings have no decider yet.
 
 ## Packet filters

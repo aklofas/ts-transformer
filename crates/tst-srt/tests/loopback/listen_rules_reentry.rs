@@ -596,3 +596,59 @@ fn state_reads_closed_inside_a_decider_once_the_sockets_cancel_has_fired() {
         .accept_timeout(accept_timeout())
         .expect("the new caller is accepted");
 }
+
+/// Only a listener's own close, and one that waits for unsent data, has to
+/// wait for the decider to return. This one does not: the owner's parked
+/// call ends while the decider is still running.
+#[test]
+fn a_connection_cancelled_inside_a_decider_breaks_while_the_decider_still_runs() {
+    require_loopback!();
+    let victim: Slot<ResourceCancel> = Slot::default();
+    let owner_returned = Arc::new(AtomicBool::new(false));
+    // Whether the owner's call returned before the decider did.
+    let during: Slot<bool> = Slot::default();
+    let mut b = builder();
+    {
+        let (victim, owner_returned, during) =
+            (victim.clone(), owner_returned.clone(), during.clone());
+        b.decider(move |hs| {
+            if hs.stream_id() == b"new"
+                && let Some(cancel) = take(&victim)
+            {
+                cancel.cancel();
+                let seen = wait_until(scaled(Duration::from_secs(1)), || {
+                    owner_returned.load(Ordering::SeqCst)
+                });
+                *during.lock().unwrap() = Some(seen);
+            }
+            Some(ListenRule::Accept)
+        });
+    }
+    let Loopback { mut listener, port } = Loopback::bind_with(b);
+    let (mut old, mut old_accepted) = pair(&mut listener, port, "old");
+    carry_each_way(&mut old, &mut old_accepted).expect("the old connection carries data");
+    *victim.lock().unwrap() = Some(old_accepted.cancel_handle());
+    let latch = ParkLatch::default();
+    let owner = {
+        let owner_returned = owner_returned.clone();
+        latch.park(move || {
+            let mut buf = [0u8; 1500];
+            let read = old_accepted.recv(&mut buf);
+            owner_returned.store(true, Ordering::SeqCst);
+            read
+        })
+    };
+    latch.assert_parked();
+
+    let _new = connect(port, Some("new")).expect("the new caller connects");
+    assert_eq!(
+        take(&during),
+        Some(true),
+        "the owner's recv did not return while the decider was still running"
+    );
+    let read = owner.join().expect("the owner thread");
+    assert!(read.is_err(), "the owner's recv read {read:?}");
+    listener
+        .accept_timeout(accept_timeout())
+        .expect("the new caller is accepted");
+}
