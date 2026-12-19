@@ -309,8 +309,9 @@ impl fmt::Display for Entry {
 pub struct RunOutput {
     /// `None` when the process ended without an exit code (a signal).
     pub exit: Option<i32>,
-    pub stdout: String,
-    pub stderr: String,
+    /// The streams as the judge wrote them: compared byte for byte.
+    pub stdout: Vec<u8>,
+    pub stderr: Vec<u8>,
     /// The results file's bytes, `None` when the judge wrote none.
     pub results: Option<Vec<u8>>,
 }
@@ -616,6 +617,15 @@ pub fn compare_archived(archived: &[u8], cand: &[u8], identity: &[&str]) -> Arch
     }
 }
 
+/// A stream as text: as written when it is UTF-8, else every byte that is
+/// not printable ASCII escaped, so two different streams never read alike.
+pub fn stream_text(bytes: &[u8]) -> String {
+    match std::str::from_utf8(bytes) {
+        Ok(text) => text.to_string(),
+        Err(_) => format!("(not UTF-8) {}", bytes.escape_ascii()),
+    }
+}
+
 /// Compares the candidate's run with the base's: exit status, stdout,
 /// stderr and the results file (by value when both wrote one).
 pub fn compare_runs(base: &RunOutput, cand: &RunOutput, identity: &[&str]) -> Outcome {
@@ -631,14 +641,14 @@ pub fn compare_runs(base: &RunOutput, cand: &RunOutput, identity: &[&str]) -> Ou
     }
     if base.stdout != cand.stdout {
         out.push(Entry::Stdout {
-            base: base.stdout.clone(),
-            cand: cand.stdout.clone(),
+            base: stream_text(&base.stdout),
+            cand: stream_text(&cand.stdout),
         });
     }
     if base.stderr != cand.stderr {
         out.push(Entry::Stderr {
-            base: base.stderr.clone(),
-            cand: cand.stderr.clone(),
+            base: stream_text(&base.stderr),
+            cand: stream_text(&cand.stderr),
         });
     }
     match (&base.results, &cand.results) {
@@ -703,8 +713,8 @@ mod tests {
     fn run(exit: i32, stderr: &str, results: Option<&str>) -> RunOutput {
         RunOutput {
             exit: Some(exit),
-            stdout: String::new(),
-            stderr: stderr.to_string(),
+            stdout: Vec::new(),
+            stderr: stderr.as_bytes().to_vec(),
             results: results.map(|r| r.as_bytes().to_vec()),
         }
     }
@@ -848,6 +858,21 @@ mod tests {
         };
         assert_eq!(kinds(&entries), ["stderr"]);
         assert!(matches!(compare_runs(&base, &base, &[]), Outcome::Equal));
+    }
+
+    #[test]
+    fn streams_differing_only_in_bytes_that_are_not_utf8_differ() {
+        let doc = Some(r#"{"overall_pass":true}"#);
+        let mut base = run(0, "", doc);
+        let mut cand = run(0, "", doc);
+        base.stderr = vec![0xFF];
+        cand.stderr = vec![0xFE];
+        let Outcome::Differ(entries) = compare_runs(&base, &cand, &[]) else {
+            panic!("expected a difference");
+        };
+        assert_eq!(kinds(&entries), ["stderr"]);
+        let text = entries[0].to_string();
+        assert!(text.contains("xff") && text.contains("xfe"), "{text}");
     }
 
     #[test]
