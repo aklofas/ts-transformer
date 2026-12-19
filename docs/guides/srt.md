@@ -86,7 +86,7 @@ Listener, accepting one peer and draining to EOF (compare
 
 ```rust,no_run
 use tst_srt::error::RecvError;
-use tst_srt::SrtListenerBuilder;
+use tst_srt::{SrtListenerBuilder, SrtSocketState};
 use std::time::Duration;
 
 fn main() -> Result<(), Box<dyn std::error::Error>> {
@@ -98,6 +98,11 @@ fn main() -> Result<(), Box<dyn std::error::Error>> {
     loop {
         match socket.recv(&mut buf) {
             Ok(_n) => { /* handle buf[..n] */ }
+            // The peer has closed: what it sent within the latency before
+            // its close is still handed out, each message when it is due.
+            Err(RecvError::ConnectionBroken) if socket.state() == SrtSocketState::Broken => {
+                std::thread::sleep(Duration::from_millis(5));
+            }
             Err(RecvError::ConnectionBroken) => break,
             Err(e) => return Err(Box::new(e)),
         }
