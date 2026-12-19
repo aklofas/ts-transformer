@@ -238,6 +238,7 @@ impl ReconnectPolicy {
     }
 }
 
+use crate::FactoryCancel;
 use std::sync::Arc;
 use std::sync::Mutex;
 use std::thread;
@@ -539,6 +540,9 @@ pub struct ManagedTransport<T: Transport> {
     /// The slot latches, so a cancel racing a reconnect fires the fresh
     /// inner's handle the moment it is installed.
     active: Arc<CancelSlot>,
+    /// The slot the factory dials through: cancelled with `active` on every
+    /// terminal transition, so a rebuild in progress ends too.
+    factory_cancel: Arc<FactoryCancel>,
     /// The silent-peer rule, `None` while unarmed. Its lock is a leaf
     /// (locking invariant 6). Not in `ManagedShared`: a stats handle may
     /// already share that when the sender is armed.
@@ -570,6 +574,30 @@ impl<T: Transport + 'static> ManagedTransport<T> {
     where
         F: Fn() -> Result<T, TransportError> + Send + Sync + 'static,
     {
+        Self::new_with_factory_cancel(inner, factory, policy, Arc::new(FactoryCancel::new()))
+    }
+
+    /// Like [`new`](Self::new), with a [`FactoryCancel`] slot shared with
+    /// `factory`, so a rebuild in progress can be ended: the factory installs
+    /// the wake handle of its blocking call (a dial) into the slot around
+    /// that call, and this wrapper's cancel handle, [`close`](Transport::close)
+    /// and `Drop` cancel the slot. The slot stays cancelled: a factory that
+    /// finds it cancelled dials nothing and returns
+    /// [`TransportError::ExplicitClose`]. The factory's errors are logged as
+    /// text, as for [`new`](Self::new): keep secrets out of them.
+    ///
+    /// # Errors
+    ///
+    /// As [`new`](Self::new).
+    pub fn new_with_factory_cancel<F>(
+        inner: T,
+        factory: F,
+        policy: ReconnectPolicy,
+        factory_cancel: Arc<FactoryCancel>,
+    ) -> Result<Self, ReconnectPolicyError>
+    where
+        F: Fn() -> Result<T, TransportError> + Send + Sync + 'static,
+    {
         policy.validate()?;
         let gap = GapBuffer::new(policy.gap_buffer_capacity, policy.overflow_policy);
         let active = Arc::new(CancelSlot::new());
@@ -592,6 +620,7 @@ impl<T: Transport + 'static> ManagedTransport<T> {
             shared,
             bg_thread: Mutex::new(None),
             active,
+            factory_cancel,
             silent: None,
             ended: false,
         })
@@ -1432,6 +1461,7 @@ impl<T: Transport + 'static> ManagedTransport<T> {
             shared: Arc::clone(&self.shared),
             policy: self.policy.clone(),
             active: Arc::clone(&self.active),
+            factory_cancel: Arc::clone(&self.factory_cancel),
             silent: self.silent.clone(),
         };
         match thread::Builder::new()
@@ -1461,7 +1491,8 @@ impl<T: Transport + 'static> ManagedTransport<T> {
     /// Latch the cancel an inner reported (see `Latch::inner_cancel`) and
     /// return the error to report for it. Callers hold neither lock.
     fn inner_cancelled(&self) -> TransportError {
-        self.latch.inner_cancel(&self.shutdown, &self.active);
+        self.latch
+            .inner_cancel(&self.shutdown, &self.active, &self.factory_cancel);
         self.latch.error()
     }
 }
@@ -1550,6 +1581,7 @@ impl<T: Transport + 'static> Transport for ManagedTransport<T> {
             latch: Arc::clone(&self.latch),
             shutdown: Arc::clone(&self.shutdown),
             active: Arc::clone(&self.active),
+            factory_cancel: Arc::clone(&self.factory_cancel),
         }))
     }
 
@@ -1572,15 +1604,17 @@ impl<T: Transport + 'static> ManagedTransport<T> {
     fn end(&mut self, ending: Ending) {
         self.ended = true;
         // Latch, wake the backoff wait, AND fire the live inner's wake
-        // handle BEFORE the join below: a worker parked inside
-        // an inner `send_bytes` only returns — so the join only completes —
-        // once that handle fires. Signalling alone would leave close() waiting on
-        // the transport's own timeout (or forever, for a channel/socket
+        // handle and the factory's slot BEFORE the join below: a worker
+        // parked inside an inner `send_bytes` or inside a factory call (a
+        // dial) only returns — so the join only completes — once that
+        // handle or slot fires. Signalling alone would leave close() waiting
+        // on the transport's own timeout (or forever, for a channel/socket
         // with none).
-        self.latch.terminal(&self.shutdown, &self.active);
+        self.latch
+            .terminal(&self.shutdown, &self.active, &self.factory_cancel);
         // Join an active worker. Bounded: it exits at its next shutdown
-        // check; an in-flight factory() call must return first — connect
-        // timeouts are the factory's own knob.
+        // check; a factory call in flight returns first, at once when its
+        // dial went through the slot, else at the factory's own timeout.
         if let Ok(mut slot) = self.bg_thread.lock()
             && let Some(h) = slot.take()
         {
@@ -1621,10 +1655,12 @@ impl<T: Transport> Drop for ManagedTransport<T> {
         // The wake handle is fired too: a worker parked
         // inside an inner `send_bytes` has no "next check" until that
         // send returns, and only the inner's cancel handle can return it.
-        // Non-blocking here rests on the `TransportCancel` contract (an
+        // The factory's slot is cancelled for the same reason, for a
+        // worker parked in a dial. Non-blocking here rests on the `TransportCancel` contract (an
         // interrupt, never a wait) — the same reliance every cross-thread
         // `cancel()` already has.
-        self.latch.terminal(&self.shutdown, &self.active);
+        self.latch
+            .terminal(&self.shutdown, &self.active, &self.factory_cancel);
     }
 }
 
@@ -1678,6 +1714,7 @@ struct ManagedCancel {
     latch: Arc<Latch>,
     shutdown: Arc<Shutdown>,
     active: Arc<CancelSlot>,
+    factory_cancel: Arc<FactoryCancel>,
 }
 
 impl TransportCancel for ManagedCancel {
@@ -1685,7 +1722,8 @@ impl TransportCancel for ManagedCancel {
         // `Latch::cancel` latches the cancel FIRST, then runs the shared
         // terminal transition (close()/Drop run it without the cancel
         // latch), so a send woken by step 3 already reads the cancel.
-        self.latch.cancel(&self.shutdown, &self.active);
+        self.latch
+            .cancel(&self.shutdown, &self.active, &self.factory_cancel);
     }
     fn is_cancelled(&self) -> bool {
         // The slot latches in `Latch::terminal`, i.e. on cancel() AND on the
@@ -2342,12 +2380,13 @@ mod cancel_tests {
     fn background_close_before_the_enqueue_is_reported_as_closed() {
         let mut managed = background_in_outage(4, OverflowPolicy::DropOldest);
         let stats = managed.stats_handle();
-        let (latch, shutdown, active) = (
+        let (latch, shutdown, active, factory_cancel) = (
             Arc::clone(&managed.latch),
             Arc::clone(&managed.shutdown),
             Arc::clone(&managed.active),
+            Arc::clone(&managed.factory_cancel),
         );
-        before_gap_lock::arm(move || latch.terminal(&shutdown, &active));
+        before_gap_lock::arm(move || latch.terminal(&shutdown, &active, &factory_cancel));
 
         let result = managed.send_bytes(b"late");
 
