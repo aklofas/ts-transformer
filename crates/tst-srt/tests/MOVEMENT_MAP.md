@@ -98,6 +98,8 @@ tst-core +16, tst-pipeline +3 (net zero).
 | (new) | `loopback/listener_cancel.rs` |
 | `maxbw_roundtrip.rs` | `loopback/maxbw_roundtrip.rs` |
 | `payload_limit.rs` | `loopback/payload_limit.rs` |
+| (new) | `loopback/reaped_socket.rs` |
+| (new) | `loopback/socket_state.rs` |
 | `srto_sender.rs` | `loopback/srto_sender.rs` |
 | (new) | `loopback/url_open.rs` |
 
