@@ -143,11 +143,21 @@ type DeciderFn = dyn Fn(&Handshake<'_>) -> Option<ListenRule> + Send + Sync + 's
 /// acknowledged or delivered, and later handshakes wait. On loopback at the
 /// default 120 ms latency, a 200 ms decision delayed an established
 /// connection's deliveries by up to 210 ms, and a 2 s one made its sender
-/// drop 99 messages as too late. So it must not block, wait on I/O or call
-/// into that listener (close, cancel or drop it, or call `accept`); answer
-/// from state already in memory. Editing the listen rules from inside it,
-/// its own listener's included, is fine: no tst-srt lock is held while it
-/// runs.
+/// drop 99 messages as too late. So it must not block or wait on I/O;
+/// answer from state already in memory. Editing the listen rules from
+/// inside it, its own listener's included, is fine: no tst-srt lock is held
+/// while it runs.
+///
+/// A decider may close, cancel or drop its own listener, or a connection
+/// accepted from that port. The call returns at once and another thread
+/// makes the close after the decider has returned; a handshake already
+/// waiting on the port can still be decided before it does.
+/// [`accept`](crate::SrtListener::accept) and
+/// [`accept_timeout`](crate::SrtListener::accept_timeout) called inside a
+/// decider, on any listener, return [`AcceptError::Other`](crate::AcceptError::Other)
+/// at once. If the thread for such a close cannot be started, a warning is
+/// logged, the socket stays open until the process exits, and a listener
+/// refuses every later caller with [`RejectReason::Fallback`].
 ///
 /// A decision of 50 ms or more logs a warning with its duration. A caller
 /// whose connect timeout (3 s by default) passes during a decision has given
