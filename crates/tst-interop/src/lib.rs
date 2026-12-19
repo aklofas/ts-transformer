@@ -27,6 +27,7 @@ pub mod push_es;
 #[cfg(test)]
 mod rawts_tests;
 pub mod recv;
+pub mod rejudge;
 pub mod report;
 pub mod report_types;
 pub mod schedule;

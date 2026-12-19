@@ -1,0 +1,212 @@
+//! Argument handling and output for `tst-interop rejudge soak`.
+
+use std::path::{Path, PathBuf};
+
+use super::compare::{Entry, Outcome, RunOutput};
+use super::{
+    Binary, Overrides, ProcessJudge, Status, check_work_dir, derive_case, exit_code, run_case,
+};
+
+fn fail(msg: &str) -> ! {
+    eprintln!("rejudge: {msg}");
+    std::process::exit(2);
+}
+
+fn value(args: &[String], i: usize, flag: &str) -> String {
+    match args.get(i + 1) {
+        Some(v) if !v.starts_with("--") => v.clone(),
+        _ => fail(&format!("{flag} requires a value")),
+    }
+}
+
+/// Entry point for `rejudge soak ...`: exits 0 when every harvest's two
+/// judges agree, 1 when any differ, 2 on a usage error, a refused harvest
+/// or one neither judge could judge.
+pub fn run(args: &[String]) -> ! {
+    match args.first().map(String::as_str) {
+        Some("soak") => {}
+        Some(other) => fail(&format!("unknown kind '{other}' (want: soak)")),
+        None => fail(
+            "usage: rejudge soak --base-bin FILE --cand-bin FILE --harvest DIR [--harvest DIR ...] \
+             --work DIR [--outage-period-s N] [--rss-slope-threshold-kb-per-hour F]",
+        ),
+    }
+    let mut base_bin: Option<PathBuf> = None;
+    let mut cand_bin: Option<PathBuf> = None;
+    let mut harvests: Vec<PathBuf> = Vec::new();
+    let mut work: Option<PathBuf> = None;
+    let mut overrides = Overrides::default();
+    let mut i = 1;
+    while i < args.len() {
+        match args[i].as_str() {
+            "--base-bin" => base_bin = Some(PathBuf::from(value(args, i, "--base-bin"))),
+            "--cand-bin" => cand_bin = Some(PathBuf::from(value(args, i, "--cand-bin"))),
+            "--harvest" => harvests.push(PathBuf::from(value(args, i, "--harvest"))),
+            "--work" => work = Some(PathBuf::from(value(args, i, "--work"))),
+            "--outage-period-s" => {
+                let v = value(args, i, "--outage-period-s");
+                overrides.outage_period_s = Some(v.parse().unwrap_or_else(|_| {
+                    fail(&format!(
+                        "--outage-period-s must be a non-negative integer, got '{v}'"
+                    ))
+                }));
+            }
+            "--rss-slope-threshold-kb-per-hour" => {
+                let v = value(args, i, "--rss-slope-threshold-kb-per-hour");
+                overrides.rss_slope_threshold_kb_per_hour = Some(v.parse().unwrap_or_else(|_| {
+                    fail(&format!(
+                        "--rss-slope-threshold-kb-per-hour must be a number, got '{v}'"
+                    ))
+                }));
+            }
+            other => fail(&format!("unknown argument: {other}")),
+        }
+        i += 2;
+    }
+    let base_bin = base_bin.unwrap_or_else(|| fail("--base-bin is required"));
+    let cand_bin = cand_bin.unwrap_or_else(|| fail("--cand-bin is required"));
+    let work = work.unwrap_or_else(|| fail("--work is required"));
+    if harvests.is_empty() {
+        fail("at least one --harvest is required");
+    }
+    // Absolute, because each judge runs in its case's folder.
+    let [base_bin, cand_bin] = [base_bin, cand_bin].map(|bin| match std::path::absolute(&bin) {
+        Ok(a) if a.is_file() => a,
+        _ => fail(&format!("{} is not a file", bin.display())),
+    });
+    let harvests: Vec<PathBuf> = harvests
+        .iter()
+        .map(|h| match h.canonicalize() {
+            Ok(c) if c.is_dir() => c,
+            _ => fail(&format!("--harvest {} is not a directory", h.display())),
+        })
+        .collect();
+    let work = check_work_dir(&work, &harvests).unwrap_or_else(|e| fail(&e));
+    std::fs::create_dir_all(&work)
+        .unwrap_or_else(|e| fail(&format!("create {}: {e}", work.display())));
+
+    let base = Binary::read(&base_bin).unwrap_or_else(|e| fail(&e));
+    // One build given twice (a determinism run) is hashed once.
+    let cand = if base_bin == cand_bin {
+        base.clone()
+    } else {
+        Binary::read(&cand_bin).unwrap_or_else(|e| fail(&e))
+    };
+    for (side, bin) in [("base", &base), ("cand", &cand)] {
+        println!(
+            "rejudge soak: {side} {} (sha256 {}, {} bytes)",
+            bin.path.display(),
+            bin.sha256,
+            bin.bytes
+        );
+    }
+
+    let mut statuses = Vec::new();
+    for (index, harvest) in harvests.iter().enumerate() {
+        println!();
+        let status = judge_one(index + 1, harvest, &overrides, &base, &cand, &work);
+        statuses.push(status);
+    }
+    let count = |s: Status| statuses.iter().filter(|&&x| x == s).count();
+    println!();
+    println!(
+        "rejudge: {} harvest(s): {} equal, {} differ, {} not judged",
+        statuses.len(),
+        count(Status::Equal),
+        count(Status::Differ),
+        count(Status::NotJudged)
+    );
+    std::process::exit(exit_code(&statuses));
+}
+
+/// Judges one harvest and prints its block.
+fn judge_one(
+    number: usize,
+    harvest: &Path,
+    overrides: &Overrides,
+    base: &Binary,
+    cand: &Binary,
+    work: &Path,
+) -> Status {
+    let case = match derive_case(number, harvest, overrides) {
+        Ok(case) => case,
+        Err(reason) => {
+            println!("case {number}: {}", harvest.display());
+            println!("  result: REFUSED: {reason}");
+            return Status::NotJudged;
+        }
+    };
+    println!("case {}: {}", case.name, harvest.display());
+    for note in &case.notes {
+        println!("  note: {note}");
+    }
+    let judged = match run_case(&case, base, cand, &work.join(&case.name), &mut ProcessJudge) {
+        Ok(judged) => judged,
+        Err(reason) => {
+            println!("  result: REFUSED: {reason}");
+            return Status::NotJudged;
+        }
+    };
+    let bytes: u64 = judged.inputs.iter().map(|(_, _, n)| n).sum();
+    println!("  inputs: {} file(s), {bytes} bytes", judged.inputs.len());
+    print_run("base", &judged.base);
+    print_run("cand", &judged.cand);
+    match &judged.outcome {
+        Outcome::Equal => println!("  result: EQUAL"),
+        Outcome::NotJudged => println!("  result: NOT JUDGED (neither judge wrote its output)"),
+        Outcome::Differ(entries) => {
+            println!("  result: DIFFER ({} entr(ies))", entries.len());
+            print_entries(entries);
+        }
+    }
+    let heading = "  archived (diagnostic; a re-judged result is never a run's report):";
+    match &judged.archived {
+        None => {
+            println!("{heading} not compared (no candidate output or no report in the harvest)")
+        }
+        Some(archived) => {
+            let values = if archived.entries.is_empty() {
+                "equal in values".to_string()
+            } else {
+                format!("{} difference(s)", archived.entries.len())
+            };
+            let bytes = if archived.bytes_identical {
+                "yes"
+            } else {
+                "no"
+            };
+            println!("{heading} {values}; bytes identical: {bytes}");
+            print_entries(&archived.entries);
+        }
+    }
+    println!("  record: {}", judged.record.display());
+    judged.status()
+}
+
+fn print_run(side: &str, run: &RunOutput) {
+    let exit = run.exit.map_or("none".to_string(), |c| c.to_string());
+    let wrote = if run.results.is_some() {
+        "wrote"
+    } else {
+        "wrote no"
+    };
+    println!("  {side}: exit {exit}, {wrote} output");
+    for (name, text) in [("stdout", &run.stdout), ("stderr", &run.stderr)] {
+        for line in text.lines() {
+            println!("    {name}: {line}");
+        }
+    }
+}
+
+fn print_entries(entries: &[Entry]) {
+    for entry in entries {
+        let text = entry.to_string();
+        let mut lines = text.lines();
+        if let Some(first) = lines.next() {
+            println!("    - {first}");
+        }
+        for line in lines {
+            println!("      {line}");
+        }
+    }
+}
