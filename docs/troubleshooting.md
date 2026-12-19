@@ -160,6 +160,16 @@ Fix: enable Digest on the server, or use `BasicAuth` (Rust:
 
 Fix: leave `linger` unset (`None`) for libsrt's immediate-return default, or set `SrtSocketConfig::linger = Some(Duration::ZERO)` explicitly, or use the `SrtSocketBuilder::linger(Duration)` setter to bound the wait. The C sender opens (`tst_mux_sender_open`, `tst_sender_open`, `tst_raw_sender_open`) and every managed sender (`tst_srt::shells`, which the C, Python and JVM managed senders use) open through `SrtUrl::connect`, which applies `SrtSocketConfig::merge_sender_defaults`: an unset linger becomes 5 seconds — long enough to drain a small backlog, short enough to never block reconnect noticeably. The plain Python and JVM senders open through `SrtUrl::connect_recv` with no preset, so they keep libsrt's linger-off default.
 
+**A caller keeps sending for about 5 s after the listener closed its connection**
+
+A listener that closes a connection within about 1 ms of its handshake (a listener already waiting in `accept` gets the connection at that moment) can leave the caller unaware of the close until the caller's peer idle timeout (libsrt's default: 5 s). Until then the caller's sends succeed, a receive waits, and `SrtSocket::state()` reads `Connected`. Measured on a local link with a listener waiting in `accept`: every close at 0 and 100 µs after `accept` returned and most closes at 1 ms reached the caller only 5.11 to 5.13 s after its connect returned; a close 5 ms or more after it reached the caller at its next send. It hits a caller that connected in libsrt's blocking mode, and every caller this library opens connects that way: `SrtSocket::connect_with`, `SrtSocketBuilder::connect`, a caller-mode `srt://` URL, and the SRT senders and receivers of every binding. The cause is in libsrt: the listener's close sends one shutdown packet, and a blocking connect that is completing when it arrives discards it. libsrt sends that packet only once, so a shutdown packet lost on the network leaves the caller waiting for its idle timeout in the same way, however late the close comes. This library's own listener closes that early when `SrtListener::accept` or `accept_timeout` finds that an accepted connection's stream ID differs from the one the listen rules decided on (see the listen rules in the [SRT guide](/docs/guides/srt.md)).
+
+Fix, in this order:
+
+1. Refuse the caller at the handshake instead of accepting it and closing it: a listen rule that rejects it (see the [SRT listen-rules recipe](/docs/cookbook/receiving/srt-listen-rules.md)). The caller's connect then fails at once with the reject reason.
+2. If the listener must accept before it can decide, close the connection after the first message from the caller has arrived. The caller then sees the close at its next send (measured: about 130 ms after its connect returned, with a 120 ms latency, which the first message waits out).
+3. On the caller's side, a managed SRT sender opened with `x-silentpeertimeout=1000` (`ManagedTransport::with_silent_peer_timeout`) notices the silent link and dials again after about 1 s instead of 5.
+
 ## TCP / TLS (`tcps://`)
 
 **`tcps://` fails with a certificate error**
