@@ -1958,6 +1958,34 @@ mod tests {
         peer.join().expect("peer thread");
     }
 
+    /// `state()` reads `Closed` from the socket's own cancel, before libsrt
+    /// is asked: here the cancel is latched while libsrt still reports the
+    /// connection up, as when the close is made later on another thread.
+    #[test]
+    fn state_reads_closed_once_the_cancel_has_fired_before_libsrt_closes_on_loopback() {
+        let Some((mut socket, release, peer)) = connected_preset_sender() else {
+            return;
+        };
+        // A cancel that latches and closes nothing; the real one closes the
+        // socket when it is dropped below.
+        let real = std::mem::replace(
+            &mut socket.cancel,
+            tst_core::ResourceCancel::new(i64::from(socket.handle), |_| {}),
+        );
+        socket.cancel.cancel();
+        assert_eq!(
+            unsafe { srt_sys::srt_getsockstate(socket.handle) },
+            srt_sys::SRT_SOCKSTATUS_SRTS_CONNECTED,
+            "libsrt still reports the connection up"
+        );
+        assert_eq!(socket.state(), SrtSocketState::Closed);
+
+        socket.cancel = real;
+        drop(socket);
+        drop(release);
+        peer.join().expect("peer thread");
+    }
+
     #[test]
     fn peer_activity_sums_acks_naks_and_packets_received() {
         let mut p: srt_sys::CBytePerfMon = unsafe { std::mem::zeroed() };

@@ -141,6 +141,6 @@ fn state_reads_closed_after_a_local_cancel() {
     require_loopback!();
     let (caller, _accepted, _listener) = pair();
     caller.cancel_handle().cancel();
-    let got = wait_for_state(&caller, SrtSocketState::Closed, Duration::from_secs(1));
-    assert_eq!(got, SrtSocketState::Closed);
+    // No wait: the cancel's own latch answers, before libsrt is asked.
+    assert_eq!(caller.state(), SrtSocketState::Closed);
 }
