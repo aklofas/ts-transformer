@@ -341,6 +341,8 @@ mod script_judges {
     use super::*;
 
     /// A judge that runs `before`, then copies `results` to its `--out`.
+    /// `before` may use `$exits` and `$recv`, the paths it is given with
+    /// `--exits` and `--recv-report` (the srt leg's).
     fn judge(ws: &Workspace, name: &str, results: &str, before: &str) -> PathBuf {
         use std::os::unix::fs::PermissionsExt;
         let json = ws.root.join(format!("{name}.json"));
@@ -350,7 +352,10 @@ mod script_judges {
             &path,
             format!(
                 "#!/bin/sh\n\
-                 for a in \"$@\"; do [ \"$prev\" = --out ] && out=$a; prev=$a; done\n\
+                 for a in \"$@\"; do\n\
+                 case $prev in --out) out=$a;; --exits) exits=$a;; --recv-report) recv=$a;; esac\n\
+                 prev=$a\n\
+                 done\n\
                  {before}\
                  cat '{}' > \"$out\"\n",
                 json.display()
@@ -402,5 +407,82 @@ mod script_judges {
             text.contains("\n  output bytes identical: no (values and order equal)\n"),
             "{text}"
         );
+    }
+
+    fn mode(path: &Path) -> fs::Permissions {
+        fs::metadata(path).unwrap().permissions()
+    }
+
+    /// A judge that swaps a staged input for a link to a file outside
+    /// `--work`: the tool must not change that file when it clears the
+    /// stage, and a judge that changed its inputs has not judged the
+    /// harvest, so the case is refused rather than compared.
+    #[test]
+    fn a_judge_that_links_an_input_elsewhere_is_refused_and_the_target_is_untouched() {
+        use std::os::unix::fs::PermissionsExt;
+        let ws = Workspace::new("link-file");
+        let harvest = ws.harvest("archive", "harvest");
+        let victim = ws.root.join("victim");
+        fs::write(&victim, "not the judge's").unwrap();
+        fs::set_permissions(&victim, fs::Permissions::from_mode(0o444)).unwrap();
+        let before = mode(&victim);
+        let plant = format!(
+            "rm -f \"$exits\"; ln -s '{}' \"$exits\"\n",
+            victim.display()
+        );
+        let base = judge(&ws, "base", "{}", &plant);
+        let cand = judge(&ws, "cand", "{}", "");
+        let out = rejudge_with(&base, &cand, &harvest, &ws.root.join("work"));
+        let text = stdout(&out);
+        assert_eq!(out.status.code(), Some(2), "{text}");
+        assert!(
+            text.contains(
+                "REFUSED: the base judge changed its staged input: exits.json (no longer a file)"
+            ),
+            "{text}"
+        );
+        assert_eq!(mode(&victim), before, "the link's target was chmodded");
+        assert_eq!(fs::read(&victim).unwrap(), b"not the judge's");
+        fs::set_permissions(&victim, fs::Permissions::from_mode(0o644)).unwrap();
+    }
+
+    /// The same with a staged folder swapped for a link to the harvest's own
+    /// folder: the inputs read the same bytes, so only the tool's check of
+    /// where each staged file lives catches it, and the read-only harvest
+    /// files keep their mode.
+    #[test]
+    fn a_judge_that_links_a_staged_folder_to_the_harvest_is_refused_and_the_harvest_is_untouched() {
+        let mut ws = Workspace::new("link-folder");
+        let harvest = ws.harvest("archive", "harvest");
+        ws.lock(&harvest);
+        let before: Vec<(PathBuf, fs::Permissions, Vec<u8>)> = files_under(&harvest)
+            .into_iter()
+            .map(|f| (f.clone(), mode(&f), fs::read(&f).unwrap()))
+            .collect();
+        let plant = format!(
+            "d=$(dirname \"$recv\"); rm -rf \"$d\"; ln -s '{}' \"$d\"\n",
+            harvest.join("srt").display()
+        );
+        let base = judge(&ws, "base", "{}", &plant);
+        let cand = judge(&ws, "cand", "{}", "");
+        let out = rejudge_with(&base, &cand, &harvest, &ws.root.join("work"));
+        let text = stdout(&out);
+        assert_eq!(out.status.code(), Some(2), "{text}");
+        assert!(
+            text.contains(
+                "REFUSED: the base judge changed its staged input: srt/proxy-stats.json \
+                 (its folder is no longer the staged one)"
+            ),
+            "{text}"
+        );
+        for (file, permissions, bytes) in &before {
+            assert_eq!(&mode(file), permissions, "{} chmodded", file.display());
+            assert_eq!(
+                &fs::read(file).unwrap(),
+                bytes,
+                "{} changed",
+                file.display()
+            );
+        }
     }
 }

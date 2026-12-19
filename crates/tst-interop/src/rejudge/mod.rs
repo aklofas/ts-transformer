@@ -485,8 +485,8 @@ pub fn exit_code(statuses: &[Status]) -> i32 {
 
 /// Runs the base and then the candidate judge on fresh read-only copies of
 /// the case's inputs under `dir`, compares the two, and writes the case's
-/// record. A harvest that changed between the two snapshots, or a judge
-/// that could not start, refuses the case.
+/// record. A harvest that changed between the two snapshots, a judge that
+/// could not start, or one that changed its staged inputs refuses the case.
 ///
 /// # Errors
 /// The reason the case was refused.
@@ -530,6 +530,11 @@ pub fn run_case(
                 return Err(format!("the {side} judge could not be started: {e}"));
             }
         };
+        // A judge that changed what it read did not judge the harvest.
+        if let Err(e) = stage.check(side) {
+            stage.clear()?;
+            return Err(e);
+        }
         run.results = match fs::read(&out) {
             Ok(bytes) => Some(bytes),
             Err(e) if e.kind() == std::io::ErrorKind::NotFound => None,
@@ -671,12 +676,39 @@ struct SideRecord {
     results_sha256: Option<String>,
 }
 
-/// The staged copies one judge reads, and the permissions each copy had
-/// before it was made read-only (restored before removal: Windows will not
-/// delete a read-only file).
+/// The staged copies one judge reads.
 struct Stage {
     dir: PathBuf,
-    files: Vec<(PathBuf, fs::Permissions)>,
+    files: Vec<Staged>,
+}
+
+/// One staged copy: the folder it was written in (resolved, so a folder a
+/// judge swaps for a link reads as another folder) and the permissions it
+/// had before it was made read-only (restored before removal: Windows will
+/// not delete a read-only file).
+struct Staged {
+    rel: String,
+    path: PathBuf,
+    folder: PathBuf,
+    /// Of the bytes written.
+    sha256: String,
+    writable: fs::Permissions,
+}
+
+impl Staged {
+    /// Still a file, in the folder it was written in: neither the copy nor
+    /// a folder above it inside the stage was swapped for a link.
+    fn in_place(&self) -> Result<(), &'static str> {
+        match fs::symlink_metadata(&self.path) {
+            Err(_) => return Err("gone"),
+            Ok(meta) if !meta.file_type().is_file() => return Err("no longer a file"),
+            Ok(_) => {}
+        }
+        match self.path.parent().map(Path::canonicalize) {
+            Some(Ok(folder)) if folder == self.folder => Ok(()),
+            _ => Err("its folder is no longer the staged one"),
+        }
+    }
 }
 
 impl Stage {
@@ -693,6 +725,7 @@ impl Stage {
             // Read and write rather than `fs::copy`, which would carry a
             // read-only harvest file's permissions over to the copy.
             let bytes = fs::read(&from).map_err(|e| format!("read {rel}: {e}"))?;
+            let sha256 = sha256_bytes(&bytes);
             fs::write(&to, bytes).map_err(|e| format!("write {}: {e}", to.display()))?;
             let writable = fs::metadata(&to)
                 .map_err(|e| format!("stat {}: {e}", to.display()))?
@@ -701,18 +734,57 @@ impl Stage {
             read_only.set_readonly(true);
             fs::set_permissions(&to, read_only)
                 .map_err(|e| format!("protect {}: {e}", to.display()))?;
-            self.files.push((to, writable));
+            let folder = to
+                .parent()
+                .map(Path::canonicalize)
+                .transpose()
+                .map_err(|e| format!("resolve {}: {e}", to.display()))?
+                .unwrap_or_default();
+            self.files.push(Staged {
+                rel: rel.clone(),
+                path: to,
+                folder,
+                sha256,
+                writable,
+            });
         }
         Ok(())
     }
 
-    /// Gives the copies their permissions back and removes the folder.
-    fn clear(&mut self) -> Result<(), String> {
-        for (path, writable) in self.files.drain(..) {
-            fs::set_permissions(&path, writable)
-                .map_err(|e| format!("unprotect {}: {e}", path.display()))?;
+    /// Fails, naming the first input, when a judge's run left a staged copy
+    /// anything but the file it was given: gone, swapped for a link or a
+    /// folder, under a folder swapped for a link, or other bytes.
+    fn check(&self, side: &str) -> Result<(), String> {
+        for file in &self.files {
+            let what = match file.in_place() {
+                Err(what) => Some(what),
+                Ok(()) => match sha256_file(&file.path) {
+                    Ok((sha256, _)) if sha256 == file.sha256 => None,
+                    _ => Some("its bytes changed"),
+                },
+            };
+            if let Some(what) = what {
+                return Err(format!(
+                    "the {side} judge changed its staged input: {} ({what})",
+                    file.rel
+                ));
+            }
         }
-        if self.dir.exists() {
+        Ok(())
+    }
+
+    /// Gives the copies still in place their permissions back and removes
+    /// the folder. Nothing is followed through a link: a copy a judge
+    /// swapped for one keeps its permissions untouched, and the removal
+    /// takes the link itself.
+    fn clear(&mut self) -> Result<(), String> {
+        for file in self.files.drain(..) {
+            if file.in_place().is_ok() {
+                fs::set_permissions(&file.path, file.writable)
+                    .map_err(|e| format!("unprotect {}: {e}", file.path.display()))?;
+            }
+        }
+        if fs::symlink_metadata(&self.dir).is_ok() {
             fs::remove_dir_all(&self.dir)
                 .map_err(|e| format!("remove {}: {e}", self.dir.display()))?;
         }
@@ -1142,6 +1214,33 @@ mod tests {
             err.contains("harvest changed") && err.contains("rss.csv"),
             "{err}"
         );
+    }
+
+    #[test]
+    fn a_judge_that_rewrites_a_staged_input_is_refused() {
+        let scratch = Scratch::new("rewrite");
+        let case = five_leg_case(&scratch.0);
+        let mut judge = Fake(
+            |call: usize, argv: &[OsString]| {
+                if call == 1 {
+                    let rss = flag_value(argv, "--rss");
+                    let mut writable = fs::metadata(&rss).unwrap().permissions();
+                    #[allow(clippy::permissions_set_readonly_false)]
+                    writable.set_readonly(false);
+                    fs::set_permissions(&rss, writable).unwrap();
+                    fs::write(&rss, "rewritten").unwrap();
+                }
+                (0, String::new(), Some(RESULTS.to_string()))
+            },
+            0,
+        );
+        let dir = scratch.0.join("work").join(&case.name);
+        let err = run_case(&case, &binary("base"), &binary("cand"), &dir, &mut judge).unwrap_err();
+        assert_eq!(
+            err,
+            "the cand judge changed its staged input: rss.csv (its bytes changed)"
+        );
+        assert!(!dir.join("input").exists());
     }
 
     #[test]
