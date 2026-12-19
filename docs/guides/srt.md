@@ -459,7 +459,7 @@ fn serve() -> Result<(), Box<dyn std::error::Error>> {
   When `accept()` is already waiting as the caller connects, either close
   comes within about 1 ms of the handshake, and a caller that connected in
   libsrt's blocking mode (every caller this library opens does) learns of it
-  only at its peer idle timeout, about 5 s later: see
+  only at its peer idle timeout (libsrt's default: 5 s): see
   [Troubleshooting](/docs/troubleshooting.md).
 - **The default rule is `Accept`.** A listener whose table you never touch
   behaves exactly as it did before, including a builder-wide passphrase.
