@@ -42,6 +42,16 @@ The connection model mirrors `std::net::TcpStream` / `TcpListener`:
   and returns `(SrtSocket, SocketAddr)`.
 - Drop closes the socket. `SrtSocket::close` and `SrtListener::close` exist
   for callers who want to close before drop.
+- `SrtSocket::state()` answers `Connected`, `Broken` or `Closed` and never
+  waits, so it is safe beside a parked `send` or `recv`. `Closed` means the
+  peer closed the socket, this side did, or process exit has begun; a peer's
+  close reads `Broken` until the data it sent has been read, and `Closed`
+  about a second after. `Connected`
+  does not prove the peer is still there: a peer that closes within about 1 ms
+  of accepting a caller that connected in libsrt's blocking mode leaves the
+  caller reading `Connected` until its peer idle timeout, about 5 s. The
+  answer is about that socket only while the `SrtSocket` is alive, because
+  libsrt may reuse a closed socket's id.
 
 Caller, sending five messages then closing:
 

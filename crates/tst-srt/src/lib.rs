@@ -49,7 +49,7 @@ pub use error::{AcceptError, BindError, RecvError, SendError, SrtConnectError, S
 pub use listen_rules::{ListenRule, ListenRuleError, ListenRules};
 pub use listener::SrtListener;
 pub use options::{Congestion, KeyLength, MaxBandwidth, PacketFilter, Passphrase, Role, StreamId};
-pub use socket::{SrtSocket, SrtStats};
+pub use socket::{SrtSocket, SrtSocketState, SrtStats};
 pub use transport::SrtTransport;
 // `ResourceCancel` is the SRT-shaped cancellation primitive (defined
 // in `tst-core` for layering reasons but the implementation is sized for

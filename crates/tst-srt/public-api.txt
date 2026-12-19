@@ -915,6 +915,28 @@ pub fn tst_srt::shells::managed_receiver_from_url_with_cancel(&tst_srt::url::Srt
 pub fn tst_srt::shells::managed_recv_transport_from_url(&tst_srt::url::SrtUrl, tst_pipeline::reconnect::ReconnectPolicy, alloc::sync::Arc<tst_pipeline::managed_receive::FactoryCancel>) -> core::result::Result<tst_pipeline::managed_receive::ManagedRecvTransport<tst_srt::transport::SrtTransport>, tst_srt::error::SrtError>
 pub fn tst_srt::shells::managed_sender_from_url(&tst_srt::url::SrtUrl, tst_pipeline::reconnect::ReconnectPolicy, tst_pipeline::sender::SenderConfig) -> core::result::Result<(tst_pipeline::sender::Sender<tst_pipeline::reconnect::ManagedTransport<tst_srt::transport::SrtTransport>>, tst_pipeline::binding::handles::ManagedHandles, tst_pipeline::reconnect::ManagedStatsHandle), tst_srt::error::SrtError>
 pub mod tst_srt::socket
+#[non_exhaustive] pub enum tst_srt::socket::SrtSocketState
+pub tst_srt::socket::SrtSocketState::Broken
+pub tst_srt::socket::SrtSocketState::Closed
+pub tst_srt::socket::SrtSocketState::Connected
+impl core::clone::Clone for tst_srt::socket::SrtSocketState
+pub fn tst_srt::socket::SrtSocketState::clone(&self) -> tst_srt::socket::SrtSocketState
+impl core::cmp::Eq for tst_srt::socket::SrtSocketState
+impl core::cmp::PartialEq for tst_srt::socket::SrtSocketState
+pub fn tst_srt::socket::SrtSocketState::eq(&self, &tst_srt::socket::SrtSocketState) -> bool
+impl core::fmt::Debug for tst_srt::socket::SrtSocketState
+pub fn tst_srt::socket::SrtSocketState::fmt(&self, &mut core::fmt::Formatter<'_>) -> core::fmt::Result
+impl core::hash::Hash for tst_srt::socket::SrtSocketState
+pub fn tst_srt::socket::SrtSocketState::hash<__H: core::hash::Hasher>(&self, &mut __H)
+impl core::marker::Copy for tst_srt::socket::SrtSocketState
+impl core::marker::StructuralPartialEq for tst_srt::socket::SrtSocketState
+impl core::marker::Freeze for tst_srt::socket::SrtSocketState
+impl core::marker::Send for tst_srt::socket::SrtSocketState
+impl core::marker::Sync for tst_srt::socket::SrtSocketState
+impl core::marker::Unpin for tst_srt::socket::SrtSocketState
+impl core::marker::UnsafeUnpin for tst_srt::socket::SrtSocketState
+impl core::panic::unwind_safe::RefUnwindSafe for tst_srt::socket::SrtSocketState
+impl core::panic::unwind_safe::UnwindSafe for tst_srt::socket::SrtSocketState
 pub struct tst_srt::socket::SrtSocket
 impl tst_srt::socket::SrtSocket
 pub fn tst_srt::socket::SrtSocket::cancel_handle(&self) -> tst_core::cancel::ResourceCancel
@@ -927,6 +949,7 @@ pub fn tst_srt::socket::SrtSocket::recv(&mut self, &mut [u8]) -> core::result::R
 pub fn tst_srt::socket::SrtSocket::send(&mut self, &[u8]) -> core::result::Result<usize, tst_srt::error::SendError>
 pub fn tst_srt::socket::SrtSocket::set_recv_timeout(&mut self, core::option::Option<core::time::Duration>) -> core::result::Result<(), tst_srt::error::OptionError>
 pub fn tst_srt::socket::SrtSocket::set_send_timeout(&mut self, core::option::Option<core::time::Duration>) -> core::result::Result<(), tst_srt::error::OptionError>
+pub fn tst_srt::socket::SrtSocket::state(&self) -> tst_srt::socket::SrtSocketState
 pub fn tst_srt::socket::SrtSocket::stats(&self) -> core::result::Result<tst_srt::socket::SrtStats, tst_srt::error::IoError>
 pub fn tst_srt::socket::SrtSocket::stream_id(&self) -> core::option::Option<&str>
 impl core::fmt::Debug for tst_srt::socket::SrtSocket
@@ -1485,6 +1508,28 @@ impl core::marker::Unpin for tst_srt::error::SrtError
 impl core::marker::UnsafeUnpin for tst_srt::error::SrtError
 impl !core::panic::unwind_safe::RefUnwindSafe for tst_srt::error::SrtError
 impl !core::panic::unwind_safe::UnwindSafe for tst_srt::error::SrtError
+#[non_exhaustive] pub enum tst_srt::SrtSocketState
+pub tst_srt::SrtSocketState::Broken
+pub tst_srt::SrtSocketState::Closed
+pub tst_srt::SrtSocketState::Connected
+impl core::clone::Clone for tst_srt::socket::SrtSocketState
+pub fn tst_srt::socket::SrtSocketState::clone(&self) -> tst_srt::socket::SrtSocketState
+impl core::cmp::Eq for tst_srt::socket::SrtSocketState
+impl core::cmp::PartialEq for tst_srt::socket::SrtSocketState
+pub fn tst_srt::socket::SrtSocketState::eq(&self, &tst_srt::socket::SrtSocketState) -> bool
+impl core::fmt::Debug for tst_srt::socket::SrtSocketState
+pub fn tst_srt::socket::SrtSocketState::fmt(&self, &mut core::fmt::Formatter<'_>) -> core::fmt::Result
+impl core::hash::Hash for tst_srt::socket::SrtSocketState
+pub fn tst_srt::socket::SrtSocketState::hash<__H: core::hash::Hasher>(&self, &mut __H)
+impl core::marker::Copy for tst_srt::socket::SrtSocketState
+impl core::marker::StructuralPartialEq for tst_srt::socket::SrtSocketState
+impl core::marker::Freeze for tst_srt::socket::SrtSocketState
+impl core::marker::Send for tst_srt::socket::SrtSocketState
+impl core::marker::Sync for tst_srt::socket::SrtSocketState
+impl core::marker::Unpin for tst_srt::socket::SrtSocketState
+impl core::marker::UnsafeUnpin for tst_srt::socket::SrtSocketState
+impl core::panic::unwind_safe::RefUnwindSafe for tst_srt::socket::SrtSocketState
+impl core::panic::unwind_safe::UnwindSafe for tst_srt::socket::SrtSocketState
 #[non_exhaustive] pub enum tst_srt::SrtUrlError
 pub tst_srt::SrtUrlError::FfmpegAliasNotExposed
 pub tst_srt::SrtUrlError::FfmpegAliasNotExposed::canonical: &'static str
@@ -1694,6 +1739,7 @@ pub fn tst_srt::socket::SrtSocket::recv(&mut self, &mut [u8]) -> core::result::R
 pub fn tst_srt::socket::SrtSocket::send(&mut self, &[u8]) -> core::result::Result<usize, tst_srt::error::SendError>
 pub fn tst_srt::socket::SrtSocket::set_recv_timeout(&mut self, core::option::Option<core::time::Duration>) -> core::result::Result<(), tst_srt::error::OptionError>
 pub fn tst_srt::socket::SrtSocket::set_send_timeout(&mut self, core::option::Option<core::time::Duration>) -> core::result::Result<(), tst_srt::error::OptionError>
+pub fn tst_srt::socket::SrtSocket::state(&self) -> tst_srt::socket::SrtSocketState
 pub fn tst_srt::socket::SrtSocket::stats(&self) -> core::result::Result<tst_srt::socket::SrtStats, tst_srt::error::IoError>
 pub fn tst_srt::socket::SrtSocket::stream_id(&self) -> core::option::Option<&str>
 impl core::fmt::Debug for tst_srt::socket::SrtSocket
