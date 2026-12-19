@@ -1037,7 +1037,7 @@ Each item below maps to an entry in
   libsrt 1.5.7 negotiates with anything 1.3 or newer.
 - Typed FEC / packet-filter builder — pass the libsrt spec string
   verbatim today.
-- Peer-address decisions at SRT handshake time — the rules table is keyed by stream ID, so a decision that needs the caller's address stays after `accept()`; see [deferred features](/docs/project/deferred-features.md).
+- A decider in the C, Python and JVM bindings: Rust has it (see [Deciding in code](#deciding-in-code)); see [deferred features](/docs/project/deferred-features.md).
 - Custom congestion-controller selection — `Live` and `File` ship.
 - Silent-peer detection on the receive side and on transports other than SRT — a managed SRT sender has it (see [Detecting a silent peer](#detecting-a-silent-peer)).
 
