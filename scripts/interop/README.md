@@ -1123,8 +1123,8 @@ Per harvest the tool reads the legs `soak-config.json` declares and lists
 the files `report soak` reads: `rss.csv`, `soak-config.json`, `exits.json`,
 the srt and rist legs' three reports, each publish leg's `recv-report.json`
 with the `source.sha256` beside it when there is one, and the whep leg's two
-files. A declared leg's missing file refuses the harvest before any judge
-runs. The argument list is the tool's own copy of the one `soak.sh` builds;
+files. A declared leg's missing file leaves the harvest NOT JUDGED before
+any judge runs. The argument list is the tool's own copy of the one `soak.sh` builds;
 `--outage-period-s` and the RSS-slope threshold come from the harvest's own
 `soak-results.json` (a recorded null threshold passes no flag, as `soak.sh`
 does), and a value given on the command line wins and is printed. Each
@@ -1138,12 +1138,13 @@ group is killed, so a process it started goes with it; on Windows only the
 judge's own process is killed. A judge that changes its staged inputs (rewrites one, swaps a
 file or folder for a link, or puts another file in a copy's place, a hard
 link to the harvest's own file or a new file with the same bytes alike: it
-wrote where it must not) did not judge the harvest: the harvest is
-refused. Another file is told from the copy by its device and inode, so on
+wrote where it must not) did not judge the harvest: the harvest is NOT
+JUDGED. Another file is told from the copy by its device and inode, so on
 Windows, where Rust offers no stable file identity, another file with the
 copy's bytes passes. Clearing the copies follows no link and changes no
 permission: the read-only copies are removed as they are. The harvest itself is
-hashed before and after both runs; a change refuses it.
+hashed before and after both runs; a change leaves it NOT JUDGED. Every
+harvest not judged prints `result: NOT JUDGED:` and the reason.
 
 Compared: the exit codes, and stdout and stderr byte for byte; the two
 outputs by value. Objects are compared key by key; arrays of records are
@@ -1157,7 +1158,7 @@ not a JSON object) the harvest is NOT JUDGED. Two outputs equal in values
 and order are equal whatever their bytes, so a dependency bump that only
 reformats numbers or whitespace reads equal; each harvest's block says
 `output bytes identical: yes`, or `no (values and order equal)` when only
-the formatting differs. Each harvest's record (every input's SHA-256, both
+the formatting differs. Each judged harvest's record (every input's SHA-256, both
 argument lists, both builds' paths, copies, SHA-256 and size, the exits, the
 bytes line's answer and every entry) is `rejudge-record.json` in its folder
 under `--work`. A long stream is printed by its first and last ten lines and
@@ -1170,10 +1171,10 @@ status. A re-judged result is a diagnostic, never a run's report, and is
 never written under a report's name.
 
 Exit 0 when every harvest's two judges agree and 1 when any differ; 2 on a
-usage error or when any harvest was refused (a missing input, a flag value
-it cannot derive, a harvest that changed, a judge that could not start or
-changed its inputs) or NOT JUDGED (also a judge killed at its bound), which
-wins over 1. `--work` must be empty or absent and lie outside each harvest
+usage error or when any harvest was NOT JUDGED (a missing input, a flag
+value it cannot derive, a harvest that changed, a judge that could not
+start, changed its inputs or was killed at its bound, or no report from
+either judge), which wins over 1. `--work` must be empty or absent and lie outside each harvest
 and the folder that holds it; that is checked before anything is written.
 Keep it outside the archive collection too: the tool does not know where
 that collection starts.
