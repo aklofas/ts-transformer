@@ -806,6 +806,45 @@ pub(crate) mod tests {
         }
     }
 
+    /// A listener's close drops its decider, and what a decider owns can
+    /// panic when dropped: the socket is closed all the same, and the panic
+    /// does not reach the caller of the close.
+    #[test]
+    fn a_decider_whose_drop_panics_does_not_keep_its_listener_open() {
+        struct PanicsWhenDropped;
+        impl Drop for PanicsWhenDropped {
+            fn drop(&mut self) {
+                panic!("what the decider owns panics when dropped");
+            }
+        }
+
+        crate::init::ensure_initialized();
+        let h = unsafe { srt_sys::srt_create_socket() };
+        assert_ne!(h, -1);
+        let owned = PanicsWhenDropped;
+        let decider = crate::ListenDecider::new(move |_| {
+            let _owned = &owned;
+            None
+        });
+        let rules =
+            crate::listen_rules::install(h, false, Some(decider), crate::ListenRule::Accept)
+                .expect("install the rules");
+        drop(rules);
+        let closed = std::panic::catch_unwind(|| close_socket(h));
+        let state = unsafe { srt_sys::srt_getsockstate(h) };
+        if !matches!(
+            state,
+            srt_sys::SRT_SOCKSTATUS_SRTS_CLOSED | srt_sys::SRT_SOCKSTATUS_SRTS_NONEXIST
+        ) {
+            unsafe { srt_sys::srt_close(h) };
+            panic!("the socket was left open: state {state}");
+        }
+        assert!(
+            closed.is_ok(),
+            "the decider's panic reached the close's caller"
+        );
+    }
+
     /// With no thread to hand the close to, the socket stays registered,
     /// so process exit still closes it under a thread parked on it, and a
     /// listener stops admitting callers.
