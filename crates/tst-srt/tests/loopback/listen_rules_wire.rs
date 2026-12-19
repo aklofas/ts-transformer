@@ -4,6 +4,7 @@
 
 use crate::common::Loopback;
 use crate::common::raw_handshake::{HsOutcome, HsVersion, RawCaller};
+use std::sync::{Arc, Mutex};
 use std::time::Duration;
 use tst_srt::error::RejectReason;
 use tst_srt::{
@@ -415,4 +416,55 @@ fn mismatch_drain_stops_at_the_accept_deadline() {
         Err(AcceptError::TimedOut)
     ));
     assert_eq!(closed(), 3);
+}
+
+/// A listener whose decider records every stream ID it is shown and admits
+/// only `admit`; the table refuses everyone else.
+fn deciding_only(admit: &'static [u8]) -> (Loopback, Arc<Mutex<Vec<Vec<u8>>>>) {
+    let seen: Arc<Mutex<Vec<Vec<u8>>>> = Arc::default();
+    let mut b = SrtListenerBuilder::new();
+    {
+        let seen = seen.clone();
+        b.decider(move |hs| {
+            seen.lock().unwrap().push(hs.stream_id().to_vec());
+            (hs.stream_id() == admit).then_some(ListenRule::Accept)
+        });
+    }
+    let lb = Loopback::bind_with(b);
+    lb.listener
+        .rules()
+        .set_default(ListenRule::Reject(RejectReason::Forbidden))
+        .unwrap();
+    (lb, seen)
+}
+
+/// The decider is shown the stream ID up to its first NUL, as libsrt hands
+/// it over; `accept` still closes the socket, whose stream ID is longer.
+#[test]
+#[tracing_test::traced_test]
+fn a_decider_sees_the_bytes_before_a_nul_and_accept_still_closes_the_mismatch() {
+    require_loopback!();
+    let (Loopback { mut listener, port }, seen) = deciding_only(b"cam");
+    let _nul = LengthSidCaller::connect(port, b"cam\0x").expect("the decider admits cam\\0x");
+    assert_eq!(*seen.lock().unwrap(), [b"cam".to_vec()]);
+    let got = listener.accept_timeout(scaled(Duration::from_secs(1)));
+    assert!(
+        matches!(got, Err(AcceptError::TimedOut)),
+        "the mismatched socket must not be accepted: {:?}",
+        got.map(|(s, _)| s.stream_id().map(str::to_owned))
+    );
+    assert!(logs_contain(
+        "closed an accepted connection whose stream ID differs"
+    ));
+}
+
+#[test]
+fn a_decider_sees_non_utf8_stream_id_bytes_whole() {
+    require_loopback!();
+    let (Loopback { mut listener, port }, seen) = deciding_only(b"\xff\xfe");
+    let _caller = LengthSidCaller::connect(port, b"\xff\xfe").expect("the decider admits it");
+    assert_eq!(*seen.lock().unwrap(), [b"\xff\xfe".to_vec()]);
+    listener
+        .accept_timeout(accept_timeout())
+        .expect("accept the caller the decider admitted");
 }

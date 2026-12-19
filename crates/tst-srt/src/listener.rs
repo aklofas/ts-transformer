@@ -172,16 +172,20 @@ impl SrtListener {
                 continue;
             }
 
-            // libsrt takes the listen hook only before srt_listen.
-            let rules =
-                match crate::listen_rules::install(handle, config.socket.passphrase.is_some()) {
-                    Ok(rules) => rules,
-                    Err(e) => {
-                        crate::exit_guard::close_socket(handle);
-                        last_err = Some(BindError::InvalidOption(e));
-                        continue;
-                    }
-                };
+            // libsrt takes the listen hook only before srt_listen; the
+            // decider goes in with it, so no handshake is decided without it.
+            let rules = match crate::listen_rules::install(
+                handle,
+                config.socket.passphrase.is_some(),
+                config.decider.clone(),
+            ) {
+                Ok(rules) => rules,
+                Err(e) => {
+                    crate::exit_guard::close_socket(handle);
+                    last_err = Some(BindError::InvalidOption(e));
+                    continue;
+                }
+            };
 
             let rc = unsafe { srt_sys::srt_listen(handle, config.backlog as c_int) };
             if rc < 0 {
@@ -190,6 +194,8 @@ impl SrtListener {
                 last_err = Some(raw.into());
                 continue;
             }
+            #[cfg(test)]
+            run_hook(&AFTER_LISTEN, handle);
 
             return Ok(Self {
                 handle,
@@ -713,14 +719,17 @@ impl Drop for SrtListener {
 type ListenerHook = std::cell::Cell<Option<fn(srt_sys::SRTSOCKET)>>;
 
 // Test hooks, called with the listener handle on the thread running
-// `accept_timeout`. One-shot: each is taken before it runs, so it fires
-// at its first opportunity only.
+// `accept_timeout` (`AFTER_LISTEN`: `bind_with`). One-shot: each is taken
+// before it runs, so it fires at its first opportunity only.
 #[cfg(test)]
 thread_local! {
     /// Just before `srt_epoll_wait`, so after the first probe.
     static BEFORE_WAIT: ListenerHook = const { std::cell::Cell::new(None) };
     /// Right after `srt_epoll_wait` reports readiness.
     static AFTER_READINESS: ListenerHook = const { std::cell::Cell::new(None) };
+    /// In `bind_with`, on the binding thread, right after `srt_listen`
+    /// succeeded and before `bind_with` returns.
+    static AFTER_LISTEN: ListenerHook = const { std::cell::Cell::new(None) };
 }
 
 #[cfg(test)]
@@ -919,5 +928,77 @@ mod tests {
             second_local.map(|a| a.port()),
             "the accepted connection must be the second peer"
         );
+    }
+
+    std::thread_local! {
+        /// What the caller dialled by `dial_the_moment_listen_returns` read.
+        static DIALLED_AT_LISTEN: std::cell::RefCell<Option<Result<(), crate::SrtConnectError>>> =
+            const { std::cell::RefCell::new(None) };
+    }
+
+    /// The `AFTER_LISTEN` hook: dial the listener from another thread and
+    /// wait for that caller's answer, so `bind_with` cannot return before
+    /// the caller is decided.
+    fn dial_the_moment_listen_returns(listener: srt_sys::SRTSOCKET) {
+        let mut os_addr = OsSocketAddr::new();
+        let mut len = os_addr.capacity() as c_int;
+        // SAFETY: a live listener; libsrt writes at most `len` bytes.
+        let rc = unsafe {
+            srt_sys::srt_getsockname(listener, os_addr.as_mut_ptr().cast(), &raw mut len)
+        };
+        assert!(rc >= 0, "srt_getsockname");
+        let port = from_sockaddr(&os_addr).expect("an IP address").port();
+        let (tx, rx) = mpsc::channel();
+        std::thread::spawn(move || {
+            let mut b = SrtSocketBuilder::new();
+            b.connect_timeout(Duration::from_secs(3));
+            let _ = tx.send(b.connect(("127.0.0.1", port)).map(drop));
+        });
+        let read = rx
+            .recv_timeout(watchdog())
+            .expect("the caller's dial ended");
+        DIALLED_AT_LISTEN.with(|r| *r.borrow_mut() = Some(read));
+    }
+
+    /// Bind with `builder` while a caller dials from inside `bind_with`,
+    /// right after `srt_listen`: what that caller read.
+    fn dial_at_listen(builder: &SrtListenerBuilder) -> Result<(), crate::SrtConnectError> {
+        AFTER_LISTEN.with(|h| h.set(Some(dial_the_moment_listen_returns)));
+        let listener = builder.bind("127.0.0.1:0").expect("bind");
+        drop(listener);
+        DIALLED_AT_LISTEN
+            .with(|r| r.borrow_mut().take())
+            .expect("the AFTER_LISTEN hook ran")
+    }
+
+    #[test]
+    fn the_decider_decides_a_caller_that_dials_the_moment_listen_returns() {
+        if !loopback_available() {
+            eprintln!("SKIP: loopback unavailable");
+            return;
+        }
+        let calls = Arc::new(std::sync::atomic::AtomicUsize::new(0));
+        let mut b = SrtListenerBuilder::new();
+        {
+            let calls = calls.clone();
+            b.decider(move |_| {
+                calls.fetch_add(1, std::sync::atomic::Ordering::SeqCst);
+                Some(crate::ListenRule::Reject(
+                    crate::error::RejectReason::Forbidden,
+                ))
+            });
+        }
+        let read = dial_at_listen(&b);
+        assert!(
+            matches!(
+                read,
+                Err(crate::SrtConnectError::Rejected {
+                    reason: crate::error::RejectReason::Forbidden,
+                    ..
+                })
+            ),
+            "{read:?}"
+        );
+        assert_eq!(calls.load(std::sync::atomic::Ordering::SeqCst), 1);
     }
 }
