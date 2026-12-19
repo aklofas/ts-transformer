@@ -1133,9 +1133,14 @@ with only `PATH` (and `SystemRoot` on Windows) in its environment, writes
 `rejudged-results.json` there, and has its stdout and stderr kept beside it
 in `stdout` and `stderr`. A judge still running after 300 s (the real judge
 takes about 0.2 s on a 48-hour harvest) is killed and the harvest is NOT
-JUDGED. A judge that changes its staged inputs (rewrites one, or swaps a
-file or folder for a link) did not judge the harvest: the harvest is
-refused, and clearing the copies follows no link. The harvest itself is
+JUDGED. A judge that changes its staged inputs (rewrites one, swaps a
+file or folder for a link, or puts another file in a copy's place, a hard
+link to the harvest's own file or a new file with the same bytes alike: it
+wrote where it must not) did not judge the harvest: the harvest is
+refused. Another file is told from the copy by its device and inode, so on
+Windows, where Rust offers no stable file identity, another file with the
+copy's bytes passes. Clearing the copies follows no link and changes no
+permission: the read-only copies are removed as they are. The harvest itself is
 hashed before and after both runs; a change refuses it.
 
 Compared: the exit codes, and stdout and stderr byte for byte; the two

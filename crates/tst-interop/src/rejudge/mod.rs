@@ -782,31 +782,51 @@ struct Stage {
 }
 
 /// One staged copy: the folder it was written in (resolved, so a folder a
-/// judge swaps for a link reads as another folder) and the permissions it
-/// had before it was made read-only (restored before removal: Windows will
-/// not delete a read-only file).
+/// judge swaps for a link reads as another folder) and the file's identity.
 struct Staged {
     rel: String,
     path: PathBuf,
     folder: PathBuf,
     /// Of the bytes written.
     sha256: String,
-    writable: fs::Permissions,
+    id: Option<(u64, u64)>,
+}
+
+/// What tells a file from another with the same bytes, such as a hard link
+/// to the harvest's own file: its device and inode on Unix. Stable std
+/// offers no file identity on Windows, so there a swapped file with the
+/// staged bytes passes.
+fn file_id(meta: &fs::Metadata) -> Option<(u64, u64)> {
+    #[cfg(unix)]
+    {
+        use std::os::unix::fs::MetadataExt;
+        Some((meta.dev(), meta.ino()))
+    }
+    #[cfg(not(unix))]
+    {
+        let _ = meta;
+        None
+    }
 }
 
 impl Staged {
-    /// Still a file, in the folder it was written in: neither the copy nor
-    /// a folder above it inside the stage was swapped for a link.
+    /// Still the file that was written, in the folder it was written in:
+    /// neither the copy nor a folder above it inside the stage was swapped
+    /// for a link or for another file.
     fn in_place(&self) -> Result<(), &'static str> {
-        match fs::symlink_metadata(&self.path) {
+        let meta = match fs::symlink_metadata(&self.path) {
             Err(_) => return Err("gone"),
             Ok(meta) if !meta.file_type().is_file() => return Err("no longer a file"),
-            Ok(_) => {}
-        }
+            Ok(meta) => meta,
+        };
         match self.path.parent().map(Path::canonicalize) {
-            Some(Ok(folder)) if folder == self.folder => Ok(()),
-            _ => Err("its folder is no longer the staged one"),
+            Some(Ok(folder)) if folder == self.folder => {}
+            _ => return Err("its folder is no longer the staged one"),
         }
+        if file_id(&meta) != self.id {
+            return Err("replaced by another file");
+        }
+        Ok(())
     }
 }
 
@@ -826,10 +846,9 @@ impl Stage {
             let bytes = fs::read(&from).map_err(|e| format!("read {rel}: {e}"))?;
             let sha256 = sha256_bytes(&bytes);
             fs::write(&to, bytes).map_err(|e| format!("write {}: {e}", to.display()))?;
-            let writable = fs::metadata(&to)
-                .map_err(|e| format!("stat {}: {e}", to.display()))?
-                .permissions();
-            let mut read_only = writable.clone();
+            let meta =
+                fs::symlink_metadata(&to).map_err(|e| format!("stat {}: {e}", to.display()))?;
+            let mut read_only = meta.permissions();
             read_only.set_readonly(true);
             fs::set_permissions(&to, read_only)
                 .map_err(|e| format!("protect {}: {e}", to.display()))?;
@@ -844,7 +863,7 @@ impl Stage {
                 path: to,
                 folder,
                 sha256,
-                writable,
+                id: file_id(&meta),
             });
         }
         Ok(())
@@ -872,17 +891,16 @@ impl Stage {
         Ok(())
     }
 
-    /// Gives the copies still in place their permissions back and removes
-    /// the folder. Nothing is followed through a link: a copy a judge
-    /// swapped for one keeps its permissions untouched, and the removal
-    /// takes the link itself.
+    /// Removes the folder, read-only copies and all, and changes no
+    /// permission first: after a judge has run, a staged path may name a
+    /// file it put there, such as a hard link to the harvest's own file.
+    /// The removal follows no link and takes a link itself. A read-only
+    /// file needs no permission of its own to go: on Unix the folder's
+    /// write permission is enough, and on Windows std deletes it with POSIX
+    /// semantics, ignoring the read-only attribute, where the filesystem
+    /// offers them (not on FAT, where the removal fails and says so).
     fn clear(&mut self) -> Result<(), String> {
-        for file in self.files.drain(..) {
-            if file.in_place().is_ok() {
-                fs::set_permissions(&file.path, file.writable)
-                    .map_err(|e| format!("unprotect {}: {e}", file.path.display()))?;
-            }
-        }
+        self.files.clear();
         if fs::symlink_metadata(&self.dir).is_ok() {
             fs::remove_dir_all(&self.dir)
                 .map_err(|e| format!("remove {}: {e}", self.dir.display()))?;
