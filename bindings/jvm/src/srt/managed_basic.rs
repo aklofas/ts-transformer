@@ -130,9 +130,24 @@ jni_native! {
             )?;
             // One open path: the initial dial, the reconnect
             // factory (`SrtUrl::connect` per attempt), the attempt counter and the
-            // cancel/stats/reconnect handles are composed in tst-srt, once.
-            tst_srt::shells::managed_sender_from_url(&parsed, policy, SenderConfig::default())
-                .map_err(ManagedOpenError::Open)
+            // cancel/stats/reconnect handles are composed in tst-srt, once. Given
+            // an `OpenCancel`, the open's slot is the factory's, so the object's
+            // `cancel()` ends the first dial; the slot stays the re-dials' after
+            // the object lets it go.
+            match &slot {
+                Some(slot) => tst_srt::shells::managed_sender_from_url_with_cancel(
+                    &parsed,
+                    policy,
+                    SenderConfig::default(),
+                    Arc::clone(slot),
+                ),
+                None => tst_srt::shells::managed_sender_from_url(
+                    &parsed,
+                    policy,
+                    SenderConfig::default(),
+                ),
+            }
+            .map_err(ManagedOpenError::Open)
         })();
         let (inner, handles, stats) = match finish(slot, opened, ManagedOpenError::closed()) {
             Ok(triple) => triple,

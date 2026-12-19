@@ -183,10 +183,17 @@ impl PyManagedMuxSender {
         // `tst_srt::shells` owns the open, the reconnect factory (including
         // the attempt counter, which lives on `ManagedTransport` itself) and the
         // handle snapshots. The managed family dials with `connect()` —
-        // the sender preset — matching the C ABI.
+        // the sender preset — matching the C ABI. The slot is the open's, so
+        // `cancel` ends the first dial; it stays the re-dials' after the
+        // object lets it go.
         let (sender, handles, stats_handle) = crate::util::allow_threads_parking(py, || {
-            let r = tst_srt::shells::managed_mux_sender_from_url(&parsed, policy_inner, muxer_cfg)
-                .map_err(BindingError::from);
+            let r = tst_srt::shells::managed_mux_sender_from_url_with_cancel(
+                &parsed,
+                policy_inner,
+                muxer_cfg,
+                Arc::clone(&slot),
+            )
+            .map_err(BindingError::from);
             finish(slot, r)
         })
         .map_err(|e| raise(py, &SRT, e))?;

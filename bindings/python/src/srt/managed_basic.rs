@@ -163,12 +163,14 @@ impl PyManagedSender {
         // `tst_srt::shells` owns the open + the reconnect factory + the
         // handle snapshots. The managed
         // family dials with `connect()` — the sender preset — matching the
-        // C ABI.
+        // C ABI. The slot is the open's, so `cancel` ends the first dial;
+        // it stays the re-dials' after the object lets it go.
         let (inner, handles, stats_handle) = crate::util::allow_threads_parking(py, || {
-            let r = tst_srt::shells::managed_sender_from_url(
+            let r = tst_srt::shells::managed_sender_from_url_with_cancel(
                 &parsed,
                 policy_inner,
                 SenderConfig::default(),
+                Arc::clone(&slot),
             )
             .map_err(BindingError::from);
             finish(slot, r)
