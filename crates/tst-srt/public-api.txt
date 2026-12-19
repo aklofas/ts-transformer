@@ -97,6 +97,8 @@ pub fn tst_srt::builder::SrtListenerBuilder::backlog(&mut self, u32) -> &mut Sel
 pub fn tst_srt::builder::SrtListenerBuilder::bind(&self, impl std::net::socket_addr::ToSocketAddrs) -> core::result::Result<tst_srt::listener::SrtListener, tst_srt::error::BindError>
 pub fn tst_srt::builder::SrtListenerBuilder::config(&self) -> tst_srt::config::SrtListenerConfig
 pub fn tst_srt::builder::SrtListenerBuilder::congestion(&mut self, tst_srt::options::Congestion) -> &mut Self
+pub fn tst_srt::builder::SrtListenerBuilder::decider<F>(&mut self, F) -> &mut Self where F: core::ops::function::Fn(&tst_srt::listen_rules::Handshake<'_>) -> core::option::Option<tst_srt::listen_rules::ListenRule> + core::marker::Send + core::marker::Sync + 'static
+pub fn tst_srt::builder::SrtListenerBuilder::default_rule(&mut self, tst_srt::listen_rules::ListenRule) -> &mut Self
 pub fn tst_srt::builder::SrtListenerBuilder::flow_window_packets(&mut self, u32) -> &mut Self
 pub fn tst_srt::builder::SrtListenerBuilder::input_bandwidth(&mut self, u64) -> &mut Self
 pub fn tst_srt::builder::SrtListenerBuilder::key_length(&mut self, tst_srt::options::KeyLength) -> &mut Self
@@ -178,6 +180,8 @@ impl core::panic::unwind_safe::UnwindSafe for tst_srt::builder::SrtSocketBuilder
 pub mod tst_srt::config
 #[non_exhaustive] pub struct tst_srt::config::SrtListenerConfig
 pub tst_srt::config::SrtListenerConfig::backlog: u32
+pub tst_srt::config::SrtListenerConfig::decider: core::option::Option<tst_srt::listen_rules::ListenDecider>
+pub tst_srt::config::SrtListenerConfig::default_rule: tst_srt::listen_rules::ListenRule
 pub tst_srt::config::SrtListenerConfig::reuse_addr: bool
 pub tst_srt::config::SrtListenerConfig::socket: tst_srt::config::SrtSocketConfig
 impl core::clone::Clone for tst_srt::config::SrtListenerConfig
@@ -716,6 +720,34 @@ impl core::marker::Unpin for tst_srt::listen_rules::ListenRuleError
 impl core::marker::UnsafeUnpin for tst_srt::listen_rules::ListenRuleError
 impl core::panic::unwind_safe::RefUnwindSafe for tst_srt::listen_rules::ListenRuleError
 impl core::panic::unwind_safe::UnwindSafe for tst_srt::listen_rules::ListenRuleError
+pub struct tst_srt::listen_rules::Handshake<'a>
+impl tst_srt::listen_rules::Handshake<'_>
+pub fn tst_srt::listen_rules::Handshake<'_>::handshake_version(&self) -> u32
+pub fn tst_srt::listen_rules::Handshake<'_>::peer_addr(&self) -> core::net::socket_addr::SocketAddr
+pub fn tst_srt::listen_rules::Handshake<'_>::stream_id(&self) -> &[u8]
+impl core::fmt::Debug for tst_srt::listen_rules::Handshake<'_>
+pub fn tst_srt::listen_rules::Handshake<'_>::fmt(&self, &mut core::fmt::Formatter<'_>) -> core::fmt::Result
+impl<'a> core::marker::Freeze for tst_srt::listen_rules::Handshake<'a>
+impl<'a> core::marker::Send for tst_srt::listen_rules::Handshake<'a>
+impl<'a> core::marker::Sync for tst_srt::listen_rules::Handshake<'a>
+impl<'a> core::marker::Unpin for tst_srt::listen_rules::Handshake<'a>
+impl<'a> core::marker::UnsafeUnpin for tst_srt::listen_rules::Handshake<'a>
+impl<'a> core::panic::unwind_safe::RefUnwindSafe for tst_srt::listen_rules::Handshake<'a>
+impl<'a> core::panic::unwind_safe::UnwindSafe for tst_srt::listen_rules::Handshake<'a>
+pub struct tst_srt::listen_rules::ListenDecider
+impl tst_srt::listen_rules::ListenDecider
+pub fn tst_srt::listen_rules::ListenDecider::new<F>(F) -> Self where F: core::ops::function::Fn(&tst_srt::listen_rules::Handshake<'_>) -> core::option::Option<tst_srt::listen_rules::ListenRule> + core::marker::Send + core::marker::Sync + 'static
+impl core::clone::Clone for tst_srt::listen_rules::ListenDecider
+pub fn tst_srt::listen_rules::ListenDecider::clone(&self) -> tst_srt::listen_rules::ListenDecider
+impl core::fmt::Debug for tst_srt::listen_rules::ListenDecider
+pub fn tst_srt::listen_rules::ListenDecider::fmt(&self, &mut core::fmt::Formatter<'_>) -> core::fmt::Result
+impl core::panic::unwind_safe::RefUnwindSafe for tst_srt::listen_rules::ListenDecider
+impl core::panic::unwind_safe::UnwindSafe for tst_srt::listen_rules::ListenDecider
+impl core::marker::Freeze for tst_srt::listen_rules::ListenDecider
+impl core::marker::Send for tst_srt::listen_rules::ListenDecider
+impl core::marker::Sync for tst_srt::listen_rules::ListenDecider
+impl core::marker::Unpin for tst_srt::listen_rules::ListenDecider
+impl core::marker::UnsafeUnpin for tst_srt::listen_rules::ListenDecider
 pub struct tst_srt::listen_rules::ListenRules
 impl tst_srt::listen_rules::ListenRules
 pub fn tst_srt::listen_rules::ListenRules::clear(&self)
@@ -1597,6 +1629,34 @@ impl core::marker::Unpin for tst_srt::access_control::AccessControl
 impl core::marker::UnsafeUnpin for tst_srt::access_control::AccessControl
 impl core::panic::unwind_safe::RefUnwindSafe for tst_srt::access_control::AccessControl
 impl core::panic::unwind_safe::UnwindSafe for tst_srt::access_control::AccessControl
+pub struct tst_srt::Handshake<'a>
+impl tst_srt::listen_rules::Handshake<'_>
+pub fn tst_srt::listen_rules::Handshake<'_>::handshake_version(&self) -> u32
+pub fn tst_srt::listen_rules::Handshake<'_>::peer_addr(&self) -> core::net::socket_addr::SocketAddr
+pub fn tst_srt::listen_rules::Handshake<'_>::stream_id(&self) -> &[u8]
+impl core::fmt::Debug for tst_srt::listen_rules::Handshake<'_>
+pub fn tst_srt::listen_rules::Handshake<'_>::fmt(&self, &mut core::fmt::Formatter<'_>) -> core::fmt::Result
+impl<'a> core::marker::Freeze for tst_srt::listen_rules::Handshake<'a>
+impl<'a> core::marker::Send for tst_srt::listen_rules::Handshake<'a>
+impl<'a> core::marker::Sync for tst_srt::listen_rules::Handshake<'a>
+impl<'a> core::marker::Unpin for tst_srt::listen_rules::Handshake<'a>
+impl<'a> core::marker::UnsafeUnpin for tst_srt::listen_rules::Handshake<'a>
+impl<'a> core::panic::unwind_safe::RefUnwindSafe for tst_srt::listen_rules::Handshake<'a>
+impl<'a> core::panic::unwind_safe::UnwindSafe for tst_srt::listen_rules::Handshake<'a>
+pub struct tst_srt::ListenDecider
+impl tst_srt::listen_rules::ListenDecider
+pub fn tst_srt::listen_rules::ListenDecider::new<F>(F) -> Self where F: core::ops::function::Fn(&tst_srt::listen_rules::Handshake<'_>) -> core::option::Option<tst_srt::listen_rules::ListenRule> + core::marker::Send + core::marker::Sync + 'static
+impl core::clone::Clone for tst_srt::listen_rules::ListenDecider
+pub fn tst_srt::listen_rules::ListenDecider::clone(&self) -> tst_srt::listen_rules::ListenDecider
+impl core::fmt::Debug for tst_srt::listen_rules::ListenDecider
+pub fn tst_srt::listen_rules::ListenDecider::fmt(&self, &mut core::fmt::Formatter<'_>) -> core::fmt::Result
+impl core::panic::unwind_safe::RefUnwindSafe for tst_srt::listen_rules::ListenDecider
+impl core::panic::unwind_safe::UnwindSafe for tst_srt::listen_rules::ListenDecider
+impl core::marker::Freeze for tst_srt::listen_rules::ListenDecider
+impl core::marker::Send for tst_srt::listen_rules::ListenDecider
+impl core::marker::Sync for tst_srt::listen_rules::ListenDecider
+impl core::marker::Unpin for tst_srt::listen_rules::ListenDecider
+impl core::marker::UnsafeUnpin for tst_srt::listen_rules::ListenDecider
 pub struct tst_srt::ListenRules
 impl tst_srt::listen_rules::ListenRules
 pub fn tst_srt::listen_rules::ListenRules::clear(&self)
@@ -1676,6 +1736,8 @@ pub fn tst_srt::builder::SrtListenerBuilder::backlog(&mut self, u32) -> &mut Sel
 pub fn tst_srt::builder::SrtListenerBuilder::bind(&self, impl std::net::socket_addr::ToSocketAddrs) -> core::result::Result<tst_srt::listener::SrtListener, tst_srt::error::BindError>
 pub fn tst_srt::builder::SrtListenerBuilder::config(&self) -> tst_srt::config::SrtListenerConfig
 pub fn tst_srt::builder::SrtListenerBuilder::congestion(&mut self, tst_srt::options::Congestion) -> &mut Self
+pub fn tst_srt::builder::SrtListenerBuilder::decider<F>(&mut self, F) -> &mut Self where F: core::ops::function::Fn(&tst_srt::listen_rules::Handshake<'_>) -> core::option::Option<tst_srt::listen_rules::ListenRule> + core::marker::Send + core::marker::Sync + 'static
+pub fn tst_srt::builder::SrtListenerBuilder::default_rule(&mut self, tst_srt::listen_rules::ListenRule) -> &mut Self
 pub fn tst_srt::builder::SrtListenerBuilder::flow_window_packets(&mut self, u32) -> &mut Self
 pub fn tst_srt::builder::SrtListenerBuilder::input_bandwidth(&mut self, u64) -> &mut Self
 pub fn tst_srt::builder::SrtListenerBuilder::key_length(&mut self, tst_srt::options::KeyLength) -> &mut Self
@@ -1712,6 +1774,8 @@ impl core::panic::unwind_safe::RefUnwindSafe for tst_srt::builder::SrtListenerBu
 impl core::panic::unwind_safe::UnwindSafe for tst_srt::builder::SrtListenerBuilder
 #[non_exhaustive] pub struct tst_srt::SrtListenerConfig
 pub tst_srt::SrtListenerConfig::backlog: u32
+pub tst_srt::SrtListenerConfig::decider: core::option::Option<tst_srt::listen_rules::ListenDecider>
+pub tst_srt::SrtListenerConfig::default_rule: tst_srt::listen_rules::ListenRule
 pub tst_srt::SrtListenerConfig::reuse_addr: bool
 pub tst_srt::SrtListenerConfig::socket: tst_srt::config::SrtSocketConfig
 impl core::clone::Clone for tst_srt::config::SrtListenerConfig

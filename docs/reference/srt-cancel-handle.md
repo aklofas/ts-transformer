@@ -256,6 +256,10 @@ both kinds ([Python](/docs/languages/python.md#what-answers-while-another-thread
   descriptor is released when the transport drops. RTP drops its socket
   at `close()` (a receiver fed by an RTSP interleaved session drops its
   channel instead), so the port is free when `close()` returns.
+- An `SrtListener`'s `close()`, `Drop` and cancel wait for a decision its
+  [decider](/docs/guides/srt.md#deciding-in-code) is making on libsrt's
+  thread: a close fired 300 ms into a 2 s decision returned about 1.7 s
+  later.
 - `MuxSender::close()` cancels first, then waits for a send parked on
   another thread to honour the cancel and release the sender's lock, then
   closes the transport. `MuxSender::finish()` cancels nothing: it waits

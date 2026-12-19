@@ -463,6 +463,12 @@ fn serve() -> Result<(), Box<dyn std::error::Error>> {
   [Troubleshooting](/docs/troubleshooting.md).
 - **The default rule is `Accept`.** A listener whose table you never touch
   behaves exactly as it did before, including a builder-wide passphrase.
+  To refuse unknown callers from the first handshake on, set the default on
+  the builder, `SrtListenerBuilder::default_rule(ListenRule::Reject(..))`
+  (or `SrtListenerConfig::default_rule`): it is in place before the
+  listener listens. A default set with `rules().set_default` after `bind`
+  leaves a moment in which `Accept` decides. A `Reject` code libsrt cannot
+  send is refused at bind with `BindError::InvalidOption`.
 - **`Reject` codes run from 1000 to `i32::MAX - 1000`.** Lower codes
   belong to libsrt, and `set` returns `ListenRuleError::InternalReason`
   for them; a code above the upper bound is one libsrt cannot send, and
@@ -482,9 +488,12 @@ fn serve() -> Result<(), Box<dyn std::error::Error>> {
 - **There is a race window.** A rule installed after `accept()` returns does
   not cover a caller whose handshake completed in that instant. Keep the
   application's own check after `accept()` when a duplicate must never
-  get through.
-- **Decisions that need the peer address stay after `accept()`.** The
-  table is keyed by stream ID only.
+  get through. A [decider](#deciding-in-code) that marks a name taken as
+  it admits a caller has no such window on its own port, whose handshakes
+  are decided one at a time, on one thread.
+- **The table is keyed by stream ID only.** A decision that needs the
+  caller's address, a prefix or your own state goes in a
+  [decider](#deciding-in-code) or after `accept()`.
 - **The caller sees the refusal at once.** Its connect fails with
   `SrtConnectError::Rejected { reason, .. }` rather than timing out, and
   the listener's `accept()` never returns for it. A caller that sends the
@@ -495,6 +504,83 @@ The runnable version is
 [examples/receiving/srt_listener_rules.rs](/examples/receiving/srt_listener_rules.rs);
 the recipe is
 [Accept or refuse SRT callers by stream ID](/docs/cookbook/receiving/srt-listen-rules.md).
+
+### Deciding in code
+
+A listener can also decide each caller in code. Give the builder a
+closure, a decider, and the listener asks it at every handshake, before
+the listen rules. It is shown a `Handshake` (`stream_id()`, `peer_addr()`,
+`handshake_version()`) and answers `Some(rule)` to decide, or `None` to
+leave the caller to the listen rules:
+
+```rust,no_run
+use std::collections::HashSet;
+use std::sync::{Arc, RwLock};
+use tst_srt::error::RejectReason;
+use tst_srt::{ListenRule, SrtListenerBuilder};
+
+fn serve(allowed: Arc<RwLock<HashSet<Vec<u8>>>>) -> Result<(), Box<dyn std::error::Error>> {
+    let mut builder = SrtListenerBuilder::new();
+    builder.decider(move |hs| {
+        // Answer from memory: the whole port waits while this runs.
+        let known = allowed.read().is_ok_and(|set| set.contains(hs.stream_id()));
+        Some(if known {
+            ListenRule::Accept
+        } else {
+            ListenRule::Reject(RejectReason::Forbidden)
+        })
+    });
+    let mut listener = builder.bind("127.0.0.1:9000")?;
+    loop {
+        let (socket, _peer) = listener.accept()?;
+        // ... hand `socket` to a worker; another thread edits `allowed`.
+        drop(socket);
+    }
+}
+```
+
+- **It runs on libsrt's receive thread for the listener's port.** For as
+  long as it runs, the listener and every connection accepted from it
+  stand still, and later handshakes wait. On loopback at the default
+  120 ms latency, a 200 ms decision delayed an established connection's
+  deliveries by up to 210 ms, and a 2 s one made its sender drop 99
+  messages as too late. Decide from state already in memory; never block,
+  wait on I/O or call into that listener (close, cancel or drop it, or call
+  `accept()`). Editing the listen rules from inside it is fine. A decision
+  of 50 ms or more logs a warning with its duration, at most one per 10 s
+  per listener.
+- **What it is shown comes from the caller.** `stream_id()` is untrusted
+  bytes: up to 512 of them, cut at the first NUL, empty when the caller
+  sent none (a handshake-v4 caller always), not necessarily UTF-8.
+  `peer_addr()` is the handshake's source address and proves nothing:
+  libsrt's handshake cookie carries no secret. `handshake_version()` is 5,
+  or 4 for a caller on libsrt before 1.3.0.
+- **`None` leaves the caller to the listen rules as they stand**, whose
+  default is `Accept` until you set one. A decider that must fail closed
+  answers `Some` for every caller, or the listener is built with
+  `default_rule(ListenRule::Reject(..))`.
+- **The listener's own checks still apply.** A handshake-v4 caller is
+  refused wherever a passphrase applies, whichever answer chose the rule,
+  and `accept()` still closes a socket whose stream ID differs from the one
+  the decider was shown. A panic, or a `Reject` code libsrt cannot send,
+  refuses the caller with `Fallback` and logs nothing of the stream ID; the
+  same closure is asked at the next handshake.
+- **A slow reject costs more than its length.** A refused caller is decided
+  again for each copy of its handshake libsrt still holds: a 2 s rejecting
+  decision ran three times for one caller, 6 s in all. A caller whose
+  connect timeout (3 s by default) passes during a decision gives up; if
+  the answer admits it anyway, `accept()` still hands out its dead socket.
+- **It is fixed for the listener's life**, and in place before the
+  listener listens, so no caller is decided without it. To change how
+  callers are decided while the listener runs, let the closure read state
+  it shares with your code, or answer `None` and edit the listen rules,
+  which stay editable through `SrtListener::rules`. Closing the listener
+  while a decision runs waits for that decision.
+- **A listener a URL opens takes no decider.** `SrtUrl::accept_one`, and
+  the shells and receivers that open listener URLs through it, build their
+  listener from the URL alone. In Rust, take `url.listener_config()`, set
+  its `decider` and call `SrtListener::accept_one_cancellable` yourself.
+  The C, Python and JVM bindings have no decider yet.
 
 ## Packet filters
 

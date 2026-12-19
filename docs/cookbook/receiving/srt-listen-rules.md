@@ -52,6 +52,10 @@ Stream IDs of the form `#!::u=alice,r=cam1` carry fields; parse them with
 
 Runnable version: `examples/receiving/srt_listener_rules.rs`.
 
+To decide in code instead of a table (by address, by prefix, from your own
+state), give the builder a decider: see
+[Deciding in code](/docs/guides/srt.md#deciding-in-code).
+
 ## Python
 
 ```python
