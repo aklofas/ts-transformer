@@ -4,7 +4,7 @@ use crate::addr::{from_sockaddr, to_sockaddr};
 use crate::config::SrtSocketConfig;
 use crate::error::{
     IoError, OptionError, RecvError, SendError, SrtConnectError, SrtErrno, classify_connect_error,
-    last_error, last_reject,
+    is_invalid_socket, last_error, last_reject,
 };
 use crate::init::ensure_initialized;
 use crate::options::Passphrase;
@@ -45,6 +45,14 @@ const SRT_INVALID_SOCK: srt_sys::SRTSOCKET = -1;
 ///    parked in `send` / `recv` returns
 ///    [`SendError::ConnectionBroken`] / [`RecvError::ConnectionBroken`]
 ///    within one libsrt I/O cycle (~3-10 ms).
+///
+/// When the peer closes the connection, libsrt closes this socket too, once
+/// the data it received before the close has been read
+/// ([`state`](Self::state) then reads `Closed`). From then on `send` and
+/// `recv` return `ConnectionBroken`, [`stats`](Self::stats) and
+/// [`local_addr`](Self::local_addr) return [`IoError::SocketClosed`], and the
+/// timeout setters return [`OptionError::InvalidState`]. After a cancel or
+/// close from this side, these calls keep returning libsrt's own error.
 ///
 /// ## Per-language idiom
 ///
@@ -441,10 +449,12 @@ impl SrtSocket {
             return Ok(n as usize);
         }
         let raw = last_error();
+        let closed_by_libsrt = self.closed_by_libsrt(&raw);
         Err(classify_send_error(
             raw,
             buf.len(),
             self.cached_payload_limit,
+            closed_by_libsrt,
         ))
     }
 
@@ -464,6 +474,9 @@ impl SrtSocket {
             return Ok(n as usize);
         }
         let raw = last_error();
+        if self.closed_by_libsrt(&raw) {
+            return Err(RecvError::ConnectionBroken);
+        }
         Err(classify_recv_error(raw, buf.len()))
     }
 
@@ -492,7 +505,11 @@ impl SrtSocket {
             srt_sys::srt_getsockname(self.handle, os_addr.as_mut_ptr().cast(), &raw mut len)
         };
         if rc < 0 {
-            return Err(last_error().into());
+            let raw = last_error();
+            if self.closed_by_libsrt(&raw) {
+                return Err(IoError::SocketClosed);
+            }
+            return Err(raw.into());
         }
         from_sockaddr(&os_addr).map_err(|e| IoError::System(std::io::Error::other(e.to_string())))
     }
@@ -532,7 +549,11 @@ impl SrtSocket {
         let mut perf: srt_sys::CBytePerfMon = unsafe { mem::zeroed() };
         let rc = unsafe { srt_sys::srt_bistats(self.handle, &raw mut perf, 0, 0) };
         if rc < 0 {
-            return Err(last_error().into());
+            let raw = last_error();
+            if self.closed_by_libsrt(&raw) {
+                return Err(IoError::SocketClosed);
+            }
+            return Err(raw.into());
         }
         Ok(perf_to_stats(&perf))
     }
@@ -562,7 +583,8 @@ impl SrtSocket {
             return Err(OptionError::InvalidState);
         };
         let ms = timeout.map(duration_to_ms).unwrap_or(-1);
-        set_int(self.handle, srt_sys::SRT_SOCKOPT_SRTO_SNDTIMEO, ms)
+        set_int_raw(self.handle, srt_sys::SRT_SOCKOPT_SRTO_SNDTIMEO, ms)
+            .map_err(|raw| self.option_error(raw))
     }
 
     pub fn set_recv_timeout(&mut self, timeout: Option<Duration>) -> Result<(), OptionError> {
@@ -570,7 +592,25 @@ impl SrtSocket {
             return Err(OptionError::InvalidState);
         };
         let ms = timeout.map(duration_to_ms).unwrap_or(-1);
-        set_int(self.handle, srt_sys::SRT_SOCKOPT_SRTO_RCVTIMEO, ms)
+        set_int_raw(self.handle, srt_sys::SRT_SOCKOPT_SRTO_RCVTIMEO, ms)
+            .map_err(|raw| self.option_error(raw))
+    }
+
+    /// Whether libsrt refused a call because it has closed this socket
+    /// itself: the peer closed the connection, or libsrt gave up on it.
+    /// After a cancel or close from this side, libsrt's refusal is reported
+    /// as it comes.
+    fn closed_by_libsrt(&self, raw: &crate::error::RawError) -> bool {
+        is_invalid_socket(raw) && !self.cancel.is_cancelled()
+    }
+
+    /// A refused option set: [`OptionError::InvalidState`] on a socket
+    /// libsrt has closed, libsrt's own error otherwise.
+    fn option_error(&self, raw: crate::error::RawError) -> OptionError {
+        if self.closed_by_libsrt(&raw) {
+            return OptionError::InvalidState;
+        }
+        raw.into()
     }
 
     /// A number that moves whenever the peer was heard from: the
@@ -603,6 +643,16 @@ impl SrtSocket {
     /// cancel-handle closer. After `close()` returns, any other thread parked
     /// in `send`/`recv` on a clone of this socket's `cancel_handle()`
     /// observes `SendError::ConnectionBroken` / `RecvError::ConnectionBroken`.
+    ///
+    /// A close within about 1 ms of the connection's handshake (on an
+    /// accepted socket: right after an [`accept`](crate::SrtListener::accept)
+    /// that was already waiting) may reach a caller that connected in
+    /// libsrt's blocking mode only at its peer idle timeout (libsrt's
+    /// default, 5 s): the close sends one shutdown packet, and a blocking
+    /// connect that is completing when it arrives discards it. Every caller
+    /// this library opens connects in blocking mode. The same holds for the
+    /// close a drop makes. Refuse such a caller at the handshake with a listen
+    /// rule instead, or close after its first message has arrived.
     pub fn close(self) {
         // ResourceCancel::cancel does the srt_close and is idempotent.
         self.cancel.cancel();
@@ -735,6 +785,16 @@ pub(crate) fn set_int(
     if FAIL_NEXT_SET.with(|f| f.replace(false)) {
         return Err(OptionError::OutOfRange("injected".into()));
     }
+    set_int_raw(handle, opt, value).map_err(Into::into)
+}
+
+/// [`set_int`] with libsrt's error as it came, for a caller that tells its
+/// codes apart.
+fn set_int_raw(
+    handle: srt_sys::SRTSOCKET,
+    opt: srt_sys::SRT_SOCKOPT,
+    value: i32,
+) -> Result<(), crate::error::RawError> {
     let rc = unsafe {
         srt_sys::srt_setsockflag(
             handle,
@@ -744,7 +804,7 @@ pub(crate) fn set_int(
         )
     };
     if rc < 0 {
-        return Err(last_error().into());
+        return Err(last_error());
     }
     Ok(())
 }
@@ -1169,7 +1229,12 @@ fn io_from_option_error(e: OptionError) -> IoError {
     }
 }
 
-fn classify_send_error(raw: crate::error::RawError, payload_len: usize, limit: usize) -> SendError {
+fn classify_send_error(
+    raw: crate::error::RawError,
+    payload_len: usize,
+    limit: usize,
+    closed_by_libsrt: bool,
+) -> SendError {
     // Deterministic check: if the caller's buffer obviously exceeds the
     // configured payload size, classify regardless of libsrt's specific
     // error wording (which has shifted across versions).
@@ -1178,6 +1243,11 @@ fn classify_send_error(raw: crate::error::RawError, payload_len: usize, limit: u
             actual: payload_len,
             limit,
         };
+    }
+    // After the size check: an oversized buffer is refused for its size,
+    // whatever state the socket is in.
+    if closed_by_libsrt {
+        return SendError::ConnectionBroken;
     }
     if raw.message.contains("Message has no destination address")
         || raw.message.contains("payload size")

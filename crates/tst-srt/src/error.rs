@@ -704,6 +704,13 @@ pub(crate) fn is_timeout(raw: &RawError) -> bool {
     raw.code == srt_sys::SRT_ERRNO_SRT_ETIMEOUT
 }
 
+/// Decide whether libsrt refused a call because the socket id names no open
+/// socket (`SRT_EINVSOCK`, 5004): libsrt has closed the socket, or it never
+/// existed. Matched by errno, not by the message text (see [`is_timeout`]).
+pub(crate) fn is_invalid_socket(raw: &RawError) -> bool {
+    raw.code == srt_sys::SRT_ERRNO_SRT_EINVSOCK
+}
+
 /// Decide whether a `RawError` indicates the connection has been broken.
 pub(crate) fn is_broken(raw: &RawError) -> bool {
     matches!(raw.kind, SrtErrno::Connection)
@@ -1251,6 +1258,28 @@ mod tests {
             message: "Connection broken".into(),
         };
         assert!(is_broken(&r));
+    }
+
+    #[test]
+    fn the_invalid_socket_code_is_matched_by_code_not_text() {
+        let raw = |code, message: &str| RawError {
+            kind: SrtErrno::Notsup,
+            code,
+            message: message.into(),
+        };
+        assert!(is_invalid_socket(&raw(
+            srt_sys::SRT_ERRNO_SRT_EINVSOCK,
+            "whatever text libsrt uses this release"
+        )));
+        // A sibling major-5 errno is not, even with that code's text.
+        assert!(!is_invalid_socket(&raw(
+            srt_sys::SRT_ERRNO_SRT_EINVPARAM,
+            "Operation not supported: Invalid socket ID"
+        )));
+        assert!(!is_invalid_socket(&raw(
+            srt_sys::SRT_ERRNO_SRT_EBOUNDSOCK,
+            "Operation not supported: Invalid socket ID"
+        )));
     }
 
     #[test]
