@@ -101,16 +101,16 @@ fn files_under(dir: &Path) -> Vec<PathBuf> {
 }
 
 fn rejudge(harvest: &Path, work: &Path) -> Output {
+    rejudge_with(Path::new(BIN), Path::new(BIN), harvest, work)
+}
+
+fn rejudge_with(base: &Path, cand: &Path, harvest: &Path, work: &Path) -> Output {
     Command::new(BIN)
-        .args([
-            "rejudge",
-            "soak",
-            "--base-bin",
-            BIN,
-            "--cand-bin",
-            BIN,
-            "--harvest",
-        ])
+        .args(["rejudge", "soak", "--base-bin"])
+        .arg(base)
+        .arg("--cand-bin")
+        .arg(cand)
+        .arg("--harvest")
         .arg(harvest)
         .arg("--work")
         .arg(work)
@@ -143,6 +143,7 @@ fn the_same_judge_twice_is_equal() {
         "rejudge: 1 harvest(s): 1 equal, 0 differ, 0 not judged"
     );
     assert!(text.contains("  result: EQUAL"), "{text}");
+    assert!(text.contains("\n  output bytes identical: yes\n"), "{text}");
 
     let case = work.join("1-rejudge-five-legs");
     let record: serde_json::Value =
@@ -153,6 +154,7 @@ fn the_same_judge_twice_is_equal() {
         assert_eq!(input["sha256"].as_str().unwrap().len(), 64, "{input}");
     }
     assert_eq!(record["result"], "equal");
+    assert_eq!(record["output_bytes_identical"], true);
     for side in ["base", "cand"] {
         let run = &record[side];
         assert_eq!(run["sha256"].as_str().unwrap().len(), 64, "{run}");
@@ -330,4 +332,75 @@ fn a_read_only_harvest_is_judged_in_place() {
         assert!(fs::metadata(file).unwrap().permissions().readonly());
     }
     assert_eq!(files_under(&harvest).len(), before.len());
+}
+
+/// Judges that are shell scripts writing a chosen results file: outputs the
+/// real judge never writes.
+#[cfg(unix)]
+mod script_judges {
+    use super::*;
+
+    /// A judge that runs `before`, then copies `results` to its `--out`.
+    fn judge(ws: &Workspace, name: &str, results: &str, before: &str) -> PathBuf {
+        use std::os::unix::fs::PermissionsExt;
+        let json = ws.root.join(format!("{name}.json"));
+        fs::write(&json, results).unwrap();
+        let path = ws.root.join(name);
+        fs::write(
+            &path,
+            format!(
+                "#!/bin/sh\n\
+                 for a in \"$@\"; do [ \"$prev\" = --out ] && out=$a; prev=$a; done\n\
+                 {before}\
+                 cat '{}' > \"$out\"\n",
+                json.display()
+            ),
+        )
+        .unwrap();
+        fs::set_permissions(&path, fs::Permissions::from_mode(0o755)).unwrap();
+        path
+    }
+
+    fn record(work: &Path) -> serde_json::Value {
+        let file = work.join("1-archive-harvest").join(RECORD_NAME);
+        serde_json::from_slice(&fs::read(file).unwrap()).unwrap()
+    }
+
+    #[test]
+    fn outputs_that_differ_only_in_whitespace_are_equal_and_say_their_bytes_differ() {
+        let ws = Workspace::new("whitespace");
+        let harvest = ws.harvest("archive", "harvest");
+        let base = judge(&ws, "base", r#"{"a": 1, "b": [1, 2]}"#, "");
+        let cand = judge(&ws, "cand", r#"{"a":1,"b":[1,2]}"#, "");
+        let work = ws.root.join("work");
+        let out = rejudge_with(&base, &cand, &harvest, &work);
+        let text = stdout(&out);
+        assert_eq!(out.status.code(), Some(0), "{text}");
+        assert!(text.contains("  result: EQUAL"), "{text}");
+        assert!(
+            text.contains("\n  output bytes identical: no (values and order equal)\n"),
+            "{text}"
+        );
+        assert_eq!(record(&work)["output_bytes_identical"], false);
+    }
+
+    /// Numbers compare as the `u64`, `i64` or `f64` they parse to, so two
+    /// integers past 2^64 that differ collapse to one value: today that
+    /// reads EQUAL, and only the bytes line shows the outputs differ.
+    #[test]
+    fn integers_wider_than_64_bits_read_equal_by_value_with_the_bytes_line_saying_no() {
+        let ws = Workspace::new("wide-integers");
+        let harvest = ws.harvest("archive", "harvest");
+        let base = judge(&ws, "base", r#"{"n":18446744073709551616}"#, "");
+        let cand = judge(&ws, "cand", r#"{"n":18446744073709551617}"#, "");
+        let work = ws.root.join("work");
+        let out = rejudge_with(&base, &cand, &harvest, &work);
+        let text = stdout(&out);
+        assert_eq!(out.status.code(), Some(0), "{text}");
+        assert!(text.contains("  result: EQUAL"), "{text}");
+        assert!(
+            text.contains("\n  output bytes identical: no (values and order equal)\n"),
+            "{text}"
+        );
+    }
 }

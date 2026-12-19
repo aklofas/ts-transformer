@@ -159,6 +159,9 @@ fn judge_one(
             print_entries(entries);
         }
     }
+    if let Some(line) = judged.bytes_line() {
+        println!("  {line}");
+    }
     let heading = "  archived (diagnostic; a re-judged result is never a run's report):";
     match &judged.archived {
         None => {

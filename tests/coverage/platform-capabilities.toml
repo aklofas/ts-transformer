@@ -345,6 +345,18 @@ it (factor 4, 1 MiB floor).
 """
 
 [[platform_skip]]
+file = "crates/tst-interop/tests/rejudge.rs"
+platform = "windows-msvc"
+capability = "posix_shell_script"
+class = "portability"
+note = """
+The `script_judges` module is `#[cfg(unix)]`: its judges are `/bin/sh`
+scripts that write chosen results files (outputs the real judge never
+writes), which Windows cannot run as programs. Every test that runs the real
+judge runs on every platform.
+"""
+
+[[platform_skip]]
 file = "crates/tst-interop/tests/net_corpus/replay.rs"
 platform = "macos-arm64,windows-msvc"
 capability = "proc_vmrss"

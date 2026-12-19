@@ -438,6 +438,10 @@ pub struct Judged {
     pub base: RunOutput,
     pub cand: RunOutput,
     pub outcome: Outcome,
+    /// Whether the two results files are the same bytes; `None` unless both
+    /// judges wrote one. Values decide the outcome, so two outputs that
+    /// differ only in formatting are equal: this says so.
+    pub output_bytes_identical: Option<bool>,
     /// The candidate's output against the harvest's own report; `None`
     /// without one of the two.
     pub archived: Option<Archived>,
@@ -452,6 +456,17 @@ impl Judged {
             Outcome::Equal => Status::Equal,
             Outcome::Differ(_) => Status::Differ,
             Outcome::NotJudged => Status::NotJudged,
+        }
+    }
+
+    /// The case block's line on the two results files' bytes; `None` when
+    /// the case was not judged.
+    pub fn bytes_line(&self) -> Option<&'static str> {
+        match (self.output_bytes_identical?, &self.outcome) {
+            (_, Outcome::NotJudged) => None,
+            (true, _) => Some("output bytes identical: yes"),
+            (false, Outcome::Equal) => Some("output bytes identical: no (values and order equal)"),
+            (false, Outcome::Differ(_)) => Some("output bytes identical: no"),
         }
     }
 }
@@ -538,6 +553,10 @@ pub fn run_case(
     let (cand_argv, cand_run) = runs.pop().expect("two runs");
     let (base_argv, base_run) = runs.pop().expect("two runs");
     let outcome = compare::compare_runs(&base_run, &cand_run, IDENTITY_PATHS);
+    let output_bytes_identical = match (&base_run.results, &cand_run.results) {
+        (Some(b), Some(c)) => Some(b == c),
+        _ => None,
+    };
     let archived = match (&archived_bytes, &cand_run.results) {
         (Some(archived), Some(results)) => {
             Some(compare::compare_archived(archived, results, IDENTITY_PATHS))
@@ -597,6 +616,7 @@ pub fn run_case(
             Outcome::Differ(entries) => entries,
             _ => &no_entries,
         },
+        output_bytes_identical,
         archived: archived.as_ref(),
     };
     let record_path = dir.join(RECORD_NAME);
@@ -609,6 +629,7 @@ pub fn run_case(
         base: base_run,
         cand: cand_run,
         outcome,
+        output_bytes_identical,
         archived,
         record: record_path,
     })
@@ -627,6 +648,7 @@ struct Record<'a> {
     cand: SideRecord,
     result: &'static str,
     entries: &'a [Entry],
+    output_bytes_identical: Option<bool>,
     archived: Option<&'a Archived>,
 }
 
