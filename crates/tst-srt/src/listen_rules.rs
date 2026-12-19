@@ -743,8 +743,23 @@ fn ask_decider(
         handshake_version: u32::try_from(hs_version).unwrap_or(0),
     };
     let started = Instant::now();
-    let answer = (decider.f)(&handshake);
+    let called = std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| (decider.f)(&handshake)));
     let took = started.elapsed();
+    let answer = match called {
+        Ok(answer) => answer,
+        Err(payload) => {
+            // The clone can be the last reference (see above), and an
+            // unwind that dropped it would abort the process if what the
+            // decider owns panics when dropped. So it is dropped here, and
+            // only what that second panic leaves is forgotten.
+            if let Err(again) =
+                std::panic::catch_unwind(std::panic::AssertUnwindSafe(move || drop(decider)))
+            {
+                std::mem::forget(again);
+            }
+            std::panic::resume_unwind(payload);
+        }
+    };
     let unsendable = answer.as_ref().is_some_and(|rule| validate(rule).is_err());
     inner.warn_decision(Instant::now(), took, unsendable);
     match answer {
@@ -1002,6 +1017,51 @@ mod tests {
     fn ask(inner: &Inner, stream_id: &[u8]) -> Decided {
         let peer = crate::addr::to_sockaddr("127.0.0.1:9".parse().unwrap());
         ask_decider(inner, 5, peer.as_ptr().cast(), stream_id)
+    }
+
+    /// A decider's last reference can be the hook's, and what it owns can
+    /// panic when dropped. An unwind that dropped it would then be a panic
+    /// inside a panic, which aborts the process.
+    #[test]
+    fn a_panicking_decider_whose_own_drop_panics_does_not_abort_the_process() {
+        struct PanicsWhenDropped;
+        impl Drop for PanicsWhenDropped {
+            fn drop(&mut self) {
+                panic!("what the decider owns panics when dropped");
+            }
+        }
+
+        // An abort takes the whole process with it.
+        if !crate::exit_guard::tests::in_own_process(
+            "listen_rules::tests::a_panicking_decider_whose_own_drop_panics_does_not_abort_the_process",
+        ) {
+            return;
+        }
+        let own: Arc<Mutex<Option<ListenRules>>> = Arc::default();
+        let inner = {
+            let own = own.clone();
+            let owned = PanicsWhenDropped;
+            Arc::new(deciding(move |_| {
+                let _owned = &owned;
+                // As when the listener is closed from another thread
+                // mid-decision: the running call's clone is the last
+                // reference.
+                let rules = own.lock().unwrap().take().expect("filled");
+                drop(rules.inner.decider().take());
+                panic!("the decider panics");
+            }))
+        };
+        *own.lock().unwrap() = Some(ListenRules {
+            inner: inner.clone(),
+        });
+        let asked = std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| ask(&inner, b"cam")));
+        let payload = asked.err().expect("the decider's panic reaches the hook");
+        assert_eq!(
+            payload.downcast_ref::<&str>(),
+            Some(&"the decider panics"),
+            "the hook is handed the decider's own panic"
+        );
+        assert!(!in_decider(), "the marker is reset when the decision ends");
     }
 
     #[test]
