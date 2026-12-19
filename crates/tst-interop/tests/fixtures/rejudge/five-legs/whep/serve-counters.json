@@ -1,0 +1,56 @@
+{
+  "mount": {
+    "audio_frames_dropped": 0,
+    "audio_frames_pushed": 0,
+    "demux_nonconformant": 0,
+    "frames_pts_reordered": 0,
+    "frames_pushed": 17999,
+    "keyframe_flag_mismatch": 0,
+    "keyframes_pushed": 600,
+    "klv_dc_dropped_oversize": 0,
+    "klv_dc_dropped_viewer": 0,
+    "klv_dc_messages_sent": 6390,
+    "klv_records_dropped_unbound": 0,
+    "klv_records_pushed": 6000,
+    "klv_sei_dropped_oversize": 0,
+    "klv_sei_inserted": 6000,
+    "nacks_received": 0,
+    "plis_received": 0,
+    "rtp_clock_rebases": 1,
+    "viewer_packets_dropped_queue_full": 0,
+    "viewers": 1,
+    "viewers_waiting_keyframe": 0
+  },
+  "mount_kind": "mp2t",
+  "profile": "baseline",
+  "seconds": 600.0,
+  "server": {
+    "active_sessions": 1,
+    "datagrams_unrouted": 0,
+    "rtp_bytes_sent": 4900000,
+    "rtp_packets_sent": 44500,
+    "sessions_reaped_disconnected": 4,
+    "sessions_reaped_ice_timeout": 0,
+    "sessions_rejected_auth": 0,
+    "sessions_rejected_cap": 0,
+    "sessions_rejected_codec": 0,
+    "sessions_total": 5
+  },
+  "sessions": [
+    {
+      "connected_for_ms": 120400,
+      "dc_messages": 1200,
+      "dc_messages_dropped": 0,
+      "ice_state": "Connected",
+      "id": "00112233445566778899aabbccddeeff",
+      "nacks": 0,
+      "packets_dropped_queue_full": 0,
+      "plis": 0,
+      "remote_addr": "127.0.0.1:50000",
+      "rtp_bytes": 980000,
+      "rtp_packets": 8900
+    }
+  ],
+  "video_frames_scheduled": 18000,
+  "viewer_connected_before_push": true
+}

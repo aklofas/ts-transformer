@@ -1,0 +1,87 @@
+{
+  "expected_duration_s": 600,
+  "arch": "x86_64",
+  "memory_gate": {
+    "predicted_kb": 200000,
+    "budget_kb": 1500000,
+    "headroom": 1.5,
+    "mem_total_kb": 2000000
+  },
+  "rss_cadence_s": 30,
+  "warmup_fraction": 0.1667,
+  "sampler_end_slack_s": 35,
+  "expected_worker_exits": {},
+  "corruption": true,
+  "corruption_spec": {
+    "rate_per_10k": 5,
+    "min_gap": 1000,
+    "classes": [
+      "body_flip",
+      "header",
+      "truncate",
+      "garbage",
+      "drop",
+      "dup",
+      "psi_flip"
+    ]
+  },
+  "legs": {
+    "srt": {
+      "profile": "audio",
+      "schedule": {
+        "seed": 1,
+        "phases": 2,
+        "phase_s": 300
+      },
+      "klv_set": "rich",
+      "klv_seed": 1,
+      "reconnect_mode": "background"
+    },
+    "rist": {
+      "profile": "av1-klv-b",
+      "schedule": {
+        "seed": 1,
+        "phases": 2,
+        "phase_s": 300
+      },
+      "klv_set": "rich",
+      "klv_seed": 1,
+      "reconnect_mode": null
+    },
+    "rtsp-publish": {
+      "profile": "baseline",
+      "schedule": null,
+      "klv_set": "rich",
+      "klv_seed": 1,
+      "reconnect_mode": null,
+      "publisher": "gst-launch-1.0 filesrc location=rtsp-publish/segments/gen-N.ts ! tsparse set-timestamps=true ! rtspclientsink location=rtsp://127.0.0.1:<port>/soak protocols=tcp",
+      "publisher_drop_period_s": 120,
+      "publisher_generations": 5,
+      "source_sha256": "5f1c0e2a7d3b4c6e8f9a0b1c2d3e4f5a6b7c8d9e0f1a2b3c4d5e6f7a8b9c0d1e"
+    },
+    "rtsp-publish-es": {
+      "profile": "klv-sync",
+      "schedule": null,
+      "klv_set": "compact",
+      "klv_seed": 1,
+      "reconnect_mode": null,
+      "publisher": "gst-launch-1.0 filesrc location=rtsp-publish-es/source.ts ! tsdemux name=d d. ! queue ! h264parse ! s.sink_0 d. ! queue ! meta/x-klv ! s.sink_1 rtspclientsink name=s location=rtsp://127.0.0.1:<port>/soak-es protocols=tcp",
+      "publisher_drop_period_s": 120,
+      "publisher_generations": 5,
+      "klv_placement": true,
+      "remuxed": true,
+      "klv_records_per_generation": 1200
+    },
+    "whep": {
+      "profile": "baseline",
+      "schedule": null,
+      "klv_set": "compact",
+      "klv_seed": null,
+      "reconnect_mode": null,
+      "mount_kind": "mp2t",
+      "viewer": "google-chrome --headless=new --no-sandbox --disable-gpu --autoplay-policy=no-user-gesture-required --user-data-dir=whep/viewer/profile file://scripts/interop/whep-page.html?url=http://127.0.0.1:<port>/soak",
+      "viewer_reconnect_s": 120,
+      "viewer_connections": 5
+    }
+  }
+}

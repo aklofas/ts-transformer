@@ -511,6 +511,66 @@ path = "crates/tst-integration/tests/fixtures/scenarios/webvtt-in-ts/input.ts"
 sha256 = "3f18b3bb84fad073844f8393e374af060034c38b37a9dc8e1a331736216d3bc2"
 
 [[file]]
+path = "crates/tst-interop/tests/fixtures/rejudge/five-legs/exits.json"
+sha256 = "69c584c8998e5e289f45a21740327375ce94bc1035d15f9480817ec295bcfb00"
+
+[[file]]
+path = "crates/tst-interop/tests/fixtures/rejudge/five-legs/rist/proxy-stats.json"
+sha256 = "01615faa13b7990dc3f779e3dbe8a110c1643f5138b3433388ff1e1be55e6b46"
+
+[[file]]
+path = "crates/tst-interop/tests/fixtures/rejudge/five-legs/rist/recv-report.json"
+sha256 = "ea16f9dbdb69a1f936ef03cf44eb8052132829b9dac947e76e2bdb639548a571"
+
+[[file]]
+path = "crates/tst-interop/tests/fixtures/rejudge/five-legs/rist/send-report.json"
+sha256 = "13b8a821ab20495daf260a959d3884470b721920c48c511774672d3d014158eb"
+
+[[file]]
+path = "crates/tst-interop/tests/fixtures/rejudge/five-legs/rss.csv"
+sha256 = "c241a524a01fd3c7a3367cae83e610e194cd3583d4f317e509f01e7bc3901d57"
+
+[[file]]
+path = "crates/tst-interop/tests/fixtures/rejudge/five-legs/rtsp-publish-es/recv-report.json"
+sha256 = "04934243f51454bbad2517aeae31c95bf5ba92da063514dc2e4ac06e67a31a07"
+
+[[file]]
+path = "crates/tst-interop/tests/fixtures/rejudge/five-legs/rtsp-publish/recv-report.json"
+sha256 = "80dc73ade2f42b62b9639cc5e99b2867d777bc07d08ffe48b814523bdb814af4"
+
+[[file]]
+path = "crates/tst-interop/tests/fixtures/rejudge/five-legs/rtsp-publish/source.sha256"
+sha256 = "a54c04c654a186cea60e112885bb555dc5c260ddf57e39b55ccaf90365ec8279"
+
+[[file]]
+path = "crates/tst-interop/tests/fixtures/rejudge/five-legs/soak-config.json"
+sha256 = "f5528e5c3b9852a265858dc3e05bf6444f1797784f7055801d4409c7670e7dc3"
+
+[[file]]
+path = "crates/tst-interop/tests/fixtures/rejudge/five-legs/soak-results.json"
+sha256 = "3eecc0da28454dde289de7de405fe6c400bd6739e547b75b7e39f4de88e4805e"
+
+[[file]]
+path = "crates/tst-interop/tests/fixtures/rejudge/five-legs/srt/proxy-stats.json"
+sha256 = "5399d73c54bef245d384a0f58bacf3bf48a718ad7f000bd7b23c7dc9ebce7dc9"
+
+[[file]]
+path = "crates/tst-interop/tests/fixtures/rejudge/five-legs/srt/recv-report.json"
+sha256 = "aa3fd9c73ac0c54d28507f8743b0b7efccc8107bdea6dc60c881a6834e88a141"
+
+[[file]]
+path = "crates/tst-interop/tests/fixtures/rejudge/five-legs/srt/send-report.json"
+sha256 = "16c69642229f28439b4d4ed61609b594536c22a85b710859e0f15530a4545342"
+
+[[file]]
+path = "crates/tst-interop/tests/fixtures/rejudge/five-legs/whep/serve-counters.json"
+sha256 = "11db44cecb11650d7c0a3277881232d422d99b34126520033451533f90c7f810"
+
+[[file]]
+path = "crates/tst-interop/tests/fixtures/rejudge/five-legs/whep/viewer-report.json"
+sha256 = "c5ff3458707be67eb8982daf546577fb583f016f4447a85fda7af48fa68c8298"
+
+[[file]]
 path = "crates/tst-webrtc/tests/fixtures/h264/gop.h264"
 sha256 = "b6a4e17cf1dc05638cbe244334863ac468105c8ea5d24e06bfbb645328122c7d"
 

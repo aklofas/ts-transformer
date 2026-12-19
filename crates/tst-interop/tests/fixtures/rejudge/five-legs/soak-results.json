@@ -1,0 +1,1027 @@
+{
+  "run_duration_s": 540.0,
+  "expected_duration_s": 600.0,
+  "warmup_s": 100.02,
+  "rss_slope_threshold_kb_per_hour": 200.0,
+  "rss_slopes": [
+    {
+      "leg": "rist",
+      "process": "proxy",
+      "slope_kb_per_hour": -8.571428571428573,
+      "samples_used": 15
+    },
+    {
+      "leg": "rist",
+      "process": "recv",
+      "slope_kb_per_hour": -8.571428571428573,
+      "samples_used": 15
+    },
+    {
+      "leg": "rist",
+      "process": "send",
+      "slope_kb_per_hour": -8.571428571428573,
+      "samples_used": 15
+    },
+    {
+      "leg": "rtsp-publish",
+      "process": "publisher",
+      "slope_kb_per_hour": -8.571428571428573,
+      "samples_used": 15
+    },
+    {
+      "leg": "rtsp-publish",
+      "process": "recv",
+      "slope_kb_per_hour": -8.571428571428573,
+      "samples_used": 15
+    },
+    {
+      "leg": "rtsp-publish-es",
+      "process": "publisher",
+      "slope_kb_per_hour": -8.571428571428573,
+      "samples_used": 15
+    },
+    {
+      "leg": "rtsp-publish-es",
+      "process": "recv",
+      "slope_kb_per_hour": -8.571428571428573,
+      "samples_used": 15
+    },
+    {
+      "leg": "srt",
+      "process": "proxy",
+      "slope_kb_per_hour": -8.571428571428573,
+      "samples_used": 15
+    },
+    {
+      "leg": "srt",
+      "process": "recv",
+      "slope_kb_per_hour": 70.71428571428571,
+      "samples_used": 15
+    },
+    {
+      "leg": "srt",
+      "process": "send",
+      "slope_kb_per_hour": -8.571428571428573,
+      "samples_used": 15
+    },
+    {
+      "leg": "whep",
+      "process": "serve",
+      "slope_kb_per_hour": -8.571428571428573,
+      "samples_used": 15
+    },
+    {
+      "leg": "whep",
+      "process": "viewer",
+      "slope_kb_per_hour": -8.571428571428573,
+      "samples_used": 15
+    }
+  ],
+  "coverage": [
+    {
+      "leg": "rist",
+      "process": "proxy",
+      "expected_samples": 15,
+      "observed_samples": 15,
+      "largest_gap_s": 30.0,
+      "pass": true
+    },
+    {
+      "leg": "rist",
+      "process": "recv",
+      "expected_samples": 15,
+      "observed_samples": 15,
+      "largest_gap_s": 30.0,
+      "pass": true
+    },
+    {
+      "leg": "rist",
+      "process": "send",
+      "expected_samples": 15,
+      "observed_samples": 15,
+      "largest_gap_s": 30.0,
+      "pass": true
+    },
+    {
+      "leg": "rtsp-publish",
+      "process": "publisher",
+      "expected_samples": 15,
+      "observed_samples": 15,
+      "largest_gap_s": 30.0,
+      "pass": true
+    },
+    {
+      "leg": "rtsp-publish",
+      "process": "recv",
+      "expected_samples": 15,
+      "observed_samples": 15,
+      "largest_gap_s": 30.0,
+      "pass": true
+    },
+    {
+      "leg": "rtsp-publish-es",
+      "process": "publisher",
+      "expected_samples": 15,
+      "observed_samples": 15,
+      "largest_gap_s": 30.0,
+      "pass": true
+    },
+    {
+      "leg": "rtsp-publish-es",
+      "process": "recv",
+      "expected_samples": 15,
+      "observed_samples": 15,
+      "largest_gap_s": 30.0,
+      "pass": true
+    },
+    {
+      "leg": "srt",
+      "process": "proxy",
+      "expected_samples": 15,
+      "observed_samples": 15,
+      "largest_gap_s": 30.0,
+      "pass": true
+    },
+    {
+      "leg": "srt",
+      "process": "recv",
+      "expected_samples": 15,
+      "observed_samples": 15,
+      "largest_gap_s": 30.0,
+      "pass": true
+    },
+    {
+      "leg": "srt",
+      "process": "send",
+      "expected_samples": 15,
+      "observed_samples": 15,
+      "largest_gap_s": 30.0,
+      "pass": true
+    },
+    {
+      "leg": "whep",
+      "process": "serve",
+      "expected_samples": 15,
+      "observed_samples": 15,
+      "largest_gap_s": 30.0,
+      "pass": true
+    },
+    {
+      "leg": "whep",
+      "process": "viewer",
+      "expected_samples": 15,
+      "observed_samples": 15,
+      "largest_gap_s": 30.0,
+      "pass": true
+    }
+  ],
+  "process_exits": [],
+  "worker_exits": {
+    "rist-proxy": 0,
+    "rist-recv": 0,
+    "rist-send": 0,
+    "rtsp-publish-es-publisher": 0,
+    "rtsp-publish-es-recv": 0,
+    "rtsp-publish-publisher": 0,
+    "rtsp-publish-recv": 0,
+    "srt-proxy": 0,
+    "srt-recv": 0,
+    "srt-send": 0,
+    "whep-serve": 0,
+    "whep-viewer": 0
+  },
+  "legs": [
+    {
+      "leg": "srt",
+      "outage_period_s": 240,
+      "outage_dur_s": 20,
+      "expected_outage_windows": 2,
+      "proxy_forwarded": 260000,
+      "proxy_dropped": 6800,
+      "loss_pct": 1.9702302839887953,
+      "observed_drop_fraction": 0.022629877452823095,
+      "expected_drop_fraction": 0.019702302839887952,
+      "drop_fraction_tolerance": 0.0033587268806076556,
+      "phases": 2,
+      "recv_pass": false,
+      "recv_failures": [
+        "pts_monotonic: video PTS went backward at access unit 9001"
+      ],
+      "send_video_aus": 18000,
+      "recv_video_aus": 17880,
+      "corruption_injected": 200,
+      "managed_send": {
+        "reconnect_attempts": 4,
+        "reconnect_successes": 2,
+        "gap_messages_dropped": 900,
+        "gap_bytes_dropped": 1188000,
+        "gap_buffer_capacity": 256,
+        "gap_len_at_exit": 0,
+        "reconnect_mode": "background",
+        "overflow_policy": "drop_oldest"
+      }
+    },
+    {
+      "leg": "rist",
+      "outage_period_s": null,
+      "outage_dur_s": 0,
+      "expected_outage_windows": 0,
+      "proxy_forwarded": 134000,
+      "proxy_dropped": 3150,
+      "loss_pct": 1.9710552399662356,
+      "observed_drop_fraction": 0.022967553773240976,
+      "expected_drop_fraction": 0.019710552399662355,
+      "drop_fraction_tolerance": 0.0046799985358991335,
+      "phases": 2,
+      "recv_pass": true,
+      "recv_failures": [],
+      "send_video_aus": 18000,
+      "recv_video_aus": 17940,
+      "corruption_injected": 200,
+      "managed_send": null
+    }
+  ],
+  "publish_legs": [
+    {
+      "leg": "rtsp-publish",
+      "publisher_drop_period_s": 120,
+      "min_generations": 5,
+      "publish_mount": {
+        "generation": 5,
+        "rtp_packets_received": 109000,
+        "bytes_received": 141400000,
+        "malformed_packets": 0,
+        "frames_emitted": 109000,
+        "frames_dropped_app": 0,
+        "aus_emitted": 0,
+        "klv_units_emitted": 0,
+        "klv_units_dropped": 0,
+        "ssrc_changes": 0,
+        "source_rejected": 0,
+        "frames_dropped_readers": 0,
+        "aus_dropped": 0,
+        "aus_reordered": 0,
+        "alignment": "NotApplicable",
+        "alignment_steps": 0
+      },
+      "recv_pass": true,
+      "recv_failures": [],
+      "recv_video_aus": 17970
+    },
+    {
+      "leg": "rtsp-publish-es",
+      "publisher_drop_period_s": 120,
+      "min_generations": 5,
+      "publish_mount": {
+        "generation": 5,
+        "rtp_packets_received": 128000,
+        "bytes_received": 133600000,
+        "malformed_packets": 0,
+        "frames_emitted": 118800,
+        "frames_dropped_app": 0,
+        "aus_emitted": 17940,
+        "klv_units_emitted": 6000,
+        "klv_units_dropped": 0,
+        "ssrc_changes": 0,
+        "source_rejected": 0,
+        "frames_dropped_readers": 0,
+        "aus_dropped": 0,
+        "aus_reordered": 0,
+        "alignment": "SenderReport",
+        "alignment_steps": 0
+      },
+      "recv_pass": true,
+      "recv_failures": [],
+      "recv_video_aus": 17940
+    }
+  ],
+  "whep_legs": [
+    {
+      "leg": "whep",
+      "mount_kind": "mp2t",
+      "viewer_reconnect_s": 120,
+      "viewer_connections_declared": 5,
+      "connections_observed": 5,
+      "server_sessions_total": 5,
+      "frames_decoded": 17550,
+      "klv_sei_records": 5850,
+      "klv_dc_records": 5850,
+      "klv_copies_disagreeing": 0,
+      "klv_unpaired_at_edges": 0,
+      "mount": {
+        "frames_pushed": 17999,
+        "keyframes_pushed": 600,
+        "klv_records_pushed": 6000,
+        "klv_records_dropped_unbound": 0,
+        "klv_sei_inserted": 6000,
+        "klv_sei_dropped_oversize": 0,
+        "klv_dc_messages_sent": 6390,
+        "klv_dc_dropped_oversize": 0,
+        "klv_dc_dropped_viewer": 0,
+        "audio_frames_pushed": 0,
+        "audio_frames_dropped": 0,
+        "plis_received": 0,
+        "nacks_received": 0,
+        "viewer_packets_dropped_queue_full": 0,
+        "rtp_clock_rebases": 1,
+        "frames_pts_reordered": 0,
+        "demux_nonconformant": 0
+      },
+      "server": {
+        "active_sessions": 1,
+        "sessions_total": 5,
+        "sessions_rejected_cap": 0,
+        "sessions_rejected_codec": 0,
+        "sessions_rejected_auth": 0,
+        "sessions_reaped_ice_timeout": 0,
+        "sessions_reaped_disconnected": 4,
+        "rtp_packets_sent": 44500,
+        "rtp_bytes_sent": 4900000,
+        "datagrams_unrouted": 0
+      }
+    }
+  ],
+  "verdicts": [
+    {
+      "name": "duration_coverage",
+      "pass": true,
+      "provisional": false,
+      "detail": "observed RSS span 540s against a configured 600s run (achievable 565s after the sampler's 35s end slack; minimum accepted 505s)",
+      "excused": false
+    },
+    {
+      "name": "rss_sample_coverage_rist_proxy",
+      "pass": true,
+      "provisional": false,
+      "detail": "15 post-warmup sample(s) (15 distinct timestamps) against 15 expected at a 30s cadence (minimum 14); largest gap 30s (must be strictly under 90s)",
+      "excused": false
+    },
+    {
+      "name": "rss_sample_coverage_rist_recv",
+      "pass": true,
+      "provisional": false,
+      "detail": "15 post-warmup sample(s) (15 distinct timestamps) against 15 expected at a 30s cadence (minimum 14); largest gap 30s (must be strictly under 90s)",
+      "excused": false
+    },
+    {
+      "name": "rss_sample_coverage_rist_send",
+      "pass": true,
+      "provisional": false,
+      "detail": "15 post-warmup sample(s) (15 distinct timestamps) against 15 expected at a 30s cadence (minimum 14); largest gap 30s (must be strictly under 90s)",
+      "excused": false
+    },
+    {
+      "name": "rss_sample_coverage_rtsp-publish_publisher",
+      "pass": true,
+      "provisional": false,
+      "detail": "15 post-warmup sample(s) (15 distinct timestamps) against 15 expected at a 30s cadence (minimum 14); largest gap 30s (must be strictly under 90s)",
+      "excused": false
+    },
+    {
+      "name": "rss_sample_coverage_rtsp-publish_recv",
+      "pass": true,
+      "provisional": false,
+      "detail": "15 post-warmup sample(s) (15 distinct timestamps) against 15 expected at a 30s cadence (minimum 14); largest gap 30s (must be strictly under 90s)",
+      "excused": false
+    },
+    {
+      "name": "rss_sample_coverage_rtsp-publish-es_publisher",
+      "pass": true,
+      "provisional": false,
+      "detail": "15 post-warmup sample(s) (15 distinct timestamps) against 15 expected at a 30s cadence (minimum 14); largest gap 30s (must be strictly under 90s)",
+      "excused": false
+    },
+    {
+      "name": "rss_sample_coverage_rtsp-publish-es_recv",
+      "pass": true,
+      "provisional": false,
+      "detail": "15 post-warmup sample(s) (15 distinct timestamps) against 15 expected at a 30s cadence (minimum 14); largest gap 30s (must be strictly under 90s)",
+      "excused": false
+    },
+    {
+      "name": "rss_sample_coverage_srt_proxy",
+      "pass": true,
+      "provisional": false,
+      "detail": "15 post-warmup sample(s) (15 distinct timestamps) against 15 expected at a 30s cadence (minimum 14); largest gap 30s (must be strictly under 90s)",
+      "excused": false
+    },
+    {
+      "name": "rss_sample_coverage_srt_recv",
+      "pass": true,
+      "provisional": false,
+      "detail": "15 post-warmup sample(s) (15 distinct timestamps) against 15 expected at a 30s cadence (minimum 14); largest gap 30s (must be strictly under 90s)",
+      "excused": false
+    },
+    {
+      "name": "rss_sample_coverage_srt_send",
+      "pass": true,
+      "provisional": false,
+      "detail": "15 post-warmup sample(s) (15 distinct timestamps) against 15 expected at a 30s cadence (minimum 14); largest gap 30s (must be strictly under 90s)",
+      "excused": false
+    },
+    {
+      "name": "rss_sample_coverage_whep_serve",
+      "pass": true,
+      "provisional": false,
+      "detail": "15 post-warmup sample(s) (15 distinct timestamps) against 15 expected at a 30s cadence (minimum 14); largest gap 30s (must be strictly under 90s)",
+      "excused": false
+    },
+    {
+      "name": "rss_sample_coverage_whep_viewer",
+      "pass": true,
+      "provisional": false,
+      "detail": "15 post-warmup sample(s) (15 distinct timestamps) against 15 expected at a 30s cadence (minimum 14); largest gap 30s (must be strictly under 90s)",
+      "excused": false
+    },
+    {
+      "name": "rss_slope_rist_proxy",
+      "pass": true,
+      "provisional": false,
+      "detail": "-8.6 KiB/h over 15 post-warmup sample(s)",
+      "excused": false
+    },
+    {
+      "name": "rss_slope_rist_recv",
+      "pass": true,
+      "provisional": false,
+      "detail": "-8.6 KiB/h over 15 post-warmup sample(s)",
+      "excused": false
+    },
+    {
+      "name": "rss_slope_rist_send",
+      "pass": true,
+      "provisional": false,
+      "detail": "-8.6 KiB/h over 15 post-warmup sample(s)",
+      "excused": false
+    },
+    {
+      "name": "rss_slope_rtsp-publish_publisher",
+      "pass": true,
+      "provisional": false,
+      "detail": "-8.6 KiB/h over 15 post-warmup sample(s)",
+      "excused": false
+    },
+    {
+      "name": "rss_slope_rtsp-publish_recv",
+      "pass": true,
+      "provisional": false,
+      "detail": "-8.6 KiB/h over 15 post-warmup sample(s)",
+      "excused": false
+    },
+    {
+      "name": "rss_slope_rtsp-publish-es_publisher",
+      "pass": true,
+      "provisional": false,
+      "detail": "-8.6 KiB/h over 15 post-warmup sample(s)",
+      "excused": false
+    },
+    {
+      "name": "rss_slope_rtsp-publish-es_recv",
+      "pass": true,
+      "provisional": false,
+      "detail": "-8.6 KiB/h over 15 post-warmup sample(s)",
+      "excused": false
+    },
+    {
+      "name": "rss_slope_srt_proxy",
+      "pass": true,
+      "provisional": false,
+      "detail": "-8.6 KiB/h over 15 post-warmup sample(s)",
+      "excused": false
+    },
+    {
+      "name": "rss_slope_srt_recv",
+      "pass": true,
+      "provisional": false,
+      "detail": "70.7 KiB/h over 15 post-warmup sample(s)",
+      "excused": false
+    },
+    {
+      "name": "rss_slope_srt_send",
+      "pass": true,
+      "provisional": false,
+      "detail": "-8.6 KiB/h over 15 post-warmup sample(s)",
+      "excused": false
+    },
+    {
+      "name": "rss_slope_whep_serve",
+      "pass": true,
+      "provisional": false,
+      "detail": "-8.6 KiB/h over 15 post-warmup sample(s)",
+      "excused": false
+    },
+    {
+      "name": "rss_slope_whep_viewer",
+      "pass": true,
+      "provisional": false,
+      "detail": "-8.6 KiB/h over 15 post-warmup sample(s)",
+      "excused": false
+    },
+    {
+      "name": "zero_process_exits",
+      "pass": true,
+      "provisional": false,
+      "detail": "no process disappeared from /proc before the runner's own shutdown",
+      "excused": false
+    },
+    {
+      "name": "worker_exits",
+      "pass": true,
+      "provisional": false,
+      "detail": "every worker exited with its expected status",
+      "excused": false
+    },
+    {
+      "name": "drop_rate_consistent_with_impairment_srt",
+      "pass": true,
+      "provisional": false,
+      "detail": "srt: observed 2.26%, expected 1.97% ± 0.34pp over 2 phase(s) (260000 forwarded, 6800 dropped, 780 outage-window drop(s) excluded)",
+      "excused": false
+    },
+    {
+      "name": "reconnect_count_matches_outage_count_srt",
+      "pass": true,
+      "provisional": true,
+      "detail": "srt: recv --managed observed 2 successful receive-side transport rebuild(s) (`ManagedRecvTransport::reconnects_count`) against 2 expected outage window(s) over 0.1h. That counter counts every successful factory rebuild, not outage windows directly — a single outage window CAN drive more than one rebuild if the freshly-reconnected transport breaks again before the outage fully clears (observed during a short-outage run at an 8s outage duration; not yet confirmed either way at the 90s outage duration this run schedule actually uses). Recorded for comparison, still provisional until enough real runs establish the actual rebuild-to-window ratio at production outage duration.",
+      "excused": false
+    },
+    {
+      "name": "recv_invariants_srt",
+      "pass": false,
+      "provisional": false,
+      "detail": "pts_monotonic: video PTS went backward at access unit 9001",
+      "excused": false
+    },
+    {
+      "name": "media_until_end_srt",
+      "pass": true,
+      "provisional": false,
+      "detail": "srt: last media 1.5 s before the receiver's deadline, within 40 s (2 x the 20 s outage)",
+      "excused": false
+    },
+    {
+      "name": "profile_declared_srt",
+      "pass": true,
+      "provisional": false,
+      "detail": "srt: recv judged the declared profile \"audio\"",
+      "excused": false
+    },
+    {
+      "name": "schedule_declared_srt",
+      "pass": true,
+      "provisional": false,
+      "detail": "srt: proxy ran the declared schedule (seed 1, 2 phase(s) of 300s)",
+      "excused": false
+    },
+    {
+      "name": "klv_declared_srt",
+      "pass": true,
+      "provisional": false,
+      "detail": "srt: declared rich and recv judged 5960 record(s) against the rich oracles (seed Some(1))",
+      "excused": false
+    },
+    {
+      "name": "reconnect_mode_declared_srt",
+      "pass": true,
+      "provisional": false,
+      "detail": "srt: the managed sender ran the declared reconnect mode \"background\"",
+      "excused": false
+    },
+    {
+      "name": "corruption_attributed_srt",
+      "pass": true,
+      "provisional": false,
+      "detail": "srt: 170 event(s), 170 attributed, 0 unexplained (0 resync / 0 discontinuity / 0 non-conformance; first: None), 0 excused as transport loss; 200 injected / 198 resolved / 2 unresolved",
+      "excused": false
+    },
+    {
+      "name": "corruption_detected_srt",
+      "pass": true,
+      "provisional": false,
+      "detail": "srt: 120 detectable injection(s), 0 undetected (first: None), 0 excused as lost in transit; 98 noticed by the demuxer, 22 only by the harness's raw reader ({\"garbage\": 20, \"header\": 1, \"truncate\": 1})",
+      "excused": false
+    },
+    {
+      "name": "corruption_recovered_srt",
+      "pass": true,
+      "provisional": false,
+      "detail": "srt: 0 unrecovered within 600 packets (first: None), 0 excused as lost in transit",
+      "excused": false
+    },
+    {
+      "name": "corruption_coverage_srt",
+      "pass": true,
+      "provisional": false,
+      "detail": "srt: sender logged 200 injection(s), receiver ingested 200 of them (100.0%, floor 99% = 198), 198 resolved to a receiver position (99.0%, floor 90%), 2 unresolved, 0 anchor samples rejected",
+      "excused": false
+    },
+    {
+      "name": "corruption_declared_srt",
+      "pass": true,
+      "provisional": false,
+      "detail": "srt: sender injected the declared spec (rate 5/10k, min_gap 1000, 7 class(es))",
+      "excused": false
+    },
+    {
+      "name": "corruption_excusal_budget_srt",
+      "pass": true,
+      "provisional": false,
+      "detail": "srt: 0 excused (0 transport-loss events, of which 0 PCR jumps beside a gap, 0 undetected-lost, of which 0 in a reconnect gap, 0 unrecovered-lost) and 0 unexplained discontinuities against budget 17 (K=3 media PIDs x 2 outage window(s) + 8 + 16/h x 0.15h)",
+      "excused": false
+    },
+    {
+      "name": "drop_rate_consistent_with_impairment_rist",
+      "pass": true,
+      "provisional": false,
+      "detail": "rist: observed 2.30%, expected 1.97% ± 0.47pp over 2 phase(s) (134000 forwarded, 3150 dropped, 0 outage-window drop(s) excluded)",
+      "excused": false
+    },
+    {
+      "name": "reconnect_count_matches_outage_count_rist",
+      "pass": true,
+      "provisional": true,
+      "detail": "rist: expected 0 outage window(s) over 0.1h; recv wasn't run with --managed on this leg (no reconnect counter available) — recorded, not verified",
+      "excused": false
+    },
+    {
+      "name": "recv_invariants_rist",
+      "pass": true,
+      "provisional": false,
+      "detail": "final tallies within expected loss bounds",
+      "excused": false
+    },
+    {
+      "name": "media_delivered_rist",
+      "pass": true,
+      "provisional": false,
+      "detail": "rist: received 17940 of 18000 sent video access units (99.667 %), at or above the 99.5 % floor",
+      "excused": false
+    },
+    {
+      "name": "profile_declared_rist",
+      "pass": true,
+      "provisional": false,
+      "detail": "rist: recv judged the declared profile \"av1-klv-b\"",
+      "excused": false
+    },
+    {
+      "name": "schedule_declared_rist",
+      "pass": true,
+      "provisional": false,
+      "detail": "rist: proxy ran the declared schedule (seed 1, 2 phase(s) of 300s)",
+      "excused": false
+    },
+    {
+      "name": "klv_declared_rist",
+      "pass": true,
+      "provisional": false,
+      "detail": "rist: declared rich and recv judged 5980 record(s) against the rich oracles (seed Some(1))",
+      "excused": false
+    },
+    {
+      "name": "reconnect_mode_declared_rist",
+      "pass": true,
+      "provisional": false,
+      "detail": "rist: not applicable — no reconnect mode declared (a leg whose sender is not managed, or a config that predates the declaration)",
+      "excused": false
+    },
+    {
+      "name": "corruption_attributed_rist",
+      "pass": true,
+      "provisional": false,
+      "detail": "rist: 170 event(s), 170 attributed, 0 unexplained (0 resync / 0 discontinuity / 0 non-conformance; first: None), 0 excused as transport loss; 200 injected / 198 resolved / 2 unresolved",
+      "excused": false
+    },
+    {
+      "name": "corruption_detected_rist",
+      "pass": true,
+      "provisional": false,
+      "detail": "rist: 120 detectable injection(s), 0 undetected (first: None), 0 excused as lost in transit; 98 noticed by the demuxer, 22 only by the harness's raw reader ({\"garbage\": 20, \"header\": 1, \"truncate\": 1})",
+      "excused": false
+    },
+    {
+      "name": "corruption_recovered_rist",
+      "pass": true,
+      "provisional": false,
+      "detail": "rist: 0 unrecovered within 600 packets (first: None), 0 excused as lost in transit",
+      "excused": false
+    },
+    {
+      "name": "corruption_coverage_rist",
+      "pass": true,
+      "provisional": false,
+      "detail": "rist: sender logged 200 injection(s), receiver ingested 200 of them (100.0%, floor 99% = 198), 198 resolved to a receiver position (99.0%, floor 90%), 2 unresolved, 0 anchor samples rejected",
+      "excused": false
+    },
+    {
+      "name": "corruption_declared_rist",
+      "pass": true,
+      "provisional": false,
+      "detail": "rist: sender injected the declared spec (rate 5/10k, min_gap 1000, 7 class(es))",
+      "excused": false
+    },
+    {
+      "name": "corruption_excusal_budget_rist",
+      "pass": true,
+      "provisional": false,
+      "detail": "rist: 0 excused (0 transport-loss events, of which 0 PCR jumps beside a gap, 0 undetected-lost, of which 0 in a reconnect gap, 0 unrecovered-lost) and 0 unexplained discontinuities against budget 11 (K=2 media PIDs x 0 outage window(s) + 8 + 16/h x 0.15h)",
+      "excused": false
+    },
+    {
+      "name": "recv_invariants_rtsp-publish",
+      "pass": true,
+      "provisional": false,
+      "detail": "final tallies within expected bounds across every publisher generation",
+      "excused": false
+    },
+    {
+      "name": "profile_declared_rtsp-publish",
+      "pass": true,
+      "provisional": false,
+      "detail": "rtsp-publish: recv judged the declared profile \"baseline\"",
+      "excused": false
+    },
+    {
+      "name": "klv_declared_rtsp-publish",
+      "pass": true,
+      "provisional": false,
+      "detail": "rtsp-publish: declared rich and recv judged 5990 record(s) against the rich oracles (seed Some(1))",
+      "excused": false
+    },
+    {
+      "name": "schedule_declared_rtsp-publish",
+      "pass": true,
+      "provisional": false,
+      "detail": "rtsp-publish: not applicable — this leg has no impairment proxy (the publisher pushes to the mount over loopback TCP) and declares no schedule",
+      "excused": false
+    },
+    {
+      "name": "reconnect_mode_declared_rtsp-publish",
+      "pass": true,
+      "provisional": false,
+      "detail": "rtsp-publish: not applicable — the publisher is an external tool, not a managed tst-interop sender; its drops are what publisher_generations_rtsp-publish judges",
+      "excused": false
+    },
+    {
+      "name": "corruption_attributed_rtsp-publish",
+      "pass": true,
+      "provisional": false,
+      "detail": "rtsp-publish: not applicable — the publisher replays a generated stream with no corruption tap, so there is no injection log to judge against",
+      "excused": false
+    },
+    {
+      "name": "corruption_detected_rtsp-publish",
+      "pass": true,
+      "provisional": false,
+      "detail": "rtsp-publish: not applicable — the publisher replays a generated stream with no corruption tap, so there is no injection log to judge against",
+      "excused": false
+    },
+    {
+      "name": "corruption_recovered_rtsp-publish",
+      "pass": true,
+      "provisional": false,
+      "detail": "rtsp-publish: not applicable — the publisher replays a generated stream with no corruption tap, so there is no injection log to judge against",
+      "excused": false
+    },
+    {
+      "name": "corruption_coverage_rtsp-publish",
+      "pass": true,
+      "provisional": false,
+      "detail": "rtsp-publish: not applicable — the publisher replays a generated stream with no corruption tap, so there is no injection log to judge against",
+      "excused": false
+    },
+    {
+      "name": "corruption_declared_rtsp-publish",
+      "pass": true,
+      "provisional": false,
+      "detail": "rtsp-publish: not applicable — the publisher replays a generated stream with no corruption tap, so there is no injection log to judge against",
+      "excused": false
+    },
+    {
+      "name": "corruption_excusal_budget_rtsp-publish",
+      "pass": true,
+      "provisional": false,
+      "detail": "rtsp-publish: not applicable — the publisher replays a generated stream with no corruption tap, so there is no injection log to judge against",
+      "excused": false
+    },
+    {
+      "name": "publisher_generations_rtsp-publish",
+      "pass": true,
+      "provisional": false,
+      "detail": "rtsp-publish: 5 publisher(s) ended on the mount, against a floor of 5 = every declared generation. The stream stops 30 + 5 s before the run, so the last publisher ends before recv's deadline; one cut off there would also exit nonzero and fail worker_exits. Each generation ends gracefully — EOS, then the session closes — so an abrupt publisher loss is not exercised here",
+      "excused": false
+    },
+    {
+      "name": "delivery_complete_rtsp-publish",
+      "pass": true,
+      "provisional": false,
+      "detail": "rtsp-publish: recv stream_sha256 5f1c0e2a7d3b4c6e8f9a0b1c2d3e4f5a6b7c8d9e0f1a2b3c4d5e6f7a8b9c0d1e against the source's 5f1c0e2a7d3b4c6e8f9a0b1c2d3e4f5a6b7c8d9e0f1a2b3c4d5e6f7a8b9c0d1e (declared in soak-config.json)",
+      "excused": false
+    },
+    {
+      "name": "klv_placement_rtsp-publish",
+      "pass": true,
+      "provisional": false,
+      "detail": "rtsp-publish: not applicable — this leg does not declare the placement oracle",
+      "excused": false
+    },
+    {
+      "name": "recv_invariants_rtsp-publish-es",
+      "pass": true,
+      "provisional": false,
+      "detail": "final tallies within expected bounds across every publisher generation",
+      "excused": false
+    },
+    {
+      "name": "profile_declared_rtsp-publish-es",
+      "pass": true,
+      "provisional": false,
+      "detail": "rtsp-publish-es: recv judged the declared profile \"klv-sync\"",
+      "excused": false
+    },
+    {
+      "name": "klv_declared_rtsp-publish-es",
+      "pass": true,
+      "provisional": false,
+      "detail": "rtsp-publish-es: declared KLV set \"compact\"",
+      "excused": false
+    },
+    {
+      "name": "schedule_declared_rtsp-publish-es",
+      "pass": true,
+      "provisional": false,
+      "detail": "rtsp-publish-es: not applicable — this leg has no impairment proxy (the publisher pushes to the mount over loopback TCP) and declares no schedule",
+      "excused": false
+    },
+    {
+      "name": "reconnect_mode_declared_rtsp-publish-es",
+      "pass": true,
+      "provisional": false,
+      "detail": "rtsp-publish-es: not applicable — the publisher is an external tool, not a managed tst-interop sender; its drops are what publisher_generations_rtsp-publish-es judges",
+      "excused": false
+    },
+    {
+      "name": "corruption_attributed_rtsp-publish-es",
+      "pass": true,
+      "provisional": false,
+      "detail": "rtsp-publish-es: not applicable — the publisher replays a generated stream with no corruption tap, so there is no injection log to judge against",
+      "excused": false
+    },
+    {
+      "name": "corruption_detected_rtsp-publish-es",
+      "pass": true,
+      "provisional": false,
+      "detail": "rtsp-publish-es: not applicable — the publisher replays a generated stream with no corruption tap, so there is no injection log to judge against",
+      "excused": false
+    },
+    {
+      "name": "corruption_recovered_rtsp-publish-es",
+      "pass": true,
+      "provisional": false,
+      "detail": "rtsp-publish-es: not applicable — the publisher replays a generated stream with no corruption tap, so there is no injection log to judge against",
+      "excused": false
+    },
+    {
+      "name": "corruption_coverage_rtsp-publish-es",
+      "pass": true,
+      "provisional": false,
+      "detail": "rtsp-publish-es: not applicable — the publisher replays a generated stream with no corruption tap, so there is no injection log to judge against",
+      "excused": false
+    },
+    {
+      "name": "corruption_declared_rtsp-publish-es",
+      "pass": true,
+      "provisional": false,
+      "detail": "rtsp-publish-es: not applicable — the publisher replays a generated stream with no corruption tap, so there is no injection log to judge against",
+      "excused": false
+    },
+    {
+      "name": "corruption_excusal_budget_rtsp-publish-es",
+      "pass": true,
+      "provisional": false,
+      "detail": "rtsp-publish-es: not applicable — the publisher replays a generated stream with no corruption tap, so there is no injection log to judge against",
+      "excused": false
+    },
+    {
+      "name": "publisher_generations_rtsp-publish-es",
+      "pass": true,
+      "provisional": false,
+      "detail": "rtsp-publish-es: 5 publisher(s) ended on the mount, against a floor of 5 = every declared generation. The stream stops 30 + 5 s before the run, so the last publisher ends before recv's deadline; one cut off there would also exit nonzero and fail worker_exits. Each generation ends gracefully — EOS, then the session closes — so an abrupt publisher loss is not exercised here",
+      "excused": false
+    },
+    {
+      "name": "delivery_complete_rtsp-publish-es",
+      "pass": true,
+      "provisional": false,
+      "detail": "rtsp-publish-es: recv counted 6000 KLV record(s) against 6000 = 1200 per generation x 5 declared generation(s); the mount reported klv_units_dropped 0 and aus_emitted 17940 (remuxed: the stream digest is not judged)",
+      "excused": false
+    },
+    {
+      "name": "klv_placement_rtsp-publish-es",
+      "pass": true,
+      "provisional": false,
+      "detail": "rtsp-publish-es: 6000 record(s) placed, 0 out of tolerance in 0 excursion(s), 0 excused, cap 8 (max error 80 ticks, tolerance 91 ticks), 0 unexpected reset(s), 5 generation(s) seen against 5 declared; the generation budget excused 10 backward PTS step(s) and 15 timing anomaly event(s)",
+      "excused": false
+    },
+    {
+      "name": "profile_declared_whep",
+      "pass": true,
+      "provisional": false,
+      "detail": "whep: config declared profile \"baseline\" / mount kind Some(\"mp2t\"); the server served \"baseline\" / \"mp2t\"",
+      "excused": false
+    },
+    {
+      "name": "schedule_declared_whep",
+      "pass": true,
+      "provisional": false,
+      "detail": "whep: not applicable — this leg has no impairment proxy (the browser plays the mount over loopback) and declares no schedule",
+      "excused": false
+    },
+    {
+      "name": "reconnect_mode_declared_whep",
+      "pass": true,
+      "provisional": false,
+      "detail": "whep: not applicable — the server is fed in-process and the browser reconnects on the viewer loop's schedule, which whep_reconnects_observed judges",
+      "excused": false
+    },
+    {
+      "name": "corruption_attributed_whep",
+      "pass": true,
+      "provisional": false,
+      "detail": "whep: not applicable — the server is fed the generator's schedule in-process with no corruption tap, so there is no injection log to judge against",
+      "excused": false
+    },
+    {
+      "name": "corruption_detected_whep",
+      "pass": true,
+      "provisional": false,
+      "detail": "whep: not applicable — the server is fed the generator's schedule in-process with no corruption tap, so there is no injection log to judge against",
+      "excused": false
+    },
+    {
+      "name": "corruption_recovered_whep",
+      "pass": true,
+      "provisional": false,
+      "detail": "whep: not applicable — the server is fed the generator's schedule in-process with no corruption tap, so there is no injection log to judge against",
+      "excused": false
+    },
+    {
+      "name": "corruption_coverage_whep",
+      "pass": true,
+      "provisional": false,
+      "detail": "whep: not applicable — the server is fed the generator's schedule in-process with no corruption tap, so there is no injection log to judge against",
+      "excused": false
+    },
+    {
+      "name": "corruption_declared_whep",
+      "pass": true,
+      "provisional": false,
+      "detail": "whep: not applicable — the server is fed the generator's schedule in-process with no corruption tap, so there is no injection log to judge against",
+      "excused": false
+    },
+    {
+      "name": "corruption_excusal_budget_whep",
+      "pass": true,
+      "provisional": false,
+      "detail": "whep: not applicable — the server is fed the generator's schedule in-process with no corruption tap, so there is no injection log to judge against",
+      "excused": false
+    },
+    {
+      "name": "whep_counters_present_whep",
+      "pass": true,
+      "provisional": false,
+      "detail": "whep: the server's report carries every counter the leg is judged on",
+      "excused": false
+    },
+    {
+      "name": "whep_reconnects_observed_whep",
+      "pass": true,
+      "provisional": false,
+      "detail": "whep: 5 browser connection(s) = 4 reconnect(s) against 4 expected (5 declared connections); the server counted 5 session(s); the viewer loop ran a 120s slot against the declared 120s, each browser given 117 s (as expected = the slot less the 3 s relaunch gap)",
+      "excused": false
+    },
+    {
+      "name": "whep_frames_continuous_whep",
+      "pass": true,
+      "provisional": false,
+      "detail": "whep: 5 connection(s) of 117 s: each decoded its first frame within 5 samples, never stalled over 2 s (longest stall 0 s) and decoded at least 0.9 of the served 30.0 frames/s (tightest: connection 1, 3510 frames against a floor of 3024); 17550 frames decoded in all; the server dropped no packet for a full queue and demuxed nothing non-conformant",
+      "excused": false
+    },
+    {
+      "name": "whep_klv_sei_equals_dc_whep",
+      "pass": true,
+      "provisional": false,
+      "detail": "whep: 5 connection(s): the SEI record set equals the data-channel set in each (5850 record(s) via SEI, 5850 via the data channel; 0 unpaired only at a connection's edges — the first 3 records before the data channel opened or the last 2 as the browser was ended), each carriage at least 0.9 of the served 10.0 records/s (tightest: connection 1, 1170 records against a floor of 1008), and no copy pair disagreed on (PTS, RTP timestamp); the server dropped no record unbound or oversize",
+      "excused": false
+    }
+  ],
+  "overall_pass": false,
+  "limitations": [
+    "A managed sender's own reconnect counters (legs[].managed_send's reconnect_attempts / reconnect_successes) are recorded, not gated. recv --managed's ManagedRecvTransport::reconnects_count IS a real observed count, but a single outage window has not been confirmed to always drive exactly one rebuild (a short 8s-outage dry-run observed a second rebuild shortly after the first, before the real 90s-outage-duration ratio could be established over enough runs), so reconnect_count_matches_outage_count_* verdicts stay provisional and never gate the run even when a real count is present.",
+    "recv's VerifyReport carries no per-event delivery-gap timestamps; drop_rate_consistent_with_impairment_* verdicts approximate 'gaps confined to outage windows' via an aggregate drop-rate check against the proxy's cumulative counters instead of a per-event ±30s timestamp localization.",
+    "Outage-window drops (including reconnect handshake attempts that land while the window is still active) are counted apart by the proxy (PhaseCounters::outage_dropped) and excluded from both sides of the drop_rate_consistent_with_impairment_* comparison, so an outage-bearing leg is held to the same continuous-loss expectation as one without. A stats file written before that counter existed reports 0 of them and is judged the old way, with the ~0.02-0.2 percentage-point outage excess it never modelled.",
+    "A worker killed before it writes its own per-leg report artifact (send-report/recv-report/proxy-stats) makes report soak hard-error (exit 2) instead of reaching this function and producing a worker_exits verdict at all — both outcomes are nonzero, but only the latter names which role and status failed.",
+    "legs[].managed_send's gap_messages_dropped / gap_bytes_dropped are recorded, not gated, and are not the whole of what an outage cost: they count what the managed sender's gap buffer evicted once it knew the link was down. What the transport had already accepted and never delivered in the seconds before it noticed the break is in neither counter, and has been measured as most of an outage's loss. The difference between send_video_aus and recv_video_aus is the fuller figure. gap_len_at_exit is the backlog stranded at exit, recorded beside the drop counters and not gated.",
+    "memory gate: predicted 195 MB x headroom 1.5 <= budget 1464 MB (MemTotal 1953 MB); checked by soak.sh at launch, recorded here for provenance, not a verdict"
+  ]
+}

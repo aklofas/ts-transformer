@@ -63,6 +63,14 @@ origin = "derived"
 generator = "browser createOffer() SDP: chrome-155.sdp captured from headless Google Chrome 155.0.8059.39; firefox-144.sdp and safari-26.sdp reconstructed from each browser's default offer shape, to be replaced by captures before 1.0 (see offers/README.md)"
 no_private_corpus = true
 
+# A soak harvest in soak.sh's layout (five legs, 600 s, synthetic values)
+# and the soak judge's own report for it, for `tst-interop rejudge`.
+[[group]]
+root = "crates/tst-interop/tests/fixtures/rejudge"
+origin = "synthetic"
+generator = "hand-written in soak.sh's harvest layout; soak-results.json is `tst-interop report soak`'s output for the inputs beside it (the command is in crates/tst-interop/tests/rejudge.rs)"
+no_private_corpus = true
+
 # Generated inventory of fuzz targets (provenance: our fuzz harnesses).
 [[group]]
 root = "tests/coverage/fuzz-targets.toml"
