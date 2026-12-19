@@ -1407,11 +1407,13 @@ mod tests {
         );
         let cand = script(&scratch.0, "cand", "exec sleep 600\n");
         let dir = scratch.0.join("work").join(&case.name);
+        // The bound also governs the base script, which must not read as
+        // hung on a box that stalls its start for a moment.
         let mut judge = ProcessJudge {
-            bound: Duration::from_secs(1),
+            bound: Duration::from_secs(5),
         };
         let err = run_case(&case, &base, &cand, &dir, &mut judge).unwrap_err();
-        let prefix = "the cand judge did not finish within 1 s and was killed (pid ";
+        let prefix = "the cand judge did not finish within 5 s and was killed (pid ";
         assert!(err.starts_with(prefix), "{err}");
         assert!(!dir.join("input").exists());
         #[cfg(target_os = "linux")]
