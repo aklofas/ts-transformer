@@ -489,8 +489,14 @@ fn serve() -> Result<(), Box<dyn std::error::Error>> {
   not cover a caller whose handshake completed in that instant. Keep the
   application's own check after `accept()` when a duplicate must never
   get through. A [decider](#deciding-in-code) that marks a name taken as
-  it admits a caller has no such window on its own port, whose handshakes
-  are decided one at a time, on one thread.
+  it admits a caller closes that window among one listener's callers:
+  their handshakes are decided one at a time, on that listener's receive
+  thread. A decider shared by several listeners (an IPv4 and an IPv6
+  listener on the same port number are two) runs on each one's thread,
+  possibly at once: mark in one atomic step, an insert that reports
+  whether the name was there. A name marked for a caller that then never
+  reaches `accept()` (a wrong passphrase, a refused handshake-v4 caller, a
+  caller that gave up) stays marked until your code clears it.
 - **The table is keyed by stream ID only.** A decision that needs the
   caller's address, a prefix or your own state goes in a
   [decider](#deciding-in-code) or after `accept()`.

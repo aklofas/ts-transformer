@@ -435,7 +435,7 @@ A second encoder sends to the same port (a test sender, a restarted encoder with
 
 **Every connection on an SRT listener's port stalls, or new callers time out**
 
-Established connections from one listener all stall together (late or dropped messages on every receiver, `pktRcvDrop` rising) and new callers time out or wait seconds to connect, while other ports on the host are fine. Cause: the listener's decider (`SrtListenerBuilder::decider`) is slow. It runs on libsrt's receive thread for that port, and nothing on the port moves while it runs: on loopback at the default 120 ms latency, a 200 ms decision delayed deliveries by up to 210 ms and a 2 s one made a sender drop 99 messages. A rejecting decision costs more, as libsrt decides a refused caller again for each copy of its handshake it holds.
+Established connections from one listener all stall together (messages arriving late on every receiver, and the senders' `packets_dropped_send` (`pktSndDropTotal`) rising) and new callers time out or wait seconds to connect, while other ports on the host are fine. Cause: the listener's decider (`SrtListenerBuilder::decider`) is slow. It runs on libsrt's receive thread for that port, which reads nothing while it runs: on loopback at the default 120 ms latency, a 200 ms decision delayed deliveries by up to 210 ms and a 2 s one made a sender drop 99 messages. A rejecting decision costs more, as libsrt decides a refused caller again for each copy of its handshake it holds.
 
 Diagnosis: the log shows `SRT listener: a decider took <N> ms` (at most one line per 10 s per listener) for any decision of 50 ms or more.
 

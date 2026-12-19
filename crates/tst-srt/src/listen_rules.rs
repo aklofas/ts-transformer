@@ -4,9 +4,10 @@
 //! callback before it starts listening. The callback asks the listener's
 //! [`ListenDecider`], if it has one, then looks the caller's stream ID up in
 //! the listener's [`ListenRules`], and accepts, accepts with a passphrase, or
-//! rejects with a reason the caller reads. A listener with no decider, no
-//! [`default_rule`](crate::SrtListenerConfig::default_rule) and a table that
-//! was never edited accepts every caller, as libsrt does by default.
+//! rejects with a reason the caller reads. A listener with no decider, the
+//! default [`default_rule`](crate::SrtListenerConfig::default_rule) and a
+//! table that was never edited accepts every caller, as libsrt does by
+//! default.
 //! Wherever a passphrase applies (a listener-wide one or an `AcceptWith`
 //! rule) a handshake-v4 caller is refused with
 //! [`RejectReason::VersionUnsupported`]; see [`ListenRule::AcceptWith`].
@@ -139,8 +140,9 @@ type DeciderFn = dyn Fn(&Handshake<'_>) -> Option<ListenRule> + Send + Sync + 's
 ///
 /// The decider runs inside the handshake, on libsrt's receive thread for the
 /// listener's UDP port. For its whole duration the listener and every
-/// connection accepted from it stand still: nothing on that port is read,
-/// acknowledged or delivered, and later handshakes wait. On loopback at the
+/// connection accepted from it stand still: nothing on that port is read or
+/// acknowledged, so their receivers deliver only what they had already
+/// buffered, and later handshakes wait. On loopback at the
 /// default 120 ms latency, a 200 ms decision delayed an established
 /// connection's deliveries by up to 210 ms, and a 2 s one made its sender
 /// drop 99 messages as too late. So it must not block or wait on I/O;
