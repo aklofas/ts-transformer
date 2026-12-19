@@ -45,16 +45,19 @@ The connection model mirrors `std::net::TcpStream` / `TcpListener`:
 - `SrtSocket::state()` answers `Connected`, `Broken` or `Closed` and returns
   at once: it is one local query to libsrt and no packet is exchanged.
   `Connected`: carry on. `Broken`: the link is gone but received data may
-  still be waiting, so read until `recv` errors, then drop the socket; a
-  peer's close reads `Broken` until the data it sent has been read, and
-  `Closed` shortly after (about a second on a local link). `Closed`: nothing
+  still be waiting, so keep reading while the socket reads `Broken`, then
+  drop it; a peer's close reads `Broken` until the data it sent has been
+  read, and `Closed` shortly after (about a second on a local link). A
+  message that arrived within the latency before the close is handed out
+  when it is due, and until then `recv` fails at once with
+  `ConnectionBroken`: the first error is not the end of the data. `Closed`: nothing
   more can be read or sent, so drop the socket; it means the peer closed the
   socket, this side did, or process exit has begun. `Connected` does not
   prove the peer is still there: a peer that closes within about 1 ms of
   accepting a caller that connected in libsrt's blocking mode leaves the
-  caller reading `Connected` until its peer idle timeout (about 5 s). The
-  answer is about that socket only while the `SrtSocket` is alive, because
-  libsrt may reuse a closed socket's id.
+  caller reading `Connected` until its peer idle timeout (libsrt's default:
+  5 s). The answer is about that socket only while the `SrtSocket` is alive,
+  because libsrt may reuse a closed socket's id.
 
 Caller, sending five messages then closing:
 
