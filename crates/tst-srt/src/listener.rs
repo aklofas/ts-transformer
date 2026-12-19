@@ -225,8 +225,8 @@ impl SrtListener {
     /// Block until an incoming connection completes the SRT handshake.
     ///
     /// A socket returned here and closed at once may reach a caller that
-    /// connected in libsrt's blocking mode only at its peer idle timeout,
-    /// about 5 s later: see [`SrtSocket::close`]. Messages sent on it within
+    /// connected in libsrt's blocking mode only at its peer idle timeout
+    /// (libsrt's default: 5 s): see [`SrtSocket::close`]. Messages sent on it within
     /// a few milliseconds of the handshake (right after an `accept` that was
     /// already waiting) can be lost to such a caller when nothing follows
     /// them within about a second; a continuous stream recovers them. A
