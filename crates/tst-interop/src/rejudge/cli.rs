@@ -20,8 +20,8 @@ fn value(args: &[String], i: usize, flag: &str) -> String {
 }
 
 /// Entry point for `rejudge soak ...`: exits 0 when every harvest's two
-/// judges agree, 1 when any differ, 2 on a usage error, a refused harvest
-/// or one neither judge could judge.
+/// judges agree, 1 when any differ, 2 on a usage error or a harvest not
+/// judged.
 pub fn run(args: &[String]) -> ! {
     match args.first().map(String::as_str) {
         Some("soak") => {}
@@ -144,7 +144,7 @@ fn judge_one(
         Ok(case) => case,
         Err(reason) => {
             println!("case {number}: {}", harvest.display());
-            println!("  result: REFUSED: {reason}");
+            println!("  result: NOT JUDGED: {reason}");
             return Status::NotJudged;
         }
     };
@@ -161,7 +161,7 @@ fn judge_one(
     ) {
         Ok(judged) => judged,
         Err(reason) => {
-            println!("  result: REFUSED: {reason}");
+            println!("  result: NOT JUDGED: {reason}");
             return Status::NotJudged;
         }
     };

@@ -83,8 +83,8 @@ impl Case {
 }
 
 /// Reads a harvest's declared legs and its inputs, and derives the judge's
-/// two flag values. Refuses (the reason as `Err`) a harvest missing an input
-/// the judge needs, or one whose flag values cannot be derived.
+/// two flag values. A harvest missing an input the judge needs, or one
+/// whose flag values cannot be derived, is not judged (the reason as `Err`).
 ///
 /// # Errors
 /// The reason the case cannot be judged.
@@ -598,10 +598,11 @@ pub fn exit_code(statuses: &[Status]) -> i32 {
 /// Runs the base and then the candidate judge on fresh read-only copies of
 /// the case's inputs under `dir`, compares the two, and writes the case's
 /// record. A harvest that changed between the two snapshots, a judge that
-/// could not start, or one that changed its staged inputs refuses the case.
+/// could not start, ran past its bound or changed its staged inputs leaves
+/// the case not judged.
 ///
 /// # Errors
-/// The reason the case was refused.
+/// The reason the case was not judged.
 pub fn run_case(
     case: &Case,
     base: &Binary,
@@ -1274,7 +1275,7 @@ mod tests {
     }
 
     #[test]
-    fn an_underivable_flag_is_refused() {
+    fn an_underivable_flag_is_not_judged() {
         let scratch = Scratch::new("underivable");
         let dir = harvest(&scratch.0, FIVE_LEGS, None);
         let err = derive_case(1, &dir, &Overrides::default()).unwrap_err();
@@ -1316,7 +1317,7 @@ mod tests {
     }
 
     #[test]
-    fn an_unknown_leg_is_refused() {
+    fn an_unknown_leg_is_not_judged() {
         let scratch = Scratch::new("unknown");
         let dir = harvest(&scratch.0, &["srt", "rist", "hls"], Some(RESULTS));
         let err = derive_case(1, &dir, &Overrides::default()).unwrap_err();
@@ -1352,7 +1353,7 @@ mod tests {
     }
 
     #[test]
-    fn a_judge_that_rewrites_a_staged_input_is_refused() {
+    fn a_judge_that_rewrites_a_staged_input_is_not_judged() {
         let scratch = Scratch::new("rewrite");
         let case = five_leg_case(&scratch.0);
         let mut judge = Fake(

@@ -231,7 +231,7 @@ fn the_current_judge_reproduces_the_fixture() {
 }
 
 #[test]
-fn a_declared_leg_without_its_report_is_refused() {
+fn a_declared_leg_without_its_report_is_not_judged() {
     let ws = Workspace::new("missing");
     let harvest = ws.harvest("archive", "harvest");
     fs::remove_file(harvest.join("whep").join("viewer-report.json")).unwrap();
@@ -242,7 +242,7 @@ fn a_declared_leg_without_its_report_is_refused() {
     // Refused by the presence check, which names the file as the harvest
     // lays it out, not by a later failure to read it.
     assert!(
-        text.contains("REFUSED: whep/viewer-report.json is missing from the harvest"),
+        text.contains("NOT JUDGED: whep/viewer-report.json is missing from the harvest"),
         "{text}"
     );
     assert_eq!(
@@ -467,7 +467,7 @@ mod script_judges {
     /// stage, and a judge that changed its inputs has not judged the
     /// harvest, so the case is refused rather than compared.
     #[test]
-    fn a_judge_that_links_an_input_elsewhere_is_refused_and_the_target_is_untouched() {
+    fn a_judge_that_links_an_input_elsewhere_is_not_judged_and_the_target_is_untouched() {
         use std::os::unix::fs::PermissionsExt;
         let ws = Workspace::new("link-file");
         let harvest = ws.harvest("archive", "harvest");
@@ -486,7 +486,7 @@ mod script_judges {
         assert_eq!(out.status.code(), Some(2), "{text}");
         assert!(
             text.contains(
-                "REFUSED: the base judge changed its staged input: exits.json (no longer a file)"
+                "NOT JUDGED: the base judge changed its staged input: exits.json (no longer a file)"
             ),
             "{text}"
         );
@@ -500,7 +500,8 @@ mod script_judges {
     /// where each staged file lives catches it, and the read-only harvest
     /// files keep their mode.
     #[test]
-    fn a_judge_that_links_a_staged_folder_to_the_harvest_is_refused_and_the_harvest_is_untouched() {
+    fn a_judge_that_links_a_staged_folder_to_the_harvest_is_not_judged_and_the_harvest_is_untouched()
+     {
         let mut ws = Workspace::new("link-folder");
         let harvest = ws.harvest("archive", "harvest");
         ws.lock(&harvest);
@@ -519,7 +520,7 @@ mod script_judges {
         assert_eq!(out.status.code(), Some(2), "{text}");
         assert!(
             text.contains(
-                "REFUSED: the base judge changed its staged input: srt/proxy-stats.json \
+                "NOT JUDGED: the base judge changed its staged input: srt/proxy-stats.json \
                  (its folder is no longer the staged one)"
             ),
             "{text}"
@@ -569,7 +570,8 @@ mod script_judges {
         assert_eq!(out.status.code(), Some(2), "{text}");
         assert!(
             text.contains(
-                "the base judge changed its staged input: exits.json (replaced by another file)"
+                "NOT JUDGED: the base judge changed its staged input: exits.json \
+                 (replaced by another file)"
             ),
             "{text}"
         );
