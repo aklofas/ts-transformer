@@ -544,11 +544,16 @@ fn serve(allowed: Arc<RwLock<HashSet<Vec<u8>>>>) -> Result<(), Box<dyn std::erro
   stand still, and later handshakes wait. On loopback at the default
   120 ms latency, a 200 ms decision delayed an established connection's
   deliveries by up to 210 ms, and a 2 s one made its sender drop 99
-  messages as too late. Decide from state already in memory; never block,
-  wait on I/O or call into that listener (close, cancel or drop it, or call
-  `accept()`). Editing the listen rules from inside it is fine. A decision
-  of 50 ms or more logs a warning with its duration, at most one per 10 s
-  per listener.
+  messages as too late. Decide from state already in memory; never block
+  or wait on I/O. Editing the listen rules from inside it is fine. A
+  decision of 50 ms or more logs a warning with its duration, at most one
+  per 10 s per listener.
+- **It may close its own listener.** A close, cancel or drop of the
+  listener, or of a connection accepted from that port, made inside the
+  decider returns at once and takes effect after the decider returns; a
+  handshake already waiting on the port can still be decided first.
+  `accept()` and `accept_timeout()` called inside a decider, on any
+  listener, return `AcceptError::Other` at once.
 - **What it is shown comes from the caller.** `stream_id()` is untrusted
   bytes: up to 512 of them, cut at the first NUL, empty when the caller
   sent none (a handshake-v4 caller always), not necessarily UTF-8.
@@ -575,7 +580,7 @@ fn serve(allowed: Arc<RwLock<HashSet<Vec<u8>>>>) -> Result<(), Box<dyn std::erro
   callers are decided while the listener runs, let the closure read state
   it shares with your code, or answer `None` and edit the listen rules,
   which stay editable through `SrtListener::rules`. Closing the listener
-  while a decision runs waits for that decision.
+  from another thread while a decision runs waits for that decision.
 - **A listener a URL opens takes no decider.** `SrtUrl::accept_one`, and
   the shells and receivers that open listener URLs through it, build their
   listener from the URL alone. In Rust, take `url.listener_config()`, set

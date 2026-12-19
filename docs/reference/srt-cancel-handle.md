@@ -259,7 +259,9 @@ both kinds ([Python](/docs/languages/python.md#what-answers-while-another-thread
 - An `SrtListener`'s `close()`, `Drop` and cancel wait for a decision its
   [decider](/docs/guides/srt.md#deciding-in-code) is making on libsrt's
   thread: a close fired 300 ms into a 2 s decision returned about 1.7 s
-  later.
+  later. One made inside the listener's own decider, or of a connection
+  accepted from that port, returns at once instead and takes effect after
+  the decider returns.
 - `MuxSender::close()` cancels first, then waits for a send parked on
   another thread to honour the cancel and release the sender's lock, then
   closes the transport. `MuxSender::finish()` cancels nothing: it waits

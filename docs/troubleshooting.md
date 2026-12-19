@@ -439,7 +439,7 @@ Established connections from one listener all stall together (late or dropped me
 
 Diagnosis: the log shows `SRT listener: a decider took <N> ms` (at most one line per 10 s per listener) for any decision of 50 ms or more.
 
-Fix: decide from state already in memory (a set or map behind a lock the decider only reads, kept current by your own thread). Never block, wait on I/O or call into that listener (close, cancel or drop it, or `accept()`) from inside the decider.
+Fix: decide from state already in memory (a set or map behind a lock the decider only reads, kept current by your own thread). Never block or wait on I/O inside the decider.
 
 ## All `UnpairedVideo`, zero `Paired`
 
