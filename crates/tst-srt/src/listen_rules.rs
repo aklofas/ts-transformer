@@ -248,6 +248,13 @@ impl Drop for DeciderMarker {
     }
 }
 
+/// Run `f` as a decider's thread runs its decider. For the closer's tests.
+#[cfg(test)]
+pub(crate) fn inside_a_decider<R>(f: impl FnOnce() -> R) -> R {
+    let _marker = DeciderMarker::set();
+    f()
+}
+
 /// Why a [`ListenRules`] edit was refused.
 #[derive(Debug, thiserror::Error)]
 #[non_exhaustive]
