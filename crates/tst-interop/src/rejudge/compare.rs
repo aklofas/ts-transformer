@@ -321,9 +321,9 @@ impl fmt::Display for Entry {
 /// The most of one line an entry shows.
 const SHOWN_CHARS: usize = 300;
 
-/// `text` as printed: its first [`SHOWN_CHARS`] characters and its length
-/// when it is longer, so a value or a stream line cannot flood the tool's
-/// output (the record keeps it whole).
+/// `text` as printed: its first 300 characters and its length when it is
+/// longer, so a value or a stream line cannot flood the tool's output (the
+/// record keeps it whole).
 pub fn clipped(text: &str) -> String {
     let chars = text.chars().count();
     if chars <= SHOWN_CHARS {
