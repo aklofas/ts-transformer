@@ -1113,33 +1113,48 @@ tst-interop rejudge soak --base-bin OLD --cand-bin NEW \
 
 `OLD` and `NEW` are any two `tst-interop` builds of one profile, usually
 the base branch's and the candidate's; the binary that runs the command only
-drives them, and one build given twice checks that the judge is
-deterministic. Each `--harvest` is a soak `--outdir`.
+drives them. Both are copied into `--work` (`bin/`) and hashed before the
+first harvest, and the copies are what run, so a rebuild during the run
+changes nothing. One build given twice checks that the judge is
+deterministic, and the tool says so ("a determinism check, not a
+comparison"). Each `--harvest` is a soak `--outdir`.
 
 Per harvest the tool reads the legs `soak-config.json` declares and lists
 the files `report soak` reads: `rss.csv`, `soak-config.json`, `exits.json`,
 the srt and rist legs' three reports, each publish leg's `recv-report.json`
 with the `source.sha256` beside it when there is one, and the whep leg's two
 files. A declared leg's missing file refuses the harvest before any judge
-runs. The argument list is the one `soak.sh` builds; `--outage-period-s` and
-the RSS-slope threshold come from the harvest's own `soak-results.json` (a
-recorded null threshold passes no flag, as `soak.sh` does), and a value given
-on the command line wins and is printed. Each judge runs on its own fresh,
-read-only copy of the inputs under `--work`, with only `PATH` (and
-`SystemRoot` on Windows) in its environment, and writes
-`rejudged-results.json` there. The harvest is
+runs. The argument list is the tool's own copy of the one `soak.sh` builds;
+`--outage-period-s` and the RSS-slope threshold come from the harvest's own
+`soak-results.json` (a recorded null threshold passes no flag, as `soak.sh`
+does), and a value given on the command line wins and is printed. Each
+judge runs on its own fresh, read-only copy of the inputs under `--work`,
+with only `PATH` (and `SystemRoot` on Windows) in its environment, writes
+`rejudged-results.json` there, and has its stdout and stderr kept beside it
+in `stdout` and `stderr`. A judge still running after 300 s (the real judge
+takes about 0.2 s on a 48-hour harvest) is killed and the harvest is NOT
+JUDGED. A judge that changes its staged inputs (rewrites one, or swaps a
+file or folder for a link) did not judge the harvest: the harvest is
+refused, and clearing the copies follows no link. The harvest itself is
 hashed before and after both runs; a change refuses it.
 
-Compared: the exit codes, stdout and stderr, exactly, and the two outputs by
-value. Objects are compared key by key; arrays of records are paired by
-`name`, else by `leg` (with `process` when present), else by index; numbers
-exactly; key order apart, so one inserted verdict is one addition and one
-order entry. A verdict whose `pass`, `provisional` or `excused` changes is
-listed as moved. A judge that wrote no output differs from one that did;
-when neither did, the harvest is NOT JUDGED. Each harvest's record (every
-input's SHA-256, both argument lists, both builds' SHA-256 and size, the
-exits and every entry) is `rejudge-record.json` in its folder under
-`--work`.
+Compared: the exit codes, and stdout and stderr byte for byte; the two
+outputs by value. Objects are compared key by key; arrays of records are
+paired by `name`, else by `leg` (with `process` when present), else by
+index; numbers by the value they parse to; key order apart, so one inserted
+verdict is one addition and one order entry. A verdict whose `pass`,
+`provisional` or `excused` changes is listed as moved. An output is a report
+when it is one JSON object: a judge that wrote none differs from one that
+did, and when neither did (no file, an empty one, or anything else that is
+not a JSON object) the harvest is NOT JUDGED. Two outputs equal in values
+and order are equal whatever their bytes, so a dependency bump that only
+reformats numbers or whitespace reads equal; each harvest's block says
+`output bytes identical: yes`, or `no (values and order equal)` when only
+the formatting differs. Each harvest's record (every input's SHA-256, both
+argument lists, both builds' paths, copies, SHA-256 and size, the exits, the
+bytes line's answer and every entry) is `rejudge-record.json` in its folder
+under `--work`. A long stream is printed by its first and last ten lines and
+a changed one at its first different line; the record keeps both whole.
 
 The candidate's output is also compared with the harvest's own
 `soak-results.json` and printed as the "archived" column: it shows how far
@@ -1149,19 +1164,37 @@ never written under a report's name.
 
 Exit 0 when every harvest's two judges agree and 1 when any differ; 2 on a
 usage error or when any harvest was refused (a missing input, a flag value
-it cannot derive, a harvest that changed, a judge that could not start) or
-NOT JUDGED, which wins over 1. `--work` must be empty or absent and lie outside each harvest
+it cannot derive, a harvest that changed, a judge that could not start or
+changed its inputs) or NOT JUDGED (also a judge killed at its bound), which
+wins over 1. `--work` must be empty or absent and lie outside each harvest
 and the folder that holds it; that is checked before anything is written.
+Keep it outside the archive collection too: the tool does not know where
+that collection starts.
 
-What it cannot show: a harvest keeps the receivers' folded reports, not
-their captures, so only the fold is run again. A change to the receivers'
-attribution or oracles, the corruption tap, the senders, the proxy or the
-supervisor moves nothing here, and an empty list for such a change says
-nothing about it. The checked-in harvest
-`crates/tst-interop/tests/fixtures/rejudge/five-legs/` goes through the tool
-in ordinary CI, and its `soak-results.json` must stay the current judge's
-output for its inputs: a judge change regenerates it (the command is in
-`crates/tst-interop/tests/rejudge.rs`) and the diff shows what moved.
+What it cannot show:
+
+- A harvest keeps the receivers' folded reports, not their captures, so
+  only the fold is run again. A change to the receivers' attribution or
+  oracles, the corruption tap, the senders, the proxy or the supervisor
+  moves nothing here, and an empty list for such a change says nothing
+  about it.
+- Only soak runs are re-judged; the stress runs' reports (`report step`,
+  `report hold`, `report stress`) are not.
+- The argument list is the tool's own copy of what `soak.sh` passes, kept in
+  step by the unit test `rejudge::tests::the_argv_matches_soak_sh`. A change
+  to `soak.sh`'s `REPORT_ARGS` or to its `--validate-only` pre-check is not
+  exercised: that test makes the tool change with it, and an empty list then
+  says nothing about the `soak.sh` change.
+- Numbers compare as the `u64`, `i64` or `f64` they parse to, so integers
+  wider than 64 bits, or decimals written past an `f64`'s precision, that
+  differ can read equal by value; the bytes line then says `no`. The judge
+  writes no such numbers today.
+
+The checked-in harvest `crates/tst-interop/tests/fixtures/rejudge/five-legs/`
+goes through the tool in ordinary CI, and its `soak-results.json` must stay
+the current judge's output for its inputs: a judge change regenerates it
+(the command is in `crates/tst-interop/tests/rejudge.rs`) and the diff shows
+what moved.
 
 ### Realism knobs
 

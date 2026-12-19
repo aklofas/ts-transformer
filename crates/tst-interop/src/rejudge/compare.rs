@@ -1,7 +1,8 @@
-//! Compares two judge runs: their exit status, their output streams and the
-//! JSON each wrote. Objects are compared by key, arrays of records by their
-//! natural key, numbers exactly, and key order apart from values, so a
-//! verdict inserted mid-list is one addition, not a cascade.
+//! Compares two judge runs: their exit status, their output streams (byte
+//! for byte) and the JSON report each wrote. Objects are compared by key,
+//! arrays of records by their natural key, numbers by the `u64`, `i64` or
+//! `f64` they parse to, and key order apart from values, so a verdict
+//! inserted mid-list is one addition, not a cascade.
 
 use std::fmt;
 
