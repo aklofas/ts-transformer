@@ -25,7 +25,10 @@ fn proven_pair() -> (SrtSocket, SrtSocket, SrtListener) {
             .connect(format!("127.0.0.1:{port}"))
             .expect("connect")
     });
-    let (mut accepted, _) = lb.listener.accept().expect("accept");
+    let (mut accepted, _) = lb
+        .listener
+        .accept_timeout(Duration::from_secs(5))
+        .expect("accept");
     let mut caller = caller.join().expect("caller thread");
     let mut buf = [0u8; 1500];
     caller.send(&MSG).expect("caller send");
