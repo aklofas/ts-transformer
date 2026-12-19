@@ -216,8 +216,8 @@ pub enum Entry {
         base: bool,
         cand: bool,
     },
-    /// A side's results file is not one JSON document.
-    Unparsable {
+    /// A side's results file is not a JSON report (one JSON object).
+    NotAReport {
         side: String,
         error: String,
     },
@@ -297,8 +297,11 @@ impl fmt::Display for Entry {
                     wrote(cand)
                 )
             }
-            Entry::Unparsable { side, error } => {
-                write!(f, "results file not JSON on the {side} side: {error}")
+            Entry::NotAReport { side, error } => {
+                write!(
+                    f,
+                    "results file is not a JSON report on the {side} side: {error}"
+                )
             }
         }
     }
@@ -321,8 +324,8 @@ pub struct RunOutput {
 pub enum Outcome {
     Equal,
     Differ(Vec<Entry>),
-    /// Neither side wrote a results file: nothing was judged, which is
-    /// never "equal".
+    /// Neither side wrote a report (no results file, or one that is not a
+    /// JSON object): nothing was judged, which is never "equal".
     NotJudged,
 }
 
@@ -585,22 +588,37 @@ fn by_index(path: &str, base: &[Json], cand: &[Json], identity: &[&str], out: &m
     }
 }
 
-/// Parses both documents and compares them; a side that is not JSON is an
-/// entry of its own.
+/// A results file as a report: one JSON object.
+fn report(bytes: &[u8]) -> Result<Json, String> {
+    match Json::parse(bytes)? {
+        Json::Object(entries) => Ok(Json::Object(entries)),
+        other => {
+            let kind = match other {
+                Json::Null => "null",
+                Json::Bool(_) => "a boolean",
+                Json::Number(_) => "a number",
+                Json::String(_) => "a string",
+                Json::Array(_) => "an array",
+                Json::Object(_) => unreachable!(),
+            };
+            Err(format!("{kind}, not a JSON object"))
+        }
+    }
+}
+
+/// Parses both results files as reports and compares them; a side that is
+/// not a report is an entry of its own.
 fn compare_documents(
     (base_side, base): (&str, &[u8]),
     (cand_side, cand): (&str, &[u8]),
     identity: &[&str],
 ) -> Vec<Entry> {
-    if base == cand {
-        return Vec::new();
-    }
-    match (Json::parse(base), Json::parse(cand)) {
+    match (report(base), report(cand)) {
         (Ok(b), Ok(c)) => compare_json(&b, &c, identity),
         (b, c) => [(base_side, b), (cand_side, c)]
             .into_iter()
             .filter_map(|(side, parsed)| {
-                parsed.err().map(|error| Entry::Unparsable {
+                parsed.err().map(|error| Entry::NotAReport {
                     side: side.to_string(),
                     error,
                 })
@@ -627,12 +645,14 @@ pub fn stream_text(bytes: &[u8]) -> String {
 }
 
 /// Compares the candidate's run with the base's: exit status, stdout,
-/// stderr and the results file (by value when both wrote one).
+/// stderr and the results file (by value when both wrote a report).
 pub fn compare_runs(base: &RunOutput, cand: &RunOutput, identity: &[&str]) -> Outcome {
-    let mut out = Vec::new();
-    if base.results.is_none() && cand.results.is_none() {
+    let wrote_a_report =
+        |run: &RunOutput| run.results.as_deref().is_some_and(|r| report(r).is_ok());
+    if !wrote_a_report(base) && !wrote_a_report(cand) {
         return Outcome::NotJudged;
     }
+    let mut out = Vec::new();
     if base.exit != cand.exit {
         out.push(Entry::Exit {
             base: base.exit,
@@ -705,7 +725,7 @@ mod tests {
                 Entry::Stdout { .. } => "stdout".to_string(),
                 Entry::Stderr { .. } => "stderr".to_string(),
                 Entry::Output { .. } => "output".to_string(),
-                Entry::Unparsable { side, .. } => format!("unparsable {side}"),
+                Entry::NotAReport { side, .. } => format!("not a report {side}"),
             })
             .collect()
     }
@@ -904,13 +924,40 @@ mod tests {
     }
 
     #[test]
+    fn output_that_is_a_report_on_neither_side_is_not_judged() {
+        for (base, cand) in [
+            ("", ""),
+            ("not json", "not json"),
+            ("[1]", "[1]"),
+            ("null", "null"),
+            ("one", "two"),
+        ] {
+            let outcome = compare_runs(&run(1, "s", Some(base)), &run(1, "s", Some(cand)), &[]);
+            assert!(
+                matches!(outcome, Outcome::NotJudged),
+                "{base:?} against {cand:?}: {outcome:?}"
+            );
+        }
+        // No results file on one side and no report on the other.
+        let outcome = compare_runs(&run(2, "s", None), &run(1, "s", Some("x")), &[]);
+        assert!(matches!(outcome, Outcome::NotJudged), "{outcome:?}");
+        // A report on one side only differs.
+        let base = run(1, "s", Some("[1]"));
+        let cand = run(1, "s", Some(r#"{"overall_pass":false}"#));
+        assert!(matches!(
+            compare_runs(&base, &cand, &[]),
+            Outcome::Differ(_)
+        ));
+    }
+
+    #[test]
     fn an_unparsable_output_differs() {
         let base = run(1, "", Some(r#"{"overall_pass":false}"#));
         let cand = run(1, "", Some("{\"overall_pass\":"));
         let Outcome::Differ(entries) = compare_runs(&base, &cand, &[]) else {
             panic!("expected a difference");
         };
-        assert_eq!(kinds(&entries), ["unparsable cand"]);
+        assert_eq!(kinds(&entries), ["not a report cand"]);
     }
 
     #[test]
