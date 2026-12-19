@@ -148,8 +148,9 @@ type DeciderFn = dyn Fn(&Handshake<'_>) -> Option<ListenRule> + Send + Sync + 's
 /// drop 99 messages as too late. So it must not block or wait on I/O;
 /// answer from state already in memory. A blocking call on that port (a
 /// `recv` on a connection accepted from it, a `send` whose buffer is full,
-/// a connect to it) ends only at its own timeout, and never without one:
-/// what it waits for is read by the thread it holds. Editing the listen
+/// a connect to it) ends at its own timeout, or never without one unless
+/// another thread closes that socket: what it waits for is read by the
+/// thread it holds. Editing the listen
 /// rules from inside it, its own listener's included, is fine: no tst-srt
 /// lock is held while it runs. Process exit waits for a decision in
 /// progress, as a close of the listener from another thread does. Never end
@@ -160,14 +161,14 @@ type DeciderFn = dyn Fn(&Handshake<'_>) -> Option<ListenRule> + Send + Sync + 's
 /// A decider may close, cancel or drop any SRT socket, its own listener and
 /// the connections accepted from its port included. The call returns at
 /// once and another thread makes the close. A close of the listener itself
-/// completes only after the decider has returned, and so does a close that
-/// waits for unsent data to be acknowledged; any other close takes effect
-/// right away, while the decider still runs. So never wait inside a decider
+/// completes only after the decider has returned; a close on its port that
+/// waits for unsent data waits until then, or until its linger ends; any
+/// other close takes effect right away, while the decider still runs. So never wait inside a decider
 /// for a close to take effect; a pipeline shell's `close()` is such a wait
 /// when a send on it is parked on another thread. From the moment a decider
 /// closes its listener, the listener refuses every caller with
-/// [`RejectReason::Fallback`], the one being decided included unless the
-/// decider rejects it. Each close made inside a decider runs on a thread of
+/// [`RejectReason::Fallback`], the one being decided included unless its
+/// rule rejects it. Each close made inside a decider runs on a thread of
 /// its own for as long as the close takes, up to the socket's linger when
 /// the peer leaves data unacknowledged. If that thread cannot be started, a
 /// warning is logged and the socket stays open until the process exits.
@@ -756,9 +757,9 @@ fn ask_decider(
     stream_id: &[u8],
 ) -> Decided {
     // Declared before the clone, so reset after the clone is dropped. The
-    // clone is the decider's last reference when its
-    // listener was closed on another thread during the decision; what the
-    // decider owns is then dropped here, on libsrt's thread, where a
+    // clone is the decider's last reference when its listener was closed
+    // during the decision, on another thread or by the decider itself; what
+    // the decider owns is then dropped here, on libsrt's thread, where a
     // socket's close has to be deferred like one made inside the decision.
     let _marker = DeciderMarker::set();
     // Every early return comes before the clone, so none of them drops it.

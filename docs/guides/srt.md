@@ -556,18 +556,20 @@ fn serve(allowed: Arc<RwLock<HashSet<Vec<u8>>>>) -> Result<(), Box<dyn std::erro
   messages as too late. Decide from state already in memory; never block
   or wait on I/O. A blocking call on that port (a `recv` on a connection
   accepted from it, a `send` whose buffer is full, a connect to it) ends
-  only at its own timeout, and never without one. Editing the listen rules
+  at its own timeout, or never without one unless another thread closes
+  that socket. Editing the listen rules
   from inside it is fine. A decision of 50 ms or more logs a warning with
   its duration, at most one per 10 s per listener.
 - **It may close its own listener, or any other SRT socket.** A close,
   cancel or drop made inside a decider returns at once; another thread
   makes the close. The listener's own close completes after the decider
-  returns, as does one that waits for unsent data to be acknowledged; any
-  other close takes effect right away. Never wait inside a decider for a
+  returns; a close on its port that waits for unsent data waits until
+  then, or until its linger ends; any other close takes effect right
+  away. Never wait inside a decider for a
   close to take effect (a pipeline shell's `close()` is such a wait when a
   send on it is parked on another thread). From the moment a decider
   closes its listener, the listener refuses every caller with `Fallback`,
-  the one being decided included unless the decider rejects it. Each close
+  the one being decided included unless its rule rejects it. Each close
   made inside a decider runs on a thread of its own for as long as the
   close takes, up to the socket's linger when the peer leaves data
   unacknowledged.
