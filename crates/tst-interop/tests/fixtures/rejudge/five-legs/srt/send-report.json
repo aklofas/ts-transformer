@@ -1,0 +1,43 @@
+{
+  "video_aus": 18000,
+  "keyframes": 600,
+  "klv_records": 6000,
+  "klv_set_sha256": null,
+  "audio_frames": 28125,
+  "programs_seen": 1,
+  "pts_monotonic": true,
+  "misp_sei_seen": false,
+  "bytes": 148000000,
+  "stream_sha256": "1b2c3d4e5f60718293a4b5c6d7e8f90112233445566778899aabbccddeeff001",
+  "discontinuities": 0,
+  "nonconformant": 0,
+  "damaged_pes": 0,
+  "corruption": {
+    "packets_seen": 787234,
+    "injections": 200,
+    "detectable": 120,
+    "per_class": {
+      "body_flip": 60,
+      "drop": 20,
+      "dup": 20,
+      "garbage": 20,
+      "header": 40,
+      "psi_flip": 20,
+      "truncate": 20
+    },
+    "bytes_in": 147999052,
+    "bytes_out": 147999992,
+    "passthrough_unclassified": 0,
+    "log_write_failed": false
+  },
+  "managed_send": {
+    "reconnect_attempts": 4,
+    "reconnect_successes": 2,
+    "gap_messages_dropped": 900,
+    "gap_bytes_dropped": 1188000,
+    "gap_buffer_capacity": 256,
+    "gap_len_at_exit": 0,
+    "reconnect_mode": "background",
+    "overflow_policy": "drop_oldest"
+  }
+}

@@ -1,0 +1,120 @@
+{
+  "pass": false,
+  "failures": [
+    "pts_monotonic: video PTS went backward at access unit 9001"
+  ],
+  "metrics": {
+    "video_aus": 17880,
+    "keyframes": 596,
+    "klv_records": 5960,
+    "klv_set_sha256": null,
+    "audio_frames": 27945,
+    "programs_seen": 1,
+    "pts_monotonic": true,
+    "misp_sei_seen": false,
+    "bytes": 147100000,
+    "stream_sha256": "2c3d4e5f60718293a4b5c6d7e8f90112233445566778899aabbccddeeff00112",
+    "discontinuities": 96,
+    "nonconformant": 22,
+    "damaged_pes": 74,
+    "corruption_attribution": {
+      "injected": 200,
+      "detectable": 120,
+      "resolved": 198,
+      "unresolved": 2,
+      "events": 170,
+      "attributed_events": 170,
+      "attributed_nonconformant": 22,
+      "attributed_discontinuities": 96,
+      "attributed_events_by_pid": {
+        "0": 20,
+        "4096": 2,
+        "4113": 140,
+        "4161": 8
+      },
+      "attributed_events_unpinned": 52,
+      "unexplained_events": [],
+      "unexplained_resyncs": 0,
+      "unexplained_discontinuities": 0,
+      "unexplained_nonconformant": 0,
+      "first_unexplained_nonconformant": null,
+      "first_unexplained_discontinuity": null,
+      "undetected": [],
+      "undetected_count": 0,
+      "unrecovered": [],
+      "unrecovered_count": 0,
+      "undetected_lost": 0,
+      "unrecovered_lost": 0,
+      "detected_by_demux": 98,
+      "detected_by_reader_only": 22,
+      "detected_by_reader_only_per_class": {
+        "garbage": 20,
+        "header": 1,
+        "truncate": 1
+      },
+      "unexplained_transport_loss": 0,
+      "pcr_anomalies_excused": 0,
+      "reconnects_seen": 2,
+      "lost_in_reconnect_gap": 0,
+      "history_skipped": 0,
+      "history_unheard": 0,
+      "resyncs": 52,
+      "injected_fraction": 0.00033,
+      "attribution_window": 500,
+      "recovery_bound": 600,
+      "rate_per_10k": 5,
+      "min_gap": 1000,
+      "classes": [
+        "body_flip",
+        "header",
+        "truncate",
+        "garbage",
+        "drop",
+        "dup",
+        "psi_flip"
+      ],
+      "approx_slack": 128,
+      "anchors_rejected": 0,
+      "adts_prefix_excused": 1,
+      "av1_prefix_excused": 0
+    },
+    "klv_rich": {
+      "records": 5960,
+      "decode_errors": 0,
+      "field_error_records": 0,
+      "census_mismatches": 0,
+      "security_expected": 1192,
+      "security_ok": 1192,
+      "damaged_by_injection": 40,
+      "first_problem": null
+    },
+    "since_reconnect": {
+      "reconnects": 2,
+      "bucket_edges_packets": [
+        1000,
+        10000,
+        100000,
+        1000000
+      ],
+      "discontinuities": [
+        1,
+        3,
+        12,
+        40,
+        30,
+        10
+      ],
+      "nonconformant": [
+        0,
+        1,
+        3,
+        8,
+        7,
+        3
+      ]
+    }
+  },
+  "reconnects": 2,
+  "profile": "audio",
+  "media_tail_s": 1.5
+}

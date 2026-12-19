@@ -1,0 +1,69 @@
+{
+  "forwarded": 134000,
+  "dropped": 3150,
+  "duped": 0,
+  "reordered": 67000,
+  "seed": 1,
+  "config": {
+    "loss_pct": 0.0,
+    "dup_pct": 0.0,
+    "reorder_pct": 0.0,
+    "reorder_hold": 0,
+    "jitter_ms_max": 0,
+    "base_delay_ms": 0,
+    "outage_period_s": null,
+    "outage_dur_s": 0,
+    "schedule": {
+      "seed": 1,
+      "phases": 2,
+      "phase_s": 300,
+      "table": [
+        {
+          "index": 0,
+          "loss_pct": 2.5,
+          "burst": true,
+          "burst_run": [
+            3,
+            8
+          ],
+          "draw_pct": 0.5,
+          "jitter_ms_max": 30,
+          "reorder_pct": 0.75,
+          "reorder_hold": 200,
+          "base_delay_ms": 40
+        },
+        {
+          "index": 1,
+          "loss_pct": 1.25,
+          "burst": false,
+          "burst_run": [
+            1,
+            1
+          ],
+          "draw_pct": 1.25,
+          "jitter_ms_max": 10,
+          "reorder_pct": 0.5,
+          "reorder_hold": 150,
+          "base_delay_ms": 20
+        }
+      ]
+    }
+  },
+  "phases": [
+    {
+      "index": 0,
+      "forwarded": 67000,
+      "dropped": 1700,
+      "duped": 0,
+      "outage_dropped": 0
+    },
+    {
+      "index": 1,
+      "forwarded": 67000,
+      "dropped": 1450,
+      "duped": 0,
+      "outage_dropped": 0
+    }
+  ],
+  "final_snapshot": true
+}

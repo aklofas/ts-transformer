@@ -1,0 +1,49 @@
+{
+  "pass": true,
+  "failures": [],
+  "metrics": {
+    "video_aus": 17970,
+    "keyframes": 599,
+    "klv_records": 5990,
+    "klv_set_sha256": null,
+    "audio_frames": 0,
+    "programs_seen": 1,
+    "pts_monotonic": true,
+    "misp_sei_seen": false,
+    "bytes": 140100000,
+    "stream_sha256": "5f1c0e2a7d3b4c6e8f9a0b1c2d3e4f5a6b7c8d9e0f1a2b3c4d5e6f7a8b9c0d1e",
+    "discontinuities": 0,
+    "nonconformant": 0,
+    "damaged_pes": 0,
+    "klv_rich": {
+      "records": 5990,
+      "decode_errors": 0,
+      "field_error_records": 0,
+      "census_mismatches": 0,
+      "security_expected": 1198,
+      "security_ok": 1198,
+      "damaged_by_injection": 0,
+      "first_problem": null
+    }
+  },
+  "reconnects": null,
+  "profile": "baseline",
+  "publish_mount": {
+    "generation": 5,
+    "rtp_packets_received": 109000,
+    "bytes_received": 141400000,
+    "malformed_packets": 0,
+    "frames_emitted": 109000,
+    "frames_dropped_app": 0,
+    "aus_emitted": 0,
+    "klv_units_emitted": 0,
+    "klv_units_dropped": 0,
+    "ssrc_changes": 0,
+    "source_rejected": 0,
+    "frames_dropped_readers": 0,
+    "aus_dropped": 0,
+    "aus_reordered": 0,
+    "alignment": "NotApplicable",
+    "alignment_steps": 0
+  }
+}
