@@ -938,7 +938,9 @@ mod tests {
             .join("scripts")
             .join("interop")
             .join("soak.sh");
-        let text = fs::read_to_string(soak_sh).unwrap();
+        // Line ends normalised: the block is searched by its line breaks,
+        // and a checkout may write them as CRLF.
+        let text = fs::read_to_string(soak_sh).unwrap().replace("\r\n", "\n");
         let start = text.find("REPORT_ARGS=(\n  report soak\n").unwrap();
         let end = start + text[start..].find("REPORT_RC=0").unwrap();
         let script_flags: Vec<String> = text[start..end]
