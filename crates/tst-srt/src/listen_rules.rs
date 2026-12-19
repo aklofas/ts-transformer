@@ -16,6 +16,7 @@
 use crate::error::{OptionError, RejectReason, last_error};
 use crate::options::Passphrase;
 use crate::socket::set_passphrase;
+use std::cell::Cell;
 use std::collections::{HashMap, VecDeque};
 use std::ffi::{CStr, c_char, c_int, c_void};
 use std::net::SocketAddr;
@@ -212,6 +213,40 @@ impl std::fmt::Debug for ListenDecider {
 // no shared state seen after a panic must build its closure that way.
 impl UnwindSafe for ListenDecider {}
 impl RefUnwindSafe for ListenDecider {}
+
+thread_local! {
+    /// Set on a thread for as long as a listener's decider runs on it. A
+    /// `const` `Cell<bool>` has no destructor, so a closer may read it on a
+    /// thread that is ending.
+    static IN_DECIDER: Cell<bool> = const { Cell::new(false) };
+}
+
+/// Whether the calling thread is inside a listener's decider. That thread
+/// is libsrt's receive thread for the listener's port: a close of a socket
+/// on the port must not run on it, and an `accept` there could not return.
+pub(crate) fn in_decider() -> bool {
+    IN_DECIDER.get()
+}
+
+/// Marks the calling thread as inside a decider until dropped, also on
+/// unwind.
+struct DeciderMarker {
+    was: bool,
+}
+
+impl DeciderMarker {
+    fn set() -> Self {
+        Self {
+            was: IN_DECIDER.replace(true),
+        }
+    }
+}
+
+impl Drop for DeciderMarker {
+    fn drop(&mut self) {
+        IN_DECIDER.set(self.was);
+    }
+}
 
 /// Why a [`ListenRules`] edit was refused.
 #[derive(Debug, thiserror::Error)]
@@ -654,13 +689,20 @@ enum Decided {
 /// Ask `inner`'s decider about one handshake. The one place the hook calls
 /// a decider: the decider's `Arc` is cloned out of its slot here and
 /// dropped before this returns, also on unwind, and no lock of this crate
-/// is held while the decider runs.
+/// is held while the decider runs. The thread reads as [`in_decider`] from
+/// before the clone is taken until after it is dropped.
 fn ask_decider(
     inner: &Inner,
     hs_version: c_int,
     peer: *const BindingSockaddr,
     stream_id: &[u8],
 ) -> Decided {
+    // Declared before the clone, so reset after the clone is dropped, also
+    // on unwind. The clone is the decider's last reference when its
+    // listener was closed on another thread during the decision; what the
+    // decider owns is then dropped here, on libsrt's thread, where a
+    // socket's close has to be deferred like one made inside the decision.
+    let _marker = DeciderMarker::set();
     // The slot's guard is a temporary, released at the end of the statement.
     let Some(decider) = inner.decider().clone() else {
         return Decided::Table;
@@ -1074,6 +1116,52 @@ mod tests {
             Some(true),
             "the decider slot's lock is free while the decider runs"
         );
+    }
+
+    #[test]
+    fn a_decider_whose_last_reference_the_hook_holds_is_dropped_under_the_marker() {
+        /// Records, when dropped, whether its thread was inside a decider.
+        struct Owned(Arc<Mutex<Option<bool>>>);
+        impl Drop for Owned {
+            fn drop(&mut self) {
+                *self.0.lock().unwrap() = Some(in_decider());
+            }
+        }
+
+        for panics in [false, true] {
+            let own: Arc<Mutex<Option<ListenRules>>> = Arc::default();
+            let seen: Arc<Mutex<Option<bool>>> = Arc::default();
+            let inner = {
+                let own = own.clone();
+                let owned = Owned(seen.clone());
+                Arc::new(deciding(move |_| {
+                    let _owned = &owned;
+                    // What `uninstall` does when the listener is closed from
+                    // another thread mid-decision: the slot is emptied, and
+                    // the running call's clone is the last reference.
+                    let rules = own.lock().unwrap().take().expect("filled");
+                    drop(rules.inner.decider().take());
+                    assert!(!panics, "the decider panics");
+                    None
+                }))
+            };
+            *own.lock().unwrap() = Some(ListenRules {
+                inner: inner.clone(),
+            });
+            assert!(!in_decider());
+            let asked =
+                std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| ask(&inner, b"cam")));
+            assert_eq!(asked.is_err(), panics);
+            assert!(
+                !in_decider(),
+                "panics={panics}: the marker is reset when the decision ends"
+            );
+            assert_eq!(
+                *seen.lock().unwrap(),
+                Some(true),
+                "panics={panics}: what the decider owned was dropped inside the decision"
+            );
+        }
     }
 
     #[test]

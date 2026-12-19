@@ -224,7 +224,15 @@ impl SrtListener {
     /// them within about a second; a continuous stream recovers them. A
     /// connection whose stream ID differs from the one the listen rules
     /// decided on is closed here, in that window, and the wait goes on.
+    ///
+    /// Called inside a listener's [decider](crate::ListenDecider), this
+    /// listener's or another's, it returns [`AcceptError::Other`] at once:
+    /// the decider runs on the thread that delivers a port's connections,
+    /// so an accept there would hold that port for as long as it waited.
     pub fn accept(&mut self) -> Result<(SrtSocket, SocketAddr), AcceptError> {
+        if crate::listen_rules::in_decider() {
+            return Err(refused_in_decider());
+        }
         // Held to the end of the function: wrapping the accepted socket
         // reads and sets options on it.
         let Some(_op) = crate::exit_guard::enter() else {
@@ -282,11 +290,15 @@ impl SrtListener {
     /// What [`accept`](Self::accept) says about closing a returned socket at
     /// once, about messages sent on it right after the handshake, and about
     /// the close of a connection whose stream ID differs from the one the
-    /// listen rules decided on holds here too.
+    /// listen rules decided on holds here too, and so does the refusal
+    /// inside a listener's decider.
     pub fn accept_timeout(
         &mut self,
         timeout: Duration,
     ) -> Result<(SrtSocket, SocketAddr), AcceptError> {
+        if crate::listen_rules::in_decider() {
+            return Err(refused_in_decider());
+        }
         // Covers the epoll set and every probe with its option restore.
         let Some(_op) = crate::exit_guard::enter() else {
             return Err(AcceptError::ListenerClosed);
@@ -706,6 +718,18 @@ fn refused_bind() -> BindError {
     BindError::Other {
         kind: crate::error::SrtErrno::Unknown(0),
         message: crate::exit_guard::REFUSED.into(),
+    }
+}
+
+/// What `accept` and `accept_timeout` answer inside a decider, before any
+/// libsrt call. The decider's thread is libsrt's receive thread for its
+/// listener's port: a blocking accept on that listener could never return
+/// there, and any other accept would stall the port for as long as it
+/// waited.
+fn refused_in_decider() -> AcceptError {
+    AcceptError::Other {
+        kind: crate::error::SrtErrno::Unknown(0),
+        message: "accept called inside a listener's decider".into(),
     }
 }
 

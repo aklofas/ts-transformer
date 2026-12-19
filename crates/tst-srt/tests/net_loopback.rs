@@ -34,6 +34,8 @@ mod listen_rules;
 mod listen_rules_decider;
 #[path = "loopback/listen_rules_encrypted.rs"]
 mod listen_rules_encrypted;
+#[path = "loopback/listen_rules_reentry.rs"]
+mod listen_rules_reentry;
 #[path = "loopback/listen_rules_wire.rs"]
 mod listen_rules_wire;
 #[path = "loopback/listener_accept_one_cancellable.rs"]
