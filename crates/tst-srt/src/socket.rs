@@ -1314,6 +1314,13 @@ fn classify_recv_error(raw: crate::error::RawError, buf_len: usize) -> RecvError
 /// What `connect_with` answers once process exit has started.
 /// `SrtConnectError` has no closed variant; `Other` is also what a connect
 /// cancelled by a close reports.
+fn refused_connect() -> SrtConnectError {
+    SrtConnectError::Other {
+        kind: SrtErrno::Unknown(0),
+        message: crate::exit_guard::REFUSED.into(),
+    }
+}
+
 /// libsrt's error for an operation whose socket was closed under it,
 /// built from its code: what a dial ended by a cancel or an exit reports.
 fn closed_during_dial() -> SrtConnectError {
@@ -1337,13 +1344,6 @@ fn raw_error_of(code: c_int) -> crate::error::RawError {
         kind: SrtErrno::from_raw(code),
         code,
         message,
-    }
-}
-
-fn refused_connect() -> SrtConnectError {
-    SrtConnectError::Other {
-        kind: SrtErrno::Unknown(0),
-        message: crate::exit_guard::REFUSED.into(),
     }
 }
 
