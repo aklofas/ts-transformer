@@ -471,6 +471,12 @@ fn build_vendored(mbedtls_prefix: Option<&PathBuf>, sanitizer: Option<&str>) -> 
     // CMAKE_SYSTEM_NAME=iOS to take its Darwin path. No-op off apple-ios.
     apply_apple_ios(&mut cfg, &target);
 
+    // Every run configures from scratch: CMake drops this call's definitions
+    // when a changed compiler makes it reset a kept cache. With mbedTLS on,
+    // the cmake crate clears this directory anyway (its two projects share
+    // it).
+    let _ = std::fs::remove_dir_all(PathBuf::from(env::var("OUT_DIR").unwrap()).join("build"));
+
     let dst = cfg.build();
 
     println!("cargo:rustc-link-search=native={}/lib", dst.display());
