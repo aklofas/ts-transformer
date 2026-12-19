@@ -654,7 +654,9 @@ impl SrtSocket {
     /// connect that is completing when it arrives discards it. Every caller
     /// this library opens connects in blocking mode. The same holds for the
     /// close a drop makes. Refuse such a caller at the handshake with a listen
-    /// rule instead, or close after its first message has arrived.
+    /// rule instead, or close after its first message has arrived. A caller
+    /// that only receives sends no first message: refuse it at the handshake,
+    /// or close no sooner than about 10 ms after the accept.
     pub fn close(self) {
         // ResourceCancel::cancel does the srt_close and is idempotent.
         self.cancel.cancel();
