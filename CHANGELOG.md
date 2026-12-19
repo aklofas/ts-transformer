@@ -466,7 +466,7 @@ Each carries `@Deprecated(since = "0.11.0", forRemoval = true)` and works as bef
 
 ### Changed — tst-srt
 
-- **A handshake that reaches a listener while it is closing is refused.** **Behavior change:** the caller's connect fails with `SrtConnectError::Rejected { reason: RejectReason::Fallback, .. }`, also when the close begins while the listener's decider is deciding that caller and the decision admits it. 0.10.0 admitted it, and the closing listener then dropped the connection without handing it to `accept`. A caller admitted just before a close begins is still connected and then dropped with the listener.
+- **A handshake that reaches a listener while it is closing is refused.** **Behavior change:** the caller's connect fails with `SrtConnectError::Rejected { reason: RejectReason::Fallback, .. }`, also when the close begins while the listener's decider is deciding that caller and the decision admits it. 0.10.0 admitted it, and the closing listener then dropped the connection without handing it to `accept`. A caller admitted before a close begins and not yet accepted is still connected and then dropped with the listener.
 
 ### Changed — tst-py
 
