@@ -5,14 +5,19 @@
 //! cancel handle or an accepted socket through a slot the test fills after
 //! the bind.
 
-use crate::common::{Loopback, assert_rejected};
+use crate::common::{Loopback, ParkLatch, assert_rejected};
 use crate::exit_with_parked_call::{expect_child_exits_cleanly, is_child};
 use crate::listen_rules::connect;
 use std::sync::{Arc, Mutex};
 use std::time::{Duration, Instant};
 use tst_srt::error::{RejectReason, SrtErrno};
-use tst_srt::{AcceptError, ListenRule, SrtListener, SrtListenerBuilder};
+use tst_srt::{
+    AcceptError, ListenRule, ListenRuleError, ResourceCancel, SrtListener, SrtListenerBuilder,
+    SrtSocket,
+};
 use tst_test_helpers::timing::scaled;
+
+const MSG: [u8; 188] = [0x47; 188];
 
 /// What a decider is handed after its listener is bound.
 type Slot<T> = Arc<Mutex<Option<T>>>;
@@ -24,6 +29,10 @@ fn take<T>(slot: &Slot<T>) -> Option<T> {
 /// The send and receive timeout of every socket here.
 fn io_timeout() -> Duration {
     scaled(Duration::from_secs(5))
+}
+
+fn accept_timeout() -> Duration {
+    scaled(Duration::from_secs(2))
 }
 
 /// Poll `done` until it holds, at most `within`.
@@ -45,6 +54,167 @@ fn builder() -> SrtListenerBuilder {
     let mut b = SrtListenerBuilder::new();
     b.recv_timeout(io_timeout()).send_timeout(io_timeout());
     b
+}
+
+/// Connect as `stream_id` and accept that caller: (caller, accepted).
+fn pair(listener: &mut SrtListener, port: u16, stream_id: &str) -> (SrtSocket, SrtSocket) {
+    let mut caller = connect(port, Some(stream_id)).expect("the caller connects");
+    caller
+        .set_recv_timeout(Some(io_timeout()))
+        .expect("the caller's receive timeout");
+    let (accepted, _) = listener
+        .accept_timeout(accept_timeout())
+        .expect("accept the caller");
+    (caller, accepted)
+}
+
+/// One message from the caller to the accepted side and one back, each
+/// read. The caller sends first: its connect has returned by then, so the
+/// answer cannot be lost to a connect that is still completing.
+fn carry_each_way(caller: &mut SrtSocket, accepted: &mut SrtSocket) -> Result<(), String> {
+    let mut buf = [0u8; 1500];
+    caller
+        .send(&MSG)
+        .map_err(|e| format!("the caller's send: {e:?}"))?;
+    let n = accepted
+        .recv(&mut buf)
+        .map_err(|e| format!("the accepted side's recv: {e:?}"))?;
+    if buf[..n] != MSG {
+        return Err(format!("the accepted side read {n} other bytes"));
+    }
+    accepted
+        .send(&MSG)
+        .map_err(|e| format!("the accepted side's send: {e:?}"))?;
+    let n = caller
+        .recv(&mut buf)
+        .map_err(|e| format!("the caller's recv: {e:?}"))?;
+    if buf[..n] != MSG {
+        return Err(format!("the caller read {n} other bytes"));
+    }
+    Ok(())
+}
+
+/// How the decider ends its own listener.
+#[derive(Clone, Copy, Debug)]
+enum End {
+    /// `cancel()` on the listener's cancel handle, with another thread
+    /// parked in `accept()`.
+    Cancel,
+    /// `close()` on the listener, which the decider owns.
+    Close,
+    /// Drop of the listener, which the decider owns.
+    Drop,
+}
+
+fn end_the_listener_inside_its_decider(how: End) {
+    let cancel: Slot<ResourceCancel> = Slot::default();
+    let owned: Slot<SrtListener> = Slot::default();
+    // How long the call inside the decider took.
+    let call: Slot<Duration> = Slot::default();
+    let mut b = builder();
+    {
+        let (cancel, owned, call) = (cancel.clone(), owned.clone(), call.clone());
+        b.decider(move |hs| {
+            if hs.stream_id() != b"end" {
+                return None;
+            }
+            let started = Instant::now();
+            let made = match how {
+                End::Cancel => take(&cancel).map(|c| c.cancel()).is_some(),
+                End::Close => take(&owned).map(SrtListener::close).is_some(),
+                End::Drop => take(&owned).map(drop).is_some(),
+            };
+            if made {
+                *call.lock().unwrap() = Some(started.elapsed());
+            }
+            Some(ListenRule::Reject(RejectReason::Conflict))
+        });
+    }
+    let Loopback { mut listener, port } = Loopback::bind_with(b);
+    let rules = listener.rules();
+
+    // A connection made earlier on the same port: it must go on working.
+    let (mut early, mut early_accepted) = pair(&mut listener, port, "early");
+    carry_each_way(&mut early, &mut early_accepted)
+        .unwrap_or_else(|e| panic!("{how:?}: before the decider ends the listener: {e}"));
+    let base = tst_srt::operations_in_flight();
+
+    let parked = match how {
+        End::Cancel => {
+            *cancel.lock().unwrap() = Some(listener.cancel_handle());
+            // The blocking accept: a cancel ends a parked `accept_timeout`
+            // only at libsrt's next housekeeping pass, about 1 s later.
+            let latch = ParkLatch::default();
+            let accept = latch.park(move || listener.accept().map(|_| ()));
+            latch.assert_parked();
+            Some(accept)
+        }
+        End::Close | End::Drop => {
+            *owned.lock().unwrap() = Some(listener);
+            None
+        }
+    };
+
+    let dialled = connect(port, Some("end"));
+    let Some(took) = take(&call) else {
+        panic!(
+            "{how:?}: the call inside the decider did not return, so the port's \
+             receive thread is lost; the caller read {:?}",
+            dialled.map(|_| ())
+        );
+    };
+    assert!(
+        took < scaled(Duration::from_millis(100)),
+        "{how:?}: the call inside the decider took {took:?}"
+    );
+    assert_rejected(dialled, RejectReason::Conflict);
+
+    if let Some(accept) = parked {
+        assert!(
+            wait_until(scaled(Duration::from_secs(1)), || accept.is_finished()),
+            "{how:?}: the parked accept() did not return within 1 s of the cancel"
+        );
+        let answer = accept.join().expect("the accept thread");
+        assert!(
+            matches!(answer, Err(AcceptError::ListenerClosed)),
+            "{how:?}: the parked accept() read {answer:?}"
+        );
+    }
+    assert!(
+        wait_until(scaled(Duration::from_secs(1)), || matches!(
+            rules.set("cam", ListenRule::Accept),
+            Err(ListenRuleError::Closed)
+        )),
+        "{how:?}: the listen rules did not read Closed within 1 s"
+    );
+    assert!(
+        wait_until(scaled(Duration::from_secs(1)), || {
+            tst_srt::operations_in_flight() == base
+        }),
+        "{how:?}: the listener's close did not finish within 1 s: {} operation(s) in \
+         flight, {base} before",
+        tst_srt::operations_in_flight()
+    );
+    carry_each_way(&mut early, &mut early_accepted)
+        .unwrap_or_else(|e| panic!("{how:?}: after the decider ended the listener: {e}"));
+}
+
+/// In a process of its own: the operation count it reads is the whole
+/// process's, and a port that lost its receive thread hangs process exit,
+/// which only the parent's deadline turns into a failure.
+#[test]
+fn closing_a_listener_from_inside_its_decider_never_loses_the_port() {
+    if !is_child() {
+        expect_child_exits_cleanly(
+            "listen_rules_reentry::closing_a_listener_from_inside_its_decider_never_loses_the_port",
+            false,
+        );
+        return;
+    }
+    require_loopback!();
+    for how in [End::Cancel, End::Close, End::Drop] {
+        end_the_listener_inside_its_decider(how);
+    }
 }
 
 /// In a process of its own: an accept that is not refused can hold the
@@ -129,4 +299,67 @@ fn accept_called_inside_a_decider_is_refused_at_once() {
         );
     }
     assert_rejected(dialled, RejectReason::Conflict);
+}
+
+#[test]
+fn cancelling_an_accepted_connection_inside_the_decider_breaks_it_without_stalling_the_port() {
+    require_loopback!();
+    let victim: Slot<SrtSocket> = Slot::default();
+    // How long the cancel and the drop inside the decider took.
+    let call: Slot<Duration> = Slot::default();
+    // Linger on, and data the peer has not acknowledged: the one case in
+    // which a close made on the port's receive thread holds that thread, for
+    // the whole linger, because the acknowledgements that would empty the
+    // send buffer are read by the thread the close is waiting on.
+    let mut b = builder();
+    b.linger(Duration::from_secs(3));
+    {
+        let (victim, call) = (victim.clone(), call.clone());
+        b.decider(move |hs| {
+            if hs.stream_id() == b"new"
+                && let Some(mut socket) = take(&victim)
+            {
+                for _ in 0..20 {
+                    let _ = socket.send(&[0x47; 1316]);
+                }
+                let started = Instant::now();
+                socket.cancel_handle().cancel();
+                drop(socket);
+                *call.lock().unwrap() = Some(started.elapsed());
+            }
+            Some(ListenRule::Accept)
+        });
+    }
+    let Loopback { mut listener, port } = Loopback::bind_with(b);
+    let (mut old, mut old_accepted) = pair(&mut listener, port, "old");
+    old.set_send_timeout(Some(io_timeout()))
+        .expect("the old caller's send timeout");
+    carry_each_way(&mut old, &mut old_accepted).expect("the old connection carries data");
+    *victim.lock().unwrap() = Some(old_accepted);
+
+    let dialled = Instant::now();
+    let new = connect(port, Some("new"));
+    let connected_after = dialled.elapsed();
+    // A close that holds the port outlives the new caller's connect.
+    assert!(
+        wait_until(Duration::from_secs(8), || call.lock().unwrap().is_some()),
+        "the decider never came back from cancelling the old connection"
+    );
+    let took = take(&call).expect("checked above");
+    assert!(
+        took < scaled(Duration::from_millis(100)),
+        "the cancel inside the decider took {took:?}"
+    );
+    let _new = new.expect("the new caller connects");
+    assert!(
+        connected_after < scaled(Duration::from_secs(1)),
+        "the new caller connected after {connected_after:?}"
+    );
+    assert!(
+        wait_until(scaled(Duration::from_secs(1)), || old.send(&MSG).is_err()),
+        "the old caller could still send 1 s after its connection was cancelled"
+    );
+    listener
+        .accept_timeout(accept_timeout())
+        .expect("the new caller is accepted");
 }

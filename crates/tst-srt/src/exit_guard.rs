@@ -195,8 +195,37 @@ fn register(handle: srt_sys::SRTSOCKET) -> (u64, ResourceCancel) {
 }
 
 /// The closer behind every tracked [`ResourceCancel`]: runs at most once
-/// per socket, on whichever thread fired the handle — an explicit close, a
+/// per socket, for whichever thread fired the handle — an explicit close, a
 /// cancel from another thread, or `Drop`.
+///
+/// A thread inside a listener's decider is libsrt's receive thread for that
+/// listener's port. An `srt_close` of the listener made there waits for the
+/// thread it runs on and the port never receives again; one of a connection
+/// accepted from the port holds the thread, and every connection on the
+/// port with it, for the socket's whole linger when data is unsent, because
+/// the acknowledgements that would empty the send buffer are read by that
+/// thread. So a close fired there is handed, whole, to a helper thread, and
+/// takes effect once the decider has returned. Until the helper takes the
+/// registry entry the socket stays registered: if the helper never runs,
+/// the exit handler still closes it.
+fn close_registered(id: u64, handle: srt_sys::SRTSOCKET) {
+    // Read before the registry is touched: what the decider's thread leaves
+    // behind is a socket the exit handler can still close.
+    if !crate::listen_rules::in_decider() {
+        close_registered_here(id, handle);
+        return;
+    }
+    let helper = std::thread::Builder::new().name("tst-srt-close".into());
+    let spawned = helper.spawn(move || close_registered_here(id, handle));
+    if let Err(e) = spawned {
+        tracing::warn!(
+            error = %e,
+            "SRT: could not start the thread that closes a socket closed inside a listener's decider; the socket stays open until the process exits"
+        );
+    }
+}
+
+/// Close a registered socket on the calling thread.
 ///
 /// A close has to happen whether or not the process is exiting, so it does
 /// not go through [`enter`]. What admits it is the registry entry: the
@@ -207,7 +236,7 @@ fn register(handle: srt_sys::SRTSOCKET) -> (u64, ResourceCancel) {
 /// happens there (the handler took the entry and closes the socket
 /// itself). The handler's own closes run on the handler's thread before it
 /// starts waiting, so they need no count — it cannot overtake itself.
-fn close_registered(id: u64, handle: srt_sys::SRTSOCKET) {
+fn close_registered_here(id: u64, handle: srt_sys::SRTSOCKET) {
     let closing = {
         let mut reg = open_sockets();
         let ours = reg.as_mut().and_then(|m| m.remove(&id)).is_some();
@@ -381,6 +410,7 @@ pub(crate) mod tests {
     use std::process::{Command, Stdio};
     use std::sync::mpsc;
     use tst_core::transport::{RecvTransport, Transport, TransportError};
+    use tst_test_helpers::timing::scaled;
 
     /// Set (to any value) in the child's environment.
     const CHILD_ENV: &str = "TST_SRT_EXIT_GUARD_CHILD";
@@ -702,6 +732,48 @@ pub(crate) mod tests {
             Err(crate::ListenRuleError::Closed)
         ));
         drop(listener);
+    }
+
+    /// A thread inside a decider is libsrt's receive thread for a port, so
+    /// a close fired there is made by another thread.
+    #[test]
+    fn a_close_fired_inside_a_decider_runs_on_a_helper_thread() {
+        crate::init::ensure_initialized();
+        for close in [
+            ResourceCancel::cancel as fn(&ResourceCancel),
+            ResourceCancel::close_without_cancel,
+        ] {
+            let h = unsafe { srt_sys::srt_create_socket() };
+            assert_ne!(h, -1);
+            let (id, cancel) = register(h);
+            let closed_here = std::rc::Rc::new(std::cell::Cell::new(false));
+            set_checkpoint_hook({
+                let closed_here = closed_here.clone();
+                move |at| closed_here.set(closed_here.get() || at == Checkpoint::InClose)
+            });
+            crate::listen_rules::inside_a_decider(|| close(&cancel));
+            assert!(
+                !closed_here.get(),
+                "the close ran on the thread that is inside the decider"
+            );
+            let deadline = Instant::now() + scaled(Duration::from_secs(1));
+            loop {
+                let state = unsafe { srt_sys::srt_getsockstate(h) };
+                let closed = matches!(
+                    state,
+                    srt_sys::SRT_SOCKSTATUS_SRTS_CLOSED | srt_sys::SRT_SOCKSTATUS_SRTS_NONEXIST
+                );
+                if closed && !registered(id) {
+                    break;
+                }
+                assert!(
+                    Instant::now() < deadline,
+                    "the socket was not closed within 1 s: state {state}, registered {}",
+                    registered(id)
+                );
+                std::thread::sleep(Duration::from_millis(1));
+            }
+        }
     }
 
     /// A closed socket leaves the registry, so the exit walk can neither
