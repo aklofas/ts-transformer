@@ -47,13 +47,14 @@ const SRT_INVALID_SOCK: srt_sys::SRTSOCKET = -1;
 ///    within one libsrt I/O cycle (~3-10 ms).
 ///
 /// When the peer closes the connection, libsrt closes this socket too, once
-/// the data it received before the close has been read, or about a minute
-/// after the close if that data is never read ([`state`](Self::state) then
-/// reads `Closed`). From then on `send` and
-/// `recv` return `ConnectionBroken`, [`stats`](Self::stats) and
-/// [`local_addr`](Self::local_addr) return [`IoError::SocketClosed`], and the
-/// timeout setters return [`OptionError::InvalidState`]. After a cancel or
-/// close from this side, these calls keep returning libsrt's own error.
+/// the data it received before the close has been read, or within about a
+/// minute of the close if that data is never read (sooner in a process that
+/// closes other SRT sockets meanwhile); [`state`](Self::state) then reads
+/// `Closed`. From then on `send` and `recv` return `ConnectionBroken`,
+/// [`stats`](Self::stats) and [`local_addr`](Self::local_addr) return
+/// [`IoError::SocketClosed`] (`local_addr` already once the link is broken),
+/// and the timeout setters return [`OptionError::InvalidState`]. After
+/// `cancel_handle().cancel()`, these calls keep returning libsrt's own error.
 ///
 /// ## Per-language idiom
 ///
@@ -598,9 +599,9 @@ impl SrtSocket {
     }
 
     /// Whether libsrt refused a call because it has closed this socket
-    /// itself: the peer closed the connection, or libsrt gave up on it.
-    /// After a cancel or close from this side, libsrt's refusal is reported
-    /// as it comes.
+    /// itself (the peer closed the connection, or libsrt gave up on it) or,
+    /// for `srt_getsockname`, already because the link is broken. After
+    /// `cancel_handle().cancel()`, libsrt's refusal is reported as it comes.
     fn closed_by_libsrt(&self, raw: &crate::error::RawError) -> bool {
         is_invalid_socket(raw) && !self.cancel.is_cancelled()
     }
