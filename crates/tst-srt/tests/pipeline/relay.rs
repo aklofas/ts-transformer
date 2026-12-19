@@ -6,6 +6,8 @@
 //! fresh SRT socket, a fresh source port) gets a fresh forwarding flow.
 //! [`Relay::mute_existing`] stops forwarding in both directions for every
 //! flow that exists at that moment; a flow created later forwards normally.
+//! [`Relay::mute_all`] mutes the flows created later too, so a re-dial
+//! reaches the relay and no further.
 
 use std::collections::HashMap;
 use std::net::{SocketAddr, UdpSocket};
@@ -28,6 +30,8 @@ struct Shared {
     front: UdpSocket,
     upstream: SocketAddr,
     flows: Mutex<HashMap<SocketAddr, Arc<Flow>>>,
+    /// Set by [`Relay::mute_all`]: every flow created later starts muted.
+    mute_new: AtomicBool,
     stop: AtomicBool,
     /// The threads that forward from the listener back to each caller,
     /// joined by [`Relay`]'s `Drop`.
@@ -51,6 +55,7 @@ impl Relay {
             front,
             upstream,
             flows: Mutex::new(HashMap::new()),
+            mute_new: AtomicBool::new(false),
             stop: AtomicBool::new(false),
             back: Mutex::new(Vec::new()),
         });
@@ -75,6 +80,22 @@ impl Relay {
             f.muted.store(true, Ordering::SeqCst);
         }
         flows.len()
+    }
+
+    /// Stop forwarding, both ways, for every flow that exists now and
+    /// every flow created later.
+    pub fn mute_all(&self) {
+        let flows = self.shared.flows.lock().unwrap();
+        self.shared.mute_new.store(true, Ordering::SeqCst);
+        for f in flows.values() {
+            f.muted.store(true, Ordering::SeqCst);
+        }
+    }
+
+    /// How many flows exist: one per caller address that has sent a
+    /// datagram, so a re-dial's first datagram adds one.
+    pub fn flows(&self) -> usize {
+        self.shared.flows.lock().unwrap().len()
     }
 }
 
@@ -124,7 +145,7 @@ fn flow_for(shared: &Arc<Shared>, client: SocketAddr) -> Option<Arc<Flow>> {
     let flow = Arc::new(Flow {
         up,
         client,
-        muted: AtomicBool::new(false),
+        muted: AtomicBool::new(shared.mute_new.load(Ordering::SeqCst)),
     });
     flows.insert(client, Arc::clone(&flow));
     let (s, f) = (Arc::clone(shared), Arc::clone(&flow));

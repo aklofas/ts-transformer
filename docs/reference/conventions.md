@@ -417,7 +417,7 @@ bind URL takes no query.
 | `session_timeout` (also `session-timeout`) | Session timeout | milliseconds | `rist` |
 | `source` | Deliver data from this IP only, any port, or `first`: the IP of the first delivered block, for the receiver's life (receive URLs only; the source address is not verified) | IPv4 or IPv6 literal, or `first` | `rist` |
 | `congestion` (also `smoother`) | Congestion-control algorithm | `live` or `file` | `srt` |
-| `conntimeo` (also `connect_timeout`) | Deadline for the whole connect, shared across the resolved addresses; polled about once a second | milliseconds | `srt` |
+| `conntimeo` (also `connect_timeout`) | Deadline for the whole connect, shared across the resolved addresses; kept to about 10 ms | milliseconds | `srt` |
 | `fc` (also `ffs`) | Flow-control window | packets | `srt` |
 | `inputbw` | Input bandwidth estimate for the send budget | bytes per second | `srt` |
 | `latency` (also `tsbpddelay`) | Receiver buffering delay | milliseconds | `srt` |

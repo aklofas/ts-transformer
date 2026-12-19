@@ -4841,6 +4841,47 @@ bindings = ["c:unaudited", "python:unaudited", "java:unaudited", "swift:deferred
 scenario_ids = []
 tier = "A"
 
+# The managed senders' opens with a caller's cancel slot: a cancel ends the
+# first dial and every re-dial. The C managed senders open without one; the
+# managed transport's own cancel still reaches their re-dials.
+[[surface]]
+kind = "rust"
+crate = "tst-srt"
+item = "tst_srt::shells::managed_sender_from_url_with_cancel"
+owning_tests = ["crates/tst-srt/tests/pipeline/shells_from_url.rs", "bindings/python/tests/test_open_cancel.py", "bindings/jvm/src/test/java/org/tstrans/shells/OpenCancelTest.java"]
+bindings = ["c:deferred(the C managed senders open through managed_*_from_url; their first dial takes no caller cancel slot)", "python:tstrans.srt.ManagedSender.from_url", "java:org.tstrans.srt.ManagedSender.fromUrl", "swift:deferred", "kotlin:deferred"]
+scenario_ids = []
+tier = "A"
+
+[[surface]]
+kind = "rust"
+crate = "tst-srt"
+item = "tst_srt::shells::managed_mux_sender_from_url_with_cancel"
+owning_tests = ["bindings/python/tests/test_open_cancel.py", "bindings/jvm/src/test/java/org/tstrans/shells/OpenCancelTest.java"]
+bindings = ["c:deferred(the C managed senders open through managed_*_from_url; their first dial takes no caller cancel slot)", "python:tstrans.srt.ManagedMuxSender.from_url", "java:org.tstrans.srt.ManagedMuxSender.fromUrl", "swift:deferred", "kotlin:deferred"]
+scenario_ids = []
+tier = "A"
+
+[[surface]]
+kind = "rust"
+crate = "tst-srt"
+item = "tst_srt::shells::managed_raw_sender_from_url_with_cancel"
+owning_tests = ["crates/tst-srt/tests/pipeline/shells_from_url.rs"]
+bindings = ["c:deferred(the C managed raw sender opens through managed_raw_sender_from_url; its first dial takes no caller cancel slot)", "python:n/a(the Python binding has no managed raw sender)", "java:n/a(the JVM binding has no managed raw sender)", "swift:deferred", "kotlin:deferred"]
+scenario_ids = []
+tier = "A"
+
+# A binding opener: the SRT caller-mode send open with the open's cancel
+# slot, which ends the dial.
+[[surface]]
+kind = "rust"
+crate = "tst-srt"
+item = "tst_srt::opener::open_sender_with_cancel"
+owning_tests = ["crates/tst-srt/tests/pipeline/shells_from_url.rs", "bindings/python/tests/test_open_cancel.py", "bindings/jvm/src/test/java/org/tstrans/shells/OpenCancelTest.java"]
+bindings = ["c:n/a(a binding opener; the C ABI opens through its own constructors)", "python:tstrans.shells.Sender.open", "python:tstrans.shells.MuxSender.open", "java:org.tstrans.shells.Sender.open", "java:org.tstrans.shells.MuxSender.open", "swift:deferred", "kotlin:deferred"]
+scenario_ids = []
+tier = "A"
+
 # --- TransportCancel::is_cancelled ------------------------------------------
 # The cancel-handle rows sit alongside their already-exempt siblings.
 [[exempt]]

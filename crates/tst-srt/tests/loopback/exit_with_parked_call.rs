@@ -14,9 +14,11 @@
 //! unset and the CHILD when it is set. The child parks a thread, proves the
 //! park, prints [`PARKED`] and calls `std::process::exit(0)`.
 
-use crate::common::ParkLatch;
-use std::io::{Read, Write};
+use crate::common::{ParkLatch, park_deadline};
+use std::io::{BufRead, BufReader, Read, Write};
+use std::net::UdpSocket;
 use std::process::{Command, Stdio};
+use std::sync::mpsc;
 use std::time::{Duration, Instant};
 use tst_core::mpegts::demux::DemuxerConfig;
 use tst_pipeline::ReconnectPolicy;
@@ -102,6 +104,85 @@ pub(crate) fn expect_child_exits_cleanly(test_name: &str, expect_parked: bool) {
         Some(0),
         "{test_name}: the child did not exit cleanly\n\
          status: {status}\nstdout:\n{stdout}\nstderr:\n{stderr}"
+    );
+}
+
+/// PARENT half, timed: as [`expect_child_exits_cleanly`] with the park
+/// required, and the child must exit within `bound` of printing
+/// [`PARKED`]. The child's stdout is read on a thread as it comes, so the
+/// line's arrival is known to within a scheduling slice.
+pub(crate) fn expect_child_exits_within(test_name: &str, bound: Duration) {
+    let exe = std::env::current_exe().expect("current_exe");
+    let mut child = Command::new(exe)
+        .args([test_name, "--exact", "--nocapture", "--test-threads=1"])
+        .env(CHILD_ENV, "1")
+        .stdin(Stdio::null())
+        .stdout(Stdio::piped())
+        .stderr(Stdio::piped())
+        .spawn()
+        .expect("spawn the child test process");
+    let out = child.stdout.take().expect("the child's stdout is piped");
+    let (parked_tx, parked_rx) = mpsc::channel();
+    let reader = std::thread::spawn(move || {
+        let mut all = String::new();
+        for line in BufReader::new(out).lines() {
+            let Ok(line) = line else { break };
+            if line.contains(PARKED) {
+                let _ = parked_tx.send(Instant::now());
+            }
+            all.push_str(&line);
+            all.push('\n');
+        }
+        all
+    });
+
+    let deadline = Instant::now() + CHILD_DEADLINE;
+    let exited = loop {
+        if let Some(status) = child.try_wait().expect("try_wait") {
+            break Some((status, Instant::now()));
+        }
+        if Instant::now() >= deadline {
+            let _ = child.kill();
+            let _ = child.wait();
+            break None;
+        }
+        std::thread::sleep(Duration::from_millis(2));
+    };
+
+    // The reader ends at the child's end of stdout, which its exit closes.
+    let stdout = reader.join().expect("the stdout reader");
+    let mut stderr = String::new();
+    if let Some(mut err) = child.stderr.take() {
+        let _ = err.read_to_string(&mut stderr);
+    }
+    let Some((status, exited_at)) = exited else {
+        panic!(
+            "{test_name}: the child did not exit within {CHILD_DEADLINE:?} — \
+             process exit hung with a call parked in libsrt\n\
+             stdout:\n{stdout}\nstderr:\n{stderr}"
+        );
+    };
+    if stdout.contains("SKIP: loopback unavailable") || stderr.contains("SKIP: loopback") {
+        eprintln!("SKIP: loopback unavailable in the child");
+        return;
+    }
+    let Ok(parked_at) = parked_rx.try_recv() else {
+        panic!(
+            "{test_name}: the child never proved the park\n\
+             status: {status}\nstdout:\n{stdout}\nstderr:\n{stderr}"
+        );
+    };
+    assert_eq!(
+        status.code(),
+        Some(0),
+        "{test_name}: the child did not exit cleanly\n\
+         status: {status}\nstdout:\n{stdout}\nstderr:\n{stderr}"
+    );
+    let took = exited_at.saturating_duration_since(parked_at);
+    assert!(
+        took <= bound,
+        "{test_name}: the child exited {took:?} after the park, the bound is {bound:?}\n\
+         stdout:\n{stdout}\nstderr:\n{stderr}"
     );
 }
 
@@ -307,5 +388,58 @@ fn exit_is_clean_after_a_clean_close() {
     let accepted = accept.join();
     socket.close();
     accepted.close();
+    std::process::exit(0);
+}
+
+/// How soon after [`PARKED`] a child with a dial in progress must have
+/// exited. A clean exit takes about a second here: libsrt's cleanup waits
+/// for its collector to retire the sockets closed less than a second
+/// earlier (measured 1.002 to 1.008 s for the clean-close control, also on
+/// one core). The rest is margin. A dial that the exit's close does not
+/// end holds the exit until libsrt next looks at the dial, up to a second
+/// later.
+const DIAL_EXIT_BOUND: Duration = Duration::from_millis(1_300);
+
+/// A caller parked in a dial to the first of two silent addresses with a
+/// 300 s connect timeout. The exit's close of its socket ends the dial,
+/// the walk does not go on to the second address, and the exit takes no
+/// longer than a clean one.
+#[test]
+fn exit_ends_a_dial_in_progress_at_once() {
+    if !is_child() {
+        expect_child_exits_within(
+            "exit_with_parked_call::exit_ends_a_dial_in_progress_at_once",
+            DIAL_EXIT_BOUND,
+        );
+        return;
+    }
+    require_loopback!();
+    let silent_a = UdpSocket::bind("127.0.0.1:0").expect("bind the first silent socket");
+    let silent_b = UdpSocket::bind("127.0.0.1:0").expect("bind the second silent socket");
+    let a = silent_a.local_addr().expect("first silent address");
+    let b = silent_b.local_addr().expect("second silent address");
+    let started = Instant::now();
+    let latch = ParkLatch::default();
+    latch.park(move || {
+        SrtSocketBuilder::new()
+            .connect_timeout(Duration::from_secs(300))
+            .connect(&[a, b][..])
+    });
+    latch.assert_parked();
+    let mut buf = [0u8; 1500];
+    silent_a
+        .set_read_timeout(Some(park_deadline()))
+        .expect("read timeout");
+    silent_a
+        .recv_from(&mut buf)
+        .expect("the dial's first datagram reaches the first address");
+    // The schedule, not a synchronisation: the exit begins 300 ms into the
+    // dial, away from the moment a blocking dial would next be looked at.
+    if let Some(rest) = Duration::from_millis(300).checked_sub(started.elapsed()) {
+        std::thread::sleep(rest);
+    }
+    println!("{PARKED}");
+    std::io::stdout().flush().expect("flush stdout");
+    // Deliberately no close and no join: the exit handler must end the dial.
     std::process::exit(0);
 }

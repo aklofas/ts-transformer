@@ -19,13 +19,17 @@
 //! but nothing exists to fire it with before the function returns — a
 //! caller that needs the FIRST accept reachable from another thread uses
 //! [`managed_recv_transport_from_url`] with its own pre-created slot.
-//! In caller mode that slot is read before every dial (the first connect
-//! and each re-dial): a slot already cancelled refuses the dial without
-//! dialling. A cancel that arrives during the dial does not interrupt it
-//! (the slot holds nothing to fire): if the dial then succeeds the open
-//! returns a live transport (end it through its own cancel handle; on a
-//! managed receiver the next re-dial is refused), and if it fails the
-//! open returns `ExplicitClose`.
+//! In caller mode that slot reaches every dial (the first connect and each
+//! re-dial): a slot already cancelled refuses the dial without dialling,
+//! and a cancel that arrives during the dial ends it once its address is
+//! resolved (the lookup itself cannot be interrupted); the open then
+//! returns `ExplicitClose`. A dial that had connected when the cancel came
+//! still returns its transport (a success wins; the cancel may have closed
+//! its socket already, which its first call then reports): end it through
+//! its own cancel handle; on a managed receiver the next re-dial is
+//! refused. The managed senders take the same slot through their
+//! `_with_cancel` forms; their cancel handle fires it too, so a re-dial in
+//! progress ends when the sender is cancelled, closed or dropped.
 //!
 //! A sender URL with `x-silentpeertimeout=<ms>` arms the managed decorator
 //! for silent-peer detection
@@ -99,21 +103,31 @@ fn policy_refused(e: tst_pipeline::ReconnectPolicyError) -> SrtError {
 /// One open, dispatched on the URL's mode. A slot already cancelled
 /// refuses either mode with `ExplicitClose`, the same answer
 /// [`SrtUrl::accept_one`] gives, so a caller-mode open or re-dial never
-/// starts once the cancel is seen. A dial that fails after a cancel
-/// arrived during it reports the cancel too, as the listener path does
-/// for a failed accept.
+/// starts once the cancel is seen. A cancel during the dial ends it, and a
+/// dial that fails after a cancel arrived during it reports the cancel, as
+/// the listener path does for a failed accept.
 fn open(url: &SrtUrl, slot: &FactoryCancel) -> Result<SrtTransport, SrtError> {
     match url.mode {
-        Mode::Caller if slot.is_cancelled() => {
-            Err(SrtError::Transport(TransportError::ExplicitClose))
-        }
-        Mode::Caller => failure_under_cancel(url.connect(), slot),
+        Mode::Caller => dial(url, slot),
         Mode::Listener => url.accept_one(slot),
     }
 }
 
+/// A caller-mode dial through `slot`, in two steps: a slot already
+/// cancelled is refused before anything about the URL is looked at or
+/// resolved, and a failure under a cancelled slot is the cancel.
+fn dial(url: &SrtUrl, slot: &FactoryCancel) -> Result<SrtTransport, SrtError> {
+    if slot.is_cancelled() {
+        return Err(SrtError::Transport(TransportError::ExplicitClose));
+    }
+    failure_under_cancel(url.connect_with_slot(slot), slot)
+}
+
 /// A failure while `slot` is cancelled is the cancel; a success wins.
-fn failure_under_cancel<T>(r: Result<T, SrtError>, slot: &FactoryCancel) -> Result<T, SrtError> {
+pub(crate) fn failure_under_cancel<T>(
+    r: Result<T, SrtError>,
+    slot: &FactoryCancel,
+) -> Result<T, SrtError> {
     r.map_err(|e| {
         if slot.is_cancelled() {
             SrtError::Transport(TransportError::ExplicitClose)
@@ -132,20 +146,19 @@ fn failure_under_cancel<T>(r: Result<T, SrtError>, slot: &FactoryCancel) -> Resu
 /// keep the FIRST accept cancellable too: a cancel before or during it
 /// returns `Err(SrtError::Transport(TransportError::ExplicitClose))`.
 /// In caller mode a cancel BEFORE the call returns the same error without
-/// dialling. A cancel that arrives during the first connect does not
-/// interrupt it (the slot holds nothing while the connect is in
-/// progress): if the connect then succeeds this returns the live
-/// transport (end it through its own cancel handle; its next re-dial is
-/// refused), and if it fails this returns the same error. Every re-dial
-/// checks the slot the same way, so a slot cancelled directly ends a
-/// caller-mode reconnect with `ExplicitClose` instead of dialling again.
+/// dialling, and a cancel during the first connect ends it with the same
+/// error once its address is resolved. A connect that had succeeded when
+/// the cancel came returns the transport (end it through its own cancel
+/// handle; its next re-dial is refused). Every re-dial goes through the
+/// slot the same way, so a slot cancelled directly ends a caller-mode
+/// reconnect with `ExplicitClose`, during a re-dial or before the next.
 ///
 /// # Errors
 ///
 /// - [`SrtError::Option`] — the policy is zero backoff with unlimited attempts (refused before connecting).
 /// - [`SrtError::Transport`]`(`[`TransportError::ExplicitClose`]`)` — `factory_cancel`
 ///   was cancelled before the call (either mode), during the first
-///   accept, or during a first connect that then failed.
+///   accept, or during the first connect.
 /// - Whatever the initial [`SrtUrl::connect`] / [`SrtUrl::accept_one`]
 ///   returned; the managed transport is not built.
 pub fn managed_recv_transport_from_url(
@@ -205,8 +218,7 @@ pub fn managed_demux_receiver_from_url(
 /// then wakes every parked re-accept.
 /// In caller mode a cancel before the call refuses the first connect
 /// with the same error and nothing is dialled; a cancel during the connect
-/// does not interrupt it: a connect that succeeds returns the live shell,
-/// one that fails returns the same error (see
+/// ends it with the same error, unless it had already succeeded (see
 /// [`managed_recv_transport_from_url`]).
 ///
 /// # Errors
@@ -252,8 +264,7 @@ pub fn managed_receiver_from_url(
 /// then wakes every parked re-accept.
 /// In caller mode a cancel before the call refuses the first connect
 /// with the same error and nothing is dialled; a cancel during the connect
-/// does not interrupt it: a connect that succeeds returns the live shell,
-/// one that fails returns the same error (see
+/// ends it with the same error, unless it had already succeeded (see
 /// [`managed_recv_transport_from_url`]).
 ///
 /// # Errors
@@ -308,11 +319,18 @@ fn callers_only() -> SrtError {
 }
 
 /// The send-side reconnect decorator for `url`: the initial connect now,
-/// a factory that re-dials the same URL on every `Broken`.
+/// a factory that re-dials the same URL on every `Broken`, both through
+/// `factory_cancel`, which the decorator's cancel handle, `close()` and
+/// `Drop` cancel too. A slot cancelled before the call is refused before
+/// anything else.
 fn managed_transport_from_url(
     url: &SrtUrl,
     policy: ReconnectPolicy,
+    factory_cancel: Arc<FactoryCancel>,
 ) -> Result<ManagedTransport<SrtTransport>, SrtError> {
+    if factory_cancel.is_cancelled() {
+        return Err(SrtError::Transport(TransportError::ExplicitClose));
+    }
     if url.mode == Mode::Listener {
         return Err(callers_only());
     }
@@ -322,11 +340,13 @@ fn managed_transport_from_url(
     // and every re-dial go without it.
     let mut url = url.clone();
     let window = url.config.silent_peer_timeout.take();
-    let initial = url.connect()?;
-    let managed = ManagedTransport::new(
+    let initial = dial(&url, &factory_cancel)?;
+    let slot = Arc::clone(&factory_cancel);
+    let managed = ManagedTransport::new_with_factory_cancel(
         initial,
-        move || url.connect().map_err(open_error_to_transport),
+        move || dial(&url, &slot).map_err(open_error_to_transport),
         policy,
+        factory_cancel,
     )
     .map_err(policy_refused)?;
     // Armed before the shell exists, so before any send.
@@ -381,7 +401,36 @@ pub fn managed_mux_sender_from_url(
     ),
     SrtError,
 > {
-    let managed = managed_transport_from_url(url, policy)?;
+    managed_mux_sender_from_url_with_cancel(url, policy, config, Arc::new(FactoryCancel::new()))
+}
+
+/// [`managed_mux_sender_from_url`] with the caller's `factory_cancel`
+/// slot, shared before the call so the first connect is reachable too: a
+/// slot cancelled before the call is refused with
+/// `Err(SrtError::Transport(TransportError::ExplicitClose))` before the
+/// URL is looked at, and a cancel during the first connect ends it with the
+/// same error once its address is resolved. The same slot carries every
+/// re-dial, and the sender's cancel handle, `close()` and drop cancel it.
+///
+/// # Errors
+///
+/// As [`managed_mux_sender_from_url`], and
+/// [`SrtError::Transport`]`(`[`TransportError::ExplicitClose`]`)` for a
+/// cancel before or during the first connect.
+pub fn managed_mux_sender_from_url_with_cancel(
+    url: &SrtUrl,
+    policy: ReconnectPolicy,
+    config: MuxerConfig,
+    factory_cancel: Arc<FactoryCancel>,
+) -> Result<
+    (
+        MuxSender<ManagedTransport<SrtTransport>>,
+        ManagedHandles,
+        ManagedStatsHandle,
+    ),
+    SrtError,
+> {
+    let managed = managed_transport_from_url(url, policy, factory_cancel)?;
     let (handles, stats) = send_handles(&managed);
     let tx = MuxSender::new(managed, config)?;
     Ok((tx, handles, stats))
@@ -409,7 +458,32 @@ pub fn managed_sender_from_url(
     ),
     SrtError,
 > {
-    let managed = managed_transport_from_url(url, policy)?;
+    managed_sender_from_url_with_cancel(url, policy, config, Arc::new(FactoryCancel::new()))
+}
+
+/// [`managed_sender_from_url`] with the caller's `factory_cancel` slot,
+/// shared before the call so the first connect is reachable too (see
+/// [`managed_mux_sender_from_url_with_cancel`]).
+///
+/// # Errors
+///
+/// As [`managed_sender_from_url`], and
+/// [`SrtError::Transport`]`(`[`TransportError::ExplicitClose`]`)` for a
+/// cancel before or during the first connect.
+pub fn managed_sender_from_url_with_cancel(
+    url: &SrtUrl,
+    policy: ReconnectPolicy,
+    config: SenderConfig,
+    factory_cancel: Arc<FactoryCancel>,
+) -> Result<
+    (
+        Sender<ManagedTransport<SrtTransport>>,
+        ManagedHandles,
+        ManagedStatsHandle,
+    ),
+    SrtError,
+> {
+    let managed = managed_transport_from_url(url, policy, factory_cancel)?;
     let (handles, stats) = send_handles(&managed);
     Ok((Sender::new(managed, config), handles, stats))
 }
@@ -434,7 +508,32 @@ pub fn managed_raw_sender_from_url(
     ),
     SrtError,
 > {
-    let managed = managed_transport_from_url(url, policy)?;
+    managed_raw_sender_from_url_with_cancel(url, policy, config, Arc::new(FactoryCancel::new()))
+}
+
+/// [`managed_raw_sender_from_url`] with the caller's `factory_cancel`
+/// slot, shared before the call so the first connect is reachable too (see
+/// [`managed_mux_sender_from_url_with_cancel`]).
+///
+/// # Errors
+///
+/// As [`managed_raw_sender_from_url`], and
+/// [`SrtError::Transport`]`(`[`TransportError::ExplicitClose`]`)` for a
+/// cancel before or during the first connect.
+pub fn managed_raw_sender_from_url_with_cancel(
+    url: &SrtUrl,
+    policy: ReconnectPolicy,
+    config: RawSenderConfig,
+    factory_cancel: Arc<FactoryCancel>,
+) -> Result<
+    (
+        RawSender<ManagedTransport<SrtTransport>>,
+        ManagedHandles,
+        ManagedStatsHandle,
+    ),
+    SrtError,
+> {
+    let managed = managed_transport_from_url(url, policy, factory_cancel)?;
     let (handles, stats) = send_handles(&managed);
     Ok((RawSender::new(managed, config), handles, stats))
 }
