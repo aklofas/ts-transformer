@@ -586,7 +586,8 @@ fn serve(allowed: Arc<RwLock<HashSet<Vec<u8>>>>) -> Result<(), Box<dyn std::erro
   callers are decided while the listener runs, let the closure read state
   it shares with your code, or answer `None` and edit the listen rules,
   which stay editable through `SrtListener::rules`. Closing the listener
-  from another thread while a decision runs waits for that decision.
+  from another thread while a decision runs waits for that decision, and
+  so does process exit.
 - **A listener a URL opens takes no decider.** `SrtUrl::accept_one`, and
   the shells and receivers that open listener URLs through it, build their
   listener from the URL alone. In Rust, take `url.listener_config()`, set
