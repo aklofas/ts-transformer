@@ -148,7 +148,8 @@ type DeciderFn = dyn Fn(&Handshake<'_>) -> Option<ListenRule> + Send + Sync + 's
 /// drop 99 messages as too late. So it must not block or wait on I/O;
 /// answer from state already in memory. Editing the listen rules from
 /// inside it, its own listener's included, is fine: no tst-srt lock is held
-/// while it runs.
+/// while it runs. Process exit waits for a decision in progress, as a close
+/// of the listener from another thread does.
 ///
 /// A decider may close, cancel or drop its own listener, or a connection
 /// accepted from that port. The call returns at once and another thread
