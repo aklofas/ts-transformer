@@ -30,6 +30,8 @@ mod ipv6_loopback;
 mod key_length_negotiation;
 #[path = "loopback/listen_rules.rs"]
 mod listen_rules;
+#[path = "loopback/listen_rules_decider.rs"]
+mod listen_rules_decider;
 #[path = "loopback/listen_rules_encrypted.rs"]
 mod listen_rules_encrypted;
 #[path = "loopback/listen_rules_wire.rs"]

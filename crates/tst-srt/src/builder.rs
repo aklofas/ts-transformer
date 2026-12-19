@@ -410,6 +410,19 @@ impl SrtListenerBuilder {
         self.config.socket.linger = Some(d);
         self
     }
+    /// Ask `f` at every handshake, before the listen rules, for the
+    /// listener's whole life. It runs on libsrt's receive thread and the
+    /// port stands still while it does: see
+    /// [`ListenDecider`](crate::ListenDecider) for what it must not do and
+    /// what each answer does. Sets
+    /// [`SrtListenerConfig::decider`](crate::SrtListenerConfig::decider).
+    pub fn decider<F>(&mut self, f: F) -> &mut Self
+    where
+        F: Fn(&crate::Handshake<'_>) -> Option<crate::ListenRule> + Send + Sync + 'static,
+    {
+        self.config.decider = Some(crate::ListenDecider::new(f));
+        self
+    }
 
     /// Reach the underlying config (for inspection, copying, FFI marshaling).
     /// Clones the inner config so the builder can be reused. Cloning is
