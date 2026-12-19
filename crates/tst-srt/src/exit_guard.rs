@@ -205,9 +205,10 @@ fn register(handle: srt_sys::SRTSOCKET) -> (u64, ResourceCancel) {
 /// port with it, for the socket's whole linger when data is unsent, because
 /// the acknowledgements that would empty the send buffer are read by that
 /// thread. So a close fired there is handed, whole, to a helper thread, and
-/// takes effect once the decider has returned. Until the helper takes the
-/// registry entry the socket stays registered: if the helper never runs,
-/// or cannot be started, the exit handler still closes it.
+/// the call returns at once; a listener's close then completes after the
+/// decider has returned. Until the helper takes the registry entry the
+/// socket stays registered: if the helper never runs, or cannot be started,
+/// the exit handler still closes it.
 fn close_registered(id: u64, handle: srt_sys::SRTSOCKET) {
     // Read before the registry is touched: what the decider's thread leaves
     // behind is a socket the exit handler can still close.

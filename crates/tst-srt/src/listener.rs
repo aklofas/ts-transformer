@@ -656,7 +656,10 @@ impl SrtListener {
     ///   the message carries the detail. A `cfg` that carries a
     ///   [`silent_peer_timeout`](crate::SrtSocketConfig::silent_peer_timeout)
     ///   is refused this way too, `Broken { "bind: …" }`, before anything is
-    ///   bound: this function has no configuration error to give.
+    ///   bound: this function has no configuration error to give. So is one
+    ///   whose [`default_rule`](crate::SrtListenerConfig::default_rule) is a
+    ///   `Reject` code libsrt cannot send, and so is every call made inside
+    ///   a listener's [decider](crate::ListenDecider).
     ///   [`SrtUrl::accept_one`](crate::SrtUrl::accept_one) refuses it as an
     ///   option error first.
     pub fn accept_one_cancellable(

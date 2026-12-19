@@ -146,21 +146,39 @@ type DeciderFn = dyn Fn(&Handshake<'_>) -> Option<ListenRule> + Send + Sync + 's
 /// default 120 ms latency, a 200 ms decision delayed an established
 /// connection's deliveries by up to 210 ms, and a 2 s one made its sender
 /// drop 99 messages as too late. So it must not block or wait on I/O;
-/// answer from state already in memory. Editing the listen rules from
-/// inside it, its own listener's included, is fine: no tst-srt lock is held
-/// while it runs. Process exit waits for a decision in progress, as a close
-/// of the listener from another thread does.
+/// answer from state already in memory. A blocking call on that port (a
+/// `recv` on a connection accepted from it, a `send` whose buffer is full,
+/// a connect to it) ends only at its own timeout, and never without one:
+/// what it waits for is read by the thread it holds. Editing the listen
+/// rules from inside it, its own listener's included, is fine: no tst-srt
+/// lock is held while it runs. Process exit waits for a decision in
+/// progress, as a close of the listener from another thread does. Never end
+/// the process from inside a decider: the exit closes the listener on the
+/// decider's own thread, which then waits for itself, and the process
+/// hangs.
 ///
-/// A decider may close, cancel or drop its own listener, or a connection
-/// accepted from that port. The call returns at once and another thread
-/// makes the close after the decider has returned; a handshake already
-/// waiting on the port can still be decided before it does.
-/// [`accept`](crate::SrtListener::accept) and
-/// [`accept_timeout`](crate::SrtListener::accept_timeout) called inside a
-/// decider, on any listener, return [`AcceptError::Other`](crate::AcceptError::Other)
-/// at once. If the thread for such a close cannot be started, a warning is
-/// logged, the socket stays open until the process exits, and a listener
-/// refuses every later caller with [`RejectReason::Fallback`].
+/// A decider may close, cancel or drop any SRT socket, its own listener and
+/// the connections accepted from its port included. The call returns at
+/// once and another thread makes the close. A close of the listener itself
+/// completes only after the decider has returned, and so does a close that
+/// waits for unsent data to be acknowledged; any other close takes effect
+/// right away, while the decider still runs. So never wait inside a decider
+/// for a close to take effect; a pipeline shell's `close()` is such a wait
+/// when a send on it is parked on another thread. From the moment a decider
+/// closes its listener, the listener refuses every caller with
+/// [`RejectReason::Fallback`], the one being decided included unless the
+/// decider rejects it. Each close made inside a decider runs on a thread of
+/// its own for as long as the close takes, up to the socket's linger when
+/// the peer leaves data unacknowledged. If that thread cannot be started, a
+/// warning is logged and the socket stays open until the process exits.
+///
+/// [`accept`](crate::SrtListener::accept),
+/// [`accept_timeout`](crate::SrtListener::accept_timeout) and a bind
+/// ([`SrtListenerBuilder::bind`](crate::SrtListenerBuilder::bind),
+/// [`SrtListener::bind_with`](crate::SrtListener::bind_with)) called inside
+/// a decider, on any listener and for any address, are refused at once
+/// with [`AcceptError::Other`](crate::AcceptError::Other) or
+/// [`BindError::Other`](crate::BindError::Other).
 ///
 /// A decision of 50 ms or more logs a warning with its duration. A caller
 /// whose connect timeout (3 s by default) passes during a decision has given
