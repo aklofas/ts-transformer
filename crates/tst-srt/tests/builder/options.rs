@@ -1,5 +1,9 @@
 //! Sample of SocketConfig field round-trips. Confirms the option-application
 //! layer doesn't silently drop fields.
+//!
+//! Each peer holds its accepted socket until the caller has read its
+//! options: a peer that closes at once can have libsrt drop the caller's
+//! socket before the read.
 
 use std::ffi::c_int;
 use std::time::Duration;
@@ -45,9 +49,7 @@ fn latency_configures_without_error() {
     let lb = crate::common::Loopback::bind_with(builder);
     let port = lb.port;
 
-    let accept = lb.spawn_accept(|sock| {
-        drop(sock);
-    });
+    let accept = lb.spawn_accept(|sock| sock);
     accept.wait_ready();
 
     let socket = SrtSocketBuilder::new()
@@ -60,7 +62,7 @@ fn latency_configures_without_error() {
         200
     );
 
-    accept.join();
+    let _peer = accept.join();
 }
 
 #[test]
@@ -74,9 +76,7 @@ fn payload_size_and_mss_apply() {
     let lb = crate::common::Loopback::bind_with(builder);
     let port = lb.port;
 
-    let accept = lb.spawn_accept(|sock| {
-        drop(sock);
-    });
+    let accept = lb.spawn_accept(|sock| sock);
     accept.wait_ready();
 
     let socket = SrtSocketBuilder::new()
@@ -94,7 +94,7 @@ fn payload_size_and_mss_apply() {
         1316
     );
 
-    accept.join();
+    let _peer = accept.join();
 }
 
 #[test]
@@ -108,9 +108,7 @@ fn max_bandwidth_and_congestion_apply() {
     let lb = crate::common::Loopback::bind_with(builder);
     let port = lb.port;
 
-    let accept = lb.spawn_accept(|sock| {
-        drop(sock);
-    });
+    let accept = lb.spawn_accept(|sock| sock);
     accept.wait_ready();
 
     let socket = SrtSocketBuilder::new()
@@ -128,5 +126,5 @@ fn max_bandwidth_and_congestion_apply() {
         "live"
     );
 
-    accept.join();
+    let _peer = accept.join();
 }
