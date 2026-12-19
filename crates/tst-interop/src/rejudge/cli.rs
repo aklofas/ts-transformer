@@ -153,7 +153,7 @@ fn judge_one(
     print_run("cand", &judged.cand);
     match &judged.outcome {
         Outcome::Equal => println!("  result: EQUAL"),
-        Outcome::NotJudged => println!("  result: NOT JUDGED (neither judge wrote its output)"),
+        Outcome::NotJudged => println!("  result: NOT JUDGED (neither judge wrote a report)"),
         Outcome::Differ(entries) => {
             println!("  result: DIFFER ({} entr(ies))", entries.len());
             print_entries(entries);
