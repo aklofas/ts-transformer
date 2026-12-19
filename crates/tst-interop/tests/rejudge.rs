@@ -524,4 +524,30 @@ mod script_judges {
             );
         }
     }
+
+    #[test]
+    fn a_long_stream_is_printed_by_its_ends() {
+        let ws = Workspace::new("long-stream");
+        let harvest = ws.harvest("archive", "harvest");
+        let noisy = "i=0; while [ $i -lt 100 ]; do echo \"note $i\" >&2; i=$((i+1)); done\n";
+        let base = judge(&ws, "base", "{}", noisy);
+        let cand = judge(&ws, "cand", "{}", noisy);
+        let work = ws.root.join("work");
+        let out = rejudge_with(&base, &cand, &harvest, &work);
+        let text = stdout(&out);
+        assert_eq!(out.status.code(), Some(0), "{text}");
+        for shown in ["note 0\n", "note 9\n", "note 90\n", "note 99\n"] {
+            assert!(text.contains(&format!("    stderr: {shown}")), "{text}");
+        }
+        assert!(!text.contains("note 10\n"), "{text}");
+        assert!(
+            text.contains("    stderr: ... 80 line(s) not shown (the record holds them all)\n"),
+            "{text}"
+        );
+        let stderr = record(&work)["base"]["stderr"]
+            .as_str()
+            .unwrap()
+            .to_string();
+        assert_eq!(stderr.lines().count(), 100);
+    }
 }
