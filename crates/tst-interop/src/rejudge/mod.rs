@@ -11,6 +11,7 @@
 use std::ffi::OsString;
 use std::fs;
 use std::path::{Path, PathBuf};
+use std::time::Duration;
 
 use serde::Serialize;
 
@@ -382,14 +383,42 @@ impl Binary {
 pub trait Judge {
     /// Runs `bin` with `argv` in `cwd` and reports its exit status and
     /// streams (`results` left `None`: the caller reads the output file).
+    /// `streams` is a folder the runner may keep the streams in.
     ///
     /// # Errors
-    /// When the judge could not be started.
-    fn run(&mut self, bin: &Path, argv: &[OsString], cwd: &Path) -> Result<RunOutput, String>;
+    /// Why the judge did not run to its end, phrased to follow "the base
+    /// judge": "could not be started: ..." or "did not finish ...".
+    fn run(
+        &mut self,
+        bin: &Path,
+        argv: &[OsString],
+        cwd: &Path,
+        streams: &Path,
+    ) -> Result<RunOutput, String>;
 }
 
-/// Starts the judge as a process with a cleared environment.
-pub struct ProcessJudge;
+/// Starts the judge as a process with a cleared environment and kills it
+/// once it has run for its bound.
+pub struct ProcessJudge {
+    bound: Duration,
+}
+
+/// How long one judge run may take before it is killed. The real judge
+/// takes about 0.2 s on the largest archived 48-hour harvest in a debug
+/// build; one still running after this has hung.
+pub const JUDGE_BOUND: Duration = Duration::from_secs(300);
+
+impl ProcessJudge {
+    pub fn new() -> ProcessJudge {
+        ProcessJudge { bound: JUDGE_BOUND }
+    }
+}
+
+impl Default for ProcessJudge {
+    fn default() -> ProcessJudge {
+        ProcessJudge::new()
+    }
+}
 
 /// The only variables a judge sees.
 #[cfg(windows)]
@@ -398,24 +427,60 @@ const KEPT_ENV: &[&str] = &["PATH", "SystemRoot"];
 const KEPT_ENV: &[&str] = &["PATH"];
 
 impl Judge for ProcessJudge {
-    fn run(&mut self, bin: &Path, argv: &[OsString], cwd: &Path) -> Result<RunOutput, String> {
+    fn run(
+        &mut self,
+        bin: &Path,
+        argv: &[OsString],
+        cwd: &Path,
+        streams: &Path,
+    ) -> Result<RunOutput, String> {
+        // Files, not pipes: a process the judge started and left behind
+        // would hold a pipe open, and reading it would wait for that process.
+        let stdout = streams.join("stdout");
+        let stderr = streams.join("stderr");
+        let create = |path: &Path| {
+            fs::File::create(path).map_err(|e| format!("create {}: {e}", path.display()))
+        };
         let mut cmd = std::process::Command::new(bin);
         cmd.args(argv)
             .current_dir(cwd)
             .env_clear()
-            .stdin(std::process::Stdio::null());
+            .stdin(std::process::Stdio::null())
+            .stdout(create(&stdout)?)
+            .stderr(create(&stderr)?);
         for name in KEPT_ENV {
             if let Some(value) = std::env::var_os(name) {
                 cmd.env(name, value);
             }
         }
-        let out = cmd
-            .output()
-            .map_err(|e| format!("start {}: {e}", bin.display()))?;
+        let mut child = cmd
+            .spawn()
+            .map_err(|e| format!("could not be started: start {}: {e}", bin.display()))?;
+        let started = std::time::Instant::now();
+        let status = loop {
+            if let Some(status) = child
+                .try_wait()
+                .map_err(|e| format!("could not be waited for: {e}"))?
+            {
+                break status;
+            }
+            if started.elapsed() >= self.bound {
+                let pid = child.id();
+                let _ = child.kill();
+                let _ = child.wait();
+                return Err(format!(
+                    "did not finish within {} s and was killed (pid {pid})",
+                    self.bound.as_secs_f64()
+                ));
+            }
+            std::thread::sleep(Duration::from_millis(10));
+        };
+        let read =
+            |path: &Path| fs::read(path).map_err(|e| format!("read {}: {e}", path.display()));
         Ok(RunOutput {
-            exit: out.status.code(),
-            stdout: out.stdout,
-            stderr: out.stderr,
+            exit: status.code(),
+            stdout: read(&stdout)?,
+            stderr: read(&stderr)?,
             results: None,
         })
     }
@@ -523,11 +588,11 @@ pub fn run_case(
         let out = side_dir.join(RESULTS_NAME);
         stage.refresh(case)?;
         let argv = judge_argv(case, &input, &out);
-        let mut run = match judge.run(&bin.path, &argv, dir) {
+        let mut run = match judge.run(&bin.path, &argv, dir, &side_dir) {
             Ok(run) => run,
             Err(e) => {
                 stage.clear()?;
-                return Err(format!("the {side} judge could not be started: {e}"));
+                return Err(format!("the {side} judge {e}"));
             }
         };
         // A judge that changed what it read did not judge the harvest.
@@ -929,6 +994,7 @@ mod tests {
             _bin: &Path,
             argv: &[OsString],
             _cwd: &Path,
+            _streams: &Path,
         ) -> Result<RunOutput, String> {
             let call = self.1;
             self.1 += 1;
@@ -986,7 +1052,7 @@ mod tests {
         let base = script(&scratch.0, "base", &format!("{write}printf '\\377' >&2\n"));
         let cand = script(&scratch.0, "cand", &format!("{write}printf '\\376' >&2\n"));
         let dir = scratch.0.join("work").join(&case.name);
-        let judged = run_case(&case, &base, &cand, &dir, &mut ProcessJudge).unwrap();
+        let judged = run_case(&case, &base, &cand, &dir, &mut ProcessJudge::new()).unwrap();
         let Outcome::Differ(entries) = &judged.outcome else {
             panic!("two different stderr bytes read {:?}", judged.outcome);
         };
@@ -1274,6 +1340,35 @@ mod tests {
         );
         // The staged copies are gone once the case is done.
         assert!(!dir.join("input").exists());
+    }
+
+    #[cfg(unix)]
+    #[test]
+    fn a_judge_that_does_not_finish_is_killed_at_the_bound() {
+        let scratch = Scratch::new("bound");
+        let case = five_leg_case(&scratch.0);
+        let base = script(
+            &scratch.0,
+            "base",
+            &format!("{FIND_OUT}printf '{{}}' > \"$out\"\n"),
+        );
+        let cand = script(&scratch.0, "cand", "exec sleep 600\n");
+        let dir = scratch.0.join("work").join(&case.name);
+        let mut judge = ProcessJudge {
+            bound: Duration::from_secs(1),
+        };
+        let err = run_case(&case, &base, &cand, &dir, &mut judge).unwrap_err();
+        let prefix = "the cand judge did not finish within 1 s and was killed (pid ";
+        assert!(err.starts_with(prefix), "{err}");
+        assert!(!dir.join("input").exists());
+        #[cfg(target_os = "linux")]
+        {
+            let pid = err[prefix.len()..].trim_end_matches(')');
+            assert!(
+                !Path::new("/proc").join(pid).exists(),
+                "the judge outlived the kill"
+            );
+        }
     }
 
     #[test]

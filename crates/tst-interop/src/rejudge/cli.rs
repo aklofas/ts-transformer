@@ -140,7 +140,13 @@ fn judge_one(
     for note in &case.notes {
         println!("  note: {note}");
     }
-    let judged = match run_case(&case, base, cand, &work.join(&case.name), &mut ProcessJudge) {
+    let judged = match run_case(
+        &case,
+        base,
+        cand,
+        &work.join(&case.name),
+        &mut ProcessJudge::new(),
+    ) {
         Ok(judged) => judged,
         Err(reason) => {
             println!("  result: REFUSED: {reason}");
