@@ -110,7 +110,9 @@ impl SrtListener {
     /// A config that carries a
     /// [`silent_peer_timeout`](crate::SrtSocketConfig::silent_peer_timeout)
     /// is refused with [`BindError::InvalidOption`] before the address is
-    /// resolved.
+    /// resolved, and so is one whose
+    /// [`default_rule`](crate::SrtListenerConfig::default_rule) is a `Reject`
+    /// code libsrt cannot send.
     ///
     /// # Panics
     ///
@@ -126,6 +128,8 @@ impl SrtListener {
     ) -> Result<Self, BindError> {
         crate::config::refuse_silent_peer_window(&config.socket)
             .map_err(BindError::InvalidOption)?;
+        crate::listen_rules::validate(&config.default_rule)
+            .map_err(|e| BindError::InvalidOption(OptionError::OutOfRange(e.to_string())))?;
         // Resolved before the operation starts — see `SrtSocket::connect_with`.
         let addrs: Vec<SocketAddr> = addr
             .to_socket_addrs()
@@ -173,11 +177,13 @@ impl SrtListener {
             }
 
             // libsrt takes the listen hook only before srt_listen; the
-            // decider goes in with it, so no handshake is decided without it.
+            // decider and the default rule go in with it, so no handshake is
+            // decided without them.
             let rules = match crate::listen_rules::install(
                 handle,
                 config.socket.passphrase.is_some(),
                 config.decider.clone(),
+                config.default_rule.clone(),
             ) {
                 Ok(rules) => rules,
                 Err(e) => {
@@ -1000,5 +1006,28 @@ mod tests {
             "{read:?}"
         );
         assert_eq!(calls.load(std::sync::atomic::Ordering::SeqCst), 1);
+    }
+
+    #[test]
+    fn an_initial_default_rule_decides_a_caller_that_dials_the_moment_listen_returns() {
+        if !loopback_available() {
+            eprintln!("SKIP: loopback unavailable");
+            return;
+        }
+        let mut b = SrtListenerBuilder::new();
+        b.default_rule(crate::ListenRule::Reject(
+            crate::error::RejectReason::Forbidden,
+        ));
+        let read = dial_at_listen(&b);
+        assert!(
+            matches!(
+                read,
+                Err(crate::SrtConnectError::Rejected {
+                    reason: crate::error::RejectReason::Forbidden,
+                    ..
+                })
+            ),
+            "{read:?}"
+        );
     }
 }

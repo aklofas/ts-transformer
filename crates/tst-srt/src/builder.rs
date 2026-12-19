@@ -423,11 +423,20 @@ impl SrtListenerBuilder {
         self.config.decider = Some(crate::ListenDecider::new(f));
         self
     }
+    /// The listen rules' default rule from the moment the listener listens,
+    /// so no caller meets the table's `Accept` before your own default is
+    /// set. Sets
+    /// [`SrtListenerConfig::default_rule`](crate::SrtListenerConfig::default_rule).
+    pub fn default_rule(&mut self, rule: crate::ListenRule) -> &mut Self {
+        self.config.default_rule = rule;
+        self
+    }
 
     /// Reach the underlying config (for inspection, copying, FFI marshaling).
     /// Clones the inner config so the builder can be reused. Cloning is
-    /// cheap — at most two short heap allocations (optional `Passphrase` and
-    /// `PacketFilter`, both `String`-backed).
+    /// cheap — at most three short heap allocations (optional `Passphrase`
+    /// and `PacketFilter`, and the passphrase of an `AcceptWith` default
+    /// rule, all `String`-backed); the decider is shared, not copied.
     pub fn config(&self) -> SrtListenerConfig {
         self.config.clone()
     }

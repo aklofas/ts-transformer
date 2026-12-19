@@ -12,8 +12,8 @@ use tst_core::transport::RecvTransport;
 use tst_srt::config::SrtListenerConfig;
 use tst_srt::error::RejectReason;
 use tst_srt::{
-    AcceptError, Handshake, ListenDecider, ListenRule, ListenRules, SrtConnectError, SrtListener,
-    SrtListenerBuilder, SrtSocket, SrtSocketBuilder, StreamId,
+    AcceptError, BindError, Handshake, ListenDecider, ListenRule, ListenRules, SrtConnectError,
+    SrtListener, SrtListenerBuilder, SrtSocket, SrtSocketBuilder, StreamId,
 };
 use tst_test_helpers::timing::scaled;
 
@@ -455,4 +455,28 @@ fn a_decider_on_the_config_decides_for_accept_one_cancellable() {
     let mut buf = [0u8; 1500];
     let n = transport.recv_bytes(&mut buf).expect("recv");
     assert_eq!(&buf[..n], b"allow", "the transport is the allow caller's");
+}
+
+#[test]
+fn an_initial_default_rule_libsrt_cannot_send_is_refused_at_bind() {
+    require_loopback!();
+    for bad in [RejectReason::BadSecret, RejectReason::Other(i32::MAX)] {
+        let mut b = SrtListenerBuilder::new();
+        b.default_rule(ListenRule::Reject(bad));
+        let e = b.bind("127.0.0.1:0").expect_err("refused at bind");
+        assert!(matches!(e, BindError::InvalidOption(_)), "{bad:?}: {e:?}");
+        // Before the address is looked at.
+        let e = b.bind("no port").expect_err("refused");
+        assert!(matches!(e, BindError::InvalidOption(_)), "{bad:?}: {e:?}");
+    }
+
+    let mut b = SrtListenerBuilder::new();
+    b.default_rule(ListenRule::Reject(RejectReason::Forbidden));
+    let Loopback { mut listener, port } = Loopback::bind_with(b);
+    assert_rejected(connect(port, Some("cam")), RejectReason::Forbidden);
+    listener.rules().set_default(ListenRule::Accept).unwrap();
+    let _cam = connect(port, Some("cam")).expect("the replaced default admits cam");
+    listener
+        .accept_timeout(accept_timeout())
+        .expect("accept cam");
 }

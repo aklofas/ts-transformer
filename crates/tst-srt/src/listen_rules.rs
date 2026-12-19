@@ -4,9 +4,9 @@
 //! callback before it starts listening. The callback asks the listener's
 //! [`ListenDecider`], if it has one, then looks the caller's stream ID up in
 //! the listener's [`ListenRules`], and accepts, accepts with a passphrase, or
-//! rejects with a reason the caller reads. A listener with no decider and a
-//! table that was never edited accepts every caller, as libsrt does by
-//! default.
+//! rejects with a reason the caller reads. A listener with no decider, no
+//! [`default_rule`](crate::SrtListenerConfig::default_rule) and a table that
+//! was never edited accepts every caller, as libsrt does by default.
 //! Wherever a passphrase applies (a listener-wide one or an `AcceptWith`
 //! rule) a handshake-v4 caller is refused with
 //! [`RejectReason::VersionUnsupported`]; see [`ListenRule::AcceptWith`].
@@ -112,8 +112,11 @@ type DeciderFn = dyn Fn(&Handshake<'_>) -> Option<ListenRule> + Send + Sync + 's
 ///
 /// It is shown the caller's [`Handshake`] and answers `Some(rule)` to decide
 /// the caller itself, or `None` to leave the caller to the listen rules as
-/// they stand, whose default is [`ListenRule::Accept`] until set: a decider
-/// that must fail closed answers `Some` for every caller.
+/// they stand. Their default is the config's
+/// [`default_rule`](crate::SrtListenerConfig::default_rule),
+/// [`ListenRule::Accept`] unless set: a decider that must fail closed
+/// answers `Some` for every caller, or the listener is built with a default
+/// rule of `Reject`.
 ///
 /// ```no_run
 /// use tst_srt::error::RejectReason;
@@ -302,11 +305,11 @@ impl std::fmt::Debug for ListenRules {
 }
 
 impl Inner {
-    fn new(listener_passphrase: bool, decider: Option<ListenDecider>) -> Self {
+    fn new(listener_passphrase: bool, decider: Option<ListenDecider>, default: ListenRule) -> Self {
         Self {
             table: RwLock::new(Table {
                 rules: HashMap::new(),
-                default: ListenRule::Accept,
+                default,
             }),
             closed: AtomicBool::new(false),
             listener_passphrase,
@@ -387,7 +390,7 @@ impl Inner {
     }
 }
 
-fn validate(rule: &ListenRule) -> Result<(), ListenRuleError> {
+pub(crate) fn validate(rule: &ListenRule) -> Result<(), ListenRuleError> {
     match rule {
         ListenRule::Reject(r) if r.raw() < FIRST_APPLICATION_REASON => {
             Err(ListenRuleError::InternalReason(*r))
@@ -429,8 +432,10 @@ impl ListenRules {
         self.inner.write().rules.remove(stream_id).is_some()
     }
 
-    /// Set the rule for callers no explicit rule matches. It starts as
-    /// [`ListenRule::Accept`].
+    /// Set the rule for callers no explicit rule matches. It starts as the
+    /// listener config's
+    /// [`default_rule`](crate::SrtListenerConfig::default_rule),
+    /// [`ListenRule::Accept`] unless set.
     pub fn set_default(&self, rule: ListenRule) -> Result<(), ListenRuleError> {
         validate(&rule)?;
         self.inner.check_open()?;
@@ -458,7 +463,7 @@ impl ListenRules {
     #[cfg(test)]
     pub(crate) fn detached() -> Self {
         Self {
-            inner: Arc::new(Inner::new(false, None)),
+            inner: Arc::new(Inner::new(false, None, ListenRule::Accept)),
         }
     }
 }
@@ -478,14 +483,15 @@ fn registry() -> std::sync::MutexGuard<'static, HashMap<srt_sys::SRTSOCKET, Arc<
 /// Insert the registry entry for `lsn` and install the trampoline. Called by
 /// `SrtListener::bind_with` after `srt_bind`, before `srt_listen`.
 ///
-/// `decider` is in place before the hook is, so no handshake is decided
-/// without it.
+/// `decider` and `default` are in place before the hook is, so no
+/// handshake is decided without them.
 pub(crate) fn install(
     lsn: srt_sys::SRTSOCKET,
     listener_passphrase: bool,
     decider: Option<ListenDecider>,
+    default: ListenRule,
 ) -> Result<ListenRules, OptionError> {
-    let inner = Arc::new(Inner::new(listener_passphrase, decider));
+    let inner = Arc::new(Inner::new(listener_passphrase, decider, default));
     registry().insert(lsn, inner.clone());
     // SAFETY: `lsn` is a live socket the caller owns; `listen_hook` matches
     // `srt_listen_callback_fn` and the opaque value is a plain integer.
@@ -883,7 +889,7 @@ mod tests {
 
     #[test]
     fn admitted_records_are_bounded_and_an_evicted_socket_is_not_found() {
-        let inner = Inner::new(false, None);
+        let inner = Inner::new(false, None, ListenRule::Accept);
         for ns in 0..=ADMITTED_CAP as srt_sys::SRTSOCKET {
             inner.record_admitted(ns, b"cam");
         }
@@ -918,7 +924,7 @@ mod tests {
     fn deciding(
         decider: impl Fn(&Handshake<'_>) -> Option<ListenRule> + Send + Sync + 'static,
     ) -> Inner {
-        Inner::new(false, Some(ListenDecider::new(decider)))
+        Inner::new(false, Some(ListenDecider::new(decider)), ListenRule::Accept)
     }
 
     /// Ask `inner`'s decider about a version-5 caller from 127.0.0.1:9, as
@@ -1026,7 +1032,7 @@ mod tests {
         assert!(!logs_contain("secret-cam-7"));
 
         // One line per 10 s per listener, of either kind.
-        let inner = Inner::new(false, None);
+        let inner = Inner::new(false, None, ListenRule::Accept);
         let t0 = Instant::now();
         inner.warn_decision(t0, Duration::from_millis(49), false);
         assert_eq!(warnings(), 1, "a decision under 50 ms logs nothing");
