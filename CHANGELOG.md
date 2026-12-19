@@ -314,7 +314,7 @@ Next release: 0.11.0
 
 ### Added — tst-srt
 
-- `SrtSocket::state()` and `SrtSocketState` (`Connected`, `Broken`, `Closed`): a connection's state as libsrt reports it, without waiting. `Connected` does not prove the peer is still there: a peer that closes within about 1 ms of accepting a caller that connected in libsrt's blocking mode leaves the caller reading `Connected` until its peer idle timeout, about 5 s.
+- `SrtSocket::state()` and `SrtSocketState` (`Connected`, `Broken`, `Closed`): a connection's state as libsrt reports it, returned at once. `Connected` does not prove the peer is still there: a peer that closes within about 1 ms of accepting a caller that connected in libsrt's blocking mode leaves the caller reading `Connected` until its peer idle timeout (about 5 s).
 - `RejectReason::INTERNAL`: libsrt's own 18 reject reasons (`SRT_REJ_*`, `Unknown` = 0 to `Crypto` = 17) in code order, beside `RejectReason::PREDEFINED`. They are what a refused connect can report, never what a listen rule can send.
 
 ### Added — tst-srt, tst-pipeline, tst-core, tst-c, tst-py, tst-jni
