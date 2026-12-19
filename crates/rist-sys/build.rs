@@ -116,6 +116,8 @@ fn build_mbedtls(sanitizer: Option<&str>) -> PathBuf {
     // when a changed CMAKE_C_COMPILER makes it reset a kept cache, so every
     // run configures from scratch, as srt-sys's does: libsrt's configure
     // shares its build directory and the cmake crate clears that on each run.
+    // Each rerun of this script therefore rebuilds mbedTLS in full; it reruns
+    // only when an input watched in `main` changes.
     let _ = std::fs::remove_dir_all(PathBuf::from(env::var("OUT_DIR").unwrap()).join("build"));
 
     cfg.build()
@@ -202,10 +204,9 @@ fn main() {
     // fingerprint untouched and a cached UNINSTRUMENTED librist.a/libmbed*.a
     // silently survives into a sanitized run — an invisible false-green.
     println!("cargo:rerun-if-env-changed=TST_NATIVE_SANITIZER");
-    // The compiler variables the cmake crate and meson read.
-    for var in ["CC", "CXX", "CFLAGS", "CXXFLAGS"] {
-        println!("cargo:rerun-if-env-changed={var}");
-    }
+    watch_build_tool_env();
+    // Read by `build_vendored` and handed to meson.
+    println!("cargo:rerun-if-env-changed=PKG_CONFIG_PATH");
 
     // Symbol hygiene (hiding librist's static exports from downstream cdylib
     // export tables) is done in each cdylib crate's own build.rs, not here:
@@ -869,6 +870,39 @@ impl bindgen::callbacks::ParseCallbacks for Callbacks {
     fn read_env_var(&self, key: &str) {
         self.cargo.read_env_var(key);
     }
+}
+
+/// Watches every variable the cmake and cc crates read to pick the compiler,
+/// its flags and CMake's toolchain file, generator, prefix path and
+/// executable, under each name they look it up by. The cmake crate turns off
+/// cc's own rerun lines, so nothing else tells cargo about them.
+/// KEEP IN SYNC with the twin in srt-sys/build.rs.
+fn watch_build_tool_env() {
+    let target = env::var("TARGET").unwrap_or_default();
+    let host = env::var("HOST").unwrap_or_default();
+    let kind = if host == target { "HOST" } else { "TARGET" };
+    // The cmake crate turns `-` into `_`; cc turns `.` into `_` as well.
+    let target_u = target.replace('-', "_");
+    let target_u_dots = target_u.replace('.', "_");
+    for base in [
+        "CC",
+        "CXX",
+        "CFLAGS",
+        "CXXFLAGS",
+        "CMAKE_TOOLCHAIN_FILE",
+        "CMAKE_GENERATOR",
+        "CMAKE_PREFIX_PATH",
+        "CMAKE",
+    ] {
+        println!("cargo:rerun-if-env-changed={base}_{target}");
+        println!("cargo:rerun-if-env-changed={base}_{target_u}");
+        if target_u_dots != target_u {
+            println!("cargo:rerun-if-env-changed={base}_{target_u_dots}");
+        }
+        println!("cargo:rerun-if-env-changed={kind}_{base}");
+        println!("cargo:rerun-if-env-changed={base}");
+    }
+    println!("cargo:rerun-if-env-changed=CRATE_CC_NO_DEFAULTS");
 }
 
 /// Build librist from `vendor/librist` via meson + ninja.

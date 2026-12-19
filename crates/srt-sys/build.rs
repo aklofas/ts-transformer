@@ -153,6 +153,39 @@ impl bindgen::callbacks::ParseCallbacks for Callbacks {
     }
 }
 
+/// Watches every variable the cmake and cc crates read to pick the compiler,
+/// its flags and CMake's toolchain file, generator, prefix path and
+/// executable, under each name they look it up by. The cmake crate turns off
+/// cc's own rerun lines, so nothing else tells cargo about them.
+/// KEEP IN SYNC with the twin in rist-sys/build.rs.
+fn watch_build_tool_env() {
+    let target = env::var("TARGET").unwrap_or_default();
+    let host = env::var("HOST").unwrap_or_default();
+    let kind = if host == target { "HOST" } else { "TARGET" };
+    // The cmake crate turns `-` into `_`; cc turns `.` into `_` as well.
+    let target_u = target.replace('-', "_");
+    let target_u_dots = target_u.replace('.', "_");
+    for base in [
+        "CC",
+        "CXX",
+        "CFLAGS",
+        "CXXFLAGS",
+        "CMAKE_TOOLCHAIN_FILE",
+        "CMAKE_GENERATOR",
+        "CMAKE_PREFIX_PATH",
+        "CMAKE",
+    ] {
+        println!("cargo:rerun-if-env-changed={base}_{target}");
+        println!("cargo:rerun-if-env-changed={base}_{target_u}");
+        if target_u_dots != target_u {
+            println!("cargo:rerun-if-env-changed={base}_{target_u_dots}");
+        }
+        println!("cargo:rerun-if-env-changed={kind}_{base}");
+        println!("cargo:rerun-if-env-changed={base}");
+    }
+    println!("cargo:rerun-if-env-changed=CRATE_CC_NO_DEFAULTS");
+}
+
 /// Build the vendored mbedTLS to a private install prefix.
 /// Returns the install prefix path.
 ///
@@ -225,10 +258,7 @@ fn main() {
     // fingerprint untouched and a cached UNINSTRUMENTED libsrt.a/libmbed*.a
     // silently survives into a sanitized run — an invisible false-green.
     println!("cargo:rerun-if-env-changed=TST_NATIVE_SANITIZER");
-    // The compiler variables the cmake crate reads.
-    for var in ["CC", "CXX", "CFLAGS", "CXXFLAGS"] {
-        println!("cargo:rerun-if-env-changed={var}");
-    }
+    watch_build_tool_env();
 
     // Symbol hygiene for downstream cdylib consumers is wired in each cdylib
     // crate's OWN build.rs, not here: a `cargo:rustc-link-arg-cdylib` directive
