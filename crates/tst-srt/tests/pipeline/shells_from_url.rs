@@ -837,6 +837,79 @@ fn recv_handles_attempts_count_failed_factory_calls_not_successes() {
     rx.close();
 }
 
+/// A caller-mode managed receiver reads what libsrt still holds of a
+/// connection whose peer closed before it re-dials: the listener's peer
+/// sends 20 numbered bundles 10 ms apart and closes right after the last,
+/// then accepts the re-dial and sends 20 more. All 40 come out in order
+/// over one re-dial (at most one lost at the close with a system libsrt).
+#[test]
+fn a_managed_receiver_reads_the_tail_before_it_redials() {
+    use crate::receive_tail::{Watchdog, number_of, numbered};
+    require_loopback!();
+    let mut builder = SrtListenerBuilder::new();
+    builder.linger(Duration::from_secs(5));
+    let lb = crate::common::Loopback::bind_with(builder);
+    let port = lb.port;
+    let mut listener = lb.listener;
+    let peer = std::thread::spawn(move || {
+        for first in [0u32, 20] {
+            let (mut sock, _) = listener
+                .accept_timeout(scaled(WATCHDOG))
+                .expect("the peer's accept");
+            for n in first..first + 20 {
+                if n != first {
+                    std::thread::sleep(PEER_TICK);
+                }
+                sock.send(&numbered(n)).expect("the peer's send");
+            }
+            sock.close();
+        }
+    });
+
+    let url = SrtUrl::parse(&format!("srt://127.0.0.1:{port}?conntimeo=1000")).expect("parse");
+    let policy = ReconnectPolicy::default()
+        .with_max_attempts(Some(3))
+        .with_backoff(BackoffStrategy::Constant(Duration::ZERO));
+    let (mut rx, handles) =
+        managed_receiver_from_url(&url, policy).expect("managed_receiver_from_url");
+    let cancel = Arc::clone(&handles.cancel);
+    let _watchdog = Watchdog::arm(scaled(WATCHDOG), move || cancel.cancel());
+
+    // One entry per packet; stop once the last message is whole.
+    let mut packets: Vec<u32> = Vec::new();
+    let ended = loop {
+        if packets.iter().filter(|n| **n == 39).count() == 7 {
+            break None;
+        }
+        match rx.next_packet() {
+            Ok(packet) => packets.push(number_of(&packet)),
+            Err(e) if e.kind == ShellErrorKind::Backpressure => {}
+            Err(e) => break Some(e),
+        }
+    };
+    let reconnects = handles.reconnects.load(Ordering::Acquire);
+    rx.close();
+    peer.join().expect("peer thread");
+
+    let mut messages = packets.clone();
+    messages.dedup();
+    let missing: Vec<u32> = (0..40).filter(|n| !messages.contains(n)).collect();
+    let allowed = if cfg!(libsrt_source_fixups) { 0 } else { 1 };
+    assert!(
+        missing.len() <= allowed && ended.is_none(),
+        "missing {missing:?} (at most {allowed} allowed), ended with {ended:?}, \
+         {reconnects} re-dials"
+    );
+    assert!(
+        messages.windows(2).all(|w| w[0] < w[1]),
+        "out of order or repeated: {messages:?}"
+    );
+    assert_eq!(
+        reconnects, 1,
+        "one re-dial, after the first connection's tail"
+    );
+}
+
 /// A managed mux sender from a URL pushes a bundle the peer receives;
 /// the sender's handles report no reconnect activity and a never-set end
 /// reason.

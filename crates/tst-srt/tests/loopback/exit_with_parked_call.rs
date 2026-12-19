@@ -21,9 +21,10 @@ use std::process::{Command, Stdio};
 use std::sync::mpsc;
 use std::time::{Duration, Instant};
 use tst_core::mpegts::demux::DemuxerConfig;
+use tst_core::transport::RecvTransport;
 use tst_pipeline::ReconnectPolicy;
 use tst_srt::url::SrtUrl;
-use tst_srt::{SrtListenerBuilder, SrtSocketBuilder};
+use tst_srt::{SrtListenerBuilder, SrtSocket, SrtSocketBuilder, SrtSocketConfig, SrtTransport};
 
 /// Set (to any value) in the child's environment.
 const CHILD_ENV: &str = "TST_SRT_EXIT_WITH_PARKED_CALL_CHILD";
@@ -441,5 +442,70 @@ fn exit_ends_a_dial_in_progress_at_once() {
     println!("{PARKED}");
     std::io::stdout().flush().expect("flush stdout");
     // Deliberately no close and no join: the exit handler must end the dial.
+    std::process::exit(0);
+}
+
+/// How soon after [`PARKED`] a child that is reading a closed connection on
+/// must have exited: a clean exit takes about a second (see
+/// [`DIAL_EXIT_BOUND`]; measured 1.003 to 1.009 s for the clean-close
+/// control, also on one core), and the exit's close ends the read within
+/// one of its 5 ms pauses. The rest is margin.
+const DRAIN_EXIT_BOUND: Duration = Duration::from_millis(1_300);
+
+/// A receive transport still reading a connection on after its peer closed:
+/// the sender (1 000 ms latency) sends 20 messages and closes, and the
+/// child exits once two of them have come out after the close, with libsrt
+/// still holding the rest. The exit ends the read and takes no longer than
+/// a clean one.
+#[test]
+fn exit_during_the_drain_is_clean_and_prompt() {
+    if !is_child() {
+        expect_child_exits_within(
+            "exit_with_parked_call::exit_during_the_drain_is_clean_and_prompt",
+            DRAIN_EXIT_BOUND,
+        );
+        return;
+    }
+    require_loopback!();
+    let latency = Duration::from_millis(1_000);
+    let mut builder = SrtListenerBuilder::new();
+    builder.latency(latency);
+    let mut listener = builder.bind("127.0.0.1:0").expect("bind 127.0.0.1:0");
+    let port = listener.local_addr().expect("local_addr").port();
+    let mut config = SrtSocketConfig::sender_defaults();
+    config.latency = Some(latency);
+    let mut sender = SrtSocket::connect_with(&config, ("127.0.0.1", port)).expect("connect");
+    let (socket, _) = listener.accept_timeout(park_deadline()).expect("accept");
+    let (arrived_tx, arrived) = mpsc::channel();
+    std::thread::spawn(move || {
+        let mut transport = SrtTransport::new(socket);
+        let mut buf = [0u8; 1500];
+        // Ends at the transport's first error; the exit's close is one.
+        while transport.recv_bytes(&mut buf).is_ok() {
+            let _ = arrived_tx.send(Instant::now());
+        }
+    });
+    for _ in 0..20 {
+        std::thread::sleep(Duration::from_millis(10));
+        sender.send(&[0x47u8; 1316]).expect("send");
+    }
+    sender.close();
+    let closed_at = Instant::now();
+    let deadline = Instant::now() + park_deadline();
+    let mut after_the_close = 0;
+    while after_the_close < 2 {
+        let Ok(at) = arrived.recv_timeout(deadline.saturating_duration_since(Instant::now()))
+        else {
+            // The read ended (or never got a message after the close): no
+            // PARKED, and the parent reports it.
+            std::process::exit(0);
+        };
+        if at > closed_at {
+            after_the_close += 1;
+        }
+    }
+    println!("{PARKED}");
+    std::io::stdout().flush().expect("flush stdout");
+    // Deliberately no close and no join: the exit handler must end the read.
     std::process::exit(0);
 }

@@ -4,9 +4,10 @@
 //! `Transport`-trait shape. Used as the inner of `ManagedTransport` in
 //! the canonical reconnecting setup.
 
-use crate::SrtSocket;
 use crate::error::{SendError, SrtErrno};
+use crate::{SrtSocket, SrtSocketState};
 use std::sync::Arc;
+use std::time::{Duration, Instant};
 use tst_core::transport::{
     BrokenCause, EndReason, EndReasonHandle, SocketStats, Transport, TransportCancel,
     TransportError,
@@ -19,6 +20,17 @@ use tst_core::transport::{
 /// local setting; the recv-side deliverable ceiling can never be below
 /// it.
 const SRT_LIVE_MAX_PAYLOAD: usize = 1456;
+
+/// The pause between two reads of a broken connection that libsrt still
+/// holds data for: a message falls due by the clock, and nothing signals it.
+const DRAIN_PAUSE: Duration = Duration::from_millis(5);
+
+/// How long past one latency from the break the read of a broken
+/// connection goes on. Every message libsrt holds arrived before the break
+/// and falls due one latency after it was sent, so all of it is due within
+/// one latency of the break; the slack covers libsrt's drift correction
+/// between the two clocks and a late wake-up.
+const DRAIN_SLACK: Duration = Duration::from_millis(50);
 
 /// SRT-backed [`Transport`] and [`tst_core::transport::RecvTransport`] impl.
 ///
@@ -61,6 +73,33 @@ const SRT_LIVE_MAX_PAYLOAD: usize = 1456;
 /// close drops what is still unsent and does not wait; [`Transport::close`]
 /// and drop keep the configured linger (5 s in the sender preset).
 ///
+/// # A broken connection is read to its end
+///
+/// When the peer closes or the link breaks, libsrt can still hold messages
+/// that arrived in order but are not due yet (a message is handed out one
+/// latency after it was sent). A receive that meets the break reads on:
+/// each due message is handed out in order, with a 5 ms pause between
+/// reads, for as long as libsrt holds data in order at the head of its
+/// buffer, at most one latency (the one in effect, negotiated with the
+/// peer) + 50 ms from the break. Then the receive reports `Broken` and the
+/// socket is closed, as before. Messages behind a lost packet are never
+/// due after the break, so on a lossy link the read ends at once there.
+///
+/// With a receive timeout, a receive in this read that gets no message
+/// within the timeout answers `Backpressure`, as a timeout does on a live
+/// connection; the next receive goes on with the same bound. The timeout
+/// counts from the break for the receive that met it, and from its own
+/// start for every later one. A cancel or process exit ends the read
+/// within one pause.
+///
+/// With a system libsrt, the message a receive was waiting for when the
+/// break came is lost (at most one per break); the vendored libsrt hands
+/// it out.
+///
+/// A transport used both ways whose `send_bytes` meets the break first
+/// still closes its socket there, and what libsrt held for the receive
+/// side is lost.
+///
 /// # `TransportError::Backpressure` / `Broken` `errno_code` mapping
 ///
 /// For [`SrtTransport`], `errno_code` carries the libsrt `MJ_*` major
@@ -101,6 +140,28 @@ pub struct SrtTransport {
     /// first-writer-wins through [`record_srt_end`]; a send-only user
     /// never reads it.
     end_reason: EndReasonHandle,
+    /// Set while a receive reads a broken connection on (see the type's
+    /// docs); `None` on a live connection.
+    drain: Option<Drain>,
+}
+
+/// The read of a broken connection: until when, and the receive timeout
+/// read when it began.
+#[derive(Clone, Copy)]
+struct Drain {
+    until: Instant,
+    recv_timeout: Option<Duration>,
+}
+
+/// What a receive in the drain does after libsrt answered "connection
+/// broken".
+enum DrainStep {
+    /// Read again after this pause.
+    Pause(Duration),
+    /// The receive timeout passed without a message.
+    TimedOut,
+    /// Nothing more comes: report the break.
+    End,
 }
 
 /// The reasons an SRT receive stream can end with: a cancel or close, or a
@@ -152,6 +213,7 @@ impl SrtTransport {
             cancel,
             closed: false,
             end_reason: EndReasonHandle::default(),
+            drain: None,
         }
     }
 
@@ -410,61 +472,134 @@ impl SrtTransport {
         if buf.is_empty() {
             return Ok(0);
         }
-        let socket = self.slot()?;
-        let result = match socket.recv(buf) {
-            Ok(n) => Ok(n),
-            Err(RecvError::TimedOut) => Err(TransportError::Backpressure {
-                msg: "recv timed out".into(),
-                errno_code: Some(SrtErrno::Async.raw_code()),
-            }),
-            Err(RecvError::ConnectionBroken) => {
-                // Peer hung up or mid-stream abort. Broken drives the
-                // managed decorator's reconnect; a caller-initiated close
-                // never reaches this arm as Broken — `cancelled_or` below
-                // turns any post-cancel failure into ExplicitClose, which
-                // the decorator already treats as terminal.
-                self.socket = None;
-                Err(TransportError::Broken {
-                    msg: "connection broken".into(),
-                    errno_code: Some(SrtErrno::Connection.raw_code()),
-                    cause: BrokenCause::Unspecified,
-                })
-            }
-            Err(RecvError::BufferTooSmall {
-                buf_len,
-                message_len,
-            }) => {
-                // The caller passed a buf smaller than the incoming message.
-                // Surface as Broken — the receive shell is misconfigured (it
-                // should have sized buf to at least max_payload()).
-                self.socket = None;
-                Err(TransportError::Broken {
-                    msg: format!("recv buf too small: {buf_len} < {message_len}"),
-                    // Caller-misconfiguration shape, not a libsrt errno;
-                    // pass None to keep the signal honest.
-                    errno_code: None,
-                    cause: BrokenCause::Unspecified,
-                })
-            }
-            Err(other) => {
-                // Catch-all for the remaining RecvError variants
-                // (`System(io::Error)`, `Other { kind, message }`, and
-                // any future #[non_exhaustive] additions). Carries the
-                // raw libsrt errno when the underlying typed variant
-                // exposes one; otherwise None.
-                let errno_code = match &other {
-                    RecvError::Other { kind, .. } => Some(kind.raw_code()),
-                    _ => None,
-                };
-                self.socket = None;
-                Err(TransportError::Broken {
-                    msg: other.to_string(),
-                    errno_code,
-                    cause: BrokenCause::Unspecified,
-                })
-            }
+        // A receive that finds the drain under way counts its timeout from
+        // here; on a live connection no clock is read.
+        let mut entered = self.drain.is_some().then(Instant::now);
+        loop {
+            let socket = self.slot()?;
+            let result = match socket.recv(buf) {
+                Ok(n) => Ok(n),
+                Err(RecvError::TimedOut) => Err(TransportError::Backpressure {
+                    msg: "recv timed out".into(),
+                    errno_code: Some(SrtErrno::Async.raw_code()),
+                }),
+                Err(RecvError::ConnectionBroken) => {
+                    // Peer hung up or mid-stream abort: first read what libsrt
+                    // still holds in order. Broken then drives the managed
+                    // decorator's reconnect; a caller-initiated close never
+                    // reaches the end as Broken — `slot()` and `cancelled_or`
+                    // turn it into ExplicitClose, which the decorator already
+                    // treats as terminal.
+                    if self.drain.is_none() {
+                        entered = self.start_drain();
+                    }
+                    match entered.map(|at| self.drain_step(at)) {
+                        Some(DrainStep::Pause(pause)) => {
+                            // Outside any libsrt operation, so an exit does
+                            // not wait for it; `slot()` reads the cancel next.
+                            #[cfg(test)]
+                            drain_hooks::pause();
+                            std::thread::sleep(pause);
+                            continue;
+                        }
+                        Some(DrainStep::TimedOut) => Err(TransportError::Backpressure {
+                            msg: "recv timed out".into(),
+                            errno_code: Some(SrtErrno::Async.raw_code()),
+                        }),
+                        Some(DrainStep::End) | None => {
+                            self.drain = None;
+                            self.socket = None;
+                            Err(TransportError::Broken {
+                                msg: "connection broken".into(),
+                                errno_code: Some(SrtErrno::Connection.raw_code()),
+                                cause: BrokenCause::Unspecified,
+                            })
+                        }
+                    }
+                }
+                Err(RecvError::BufferTooSmall {
+                    buf_len,
+                    message_len,
+                }) => {
+                    // The caller passed a buf smaller than the incoming message.
+                    // Surface as Broken — the receive shell is misconfigured (it
+                    // should have sized buf to at least max_payload()).
+                    self.socket = None;
+                    Err(TransportError::Broken {
+                        msg: format!("recv buf too small: {buf_len} < {message_len}"),
+                        // Caller-misconfiguration shape, not a libsrt errno;
+                        // pass None to keep the signal honest.
+                        errno_code: None,
+                        cause: BrokenCause::Unspecified,
+                    })
+                }
+                Err(other) => {
+                    // Catch-all for the remaining RecvError variants
+                    // (`System(io::Error)`, `Other { kind, message }`, and
+                    // any future #[non_exhaustive] additions). Carries the
+                    // raw libsrt errno when the underlying typed variant
+                    // exposes one; otherwise None.
+                    let errno_code = match &other {
+                        RecvError::Other { kind, .. } => Some(kind.raw_code()),
+                        _ => None,
+                    };
+                    self.socket = None;
+                    Err(TransportError::Broken {
+                        msg: other.to_string(),
+                        errno_code,
+                        cause: BrokenCause::Unspecified,
+                    })
+                }
+            };
+            return result.map_err(|e| self.cancelled_or(e));
+        }
+    }
+
+    /// Begin reading a broken connection on, unless a cancel is latched or
+    /// exit has begun: the bound is one latency + [`DRAIN_SLACK`] from now,
+    /// and the receive timeout is read once, here. Returns the drain's
+    /// start, or `None` when there is no drain (a getter that fails counts
+    /// as holding nothing).
+    fn start_drain(&mut self) -> Option<Instant> {
+        if self.cancel.is_cancelled() || crate::exit_guard::is_exiting() {
+            return None;
+        }
+        let socket = self.socket.as_ref()?;
+        let latency = socket.recv_latency()?;
+        #[cfg(test)]
+        let latency = drain_hooks::latency(latency);
+        let recv_timeout = socket.recv_timeout()?;
+        let now = Instant::now();
+        self.drain = Some(Drain {
+            until: now + latency + DRAIN_SLACK,
+            recv_timeout,
+        });
+        Some(now)
+    }
+
+    /// The drain's next step after a "connection broken" answer, for a
+    /// receive that entered the drain at `entered`.
+    fn drain_step(&self, entered: Instant) -> DrainStep {
+        let (Some(drain), Some(socket)) = (self.drain, self.socket.as_ref()) else {
+            return DrainStep::End;
         };
-        result.map_err(|e| self.cancelled_or(e))
+        let now = Instant::now();
+        if now >= drain.until
+            || socket.state() != SrtSocketState::Broken
+            || socket.held_in_order().is_none_or(|held| held <= 0)
+        {
+            return DrainStep::End;
+        }
+        let mut pause = DRAIN_PAUSE.min(drain.until - now);
+        if let Some(timeout) = drain.recv_timeout {
+            let left = (entered + timeout).saturating_duration_since(now);
+            if left.is_zero() {
+                return DrainStep::TimedOut;
+            }
+            // A receive never answers `Backpressure` before its timeout.
+            pause = pause.min(left);
+        }
+        DrainStep::Pause(pause)
     }
 }
 
@@ -518,6 +653,38 @@ impl tst_core::transport::RecvTransport for SrtTransport {
 impl Drop for SrtTransport {
     fn drop(&mut self) {
         self.close();
+    }
+}
+
+/// Test hooks inside the drain, on the `dial_hooks` pattern: each runs on
+/// the thread that armed it, at its first chance only (it is taken before
+/// it runs).
+#[cfg(test)]
+pub(crate) mod drain_hooks {
+    use std::cell::Cell;
+    use std::time::Duration;
+
+    type LatencyHook = fn(Duration) -> Duration;
+
+    std::thread_local! {
+        /// At the drain's start: gets the latency read and returns the one
+        /// the drain uses.
+        pub(crate) static LATENCY: Cell<Option<LatencyHook>> = const { Cell::new(None) };
+        /// Right before a pause.
+        pub(crate) static PAUSE: Cell<Option<fn()>> = const { Cell::new(None) };
+    }
+
+    pub(crate) fn latency(read: Duration) -> Duration {
+        match LATENCY.with(Cell::take) {
+            Some(hook) => hook(read),
+            None => read,
+        }
+    }
+
+    pub(crate) fn pause() {
+        if let Some(hook) = PAUSE.with(Cell::take) {
+            hook();
+        }
     }
 }
 
@@ -609,5 +776,180 @@ mod tests {
         // Defensive: out-of-range major still folds (caller decides
         // what to do with an unrecognized major).
         assert_eq!(SrtErrno::Unknown(99999).raw_code(), 99);
+    }
+
+    /// The drain's bound and its pause, driven through the hooks over a
+    /// loopback connection.
+    mod drain {
+        use super::super::drain_hooks;
+        use crate::{SrtListenerBuilder, SrtSocket, SrtSocketConfig, SrtSocketState, SrtTransport};
+        use std::cell::{Cell, RefCell};
+        use std::time::{Duration, Instant};
+        use tst_core::transport::{RecvTransport, TransportError};
+
+        fn loopback() -> bool {
+            if std::env::var_os("SKIP_LOOPBACK").is_some()
+                || std::net::TcpListener::bind("127.0.0.1:0").is_err()
+            {
+                eprintln!("SKIP: loopback unavailable");
+                return false;
+            }
+            true
+        }
+
+        thread_local! {
+            /// When the latency hook ran: the drain's start.
+            static DRAIN_STARTED: Cell<Option<Instant>> = const { Cell::new(None) };
+            /// The cancel the pause hook fires, and when it fired it.
+            static CANCEL: RefCell<Option<tst_core::ResourceCancel>> =
+                const { RefCell::new(None) };
+            static CANCELLED_AT: Cell<Option<Instant>> = const { Cell::new(None) };
+        }
+
+        fn latency_zero(_read: Duration) -> Duration {
+            DRAIN_STARTED.with(|at| at.set(Some(Instant::now())));
+            Duration::ZERO
+        }
+
+        fn cancel_at_the_pause() {
+            if let Some(cancel) = CANCEL.with(|c| c.borrow_mut().take()) {
+                cancel.cancel();
+                CANCELLED_AT.with(|at| at.set(Some(Instant::now())));
+            }
+        }
+
+        /// A receive transport whose sender (1 000 ms latency) sent ten
+        /// messages 10 ms apart and closed: libsrt holds all ten, none due.
+        fn a_closed_link_holding_ten_messages() -> SrtTransport {
+            let latency = Duration::from_millis(1_000);
+            let mut listener = SrtListenerBuilder::new()
+                .latency(latency)
+                .bind("127.0.0.1:0")
+                .expect("bind");
+            let port = listener.local_addr().expect("local_addr").port();
+            let mut config = SrtSocketConfig::sender_defaults();
+            config.latency = Some(latency);
+            let mut sender =
+                SrtSocket::connect_with(&config, ("127.0.0.1", port)).expect("connect");
+            let (socket, _) = listener
+                .accept_timeout(Duration::from_secs(10))
+                .expect("accept");
+            for n in 0..10u8 {
+                std::thread::sleep(Duration::from_millis(10));
+                sender.send(&[0x47, n, 0, 0x10]).expect("send");
+            }
+            sender.close();
+            SrtTransport::new(socket)
+        }
+
+        /// Reads until the first error: how many messages came out, the
+        /// error and when it came.
+        fn read_to_the_end(transport: &mut SrtTransport) -> (usize, TransportError, Instant) {
+            let mut buf = [0u8; 1500];
+            let mut delivered = 0;
+            loop {
+                match transport.recv_bytes(&mut buf) {
+                    Ok(_) => delivered += 1,
+                    Err(e) => return (delivered, e, Instant::now()),
+                }
+            }
+        }
+
+        /// The drain ends at its bound (the latency read + 50 ms; the hook
+        /// makes the latency 0) with libsrt still holding the messages.
+        #[test]
+        fn the_drain_ends_at_its_bound_with_data_held_on_loopback() {
+            if !loopback() {
+                return;
+            }
+            let mut transport = a_closed_link_holding_ten_messages();
+            drain_hooks::LATENCY.with(|h| h.set(Some(latency_zero)));
+            let (delivered, end, ended_at) = read_to_the_end(&mut transport);
+            let started = DRAIN_STARTED
+                .with(Cell::get)
+                .expect("the drain started (the latency hook ran)");
+            let took = ended_at.saturating_duration_since(started);
+            assert!(
+                matches!(end, TransportError::Broken { .. }),
+                "the end: {end:?}"
+            );
+            assert!(
+                delivered < 10,
+                "{delivered} of 10 messages came out: the drain ran to their play time"
+            );
+            assert!(
+                took >= Duration::from_millis(40) && took <= Duration::from_millis(600),
+                "the drain ended {took:?} after its start; its bound is 50 ms"
+            );
+        }
+
+        /// A socket libsrt has already removed (its peer closed with nothing
+        /// sent, and libsrt's collector dropped it) holds nothing to read:
+        /// the receive reports `Broken` at once, then `Closed`, with no
+        /// drain on a latency or timeout read from a dead socket.
+        #[test]
+        fn a_socket_libsrt_removed_reads_broken_at_once_then_closed_on_loopback() {
+            if !loopback() {
+                return;
+            }
+            let mut listener = SrtListenerBuilder::new().bind("127.0.0.1:0").expect("bind");
+            let port = listener.local_addr().expect("local_addr").port();
+            let sender =
+                SrtSocket::connect_with(&SrtSocketConfig::sender_defaults(), ("127.0.0.1", port))
+                    .expect("connect");
+            let (socket, _) = listener
+                .accept_timeout(Duration::from_secs(10))
+                .expect("accept");
+            sender.close();
+            let until = Instant::now() + Duration::from_secs(5);
+            while socket.state() != SrtSocketState::Closed {
+                assert!(Instant::now() < until, "libsrt never dropped the socket");
+                std::thread::sleep(Duration::from_millis(1));
+            }
+            assert!(socket.recv_latency().is_none() && socket.held_in_order().is_none());
+            let mut transport = SrtTransport::new(socket);
+            let mut buf = [0u8; 1500];
+            let started = Instant::now();
+            let first = transport.recv_bytes(&mut buf);
+            let took = started.elapsed();
+            let second = transport.recv_bytes(&mut buf);
+            assert!(
+                matches!(first, Err(TransportError::Broken { .. })),
+                "the first receive: {first:?}"
+            );
+            assert!(
+                took < Duration::from_millis(40),
+                "the first receive took {took:?}: nothing is held to wait for"
+            );
+            assert!(
+                matches!(second, Err(TransportError::Closed)),
+                "the receive after the end: {second:?}"
+            );
+        }
+
+        /// A cancel fired at the drain's first pause ends the drain within
+        /// one pause: the next call reads `ExplicitClose`.
+        #[test]
+        fn a_cancel_during_the_drains_pause_ends_it_within_a_pause_on_loopback() {
+            if !loopback() {
+                return;
+            }
+            let mut transport = a_closed_link_holding_ten_messages();
+            CANCEL.with(|c| *c.borrow_mut() = Some(transport.srt_cancel_handle()));
+            drain_hooks::PAUSE.with(|h| h.set(Some(cancel_at_the_pause)));
+            let (_, end, ended_at) = read_to_the_end(&mut transport);
+            let cancelled = CANCELLED_AT
+                .with(Cell::get)
+                .expect("the pause hook fired the cancel");
+            let took = ended_at.saturating_duration_since(cancelled);
+            assert!(
+                matches!(end, TransportError::ExplicitClose),
+                "the end after the cancel: {end:?}"
+            );
+            assert!(
+                took <= Duration::from_millis(250),
+                "the drain ended {took:?} after the cancel; one pause is 5 ms"
+            );
+        }
     }
 }
