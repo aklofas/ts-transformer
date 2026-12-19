@@ -676,6 +676,12 @@ extern "C" fn listen_hook(
             Decided::Refuse => return reject(ns, FIRST_APPLICATION_REASON),
             Decided::Table => decide(&inner.read(), stream_id),
         };
+        // The listener began to close during the decision, or its decider
+        // closed it: nobody is admitted onto it. libsrt has set `Fallback`
+        // as the reason already; a decider's own reject keeps its reason.
+        if !matches!(rule, ListenRule::Reject(_)) && inner.closed.load(Ordering::Acquire) {
+            return -1;
+        }
         let code = if hsv4_refused(hs_version, inner.listener_passphrase, &rule) {
             reject(ns, RejectReason::VersionUnsupported.raw())
         } else {

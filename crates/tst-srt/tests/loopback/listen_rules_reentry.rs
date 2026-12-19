@@ -8,12 +8,13 @@
 use crate::common::{Loopback, ParkLatch, assert_rejected};
 use crate::exit_with_parked_call::{expect_child_exits_cleanly, is_child};
 use crate::listen_rules::connect;
+use std::sync::atomic::{AtomicBool, Ordering};
 use std::sync::{Arc, Mutex};
 use std::time::{Duration, Instant};
 use tst_srt::error::{RejectReason, SrtErrno};
 use tst_srt::{
-    AcceptError, ListenRule, ListenRuleError, ResourceCancel, SrtListener, SrtListenerBuilder,
-    SrtSocket,
+    AcceptError, ListenRule, ListenRuleError, ListenRules, ResourceCancel, SrtListener,
+    SrtListenerBuilder, SrtSocket,
 };
 use tst_test_helpers::timing::scaled;
 
@@ -109,11 +110,14 @@ enum End {
 fn end_the_listener_inside_its_decider(how: End) {
     let cancel: Slot<ResourceCancel> = Slot::default();
     let owned: Slot<SrtListener> = Slot::default();
-    // How long the call inside the decider took.
-    let call: Slot<Duration> = Slot::default();
+    let rules: Slot<ListenRules> = Slot::default();
+    // How long the call inside the decider took, and whether the listen
+    // rules read closed right after it, still inside the decider.
+    let call: Slot<(Duration, bool)> = Slot::default();
     let mut b = builder();
     {
-        let (cancel, owned, call) = (cancel.clone(), owned.clone(), call.clone());
+        let (cancel, owned, rules, call) =
+            (cancel.clone(), owned.clone(), rules.clone(), call.clone());
         b.decider(move |hs| {
             if hs.stream_id() != b"end" {
                 return None;
@@ -124,13 +128,19 @@ fn end_the_listener_inside_its_decider(how: End) {
                 End::Close => take(&owned).map(SrtListener::close).is_some(),
                 End::Drop => take(&owned).map(drop).is_some(),
             };
-            if made {
-                *call.lock().unwrap() = Some(started.elapsed());
+            let took = started.elapsed();
+            if made && let Some(rules) = take(&rules) {
+                let closed = matches!(
+                    rules.set("cam", ListenRule::Accept),
+                    Err(ListenRuleError::Closed)
+                );
+                *call.lock().unwrap() = Some((took, closed));
             }
             Some(ListenRule::Reject(RejectReason::Conflict))
         });
     }
     let Loopback { mut listener, port } = Loopback::bind_with(b);
+    *rules.lock().unwrap() = Some(listener.rules());
     let rules = listener.rules();
 
     // A connection made earlier on the same port: it must go on working.
@@ -156,7 +166,7 @@ fn end_the_listener_inside_its_decider(how: End) {
     };
 
     let dialled = connect(port, Some("end"));
-    let Some(took) = take(&call) else {
+    let Some((took, closed_at_once)) = take(&call) else {
         panic!(
             "{how:?}: the call inside the decider did not return, so the port's \
              receive thread is lost; the caller read {:?}",
@@ -166,6 +176,10 @@ fn end_the_listener_inside_its_decider(how: End) {
     assert!(
         took < scaled(Duration::from_millis(100)),
         "{how:?}: the call inside the decider took {took:?}"
+    );
+    assert!(
+        closed_at_once,
+        "{how:?}: the listen rules did not read Closed right after the call, inside the decider"
     );
     assert_rejected(dialled, RejectReason::Conflict);
 
@@ -181,11 +195,11 @@ fn end_the_listener_inside_its_decider(how: End) {
         );
     }
     assert!(
-        wait_until(scaled(Duration::from_secs(1)), || matches!(
+        matches!(
             rules.set("cam", ListenRule::Accept),
             Err(ListenRuleError::Closed)
-        )),
-        "{how:?}: the listen rules did not read Closed within 1 s"
+        ),
+        "{how:?}: the listen rules do not read Closed"
     );
     assert!(
         wait_until(scaled(Duration::from_secs(1)), || {
@@ -362,4 +376,93 @@ fn cancelling_an_accepted_connection_inside_the_decider_breaks_it_without_stalli
     listener
         .accept_timeout(accept_timeout())
         .expect("the new caller is accepted");
+}
+
+#[test]
+fn a_decider_that_admits_a_caller_and_cancels_its_listener_refuses_that_caller() {
+    require_loopback!();
+    let cancel: Slot<ResourceCancel> = Slot::default();
+    let mut b = builder();
+    {
+        let cancel = cancel.clone();
+        b.decider(move |hs| {
+            if hs.stream_id() == b"last"
+                && let Some(cancel) = take(&cancel)
+            {
+                cancel.cancel();
+            }
+            Some(ListenRule::Accept)
+        });
+    }
+    let Loopback { mut listener, port } = Loopback::bind_with(b);
+    *cancel.lock().unwrap() = Some(listener.cancel_handle());
+    let latch = ParkLatch::default();
+    let accept = latch.park(move || listener.accept().map(|_| ()));
+    latch.assert_parked();
+
+    // Admitted by its decider, onto a listener that same decision closed.
+    assert_rejected(connect(port, Some("last")), RejectReason::Fallback);
+    assert!(
+        wait_until(scaled(Duration::from_secs(1)), || accept.is_finished()),
+        "the parked accept() did not return within 1 s of the cancel"
+    );
+    let answer = accept.join().expect("the accept thread");
+    assert!(
+        matches!(answer, Err(AcceptError::ListenerClosed)),
+        "the parked accept() read {answer:?}"
+    );
+}
+
+/// The decision here ends only once the close from the other thread has
+/// begun, so the close is proven to have waited by the order of two
+/// instants, with no bound on either.
+#[test]
+fn a_close_from_another_thread_waits_for_the_decision_and_its_caller_is_refused() {
+    require_loopback!();
+    let rules: Slot<ListenRules> = Slot::default();
+    let entered = Arc::new(AtomicBool::new(false));
+    // When the decision ended, if it saw the close begin.
+    let ended: Slot<Instant> = Slot::default();
+    let mut b = builder();
+    {
+        let (rules, entered, ended) = (rules.clone(), entered.clone(), ended.clone());
+        b.decider(move |_| {
+            let rules = take(&rules)?;
+            entered.store(true, Ordering::SeqCst);
+            // A close has begun once the rules read closed.
+            let closing = wait_until(io_timeout(), || {
+                matches!(
+                    rules.set("cam", ListenRule::Accept),
+                    Err(ListenRuleError::Closed)
+                )
+            });
+            // The decision goes on while the close waits for it.
+            std::thread::sleep(Duration::from_millis(100));
+            if closing {
+                *ended.lock().unwrap() = Some(Instant::now());
+            }
+            Some(ListenRule::Accept)
+        });
+    }
+    let Loopback { listener, port } = Loopback::bind_with(b);
+    *rules.lock().unwrap() = Some(listener.rules());
+
+    let caller = std::thread::spawn(move || connect(port, Some("cam")));
+    assert!(
+        wait_until(io_timeout(), || entered.load(Ordering::SeqCst)),
+        "the decider was never asked"
+    );
+    listener.close();
+    let closed = Instant::now();
+    let ended = take(&ended).expect("the decision saw the close begin");
+    assert!(
+        closed >= ended,
+        "close() returned {:?} before the decision it had to wait for ended",
+        ended - closed
+    );
+    // Admitted by its decider, onto a listener that closed meanwhile.
+    assert_rejected(
+        caller.join().expect("the caller thread"),
+        RejectReason::Fallback,
+    );
 }
