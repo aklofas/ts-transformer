@@ -590,11 +590,17 @@ pub(crate) fn uninstall(handle: srt_sys::SRTSOCKET) {
     let removed = registry().remove(&handle);
     if let Some(inner) = removed {
         inner.closed.store(true, Ordering::Release);
-        // Dropped at the end of this function, after both locks: its `Drop`
-        // is the caller's code, which the exit handler never runs.
+        // Dropped after both locks: its `Drop` is the caller's code, which
+        // the exit handler never runs. A panic of that code stops here, as
+        // it does in the hook: the `srt_close` that follows this call still
+        // has to run.
         let decider = inner.decider().take();
         if crate::exit_guard::is_exiting() {
             std::mem::forget(decider);
+        } else if let Err(payload) =
+            std::panic::catch_unwind(std::panic::AssertUnwindSafe(move || drop(decider)))
+        {
+            drop_payload(payload);
         }
     }
 }
