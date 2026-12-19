@@ -36,9 +36,15 @@ pub fn run(args: &[String]) -> ! {
     let mut harvests: Vec<PathBuf> = Vec::new();
     let mut work: Option<PathBuf> = None;
     let mut overrides = Overrides::default();
+    let mut seen: Vec<&str> = Vec::new();
     let mut i = 1;
     while i < args.len() {
-        match args[i].as_str() {
+        let flag = args[i].as_str();
+        if flag != "--harvest" && seen.contains(&flag) {
+            fail(&format!("{flag} is given twice"));
+        }
+        seen.push(flag);
+        match flag {
             "--base-bin" => base_bin = Some(PathBuf::from(value(args, i, "--base-bin"))),
             "--cand-bin" => cand_bin = Some(PathBuf::from(value(args, i, "--cand-bin"))),
             "--harvest" => harvests.push(PathBuf::from(value(args, i, "--harvest"))),
@@ -85,19 +91,25 @@ pub fn run(args: &[String]) -> ! {
     std::fs::create_dir_all(&work)
         .unwrap_or_else(|e| fail(&format!("create {}: {e}", work.display())));
 
-    let base = Binary::read(&base_bin).unwrap_or_else(|e| fail(&e));
-    // One build given twice (a determinism run) is hashed once.
+    let bin_dir = work.join("bin");
+    let base = Binary::copy(&base_bin, &bin_dir.join("base")).unwrap_or_else(|e| fail(&e));
+    // One build given twice (a determinism run) is copied once.
     let cand = if base_bin == cand_bin {
         base.clone()
     } else {
-        Binary::read(&cand_bin).unwrap_or_else(|e| fail(&e))
+        Binary::copy(&cand_bin, &bin_dir.join("cand")).unwrap_or_else(|e| fail(&e))
     };
     for (side, bin) in [("base", &base), ("cand", &cand)] {
         println!(
             "rejudge soak: {side} {} (sha256 {}, {} bytes)",
-            bin.path.display(),
+            bin.given.display(),
             bin.sha256,
             bin.bytes
+        );
+    }
+    if base.sha256 == cand.sha256 {
+        println!(
+            "rejudge soak: base and cand are the same build: a determinism check, not a comparison"
         );
     }
 

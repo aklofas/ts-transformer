@@ -355,24 +355,55 @@ fn resolve(path: &Path) -> Result<PathBuf, String> {
     Ok(resolved)
 }
 
-/// A judge build: its path, SHA-256 and size.
+/// A judge build: the path it was given by, the copy that runs, and the
+/// copy's SHA-256 and size.
 #[derive(Debug, Clone)]
 pub struct Binary {
+    pub given: PathBuf,
     pub path: PathBuf,
     pub sha256: String,
     pub bytes: u64,
 }
 
 impl Binary {
-    /// Hashes the file at `path`.
+    /// Copies the build at `from` into `folder`, keeping its file name and
+    /// permissions, and hashes the bytes copied. The judge runs from the
+    /// copy, so a rebuild of `from` while the tool runs changes neither what
+    /// runs nor what the record names.
     ///
     /// # Errors
-    /// When the file cannot be read.
-    pub fn read(path: &Path) -> Result<Binary, String> {
-        let (sha256, bytes) = sha256_file(path)?;
+    /// When the build cannot be read or the copy written.
+    pub fn copy(from: &Path, folder: &Path) -> Result<Binary, String> {
+        use sha2::{Digest, Sha256};
+        use std::io::{Read, Write};
+        let name = from
+            .file_name()
+            .ok_or_else(|| format!("{} names no file", from.display()))?;
+        fs::create_dir_all(folder).map_err(|e| format!("create {}: {e}", folder.display()))?;
+        let to = folder.join(name);
+        let read_err = |e: std::io::Error| format!("read {}: {e}", from.display());
+        let write_err = |e: std::io::Error| format!("write {}: {e}", to.display());
+        let mut source = fs::File::open(from).map_err(read_err)?;
+        let permissions = source.metadata().map_err(read_err)?.permissions();
+        let mut copy = fs::File::create(&to).map_err(write_err)?;
+        let mut hasher = Sha256::new();
+        let mut buf = vec![0u8; 1 << 20];
+        let mut bytes = 0u64;
+        loop {
+            let n = source.read(&mut buf).map_err(read_err)?;
+            if n == 0 {
+                break;
+            }
+            hasher.update(&buf[..n]);
+            copy.write_all(&buf[..n]).map_err(write_err)?;
+            bytes += n as u64;
+        }
+        drop(copy);
+        fs::set_permissions(&to, permissions).map_err(write_err)?;
         Ok(Binary {
-            path: path.to_path_buf(),
-            sha256,
+            given: from.to_path_buf(),
+            path: to,
+            sha256: hex(&hasher.finalize()),
             bytes,
         })
     }
@@ -641,7 +672,8 @@ pub fn run_case(
         .collect();
 
     let side = |bin: &Binary, argv: &[OsString], run: &RunOutput| SideRecord {
-        bin: bin.path.display().to_string(),
+        bin: bin.given.display().to_string(),
+        ran: bin.path.display().to_string(),
         sha256: bin.sha256.clone(),
         bytes: bin.bytes,
         argv: argv
@@ -732,6 +764,8 @@ struct InputRecord {
 #[derive(Serialize)]
 struct SideRecord {
     bin: String,
+    /// The copy of `bin` that ran.
+    ran: String,
     sha256: String,
     bytes: u64,
     argv: Vec<String>,
@@ -974,6 +1008,7 @@ mod tests {
 
     fn binary(path: &str) -> Binary {
         Binary {
+            given: PathBuf::from(path),
             path: PathBuf::from(path),
             sha256: "00".repeat(32),
             bytes: 1,
