@@ -429,7 +429,8 @@ pub trait Judge {
 }
 
 /// Starts the judge as a process with a cleared environment and kills it
-/// once it has run for its bound.
+/// once it has run for its bound: on Unix with every process it started
+/// (it leads a process group of its own), on Windows its own process only.
 pub struct ProcessJudge {
     bound: Duration,
 }
@@ -484,6 +485,8 @@ impl Judge for ProcessJudge {
                 cmd.env(name, value);
             }
         }
+        #[cfg(unix)]
+        std::os::unix::process::CommandExt::process_group(&mut cmd, 0);
         let mut child = cmd
             .spawn()
             .map_err(|e| format!("could not be started: start {}: {e}", bin.display()))?;
@@ -497,7 +500,7 @@ impl Judge for ProcessJudge {
             }
             if started.elapsed() >= self.bound {
                 let pid = child.id();
-                let _ = child.kill();
+                kill_judge(&mut child);
                 let _ = child.wait();
                 return Err(format!(
                     "did not finish within {} s and was killed (pid {pid})",
@@ -515,6 +518,19 @@ impl Judge for ProcessJudge {
             results: None,
         })
     }
+}
+
+/// Kills a judge that ran past its bound. On Unix the judge leads a process
+/// group whose id is its pid, and the whole group is killed, so a process
+/// it started goes too; on Windows only the judge's own process is.
+fn kill_judge(child: &mut std::process::Child) {
+    #[cfg(unix)]
+    if let Ok(group) = libc::pid_t::try_from(child.id()) {
+        // SAFETY: kill(2) takes no pointer. The judge is not reaped yet, so
+        // its pid, and with it its group's id, can name no other process.
+        unsafe { libc::kill(-group, libc::SIGKILL) };
+    }
+    let _ = child.kill();
 }
 
 /// How a judged case came out.
@@ -1405,7 +1421,16 @@ mod tests {
             "base",
             &format!("{FIND_OUT}printf '{{}}' > \"$out\"\n"),
         );
-        let cand = script(&scratch.0, "cand", "exec sleep 600\n");
+        // The judge starts a process of its own before it hangs.
+        let started = scratch.0.join("started.pid");
+        let cand = script(
+            &scratch.0,
+            "cand",
+            &format!(
+                "sleep 120 &\necho $! > '{}'\nexec sleep 600\n",
+                started.display()
+            ),
+        );
         let dir = scratch.0.join("work").join(&case.name);
         // The bound also governs the base script, which must not read as
         // hung on a box that stalls its start for a moment.
@@ -1416,14 +1441,35 @@ mod tests {
         let prefix = "the cand judge did not finish within 5 s and was killed (pid ";
         assert!(err.starts_with(prefix), "{err}");
         assert!(!dir.join("input").exists());
-        #[cfg(target_os = "linux")]
-        {
-            let pid = err[prefix.len()..].trim_end_matches(')');
+        let judge_pid = err[prefix.len()..].trim_end_matches(')').to_string();
+        let started_pid = fs::read_to_string(&started).unwrap().trim().to_string();
+        // A killed process the judge started stays a zombie until its new
+        // parent reaps it, so wait for neither to run, with a deadline.
+        let deadline = std::time::Instant::now() + Duration::from_secs(10);
+        loop {
+            let alive = [judge_pid.as_str(), started_pid.as_str()].map(running);
+            if alive == [false, false] {
+                break;
+            }
             assert!(
-                !Path::new("/proc").join(pid).exists(),
-                "the judge outlived the kill"
+                std::time::Instant::now() < deadline,
+                "outlived the kill (judge {judge_pid}, the process it started \
+                 {started_pid}): {alive:?}"
             );
+            std::thread::sleep(Duration::from_millis(50));
         }
+    }
+
+    /// Whether `pid` names a process that still runs (a zombie does not).
+    #[cfg(unix)]
+    fn running(pid: &str) -> bool {
+        let out = std::process::Command::new("ps")
+            .args(["-o", "stat=", "-p", pid])
+            .output()
+            .unwrap();
+        let stat = String::from_utf8_lossy(&out.stdout);
+        let stat = stat.trim();
+        !stat.is_empty() && !stat.starts_with('Z')
     }
 
     #[test]

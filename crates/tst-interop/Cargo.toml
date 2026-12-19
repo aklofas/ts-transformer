@@ -23,6 +23,9 @@ sha2 = "0.11"
 tracing = { workspace = true, features = ["std"] }
 tracing-subscriber = { version = "0.3", features = ["env-filter"] }
 
+[target.'cfg(unix)'.dependencies]
+libc = { workspace = true }
+
 [dev-dependencies]
 proptest = { workspace = true }
 
