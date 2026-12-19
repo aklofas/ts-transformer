@@ -1133,7 +1133,9 @@ with only `PATH` (and `SystemRoot` on Windows) in its environment, writes
 `rejudged-results.json` there, and has its stdout and stderr kept beside it
 in `stdout` and `stderr`. A judge still running after 300 s (the real judge
 takes about 0.2 s on a 48-hour harvest) is killed and the harvest is NOT
-JUDGED. A judge that changes its staged inputs (rewrites one, swaps a
+JUDGED. On Unix each judge leads a process group of its own and the whole
+group is killed, so a process it started goes with it; on Windows only the
+judge's own process is killed. A judge that changes its staged inputs (rewrites one, swaps a
 file or folder for a link, or puts another file in a copy's place, a hard
 link to the harvest's own file or a new file with the same bytes alike: it
 wrote where it must not) did not judge the harvest: the harvest is

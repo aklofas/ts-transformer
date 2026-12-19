@@ -2883,6 +2883,7 @@ dependencies = [
 name = "tst-interop"
 version = "0.10.0"
 dependencies = [
+ "libc",
  "proptest",
  "serde",
  "serde_json",
