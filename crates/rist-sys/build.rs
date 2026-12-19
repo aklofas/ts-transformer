@@ -879,8 +879,9 @@ impl bindgen::callbacks::ParseCallbacks for Callbacks {
     }
 }
 
-/// Watches every variable the cmake and cc crates read to pick the compiler,
-/// its flags and CMake's toolchain file, generator, prefix path and
+/// Watches every variable the cmake and cc crates read to pick the compiler
+/// and its flags (how cc splits them and, on an Apple target, the deployment
+/// target among them) and CMake's toolchain file, generator, prefix path and
 /// executable, under each name they look it up by. The cmake crate turns off
 /// cc's own rerun lines, so nothing else tells cargo about them.
 /// KEEP IN SYNC with the twin in srt-sys/build.rs.
@@ -910,6 +911,23 @@ fn watch_build_tool_env() {
         println!("cargo:rerun-if-env-changed={base}");
     }
     println!("cargo:rerun-if-env-changed=CRATE_CC_NO_DEFAULTS");
+    // How cc splits the flag variables above.
+    println!("cargo:rerun-if-env-changed=CC_SHELL_ESCAPED_FLAGS");
+    // On an Apple target cc reads the deployment target of the target's
+    // system and passes it to the compiler.
+    if env::var("CARGO_CFG_TARGET_VENDOR").as_deref() == Ok("apple") {
+        let deployment_target = match env::var("CARGO_CFG_TARGET_OS").as_deref() {
+            Ok("macos") => Some("MACOSX_DEPLOYMENT_TARGET"),
+            Ok("ios") => Some("IPHONEOS_DEPLOYMENT_TARGET"),
+            Ok("tvos") => Some("TVOS_DEPLOYMENT_TARGET"),
+            Ok("watchos") => Some("WATCHOS_DEPLOYMENT_TARGET"),
+            Ok("visionos") => Some("XROS_DEPLOYMENT_TARGET"),
+            _ => None,
+        };
+        if let Some(var) = deployment_target {
+            println!("cargo:rerun-if-env-changed={var}");
+        }
+    }
 }
 
 /// Build librist from `vendor/librist` via meson + ninja.
