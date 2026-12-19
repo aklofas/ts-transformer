@@ -287,6 +287,48 @@ fn a_panicking_decider_refuses_with_fallback_and_the_next_caller_is_admitted() {
 }
 
 #[test]
+fn a_panicking_deciders_payload_is_dropped() {
+    require_loopback!();
+    let dropped = Arc::new(AtomicBool::new(false));
+    let Loopback { listener, port } = {
+        let dropped = dropped.clone();
+        with_decider(move |_| std::panic::panic_any(DropFlag(dropped.clone())))
+    };
+    assert_rejected(connect(port, Some("boom")), RejectReason::Fallback);
+    assert!(
+        dropped.load(Ordering::SeqCst),
+        "the hook drops a panic's payload, not leaks it"
+    );
+    drop(listener);
+}
+
+/// A panic payload whose `Drop` panics.
+struct PanicsWhenDropped;
+
+impl Drop for PanicsWhenDropped {
+    fn drop(&mut self) {
+        panic!("the payload's drop panics");
+    }
+}
+
+#[test]
+fn a_panic_payload_whose_drop_panics_still_refuses_with_fallback() {
+    require_loopback!();
+    let Loopback { mut listener, port } = with_decider(|hs| {
+        if hs.stream_id() == b"boom" {
+            std::panic::panic_any(PanicsWhenDropped);
+        }
+        Some(ListenRule::Accept)
+    });
+    assert_rejected(connect(port, Some("boom")), RejectReason::Fallback);
+    let _next = connect(port, Some("next")).expect("the same closure admits the next caller");
+    let (socket, _) = listener
+        .accept_timeout(accept_timeout())
+        .expect("accept the next caller");
+    assert_eq!(socket.stream_id(), Some("next"));
+}
+
+#[test]
 fn a_decider_reject_code_libsrt_cannot_send_refuses_with_fallback() {
     require_loopback!();
     let Loopback { listener, port } = with_decider(|hs| match hs.stream_id() {
