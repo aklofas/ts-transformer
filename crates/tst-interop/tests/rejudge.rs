@@ -226,8 +226,10 @@ fn a_declared_leg_without_its_report_is_refused() {
     let out = rejudge(&harvest, &work);
     let text = stdout(&out);
     assert_eq!(out.status.code(), Some(2), "{text}");
+    // Refused by the presence check, which names the file as the harvest
+    // lays it out, not by a later failure to read it.
     assert!(
-        text.contains("REFUSED") && text.contains("whep/viewer-report.json"),
+        text.contains("REFUSED: whep/viewer-report.json is missing from the harvest"),
         "{text}"
     );
     assert_eq!(
