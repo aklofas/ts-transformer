@@ -111,15 +111,18 @@ pub enum SrtSocketState {
     /// (libsrt's default: 5 s).
     Connected,
     /// libsrt gave up on the connection (the peer went silent past the peer
-    /// idle timeout), or the peer closed it while data it sent is still
-    /// unread. The link is gone, but received data may still be waiting:
-    /// keep reading while the socket reads `Broken`, then drop it. A message
-    /// that arrived within the latency before the close is handed out when
-    /// it is due, and until then `recv` fails at once with
-    /// `ConnectionBroken`, so the first error is not the end of the data.
-    /// Once the data is read the socket reads `Closed` shortly after (about
-    /// a second on a local link). Any other state libsrt reports reads
-    /// `Broken` too.
+    /// idle timeout), or the peer closed it. The link is gone, but received
+    /// data may still be waiting. A message that arrived within the latency
+    /// before the close is handed out when it is due, and until then `recv`
+    /// fails at once with `ConnectionBroken`, so the first error is not the
+    /// end of the data. A `recv` already waiting when the close arrives
+    /// returns `ConnectionBroken` without the message it was about to hand
+    /// out, which libsrt drops: at most one message is lost that way. So keep
+    /// calling `recv`, pausing a few milliseconds after each
+    /// `ConnectionBroken`, while the socket reads `Broken`; it reads `Closed`
+    /// once everything has been read (about a second after the peer's close
+    /// on a local link), and then drop it. Any other state libsrt reports
+    /// reads `Broken` too.
     Broken,
     /// The socket is closed or gone: the peer closed it, this side cancelled
     /// or closed it, or process exit has begun. Nothing more can be read or
