@@ -126,7 +126,8 @@ pub enum SrtSocketState {
     Broken,
     /// The socket is closed or gone: the peer closed it, this side cancelled
     /// or closed it, or process exit has begun. Nothing more can be read or
-    /// sent; drop the socket.
+    /// sent (inside a listener's decider a send can still go through until
+    /// the deferred close is made); drop the socket.
     Closed,
 }
 
@@ -571,8 +572,10 @@ impl SrtSocket {
     /// The connection's state as libsrt reports it: [`SrtSocketState`].
     ///
     /// Returns at once: it is one local query to libsrt and no packet is
-    /// exchanged. Reads `Closed` once process exit has begun, without calling
-    /// libsrt.
+    /// exchanged. Reads `Closed`, without calling libsrt, once this socket's
+    /// own cancel has fired (also where another thread makes the close
+    /// later: a cancel fired inside a listener's decider) or process exit
+    /// has begun.
     ///
     /// `Connected` does not prove the peer is still there: when the peer
     /// closes within about 1 ms of accepting a caller that connected in
@@ -580,9 +583,7 @@ impl SrtSocket {
     /// until its peer idle timeout (libsrt's default: 5 s). After a
     /// close, libsrt may reuse the socket's id (see
     /// [`cancel_handle`](Self::cancel_handle)), so the answer is about this
-    /// `SrtSocket` only while it is alive. Reads `Closed` from the moment
-    /// this socket's own cancel has fired, also where another thread makes
-    /// the close later (a cancel fired inside a listener's decider).
+    /// `SrtSocket` only while it is alive.
     pub fn state(&self) -> SrtSocketState {
         // The close a cancel asks for is made by another thread when the
         // cancel is fired inside a listener's decider.
