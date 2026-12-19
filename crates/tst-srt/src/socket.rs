@@ -577,8 +577,15 @@ impl SrtSocket {
     /// until its peer idle timeout (libsrt's default: 5 s). After a
     /// close, libsrt may reuse the socket's id (see
     /// [`cancel_handle`](Self::cancel_handle)), so the answer is about this
-    /// `SrtSocket` only while it is alive.
+    /// `SrtSocket` only while it is alive. Reads `Closed` from the moment
+    /// this socket's own cancel has fired, also where another thread makes
+    /// the close later (a cancel fired inside a listener's decider).
     pub fn state(&self) -> SrtSocketState {
+        // The close a cancel asks for is made by another thread when the
+        // cancel is fired inside a listener's decider.
+        if self.cancel.is_cancelled() {
+            return SrtSocketState::Closed;
+        }
         let Some(_op) = crate::exit_guard::enter() else {
             return SrtSocketState::Closed;
         };
