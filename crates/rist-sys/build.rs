@@ -116,8 +116,9 @@ fn build_mbedtls(sanitizer: Option<&str>) -> PathBuf {
     // when a changed CMAKE_C_COMPILER makes it reset a kept cache, so every
     // run configures from scratch, as srt-sys's does: libsrt's configure
     // shares its build directory and the cmake crate clears that on each run.
-    // Each rerun of this script therefore rebuilds mbedTLS in full; it reruns
-    // only when an input watched in `main` changes.
+    // Each rerun of this script therefore rebuilds mbedTLS in full, and
+    // librist too (see `build_vendored`); it reruns only when an input
+    // watched in `main` changes.
     let _ = std::fs::remove_dir_all(PathBuf::from(env::var("OUT_DIR").unwrap()).join("build"));
 
     cfg.build()
@@ -207,6 +208,13 @@ fn main() {
     watch_build_tool_env();
     // Read by `build_vendored` and handed to meson.
     println!("cargo:rerun-if-env-changed=PKG_CONFIG_PATH");
+    // What meson itself reads for librist's C build beyond those: the
+    // preprocessor and link flags, the C linker, the archiver (and the
+    // ranlib it runs after Apple's ar) and the pkg-config program, whose
+    // answer for libmicrohttpd changes librist's configuration.
+    for var in ["CPPFLAGS", "LDFLAGS", "CC_LD", "AR", "RANLIB", "PKG_CONFIG"] {
+        println!("cargo:rerun-if-env-changed={var}");
+    }
 
     // Symbol hygiene (hiding librist's static exports from downstream cdylib
     // export tables) is done in each cdylib crate's own build.rs, not here:
@@ -974,9 +982,7 @@ fn build_vendored(want_mbedtls: bool, sanitizer: Option<&str>) -> Vec<PathBuf> {
     // compile-args options shlex-split their value, so the multi-flag
     // string rides a single -Dc_args=. librist is pure C (no cpp_args
     // needed); c_link_args keeps meson's compiler sanity/feature probes
-    // linking consistently with the instrumented objects. On a cached
-    // build dir the `--reconfigure` path below picks up the changed
-    // option values and ninja rebuilds every affected object.
+    // linking consistently with the instrumented objects.
     if let Some(san) = sanitizer {
         args.push(format!("-Dc_args={san}"));
         args.push(format!("-Dc_link_args={san}"));
@@ -1085,42 +1091,23 @@ fn build_vendored(want_mbedtls: bool, sanitizer: Option<&str>) -> Vec<PathBuf> {
         None
     };
 
-    // If a previous build exists, reconfigure it instead of erroring. A
-    // reconfigure can FAIL when the existing dir was configured against a
-    // different vendored librist version — a cargo `target/` that predates a
-    // submodule bump, either local-incremental or restored from the CI cargo
-    // cache (whose key hashes Cargo.lock, which a submodule bump doesn't
-    // touch). meson's cached state doesn't survive the source jump, so
-    // self-heal: wipe the stale build dir and set up fresh. (First bitten by
-    // the librist 0.2.16 -> 0.2.18 bump, locally and on the CI cache.)
-    let reconfiguring = build_dir.join("build.ninja").exists();
-    if reconfiguring {
-        args[0] = "setup".into();
-        args.insert(1, "--reconfigure".into());
-    }
-
-    if !try_run_cmd("meson", &args, &source_dir, &meson_envs) {
-        if !reconfiguring {
-            panic!(
-                "Command `meson {}` failed (cwd={})",
-                args.join(" "),
-                source_dir.display()
-            );
-        }
-        println!(
-            "cargo:warning=rist-sys: meson reconfigure failed on a stale build dir \
-             (likely a pre-bump cargo cache); wiping {} and retrying fresh",
+    // Every run sets librist up in a clean build directory, as for mbedTLS:
+    // meson reads `CC`, `CFLAGS` and the other variables `main` watches only
+    // when it first sets a directory up, and a `--reconfigure` keeps the `-D`
+    // options of an earlier run that this one no longer passes (a sanitizer's
+    // `c_args`, say). A stale directory from an older vendored librist goes
+    // the same way.
+    match std::fs::remove_dir_all(&build_dir) {
+        Ok(()) => {}
+        Err(e) if e.kind() == std::io::ErrorKind::NotFound => {}
+        // meson answers "already configured" with success on a kept
+        // directory, so a failed removal must stop the build here.
+        Err(e) => panic!(
+            "Failed to remove meson build dir {}: {e}",
             build_dir.display()
-        );
-        std::fs::remove_dir_all(&build_dir).unwrap_or_else(|e| {
-            panic!(
-                "Failed to remove stale meson build dir {}: {e}",
-                build_dir.display()
-            )
-        });
-        args.remove(1); // drop --reconfigure
-        run_cmd("meson", &args, &source_dir, &meson_envs);
+        ),
     }
+    run_cmd("meson", &args, &source_dir, &meson_envs);
 
     // ===== meson compile =====
     run_cmd(
