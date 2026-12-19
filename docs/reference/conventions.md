@@ -438,7 +438,7 @@ bind URL takes no query.
 | `tlpktdrop` | Drop packets that arrive too late | `0` or `1` | `srt` |
 | `udprcvbuf` (also `recv_buffer_size`) | Kernel UDP receive buffer | bytes | `srt` |
 | `udpsndbuf` (also `send_buffer_size`) | Kernel UDP send buffer | bytes | `srt` |
-| `x-recvtimeout` | Receive timeout | milliseconds | `srt` |
+| `x-recvtimeout` | Receive timeout; with a system libsrt, one shorter than the latency can hand a message out before its play time | milliseconds | `srt` |
 | `x-sendtimeout` | Send timeout | milliseconds | `srt` |
 | `x-silentpeertimeout` | Abandon a managed sender's connection when the peer has answered none of its sends for this window | milliseconds, 1000 to 2147483; managed senders only | `srt` |
 | `advertise` | Address offered to viewers as the media candidate | literal IP address; default the bind address, or on a wildcard bind the local address each viewer's request arrived on | `whep(s)` |

@@ -618,6 +618,35 @@ const SOURCE_FIXUPS: &[SourceFixup] = &[
               \x20               }\n\
               \x20               have_sid = true;\n",
     },
+    SourceFixup {
+        // libsrt's blocking receive reads after its wait without the play-time
+        // check its broken and non-blocking paths make, and drops what it read
+        // when the connection broke meanwhile: a wait ended by the receive
+        // timeout hands a message out before its play time, and one ended by
+        // the peer's close loses a message. Read only a due message after such
+        // a wait, and hand out what was read before reporting the break.
+        name: "blocking-receive play time",
+        file: "srtcore/core.cpp",
+        old: "\x20       enterCS(m_RcvBufferLock);\n\
+              \x20       res = m_pRcvBuffer->readMessage((data), len, &w_mctrl);\n\
+              \x20       leaveCS(m_RcvBufferLock);\n\
+              \x20       HLOGC(arlog.Debug, log << CONID() << \"AFTER readMsg: (BLOCKING) result=\" << res);\n\
+              \n\
+              \x20       if (m_bBroken || m_bClosing)\n",
+        new: "\x20       enterCS(m_RcvBufferLock);\n\
+              \x20       // After a timed-out wait or a break, only a message that is due, as the\n\
+              \x20       // broken and non-blocking paths above read: one that is not yet due\n\
+              \x20       // stays in the buffer (res 0: the timeout or CONNLOST below).\n\
+              \x20       res = ((timeout || !stillConnected()) && !isRcvBufferReadyNoLock())\n\
+              \x20           ? 0\n\
+              \x20           : m_pRcvBuffer->readMessage((data), len, &w_mctrl);\n\
+              \x20       leaveCS(m_RcvBufferLock);\n\
+              \x20       HLOGC(arlog.Debug, log << CONID() << \"AFTER readMsg: (BLOCKING) result=\" << res);\n\
+              \n\
+              \x20       // A message read as the connection broke is handed out, as the broken\n\
+              \x20       // path above hands one out; the next call reports CONNLOST.\n\
+              \x20       if (res == 0 && (m_bBroken || m_bClosing))\n",
+    },
 ];
 
 /// Paths under `vendor/srt` that are not staged. KEEP IN SYNC with the
