@@ -2,6 +2,7 @@
 //! listen rules.
 
 use crate::common::{Loopback, assert_rejected, reserve_port};
+use crate::listen_rules::connect;
 use std::collections::HashMap;
 use std::net::{Ipv4Addr, SocketAddr};
 use std::sync::atomic::{AtomicBool, Ordering};
@@ -13,25 +14,12 @@ use tst_srt::config::SrtListenerConfig;
 use tst_srt::error::RejectReason;
 use tst_srt::{
     AcceptError, BindError, Handshake, ListenDecider, ListenRule, ListenRules, SrtConnectError,
-    SrtListener, SrtListenerBuilder, SrtSocket, SrtSocketBuilder, StreamId,
+    SrtListener, SrtListenerBuilder, SrtSocketBuilder, StreamId,
 };
 use tst_test_helpers::timing::scaled;
 
-fn connect_timeout() -> Duration {
-    scaled(Duration::from_secs(2))
-}
-
 fn accept_timeout() -> Duration {
     scaled(Duration::from_secs(2))
-}
-
-fn connect(port: u16, stream_id: Option<&str>) -> Result<SrtSocket, SrtConnectError> {
-    let mut b = SrtSocketBuilder::new();
-    b.connect_timeout(connect_timeout());
-    if let Some(id) = stream_id {
-        b.stream_id(StreamId::new(id).expect("stream id"));
-    }
-    b.connect(("127.0.0.1", port))
 }
 
 /// A listener on `127.0.0.1:0` whose decider is `f`.
