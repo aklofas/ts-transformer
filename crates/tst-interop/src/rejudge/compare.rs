@@ -282,12 +282,8 @@ impl fmt::Display for Entry {
                 let code = |c: &Option<i32>| c.map_or("none".to_string(), |c| c.to_string());
                 write!(f, "exit: base {}, cand {}", code(base), code(cand))
             }
-            Entry::Stdout { base, cand } => {
-                write!(f, "stdout changed\nbase: {base:?}\ncand: {cand:?}")
-            }
-            Entry::Stderr { base, cand } => {
-                write!(f, "stderr changed\nbase: {base:?}\ncand: {cand:?}")
-            }
+            Entry::Stdout { base, cand } => first_difference(f, "stdout", base, cand),
+            Entry::Stderr { base, cand } => first_difference(f, "stderr", base, cand),
             Entry::Output { base, cand } => {
                 let wrote = |w: &bool| if *w { "wrote one" } else { "wrote none" };
                 write!(
@@ -305,6 +301,40 @@ impl fmt::Display for Entry {
             }
         }
     }
+}
+
+/// The most of one line an entry shows.
+const SHOWN_CHARS: usize = 300;
+
+/// Two streams shown at their first differing line, each line clipped: a
+/// judge that floods a stream must not flood the tool's output (the record
+/// keeps both in full).
+fn first_difference(f: &mut fmt::Formatter<'_>, name: &str, base: &str, cand: &str) -> fmt::Result {
+    // `split` keeps every byte (`lines` would drop a final line end), so two
+    // different streams always differ at some piece.
+    let b: Vec<&str> = base.split('\n').collect();
+    let c: Vec<&str> = cand.split('\n').collect();
+    let at = (0..b.len().max(c.len()))
+        .find(|&i| b.get(i) != c.get(i))
+        .unwrap_or(0);
+    let shown = |line: Option<&&str>| match line {
+        None => "(no such line)".to_string(),
+        Some(line) if line.chars().count() > SHOWN_CHARS => {
+            let head: String = line.chars().take(SHOWN_CHARS).collect();
+            format!("{head:?}... ({} chars)", line.chars().count())
+        }
+        Some(line) => format!("{line:?}"),
+    };
+    write!(
+        f,
+        "{name} changed, first at line {} ({} line(s) on the base side, {} on the cand side)\n\
+         base: {}\ncand: {}",
+        at + 1,
+        base.lines().count(),
+        cand.lines().count(),
+        shown(b.get(at)),
+        shown(c.get(at))
+    )
 }
 
 /// What one judge run left behind.
@@ -893,6 +923,34 @@ mod tests {
         assert_eq!(kinds(&entries), ["stderr"]);
         let text = entries[0].to_string();
         assert!(text.contains("xff") && text.contains("xfe"), "{text}");
+    }
+
+    #[test]
+    fn a_long_stream_is_shown_at_its_first_difference() {
+        let base: String = (0..1000).map(|i| format!("line {i}\n")).collect();
+        let cand = base.replace("line 500\n", "line five hundred\n");
+        let entry = Entry::Stderr {
+            base: base.clone(),
+            cand,
+        };
+        let text = entry.to_string();
+        assert_eq!(
+            text,
+            "stderr changed, first at line 501 (1000 line(s) on the base side, 1000 on the cand side)\n\
+             base: \"line 500\"\ncand: \"line five hundred\""
+        );
+        // A trailing line end alone is a difference too.
+        let entry = Entry::Stdout {
+            base: "x\n".to_string(),
+            cand: "x".to_string(),
+        };
+        assert!(entry.to_string().contains("first at line 2"), "{entry}");
+        // One huge line is clipped.
+        let entry = Entry::Stdout {
+            base: "a".repeat(100_000),
+            cand: String::new(),
+        };
+        assert!(entry.to_string().len() < 1000, "{entry}");
     }
 
     #[test]

@@ -213,11 +213,30 @@ fn print_run(side: &str, run: &RunOutput) {
     };
     println!("  {side}: exit {exit}, {wrote} output");
     for (name, bytes) in [("stdout", &run.stdout), ("stderr", &run.stderr)] {
-        for line in stream_text(bytes).lines() {
+        let text = stream_text(bytes);
+        let lines: Vec<&str> = text.lines().collect();
+        if lines.len() <= 2 * SHOWN_LINES {
+            for line in &lines {
+                println!("    {name}: {line}");
+            }
+            continue;
+        }
+        // A flood is shown by its ends; the record holds every line.
+        for line in &lines[..SHOWN_LINES] {
+            println!("    {name}: {line}");
+        }
+        println!(
+            "    {name}: ... {} line(s) not shown (the record holds them all)",
+            lines.len() - 2 * SHOWN_LINES
+        );
+        for line in &lines[lines.len() - SHOWN_LINES..] {
             println!("    {name}: {line}");
         }
     }
 }
+
+/// How many lines of a long stream are shown from each end.
+const SHOWN_LINES: usize = 10;
 
 fn print_entries(entries: &[Entry]) {
     for entry in entries {
