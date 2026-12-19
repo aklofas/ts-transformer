@@ -98,27 +98,32 @@ impl std::fmt::Debug for SrtSocket {
     }
 }
 
-/// What a caller can tell about an [`SrtSocket`] from [`SrtSocket::state`].
-///
-/// - `Connected`: libsrt reports the connection up; carry on. This does not
-///   prove the peer is still there: when the peer closes within about 1 ms of
-///   accepting a caller that connected in libsrt's blocking mode, the
-///   caller's socket keeps reading `Connected` until its peer idle timeout
-///   (libsrt's default, about 5 s).
-/// - `Broken`: libsrt gave up on the connection (the peer went silent past
-///   the peer idle timeout), or the peer closed it while data it sent is
-///   still unread. The link is gone, but received data may still be waiting:
-///   read until `recv` errors, then drop the socket. Once the data is read
-///   the socket reads `Closed` shortly after (about a second on a local
-///   link). Any other state libsrt reports reads `Broken` too.
-/// - `Closed`: the socket is closed or gone: the peer closed it, this side
-///   cancelled or closed it, or process exit has begun. Nothing more can be
-///   read or sent; drop the socket.
+/// What a caller can tell about an [`SrtSocket`] from [`SrtSocket::state`]:
+/// whether to carry on, to read what is left and then drop the socket, or to
+/// drop it now.
 #[non_exhaustive]
 #[derive(Clone, Copy, Debug, PartialEq, Eq, Hash)]
 pub enum SrtSocketState {
+    /// libsrt reports the connection up; carry on. This does not prove the
+    /// peer is still there: when the peer closes within about 1 ms of
+    /// accepting a caller that connected in libsrt's blocking mode, the
+    /// caller's socket keeps reading `Connected` until its peer idle timeout
+    /// (libsrt's default: 5 s).
     Connected,
+    /// libsrt gave up on the connection (the peer went silent past the peer
+    /// idle timeout), or the peer closed it while data it sent is still
+    /// unread. The link is gone, but received data may still be waiting:
+    /// keep reading while the socket reads `Broken`, then drop it. A message
+    /// that arrived within the latency before the close is handed out when
+    /// it is due, and until then `recv` fails at once with
+    /// `ConnectionBroken`, so the first error is not the end of the data.
+    /// Once the data is read the socket reads `Closed` shortly after (about
+    /// a second on a local link). Any other state libsrt reports reads
+    /// `Broken` too.
     Broken,
+    /// The socket is closed or gone: the peer closed it, this side cancelled
+    /// or closed it, or process exit has begun. Nothing more can be read or
+    /// sent; drop the socket.
     Closed,
 }
 
@@ -569,7 +574,7 @@ impl SrtSocket {
     /// `Connected` does not prove the peer is still there: when the peer
     /// closes within about 1 ms of accepting a caller that connected in
     /// libsrt's blocking mode, the caller's socket keeps reading `Connected`
-    /// until its peer idle timeout (libsrt's default, about 5 s). After a
+    /// until its peer idle timeout (libsrt's default: 5 s). After a
     /// close, libsrt may reuse the socket's id (see
     /// [`cancel_handle`](Self::cancel_handle)), so the answer is about this
     /// `SrtSocket` only while it is alive.
@@ -650,7 +655,7 @@ impl SrtSocket {
     /// accepted socket: right after an [`accept`](crate::SrtListener::accept)
     /// that was already waiting) may reach a caller that connected in
     /// libsrt's blocking mode only at its peer idle timeout (libsrt's
-    /// default, 5 s): the close sends one shutdown packet, and a blocking
+    /// default: 5 s): the close sends one shutdown packet, and a blocking
     /// connect that is completing when it arrives discards it. Every caller
     /// this library opens connects in blocking mode. The same holds for the
     /// close a drop makes. Refuse such a caller at the handshake with a listen
@@ -1927,6 +1932,7 @@ mod tests {
             socket.peer_activity().is_some(),
             "a connected socket has a reading"
         );
+        assert_eq!(socket.state(), SrtSocketState::Connected);
         crate::exit_guard::set_exiting_for_test();
 
         assert_eq!(
@@ -1934,6 +1940,7 @@ mod tests {
             None,
             "the reading entered libsrt after exit had started"
         );
+        assert_eq!(socket.state(), SrtSocketState::Closed, "state after exit");
 
         drop(socket);
         drop(release);
