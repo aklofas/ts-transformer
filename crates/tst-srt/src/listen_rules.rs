@@ -688,8 +688,15 @@ extern "C" fn listen_hook(
     match decided {
         Ok(code) => code,
         Err(payload) => {
-            // A payload whose `Drop` panics would unwind out of this frame.
-            std::mem::forget(payload);
+            // Any caller can set a decider's panic off, so its payload is
+            // dropped, not leaked. Its `Drop` may panic too, and nothing may
+            // unwind into libsrt: only what that second panic leaves is
+            // forgotten.
+            if let Err(again) =
+                std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| drop(payload)))
+            {
+                std::mem::forget(again);
+            }
             reject(ns, FIRST_APPLICATION_REASON)
         }
     }
