@@ -1098,6 +1098,71 @@ threshold is passed, because under realistic AU sizes the senders take
 about 7 h to reach that plateau; `--no-rss-slope-gate` keeps a longer run
 provisional on purpose, and an explicit threshold wins over it.
 
+### Re-judging a harvest
+
+`tst-interop rejudge soak` runs the soak judge (`report soak`) from two
+builds over copies of a finished run's inputs and lists every difference
+between the two outputs. A judge refactor lists nothing; a change to the
+judge's behaviour lists exactly the verdicts and fields it moves.
+
+```bash
+tst-interop rejudge soak --base-bin OLD --cand-bin NEW \
+  --harvest OUTDIR [--harvest OUTDIR ...] --work EMPTY_DIR \
+  [--outage-period-s N] [--rss-slope-threshold-kb-per-hour F]
+```
+
+`OLD` and `NEW` are any two `tst-interop` builds of one profile, usually
+the base branch's and the candidate's; the binary that runs the command only
+drives them, and one build given twice checks that the judge is
+deterministic. Each `--harvest` is a soak `--outdir`.
+
+Per harvest the tool reads the legs `soak-config.json` declares and lists
+the files `report soak` reads: `rss.csv`, `soak-config.json`, `exits.json`,
+the srt and rist legs' three reports, each publish leg's `recv-report.json`
+with the `source.sha256` beside it when there is one, and the whep leg's two
+files. A declared leg's missing file refuses the harvest before any judge
+runs. The argument list is the one `soak.sh` builds; `--outage-period-s` and
+the RSS-slope threshold come from the harvest's own `soak-results.json` (a
+recorded null threshold passes no flag, as `soak.sh` does), and a value given
+on the command line wins and is printed. Each judge runs on its own fresh,
+read-only copy of the inputs under `--work`, with only `PATH` (and
+`SystemRoot` on Windows) in its environment, and writes
+`rejudged-results.json` there. The harvest is
+hashed before and after both runs; a change refuses it.
+
+Compared: the exit codes, stdout and stderr, exactly, and the two outputs by
+value. Objects are compared key by key; arrays of records are paired by
+`name`, else by `leg` (with `process` when present), else by index; numbers
+exactly; key order apart, so one inserted verdict is one addition and one
+order entry. A verdict whose `pass`, `provisional` or `excused` changes is
+listed as moved. A judge that wrote no output differs from one that did;
+when neither did, the harvest is NOT JUDGED. Each harvest's record (every
+input's SHA-256, both argument lists, both builds' SHA-256 and size, the
+exits and every entry) is `rejudge-record.json` in its folder under
+`--work`.
+
+The candidate's output is also compared with the harvest's own
+`soak-results.json` and printed as the "archived" column: it shows how far
+today's judge has moved from the one that ran, and it never sets the exit
+status. A re-judged result is a diagnostic, never a run's report, and is
+never written under a report's name.
+
+Exit 0 when every harvest's two judges agree and 1 when any differ; 2 on a
+usage error or when any harvest was refused (a missing input, a flag value
+it cannot derive, a harvest that changed, a judge that could not start) or
+NOT JUDGED, which wins over 1. `--work` must be empty or absent and lie outside each harvest
+and the folder that holds it; that is checked before anything is written.
+
+What it cannot show: a harvest keeps the receivers' folded reports, not
+their captures, so only the fold is run again. A change to the receivers'
+attribution or oracles, the corruption tap, the senders, the proxy or the
+supervisor moves nothing here, and an empty list for such a change says
+nothing about it. The checked-in harvest
+`crates/tst-interop/tests/fixtures/rejudge/five-legs/` goes through the tool
+in ordinary CI, and its `soak-results.json` must stay the current judge's
+output for its inputs: a judge change regenerates it (the command is in
+`crates/tst-interop/tests/rejudge.rs`) and the diff shows what moved.
+
 ### Realism knobs
 
 A soak run is not one fixed impairment level against one fixed stream shape.
