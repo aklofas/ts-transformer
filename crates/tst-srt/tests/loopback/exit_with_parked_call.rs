@@ -44,7 +44,7 @@ fn prove_parked(latch: &ParkLatch) {
 
 /// PARENT half: re-execute this binary on `test_name` with [`CHILD_ENV`]
 /// set, and require a clean exit inside [`CHILD_DEADLINE`].
-fn expect_child_exits_cleanly(test_name: &str, expect_parked: bool) {
+pub(crate) fn expect_child_exits_cleanly(test_name: &str, expect_parked: bool) {
     let exe = std::env::current_exe().expect("current_exe");
     let mut child = Command::new(exe)
         .args([test_name, "--exact", "--nocapture", "--test-threads=1"])
@@ -105,7 +105,7 @@ fn expect_child_exits_cleanly(test_name: &str, expect_parked: bool) {
     );
 }
 
-fn is_child() -> bool {
+pub(crate) fn is_child() -> bool {
     std::env::var_os(CHILD_ENV).is_some()
 }
 

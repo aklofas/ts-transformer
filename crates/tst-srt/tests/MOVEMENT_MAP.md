@@ -92,6 +92,7 @@ tst-core +16, tst-pipeline +3 (net zero).
 | (new) | `loopback/listen_rules.rs` |
 | (new) | `loopback/listen_rules_decider.rs` |
 | (new) | `loopback/listen_rules_encrypted.rs` |
+| (new) | `loopback/listen_rules_reentry.rs` |
 | (new) | `loopback/listen_rules_wire.rs` |
 | `listener_accept_timeout.rs` | `loopback/listener_accept_timeout.rs` |
 | (new) | `loopback/listener_cancel.rs` |
