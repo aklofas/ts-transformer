@@ -644,6 +644,37 @@ impl SrtSocket {
         is_invalid_socket(raw) && !self.cancel.is_cancelled()
     }
 
+    /// Whether libsrt still holds data in order at the head of its receive
+    /// buffer, due or not (`SRTO_RCVDATA`, in packets). `None` once the
+    /// socket's cancel has fired or process exit has started, or when
+    /// libsrt refuses the read.
+    pub(crate) fn held_in_order(&self) -> Option<i32> {
+        self.get_option(srt_sys::SRT_SOCKOPT_SRTO_RCVDATA)
+    }
+
+    /// The receive latency in effect (`SRTO_RCVLATENCY`): the negotiated
+    /// one while connected, and still after the peer's close until libsrt
+    /// closes the socket. `None` as for [`held_in_order`](Self::held_in_order).
+    pub(crate) fn recv_latency(&self) -> Option<Duration> {
+        let ms = self.get_option(srt_sys::SRT_SOCKOPT_SRTO_RCVLATENCY)?;
+        Some(Duration::from_millis(u64::try_from(ms).ok()?))
+    }
+
+    /// The receive timeout (`SRTO_RCVTIMEO`): `Some(None)` when a receive
+    /// waits without one. `None` as for [`held_in_order`](Self::held_in_order).
+    pub(crate) fn recv_timeout(&self) -> Option<Option<Duration>> {
+        let ms = self.get_option(srt_sys::SRT_SOCKOPT_SRTO_RCVTIMEO)?;
+        Some(u64::try_from(ms).ok().map(Duration::from_millis))
+    }
+
+    fn get_option(&self, opt: srt_sys::SRT_SOCKOPT) -> Option<i32> {
+        if self.cancel.is_cancelled() {
+            return None;
+        }
+        let _op = crate::exit_guard::enter()?;
+        get_int(self.handle, opt).ok()
+    }
+
     /// A refused option set: [`OptionError::InvalidState`] on a socket
     /// libsrt has closed, libsrt's own error otherwise.
     fn option_error(&self, raw: crate::error::RawError) -> OptionError {

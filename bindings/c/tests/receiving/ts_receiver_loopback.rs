@@ -221,3 +221,91 @@ fn open_listener_with_an_explicit_host_binds_instead_of_dialing() {
     receiver_thread.join().expect("receiver thread panicked");
     sender_thread.join().expect("sender thread panicked");
 }
+
+/// One message of `n`: seven TS packets whose bytes 4..8 hold `n`.
+fn stamped_bundle(n: u32) -> Vec<u8> {
+    (0..7)
+        .flat_map(|_| {
+            let mut packet = vec![0x47, 0x01, 0x00, 0x10];
+            packet.extend_from_slice(&n.to_be_bytes());
+            packet.resize(188, 0xff);
+            packet
+        })
+        .collect()
+}
+
+/// A C plain receiver reads what libsrt still holds when its sender closes
+/// right after its last send, then reports `TST_E_END_OF_STREAM`: 50
+/// messages 10 ms apart at the default 120 ms latency, at least 49 of them
+/// whole and in order (all 50 with the vendored libsrt; at most the one a
+/// waiting receive was woken for is lost with a system libsrt).
+#[test]
+fn a_c_receiver_reads_the_tail_then_reports_end_of_stream() {
+    let port = crate::common_net::free_udp_port();
+    let (ready_tx, ready_rx) = mpsc::channel::<()>();
+    let receiver_thread = thread::spawn(move || {
+        let url = CString::new(format!("srt://:{port}")).unwrap();
+        let rx = unsafe { tst_receiver_open_listener(url.as_ptr()) };
+        assert!(!rx.is_null(), "open_listener: {}", last_error_msg());
+        ready_tx.send(()).expect("ready channel dropped");
+        let mut numbers = Vec::new();
+        let mut buf = [0u8; 188];
+        let end = loop {
+            let rc = unsafe { tst_receiver_recv_packet(rx, buf.as_mut_ptr()) };
+            if rc != 0 {
+                break rc;
+            }
+            numbers.push(u32::from_be_bytes([buf[4], buf[5], buf[6], buf[7]]));
+        };
+        unsafe { tst_receiver_close(rx) };
+        (numbers, end)
+    });
+
+    let url = CString::new(format!("srt://127.0.0.1:{port}")).unwrap();
+    let cfg = unsafe { tst_sender_config_new() };
+    let deadline = std::time::Instant::now() + Duration::from_secs(5);
+    let tx = loop {
+        let handle = unsafe { tst_sender_open(url.as_ptr(), cfg) };
+        if !handle.is_null() {
+            break handle;
+        }
+        assert!(
+            std::time::Instant::now() < deadline,
+            "tst_sender_open: {}",
+            last_error_msg()
+        );
+        thread::sleep(Duration::from_millis(50));
+    };
+    ready_rx
+        .recv_timeout(Duration::from_secs(5))
+        .expect("receiver did not signal ready within 5s");
+    for n in 0..50u32 {
+        if n > 0 {
+            thread::sleep(Duration::from_millis(10));
+        }
+        let bundle = stamped_bundle(n);
+        let rc = unsafe { tst_sender_send_ts(tx, bundle.as_ptr(), bundle.len()) };
+        assert_eq!(rc, 0, "send_ts {n}: {}", last_error_msg());
+    }
+    unsafe {
+        tst_sender_close(tx);
+        tst_sender_config_free(cfg);
+    }
+
+    let (numbers, end) = receiver_thread.join().expect("receiver thread panicked");
+    assert_eq!(end, TstError::EndOfStream as i32, "the end after the tail");
+    let mut messages = numbers.clone();
+    messages.dedup();
+    assert!(
+        messages.windows(2).all(|w| w[0] < w[1]),
+        "out of order or repeated: {messages:?}"
+    );
+    let whole = messages
+        .iter()
+        .filter(|n| numbers.iter().filter(|m| m == n).count() == 7)
+        .count();
+    assert!(
+        whole >= 49,
+        "{whole} of 50 messages came out whole: {messages:?}"
+    );
+}

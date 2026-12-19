@@ -20,6 +20,8 @@ mod pipeline_receiver_live_corpus;
 mod pipeline_sender;
 #[path = "pipeline/pipeline_silent_peer.rs"]
 mod pipeline_silent_peer;
+#[path = "pipeline/receive_tail.rs"]
+mod receive_tail;
 #[path = "pipeline/relay.rs"]
 mod relay;
 #[path = "pipeline/shells_from_url.rs"]
