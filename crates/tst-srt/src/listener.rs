@@ -114,6 +114,11 @@ impl SrtListener {
     /// [`default_rule`](crate::SrtListenerConfig::default_rule) is a `Reject`
     /// code libsrt cannot send.
     ///
+    /// Called inside a listener's [decider](crate::ListenDecider), this
+    /// returns [`BindError::Other`] at once, whatever the address: a bind of
+    /// the decider's own address there would never return, and the port
+    /// would never receive again.
+    ///
     /// # Panics
     ///
     /// On the very first libsrt-touching call in the process, this
@@ -126,6 +131,9 @@ impl SrtListener {
         config: &SrtListenerConfig,
         addr: impl ToSocketAddrs,
     ) -> Result<Self, BindError> {
+        if crate::listen_rules::in_decider() {
+            return Err(refused_bind_in_decider());
+        }
         crate::config::refuse_silent_peer_window(&config.socket)
             .map_err(BindError::InvalidOption)?;
         crate::listen_rules::validate(&config.default_rule)
@@ -718,6 +726,18 @@ fn refused_bind() -> BindError {
     BindError::Other {
         kind: crate::error::SrtErrno::Unknown(0),
         message: crate::exit_guard::REFUSED.into(),
+    }
+}
+
+/// What `bind_with` answers inside a decider, before the address is
+/// resolved. A listener bound there on the decider's own address joins the
+/// port libsrt's receive thread is serving, and that thread, the one
+/// making the call, then waits for itself for ever. One rule for every
+/// address.
+fn refused_bind_in_decider() -> BindError {
+    BindError::Other {
+        kind: crate::error::SrtErrno::Unknown(0),
+        message: "bind called inside a listener's decider".into(),
     }
 }
 

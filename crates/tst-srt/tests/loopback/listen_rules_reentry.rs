@@ -8,13 +8,15 @@
 use crate::common::{Loopback, ParkLatch, assert_rejected};
 use crate::exit_with_parked_call::{expect_child_exits_cleanly, is_child};
 use crate::listen_rules::connect;
-use std::sync::atomic::{AtomicBool, Ordering};
+use std::sync::atomic::{AtomicBool, AtomicU16, Ordering};
 use std::sync::{Arc, Mutex};
 use std::time::{Duration, Instant};
+use tst_core::CancelSlot;
+use tst_core::transport::TransportError;
 use tst_srt::error::{RejectReason, SrtErrno};
 use tst_srt::{
-    AcceptError, ListenRule, ListenRuleError, ListenRules, ResourceCancel, SrtListener,
-    SrtListenerBuilder, SrtSocket,
+    AcceptError, BindError, ListenRule, ListenRuleError, ListenRules, ResourceCancel, SrtListener,
+    SrtListenerBuilder, SrtListenerConfig, SrtSocket,
 };
 use tst_test_helpers::timing::scaled;
 
@@ -465,4 +467,88 @@ fn a_close_from_another_thread_waits_for_the_decision_and_its_caller_is_refused(
         caller.join().expect("the caller thread"),
         RejectReason::Fallback,
     );
+}
+
+/// In a process of its own: a bind of the decider's own address that is
+/// not refused never returns and takes the port's receive thread with it,
+/// and the process then hangs at exit, which only the parent's deadline
+/// turns into a failure.
+#[test]
+fn bind_called_inside_a_decider_is_refused_at_once() {
+    if !is_child() {
+        expect_child_exits_cleanly(
+            "listen_rules_reentry::bind_called_inside_a_decider_is_refused_at_once",
+            false,
+        );
+        return;
+    }
+    require_loopback!();
+    type Answer = (&'static str, Duration, String);
+
+    let own_port = Arc::new(AtomicU16::new(0));
+    let answers: Arc<Mutex<Vec<Answer>>> = Arc::default();
+    let mut b = builder();
+    {
+        let (own_port, answers) = (own_port.clone(), answers.clone());
+        b.decider(move |_| {
+            let own = ("127.0.0.1", own_port.load(Ordering::SeqCst));
+            let mut made = Vec::new();
+            let mut timed = |call, bind: &mut dyn FnMut() -> String| {
+                let started = Instant::now();
+                let answer = bind();
+                made.push((call, started.elapsed(), answer));
+            };
+            let shown = |bound: Result<SrtListener, BindError>| match bound {
+                Err(BindError::Other {
+                    kind: SrtErrno::Unknown(0),
+                    message,
+                }) => message,
+                other => format!("NOT REFUSED: {:?}", other.map(|_| ())),
+            };
+            timed("bind on another port", &mut || {
+                shown(SrtListenerBuilder::new().bind("127.0.0.1:0"))
+            });
+            timed("bind on the decider's own address", &mut || {
+                shown(SrtListenerBuilder::new().bind(own))
+            });
+            timed("accept_one_cancellable", &mut || {
+                let accepted = SrtListener::accept_one_cancellable(
+                    &SrtListenerConfig::default(),
+                    "127.0.0.1:0",
+                    &CancelSlot::new(),
+                );
+                match accepted {
+                    Err(TransportError::Broken { msg, .. }) if msg.starts_with("bind: ") => msg,
+                    other => format!("NOT REFUSED: {:?}", other.map(|_| ())),
+                }
+            });
+            *answers.lock().unwrap() = made;
+            Some(ListenRule::Reject(RejectReason::Conflict))
+        });
+    }
+    let Loopback { listener, port } = Loopback::bind_with(b);
+    own_port.store(port, Ordering::SeqCst);
+
+    let dialled = connect(port, Some("cam"));
+    assert!(
+        wait_until(scaled(Duration::from_secs(3)), || {
+            !answers.lock().unwrap().is_empty()
+        }),
+        "the decider did not come back from its bind calls; the caller read {:?}",
+        dialled.map(|_| ())
+    );
+    let answers = answers.lock().unwrap();
+    assert_eq!(answers.len(), 3);
+    for (call, took, answer) in answers.iter() {
+        assert!(
+            answer.contains("bind called inside a listener's decider"),
+            "{call} read {answer}"
+        );
+        assert!(
+            *took < scaled(Duration::from_millis(100)),
+            "{call} took {took:?}"
+        );
+    }
+    assert_rejected(dialled, RejectReason::Conflict);
+    drop(listener);
 }
