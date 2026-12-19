@@ -415,12 +415,17 @@ fn a_decider_on_the_config_decides_for_accept_one_cancellable() {
     }));
     let slot = Arc::new(CancelSlot::new());
     let _cancel_on_failure = CancelOnDrop(slot.clone());
-    let accept = {
+    let (accepted_tx, accepted) = std::sync::mpsc::channel();
+    {
         let slot = slot.clone();
         std::thread::spawn(move || {
-            SrtListener::accept_one_cancellable(&cfg, &format!("127.0.0.1:{port}"), &slot)
-        })
-    };
+            let _ = accepted_tx.send(SrtListener::accept_one_cancellable(
+                &cfg,
+                &format!("127.0.0.1:{port}"),
+                &slot,
+            ));
+        });
+    }
 
     // The accept thread binds first: retry a dial that found nobody.
     let deadline = Instant::now() + scaled(Duration::from_secs(5));
@@ -436,9 +441,10 @@ fn a_decider_on_the_config_decides_for_accept_one_cancellable() {
     assert_rejected(deny, RejectReason::Forbidden);
     let mut allow = connect(port, Some("allow")).expect("allow connects");
     allow.send(b"allow").expect("send");
-    let mut transport = accept
-        .join()
-        .expect("join accept")
+    // A failure here drops `_cancel_on_failure`, which ends the accept.
+    let mut transport = accepted
+        .recv_timeout(scaled(Duration::from_secs(10)))
+        .expect("accept_one_cancellable returns")
         .expect("accept_one_cancellable returns the admitted caller");
     let mut buf = [0u8; 1500];
     let n = transport.recv_bytes(&mut buf).expect("recv");
