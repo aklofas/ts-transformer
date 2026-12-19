@@ -1795,7 +1795,7 @@ kind = "rust"
 crate = "tst-srt"
 item = "tst_srt::socket::SrtSocketState"
 owning_tests = ["crates/tst-srt/tests/loopback/socket_state.rs"]
-bindings = ["c:deferred(the bindings package after P18 A)", "python:deferred(the bindings package after P18 A)", "java:deferred(the bindings package after P18 A)", "swift:deferred", "kotlin:deferred"]
+bindings = ["c:deferred(the listener decider and the socket state reach the bindings in a later package)", "python:deferred(the listener decider and the socket state reach the bindings in a later package)", "java:deferred(the listener decider and the socket state reach the bindings in a later package)", "swift:deferred", "kotlin:deferred"]
 scenario_ids = ["h264-st0601-mp"]
 tier = "A"
 
@@ -1804,7 +1804,7 @@ kind = "rust"
 crate = "tst-srt"
 item = "tst_srt::socket::SrtSocket::state"
 owning_tests = ["crates/tst-srt/tests/loopback/socket_state.rs"]
-bindings = ["c:deferred(the bindings package after P18 A)", "python:deferred(the bindings package after P18 A)", "java:deferred(the bindings package after P18 A)", "swift:deferred", "kotlin:deferred"]
+bindings = ["c:deferred(the listener decider and the socket state reach the bindings in a later package)", "python:deferred(the listener decider and the socket state reach the bindings in a later package)", "java:deferred(the listener decider and the socket state reach the bindings in a later package)", "swift:deferred", "kotlin:deferred"]
 scenario_ids = ["h264-st0601-mp"]
 tier = "A"
 
@@ -5960,7 +5960,7 @@ kind = "rust"
 crate = "tst-srt"
 item = "tst_srt::listen_rules::Handshake"
 owning_tests = ["crates/tst-srt/tests/loopback/listen_rules_decider.rs", "crates/tst-srt/tests/loopback/listen_rules_wire.rs", "crates/tst-srt/src/listen_rules.rs"]
-bindings = ["c:deferred(the bindings package after P18 A)", "python:deferred(the bindings package after P18 A)", "java:deferred(the bindings package after P18 A)", "swift:deferred", "kotlin:deferred"]
+bindings = ["c:deferred(the listener decider and the socket state reach the bindings in a later package)", "python:deferred(the listener decider and the socket state reach the bindings in a later package)", "java:deferred(the listener decider and the socket state reach the bindings in a later package)", "swift:deferred", "kotlin:deferred"]
 scenario_ids = []
 tier = "A"
 
@@ -5969,7 +5969,7 @@ kind = "rust"
 crate = "tst-srt"
 item = "tst_srt::listen_rules::Handshake::stream_id"
 owning_tests = ["crates/tst-srt/tests/loopback/listen_rules_decider.rs", "crates/tst-srt/tests/loopback/listen_rules_wire.rs"]
-bindings = ["c:deferred(the bindings package after P18 A)", "python:deferred(the bindings package after P18 A)", "java:deferred(the bindings package after P18 A)", "swift:deferred", "kotlin:deferred"]
+bindings = ["c:deferred(the listener decider and the socket state reach the bindings in a later package)", "python:deferred(the listener decider and the socket state reach the bindings in a later package)", "java:deferred(the listener decider and the socket state reach the bindings in a later package)", "swift:deferred", "kotlin:deferred"]
 scenario_ids = []
 tier = "A"
 
@@ -5978,7 +5978,7 @@ kind = "rust"
 crate = "tst-srt"
 item = "tst_srt::listen_rules::Handshake::peer_addr"
 owning_tests = ["crates/tst-srt/tests/loopback/listen_rules_decider.rs"]
-bindings = ["c:deferred(the bindings package after P18 A)", "python:deferred(the bindings package after P18 A)", "java:deferred(the bindings package after P18 A)", "swift:deferred", "kotlin:deferred"]
+bindings = ["c:deferred(the listener decider and the socket state reach the bindings in a later package)", "python:deferred(the listener decider and the socket state reach the bindings in a later package)", "java:deferred(the listener decider and the socket state reach the bindings in a later package)", "swift:deferred", "kotlin:deferred"]
 scenario_ids = []
 tier = "A"
 
@@ -5987,7 +5987,7 @@ kind = "rust"
 crate = "tst-srt"
 item = "tst_srt::listen_rules::Handshake::handshake_version"
 owning_tests = ["crates/tst-srt/tests/loopback/listen_rules_decider.rs"]
-bindings = ["c:deferred(the bindings package after P18 A)", "python:deferred(the bindings package after P18 A)", "java:deferred(the bindings package after P18 A)", "swift:deferred", "kotlin:deferred"]
+bindings = ["c:deferred(the listener decider and the socket state reach the bindings in a later package)", "python:deferred(the listener decider and the socket state reach the bindings in a later package)", "java:deferred(the listener decider and the socket state reach the bindings in a later package)", "swift:deferred", "kotlin:deferred"]
 scenario_ids = []
 tier = "A"
 
@@ -5996,7 +5996,7 @@ kind = "rust"
 crate = "tst-srt"
 item = "tst_srt::listen_rules::ListenDecider"
 owning_tests = ["crates/tst-srt/tests/loopback/listen_rules_decider.rs", "crates/tst-srt/src/listen_rules.rs"]
-bindings = ["c:deferred(the bindings package after P18 A)", "python:deferred(the bindings package after P18 A)", "java:deferred(the bindings package after P18 A)", "swift:deferred", "kotlin:deferred"]
+bindings = ["c:deferred(the listener decider and the socket state reach the bindings in a later package)", "python:deferred(the listener decider and the socket state reach the bindings in a later package)", "java:deferred(the listener decider and the socket state reach the bindings in a later package)", "swift:deferred", "kotlin:deferred"]
 scenario_ids = []
 tier = "A"
 
@@ -6005,7 +6005,7 @@ kind = "rust"
 crate = "tst-srt"
 item = "tst_srt::listen_rules::ListenDecider::new"
 owning_tests = ["crates/tst-srt/tests/loopback/listen_rules_decider.rs", "crates/tst-srt/src/listen_rules.rs"]
-bindings = ["c:deferred(the bindings package after P18 A)", "python:deferred(the bindings package after P18 A)", "java:deferred(the bindings package after P18 A)", "swift:deferred", "kotlin:deferred"]
+bindings = ["c:deferred(the listener decider and the socket state reach the bindings in a later package)", "python:deferred(the listener decider and the socket state reach the bindings in a later package)", "java:deferred(the listener decider and the socket state reach the bindings in a later package)", "swift:deferred", "kotlin:deferred"]
 scenario_ids = []
 tier = "A"
 
@@ -6014,7 +6014,7 @@ kind = "rust"
 crate = "tst-srt"
 item = "tst_srt::builder::SrtListenerBuilder::decider"
 owning_tests = ["crates/tst-srt/tests/loopback/listen_rules_decider.rs", "crates/tst-srt/tests/loopback/listen_rules_wire.rs", "crates/tst-srt/src/listener.rs"]
-bindings = ["c:deferred(the bindings package after P18 A)", "python:deferred(the bindings package after P18 A)", "java:deferred(the bindings package after P18 A)", "swift:deferred", "kotlin:deferred"]
+bindings = ["c:deferred(the listener decider and the socket state reach the bindings in a later package)", "python:deferred(the listener decider and the socket state reach the bindings in a later package)", "java:deferred(the listener decider and the socket state reach the bindings in a later package)", "swift:deferred", "kotlin:deferred"]
 scenario_ids = []
 tier = "A"
 
@@ -6023,7 +6023,7 @@ kind = "rust"
 crate = "tst-srt"
 item = "tst_srt::builder::SrtListenerBuilder::default_rule"
 owning_tests = ["crates/tst-srt/tests/loopback/listen_rules_decider.rs", "crates/tst-srt/src/listener.rs"]
-bindings = ["c:deferred(the bindings package after P18 A)", "python:deferred(the bindings package after P18 A)", "java:deferred(the bindings package after P18 A)", "swift:deferred", "kotlin:deferred"]
+bindings = ["c:deferred(the listener decider and the socket state reach the bindings in a later package)", "python:deferred(the listener decider and the socket state reach the bindings in a later package)", "java:deferred(the listener decider and the socket state reach the bindings in a later package)", "swift:deferred", "kotlin:deferred"]
 scenario_ids = []
 tier = "A"
 
