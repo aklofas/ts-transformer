@@ -215,13 +215,15 @@ fn close_registered(id: u64, handle: srt_sys::SRTSOCKET) {
         close_registered_here(id, handle);
         return;
     }
+    // A listener's rules go now, as they do first in a close made anywhere
+    // else: from here on the hook refuses every handshake, the one being
+    // decided included unless its decider rejects it. The close itself can
+    // only follow the decision, and may never come at all (below).
+    crate::listen_rules::uninstall(handle);
     if let Err(e) = spawn_closer(id, handle) {
         // Nothing closes the socket now before the exit handler does: its
-        // handle has fired. A listener would go on admitting callers that
-        // nobody was asked to accept, so its rules go at once and the hook
-        // refuses every later handshake.
-        crate::listen_rules::uninstall(handle);
-        // The exit handler fires every handle it drains and never logs.
+        // handle has fired. And the exit handler, which fires every handle
+        // it drains, never logs.
         if !is_exiting() {
             tracing::warn!(
                 error = %e,
