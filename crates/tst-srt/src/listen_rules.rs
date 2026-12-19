@@ -761,12 +761,15 @@ fn ask_decider(
     // decider owns is then dropped here, on libsrt's thread, where a
     // socket's close has to be deferred like one made inside the decision.
     let _marker = DeciderMarker::set();
-    // The slot's guard is a temporary, released at the end of the statement.
-    let Some(decider) = inner.decider().clone() else {
-        return Decided::Table;
-    };
-    let Some(peer_addr) = decode_peer(peer) else {
-        return Decided::Refuse;
+    // Every early return comes before the clone, so none of them drops it.
+    // The slot's guard is released at the end of the block.
+    let (decider, peer_addr) = {
+        let slot = inner.decider();
+        match (slot.as_ref(), decode_peer(peer)) {
+            (None, _) => return Decided::Table,
+            (Some(_), None) => return Decided::Refuse,
+            (Some(decider), Some(peer_addr)) => (decider.clone(), peer_addr),
+        }
     };
     let handshake = Handshake {
         stream_id,
