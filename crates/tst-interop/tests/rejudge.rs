@@ -603,4 +603,31 @@ mod script_judges {
             .to_string();
         assert_eq!(stderr.lines().count(), 100);
     }
+
+    #[test]
+    fn a_long_line_is_printed_clipped() {
+        let ws = Workspace::new("long-line");
+        let harvest = ws.harvest("archive", "harvest");
+        let wide = "i=0; while [ $i -lt 2000 ]; do printf x >&2; i=$((i+1)); done; echo >&2\n";
+        let base = judge(&ws, "base", "{}", wide);
+        let cand = judge(&ws, "cand", "{}", wide);
+        let work = ws.root.join("work");
+        let out = rejudge_with(&base, &cand, &harvest, &work);
+        let text = stdout(&out);
+        assert_eq!(out.status.code(), Some(0), "{text}");
+        let longest = text.lines().map(|l| l.chars().count()).max().unwrap();
+        assert!(longest < 400, "a {longest}-char line was printed");
+        assert!(
+            text.contains(&format!(
+                "    stderr: {}... (2000 chars)\n",
+                "x".repeat(300)
+            )),
+            "{text}"
+        );
+        let stderr = record(&work)["base"]["stderr"]
+            .as_str()
+            .unwrap()
+            .to_string();
+        assert_eq!(stderr, format!("{}\n", "x".repeat(2000)));
+    }
 }
