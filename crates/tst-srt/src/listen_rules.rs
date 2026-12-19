@@ -471,7 +471,7 @@ impl ListenRules {
 /// The table of every open listener, keyed by its listening socket. The
 /// hook's opaque pointer carries the `SRTSOCKET`, never an `Arc`: libsrt can
 /// still run the hook for an in-flight handshake while the listener closes
-/// on another thread, and a missing entry then simply accepts.
+/// on another thread, and a missing entry then refuses the caller.
 static REGISTRY: LazyLock<Mutex<HashMap<srt_sys::SRTSOCKET, Arc<Inner>>>> =
     LazyLock::new(|| Mutex::new(HashMap::new()));
 
@@ -604,8 +604,9 @@ extern "C" fn listen_hook(
         // Clone out and drop the registry lock before the table lock.
         let inner = registry().get(&lsn).cloned();
         let Some(inner) = inner else {
-            // The listener is closing: libsrt's default.
-            return 0;
+            // The listener is closing, and its decider and rules are gone:
+            // refuse. libsrt has set `Fallback` as the reason already.
+            return -1;
         };
         let stream_id = if streamid.is_null() {
             None
@@ -1073,5 +1074,20 @@ mod tests {
             Some(true),
             "the decider slot's lock is free while the decider runs"
         );
+    }
+
+    #[test]
+    fn the_hook_refuses_a_handshake_whose_listener_has_no_registry_entry() {
+        // No listener is registered under an invalid socket: the arm a
+        // handshake reaches while its listener is closing.
+        let opaque = srt_sys::SRT_INVALID_SOCK as usize as *mut c_void;
+        let code = listen_hook(
+            opaque,
+            srt_sys::SRT_INVALID_SOCK,
+            5,
+            std::ptr::null(),
+            std::ptr::null(),
+        );
+        assert_eq!(code, -1);
     }
 }
