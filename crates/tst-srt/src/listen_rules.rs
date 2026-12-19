@@ -1068,6 +1068,29 @@ mod tests {
     }
 
     #[test]
+    fn the_peer_address_is_decoded_exactly_for_ipv4_and_ipv6() {
+        for s in ["127.0.0.1:9", "[::1]:9000"] {
+            let a: SocketAddr = s.parse().unwrap();
+            let os = crate::addr::to_sockaddr(a);
+            assert_eq!(decode_peer(os.as_ptr().cast()), Some(a), "{s}");
+        }
+        // A link-local address keeps its flow label and scope.
+        let v6 = SocketAddr::V6(std::net::SocketAddrV6::new(
+            "fe80::1".parse().unwrap(),
+            4242,
+            7,
+            2,
+        ));
+        let os = crate::addr::to_sockaddr(v6);
+        let got = decode_peer(os.as_ptr().cast()).expect("an IPv6 address");
+        assert_eq!(got, v6);
+        let SocketAddr::V6(got) = got else {
+            unreachable!()
+        };
+        assert_eq!((got.flowinfo(), got.scope_id()), (7, 2));
+    }
+
+    #[test]
     #[tracing_test::traced_test]
     fn a_slow_decision_logs_one_line_per_window_with_its_duration_and_no_stream_id() {
         let warnings = || {
