@@ -688,16 +688,10 @@ extern "C" fn listen_hook(
     }));
     match decided {
         Ok(code) => code,
+        // A panic of this crate's own code: a decider's is caught where it
+        // is asked.
         Err(payload) => {
-            // Any caller can set a decider's panic off, so its payload is
-            // dropped, not leaked. Its `Drop` may panic too, and nothing may
-            // unwind into libsrt: only what that second panic leaves is
-            // forgotten.
-            if let Err(again) =
-                std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| drop(payload)))
-            {
-                std::mem::forget(again);
-            }
+            drop_payload(payload);
             reject(ns, FIRST_APPLICATION_REASON)
         }
     }
@@ -708,25 +702,37 @@ enum Decided {
     /// It chose this rule.
     Rule(ListenRule),
     /// The caller is refused with `Fallback`: an address that is neither
-    /// IPv4 nor IPv6, or a reject code libsrt cannot send.
+    /// IPv4 nor IPv6, a reject code libsrt cannot send, or a panic.
     Refuse,
     /// No decider, or it answered `None`: the table decides.
     Table,
 }
 
+/// Drop what a panic carried. Any caller can set a decider's panic off, so
+/// its payload is dropped, not leaked. Its `Drop` may panic too, and
+/// nothing may unwind into libsrt: only what that second panic leaves is
+/// forgotten.
+fn drop_payload(payload: Box<dyn std::any::Any + Send>) {
+    if let Err(again) = std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| drop(payload))) {
+        std::mem::forget(again);
+    }
+}
+
 /// Ask `inner`'s decider about one handshake. The one place the hook calls
 /// a decider: the decider's `Arc` is cloned out of its slot here and
-/// dropped before this returns, also on unwind, and no lock of this crate
-/// is held while the decider runs. The thread reads as [`in_decider`] from
-/// before the clone is taken until after it is dropped.
+/// dropped before this returns, and no lock of this crate is held while
+/// the decider runs. The thread reads as [`in_decider`] from before the
+/// clone is taken until after it is dropped, and so until after a panic's
+/// payload is: a panic of the decider, or of what it owns when dropped,
+/// refuses the caller here and does not unwind.
 fn ask_decider(
     inner: &Inner,
     hs_version: c_int,
     peer: *const BindingSockaddr,
     stream_id: &[u8],
 ) -> Decided {
-    // Declared before the clone, so reset after the clone is dropped, also
-    // on unwind. The clone is the decider's last reference when its
+    // Declared before the clone, so reset after the clone is dropped. The
+    // clone is the decider's last reference when its
     // listener was closed on another thread during the decision; what the
     // decider owns is then dropped here, on libsrt's thread, where a
     // socket's close has to be deferred like one made inside the decision.
@@ -746,19 +752,19 @@ fn ask_decider(
     let started = Instant::now();
     let called = std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| (decider.f)(&handshake)));
     let took = started.elapsed();
-    let answer = match called {
-        Ok(answer) => answer,
-        Err(payload) => {
-            // The clone can be the last reference (see above), and an
-            // unwind that dropped it would abort the process if what the
-            // decider owns panics when dropped. So it is dropped here, and
-            // only what that second panic leaves is forgotten.
-            if let Err(again) =
-                std::panic::catch_unwind(std::panic::AssertUnwindSafe(move || drop(decider)))
-            {
-                std::mem::forget(again);
+    // Everything the decision leaves behind is dropped here, under the
+    // marker and by no unwind: the clone, which can be the last reference
+    // (see above), then what a panic carried. Either can own a socket of
+    // this port, and either's `Drop` can panic, which inside an unwind
+    // would abort the process.
+    let dropped = std::panic::catch_unwind(std::panic::AssertUnwindSafe(move || drop(decider)));
+    let answer = match (called, dropped) {
+        (Ok(answer), Ok(())) => answer,
+        (called, dropped) => {
+            for payload in [called.err(), dropped.err()].into_iter().flatten() {
+                drop_payload(payload);
             }
-            std::panic::resume_unwind(payload);
+            return Decided::Refuse;
         }
     };
     let unsendable = answer.as_ref().is_some_and(|rule| validate(rule).is_err());
@@ -1056,11 +1062,73 @@ mod tests {
             inner: inner.clone(),
         });
         let asked = std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| ask(&inner, b"cam")));
-        let payload = asked.err().expect("the decider's panic reaches the hook");
+        assert!(
+            matches!(asked, Ok(Decided::Refuse)),
+            "neither panic unwinds into the hook, and the caller is refused"
+        );
+        assert!(!in_decider(), "the marker is reset when the decision ends");
+    }
+
+    /// What a decider's panic carries can own a socket of the port, as the
+    /// decider can: it is dropped inside the decision too, where a close is
+    /// handed to another thread, and the caller is refused.
+    #[test]
+    fn a_panicking_deciders_payload_is_dropped_under_the_marker() {
+        /// Records, when dropped, whether its thread was inside a decider.
+        struct Payload(Arc<Mutex<Option<bool>>>);
+        impl Drop for Payload {
+            fn drop(&mut self) {
+                *self.0.lock().unwrap() = Some(in_decider());
+            }
+        }
+
+        let seen: Arc<Mutex<Option<bool>>> = Arc::default();
+        let inner = {
+            let seen = seen.clone();
+            deciding(move |_| std::panic::panic_any(Payload(seen.clone())))
+        };
+        let asked = std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| ask(&inner, b"cam")));
+        assert!(
+            matches!(asked, Ok(Decided::Refuse)),
+            "a decider's panic refuses the caller and does not unwind into the hook"
+        );
         assert_eq!(
-            payload.downcast_ref::<&str>(),
-            Some(&"the decider panics"),
-            "the hook is handed the decider's own panic"
+            *seen.lock().unwrap(),
+            Some(true),
+            "the payload was dropped inside the decision"
+        );
+        assert!(!in_decider(), "the marker is reset when the decision ends");
+    }
+
+    /// A decider that answers, and whose state then panics when the hook's
+    /// clone, its last reference, is dropped: the caller is refused.
+    #[test]
+    fn a_decider_whose_own_drop_panics_after_its_answer_refuses_the_caller() {
+        struct PanicsWhenDropped;
+        impl Drop for PanicsWhenDropped {
+            fn drop(&mut self) {
+                panic!("what the decider owns panics when dropped");
+            }
+        }
+
+        let own: Arc<Mutex<Option<ListenRules>>> = Arc::default();
+        let inner = {
+            let own = own.clone();
+            let owned = PanicsWhenDropped;
+            Arc::new(deciding(move |_| {
+                let _owned = &owned;
+                let rules = own.lock().unwrap().take().expect("filled");
+                drop(rules.inner.decider().take());
+                Some(ListenRule::Accept)
+            }))
+        };
+        *own.lock().unwrap() = Some(ListenRules {
+            inner: inner.clone(),
+        });
+        let asked = std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| ask(&inner, b"cam")));
+        assert!(
+            matches!(asked, Ok(Decided::Refuse)),
+            "the panic refuses the caller and does not unwind into the hook"
         );
         assert!(!in_decider(), "the marker is reset when the decision ends");
     }
@@ -1262,7 +1330,12 @@ mod tests {
             assert!(!in_decider());
             let asked =
                 std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| ask(&inner, b"cam")));
-            assert_eq!(asked.is_err(), panics);
+            let asked = asked.unwrap_or_else(|_| panic!("panics={panics}: the decision unwound"));
+            assert_eq!(
+                matches!(asked, Decided::Refuse),
+                panics,
+                "panics={panics}: a panic, and only a panic, refuses the caller"
+            );
             assert!(
                 !in_decider(),
                 "panics={panics}: the marker is reset when the decision ends"
