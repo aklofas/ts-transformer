@@ -207,7 +207,7 @@ fn register(handle: srt_sys::SRTSOCKET) -> (u64, ResourceCancel) {
 /// thread. So a close fired there is handed, whole, to a helper thread, and
 /// takes effect once the decider has returned. Until the helper takes the
 /// registry entry the socket stays registered: if the helper never runs,
-/// the exit handler still closes it.
+/// or cannot be started, the exit handler still closes it.
 fn close_registered(id: u64, handle: srt_sys::SRTSOCKET) {
     // Read before the registry is touched: what the decider's thread leaves
     // behind is a socket the exit handler can still close.
@@ -215,15 +215,38 @@ fn close_registered(id: u64, handle: srt_sys::SRTSOCKET) {
         close_registered_here(id, handle);
         return;
     }
-    let helper = std::thread::Builder::new().name("tst-srt-close".into());
-    let spawned = helper.spawn(move || close_registered_here(id, handle));
-    if let Err(e) = spawned {
-        tracing::warn!(
-            error = %e,
-            "SRT: could not start the thread that closes a socket closed inside a listener's decider; the socket stays open until the process exits"
-        );
+    if let Err(e) = spawn_closer(id, handle) {
+        // Nothing closes the socket now before the exit handler does: its
+        // handle has fired. A listener would go on admitting callers that
+        // nobody was asked to accept, so its rules go at once and the hook
+        // refuses every later handshake.
+        crate::listen_rules::uninstall(handle);
+        // The exit handler fires every handle it drains and never logs.
+        if !is_exiting() {
+            tracing::warn!(
+                error = %e,
+                "SRT: could not start the thread that closes a socket closed inside a listener's decider; the socket stays open until the process exits, and a listener refuses every later caller"
+            );
+        }
     }
 }
+
+/// Start the thread that makes a close fired inside a decider.
+fn spawn_closer(id: u64, handle: srt_sys::SRTSOCKET) -> std::io::Result<()> {
+    #[cfg(test)]
+    if REFUSE_CLOSER_THREADS.load(Ordering::SeqCst) {
+        return Err(std::io::Error::other("refused by the test"));
+    }
+    std::thread::Builder::new()
+        .name("tst-srt-close".into())
+        .spawn(move || close_registered_here(id, handle))
+        .map(drop)
+}
+
+/// Makes [`spawn_closer`] fail, as it does at a thread limit.
+/// Process-global and never reset: only for a test that owns its process.
+#[cfg(test)]
+static REFUSE_CLOSER_THREADS: AtomicBool = AtomicBool::new(false);
 
 /// Close a registered socket on the calling thread.
 ///
@@ -405,10 +428,14 @@ pub(crate) mod tests {
     }
 
     use crate::config::{SrtListenerConfig, SrtSocketConfig};
+    use crate::error::RejectReason;
     use crate::error::{AcceptError, BindError, RecvError, SendError, SrtConnectError};
-    use crate::{SrtListener, SrtSocket, SrtTransport};
+    use crate::{
+        ListenRule, SrtListener, SrtListenerBuilder, SrtSocket, SrtSocketBuilder, SrtTransport,
+        StreamId,
+    };
     use std::process::{Command, Stdio};
-    use std::sync::mpsc;
+    use std::sync::{Arc, mpsc};
     use tst_core::transport::{RecvTransport, Transport, TransportError};
     use tst_test_helpers::timing::scaled;
 
@@ -774,6 +801,96 @@ pub(crate) mod tests {
                 std::thread::sleep(Duration::from_millis(1));
             }
         }
+    }
+
+    /// With no thread to hand the close to, the socket stays registered,
+    /// so process exit still closes it under a thread parked on it, and a
+    /// listener stops admitting callers.
+    #[test]
+    fn a_close_inside_a_decider_whose_helper_cannot_start_keeps_the_socket_registered() {
+        const WARNING: &str = "could not start the thread that closes a socket";
+        let Some(stderr) = in_own_process_capturing_stderr(
+            "exit_guard::tests::a_close_inside_a_decider_whose_helper_cannot_start_keeps_the_socket_registered",
+        ) else {
+            if !loopback_available() {
+                eprintln!("SKIP: loopback unavailable");
+                return;
+            }
+            tracing_subscriber::fmt()
+                .with_writer(std::io::stderr)
+                .init();
+            REFUSE_CLOSER_THREADS.store(true, Ordering::SeqCst);
+
+            let own: Arc<Mutex<Option<ResourceCancel>>> = Arc::default();
+            let cancelled = Arc::new(AtomicBool::new(false));
+            let mut builder = SrtListenerBuilder::new();
+            {
+                let (own, cancelled) = (own.clone(), cancelled.clone());
+                builder.decider(move |hs| {
+                    if hs.stream_id() != b"close" {
+                        return Some(ListenRule::Accept);
+                    }
+                    if let Some(cancel) = own.lock().unwrap().take() {
+                        cancel.cancel();
+                        cancelled.store(true, Ordering::SeqCst);
+                    }
+                    Some(ListenRule::Reject(RejectReason::Conflict))
+                });
+            }
+            let mut listener = builder.bind("127.0.0.1:0").expect("bind");
+            let port = listener.local_addr().expect("local_addr").port();
+            *own.lock().unwrap() = Some(listener.cancel_handle());
+            let dial = |stream_id: &str| {
+                SrtSocketBuilder::new()
+                    .connect_timeout(scaled(Duration::from_secs(2)))
+                    .stream_id(StreamId::new(stream_id).expect("stream id"))
+                    .connect(("127.0.0.1", port))
+            };
+
+            let answer = dial("close");
+            assert!(
+                cancelled.load(Ordering::SeqCst),
+                "the cancel inside the decider did not return; the caller read {:?}",
+                answer.map(|_| ())
+            );
+            assert_eq!(
+                open_sockets().as_ref().map_or(0, HashMap::len),
+                1,
+                "the listener, the one socket of this process, is still registered"
+            );
+            // The decider admits this caller; the listener no longer asks it.
+            let next = dial("next");
+            assert!(
+                matches!(
+                    next,
+                    Err(SrtConnectError::Rejected {
+                        reason: RejectReason::Fallback,
+                        ..
+                    })
+                ),
+                "the next caller read {:?}",
+                next.map(|_| ())
+            );
+
+            // A thread in accept() on the listener nobody closed: exit must
+            // still close it. The operation count is this process's alone.
+            std::thread::spawn(move || listener.accept().map(|_| ()));
+            let deadline = Instant::now() + DEADLINE;
+            while operations_in_flight() == 0 {
+                assert!(Instant::now() < deadline, "the accept never started");
+                std::thread::sleep(Duration::from_millis(1));
+            }
+            std::process::exit(0);
+        };
+        let stderr = String::from_utf8_lossy(&stderr);
+        if stderr.contains("SKIP: loopback unavailable") {
+            return;
+        }
+        assert_eq!(
+            stderr.matches(WARNING).count(),
+            1,
+            "expected one warning on the child's stderr, got: {stderr}"
+        );
     }
 
     /// A closed socket leaves the registry, so the exit walk can neither
