@@ -414,8 +414,8 @@ impl Judge for ProcessJudge {
             .map_err(|e| format!("start {}: {e}", bin.display()))?;
         Ok(RunOutput {
             exit: out.status.code(),
-            stdout: String::from_utf8_lossy(&out.stdout).into_owned(),
-            stderr: String::from_utf8_lossy(&out.stderr).into_owned(),
+            stdout: out.stdout,
+            stderr: out.stderr,
             results: None,
         })
     }
@@ -560,8 +560,8 @@ pub fn run_case(
             .map(|a| a.to_string_lossy().into_owned())
             .collect(),
         exit: run.exit,
-        stdout: run.stdout.clone(),
-        stderr: run.stderr.clone(),
+        stdout: compare::stream_text(&run.stdout),
+        stderr: compare::stream_text(&run.stderr),
         results_sha256: run.results.as_deref().map(sha256_bytes),
     };
     let no_entries = Vec::new();
@@ -844,8 +844,8 @@ mod tests {
             }
             Ok(RunOutput {
                 exit: Some(exit),
-                stdout: String::new(),
-                stderr,
+                stdout: Vec::new(),
+                stderr: stderr.into_bytes(),
                 results: None,
             })
         }
@@ -866,6 +866,40 @@ mod tests {
     fn five_leg_case(root: &Path) -> Case {
         let dir = harvest(root, FIVE_LEGS, Some(RESULTS));
         derive_case(1, &dir, &Overrides::default()).unwrap()
+    }
+
+    /// An executable shell script standing in for a judge build.
+    #[cfg(unix)]
+    fn script(dir: &Path, name: &str, body: &str) -> Binary {
+        use std::os::unix::fs::PermissionsExt;
+        let path = dir.join(name);
+        fs::write(&path, format!("#!/bin/sh\n{body}")).unwrap();
+        fs::set_permissions(&path, fs::Permissions::from_mode(0o755)).unwrap();
+        binary(path.to_str().unwrap())
+    }
+
+    /// Shell that sets `$out` to the path the judge is given with `--out`.
+    #[cfg(unix)]
+    const FIND_OUT: &str = "for a in \"$@\"; do [ \"$prev\" = --out ] && out=$a; prev=$a; done\n";
+
+    #[cfg(unix)]
+    #[test]
+    fn streams_are_compared_as_bytes() {
+        let scratch = Scratch::new("stream-bytes");
+        let case = five_leg_case(&scratch.0);
+        // 0xFF and 0xFE are not UTF-8: both read U+FFFD once made lossy.
+        let write = format!("{FIND_OUT}printf '{{}}' > \"$out\"\n");
+        let base = script(&scratch.0, "base", &format!("{write}printf '\\377' >&2\n"));
+        let cand = script(&scratch.0, "cand", &format!("{write}printf '\\376' >&2\n"));
+        let dir = scratch.0.join("work").join(&case.name);
+        let judged = run_case(&case, &base, &cand, &dir, &mut ProcessJudge).unwrap();
+        let Outcome::Differ(entries) = &judged.outcome else {
+            panic!("two different stderr bytes read {:?}", judged.outcome);
+        };
+        assert!(
+            matches!(&entries[..], [Entry::Stderr { base, cand }] if base != cand),
+            "{entries:?}"
+        );
     }
 
     #[test]

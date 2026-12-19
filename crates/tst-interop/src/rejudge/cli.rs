@@ -2,7 +2,7 @@
 
 use std::path::{Path, PathBuf};
 
-use super::compare::{Entry, Outcome, RunOutput};
+use super::compare::{Entry, Outcome, RunOutput, stream_text};
 use super::{
     Binary, Overrides, ProcessJudge, Status, check_work_dir, derive_case, exit_code, run_case,
 };
@@ -191,8 +191,8 @@ fn print_run(side: &str, run: &RunOutput) {
         "wrote no"
     };
     println!("  {side}: exit {exit}, {wrote} output");
-    for (name, text) in [("stdout", &run.stdout), ("stderr", &run.stderr)] {
-        for line in text.lines() {
+    for (name, bytes) in [("stdout", &run.stdout), ("stderr", &run.stderr)] {
+        for line in stream_text(bytes).lines() {
             println!("    {name}: {line}");
         }
     }
