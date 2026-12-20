@@ -96,9 +96,13 @@ ARCH_REQUIRED_FROM = "2026-11-04"
 RELEASE_SOAK_LEGS = ("srt", "rist", "rtsp-publish", "rtsp-publish-es", "whep")
 # A soak archive still stands for a later tree when nothing outside these
 # release documents changed between the two commits: CHANGELOG.md, anything
-# under docs/, and the archive table itself.
+# under docs/, the archive table itself and the corpus rows' acceptance
+# appendices beside it (the archive-entry pull request commits both).
 ARCHIVE_TABLE = "tests/coverage/evidence-archives.toml"
-RELEASE_DOCUMENT_PATHS = ("CHANGELOG.md", "docs/", ARCHIVE_TABLE)
+# Where a corpus row's acceptance appendix is committed, as `<row id>.txt`: one line per
+# acceptance, `<changed|new|removed> <capture sha> <reason>`.
+ACCEPTANCES_DIR = "tests/coverage/corpus-acceptances"
+RELEASE_DOCUMENT_PATHS = ("CHANGELOG.md", "docs/", ARCHIVE_TABLE, ACCEPTANCES_DIR + "/")
 # The soak's browser leg executes the WebRTC reference player and its imports,
 # so under these prefixes only Markdown is a release document.
 RELEASE_CODE_UNDER_DOCS = ("docs/webrtc/",)
@@ -172,9 +176,6 @@ PRODUCER_KEY = "producer_commit"
 CORPUS_EMITTED = (DIGESTS_KEY, BASELINE_DIGESTS_KEY, ACCEPTANCES_KEY, REMOVED_KEY, PRODUCER_KEY)
 # Both: the UTC time the run completed; the row's `date` is its date part.
 COMPLETED_KEY = "completed_utc"
-# Where a corpus row's acceptance appendix is committed, as `<row id>.txt`: one line per
-# acceptance, `<changed|new|removed> <capture sha> <reason>`.
-ACCEPTANCES_DIR = "tests/coverage/corpus-acceptances"
 ACCEPTANCE_LINE = re.compile(r"(changed|new|removed) [0-9a-f]{64} [^\x00-\x1f\x7f]+\n")
 # The row's count for each kind of acceptance.
 ACCEPTANCE_COUNTS = (("changed", "changed_explained"), ("new", NEW_KEY), ("removed", REMOVED_KEY))
@@ -1781,6 +1782,11 @@ def release_eligible(rec, root, sha, digest, attestations, repo=None):
         if ARCHIVE_TABLE in names:
             why.append("%s changed between the record's commit %s and %s; the record judged the archive "
                        "table at its own commit, so qualify the commit again" % (ARCHIVE_TABLE, rec_sha[:12], sha[:12]))
+        # The table loads only with each corpus row's appendix as the record read it.
+        for l in names:
+            if l.startswith(ACCEPTANCES_DIR + "/"):
+                why.append("%s changed between the record's commit %s and %s; the record judged the acceptance "
+                           "appendices at its own commit, so qualify the commit again" % (l, rec_sha[:12], sha[:12]))
     if attestations is not None:
         covering = [s for s in attestations if _covers(s, digest, repo)]
         if not covering:
@@ -1876,7 +1882,7 @@ def _soak_block(arch, soak, standing, missing, all_paths):
     section("admitted: version sweep%s (each file differs only in the workspace version)"
             % (" %s -> %s" % (sweep["from"], sweep["to"]) if sweep else ""),
             "version_sweep", lambda v: [] if v is None else v.get("paths"))
-    section("release documents that changed (CHANGELOG.md, docs/ and %s)" % ARCHIVE_TABLE,
+    section("release documents that changed (CHANGELOG.md, docs/, %s and %s/)" % (ARCHIVE_TABLE, ACCEPTANCES_DIR),
             "changed_release_documents")
     out.append("")
     if all_paths is None:

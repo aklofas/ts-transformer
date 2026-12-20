@@ -3640,6 +3640,76 @@ class ReleaseEligibleArchiveTableTests(unittest.TestCase):
             % (self.record_sha[:12], self.table_sha[:12]))
 
 
+
+class ArchiveEntryWalkTests(unittest.TestCase):
+    """The runbook's commits after the freeze, on a real repository, no diff mocked: the
+    frozen commit F (code, the table with its pins), the archive-entry pull request G (the
+    x86_64 and aarch64 soak rows and the corpus row, the corpus row's acceptance appendix,
+    the evidence and benchmark pages), the date commit H (CHANGELOG.md, the release findings
+    ledger), then the record commit (the committed record and its page)."""
+
+    @classmethod
+    def setUpClass(cls):
+        tmp = tempfile.mkdtemp()
+        d = cls.root = os.path.join(tmp, "root")
+        os.makedirs(d)
+        git(d, "init", "-q", "-b", "main")
+        put(os.path.join(d, "crates/x/src/lib.rs"), "pub fn x() {}\n")
+        put(os.path.join(d, "CHANGELOG.md"), "## [Unreleased]\n")
+        put(os.path.join(d, "docs/project/validation-evidence.md"), "runs\n")
+        put_archives(d, archives_toml())
+        git(d, "add", ".")
+        git(d, "commit", "-q", "-m", "frozen")
+        f = cls.frozen = git(d, "rev-parse", "HEAD")
+        put_archives(d, archives_toml(
+            archive_row("soak-x86", "soak", f, legs=FIVE, arch="x86_64", date="2026-12-01"),
+            archive_row("soak-arm", "soak", f, legs=FIVE, arch="aarch64", date="2026-12-01"),
+            archive_row("corpus-rel", "corpus", f, counts=COUNTS, date="2026-11-29")))
+        put(os.path.join(d, "docs/project/validation-evidence.md"), "runs\nsoak-x86\n")
+        put(os.path.join(d, "docs/project/benchmarks.md"), "ceilings\n")
+        git(d, "add", ".")
+        git(d, "commit", "-q", "-m", "archive entry")
+        cls.entry = git(d, "rev-parse", "HEAD")
+        put(os.path.join(d, "CHANGELOG.md"), "## [1.0.0] - 2026-12-02\n")
+        put(os.path.join(d, "docs/project/release-findings.md"), "ledger\n")
+        git(d, "add", ".")
+        git(d, "commit", "-q", "-m", "date")
+        cls.dated = git(d, "rev-parse", "HEAD")
+        put(os.path.join(d, "docs/project/qualification.json"), "{}\n")
+        git(d, "add", ".")
+        git(d, "commit", "-q", "-m", "record")
+        cls.recorded = git(d, "rev-parse", "HEAD")
+        put(os.path.join(d, "tests/coverage/corpus-acceptances/corpus-rel.txt"),
+            appendix_text(2).replace("accepted changed 2", "accepted again"))
+        git(d, "commit", "-q", "-am", "appendix edited")
+        cls.edited = git(d, "rev-parse", "HEAD")
+        git(d, "checkout", "-q", cls.dated)
+
+    def gate(self, sha):
+        archives, expected, required, pins = q.load_archives(self.root)
+        return q.release_vm(self.root, sha, archives, True, expected, required, pins)
+
+    def test_the_frozen_runs_stand_for_the_dated_commit(self):
+        gate = self.gate(self.dated)
+        self.assertEqual(gate["reasons"], [])
+        self.assertEqual(gate["disposition"], "pass")
+        self.assertEqual(gate["corpus"]["id"], "corpus-rel")
+        for soak in (gate["soak"], gate["arm_soak"]):
+            self.assertEqual(soak["changed_paths"], 0)
+            self.assertEqual(soak["equivalence"]["changed_release_documents"], [
+                "CHANGELOG.md", "docs/project/benchmarks.md", "docs/project/release-findings.md",
+                "docs/project/validation-evidence.md", "tests/coverage/corpus-acceptances/corpus-rel.txt",
+                "tests/coverage/evidence-archives.toml"])
+
+    def test_the_record_commit_is_eligible_and_an_appendix_edited_after_the_record_is_refused(self):
+        rec = {"release_vm": {"release_mode": True}, "verdict": "GO", "source": {"sha": self.dated}}
+        self.assertEqual(q.release_eligible(rec, self.root, self.recorded, "0" * 64, None), [])
+        self.assertEqual(q.release_eligible(rec, self.root, self.edited, "0" * 64, None), [
+            "tests/coverage/corpus-acceptances/corpus-rel.txt changed between the record's commit %s and %s; "
+            "the record judged the acceptance appendices at its own commit, so qualify the commit again"
+            % (self.dated[:12], self.edited[:12])])
+
+
 class ChecksumTests(unittest.TestCase):
     def test_checksums_cover_the_files_not_the_sums_file(self):
         tmp = tempfile.mkdtemp()
