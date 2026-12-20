@@ -45,12 +45,25 @@ pub struct HttpLimits {
     /// long the client may take none of the bytes the kernel still holds.
     pub write_timeout: Duration,
     /// The largest request head, start line included, in bytes (default
-    /// 16 KiB). A larger one is answered 431 and the connection closed.
+    /// 16 KiB, at most 64 KiB). A larger one is answered 431 and the
+    /// connection closed.
     pub max_header_bytes: usize,
-    /// The most header lines in one request (default 64). More are answered
-    /// 431 and the connection closed.
+    /// The most header lines in one request (default 64, at most 1 024).
+    /// More are answered 431 and the connection closed.
     pub max_headers: usize,
 }
+
+/// The most `max_header_bytes` may be. Below it every head too large is
+/// answered 431; above it hyper would answer a request target over 65 534
+/// bytes 414 instead.
+pub(crate) const MAX_HEADER_BYTES: usize = 64 * 1024;
+
+/// The most `max_headers` may be. hyper parses up to 100 header lines into
+/// arrays on the stack; above that it allocates two arrays of `max_headers`
+/// 32-byte slots for every parse of a head, and parses again each time more
+/// of a head arrives: 64 KiB a parse at this bound, which is ten times
+/// hyper's own default.
+pub(crate) const MAX_HEADERS: usize = 1024;
 
 impl Default for HttpLimits {
     fn default() -> Self {
@@ -100,7 +113,7 @@ impl HttpLimits {
         self
     }
 
-    /// The first field that is zero, named.
+    /// The first field that is zero or over its most, named.
     pub(crate) fn validate(&self) -> Option<String> {
         let zero = [
             ("max_connections", self.max_connections == 0),
@@ -109,8 +122,38 @@ impl HttpLimits {
             ("max_header_bytes", self.max_header_bytes == 0),
             ("max_headers", self.max_headers == 0),
         ];
-        zero.iter()
-            .find(|(_, z)| *z)
-            .map(|(name, _)| format!("http_limits.{name} must be > 0"))
+        if let Some((name, _)) = zero.iter().find(|(_, z)| *z) {
+            return Some(format!("http_limits.{name} must be > 0"));
+        }
+        let most = [
+            ("max_header_bytes", self.max_header_bytes, MAX_HEADER_BYTES),
+            ("max_headers", self.max_headers, MAX_HEADERS),
+        ];
+        most.iter()
+            .find(|(_, value, most)| value > most)
+            .map(|(name, _, most)| format!("http_limits.{name} must be at most {most}"))
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn a_head_bound_over_its_most_is_refused() {
+        let ok = HttpLimits::default()
+            .with_max_header_bytes(MAX_HEADER_BYTES)
+            .with_max_headers(MAX_HEADERS);
+        assert_eq!(ok.validate(), None);
+        let bytes = ok.with_max_header_bytes(MAX_HEADER_BYTES + 1).validate();
+        assert_eq!(
+            bytes.as_deref(),
+            Some("http_limits.max_header_bytes must be at most 65536")
+        );
+        let lines = ok.with_max_headers(MAX_HEADERS + 1).validate();
+        assert_eq!(
+            lines.as_deref(),
+            Some("http_limits.max_headers must be at most 1024")
+        );
     }
 }

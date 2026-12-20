@@ -20,6 +20,7 @@ use tst_core::url::common::{parse_int, parse_size, parse_url};
 use tst_core::url::query::{QueryKey, UnknownKeys, apply_query};
 
 use crate::config::{HlsConfig, HlsMode};
+use crate::limits::{MAX_HEADER_BYTES, MAX_HEADERS};
 
 /// Parsed HLS publisher URL: the publisher configuration the URL describes.
 #[derive(Debug, Clone)]
@@ -103,14 +104,29 @@ fn set_write_timeout(c: &mut HlsConfig, key: &str, value: &str) -> Applied {
     Ok(())
 }
 
+// A value over its most is refused here too, so the URL itself is the
+// error; `HttpLimits::validate` refuses it from the builder.
 fn set_max_header_bytes(c: &mut HlsConfig, key: &str, value: &str) -> Applied {
-    c.http_limits.max_header_bytes = parse_size(key, value)?;
+    let n = parse_size(key, value)?;
+    c.http_limits.max_header_bytes = at_most(key, value, n, MAX_HEADER_BYTES)?;
     Ok(())
 }
 
 fn set_max_headers(c: &mut HlsConfig, key: &str, value: &str) -> Applied {
-    c.http_limits.max_headers = parse_int(key, value)?;
+    let n = parse_int(key, value)?;
+    c.http_limits.max_headers = at_most(key, value, n, MAX_HEADERS)?;
     Ok(())
+}
+
+fn at_most(key: &str, value: &str, n: usize, most: usize) -> Result<usize, UrlError> {
+    if n > most {
+        return Err(UrlError::BadQueryValue {
+            key: key.to_string(),
+            value: value.to_string(),
+            detail: format!("at most {most}"),
+        });
+    }
+    Ok(n)
 }
 
 /// The query keys an `hls://` or `hlss://` URL accepts; the parser and the
@@ -198,14 +214,14 @@ pub const URL_KEYS: &[QueryKey<HlsConfig>] = &[
         "max_header_bytes",
         &[],
         "Largest request head; a larger one is answered 431",
-        "bytes with the `K`/`M` forms",
+        "bytes with the `K`/`M` forms, at most 64K",
         set_max_header_bytes,
     ),
     QueryKey::new(
         "max_headers",
         &[],
         "Most header lines in one request; more are answered 431",
-        "count",
+        "count, at most 1024",
         set_max_headers,
     ),
 ];
@@ -389,6 +405,28 @@ mod tests {
                 ),
                 "{q}"
             );
+        }
+    }
+
+    #[test]
+    fn a_head_bound_over_its_most_is_refused() {
+        for (q, ok) in [
+            ("max_header_bytes=64K", true),
+            ("max_header_bytes=65537", false),
+            ("max_header_bytes=1M", false),
+            ("max_headers=1024", true),
+            ("max_headers=1025", false),
+            ("max_headers=18446744073709551615", false),
+        ] {
+            let parsed = HlsUrl::parse(&format!("hls://127.0.0.1:8080?{q}"));
+            if ok {
+                assert!(parsed.is_ok(), "{q}");
+            } else {
+                assert!(
+                    matches!(parsed, Err(UrlError::BadQueryValue { ref detail, .. }) if detail.starts_with("at most")),
+                    "{q}"
+                );
+            }
         }
     }
 

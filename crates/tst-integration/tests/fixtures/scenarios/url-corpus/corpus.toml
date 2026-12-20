@@ -1957,6 +1957,22 @@ expect = { error_kind = "URL" }
 scheme = "hls"
 role = "publisher"
 case = "invalid"
+key = "max_header_bytes"
+url = "hls://127.0.0.1:31701?max_header_bytes=65537"
+expect = { error_kind = "URL" }
+
+[[url]]
+scheme = "hls"
+role = "publisher"
+case = "invalid"
+key = "max_headers"
+url = "hls://127.0.0.1:31701?max_headers=1025"
+expect = { error_kind = "URL" }
+
+[[url]]
+scheme = "hls"
+role = "publisher"
+case = "invalid"
 url = "hls://127.0.0.1:31701?foo=1"
 expect = { scheme = "hls", host = "127.0.0.1", port = 31701, keys = { segment_duration = "4", playlist_window = "6", mode = "live", max_connections = "256", request_timeout = "10000", write_timeout = "30000", max_header_bytes = "16384", max_headers = "64" } }
 

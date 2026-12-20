@@ -472,11 +472,11 @@ sha256 = "75e9bd9ed769e10b26233d8013064a56e139da071ef6d9213773416282a600bd"
 
 [[file]]
 path = "crates/tst-integration/tests/fixtures/scenarios/url-corpus/corpus.toml"
-sha256 = "19f7a786d3c04bdbc750aa8dbefc7e48f721652aaeb181ee272eb80d5b16bfdd"
+sha256 = "a335f774bf440bbb9fa0aa8917f51ca84683c7007459e12046c8cd5ad410f9b7"
 
 [[file]]
 path = "crates/tst-integration/tests/fixtures/scenarios/url-corpus/golden.json"
-sha256 = "cb1090c0554789630917cb03ee9c9391d4d799cd7b811a048a6ea1cdd6002a2c"
+sha256 = "ad9dbf6f1258f04ad8ea232b15eafb622a33e22cb980020669fe10f5402b3886"
 
 [[file]]
 path = "crates/tst-integration/tests/fixtures/scenarios/video-dts-roundtrip/golden.json"

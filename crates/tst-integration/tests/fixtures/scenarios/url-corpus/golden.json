@@ -3209,6 +3209,26 @@
         {
           "case": "invalid",
           "expect": {
+            "error_kind": "URL"
+          },
+          "key": "max_header_bytes",
+          "role": "publisher",
+          "scheme": "hls",
+          "url": "hls://127.0.0.1:31701?max_header_bytes=65537"
+        },
+        {
+          "case": "invalid",
+          "expect": {
+            "error_kind": "URL"
+          },
+          "key": "max_headers",
+          "role": "publisher",
+          "scheme": "hls",
+          "url": "hls://127.0.0.1:31701?max_headers=1025"
+        },
+        {
+          "case": "invalid",
+          "expect": {
             "host": "127.0.0.1",
             "keys": {
               "max_connections": "256",
