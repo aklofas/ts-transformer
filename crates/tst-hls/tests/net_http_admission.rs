@@ -757,6 +757,32 @@ fn a_lingering_client_that_never_ends_its_side_is_reset_and_its_place_freed() {
 }
 
 #[test]
+fn a_steady_reader_outlasts_the_write_timeout() {
+    let write_timeout = Duration::from_millis(1000);
+    let (p, addr, _dir) = start("steady", "write_timeout=1000", STALLING_SEGMENT);
+    let mut s = connect(addr);
+    s.write_all(get_closing("/segment_00000.ts").as_bytes())
+        .unwrap();
+    let (status, len, have) = read_head(&mut s);
+    assert_eq!((status, len), (200, STALLING_SEGMENT));
+    // About four seconds for the whole body, in reads a tenth of a second
+    // apart: the writer stalls many times, never for the write timeout.
+    let (end, took, got) = read_at_rate(&mut s, 8 * 1024 * 1024, SLACK * 2);
+    assert_eq!(
+        (end, have + got),
+        (End::Eof, STALLING_SEGMENT),
+        "the end after {took:?}"
+    );
+    assert!(
+        took > 2 * write_timeout,
+        "read in {took:?}: too fast to outlast the write timeout"
+    );
+    let st = p.server_stats().unwrap();
+    assert_eq!(st.write_timeouts, 0, "{st:?}");
+    p.finish().unwrap();
+}
+
+#[test]
 fn a_client_that_reads_gets_a_segment_of_many_chunks_whole() {
     let (p, addr, dir) = start("whole", "write_timeout=1000", STALLING_SEGMENT);
     let file = std::fs::read(dir.0.join("segment_00000.ts")).unwrap();
