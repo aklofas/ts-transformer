@@ -359,7 +359,7 @@ mod tests {
             // TEST-NET-1: the configuration is read, never bound.
             bind: "192.0.2.1:40000".parse().unwrap(),
             advertise: None,
-            max_viewers: 16,
+            max_viewers: Arc::new(std::sync::atomic::AtomicUsize::new(16)),
             ice_timeout: Duration::from_secs(10),
             disconnect_timeout: Duration::from_secs(30),
         }

@@ -830,6 +830,51 @@ fn a_panic_while_initialising_a_session_is_500_and_viewers_keep_playing() {
     assert_eq!(srv.stats().sessions_total, sessions + 1);
 }
 
+/// The viewer limit changes while the server runs: 0 refuses the next offer
+/// and keeps the connected viewer playing, raising it admits again, and it
+/// takes 0 to 64.
+#[test]
+fn the_viewer_limit_changes_while_running() {
+    let srv = WhepServer::bind("whep://127.0.0.1:0").unwrap();
+    let m = srv.add_mount("/cam", MountConfig::default()).unwrap();
+    let mut a = TestViewer::new();
+    join(srv.local_addr(), "/cam", &mut a, false);
+    connect_all(&m, std::slice::from_mut(&mut a));
+
+    srv.set_max_viewers(0).unwrap();
+    let offer = TestViewer::new().offer(true);
+    let (status, headers, _) = whep_post(srv.local_addr(), "/cam", &offer, None);
+    assert_eq!(status, 503);
+    assert_eq!(headers.get("retry-after").map(String::as_str), Some("5"));
+    let s = srv.stats();
+    assert_eq!(
+        (s.sessions_rejected_cap, s.active_sessions),
+        (1, 1),
+        "{s:?}"
+    );
+    for (i, (au, key)) in h264_gop().iter().take(5).enumerate() {
+        m.push_video(au, pts(i), *key).unwrap();
+    }
+    assert!(a.pump(|v| v.frames.len() >= 5, DELIVER), "{}", a.trace());
+
+    srv.set_max_viewers(2).unwrap();
+    let offer = TestViewer::new().offer(true);
+    let (status, _, _) = whep_post(srv.local_addr(), "/cam", &offer, None);
+    assert_eq!(status, 201);
+    assert_eq!(srv.stats().active_sessions, 2);
+
+    assert!(matches!(
+        srv.set_max_viewers(65),
+        Err(WhepServerError::InvalidConfig { .. })
+    ));
+    srv.set_max_viewers(64).unwrap();
+    srv.stop();
+    assert!(matches!(
+        srv.set_max_viewers(1),
+        Err(WhepServerError::Shutdown)
+    ));
+}
+
 /// The media thread's test hooks: a datagram starting with the first
 /// panics while it is classified, from any source; one starting with the
 /// second panics in the step of the session that accepted it.

@@ -19,7 +19,7 @@ use std::collections::HashMap;
 use std::net::{IpAddr, Ipv4Addr, Ipv6Addr, SocketAddr, TcpListener, TcpStream};
 #[cfg(feature = "tls")]
 use std::path::Path;
-use std::sync::atomic::{AtomicBool, AtomicU32, AtomicU64, Ordering};
+use std::sync::atomic::{AtomicBool, AtomicU32, AtomicU64, AtomicUsize, Ordering};
 use std::sync::mpsc::{self, SyncSender};
 use std::sync::{Arc, Mutex, PoisonError};
 use std::time::Duration;
@@ -105,6 +105,9 @@ pub(crate) struct Shared {
     /// What the media thread publishes: its counters and the sessions'
     /// statistics.
     published: Arc<Published>,
+    /// The most sessions open at once; the media thread reads it for each
+    /// offer.
+    max_viewers: Arc<AtomicUsize>,
 }
 
 impl Shared {
@@ -272,10 +275,13 @@ impl WhepServer {
         let (ctrl_tx, ctrl_rx) = mpsc::sync_channel(CONTROL_QUEUE);
         let mounts = Arc::new(Mutex::new(HashMap::new()));
         let published = Arc::new(Published::default());
+        let max_viewers = Arc::new(AtomicUsize::new(
+            usize::try_from(url.max_viewers).unwrap_or(usize::MAX),
+        ));
         let cfg = MediaConfig {
             bind: SocketAddr::new(url.addr, url.media_port),
             advertise: url.advertise,
-            max_viewers: usize::try_from(url.max_viewers).unwrap_or(usize::MAX),
+            max_viewers: Arc::clone(&max_viewers),
             ice_timeout: ICE_TIMEOUT,
             disconnect_timeout: DISCONNECT_TIMEOUT,
         };
@@ -300,6 +306,7 @@ impl WhepServer {
             #[cfg(feature = "tls")]
             tls,
             published,
+            max_viewers,
         });
         let accept = match AcceptThread::spawn(listener, Arc::clone(&shared)) {
             Ok(accept) => accept,
@@ -408,6 +415,29 @@ impl WhepServer {
             .media_tx
             .try_send(MediaMsg::MountRemoved(state.id));
         self.shared.control.waker.wake();
+        Ok(())
+    }
+
+    /// Sets the most viewer sessions open at once across all mounts, from 0
+    /// to 64. It applies to the next offer, and a full control queue cannot
+    /// refuse it. 0 refuses every new viewer and keeps the connected ones;
+    /// the URL's `max_viewers` takes 1 to 64, so 0 exists only here.
+    /// Lowering the limit below the sessions open ends none of them, and an
+    /// offer the media thread is already admitting when the limit falls is
+    /// admitted.
+    ///
+    /// # Errors
+    ///
+    /// [`WhepServerError::InvalidConfig`] above 64;
+    /// [`WhepServerError::Shutdown`] after [`stop`](Self::stop).
+    pub fn set_max_viewers(&self, n: usize) -> Result<(), WhepServerError> {
+        if self.shared.shutdown.load(Ordering::Acquire) {
+            return Err(WhepServerError::Shutdown);
+        }
+        check_max_viewers(n)?;
+        // An offer reaches the media thread through its control channel,
+        // which orders this store before the thread's read for that offer.
+        self.shared.max_viewers.store(n, Ordering::Relaxed);
         Ok(())
     }
 
@@ -607,4 +637,34 @@ pub(crate) fn validate_mount_path(path: &str) -> Result<(), WhepServerError> {
         ));
     }
     Ok(())
+}
+
+/// The largest viewer limit, the URL's and [`WhepServer::set_max_viewers`]'s.
+const MAX_VIEWERS: usize = 64;
+
+/// Refuses a viewer limit above [`MAX_VIEWERS`].
+fn check_max_viewers(n: usize) -> Result<(), WhepServerError> {
+    if n > MAX_VIEWERS {
+        return Err(WhepServerError::InvalidConfig {
+            detail: format!("max_viewers must be 0 to {MAX_VIEWERS}; got {n}"),
+        });
+    }
+    Ok(())
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn the_viewer_limit_takes_0_to_64() {
+        assert!(check_max_viewers(0).is_ok());
+        assert!(check_max_viewers(64).is_ok());
+        match check_max_viewers(65) {
+            Err(WhepServerError::InvalidConfig { detail }) => {
+                assert_eq!(detail, "max_viewers must be 0 to 64; got 65");
+            }
+            other => panic!("{other:?}"),
+        }
+    }
 }

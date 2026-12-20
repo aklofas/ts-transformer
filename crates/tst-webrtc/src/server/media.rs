@@ -17,7 +17,7 @@
 use std::collections::HashMap;
 use std::io::{self, ErrorKind};
 use std::net::{IpAddr, Ipv4Addr, Ipv6Addr, SocketAddr, UdpSocket};
-use std::sync::atomic::{AtomicBool, AtomicU64, Ordering};
+use std::sync::atomic::{AtomicBool, AtomicU64, AtomicUsize, Ordering};
 use std::sync::mpsc::{self, Receiver, RecvTimeoutError, SyncSender, TryRecvError};
 use std::sync::{Arc, Mutex, PoisonError};
 use std::thread::{self, JoinHandle};
@@ -228,8 +228,9 @@ pub(crate) struct MediaConfig {
     /// The address published to viewers in addition to (or instead of) the
     /// bound one.
     pub(crate) advertise: Option<IpAddr>,
-    /// The most sessions open at once.
-    pub(crate) max_viewers: usize,
+    /// The most sessions open at once, read for each offer:
+    /// `WhepServer::set_max_viewers` changes it while the server runs.
+    pub(crate) max_viewers: Arc<AtomicUsize>,
     /// How long a session may take to connect (ICE and DTLS).
     pub(crate) ice_timeout: Duration,
     /// How long a session may stay disconnected, or its queue stay full,
@@ -980,7 +981,7 @@ impl Media {
         offer: SdpOffer,
         reached: Option<IpAddr>,
     ) -> Result<CreatedSession, RejectReason> {
-        if self.open_sessions() >= self.cfg.max_viewers {
+        if self.open_sessions() >= self.cfg.max_viewers.load(Ordering::Relaxed) {
             return Err(RejectReason::Cap);
         }
         let state = self
@@ -1772,7 +1773,7 @@ mod tests {
         let cfg = MediaConfig {
             bind: "127.0.0.1:0".parse().unwrap(),
             advertise: None,
-            max_viewers: 4,
+            max_viewers: Arc::new(AtomicUsize::new(4)),
             ice_timeout: Duration::from_secs(30),
             disconnect_timeout: Duration::from_secs(30),
         };
