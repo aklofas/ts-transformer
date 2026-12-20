@@ -812,6 +812,31 @@ fn a_lingering_client_that_resets_after_ending_its_side_frees_its_place_at_once(
 }
 
 #[test]
+fn a_client_that_resets_in_the_middle_of_a_response_frees_its_place_at_once() {
+    // The write deadline is far off: only the client's reset ends this.
+    let (p, addr, _dir) = start(
+        "mid-response-reset",
+        "write_timeout=600000&max_connections=1",
+        STALLING_SEGMENT,
+    );
+    let mut s = connect(addr);
+    s.write_all(get("/segment_00000.ts").as_bytes()).unwrap();
+    let mut b = vec![0u8; 1 << 20];
+    let mut got = 0;
+    while got < b.len() {
+        let n = s.read(&mut b[got..]).unwrap();
+        assert!(n > 0, "EOF after {got} bytes");
+        got += n;
+    }
+    // Closed with most of the response unread: the client's kernel resets.
+    drop(s);
+    wait_for_the_place(addr, "the client's reset freed no place");
+    let st = p.server_stats().unwrap();
+    assert_eq!(st.write_timeouts, 0, "{st:?}");
+    p.finish().unwrap();
+}
+
+#[test]
 fn a_lingering_client_that_never_ends_its_side_is_reset_and_its_place_freed() {
     let write_timeout = Duration::from_millis(1000);
     let (p, addr, _dir) = start(
