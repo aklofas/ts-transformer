@@ -107,9 +107,11 @@ impl std::fmt::Debug for SrtSocket {
 #[derive(Clone, Copy, Debug, PartialEq, Eq, Hash)]
 pub enum SrtSocketState {
     /// libsrt reports the connection up; carry on. This does not prove the
-    /// peer is still there: when the peer closes within about 1 ms of
-    /// accepting a caller that connected in libsrt's blocking mode, the
-    /// caller's socket keeps reading `Connected` until its peer idle timeout
+    /// peer is still there. The dials of this library see a close that
+    /// follows the accept within about 10 ms. A caller that dialled in
+    /// libsrt's blocking mode itself (a third party's `srt_connect`) does
+    /// not: when the peer closes within about 1 ms of accepting it, its
+    /// socket keeps reading `Connected` until its peer idle timeout
     /// (libsrt's default: 5 s).
     Connected,
     /// libsrt gave up on the connection (the peer went silent past the peer
@@ -117,14 +119,16 @@ pub enum SrtSocketState {
     /// data may still be waiting. A message that arrived within the latency
     /// before the close is handed out when it is due, and until then `recv`
     /// fails at once with `ConnectionBroken`, so the first error is not the
-    /// end of the data. A `recv` already waiting when the close arrives
-    /// returns `ConnectionBroken` without the message it was about to hand
-    /// out, which libsrt drops: at most one message is lost that way. So keep
-    /// calling `recv`, pausing a few milliseconds after each
-    /// `ConnectionBroken`, while the socket reads `Broken`; it reads `Closed`
-    /// once everything has been read (about a second after the peer's close
-    /// on a local link), and then drop it. Any other state libsrt reports
-    /// reads `Broken` too.
+    /// end of the data. So keep calling `recv`, pausing a few milliseconds
+    /// after each `ConnectionBroken`, while the socket reads `Broken`; it
+    /// reads `Closed` once everything has been read (about a second after the
+    /// peer's close on a local link), and then drop it. An
+    /// [`SrtTransport`](crate::SrtTransport) and every pipeline shell do this
+    /// for the caller. A `recv` already waiting when the close arrives
+    /// returns `ConnectionBroken`: with the vendored libsrt the message it
+    /// was about to hand out is kept for the next call; a system libsrt
+    /// drops it, so at most one message per close is lost there. Any other
+    /// state libsrt reports reads `Broken` too.
     Broken,
     /// The socket is closed or gone: the peer closed it, this side cancelled
     /// or closed it, or process exit has begun. Nothing more can be read or
@@ -241,6 +245,20 @@ impl SrtSocket {
     /// resolved, the dial ends when its socket is closed under it: by the
     /// process-exit guard, or, through the bindings' and the shells' opens,
     /// by a cancel. Resolving the address cannot be interrupted.
+    ///
+    /// A peer that accepted the connection and closed it at once is not an
+    /// error: the connection was made and then lost, so the dial returns a
+    /// socket that reads [`SrtSocketState::Broken`] (or
+    /// [`SrtSocketState::Closed`] when libsrt has already removed it). A
+    /// receive on it hands out what the peer sent before it closed and then
+    /// reports the break, [`payload_limit`](Self::payload_limit) and
+    /// [`stream_id`](Self::stream_id) read the configured values, and its
+    /// other getters report the failure. A dial that never connected is an
+    /// error: a rejection, a timeout or a cancel. So is a dial whose socket
+    /// libsrt removes before the dial has read its outcome (the dialling
+    /// thread stalled for over a second): it fails with libsrt's "socket
+    /// closed during operation" error although nothing was cancelled, and a
+    /// managed sender dials again.
     ///
     /// A config that carries a
     /// [`silent_peer_timeout`](SrtSocketConfig::silent_peer_timeout) is
@@ -607,9 +625,10 @@ impl SrtSocket {
     /// has begun.
     ///
     /// `Connected` does not prove the peer is still there: when the peer
-    /// closes within about 1 ms of accepting a caller that connected in
-    /// libsrt's blocking mode, the caller's socket keeps reading `Connected`
-    /// until its peer idle timeout (libsrt's default: 5 s). After a
+    /// closes within about 1 ms of accepting a caller that dialled in
+    /// libsrt's blocking mode (this library's dials do not, and see such a
+    /// close within about 10 ms), the caller's socket keeps reading
+    /// `Connected` until its peer idle timeout (libsrt's default: 5 s). After a
     /// close, libsrt may reuse the socket's id (see
     /// [`cancel_handle`](Self::cancel_handle)), so the answer is about this
     /// `SrtSocket` only while it is alive.
@@ -732,8 +751,9 @@ impl SrtSocket {
     /// that was already waiting) may reach a caller that connected in
     /// libsrt's blocking mode only at its peer idle timeout (libsrt's
     /// default: 5 s): the close sends one shutdown packet, and a blocking
-    /// connect that is completing when it arrives discards it. Every caller
-    /// this library opens connects in blocking mode. The same holds for the
+    /// connect that is completing when it arrives discards it. The dials of
+    /// this library run in non-blocking mode and are not affected; a
+    /// third-party caller's `srt_connect` is. The same holds for the
     /// close a drop makes. Refuse such a caller at the handshake with a listen
     /// rule instead, or close after its first message has arrived. A caller
     /// that only receives sends no first message: refuse it at the handshake,
