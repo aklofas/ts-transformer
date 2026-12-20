@@ -204,6 +204,22 @@ listener URL, and add the CA to the caller's trust store (`?ca=ca.crt`) or to
 the OS native trust store. Listener bind addresses still require IP literals
 (`0.0.0.0` / `::`); the listener-vs-caller asymmetry is intentional.
 
+**The receiver reads a connection reset at the end of a TCP stream**
+
+The sender's caller cancelled it (a cancel handle's `cancel()`, or a
+`tst_*_cancel` in C) before its `close()` or drop, while bytes it wrote had
+not left the machine. A `tcp://` or `tcps://` sender then resets the
+connection instead of closing it in order, so a receiver that stopped reading
+does not keep those bytes in the sender's kernel for minutes (see
+[A cancelled TCP sender resets](/docs/reference/srt-cancel-handle.md#a-cancelled-tcp-sender-resets)).
+
+Even a healthy connection on a slow path holds part of the stream in the
+kernel for about one round trip after the last send, so cancelling a healthy
+sender there will usually lose what the kernel had not yet sent. To deliver
+everything, end the sender without a cancel: `finish()`, or `flush()` then
+`close()`. A binding's own `close()`, a drop or collection without `close()`
+and (in Python) interpreter exit never reset.
+
 ## HLS publishing
 
 **`HlsError::UntrustedOutputDir` (an invalid-config error in the bindings)**

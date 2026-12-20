@@ -813,6 +813,15 @@ anyway, with the risk every such program carried before the guard existed —
 and it does not include the closes themselves: a connected sender with
 unsent data takes up to its linger time (`?linger=` on the URL) to close.
 
+The exit hook's cancel is not yours: a `tcp://` or `tcps://` sender left
+open at exit (dropped by an `atexit` handler, or by the interpreter as it
+finalises) closes in order, as one collected earlier without `close()`
+does, and the receiver gets every byte it can still take. A sender you
+cancelled yourself (`cancel_handle().cancel()`, on a shell or on a
+`tcp.Transport`) and then `close()` resets its connection instead when
+bytes it wrote have not left the machine; see
+[A cancelled TCP sender resets](/docs/reference/srt-cancel-handle.md#a-cancelled-tcp-sender-resets).
+
 A thread whose native call returns after the exit hook has run (a woken
 receive, a `next_publisher` slice) does not re-enter Python
 right away: it parks for up to 3 s, as CPython does with daemon threads,

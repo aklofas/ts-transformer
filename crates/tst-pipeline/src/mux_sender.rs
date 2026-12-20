@@ -1115,7 +1115,8 @@ impl<T: Transport> MuxSender<T> {
     /// The first drain error, after which the remaining pending bytes
     /// are abandoned; the sender is marked closed and the transport
     /// closed regardless of the drain outcome (`finish` never leaves
-    /// the sender half-open). A poisoned inner lock surfaces as
+    /// the sender half-open), never abandoned, also after the caller's
+    /// cancel. A poisoned inner lock surfaces as
     /// [`MuxSenderErrorSource::Transport`] with a `finish`-site message,
     /// matching the send-path poisoning policy.
     ///

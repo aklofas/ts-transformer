@@ -1525,6 +1525,9 @@ impl<T: Transport + 'static> Transport for ManagedTransport<T> {
             .unwrap_or(false)
     }
 
+    /// Closes the live inner transport whatever the latch says: a caller's
+    /// cancel and a shell's own wake both set it, so the shell above
+    /// decides, and calls [`Transport::abandon`] after the caller's cancel.
     fn close(&mut self) {
         self.end(Ending::Close);
     }

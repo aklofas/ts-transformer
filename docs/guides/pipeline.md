@@ -226,7 +226,12 @@ send error is dropped, with what it left, without a log line; otherwise
 bytes they could not send leave one `tracing` warning with their
 count. A binding's `close()` cancels first and sends nothing
 buffered; end a binding's sender with `finish()` (C has none: flush,
-then close).
+then close). The cancel a binding's `close()` fires is not the caller's:
+the transport is closed in order. After the caller's own cancel,
+`close` and drop end the transport with `Transport::abandon` instead,
+which resets a `tcp://` or `tcps://` connection whose written bytes have
+not left the machine; `finish` never does (see
+[A cancelled TCP sender resets](/docs/reference/srt-cancel-handle.md#a-cancelled-tcp-sender-resets)).
 
 `SenderConfig` has two knobs:
 
