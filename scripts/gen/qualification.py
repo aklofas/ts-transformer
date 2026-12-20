@@ -172,6 +172,12 @@ PRODUCER_KEY = "producer_commit"
 CORPUS_EMITTED = (DIGESTS_KEY, BASELINE_DIGESTS_KEY, ACCEPTANCES_KEY, REMOVED_KEY, PRODUCER_KEY)
 # Both: the UTC time the run completed; the row's `date` is its date part.
 COMPLETED_KEY = "completed_utc"
+# Where a corpus row's acceptance appendix is committed, as `<row id>.txt`: one line per
+# acceptance, `<changed|new|removed> <capture sha> <reason>`.
+ACCEPTANCES_DIR = "tests/coverage/corpus-acceptances"
+ACCEPTANCE_LINE = re.compile(r"(changed|new|removed) [0-9a-f]{64} [^\x00-\x1f\x7f]+\n")
+# The row's count for each kind of acceptance.
+ACCEPTANCE_COUNTS = (("changed", "changed_explained"), ("new", NEW_KEY), ("removed", REMOVED_KEY))
 
 
 def parse_archives(text):
@@ -271,7 +277,44 @@ def _emitted_key_problems(i, r):
     return problems
 
 
-def validate_archives(rows):
+def _acceptance_problems(root, i, r):
+    """What is wrong with the acceptance appendix corpus row `r` names: it is committed at
+    ACCEPTANCES_DIR/<id>.txt, has the row's SHA-256, and lists as many acceptances of each
+    kind as the row counts (a count the row does not carry is 0)."""
+    if not re.fullmatch(r"[A-Za-z0-9][A-Za-z0-9._-]*", str(i)):
+        return ["%s: an archive id that names an acceptance appendix is a plain file name" % i]
+    rel = "%s/%s.txt" % (ACCEPTANCES_DIR, i)
+    try:
+        with open(os.path.join(root, rel), "rb") as f:
+            data = f.read()
+    except FileNotFoundError:
+        return ["%s: no acceptance appendix at %s" % (i, rel)]
+    problems = []
+    got = hashlib.sha256(data).hexdigest()
+    if got != r[ACCEPTANCES_KEY]:
+        problems.append("%s: %s has SHA-256 %s, not the row's %s %s" % (i, rel, got, ACCEPTANCES_KEY, r[ACCEPTANCES_KEY]))
+    try:
+        text = data.decode("utf-8")
+    except UnicodeDecodeError:
+        return problems + ["%s: %s is not UTF-8" % (i, rel)]
+    listed = {kind: 0 for kind, _ in ACCEPTANCE_COUNTS}
+    for n, line in enumerate(text.splitlines(keepends=True), 1):
+        m = ACCEPTANCE_LINE.fullmatch(line)
+        if not m:
+            problems.append("%s: %s line %d is not `<changed|new|removed> <64-hex sha> <reason>`" % (i, rel, n))
+        else:
+            listed[m.group(1)] += 1
+    for kind, key in ACCEPTANCE_COUNTS:
+        want = r.get(key, 0)
+        if listed[kind] != want:
+            problems.append("%s: %s lists %d %s acceptance(s); the row's %s is %s"
+                            % (i, rel, listed[kind], kind, key, want))
+    return problems
+
+
+def validate_archives(rows, root=None):
+    """The table's problems; with `root`, the repository the table belongs to, also those of
+    each acceptance appendix a row names."""
     problems, seen = [], set()
     for r in rows:
         i = r.get("id", "?")
@@ -331,6 +374,9 @@ def validate_archives(rows):
             elif isinstance(r[NEW_KEY], bool) or not isinstance(r[NEW_KEY], int) or r[NEW_KEY] < 0:
                 problems.append("%s: %s must be an integer, 0 or more" % (i, NEW_KEY))
         problems.extend(_emitted_key_problems(i, r))
+        if (root is not None and r.get("kind") == "corpus" and isinstance(r.get(ACCEPTANCES_KEY), str)
+                and re.fullmatch(r"[0-9a-f]{64}", r[ACCEPTANCES_KEY])):
+            problems.extend(_acceptance_problems(root, i, r))
         present = [k for k in CORPUS_COUNTS if k in r]
         if present and r.get("kind") != "corpus":
             problems.append("%s: %s: belongs to corpus rows only" % (i, ", ".join(present)))
@@ -356,7 +402,7 @@ def load_archives(root):
     expected = parse_corpus_expectation(text)
     pins = parse_corpus_pins(text)
     required = parse_soak_requirement(text)
-    probs = validate_archives(rows)
+    probs = validate_archives(rows, root)
     if isinstance(required, bool) or not isinstance(required, int) or required <= 0:
         probs.append("[soak] required_duration_s is required, an integer above 0")
     if isinstance(expected, bool) or not isinstance(expected, int) or expected <= 0:
@@ -736,11 +782,11 @@ def _judge_soak(root, sha, soaks, memo, required_s, kind):
     return soak, reasons
 
 
-def _corpus_release_reasons(c, expected_files, pins, root):
+def _corpus_release_reasons(c, expected_files, pins):
     """Why corpus row `c` cannot be a release's corpus evidence; [] when it can. The release
     gate asks it of the row it chooses and of every newer row whose tree git cannot resolve
     (that row could have been the chosen one). `pins` is load_archives' triple, None to skip
-    the comparisons with it; `root` is the repository the archive table belongs to."""
+    the comparisons with it. The appendix a row names was checked when the table loaded."""
     reasons = []
     if pins is not None:
         pin, base_pin = pins[:2]
@@ -809,6 +855,9 @@ def _corpus_release_reasons(c, expected_files, pins, root):
     if not c.get(DIGESTS_KEY):
         reasons.append("corpus: archive %s records no %s; a release corpus row names the decoded results it "
                        "wrote, the next release's baseline" % (c["id"], DIGESTS_KEY))
+    if not c.get(ACCEPTANCES_KEY):
+        reasons.append("corpus: archive %s records no %s; a release corpus row commits its acceptance appendix "
+                       "at %s/%s.txt" % (c["id"], ACCEPTANCES_KEY, ACCEPTANCES_DIR, c["id"]))
     return reasons
 
 
@@ -847,7 +896,7 @@ def release_vm(root, sha, archives, release, expected_files, required_s, expecte
         cpos = {id(a): i for i, a in enumerate(archives)}
         for a in unresolved:
             newer = c is None or (a["date"], cpos[id(a)]) > (c["date"], cpos[id(c)])
-            if newer and _corpus_release_reasons(a, expected_files, expected_pins, root):
+            if newer and _corpus_release_reasons(a, expected_files, expected_pins):
                 reasons.append("corpus: git could not resolve %s: %s" % (a["tree"], memo[a["tree"]][1]))
         if c is None:
             reasons.append("corpus: no corpus archive on a tree equivalent to the qualified commit %s" % soak["tree"][:12])
@@ -861,7 +910,8 @@ def release_vm(root, sha, archives, release, expected_files, required_s, expecte
             corpus[MANIFEST_KEY] = c.get(MANIFEST_KEY)
             corpus[DIGESTS_KEY] = c.get(DIGESTS_KEY)
             corpus[BASELINE_DIGESTS_KEY] = c.get(BASELINE_DIGESTS_KEY)
-            reasons.extend(_corpus_release_reasons(c, expected_files, expected_pins, root))
+            corpus[ACCEPTANCES_KEY] = c.get(ACCEPTANCES_KEY)
+            reasons.extend(_corpus_release_reasons(c, expected_files, expected_pins))
     judged = [soak, corpus]
     if release:
         arm, arm_reasons = _judge_soak(root, sha, arm_soaks, memo, required_s, "soak (aarch64)")
