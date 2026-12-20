@@ -1074,13 +1074,23 @@ _DEFAULT = object()
 
 
 def archive_row(id, kind, tree, overall_pass=True, date="2026-10-18", duration=259200, counts=None, legs=None, arch=None,
-                baseline=_DEFAULT, manifest=_DEFAULT):
+                baseline=_DEFAULT, manifest=_DEFAULT, judge=_DEFAULT, profile=_DEFAULT):
+    """One `[[archive]]` row. A soak row is by default the release profile judged by its own
+    tree's build (`judge`, `profile`; None leaves the key out)."""
     row = ('\n[[archive]]\nid = "%s"\nkind = "%s"\ntree = "%s"\noverall_pass = %s\n'
            'note = "n"\ndate = "%s"\n' % (id, kind, tree, "true" if overall_pass else "false", date))
     if kind == "soak":
         row += "expected_duration_s = %d\n" % duration
         if legs is not None:
             row += "legs = [%s]\n" % ", ".join('"%s"' % l for l in legs)
+        if judge is _DEFAULT:
+            judge = tree
+        if judge is not None:
+            row += 'judge_commit = "%s"\n' % judge
+        if profile is _DEFAULT:
+            profile = True
+        if profile is not None:
+            row += "release_profile = %s\n" % ("true" if profile else "false")
     if arch is not None:
         row += 'arch = "%s"\n' % arch
     if baseline is _DEFAULT:
@@ -2199,7 +2209,8 @@ class ArmSoakGateTests(unittest.TestCase):
         rec = collect(release=True, archives=self.rows(self.arm()), arm=False)
         self.assertEqual(sorted(rec["release_vm"]["soak"]), sorted([
             "id", "tree", "date", "overall_pass", "expected_duration_s", "legs", "arch", "waiver",
-            "disposition", "changed_paths", "git_error", "equivalence"]))
+            "disposition", "changed_paths", "git_error", "equivalence",
+            "judge_commit", "release_profile", "completed_utc"]))
         self.assertEqual(sorted(rec["release_vm"]), sorted([
             "release_mode", "soak", "corpus", "disposition", "reasons", "required_duration_s",
             "arm_soak", "arm_soak_gates"]))
@@ -2324,12 +2335,72 @@ class ArmSoakGateTests(unittest.TestCase):
             self.assertEqual(q.release_eligible(rec, ".", rec["source"]["sha"], "0" * 64, None), [])
 
 
+class SoakProfileGateTests(unittest.TestCase):
+    """A release soak, on each architecture, ran the release experiment and was judged by the
+    build of the tree it tested: a result judged again by another build never qualifies."""
+
+    KIND = {"x86_64": "soak", "aarch64": "soak (aarch64)"}
+
+    def collect(self, arch, **row):
+        rows = [archive_row("soak-" + a, "soak", SHA, legs=FIVE, arch=a, **(row if a == arch else {}))
+                for a in q.ARCHES]
+        return collect(release=True, archives=archives_toml(
+            *rows, archive_row("corpus-rel", "corpus", SHA, counts=COUNTS)), arm=False)
+
+    def assert_no_go(self, arch, want, **row):
+        rec = self.collect(arch, **row)
+        self.assertEqual(rec["verdict"], "NO-GO")
+        self.assertEqual(rec["verdict_reasons"], [want % (self.KIND[arch], "soak-" + arch)])
+
+    def test_a_release_soak_that_ran_the_profile_and_was_judged_by_its_build_is_go(self):
+        rec = self.collect("x86_64")
+        self.assertEqual(rec["verdict"], "GO", rec["verdict_reasons"])
+        for key in ("soak", "arm_soak"):
+            self.assertEqual(rec["release_vm"][key]["judge_commit"], SHA)
+            self.assertIs(rec["release_vm"][key]["release_profile"], True)
+
+    def test_a_soak_that_does_not_say_whether_it_ran_the_profile_is_no_go(self):
+        for arch in q.ARCHES:
+            with self.subTest(arch=arch):
+                self.assert_no_go(arch, "%s: archive %s does not say whether it ran the release profile "
+                                        "(release_profile)", profile=None)
+
+    def test_a_soak_outside_the_release_profile_is_no_go(self):
+        for arch in q.ARCHES:
+            with self.subTest(arch=arch):
+                self.assert_no_go(arch, "%s: archive %s did not run the release profile (release_profile = false)",
+                                  profile=False)
+
+    def test_a_soak_that_names_no_judge_is_no_go(self):
+        for arch in q.ARCHES:
+            with self.subTest(arch=arch):
+                self.assert_no_go(arch, "%s: archive %s names no judge_commit; a release soak names the build "
+                                        "that judged it", judge=None)
+
+    def test_a_soak_judged_by_another_build_is_no_go(self):
+        for arch in q.ARCHES:
+            for judge in ("f" * 40, "unknown"):
+                with self.subTest(arch=arch, judge=judge):
+                    self.assert_no_go(arch, "%%s: archive %%s was judged by the build of %s, not of its tree %s; a "
+                                            "result judged by another build never qualifies" % (judge, SHA),
+                                      judge=judge)
+
+    def test_outside_release_mode_the_profile_and_the_judge_are_recorded_only(self):
+        rows = archives_toml(archive_row("soak-rel", "soak", SHA, legs=FIVE, judge="f" * 40, profile=False),
+                             archive_row("corpus-rel", "corpus", SHA, counts=COUNTS))
+        rec = collect(archives=rows)
+        self.assertEqual(rec["verdict"], "GO", rec["verdict_reasons"])
+        self.assertEqual(rec["release_vm"]["soak"]["judge_commit"], "f" * 40)
+        self.assertIs(rec["release_vm"]["soak"]["release_profile"], False)
+
+
 WAIVER = {"verdicts": ["a", "b"], "reason": "harness", "reviewer": "maintainer", "date": "2026-10-28",
           "fixed_in": "0.9.1"}
 # Parsed archive rows, as load_archives returns them.
 ROW = {"id": "soak-x", "kind": "soak", "tree": SHA, "overall_pass": True, "note": "n",
        "date": "2026-10-27", "expected_duration_s": 3600}
-SOAK72 = dict(ROW, id="soak-rel", expected_duration_s=259200, legs=list(FIVE))
+SOAK72 = dict(ROW, id="soak-rel", expected_duration_s=259200, legs=list(FIVE), judge_commit=SHA,
+              release_profile=True)
 ARM72 = dict(SOAK72, id="soak-arm-rel", arch="aarch64")
 CORPUS = dict(ROW, id="corpus-rel", kind="corpus", expected_duration_s=None,
               baseline_manifest_sha256=BASELINE, manifest_sha256=PIN,
