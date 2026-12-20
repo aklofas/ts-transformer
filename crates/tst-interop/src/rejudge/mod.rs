@@ -252,9 +252,8 @@ const ALWAYS_READ: &[&str] = &[
 ];
 
 fn read_json(dir: &Path, rel: &str) -> Result<serde_json::Value, String> {
-    let path = under(dir, rel);
-    let text = fs::read_to_string(&path).map_err(|e| format!("read {rel}: {e}"))?;
-    serde_json::from_str(&text).map_err(|e| format!("parse {rel}: {e}"))
+    let (bytes, _) = read_file(&under(dir, rel)).map_err(|why| format!("{rel} {why}"))?;
+    serde_json::from_slice(&bytes).map_err(|e| format!("parse {rel}: {e}"))
 }
 
 /// The argument list `soak.sh` passes `report soak`, with the inputs under
@@ -653,8 +652,9 @@ pub fn run_case(
     let before = snapshot(&case.harvest, &hashed)?;
     let archived_bytes = if case.archived {
         Some(
-            fs::read(case.harvest.join(ARCHIVED_NAME))
-                .map_err(|e| format!("read {ARCHIVED_NAME}: {e}"))?,
+            read_file(&case.harvest.join(ARCHIVED_NAME))
+                .map_err(|why| format!("{ARCHIVED_NAME} {why}"))?
+                .0,
         )
     } else {
         None
@@ -712,12 +712,10 @@ pub fn run_case(
     }
     stage.clear()?;
 
-    let after = snapshot(&case.harvest, &hashed).map_err(|e| format!("harvest changed: {e}"))?;
-    if let Some(i) = (0..hashed.len()).find(|&i| before[i] != after[i]) {
-        return Err(format!(
-            "harvest changed: {} (sha256 {} before the runs, {} after)",
-            hashed[i], before[i].0, after[i].0
-        ));
+    let after = snapshot(&case.harvest, &hashed)
+        .map_err(|e| format!("harvest changed: {e}, after the runs"))?;
+    for ((rel, first), now) in hashed.iter().zip(&before).zip(&after) {
+        same_file(rel, first, now, "after the runs")?;
     }
 
     let (cand_argv, cand_run) = runs.pop().expect("two runs");
@@ -737,7 +735,7 @@ pub fn run_case(
         .inputs
         .iter()
         .zip(&before)
-        .map(|(rel, (sha, bytes))| (rel.clone(), sha.clone(), *bytes))
+        .map(|(rel, snap)| (rel.clone(), snap.sha256.clone(), snap.bytes))
         .collect();
 
     let side = |bin: &Binary, argv: &[OsString], run: &RunOutput| SideRecord {
@@ -767,11 +765,11 @@ pub fn run_case(
             })
             .collect(),
         archived_report: case.archived.then(|| {
-            let (sha256, bytes) = before[before.len() - 1].clone();
+            let snap = &before[before.len() - 1];
             InputRecord {
                 path: ARCHIVED_NAME.to_string(),
-                sha256,
-                bytes,
+                sha256: snap.sha256.clone(),
+                bytes: snap.bytes,
             }
         }),
         outage_period_s: &case.outage_period_s,
@@ -820,6 +818,37 @@ pub fn run_case(
 /// error follows "the base judge".
 fn read_results(out: &Path) -> Result<Option<Vec<u8>>, String> {
     use std::io::Read;
+    let not_a_file = |what: &str| format!("left {what} at {}, not a results file", out.display());
+    let unreadable = |e: std::io::Error| {
+        format!(
+            "left a results file that cannot be read: {}: {e}",
+            out.display()
+        )
+    };
+    let mut file = match open_file(out).map_err(unreadable)? {
+        Opened::File(file, _) => file,
+        Opened::Missing => return Ok(None),
+        Opened::Other(what) => return Err(not_a_file(what)),
+    };
+    let mut bytes = Vec::new();
+    file.read_to_end(&mut bytes).map_err(unreadable)?;
+    Ok(Some(bytes))
+}
+
+/// A path the tool opened to read, as `open_file` found it.
+enum Opened {
+    File(fs::File, fs::Metadata),
+    Missing,
+    /// What is there instead of a file ("a link", "a FIFO", ...).
+    Other(&'static str),
+}
+
+/// Opens `path` to read without following a link at its name and without
+/// waiting (a FIFO's open waits for a writer), and keeps it only when what
+/// was opened is a file. Every file the tool reads after a judge could have
+/// run is opened this way: a judge can put anything at a path under
+/// `--work` and, with the rights to, in a harvest.
+fn open_file(path: &Path) -> std::io::Result<Opened> {
     let mut options = fs::OpenOptions::new();
     options.read(true);
     #[cfg(unix)]
@@ -830,28 +859,44 @@ fn read_results(out: &Path) -> Result<Option<Vec<u8>>, String> {
     // FILE_FLAG_OPEN_REPARSE_POINT: a link is opened as itself.
     #[cfg(windows)]
     std::os::windows::fs::OpenOptionsExt::custom_flags(&mut options, 0x0020_0000);
-    let not_a_file = |what: &str| format!("left {what} at {}, not a results file", out.display());
-    let unreadable = |e: std::io::Error| {
-        format!(
-            "left a results file that cannot be read: {}: {e}",
-            out.display()
-        )
-    };
-    let mut file = match options.open(out) {
+    let file = match options.open(path) {
         Ok(file) => file,
-        Err(e) if e.kind() == std::io::ErrorKind::NotFound => return Ok(None),
+        Err(e) if e.kind() == std::io::ErrorKind::NotFound => return Ok(Opened::Missing),
         // How `O_NOFOLLOW` refuses a link.
         #[cfg(unix)]
-        Err(e) if e.raw_os_error() == Some(libc::ELOOP) => return Err(not_a_file("a link")),
-        Err(e) => return Err(unreadable(e)),
+        Err(e) if e.raw_os_error() == Some(libc::ELOOP) => return Ok(Opened::Other("a link")),
+        Err(e) => return Err(e),
     };
-    let kind = file.metadata().map_err(unreadable)?.file_type();
-    if !kind.is_file() {
-        return Err(not_a_file(kind_name(kind)));
+    let meta = file.metadata()?;
+    if !meta.is_file() {
+        return Ok(Opened::Other(kind_name(meta.file_type())));
     }
+    Ok(Opened::File(file, meta))
+}
+
+/// `open_file` for a file that must be there; the error follows its name.
+fn open_existing(path: &Path) -> Result<(fs::File, fs::Metadata), String> {
+    match open_file(path) {
+        Ok(Opened::File(file, meta)) => Ok((file, meta)),
+        Ok(Opened::Missing) => Err("is missing".to_string()),
+        Ok(Opened::Other(what)) => Err(format!("is {what}, not a file")),
+        Err(e) => Err(format!("cannot be read: {e}")),
+    }
+}
+
+/// A file's bytes, read through `open_existing`, with what tells it apart.
+fn read_file(path: &Path) -> Result<(Vec<u8>, Snap), String> {
+    use std::io::Read;
+    let (mut file, meta) = open_existing(path)?;
     let mut bytes = Vec::new();
-    file.read_to_end(&mut bytes).map_err(unreadable)?;
-    Ok(Some(bytes))
+    file.read_to_end(&mut bytes)
+        .map_err(|e| format!("cannot be read: {e}"))?;
+    let snap = Snap {
+        sha256: sha256_bytes(&bytes),
+        bytes: bytes.len() as u64,
+        id: file_id(&meta),
+    };
+    Ok((bytes, snap))
 }
 
 /// What a path holds that is not a file, as an error names it.
@@ -1010,11 +1055,12 @@ impl Staged {
 
 impl Stage {
     /// Removes the previous copy and copies every input afresh, read-only.
-    /// Each copy must be the bytes hashed before the runs (`hashed`, in the
-    /// inputs' order), so both judges are given the same inputs.
-    fn refresh(&mut self, case: &Case, hashed: &[(String, u64)], side: &str) -> Result<(), String> {
+    /// Each copy must be of the file hashed before the runs (`hashed`, in
+    /// the inputs' order), so both judges are given the same inputs.
+    fn refresh(&mut self, case: &Case, hashed: &[Snap], side: &str) -> Result<(), String> {
         self.clear()?;
-        for (rel, (first, _)) in case.inputs.iter().zip(hashed) {
+        let then = format!("when copied for the {side} judge");
+        for (rel, first) in case.inputs.iter().zip(hashed) {
             let from = under(&case.harvest, rel);
             let to = under(&self.dir, rel);
             if let Some(parent) = to.parent() {
@@ -1023,14 +1069,10 @@ impl Stage {
             }
             // Read and write rather than `fs::copy`, which would carry a
             // read-only harvest file's permissions over to the copy.
-            let bytes = fs::read(&from).map_err(|e| format!("read {rel}: {e}"))?;
-            let sha256 = sha256_bytes(&bytes);
-            if sha256 != *first {
-                return Err(format!(
-                    "harvest changed: {rel} (sha256 {first} before the runs, {sha256} when \
-                     copied for the {side} judge)"
-                ));
-            }
+            let (bytes, now) =
+                read_file(&from).map_err(|why| format!("harvest changed: {rel} {why}, {then}"))?;
+            same_file(rel, first, &now, &then)?;
+            let sha256 = now.sha256;
             fs::write(&to, bytes).map_err(|e| format!("write {}: {e}", to.display()))?;
             let meta =
                 fs::symlink_metadata(&to).map_err(|e| format!("stat {}: {e}", to.display()))?;
@@ -1062,8 +1104,8 @@ impl Stage {
         for file in &self.files {
             let what = match file.in_place() {
                 Err(what) => Some(what),
-                Ok(()) => match sha256_file(&file.path) {
-                    Ok((sha256, _)) if sha256 == file.sha256 => None,
+                Ok(()) => match hash_file(&file.path) {
+                    Ok(now) if now.sha256 == file.sha256 => None,
                     _ => Some("its bytes changed"),
                 },
             };
@@ -1095,11 +1137,39 @@ impl Stage {
     }
 }
 
-/// `(SHA-256, bytes)` of each file, in order.
-fn snapshot(harvest: &Path, rels: &[&str]) -> Result<Vec<(String, u64)>, String> {
+/// What the tool knows of a file it read: its SHA-256, its length and its
+/// identity (`file_id`), so a file put back with the same bytes, or a link
+/// to them, is not taken for the one first read.
+#[derive(Debug, Clone, PartialEq, Eq)]
+struct Snap {
+    sha256: String,
+    bytes: u64,
+    id: Option<(u64, u64)>,
+}
+
+/// Each harvest file in order; the error names the first that is not a
+/// file that can be read.
+fn snapshot(harvest: &Path, rels: &[&str]) -> Result<Vec<Snap>, String> {
     rels.iter()
-        .map(|rel| sha256_file(&under(harvest, rel)))
+        .map(|rel| hash_file(&under(harvest, rel)).map_err(|why| format!("{rel} {why}")))
         .collect()
+}
+
+/// `Ok` when `now` is the file `first` describes; otherwise why not, with
+/// `then` saying when `now` was taken.
+fn same_file(rel: &str, first: &Snap, now: &Snap, then: &str) -> Result<(), String> {
+    if now.sha256 != first.sha256 {
+        return Err(format!(
+            "harvest changed: {rel} (sha256 {} before the runs, {} {then})",
+            first.sha256, now.sha256
+        ));
+    }
+    if now.id != first.id {
+        return Err(format!(
+            "harvest changed: {rel} (replaced by another file {then})"
+        ));
+    }
+    Ok(())
 }
 
 fn sha256_bytes(bytes: &[u8]) -> String {
@@ -1117,25 +1187,30 @@ fn hex(bytes: &[u8]) -> String {
     bytes.iter().map(|b| format!("{b:02x}")).collect()
 }
 
-/// The SHA-256 and length of a file, read in pieces.
-fn sha256_file(path: &Path) -> Result<(String, u64), String> {
+/// A file read in pieces through `open_existing`; the error follows its
+/// name.
+fn hash_file(path: &Path) -> Result<Snap, String> {
     use sha2::{Digest, Sha256};
     use std::io::Read;
-    let mut file = fs::File::open(path).map_err(|e| format!("read {}: {e}", path.display()))?;
+    let (mut file, meta) = open_existing(path)?;
     let mut hasher = Sha256::new();
     let mut buf = vec![0u8; 1 << 20];
     let mut total = 0u64;
     loop {
         let n = file
             .read(&mut buf)
-            .map_err(|e| format!("read {}: {e}", path.display()))?;
+            .map_err(|e| format!("cannot be read: {e}"))?;
         if n == 0 {
             break;
         }
         hasher.update(&buf[..n]);
         total += n as u64;
     }
-    Ok((hex(&hasher.finalize()), total))
+    Ok(Snap {
+        sha256: hex(&hasher.finalize()),
+        bytes: total,
+        id: file_id(&meta),
+    })
 }
 
 #[cfg(test)]
@@ -1683,9 +1758,19 @@ mod tests {
         !stat.is_empty() && !stat.starts_with('Z')
     }
 
-    /// `run_case` with the process runner, on a thread waited for with a
-    /// deadline far past what a case needs: a tool that blocks fails the
-    /// test rather than holding it.
+    /// `f` on a thread waited for with a deadline far past what it needs: a
+    /// tool that blocks fails the test rather than holding it.
+    #[cfg(unix)]
+    fn unblocked<T: Send + 'static>(f: impl FnOnce() -> T + Send + 'static) -> T {
+        let (tx, rx) = std::sync::mpsc::channel();
+        std::thread::spawn(move || {
+            let _ = tx.send(f());
+        });
+        rx.recv_timeout(Duration::from_secs(30))
+            .expect("the tool blocked")
+    }
+
+    /// `run_case` with the process runner, unblocked.
     #[cfg(unix)]
     fn run_case_unblocked(
         case: &Case,
@@ -1693,19 +1778,120 @@ mod tests {
         cand: &Binary,
         dir: &Path,
     ) -> Result<Judged, String> {
-        let (tx, rx) = std::sync::mpsc::channel();
+        run_case_unblocked_with(case, base, cand, dir, ProcessJudge::new())
+    }
+
+    #[cfg(unix)]
+    fn run_case_unblocked_with(
+        case: &Case,
+        base: &Binary,
+        cand: &Binary,
+        dir: &Path,
+        mut judge: impl Judge + Send + 'static,
+    ) -> Result<Judged, String> {
         let (case, base, cand, dir) = (case.clone(), base.clone(), cand.clone(), dir.to_owned());
-        std::thread::spawn(move || {
-            let _ = tx.send(run_case(
-                &case,
-                &base,
-                &cand,
-                &dir,
-                &mut ProcessJudge::new(),
-            ));
-        });
-        rx.recv_timeout(Duration::from_secs(30))
-            .expect("the tool blocked")
+        unblocked(move || run_case(&case, &base, &cand, &dir, &mut judge))
+    }
+
+    #[cfg(unix)]
+    fn mkfifo(path: &Path) {
+        let made = std::process::Command::new("mkfifo").arg(path).status();
+        assert!(made.unwrap().success(), "mkfifo {}", path.display());
+    }
+
+    /// A FIFO put where a harvest file was: by the base judge's run it is
+    /// met when the candidate's copies are made, by the candidate's at the
+    /// hash after the runs. Neither opens it (that open would wait for a
+    /// writer), and each names it.
+    #[cfg(unix)]
+    #[test]
+    fn a_fifo_put_in_the_harvest_is_not_read() {
+        for (by, then) in [(0, "when copied for the cand judge"), (1, "after the runs")] {
+            let scratch = Scratch::new("harvest-fifo");
+            let case = five_leg_case(&scratch.0);
+            let rss = case.harvest.join("rss.csv");
+            let judge = Fake(
+                move |call: usize, _: &[OsString]| {
+                    if call == by {
+                        fs::remove_file(&rss).unwrap();
+                        mkfifo(&rss);
+                    }
+                    (0, String::new(), Some(RESULTS.to_string()))
+                },
+                0,
+            );
+            let dir = scratch.0.join("work").join(&case.name);
+            let err = run_case_unblocked_with(&case, &binary("base"), &binary("cand"), &dir, judge)
+                .unwrap_err();
+            assert_eq!(
+                err,
+                format!("harvest changed: rss.csv is a FIFO, not a file, {then}")
+            );
+        }
+    }
+
+    /// A harvest file put back with its own bytes, as a new file or as a
+    /// link to a copy elsewhere, is not the file first read: the harvest
+    /// now holds something it did not, so it is not judged.
+    #[cfg(unix)]
+    #[test]
+    fn a_harvest_file_put_back_with_its_bytes_is_told_apart() {
+        for by in [0, 1] {
+            let then = if by == 0 {
+                "when copied for the cand judge"
+            } else {
+                "after the runs"
+            };
+            for (how, want) in [
+                (
+                    "new",
+                    format!("harvest changed: rss.csv (replaced by another file {then})"),
+                ),
+                (
+                    "link",
+                    format!("harvest changed: rss.csv is a link, not a file, {then}"),
+                ),
+            ] {
+                let scratch = Scratch::new("harvest-put-back");
+                let case = five_leg_case(&scratch.0);
+                let rss = case.harvest.join("rss.csv");
+                let elsewhere = scratch.0.join("rss.elsewhere");
+                let judge = Fake(
+                    move |call: usize, _: &[OsString]| {
+                        if call == by {
+                            fs::copy(&rss, &elsewhere).unwrap();
+                            fs::remove_file(&rss).unwrap();
+                            if how == "new" {
+                                fs::rename(&elsewhere, &rss).unwrap();
+                            } else {
+                                std::os::unix::fs::symlink(&elsewhere, &rss).unwrap();
+                            }
+                        }
+                        (0, String::new(), Some(RESULTS.to_string()))
+                    },
+                    0,
+                );
+                let dir = scratch.0.join("work").join(&case.name);
+                let err =
+                    run_case_unblocked_with(&case, &binary("base"), &binary("cand"), &dir, judge)
+                        .unwrap_err();
+                assert_eq!(err, want, "{how}, by the {by} run");
+            }
+        }
+    }
+
+    /// `soak-config.json` is read to derive the case: a FIFO there is not
+    /// opened.
+    #[cfg(unix)]
+    #[test]
+    fn a_fifo_at_the_config_is_not_read() {
+        let scratch = Scratch::new("config-fifo");
+        let dir = harvest(&scratch.0, FIVE_LEGS, Some(RESULTS));
+        let config = dir.join("soak-config.json");
+        fs::remove_file(&config).unwrap();
+        mkfifo(&config);
+        let err = unblocked(move || derive_case(1, &dir, &Overrides::default())).unwrap_err();
+        assert_eq!(err, "soak-config.json is a FIFO, not a file");
     }
 
     /// The tool reads a judge's streams through the files it opened for
