@@ -403,6 +403,12 @@ pub struct LegDeclaration {
     /// and nothing else in a run's artifacts says which one it was.
     #[serde(default)]
     pub reconnect_mode: Option<String>,
+    /// The outage schedule this leg's proxy was launched with: the srt
+    /// leg's, the only one with an outage. Checked against
+    /// `--outage-period-s` and the proxy's echo; `None` in a config
+    /// written before the key existed. Rejected on every other leg.
+    #[serde(default)]
+    pub outage: Option<OutageDeclaration>,
     /// A publish leg's publisher command line (`PUBLISH_LEGS`).
     /// Recorded for provenance, not checked. `None` on every other
     /// leg — and rejected there at parse time.
@@ -484,6 +490,15 @@ pub struct CorruptionDeclaration {
     pub rate_per_10k: u32,
     pub min_gap: u64,
     pub classes: Vec<crate::corrupt::Class>,
+}
+
+/// A leg's declared outage schedule: a full-drop window of `dur_s`
+/// seconds every `period_s` seconds of the proxy's clock.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(deny_unknown_fields)]
+pub struct OutageDeclaration {
+    pub period_s: u64,
+    pub dur_s: u64,
 }
 
 /// The declared half of a leg's impairment schedule — compared field
@@ -605,6 +620,17 @@ pub fn parse_soak_config(text: &str) -> Result<SoakConfig, String> {
             return Err(format!(
                 "soak-config.json: legs has unknown leg {leg:?} (want one of {KNOWN_LEGS:?})"
             ));
+        }
+        if let Some(outage) = decl.outage {
+            if leg != "srt" {
+                return Err(format!(
+                    "soak-config.json: legs.{leg} declares an outage, but only the srt leg has an \
+                     outage"
+                ));
+            }
+            if let Some(problem) = outage_problem(outage.period_s, outage.dur_s) {
+                return Err(format!("soak-config.json: legs.{leg}.outage: {problem}"));
+            }
         }
         if crate::profiles::by_name(&decl.profile).is_none() {
             return Err(format!(
@@ -787,6 +813,68 @@ pub fn parse_soak_config(text: &str) -> Result<SoakConfig, String> {
         ));
     }
     Ok(cfg)
+}
+
+/// Why an outage of `dur_s` every `period_s` seconds is not one a proxy
+/// can run, or `None`. A duration of 0 is no outage at all.
+fn outage_problem(period_s: u64, dur_s: u64) -> Option<String> {
+    if dur_s == 0 {
+        None
+    } else if period_s == 0 {
+        Some(format!("a period of 0 s with a {dur_s} s outage"))
+    } else if dur_s >= period_s {
+        Some(format!(
+            "a {dur_s} s outage is not shorter than its {period_s} s period"
+        ))
+    } else {
+        None
+    }
+}
+
+/// The outage a leg is judged against is the one its proxy ran and the
+/// run declared: another period would change the windows the reconnect
+/// verdicts expect and the excusal budget they buy.
+fn check_outage(
+    leg: &str,
+    artifacts: &LegArtifacts,
+    declared: Option<OutageDeclaration>,
+) -> Result<(), String> {
+    let flag = artifacts.outage_period_s;
+    let echo = &artifacts.proxy_stats.config;
+    if let (Some(flag), Some(echoed)) = (flag, echo.outage_period_s)
+        && flag != echoed
+    {
+        return Err(format!(
+            "--outage-period-s {flag} is not the {leg} proxy's outage_period_s {echoed} \
+             (proxy-stats.json): judge the run with the outage it ran"
+        ));
+    }
+    if let Some(d) = declared
+        && (Some(d.period_s) != flag
+            || Some(d.period_s) != echo.outage_period_s
+            || d.dur_s != echo.outage_dur_s)
+    {
+        let show = |v: Option<u64>| v.map_or("none".to_string(), |v| v.to_string());
+        return Err(format!(
+            "soak-config.json declares legs.{leg}.outage period_s {} dur_s {}, but \
+             --outage-period-s is {} and the {leg} proxy echoed outage_period_s {} \
+             outage_dur_s {}",
+            d.period_s,
+            d.dur_s,
+            show(flag),
+            show(echo.outage_period_s),
+            echo.outage_dur_s
+        ));
+    }
+    if let Some(period) = flag
+        && let Some(problem) = outage_problem(period, echo.outage_dur_s)
+    {
+        return Err(format!(
+            "{leg}: --outage-period-s {period} with the proxy's outage_dur_s {}: {problem}",
+            echo.outage_dur_s
+        ));
+    }
+    Ok(())
 }
 
 /// 64 lowercase hex digits: the shape `sha256sum` prints and
@@ -1518,6 +1606,11 @@ pub fn build_soak_results(inputs: SoakInputs) -> Result<SoakResults, String> {
             show(declared, "null (no gate)"),
             show(rss_slope_threshold_kb_per_hour, "none")
         ));
+    }
+
+    for (leg_name, artifacts) in &legs {
+        let declared = config.legs.get(leg_name.as_str()).and_then(|d| d.outage);
+        check_outage(leg_name, artifacts, declared)?;
     }
 
     if rss_samples.is_empty() {
@@ -6435,6 +6528,7 @@ pub(crate) mod tests {
                 klv_set: None,
                 klv_seed: None,
                 reconnect_mode: None,
+                outage: None,
                 publisher: None,
                 publisher_drop_period_s: None,
                 publisher_generations: None,
@@ -6890,6 +6984,7 @@ pub(crate) mod tests {
             klv_set: None,
             klv_seed: None,
             reconnect_mode: None,
+            outage: None,
             publisher: Some("gst-launch-1.0 filesrc ! tsparse ! rtspclientsink".to_string()),
             publisher_drop_period_s: Some(600),
             publisher_generations: generations,
@@ -7496,6 +7591,7 @@ pub(crate) mod tests {
             klv_set: Some("compact".to_string()),
             klv_seed: None,
             reconnect_mode: None,
+            outage: None,
             publisher: None,
             publisher_drop_period_s: None,
             publisher_generations: None,
@@ -8526,6 +8622,7 @@ pub(crate) mod tests {
                 klv_set: None,
                 klv_seed: None,
                 reconnect_mode: None,
+                outage: None,
                 publisher: None,
                 publisher_drop_period_s: None,
                 publisher_generations: None,
@@ -8606,6 +8703,137 @@ pub(crate) mod tests {
         for flag in [None, Some(150.0)] {
             let r = judge(None, flag).unwrap();
             assert_eq!(r.rss_slope_threshold_kb_per_hour, flag);
+        }
+    }
+
+    /// A [`healthy_inputs`] run whose srt leg was judged with
+    /// `--outage-period-s flag`, whose proxy echoed `echo` (period,
+    /// duration), and whose config declared `declared` (period, duration).
+    fn outage_inputs(
+        flag: Option<u64>,
+        echo: (Option<u64>, u64),
+        declared: Option<(u64, u64)>,
+    ) -> SoakInputs {
+        let mut inputs = healthy_inputs();
+        let srt = &mut inputs.legs[0].1;
+        srt.outage_period_s = flag;
+        srt.proxy_stats.config.outage_period_s = echo.0;
+        srt.proxy_stats.config.outage_dur_s = echo.1;
+        if let Some((period_s, dur_s)) = declared {
+            declare_srt(&mut inputs, "baseline", None);
+            inputs.config.legs.get_mut("srt").unwrap().outage =
+                Some(OutageDeclaration { period_s, dur_s });
+        }
+        inputs
+    }
+
+    fn outage_refusal(inputs: SoakInputs) -> String {
+        build_soak_results(inputs).expect_err("the outage must be refused")
+    }
+
+    #[test]
+    fn an_outage_period_unlike_the_proxys_is_refused() {
+        let err = outage_refusal(outage_inputs(Some(7200), (Some(14400), 90), None));
+        assert!(
+            err.contains("--outage-period-s 7200")
+                && err.contains("srt proxy's outage_period_s 14400"),
+            "{err}"
+        );
+        assert!(build_soak_results(outage_inputs(Some(14400), (Some(14400), 90), None)).is_ok());
+        // An echo without a period: the flag stands, as before.
+        assert!(build_soak_results(outage_inputs(Some(14400), (None, 0), None)).is_ok());
+    }
+
+    #[test]
+    fn a_declared_outage_unlike_the_echo_is_refused() {
+        assert!(
+            build_soak_results(outage_inputs(
+                Some(14400),
+                (Some(14400), 90),
+                Some((14400, 90))
+            ))
+            .is_ok()
+        );
+        for (flag, echo, declared, names) in [
+            (
+                14400,
+                (Some(14400), 60),
+                (14400, 90),
+                ["dur_s 90", "outage_dur_s 60"],
+            ),
+            (
+                7200,
+                (Some(7200), 90),
+                (14400, 90),
+                ["period_s 14400", "7200"],
+            ),
+            (14400, (None, 90), (14400, 90), ["period_s 14400", "none"]),
+        ] {
+            let err = outage_refusal(outage_inputs(Some(flag), echo, Some(declared)));
+            assert!(
+                err.contains("soak-config.json declares legs.srt.outage"),
+                "{err}"
+            );
+            for name in names {
+                assert!(err.contains(name), "{name}: {err}");
+            }
+        }
+    }
+
+    #[test]
+    fn a_zero_period_with_an_outage_is_refused() {
+        let err = outage_refusal(outage_inputs(Some(0), (None, 90), None));
+        assert!(err.contains("a period of 0 s with a 90 s outage"), "{err}");
+        let err = parse_outage_declaration(0, 90).expect_err("a declared period of 0");
+        assert!(err.contains("a period of 0 s with a 90 s outage"), "{err}");
+        // No outage at all.
+        assert!(build_soak_results(outage_inputs(Some(0), (None, 0), None)).is_ok());
+    }
+
+    #[test]
+    fn a_duration_not_below_the_period_is_refused() {
+        for (period, dur) in [(90, 90), (60, 90)] {
+            let err = outage_refusal(outage_inputs(Some(period), (Some(period), dur), None));
+            assert!(
+                err.contains(&format!(
+                    "a {dur} s outage is not shorter than its {period} s period"
+                )),
+                "{err}"
+            );
+            let err = parse_outage_declaration(period, dur).expect_err("declared");
+            assert!(
+                err.contains(&format!(
+                    "a {dur} s outage is not shorter than its {period} s period"
+                )),
+                "{err}"
+            );
+        }
+        assert!(parse_outage_declaration(14400, 90).is_ok());
+    }
+
+    /// The launcher config with `legs.<leg>.outage` set.
+    fn parse_outage_declaration(period_s: u64, dur_s: u64) -> Result<SoakConfig, String> {
+        parse_outage_declaration_on("srt", period_s, dur_s)
+    }
+
+    fn parse_outage_declaration_on(
+        leg: &str,
+        period_s: u64,
+        dur_s: u64,
+    ) -> Result<SoakConfig, String> {
+        let mut config = launcher_config();
+        config["legs"][leg]["outage"] = serde_json::json!({"period_s": period_s, "dur_s": dur_s});
+        parse_soak_config(&config.to_string())
+    }
+
+    #[test]
+    fn only_the_srt_leg_declares_an_outage() {
+        for leg in ["rist", "rtsp-publish", "whep"] {
+            let err = parse_outage_declaration_on(leg, 14400, 90).expect_err(leg);
+            assert!(
+                err.contains("only the srt leg has an outage"),
+                "{leg}: {err}"
+            );
         }
     }
 
@@ -8802,6 +9030,13 @@ mod soak_script_literals {
         assert_modelled(&at_depth(&top, 2), &legs, "leg name");
         let leg_fields = modelled::<LegDeclaration>();
         assert_modelled(&at_depth(&top, 3), &leg_fields, "transport leg");
+        // The srt leg's outage is the only object one level further in.
+        assert!(at_depth(&top, 3).contains(&"outage".to_string()));
+        assert_modelled(
+            &at_depth(&top, 4),
+            &modelled::<OutageDeclaration>(),
+            "srt outage",
+        );
         for decl in [
             "PUBLISH_LEG_DECL=$(",
             "PUBLISH_ES_LEG_DECL=$(",
