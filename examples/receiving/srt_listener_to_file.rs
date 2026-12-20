@@ -15,7 +15,8 @@ use std::env;
 use std::fs::File;
 use std::io::Write;
 use std::time::Duration;
-use tst_srt::SrtListenerBuilder;
+use tst_core::transport::{RecvTransport, TransportError};
+use tst_srt::{SrtListenerBuilder, SrtTransport};
 
 fn main() -> Result<(), Box<dyn std::error::Error>> {
     let mut args = env::args().skip(1);
@@ -41,8 +42,15 @@ fn main() -> Result<(), Box<dyn std::error::Error>> {
     // Blocking call. Returns once the first peer's handshake completes (or, if
     // an `accept_timeout` were configured on the builder, once that fires).
     // For this single-shot example we want the block.
-    let (mut socket, peer) = listener.accept()?;
+    let (socket, peer) = listener.accept()?;
     eprintln!("accepted from {peer}");
+    // `SrtTransport` is the receive side the pipeline shells use. When the
+    // sender closes, libsrt can still hold the last messages (it hands each
+    // one out at its play time, one latency after it was sent); the transport
+    // keeps reading until they are out and only then reports the end. A bare
+    // `socket.recv` loop that stops at its first `ConnectionBroken` would
+    // drop that tail.
+    let mut rx = SrtTransport::new(socket);
 
     let mut out = File::create(&out_path)?;
     // 1500 bytes is comfortably above the SRT default payload size of 1316
@@ -54,7 +62,7 @@ fn main() -> Result<(), Box<dyn std::error::Error>> {
     loop {
         // Three-arm pattern covering the cases this example actually cares
         // about. Anything else is unexpected and propagates upward.
-        match socket.recv(&mut buf) {
+        match rx.recv_bytes(&mut buf) {
             // Normal data path: write through to the file and accumulate.
             Ok(n) => {
                 out.write_all(&buf[..n])?;
@@ -69,16 +77,17 @@ fn main() -> Result<(), Box<dyn std::error::Error>> {
                 }
             }
             // Peer closed the connection cleanly, or libsrt has decided the
-            // link is unrecoverable. Either way this is the canonical
-            // "we're done" signal — break and let main return Ok.
-            Err(tst_srt::error::RecvError::ConnectionBroken) => {
+            // link is unrecoverable, and everything libsrt still held has
+            // been handed out. Either way this is the canonical "we're done"
+            // signal — break and let main return Ok.
+            Err(TransportError::Broken { .. }) => {
                 eprintln!("peer closed; received {total} bytes total");
                 break;
             }
-            // `TimedOut` only fires when a non-zero `SRTO_RCVTIMEO` has been
-            // set. We don't set one, so this arm is defensive future-proofing
-            // — keep looping if it ever does fire.
-            Err(tst_srt::error::RecvError::TimedOut) => continue,
+            // `Backpressure` only fires when a non-zero `SRTO_RCVTIMEO` has
+            // been set. We don't set one, so this arm is defensive
+            // future-proofing — keep looping if it ever does fire.
+            Err(TransportError::Backpressure { .. }) => continue,
             // Anything else (auth failure, resource error, ...) is fatal for
             // this minimal example.
             Err(e) => return Err(Box::new(e)),

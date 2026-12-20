@@ -30,8 +30,9 @@ use std::env;
 use std::sync::{Arc, Mutex};
 use std::thread;
 use std::time::Duration;
-use tst_srt::error::{RecvError, RejectReason};
-use tst_srt::{AccessControl, ListenRule, Passphrase, SrtListenerBuilder};
+use tst_core::transport::{RecvTransport, TransportError};
+use tst_srt::error::RejectReason;
+use tst_srt::{AccessControl, ListenRule, Passphrase, SrtListenerBuilder, SrtSocket, SrtTransport};
 
 fn main() -> Result<(), Box<dyn std::error::Error>> {
     let mut lb = SrtListenerBuilder::new();
@@ -90,7 +91,7 @@ fn main() -> Result<(), Box<dyn std::error::Error>> {
     loop {
         // A caller the rules refuse never reaches this point: libsrt answers
         // it inside the handshake and `accept` keeps waiting.
-        let (mut socket, peer) = listener.accept()?;
+        let (socket, peer) = listener.accept()?;
         let id = socket.stream_id().map(str::to_owned);
         eprintln!("accepted {peer} with stream id {id:?}");
 
@@ -140,7 +141,7 @@ fn main() -> Result<(), Box<dyn std::error::Error>> {
         let path = env::temp_dir().join(format!("srt_rules_{slug}_{connection}.ts"));
         workers.retain(|w: &thread::JoinHandle<()>| !w.is_finished());
         workers.push(thread::spawn(move || {
-            let result = write_until_closed(&mut socket, &path);
+            let result = write_until_closed(socket, &path);
             eprintln!("{peer}: {result:?}; wrote {}", path.display());
             // The name is free again once its LAST publisher is gone. A name
             // the operator listed gets its original rule back; plain
@@ -172,23 +173,27 @@ fn main() -> Result<(), Box<dyn std::error::Error>> {
 
 /// Copy every received message into `path` until the peer goes away.
 fn write_until_closed(
-    socket: &mut tst_srt::SrtSocket,
+    socket: SrtSocket,
     path: &std::path::Path,
 ) -> Result<u64, Box<dyn std::error::Error>> {
     use std::io::Write;
     let mut out = std::fs::File::create(path)?;
+    // The accepted socket's own calls (`stream_id`, above) are done, so it
+    // can move into a transport. The transport reads what libsrt still holds
+    // when the publisher closes, so the file keeps the end of the stream.
+    let mut rx = SrtTransport::new(socket);
     // Above the 1316-byte default SRT live payload, so one `recv` is one
     // whole message.
     let mut buf = [0u8; 1500];
     let mut total = 0u64;
     loop {
-        match socket.recv(&mut buf) {
+        match rx.recv_bytes(&mut buf) {
             Ok(n) => {
                 out.write_all(&buf[..n])?;
                 total += n as u64;
             }
-            Err(RecvError::ConnectionBroken) => return Ok(total),
-            Err(RecvError::TimedOut) => continue,
+            Err(TransportError::Broken { .. }) => return Ok(total),
+            Err(TransportError::Backpressure { .. }) => continue,
             Err(e) => return Err(Box::new(e)),
         }
     }

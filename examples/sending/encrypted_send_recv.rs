@@ -14,7 +14,10 @@ use std::net::{Ipv4Addr, SocketAddrV4, TcpListener};
 use std::sync::mpsc;
 use std::thread;
 use std::time::Duration;
-use tst_srt::{KeyLength, Passphrase, SrtListenerBuilder, SrtSocketBuilder, StreamId};
+use tst_core::transport::{RecvTransport, TransportError};
+use tst_srt::{
+    KeyLength, Passphrase, SrtListenerBuilder, SrtSocketBuilder, SrtTransport, StreamId,
+};
 
 // PASSPHRASE is the shared secret both peers must agree on for AES-CTR
 // encryption. Named `shared-secret-not-for-production` so anyone reading the
@@ -89,7 +92,7 @@ fn main() -> Result<(), Box<dyn std::error::Error>> {
             // exchange (KMREQ/KMRSP), so a successful `accept` means encryption
             // is already negotiated. A passphrase mismatch would surface here as
             // an error instead.
-            let (mut socket, peer) = listener.accept()?;
+            let (socket, peer) = listener.accept()?;
             // Once accepted, the listener can read the caller's stream ID — this
             // is the natural place for routing or per-stream authorization in a
             // real server (look up the publisher, attach a recording sink, etc.).
@@ -98,16 +101,20 @@ fn main() -> Result<(), Box<dyn std::error::Error>> {
                 socket.stream_id()
             );
 
+            // `SrtTransport` hands out what libsrt still holds when the sender
+            // closes before it reports the end, so no message is lost to the
+            // close.
+            let mut rx = SrtTransport::new(socket);
             // 1500 bytes is comfortably above SRT's default payload size of 1316
             // (`SRTO_PAYLOADSIZE`), so each `recv` returns a whole message.
             let mut buf = [0u8; 1500];
             let mut received = 0usize;
             loop {
                 // Same three-arm pattern as in `srt_listener_to_file`: Ok counts
-                // a message, ConnectionBroken is the canonical close signal,
-                // TimedOut is defensive (no recv timeout is set so it shouldn't
-                // fire), other errors are fatal.
-                match socket.recv(&mut buf) {
+                // a message, Broken is the canonical close signal,
+                // Backpressure is defensive (no recv timeout is set so it
+                // shouldn't fire), other errors are fatal.
+                match rx.recv_bytes(&mut buf) {
                     Ok(n) => {
                         eprintln!("listener: recv {n} bytes (msg {received})");
                         received += 1;
@@ -115,8 +122,8 @@ fn main() -> Result<(), Box<dyn std::error::Error>> {
                             break;
                         }
                     }
-                    Err(tst_srt::error::RecvError::ConnectionBroken) => break,
-                    Err(tst_srt::error::RecvError::TimedOut) => continue,
+                    Err(TransportError::Broken { .. }) => break,
+                    Err(TransportError::Backpressure { .. }) => continue,
                     Err(e) => return Err(Box::new(e)),
                 }
             }
