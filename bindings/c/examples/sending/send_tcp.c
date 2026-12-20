@@ -34,7 +34,10 @@
  * Note on shutdown: tst_tcp_sender_cancel exists and may be called from
  * another thread to end a parked send. This single-threaded example needs
  * none: it runs its loop to completion and calls tst_tcp_sender_close
- * directly, which is cancel-first and abortive.
+ * directly, which is cancel-first and abortive. After your own
+ * tst_tcp_sender_cancel, the close resets the connection instead when the
+ * kernel still holds bytes the sender wrote, so a receiver loses them; the
+ * flush-then-close end below never resets.
  *
  * Build (from the ts-transformer workspace root):
  *   cargo build -p tst-c --no-default-features --features tcp

@@ -706,6 +706,11 @@ cancel at its next ≤100 ms poll slice rather than instantly — that is the
 transports' poll cadence, not a missing handle (both gained real cancel
 handles in 0.7.0). A call made AFTER `close()` raises `CLOSED` too.
 
+On a `tcp://` or `tcps://` sender your cancel also makes its end reset the
+connection when bytes it wrote have not left the machine. `close()` from
+the other thread wakes the parked call the same way and closes in order;
+see [A cancelled TCP sender resets](/docs/reference/srt-cancel-handle.md#a-cancelled-tcp-sender-resets).
+
 `is_cancelled()` reads the SHELL's state (0.7.0): every handle from the
 same shell, and the shell's own `close()`, flip it — a watchdog holding
 one clone sees a cancel issued through another. (Before 0.7.0 it was a

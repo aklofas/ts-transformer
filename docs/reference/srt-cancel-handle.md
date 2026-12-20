@@ -407,6 +407,21 @@ itself to wake a parked call (in a binding's `close()`,
 `MuxSender::close()`, a managed sender's close), and the ones fired when
 an object is dropped or collected without `close()`, when a call panics,
 or in Python at interpreter exit, end with the ordinary close, as before.
+A `MuxSender`'s first `close()` or drop decides for every later end, on
+any thread: a second `close()` after one that woke a parked send closes in
+order too, and so does an end after a caller's cancel that came once the
+first `close()` had begun.
+
+So [the pattern](#the-pattern) resets a TCP sender. To stop one in order
+from another thread, call `close()` there: `MuxSender::close()` in Rust,
+or a shell's `close()` in Python and the JVM, wakes the parked call and
+closes in order. A Rust `Sender` or `RawSender`, which ends through
+`&mut self`, and every C sender are stopped by the sending thread itself,
+on a flag of yours: a send returns after about 100 ms in which the kernel
+took none of it (`Backpressure`; C's `TST_E_BUFFER_FULL`), and otherwise
+once all of it is written; then `flush()` (or `finish()`) and `close()`.
+Against a receiver that takes nothing at all, only the cancel ends a send,
+and the reset is then the end.
 
 Even a healthy connection on a slow path holds part of the stream in the
 kernel for about one round trip after the last send, so a caller who
