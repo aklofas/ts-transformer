@@ -280,6 +280,17 @@ pub struct SoakConfig {
     /// the key existed.
     #[serde(default)]
     pub not_a_release: Option<bool>,
+    /// The RSS slope threshold the run was launched to be judged with:
+    /// `None` when the config does not declare one (written before the
+    /// key existed), `Some(None)` when it declares the gate off (`null`),
+    /// `Some(Some(kb))` for a threshold. A declared value binds
+    /// `--rss-slope-threshold-kb-per-hour`: see [`build_soak_results`].
+    #[serde(
+        default,
+        deserialize_with = "declared",
+        skip_serializing_if = "Option::is_none"
+    )]
+    pub rss_slope_threshold_kb_per_hour: Option<Option<f64>>,
     pub rss_cadence_s: f64,
     /// `warmup_s = min(MAX_WARMUP_S, expected_duration_s * warmup_fraction)`.
     pub warmup_fraction: f64,
@@ -488,6 +499,16 @@ pub struct ScheduleDeclaration {
     pub phase_s: u64,
 }
 
+/// A key that may be present with `null`: absent reads `None` (through
+/// `serde(default)`), `null` reads `Some(None)`.
+fn declared<'de, D, T>(deserializer: D) -> Result<Option<Option<T>>, D::Error>
+where
+    D: serde::Deserializer<'de>,
+    T: Deserialize<'de>,
+{
+    Option::<T>::deserialize(deserializer).map(Some)
+}
+
 pub fn parse_soak_config(text: &str) -> Result<SoakConfig, String> {
     let cfg: SoakConfig =
         serde_json::from_str(text).map_err(|e| format!("soak-config.json: {e}"))?;
@@ -495,6 +516,14 @@ pub fn parse_soak_config(text: &str) -> Result<SoakConfig, String> {
         return Err(format!(
             "soak-config.json: expected_duration_s must be finite and > 0, got {}",
             cfg.expected_duration_s
+        ));
+    }
+    if let Some(Some(kb)) = cfg.rss_slope_threshold_kb_per_hour
+        && !(kb.is_finite() && kb > 0.0)
+    {
+        return Err(format!(
+            "soak-config.json: rss_slope_threshold_kb_per_hour must be finite and > 0 (or null \
+             for no gate), got {kb}"
         ));
     }
     if !(cfg.rss_cadence_s.is_finite() && cfg.rss_cadence_s > 0.0) {
@@ -1475,6 +1504,21 @@ pub fn build_soak_results(inputs: SoakInputs) -> Result<SoakResults, String> {
         config,
         worker_exits,
     } = inputs;
+
+    // A declared threshold is the one the run was launched to be judged
+    // with; another on the command line would judge another experiment.
+    if let Some(declared) = config.rss_slope_threshold_kb_per_hour
+        && declared != rss_slope_threshold_kb_per_hour
+    {
+        let show = |v: Option<f64>, none: &str| v.map_or(none.to_string(), |v| v.to_string());
+        return Err(format!(
+            "soak-config.json declares rss_slope_threshold_kb_per_hour {}, but \
+             --rss-slope-threshold-kb-per-hour is {}: judge the run with the threshold it \
+             declared",
+            show(declared, "null (no gate)"),
+            show(rss_slope_threshold_kb_per_hour, "none")
+        ));
+    }
 
     if rss_samples.is_empty() {
         return Err(
@@ -3799,6 +3843,7 @@ pub(crate) mod tests {
             expected_duration_s: span_s,
             arch: None,
             not_a_release: None,
+            rss_slope_threshold_kb_per_hour: None,
             rss_cadence_s: cadence_s,
             warmup_fraction: 1.0 / 6.0,
             sampler_end_slack_s: 0.0,
@@ -8497,6 +8542,71 @@ pub(crate) mod tests {
         let r = build_soak_results(inputs).unwrap();
         assert!(!verdict(&r, "leg_evidence_rist").pass);
         assert!(!r.overall_pass);
+    }
+
+    #[test]
+    fn the_threshold_declaration_has_three_states() {
+        let parse = |extra: &str| {
+            let mut config = launcher_config();
+            if !extra.is_empty() {
+                config.as_object_mut().unwrap().insert(
+                    "rss_slope_threshold_kb_per_hour".to_string(),
+                    serde_json::from_str(extra).unwrap(),
+                );
+            }
+            parse_soak_config(&config.to_string())
+        };
+        assert_eq!(parse("").unwrap().rss_slope_threshold_kb_per_hour, None);
+        assert_eq!(
+            parse("null").unwrap().rss_slope_threshold_kb_per_hour,
+            Some(None)
+        );
+        assert_eq!(
+            parse("200").unwrap().rss_slope_threshold_kb_per_hour,
+            Some(Some(200.0))
+        );
+        for bad in ["0", "-1"] {
+            let err = parse(bad).expect_err(bad);
+            assert!(
+                err.contains("rss_slope_threshold_kb_per_hour must be finite and > 0"),
+                "{bad}: {err}"
+            );
+        }
+    }
+
+    #[test]
+    fn a_threshold_unlike_the_declaration_is_refused() {
+        let judge = |declared: Option<Option<f64>>, flag: Option<f64>| {
+            let mut inputs = healthy_inputs();
+            inputs.config.rss_slope_threshold_kb_per_hour = declared;
+            inputs.rss_slope_threshold_kb_per_hour = flag;
+            build_soak_results(inputs)
+        };
+        for (declared, flag, names) in [
+            (Some(Some(200.0)), Some(150.0), ["200", "150"]),
+            (Some(Some(200.0)), None, ["200", "none"]),
+            (Some(None), Some(200.0), ["null", "200"]),
+        ] {
+            let err = judge(declared, flag).expect_err(&format!(
+                "declared {declared:?}, flag {flag:?} must be refused"
+            ));
+            assert!(
+                err.contains("soak-config.json declares rss_slope_threshold_kb_per_hour")
+                    && err.contains("--rss-slope-threshold-kb-per-hour"),
+                "{err}"
+            );
+            for name in names {
+                assert!(err.contains(name), "{name}: {err}");
+            }
+        }
+        assert!(judge(Some(Some(200.0)), Some(200.0)).is_ok());
+        assert!(judge(Some(None), None).is_ok());
+        // Not declared (a config written before the key existed): the
+        // flag stands, whatever it is.
+        for flag in [None, Some(150.0)] {
+            let r = judge(None, flag).unwrap();
+            assert_eq!(r.rss_slope_threshold_kb_per_hour, flag);
+        }
     }
 
     /// The five-leg harvest's config: a `soak.sh` launch with every

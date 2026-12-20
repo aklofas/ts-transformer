@@ -244,6 +244,34 @@ fn the_current_judge_reproduces_the_fixture() {
     );
 }
 
+/// The fixture's judge command line with `flag`'s value replaced.
+fn fixture_argv_with(flag: &str, value: &str, out: &Path) -> Vec<std::ffi::OsString> {
+    let case = derive_case(1, &fixture(), &Overrides::default()).unwrap();
+    let mut argv = judge_argv(&case, &fixture(), out);
+    let at = argv.iter().position(|a| a == flag).unwrap() + 1;
+    argv[at] = value.into();
+    argv
+}
+
+#[test]
+fn a_threshold_that_is_not_a_positive_number_is_refused() {
+    let ws = Workspace::new("threshold");
+    let out = ws.root.join("results.json");
+    for bad in ["inf", "NaN", "0", "-1"] {
+        let argv = fixture_argv_with("--rss-slope-threshold-kb-per-hour", bad, &out);
+        let run = Command::new(BIN).args(&argv).output().unwrap();
+        let err = String::from_utf8_lossy(&run.stderr);
+        assert_eq!(run.status.code(), Some(2), "{bad}: {err}");
+        assert!(
+            err.contains(&format!(
+                "--rss-slope-threshold-kb-per-hour must be a finite number above 0, got '{bad}'"
+            )),
+            "{bad}: {err}"
+        );
+        assert!(!out.exists(), "{bad}: a refused judge wrote a report");
+    }
+}
+
 #[test]
 fn a_declared_leg_without_its_report_is_not_judged() {
     let ws = Workspace::new("missing");

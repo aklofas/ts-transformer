@@ -2120,12 +2120,20 @@ fn run_report_soak(args: &[String]) -> ! {
             }
             "--rss-slope-threshold-kb-per-hour" => {
                 let v = require_value(args, i, "report soak: --rss-slope-threshold-kb-per-hour");
-                rss_slope_threshold = Some(v.parse().unwrap_or_else(|_| {
-                    eprintln!(
-                        "report soak: --rss-slope-threshold-kb-per-hour must be a number, got '{v}'"
-                    );
-                    std::process::exit(2);
-                }));
+                // `inf`, `NaN`, 0 or a negative value would pass every
+                // slope or fail every one.
+                rss_slope_threshold = Some(
+                    v.parse::<f64>()
+                        .ok()
+                        .filter(|kb| kb.is_finite() && *kb > 0.0)
+                        .unwrap_or_else(|| {
+                            eprintln!(
+                                "report soak: --rss-slope-threshold-kb-per-hour must be a finite \
+                                 number above 0, got '{v}'"
+                            );
+                            std::process::exit(2);
+                        }),
+                );
                 i += 2;
             }
             "--out" => {
