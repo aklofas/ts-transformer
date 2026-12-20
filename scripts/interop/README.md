@@ -1203,8 +1203,8 @@ is written. Keep it outside the archive collection too: the tool does not
 know where that collection starts.
 
 The judges are builds of this repository's own tool, and these checks exist
-so that a run over the release archives cannot change them and cannot read
-EQUAL by accident. The tool assumes a judge may write anywhere under
+so that a run over the release archives cannot change them unseen, as far
+as the limits below allow, and cannot read EQUAL by accident. The tool assumes a judge may write anywhere under
 `--work`, and in a harvest when it has the rights. It withstands a judge
 that writes anywhere under `--work`; that replaces its outputs, its staged
 inputs or the tool's own files with links, FIFOs or other things (each is
@@ -1216,14 +1216,26 @@ device and inode, are kept from the start and checked before each harvest
 and each run: a swapped `--work` stops the whole run with exit 2, and
 nothing more is written); that leaves processes in its process group (on
 Unix the group is killed after every run, before the tool touches the
-harvest's folder again); or that edits a harvest, its own or a later one
+case's folder again); or that edits a harvest, its own or a later one
 (every harvest is hashed before the first judge runs, and on Unix a file is
 also told by its device and inode). Each of these reads NOT JUDGED and the
-reason, or stops the run, and never EQUAL. It does not withstand a judge
-that leaves its process group by starting a new session and races the
-tool; on Windows, anything that needs a file's identity or a process group;
-or a judge with rights to the archive that rewrites a file and puts back
-the same bytes and the same identity.
+reason, or stops the run, or does no harm (a leftover process is killed, a
+stray file under `--work` is ignored): none of them can read EQUAL falsely.
+It does not withstand a judge that leaves its process group by starting a
+new session and races the tool; on Windows, anything that needs a file's
+identity or a process group; a judge with rights to the archive that
+rewrites a file and puts back the same bytes and the same identity; or one
+that renames a harvest's folder or subfolder and leaves a link to the same
+files in its place (both judges still read the same files, the result is
+right, and nothing says the archive now holds a link).
+
+Three things follow for an honest harvest. An input that is itself a link,
+or anything else that is not a file, is NOT JUDGED: copy the harvest with
+its links resolved. Identity is the file's device and inode, so on a
+filesystem that gives a file new numbers between two reads (some network
+and user-space mounts) an untouched harvest or build reads as replaced: run
+from a local disk. And each input is read whole into memory while it is
+staged, so the tool needs about as much memory as the largest input file.
 
 What it cannot show:
 
