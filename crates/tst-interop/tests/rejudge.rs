@@ -416,6 +416,40 @@ fn soak_row_refuses_a_dirty_source_a_malformed_time_and_a_missing_file() {
 }
 
 #[test]
+fn soak_row_refuses_results_whose_judge_names_no_commit() {
+    // A judge from before `judge_commit` wrote none; a row needs one.
+    let ws = Workspace::new("soak-row-judge");
+    let dir = soak_row_harvest(&ws, serde_json::json!(false));
+    let out_path = ws.root.join("refused-row.json");
+    for judge_commit in [None, Some(serde_json::json!(""))] {
+        let mut results = fixture_results();
+        match judge_commit {
+            None => {
+                results.as_object_mut().unwrap().remove("judge_commit");
+            }
+            Some(value) => results["judge_commit"] = value,
+        }
+        fs::write(dir.join(ARCHIVED_NAME), results.to_string()).unwrap();
+        let out = soak_row(&dir, "2026-12-20T08:15:30Z", Some(&out_path));
+        let err = String::from_utf8_lossy(&out.stderr).to_string();
+        assert_eq!(out.status.code(), Some(2), "{err}");
+        assert!(
+            err.contains("soak-results.json has no judge_commit"),
+            "{err}"
+        );
+        assert!(!out_path.exists(), "a refused row was written");
+    }
+    // A build that could not say its commit is written as it says.
+    let mut results = fixture_results();
+    results["judge_commit"] = serde_json::json!("unknown");
+    fs::write(dir.join(ARCHIVED_NAME), results.to_string()).unwrap();
+    let out = soak_row(&dir, "2026-12-20T08:15:30Z", None);
+    assert_eq!(out.status.code(), Some(0), "{out:?}");
+    let row: serde_json::Value = serde_json::from_slice(&out.stdout).unwrap();
+    assert_eq!(row["judge_commit"], "unknown");
+}
+
+#[test]
 fn a_declared_leg_without_its_report_is_not_judged() {
     let ws = Workspace::new("missing");
     let harvest = ws.harvest("archive", "harvest");

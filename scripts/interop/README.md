@@ -958,7 +958,9 @@ facts in the keys of a soak row of `tests/coverage/evidence-archives.toml`:
 the judge judged, sorted), `arch`, `judge_commit` and `release_profile`
 (`release_profile.eligible`); the release gate judges them. `report
 soak-row` refuses (exit 2, nothing written) a missing input, a time that is
-not a real `YYYY-MM-DDTHH:MM:SSZ`, and a run whose `source.dirty` is true.
+not a real `YYYY-MM-DDTHH:MM:SSZ`, results with no `judge_commit` (a judge
+from before the field: an old harvest is never a row; `unknown` is written
+as it is), and a run whose `source.dirty` is true.
 Only a judge that wrote its results (exit 0 or 1) gets a row: after one
 that wrote nothing (exit 2) `report soak-row` does not run. The row's own
 failure prints one line and never changes `soak.sh`'s exit status.

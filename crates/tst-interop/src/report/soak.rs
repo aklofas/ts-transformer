@@ -3255,8 +3255,9 @@ pub struct SoakRow {
 /// Reads `soak-results.json`, `soak-config.json` and `provenance.json` in
 /// `dir` and builds the run's [`SoakRow`]. Refuses a file that is missing
 /// or does not parse, a `completed_utc` that is not a real
-/// `YYYY-MM-DDTHH:MM:SSZ` time, and a run launched from a tree with
-/// uncommitted changes (`source.dirty: true`), which no commit names.
+/// `YYYY-MM-DDTHH:MM:SSZ` time, results with no `judge_commit` (an older
+/// judge's), and a run launched from a tree with uncommitted changes
+/// (`source.dirty: true`), which no commit names.
 pub fn soak_row(dir: &Path, completed_utc: &str) -> Result<SoakRow, String> {
     if !is_utc_second(completed_utc) {
         return Err(format!(
@@ -3270,6 +3271,13 @@ pub fn soak_row(dir: &Path, completed_utc: &str) -> Result<SoakRow, String> {
     };
     let results: SoakResults = serde_json::from_str(&read("soak-results.json")?)
         .map_err(|e| format!("parse soak-results.json: {e}"))?;
+    if results.judge_commit.is_empty() {
+        return Err(
+            "soak-results.json has no judge_commit: a judge from before the field wrote it, and a \
+             row names the commit that judged the run"
+                .to_string(),
+        );
+    }
     let config = parse_soak_config(&read("soak-config.json")?)
         .map_err(|e| format!("soak-config.json: {e}"))?;
     let provenance: serde_json::Value = serde_json::from_str(&read("provenance.json")?)
