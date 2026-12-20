@@ -325,15 +325,16 @@ platform = "macos-arm64,windows-msvc"
 capability = "tcp_unacknowledged_count"
 class = "gap"
 note = """
-Two tests are `#[cfg(target_os = "linux")]`: a client that ends its side
-after a short response keeps its place, and a slow reader of a closed
-connection gets every byte past the write timeout. A connection the server
+Three tests are `#[cfg(target_os = "linux")]`: a client that ends its side
+after a short response keeps its place, a slow reader of a closed
+connection gets every byte past the write timeout, and a client's reset
+after it ended its side frees the place at once. A connection the server
 ends lingers while the kernel holds bytes its client has not taken, and only
 Linux gives the server that count (`SIOCOUTQ`). Elsewhere the client's end
 of its side ends the linger and a linger ends one write timeout after it
-began, so both tests would fail there by design. macOS has `SO_NWRITE`,
-not read yet (it could not be run where this was built); Windows's
-`SIO_TCP_INFO` reports the bytes in flight, not the queue. The kernel-side
+began, so the three would fail there by design. Whether macOS's
+`SO_NWRITE` or Windows's `SIO_TCP_INFO` can give that count was not
+checked: neither could be run where this was built. The kernel-side
 checks of the other linger tests (no server socket left holding bytes) read
 /proc and are Linux-only too; those tests run everywhere.
 """
