@@ -274,11 +274,12 @@ fn assert_nothing_held(port: u16) {
 fn wait_lingering(port: u16) {
     #[cfg(target_os = "linux")]
     {
-        const FIN_WAIT1: u8 = 0x04;
+        // FIN_WAIT1, LAST_ACK, CLOSING: the server's FIN is not yet taken.
+        const SHUT: [u8; 3] = [0x04, 0x09, 0x0B];
         let deadline = Instant::now() + SLACK;
         while !server_sockets(port)
             .iter()
-            .any(|&(state, held)| state == FIN_WAIT1 && held > 0)
+            .any(|&(state, held)| SHUT.contains(&state) && held > 0)
         {
             assert!(Instant::now() < deadline, "no connection lingers");
             std::thread::sleep(Duration::from_millis(10));
@@ -722,6 +723,65 @@ fn a_lingering_connection_is_reset_when_the_server_stops() {
         (End::Reset, true),
         "{got} bytes read in {took:?} after the stop"
     );
+}
+
+#[test]
+fn a_lingering_client_that_sends_more_than_it_may_is_reset() {
+    // The write deadline is far off: only what the client sends ends this.
+    let (p, addr, _dir) = start(
+        "linger-flood",
+        "write_timeout=600000&max_connections=1",
+        KERNEL_SIZED_SEGMENT,
+    );
+    let mut s = connect(addr);
+    s.write_all(get_closing("/segment_00000.ts").as_bytes())
+        .unwrap();
+    wait_lingering(addr.port());
+    // Twice what a lingering connection reads and discards.
+    let junk = vec![b'x'; 128 * 1024];
+    let _ = s.write_all(&junk);
+    // The client has taken nothing yet, so only the reset frees the place.
+    wait_for_the_place(addr, "the junk freed no place");
+    let (end, took, got) = wait_end_tcp(&mut s, Instant::now(), SLACK);
+    assert_eq!(
+        (end, got < KERNEL_SIZED_SEGMENT),
+        (End::Reset, true),
+        "{got} bytes read, the end after {took:?}"
+    );
+    let st = p.server_stats().unwrap();
+    assert_eq!(st.write_timeouts, 0, "{st:?}");
+    p.finish().unwrap();
+}
+
+/// Waits until a server whose cap is one serves a playlist again.
+fn wait_for_the_place(addr: SocketAddr, what: &str) {
+    let deadline = Instant::now() + SLACK;
+    while playlist_status(addr) != Some(200) {
+        assert!(Instant::now() < deadline, "{what}");
+        std::thread::sleep(Duration::from_millis(20));
+    }
+}
+
+/// Elsewhere the client's end of its side ends the linger.
+#[cfg(target_os = "linux")]
+#[test]
+fn a_lingering_client_that_resets_after_ending_its_side_frees_its_place_at_once() {
+    // The write deadline is far off: only the client's reset ends this.
+    let (p, addr, _dir) = start(
+        "linger-client-reset",
+        "write_timeout=600000&max_connections=1",
+        KERNEL_SIZED_SEGMENT,
+    );
+    let s = connect(addr);
+    (&s).write_all(get("/segment_00000.ts").as_bytes()).unwrap();
+    s.shutdown(std::net::Shutdown::Write).unwrap();
+    wait_lingering(addr.port());
+    // Closed with the response unread: the client's kernel resets.
+    drop(s);
+    wait_for_the_place(addr, "the client's reset freed no place");
+    let st = p.server_stats().unwrap();
+    assert_eq!(st.write_timeouts, 0, "{st:?}");
+    p.finish().unwrap();
 }
 
 #[test]
