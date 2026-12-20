@@ -10,6 +10,7 @@ use std::convert::Infallible;
 use std::future::Future;
 use std::io;
 use std::pin::Pin;
+use std::sync::atomic::{AtomicU64, Ordering};
 use std::sync::{Arc, Mutex};
 use std::task::{Context, Poll};
 use std::time::Duration;
@@ -34,6 +35,7 @@ use crate::error::HlsError;
 use crate::limits::HttpLimits;
 use crate::playlist;
 use crate::publisher::State;
+use crate::stats::HlsServerStats;
 
 /// Routing decision for a single HTTP request.
 ///
@@ -74,6 +76,7 @@ pub(crate) fn route(method: &hyper::Method, path: &str) -> Route {
 /// waits a bounded time for it to finish.
 pub(crate) struct ServerHandle {
     pub(crate) cancel: CancellationToken,
+    counters: Arc<Counters>,
     // Behind a mutex so the handle keeps the auto traits it had with a runtime.
     thread: Mutex<Option<std::thread::JoinHandle<()>>>,
     done: Done,
@@ -104,11 +107,13 @@ impl ServerHandle {
         #[cfg(feature = "tls")] tls_config: Option<Arc<rustls::ServerConfig>>,
     ) -> Result<Self, HlsError> {
         let cancel = CancellationToken::new();
+        let counters = Arc::new(Counters::default());
         let server = Arc::new(Server {
             state,
             basic_auth,
             limits,
             cancel: cancel.clone(),
+            counters: Arc::clone(&counters),
             #[cfg(feature = "tls")]
             acceptor: tls_config.map(tokio_rustls::TlsAcceptor::from),
         });
@@ -169,6 +174,7 @@ impl ServerHandle {
 
         Ok(Self {
             cancel,
+            counters,
             thread: Mutex::new(Some(thread)),
             done,
             local_addr,
@@ -177,6 +183,10 @@ impl ServerHandle {
 
     pub(crate) fn local_addr(&self) -> std::net::SocketAddr {
         self.local_addr
+    }
+
+    pub(crate) fn stats(&self) -> HlsServerStats {
+        self.counters.snapshot()
     }
 
     /// Cancel, then wait up to 2 s for the server thread to finish; a thread
@@ -211,12 +221,46 @@ impl Drop for ServerHandle {
     }
 }
 
+/// The server's counters, behind [`HlsServerStats`].
+#[derive(Default)]
+pub(crate) struct Counters {
+    connections_accepted: AtomicU64,
+    connections_refused_cap: AtomicU64,
+    request_timeouts: AtomicU64,
+    heads_too_large: AtomicU64,
+    write_timeouts: AtomicU64,
+    accept_errors: AtomicU64,
+    tls_handshake_failures: AtomicU64,
+    auth_rejected: AtomicU64,
+}
+
+fn bump(counter: &AtomicU64) {
+    counter.fetch_add(1, Ordering::Relaxed);
+}
+
+impl Counters {
+    pub(crate) fn snapshot(&self) -> HlsServerStats {
+        let read = |c: &AtomicU64| c.load(Ordering::Relaxed);
+        HlsServerStats {
+            connections_accepted: read(&self.connections_accepted),
+            connections_refused_cap: read(&self.connections_refused_cap),
+            request_timeouts: read(&self.request_timeouts),
+            heads_too_large: read(&self.heads_too_large),
+            write_timeouts: read(&self.write_timeouts),
+            accept_errors: read(&self.accept_errors),
+            tls_handshake_failures: read(&self.tls_handshake_failures),
+            auth_rejected: read(&self.auth_rejected),
+        }
+    }
+}
+
 /// What the accept loop and every connection's task share.
 struct Server {
     state: Arc<Mutex<State>>,
     basic_auth: Option<(String, String)>,
     limits: HttpLimits,
     cancel: CancellationToken,
+    counters: Arc<Counters>,
     #[cfg(feature = "tls")]
     acceptor: Option<tokio_rustls::TlsAcceptor>,
 }
@@ -240,6 +284,7 @@ async fn accept_loop(listener: TcpListener, server: Arc<Server>) {
             // Out of descriptors, or a connection aborted before it was
             // taken: wait, so the loop never spins, and never past a stop.
             Err(_) => {
+                bump(&server.counters.accept_errors);
                 let wait = next_backoff(backoff);
                 backoff = Some(wait);
                 tokio::select! {
@@ -251,9 +296,11 @@ async fn accept_loop(listener: TcpListener, server: Arc<Server>) {
         // The place is taken before the task exists, so a connection over
         // the cap holds nothing: it is closed at once, with nothing sent.
         let Some(place) = admit(&places) else {
+            bump(&server.counters.connections_refused_cap);
             drop(sock);
             continue;
         };
+        bump(&server.counters.connections_accepted);
         let conn = setup(sock, &server);
         tokio::spawn(async move {
             // Freed only once the connection's socket is closed.
@@ -309,7 +356,12 @@ async fn connection(conn: Conn) {
         server,
         cancel,
     } = conn;
-    let sock = StallGuard::new(sock, server.limits.write_timeout, cancel.clone());
+    let sock = StallGuard::new(
+        sock,
+        server.limits.write_timeout,
+        cancel.clone(),
+        Arc::clone(&server.counters),
+    );
     #[cfg(feature = "tls")]
     if let Some(acceptor) = server.acceptor.clone() {
         // The handshake gets its own `request_timeout`; hyper's head timer
@@ -320,8 +372,10 @@ async fn connection(conn: Conn) {
             r = handshake => r,
         };
         // A handshake that fails or runs out of time drops the connection.
-        if let Ok(Ok(tls)) = done {
-            serve_conn(tls, server, &cancel).await;
+        match done {
+            Ok(Ok(tls)) => serve_conn(tls, server, &cancel).await,
+            Ok(Err(_)) => bump(&server.counters.tls_handshake_failures),
+            Err(_) => bump(&server.counters.request_timeouts),
         }
         return;
     }
@@ -341,6 +395,7 @@ where
     I: AsyncRead + AsyncWrite + Unpin + Send + 'static,
 {
     let limits = server.limits;
+    let counters = Arc::clone(&server.counters);
     let svc = service_fn(move |req| {
         let server = Arc::clone(&server);
         async move { Ok::<_, Infallible>(serve(req, &server).await) }
@@ -351,9 +406,18 @@ where
         .max_header_size(limits.max_header_bytes)
         .max_headers(limits.max_headers)
         .serve_connection(TokioIo::new(io), svc);
-    tokio::select! {
-        _ = cancel.cancelled() => {}
-        _ = served => {}
+    let ended = tokio::select! {
+        _ = cancel.cancelled() => return,
+        r = served => r,
+    };
+    // hyper's own timer is the only timeout it reports; a write stall is
+    // counted where it is seen.
+    if let Err(e) = ended {
+        if e.is_timeout() {
+            bump(&counters.request_timeouts);
+        } else if e.is_parse_too_large() {
+            bump(&counters.heads_too_large);
+        }
     }
 }
 
@@ -369,16 +433,23 @@ struct StallGuard {
     stall: Option<Pin<Box<Sleep>>>,
     fired: bool,
     cancel: CancellationToken,
+    counters: Arc<Counters>,
 }
 
 impl StallGuard {
-    fn new(sock: TcpStream, write_timeout: Duration, cancel: CancellationToken) -> Self {
+    fn new(
+        sock: TcpStream,
+        write_timeout: Duration,
+        cancel: CancellationToken,
+        counters: Arc<Counters>,
+    ) -> Self {
         Self {
             sock,
             write_timeout,
             stall: None,
             fired: false,
             cancel,
+            counters,
         }
     }
 
@@ -402,6 +473,7 @@ impl StallGuard {
             return Poll::Pending;
         }
         self.fired = true;
+        bump(&self.counters.write_timeouts);
         Poll::Ready(Err(write_stalled()))
     }
 }
@@ -484,6 +556,7 @@ async fn serve(req: Request<Incoming>, server: &Server) -> Response<ResponseBody
             .get(AUTHORIZATION)
             .and_then(|v| v.to_str().ok());
         if !check_basic_auth(user, pass, header) {
+            bump(&server.counters.auth_rejected);
             return Response::builder()
                 .status(StatusCode::UNAUTHORIZED)
                 .header(WWW_AUTHENTICATE, r#"Basic realm="tst-hls""#)

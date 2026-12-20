@@ -1,4 +1,4 @@
-//! Per-publisher stats.
+//! Per-publisher stats, and the built-in HTTP server's.
 
 tst_core::binding_record! {
     /// Richer HLS-specific stats snapshot. For cross-publisher metrics use the
@@ -21,5 +21,39 @@ tst_core::binding_record! {
         /// stalled. A GOP longer than the target does not count; the mux
         /// publisher shell cuts it in media time.
         pub forced_cuts: u64,
+    }
+}
+
+#[cfg(feature = "serve")]
+tst_core::binding_record! {
+    /// What the built-in HTTP server has done since it started: the
+    /// connections it took and refused, and how many each limit of
+    /// [`HttpLimits`](crate::HttpLimits) ended. Counted by the server as it
+    /// goes and read without the publisher's lock.
+    #[derive(Debug, Clone, Copy, Default)]
+    #[non_exhaustive]
+    pub struct HlsServerStats {
+        /// Connections taken under the cap.
+        pub connections_accepted: u64,
+        /// Connections closed at once, nothing sent, because
+        /// `max_connections` were open.
+        pub connections_refused_cap: u64,
+        /// Connections ended by `request_timeout`: the TLS handshake, a
+        /// request head, or the idle time before the next request ran out.
+        pub request_timeouts: u64,
+        /// Request heads over `max_header_bytes` or `max_headers`, answered
+        /// 431.
+        pub heads_too_large: u64,
+        /// Connections reset because the client took nothing for
+        /// `write_timeout`.
+        pub write_timeouts: u64,
+        /// `accept` calls that failed, such as when the process is out of
+        /// file descriptors.
+        pub accept_errors: u64,
+        /// TLS handshakes that failed; one that ran out of time counts in
+        /// `request_timeouts`.
+        pub tls_handshake_failures: u64,
+        /// Requests answered 401.
+        pub auth_rejected: u64,
     }
 }

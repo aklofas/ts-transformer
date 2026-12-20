@@ -91,6 +91,14 @@ impl HlsPublisher {
         self.server.as_ref().map(|s| s.local_addr())
     }
 
+    /// The built-in HTTP server's counters; `None` when the publisher was
+    /// built without a server ([`HlsConfig::serve`] false). Never waits on
+    /// the publisher's lock.
+    #[cfg(feature = "serve")]
+    pub fn server_stats(&self) -> Option<crate::stats::HlsServerStats> {
+        self.server.as_ref().map(|s| s.stats())
+    }
+
     /// Snapshot of richer per-impl stats.
     pub fn hls_stats(&self) -> HlsStats {
         let s = self.state.lock().expect("HlsPublisher poisoned");
@@ -250,6 +258,11 @@ impl HlsServerHandle {
     /// The local socket address the HTTP server is bound to.
     pub fn local_addr(&self) -> std::net::SocketAddr {
         self.server.local_addr()
+    }
+
+    /// The HTTP server's counters, from its start under the publisher on.
+    pub fn server_stats(&self) -> crate::stats::HlsServerStats {
+        self.server.stats()
     }
 
     /// Stop serving: cancel, then wait up to 2 s for the `tst-hls` thread to

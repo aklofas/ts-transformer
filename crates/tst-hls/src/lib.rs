@@ -56,6 +56,8 @@ pub use limits::HttpLimits;
 pub use publisher::HlsPublisher;
 #[cfg(feature = "serve")]
 pub use publisher::HlsServerHandle;
+#[cfg(feature = "serve")]
+pub use stats::HlsServerStats;
 pub use stats::HlsStats;
 #[cfg(feature = "serve")]
 pub use url::HlsUrl;

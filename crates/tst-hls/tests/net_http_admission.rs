@@ -14,7 +14,7 @@ use std::net::{SocketAddr, TcpStream};
 use std::time::{Duration, Instant};
 
 use tst_core::publisher::Publisher;
-use tst_hls::{HlsPublisher, HlsPublisherBuilder, HttpLimits};
+use tst_hls::{HlsPublisher, HlsPublisherBuilder, HlsServerStats, HttpLimits};
 
 /// The room an upper bound leaves past the deadline it checks.
 const SLACK: Duration = Duration::from_secs(5);
@@ -72,6 +72,27 @@ fn start(label: &str, query: &str, segment_bytes: usize) -> (HlsPublisher, Socke
 /// (about 2.6 MB on Linux), so a client that reads nothing stalls the
 /// server's writer.
 const STALLING_SEGMENT: usize = 188 * 178_000;
+
+/// The counters `read` gives once `done` holds of them, or the last ones
+/// read when it does not within `SLACK`.
+fn stats_when(
+    read: impl Fn() -> HlsServerStats,
+    done: impl Fn(&HlsServerStats) -> bool,
+) -> HlsServerStats {
+    let deadline = Instant::now() + SLACK;
+    loop {
+        let st = read();
+        if done(&st) || Instant::now() >= deadline {
+            return st;
+        }
+        std::thread::sleep(Duration::from_millis(10));
+    }
+}
+
+/// The publisher's server counters once `done` holds of them.
+fn server_stats_when(p: &HlsPublisher, done: impl Fn(&HlsServerStats) -> bool) -> HlsServerStats {
+    stats_when(|| p.server_stats().unwrap(), done)
+}
 
 fn get(path: &str) -> String {
     format!("GET {path} HTTP/1.1\r\nHost: t\r\n\r\n")
@@ -187,6 +208,12 @@ fn a_silent_client_is_closed_at_the_head_deadline() {
         took >= deadline,
         "closed after {took:?}, before the deadline"
     );
+    let st = server_stats_when(&p, |s| s.request_timeouts >= 1);
+    assert_eq!(
+        (st.connections_accepted, st.request_timeouts),
+        (1, 1),
+        "{st:?}"
+    );
     p.finish().unwrap();
 }
 
@@ -204,6 +231,12 @@ fn an_idle_keep_alive_connection_is_closed_at_the_head_deadline() {
     assert!(
         took >= deadline,
         "closed after {took:?}, before the deadline"
+    );
+    let st = server_stats_when(&p, |s| s.request_timeouts >= 1);
+    assert_eq!(
+        (st.connections_accepted, st.request_timeouts),
+        (1, 1),
+        "{st:?}"
     );
     p.finish().unwrap();
 }
@@ -247,6 +280,16 @@ fn a_head_over_the_default_limits_is_answered_431_and_closed() {
             ("64 header lines", 200, false),
         ]
     );
+    let st = server_stats_when(&p, |s| s.heads_too_large >= 2);
+    assert_eq!(
+        (
+            st.connections_accepted,
+            st.heads_too_large,
+            st.request_timeouts
+        ),
+        (3, 2, 0),
+        "{st:?}"
+    );
     p.finish().unwrap();
 }
 
@@ -283,6 +326,12 @@ fn the_connection_over_the_cap_is_closed_at_once_and_a_freed_place_serves_the_ne
         "the connection over the cap was held {took:?}"
     );
     assert_eq!(got, 0, "nothing is sent to a connection over the cap");
+    let st = server_stats_when(&p, |s| s.connections_refused_cap >= 1);
+    assert_eq!(
+        (st.connections_accepted, st.connections_refused_cap),
+        (2, 1),
+        "{st:?}"
+    );
     for s in [&mut a, &mut b] {
         s.write_all(get("/playlist.m3u8").as_bytes()).unwrap();
         assert_eq!(
@@ -312,14 +361,15 @@ fn a_client_that_reads_nothing_is_reset_at_the_write_timeout() {
     let (p, addr, _dir) = start("stall", "write_timeout=1000", STALLING_SEGMENT);
     let mut s = connect(addr);
     s.write_all(get("/segment_00000.ts").as_bytes()).unwrap();
-    // Reads nothing until well past the write deadline.
-    std::thread::sleep(Duration::from_millis(1000) + SLACK);
+    // Reads nothing until the server has given up on the write.
+    let st = server_stats_when(&p, |s| s.write_timeouts >= 1);
     let (end, took, got) = wait_end_tcp(&mut s, Instant::now(), SLACK);
     assert_eq!(
         (end, got < STALLING_SEGMENT),
         (End::Reset, true),
         "{got} bytes read in {took:?}"
     );
+    assert_eq!((st.write_timeouts, st.request_timeouts), (1, 0), "{st:?}");
     p.finish().unwrap();
 }
 
@@ -391,6 +441,54 @@ fn a_timeout_of_duration_max_means_never() {
         assert_eq!(read_response(&mut s), 200, "{path}");
     }
     p.finish().unwrap();
+}
+
+#[test]
+fn every_401_is_counted() {
+    let (p, addr, _dir) = start("auth", "auth_user=alice&auth_pass=s3cret", 376);
+    let mut s = connect(addr);
+    for _ in 0..2 {
+        s.write_all(get("/playlist.m3u8").as_bytes()).unwrap();
+        assert_eq!(read_response(&mut s), 401);
+    }
+    let st = server_stats_when(&p, |s| s.auth_rejected >= 2);
+    assert_eq!(
+        (st.connections_accepted, st.auth_rejected),
+        (1, 2),
+        "{st:?}"
+    );
+    p.finish().unwrap();
+}
+
+#[test]
+fn a_publisher_without_a_server_has_no_server_stats() {
+    let dir = tmpdir("no-server");
+    let p = HlsPublisherBuilder::from_url("hls://127.0.0.1:0?mode=event")
+        .unwrap()
+        .output_dir(&dir.0)
+        .no_server()
+        .build()
+        .unwrap();
+    assert!(p.server_stats().is_none());
+    p.finish().unwrap();
+}
+
+#[test]
+fn the_serving_handle_keeps_the_counters_from_before_the_finish() {
+    let (p, addr, _dir) = start("handle", "auth_user=alice&auth_pass=s3cret", 376);
+    let mut s = connect(addr);
+    s.write_all(get("/playlist.m3u8").as_bytes()).unwrap();
+    assert_eq!(read_response(&mut s), 401);
+    let h = p.finish_serving().unwrap();
+    s.write_all(get("/playlist.m3u8").as_bytes()).unwrap();
+    assert_eq!(read_response(&mut s), 401);
+    let st = stats_when(|| h.server_stats(), |s| s.auth_rejected >= 2);
+    assert_eq!(
+        (st.connections_accepted, st.auth_rejected),
+        (1, 2),
+        "{st:?}"
+    );
+    h.shutdown();
 }
 
 #[cfg(feature = "tls")]
@@ -477,6 +575,27 @@ mod tls {
             took >= deadline,
             "closed after {took:?}, before the deadline"
         );
+        let st = server_stats_when(&p, |s| s.request_timeouts >= 1);
+        assert_eq!(
+            (st.request_timeouts, st.tls_handshake_failures),
+            (1, 0),
+            "{st:?}"
+        );
+        p.finish().unwrap();
+    }
+
+    #[test]
+    fn a_failed_tls_handshake_is_counted_apart_from_a_timeout() {
+        let (p, addr, _c, _dir, _cert_dir) = start_tls("tls-fail", "", 376);
+        let mut s = connect(addr);
+        // Plain HTTP to a TLS server is not a ClientHello.
+        s.write_all(get("/playlist.m3u8").as_bytes()).unwrap();
+        let st = server_stats_when(&p, |s| s.tls_handshake_failures >= 1);
+        assert_eq!(
+            (st.tls_handshake_failures, st.request_timeouts),
+            (1, 0),
+            "{st:?}"
+        );
         p.finish().unwrap();
     }
 
@@ -496,7 +615,7 @@ mod tls {
         let mut s = client(addr, &c);
         s.write_all(get("/segment_00000.ts").as_bytes()).unwrap();
         s.flush().unwrap();
-        std::thread::sleep(Duration::from_millis(1000) + SLACK);
+        let st = server_stats_when(&p, |s| s.write_timeouts >= 1);
         let probe = s.sock.try_clone().unwrap();
         let (end, took, got) = wait_end(
             &mut s,
@@ -509,6 +628,7 @@ mod tls {
             (End::Reset, true),
             "{got} bytes read in {took:?}"
         );
+        assert_eq!((st.write_timeouts, st.request_timeouts), (1, 0), "{st:?}");
         p.finish().unwrap();
     }
 }
