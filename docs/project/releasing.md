@@ -412,8 +412,8 @@ step 3).
      `cargo metadata --format-version 1 --no-deps | jq -r .target_directory`
      in the checkout prints `~/ts-transformer/target`, and neither
      `env | grep -E '^(CARGO|RUSTFLAGS|RUSTUP)'` nor `~/.cargo/config*`
-     redirects it. The corpus phase makes the first check itself; the soak
-     launch does not.
+     redirects it. The corpus phase and `soak.sh` make the first check
+     themselves.
 7. **The archive-entry PR.** A docs-only PR adds the rows below to
    `tests/coverage/evidence-archives.toml`, each with the frozen commit as
    its `tree`. Every run `release-vm-soak.sh launch` started on a candidate
