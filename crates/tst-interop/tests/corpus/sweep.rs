@@ -1276,3 +1276,22 @@ fn corpus_fingerprint_refuses_a_directory_without_a_whole_manifest() {
         );
     }
 }
+
+/// `digests_sha256` covers the digests of the captures this sweep listed,
+/// not every digest file left in the run's directory: a re-used run
+/// directory's stale digest of another capture takes no part.
+#[test]
+fn a_sweeps_digests_fingerprint_ignores_a_stale_digest_in_its_run_directory() {
+    let (dir, shas) = two_files("sw-fp-stale");
+    let run = temp_dir_named("sw-fp-stale-run");
+    std::fs::create_dir_all(run.join("digests")).unwrap();
+    let stale = run.join("digests").join(format!("{}.json", "e".repeat(64)));
+    std::fs::write(&stale, b"{}").unwrap();
+    assert_eq!(sweep(&dir, &run, &[]).status.code(), Some(0));
+    assert!(stale.exists(), "the sweep leaves files it did not write");
+    let s = json(&run.join("sweep.json"));
+    assert_eq!(
+        s["digests_sha256"],
+        listed_fingerprint(&run.join("digests"), &shas).as_str()
+    );
+}
