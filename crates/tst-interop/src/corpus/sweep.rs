@@ -75,7 +75,7 @@ pub struct SweepSummary {
     /// directory, not the corpus), `None` outside one.
     pub tree: Option<String>,
     /// The commit the tool that swept was built from
-    /// ([`BUILD_COMMIT`](crate::build_info::BUILD_COMMIT)): the replay
+    /// ([`BUILD_COMMIT`]): the replay
     /// refuses a sweep another build wrote. Absent in older files.
     #[serde(default)]
     pub producer_commit: Option<String>,
