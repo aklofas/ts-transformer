@@ -1031,3 +1031,104 @@ fn the_manifest_command_names_a_prefix_digest_under_a_whole_capture_name() {
         "{out:?}"
     );
 }
+
+/// The decoded-results fingerprint computed here from its definition: per
+/// listed capture, in manifest (sorted) order, the file name `<sha>.json`,
+/// the byte length as u64 little-endian, then the bytes.
+fn listed_fingerprint(digests: &Path, shas: &[String]) -> String {
+    use sha2::{Digest, Sha256};
+    let mut sorted = shas.to_vec();
+    sorted.sort();
+    let mut h = Sha256::new();
+    for sha in sorted {
+        let name = format!("{sha}.json");
+        let bytes = std::fs::read(digests.join(&name)).unwrap();
+        h.update(name.as_bytes());
+        h.update((bytes.len() as u64).to_le_bytes());
+        h.update(&bytes);
+    }
+    h.finalize().iter().map(|b| format!("{b:02x}")).collect()
+}
+
+#[test]
+fn a_sweeps_digests_fingerprint_is_the_next_sweeps_baseline_fingerprint() {
+    let (dir, shas) = two_files("sw-fp-next");
+    let first = temp_dir_named("sw-fp-next-first");
+    assert_eq!(sweep(&dir, &first, &[]).status.code(), Some(0));
+    let base = first.join("digests");
+    let s1 = json(&first.join("sweep.json"));
+    assert_eq!(
+        s1["digests_sha256"],
+        listed_fingerprint(&base, &shas).as_str()
+    );
+    assert_eq!(s1["baseline_digests_sha256"], Value::Null);
+    // Files the manifest does not list are not the baseline's results: a
+    // replay's prefix digest, a digest of a capture no longer swept.
+    std::fs::write(base.join(format!("{}.prefix600.json", shas[0])), b"{}").unwrap();
+    std::fs::write(base.join(format!("{}.json", "e".repeat(64))), b"{}").unwrap();
+    let second = temp_dir_named("sw-fp-next-second");
+    let out = sweep(&dir, &second, &["--baseline", base.to_str().unwrap()]);
+    assert_eq!(out.status.code(), Some(0), "{out:?}");
+    let s2 = json(&second.join("sweep.json"));
+    assert_eq!(s2["baseline_digests_sha256"], s1["digests_sha256"]);
+    // The same captures decoded the same way write the same results.
+    assert_eq!(s2["digests_sha256"], s1["digests_sha256"]);
+}
+
+#[test]
+fn a_baseline_with_one_manifest_and_other_digests_reads_another_fingerprint() {
+    let (dir, shas) = two_files("sw-fp-other");
+    let first = temp_dir_named("sw-fp-other-first");
+    assert_eq!(sweep(&dir, &first, &[]).status.code(), Some(0));
+    let base = first.join("digests");
+    // Another baseline of the same capture set: the manifest is unchanged,
+    // one capture decoded otherwise.
+    let other = temp_dir_named("sw-fp-other-base");
+    for name in std::fs::read_dir(&base)
+        .unwrap()
+        .map(|e| e.unwrap().file_name())
+    {
+        std::fs::copy(base.join(&name), other.join(&name)).unwrap();
+    }
+    let stored = other.join(format!("{}.json", shas[0]));
+    let mut d = json(&stored);
+    let n = d["configs"]["default"]["klv_records"].as_u64().unwrap();
+    d["configs"]["default"]["klv_records"] = Value::from(n + 1);
+    std::fs::write(&stored, serde_json::to_string(&d).unwrap()).unwrap();
+
+    let against = |b: &Path, name: &str| {
+        let run = temp_dir_named(name);
+        let out = sweep(
+            &dir,
+            &run,
+            &[
+                "--baseline",
+                b.to_str().unwrap(),
+                "--accept",
+                &shas[0],
+                "--because",
+                "decoded otherwise",
+            ],
+        );
+        assert!(out.status.code().is_some(), "{out:?}");
+        json(&run.join("sweep.json"))
+    };
+    let same = against(&base, "sw-fp-other-same");
+    let edited = against(&other, "sw-fp-other-edited");
+    assert_eq!(
+        same["baseline_manifest_sha256"],
+        edited["baseline_manifest_sha256"]
+    );
+    assert_eq!(
+        same["baseline_digests_sha256"],
+        listed_fingerprint(&base, &shas).as_str()
+    );
+    assert_eq!(
+        edited["baseline_digests_sha256"],
+        listed_fingerprint(&other, &shas).as_str()
+    );
+    assert_ne!(
+        same["baseline_digests_sha256"],
+        edited["baseline_digests_sha256"]
+    );
+}

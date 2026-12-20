@@ -42,6 +42,15 @@ pub struct ArchiveRow {
     /// swept. Absent in a row written before the field.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub manifest_sha256: Option<Sha256Hex>,
+    /// The sweep's `baseline_digests_sha256`: the decoded results of the
+    /// baseline it compared with. The release gate requires the previous
+    /// release's.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub baseline_digests_sha256: Option<Sha256Hex>,
+    /// The sweep's `digests_sha256`: the decoded results it wrote, the next
+    /// release's baseline.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub digests_sha256: Option<Sha256Hex>,
     pub note: String,
 }
 
@@ -98,6 +107,8 @@ pub fn archive_row(sweep: &SweepSummary, replay: Option<&ReplaySummary>) -> Arch
         replay_failed,
         baseline_manifest_sha256: sweep.baseline_manifest_sha256.clone(),
         manifest_sha256: sweep.manifest_sha256.clone(),
+        baseline_digests_sha256: sweep.baseline_digests_sha256.clone(),
+        digests_sha256: sweep.digests_sha256.clone(),
         note,
     }
 }
