@@ -1505,6 +1505,18 @@ class AcceptanceAppendixTests(unittest.TestCase):
         self.assertIn("corpus-rel: %s line 4 is not" % self.PATH,
                       self.problems(self.rows(acceptances=sha256_text(text)), {"corpus-rel": text}))
 
+    def test_a_reason_of_white_space_only_is_an_archives_problem(self):
+        # The corpus tool trims a reason before it judges it empty (Unicode White_Space).
+        good = appendix_text(2, 1, 1)
+        for reason in ("   ", "\u00a0", "\u3000 \u2003"):
+            with self.subTest(reason=repr(reason)):
+                text = good.replace(" accepted removed 1\n", " %s\n" % reason)
+                self.assertIn("corpus-rel: %s line 4 is not" % self.PATH,
+                              self.problems(self.rows(acceptances=sha256_text(text)), {"corpus-rel": text}))
+        # White space around a reason is kept, as the tool keeps it.
+        text = good.replace(" accepted removed 1\n", " \u00a0accepted removed 1 \n")
+        self.assertEqual(self.problems(self.rows(acceptances=sha256_text(text)), {"corpus-rel": text}), "")
+
     def test_an_appendix_whose_counts_are_not_the_rows_is_an_archives_problem(self):
         for text, want in ((appendix_text(1, 1, 1), "lists 1 changed acceptance(s); the row's changed_explained is 2"),
                            (appendix_text(2, 0, 1), "lists 0 new acceptance(s); the row's new_explained is 1"),

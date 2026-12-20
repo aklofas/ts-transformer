@@ -180,9 +180,9 @@ PRODUCER_KEY = "producer_commit"
 CORPUS_EMITTED = (DIGESTS_KEY, BASELINE_DIGESTS_KEY, ACCEPTANCES_KEY, REMOVED_KEY, PRODUCER_KEY)
 # Both: the UTC time the run completed; the row's `date` is its date part.
 COMPLETED_KEY = "completed_utc"
-# A reason holds no control character and neither U+2028 nor U+2029, as the corpus tool
-# refuses them: each acceptance is one line, ended by "\n".
-ACCEPTANCE_LINE = re.compile("(changed|new|removed) [0-9a-f]{64} [^\x00-\x1f\x7f-\x9f\u2028\u2029]+\n")
+# A reason holds no control character and neither U+2028 nor U+2029, and is not white space
+# only, as the corpus tool refuses them: each acceptance is one line, ended by "\n".
+ACCEPTANCE_LINE = re.compile("(changed|new|removed) [0-9a-f]{64} (?=\\s*\\S)[^\x00-\x1f\x7f-\x9f\u2028\u2029]+\n")
 # The row's count for each kind of acceptance.
 ACCEPTANCE_COUNTS = (("changed", "changed_explained"), ("new", NEW_KEY), ("removed", REMOVED_KEY))
 
