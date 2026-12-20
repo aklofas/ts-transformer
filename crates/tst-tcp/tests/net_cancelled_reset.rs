@@ -475,10 +475,10 @@ fn assert_reset(peer: &Peer, sent: usize) {
 }
 
 // ---------------------------------------------------------------------------
-// The caller's cancel resets (C1, C2)
+// The caller's cancel resets
 // ---------------------------------------------------------------------------
 
-/// C1: a send parked on a peer that never reads; the caller's cancel; the
+/// A send parked on a peer that never reads; the caller's cancel; the
 /// sender's `close()`. The peer reads a reset.
 #[test]
 fn a_parked_sender_cancelled_then_closed_resets_loopback() {
@@ -542,7 +542,7 @@ fn an_abandon_without_a_cancel_with_bytes_in_the_kernel_resets_loopback() {
     assert_reset(&peer, sent);
 }
 
-/// C2: every send went into the kernel at once and none of it was sent; the
+/// Every send went into the kernel at once and none of it was sent; the
 /// caller's cancel; `close()`. Only Linux can tell: elsewhere no send met a
 /// full buffer, so the end closes in order (accepted).
 #[cfg(target_os = "linux")]
@@ -558,13 +558,13 @@ fn a_sender_cancelled_with_every_byte_in_the_kernel_resets_loopback() {
     tx.flush().expect("flush");
     tx.cancel_handle().expect("cancel handle").cancel();
     tx.close();
-    peer.assert_kernel_held(data.len(), "C2 at close()");
+    peer.assert_kernel_held(data.len(), "at close()");
     peer.assert_sender_row_gone();
     assert_reset(&peer, data.len());
 }
 
 // ---------------------------------------------------------------------------
-// Ends without the caller's cancel close in order (C3) and the first end wins
+// Ends without the caller's cancel close in order, and the first end wins
 // ---------------------------------------------------------------------------
 
 #[derive(Clone, Copy, Debug)]
@@ -757,10 +757,10 @@ fn a_finished_mux_sender_cancelled_then_closed_delivers_every_byte_loopback() {
 }
 
 // ---------------------------------------------------------------------------
-// The caller's cancel with nothing left unsent closes in order (C4)
+// The caller's cancel with nothing left unsent closes in order
 // ---------------------------------------------------------------------------
 
-/// C4: the peer has read everything; the caller's cancel; `close()`.
+/// The peer has read everything; the caller's cancel; `close()`.
 #[test]
 fn a_sender_cancelled_after_the_peer_read_everything_closes_in_order_loopback() {
     let listener = StdTcpListener::bind("127.0.0.1:0").expect("bind");
@@ -850,7 +850,7 @@ fn retired_without_the_callers_cancel(retire: fn(Owned<Sender<TcpTransport>, ()>
     assert!(got == data);
 }
 
-/// D4: a panicking call retires the shell; the retire's own cancel is not
+/// A panicking call retires the shell; the retire's own cancel is not
 /// the caller's.
 #[test]
 fn a_shell_retired_by_a_panic_delivers_every_byte_loopback() {
@@ -860,7 +860,7 @@ fn a_shell_retired_by_a_panic_delivers_every_byte_loopback() {
     });
 }
 
-/// D5: the `Owned` dropped while it holds the shell.
+/// The `Owned` dropped while it holds the shell.
 #[test]
 fn a_shell_dropped_by_the_binding_layer_delivers_every_byte_loopback() {
     retired_without_the_callers_cancel(drop);
@@ -1074,7 +1074,7 @@ fn a_close_that_wakes_a_call_that_then_panics_delivers_every_byte_loopback() {
 }
 
 // ---------------------------------------------------------------------------
-// tcps:// (N6, N7)
+// tcps://
 // ---------------------------------------------------------------------------
 
 #[cfg(feature = "tls")]
@@ -1170,7 +1170,7 @@ mod tls {
         }
     }
 
-    /// N6: C1 over TLS. The peer reads a reset: an error from its socket,
+    /// The parked send over TLS. The peer reads a reset: an error from its socket,
     /// not a `close_notify`, and not the plain end of the TCP stream that
     /// rustls reports as an unexpected end of file (an in-order close whose
     /// `close_notify` could not be written reads so).
@@ -1211,7 +1211,7 @@ mod tls {
         }
     }
 
-    /// N7: C4 over TLS. The peer reads the `close_notify`.
+    /// Nothing left unsent, over TLS. The peer reads the `close_notify`.
     #[test]
     fn a_tls_sender_cancelled_after_the_peer_read_everything_closes_in_order_loopback() {
         let peer = TlsPeer::spawn(false);
