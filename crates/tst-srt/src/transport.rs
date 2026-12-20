@@ -96,9 +96,16 @@ const DRAIN_SLACK: Duration = Duration::from_millis(50);
 /// break came is lost (at most one per break); the vendored libsrt hands
 /// it out.
 ///
-/// A transport used both ways whose `send_bytes` meets the break first
-/// still closes its socket there, and what libsrt held for the receive
-/// side is lost.
+/// libsrt keeps a broken connection's remaining data only until its
+/// clean-up thread has run about 60 times after a peer's close (30 after a
+/// link timeout). That thread runs about once a second and also each time
+/// an SRT socket is closed anywhere in the process, so a process that
+/// closes about 60 SRT sockets or more within one latency of a peer's close
+/// can still lose the end of that stream.
+///
+/// A transport used both ways whose `send_bytes` meets the break, before
+/// or during this read, closes its socket there, and what libsrt still
+/// held for the receive side is lost.
 ///
 /// # `TransportError::Backpressure` / `Broken` `errno_code` mapping
 ///

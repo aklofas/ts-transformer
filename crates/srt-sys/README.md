@@ -9,9 +9,12 @@ it, and, with the `mbedtls` feature on, when `mbedcrypto` is in its static
 link set; otherwise the bundled source is built. Set `SRT_FORCE_VENDORED=1`
 or `SRT_NO_PKG_CONFIG=1` to skip the host probe.
 
-The vendored build compiles a staged copy under `OUT_DIR` that refuses a
-handshake carrying a repeated stream-ID block. A host libsrt is used as
-installed and lacks that correction.
+The vendored build compiles a staged copy under `OUT_DIR` with two
+corrections: it refuses a handshake carrying a repeated stream-ID block, and
+a blocking receive hands a message out only at its play time and keeps the
+one it was about to hand out when the connection broke. A host libsrt is
+used as installed and lacks both. `embedded/freertos-srt` builds libsrt
+with its own portability patches (`substrate/patches/`) and gets neither.
 
 **Build prerequisites:** a C/C++ toolchain and CMake (for libsrt), plus
 libclang (for bindgen) — see the `bindgen` crate's requirements for
