@@ -167,16 +167,20 @@ def put_archives(root, archives, appendices=None):
 
 
 @contextlib.contextmanager
-def at_version(version=VERSION, roster=ROSTER):
-    """What `collect` reads from the qualified commit, for a fixture root that is not a
-    git repository: the workspace version and the crates with a public-api baseline."""
+def at_version(version=VERSION, roster=ROSTER, previous=None):
+    """What `collect` reads from git, for a fixture root that is not a git repository: the
+    workspace version and the crates with a public-api baseline at the qualified commit, and
+    the record committed at the previous release tag (`previous`; by default one whose corpus
+    entry carries no decoded-results fingerprint, as 0.10.0's)."""
     with mock.patch.object(q, "workspace_version", return_value=version), \
-            mock.patch.object(q, "public_api_crates", return_value=roster):
+            mock.patch.object(q, "public_api_crates", return_value=roster), \
+            mock.patch.object(q, "previous_release_record",
+                              return_value=PREVIOUS_RECORD if previous is None else previous):
         yield
 
 
 def collect(mutate=None, release=False, archives=ARCHIVES, version=VERSION, arm=True, roster=ROSTER,
-            pin=PIN_SET, appendices=None):
+            pin=PIN_SET, appendices=None, previous=None):
     """One collected record. A release needs a soak on both architectures, so a release
     fixture that names no aarch64 row gets a passing one on the qualified commit (ARM_OK)
     and a test about the x86_64 soak or the corpus stays about that; `arm=False` leaves
@@ -185,7 +189,7 @@ def collect(mutate=None, release=False, archives=ARCHIVES, version=VERSION, arm=
         archives += ARM_OK
     tmp = tempfile.mkdtemp()
     art, root = build(tmp, mutate, archives, pin, appendices)
-    with at_version(version, roster):
+    with at_version(version, roster, previous):
         return q.collect(art, root, release=release)
 
 
@@ -1089,6 +1093,15 @@ PIN = "c" * 64
 # corpus row's baseline must hold; DIG the decoded results a fixture sweep wrote.
 BDIG = "a" * 64
 DIG = "9" * 64
+
+
+def release_record(corpus):
+    """A committed release record, as far as the decoded-results check reads it."""
+    return json.dumps({"verdict": "GO", "release_vm": {"release_mode": True, "corpus": corpus}}) + "\n"
+
+
+# The record at the fixtures' previous tag: its corpus entry predates `digests_sha256`.
+PREVIOUS_RECORD = release_record({"id": "corpus-rel", "tree": "d" * 40})
 _DEFAULT = object()
 
 
@@ -3105,6 +3118,11 @@ class TagAndEquivalenceTests(unittest.TestCase):
             root = os.path.join(d, "root")
             os.makedirs(os.path.join(root, "docs"))
             git(root, "init", "-q", "-b", "main")
+            # The previous release (the fixture's semver baseline) and the record it committed.
+            put(os.path.join(root, q.QUALIFICATION_RECORD), PREVIOUS_RECORD)
+            git(root, "add", ".")
+            git(root, "commit", "-q", "-m", "previous release")
+            git(root, "tag", SEMVER_BASELINE["previous_tag"])
             for f in ("CHANGELOG.md", "docs/x.md", "README"):
                 spit(os.path.join(root, f), "1\n")
             spit(os.path.join(root, "Cargo.toml"), CARGO_TOML)
@@ -3885,6 +3903,80 @@ class ChecksumTests(unittest.TestCase):
         q.write_checksums(tmp)
         changed = slurp(os.path.join(tmp, "SHA256SUMS")).splitlines()
         self.assertEqual(changed, [hashlib.sha256(b"goodbye\n").hexdigest() + "  a.txt"])
+
+
+class PreviousReleasePinTests(unittest.TestCase):
+    """The decoded-results pin against the previous release: the digests a release's corpus
+    run wrote are the next release's baseline, and the release's committed record names their
+    fingerprint. Real tags on a real repository, no git output mocked."""
+
+    TAGS = (("v0.1.0", None), ("v0.2.0", "not json\n"), ("v0.3.0", "[]\n"),
+            ("v0.4.0", release_record({"id": "corpus-rel"})),
+            ("v0.5.0", release_record({"id": "corpus-rel", "digests_sha256": BDIG})),
+            ("v0.6.0", release_record({"id": "corpus-rel", "digests_sha256": DIG})))
+
+    @classmethod
+    def setUpClass(cls):
+        d = cls.root = os.path.join(tempfile.mkdtemp(), "root")
+        os.makedirs(d)
+        git(d, "init", "-q", "-b", "main")
+        for tag, record in cls.TAGS:
+            put(os.path.join(d, "README"), tag + "\n")
+            if record is not None:
+                put(os.path.join(d, "docs/project/qualification.json"), record)
+            git(d, "add", ".")
+            git(d, "commit", "-q", "-m", tag)
+            git(d, "tag", tag)
+
+    def reasons(self, tag, pin=BDIG):
+        return q.previous_release_pin_reasons(self.root, tag, pin)
+
+    def test_a_pin_equal_to_the_previous_release_adds_nothing(self):
+        self.assertEqual(self.reasons("v0.5.0"), [])
+
+    def test_a_pin_unlike_the_previous_release_is_refused(self):
+        self.assertEqual(self.reasons("v0.6.0"), [
+            "corpus: [corpus] expected_baseline_digests_sha256 is %s, but the previous release v0.6.0 "
+            "recorded its corpus run's decoded results as %s (release_vm.corpus.digests_sha256 in "
+            "docs/project/qualification.json at the tag); the pin is the fingerprint of the previous "
+            "release's digests (docs/project/releasing.md, step 2)" % (BDIG, DIG)])
+
+    def test_a_previous_record_without_the_fingerprint_adds_nothing(self):
+        # 0.10.0's record, the previous release of the first release with the check.
+        self.assertEqual(self.reasons("v0.4.0"), [])
+
+    def test_a_previous_record_that_cannot_be_read_is_refused(self):
+        # As the semver report's missing previous tag: an input that is missing is no pass.
+        for tag in ("v0.1.0", "v0.2.0", "v0.3.0", "v9.9.9"):
+            with self.subTest(tag=tag):
+                self.assertEqual(self.reasons(tag), [
+                    "corpus: the previous release %s has no readable docs/project/qualification.json, "
+                    "so [corpus] expected_baseline_digests_sha256 cannot be checked against the decoded "
+                    "results that release recorded" % tag])
+
+    def test_no_previous_tag_is_refused(self):
+        self.assertEqual(self.reasons(None), [
+            "corpus: no previous release tag is recorded (semver-baseline.json), so [corpus] "
+            "expected_baseline_digests_sha256 cannot be checked against the previous release's record"])
+
+    def test_an_empty_pin_is_left_to_its_own_reason(self):
+        self.assertEqual(self.reasons("v0.6.0", pin=""), [])
+
+    def test_a_release_record_carries_the_reason_and_another_record_reads_nothing(self):
+        unlike = release_record({"id": "corpus-rel", "digests_sha256": DIG})
+        rec = collect(release=True, archives=RELEASE_OK, previous=unlike)
+        self.assertEqual(rec["verdict"], "NO-GO")
+        want = [r for r in rec["verdict_reasons"] if "recorded its corpus run's decoded results" in r]
+        self.assertEqual(len(want), 1, rec["verdict_reasons"])
+        self.assertIn("previous release v0.8.0", want[0])
+        self.assertIn(want[0], rec["release_vm"]["reasons"])
+        self.assertEqual(collect(release=True, archives=RELEASE_OK)["verdict"], "GO")
+        with mock.patch.object(q, "previous_release_record") as read:
+            art, root = build(tempfile.mkdtemp(), None, ARCHIVES, PIN_SET, None)
+            with mock.patch.object(q, "workspace_version", return_value=VERSION), \
+                    mock.patch.object(q, "public_api_crates", return_value=ROSTER):
+                self.assertEqual(q.collect(art, root, release=False)["verdict"], "GO")
+            read.assert_not_called()
 
 
 if __name__ == "__main__":

@@ -6,8 +6,10 @@
             release soak on x86_64 and on aarch64 and the corpus archive for the
             qualified tree, each with a raw pass (a waived archive is recorded,
             never admitted), requires the fuzz leg to have run at least
-            RELEASE_FUZZ_SECONDS per target, and judges the semver report as a
-            release's; --tag names the tag a tag push qualified
+            RELEASE_FUZZ_SECONDS per target, judges the semver report as a
+            release's and checks the decoded-results pin against the record
+            committed at the previous release tag; --tag names the tag a tag
+            push qualified
   render    --json FILE (--write | --check) [--root DIR]   the generated blocks in
             docs/project/validation-evidence.md and docs/project/1.0-exit-criteria.md
   checksums --dir DIR                                  write DIR/SHA256SUMS
@@ -102,6 +104,8 @@ ARCHIVE_TABLE = "tests/coverage/evidence-archives.toml"
 # Where a corpus row's acceptance appendix is committed, as `<row id>.txt`: one line per
 # acceptance, `<changed|new|removed> <capture sha> <reason>`.
 ACCEPTANCES_DIR = "tests/coverage/corpus-acceptances"
+# Where a release commits its qualification record (docs/project/releasing.md, step 11).
+QUALIFICATION_RECORD = "docs/project/qualification.json"
 RELEASE_DOCUMENT_PATHS = ("CHANGELOG.md", "docs/", ARCHIVE_TABLE, ACCEPTANCES_DIR + "/")
 # The soak's browser leg executes the WebRTC reference player and its imports,
 # so under these prefixes only Markdown is a release document.
@@ -547,6 +551,46 @@ def _show(root, rev, path):
         return p.stdout.decode("utf-8")
     except UnicodeDecodeError:
         return None
+
+
+def previous_release_record(root, tag):
+    """The qualification record committed at release tag `tag` (each release commits its own
+    before the tag), as text; None when git cannot show it."""
+    return _show(root, tag, QUALIFICATION_RECORD)
+
+
+def previous_release_pin_reasons(root, previous_tag, pin):
+    """Why the decoded-results pin `pin` (`[corpus] expected_baseline_digests_sha256`) is not
+    the previous release's, for a release-mode record; [] when it is or cannot be told. The
+    digests a release's corpus run wrote are the next release's baseline, and the release's
+    record names their fingerprint as its corpus entry's `digests_sha256`. `previous_tag` is
+    the tag the semver report compared with (semver-baseline.json). A record whose corpus
+    entry carries no `digests_sha256` (0.10.0's) checks nothing. As for the semver report, an
+    input that is missing is a reason, never a pass: no previous tag, or a record git cannot
+    show or that is not a JSON object. An empty pin has its own reason."""
+    if not pin:
+        return []
+    if previous_tag is None:
+        return ["corpus: no previous release tag is recorded (semver-baseline.json), so [corpus] "
+                "expected_baseline_digests_sha256 cannot be checked against the previous release's record"]
+    text = previous_release_record(root, previous_tag)
+    try:
+        rec = json.loads(text) if text is not None else None
+    except ValueError:
+        rec = None
+    if not isinstance(rec, dict):
+        return ["corpus: the previous release %s has no readable %s, so [corpus] "
+                "expected_baseline_digests_sha256 cannot be checked against the decoded results that "
+                "release recorded" % (previous_tag, QUALIFICATION_RECORD)]
+    vm = rec.get("release_vm")
+    corpus = vm.get("corpus") if isinstance(vm, dict) else None
+    recorded = corpus.get(DIGESTS_KEY) if isinstance(corpus, dict) else None
+    if recorded is None or recorded == pin:
+        return []
+    return ["corpus: [corpus] expected_baseline_digests_sha256 is %s, but the previous release %s recorded "
+            "its corpus run's decoded results as %s (release_vm.corpus.%s in %s at the tag); the pin is the "
+            "fingerprint of the previous release's digests (docs/project/releasing.md, step 2)"
+            % (pin, previous_tag, recorded, DIGESTS_KEY, QUALIFICATION_RECORD)]
 
 
 def workspace_version(root, rev):
@@ -1320,10 +1364,10 @@ def collect(art, root, release=False, tag=None):
     # informational for a development tree (see semver_gate).
     sha = ctx["source"]["sha"]
     baseline = read_json(os.path.join(art, "semver-baseline.json"))
+    previous_tag = baseline.get("previous_tag") if isinstance(baseline, dict) else None
     try:
         sc = semver_rows(read_json(os.path.join(art, "semver-checks.json")))
-        semver = semver_gate(release, workspace_version(root, sha),
-                             baseline.get("previous_tag") if isinstance(baseline, dict) else None, sc, sha,
+        semver = semver_gate(release, workspace_version(root, sha), previous_tag, sc, sha,
                              public_api_crates(root, sha), (abi_in or {}).get("previous_tag"))
     except QualificationError as e:
         die(str(e))
@@ -1342,6 +1386,8 @@ def collect(art, root, release=False, tag=None):
     try:
         gate = release_vm(root, ctx.get("source", {}).get("sha", ""), archives, release, expected_files,
                           required_soak_s, corpus_pins)
+        if release:
+            gate["reasons"].extend(previous_release_pin_reasons(root, previous_tag, corpus_pins[2]))
     except QualificationError as e:
         die(str(e))
     workflow_sha = ctx["source"]["workflow_sha"]
