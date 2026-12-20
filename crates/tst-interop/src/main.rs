@@ -76,7 +76,8 @@ Subcommands:
             `unknown` (uncommitted changes are not recorded)
   corpus    Real-capture corpus tool (maintainer-local; never in CI):
             inventory <dir> --out RUN · sweep <dir> --out RUN [--baseline DIR]
-            [--accept SHA --because TEXT]... · replay <dir> --out RUN
+            [--annotations DIR] [--accept SHA --because TEXT]... ·
+            manifest DIR --expect-files N · replay <dir> --out RUN
             [--paths srt,rist,udp,tcp,rtsp-publish] [--budget-seconds N] ·
             report RUN [--markdown FILE] [--archive-row FILE]
             [--acceptances FILE] [--completed-utc T] · fingerprint DIR.
