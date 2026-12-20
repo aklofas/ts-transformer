@@ -2331,6 +2331,10 @@ item = "tst_core::net::udp_socket::set_socket_buffers"
 reason = "WP13 seam: shared SO_RCVBUF/SO_SNDBUF helper; consumed by tst-udp/tst-tcp recv and send paths"
 
 [[exempt]]
+item = "tst_core::net::unsent_bytes"
+reason = "seam: the kernel's count of a TCP socket's unsent bytes; consumed only by tst-tcp's TcpTransport::abandon, which the bindings reach through a shell's end after the caller's cancel"
+
+[[exempt]]
 item = "tst_core::shared::SharedBytes"
 reason = "raw-first refactor 2026-06-08; zero-copy byte buffer used as field type in NalUnit/Obu/SamplePayload"
 
