@@ -294,6 +294,8 @@ impl SrtSocket {
         // Resolved before the operation starts: a lookup can block for
         // seconds, makes no libsrt call, and nothing can wake it, so it
         // must not be something the process-exit guard waits for.
+        #[cfg(test)]
+        dial_hooks::run(&dial_hooks::BEFORE_RESOLVE, SRT_INVALID_SOCK);
         let addrs: Vec<SocketAddr> = addr
             .to_socket_addrs()
             .map_err(|e| SrtConnectError::InvalidAddress(e.into()))?
@@ -1582,7 +1584,8 @@ fn stats_error(handle: srt_sys::SRTSOCKET) -> c_int {
 }
 
 /// Test hooks on a dial, run on the dialling thread with the socket (the
-/// attempt-start hook, before any socket exists, with `SRT_INVALID_SOCK`).
+/// resolve and attempt-start hooks, before any socket exists, with
+/// `SRT_INVALID_SOCK`).
 /// One-shot: each is taken before it runs; a hook that must run again
 /// re-arms itself.
 #[cfg(test)]
@@ -1590,6 +1593,8 @@ pub(crate) mod dial_hooks {
     pub(crate) type Hook = std::cell::Cell<Option<fn(srt_sys::SRTSOCKET)>>;
 
     std::thread_local! {
+        /// Before the address is resolved.
+        pub(crate) static BEFORE_RESOLVE: Hook = const { std::cell::Cell::new(None) };
         /// At an attempt's start, after the walk's checks.
         pub(crate) static ATTEMPT_START: Hook = const { std::cell::Cell::new(None) };
         /// Before the socket's first option is set.

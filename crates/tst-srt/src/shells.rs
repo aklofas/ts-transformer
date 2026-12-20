@@ -546,6 +546,38 @@ mod tests {
         Err(SrtError::Connect(crate::SrtConnectError::TimedOut))
     }
 
+    thread_local! {
+        static LOOKED_UP: std::cell::Cell<bool> = const { std::cell::Cell::new(false) };
+    }
+
+    fn note_the_lookup(_: srt_sys::SRTSOCKET) {
+        LOOKED_UP.with(|l| l.set(true));
+    }
+
+    /// The dial every managed caller-mode open and re-dial makes refuses a
+    /// cancelled slot before the host is looked up (a host under
+    /// `.invalid` never resolves, RFC 6761).
+    #[test]
+    fn a_dial_through_a_cancelled_slot_is_refused_before_its_host_is_looked_up() {
+        use crate::socket::dial_hooks;
+        let url = SrtUrl::parse("srt://no-such-host.invalid:9000").expect("parse");
+        let slot = FactoryCancel::new();
+        slot.cancel();
+        LOOKED_UP.with(|l| l.set(false));
+        dial_hooks::arm(&dial_hooks::BEFORE_RESOLVE, note_the_lookup);
+        let r = dial(&url, &slot);
+        dial_hooks::BEFORE_RESOLVE.with(std::cell::Cell::take);
+        let err = r.err().expect("a cancelled dial is refused");
+        assert!(
+            matches!(err, SrtError::Transport(TransportError::ExplicitClose)),
+            "{err:?}"
+        );
+        assert!(
+            !LOOKED_UP.with(std::cell::Cell::get),
+            "the host was looked up"
+        );
+    }
+
     #[test]
     fn a_failure_under_a_cancelled_slot_is_the_cancel() {
         let slot = FactoryCancel::new();

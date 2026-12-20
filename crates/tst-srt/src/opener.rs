@@ -93,3 +93,34 @@ pub fn open_recv(
     }
     Ok(opened)
 }
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use crate::socket::dial_hooks;
+    use std::cell::Cell;
+
+    thread_local! {
+        static LOOKED_UP: Cell<bool> = const { Cell::new(false) };
+    }
+
+    fn note_the_lookup(_: srt_sys::SRTSOCKET) {
+        LOOKED_UP.with(|l| l.set(true));
+    }
+
+    /// A slot cancelled before the open refuses it with the `Closed` kind
+    /// before the host is looked up (a host under `.invalid` never
+    /// resolves, RFC 6761).
+    #[test]
+    fn a_cancelled_slot_refuses_the_sender_before_its_host_is_looked_up() {
+        let slot = Arc::new(CancelSlot::new());
+        slot.cancel();
+        LOOKED_UP.with(|l| l.set(false));
+        dial_hooks::arm(&dial_hooks::BEFORE_RESOLVE, note_the_lookup);
+        let r = open_sender_with_cancel("srt://no-such-host.invalid:9000", &slot);
+        dial_hooks::BEFORE_RESOLVE.with(Cell::take);
+        let err = r.err().expect("a cancelled open is refused");
+        assert_eq!(err.kind, BindingErrorKind::Closed, "{err:?}");
+        assert!(!LOOKED_UP.with(Cell::get), "the host was looked up");
+    }
+}
