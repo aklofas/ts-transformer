@@ -415,13 +415,21 @@ first `close()` had begun.
 So [the pattern](#the-pattern) resets a TCP sender. To stop one in order
 from another thread, call `close()` there: `MuxSender::close()` in Rust,
 or a shell's `close()` in Python and the JVM, wakes the parked call and
-closes in order. A Rust `Sender` or `RawSender`, which ends through
-`&mut self`, and every C sender are stopped by the sending thread itself,
-on a flag of yours: a send returns after about 100 ms in which the kernel
-took none of it (`Backpressure`; C's `TST_E_BUFFER_FULL`), and otherwise
-once all of it is written; then `flush()` (or `finish()`) and `close()`.
-Against a receiver that takes nothing at all, only the cancel ends a send,
-and the reset is then the end.
+closes in order. What the kernel took is then delivered, and what the
+sender still holds (the woken call's bytes, anything a failed send left
+queued) is dropped. To send that too, and for a Rust `Sender` or
+`RawSender`, which ends through `&mut self`, and every C sender, stop the
+sending thread itself on a flag of yours: a send returns after about
+100 ms in which the kernel took none of it (`Backpressure`; C's
+`TST_E_BUFFER_FULL`), and otherwise once all of it is written. A `Sender`
+then calls `flush()`, again while it returns `Backpressure` (what a flush
+could not send stays held for the next one), and `finish()` (C: `_flush`,
+then `_close`); a `MuxSender` calls `finish()` (C: `_finish`, then
+`_close`). A `finish()` that returns `Backpressure` has dropped what it
+still held, and the connection still closes in order.
+A `RawSender` holds nothing: a send that fails leaves its bytes with you,
+and `close()` ends it. Against a receiver that takes nothing at all, only
+the cancel ends a send, and the reset is then the end.
 
 Even a healthy connection on a slow path holds part of the stream in the
 kernel for about one round trip after the last send, so a caller who
