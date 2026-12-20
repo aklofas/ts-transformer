@@ -3371,6 +3371,23 @@ mod ending_tests {
         assert_eq!(seen(&ends), ["close", "close"]);
     }
 
+    /// After the caller's cancel, a `close` that takes the lock before the
+    /// first `close` (held inside its own cancel) still abandons.
+    #[test]
+    fn a_close_that_overtakes_the_first_keeps_its_abandon() {
+        let (m, gate, ends, _, _) = parking(true);
+        gate.latch.cancel();
+        let first = {
+            let m = Arc::clone(&m);
+            std::thread::spawn(move || m.close())
+        };
+        wait_for("the first close is held", || gate.is_holding());
+        m.close();
+        gate.open();
+        first.join().expect("the first close");
+        assert_eq!(seen(&ends), ["abandon", "close"]);
+    }
+
     /// A `close` after `finish` closes the transport again, as before; the
     /// caller's cancel between them abandons nothing.
     #[test]
