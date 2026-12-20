@@ -51,11 +51,12 @@ tst_core::binding_record! {
         /// `write_timeout`, while the server wrote or after it had ended the
         /// connection.
         pub write_timeouts: u64,
-        /// `accept` calls that failed, such as when the process is out of
-        /// file descriptors.
+        /// `accept` calls that failed: a connection reset while it waited
+        /// to be taken, or the process out of file descriptors.
         pub accept_errors: u64,
-        /// TLS handshakes that failed; one that ran out of time counts in
-        /// `request_timeouts`.
+        /// TLS handshakes that failed, a connection closed before it sent a
+        /// byte (a port scan, a TCP health check) among them; one that ran
+        /// out of time counts in `request_timeouts`.
         pub tls_handshake_failures: u64,
         /// Requests answered 401.
         pub auth_rejected: u64,
