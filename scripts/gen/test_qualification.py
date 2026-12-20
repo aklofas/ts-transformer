@@ -2,6 +2,7 @@
 
 Run:  python3 -m unittest scripts/gen/test_qualification.py
 """
+import argparse
 import contextlib
 import hashlib
 import io
@@ -1240,6 +1241,42 @@ class CorpusCountTests(unittest.TestCase):
                                                            archive_row("corpus-rel", "corpus", SHA, counts=COUNTS)))
         self.assertNotIn("new_explained", rec["release_vm"]["corpus"])
         self.assertNotIn("new+explained", q.render_block(rec))
+
+    def test_removed_explained_and_the_appendix_are_recorded_and_rendered_when_the_row_has_them(self):
+        row = archive_row("corpus-rel", "corpus", SHA, counts=dict(COUNTS, identical=257), new=1, removed=1)
+        rec = collect(release=True, archives=archives_toml(archive_row("soak-rel", "soak", SHA, legs=FIVE), row))
+        self.assertEqual(rec["release_vm"]["corpus"]["removed_explained"], 1)
+        text = q.render_block(rec)
+        self.assertIn("changed+explained 2, new+explained 1, removed+explained 1, invariant failures 0", text)
+        self.assertIn("0 failed). Every acceptance and its reason: "
+                      "`tests/coverage/corpus-acceptances/corpus-rel.txt`.", text)
+
+    def test_a_row_without_removed_explained_or_an_appendix_renders_neither(self):
+        row = archive_row("corpus-rel", "corpus", SHA, counts=COUNTS, acceptances=None)
+        rec = collect(archives=archives_toml(archive_row("soak-rel", "soak", SHA, legs=FIVE), row), release=True)
+        self.assertNotIn("removed_explained", rec["release_vm"]["corpus"])
+        line = [l for l in q.render_block(rec).splitlines() if l.startswith("real-capture corpus:")]
+        self.assertEqual(len(line), 1)
+        self.assertNotIn("removed+explained", line[0])
+        self.assertTrue(line[0].endswith("0 failed)"), line[0])
+
+    def test_a_record_without_the_new_keys_renders_as_before(self):
+        repo = os.path.normpath(os.path.join(os.path.dirname(os.path.abspath(__file__)), "../.."))
+        path = os.path.join(repo, "docs/project/qualification.json")
+        if not os.path.isfile(path):
+            self.skipTest("no qualification record is committed")
+        with open(path) as f:
+            rec = json.load(f)
+        gate = rec["release_vm"]
+        new_keys = set(q.SOAK_EMITTED + q.CORPUS_EMITTED + (q.COMPLETED_KEY,))
+        self.assertFalse(new_keys & set(gate["corpus"]) or new_keys & set(gate["soak"]),
+                         "the committed record carries a key this test assumes it predates")
+        with open(os.path.join(repo, q.PAGE)) as f:
+            page = f.read()
+        self.assertEqual(q.replace_block(page, q.wrapped(rec)), page)
+        args = argparse.Namespace(root=repo, json=path, write=False)
+        with contextlib.redirect_stdout(io.StringIO()), contextlib.redirect_stderr(io.StringIO()) as err:
+            self.assertEqual(q.cmd_render(args), 0, err.getvalue())
 
     def test_non_release_record_prints_neither(self):
         text = q.render_block(collect())

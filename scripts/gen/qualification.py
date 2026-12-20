@@ -914,6 +914,8 @@ def release_vm(root, sha, archives, release, expected_files, required_s, expecte
             corpus.update({k: c[k] for k in CORPUS_COUNTS if k in c})
             if NEW_KEY in c:
                 corpus[NEW_KEY] = c[NEW_KEY]
+            if REMOVED_KEY in c:
+                corpus[REMOVED_KEY] = c[REMOVED_KEY]
             corpus[BASELINE_KEY] = c.get(BASELINE_KEY)
             corpus[MANIFEST_KEY] = c.get(MANIFEST_KEY)
             corpus[DIGESTS_KEY] = c.get(DIGESTS_KEY)
@@ -1382,11 +1384,16 @@ def _release_only(gate):
     c = gate["corpus"]
     line = "real-capture corpus: %s" % c["note"]
     if all(k in c for k in CORPUS_COUNTS):
+        # Each count a record before it was kept does not carry prints nothing, so an older
+        # record renders as it did.
         new = ", new+explained %d" % c[NEW_KEY] if NEW_KEY in c else ""
+        new += ", removed+explained %d" % c[REMOVED_KEY] if REMOVED_KEY in c else ""
         line += (" (files %(files)d, identical %(identical)d, changed+explained %(changed_explained)d"
                  "%(new)s, invariant failures %(invariant_failures)d, parse failures %(parse_failures)d; "
                  "replay %(replay_files)d files \u00d7 %(replay_paths)d paths, %(replay_failed)d failed)"
                  % dict(c, new=new))
+    if c.get(ACCEPTANCES_KEY):
+        line += ". Every acceptance and its reason: `%s/%s.txt`." % (ACCEPTANCES_DIR, c["id"])
     return ["", "Release-only checks", "", line]
 
 
