@@ -7,6 +7,7 @@ use std::net::{SocketAddr, UdpSocket};
 use std::sync::Arc;
 use std::sync::atomic::{AtomicBool, Ordering};
 use std::time::{Duration, Instant};
+use tst_srt::error::SrtErrno;
 use tst_srt::{RecvError, SrtConnectError, SrtSocketBuilder};
 
 use crate::common::{Loopback, park_deadline};
@@ -20,7 +21,9 @@ const CLOSE_SEEN_WITHIN: Duration = Duration::from_secs(1);
 
 /// The listener closes each connection the moment it accepts it. The
 /// caller sees that at the dial or at a send within [`CLOSE_SEEN_WITHIN`]
-/// of the dial's return.
+/// of the dial's return. The one error the dial may end with is libsrt's
+/// "socket closed during operation": libsrt removed the broken socket
+/// before the dial read its outcome.
 #[test]
 fn close_right_after_accept_reaches_the_caller_within_a_poll() {
     require_loopback!();
@@ -34,21 +37,27 @@ fn close_right_after_accept_reaches_the_caller_within_a_poll() {
             .connect_timeout(Duration::from_secs(3))
             .connect(format!("127.0.0.1:{port}"));
         let returned = Instant::now();
-        if let Ok(mut socket) = dialled {
-            let seen = loop {
-                if socket.send(&[0x47; 188]).is_err() {
-                    break Some(returned.elapsed());
-                }
-                if returned.elapsed() >= CLOSE_SEEN_WITHIN {
-                    break None;
-                }
-                std::thread::sleep(Duration::from_millis(1));
-            };
-            assert!(
-                seen.is_some(),
-                "round {round}: every send succeeded for {CLOSE_SEEN_WITHIN:?} after the dial \
-                 returned, the listener had closed at once"
-            );
+        match dialled {
+            Ok(mut socket) => {
+                let seen = loop {
+                    if socket.send(&[0x47; 188]).is_err() {
+                        break Some(returned.elapsed());
+                    }
+                    if returned.elapsed() >= CLOSE_SEEN_WITHIN {
+                        break None;
+                    }
+                    std::thread::sleep(Duration::from_millis(1));
+                };
+                assert!(
+                    seen.is_some(),
+                    "round {round}: every send succeeded for {CLOSE_SEEN_WITHIN:?} after the \
+                     dial returned, the listener had closed at once"
+                );
+            }
+            Err(SrtConnectError::Other { kind, message })
+                if kind == SrtErrno::Setup
+                    && message == "Connection setup failure: socket closed during operation" => {}
+            Err(e) => panic!("round {round}: the dial failed: {e:?}"),
         }
         accept.join();
     }
