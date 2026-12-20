@@ -98,6 +98,7 @@ pub struct MountId(pub u32);
 /// A message from a mount to the server's media thread.
 #[doc(hidden)]
 #[derive(Debug)]
+#[non_exhaustive]
 pub enum MediaMsg {
     /// A packetized video frame.
     Frame {
