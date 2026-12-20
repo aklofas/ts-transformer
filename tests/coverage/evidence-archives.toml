@@ -31,7 +31,10 @@
 # --archive-row`; each row is copied verbatim, with `id` and `note` added). Rows before 0.11.0
 # carry none.
 #   soak and corpus rows: `completed_utc`, the UTC time the run completed
-#   (YYYY-MM-DDTHH:MM:SSZ); the row's `date` must be its date part.
+#   (YYYY-MM-DDTHH:MM:SSZ); the row's `date` must be its date part. The gate takes the later
+#   row in the file as the newer of one date, so two soak rows of one arch, or two corpus rows,
+#   of one date are in the order their `completed_utc` times give. No `date` or
+#   `completed_utc` is after the current UTC day.
 #   soak rows: `judge_commit`, the commit the judge that printed the verdict was built from
 #   (40 hex, or `unknown`); `release_profile`, true when the run was the release experiment.
 #   The release gate requires `release_profile = true` and `judge_commit` equal to the row's

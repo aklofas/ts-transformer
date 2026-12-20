@@ -243,6 +243,46 @@ def _is_utc_time(v):
     return True
 
 
+def _utc_today():
+    """The current UTC day, YYYY-MM-DD: no archive row is dated after it."""
+    return datetime.datetime.now(datetime.timezone.utc).date().isoformat()
+
+
+def _order_group(r):
+    """The rows the gate picks among together: soaks per arch (one without an arch is an
+    x86_64 soak), corpus runs; None for any other row."""
+    if r.get("kind") == "soak":
+        return ("soak", "aarch64" if r.get("arch") == "aarch64" else "x86_64")
+    return ("corpus",) if r.get("kind") == "corpus" else None
+
+
+def _date_problems(rows):
+    """The gate judges rows newest first by `date`, and on one date the later row in the file
+    as the newer (_newest, _by_date). So no row is dated after the current UTC day, and on one
+    date two rows of one group that both record when their run completed are in that order:
+    a later run above an earlier one would be judged the older. A row without the time is
+    placed by the file's order alone."""
+    today, problems, latest = _utc_today(), [], {}
+    for r in rows:
+        i, date, t = r.get("id", "?"), str(r.get("date", "")), r.get(COMPLETED_KEY)
+        if re.fullmatch(r"[0-9]{4}-[0-9]{2}-[0-9]{2}", date) and date > today:
+            problems.append("%s: date %s is after the current UTC day %s" % (i, date, today))
+        if not _is_utc_time(t):
+            continue
+        if t[:10] > today:
+            problems.append("%s: %s %s is after the current UTC day %s" % (i, COMPLETED_KEY, t, today))
+        group = _order_group(r)
+        if group is None or t[:10] != date:
+            continue
+        above = latest.get(group + (date,))
+        if above is not None and t < above[0]:
+            problems.append("%s: %s %s is before that of %s above it on the same date (%s); rows of one "
+                            "date are in the order their runs completed" % (i, COMPLETED_KEY, t, above[1], above[0]))
+        if above is None or t > above[0]:
+            latest[group + (date,)] = (t, i)
+    return problems
+
+
 def _emitted_key_problems(i, r):
     """What is wrong with row `r`'s emitted keys (SOAK_EMITTED, CORPUS_EMITTED, COMPLETED_KEY)."""
     problems = []
@@ -395,6 +435,7 @@ def validate_archives(rows, root=None):
                 for k in FAILURE_COUNTS:
                     if isinstance(r.get(k), int) and not isinstance(r[k], bool) and r[k] > 0:
                         problems.append("corpus row %s passes with %s = %d" % (i, k, r[k]))
+    problems.extend(_date_problems(rows))
     return problems
 
 

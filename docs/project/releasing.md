@@ -411,7 +411,8 @@ step 3).
    error gets a failed row, with the cause in an `[archive.waiver]` table.
    A row's `date` is the UTC date the run completed, the date part of its
    emitted `completed_utc` (the validator refuses a row whose two
-   disagree), or, for a stopped run, the UTC date it was stopped.
+   disagree), or, for a stopped run, the UTC date it was stopped. The
+   validator refuses a `date` or `completed_utc` after the current UTC day.
 
    The soak and corpus rows are written by the tools, as JSON in each run's
    `archive-row.json`. Copy each verbatim into TOML, add `id` and `note`,
@@ -465,7 +466,10 @@ step 3).
    the corpus phase runs again against the right baseline.
 
    Rows are judged by `date`, newest first; two rows with the same date are
-   ordered by their position in the file, the later row being the newer. The
+   ordered by their position in the file, the later row being the newer, so
+   rows of one date go into the file in the order their runs completed. The
+   validator refuses two soak rows of one arch, or two corpus rows, of one
+   date whose `completed_utc` times contradict their file order. The
    gate reads a soak or corpus row for any commit whose tree matches the
    qualified one outside the release documents, `scripts/gen/` and a version
    sweep.
