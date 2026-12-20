@@ -468,18 +468,32 @@ impl Judge for ProcessJudge {
     ) -> Result<RunOutput, String> {
         // Files, not pipes: a process the judge started and left behind
         // would hold a pipe open, and reading it would wait for that process.
-        let stdout = streams.join("stdout");
-        let stderr = streams.join("stderr");
-        let create = |path: &Path| {
-            fs::File::create(path).map_err(|e| format!("create {}: {e}", path.display()))
+        // They are read back through the files opened here, never by path:
+        // the judge can put anything at a path, such as a FIFO whose open
+        // waits for a writer.
+        let create = |name: &str| {
+            let path = streams.join(name);
+            let file = fs::OpenOptions::new()
+                .read(true)
+                .write(true)
+                .create(true)
+                .truncate(true)
+                .open(&path)
+                .map_err(|e| format!("create {}: {e}", path.display()))?;
+            let theirs = file
+                .try_clone()
+                .map_err(|e| format!("create {}: {e}", path.display()))?;
+            Ok::<_, String>((file, theirs))
         };
+        let (mut stdout, their_stdout) = create("stdout")?;
+        let (mut stderr, their_stderr) = create("stderr")?;
         let mut cmd = std::process::Command::new(bin);
         cmd.args(argv)
             .current_dir(cwd)
             .env_clear()
             .stdin(std::process::Stdio::null())
-            .stdout(create(&stdout)?)
-            .stderr(create(&stderr)?);
+            .stdout(their_stdout)
+            .stderr(their_stderr);
         for name in KEPT_ENV {
             if let Some(value) = std::env::var_os(name) {
                 cmd.env(name, value);
@@ -509,12 +523,18 @@ impl Judge for ProcessJudge {
             }
             std::thread::sleep(Duration::from_millis(10));
         };
-        let read =
-            |path: &Path| fs::read(path).map_err(|e| format!("read {}: {e}", path.display()));
+        let read = |file: &mut fs::File, name: &str| {
+            use std::io::{Read, Seek, SeekFrom};
+            let mut bytes = Vec::new();
+            file.seek(SeekFrom::Start(0))
+                .and_then(|_| file.read_to_end(&mut bytes))
+                .map_err(|e| format!("left a {name} that cannot be read: {e}"))?;
+            Ok::<_, String>(bytes)
+        };
         Ok(RunOutput {
             exit: status.code(),
-            stdout: read(&stdout)?,
-            stderr: read(&stderr)?,
+            stdout: read(&mut stdout, "stdout")?,
+            stderr: read(&mut stderr, "stderr")?,
             results: None,
         })
     }
@@ -1471,6 +1491,54 @@ mod tests {
         let stat = String::from_utf8_lossy(&out.stdout);
         let stat = stat.trim();
         !stat.is_empty() && !stat.starts_with('Z')
+    }
+
+    /// `run_case` with the process runner, on a thread waited for with a
+    /// deadline far past what a case needs: a tool that blocks fails the
+    /// test rather than holding it.
+    #[cfg(unix)]
+    fn run_case_unblocked(
+        case: &Case,
+        base: &Binary,
+        cand: &Binary,
+        dir: &Path,
+    ) -> Result<Judged, String> {
+        let (tx, rx) = std::sync::mpsc::channel();
+        let (case, base, cand, dir) = (case.clone(), base.clone(), cand.clone(), dir.to_owned());
+        std::thread::spawn(move || {
+            let _ = tx.send(run_case(
+                &case,
+                &base,
+                &cand,
+                &dir,
+                &mut ProcessJudge::new(),
+            ));
+        });
+        rx.recv_timeout(Duration::from_secs(30))
+            .expect("the tool blocked")
+    }
+
+    /// The tool reads a judge's streams through the files it opened for
+    /// them, so a judge that swaps its capture for a FIFO (whose open would
+    /// wait for a writer) neither blocks the tool nor hides what it wrote.
+    #[cfg(unix)]
+    #[test]
+    fn a_judge_that_swaps_its_stdout_capture_for_a_fifo_is_read_from_the_tools_file() {
+        let scratch = Scratch::new("capture-fifo");
+        let case = five_leg_case(&scratch.0);
+        let write = format!("{FIND_OUT}printf '{{}}' > \"$out\"\n");
+        let base = script(&scratch.0, "base", &write);
+        let cand = script(
+            &scratch.0,
+            "cand",
+            &format!(
+                "{write}echo real-output\n\
+                 d=$(dirname \"$out\"); rm -f \"$d/stdout\"; mkfifo \"$d/stdout\"\n"
+            ),
+        );
+        let dir = scratch.0.join("work").join(&case.name);
+        let judged = run_case_unblocked(&case, &base, &cand, &dir).unwrap();
+        assert_eq!(judged.cand.stdout, b"real-output\n");
     }
 
     #[test]
