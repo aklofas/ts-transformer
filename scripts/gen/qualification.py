@@ -743,8 +743,9 @@ def _judge_soak(root, sha, soaks, memo, required_s, kind):
     r = _raw_verdict_reason(kind, soak)
     if r:
         reasons.append(r)
-    # A failed run on the same tree after the chosen one, of any declared
-    # duration, is evidence against it; a newer pass never replaces it.
+    # A newer failed run on an equivalent tree, of any declared duration,
+    # counts against the chosen soak; a later release-length pass may itself
+    # become the chosen soak (_pick_soak takes the newest that stands for it).
     order = {id(a): i for i, a in enumerate(soaks)}
     chosen = next(a for a in soaks if a["id"] == soak["id"])
     key = lambda a: (a["date"], order[id(a)])

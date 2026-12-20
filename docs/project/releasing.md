@@ -184,9 +184,15 @@ step 3).
    leg sitting *queued* — that is the v0.1.0 failure mode.
 6. **The release VMs.** One dedicated x86 cloud VM runs the corpus phase and
    then the soak, both on the frozen commit. An arm64 soak VM and an arm64
-   stress VM run beside it, on the same commit. Four scripts under `scripts/interop/`
-   carry the steps; each prints `<stage> rc=N` lines and one final marker a
-   watcher can anchor on:
+   stress VM run beside it, on the same commit. Three scripts under
+   `scripts/interop/` carry the steps; each prints `<stage> rc=N` lines and
+   a marker a watcher can anchor on: `release-vm-setup.sh` ends with
+   `SETUP-DONE rc=N`, `release-vm-corpus.sh` with `CORPUS-DONE rc=N`, and
+   `release-vm-soak.sh launch` with `SOAK-UP roles=N running_until=…` (or
+   `SOAK-UP FAILED`). The stress run is `stress.sh`, started by hand on a
+   stress VM; it has no stage lines and marks its two phases with
+   `SWEEP-DONE` and `HOLD-DONE` (`scripts/interop/README.md`, "Stress
+   sweep"):
    - Provision the VMs: the x86 soak VM (`t3.xlarge`); the arm64 soak VM
      (`t4g.xlarge`); the arm64 stress VM (`c7g.2xlarge`, never the soak
      VM); and, optionally, the x86 stress VM (`c7i.2xlarge`), when stress
@@ -260,10 +266,44 @@ step 3).
      freeze, as it is a release document to the gate. The PR's description
      names the captures added or removed, as the sweep's accept list has them.
      The first PR after the tag moves `expected_baseline_manifest_sha256` to
-     the released set's digest (Release procedure, step 8). Rows before 0.11.0 carry no `manifest_sha256`. A failure
-     stops the checklist here; it is a finding to fix, and the fix restarts
-     at step 2. A reviewed change is accepted with
-     `--accept <sha256> --because <text>`.
+     the released set's digest (Release procedure, step 8). Rows before 0.11.0 carry no `manifest_sha256`.
+
+     Two more digests name decoded results, not capture sets:
+     `baseline_digests_sha256`, a SHA-256 over the baseline's
+     manifest-listed digest files (each file's name, length and bytes, in
+     manifest order), and `digests_sha256`, the same over the digests this
+     sweep wrote, which become the next release's baseline. The gate refuses
+     a row whose `baseline_digests_sha256` is not `[corpus]
+     expected_baseline_digests_sha256` and a release whose pin is empty, so a
+     baseline of the right captures from the wrong run (the candidate's own
+     earlier sweep, an older release) reads differently. The row also names
+     the build that produced it, `producer_commit`: the sweep and the replay
+     record the commit `tst-interop` was built from, the replay refuses a
+     `sweep.json` another build wrote, the report counts no replay by
+     another build (its row then replayed nothing), and the gate refuses a
+     row whose `producer_commit` is not its `tree`. `corpus report` writes
+     the run's completion time, which the script passes as
+     `--completed-utc` (taken when the last stage before the report ended),
+     into the row's `completed_utc` and `date`.
+
+     A reviewed change is accepted with `--accept <sha256> --because <text>`
+     (the reason is one line of text: a control character, a newline among
+     them, is refused). The report writes every acceptance to
+     `acceptances.txt` in the run directory (the script prints it after the
+     row): one line per accepted capture, `changed`, `new` or `removed`, its
+     SHA-256 and the reason, sorted. The row's `acceptances_sha256` is that
+     file's SHA-256, and its `changed_explained`, `new_explained` and
+     `removed_explained` count its lines of each kind.
+
+     On a reused VM the phase refuses two leftovers before the inventory: a
+     previous run directory that cannot be moved aside (an existing one is
+     renamed `<dir>-prev-<UTC time>`), and a `.ts` under
+     `captures/annotations`, `captures/baselines` or `captures/quarantine`,
+     which the sync excludes and so never deletes (remove them by hand; the
+     message counts them).
+
+     A failure stops the checklist here; it is a finding to fix, and the fix
+     restarts at step 2.
    - From a machine with an authenticated `gh`,
      `release-vm-soak.sh ci-green <full sha> ubuntu@<vm> --dispatch-wheels <ref>`
      dispatches the wheels dry run and, once the newest push or dispatch run of
@@ -323,6 +363,13 @@ step 3).
      breach the gate cannot see; the failed run keeps its archive row either
      way. From 0.11.0 an arm64 failure blocks the release as an x86 one
      does; in 0.10.0 it was recorded in its row as a finding only.
+   - After the verdict, `soak.sh` writes the run's archive row
+     (`tst-interop report soak-row`) to `archive-row.json` in the outdir:
+     the tree, the completion time, the verdict, the declared duration, the
+     judged legs, `arch`, `judge_commit` (the commit the judge was built
+     from) and `release_profile` (whether the run was the release
+     experiment). A run whose judge wrote nothing gets a failed row typed by
+     hand (step 7).
    - A commit that replaces the frozen one restarts the whole step on the
      same VM (and on the arm64 VMs): `release-vm-soak.sh stop` on the running soak, then setup's
      checkout stage (or `release-vm-corpus.sh` on the new sha, which checks
@@ -337,28 +384,48 @@ step 3).
      launch does not.
 7. **The archive-entry PR.** A docs-only PR adds the rows below to
    `tests/coverage/evidence-archives.toml`, each with the frozen commit as
-   its `tree`:
-   - the soak, with the `expected_duration_s` the run's `soak-config.json` declares
-     (at least `[soak] required_duration_s`) and `legs = [...]`
-     copied from the `legs=…` list on the last line `report soak` printed, with `arch = "x86_64"`;
-   - the corpus run, copied key by key from the `archive-row.json` that
-     `release-vm-corpus.sh` wrote into the run directory (and printed): the
-     counts, `new_explained` (the new captures the sweep accepted with
-     `--accept`), `baseline_manifest_sha256` (the digest of the baseline's
-     `manifest.txt`) and `manifest_sha256` (the digest of the
-     `digests/manifest.txt` this sweep wrote). A row without
-     `manifest_sha256` is NO-GO in release mode, and one without
+   its `tree`. Every run `release-vm-soak.sh launch` started on a candidate
+   commit gets a row, and so does every `release-vm-corpus.sh` run on one,
+   failed runs included; a drill (`soak.sh` run directly, or a run under
+   `TSTRANS_NOT_A_RELEASE=1`) never does. A run stopped for an operator
+   error gets a failed row, with the cause in an `[archive.waiver]` table.
+   A row's `date` is the UTC date the run completed, the date part of its
+   emitted `completed_utc` (the validator refuses a row whose two
+   disagree), or, for a stopped run, the UTC date it was stopped.
+
+   The soak and corpus rows are written by the tools, as JSON in each run's
+   `archive-row.json`. Copy each verbatim into TOML, add `id` and `note`,
+   and paste the JSON into the PR's description; change no other key.
+   - the soak, from the x86 soak's `archive-row.json`: `expected_duration_s`
+     is the one its `soak-config.json` declares (at least `[soak]
+     required_duration_s`), `legs` the judged legs, `arch = "x86_64"`; the
+     gate requires `release_profile = true` and a `judge_commit` that is
+     the row's `tree`;
+   - the corpus run, from the `archive-row.json` that `release-vm-corpus.sh`
+     wrote into the run directory (and printed): the counts,
+     `new_explained` and `removed_explained` (the new and the removed
+     captures the sweep accepted with `--accept`),
+     `baseline_manifest_sha256` and `manifest_sha256` (the digests of the
+     baseline's `manifest.txt` and of the `digests/manifest.txt` this sweep
+     wrote), `baseline_digests_sha256` and `digests_sha256` (the decoded
+     results; step 6), `acceptances_sha256` and `producer_commit`. A row
+     without `manifest_sha256` is NO-GO in release mode, and one without
      `new_explained` is judged by the weaker count rule (its counts may add
      up to less than `files`). Its `files`
      must equal `expected_files` in the file's `[corpus]` table. When the
      corpus has changed, the same PR updates `expected_files` and
-     `expected_manifest_sha256` (step 6);
-   - the arm64 soak, with `arch = "aarch64"` and `legs` as printed, and the
-     arm64 stress run, with `arch = "aarch64"`. A soak or stress row dated
+     `expected_manifest_sha256` (step 6). The same PR commits the run's
+     `acceptances.txt` as `tests/coverage/corpus-acceptances/<id>.txt`,
+     byte for byte: the table does not load while a corpus row's
+     `acceptances_sha256` names a file that is missing, differs, or counts
+     another number of acceptances of a kind than the row;
+   - the arm64 soak, from its own `archive-row.json` (`arch = "aarch64"`),
+     and the arm64 stress run, with `arch = "aarch64"`, by hand. A soak or stress row dated
      2026-11-04 or later must carry `arch`; the validator refuses one without it, and an older row
      without it is an x86_64 row. The arm64 soak row needs `expected_duration_s` like the x86
      one (the validator refuses a soak row without it), and from 0.11.0 the
-     gate holds it to the same duration and the same five legs;
+     gate holds it to the same duration, the same five legs and the same
+     profile and judge rules;
    - `overall_pass` exactly as the harness printed it. A failed harness
      verdict stays `false`; the maintainer's review goes in
      `[archive.waiver]` (the verdicts it covers, the reason, the reviewer,
@@ -370,6 +437,16 @@ step 3).
 
    Then render the benchmarks page with the arm64 ceilings beside the x86
    ones: `benchmarks-page.sh <x86 archive> --arm <arm archive>`.
+
+   The pin `[corpus] expected_baseline_digests_sha256` names the decoded
+   results a release corpus row's baseline must hold, and a release refuses
+   it empty. At 0.11.0, the first release with it, this PR bootstraps it
+   once, from the release corpus row's own `baseline_digests_sha256`, after
+   that row's `baseline_manifest_sha256` matched
+   `expected_baseline_manifest_sha256` (the baseline covers the released
+   capture set). From then on it is the released corpus row's
+   `digests_sha256`, moved in the first PR after each tag together with
+   `expected_baseline_manifest_sha256` (Release procedure, step 8).
 
    Rows are judged by `date`, newest first; two rows with the same date are
    ordered by their position in the file, the later row being the newer. The
@@ -456,12 +533,21 @@ step 3).
     the input the record is a mid-cycle one and states that the gate was not
     applied.
 
-    A **NO-GO** record lists its reasons (a failed or missing leg, a stale
-    `ci` result, a dirty tree, an unexpected interop failure, a break the
-    version number does not admit, a missing,
-    failed, short, superseded or leg-short soak archive on either architecture, a missing or
-    failed corpus archive, a corpus run that swept a different file
-    count). A real leg failure is a finding to fix, not a rerun; rerun
+    A **NO-GO** record lists its reasons. Among them: a failed or missing
+    leg, a stale `ci` result, a dirty tree, an unexpected interop failure, a
+    break the version number does not admit; a missing, failed, waived,
+    short, superseded or leg-short soak archive on either architecture, one
+    that does not say it ran the release profile, or one judged by a build
+    other than its tree's; a missing, failed or waived corpus archive, one
+    that swept a different file count or capture set, compared with no
+    baseline, with another capture set or with decoded results other than
+    the pinned ones (or with the pin empty), records failure counts, lacks
+    its counts, its digests, its acceptance appendix or its producer, or was
+    produced by a build other than its tree's; and a newer corpus row whose
+    tree git cannot resolve and that could not stand for a release. This is
+    a summary: the record's `verdict_reasons` are the full list, and the archive
+    table's header in `tests/coverage/evidence-archives.toml` states each
+    key's rule. A real leg failure is a finding to fix, not a rerun; rerun
     only a failure that belongs to a ledgered flake class.
 
     The `ci` leg is the newest `push` or `workflow_dispatch` run of `ci.yml`
@@ -634,10 +720,16 @@ step 3).
       the record judged the archive table at its own commit, so a row added
       or changed after it (a newer failed run, a raised
       `required_duration_s`) needs a new qualification run;
-    - a build-provenance attestation by `release-qualify.yml` covers the
-      committed file's sha256, so the file is the bundle's, byte for byte;
-      the signature's identity must be `release-qualify.yml` on `main` or a
-      release tag.
+    - a build-provenance attestation by `release-qualify.yml` on `main` or
+      a release tag covers the committed file's sha256, so the file is the
+      bundle's, byte for byte. `release-eligible` reads the attestation's
+      payload (the subject digest, the workflow and its ref) through `gh`;
+      it does not verify the signature. The publish workflows of the tag do,
+      right after it: `gh attestation verify docs/project/qualification.json`
+      with a certificate identity of `release-qualify.yml` on
+      `refs/heads/main` or a `refs/tags/vX.Y.Z` (the command is in
+      `crates-io.yml`, `jvm-jar.yml` and `python-wheels.yml`; run it by hand
+      to check before the tag).
 
     `render --check` is unchanged: a committed GO of a main or tag commit is
     admissible, and historical records stay admissible mid-cycle. Three commits and two records are
@@ -746,7 +838,9 @@ Release; the committed record stays the one step 10 collected.
    - Move `[corpus] expected_baseline_manifest_sha256` in
      `tests/coverage/evidence-archives.toml` to the released set's digest,
      the `manifest_sha256` of the release's corpus row (the digests step 5
-     promoted), so the next release's sweep must compare with them.
+     promoted), so the next release's sweep must compare with them, and
+     `expected_baseline_digests_sha256` to that row's `digests_sha256`, so
+     they must be those digests, not only the same captures.
    - Add the release's row to `tests/coverage/api-churn.toml` and render the
      break table of the [API stability page](/docs/reference/api-stability.md),
      from the `semver-checks.json` in the bundle of the step 10 qualification:
