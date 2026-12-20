@@ -600,7 +600,7 @@ SAMPLER_END_SLACK_S=35
 # result that cannot be tied to an exact tree, submodule set and toolchain
 # is not reproducible evidence. Recorded, not gated: `report soak` never
 # reads this file. `git` is optional here — a tarball checkout records
-# `null`s rather than failing the launch.
+# `null`s rather than failing — but the build check below needs it.
 #
 # `argv` is this script's own argument vector; `env` is the five knobs the
 # header documents plus RUST_LOG, i.e. everything that can change the run
@@ -628,6 +628,9 @@ write_provenance "$REPO_ROOT" "$OUTDIR/provenance.json" "$ARGV_JSON" "$ENV_JSON"
 echo "soak: building tst-interop (release)..." >&2
 (cd "$REPO_ROOT" && SRT_FORCE_VENDORED=1 RIST_FORCE_VENDORED=1 cargo build --release -p tst-interop)
 BIN="$REPO_ROOT/target/release/tst-interop"
+# The binary that runs and judges the soak is the commit provenance.json
+# names, or nothing starts.
+require_built_commit "$BIN" "$REPO_ROOT" soak
 
 # Per-leg profile draw. `auto` asks the binary for two DISTINCT names
 # derived from this run's seed; a named profile pins both legs (the
@@ -1699,6 +1702,8 @@ done
   done
   printf '}\n'
 } >"$OUTDIR/exits.json"
+# When the workers ended: the archive row's completion time.
+SOAK_ENDED_UTC=$(date -u +%Y-%m-%dT%H:%M:%SZ)
 
 # Stop the sampler now rather than waiting out its own up-to-30s tail
 # past the leg processes' shared deadline.
@@ -1731,6 +1736,13 @@ REPORT_ARGS=(
 
 REPORT_RC=0
 "$BIN" "${REPORT_ARGS[@]}" || REPORT_RC=$?
+
+# The run's archive row, from what `report soak` wrote. A judge that wrote
+# nothing (exit 2) leaves no row to emit; this never changes REPORT_RC.
+ROW_RC=0
+ROW_ERR=$("$BIN" report soak-row --dir "$OUTDIR" --completed-utc "$SOAK_ENDED_UTC" \
+  --out "$OUTDIR/archive-row.json" 2>&1) || ROW_RC=$?
+[[ "$ROW_RC" -eq 0 ]] || echo "soak: no archive-row.json (report soak-row exited $ROW_RC): ${ROW_ERR//$'\n'/ }" >&2
 
 {
   echo "=== soak summary ==="
@@ -1807,6 +1819,14 @@ REPORT_RC=0
     echo
     jq '{overall_pass, run_duration_s, expected_duration_s, warmup_s, rss_slope_threshold_kb_per_hour,
          rss_slopes, coverage, process_exits, worker_exits, legs, publish_legs, whep_legs, limitations}' "$OUTDIR/soak-results.json"
+    echo
+    if [[ -s "$OUTDIR/archive-row.json" ]]; then
+      echo "archive row (archive-row.json):"
+      cat "$OUTDIR/archive-row.json"
+      echo
+    else
+      echo "no archive-row.json (report soak-row rc=$ROW_RC)"
+    fi
   else
     echo "no soak-results.json (report soak rc=$REPORT_RC — run did not produce a complete artifact set)"
   fi
