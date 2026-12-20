@@ -140,6 +140,24 @@ step 3).
    `[Unreleased]` is the newest section, the workspace version is the
    previous release's or the one the line names.
 
+   The same PR pins the decoded results the release's corpus run must
+   compare with: on a machine that reads the corpus bucket, fetch the
+   previous release's digests and fingerprint them with the tool the
+   sweep uses,
+   ```bash
+   aws s3 sync s3://<bucket>/baselines/vX.Y.Z/ ~/baseline-vX.Y.Z/
+   cargo run --release -p tst-interop -- corpus fingerprint ~/baseline-vX.Y.Z
+   ```
+   (`vX.Y.Z` the previous release), and set `[corpus]
+   expected_baseline_digests_sha256` in
+   `tests/coverage/evidence-archives.toml` to the SHA-256 it prints. It is
+   a SHA-256 over the digests the directory's `manifest.txt` lists, the
+   value a sweep against that directory records as
+   `baseline_digests_sha256`; from 0.12.0 it equals the previous release's
+   corpus row's `digests_sha256`, so check that too. A directory without a
+   whole manifest is refused (exit 2). A release-mode qualification with
+   the pin empty is NO-GO.
+
    The same PR pins the RustSec advisory database: set `rev` in
    `tests/coverage/advisory-db-pin.toml` to the head commit that
    `git ls-remote https://github.com/rustsec/advisory-db HEAD` prints. From
@@ -440,15 +458,11 @@ step 3).
    Then render the benchmarks page with the arm64 ceilings beside the x86
    ones: `benchmarks-page.sh <x86 archive> --arm <arm archive>`.
 
-   The pin `[corpus] expected_baseline_digests_sha256` names the decoded
-   results a release corpus row's baseline must hold, and a release refuses
-   it empty. At 0.11.0, the first release with it, this PR bootstraps it
-   once, from the release corpus row's own `baseline_digests_sha256`, after
-   that row's `baseline_manifest_sha256` matched
-   `expected_baseline_manifest_sha256` (the baseline covers the released
-   capture set). From then on it is the released corpus row's
-   `digests_sha256`, moved in the first PR after each tag together with
-   `expected_baseline_manifest_sha256` (Release procedure, step 8).
+   This PR does not move `[corpus] expected_baseline_digests_sha256`: it was
+   set before the freeze (step 2), and the gate checks the corpus row's
+   `baseline_digests_sha256` against it. A row that differs compared with
+   other decoded results than the previous release's; it is a finding, and
+   the corpus phase runs again against the right baseline.
 
    Rows are judged by `date`, newest first; two rows with the same date are
    ordered by their position in the file, the later row being the newer. The
@@ -843,9 +857,9 @@ Release; the committed record stays the one step 10 collected.
    - Move `[corpus] expected_baseline_manifest_sha256` in
      `tests/coverage/evidence-archives.toml` to the released set's digest,
      the `manifest_sha256` of the release's corpus row (the digests step 5
-     promoted), so the next release's sweep must compare with them, and
-     `expected_baseline_digests_sha256` to that row's `digests_sha256`, so
-     they must be those digests, not only the same captures.
+     promoted), so the next release's sweep must compare with them. (The
+     decoded-results pin beside it is set by the next release-prep PR,
+     checklist step 2.)
    - Add the release's row to `tests/coverage/api-churn.toml` and render the
      break table of the [API stability page](/docs/reference/api-stability.md),
      from the `semver-checks.json` in the bundle of the step 10 qualification:
