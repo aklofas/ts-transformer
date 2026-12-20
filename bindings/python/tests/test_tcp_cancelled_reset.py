@@ -23,6 +23,8 @@ import time
 from collections.abc import Callable
 from pathlib import Path
 
+import pytest
+
 import tstrans
 from tstrans import shells, tcp
 from tstrans.exceptions import TstError
@@ -30,6 +32,12 @@ from tstrans.exceptions import TstError
 BUNDLE = 1316
 WAIT_S = 20.0
 IS_LINUX = sys.platform.startswith("linux")
+
+# Linux only: there the kernel holds the whole payload while the peer waits,
+# and a test can count it. What the binding adds, whose cancel is the
+# caller's, does not depend on the platform; the reset itself is tested on
+# macOS and Windows in the tst-tcp crate.
+pytestmark = pytest.mark.skipif(not IS_LINUX, reason="needs Linux's count of unsent bytes")
 PKG_PARENT = str(Path(tstrans.__file__).resolve().parent.parent)
 
 
