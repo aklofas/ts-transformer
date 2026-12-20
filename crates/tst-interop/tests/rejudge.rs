@@ -403,6 +403,11 @@ fn soak_row_refuses_a_dirty_source_a_malformed_time_and_a_missing_file() {
             "provenance.json",
             serde_json::json!({"source": {"head": "abc", "dirty": false}}),
         ),
+        // `git rev-parse` writes lower case, and the collector reads only that.
+        (
+            "provenance.json",
+            serde_json::json!({"source": {"head": SOURCE_HEAD.to_uppercase(), "dirty": false}}),
+        ),
     ] {
         fs::write(dir.join(name), value.to_string()).unwrap();
         refused(&dir, "2026-12-20T08:15:30Z", "provenance.json");

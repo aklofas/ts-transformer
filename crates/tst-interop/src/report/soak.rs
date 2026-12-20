@@ -3285,8 +3285,13 @@ pub fn soak_row(dir: &Path, completed_utc: &str) -> Result<SoakRow, String> {
     let tree = provenance
         .pointer("/source/head")
         .and_then(serde_json::Value::as_str)
-        .filter(|head| head.len() == 40 && head.bytes().all(|b| b.is_ascii_hexdigit()))
-        .ok_or("provenance.json has no source.head of 40 hex digits")?;
+        .filter(|head| {
+            head.len() == 40
+                && head
+                    .bytes()
+                    .all(|b| b.is_ascii_digit() || (b'a'..=b'f').contains(&b))
+        })
+        .ok_or("provenance.json has no source.head of 40 lower-case hex digits")?;
     match provenance
         .pointer("/source/dirty")
         .and_then(serde_json::Value::as_bool)
