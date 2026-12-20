@@ -1150,7 +1150,12 @@ wrote where it must not) did not judge the harvest: the harvest is NOT
 JUDGED. Another file is told from the copy by its device and inode, so on
 Windows, where Rust offers no stable file identity, another file with the
 copy's bytes passes. Clearing the copies follows no link and changes no
-permission: the read-only copies are removed as they are. The harvest itself is
+permission: the read-only copies are removed as they are. Each judge runs in
+its harvest's folder under `--work`, and the tool makes that folder, each
+judge's folder in it and the record new: a name a judge took first (a link
+included) is not followed and leaves the harvest NOT JUDGED, and so does a
+judge that replaces the folder it runs in, after which nothing under that
+name is touched, its copies included. The harvest itself is
 hashed before and after both runs, and each judge's copies must be the bytes
 first hashed, so both judges read the same inputs; a change leaves it NOT
 JUDGED. Every harvest not judged prints `result: NOT JUDGED:` and the reason.
@@ -1188,12 +1193,12 @@ never written under a report's name.
 Exit 0 when every harvest's two judges agree and 1 when any differ; 2 on a
 usage error or when any harvest was NOT JUDGED (a missing input, a flag
 value it cannot derive, a harvest that changed, a judge that could not
-start, changed its inputs, was killed at its bound or left something other
-than a file as its output, or no report from either judge), which wins
-over 1. `--work` must be empty or absent and lie outside each harvest
-and the folder that holds it; that is checked before anything is written.
-Keep it outside the archive collection too: the tool does not know where
-that collection starts.
+start, changed its inputs or the tool's folders, was killed at its bound or
+left something other than a file as its output, or no report from either
+judge), which wins over 1. `--work` must be empty or absent and lie outside
+each harvest and the folder that holds it; that is checked before anything
+is written. Keep it outside the archive collection too: the tool does not
+know where that collection starts.
 
 What it cannot show:
 

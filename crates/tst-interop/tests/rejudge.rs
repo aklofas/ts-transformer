@@ -602,6 +602,93 @@ mod script_judges {
         );
     }
 
+    /// A judge runs inside its case folder and can put anything at the
+    /// names the tool writes there: the tool creates what it writes new, so
+    /// a link left at the record's name is not written through.
+    #[test]
+    fn a_link_left_at_the_records_name_is_not_written_through() {
+        let ws = Workspace::new("record-link");
+        let harvest = ws.harvest("archive", "harvest");
+        let victim = ws.root.join("victim");
+        fs::write(&victim, "not the tool's").unwrap();
+        let plant = format!("ln -s '{}' {RECORD_NAME}\n", victim.display());
+        let base = judge(&ws, "base", "{}", &plant);
+        let cand = judge(&ws, "cand", "{}", "");
+        let work = ws.root.join("work");
+        let out = rejudge_with(&base, &cand, &harvest, &work);
+        let text = stdout(&out);
+        assert_eq!(fs::read(&victim).unwrap(), b"not the tool's");
+        assert_eq!(out.status.code(), Some(2), "{text}");
+        let record = work
+            .canonicalize()
+            .unwrap()
+            .join("1-archive-harvest")
+            .join(RECORD_NAME);
+        assert!(
+            text.contains(&format!("NOT JUDGED: write {}: ", record.display())),
+            "{text}"
+        );
+    }
+
+    /// The same with the candidate's folder made by the base judge, as a
+    /// link to a folder elsewhere: nothing is written there.
+    #[test]
+    fn a_side_folder_made_by_the_other_judge_is_not_used() {
+        let ws = Workspace::new("side-link");
+        let harvest = ws.harvest("archive", "harvest");
+        let elsewhere = ws.root.join("elsewhere");
+        fs::create_dir(&elsewhere).unwrap();
+        let plant = format!("ln -s '{}' cand\n", elsewhere.display());
+        let base = judge(&ws, "base", "{}", &plant);
+        let cand = judge(&ws, "cand", "{}", "");
+        let work = ws.root.join("work");
+        let out = rejudge_with(&base, &cand, &harvest, &work);
+        let text = stdout(&out);
+        assert_eq!(fs::read_dir(&elsewhere).unwrap().count(), 0, "{text}");
+        assert_eq!(out.status.code(), Some(2), "{text}");
+        let side = work
+            .canonicalize()
+            .unwrap()
+            .join("1-archive-harvest")
+            .join("cand");
+        assert!(
+            text.contains(&format!("NOT JUDGED: create {}: ", side.display())),
+            "{text}"
+        );
+        assert!(!work.join("1-archive-harvest").join("input").exists());
+    }
+
+    /// A judge that moves its case folder aside and puts a link to another
+    /// folder at its name: the tool does nothing more under that name, so
+    /// the other folder's `input` is not removed as the stage.
+    #[test]
+    fn a_case_folder_swapped_for_a_link_has_nothing_removed_through_it() {
+        let ws = Workspace::new("case-link");
+        let harvest = ws.harvest("archive", "harvest");
+        let elsewhere = ws.root.join("elsewhere");
+        fs::create_dir_all(elsewhere.join("input")).unwrap();
+        fs::write(elsewhere.join("input").join("keep"), "keep").unwrap();
+        let swap = format!(
+            "d=$(pwd); mv \"$d\" \"$d.moved\"; ln -s '{}' \"$d\"\n",
+            elsewhere.display()
+        );
+        let base = judge(&ws, "base", "{}", &swap);
+        let cand = judge(&ws, "cand", "{}", "");
+        let work = ws.root.join("work");
+        let out = rejudge_with(&base, &cand, &harvest, &work);
+        let text = stdout(&out);
+        assert!(elsewhere.join("input").join("keep").exists(), "{text}");
+        assert_eq!(out.status.code(), Some(2), "{text}");
+        let dir = work.canonicalize().unwrap().join("1-archive-harvest");
+        assert!(
+            text.contains(&format!(
+                "NOT JUDGED: the base judge replaced its case folder {}",
+                dir.display()
+            )),
+            "{text}"
+        );
+    }
+
     #[test]
     fn a_long_stream_is_printed_by_its_ends() {
         let ws = Workspace::new("long-stream");

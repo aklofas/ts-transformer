@@ -634,8 +634,8 @@ pub fn exit_code(statuses: &[Status]) -> i32 {
 /// the case's inputs under `dir`, compares the two, and writes the case's
 /// record. A harvest that changed between the two snapshots or whose inputs
 /// read otherwise when copied for a judge, a judge that could not start,
-/// ran past its bound or changed its staged inputs leaves the case not
-/// judged.
+/// ran past its bound, changed its staged inputs or the case's folders, or
+/// left something where the tool writes leaves the case not judged.
 ///
 /// # Errors
 /// The reason the case was not judged.
@@ -660,6 +660,7 @@ pub fn run_case(
         None
     };
 
+    let case_dir = CaseFolder::create(dir)?;
     let input = dir.join("input");
     let mut stage = Stage {
         dir: input.clone(),
@@ -667,15 +668,28 @@ pub fn run_case(
     };
     let mut runs = Vec::new();
     for (side, bin) in [("base", base), ("cand", cand)] {
+        // New, as the case's folder is: the base judge ran where the
+        // candidate's folder goes and may have put anything there.
         let side_dir = dir.join(side);
-        fs::create_dir_all(&side_dir).map_err(|e| format!("create {}: {e}", side_dir.display()))?;
+        if let Err(e) = fs::create_dir(&side_dir) {
+            stage.clear()?;
+            return Err(format!("create {}: {e}", side_dir.display()));
+        }
         let out = side_dir.join(RESULTS_NAME);
         if let Err(e) = stage.refresh(case, &before[..case.inputs.len()], side) {
             stage.clear()?;
             return Err(e);
         }
         let argv = judge_argv(case, &input, &out);
-        let mut run = match judge.run(&bin.path, &argv, dir, &side_dir) {
+        let ran = judge.run(&bin.path, &argv, dir, &side_dir);
+        if !case_dir.in_place() {
+            return Err(format!(
+                "the {side} judge replaced its case folder {}, so nothing under that name is \
+                 touched",
+                dir.display()
+            ));
+        }
+        let mut run = match ran {
             Ok(run) => run,
             Err(e) => {
                 stage.clear()?;
@@ -779,7 +793,15 @@ pub fn run_case(
     let record_path = dir.join(RECORD_NAME);
     let mut text = serde_json::to_string_pretty(&record).expect("a record always serializes");
     text.push('\n');
-    fs::write(&record_path, text).map_err(|e| format!("write {}: {e}", record_path.display()))?;
+    // New: the judges ran in this folder and may have left anything at the
+    // name, a link included.
+    let write_err = |e: std::io::Error| format!("write {}: {e}", record_path.display());
+    let mut file = fs::OpenOptions::new()
+        .write(true)
+        .create_new(true)
+        .open(&record_path)
+        .map_err(write_err)?;
+    std::io::Write::write_all(&mut file, text.as_bytes()).map_err(write_err)?;
 
     Ok(Judged {
         inputs,
@@ -892,6 +914,43 @@ struct SideRecord {
     stdout: String,
     stderr: String,
     results_sha256: Option<String>,
+}
+
+/// A case's folder as the tool made it. The judges run inside it and can
+/// swap it for a link or another folder; once one has, the tool does
+/// nothing more under its name (a removal there would follow the link).
+struct CaseFolder {
+    path: PathBuf,
+    canonical: PathBuf,
+    id: Option<(u64, u64)>,
+}
+
+impl CaseFolder {
+    /// Makes the folder new, so a name already taken (a judge of an earlier
+    /// case can leave a link at the next case's) is not used.
+    fn create(path: &Path) -> Result<CaseFolder, String> {
+        let err = |e: std::io::Error| format!("create {}: {e}", path.display());
+        if let Some(parent) = path.parent() {
+            fs::create_dir_all(parent).map_err(err)?;
+        }
+        fs::create_dir(path).map_err(err)?;
+        let meta = fs::symlink_metadata(path).map_err(err)?;
+        Ok(CaseFolder {
+            path: path.to_path_buf(),
+            canonical: path.canonicalize().map_err(err)?,
+            id: file_id(&meta),
+        })
+    }
+
+    /// Still the folder that was made, under the same name.
+    fn in_place(&self) -> bool {
+        matches!(fs::symlink_metadata(&self.path),
+            Ok(meta) if meta.is_dir() && file_id(&meta) == self.id)
+            && self
+                .path
+                .canonicalize()
+                .is_ok_and(|resolved| resolved == self.canonical)
+    }
 }
 
 /// The staged copies one judge reads.
@@ -1724,6 +1783,30 @@ mod tests {
                 out.display()
             )
         );
+    }
+
+    /// The tool creates a case's folder new: a name already taken (here by
+    /// a link a judge of an earlier case could have left) is not followed.
+    #[cfg(unix)]
+    #[test]
+    fn a_case_folder_that_already_exists_is_not_used() {
+        let scratch = Scratch::new("case-taken");
+        let case = five_leg_case(&scratch.0);
+        let elsewhere = scratch.0.join("elsewhere");
+        fs::create_dir_all(&elsewhere).unwrap();
+        let dir = scratch.0.join("work").join(&case.name);
+        fs::create_dir_all(dir.parent().unwrap()).unwrap();
+        std::os::unix::fs::symlink(&elsewhere, &dir).unwrap();
+        let mut judge = Fake(
+            |_: usize, _: &[OsString]| (0, String::new(), Some(RESULTS.to_string())),
+            0,
+        );
+        let err = run_case(&case, &binary("base"), &binary("cand"), &dir, &mut judge).unwrap_err();
+        assert!(
+            err.starts_with(&format!("create {}: ", dir.display())),
+            "{err}"
+        );
+        assert_eq!(fs::read_dir(&elsewhere).unwrap().count(), 0);
     }
 
     #[test]
