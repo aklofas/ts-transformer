@@ -879,9 +879,19 @@ thread or descriptor leak is visible before anyone writes a verdict for it.
 
 - **`soak-config.json`** — the run's declared parameters, written before any
   worker is launched: `expected_duration_s`, `rss_cadence_s`,
-  `warmup_fraction`, `sampler_end_slack_s`, `expected_worker_exits`.
-  `report soak --config <file>` is mandatory; a missing file is a hard
-  error, not a fallback to inference.
+  `warmup_fraction`, `sampler_end_slack_s`, `expected_worker_exits`, the
+  host's `arch`, `not_a_release` (`TSTRANS_NOT_A_RELEASE=1`), the RSS-slope
+  threshold it is judged with (`rss_slope_threshold_kb_per_hour`, `null` for
+  no gate) and, on the srt leg, the outage the proxy runs (`outage:
+  {period_s, dur_s}`). `report soak --config <file>` is mandatory; a
+  missing file is a hard error, not a fallback to inference. The judge
+  refuses (exit 2) a key it does not model, at any level, and a run whose
+  flags disagree with what it declared: a `--rss-slope-threshold-kb-per-hour`
+  other than the declared threshold (a threshold must be finite and above
+  0), an `--outage-period-s` other than the declared outage or the srt
+  proxy's own echo of it, and an outage not shorter than its period. A
+  config written before a declaration existed is judged with the flags (an
+  `--outage-period-s` still has to be the proxy's echo).
 - **`exits.json`** — one reaped exit status per worker role (`srt-send`,
   `srt-proxy`, `srt-recv`, `rist-send`, `rist-proxy`, `rist-recv`, plus
   `rtsp-publish-recv` and `rtsp-publish-publisher` unless the run passed
@@ -907,6 +917,42 @@ Those two files feed three new verdicts in `soak-results.json`:
 - **`worker_exits`** — every status in `exits.json` must be `0` unless the
   role is listed in `expected_worker_exits`; a missing `exits.json` fails
   the run.
+
+`soak-results.json` also names its judge and says whether the run was the
+release experiment, both recorded, neither a verdict. **`judge_commit`** is
+the commit the judging `tst-interop` was built from (`tst-interop
+build-commit` prints it; `unknown` for a build made without git).
+**`release_profile`** is `{eligible, reasons}`: eligible when the run
+declared, and its srt proxy echoed, exactly the release defaults of
+`soak.sh` and `release-vm-soak.sh` — the RSS-slope threshold of 200 kB/h;
+corruption on at `rate=5,min_gap=1000` with every class; on the srt and
+rist legs a 12-phase schedule of `expected_duration_s / 12` s each (any
+seed); the srt leg's reconnect mode `background`; its outage 14 400 s / 90 s,
+declared and echoed; and `not_a_release` false. Each unmet or undeclared
+item is one reason. `overall_pass` never reads it: a drill passes or fails
+on its verdicts and is still not a release.
+
+Right after its build, `soak.sh` checks that `tst-interop build-commit` is
+the checkout's HEAD (`git rev-parse HEAD`), and exits 2 before any worker
+starts when it is not: a binary built from another commit, one stamped
+`unknown`, one that is missing or does not answer. The run's evidence names
+HEAD, so the binary that runs and judges it must be built from HEAD; a
+checkout without git cannot run a soak. Neither side sees uncommitted
+changes: `provenance.json` records them as `source.dirty`.
+
+At teardown, once `report soak` has run, `soak.sh` writes the run's
+archive row, **`archive-row.json`**, with `tst-interop report soak-row
+--dir OUTDIR --completed-utc T` (T is when the workers ended, taken where
+`exits.json` is written), and the summary prints it. The row is the run's
+facts in the keys of a soak row of `tests/coverage/evidence-archives.toml`:
+`kind` (`soak`), `tree` (`provenance.json`'s `source.head`), `date` and
+`completed_utc`, `overall_pass`, `expected_duration_s`, `legs` (the legs
+the judge judged, sorted), `arch`, `judge_commit` and `release_profile`
+(`release_profile.eligible`); the release gate judges them. `report
+soak-row` refuses (exit 2, nothing written) a missing input, a time that is
+not a real `YYYY-MM-DDTHH:MM:SSZ`, and a run whose `source.dirty` is true.
+A judge that wrote nothing (exit 2) leaves no row; the row's own failure
+prints one line and never changes `soak.sh`'s exit status.
 
 ### Topology
 
@@ -1129,7 +1175,8 @@ files. A declared leg's missing file leaves the harvest NOT JUDGED before
 any judge runs. The argument list is the tool's own copy of the one `soak.sh` builds;
 `--outage-period-s` and the RSS-slope threshold come from the harvest's own
 `soak-results.json` (a recorded null threshold passes no flag, as `soak.sh`
-does), and a value given on the command line wins and is printed. Each
+does), and a value given on the command line wins and is printed (a judge
+refuses one unlike the run's own declaration: exit 2, no output). Each
 judge runs on its own fresh, read-only copy of the inputs under `--work`,
 with only `PATH` (and `SystemRoot` on Windows) in its environment, writes
 `rejudged-results.json` there, and has its stdout and stderr kept beside it
@@ -1193,6 +1240,13 @@ The candidate's output is also compared with the harvest's own
 today's judge has moved from the one that ran, and it never sets the exit
 status. A re-judged result is a diagnostic, never a run's report, and is
 never written under a report's name.
+
+`judge_commit` is compared for presence only: two builds always differ in
+it, so the comparison lists it only when one side has it and the other has
+not (a judge older than the field). A re-judged result never qualifies as
+release evidence: its `judge_commit` is the candidate's build, and the
+release gate takes a soak only when the build that judged it was built from
+the run's own tree.
 
 Exit 0 when every harvest's two judges agree and 1 when any differ; 2 on a
 usage error or when any harvest was NOT JUDGED (a missing input, a flag
