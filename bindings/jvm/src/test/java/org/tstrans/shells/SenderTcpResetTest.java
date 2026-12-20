@@ -17,6 +17,8 @@ import java.util.concurrent.TimeUnit;
 import java.util.concurrent.atomic.AtomicLong;
 import org.junit.jupiter.api.Test;
 import org.junit.jupiter.api.Timeout;
+import org.junit.jupiter.api.condition.EnabledOnOs;
+import org.junit.jupiter.api.condition.OS;
 import org.tstrans.BindingException;
 import org.tstrans.TestSupport;
 
@@ -25,7 +27,12 @@ import org.tstrans.TestSupport;
  * when bytes it wrote are still in the machine; every other end delivers every byte in order.
  * The peer's receive buffer is set before {@code bind}, so it stays 4 096 bytes and the
  * sender's bytes wait in the sender's kernel while the peer does not read.
+ *
+ * <p>Linux only: there the kernel holds the whole payload while the peer waits, and a test can
+ * count it. What the binding adds, whose cancel is the caller's, does not depend on the
+ * platform; the reset itself is tested on macOS and Windows in the tst-tcp crate.
  */
+@EnabledOnOs(OS.LINUX)
 class SenderTcpResetTest {
     private static final int BUNDLE = 1316;
     private static final long END_MS = TestSupport.scaledMs(20_000);
