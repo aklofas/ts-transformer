@@ -58,7 +58,8 @@ The steps run in this order. From step 3 until the tag, nothing that ships
 changes: the soak and the real-capture corpus run judge the release-prep
 merge commit, and the qualification run checks that nothing outside
 the release documents (`CHANGELOG.md`, `docs/` except the WebRTC player code under `docs/webrtc/`,
-`tests/coverage/evidence-archives.toml`) changed after it. Two other kinds of
+`tests/coverage/evidence-archives.toml` and the corpus rows' acceptance appendices under
+`tests/coverage/corpus-acceptances/`) changed after it. Two other kinds of
 change leave the soaked commit standing: anything under `scripts/gen/` (the
 record and page generators and the gate itself, which build no shipped
 artifact and run in no soak), and a version sweep, where the workspace
@@ -146,15 +147,16 @@ step 3).
    with fetching disabled, and a release-mode qualification with the pin
    empty is NO-GO ("advisory-db pin not set at the freeze").
 3. **Freeze.** The release-prep merge commit is the soaked commit. Nothing
-   outside `CHANGELOG.md`, `docs/` and
-   `tests/coverage/evidence-archives.toml` changes after it until the tag,
+   outside `CHANGELOG.md`, `docs/`,
+   `tests/coverage/evidence-archives.toml` and
+   `tests/coverage/corpus-acceptances/` changes after it until the tag,
    so a lockfile, toolchain pin or submodule change counts as much as source
    code. The one exception inside `docs/` is the JavaScript under
    `docs/webrtc/`, which the soak's browser leg runs, so only Markdown there
    counts as a document. A fix that must land elsewhere restarts the
    checklist at step 2,
    because the qualification run refuses a soak whose tree differs from the
-   qualified one anywhere outside those three paths, `scripts/gen/` and a
+   qualified one anywhere outside those four paths, `scripts/gen/` and a
    version sweep. The sweep belongs in the release-prep PR; one that lands
    after the soak instead is admitted only when the workspace version moved
    and each changed file differs line for line only in the version string
@@ -512,9 +514,10 @@ step 3).
     five legs (srt, rist, rtsp-publish, rtsp-publish-es, whep), and a
     newest corpus archive on a tree equivalent to the qualified commit, which passed, swept the declared
     `expected_files` count and replayed all five paths (at least one file,
-    none failed), with no change outside `CHANGELOG.md`,
-    `docs/` and `tests/coverage/evidence-archives.toml` between the soaked
-    tree and this commit. The JavaScript under `docs/webrtc/` is not a
+    none failed), with no change outside `CHANGELOG.md`, `docs/`,
+    `tests/coverage/evidence-archives.toml` and
+    `tests/coverage/corpus-acceptances/` between the soaked tree and this
+    commit. The JavaScript under `docs/webrtc/` is not a
     document, because the soak's browser leg runs it. A `v*` tag push
     applies the same gate. On each architecture the gate
     judges the newest release soak that stands for the commit, from that
@@ -716,10 +719,12 @@ step 3).
     - its verdict is GO;
     - it is not a pull-request rehearsal;
     - the commit differs from the record's `source.sha` in release documents only;
-    - `tests/coverage/evidence-archives.toml` is the same at both commits:
-      the record judged the archive table at its own commit, so a row added
-      or changed after it (a newer failed run, a raised
-      `required_duration_s`) needs a new qualification run;
+    - `tests/coverage/evidence-archives.toml` and every acceptance appendix
+      under `tests/coverage/corpus-acceptances/` are the same at both
+      commits: the record judged the archive table at its own commit, so a
+      row added or changed after it (a newer failed run, a raised
+      `required_duration_s`) or an appendix edited after it needs a new
+      qualification run;
     - a build-provenance attestation by `release-qualify.yml` on `main` or
       a release tag covers the committed file's sha256, so the file is the
       bundle's, byte for byte. `release-eligible` reads the attestation's
