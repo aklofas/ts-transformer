@@ -525,6 +525,9 @@ fn a_client_that_shuts_its_side_and_then_reads_gets_the_segment_whole() {
     let mut s = connect(addr);
     s.write_all(get("/segment_00000.ts").as_bytes()).unwrap();
     s.shutdown(std::net::Shutdown::Write).unwrap();
+    // The server's writes wait on the client while the client's end of its
+    // side is there to be read.
+    std::thread::sleep(Duration::from_millis(300));
     let (status, len, have) = read_head(&mut s);
     assert_eq!((status, len), (200, STALLING_SEGMENT));
     let (end, took, got) = wait_end_tcp(&mut s, Instant::now(), SLACK);
@@ -698,6 +701,30 @@ fn a_client_that_ends_its_side_after_taking_its_response_frees_its_place_at_once
         s.shutdown(std::net::Shutdown::Write).unwrap();
         let (end, took, _) = wait_end_tcp(&mut s, Instant::now(), SLACK);
         assert_eq!(end, End::Eof, "round {round}, the end after {took:?}");
+    }
+    let st = p.server_stats().unwrap();
+    assert_eq!(
+        (st.connections_accepted, st.connections_refused_cap),
+        (10, 0),
+        "{st:?}"
+    );
+    p.finish().unwrap();
+}
+
+/// A client that keeps its socket open holds back its acknowledgement of
+/// the server's FIN for tens of milliseconds: that FIN holds no place.
+#[test]
+fn a_client_that_takes_a_closed_response_frees_its_place_at_once() {
+    let (p, addr, _dir) = start("client-takes", "max_connections=1", 376);
+    let mut kept = Vec::new();
+    for round in 0..10 {
+        let mut s = connect(addr);
+        s.write_all(get_closing("/playlist.m3u8").as_bytes())
+            .unwrap();
+        assert_eq!(read_response(&mut s), 200, "round {round}");
+        let (end, took, _) = wait_end_tcp(&mut s, Instant::now(), SLACK);
+        assert_eq!(end, End::Eof, "round {round}, the end after {took:?}");
+        kept.push(s);
     }
     let st = p.server_stats().unwrap();
     assert_eq!(
