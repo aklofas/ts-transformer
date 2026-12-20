@@ -9514,6 +9514,101 @@ mod soak_script_literals {
         assert!(vm.contains(&mode), "release-vm-soak.sh has no {mode:?}");
     }
 
+    /// The shell variable `block` gives `flag`: the name in the quoted word
+    /// after it (`"$X"` or `"${X:-...}"`).
+    fn flag_variable<'a>(block: &'a str, flag: &str) -> &'a str {
+        let at = block
+            .find(&format!("{flag} \""))
+            .unwrap_or_else(|| panic!("no {flag} \"... in {block:?}"));
+        let word = &block[at + flag.len() + 2..];
+        let word = &word[..word.find('"').unwrap()];
+        let name = word
+            .strip_prefix('$')
+            .unwrap_or_else(|| panic!("{flag} is given {word}, not a variable"));
+        let name = name.strip_prefix('{').unwrap_or(name);
+        name.split(|c: char| !(c.is_ascii_alphanumeric() || c == '_'))
+            .next()
+            .unwrap()
+    }
+
+    /// A run is judged with the threshold and the outage it declared: the
+    /// config's jq call, `report soak`'s arguments and the srt proxy read
+    /// the same variables. The archive row is written once the judge's exit
+    /// status is taken, and leaves it alone.
+    #[test]
+    fn the_declarations_and_the_judge_read_the_same_variables() {
+        let text = soak_sh();
+        let config_at = text
+            .find("jq -n --argjson dur \"$TOTAL_SECONDS\"")
+            .expect("soak.sh's config call");
+        let config = &text[config_at
+            ..config_at
+                + text[config_at..]
+                    .find(">\"$OUTDIR/soak-config.json\"")
+                    .unwrap()];
+        let report_at = text.find("REPORT_ARGS=(\n  report soak\n").unwrap();
+        let rc_at = report_at + text[report_at..].find("REPORT_RC=0\n").unwrap();
+        let report = &text[report_at..rc_at];
+
+        for (decl, judged) in [
+            (
+                flag_variable(config, "--argjson rss_slope_threshold"),
+                flag_variable(report, "--rss-slope-threshold-kb-per-hour"),
+            ),
+            (
+                flag_variable(config, "--argjson outage_period_s"),
+                flag_variable(report, "--outage-period-s"),
+            ),
+        ] {
+            assert_eq!(decl, judged);
+        }
+        assert_eq!(
+            flag_variable(config, "--argjson rss_slope_threshold"),
+            "RSS_SLOPE_THRESHOLD"
+        );
+        // No threshold flag exactly when the config declares null.
+        assert!(config.contains("--argjson rss_slope_threshold \"${RSS_SLOPE_THRESHOLD:-null}\""));
+        assert!(report.contains(
+            "[[ -z \"$RSS_SLOPE_THRESHOLD\" ]] || REPORT_ARGS+=(--rss-slope-threshold-kb-per-hour \
+             \"$RSS_SLOPE_THRESHOLD\")"
+        ));
+        // The outage the proxy runs is the one declared.
+        assert_eq!(
+            flag_variable(config, "--argjson outage_period_s"),
+            "OUTAGE_PERIOD_S"
+        );
+        assert_eq!(
+            flag_variable(config, "--argjson outage_dur_s"),
+            "OUTAGE_DUR_S"
+        );
+        assert!(text.contains("--outage \"period=${OUTAGE_PERIOD_S}s,dur=${OUTAGE_DUR_S}s\""));
+
+        // The completion time is taken where the workers' exits are
+        // written, before the judge runs.
+        let ended = "} >\"$OUTDIR/exits.json\"\n# When the workers ended: the archive row's completion \
+                     time.\nSOAK_ENDED_UTC=$(date -u +%Y-%m-%dT%H:%M:%SZ)\n";
+        let ended_at = text.find(ended).expect("SOAK_ENDED_UTC beside exits.json");
+        assert!(ended_at < report_at);
+        // The row follows the judge's exit status, outside the block above.
+        let judge = "REPORT_RC=0\n\"$BIN\" \"${REPORT_ARGS[@]}\" || REPORT_RC=$?\n";
+        assert!(
+            text[rc_at..].starts_with(judge),
+            "{}",
+            &text[rc_at..rc_at + 80]
+        );
+        let after = &text[rc_at + judge.len()..];
+        let summary = after.find("echo \"=== soak summary ===\"").unwrap();
+        let row = after
+            .find("\"$BIN\" report soak-row --dir \"$OUTDIR\" --completed-utc \"$SOAK_ENDED_UTC\"")
+            .expect("the soak-row call");
+        assert!(row < summary);
+        assert!(
+            !after[..summary].contains("REPORT_RC="),
+            "the row's lines assign REPORT_RC"
+        );
+        assert_eq!(after[..summary].matches("\"$BIN\"").count(), 1);
+    }
+
     fn soak_sh() -> String {
         let path = std::path::Path::new(env!("CARGO_MANIFEST_DIR"))
             .join("..")
