@@ -1,6 +1,7 @@
 //! The HTTP server's response body: small bodies held whole, segments read
-//! from their file a chunk at a time, so a connection holds one chunk of a
-//! segment rather than all of it.
+//! from their file a chunk at a time, so a connection holds a few chunks of
+//! a segment rather than all of it (about 160 KiB measured for a reader that
+//! takes nothing, the chunks in hyper's write queue included).
 
 use std::fs::File;
 use std::io::{self, Read};
