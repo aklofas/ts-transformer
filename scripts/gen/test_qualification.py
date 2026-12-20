@@ -1435,6 +1435,23 @@ class AcceptanceAppendixTests(unittest.TestCase):
                       % (self.PATH, sha256_text(edited), sha256_text(text)),
                       self.problems(self.rows(), {"corpus-rel": edited}))
 
+    def test_an_appendix_is_split_into_lines_at_newlines_only(self):
+        # U+2028, U+2029, NEL and a form feed break a line for str.splitlines; the appendix's
+        # lines end at "\n" only, and a reason holding any of them is refused, as the corpus
+        # tool refuses it.
+        good = appendix_text(2, 1, 1)
+        for sep in ("\u2028", "\u2029", "\x85", "\x0c"):
+            with self.subTest(sep=repr(sep)):
+                text = good.replace("accepted removed 1", "accepted%sremoved 1" % sep)
+                rows = self.rows(acceptances=sha256_text(text))
+                problems = self.problems(rows, {"corpus-rel": text})
+                self.assertIn("corpus-rel: %s line 4 is not" % self.PATH, problems)
+                self.assertNotIn("line 5", problems)
+                self.assertIn("lists 0 removed acceptance(s)", problems)
+        # A reason may hold any other character, a non-breaking space or a letter of any script.
+        text = good.replace("accepted removed 1", "accepted\u00a0removed \u00e9t\u00e9 1")
+        self.assertEqual(self.problems(self.rows(acceptances=sha256_text(text)), {"corpus-rel": text}), "")
+
     def test_an_appendix_whose_counts_are_not_the_rows_is_an_archives_problem(self):
         for text, want in ((appendix_text(1, 1, 1), "lists 1 changed acceptance(s); the row's changed_explained is 2"),
                            (appendix_text(2, 0, 1), "lists 0 new acceptance(s); the row's new_explained is 1"),

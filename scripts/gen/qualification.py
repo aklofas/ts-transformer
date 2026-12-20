@@ -176,7 +176,9 @@ PRODUCER_KEY = "producer_commit"
 CORPUS_EMITTED = (DIGESTS_KEY, BASELINE_DIGESTS_KEY, ACCEPTANCES_KEY, REMOVED_KEY, PRODUCER_KEY)
 # Both: the UTC time the run completed; the row's `date` is its date part.
 COMPLETED_KEY = "completed_utc"
-ACCEPTANCE_LINE = re.compile(r"(changed|new|removed) [0-9a-f]{64} [^\x00-\x1f\x7f]+\n")
+# A reason holds no control character and neither U+2028 nor U+2029, as the corpus tool
+# refuses them: each acceptance is one line, ended by "\n".
+ACCEPTANCE_LINE = re.compile("(changed|new|removed) [0-9a-f]{64} [^\x00-\x1f\x7f-\x9f\u2028\u2029]+\n")
 # The row's count for each kind of acceptance.
 ACCEPTANCE_COUNTS = (("changed", "changed_explained"), ("new", NEW_KEY), ("removed", REMOVED_KEY))
 
@@ -299,7 +301,8 @@ def _acceptance_problems(root, i, r):
     except UnicodeDecodeError:
         return problems + ["%s: %s is not UTF-8" % (i, rel)]
     listed = {kind: 0 for kind, _ in ACCEPTANCE_COUNTS}
-    for n, line in enumerate(text.splitlines(keepends=True), 1):
+    # Lines end at "\n" only: str.splitlines also breaks at U+2028, a form feed and more.
+    for n, line in enumerate(re.findall(r"[^\n]*\n|[^\n]+\Z", text), 1):
         m = ACCEPTANCE_LINE.fullmatch(line)
         if not m:
             problems.append("%s: %s line %d is not `<changed|new|removed> <64-hex sha> <reason>`" % (i, rel, n))
