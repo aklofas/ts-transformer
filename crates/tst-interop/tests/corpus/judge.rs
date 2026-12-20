@@ -227,3 +227,145 @@ fn a_receiver_that_loses_timestamps_fails_the_judge() {
         v.failures
     );
 }
+
+#[test]
+fn an_extra_sample_in_a_pid_digest_fails_it() {
+    let d = digest();
+    let pid = first_pid(&d);
+    let mut got = d.clone();
+    got.configs
+        .get_mut("default")
+        .unwrap()
+        .pids
+        .get_mut(&pid)
+        .unwrap()
+        .samples += 1;
+    for path in ["srt", "rist", "udp", "tcp"] {
+        let v = judge(path, &d, Some(&got), &ReceiverOutcome::Completed);
+        assert_eq!(
+            v.failures,
+            [format!("pid {pid}: samples differs")],
+            "{path}"
+        );
+    }
+}
+
+/// What the replay judge compares, field by field of the received digest
+/// changed alone, on the four TS paths and on `rtsp-publish` (which re-muxes
+/// with its own PIDs and timing): `true` compared, so the change fails the
+/// verdict; `false` ignored. Every field of the digest has a row, so a field
+/// added later, or a comparison widened or narrowed, fails here first.
+#[test]
+fn the_replay_judge_ignores_exactly_these_aggregates() {
+    use tst_interop::corpus::digest::ConfigDigest;
+
+    fn cfg(d: &mut FileDigest) -> &mut ConfigDigest {
+        d.configs.get_mut("default").unwrap()
+    }
+    type Edit = fn(&mut FileDigest);
+    // (field, compared on srt / rist / udp / tcp, compared on rtsp-publish, edit)
+    let table: Vec<(&str, bool, bool, Edit)> = vec![
+        ("schema_version", false, false, |d| d.schema_version += 1),
+        ("sha256", false, false, |d| d.sha256 = sha_of(b"other")),
+        ("bytes", false, false, |d| d.bytes += 1),
+        ("prefix_seconds", false, false, |d| {
+            d.prefix_seconds = Some(1)
+        }),
+        ("elementary_sha256", false, true, |d| {
+            d.elementary_sha256 = sha_of(b"other")
+        }),
+        ("configs other than default", false, false, |d| {
+            for (k, c) in d.configs.iter_mut().filter(|(k, _)| *k != "default") {
+                assert!(!k.is_empty());
+                c.feed_errors += 1;
+                c.klv_records += 1;
+                c.klv_records_sha256 = sha_of(b"other");
+            }
+        }),
+        ("default.feed_errors", true, true, |d| {
+            cfg(d).feed_errors += 1
+        }),
+        ("default.feed_error_kinds", false, false, |d| {
+            cfg(d).feed_error_kinds.insert("Probe".into(), 1);
+        }),
+        ("default.pids", true, false, |d| {
+            let pid = first_pid(d);
+            cfg(d).pids.get_mut(&pid).unwrap().metadata += 1;
+        }),
+        ("default.klv_records", false, true, |d| {
+            cfg(d).klv_records += 1
+        }),
+        ("default.klv_decoded", false, false, |d| {
+            cfg(d).klv_decoded += 1
+        }),
+        ("default.klv_unknown", false, false, |d| {
+            cfg(d).klv_unknown += 1
+        }),
+        ("default.klv_records_sha256", true, false, |d| {
+            cfg(d).klv_records_sha256 = sha_of(b"other")
+        }),
+        ("default.stats.program_maps_seen", false, false, |d| {
+            cfg(d).stats.program_maps_seen += 1
+        }),
+        ("default.stats.pmt_versions_seen", false, false, |d| {
+            cfg(d).stats.pmt_versions_seen += 1
+        }),
+        ("default.stats.discontinuities", false, false, |d| {
+            cfg(d).stats.discontinuities += 1
+        }),
+        ("default.stats.nonconformant", false, false, |d| {
+            cfg(d).stats.nonconformant += 1
+        }),
+        ("default.stats.programs_seen", false, false, |d| {
+            cfg(d).stats.programs_seen += 1
+        }),
+        ("default.stats.unwrap_reanchors", false, false, |d| {
+            cfg(d).stats.unwrap_reanchors += 1
+        }),
+    ];
+    let d = digest();
+    assert_eq!(d.configs.len(), 3, "the configurations the table edits");
+    // The table names every field the digest serialises.
+    let v = serde_json::to_value(&d).unwrap();
+    let keys = |v: &serde_json::Value, prefix: &str| -> Vec<String> {
+        v.as_object()
+            .unwrap()
+            .keys()
+            .map(|k| format!("{prefix}{k}"))
+            .collect()
+    };
+    let mut fields: Vec<String> = keys(&v, "")
+        .into_iter()
+        .filter(|k| k != "configs")
+        .chain(["configs other than default".to_string()])
+        .chain(
+            keys(&v["configs"]["default"], "default.")
+                .into_iter()
+                .filter(|k| k != "default.stats"),
+        )
+        .chain(keys(&v["configs"]["default"]["stats"], "default.stats."))
+        .collect();
+    fields.sort();
+    let mut named: Vec<String> = table.iter().map(|(f, ..)| f.to_string()).collect();
+    named.sort();
+    assert_eq!(named, fields);
+
+    for (field, on_ts, on_publish, edit) in &table {
+        let mut got = d.clone();
+        edit(&mut got);
+        assert_ne!(got, d, "{field}: the edit changed nothing");
+        for path in ["srt", "rist", "udp", "tcp", "rtsp-publish"] {
+            let compared = if path == "rtsp-publish" {
+                *on_publish
+            } else {
+                *on_ts
+            };
+            let v = judge(path, &d, Some(&got), &ReceiverOutcome::Completed);
+            assert_eq!(
+                v.pass, !compared,
+                "{field} on {path}: compared {compared}, failures {:?}",
+                v.failures
+            );
+        }
+    }
+}
