@@ -7,14 +7,16 @@
 //! [`Relay::mute_existing`] stops forwarding in both directions for every
 //! flow that exists at that moment; a flow created later forwards normally.
 //! [`Relay::mute_all`] mutes the flows created later too, so a re-dial
-//! reaches the relay and no further.
+//! reaches the relay and no further. [`Relay::start_with_delay`] holds every
+//! datagram from a caller for a fixed time before it goes on, in the order
+//! they came.
 
 use std::collections::HashMap;
 use std::net::{SocketAddr, UdpSocket};
 use std::sync::atomic::{AtomicBool, Ordering};
-use std::sync::{Arc, Mutex};
+use std::sync::{Arc, Mutex, mpsc};
 use std::thread::{self, JoinHandle};
-use std::time::Duration;
+use std::time::{Duration, Instant};
 
 /// How long a relay thread waits for a datagram before it looks at the
 /// stop flag again.
@@ -36,6 +38,8 @@ struct Shared {
     /// The threads that forward from the listener back to each caller,
     /// joined by [`Relay`]'s `Drop`.
     back: Mutex<Vec<JoinHandle<()>>>,
+    /// How long a datagram from a caller is held before it goes upstream.
+    delay: Duration,
 }
 
 /// The test's handle on a running relay. Its threads each hold the shared
@@ -49,6 +53,12 @@ pub struct Relay {
 impl Relay {
     /// Start a relay on a loopback port that forwards to `upstream`.
     pub fn start(upstream: SocketAddr) -> Self {
+        Self::start_with_delay(upstream, Duration::ZERO)
+    }
+
+    /// [`Relay::start`] whose callers' datagrams reach `upstream` `delay`
+    /// late, in the order they came; the way back is not delayed.
+    pub fn start_with_delay(upstream: SocketAddr, delay: Duration) -> Self {
         let front = UdpSocket::bind("127.0.0.1:0").expect("relay front bind");
         front.set_read_timeout(Some(POLL)).expect("relay timeout");
         let shared = Arc::new(Shared {
@@ -58,6 +68,7 @@ impl Relay {
             mute_new: AtomicBool::new(false),
             stop: AtomicBool::new(false),
             back: Mutex::new(Vec::new()),
+            delay,
         });
         let s = Arc::clone(&shared);
         let front_thread = thread::spawn(move || front_loop(&s));
@@ -119,6 +130,13 @@ impl Drop for Relay {
 // unreachable (a peer socket already closed) as `ConnectionReset` on the
 // next receive.
 fn front_loop(shared: &Arc<Shared>) {
+    // With a delay, one more thread sends each datagram when it is due. The
+    // delay is the same for all, so they leave in the order they came.
+    let delayed = (!shared.delay.is_zero()).then(|| {
+        let (tx, rx) = mpsc::channel();
+        let s = Arc::clone(shared);
+        (tx, thread::spawn(move || delay_loop(&s, &rx)))
+    });
     let mut buf = [0u8; 2048];
     while !shared.stop.load(Ordering::SeqCst) {
         let Ok((n, from)) = shared.front.recv_from(&mut buf) else {
@@ -130,7 +148,35 @@ fn front_loop(shared: &Arc<Shared>) {
         if flow.muted.load(Ordering::SeqCst) {
             continue;
         }
-        let _ = flow.up.send(&buf[..n]);
+        match &delayed {
+            Some((tx, _)) => {
+                let _ = tx.send((Instant::now() + shared.delay, flow, buf[..n].to_vec()));
+            }
+            None => {
+                let _ = flow.up.send(&buf[..n]);
+            }
+        }
+    }
+    if let Some((tx, h)) = delayed {
+        drop(tx);
+        let _ = h.join();
+    }
+}
+
+/// A datagram held by a delaying relay: when it is due, its flow, its bytes.
+type Held = (Instant, Arc<Flow>, Vec<u8>);
+
+/// Sends each held datagram upstream when it is due; ends once the front
+/// thread has dropped its end of the queue.
+fn delay_loop(shared: &Shared, held: &mpsc::Receiver<Held>) {
+    while let Ok((due, flow, bytes)) = held.recv() {
+        if shared.stop.load(Ordering::SeqCst) {
+            continue;
+        }
+        thread::sleep(due.saturating_duration_since(Instant::now()));
+        if !flow.muted.load(Ordering::SeqCst) {
+            let _ = flow.up.send(&bytes);
+        }
     }
 }
 

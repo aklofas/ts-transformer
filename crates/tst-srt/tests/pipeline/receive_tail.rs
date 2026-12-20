@@ -225,32 +225,47 @@ fn a_receive_shell_keeps_the_tail_when_the_sender_closes_after_its_last_send() {
     }
 }
 
+/// How late the sender's datagrams reach the receiver in
+/// [`a_receive_shell_with_nothing_held_reports_the_break_at_once`].
+const SENDER_DELAY: Duration = Duration::from_millis(200);
+
 /// A receive shell that has nothing left to read when the sender closes
-/// reports the break at once instead of waiting out the drain's bound
-/// (one latency + 50 ms). The sender (1 000 ms latency) sends five
-/// messages and closes one latency + 200 ms after the last, so every one
-/// is due before the close; all five come out, and `TransportBroken`
-/// comes within 500 ms of the close, where the bound would take about a
-/// second.
+/// reports the break at once instead of reading on until libsrt removes
+/// the socket. The sender (1 000 ms latency) sends five messages and
+/// closes once every one is due; all five come out, and `TransportBroken`
+/// comes within 600 ms of the close (measured: 0.2 s with the rule, 1 s
+/// without).
+///
+/// The sender's datagrams, its close among them, reach the receiver
+/// [`SENDER_DELAY`] late through a relay. The sender's close, in this
+/// process, wakes libsrt's clean-up at once; without the delay that pass
+/// nearly always finds the receiving socket already broken with nothing
+/// held and removes it, so the receive ends at once whatever the rule
+/// under test does. With the delay the pass runs before the break
+/// arrives, and the next one comes about a second later.
 #[test]
 fn a_receive_shell_with_nothing_held_reports_the_break_at_once() {
     require_loopback!();
     let latency = Duration::from_millis(1_000);
     let lb = listener(latency, None);
-    let port = lb.port;
+    let relay = crate::relay::Relay::start_with_delay(
+        std::net::SocketAddr::from(([127, 0, 0, 1], lb.port)),
+        SENDER_DELAY,
+    );
     let receiver = lb.spawn_accept(read_to_the_end);
     receiver.wait_ready();
     let mut config = SrtSocketConfig::sender_defaults();
     config.latency = Some(latency);
-    let mut socket = SrtSocket::connect_with(&config, ("127.0.0.1", port)).expect("connect");
+    let mut socket = SrtSocket::connect_with(&config, relay.addr()).expect("connect");
     let mut sent_at = Vec::new();
     for n in 0..5 {
         socket.send(&numbered(n)).expect("send");
         sent_at.push(Instant::now());
     }
-    // Part of the setup, not a wait for the reader: a message that is due
-    // is handed out at once, whether or not the reader has taken it yet.
-    std::thread::sleep(latency + Duration::from_millis(200));
+    // Part of the setup, not a wait for the reader: every message is due
+    // before the close, and one that is due is handed out at once, whether
+    // or not the reader has taken it yet.
+    std::thread::sleep(latency + SENDER_DELAY + Duration::from_millis(200));
     let dropped = socket.stats().map_or(0, |s| s.packets_dropped_send_side);
     let closed_at = Instant::now();
     socket.close();
@@ -267,7 +282,7 @@ fn a_receive_shell_with_nothing_held_reports_the_break_at_once() {
         .expect("the read ended")
         .saturating_duration_since(sent.closed_at);
     assert!(
-        after_close <= Duration::from_millis(500),
+        after_close <= Duration::from_millis(600),
         "the break came {after_close:?} after the close: with nothing held there is nothing \
          to wait for"
     );
