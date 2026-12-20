@@ -1182,3 +1182,20 @@ fn a_because_with_a_newline_is_refused() {
         assert!(!run.join("sweep.json").exists(), "{why:?}");
     }
 }
+
+/// U+2028 and U+2029 are no control characters, but many readers break a
+/// line at them, so a reason holding one would be two lines of the appendix.
+#[test]
+fn a_because_with_a_unicode_line_separator_is_refused() {
+    let (dir, shas) = two_files("sw-sepwhy");
+    for why in ["line\u{2028}separator", "paragraph\u{2029}separator"] {
+        let run = temp_dir_named("sw-sepwhy-run");
+        let out = sweep(&dir, &run, &["--accept", &shas[0], "--because", why]);
+        assert_eq!(out.status.code(), Some(2), "{why:?}: {out:?}");
+        assert!(
+            String::from_utf8_lossy(&out.stderr).contains("or a line separator"),
+            "{why:?}: {out:?}"
+        );
+        assert!(!run.join("sweep.json").exists(), "{why:?}");
+    }
+}

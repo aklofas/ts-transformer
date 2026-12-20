@@ -143,7 +143,7 @@ pub fn acceptances_appendix(sweep: &SweepSummary) -> Result<String, String> {
     for a in &sweep.accepted {
         if reason_problem(&a.because).is_some() {
             return Err(format!(
-                "the reason accepted for {} holds a control character or is empty; sweep again with a one-line --because",
+                "the reason accepted for {} holds a control character or a line separator, or is empty; sweep again with a one-line --because",
                 a.sha
             ));
         }

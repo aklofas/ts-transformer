@@ -239,13 +239,18 @@ pub fn listed_digests_fingerprint<'a>(
 }
 
 /// What is wrong with an `--because` reason, if anything: each reason is
-/// one line of the acceptance appendix, so it holds no control character.
+/// one line of the acceptance appendix, so it holds no control character
+/// and neither U+2028 nor U+2029, where many readers break a line.
 pub fn reason_problem(because: &str) -> Option<&'static str> {
     if because.trim().is_empty() {
         Some("needs a non-empty reason")
-    } else if because.chars().any(char::is_control) {
+    } else if because
+        .chars()
+        .any(|c| c.is_control() || matches!(c, '\u{2028}' | '\u{2029}'))
+    {
         Some(
-            "must not hold a control character: each reason is one line of the acceptance appendix",
+            "must not hold a control character or a line separator: each reason is one line of \
+             the acceptance appendix",
         )
     } else {
         None
