@@ -1111,12 +1111,12 @@ APPENDICES = {}
 
 def archive_row(id, kind, tree, overall_pass=True, date="2026-10-18", duration=259200, counts=None, legs=None, arch=None,
                 baseline=_DEFAULT, manifest=_DEFAULT, judge=_DEFAULT, profile=_DEFAULT, digests=_DEFAULT,
-                bdigests=_DEFAULT, new=None, removed=None, acceptances=_DEFAULT):
+                bdigests=_DEFAULT, new=None, removed=None, acceptances=_DEFAULT, producer=_DEFAULT):
     """One `[[archive]]` row. A soak row is by default the release profile judged by its own
-    tree's build (`judge`, `profile`); a corpus row by default compared with the pinned
-    decoded results BDIG, wrote DIG (`bdigests`, `digests`) and names the appendix its counts
-    describe (`acceptances`, the text or its SHA-256; `new` and `removed` write those counts).
-    None leaves a key out."""
+    tree's build (`judge`, `profile`); a corpus row by default was produced by its own tree's
+    build (`producer`), compared with the pinned decoded results BDIG, wrote DIG (`bdigests`,
+    `digests`) and names the appendix its counts describe (`acceptances`, the text or its
+    SHA-256; `new` and `removed` write those counts). None leaves a key out."""
     row = ('\n[[archive]]\nid = "%s"\nkind = "%s"\ntree = "%s"\noverall_pass = %s\n'
            'note = "n"\ndate = "%s"\n' % (id, kind, tree, "true" if overall_pass else "false", date))
     if kind == "soak":
@@ -1156,6 +1156,10 @@ def archive_row(id, kind, tree, overall_pass=True, date="2026-10-18", duration=2
             acceptances = sha256_text(acceptances)
         if acceptances is not None:
             row += 'acceptances_sha256 = "%s"\n' % acceptances
+        if producer is _DEFAULT:
+            producer = tree
+        if producer is not None:
+            row += 'producer_commit = "%s"\n' % producer
     for k, v in (counts or {}).items():
         row += "%s = %s\n" % (k, str(v).lower() if isinstance(v, bool) else v)
     return row
@@ -1431,6 +1435,49 @@ class AcceptanceAppendixTests(unittest.TestCase):
         rows = archives_toml(archive_row("a/b", "corpus", SHA, counts=COUNTS))
         self.assertIn("a/b: an archive id that names an acceptance appendix is a plain file name",
                       self.problems(rows, {"a/b": None}))
+
+
+class CorpusProducerTests(unittest.TestCase):
+    """A release corpus row was swept and replayed by the build of the tree it names: the
+    corpus tool's results from another build never qualify."""
+
+    def rows(self, tree=SHA, **corpus):
+        return archives_toml(archive_row("soak-rel", "soak", SHA, legs=FIVE),
+                             archive_row("corpus-rel", "corpus", tree, counts=COUNTS, **corpus))
+
+    def test_a_row_produced_by_its_trees_build_is_go_and_recorded(self):
+        rec = collect(release=True, archives=self.rows())
+        self.assertEqual(rec["verdict"], "GO", rec["verdict_reasons"])
+        self.assertEqual(rec["release_vm"]["corpus"]["producer_commit"], SHA)
+
+    def test_a_row_that_names_no_producer_is_no_go(self):
+        rec = collect(release=True, archives=self.rows(producer=None))
+        self.assertEqual(rec["verdict_reasons"], [
+            "corpus: archive corpus-rel names no producer_commit; a release corpus row names the build that "
+            "swept and replayed it"])
+        self.assertIsNone(rec["release_vm"]["corpus"]["producer_commit"])
+
+    def test_a_row_produced_by_another_build_is_no_go(self):
+        for producer in ("f" * 40, "unknown"):
+            with self.subTest(producer=producer):
+                rec = collect(release=True, archives=self.rows(producer=producer))
+                self.assertEqual(rec["verdict"], "NO-GO")
+                self.assertEqual(rec["verdict_reasons"], [
+                    "corpus: archive corpus-rel was produced by the build of %s, not of its tree %s; a corpus "
+                    "result from another build never qualifies" % (producer, SHA)])
+                self.assertEqual(collect(archives=self.rows(producer=producer))["verdict"], "GO")
+
+    def test_the_producer_is_the_corpus_rows_own_tree_not_the_soaks(self):
+        # The corpus ran on an earlier tree the qualified commit differs from in release documents only.
+        with mock.patch.object(q, "changed_paths", return_value=[]), \
+                mock.patch.object(q, "changed_release_documents", return_value=["CHANGELOG.md"]), \
+                mock.patch.object(q, "admitted_changes", return_value={"changed_generators": [], "version_sweep": None}):
+            ok = collect(release=True, archives=self.rows(tree=OLD_TREE))
+            soaks = collect(release=True, archives=self.rows(tree=OLD_TREE, producer=SHA))
+        self.assertEqual(ok["verdict"], "GO", ok["verdict_reasons"])
+        self.assertEqual(soaks["verdict_reasons"], [
+            "corpus: archive corpus-rel was produced by the build of %s, not of its tree %s; a corpus result "
+            "from another build never qualifies" % (SHA, OLD_TREE)])
 
 
 class AdvisoryDbPinTests(unittest.TestCase):
@@ -2627,7 +2674,7 @@ ARM72 = dict(SOAK72, id="soak-arm-rel", arch="aarch64")
 CORPUS = dict(ROW, id="corpus-rel", kind="corpus", expected_duration_s=None,
               baseline_manifest_sha256=BASELINE, manifest_sha256=PIN, digests_sha256=DIG,
               baseline_digests_sha256=BDIG, acceptances_sha256=sha256_text(appendix_text(2)),
-              **dict(COUNTS, files=251, identical=249))
+              producer_commit=SHA, **dict(COUNTS, files=251, identical=249))
 
 
 class WaiverTests(unittest.TestCase):
