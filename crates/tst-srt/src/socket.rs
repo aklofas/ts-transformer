@@ -717,7 +717,7 @@ impl SrtSocket {
         let Some(_op) = crate::exit_guard::enter() else {
             return Err(OptionError::InvalidState);
         };
-        set_linger(self.handle, Duration::ZERO)
+        set_linger_raw(self.handle, Duration::ZERO).map_err(|raw| self.option_error(raw))
     }
 
     /// Explicit close; rare. Drop handles the normal path.
@@ -992,6 +992,11 @@ struct LingerOpt {
 /// causing `srt_close` to return immediately and discard any unsent
 /// payload. Non-zero seconds are clamped into `i32` range.
 pub(crate) fn set_linger(handle: srt_sys::SRTSOCKET, d: Duration) -> Result<(), OptionError> {
+    set_linger_raw(handle, d).map_err(Into::into)
+}
+
+/// [`set_linger`] with libsrt's error as it came.
+fn set_linger_raw(handle: srt_sys::SRTSOCKET, d: Duration) -> Result<(), crate::error::RawError> {
     // Field types differ per platform (see `LingerOpt`): Win32 LINGER fields
     // are `u_short` (cap at u16::MAX seconds), POSIX `int`.
     #[cfg(windows)]
@@ -1020,7 +1025,7 @@ pub(crate) fn set_linger(handle: srt_sys::SRTSOCKET, d: Duration) -> Result<(), 
         )
     };
     if rc < 0 {
-        return Err(last_error().into());
+        return Err(last_error());
     }
     Ok(())
 }
@@ -2291,7 +2296,7 @@ mod dial_tests {
     use super::dial_hooks::{self, arm};
     use super::{SrtSocket, SrtSocketConfig, SrtSocketState, closed_during_dial};
     use crate::config::SrtListenerConfig;
-    use crate::error::{RecvError, RejectReason, SendError, SrtConnectError};
+    use crate::error::{OptionError, RecvError, RejectReason, SendError, SrtConnectError};
     use crate::options::{Passphrase, StreamId};
     use crate::{SrtListener, SrtListenerBuilder};
     use std::cell::{Cell, RefCell};
@@ -2566,22 +2571,12 @@ mod dial_tests {
         if !loopback() {
             return;
         }
-        let (addr, close_tx, peer) = closing_peer(None);
-        CLOSE_PEER.with(|c| *c.borrow_mut() = Some(close_tx));
-        SAW.with(|b| b.set(false));
-        arm(&dial_hooks::AFTER_WAIT, close_peer_then_wait_until_gone);
         let config = SrtSocketConfig {
             payload_size: Some(1000),
             stream_id: Some(StreamId::new("handed-out").expect("stream id")),
             ..config(Duration::from_secs(3))
         };
-        let r = SrtSocket::connect_with(&config, addr);
-        let ran = dial_hooks::AFTER_WAIT.with(Cell::take).is_none();
-        CLOSE_PEER.with(|c| c.borrow_mut().take());
-        assert!(ran, "the hook never ran");
-        assert!(SAW.with(Cell::get), "libsrt never dropped the socket");
-        let mut socket = r.expect("a connection libsrt dropped is handed out");
-        assert_ne!(socket.state(), SrtSocketState::Connected);
+        let (mut socket, peer) = removed_hand_out(&config);
         assert_eq!(socket.payload_limit(), 1000, "the configured payload size");
         assert_eq!(
             socket.stream_id(),
@@ -2598,6 +2593,70 @@ mod dial_tests {
         assert!(
             matches!(sent, Err(SendError::ConnectionBroken)),
             "the first send gave {sent:?}"
+        );
+        drop(socket);
+        assert!(peer.join().expect("peer"), "the peer accepted");
+    }
+
+    /// A dial that libsrt drops between its wait and its reads, handed out
+    /// with the socket already removed, and the peer's thread.
+    fn removed_hand_out(config: &SrtSocketConfig) -> (SrtSocket, thread::JoinHandle<bool>) {
+        let (addr, close_tx, peer) = closing_peer(None);
+        CLOSE_PEER.with(|c| *c.borrow_mut() = Some(close_tx));
+        SAW.with(|b| b.set(false));
+        arm(&dial_hooks::AFTER_WAIT, close_peer_then_wait_until_gone);
+        let r = SrtSocket::connect_with(config, addr);
+        let ran = dial_hooks::AFTER_WAIT.with(Cell::take).is_none();
+        CLOSE_PEER.with(|c| c.borrow_mut().take());
+        assert!(ran, "the hook never ran");
+        assert!(SAW.with(Cell::get), "libsrt never dropped the socket");
+        let socket = r.expect("a connection libsrt dropped is handed out");
+        assert_eq!(socket.state(), SrtSocketState::Closed);
+        (socket, peer)
+    }
+
+    /// A timeout set on a socket libsrt has removed reads as on a closed
+    /// socket, not as a misuse of the API.
+    #[test]
+    fn set_send_timeout_on_a_removed_hand_out_reads_invalid_state() {
+        if !loopback() {
+            return;
+        }
+        let (mut socket, peer) = removed_hand_out(&config(Duration::from_secs(3)));
+        let got = socket.set_send_timeout(Some(Duration::from_millis(100)));
+        assert!(
+            matches!(got, Err(OptionError::InvalidState)),
+            "set_send_timeout gave {got:?}"
+        );
+        drop(socket);
+        assert!(peer.join().expect("peer"), "the peer accepted");
+    }
+
+    #[test]
+    fn set_recv_timeout_on_a_removed_hand_out_reads_invalid_state() {
+        if !loopback() {
+            return;
+        }
+        let (mut socket, peer) = removed_hand_out(&config(Duration::from_secs(3)));
+        let got = socket.set_recv_timeout(Some(Duration::from_millis(100)));
+        assert!(
+            matches!(got, Err(OptionError::InvalidState)),
+            "set_recv_timeout gave {got:?}"
+        );
+        drop(socket);
+        assert!(peer.join().expect("peer"), "the peer accepted");
+    }
+
+    #[test]
+    fn disable_linger_on_a_removed_hand_out_reads_invalid_state() {
+        if !loopback() {
+            return;
+        }
+        let (mut socket, peer) = removed_hand_out(&config(Duration::from_secs(3)));
+        let got = socket.disable_linger();
+        assert!(
+            matches!(got, Err(OptionError::InvalidState)),
+            "disable_linger gave {got:?}"
         );
         drop(socket);
         assert!(peer.join().expect("peer"), "the peer accepted");
