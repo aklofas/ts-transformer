@@ -135,8 +135,8 @@ tst_core::binding_record! {
         /// beyond a session's pre-connect limit.
         pub datagrams_unrouted: u64,
         /// Datagrams dropped because the WebRTC stack panicked while
-        /// finding the session they belong to. No session is closed for
-        /// it; these are not also counted in `datagrams_unrouted`.
+        /// matching them to their session. No session is closed for it;
+        /// these are not also counted in `datagrams_unrouted`.
         pub datagrams_panicked: u64,
     }
 }
