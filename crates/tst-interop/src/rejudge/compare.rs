@@ -692,12 +692,22 @@ pub fn compare_archived(archived: &[u8], cand: &[u8], identity: &[&str]) -> Arch
     }
 }
 
+/// Begins a stream shown escaped because it is not UTF-8.
+const NOT_UTF8: &str = "(not UTF-8) ";
+
+/// Begins UTF-8 text shown escaped because it itself begins with one of
+/// the two markers.
+const ESCAPED: &str = "(escaped) ";
+
 /// A stream as text: as written when it is UTF-8, else every byte that is
-/// not printable ASCII escaped, so two different streams never read alike.
+/// not printable ASCII escaped after `(not UTF-8) `. Text that itself
+/// begins with either marker is escaped too, after `(escaped) `, so two
+/// different streams never read alike.
 pub fn stream_text(bytes: &[u8]) -> String {
     match std::str::from_utf8(bytes) {
-        Ok(text) => text.to_string(),
-        Err(_) => format!("(not UTF-8) {}", bytes.escape_ascii()),
+        Ok(text) if !text.starts_with(NOT_UTF8) && !text.starts_with(ESCAPED) => text.to_string(),
+        Ok(_) => format!("{ESCAPED}{}", bytes.escape_ascii()),
+        Err(_) => format!("{NOT_UTF8}{}", bytes.escape_ascii()),
     }
 }
 
@@ -950,6 +960,34 @@ mod tests {
         assert_eq!(kinds(&entries), ["stderr"]);
         let text = entries[0].to_string();
         assert!(text.contains("xff") && text.contains("xfe"), "{text}");
+    }
+
+    /// The byte 0xFF against the text its escaped form spells: the two
+    /// streams differ, and so do the values shown and recorded for them.
+    #[test]
+    fn text_that_spells_the_escaped_form_of_other_bytes_reads_apart() {
+        let escaped = stream_text(&[0xFF]);
+        assert_eq!(escaped, "(not UTF-8) \\xff");
+        let doc = Some(r#"{"overall_pass":true}"#);
+        let mut base = run(0, "", doc);
+        let mut cand = run(0, "", doc);
+        base.stderr = vec![0xFF];
+        cand.stderr = escaped.into_bytes();
+        let Outcome::Differ(entries) = compare_runs(&base, &cand, &[]) else {
+            panic!("expected a difference");
+        };
+        let [Entry::Stderr { base, cand }] = &entries[..] else {
+            panic!("{entries:?}");
+        };
+        assert_ne!(base, cand);
+        assert_eq!(cand, "(escaped) (not UTF-8) \\\\xff");
+        let shown = entries[0].to_string();
+        let lines: Vec<&str> = shown.lines().collect();
+        assert_ne!(
+            lines[1].strip_prefix("base: "),
+            lines[2].strip_prefix("cand: "),
+            "{shown}"
+        );
     }
 
     #[test]
