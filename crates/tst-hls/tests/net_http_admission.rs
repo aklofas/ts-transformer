@@ -14,7 +14,7 @@ use std::net::{SocketAddr, TcpStream};
 use std::time::{Duration, Instant};
 
 use tst_core::publisher::Publisher;
-use tst_hls::{HlsPublisher, HlsPublisherBuilder};
+use tst_hls::{HlsPublisher, HlsPublisherBuilder, HttpLimits};
 
 /// The room an upper bound leaves past the deadline it checks.
 const SLACK: Duration = Duration::from_secs(5);
@@ -338,6 +338,28 @@ fn a_stalled_client_is_reset_when_the_server_stops() {
         (End::Reset, true),
         "{got} bytes read in {took:?} after the stop"
     );
+}
+
+#[test]
+fn a_timeout_of_duration_max_means_never() {
+    let dir = tmpdir("never");
+    let limits = HttpLimits::default()
+        .with_request_timeout(Duration::MAX)
+        .with_write_timeout(Duration::MAX);
+    let mut p = HlsPublisherBuilder::from_url("hls://127.0.0.1:0?mode=event")
+        .unwrap()
+        .output_dir(&dir.0)
+        .http_limits(limits)
+        .build()
+        .unwrap();
+    p.push_ts(&[0x47; 376]).unwrap();
+    p.cut_segment().unwrap();
+    let mut s = connect(p.local_addr().unwrap());
+    for path in ["/playlist.m3u8", "/segment_00000.ts"] {
+        s.write_all(get(path).as_bytes()).unwrap();
+        assert_eq!(read_response(&mut s), 200, "{path}");
+    }
+    p.finish().unwrap();
 }
 
 #[cfg(feature = "tls")]

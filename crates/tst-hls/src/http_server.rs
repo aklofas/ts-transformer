@@ -328,6 +328,11 @@ async fn connection(conn: Conn) {
     serve_conn(sock, server, &cancel).await;
 }
 
+/// hyper adds the head deadline to the clock, which panics past `Instant`'s
+/// range; a longer timeout is as good as this one, and tokio's own timers
+/// stop at the same bound.
+const FAR_FUTURE: Duration = Duration::from_secs(86_400 * 365 * 30);
+
 /// The one serve path for TLS and plain connections. hyper's head timer
 /// bounds each request head, and also the idle time before the next one on
 /// a keep-alive connection; a head over the limits gets hyper's 431.
@@ -342,7 +347,7 @@ where
     });
     let served = http1::Builder::new()
         .timer(TokioTimer::new())
-        .header_read_timeout(limits.request_timeout)
+        .header_read_timeout(limits.request_timeout.min(FAR_FUTURE))
         .max_header_size(limits.max_header_bytes)
         .max_headers(limits.max_headers)
         .serve_connection(TokioIo::new(io), svc);
