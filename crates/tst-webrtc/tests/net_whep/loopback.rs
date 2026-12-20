@@ -197,6 +197,7 @@ fn klv_goes_to_the_server_opened_channel_whatever_the_viewer_calls_its_own() {
         "{}",
         v.trace()
     );
+    wait_for_the_servers_channel(&m, &mut v);
     // And a second one, opened after the server's: the server must not
     // take it for its own.
     v.open_channel("klv");
@@ -319,6 +320,7 @@ fn a_full_data_channel_drops_klv_and_keeps_the_video() {
         "{}",
         v.trace()
     );
+    wait_for_the_servers_channel(&m, &mut v);
 
     // The viewer stops reading, so nothing acknowledges the data channel.
     // Five 100 000-byte records fill the 512 KiB send buffer; the rest are
@@ -1049,6 +1051,7 @@ fn records_above_64_kib_arrive_whole_on_the_data_channel() {
         "{}",
         v.trace()
     );
+    wait_for_the_servers_channel(&m, &mut v);
 
     // str0m's viewer advertises a 256 KiB max-message-size, as Chrome and
     // Safari do: both records, with their 13-byte header, are within it.
