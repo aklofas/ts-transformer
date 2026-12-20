@@ -65,9 +65,9 @@ use tst_core::transport::{BrokenCause, Transport, TransportError};
 
 use crate::binding::kind::{coarsen, kind_of_mux, kind_of_transport};
 use crate::ending::{self, Ending};
-use core::sync::atomic::{AtomicU8, Ordering};
 use crate::mutex::ShellMutex;
 use crate::shell_error::ShellErrorKind;
+use core::sync::atomic::{AtomicU8, Ordering};
 
 /// Stats snapshot for [`MuxSender`].
 #[must_use]
