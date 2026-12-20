@@ -404,6 +404,63 @@ fn records_bound_after_a_rebase_share_one_splice() {
     assert_eq!(m.stats().klv_sei_inserted, 4);
 }
 
+/// A P-frame that names its producer and its place in that producer's run
+/// in its slice data, after the NAL header. ASCII, so no `00 00` run can
+/// split the unit.
+fn tagged_p(lane: u64, k: u64) -> Vec<u8> {
+    let mut au = vec![0, 0, 1, 0x41];
+    au.extend_from_slice(format!("{lane}:{k}").as_bytes());
+    au
+}
+
+/// The producer and index a [`tagged_p`] frame names. Such a frame is one
+/// NAL unit, small enough to travel as one payload.
+fn tag(f: &tst_webrtc::mount::FramePacket) -> (usize, u64) {
+    assert_eq!(f.payloads.len(), 1, "one payload per tagged frame");
+    let text = std::str::from_utf8(&f.payloads[0].payload[1..]).expect("an ASCII tag");
+    let (lane, k) = text.split_once(':').expect("lane:index");
+    (lane.parse().unwrap(), k.parse().unwrap())
+}
+
+/// The frames two producers queued, drained after both finished: none was
+/// dropped, each step backwards in RTP time is one the clock counted as
+/// reordered, and each producer's frames arrive complete and in push
+/// order. A frame's producer is read from its content, never from its RTP
+/// time: a rebase moves the clock forward by the PTS gap, so after enough
+/// rebases the stamps no longer tell the producers apart.
+fn assert_queued_in_clock_order(
+    m: &MountHandle,
+    rx: &std::sync::mpsc::Receiver<MediaMsg>,
+    per_lane: u64,
+) {
+    assert_eq!(m.stats().viewer_packets_dropped_queue_full, 0);
+    let mut frames = Vec::new();
+    while let Ok(msg) = rx.try_recv() {
+        if let MediaMsg::Frame { packet, .. } = msg {
+            frames.push(packet);
+        }
+    }
+    assert_eq!(frames.len() as u64, 1 + 2 * per_lane);
+    let backwards = frames
+        .windows(2)
+        .filter(|w| (w[1].rtp_ts.wrapping_sub(w[0].rtp_ts) as i32) < 0)
+        .count() as u64;
+    assert_eq!(backwards, m.stats().frames_pts_reordered);
+    assert!(frames[0].keyframe);
+    let mut lanes: [Vec<u64>; 2] = [Vec::new(), Vec::new()];
+    for f in &frames[1..] {
+        let (lane, k) = tag(f);
+        lanes[lane].push(k);
+    }
+    let want: Vec<u64> = (0..per_lane).collect();
+    for (lane, own) in lanes.iter().enumerate() {
+        assert_eq!(
+            own, &want,
+            "lane {lane}: its frames complete and in push order"
+        );
+    }
+}
+
 /// Two threads pushing through clones of one handle: frames reach the media
 /// queue in the order the clock stamped them. Each frame the clock saw
 /// below its predecessor counts in `frames_pts_reordered`, so the number of
@@ -426,7 +483,8 @@ fn concurrent_pushes_are_queued_in_clock_order() {
                 barrier.wait();
                 for k in 0..PER_THREAD {
                     let pts = (1 + 2 * k + lane) * 3000;
-                    m.push_video(P, Pts90khz::new(pts as i64), false).unwrap();
+                    m.push_video(&tagged_p(lane, k), Pts90khz::new(pts as i64), false)
+                        .unwrap();
                 }
             })
         })
@@ -434,31 +492,37 @@ fn concurrent_pushes_are_queued_in_clock_order() {
     for t in producers {
         t.join().unwrap();
     }
-    assert_eq!(m.stats().viewer_packets_dropped_queue_full, 0);
-    let mut stamps = Vec::new();
-    while let Ok(msg) = rx.try_recv() {
-        if let MediaMsg::Frame { packet, .. } = msg {
-            stamps.push(packet.rtp_ts);
+    assert_queued_in_clock_order(&m, &rx, PER_THREAD);
+}
+
+/// The schedule two producers can fall into, played on one thread: lane 0
+/// runs 600 frames (20 s of PTS) ahead, then the lanes alternate one frame
+/// each. Every lane-1 frame is then more than 10 s behind the frame before
+/// it, so the clock rebases at each one (the documented rule) and moves its
+/// RTP time forward by the whole gap.
+#[test]
+fn producers_far_apart_rebase_the_clock_and_keep_their_own_order() {
+    const PER_LANE: u64 = 2_000;
+    const LEAD: u64 = 600;
+    let (m, rx) = MountHandle::for_test(MountConfig::default());
+    m.push_video(&au(&[SPS, PPS, IDR]), Pts90khz::new(0), true)
+        .unwrap();
+    let push = |lane: u64, k: u64| {
+        let pts = (1 + 2 * k + lane) * 3000;
+        m.push_video(&tagged_p(lane, k), Pts90khz::new(pts as i64), false)
+            .unwrap();
+    };
+    for k in 0..LEAD {
+        push(0, k);
+    }
+    for k in 0..PER_LANE {
+        push(1, k);
+        if LEAD + k < PER_LANE {
+            push(0, LEAD + k);
         }
     }
-    assert_eq!(stamps.len() as u64, 1 + 2 * PER_THREAD);
-    let backwards = stamps
-        .windows(2)
-        .filter(|w| (w[1].wrapping_sub(w[0]) as i32) < 0)
-        .count() as u64;
-    assert_eq!(backwards, m.stats().frames_pts_reordered);
-    // Each producer's own frames keep their push order. The clock's origin
-    // is random, so stamps are read relative to the keyframe's (PTS 0),
-    // which also keeps a 32-bit wrap inside the run from reordering them.
-    let origin = stamps[0];
-    for lane in 0..2u32 {
-        let own: Vec<u32> = stamps
-            .iter()
-            .map(|ts| ts.wrapping_sub(origin))
-            .filter(|rel| (rel / 3000) % 2 == 1 - lane)
-            .collect();
-        assert!(own.windows(2).all(|w| w[0] < w[1]), "lane {lane}");
-    }
+    assert!(m.stats().rtp_clock_rebases > 0, "{:?}", m.stats());
+    assert_queued_in_clock_order(&m, &rx, PER_LANE);
 }
 
 /// An H.265 access unit above temporal layer 0: the KLV SEI spliced into it
