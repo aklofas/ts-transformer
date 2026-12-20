@@ -41,6 +41,7 @@ use pyo3::intern;
 use pyo3::prelude::*;
 
 use secrecy::SecretString;
+use tst_core::url::common::MAX_BYTE_SIZE;
 use tst_rtp::error::RtspError as RustRtspError;
 use tst_rtp::rtsp::client::session::RtspSession as RustRtspSession;
 use tst_rtp::rtsp::client::{
@@ -371,6 +372,12 @@ fn holds_an_even_pair(lo: i64, hi: i64) -> bool {
 /// `(lo, hi)` is where such a session binds its media ports (an even RTP
 /// port and the next one; `None`, the default, lets the operating system
 /// pick). A range that holds no such pair raises `ValueError`.
+///
+/// `sndbuf` is the send buffer (`SO_SNDBUF`) of the control connection, the
+/// client's only TCP connection (it also carries a TCP-interleaved
+/// session's media and a push's frames): 1 byte to 256 MiB, `None`, the
+/// default, leaves the system's buffer alone. Anything else raises
+/// `ValueError`.
 #[pyclass(name = "RtspClientConfig", module = "tstrans.rtp", frozen)]
 pub struct PyRtspClientConfig {
     url: String,
@@ -387,6 +394,7 @@ pub struct PyRtspClientConfig {
     user_agent: Option<String>,
     media_source: MediaSourceArg,
     udp_port_range: Option<(u16, u16)>,
+    sndbuf: Option<usize>,
 }
 
 /// A millisecond knob: `None`, or a positive count.
@@ -421,6 +429,7 @@ impl PyRtspClientConfig {
         user_agent = None,
         media_source = MediaSourceArg::SetupReply,
         udp_port_range = None,
+        sndbuf = None,
     ))]
     #[allow(clippy::too_many_arguments)]
     fn new(
@@ -436,6 +445,7 @@ impl PyRtspClientConfig {
         user_agent: Option<String>,
         media_source: MediaSourceArg,
         udp_port_range: Option<(i64, i64)>,
+        sndbuf: Option<i64>,
     ) -> PyResult<Self> {
         if url.is_empty() {
             return Err(PyValueError::new_err(
@@ -475,6 +485,18 @@ impl PyRtspClientConfig {
                 )));
             }
         };
+        let sndbuf = match sndbuf {
+            None => None,
+            Some(n) => match usize::try_from(n) {
+                Ok(n) if (1..=MAX_BYTE_SIZE).contains(&n) => Some(n),
+                _ => {
+                    return Err(PyValueError::new_err(format!(
+                        "RtspClientConfig: sndbuf must be between 1 and {MAX_BYTE_SIZE} bytes, \
+                         got {n}"
+                    )));
+                }
+            },
+        };
         Ok(Self {
             url,
             auth: auth_obj,
@@ -488,6 +510,7 @@ impl PyRtspClientConfig {
             user_agent,
             media_source,
             udp_port_range,
+            sndbuf,
         })
     }
 
@@ -555,12 +578,17 @@ impl PyRtspClientConfig {
         self.udp_port_range
     }
 
+    #[getter]
+    fn sndbuf(&self) -> Option<usize> {
+        self.sndbuf
+    }
+
     fn __repr__(&self) -> String {
         format!(
             "RtspClientConfig(url={:?}, auth={}, transport_pref={:?}, \
              tls_root_certs_pem={}, keepalive={}, rtsp_version={:?}, \
              keepalive_interval_ms={}, connect_timeout_ms={}, request_timeout_ms={}, \
-             media_source={}, udp_port_range={}, user_agent={})",
+             media_source={}, udp_port_range={}, user_agent={}, sndbuf={})",
             rtsp_url_for_display(&self.url),
             if self.auth.is_some() {
                 "<auth>"
@@ -588,6 +616,8 @@ impl PyRtspClientConfig {
             self.user_agent
                 .as_deref()
                 .map_or_else(|| "None".to_owned(), |ua| format!("{ua:?}")),
+            self.sndbuf
+                .map_or_else(|| "None".to_owned(), |n| n.to_string()),
         )
     }
 }
@@ -747,6 +777,9 @@ fn builder_from_config(py: Python<'_>, config: &PyRtspClientConfig) -> PyResult<
     builder = builder.media_source(config.media_source.to_rust());
     if let Some((lo, hi)) = config.udp_port_range {
         builder = builder.udp_port_range(lo, hi);
+    }
+    if let Some(n) = config.sndbuf {
+        builder = builder.sndbuf(n);
     }
 
     // `transport_pref` / `rtsp_version` (non-default values override the

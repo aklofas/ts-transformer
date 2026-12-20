@@ -112,6 +112,21 @@ def test_a_port_range_that_is_not_a_pair_is_refused():
         RtspClientConfig(url=_URL, udp_port_range=5004)
 
 
+def test_sndbuf_round_trips():
+    assert RtspClientConfig(url=_URL).sndbuf is None
+    assert RtspClientConfig(url=_URL, sndbuf=None).sndbuf is None
+    assert RtspClientConfig(url=_URL, sndbuf=262144).sndbuf == 262144
+    assert RtspClientConfig(url=_URL, sndbuf=256 * 1024 * 1024).sndbuf == 256 * 1024 * 1024
+    assert "sndbuf=262144" in repr(RtspClientConfig(url=_URL, sndbuf=262144))
+    assert "sndbuf=None" in repr(RtspClientConfig(url=_URL))
+
+
+@pytest.mark.parametrize("value", [0, -1, 256 * 1024 * 1024 + 1])
+def test_a_sndbuf_out_of_range_is_value_error(value):
+    with pytest.raises(ValueError, match=f"sndbuf.*{value}"):
+        RtspClientConfig(url=_URL, sndbuf=value)
+
+
 # ---------------------------------------------------------------------------
 # The values reach the client: a scripted server
 # ---------------------------------------------------------------------------

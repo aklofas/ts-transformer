@@ -321,6 +321,22 @@ class RtspClientConfig:
     raises `ValueError`. When no pair of the range is free at SETUP, the
     default `transport_pref` sets up over TCP-interleaved instead and
     `TransportPref.UDP` raises `RtspError(IO)`.
+
+    `sndbuf` is the send buffer (`SO_SNDBUF`) of the control connection, the
+    client's only TCP connection, which also carries a TCP-interleaved
+    session's media and a push's frames. It is set right after the TCP
+    connect and, for `rtsps://`, before the TLS handshake; `None` (the
+    default) leaves the system's buffer alone. What a server that stops
+    reading leaves unsent in this machine's kernel is about the buffer the
+    system grants, never "at most the request": Linux caps the request at
+    `net.core.wmem_max` and then doubles it (with the default cap of
+    212 992, a request of 262144 holds about 416 KiB and a warning is
+    logged at every connect; 131072 holds 256 KiB without one); without
+    the setting it sizes the buffer itself, to a few megabytes (about
+    2.6 MB, measured on loopback). A size the system refuses raises `RtspError(IO)` at
+    connect. A UDP session's media sockets are not affected. Anything
+    outside 1 byte to 256 MiB raises `ValueError` (an int beyond 64 bits,
+    `OverflowError`).
     """
 
     def __new__(cls,
@@ -337,6 +353,7 @@ class RtspClientConfig:
         user_agent: Optional[str] = ...,
         media_source: Union[str, ipaddress.IPv4Address, ipaddress.IPv6Address] = ...,
         udp_port_range: Optional[Tuple[int, int]] = ...,
+        sndbuf: Optional[int] = ...,
     ) -> RtspClientConfig: ...
     @property
     def url(self) -> str: ...
@@ -362,6 +379,8 @@ class RtspClientConfig:
     def media_source(self) -> Union[str, ipaddress.IPv4Address, ipaddress.IPv6Address]: ...
     @property
     def udp_port_range(self) -> Optional[Tuple[int, int]]: ...
+    @property
+    def sndbuf(self) -> Optional[int]: ...
     def __repr__(self) -> str: ...
 
 
@@ -522,7 +541,8 @@ class RtspSession:
         `into_demux_receiver()` and `into_h264_receiver()` raise
         `RtspError(CLOSED)` (take the data plane before closing),
         `teardown()` returns `None` and a cancel handle taken earlier reads
-        `is_cancelled() == True`. The `with` exit calls this."""
+        `is_cancelled() == True`. The `with` exit calls this. The connection is
+        closed in order; only the client's own 5 s write stall resets it."""
         ...
     def cancel_handle(self) -> RtspCancelHandle:
         """A handle on the session's cancel; answers at once, also while
@@ -706,7 +726,10 @@ class RtspPushSession:
     def close(self) -> None:
         """End the session; returns `None` whatever the server answered.
         Idempotent: a later call, or one made while another `close()` runs,
-        returns at once."""
+        returns at once. It first sends the media still queued, so to a
+        server that has stopped reading it ends at the client's 5 s write
+        stall, which resets the connection; after a cancel it closes in
+        order."""
         ...
     def cancel_handle(self) -> RtspCancelHandle:
         """A handle on the push's cancel: `cancel()` ends a waiting data
