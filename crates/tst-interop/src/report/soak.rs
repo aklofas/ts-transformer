@@ -266,10 +266,20 @@ pub fn parse_rss_csv(text: &str) -> Result<Vec<RssSample>, String> {
 /// `soak.sh`'s declared run parameters, written to `soak-config.json`
 /// at launch — BEFORE any evidence exists — so `report soak` judges the
 /// run against what was configured, never against what the artifacts
-/// happen to contain.
+/// happen to contain. A key it does not model is refused at every level:
+/// a misspelt declaration would otherwise read as not declared.
 #[derive(Debug, Clone, Serialize, Deserialize)]
+#[serde(deny_unknown_fields)]
 pub struct SoakConfig {
     pub expected_duration_s: f64,
+    /// `uname -m` of the host the run launched on. Recorded, not judged.
+    #[serde(default)]
+    pub arch: Option<String>,
+    /// `true` when the operator launched the run as not a release run
+    /// (`TSTRANS_NOT_A_RELEASE=1`). `None` in a config written before
+    /// the key existed.
+    #[serde(default)]
+    pub not_a_release: Option<bool>,
     pub rss_cadence_s: f64,
     /// `warmup_s = min(MAX_WARMUP_S, expected_duration_s * warmup_fraction)`.
     pub warmup_fraction: f64,
@@ -326,6 +336,7 @@ pub struct SoakConfig {
 /// time: `headroom` is finite and `>= 1.0`, and
 /// `predicted_kb x headroom <= budget_kb`.
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
+#[serde(deny_unknown_fields)]
 #[non_exhaustive]
 pub struct MemoryGate {
     /// Summed expected RSS of the roles the run launches, in KiB, before
@@ -348,6 +359,7 @@ pub struct MemoryGate {
 /// while the published evidence claims another. The schedule half does
 /// the same for the impairment the proxy actually ran.
 #[derive(Debug, Clone, Serialize, Deserialize)]
+#[serde(deny_unknown_fields)]
 pub struct LegDeclaration {
     /// A [`crate::profiles`] name — rejected at parse time if unknown.
     pub profile: String,
@@ -456,6 +468,7 @@ pub struct LegDeclaration {
 /// and the log header's copy is what the receiver already judges
 /// against.
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(deny_unknown_fields)]
 pub struct CorruptionDeclaration {
     pub rate_per_10k: u32,
     pub min_gap: u64,
@@ -468,6 +481,7 @@ pub struct CorruptionDeclaration {
 /// `seed` and `phases` (see [`crate::impair::generate_schedule`]), so
 /// checking the three inputs checks the table.
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(deny_unknown_fields)]
 pub struct ScheduleDeclaration {
     pub seed: u64,
     pub phases: u32,
@@ -3783,6 +3797,8 @@ pub(crate) mod tests {
     fn cfg(span_s: f64, cadence_s: f64) -> SoakConfig {
         SoakConfig {
             expected_duration_s: span_s,
+            arch: None,
+            not_a_release: None,
             rss_cadence_s: cadence_s,
             warmup_fraction: 1.0 / 6.0,
             sampler_end_slack_s: 0.0,
@@ -8482,6 +8498,45 @@ pub(crate) mod tests {
         assert!(!verdict(&r, "leg_evidence_rist").pass);
         assert!(!r.overall_pass);
     }
+
+    /// The five-leg harvest's config: a `soak.sh` launch with every
+    /// optional block present.
+    pub(crate) fn launcher_config() -> serde_json::Value {
+        let path = std::path::Path::new(env!("CARGO_MANIFEST_DIR"))
+            .join("tests")
+            .join("fixtures")
+            .join("rejudge")
+            .join("five-legs")
+            .join("soak-config.json");
+        serde_json::from_str(&std::fs::read_to_string(path).unwrap()).unwrap()
+    }
+
+    #[test]
+    fn an_unknown_key_is_refused_at_every_level() {
+        parse_soak_config(&launcher_config().to_string()).expect("the fixture must parse");
+        for at in [
+            "",
+            "/memory_gate",
+            "/corruption_spec",
+            "/legs/srt",
+            "/legs/srt/schedule",
+            "/legs/rist",
+            "/legs/rist/schedule",
+            "/legs/rtsp-publish",
+            "/legs/rtsp-publish-es",
+            "/legs/whep",
+        ] {
+            let mut config = launcher_config();
+            config
+                .pointer_mut(at)
+                .and_then(serde_json::Value::as_object_mut)
+                .unwrap_or_else(|| panic!("the fixture has no object at {at:?}"))
+                .insert("not_a_key".to_string(), serde_json::json!(1));
+            let err = parse_soak_config(&config.to_string())
+                .expect_err(&format!("an unknown key at {at:?} must be refused"));
+            assert!(err.contains("unknown field `not_a_key`"), "{at:?}: {err}");
+        }
+    }
 }
 
 #[cfg(test)]
@@ -8516,5 +8571,139 @@ mod soak_script_literals {
         assert!(lib.contains("h>=24"), "rss-slope.sh has no 24-h floor");
         let warmup = format!("warmup_fraction: {WARMUP_FRACTION}");
         assert!(text.contains(&warmup), "soak.sh has no {warmup:?}");
+    }
+
+    fn soak_sh() -> String {
+        let path = std::path::Path::new(env!("CARGO_MANIFEST_DIR"))
+            .join("..")
+            .join("..")
+            .join("scripts")
+            .join("interop")
+            .join("soak.sh");
+        // Line ends normalised: a checkout may write them as CRLF.
+        std::fs::read_to_string(path).unwrap().replace("\r\n", "\n")
+    }
+
+    /// The field names `T` models, read from the refusal of a key it
+    /// does not (so `T` must refuse unknown keys).
+    fn modelled<T: serde::de::DeserializeOwned + std::fmt::Debug>() -> Vec<String> {
+        let err = serde_json::from_str::<T>(r#"{"?": 0}"#)
+            .expect_err("a key no struct models")
+            .to_string();
+        let (_, list) = err
+            .split_once("unknown field `?`, expected ")
+            .unwrap_or_else(|| panic!("not an unknown-field refusal: {err}"));
+        list.split('`').skip(1).step_by(2).map(str::to_string).collect()
+    }
+
+    /// The jq filter (the single-quoted program) that follows `marker`.
+    fn jq_filter<'a>(text: &'a str, marker: &str) -> &'a str {
+        let at = text
+            .find(marker)
+            .unwrap_or_else(|| panic!("soak.sh has no {marker:?}"));
+        let open = at + text[at..].find('\'').unwrap() + 1;
+        &text[open..open + text[open..].find('\'').unwrap()]
+    }
+
+    /// Every object key a jq object literal writes, with the depth of
+    /// the object that holds it (1 = the outermost).
+    fn jq_keys(filter: &str) -> Vec<(usize, String)> {
+        let chars: Vec<char> = filter.chars().collect();
+        let (mut depth, mut i, mut out) = (0, 0, Vec::new());
+        while i < chars.len() {
+            let c = chars[i];
+            let token = if c == '"' {
+                let end = i + 1 + chars[i + 1..].iter().position(|&c| c == '"').unwrap();
+                let token: String = chars[i + 1..end].iter().collect();
+                i = end + 1;
+                Some(token)
+            } else if c.is_ascii_alphabetic() || c == '_' || c == '$' {
+                let start = i;
+                while i < chars.len() && (chars[i].is_ascii_alphanumeric() || "_$".contains(chars[i]))
+                {
+                    i += 1;
+                }
+                Some(chars[start..i].iter().collect::<String>())
+            } else {
+                match c {
+                    '{' => depth += 1,
+                    '}' => depth -= 1,
+                    _ => {}
+                }
+                i += 1;
+                None
+            };
+            if let Some(token) = token {
+                let mut j = i;
+                while j < chars.len() && chars[j].is_whitespace() {
+                    j += 1;
+                }
+                if chars.get(j) == Some(&':') && !token.starts_with('$') {
+                    out.push((depth, token));
+                }
+            }
+        }
+        out
+    }
+
+    fn assert_modelled(keys: &[String], modelled: &[String], what: &str) {
+        assert!(!keys.is_empty(), "soak.sh writes no {what} key: the scan is broken");
+        for key in keys {
+            assert!(
+                modelled.contains(key),
+                "soak.sh writes {what} key {key:?}, which the config does not model ({modelled:?})"
+            );
+        }
+    }
+
+    /// `soak.sh`'s own config parses: the five-leg fixture does, and
+    /// every key its jq blocks write is one the config models at that
+    /// level, so the strict parser never refuses a launch.
+    #[test]
+    fn the_launcher_config_parses() {
+        use super::*;
+        parse_soak_config(&super::tests::launcher_config().to_string())
+            .expect("the five-leg fixture must parse");
+
+        let text = soak_sh();
+        let at_depth = |keys: &[(usize, String)], depth: usize| -> Vec<String> {
+            keys.iter()
+                .filter(|(d, _)| *d == depth)
+                .map(|(_, k)| k.clone())
+                .collect()
+        };
+        let top = jq_keys(jq_filter(&text, "jq -n --argjson dur \"$TOTAL_SECONDS\""));
+        let top_keys = at_depth(&top, 1);
+        assert!(top_keys.contains(&"arch".to_string()), "{top_keys:?}");
+        assert!(top_keys.contains(&"not_a_release".to_string()), "{top_keys:?}");
+        assert_modelled(&top_keys, &modelled::<SoakConfig>(), "top-level");
+        let legs: Vec<String> = KNOWN_LEGS.iter().map(|l| l.to_string()).collect();
+        assert_modelled(&at_depth(&top, 2), &legs, "leg name");
+        let leg_fields = modelled::<LegDeclaration>();
+        assert_modelled(&at_depth(&top, 3), &leg_fields, "transport leg");
+        for decl in ["PUBLISH_LEG_DECL=$(", "PUBLISH_ES_LEG_DECL=$(", "WHEP_LEG_DECL=$("] {
+            let keys = at_depth(&jq_keys(jq_filter(&text, decl)), 1);
+            assert_modelled(&keys, &leg_fields, decl);
+        }
+        // The two fields the script adds to a publish leg once its source exists.
+        let added: Vec<String> = text
+            .split(".legs[\"")
+            .skip(1)
+            .filter_map(|rest| {
+                let field = rest.split_once("\"].")?.1;
+                let end = field.find(|c: char| !(c.is_ascii_alphanumeric() || c == '_'))?;
+                Some(field[..end].to_string())
+            })
+            .collect();
+        assert!(added.contains(&"source_sha256".to_string()), "{added:?}");
+        assert_modelled(&added, &leg_fields, "added publish leg");
+        for (decl, fields) in [
+            ("SCHEDULE_DECL=$(", modelled::<ScheduleDeclaration>()),
+            ("CORRUPTION_SPEC_DECL=$(", modelled::<CorruptionDeclaration>()),
+            ("MEMORY_GATE_DECL=$(", modelled::<MemoryGate>()),
+        ] {
+            let keys = at_depth(&jq_keys(jq_filter(&text, decl)), 1);
+            assert_modelled(&keys, &fields, decl);
+        }
     }
 }
