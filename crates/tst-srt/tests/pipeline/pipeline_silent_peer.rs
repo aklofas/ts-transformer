@@ -508,6 +508,7 @@ fn an_armed_managed_sender_reconnects_long_before_libsrt_breaks_a_silent_peer_in
 
 #[tracing_test::traced_test]
 #[test]
+#[cfg(feature = "mbedtls")]
 fn an_armed_encrypted_sender_does_not_trip_while_healthy_and_trips_when_muted() {
     require_loopback!();
     const SECRET: &str = "silent-peer-test-passphrase";

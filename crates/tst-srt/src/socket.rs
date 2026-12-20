@@ -1723,6 +1723,7 @@ mod tests {
     /// on a caller and on a listener; an explicit one is applied even with no
     /// passphrase.
     #[test]
+    #[cfg(feature = "mbedtls")]
     fn unset_key_length_leaves_pbkeylen_native() {
         super::ensure_initialized();
         let cfg = super::SrtSocketConfig {
