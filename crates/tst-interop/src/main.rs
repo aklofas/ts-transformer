@@ -69,6 +69,9 @@ Subcommands:
   pick-profiles --seed N --legs K
             Print K distinct profile names, drawn deterministically from
             the seed (soak.sh --profile auto's per-leg selection)
+  build-commit
+            Print the commit HEAD named when this binary was built, or
+            `unknown` (uncommitted changes are not recorded)
   corpus    Real-capture corpus tool (maintainer-local; never in CI):
             inventory <dir> --out RUN · sweep <dir> --out RUN [--baseline DIR]
             [--accept SHA --because TEXT]... · replay <dir> --out RUN
@@ -253,6 +256,7 @@ fn main() {
         "corpus" => tst_interop::corpus::cli::run(&args[2..]),
         "rejudge" => tst_interop::rejudge::cli::run(&args[2..]),
         "pick-profiles" => run_pick_profiles(&args[2..]),
+        "build-commit" => println!("{}", tst_interop::build_info::BUILD_COMMIT),
         _ => {
             eprintln!("Unknown subcommand: {}", subcommand);
             println!("{}", usage());

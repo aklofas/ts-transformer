@@ -129,6 +129,16 @@ fn last_line(out: &Output) -> String {
 }
 
 #[test]
+fn build_commit_prints_the_stamp() {
+    let out = Command::new(BIN).arg("build-commit").output().unwrap();
+    assert_eq!(out.status.code(), Some(0));
+    assert_eq!(
+        stdout(&out),
+        format!("{}\n", tst_interop::build_info::BUILD_COMMIT)
+    );
+}
+
+#[test]
 fn the_same_judge_twice_is_equal() {
     let ws = Workspace::new("equal");
     let work = ws.root.join("work");
