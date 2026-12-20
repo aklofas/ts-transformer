@@ -990,9 +990,10 @@ mod tests {
     #[test]
     fn the_plain_loop_records_the_media_tail() {
         // The deadline is the first event plus `seconds` plus the 2 s
-        // grace: media for 0.2 s leaves well over a second of quiet.
-        let quiet = plain_tail(Duration::from_millis(200), 0.5).expect("media arrived");
-        assert!((1.5..3.0).contains(&quiet), "{quiet}");
+        // grace: media for the run's 1 s leaves the grace, plus however
+        // late the first event came, as quiet.
+        let quiet = plain_tail(Duration::from_secs(1), 1.0).expect("media arrived");
+        assert!((1.8..3.5).contains(&quiet), "{quiet}");
         // Media up to the deadline: almost no tail.
         let busy = plain_tail(Duration::from_secs(60), 0.5).expect("media arrived");
         assert!(busy < 1.0, "{busy}");
