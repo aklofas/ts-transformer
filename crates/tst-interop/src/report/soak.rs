@@ -9541,6 +9541,63 @@ pub(crate) mod tests {
         assert_reasons(config, release_echo(), &[reason.as_str()]);
     }
 
+    /// A declared outage is the run's only when the judge was given the
+    /// same period: without `--outage-period-s` it is refused, though the
+    /// proxy echoed it.
+    #[test]
+    fn a_declared_outage_judged_without_its_period_is_refused() {
+        let err = outage_refusal(outage_inputs(None, (Some(14_400), 90), Some((14_400, 90))));
+        assert!(
+            err.contains("soak-config.json declares legs.srt.outage period_s 14400 dur_s 90")
+                && err.contains("--outage-period-s is none"),
+            "{err}"
+        );
+    }
+
+    /// An outage is a period and a duration: a leg with only one of them is
+    /// judged as a leg with no outage, on the fixed tail bound and the
+    /// share of access units delivered.
+    #[test]
+    fn a_leg_with_a_period_or_a_duration_alone_is_judged_as_one_without_an_outage() {
+        for (period, dur) in [(Some(3_600), 0), (None, 90)] {
+            let mut i = healthy_inputs();
+            let leg = &mut i.legs[0].1;
+            leg.outage_period_s = period;
+            leg.proxy_stats.config.outage_period_s = period;
+            leg.proxy_stats.config.outage_dur_s = dur;
+            leg.recv_report.media_tail_s = Some(2.0);
+            let r = build_soak_results(i).unwrap();
+            let tail = verdict(&r, "media_until_end_srt");
+            assert!(
+                tail.pass && tail.detail.contains("within 30 s (a leg with no outage)"),
+                "{period:?}/{dur}: {}",
+                tail.detail
+            );
+            assert!(
+                verdict(&r, "media_delivered_srt").pass,
+                "{period:?}/{dur}: {:?}",
+                r.verdicts
+            );
+        }
+    }
+
+    /// A sender that pushed no video delivered none: the share is 0, not
+    /// all of it.
+    #[test]
+    fn media_delivered_fails_a_sender_that_sent_nothing() {
+        for received in [0, 5] {
+            let v = media_delivered_verdict("srt", 0, received);
+            assert!(!v.pass, "{received}: {}", v.detail);
+            assert!(
+                v.detail.contains(&format!(
+                    "received {received} of 0 sent video access units (0.000 %), below"
+                )),
+                "{}",
+                v.detail
+            );
+        }
+    }
+
     /// The five-leg harvest's config: a `soak.sh` launch with every
     /// optional block present.
     pub(crate) fn launcher_config() -> serde_json::Value {
