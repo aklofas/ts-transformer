@@ -194,11 +194,13 @@ impl PyTcpTransport {
     }
 
     /// Obtain a cross-thread cancel handle. Lock-free: never waits behind a
-    /// parked `recv()` or `send()` (the handle lives outside the slot).
+    /// parked `recv()` or `send()` (the handle lives outside the slot). Its
+    /// `cancel()` is the caller's: a `close()` after it resets a connection
+    /// whose written bytes have not left the machine.
     fn cancel_handle(&self, py: Python<'_>) -> PyResult<Py<crate::shells::cancel::PyCancelHandle>> {
         Py::new(
             py,
-            crate::shells::cancel::PyCancelHandle::from_source(&self.cancel),
+            crate::shells::cancel::PyCancelHandle::for_shell(&self.cancel, self.owned.cancel_arc()),
         )
     }
 
