@@ -4,7 +4,8 @@
 //! behaviour change shows exactly which verdicts it moves.
 //!
 //! The judges only ever see staged copies; the harvest is opened for
-//! reading, hashed before and after, and never written. A re-judged result
+//! reading, hashed before any judge runs, checked against that hash before,
+//! during and after its own runs, and never written. A re-judged result
 //! is a diagnostic, never a run's report, so it is never written under a
 //! run report's name.
 
@@ -74,11 +75,24 @@ pub struct Case {
     pub rss_slope_threshold_kb_per_hour: Option<FlagValue<f64>>,
     /// Lines worth printing with the case (a command-line value that won).
     pub notes: Vec<String>,
+    /// Each of `hashed()`'s files as `derive_case` hashed it. The tool
+    /// derives every case before the first judge runs, so this is what each
+    /// harvest held before any judge could change it.
+    first: Vec<Snap>,
 }
 
 impl Case {
     fn has_leg(&self, leg: &str) -> bool {
         self.legs.iter().any(|l| l == leg)
+    }
+
+    /// The files hashed: the inputs, then the harvest's own report if any.
+    fn hashed(&self) -> Vec<&str> {
+        let mut hashed: Vec<&str> = self.inputs.iter().map(String::as_str).collect();
+        if self.archived {
+            hashed.push(ARCHIVED_NAME);
+        }
+        hashed
     }
 }
 
@@ -226,7 +240,7 @@ pub fn derive_case(number: usize, harvest: &Path, overrides: &Overrides) -> Resu
             ));
         }
     };
-    Ok(Case {
+    let mut case = Case {
         name,
         harvest: harvest.to_path_buf(),
         legs,
@@ -235,7 +249,10 @@ pub fn derive_case(number: usize, harvest: &Path, overrides: &Overrides) -> Resu
         outage_period_s,
         rss_slope_threshold_kb_per_hour,
         notes,
-    })
+        first: Vec::new(),
+    };
+    case.first = snapshot(harvest, &case.hashed())?;
+    Ok(case)
 }
 
 /// The files `report soak` reads on every run, whichever legs ran.
@@ -612,8 +629,7 @@ pub enum Status {
 /// A case both judges ran on.
 #[derive(Debug, Clone)]
 pub struct Judged {
-    /// `(relative path, SHA-256, bytes)` of each input, as hashed before
-    /// the runs.
+    /// `(relative path, SHA-256, bytes)` of each input, as first hashed.
     pub inputs: Vec<(String, String, u64)>,
     pub base: RunOutput,
     pub cand: RunOutput,
@@ -665,8 +681,8 @@ pub fn exit_code(statuses: &[Status]) -> i32 {
 
 /// Runs the base and then the candidate judge on fresh read-only copies of
 /// the case's inputs under `dir`, compares the two, and writes the case's
-/// record. A harvest that changed between the two snapshots or whose inputs
-/// read otherwise when copied for a judge, a build's copy that is no longer
+/// record. A harvest that changed since it was first hashed (seen before
+/// its runs, when copied for a judge or after the runs), a build's copy that is no longer
 /// the one hashed when it was made, a judge that could not start,
 /// ran past its bound, changed its staged inputs or the case's folders, or
 /// left something where the tool writes leaves the case not judged.
@@ -686,11 +702,15 @@ pub fn run_case(
         return Err(work_moved(work));
     }
     let dir = work.path.join(&case.name);
-    let mut hashed: Vec<&str> = case.inputs.iter().map(String::as_str).collect();
-    if case.archived {
-        hashed.push(ARCHIVED_NAME);
+    // A judge of an earlier case can have changed this harvest: each file
+    // must still be the one hashed before any judge ran.
+    let hashed = case.hashed();
+    let before = &case.first;
+    let now = snapshot(&case.harvest, &hashed)
+        .map_err(|e| format!("harvest changed: {e}, before this harvest's runs"))?;
+    for ((rel, first), now) in hashed.iter().zip(before).zip(&now) {
+        same_file(rel, first, now, "before this harvest's runs")?;
     }
-    let before = snapshot(&case.harvest, &hashed)?;
     let archived_bytes = if case.archived {
         Some(
             read_file(&case.harvest.join(ARCHIVED_NAME))
@@ -762,7 +782,7 @@ pub fn run_case(
 
     let after = snapshot(&case.harvest, &hashed)
         .map_err(|e| format!("harvest changed: {e}, after the runs"))?;
-    for ((rel, first), now) in hashed.iter().zip(&before).zip(&after) {
+    for ((rel, first), now) in hashed.iter().zip(before).zip(&after) {
         same_file(rel, first, now, "after the runs")?;
     }
 
@@ -782,7 +802,7 @@ pub fn run_case(
     let inputs: Vec<(String, String, u64)> = case
         .inputs
         .iter()
-        .zip(&before)
+        .zip(before)
         .map(|(rel, snap)| (rel.clone(), snap.sha256.clone(), snap.bytes))
         .collect();
 
@@ -1146,8 +1166,8 @@ impl Staged {
 
 impl Stage {
     /// Removes the previous copy and copies every input afresh, read-only.
-    /// Each copy must be of the file hashed before the runs (`hashed`, in
-    /// the inputs' order), so both judges are given the same inputs.
+    /// Each copy must be of the file first hashed (`hashed`, in the inputs'
+    /// order), so both judges are given the same inputs.
     fn refresh(&mut self, case: &Case, hashed: &[Snap], side: &str) -> Result<(), String> {
         self.clear()?;
         let then = format!("when copied for the {side} judge");
@@ -1245,7 +1265,7 @@ fn snapshot(harvest: &Path, rels: &[&str]) -> Result<Vec<Snap>, String> {
 fn same_file(rel: &str, first: &Snap, now: &Snap, then: &str) -> Result<(), String> {
     if now.sha256 != first.sha256 {
         return Err(format!(
-            "harvest changed: {rel} (sha256 {} before the runs, {} {then})",
+            "harvest changed: {rel} (sha256 {} when first hashed, {} {then})",
             first.sha256, now.sha256
         ));
     }

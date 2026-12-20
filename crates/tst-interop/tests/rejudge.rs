@@ -786,6 +786,33 @@ mod script_judges {
         assert!(!text.contains("case 2-archive-h2"), "{text}");
     }
 
+    /// The first harvest's base judge appends to the second harvest's
+    /// `rss.csv`, once: the second is NOT JUDGED, its change seen against
+    /// the hash taken before any judge ran.
+    #[test]
+    fn a_later_harvest_changed_by_an_earlier_judge_is_not_judged() {
+        let ws = Workspace::new("later-harvest");
+        let first = ws.harvest("archive", "h1");
+        let second = ws.harvest("archive", "h2");
+        let edit = format!(
+            "[ -e '{marker}' ] || {{ echo extra >> '{rss}'; : > '{marker}'; }}\n",
+            marker = ws.root.join("edited").display(),
+            rss = second.join("rss.csv").display()
+        );
+        let base = judge(&ws, "base", "{}", &edit);
+        let cand = judge(&ws, "cand", "{}", "");
+        let out = rejudge_many(&base, &cand, &[&first, &second], &ws.root.join("work"));
+        let text = stdout(&out);
+        assert_eq!(out.status.code(), Some(2), "{text}");
+        let (one, two) = text.split_once("case 2-archive-h2").unwrap();
+        assert!(one.contains("  result: EQUAL"), "{text}");
+        assert!(
+            two.contains("NOT JUDGED: harvest changed: rss.csv (sha256 ")
+                && two.contains(" before this harvest's runs)"),
+            "{text}"
+        );
+    }
+
     #[test]
     fn a_long_stream_is_printed_by_its_ends() {
         let ws = Workspace::new("long-stream");
