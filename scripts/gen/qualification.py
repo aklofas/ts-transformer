@@ -899,7 +899,8 @@ def _corpus_release_reasons(c, expected_files, pins):
             reasons.append("corpus: archive %s has %s failed replay(s)"
                            % (c["id"], c["replay_failed"]))
     # The manifest pins name capture sets; this fingerprint names the decoded results
-    # themselves, so a baseline of the same captures from another release reads differently.
+    # themselves, so a baseline of the same captures from another release reads differently
+    # whenever its decoded results differ.
     if pins is not None and not pins[2]:
         reasons.append("corpus: [corpus] expected_baseline_digests_sha256 in %s is empty, so archive %s's "
                        "baseline cannot be checked against the previous release's decoded results; the "
