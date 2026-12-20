@@ -134,12 +134,27 @@ pub fn derive_case(number: usize, harvest: &Path, overrides: &Overrides) -> Resu
     }
 
     let archived = harvest.join(ARCHIVED_NAME).is_file();
+    let mut notes = Vec::new();
     let report = if archived {
-        Some(read_json(harvest, ARCHIVED_NAME)?)
+        match read_json(harvest, ARCHIVED_NAME) {
+            Ok(report) => Some(report),
+            // Nothing is derived from it when both flags are given: it is
+            // then only the archived column, which shows it is no report.
+            Err(e)
+                if overrides.outage_period_s.is_some()
+                    && overrides.rss_slope_threshold_kb_per_hour.is_some() =>
+            {
+                notes.push(format!(
+                    "{ARCHIVED_NAME} could not be read, so both flags come from the command \
+                     line alone: {e}"
+                ));
+                None
+            }
+            Err(e) => return Err(e),
+        }
     } else {
         None
     };
-    let mut notes = Vec::new();
     let recorded_outage = report.as_ref().and_then(|r| {
         r.get("legs")?
             .as_array()?
@@ -1393,6 +1408,47 @@ mod tests {
         assert_eq!(
             flag_value(&argv, "--rss-slope-threshold-kb-per-hour"),
             Path::new("150.5")
+        );
+    }
+
+    /// With both flags given nothing is derived from the harvest's report,
+    /// so one that cannot be read is only the archived column's business.
+    #[test]
+    fn an_unreadable_report_with_both_flags_given_is_judged() {
+        let scratch = Scratch::new("unreadable-report");
+        let dir = harvest(&scratch.0, FIVE_LEGS, Some(&RESULTS[..40]));
+        let only_outage = Overrides {
+            outage_period_s: Some(60),
+            ..Overrides::default()
+        };
+        let err = derive_case(1, &dir, &only_outage).unwrap_err();
+        assert!(err.starts_with("parse soak-results.json: "), "{err}");
+        let both = Overrides {
+            outage_period_s: Some(60),
+            rss_slope_threshold_kb_per_hour: Some(150.5),
+        };
+        let case = derive_case(1, &dir, &both).unwrap();
+        assert!(
+            case.notes[0].starts_with(
+                "soak-results.json could not be read, so both flags come from the command \
+                 line alone: parse soak-results.json: "
+            ),
+            "{:?}",
+            case.notes
+        );
+        let mut judge = Fake(
+            |_: usize, _: &[OsString]| (0, String::new(), Some(RESULTS.to_string())),
+            0,
+        );
+        let work = scratch.0.join("work").join(&case.name);
+        let judged = run_case(&case, &binary("base"), &binary("cand"), &work, &mut judge).unwrap();
+        assert_eq!(judged.status(), Status::Equal);
+        assert_eq!(exit_code(&[judged.status()]), 0);
+        let archived = judged.archived.unwrap();
+        assert!(
+            matches!(&archived.entries[..], [Entry::NotAReport { side, .. }] if side == "archived"),
+            "{:?}",
+            archived.entries
         );
     }
 
