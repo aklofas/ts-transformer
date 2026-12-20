@@ -3,7 +3,7 @@ use std::process::Command;
 
 use tst_interop::corpus::inventory::{self, FileEntry, Inventory};
 use tst_interop::corpus::replay::{self, ReplayArgs, ReplaySummary, UnexpectedExit};
-use tst_interop::corpus::report::{self, ArchiveRow};
+use tst_interop::corpus::report::{self, ArchiveRow, ReportOutputs};
 use tst_interop::corpus::subset::{Pick, ReplayPlan};
 use tst_interop::corpus::sweep::{Acceptance, Accepted, SweepSummary};
 use tst_interop::corpus::{PATHS, RunDir, Sha256Hex};
@@ -279,14 +279,14 @@ fn the_cli_writes_an_archive_row_that_round_trips_and_prints_the_note() {
 #[test]
 fn a_run_without_a_replay_reports_but_fails_the_row() {
     let run = write_run("rep-noreplay", false);
-    let r = report::run(&RunDir { root: run }, None, None).unwrap();
+    let r = report::run(&RunDir { root: run }, &ReportOutputs::default()).unwrap();
     assert!(!r.overall_pass);
 }
 
 #[test]
 fn a_run_without_a_sweep_is_an_error_that_names_no_path() {
     let dir = temp_dir_named("rep-nosweep");
-    let err = report::run(&RunDir { root: dir.clone() }, None, None).unwrap_err();
+    let err = report::run(&RunDir { root: dir.clone() }, &ReportOutputs::default()).unwrap_err();
     assert!(!err.contains(dir.to_str().unwrap()), "{err}");
     let out = Command::new(env!("CARGO_BIN_EXE_tst-interop"))
         .args(["corpus", "report"])
@@ -379,8 +379,7 @@ fn report_of(run: &std::path::Path) -> ArchiveRow {
         &RunDir {
             root: run.to_path_buf(),
         },
-        None,
-        None,
+        &ReportOutputs::default(),
     )
     .unwrap()
 }
@@ -592,4 +591,101 @@ fn the_row_names_the_decoded_results_its_baseline_held_and_its_sweep_wrote() {
     let o = row.as_object().unwrap();
     assert!(!o.contains_key("baseline_digests_sha256"), "{row}");
     assert!(!o.contains_key("digests_sha256"), "{row}");
+}
+
+/// A run whose sweep accepted two changed captures, one new and one removed,
+/// listed out of order.
+fn run_with_acceptances(name: &str, because: &str) -> std::path::PathBuf {
+    let run = write_run(name, true);
+    let mut v = serde_json::to_value(sweep(true)).unwrap();
+    v["new_explained"] = 1.into();
+    v["baseline_only"] = serde_json::json!([sha('f').0]);
+    v["baseline_only_explained"] = 1.into();
+    v["accepted"] = serde_json::json!([
+        {"sha": sha('f').0, "kind": "removed", "because": "capture withdrawn"},
+        {"sha": sha('c').0, "kind": "changed", "because": because},
+        {"sha": sha('9').0, "kind": "new", "because": "new capture"},
+        {"sha": sha('b').0, "kind": "changed", "because": "the demuxer keeps the stream"},
+    ]);
+    std::fs::write(run.join("sweep.json"), v.to_string()).unwrap();
+    run
+}
+
+fn report_cli(run: &std::path::Path, extra: &[&std::ffi::OsStr]) -> std::process::Output {
+    Command::new(env!("CARGO_BIN_EXE_tst-interop"))
+        .args(["corpus", "report"])
+        .arg(run)
+        .args(extra)
+        .output()
+        .unwrap()
+}
+
+#[test]
+fn the_appendix_lists_every_acceptance_sorted() {
+    let run = run_with_acceptances("rep-appendix", "a stated reason");
+    let (appendix, row_file) = (run.join("acceptances.txt"), run.join("row.json"));
+    let out = report_cli(
+        &run,
+        &[
+            "--acceptances".as_ref(),
+            appendix.as_os_str(),
+            "--archive-row".as_ref(),
+            row_file.as_os_str(),
+        ],
+    );
+    assert_eq!(out.status.code(), Some(0), "{out:?}");
+    let text = std::fs::read_to_string(&appendix).unwrap();
+    assert_eq!(
+        text,
+        format!(
+            "changed {} the demuxer keeps the stream\nchanged {} a stated reason\n\
+             new {} new capture\nremoved {} capture withdrawn\n",
+            sha('b'),
+            sha('c'),
+            sha('9'),
+            sha('f')
+        )
+    );
+    let row: serde_json::Value =
+        serde_json::from_str(&std::fs::read_to_string(&row_file).unwrap()).unwrap();
+    assert_eq!(
+        row["acceptances_sha256"],
+        crate::sha_of(text.as_bytes()).0.as_str()
+    );
+    assert_eq!(
+        (
+            &row["changed_explained"],
+            &row["new_explained"],
+            &row["removed_explained"]
+        ),
+        (&2.into(), &1.into(), &1.into())
+    );
+    // Without --acceptances the row still names the appendix it would write.
+    let bare = run.join("bare.json");
+    assert_eq!(
+        report_cli(&run, &["--archive-row".as_ref(), bare.as_os_str()])
+            .status
+            .code(),
+        Some(0)
+    );
+    let bare: serde_json::Value =
+        serde_json::from_str(&std::fs::read_to_string(&bare).unwrap()).unwrap();
+    assert_eq!(bare["acceptances_sha256"], row["acceptances_sha256"]);
+}
+
+#[test]
+fn a_reason_with_a_control_character_never_reaches_the_appendix() {
+    let run = run_with_acceptances("rep-appendix-ctrl", "two\nlines");
+    let appendix = run.join("acceptances.txt");
+    let out = report_cli(&run, &["--acceptances".as_ref(), appendix.as_os_str()]);
+    assert_eq!(out.status.code(), Some(2), "{out:?}");
+    let err = String::from_utf8_lossy(&out.stderr);
+    assert!(
+        err.contains(&format!(
+            "the reason accepted for {} holds a control character",
+            sha('c')
+        )),
+        "{err}"
+    );
+    assert!(!appendix.exists());
 }

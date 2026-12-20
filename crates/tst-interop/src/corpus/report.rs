@@ -1,6 +1,7 @@
 //! The report stage: renders a run's `sweep.json` and `replay.json` as the
-//! evidence-page block and as one archive row. Counts and hashes only; no
-//! path and no capture file name appears in either.
+//! evidence-page block and as one archive row, and writes the acceptance
+//! appendix the row names. Counts, hashes and the reviewed reasons only; no
+//! path and no capture file name appears in any of them.
 
 use std::fmt::Write as _;
 use std::path::Path;
@@ -12,7 +13,7 @@ use super::PATHS;
 use super::RunDir;
 use super::Sha256Hex;
 use super::replay::ReplaySummary;
-use super::sweep::{Acceptance, SweepSummary, digests_fingerprint};
+use super::sweep::{Acceptance, SweepSummary, digests_fingerprint, reason_problem};
 
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
 pub struct ArchiveRow {
@@ -28,6 +29,10 @@ pub struct ArchiveRow {
     /// passing sweep.
     #[serde(default)]
     pub new_explained: u64,
+    /// Captures the baseline lists that the corpus no longer holds, accepted
+    /// with a reason.
+    #[serde(default)]
+    pub removed_explained: u64,
     pub invariant_failures: u64,
     pub parse_failures: u64,
     pub replay_files: u64,
@@ -51,7 +56,64 @@ pub struct ArchiveRow {
     /// release's baseline.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub digests_sha256: Option<Sha256Hex>,
+    /// SHA-256 of the run's acceptance appendix ([`acceptances_appendix`]):
+    /// committed beside the archive table as the row's own file, so every
+    /// acceptance and its reason is reviewed with the row.
+    pub acceptances_sha256: Sha256Hex,
     pub note: String,
+}
+
+/// Where `corpus report` writes what it renders; each is optional.
+#[derive(Debug, Clone, Copy, Default)]
+pub struct ReportOutputs<'a> {
+    pub markdown: Option<&'a Path>,
+    pub archive_row: Option<&'a Path>,
+    /// The acceptance appendix the row's `acceptances_sha256` names.
+    pub acceptances: Option<&'a Path>,
+}
+
+fn appendix_text(sweep: &SweepSummary) -> String {
+    let kind = |k: Acceptance| match k {
+        Acceptance::Changed => "changed",
+        Acceptance::New => "new",
+        Acceptance::Removed => "removed",
+    };
+    let mut lines: Vec<(&str, &Sha256Hex, &str)> = sweep
+        .accepted
+        .iter()
+        .map(|a| (kind(a.kind), &a.sha, a.because.as_str()))
+        .collect();
+    lines.sort();
+    lines
+        .into_iter()
+        .map(|(k, sha, because)| format!("{k} {sha} {because}\n"))
+        .collect()
+}
+
+/// The acceptance appendix of a sweep: one line per acceptance, sorted by
+/// kind, then by capture SHA, `<changed|new|removed> <sha> <reason>`. Refuses
+/// a reason the appendix cannot hold as one line (a `sweep.json` from before
+/// `--because` refused control characters).
+pub fn acceptances_appendix(sweep: &SweepSummary) -> Result<String, String> {
+    for a in &sweep.accepted {
+        if reason_problem(&a.because).is_some() {
+            return Err(format!(
+                "the reason accepted for {} holds a control character or is empty; sweep again with a one-line --because",
+                a.sha
+            ));
+        }
+    }
+    Ok(appendix_text(sweep))
+}
+
+fn sha256_hex(bytes: &[u8]) -> Sha256Hex {
+    use sha2::{Digest, Sha256};
+    Sha256Hex(
+        Sha256::digest(bytes)
+            .iter()
+            .map(|b| format!("{b:02x}"))
+            .collect(),
+    )
 }
 
 /// Which baseline the sweep compared with, or that it compared with none.
@@ -100,6 +162,7 @@ pub fn archive_row(sweep: &SweepSummary, replay: Option<&ReplaySummary>) -> Arch
         identical: sweep.identical,
         changed_explained: sweep.changed_explained,
         new_explained: sweep.new_explained,
+        removed_explained: sweep.baseline_only_explained,
         invariant_failures: sweep.invariant_failures,
         parse_failures: sweep.parse_failures,
         replay_files,
@@ -109,6 +172,7 @@ pub fn archive_row(sweep: &SweepSummary, replay: Option<&ReplaySummary>) -> Arch
         manifest_sha256: sweep.manifest_sha256.clone(),
         baseline_digests_sha256: sweep.baseline_digests_sha256.clone(),
         digests_sha256: sweep.digests_sha256.clone(),
+        acceptances_sha256: sha256_hex(appendix_text(sweep).as_bytes()),
         note,
     }
 }
@@ -142,6 +206,7 @@ pub fn markdown(sweep: &SweepSummary, replay: Option<&ReplaySummary>) -> String 
         s.push_str("\nAccepted against the baseline:\n\n");
         for a in &sweep.accepted {
             let kind = match a.kind {
+                Acceptance::Changed => "changed",
                 Acceptance::New => "new",
                 Acceptance::Removed => "removed",
             };
@@ -238,12 +303,10 @@ fn read_json<T: DeserializeOwned>(root: &Path, name: &str) -> Result<T, String> 
 
 /// Reads `sweep.json` (required) and `replay.json` (optional), writes the
 /// requested files and returns the row.
-pub fn run(
-    run: &RunDir,
-    markdown_out: Option<&Path>,
-    archive_out: Option<&Path>,
-) -> Result<ArchiveRow, String> {
+pub fn run(run: &RunDir, outputs: &ReportOutputs) -> Result<ArchiveRow, String> {
     let sweep: SweepSummary = read_json(&run.root, "sweep.json")?;
+    // Checked before anything is written.
+    let appendix = acceptances_appendix(&sweep)?;
     let replay: Option<ReplaySummary> = if run.root.join("replay.json").exists() {
         Some(read_json(&run.root, "replay.json")?)
     } else {
@@ -264,14 +327,18 @@ pub fn run(
         row.note
             .push_str(" The replay belongs to an earlier sweep.");
     }
-    if let Some(p) = markdown_out {
+    if let Some(p) = outputs.markdown {
         let mut md = markdown(&sweep, replay.as_ref());
         if stale {
             md.push_str("The replay recorded in this run belongs to an earlier sweep.\n");
         }
         std::fs::write(p, md).map_err(|e| format!("write markdown: {}", e.kind()))?;
     }
-    if let Some(p) = archive_out {
+    if let Some(p) = outputs.acceptances {
+        std::fs::write(p, &appendix)
+            .map_err(|e| format!("write the acceptance appendix: {}", e.kind()))?;
+    }
+    if let Some(p) = outputs.archive_row {
         let text = serde_json::to_string_pretty(&row).map_err(|e| format!("row json: {e}"))?;
         std::fs::write(p, text + "\n").map_err(|e| format!("write archive row: {}", e.kind()))?;
     }
