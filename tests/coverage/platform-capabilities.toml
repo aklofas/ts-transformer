@@ -381,8 +381,10 @@ whether an abandoned connection is reset; macOS and Windows decide by
 whether the last send met a full buffer. The three pin the Linux decision:
 a reset with every byte in the kernel and no send that waited, an
 in-order close once the peer has read what a waiting send left, and a
-caller's own `abandon()` without a cancel. Elsewhere those cases take the
-other rule by design. Every other test in the file runs on every platform.
+reset at a caller's own `abandon()` without a cancel (the send after it
+reports the plain close everywhere: that half runs on every platform).
+Elsewhere those cases take the other rule by design. Every other test in
+the file runs on every platform.
 """
 
 # ─── declarative platform capability + CI-promotion state (I4) ──────────────

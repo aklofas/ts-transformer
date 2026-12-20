@@ -506,24 +506,37 @@ fn a_send_after_cancel_and_abandon_reports_the_cancel_loopback() {
     assert_reset(&peer, ok);
 }
 
-/// A Rust caller's own `abandon()` with bytes in the kernel and no cancel
-/// resets, and a send after it reports the plain close: liveness is down
-/// before the stream is replaced, so no I/O error reaches the caller.
-#[cfg(target_os = "linux")]
-#[test]
-fn a_send_after_abandon_without_a_cancel_reports_closed_loopback() {
+/// A Rust caller's own `abandon()`, no cancel, about 128 KiB still in the
+/// kernel: the peer (not yet reading), the transport and what it sent.
+fn abandoned_without_a_cancel() -> (Peer, TcpTransport, usize) {
     let mut peer = Peer::spawn(Start::WhenTold, Pace::Fast);
     let mut t = connect(&peer.url(BIG_SNDBUF));
     let data = payload(100);
     send_all_transport(&mut t, &data);
     peer.assert_kernel_held(data.len(), "abandon without a cancel");
     t.abandon();
+    (peer, t, data.len())
+}
+
+/// A send after the caller's own `abandon()` reports the plain close and
+/// the transport reads dead. On Linux, where the abandon resets, liveness is
+/// down before the stream is replaced, so no I/O error reaches the caller.
+#[test]
+fn a_send_after_abandon_without_a_cancel_reports_closed_loopback() {
+    let (_peer, mut t, _) = abandoned_without_a_cancel();
     let r = t.send_bytes(&payload(1));
     assert!(matches!(r, Err(TransportError::Closed)), "{r:?}");
     assert!(!Transport::is_alive(&t));
+}
+
+/// That `abandon()` resets on Linux, where the kernel's count decides.
+#[cfg(target_os = "linux")]
+#[test]
+fn an_abandon_without_a_cancel_with_bytes_in_the_kernel_resets_loopback() {
+    let (mut peer, _t, sent) = abandoned_without_a_cancel();
     peer.assert_sender_row_gone();
     peer.go();
-    assert_reset(&peer, data.len());
+    assert_reset(&peer, sent);
 }
 
 /// C2: every send went into the kernel at once and none of it was sent; the
