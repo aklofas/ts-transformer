@@ -334,6 +334,8 @@ def _acceptance_problems(root, i, r):
             data = f.read()
     except FileNotFoundError:
         return ["%s: no acceptance appendix at %s" % (i, rel)]
+    except OSError as e:
+        return ["%s: cannot read the acceptance appendix at %s: %s" % (i, rel, e.strerror or e)]
     problems = []
     got = hashlib.sha256(data).hexdigest()
     if got != r[ACCEPTANCES_KEY]:
