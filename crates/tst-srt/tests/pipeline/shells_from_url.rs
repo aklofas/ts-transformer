@@ -30,7 +30,8 @@ use tst_pipeline::{
 };
 use tst_srt::shells::{
     managed_demux_receiver_from_url, managed_mux_sender_from_url, managed_raw_receiver_from_url,
-    managed_raw_sender_from_url, managed_receiver_from_url, managed_receiver_from_url_with_cancel,
+    managed_raw_sender_from_url, managed_raw_sender_from_url_with_cancel,
+    managed_receiver_from_url, managed_receiver_from_url_with_cancel,
     managed_recv_transport_from_url, managed_sender_from_url,
 };
 use tst_srt::{SrtError, SrtListenerBuilder, SrtTransport, SrtUrl};
@@ -762,6 +763,33 @@ fn a_cancelled_slot_is_reported_before_a_managed_senders_refused_configuration()
             Ok(_) => panic!("{what}: a cancelled open must not succeed"),
         }
     }
+}
+
+/// A managed raw sender open whose slot was cancelled before the call
+/// reports the cancel and dials nothing.
+#[test]
+fn a_managed_raw_sender_open_with_a_cancelled_slot_reports_the_cancel() {
+    require_loopback!();
+    let (dead, port) = dead_port();
+    let slot = Arc::new(tst_pipeline::FactoryCancel::new());
+    slot.cancel();
+    match managed_raw_sender_from_url_with_cancel(
+        &dead_dial_url(port),
+        no_reconnect(),
+        tst_pipeline::RawSenderConfig::default(),
+        slot,
+    ) {
+        Err(SrtError::Transport(tst_pipeline::TransportError::ExplicitClose)) => {}
+        Err(e) => panic!("expected the cancel, got {e:?}"),
+        Ok(_) => panic!("a cancelled open must not succeed"),
+    }
+    dead.set_read_timeout(Some(Duration::from_millis(300)))
+        .expect("read timeout");
+    let mut buf = [0u8; 1500];
+    assert!(
+        dead.recv_from(&mut buf).is_err(),
+        "a cancelled open dialled the port"
+    );
 }
 
 /// The wiring a recv-side getter can get wrong by copying `successes`
