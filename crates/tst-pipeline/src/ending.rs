@@ -158,6 +158,7 @@ pub(crate) mod testing {
     pub(crate) struct Gate {
         pub(crate) latch: FlagCancel,
         hold: AtomicBool,
+        holding: AtomicBool,
         open: AtomicBool,
     }
 
@@ -166,6 +167,7 @@ pub(crate) mod testing {
             Arc::new(Self {
                 latch,
                 hold: AtomicBool::new(hold),
+                holding: AtomicBool::new(false),
                 open: AtomicBool::new(false),
             })
         }
@@ -173,12 +175,21 @@ pub(crate) mod testing {
         pub(crate) fn open(&self) {
             self.open.store(true, Ordering::SeqCst);
         }
+
+        /// The held `cancel` has set the latch and is waiting.
+        pub(crate) fn is_holding(&self) -> bool {
+            self.holding.load(Ordering::SeqCst)
+        }
     }
 
     impl TransportCancel for Gate {
         fn cancel(&self) {
+            // Taken before the latch is set: once the latch reads set, no
+            // later caller can be the held one.
+            let held = self.hold.swap(false, Ordering::SeqCst);
             self.latch.cancel();
-            if self.hold.swap(false, Ordering::SeqCst) {
+            if held {
+                self.holding.store(true, Ordering::SeqCst);
                 wait_for("the gate opened", || self.open.load(Ordering::SeqCst));
             }
         }
