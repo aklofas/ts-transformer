@@ -261,6 +261,10 @@ impl<T, S> Owned<T, S> {
 
     /// The cancel `Owned` fires itself to wake a parked call before it ends
     /// the value: [`Self::cancel`] without the caller's mark.
+    ///
+    /// Every end here reads the mark before it wakes, and the tests pin that
+    /// order; the wake leaving the mark unset as well keeps the rule for a
+    /// later path that reads the mark after a wake.
     fn wake(&self) {
         self.cancel.wake();
     }
