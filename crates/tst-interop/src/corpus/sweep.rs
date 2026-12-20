@@ -321,6 +321,25 @@ pub fn write_manifest(digests_dir: &Path, expect_files: u64) -> Result<u64, Stri
     Ok(n)
 }
 
+/// A baseline directory as a sweep against it reads it: the captures its
+/// manifest lists with their digests, the SHA-256 of the manifest, and the
+/// fingerprint of the decoded results it holds (the sweep's
+/// `baseline_digests_sha256`). Errors name no path.
+fn read_baseline(
+    dir: &Path,
+) -> Result<(BTreeMap<Sha256Hex, FileDigest>, Sha256Hex, Sha256Hex), String> {
+    let (listed, manifest) = read_baseline_manifest(dir)?;
+    let results = listed_digests_fingerprint(dir, listed.keys())?;
+    Ok((listed, manifest, results))
+}
+
+/// The `baseline_digests_sha256` a sweep against digests directory `dir`
+/// records, without sweeping (`corpus fingerprint`): the release pins it
+/// for the previous release's digests before the corpus phase runs.
+pub fn baseline_digests_fingerprint(dir: &Path) -> Result<Sha256Hex, String> {
+    Ok(read_baseline(dir)?.2)
+}
+
 /// The captures a baseline lists, with their digests: each listed digest
 /// must be there, parse, and name the capture it is listed for. Also the
 /// SHA-256 of the manifest itself. Errors name no path.
@@ -408,8 +427,7 @@ pub fn run(args: &SweepArgs) -> Result<SweepSummary, String> {
     // Read before any file is digested, so a bad baseline costs nothing.
     let (mut listed, baseline_manifest_sha256, baseline_digests_sha256) = match &args.baseline {
         Some(b) => {
-            let (listed, manifest) = read_baseline_manifest(b)?;
-            let results = listed_digests_fingerprint(b, listed.keys())?;
+            let (listed, manifest, results) = read_baseline(b)?;
             (Some(listed), Some(manifest), Some(results))
         }
         None => (None, None, None),

@@ -26,13 +26,16 @@ fn value(args: &[String], i: usize, flag: &str) -> String {
 pub fn run(args: &[String]) -> ! {
     note_test_knobs();
     let Some(sub) = args.first() else {
-        fail("a subcommand is required: inventory | sweep | manifest | replay | report");
+        fail(
+            "a subcommand is required: inventory | sweep | manifest | fingerprint | replay | report",
+        );
     };
     let rest = &args[1..];
     match sub.as_str() {
         "inventory" => run_inventory(rest),
         "sweep" => run_sweep(rest),
         "manifest" => run_manifest(rest),
+        "fingerprint" => run_fingerprint(rest),
         "replay" => run_replay(rest),
         "report" => run_report(rest),
         // Internal: the replay stage's child process, not in the usage text.
@@ -253,6 +256,40 @@ fn run_manifest(args: &[String]) -> ! {
     match sweep::write_manifest(&dir, expect) {
         Ok(n) => {
             println!("manifest: {n} digests");
+            std::process::exit(0);
+        }
+        Err(e) => fail(&e),
+    }
+}
+
+/// `corpus fingerprint <digests-dir>`: prints the `baseline_digests_sha256`
+/// a sweep against the directory would record, from its `manifest.txt` and
+/// the digests it lists, so the release can pin the previous release's
+/// decoded results before its own sweep. Exits 0 or 2.
+fn run_fingerprint(args: &[String]) -> ! {
+    let mut dir = None;
+    for a in args {
+        if a.starts_with("--") {
+            fail("unknown option");
+        }
+        if dir.is_some() {
+            fail("only one directory is accepted");
+        }
+        dir = Some(PathBuf::from(a));
+    }
+    let dir = dir.unwrap_or_else(|| fail("a digests directory is required"));
+    if !dir.is_dir() {
+        fail("the digests directory must name an existing directory");
+    }
+    if !dir.join(sweep::BASELINE_MANIFEST).is_file() {
+        fail(&format!(
+            "the digests directory has no {}; one from before manifests needs `corpus manifest <dir> --expect-files N` once",
+            sweep::BASELINE_MANIFEST
+        ));
+    }
+    match sweep::baseline_digests_fingerprint(&dir) {
+        Ok(f) => {
+            println!("{f}");
             std::process::exit(0);
         }
         Err(e) => fail(&e),
