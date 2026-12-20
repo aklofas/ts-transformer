@@ -947,9 +947,9 @@ fn an_icmp_error_about_a_lingering_connection_resets_it() {
         .unwrap();
     wait_lingering(addr.port());
     let client_port = s.local_addr().unwrap().port();
-    // An acknowledgement from the client clears the soft error before the
-    // server reads it, as the persist timer's probes bring: send again
-    // until the linger ends.
+    // An acknowledgement from the client, such as its answer to the
+    // server's persist timer, clears the soft error before the server
+    // reads it: send again until the linger ends.
     let deadline = Instant::now() + SLACK;
     while playlist_status(addr) != Some(200) {
         assert!(Instant::now() < deadline, "the ICMP error ended no linger");
