@@ -99,6 +99,31 @@ mod tests {
         assert_eq!(parse_seconds(""), None);
     }
 
+    #[test]
+    fn a_utc_second_of_another_shape_is_refused() {
+        assert!(is_utc_second("2026-12-20T08:15:30Z"));
+        for bad in [
+            "2026-12-20T08:15:30Z0",
+            "2026x12-20T08:15:30Z",
+            "2026-12x20T08:15:30Z",
+            "2026-12-20T08x15:30Z",
+            "2026-12-20T08:15x30Z",
+            "2026-12-20T08:15:30X",
+        ] {
+            assert!(!is_utc_second(bad), "{bad}");
+        }
+    }
+
+    #[test]
+    fn a_utc_second_follows_the_gregorian_leap_years() {
+        // Every fourth year, but a century only when it divides by 400.
+        assert!(is_utc_second("2000-02-29T00:00:00Z"));
+        assert!(is_utc_second("2024-02-29T00:00:00Z"));
+        assert!(!is_utc_second("1900-02-29T00:00:00Z"));
+        // A leap February has 29 days, not 30.
+        assert!(!is_utc_second("2024-02-30T00:00:00Z"));
+    }
+
     #[derive(serde::Serialize)]
     struct Sample {
         n: u32,
