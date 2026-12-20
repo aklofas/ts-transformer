@@ -29,7 +29,8 @@ use tst_srt::{SrtListenerBuilder, SrtSocket, SrtSocketBuilder, SrtSocketConfig, 
 /// Set (to any value) in the child's environment.
 const CHILD_ENV: &str = "TST_SRT_EXIT_WITH_PARKED_CALL_CHILD";
 
-/// Printed by the child once the park is proven.
+/// Printed by the child once the park is proven (by the clean-close
+/// control's child, right before its exit).
 const PARKED: &str = "PARKED";
 
 /// How long the parent lets the child run before it declares a hang. The
@@ -108,11 +109,49 @@ pub(crate) fn expect_child_exits_cleanly(test_name: &str, expect_parked: bool) {
     );
 }
 
-/// PARENT half, timed: as [`expect_child_exits_cleanly`] with the park
-/// required, and the child must exit within `bound` of printing
-/// [`PARKED`]. The child's stdout is read on a thread as it comes, so the
-/// line's arrival is known to within a scheduling slice.
-pub(crate) fn expect_child_exits_within(test_name: &str, bound: Duration) {
+/// The control whose child is a clean exit: everything closed, then
+/// [`PARKED`], then `process::exit`.
+const CLEAN_CLOSE_CONTROL: &str = "exit_with_parked_call::exit_is_clean_after_a_clean_close";
+
+/// How much later than the clean-close control's child a timed child may
+/// exit, each counted from its [`PARKED`] line. A timed child's own cost
+/// over a clean exit is a few milliseconds: the exit's close ends a dial
+/// at once and a read-on within one of its 5 ms pauses (measured within
+/// 10 ms of the control, with and without TSan, also on one core). A dial
+/// that the exit's close does not end holds the exit until libsrt next
+/// looks at the dial, up to a second later (about 700 ms later in
+/// `exit_ends_a_dial_in_progress_at_once`, whose exit begins 300 ms into
+/// the dial).
+const EXIT_MARGIN: Duration = Duration::from_millis(300);
+
+/// PARENT half, timed: run the clean-close control's child, then
+/// `test_name`'s, and require `test_name`'s to exit no more than
+/// [`EXIT_MARGIN`] later after its [`PARKED`] line than the control's did.
+/// The bound is relative because what a clean exit costs depends on the
+/// build: libsrt's cleanup waits about a second for its collector to retire
+/// the sockets closed just before, and a sanitizer's runtime adds its own
+/// time to every exit (TSan sleeps one more second by default).
+pub(crate) fn expect_child_exits_as_promptly_as_a_clean_one(test_name: &str) {
+    let Some((control, _)) = timed_child_exit(CLEAN_CLOSE_CONTROL) else {
+        return;
+    };
+    let Some((took, output)) = timed_child_exit(test_name) else {
+        return;
+    };
+    eprintln!("{test_name}: exited {took:?} after the park, the clean-close control {control:?}");
+    assert!(
+        took <= control + EXIT_MARGIN,
+        "{test_name}: the child exited {took:?} after the park, the clean-close control \
+         {control:?} after its line; the margin is {EXIT_MARGIN:?}\n{output}"
+    );
+}
+
+/// Run `test_name`'s child as [`expect_child_exits_cleanly`] does with the
+/// park required, and return how long after printing [`PARKED`] it exited,
+/// with its output; `None` when the child skipped. The child's stdout is
+/// read on a thread as it comes, so the line's arrival is known to within
+/// a scheduling slice.
+fn timed_child_exit(test_name: &str) -> Option<(Duration, String)> {
     let exe = std::env::current_exe().expect("current_exe");
     let mut child = Command::new(exe)
         .args([test_name, "--exact", "--nocapture", "--test-threads=1"])
@@ -165,7 +204,7 @@ pub(crate) fn expect_child_exits_within(test_name: &str, bound: Duration) {
     };
     if stdout.contains("SKIP: loopback unavailable") || stderr.contains("SKIP: loopback") {
         eprintln!("SKIP: loopback unavailable in the child");
-        return;
+        return None;
     }
     let Ok(parked_at) = parked_rx.try_recv() else {
         panic!(
@@ -180,11 +219,7 @@ pub(crate) fn expect_child_exits_within(test_name: &str, bound: Duration) {
          status: {status}\nstdout:\n{stdout}\nstderr:\n{stderr}"
     );
     let took = exited_at.saturating_duration_since(parked_at);
-    assert!(
-        took <= bound,
-        "{test_name}: the child exited {took:?} after the park, the bound is {bound:?}\n\
-         stdout:\n{stdout}\nstderr:\n{stderr}"
-    );
+    Some((took, format!("stdout:\n{stdout}\nstderr:\n{stderr}")))
 }
 
 pub(crate) fn is_child() -> bool {
@@ -369,13 +404,12 @@ fn exit_is_clean_with_a_caller_parked_in_connect() {
 }
 
 /// Control: everything closed before exit. Must exit 0 as it always did.
+/// Its child prints [`PARKED`] right before the exit, so the timed tests
+/// measure a clean exit against it.
 #[test]
 fn exit_is_clean_after_a_clean_close() {
     if !is_child() {
-        expect_child_exits_cleanly(
-            "exit_with_parked_call::exit_is_clean_after_a_clean_close",
-            false,
-        );
+        expect_child_exits_cleanly(CLEAN_CLOSE_CONTROL, true);
         return;
     }
     require_loopback!();
@@ -389,17 +423,10 @@ fn exit_is_clean_after_a_clean_close() {
     let accepted = accept.join();
     socket.close();
     accepted.close();
+    println!("{PARKED}");
+    std::io::stdout().flush().expect("flush stdout");
     std::process::exit(0);
 }
-
-/// How soon after [`PARKED`] a child with a dial in progress must have
-/// exited. A clean exit takes about a second here: libsrt's cleanup waits
-/// for its collector to retire the sockets closed less than a second
-/// earlier (measured 1.002 to 1.008 s for the clean-close control, also on
-/// one core). The rest is margin. A dial that the exit's close does not
-/// end holds the exit until libsrt next looks at the dial, up to a second
-/// later.
-const DIAL_EXIT_BOUND: Duration = Duration::from_millis(1_300);
 
 /// A caller parked in a dial to the first of two silent addresses with a
 /// 300 s connect timeout. The exit's close of its socket ends the dial,
@@ -408,9 +435,8 @@ const DIAL_EXIT_BOUND: Duration = Duration::from_millis(1_300);
 #[test]
 fn exit_ends_a_dial_in_progress_at_once() {
     if !is_child() {
-        expect_child_exits_within(
+        expect_child_exits_as_promptly_as_a_clean_one(
             "exit_with_parked_call::exit_ends_a_dial_in_progress_at_once",
-            DIAL_EXIT_BOUND,
         );
         return;
     }
@@ -445,13 +471,6 @@ fn exit_ends_a_dial_in_progress_at_once() {
     std::process::exit(0);
 }
 
-/// How soon after [`PARKED`] a child that is reading a closed connection on
-/// must have exited: a clean exit takes about a second (see
-/// [`DIAL_EXIT_BOUND`]; measured 1.003 to 1.009 s for the clean-close
-/// control, also on one core), and the exit's close ends the read within
-/// one of its 5 ms pauses. The rest is margin.
-const DRAIN_EXIT_BOUND: Duration = Duration::from_millis(1_300);
-
 /// A receive transport still reading a connection on after its peer closed:
 /// the sender (1 000 ms latency) sends 20 messages and closes, and the
 /// child exits once two of them have come out after the close, with libsrt
@@ -460,9 +479,8 @@ const DRAIN_EXIT_BOUND: Duration = Duration::from_millis(1_300);
 #[test]
 fn exit_during_the_drain_is_clean_and_prompt() {
     if !is_child() {
-        expect_child_exits_within(
+        expect_child_exits_as_promptly_as_a_clean_one(
             "exit_with_parked_call::exit_during_the_drain_is_clean_and_prompt",
-            DRAIN_EXIT_BOUND,
         );
         return;
     }
