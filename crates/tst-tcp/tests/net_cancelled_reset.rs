@@ -885,7 +885,10 @@ impl TransportCancel for HoldCancel {
         if self.hold.swap(false, Ordering::SeqCst) {
             let deadline = Instant::now() + scaled(Duration::from_secs(10));
             while !self.open.load(Ordering::SeqCst) {
-                assert!(Instant::now() < deadline, "the held cancel was never opened");
+                assert!(
+                    Instant::now() < deadline,
+                    "the held cancel was never opened"
+                );
                 thread::sleep(ms(1));
             }
         }
@@ -952,7 +955,12 @@ fn assert_delivered(peer: &mut Peer, sent: usize, what: &str) {
     peer.assert_kernel_held(sent, what);
     peer.go();
     let (got, end) = peer.end();
-    assert_eq!(end, PeerEnd::Eof, "{what}: after {} of {sent} bytes", got.len());
+    assert_eq!(
+        end,
+        PeerEnd::Eof,
+        "{what}: after {} of {sent} bytes",
+        got.len()
+    );
     assert_eq!(got.len(), sent, "{what}");
 }
 
@@ -995,7 +1003,10 @@ fn two_ordinary_mux_closes_on_two_threads_deliver_every_byte_loopback() {
             thread::sleep(ms(1));
         }
         m.close();
-        assert!(sending.join().expect("the sending thread"), "the woken send failed");
+        assert!(
+            sending.join().expect("the sending thread"),
+            "the woken send failed"
+        );
         let sent = sent.load(Ordering::SeqCst);
         assert_delivered(&mut peer, sent, &format!("round {round}, hold {hold}"));
     }
