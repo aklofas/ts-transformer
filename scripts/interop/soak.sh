@@ -1715,6 +1715,9 @@ wait "${PIDS[sampler]}" 2>/dev/null || true
 # ---------------------------------------------------------------------
 
 echo "soak: generating soak-results.json..." >&2
+# A reused outdir may hold an earlier run's results and row: neither is
+# this run's, whatever the judge does next.
+rm -f "$OUTDIR/soak-results.json" "$OUTDIR/archive-row.json"
 REPORT_ARGS=(
   report soak
   --rss "$RSS_CSV"

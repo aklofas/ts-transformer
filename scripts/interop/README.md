@@ -940,7 +940,10 @@ HEAD, so the binary that runs and judges it must be built from HEAD; a
 checkout without git cannot run a soak. Neither side sees uncommitted
 changes: `provenance.json` records them as `source.dirty`.
 
-At teardown, once `report soak` has run, `soak.sh` writes the run's
+At teardown, right before `report soak` runs, `soak.sh` removes any
+`soak-results.json` and `archive-row.json` the outdir already holds (an
+earlier run's, in a reused outdir), so neither file can pass for this
+run's. Once `report soak` has run, `soak.sh` writes the run's
 archive row, **`archive-row.json`**, with `tst-interop report soak-row
 --dir OUTDIR --completed-utc T` (T is when the workers ended, taken where
 `exits.json` is written), and the summary prints it. The row is the run's

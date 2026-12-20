@@ -9533,8 +9533,9 @@ mod soak_script_literals {
 
     /// A run is judged with the threshold and the outage it declared: the
     /// config's jq call, `report soak`'s arguments and the srt proxy read
-    /// the same variables. The archive row is written once the judge's exit
-    /// status is taken, and leaves it alone.
+    /// the same variables. What an earlier run left in the outdir is removed
+    /// before the judge runs. The archive row is written once the judge's
+    /// exit status is taken, and leaves it alone.
     #[test]
     fn soak_sh_declares_the_threshold_and_outage_it_passes() {
         let text = soak_sh();
@@ -9589,6 +9590,14 @@ mod soak_script_literals {
                      time.\nSOAK_ENDED_UTC=$(date -u +%Y-%m-%dT%H:%M:%SZ)\n";
         let ended_at = text.find(ended).expect("SOAK_ENDED_UTC beside exits.json");
         assert!(ended_at < report_at);
+        // An earlier run's results and row in a reused outdir are removed
+        // right before the judge, outside the block above.
+        let removal = "rm -f \"$OUTDIR/soak-results.json\" \"$OUTDIR/archive-row.json\"\n";
+        assert!(
+            text[..report_at].ends_with(removal),
+            "the line before the judge's arguments is {:?}",
+            text[..report_at].lines().last()
+        );
         // The row follows the judge's exit status, outside the block above.
         let judge = "REPORT_RC=0\n\"$BIN\" \"${REPORT_ARGS[@]}\" || REPORT_RC=$?\n";
         assert!(
