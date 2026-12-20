@@ -465,8 +465,10 @@ pub trait Transport: Send {
     /// locks held. After it, the transport behaves as after `close`.
     ///
     /// The pipeline's sending shells call this in place of `close` at
-    /// their end when the caller fired the transport's cancel before it
-    /// (a cancel the shell or a binding fires itself does not count).
+    /// their end when the caller fired the transport's cancel before it (a
+    /// cancel the shell fires itself does not count, nor, with `std`, one a
+    /// binding fires itself; without `std` the shells read the cancel
+    /// latch, so a binding's close ends with this).
     ///
     /// A wrapper that may carry a transport that lingers must forward this
     /// to its inner transport (the `Box<T>` impl does); a wrapper that keeps

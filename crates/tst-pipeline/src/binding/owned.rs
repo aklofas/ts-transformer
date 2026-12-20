@@ -56,7 +56,9 @@
 //!   drop, a panic retire) carry no mark, and the value's end runs inside
 //!   the ending scope that mark sets: a sending shell abandons its
 //!   transport ([`tst_core::transport::Transport::abandon`]) after the
-//!   caller's cancel and closes it otherwise, whatever the latch says.
+//!   caller's cancel and closes it otherwise, whatever the latch says. That
+//!   holds with `std`; without it there is no scope, the shells read the
+//!   latch, and a binding's close ends the shell's transport with `abandon`.
 //!   Any binding path that fires a shell's cancel itself and then ends the
 //!   shell must go through [`Owned::close`] or that scope. The JVM
 //!   registry's `close` and `close_with_end_reason` fire the PUBLIC cancel,

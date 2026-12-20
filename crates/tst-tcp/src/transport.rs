@@ -117,12 +117,14 @@ impl InnerStream {
 /// `Closed` and a post-cancel one `ExplicitClose`.
 ///
 /// A cancel never touches the socket. A pipeline shell (`Sender`,
-/// `RawSender`, `MuxSender`) whose caller fired its cancel ends with
-/// [`tst_core::transport::Transport::abandon`] instead of `close`: the
-/// connection is reset when bytes written to it have not left the machine,
-/// and closed in order otherwise (see `TcpTransport`'s `abandon`). A cancel
-/// the library fires itself to wake a parked call, as `MuxSender::close`
-/// does, ends with the ordinary close.
+/// `RawSender`, `MuxSender`) whose caller fired its cancel before the
+/// shell's first end ends with [`tst_core::transport::Transport::abandon`]
+/// instead of `close`: the connection is reset when bytes written to it
+/// have not left the machine, and closed in order otherwise (see
+/// `TcpTransport`'s `abandon`). A cancel the library fires itself to wake a
+/// parked call, as `MuxSender::close` does, ends with the ordinary close,
+/// and so does every later end of that shell, on any thread: its first end
+/// decides.
 ///
 /// `TcpCancelHandle` is `Clone + Send + Sync`; multiple holders can race
 /// `cancel()` safely (the flag is an `Arc<AtomicBool>`, idempotent).
