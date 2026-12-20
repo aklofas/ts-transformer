@@ -45,11 +45,26 @@
 //! - **Double close is quiet**: the second `close()` is `Ok(())`.
 //! - **Implicit drop cancels first**: dropping an `Owned` whose slot still
 //!   holds a value (a binding object freed or collected without `close()`)
-//!   fires [`Owned::cancel`] before the value drops, so the value's own
+//!   fires the cancel before the value drops, so the value's own
 //!   `Drop` (a sender's final flush through a reconnecting transport) sees
 //!   a cancelled transport and returns instead of retrying. An emptied
-//!   slot (`close`, `take`, a panicked mutator) fires nothing. The peek
+//!   slot (`close`, `take`, a panicked mutator) fires nothing. The take
 //!   recovers a poisoned mutex, like the other readers.
+//! - **Only the caller's cancel abandons**: [`Owned::cancel`] and `cancel()`
+//!   on a handle from [`Owned::cancel_arc`] mark the cancel as the
+//!   caller's. The cancels `Owned` fires itself (in `close`, the implicit
+//!   drop, a panic retire) carry no mark, and the value's end runs inside
+//!   the ending scope that mark sets: a sending shell abandons its
+//!   transport ([`tst_core::transport::Transport::abandon`]) after the
+//!   caller's cancel and closes it otherwise, whatever the latch says.
+//!   Any binding path that fires a shell's cancel itself and then ends the
+//!   shell must go through [`Owned::close`] or that scope. The JVM
+//!   registry's `close` and `close_with_end_reason` fire the PUBLIC cancel,
+//!   which counts as the caller's, so a TCP-capable sender must end
+//!   through its method for a `T: Close`. A caller's cancel racing
+//!   `close()` on another thread is decided by which reads the mark first:
+//!   a cancel that lands after `Owned::close` has read it gives the
+//!   ordinary close.
 //! - **Snapshot getters never take the slot**; **`cancel()` never takes the
 //!   slot** — the cancel handle is an `Arc` read lock-free, so a cancel
 //!   never waits behind the parked call it must wake.
@@ -68,6 +83,7 @@ use alloc::string::String;
 use alloc::sync::Arc;
 use core::sync::atomic::{AtomicBool, Ordering};
 
+use crate::ending::{self, Ending};
 use crate::mutex::{ShellMutex, TryLockError};
 use tst_core::transport::TransportCancel;
 
@@ -157,10 +173,15 @@ pub struct Owned<T, S = ()> {
 struct OwnedCancel {
     transport: Arc<dyn TransportCancel>,
     cancelled: AtomicBool,
+    /// The CALLER fired this cancel ([`Owned::cancel`], or `cancel()` on a
+    /// handle from [`Owned::cancel_arc`]), not `Owned` itself to wake a
+    /// parked call: the value's end then abandons its transport.
+    by_caller: AtomicBool,
 }
 
-impl TransportCancel for OwnedCancel {
-    fn cancel(&self) {
+impl OwnedCancel {
+    /// The cancel without the caller's mark: what `Owned` fires itself.
+    fn wake(&self) {
         // LATCH FIRST, then wake. Firing the transport handle unblocks a
         // parked operation on ANOTHER thread immediately, and that thread's
         // very next act is to ask `is_cancelled()` whether the failure it
@@ -171,6 +192,13 @@ impl TransportCancel for OwnedCancel {
         // `owned_cancel_latches_before_it_fires_the_transport_handle`.
         self.cancelled.store(true, Ordering::SeqCst);
         self.transport.cancel();
+    }
+}
+
+impl TransportCancel for OwnedCancel {
+    fn cancel(&self) {
+        self.by_caller.store(true, Ordering::SeqCst);
+        self.wake();
     }
     fn is_cancelled(&self) -> bool {
         self.cancelled.load(Ordering::SeqCst) || self.transport.is_cancelled()
@@ -188,6 +216,7 @@ impl<T, S> Owned<T, S> {
             cancel: Arc::new(OwnedCancel {
                 transport: cancel,
                 cancelled: AtomicBool::new(false),
+                by_caller: AtomicBool::new(false),
             }),
             #[cfg(feature = "std")]
             end_reason: None,
@@ -219,8 +248,28 @@ impl<T, S> Owned<T, S> {
     /// Fire the cancel handle and latch [`Self::is_cancelled`]. Never takes
     /// the slot: safe from any thread while another is parked inside
     /// [`Self::with_mut`] — that is the whole point.
+    ///
+    /// This is the caller's cancel: the value's end that follows
+    /// ([`Self::close`], the drop) abandons its transport
+    /// ([`tst_core::transport::Transport::abandon`]) instead of closing it.
     pub fn cancel(&self) {
         self.cancel.cancel();
+    }
+
+    /// The cancel `Owned` fires itself to wake a parked call before it ends
+    /// the value: [`Self::cancel`] without the caller's mark.
+    fn wake(&self) {
+        self.cancel.wake();
+    }
+
+    /// How the value's end ends its transport: `Abandon` once the caller's
+    /// cancel ran, else `Close`.
+    fn ending(&self) -> Ending {
+        if self.cancel.by_caller.load(Ordering::SeqCst) {
+            Ending::Abandon
+        } else {
+            Ending::Close
+        }
     }
 
     /// `true` once [`Self::cancel`] (or [`Self::close`], or `cancel()` on a
@@ -304,11 +353,14 @@ impl<T, S> Owned<T, S> {
                 // lock released keeps that `Drop` from holding the slot
                 // other threads wait on. The drop has its own panic
                 // boundary, so the ORIGINAL closure panic is what gets
-                // reported; a drop panic is swallowed.
+                // reported; a drop panic is swallowed. The cancel is the
+                // wake, not the caller's: the drop ends its transport as the
+                // caller's mark says, not as the latch the wake sets.
                 let taken = guard.take();
                 drop(guard);
-                self.cancel();
-                let _ = panic::catch(move || drop(taken));
+                let e = self.ending();
+                self.wake();
+                let _ = panic::catch(move || ending::scoped(e, move || drop(taken)));
                 Err(HandleState::Panicked { detail })
             }
         }
@@ -474,9 +526,11 @@ impl<T, S> Owned<T, S> {
 impl<T: Close, S> Owned<T, S> {
     /// Cancel-first close, enforced once for every binding:
     ///
-    /// 1. [`Self::cancel`] — a thread parked inside [`Self::with_mut`]
-    ///    returns (its operation fails with `ExplicitClose`) and releases
-    ///    the slot;
+    /// 1. the cancel [`Self::cancel`] fires, without its caller's mark — a
+    ///    thread parked inside [`Self::with_mut`] returns (its operation
+    ///    fails with `ExplicitClose`) and releases the slot. Whether the
+    ///    caller had cancelled is read BEFORE it: only then does the value's
+    ///    end abandon its transport;
     /// 2. [`Self::take`] — recovers a poisoned mutex, empties the slot;
     /// 3. [`Close::close`] on the taken value, OUTSIDE the lock, inside a
     ///    panic boundary; then the value's `Drop`, inside a SECOND boundary,
@@ -515,17 +569,24 @@ impl<T: Close, S> Owned<T, S> {
     /// either way. When `Close::close` itself panicked, its panic is what is
     /// reported, whatever the `Drop` then does.
     pub fn close(&self) -> Result<(), CloseFailure<T::Error>> {
-        self.cancel();
+        let e = self.ending();
+        self.wake();
         let Some(value) = self.take() else {
             return Ok(());
         };
         // Two boundaries: the close panic is caught BEFORE the value drops,
         // so a panicking `Drop` never runs during that unwind (pinned by
         // `close_with_a_panicking_close_and_a_panicking_drop_reports_the_close_panic`
-        // and `close_catches_a_panicking_drop_of_the_taken_value`).
-        let mut value = value;
-        let closed = panic::catch(|| value.close());
-        let dropped = panic::catch(move || drop(value));
+        // and `close_catches_a_panicking_drop_of_the_taken_value`). Both run
+        // in the scope of the ending read before the wake: a `Close` impl
+        // that panics before its shell has ended leaves the shell's `Drop`
+        // to end it, and that `Drop` must not read the wake as the caller's.
+        let (closed, dropped) = ending::scoped(e, move || {
+            let mut value = value;
+            let closed = panic::catch(|| value.close());
+            let dropped = panic::catch(move || drop(value));
+            (closed, dropped)
+        });
         match (closed, dropped) {
             (Err(detail), _) | (Ok(_), Err(detail)) => Err(CloseFailure::Panicked { detail }),
             (Ok(Ok(())), Ok(())) => Ok(()),
@@ -536,15 +597,14 @@ impl<T: Close, S> Owned<T, S> {
 
 impl<T, S> Drop for Owned<T, S> {
     fn drop(&mut self) {
-        // Only a peek: the value stays in the slot and drops with the
-        // fields, after this body, now that its transport is cancelled.
-        let holds_value = self
-            .inner
-            .lock()
-            .unwrap_or_else(|e| e.into_inner())
-            .is_some();
-        if holds_value {
-            self.cancel();
+        // The value drops first, as it would with the fields, now that its
+        // transport is woken, and in the scope of the caller's mark: the
+        // wake is not the caller's cancel.
+        let value = self.inner.lock().unwrap_or_else(|e| e.into_inner()).take();
+        if let Some(value) = value {
+            let e = self.ending();
+            self.wake();
+            ending::scoped(e, move || drop(value));
         }
     }
 }
@@ -1834,5 +1894,234 @@ mod tests {
                 .with_ref_blocking_unless_cancelled(BlockingReason::IsItselfBlocking, |m| m.n),
             Ok(0)
         );
+    }
+}
+
+#[cfg(all(test, feature = "std"))]
+mod ending_tests {
+    use super::*;
+    use crate::binding::shells::SendHalf;
+    use crate::ending::testing::{EndLog, Ends, seen};
+    use crate::{MuxSender, RawSender, RawSenderConfig, Sender, SenderConfig};
+    use alloc::vec::Vec;
+    use core::convert::Infallible;
+    use std::sync::Mutex;
+    use tst_core::cancel::FlagCancel;
+
+    /// What a [`Probe`]'s `close` and `Drop` read as the ending.
+    type Readings = Arc<Mutex<Vec<(&'static str, Ending)>>>;
+
+    /// A value whose `close` (which may panic after it reads) and `Drop`
+    /// record the ending they read for its transport.
+    struct Probe {
+        t: EndLog,
+        readings: Readings,
+        close_panics: bool,
+    }
+
+    impl Close for Probe {
+        type Error = Infallible;
+        fn close(&mut self) -> Result<(), Infallible> {
+            let e = ending::at_end(&self.t);
+            self.readings.lock().unwrap().push(("close", e));
+            assert!(!self.close_panics, "close panics");
+            Ok(())
+        }
+    }
+
+    impl Drop for Probe {
+        fn drop(&mut self) {
+            let e = ending::at_end(&self.t);
+            self.readings.lock().unwrap().push(("drop", e));
+        }
+    }
+
+    /// An `Owned` over a [`Probe`] whose cancel is its transport's latch,
+    /// and that latch: firing it directly is what Python's exit hook does.
+    fn probe(close_panics: bool) -> (Owned<Probe>, FlagCancel, Readings) {
+        let (t, _) = EndLog::new();
+        let latch = t.latch.clone();
+        let readings = Readings::default();
+        let value = Probe {
+            t,
+            readings: Arc::clone(&readings),
+            close_panics,
+        };
+        let owned = Owned::new(value, Arc::new(latch.clone()), ());
+        (owned, latch, readings)
+    }
+
+    fn read(r: &Readings) -> Vec<(&'static str, Ending)> {
+        r.lock().unwrap().clone()
+    }
+
+    #[test]
+    fn close_after_the_callers_cancel_reads_abandon() {
+        let (owned, _, r) = probe(false);
+        owned.cancel();
+        owned.close().expect("close");
+        assert_eq!(read(&r)[0], ("close", Ending::Abandon));
+
+        let (owned, _, r) = probe(false);
+        owned.cancel_arc().cancel();
+        owned.close().expect("close");
+        assert_eq!(read(&r)[0], ("close", Ending::Abandon));
+    }
+
+    /// The handle below the `Owned` fired directly (Python's exit hook) is
+    /// not the caller's cancel, and neither is the wake `close` fires.
+    #[test]
+    fn close_without_the_callers_cancel_reads_close() {
+        let (owned, latch, r) = probe(false);
+        latch.cancel();
+        owned.close().expect("close");
+        assert_eq!(
+            read(&r),
+            [("close", Ending::Close), ("drop", Ending::Close)]
+        );
+
+        let (owned, latch, r) = probe(false);
+        owned.close().expect("close");
+        assert!(latch.is_cancelled(), "close wakes first");
+        assert_eq!(
+            read(&r),
+            [("close", Ending::Close), ("drop", Ending::Close)]
+        );
+    }
+
+    #[test]
+    fn a_send_half_is_abandoned_exactly_after_the_callers_cancel() {
+        for cancelled in [false, true] {
+            let (t, ends) = EndLog::new();
+            let latch = t.latch.clone();
+            let owned = Owned::new(SendHalf(t), Arc::new(latch), ());
+            if cancelled {
+                owned.cancel();
+            }
+            owned.close().expect("close");
+            let want = if cancelled { "abandon" } else { "close" };
+            assert_eq!(seen(&ends), [want], "cancelled {cancelled}");
+        }
+    }
+
+    /// A `close` that panics leaves the value's `Drop` to end it; that drop
+    /// still reads the caller's mark, not the wake's latch.
+    #[test]
+    fn the_drop_after_a_panicking_close_reads_the_callers_mark() {
+        for (cancelled, want) in [(false, Ending::Close), (true, Ending::Abandon)] {
+            let (owned, _, r) = probe(true);
+            if cancelled {
+                owned.cancel();
+            }
+            let got = owned.close();
+            assert!(matches!(got, Err(CloseFailure::Panicked { .. })), "{got:?}");
+            assert_eq!(
+                read(&r),
+                [("close", want), ("drop", want)],
+                "cancelled {cancelled}"
+            );
+        }
+    }
+
+    /// A real `Sender`'s close inside `Owned::close`: the wake set the
+    /// transport's latch, and the transport is still closed.
+    #[test]
+    fn a_sender_closed_through_owned_closes_its_transport() {
+        let (t, ends) = EndLog::new();
+        let s = Sender::new(t, SenderConfig::default());
+        let c: Arc<dyn TransportCancel> = s.cancel_handle().expect("a cancel handle");
+        let owned = Owned::new(s, c, ());
+        owned.close().expect("close");
+        assert_eq!(seen(&ends), ["close"]);
+    }
+
+    #[test]
+    fn the_implicit_drop_reads_the_callers_mark() {
+        for (cancelled, want) in [(false, Ending::Close), (true, Ending::Abandon)] {
+            let (owned, latch, r) = probe(false);
+            if cancelled {
+                owned.cancel();
+            }
+            drop(owned);
+            assert!(latch.is_cancelled(), "the drop wakes first");
+            assert_eq!(read(&r), [("drop", want)], "cancelled {cancelled}");
+        }
+    }
+
+    #[test]
+    fn a_panic_retire_reads_the_callers_mark() {
+        for (cancelled, want) in [(false, Ending::Close), (true, Ending::Abandon)] {
+            let (owned, _, r) = probe(false);
+            if cancelled {
+                owned.cancel();
+            }
+            let got: Result<(), HandleState> = owned.with_mut(|_| panic!("retire"));
+            assert!(matches!(got, Err(HandleState::Panicked { .. })), "{got:?}");
+            assert_eq!(read(&r), [("drop", want)], "cancelled {cancelled}");
+        }
+    }
+
+    /// First end wins through `Owned` too: the shell ended (`finish`, or a
+    /// raw sender's `close`), then the caller's cancel, then `Owned::close`
+    /// or the implicit drop. The transport's first end is `close`, and it
+    /// is never abandoned.
+    #[test]
+    fn after_the_shells_own_end_the_callers_cancel_abandons_nothing() {
+        fn check(ends: &Ends, what: &str) {
+            let ends = seen(ends);
+            assert_eq!(ends.first(), Some(&"close"), "{what}: {ends:?}");
+            assert!(!ends.contains(&"abandon"), "{what}: {ends:?}");
+        }
+        for by_close in [true, false] {
+            let (t, ends) = EndLog::new();
+            let s = Sender::new(t, SenderConfig::default());
+            let c: Arc<dyn TransportCancel> = s.cancel_handle().expect("a cancel handle");
+            let owned = Owned::new(s, c, ());
+            owned
+                .with_mut(|s| s.finish())
+                .expect("slot")
+                .expect("finish");
+            owned.cancel();
+            finish_off(owned, by_close);
+            check(&ends, "Sender");
+
+            let (t, ends) = EndLog::new();
+            let m = MuxSender::new(t, mux_config()).expect("mux sender");
+            let c: Arc<dyn TransportCancel> = m.cancel_handle().expect("a cancel handle");
+            let owned = Owned::new(m, c, ());
+            owned
+                .with_mut(|m| m.finish())
+                .expect("slot")
+                .expect("finish");
+            owned.cancel();
+            finish_off(owned, by_close);
+            check(&ends, "MuxSender");
+
+            let (t, ends) = EndLog::new();
+            let r = RawSender::new(t, RawSenderConfig::default());
+            let c: Arc<dyn TransportCancel> = r.cancel_handle().expect("a cancel handle");
+            let owned = Owned::new(r, c, ());
+            owned.with_mut(RawSender::close).expect("slot");
+            owned.cancel();
+            finish_off(owned, by_close);
+            check(&ends, "RawSender");
+        }
+    }
+
+    fn finish_off<T: Close>(owned: Owned<T>, by_close: bool) {
+        if by_close {
+            owned.close().expect("close");
+        } else {
+            drop(owned);
+        }
+    }
+
+    fn mux_config() -> tst_core::mpegts::mux::MuxerConfig {
+        use tst_core::mpegts::mux::{MuxerConfig, MuxerProgramConfigBuilder, VideoCodec};
+        let mut prog = MuxerProgramConfigBuilder::new(1, 0x1000);
+        prog.add_video(0x1011, VideoCodec::H264);
+        let mut b = MuxerConfig::builder();
+        b.add_program(prog.build());
+        b.build().expect("config")
     }
 }
