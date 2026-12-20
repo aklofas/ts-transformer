@@ -793,6 +793,22 @@ def _corpus_release_reasons(c, expected_files, pins, root):
         if c["replay_failed"] != 0:
             reasons.append("corpus: archive %s has %s failed replay(s)"
                            % (c["id"], c["replay_failed"]))
+    # The manifest pins name capture sets; this fingerprint names the decoded results
+    # themselves, so a baseline of the same captures from another release reads differently.
+    if pins is not None and not pins[2]:
+        reasons.append("corpus: [corpus] expected_baseline_digests_sha256 in %s is empty, so archive %s's "
+                       "baseline cannot be checked against the previous release's decoded results; the "
+                       "release-prep pull request sets it" % (ARCHIVE_TABLE, c["id"]))
+    if not c.get(BASELINE_DIGESTS_KEY):
+        reasons.append("corpus: archive %s records no %s; a release corpus row names the decoded results its "
+                       "baseline held" % (c["id"], BASELINE_DIGESTS_KEY))
+    elif pins is not None and pins[2] and c[BASELINE_DIGESTS_KEY] != pins[2]:
+        reasons.append("corpus: archive %s compared with the decoded results %s, not the pinned %s; the baseline "
+                       "is the previous release's digests, `[corpus] expected_baseline_digests_sha256` in %s"
+                       % (c["id"], c[BASELINE_DIGESTS_KEY], pins[2], ARCHIVE_TABLE))
+    if not c.get(DIGESTS_KEY):
+        reasons.append("corpus: archive %s records no %s; a release corpus row names the decoded results it "
+                       "wrote, the next release's baseline" % (c["id"], DIGESTS_KEY))
     return reasons
 
 
@@ -843,6 +859,8 @@ def release_vm(root, sha, archives, release, expected_files, required_s, expecte
                 corpus[NEW_KEY] = c[NEW_KEY]
             corpus[BASELINE_KEY] = c.get(BASELINE_KEY)
             corpus[MANIFEST_KEY] = c.get(MANIFEST_KEY)
+            corpus[DIGESTS_KEY] = c.get(DIGESTS_KEY)
+            corpus[BASELINE_DIGESTS_KEY] = c.get(BASELINE_DIGESTS_KEY)
             reasons.extend(_corpus_release_reasons(c, expected_files, expected_pins, root))
     judged = [soak, corpus]
     if release:

@@ -1068,15 +1068,18 @@ COUNTS = dict(files=260, identical=258, changed_explained=2, invariant_failures=
 BASELINE = "b" * 64
 PIN = "c" * 64
 # The fixtures' `[corpus] expected_baseline_digests_sha256`: the decoded results a release
-# corpus row's baseline must hold.
+# corpus row's baseline must hold; DIG the decoded results a fixture sweep wrote.
 BDIG = "a" * 64
+DIG = "9" * 64
 _DEFAULT = object()
 
 
 def archive_row(id, kind, tree, overall_pass=True, date="2026-10-18", duration=259200, counts=None, legs=None, arch=None,
-                baseline=_DEFAULT, manifest=_DEFAULT, judge=_DEFAULT, profile=_DEFAULT):
+                baseline=_DEFAULT, manifest=_DEFAULT, judge=_DEFAULT, profile=_DEFAULT, digests=_DEFAULT,
+                bdigests=_DEFAULT):
     """One `[[archive]]` row. A soak row is by default the release profile judged by its own
-    tree's build (`judge`, `profile`; None leaves the key out)."""
+    tree's build (`judge`, `profile`); a corpus row by default compared with the pinned
+    decoded results BDIG and wrote DIG (`bdigests`, `digests`). None leaves a key out."""
     row = ('\n[[archive]]\nid = "%s"\nkind = "%s"\ntree = "%s"\noverall_pass = %s\n'
            'note = "n"\ndate = "%s"\n' % (id, kind, tree, "true" if overall_pass else "false", date))
     if kind == "soak":
@@ -1101,6 +1104,11 @@ def archive_row(id, kind, tree, overall_pass=True, date="2026-10-18", duration=2
         manifest = PIN if kind == "corpus" else None
     if manifest is not None:
         row += 'manifest_sha256 = "%s"\n' % manifest
+    if kind == "corpus":
+        for key, value, default in (("digests_sha256", digests, DIG), ("baseline_digests_sha256", bdigests, BDIG)):
+            value = default if value is _DEFAULT else value
+            if value is not None:
+                row += '%s = "%s"\n' % (key, value)
     for k, v in (counts or {}).items():
         row += "%s = %s\n" % (k, str(v).lower() if isinstance(v, bool) else v)
     return row
@@ -1227,6 +1235,59 @@ class CorpusBaselineTests(unittest.TestCase):
         rec = collect(release=True, archives=RELEASE_OK)
         self.assertEqual(rec["verdict"], "GO", rec["verdict_reasons"])
         self.assertEqual(rec["release_vm"]["corpus"]["baseline_manifest_sha256"], BASELINE)
+
+
+class CorpusFingerprintTests(unittest.TestCase):
+    """A release corpus row compared with the decoded results the table pins (the previous
+    release's), not only with a baseline of the same capture set, and names the ones it wrote."""
+
+    PIN_LINE = 'expected_baseline_digests_sha256 = "%s"\n' % BDIG
+
+    def reasons(self, release=True, pin=BDIG, **corpus):
+        rows = archives_toml(archive_row("soak-rel", "soak", SHA, legs=FIVE),
+                             archive_row("corpus-rel", "corpus", SHA, counts=COUNTS, **corpus))
+        rec = collect(release=release, archives=rows.replace(
+            self.PIN_LINE, 'expected_baseline_digests_sha256 = "%s"\n' % pin))
+        return rec
+
+    def test_a_row_that_compared_with_the_pinned_results_is_go_and_recorded(self):
+        rec = self.reasons()
+        self.assertEqual(rec["verdict"], "GO", rec["verdict_reasons"])
+        self.assertEqual(rec["release_vm"]["corpus"]["baseline_digests_sha256"], BDIG)
+        self.assertEqual(rec["release_vm"]["corpus"]["digests_sha256"], DIG)
+
+    def test_an_empty_pin_is_valid_in_the_table_and_no_go_for_a_release(self):
+        rec = self.reasons(pin="")
+        self.assertEqual(rec["verdict"], "NO-GO")
+        self.assertEqual(rec["verdict_reasons"], [
+            "corpus: [corpus] expected_baseline_digests_sha256 in tests/coverage/evidence-archives.toml is empty, "
+            "so archive corpus-rel's baseline cannot be checked against the previous release's decoded results; "
+            "the release-prep pull request sets it"])
+        self.assertEqual(self.reasons(release=False, pin="")["verdict"], "GO")
+
+    def test_a_baseline_that_held_other_decoded_results_is_no_go(self):
+        # Same capture set (the manifest pins match), other digest files: another release's baseline.
+        rec = self.reasons(bdigests="f" * 64)
+        self.assertEqual(rec["verdict"], "NO-GO")
+        self.assertEqual(rec["verdict_reasons"], [
+            "corpus: archive corpus-rel compared with the decoded results %s, not the pinned %s; the baseline is "
+            "the previous release's digests, `[corpus] expected_baseline_digests_sha256` in "
+            "tests/coverage/evidence-archives.toml" % ("f" * 64, BDIG)])
+        self.assertEqual(self.reasons(release=False, bdigests="f" * 64)["verdict"], "GO")
+
+    def test_a_row_that_names_no_baseline_results_is_no_go(self):
+        rec = self.reasons(bdigests=None)
+        self.assertEqual(rec["verdict_reasons"], [
+            "corpus: archive corpus-rel records no baseline_digests_sha256; a release corpus row names the "
+            "decoded results its baseline held"])
+        self.assertIsNone(rec["release_vm"]["corpus"]["baseline_digests_sha256"])
+
+    def test_a_row_that_names_no_results_of_its_own_is_no_go(self):
+        rec = self.reasons(digests=None)
+        self.assertEqual(rec["verdict_reasons"], [
+            "corpus: archive corpus-rel records no digests_sha256; a release corpus row names the decoded "
+            "results it wrote, the next release's baseline"])
+        self.assertIsNone(rec["release_vm"]["corpus"]["digests_sha256"])
 
 
 class AdvisoryDbPinTests(unittest.TestCase):
@@ -2423,8 +2484,8 @@ SOAK72 = dict(ROW, id="soak-rel", expected_duration_s=259200, legs=list(FIVE), j
               release_profile=True)
 ARM72 = dict(SOAK72, id="soak-arm-rel", arch="aarch64")
 CORPUS = dict(ROW, id="corpus-rel", kind="corpus", expected_duration_s=None,
-              baseline_manifest_sha256=BASELINE, manifest_sha256=PIN,
-              **dict(COUNTS, files=251, identical=249))
+              baseline_manifest_sha256=BASELINE, manifest_sha256=PIN, digests_sha256=DIG,
+              baseline_digests_sha256=BDIG, **dict(COUNTS, files=251, identical=249))
 
 
 class WaiverTests(unittest.TestCase):
