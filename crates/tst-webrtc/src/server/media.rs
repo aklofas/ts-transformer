@@ -60,6 +60,10 @@ const MEDIA_BATCH: usize = 1024;
 /// The largest datagram read.
 const DATAGRAM_MAX: usize = 65_535;
 
+/// The fewest seconds between two log lines for panics while classifying
+/// datagrams.
+const PANIC_LOG_INTERVAL: Duration = Duration::from_secs(1);
+
 /// How old the published session list may grow while only its sessions'
 /// counters changed.
 const SESSIONS_REFRESH: Duration = Duration::from_millis(100);
@@ -250,12 +254,16 @@ pub(crate) struct ServerCounters {
     /// Sessions closed because they stayed disconnected or their queue
     /// stayed full.
     pub(crate) sessions_reaped_disconnected: u64,
+    /// Sessions closed because str0m panicked in one of their own steps.
+    pub(crate) sessions_ended_panic: u64,
     /// RTP packets written to every session.
     pub(crate) rtp_packets_sent: u64,
     /// RTP payload bytes written to every session.
     pub(crate) rtp_bytes_sent: u64,
     /// Datagrams no session accepted.
     pub(crate) datagrams_unrouted: u64,
+    /// Datagrams dropped because str0m panicked while they were classified.
+    pub(crate) datagrams_panicked: u64,
 }
 
 impl ServerCounters {
@@ -271,9 +279,11 @@ impl ServerCounters {
             sessions_rejected_auth,
             sessions_reaped_ice_timeout: self.sessions_reaped_ice_timeout,
             sessions_reaped_disconnected: self.sessions_reaped_disconnected,
+            sessions_ended_panic: self.sessions_ended_panic,
             rtp_packets_sent: self.rtp_packets_sent,
             rtp_bytes_sent: self.rtp_bytes_sent,
             datagrams_unrouted: self.datagrams_unrouted,
+            datagrams_panicked: self.datagrams_panicked,
         }
     }
 }
@@ -298,9 +308,11 @@ pub(crate) struct Published {
     sessions_rejected_codec: AtomicU64,
     sessions_reaped_ice_timeout: AtomicU64,
     sessions_reaped_disconnected: AtomicU64,
+    sessions_ended_panic: AtomicU64,
     rtp_packets_sent: AtomicU64,
     rtp_bytes_sent: AtomicU64,
     datagrams_unrouted: AtomicU64,
+    datagrams_panicked: AtomicU64,
     /// At most one entry per session, so at most the viewer cap's.
     sessions: Mutex<Arc<Vec<(MountId, SessionStats)>>>,
     /// Test-only: when the last stall the stall marker asked for began, and
@@ -321,9 +333,11 @@ impl Published {
             sessions_rejected_codec: r(&self.sessions_rejected_codec),
             sessions_reaped_ice_timeout: r(&self.sessions_reaped_ice_timeout),
             sessions_reaped_disconnected: r(&self.sessions_reaped_disconnected),
+            sessions_ended_panic: r(&self.sessions_ended_panic),
             rtp_packets_sent: r(&self.rtp_packets_sent),
             rtp_bytes_sent: r(&self.rtp_bytes_sent),
             datagrams_unrouted: r(&self.datagrams_unrouted),
+            datagrams_panicked: r(&self.datagrams_panicked),
         }
     }
 
@@ -346,9 +360,11 @@ impl Published {
             &self.sessions_reaped_disconnected,
             c.sessions_reaped_disconnected,
         );
+        w(&self.sessions_ended_panic, c.sessions_ended_panic);
         w(&self.rtp_packets_sent, c.rtp_packets_sent);
         w(&self.rtp_bytes_sent, c.rtp_bytes_sent);
         w(&self.datagrams_unrouted, c.datagrams_unrouted);
+        w(&self.datagrams_panicked, c.datagrams_panicked);
     }
 
     fn store_sessions(&self, list: Vec<(MountId, SessionStats)>) {
@@ -365,6 +381,16 @@ impl Published {
 /// media thread sleep for 3 s before it reads anything else.
 #[cfg(feature = "test-hooks")]
 const STALL_MARKER: &[u8] = b"\x80tsthookstall";
+
+/// Test-only: a datagram starting with this, from any source, panics while
+/// it is classified.
+#[cfg(feature = "test-hooks")]
+const CLASSIFY_PANIC_MARKER: &[u8] = b"\x80tsthookclassify";
+
+/// Test-only: a datagram starting with this panics in the step of the
+/// session that accepted it.
+#[cfg(feature = "test-hooks")]
+const SESSION_PANIC_MARKER: &[u8] = b"\x80tsthooksession";
 
 /// The running media thread.
 pub(crate) struct MediaThread {
@@ -428,6 +454,7 @@ impl MediaThread {
             sessions_dirty: true,
             sessions_published_at: None,
             sessions_stale: false,
+            classify_panic_logged_at: None,
             busy: false,
             syncs: Vec::new(),
             buf: vec![0; DATAGRAM_MAX],
@@ -669,6 +696,9 @@ struct Media {
     /// A pass ran since the session list was last published, so its
     /// sessions' counters may have moved: the thread wakes to refresh it.
     sessions_stale: bool,
+    /// When a panic while classifying a datagram was last logged, on the
+    /// server's clock.
+    classify_panic_logged_at: Option<Instant>,
     /// The last pass left mount messages queued; do not wait.
     busy: bool,
     /// `Sync` requests read this pass, answered at its end.
@@ -696,15 +726,20 @@ impl Media {
                 break;
             }
             let now = self.clock.now();
+            let socket = &self.socket;
             for v in &mut self.viewers {
-                flush_viewer(v, &self.socket, now, &mut self.counters);
+                guard_session(v, &mut self.counters, |v, counters| {
+                    flush_viewer(v, socket, now, counters);
+                });
             }
             for v in &mut self.viewers {
                 if v.timeout <= now {
-                    if let Err(e) = v.rtc.handle_input(Input::Timeout(now)) {
-                        debug!(session = %v.id, error = %e, "timeout input failed");
-                    }
-                    drain_rtc(v, &self.socket, now);
+                    guard_session(v, &mut self.counters, |v, _| {
+                        if let Err(e) = v.rtc.handle_input(Input::Timeout(now)) {
+                            debug!(session = %v.id, error = %e, "timeout input failed");
+                        }
+                        drain_rtc(v, socket, now);
+                    });
                 }
             }
             self.reap(now);
@@ -765,32 +800,70 @@ impl Media {
             return;
         }
         let now = self.clock.now();
-        let Ok(contents) = self.buf[..n].try_into() else {
-            self.counters.datagrams_unrouted += 1;
-            return;
-        };
         let local = self.local;
-        let mut input = Input::Receive(
-            now,
-            Receive {
-                proto: Protocol::Udp,
-                source,
-                destination: local,
-                contents,
+        let buf = &self.buf[..n];
+        let viewers = &self.viewers;
+        // Every datagram, from any address, is classified and offered to the
+        // sessions before one owns it. A str0m panic here is no session's
+        // doing: the datagram is dropped and nothing is closed, so a sender
+        // cannot end a chosen viewer this way.
+        let classified = contain_panic(
+            || {
+                #[cfg(feature = "test-hooks")]
+                if buf.starts_with(CLASSIFY_PANIC_MARKER) {
+                    panic!("test hook: panic while classifying a datagram");
+                }
+                let contents = buf.try_into().ok()?;
+                let mut input = Input::Receive(
+                    now,
+                    Receive {
+                        proto: Protocol::Udp,
+                        source,
+                        destination: local,
+                        contents,
+                    },
+                );
+                // The destination is the session's own candidate, so each
+                // session is asked about the datagram as it would have
+                // received it.
+                let accepted = viewers.iter().position(|v| {
+                    if v.panicked {
+                        return false;
+                    }
+                    if let Input::Receive(_, r) = &mut input {
+                        r.destination = destination_for(&v.candidates, local, source);
+                    }
+                    v.rtc.accepts(&input)
+                })?;
+                Some((accepted, input))
             },
+            str::to_owned,
         );
-        // The destination is the session's own candidate, so each session
-        // is asked about the datagram as it would have received it.
-        let accepted = self.viewers.iter_mut().find(|v| {
-            if let Input::Receive(_, r) = &mut input {
-                r.destination = destination_for(&v.candidates, local, source);
+        let (accepted, input) = match classified {
+            Ok(Some(found)) => found,
+            Ok(None) => {
+                self.counters.datagrams_unrouted += 1;
+                return;
             }
-            v.rtc.accepts(&input)
-        });
-        let Some(v) = accepted else {
-            self.counters.datagrams_unrouted += 1;
-            return;
+            Err(message) => {
+                self.counters.datagrams_panicked += 1;
+                // Anyone can send such a datagram: one line a second at most.
+                if self
+                    .classify_panic_logged_at
+                    .is_none_or(|t| now.saturating_duration_since(t) >= PANIC_LOG_INTERVAL)
+                {
+                    self.classify_panic_logged_at = Some(now);
+                    warn!(
+                        panic = ?message,
+                        %source,
+                        total = self.counters.datagrams_panicked,
+                        "str0m panicked while classifying a datagram; the datagram is dropped"
+                    );
+                }
+                return;
+            }
         };
+        let v = &mut self.viewers[accepted];
         if !admit_source(v, source) {
             self.counters.datagrams_unrouted += 1;
             return;
@@ -800,7 +873,7 @@ impl Media {
         // it only, and the server's flights are sent to it only (see
         // `drain_rtc`), so the pin is an address that both sent and
         // received the exchange.
-        if v.pinned.is_none() && (20..=63).contains(&self.buf[0]) {
+        if v.pinned.is_none() && (20..=63).contains(&buf[0]) {
             match v.dtls_source {
                 None => v.dtls_source = Some(source),
                 Some(d) if d != source => {
@@ -811,10 +884,19 @@ impl Media {
             }
         }
         v.last_source = Some(source);
-        if let Err(e) = v.rtc.handle_input(input) {
-            debug!(session = %v.id, error = %e, "datagram input failed");
-        }
-        drain_rtc(v, &self.socket, now);
+        #[cfg(feature = "test-hooks")]
+        let hook_panic = buf.starts_with(SESSION_PANIC_MARKER);
+        let socket = &self.socket;
+        guard_session(v, &mut self.counters, |v, _| {
+            #[cfg(feature = "test-hooks")]
+            if hook_panic {
+                panic!("test hook: panic in a session's datagram step");
+            }
+            if let Err(e) = v.rtc.handle_input(input) {
+                debug!(session = %v.id, error = %e, "datagram input failed");
+            }
+            drain_rtc(v, socket, now);
+        });
     }
 
     fn drain_control(&mut self) {
@@ -841,21 +923,24 @@ impl Media {
     /// that changes the set of sessions marks it dirty, and this runs
     /// before anything is answered.
     fn publish(&mut self, full: bool) {
-        self.update_gauges();
         let now = self.clock.now();
         let changed = self.sessions_dirty || self.viewers.iter().any(|v| v.state_changed);
+        // A session flagged by a panic leaves the gauges as it leaves the
+        // list; its flag set `state_changed`.
+        self.gauges_dirty |= changed;
+        self.update_gauges();
         let due = self
             .sessions_published_at
             .is_none_or(|t| now.saturating_duration_since(t) >= SESSIONS_REFRESH);
         if full || changed || due {
-            let list = self
-                .viewers
-                .iter_mut()
-                .map(|v| {
-                    v.state_changed = false;
-                    (v.mount, v.snapshot(now))
-                })
-                .collect();
+            let mut list = Vec::with_capacity(self.viewers.len());
+            for v in &mut self.viewers {
+                v.state_changed = false;
+                // A flagged session's fields may be half-updated.
+                if !v.panicked {
+                    list.push((v.mount, v.snapshot(now)));
+                }
+            }
             self.published.store_sessions(list);
             self.sessions_dirty = false;
             self.sessions_stale = false;
@@ -864,8 +949,14 @@ impl Media {
             self.sessions_stale = !self.viewers.is_empty();
         }
         let mut counters = self.counters.clone();
-        counters.active_sessions = self.viewers.len() as u64;
+        counters.active_sessions = self.open_sessions() as u64;
         self.published.store_counters(&counters);
+    }
+
+    /// The sessions open: every one but those a panic flagged, which `reap`
+    /// removes at the end of the pass.
+    fn open_sessions(&self) -> usize {
+        self.viewers.iter().filter(|v| !v.panicked).count()
     }
 
     fn handle_offer(&mut self, req: OfferRequest) {
@@ -889,7 +980,7 @@ impl Media {
         offer: SdpOffer,
         reached: Option<IpAddr>,
     ) -> Result<CreatedSession, RejectReason> {
-        if self.viewers.len() >= self.cfg.max_viewers {
+        if self.open_sessions() >= self.cfg.max_viewers {
             return Err(RejectReason::Cap);
         }
         let state = self
@@ -900,81 +991,83 @@ impl Media {
             .cloned()
             .ok_or(RejectReason::Internal)?;
         let now = self.clock.now();
-        let mut rtc = server_rtc(now, state.cfg.audio);
         let candidates =
             session_candidates(&self.candidates, self.local, self.cfg.advertise, reached);
-        for addr in &candidates {
-            match Candidate::host(*addr, "udp") {
-                Ok(c) => {
-                    rtc.add_local_candidate(c);
+        // Every str0m call for the offer runs in this guarded span. Nothing
+        // is registered for the viewer before it returns, so a refused or
+        // panicking offer leaves no state behind: `rtc` is dropped.
+        let (v, answer, id) = contain_panic(
+            || {
+                let mut rtc = server_rtc(now, state.cfg.audio);
+                for addr in &candidates {
+                    match Candidate::host(*addr, "udp") {
+                        Ok(c) => {
+                            rtc.add_local_candidate(c);
+                        }
+                        Err(e) => debug!(%addr, error = %e, "local candidate refused"),
+                    }
                 }
-                Err(e) => debug!(%addr, error = %e, "local candidate refused"),
-            }
-        }
-        // select_video reads the offer's own payload lines.
-        let offer_sdp = offer.to_sdp_string();
-        // Nothing is registered for the viewer before this call returns, so a
-        // refused or panicking offer leaves no state behind: `rtc` is dropped.
-        let (v, answer, id) = contain_panic(|| {
-            let answer = rtc.sdp_api().accept_offer(offer).map_err(|e| {
-                debug!(error = %e, "offer refused by str0m");
-                RejectReason::Internal
-            })?;
-            let (mid, pt) = match select_video(
-                &rtc,
-                &offer_sdp,
-                state.cfg.video,
-                state.sps_profile_level_id(),
-            ) {
-                Negotiated::Video { mid, pt, .. } => (mid, pt),
-                Negotiated::Rejected { reason } => {
-                    debug!(reason, "offer rejected");
-                    return Err(RejectReason::Codec);
+                // select_video reads the offer's own payload lines.
+                let offer_sdp = offer.to_sdp_string();
+                let answer = rtc.sdp_api().accept_offer(offer).map_err(|e| {
+                    debug!(error = %e, "offer refused by str0m");
+                    RejectReason::Internal
+                })?;
+                let (mid, pt) = match select_video(
+                    &rtc,
+                    &offer_sdp,
+                    state.cfg.video,
+                    state.sps_profile_level_id(),
+                ) {
+                    Negotiated::Video { mid, pt, .. } => (mid, pt),
+                    Negotiated::Rejected { reason } => {
+                        debug!(reason, "offer rejected");
+                        return Err(RejectReason::Codec);
+                    }
+                };
+                // Audio never decides whether an offer is served: no Opus in the
+                // offer, or a mount that drops audio, means a video-only session.
+                let audio = match state.cfg.audio {
+                    AudioPolicy::PassthroughOpus => select_audio(&rtc, &offer_sdp),
+                    AudioPolicy::Drop => None,
+                };
+                // The channel is opened in-band (DCEP) on the SCTP association the
+                // offer's data-channel section brings up, so any viewer receives
+                // it by label and apply() has no offer to return. Unordered: a
+                // record never waits behind an earlier one; each message names its
+                // frame's RTP timestamp, so the page orders them itself.
+                let mut api = rtc.sdp_api();
+                let klv_channel = api.add_channel_with_config(klv_channel_config());
+                if api.apply().is_some() {
+                    // str0m offering a data-channel section means the offer had
+                    // none: the session has no SCTP transport, so the channel never
+                    // opens and the viewer gets video (and KLV in SEI) only.
+                    debug!("the offer has no data-channel section; the klv channel is not opened");
                 }
-            };
-            // Audio never decides whether an offer is served: no Opus in the
-            // offer, or a mount that drops audio, means a video-only session.
-            let audio = match state.cfg.audio {
-                AudioPolicy::PassthroughOpus => select_audio(&rtc, &offer_sdp),
-                AudioPolicy::Drop => None,
-            };
-            // The channel is opened in-band (DCEP) on the SCTP association the
-            // offer's data-channel section brings up, so any viewer receives
-            // it by label and apply() has no offer to return. Unordered: a
-            // record never waits behind an earlier one; each message names its
-            // frame's RTP timestamp, so the page orders them itself.
-            let mut api = rtc.sdp_api();
-            let klv_channel = api.add_channel_with_config(klv_channel_config());
-            if api.apply().is_some() {
-                // str0m offering a data-channel section means the offer had
-                // none: the session has no SCTP transport, so the channel never
-                // opens and the viewer gets video (and KLV in SEI) only.
-                debug!("the offer has no data-channel section; the klv channel is not opened");
-            }
-            let id = session_id().ok_or(RejectReason::Internal)?;
-            let mut v = Viewer::new(id.clone(), state, rtc, random_seq(), now);
-            v.mid = Some(mid);
-            v.pt = Some(pt);
-            v.klv_channel = Some(klv_channel);
-            v.audio = audio;
-            v.audio_seq = random_seq();
-            v.candidates = candidates;
-            drain_rtc(&mut v, &self.socket, now);
-            // Test-only: an offer whose ICE ufrag carries the marker panics
-            // here, the last step of the guarded span.
-            #[cfg(feature = "test-hooks")]
-            if offer_sdp.contains("a=ice-ufrag:tsthookpanic") {
-                panic!("test hook: panic while initialising a session");
-            }
-            Ok((v, answer, id))
-        })??;
+                let id = session_id().ok_or(RejectReason::Internal)?;
+                let mut v = Viewer::new(id.clone(), state, rtc, random_seq(), now);
+                v.mid = Some(mid);
+                v.pt = Some(pt);
+                v.klv_channel = Some(klv_channel);
+                v.audio = audio;
+                v.audio_seq = random_seq();
+                v.candidates = candidates;
+                drain_rtc(&mut v, &self.socket, now);
+                // Test-only: an offer whose ICE ufrag carries the marker panics
+                // here, the last step of the guarded span.
+                #[cfg(feature = "test-hooks")]
+                if offer_sdp.contains("a=ice-ufrag:tsthookpanic") {
+                    panic!("test hook: panic while initialising a session");
+                }
+                let answer = repair_rejected_media(&answer.to_sdp_string());
+                Ok((v, answer, id))
+            },
+            refuse_offer,
+        )??;
         self.viewers.push(v);
         self.gauges_dirty = true;
         self.sessions_dirty = true;
-        Ok(CreatedSession {
-            id,
-            answer: repair_rejected_media(&answer.to_sdp_string()),
-        })
+        Ok(CreatedSession { id, answer })
     }
 
     /// Hands queued mount messages to the sessions, at most
@@ -1004,7 +1097,7 @@ impl Media {
                 for v in self
                     .viewers
                     .iter_mut()
-                    .filter(|v| v.mount == mount && v.connected)
+                    .filter(|v| v.mount == mount && v.connected && !v.panicked)
                 {
                     let was_waiting = v.waiting_keyframe;
                     match v.enqueue_frame(&packet, now) {
@@ -1024,7 +1117,7 @@ impl Media {
                 for v in self
                     .viewers
                     .iter_mut()
-                    .filter(|v| v.mount == mount && v.connected)
+                    .filter(|v| v.mount == mount && v.connected && !v.panicked)
                 {
                     match v.enqueue_klv(&msg, now) {
                         Enqueued::Dropped(n) => {
@@ -1044,7 +1137,7 @@ impl Media {
                 for v in self
                     .viewers
                     .iter_mut()
-                    .filter(|v| v.mount == mount && v.connected)
+                    .filter(|v| v.mount == mount && v.connected && !v.panicked)
                 {
                     if let Enqueued::Dropped(n) = v.enqueue_audio(&packet, now) {
                         v.mount_state
@@ -1077,14 +1170,25 @@ impl Media {
         let counters = &mut self.counters;
         let before = self.viewers.len();
         self.viewers.retain(|v| {
+            // A session a panic flagged goes first, asked nothing; it was
+            // counted when it was flagged.
+            if v.panicked {
+                return false;
+            }
             // A removed mount's sessions close even when its
             // MountRemoved message was dropped at a full queue.
             if v.mount_state.closed.load(Ordering::Acquire) {
                 zero_gauges(&v.mount_state);
                 return false;
             }
-            let Some(cause) = reap_decision(v, now, cfg) else {
-                return true;
+            let cause = match contain_panic(|| reap_decision(v, now, cfg), str::to_owned) {
+                Ok(None) => return true,
+                Ok(Some(cause)) => cause,
+                Err(message) => {
+                    log_session_panic(&v.id, &message);
+                    counters.sessions_ended_panic += 1;
+                    return false;
+                }
             };
             debug!(session = %v.id, ?cause, "session reaped");
             match cause {
@@ -1107,7 +1211,11 @@ impl Media {
         }
         let mounts = self.mounts.lock().unwrap_or_else(PoisonError::into_inner);
         for (id, state) in mounts.iter() {
-            let of_mount = || self.viewers.iter().filter(|v| v.mount == *id);
+            let of_mount = || {
+                self.viewers
+                    .iter()
+                    .filter(|v| v.mount == *id && !v.panicked)
+            };
             let viewers = of_mount().count() as u64;
             let waiting = of_mount().filter(|v| v.waiting_keyframe).count() as u64;
             state.stats.viewers.store(viewers, Ordering::Relaxed);
@@ -1422,10 +1530,10 @@ fn zero_gauges(state: &MountState) {
         .store(0, Ordering::Relaxed);
 }
 
-/// Runs `f`, turning a panic into a refusal. One thread serves every
-/// viewer, so a str0m panic on one remote-controlled offer must refuse
-/// that offer, not end the thread.
-fn contain_panic<T>(f: impl FnOnce() -> T) -> Result<T, RejectReason> {
+/// Runs `f`, catching a panic: one thread serves every viewer, so a str0m
+/// panic on one peer's input must not end it. On a panic, `on_panic` gets
+/// the payload's message and its result is returned.
+fn contain_panic<T, E>(f: impl FnOnce() -> T, on_panic: impl FnOnce(&str) -> E) -> Result<T, E> {
     match std::panic::catch_unwind(std::panic::AssertUnwindSafe(f)) {
         Ok(value) => Ok(value),
         Err(payload) => {
@@ -1434,10 +1542,7 @@ fn contain_panic<T>(f: impl FnOnce() -> T) -> Result<T, RejectReason> {
                 .copied()
                 .or_else(|| payload.downcast_ref::<String>().map(String::as_str))
                 .unwrap_or("non-string panic");
-            warn!(
-                panic = ?message,
-                "str0m panicked while applying an offer; the offer is refused"
-            );
+            let refused = on_panic(message);
             // The usual payloads, `&'static str` and `String`, cannot panic
             // in `Drop`, so they are freed. Only a payload of unknown type
             // might panic in `Drop` and unwind out of this frame; leaking
@@ -1445,8 +1550,43 @@ fn contain_panic<T>(f: impl FnOnce() -> T) -> Result<T, RejectReason> {
             if !(payload.is::<&str>() || payload.is::<String>()) {
                 std::mem::forget(payload);
             }
-            Err(RejectReason::Internal)
+            Err(refused)
         }
+    }
+}
+
+/// An offer whose str0m calls panicked is refused like any other failure.
+fn refuse_offer(message: &str) -> RejectReason {
+    warn!(
+        panic = ?message,
+        "str0m panicked while applying an offer; the offer is refused"
+    );
+    RejectReason::Internal
+}
+
+fn log_session_panic(id: &str, message: &str) {
+    warn!(session = %id, panic = ?message, "str0m panicked in a session; the session is closed");
+}
+
+/// Runs one of `v`'s own str0m steps, catching a panic. A panic flags the
+/// session: no str0m code asks it anything again, it leaves the published
+/// statistics and the viewer gauges, it is counted in
+/// `sessions_ended_panic` (once: a flagged session's step never runs), and
+/// `reap` removes it at the end of the pass. Nothing is removed here, so
+/// the callers can loop over the sessions.
+fn guard_session(
+    v: &mut Viewer,
+    counters: &mut ServerCounters,
+    step: impl FnOnce(&mut Viewer, &mut ServerCounters),
+) {
+    if v.panicked {
+        return;
+    }
+    if let Err(message) = contain_panic(|| step(v, counters), str::to_owned) {
+        log_session_panic(&v.id, &message);
+        v.panicked = true;
+        v.state_changed = true;
+        counters.sessions_ended_panic += 1;
     }
 }
 
@@ -1459,11 +1599,27 @@ mod tests {
 
     #[test]
     fn a_panicking_closure_is_contained_as_an_internal_refusal() {
-        let refused = contain_panic(|| -> u8 { panic!("boom") });
+        let refused = contain_panic(|| -> u8 { panic!("boom") }, refuse_offer);
         assert!(matches!(refused, Err(RejectReason::Internal)));
-        let refused = contain_panic(|| -> u8 { panic!("{}", String::from("formatted")) });
+        let refused = contain_panic(
+            || -> u8 { panic!("{}", String::from("formatted")) },
+            refuse_offer,
+        );
         assert!(matches!(refused, Err(RejectReason::Internal)));
-        assert!(matches!(contain_panic(|| 7), Ok(7)));
+        assert!(matches!(contain_panic(|| 7, refuse_offer), Ok(7)));
+    }
+
+    #[test]
+    fn a_contained_panic_hands_on_its_message() {
+        let got = contain_panic(|| -> u8 { panic!("boom") }, str::to_owned);
+        assert_eq!(got, Err("boom".to_owned()));
+        let got = contain_panic(
+            || -> u8 { panic!("{}", String::from("formatted")) },
+            str::to_owned,
+        );
+        assert_eq!(got, Err("formatted".to_owned()));
+        let got = contain_panic(|| -> u8 { std::panic::panic_any(7_u32) }, str::to_owned);
+        assert_eq!(got, Err("non-string panic".to_owned()));
     }
 
     /// Accepts `offer` on `rtc` with a TEST-NET-1 candidate (never bound).
@@ -1651,6 +1807,7 @@ mod tests {
             sessions_dirty: false,
             sessions_published_at: None,
             sessions_stale: false,
+            classify_panic_logged_at: None,
             busy: false,
             syncs: Vec::new(),
             buf: Vec::new(),

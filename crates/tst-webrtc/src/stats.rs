@@ -123,6 +123,9 @@ tst_core::binding_record! {
         pub sessions_reaped_ice_timeout: u64,
         /// Sessions closed after the viewer disconnected.
         pub sessions_reaped_disconnected: u64,
+        /// Sessions closed because the WebRTC stack panicked in one of
+        /// their own steps. The panic ends only that session.
+        pub sessions_ended_panic: u64,
         /// RTP packets sent to all viewers.
         pub rtp_packets_sent: u64,
         /// RTP bytes sent to all viewers.
@@ -131,6 +134,10 @@ tst_core::binding_record! {
         /// than the one a session connected from, or came from a source
         /// beyond a session's pre-connect limit.
         pub datagrams_unrouted: u64,
+        /// Datagrams dropped because the WebRTC stack panicked while
+        /// finding the session they belong to. No session is closed for
+        /// it; these are not also counted in `datagrams_unrouted`.
+        pub datagrams_panicked: u64,
     }
 }
 

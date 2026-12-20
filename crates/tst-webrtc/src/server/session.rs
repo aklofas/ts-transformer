@@ -162,6 +162,9 @@ pub(crate) struct Viewer {
     /// The session's state (connected, ICE state, data channel, address)
     /// changed since its statistics were last published.
     pub(crate) state_changed: bool,
+    /// str0m panicked in one of the session's own steps: nothing asks it
+    /// anything again, and `reap` removes it at the end of the pass.
+    pub(crate) panicked: bool,
 }
 
 impl Viewer {
@@ -203,6 +206,7 @@ impl Viewer {
             pinned: None,
             timeout: now,
             state_changed: true,
+            panicked: false,
         }
     }
 

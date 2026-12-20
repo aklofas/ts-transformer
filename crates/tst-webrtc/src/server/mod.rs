@@ -158,6 +158,20 @@ struct Threads {
 /// the media stays on UDP, encrypted by DTLS-SRTP as always. Without the
 /// feature a `wheps://` bind is refused.
 ///
+/// # A panic in the WebRTC stack
+///
+/// One media thread serves every viewer, so a panic inside the WebRTC
+/// stack ends only the session it belongs to: the session is closed in
+/// the same pass, counted in [`ServerStats::sessions_ended_panic`], and its
+/// resource answers 404 from then on. A panic while a datagram is matched
+/// to its session, before any session owns it, drops that datagram and
+/// closes nothing ([`ServerStats::datagrams_panicked`]); one while an offer
+/// is applied refuses that offer with 500. The default panic hook still
+/// prints a line to stderr for each panic, so an application whose peers
+/// could trigger one with every datagram may want its own hook. A build
+/// with `panic = "abort"` has no containment: the first panic ends the
+/// process.
+///
 /// # Closing
 ///
 /// [`stop`](Self::stop) closes the server and is idempotent. It cancels

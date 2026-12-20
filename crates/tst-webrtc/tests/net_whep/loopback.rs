@@ -830,6 +830,101 @@ fn a_panic_while_initialising_a_session_is_500_and_viewers_keep_playing() {
     assert_eq!(srv.stats().sessions_total, sessions + 1);
 }
 
+/// The media thread's test hooks: a datagram starting with the first
+/// panics while it is classified, from any source; one starting with the
+/// second panics in the step of the session that accepted it.
+#[cfg(feature = "test-hooks")]
+const CLASSIFY_PANIC_MARKER: &[u8] = b"\x80tsthookclassify";
+#[cfg(feature = "test-hooks")]
+const SESSION_PANIC_MARKER: &[u8] = b"\x80tsthooksession";
+
+/// A panic in one session's own step ends that session only: the other
+/// viewer on the mount keeps playing, the count says why, and the ended
+/// session's resource is gone.
+#[cfg(feature = "test-hooks")]
+#[test]
+fn a_panic_in_one_session_ends_only_that_session() {
+    let srv = WhepServer::bind("whep://127.0.0.1:0").unwrap();
+    let m = srv.add_mount("/cam", MountConfig::default()).unwrap();
+    let mut viewers = [TestViewer::new(), TestViewer::new()];
+    let ended = join(srv.local_addr(), "/cam", &mut viewers[0], false);
+    join(srv.local_addr(), "/cam", &mut viewers[1], false);
+    connect_all(&m, &mut viewers);
+    let [a, b] = &mut viewers;
+
+    // From the viewer's own socket, so its session accepts the datagram.
+    a.sock
+        .send_to(SESSION_PANIC_MARKER, srv.media_addr())
+        .unwrap();
+    assert!(
+        eventually(|| srv.stats().sessions_ended_panic == 1, CONNECT),
+        "the panicked session is still open: {:?} {:?}",
+        srv.stats(),
+        m.sessions()
+    );
+    let s = srv.stats();
+    assert_eq!((s.active_sessions, s.datagrams_panicked), (1, 0), "{s:?}");
+    let left = m.sessions();
+    assert_eq!(left.len(), 1, "{left:?}");
+    assert!(!ended.ends_with(&left[0].id), "{ended} {left:?}");
+
+    for (i, (au, key)) in h264_gop().iter().take(5).enumerate() {
+        m.push_video(au, pts(i), *key).unwrap();
+    }
+    assert!(b.pump(|v| v.frames.len() >= 5, DELIVER), "{}", b.trace());
+    let (status, _, _) = http(srv.local_addr(), "DELETE", &ended, &[], b"");
+    assert_eq!(status, 404);
+    assert_eq!(srv.stats().sessions_ended_panic, 1);
+}
+
+/// A panic while a datagram is classified, before any session owns it,
+/// drops the datagram and closes no session: anyone can send one.
+#[cfg(feature = "test-hooks")]
+#[test]
+fn a_panic_classifying_a_datagram_closes_no_session() {
+    let srv = WhepServer::bind("whep://127.0.0.1:0").unwrap();
+    let m = srv.add_mount("/cam", MountConfig::default()).unwrap();
+    let mut viewers = [TestViewer::new(), TestViewer::new()];
+    join(srv.local_addr(), "/cam", &mut viewers[0], false);
+    join(srv.local_addr(), "/cam", &mut viewers[1], false);
+    connect_all(&m, &mut viewers);
+    let unrouted = srv.stats().datagrams_unrouted;
+
+    let stranger = std::net::UdpSocket::bind("127.0.0.1:0").unwrap();
+    stranger
+        .send_to(CLASSIFY_PANIC_MARKER, srv.media_addr())
+        .unwrap();
+    assert!(
+        eventually(|| srv.stats().datagrams_panicked == 1, CONNECT),
+        "{:?}",
+        srv.stats()
+    );
+    let s = srv.stats();
+    assert_eq!(
+        (
+            s.active_sessions,
+            s.sessions_ended_panic,
+            s.datagrams_unrouted
+        ),
+        (2, 0, unrouted),
+        "{s:?}"
+    );
+    assert_eq!(m.sessions().len(), 2);
+
+    for (i, (au, key)) in h264_gop().iter().take(5).enumerate() {
+        m.push_video(au, pts(i), *key).unwrap();
+    }
+    assert!(
+        pump_all(
+            &mut viewers,
+            |vs| vs.iter().all(|v| v.frames.len() >= 5),
+            DELIVER
+        ),
+        "{:?}",
+        viewers.iter().map(TestViewer::trace).collect::<Vec<_>>()
+    );
+}
+
 /// A `recvonly` offer whose `m=` line lists only 120 and that maps 121,
 /// a number outside it, twice: str0m claims every `a=rtpmap`, so the
 /// second claim of 121 would panic it.
