@@ -3,9 +3,11 @@
 //!
 //! A shell reads the ending at the START of its own end, before it fires
 //! any cancel of its own: a cancel the library fires to wake a parked call
-//! is not the caller's, and must end with the ordinary close. Inner layers
-//! never decide: a wrapper's `close` closes its inner transport and its
-//! `abandon` abandons it.
+//! is not the caller's, and must end with the ordinary close. A shell whose
+//! end can run on several threads (`MuxSender::close` takes `&self`) reads
+//! it once, at its first end, and every later end uses that answer. Inner
+//! layers never decide: a wrapper's `close` closes its inner transport and
+//! its `abandon` abandons it.
 //!
 //! The binding layer cannot be read off the latch: it fires the shell's
 //! cancel itself before it ends the shell. It knows whose cancel it was and
