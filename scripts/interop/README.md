@@ -953,7 +953,8 @@ archive row, **`archive-row.json`**, with `tst-interop report soak-row
 --dir OUTDIR --completed-utc T` (T is when the workers ended, taken where
 `exits.json` is written), and the summary prints it. The row is the run's
 facts in the keys of a soak row of `tests/coverage/evidence-archives.toml`:
-`kind` (`soak`), `tree` (`provenance.json`'s `source.head`), `date` and
+`kind` (`soak`), `tree` (`provenance.json`'s `source.head`, 40 lower-case
+hex digits as `git rev-parse` writes them), `date` and
 `completed_utc`, `overall_pass`, `expected_duration_s`, `legs` (the legs
 the judge judged, sorted), `arch`, `judge_commit` and `release_profile`
 (`release_profile.eligible`); the release gate judges them. `report
