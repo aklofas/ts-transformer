@@ -467,6 +467,7 @@ pub trait Judge {
 /// Starts the judge as a process with a cleared environment and kills it
 /// once it has run for its bound: on Unix with every process it started
 /// (it leads a process group of its own), on Windows its own process only.
+/// On Unix what is left of its group is also killed once it has exited.
 pub struct ProcessJudge {
     bound: Duration,
 }
@@ -504,21 +505,21 @@ impl Judge for ProcessJudge {
     ) -> Result<RunOutput, String> {
         // Files, not pipes: a process the judge started and left behind
         // would hold a pipe open, and reading it would wait for that process.
-        // They are read back through the files opened here, never by path:
-        // the judge can put anything at a path, such as a FIFO whose open
-        // waits for a writer.
+        // They are made new, so a link left at the name is not written
+        // through, and read back through the files opened here, never by
+        // path: the judge can put anything at a path, such as a FIFO whose
+        // open waits for a writer.
         let create = |name: &str| {
             let path = streams.join(name);
+            let err =
+                |e: std::io::Error| format!("could not be started: create {}: {e}", path.display());
             let file = fs::OpenOptions::new()
                 .read(true)
                 .write(true)
-                .create(true)
-                .truncate(true)
+                .create_new(true)
                 .open(&path)
-                .map_err(|e| format!("create {}: {e}", path.display()))?;
-            let theirs = file
-                .try_clone()
-                .map_err(|e| format!("create {}: {e}", path.display()))?;
+                .map_err(err)?;
+            let theirs = file.try_clone().map_err(err)?;
             Ok::<_, String>((file, theirs))
         };
         let (mut stdout, their_stdout) = create("stdout")?;
@@ -550,7 +551,8 @@ impl Judge for ProcessJudge {
             }
             if started.elapsed() >= self.bound {
                 let pid = child.id();
-                kill_judge(&mut child);
+                kill_group(pid);
+                let _ = child.kill();
                 let _ = child.wait();
                 return Err(format!(
                     "did not finish within {} s and was killed (pid {pid})",
@@ -559,6 +561,9 @@ impl Judge for ProcessJudge {
             }
             std::thread::sleep(Duration::from_millis(10));
         };
+        // A process the judge started and left could change what the tool
+        // reads or writes next: it goes before the tool goes on.
+        kill_group(child.id());
         let read = |file: &mut fs::File, name: &str| {
             use std::io::{Read, Seek, SeekFrom};
             let mut bytes = Vec::new();
@@ -576,17 +581,24 @@ impl Judge for ProcessJudge {
     }
 }
 
-/// Kills a judge that ran past its bound. On Unix the judge leads a process
-/// group whose id is its pid, and the whole group is killed, so a process
-/// it started goes too; on Windows only the judge's own process is.
-fn kill_judge(child: &mut std::process::Child) {
+/// Kills a judge's process group. On Unix the judge leads a group whose id
+/// is its pid, so a process it started goes too, unless that process moved
+/// into a new session or group; on Windows there is no group, and nothing
+/// is done (at the bound the caller kills the judge's own process).
+///
+/// Called at the bound, before the judge is reaped, and after every exit,
+/// once it is. A group's id stays taken while any process of the group
+/// lives, so after the reap the kill reaches only what the judge left, and
+/// once the group is empty nothing, unless the system's pids have since
+/// come round to this one and its new owner leads a group.
+fn kill_group(pid: u32) {
     #[cfg(unix)]
-    if let Ok(group) = libc::pid_t::try_from(child.id()) {
-        // SAFETY: kill(2) takes no pointer. The judge is not reaped yet, so
-        // its pid, and with it its group's id, can name no other process.
+    if let Ok(group) = libc::pid_t::try_from(pid) {
+        // SAFETY: kill(2) takes no pointer.
         unsafe { libc::kill(-group, libc::SIGKILL) };
     }
-    let _ = child.kill();
+    #[cfg(not(unix))]
+    let _ = pid;
 }
 
 /// How a judged case came out.
@@ -1057,6 +1069,26 @@ pub fn work_moved(work: &Folder) -> String {
     )
 }
 
+/// Writes a staged copy new and makes it read-only through the file
+/// written, so a link a process left at the name is neither written
+/// through nor has its target's mode changed.
+fn write_read_only(to: &Path, bytes: &[u8]) -> Result<fs::Metadata, String> {
+    use std::io::Write;
+    let err = |e: std::io::Error| format!("write {}: {e}", to.display());
+    let mut file = fs::OpenOptions::new()
+        .write(true)
+        .create_new(true)
+        .open(to)
+        .map_err(err)?;
+    file.write_all(bytes).map_err(err)?;
+    let meta = file.metadata().map_err(err)?;
+    let mut read_only = meta.permissions();
+    read_only.set_readonly(true);
+    file.set_permissions(read_only)
+        .map_err(|e| format!("protect {}: {e}", to.display()))?;
+    Ok(meta)
+}
+
 /// The staged copies one judge reads.
 struct Stage {
     dir: PathBuf,
@@ -1132,13 +1164,7 @@ impl Stage {
                 read_file(&from).map_err(|why| format!("harvest changed: {rel} {why}, {then}"))?;
             same_file(rel, first, &now, &then)?;
             let sha256 = now.sha256;
-            fs::write(&to, bytes).map_err(|e| format!("write {}: {e}", to.display()))?;
-            let meta =
-                fs::symlink_metadata(&to).map_err(|e| format!("stat {}: {e}", to.display()))?;
-            let mut read_only = meta.permissions();
-            read_only.set_readonly(true);
-            fs::set_permissions(&to, read_only)
-                .map_err(|e| format!("protect {}: {e}", to.display()))?;
+            let meta = write_read_only(&to, &bytes)?;
             let folder = to
                 .parent()
                 .map(Path::canonicalize)
@@ -2070,6 +2096,85 @@ mod tests {
                 out.display()
             )
         );
+    }
+
+    /// A link a process left where a judge's stream file goes is not
+    /// written through.
+    #[cfg(unix)]
+    #[test]
+    fn a_link_at_a_stream_files_name_is_not_written_through() {
+        let scratch = Scratch::new("stream-link");
+        let victim = scratch.0.join("victim");
+        fs::write(&victim, "not the tool's").unwrap();
+        let streams = scratch.0.join("streams");
+        fs::create_dir(&streams).unwrap();
+        std::os::unix::fs::symlink(&victim, streams.join("stdout")).unwrap();
+        let judge = script(&scratch.0, "judge", "echo line\n");
+        let err = ProcessJudge::new()
+            .run(&judge.path, &[], &scratch.0, &streams)
+            .unwrap_err();
+        let stdout = streams.join("stdout");
+        assert!(
+            err.starts_with(&format!(
+                "could not be started: create {}: ",
+                stdout.display()
+            )),
+            "{err}"
+        );
+        assert_eq!(fs::read(&victim).unwrap(), b"not the tool's");
+    }
+
+    /// The same for a staged copy, whose read-only mode is also set through
+    /// the file written, never by its name.
+    #[cfg(unix)]
+    #[test]
+    fn a_link_at_a_staged_copys_name_is_not_written_through() {
+        use std::os::unix::fs::PermissionsExt;
+        let scratch = Scratch::new("staged-link");
+        let victim = scratch.0.join("victim");
+        fs::write(&victim, "not the tool's").unwrap();
+        fs::set_permissions(&victim, fs::Permissions::from_mode(0o644)).unwrap();
+        let to = scratch.0.join("rss.csv");
+        std::os::unix::fs::symlink(&victim, &to).unwrap();
+        let err = write_read_only(&to, b"staged").unwrap_err();
+        assert!(
+            err.starts_with(&format!("write {}: ", to.display())),
+            "{err}"
+        );
+        assert_eq!(fs::read(&victim).unwrap(), b"not the tool's");
+        let mode = fs::metadata(&victim).unwrap().permissions().mode();
+        assert_eq!(mode & 0o777, 0o644);
+    }
+
+    /// A process a judge starts and leaves behind is killed once the judge
+    /// has exited, before the tool goes on.
+    #[cfg(unix)]
+    #[test]
+    fn a_process_a_judge_leaves_is_killed_when_it_exits() {
+        let scratch = Scratch::new("left-process");
+        let started = scratch.0.join("started.pid");
+        let judge = script(
+            &scratch.0,
+            "judge",
+            &format!("sleep 600 &\necho $! > '{}'\n", started.display()),
+        );
+        let streams = scratch.0.join("streams");
+        fs::create_dir(&streams).unwrap();
+        let run = ProcessJudge::new()
+            .run(&judge.path, &[], &scratch.0, &streams)
+            .unwrap();
+        assert_eq!(run.exit, Some(0));
+        let pid = fs::read_to_string(&started).unwrap().trim().to_string();
+        // SIGKILL is delivered at once, but a killed process stays a zombie
+        // until its new parent reaps it: wait for it to stop running.
+        let deadline = std::time::Instant::now() + Duration::from_secs(10);
+        while running(&pid) {
+            assert!(
+                std::time::Instant::now() < deadline,
+                "the process the judge left (pid {pid}) still runs"
+            );
+            std::thread::sleep(Duration::from_millis(50));
+        }
     }
 
     /// `--work` swapped for a link before a case starts (by a judge of an
