@@ -202,4 +202,30 @@ for case in "150.5 150.5" "'' 200"; do
   fi
 done
 
+# Each key of the declaration holds the value soak.sh ran with: the srt
+# leg's outage (an outage other than the default, from the environment),
+# the threshold, and each leg's reconnect mode (rist's sender is not
+# managed, so it declares none).
+export OUTAGE_PERIOD_S=7200 OUTAGE_DUR_S=45
+rm -rf "$WORK/declaration"
+launch "$WORK/declaration" --hours 48 --rss-slope-threshold-kb-per-hour 150.5
+unset OUTAGE_PERIOD_S OUTAGE_DUR_S
+if [[ $rc -ne 0 ]]; then
+  echo "FAIL: the launch for the declaration must pass its preflight (rc=$rc):"
+  echo "$out" | sed 's/^/    /'
+  fail=1
+fi
+for check in '.legs.srt.outage.period_s 7200' '.legs.srt.outage.dur_s 45' \
+  '.rss_slope_threshold_kb_per_hour 150.5' '.legs.srt.reconnect_mode "background"' \
+  '.legs.rist.reconnect_mode null'; do
+  read -r key want <<<"$check"
+  got=$(jq -c "$key" "$WORK/declaration/soak-config.json" 2>/dev/null)
+  if [[ "$got" != "$want" ]]; then
+    echo "FAIL: soak-config.json's $key must be $want, got '$got'"
+    fail=1
+  else
+    echo "ok: soak-config.json's $key is $want"
+  fi
+done
+
 exit "$fail"
