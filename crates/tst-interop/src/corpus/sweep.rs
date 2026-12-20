@@ -51,13 +51,15 @@ pub struct SweepFile {
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(rename_all = "lowercase")]
 pub enum Acceptance {
+    /// The baseline lists the capture and its digest changed.
+    Changed,
     /// The baseline does not list the capture.
     New,
     /// The baseline lists the capture and the corpus no longer holds it.
     Removed,
 }
 
-/// One accepted addition or removal, with the reviewed reason.
+/// One accepted change, addition or removal, with the reviewed reason.
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
 pub struct Accepted {
     pub sha: Sha256Hex,
@@ -124,8 +126,8 @@ pub struct SweepSummary {
     /// Of `baseline_only`, those an `--accept` names.
     #[serde(default)]
     pub baseline_only_explained: u64,
-    /// Every accepted addition or removal with its `--because` text: the
-    /// reason is the evidence, not only the count.
+    /// Every accepted change, addition or removal with its `--because`
+    /// text: the reason is the evidence, not only the count.
     #[serde(default)]
     pub accepted: Vec<Accepted>,
     pub per_file: Vec<SweepFile>,
@@ -228,6 +230,20 @@ pub fn listed_digests_fingerprint<'a>(
     Ok(Sha256Hex(
         h.finalize().iter().map(|b| format!("{b:02x}")).collect(),
     ))
+}
+
+/// What is wrong with an `--because` reason, if anything: each reason is
+/// one line of the acceptance appendix, so it holds no control character.
+pub fn reason_problem(because: &str) -> Option<&'static str> {
+    if because.trim().is_empty() {
+        Some("needs a non-empty reason")
+    } else if because.chars().any(char::is_control) {
+        Some(
+            "must not hold a control character: each reason is one line of the acceptance appendix",
+        )
+    } else {
+        None
+    }
 }
 
 fn is_sha256(s: &str) -> bool {
@@ -545,8 +561,13 @@ pub fn run(args: &SweepArgs) -> Result<SweepSummary, String> {
                     }
                     Some(Some(_)) => {
                         let why = accept(&entry.sha256);
-                        if why.is_some() {
+                        if let Some(because) = &why {
                             summary.changed_explained += 1;
+                            summary.accepted.push(Accepted {
+                                sha: entry.sha256.clone(),
+                                kind: Acceptance::Changed,
+                                because: because.clone(),
+                            });
                         } else {
                             summary.changed_unexplained += 1;
                         }

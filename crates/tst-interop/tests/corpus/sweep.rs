@@ -1132,3 +1132,53 @@ fn a_baseline_with_one_manifest_and_other_digests_reads_another_fingerprint() {
         edited["baseline_digests_sha256"]
     );
 }
+
+#[test]
+fn a_changed_acceptance_keeps_its_reason() {
+    let (dir, shas) = two_files("sw-changed-kept");
+    let first = temp_dir_named("sw-changed-kept-first");
+    assert_eq!(sweep(&dir, &first, &[]).status.code(), Some(0));
+    let base = first.join("digests");
+    let stored = base.join(format!("{}.json", shas[0]));
+    let mut d = json(&stored);
+    let n = d["configs"]["default"]["klv_records"].as_u64().unwrap();
+    d["configs"]["default"]["klv_records"] = Value::from(n + 1);
+    std::fs::write(&stored, serde_json::to_string(&d).unwrap()).unwrap();
+    let second = temp_dir_named("sw-changed-kept-second");
+    let why = "a stated reason for the change";
+    let out = sweep(
+        &dir,
+        &second,
+        &[
+            "--baseline",
+            base.to_str().unwrap(),
+            "--accept",
+            &shas[0],
+            "--because",
+            why,
+        ],
+    );
+    assert_eq!(out.status.code(), Some(0), "{out:?}");
+    let s = json(&second.join("sweep.json"));
+    assert_eq!(s["changed_explained"], 1);
+    assert_eq!(
+        s["accepted"],
+        serde_json::json!([{"sha": shas[0], "kind": "changed", "because": why}])
+    );
+}
+
+#[test]
+fn a_because_with_a_newline_is_refused() {
+    let (dir, shas) = two_files("sw-ctrlwhy");
+    for why in ["two\nlines", "a\ttab", "a\rreturn", "del\u{7f}"] {
+        let run = temp_dir_named("sw-ctrlwhy-run");
+        let out = sweep(&dir, &run, &["--accept", &shas[0], "--because", why]);
+        assert_eq!(out.status.code(), Some(2), "{why:?}: {out:?}");
+        assert!(
+            String::from_utf8_lossy(&out.stderr)
+                .contains("--because must not hold a control character"),
+            "{why:?}: {out:?}"
+        );
+        assert!(!run.join("sweep.json").exists(), "{why:?}");
+    }
+}

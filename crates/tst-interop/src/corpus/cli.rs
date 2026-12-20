@@ -5,6 +5,7 @@ use std::path::PathBuf;
 
 use super::judge::FileVerdict;
 use super::replay::{self, ReplayArgs, ReplaySummary};
+use super::report::ReportOutputs;
 use super::sweep::{self, FileOutcome, SweepArgs, SweepSummary};
 use super::{PATHS, REPLAY_BUDGET_SECONDS, RunDir, Sha256Hex, inventory};
 
@@ -99,8 +100,8 @@ fn parse(args: &[String], sweep_flags: bool) -> Common {
                     fail("--because must follow an --accept");
                 };
                 let why = value(args, i, "--because");
-                if why.trim().is_empty() {
-                    fail("--because needs a non-empty reason");
+                if let Some(problem) = sweep::reason_problem(&why) {
+                    fail(&format!("--because {problem}"));
                 }
                 accepts.push((sha, why));
                 i += 2;
@@ -342,12 +343,15 @@ fn run_replay(args: &[String]) -> ! {
 }
 
 fn run_report(args: &[String]) -> ! {
-    let (mut run, mut markdown, mut archive) = (None, None, None);
+    let (mut run, mut markdown, mut archive, mut acceptances) = (None, None, None, None);
     let mut i = 0;
     while i < args.len() {
         match args[i].as_str() {
             "--markdown" => markdown = Some(PathBuf::from(value(args, i, "--markdown"))),
             "--archive-row" => archive = Some(PathBuf::from(value(args, i, "--archive-row"))),
+            "--acceptances" => {
+                acceptances = Some(PathBuf::from(value(args, i, "--acceptances")));
+            }
             a if a.starts_with("--") => fail("unknown option"),
             _ => {
                 if run.is_some() {
@@ -363,8 +367,13 @@ fn run_report(args: &[String]) -> ! {
     let run = RunDir {
         root: run.unwrap_or_else(|| fail("a run directory is required")),
     };
+    let outputs = ReportOutputs {
+        markdown: markdown.as_deref(),
+        archive_row: archive.as_deref(),
+        acceptances: acceptances.as_deref(),
+    };
     // A failed run is still reported: this exits 0 or 2 only.
-    match super::report::run(&run, markdown.as_deref(), archive.as_deref()) {
+    match super::report::run(&run, &outputs) {
         Ok(row) => {
             println!("{}", row.note);
             std::process::exit(0);
