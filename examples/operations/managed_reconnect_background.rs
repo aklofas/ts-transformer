@@ -27,6 +27,7 @@ use std::thread;
 use std::time::Duration;
 use tst_core::mpegts::common::Pts90khz;
 use tst_core::mpegts::mux::MuxerConfig;
+use tst_core::transport::RecvTransport;
 use tst_pipeline::{
     BackoffStrategy, BrokenCause, ManagedTransport, MuxSender, OverflowPolicy, ReconnectMode,
     ReconnectPolicy, TransportError,
@@ -93,30 +94,33 @@ fn main() -> Result<(), Box<dyn std::error::Error>> {
                     ready_tx.send(()).ok();
                 }
 
-                let (mut socket, peer) = listener.accept()?;
+                let (socket, peer) = listener.accept()?;
                 eprintln!("peer: round {round} accepted from {peer}");
 
                 // 1500 bytes >= default SRT payload (1316), so each `recv`
                 // returns a whole message.
+                // `SrtTransport` reads what libsrt still holds when the sender
+                // closes, so `messages` counts the whole stream.
+                let mut rx = SrtTransport::new(socket);
                 let mut buf = [0u8; 1500];
                 let mut messages = 0;
                 loop {
-                    match socket.recv(&mut buf) {
+                    match rx.recv_bytes(&mut buf) {
                         Ok(_) => {
                             messages += 1;
                             if messages >= 5 && round == 0 {
                                 eprintln!("peer: round {round} dropping after {messages} messages");
-                                drop(socket);
+                                drop(rx);
                                 break;
                             }
                         }
                         // Canonical clean-close signal — the sender called
                         // `close()` and we should exit the recv loop.
-                        Err(tst_srt::error::RecvError::ConnectionBroken) => {
+                        Err(TransportError::Broken { .. }) => {
                             eprintln!("peer: round {round} clean close after {messages} messages");
                             break;
                         }
-                        Err(tst_srt::error::RecvError::TimedOut) => continue,
+                        Err(TransportError::Backpressure { .. }) => continue,
                         Err(e) => return Err(Box::new(e)),
                     }
                 }

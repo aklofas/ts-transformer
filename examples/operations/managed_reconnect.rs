@@ -22,6 +22,7 @@ use std::thread;
 use std::time::Duration;
 use tst_core::mpegts::common::Pts90khz;
 use tst_core::mpegts::mux::MuxerConfig;
+use tst_core::transport::RecvTransport;
 use tst_pipeline::{
     BackoffStrategy, BrokenCause, ManagedTransport, MuxSender, OverflowPolicy, ReconnectPolicy,
     TransportError,
@@ -106,42 +107,45 @@ fn main() -> Result<(), Box<dyn std::error::Error>> {
             ready_tx.send(()).ok();
 
             for round in 0..3 {
-                let (mut socket, peer) = listener.accept()?;
+                let (socket, peer) = listener.accept()?;
                 eprintln!("peer: round {round} accepted from {peer}");
 
                 // 1500 bytes ≥ default SRT payload (1316), so each `recv`
                 // returns a whole message.
+                // `SrtTransport` reads what libsrt still holds when the sender
+                // closes, so `messages` counts the whole stream.
+                let mut rx = SrtTransport::new(socket);
                 let mut buf = [0u8; 1500];
                 let mut messages = 0;
                 loop {
-                    match socket.recv(&mut buf) {
+                    match rx.recv_bytes(&mut buf) {
                         Ok(_) => {
                             messages += 1;
                             if messages >= 5 && round < 2 {
                                 eprintln!("peer: round {round} dropping after {messages} messages");
-                                // Dropping the `Socket` runs its `Drop` impl,
-                                // which calls `srt_close` on the underlying
-                                // libsrt handle. libsrt sends a teardown to the
+                                // Dropping the transport drops its `Socket`,
+                                // whose `Drop` impl calls `srt_close` on the
+                                // underlying libsrt handle. libsrt sends a teardown to the
                                 // remote peer; the sender sees that as a
                                 // broken connection on its next `send`, which
                                 // surfaces as `TransportError::Broken`.
                                 // *That* is what triggers `ManagedTransport`'s
                                 // reconnect path. So this single line
-                                // `drop(socket)` is the entire disconnect
+                                // `drop(rx)` is the entire disconnect
                                 // simulation.
-                                drop(socket);
+                                drop(rx);
                                 break;
                             }
                         }
                         // Canonical clean-close signal — the sender called
                         // `close()` and we should exit the recv loop.
-                        Err(tst_srt::error::RecvError::ConnectionBroken) => {
+                        Err(TransportError::Broken { .. }) => {
                             eprintln!("peer: round {round} clean close after {messages} messages");
                             break;
                         }
                         // No recv timeout is configured, so this branch is
                         // defensive. Continue and try again.
-                        Err(tst_srt::error::RecvError::TimedOut) => continue,
+                        Err(TransportError::Backpressure { .. }) => continue,
                         Err(e) => return Err(Box::new(e)),
                     }
                 }
