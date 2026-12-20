@@ -146,6 +146,30 @@ the cancel landed reports `receiver was cancelled or closed by caller`. (Through
 `TransportError::Broken`.) A direct `SrtSocket::send` / `SrtSocket::recv`, which
 is below the transport layer, still reports the libsrt error.
 
+**A dial in progress.** A caller-mode SRT dial waits for its handshake on
+an event set, not in libsrt's blocking connect, so a close wakes it and a
+cancel ends it within a few milliseconds (0.2 to 2.5 ms measured). That
+holds for a dial made through a cancel slot: the `tst_srt::shells` opens
+(`ExplicitClose`), `OpenCancel` in Python and the JVM (`CLOSED`), a managed
+transport's re-dial (its cancel, `close()` and drop end it), and process
+exit. The rules are the page's own: a dial that fails after its cancel
+latched reports the cancel; a dial that had connected before the cancel
+still returns its connection (and `OpenCancel`'s rule then closes it and
+reports `CLOSED`). Two limits stay. The cancel reaches the dial once its
+address is resolved: the name lookup runs before any socket exists and
+nothing can wake it. And a cancelled dial closes a socket that never
+connected, so nothing is sent to the peer: a listener that had already
+accepted it (its reply still in flight) keeps that connection until its
+peer idle timeout (libsrt's default: 5 s).
+
+A dial that finds its peer already gone returns a socket, not an error:
+the connection was made and then lost. Such a socket reads
+`SrtSocketState::Broken` (or `Closed` when libsrt has already removed it);
+a receive on it hands out what the peer sent before closing and then
+reports the break, `payload_limit()` and `stream_id()` read the configured
+values, and every other getter reports the failure. What a dial refuses
+instead: a dial that never connected, a rejection, a timeout, a cancel.
+
 ## Per-language idiom
 
 Bindings expose the shell's cancel handle as a language-native shutdown
@@ -299,12 +323,15 @@ both kinds ([Python](/docs/languages/python.md#what-answers-while-another-thread
   cancel is the binding's own: the shell closes its transport, and
   abandons it only when the caller had cancelled first.
 - `ManagedTransport::close()` runs the same wake-up as its cancel (without
-  latching the cancel, so later sends report `Closed`), then
+  latching the cancel, so later sends report `Closed`), which ends an SRT
+  re-dial in progress (the factory's dial goes through the slot given to
+  `ManagedTransport::new_with_factory_cancel`), then
   joins an active reconnect worker, which waits for a `factory()` call in
-  flight, then closes the live inner transport; its `Drop` signals the
-  same way and does not join. It closes the inner whatever its latch
-  says; `ManagedTransport::abandon()` does the same and abandons the
-  inner (a shell over it calls that after the caller's cancel).
+  flight (another factory's dial ends when it returns), then closes the
+  live inner transport; its `Drop` signals the same way and does not join.
+  It closes the inner whatever its latch says;
+  `ManagedTransport::abandon()` does the same and abandons the inner (a
+  shell over it calls that after the caller's cancel).
 - The servers and the RTSP client own threads or a runtime. The
   [Runtime ownership](/docs/reference/architecture.md#runtime-ownership)
   table lists what each one's `stop()`, `shutdown()`, `close()` and `Drop`
@@ -442,7 +469,7 @@ stream. To deliver everything, end without a cancel: `finish()`, or
 
 | Transport | Cancel handle | Notes |
 |-----------|--------------|-------|
-| SRT (`tst-srt`) | `ResourceCancel` | From `SrtSocket::cancel_handle()`, `SrtListener::cancel_handle()` or `pipeline_shell.cancel_handle()`. No poll: `cancel()` closes the socket on the calling thread, and libsrt wakes a parked send, receive or accept for the close, typically within a few milliseconds. With linger on and unsent data queued, that close (and so `cancel()`) can take up to the linger time. Fired inside a listener's decider, the close is handed to another thread instead (see [What each close, stop and drop waits for](#threading-guarantees)): `cancel()` returns at once, and until that thread has closed the socket a send on it can still succeed. |
+| SRT (`tst-srt`) | `ResourceCancel` | From `SrtSocket::cancel_handle()`, `SrtListener::cancel_handle()` or `pipeline_shell.cancel_handle()`. No poll: `cancel()` closes the socket on the calling thread, and libsrt wakes a parked send, receive, accept or caller-mode dial for the close, typically within a few milliseconds (a dial once its address is resolved). With linger on and unsent data queued, that close (and so `cancel()`) can take up to the linger time. Fired inside a listener's decider, the close is handed to another thread instead (see [What each close, stop and drop waits for](#threading-guarantees)): `cancel()` returns at once, and until that thread has closed the socket a send on it can still succeed. |
 | RTP (`tst-rtp`) | `RtpCancelHandle` | From `RtpTransport::cancel_handle()`, `RtpRecvTransport::cancel_handle()`, `H264Receiver::cancel_handle()` or the pipeline shell. A parked send or socket receive notices it at its next 100 ms socket timeout, a receive fed by an RTSP interleaved session at its next 100 ms channel wait, and `H264Receiver::recv_au` at its next 100 ms read timeout; the H.264 receiver then hands out the complete access units it holds and the one it can flush, and returns `ExplicitClose` on every later call. |
 | RTSP client and server (`tst-rtp`) | `RtspCancelHandle`, `RtspServerCancelHandle` | From `RtspClient::cancel_handle()` / `RtspServer::cancel_handle()`. On the client, a request waiting for its reply notices it within 100 ms and returns `RtspError::LocalCancel`. A request made after the cancel is still written first; if its write, its reply wait or its deadline then fails, it returns `LocalCancel` too. A request whose bytes the peer is not taking does not read the cancel until its write completes, its deadline passes or 5 s without progress end the control connection. The client's thread (`tst-rtsp-client`) reads the flag before each keepalive ping and starts no ping once it is set; it keeps reading the control connection and delivering interleaved media, since the receiver has its own `RtpCancelHandle`. On the server it is the hard cancel, on a started or a never-started server: registration and removal, rule edits, mount pushes and `start()` read it and are refused at once, a parked `next_publisher` notices it within 100 ms, and a task on the server's runtime notices it within 100 ms and ends the sessions, the listener, multicast senders and the publish side. Each publish mount's receiver then reads end of stream, as after `stop()`, in every binding; the receiver's own cancel, or its publish mount's, still reads as the cancel. A hard cancel fired while a `stop()` runs shortens that `stop()` only by ending the connections the server still reads after their last message (see [What each close, stop and drop waits for](#threading-guarantees)); see `RtspServerCancelHandle` for the detail. |
 | RTSP push (`tst-rtp`) | `RtspCancelHandle` | From `RtspPush::cancel_handle()` (`cancel_handle()` in Python, `cancelHandle()` on the JVM) or a sender shell over the push. A send waiting for room in the push's queue, `pause()` and `close()` waiting for the queue notice it within about 100 ms; the send returns `ExplicitClose`, as does every later data call. The session stays open until the push is closed or dropped. See [RTSP push](#rtsp-push-what-a-cancel-and-each-close-do). |
@@ -675,7 +702,11 @@ shell yet. One object may be given to any number of opens, one after
 another or at the same time. `cancel()` is sticky: it reaches every open
 in progress that was given the object, and every later open given it is
 refused with CLOSED before it binds or dials. It ends a listener-mode
-first accept at any time; a caller-mode dial is not interrupted.
+first accept at any time, and an SRT caller-mode dial once its address is
+resolved (the name lookup runs on; a dial of another scheme runs to its
+own end). A cancelled SRT dial sends nothing to the peer, so a listener
+that had already accepted it keeps that connection until its peer idle
+timeout (5 s by default).
 
 One outcome rule covers every open given such an object: **the open
 reports CLOSED whenever the object was cancelled by the time the open

@@ -404,8 +404,9 @@ impl SrtTransport {
 `SrtTransport::new` wraps an already-connected `SrtSocket`. Configure the
 socket (passphrase, latency, stream id, etc.) before wrapping —
 `SrtTransport` doesn't expose libsrt knobs of its own. `max_payload` is
-read from the socket's negotiated `SRTO_PAYLOADSIZE`
-(`SrtSocket::payload_limit`) — 1316 for an unconfigured socket, or e.g. 1456
+this side's local send budget, `SrtSocket::payload_limit`: `SRTO_PAYLOADSIZE`
+read back after the handshake, or the configured value when libsrt has
+already dropped the socket; it is not negotiated with the peer. It is 1316 for an unconfigured socket, or e.g. 1456
 when `payloadsize=` / `SrtSocketConfig::payload_size` was set. `DEFAULT_PAYLOAD`
 is the 1316-byte fallback constant.
 
@@ -1025,7 +1026,10 @@ The receive surface distinguishes three end-of-stream signals:
   `END_OF_STREAM` for it. `SrtTransport` collapses
   these into one `Broken` surface by design — it lets a managed-receive
   decorator distinguish a self-initiated close (`Closed`) from a peer-
-  initiated break (`Broken`). On `Broken` the demuxer is still flushed
+  initiated break (`Broken`). `SrtTransport` reports `Broken` only after it
+  has read the broken connection on to its end: what libsrt still held for it
+  is handed out first, for at most one latency plus 50 ms after the break (a
+  receive timeout inside that time answers `Backpressure`). On `Broken` the demuxer is still flushed
   first: any events the flush recovers are returned before the error,
   after the events of the packets the end releases.
 - **`Err` whose `source` is `DemuxReceiverErrorSource::Demux(_)`.** Strict mode rejected the

@@ -16,13 +16,17 @@ elementary mount instead; the guide shows that loop.
 ## Server (Rust)
 
 ```rust,no_run
-use tst_srt::SrtListenerBuilder;
+use tst_core::transport::{RecvTransport, TransportError};
+use tst_srt::{SrtListenerBuilder, SrtTransport};
 use tst_webrtc::{MountConfig, MountKind, WhepServer};
 
 fn main() -> Result<(), Box<dyn std::error::Error>> {
     // Accept the encoder's SRT caller; any source of TS bytes works here.
     let mut listener = SrtListenerBuilder::new().bind("0.0.0.0:9000")?;
-    let (mut socket, _peer) = listener.accept()?;
+    let (socket, _peer) = listener.accept()?;
+    // The transport reads what libsrt still holds when the encoder closes,
+    // so the stream's last messages reach the mount.
+    let mut rx = SrtTransport::new(socket);
 
     // advertise= is the address viewers send media to: behind NAT, the public IP.
     // On a LAN leave it out: a wildcard bind offers each viewer the address
@@ -35,12 +39,12 @@ fn main() -> Result<(), Box<dyn std::error::Error>> {
     let mut buf = [0u8; 1500]; // one SRT message (1316 bytes by default) per recv
     let mut chunks = 0u64;
     loop {
-        match socket.recv(&mut buf) {
+        match rx.recv_bytes(&mut buf) {
             // TS bytes, any size; a packet may span two calls. push_ts never
             // blocks: a full queue drops the frame and counts it.
             Ok(n) => live.push_ts(&buf[..n])?,
-            Err(tst_srt::error::RecvError::ConnectionBroken) => break,
-            Err(tst_srt::error::RecvError::TimedOut) => continue,
+            Err(TransportError::Broken { .. }) => break,
+            Err(TransportError::Backpressure { .. }) => continue,
             Err(e) => return Err(Box::new(e)),
         }
         chunks += 1;
