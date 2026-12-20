@@ -413,6 +413,20 @@ fn read_on_while_broken(socket: &mut SrtSocket, latch: &crate::common::ParkLatch
     }
 }
 
+/// A build told to compile the vendored libsrt carries its source fixups,
+/// so the tests that need them run instead of being ignored.
+#[test]
+#[cfg_attr(
+    not(libsrt_vendored_forced),
+    ignore = "the build may link a system libsrt"
+)]
+fn a_vendored_libsrt_build_carries_its_source_fixups() {
+    #[cfg(not(libsrt_source_fixups))]
+    panic!(
+        "SRT_FORCE_VENDORED or SRT_NO_PKG_CONFIG is set, yet the build has no libsrt_source_fixups"
+    );
+}
+
 /// A raw `SrtSocket::recv` waiting when the close arrives keeps the message
 /// libsrt holds: the documented read-on loop gets it at its play time. A
 /// system libsrt drops it.
