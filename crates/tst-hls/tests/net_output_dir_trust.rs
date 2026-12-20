@@ -230,3 +230,46 @@ fn operations_stay_pinned_to_the_validated_directory() {
         );
     }
 }
+
+/// The status line of a GET of `path`, the connection closed after it.
+#[cfg(feature = "serve")]
+fn status_of(addr: std::net::SocketAddr, path: &str) -> String {
+    use std::io::{Read, Write};
+    let mut sock = std::net::TcpStream::connect(addr).unwrap();
+    sock.write_all(
+        format!("GET {path} HTTP/1.1\r\nHost: t\r\nConnection: close\r\n\r\n").as_bytes(),
+    )
+    .unwrap();
+    let mut resp = Vec::new();
+    sock.read_to_end(&mut resp).unwrap();
+    let line = resp.split(|&b| b == b'\r').next().unwrap_or_default();
+    String::from_utf8_lossy(line).into_owned()
+}
+
+#[cfg(feature = "serve")]
+#[test]
+fn a_segment_the_server_cannot_open_answers_503_and_a_missing_one_404() {
+    let root = scratch("unopenable");
+    let d = root.join("out");
+    let mut p = HlsPublisher::with_config(config(&d)).unwrap();
+    p.push_ts(&ts_packets(1)).unwrap();
+    p.cut_segment().unwrap();
+    p.push_ts(&ts_packets(1)).unwrap();
+    p.cut_segment().unwrap();
+    let addr = p.local_addr().unwrap();
+    // A 404 would tell a player the segment is gone; it is not.
+    std::fs::set_permissions(
+        d.join("segment_00000.ts"),
+        std::fs::Permissions::from_mode(0o000),
+    )
+    .unwrap();
+    assert_eq!(
+        status_of(addr, "/segment_00000.ts"),
+        "HTTP/1.1 503 Service Unavailable"
+    );
+    std::fs::remove_file(d.join("segment_00001.ts")).unwrap();
+    assert_eq!(
+        status_of(addr, "/segment_00001.ts"),
+        "HTTP/1.1 404 Not Found"
+    );
+}

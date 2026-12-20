@@ -19,7 +19,6 @@ serve = [
     "dep:tokio-util",
     "dep:hyper",
     "dep:hyper-util",
-    "dep:http-body-util",
     "dep:bytes",
     "dep:base64",
     "dep:subtle",
@@ -54,10 +53,6 @@ optional = true
 [dependencies.hyper-util]
 version  = "0.1"
 features = ["server", "tokio", "service", "http1"]
-optional = true
-
-[dependencies.http-body-util]
-version  = "0.1"
 optional = true
 
 [dependencies.bytes]

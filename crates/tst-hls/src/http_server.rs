@@ -15,7 +15,6 @@ use std::task::{Context, Poll};
 use std::time::Duration;
 
 use bytes::Bytes;
-use http_body_util::Full;
 use hyper::body::Incoming;
 use hyper::header::{AUTHORIZATION, CONTENT_TYPE, WWW_AUTHENTICATE};
 use hyper::server::conn::http1;
@@ -29,6 +28,7 @@ use tokio::time::Sleep;
 use tokio_util::sync::CancellationToken;
 
 use crate::auth::check_basic_auth;
+use crate::body::ResponseBody;
 use crate::config::HlsMode;
 use crate::error::HlsError;
 use crate::limits::HttpLimits;
@@ -474,7 +474,7 @@ impl Drop for StallGuard {
 }
 
 /// Per-request handler.
-async fn serve(req: Request<Incoming>, server: &Server) -> Response<Full<Bytes>> {
+async fn serve(req: Request<Incoming>, server: &Server) -> Response<ResponseBody> {
     let state = &server.state;
     // Auth check (if configured) — runs before routing so every route is
     // covered, including the playlist endpoint.
@@ -487,7 +487,7 @@ async fn serve(req: Request<Incoming>, server: &Server) -> Response<Full<Bytes>>
             return Response::builder()
                 .status(StatusCode::UNAUTHORIZED)
                 .header(WWW_AUTHENTICATE, r#"Basic realm="tst-hls""#)
-                .body(Full::new(Bytes::from_static(b"Unauthorized")))
+                .body(ResponseBody::whole(Bytes::from_static(b"Unauthorized")))
                 .unwrap();
         }
     }
@@ -507,13 +507,13 @@ async fn serve(req: Request<Incoming>, server: &Server) -> Response<Full<Bytes>>
             let Some(pl) = pl else {
                 return Response::builder()
                     .status(StatusCode::NOT_FOUND)
-                    .body(Full::new(Bytes::new()))
+                    .body(ResponseBody::whole(Bytes::new()))
                     .unwrap();
             };
             Response::builder()
                 .status(StatusCode::OK)
                 .header(CONTENT_TYPE, "application/vnd.apple.mpegurl")
-                .body(Full::new(Bytes::from(pl)))
+                .body(ResponseBody::whole(pl))
                 .unwrap()
         }
         Route::Segment(name) => {
@@ -522,22 +522,34 @@ async fn serve(req: Request<Incoming>, server: &Server) -> Response<Full<Bytes>>
                 let s = state.lock().expect("HlsPublisher poisoned");
                 s.segmenter.serve_lookup(&name)
             };
-            match dir.and_then(|d| d.read(&name).ok()) {
-                Some(bytes) => Response::builder()
+            let opened = match dir {
+                Some(d) => d.open_read(&name).and_then(ResponseBody::file),
+                None => Err(std::io::ErrorKind::NotFound.into()),
+            };
+            match opened {
+                Ok(body) => Response::builder()
                     .status(StatusCode::OK)
                     .header(CONTENT_TYPE, "video/mp2t")
-                    .body(Full::new(Bytes::from(bytes)))
+                    .body(body)
                     .unwrap(),
                 // Not in known set, or grace-purge race: both map to 404.
-                None => Response::builder()
+                Err(e) if e.kind() == std::io::ErrorKind::NotFound => Response::builder()
                     .status(StatusCode::NOT_FOUND)
-                    .body(Full::new(Bytes::from_static(b"Not Found")))
+                    .body(ResponseBody::whole(Bytes::from_static(b"Not Found")))
+                    .unwrap(),
+                // Out of descriptors, or a permission: the segment is not
+                // gone, so a 404 would mislead a player.
+                Err(_) => Response::builder()
+                    .status(StatusCode::SERVICE_UNAVAILABLE)
+                    .body(ResponseBody::whole(Bytes::from_static(
+                        b"Service Unavailable",
+                    )))
                     .unwrap(),
             }
         }
         Route::NotFound => Response::builder()
             .status(StatusCode::NOT_FOUND)
-            .body(Full::new(Bytes::from_static(b"Not Found")))
+            .body(ResponseBody::whole(Bytes::from_static(b"Not Found")))
             .unwrap(),
     }
 }

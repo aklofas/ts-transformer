@@ -324,6 +324,37 @@ fn a_client_that_reads_nothing_is_reset_at_the_write_timeout() {
 }
 
 #[test]
+fn a_client_that_reads_gets_a_segment_of_many_chunks_whole() {
+    let (p, addr, dir) = start("whole", "write_timeout=1000", STALLING_SEGMENT);
+    let file = std::fs::read(dir.0.join("segment_00000.ts")).unwrap();
+    let mut s = connect(addr);
+    s.write_all(get("/segment_00000.ts").as_bytes()).unwrap();
+    let mut buf = Vec::new();
+    let mut b = vec![0u8; 64 * 1024];
+    let head_end = loop {
+        if let Some(i) = buf.windows(4).position(|w| w == b"\r\n\r\n") {
+            break i + 4;
+        }
+        let n = s.read(&mut b).unwrap();
+        assert!(n > 0, "EOF before a response head");
+        buf.extend_from_slice(&b[..n]);
+    };
+    let head = String::from_utf8_lossy(&buf[..head_end]).to_ascii_lowercase();
+    assert!(
+        head.contains(&format!("content-length: {}\r\n", file.len())),
+        "{head}"
+    );
+    let mut body = buf.split_off(head_end);
+    while body.len() < file.len() {
+        let n = s.read(&mut b).unwrap();
+        assert!(n > 0, "EOF after {} of {} bytes", body.len(), file.len());
+        body.extend_from_slice(&b[..n]);
+    }
+    assert!(body == file, "the body differs from the segment file");
+    p.finish().unwrap();
+}
+
+#[test]
 fn a_stalled_client_is_reset_when_the_server_stops() {
     // The write deadline is far off: only the stop ends this connection.
     let (p, addr, _dir) = start("stall-stop", "write_timeout=600000", STALLING_SEGMENT);

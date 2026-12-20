@@ -150,13 +150,10 @@ impl OutputDir {
         self.openat(name, libc::O_WRONLY | libc::O_CREAT | libc::O_TRUNC)
     }
 
-    /// Read a whole file.
+    /// Open a file for reading.
     #[cfg(feature = "serve")]
-    pub(crate) fn read(&self, name: &str) -> io::Result<Vec<u8>> {
-        use std::io::Read;
-        let mut buf = Vec::new();
-        self.openat(name, libc::O_RDONLY)?.read_to_end(&mut buf)?;
-        Ok(buf)
+    pub(crate) fn open_read(&self, name: &str) -> io::Result<File> {
+        self.openat(name, libc::O_RDONLY)
     }
 
     /// Atomically replace `to` with `from`.
@@ -260,9 +257,9 @@ impl OutputDir {
     }
 
     #[cfg(feature = "serve")]
-    pub(crate) fn read(&self, name: &str) -> io::Result<Vec<u8>> {
+    pub(crate) fn open_read(&self, name: &str) -> io::Result<File> {
         check_name(name)?;
-        std::fs::read(self.path.join(name))
+        File::open(self.path.join(name))
     }
 
     pub(crate) fn rename(&self, from: &str, to: &str) -> io::Result<()> {
@@ -305,15 +302,21 @@ mod tests {
     use super::OutputDir;
 
     #[test]
-    fn read_refuses_a_symlink_and_never_reads_the_target() {
+    fn open_read_refuses_a_symlink_and_never_opens_the_target() {
+        use std::io::Read;
         let dir = std::env::temp_dir().join(format!("secure-fs-{}", std::process::id()));
         let _ = std::fs::remove_dir_all(&dir);
         let od = OutputDir::open(&dir).unwrap();
         std::fs::write(dir.join("target"), b"secret").unwrap();
         std::os::unix::fs::symlink(dir.join("target"), dir.join("link")).unwrap();
-        assert!(od.read("link").is_err());
-        assert_eq!(od.read("target").unwrap(), b"secret");
-        assert!(od.read("../x").is_err());
+        assert!(od.open_read("link").is_err());
+        let mut got = Vec::new();
+        od.open_read("target")
+            .unwrap()
+            .read_to_end(&mut got)
+            .unwrap();
+        assert_eq!(got, b"secret");
+        assert!(od.open_read("../x").is_err());
         let _ = std::fs::remove_dir_all(&dir);
     }
 }

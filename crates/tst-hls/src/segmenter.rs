@@ -788,7 +788,12 @@ mod tests {
         s.cut().unwrap();
         // segment_00000.ts is in history; lookup must resolve to the absolute path.
         let result = s.serve_lookup("segment_00000.ts");
-        assert!(result.expect("known name").read("segment_00000.ts").is_ok());
+        assert!(
+            result
+                .expect("known name")
+                .open_read("segment_00000.ts")
+                .is_ok()
+        );
     }
 
     #[cfg(feature = "serve")]
@@ -825,7 +830,7 @@ mod tests {
         assert!(
             result
                 .expect("grace-queued segment must still be lookup-available")
-                .read("segment_00000.ts")
+                .open_read("segment_00000.ts")
                 .is_ok()
         );
     }
