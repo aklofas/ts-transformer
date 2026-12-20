@@ -322,8 +322,8 @@ it only in release documents, the files the
 row's `producer_commit` must be its own `tree`, its
 `baseline_digests_sha256` must be the pin `[corpus]
 expected_baseline_digests_sha256` in `tests/coverage/evidence-archives.toml`
-(the previous release's decoded results; a release with the pin empty is
-refused), its two manifest digests must be the pinned capture sets, and its
+(the previous release's decoded results, checked against the record that
+release committed; a release with the pin empty is refused), its two manifest digests must be the pinned capture sets, and its
 appendix must be committed with the SHA-256 and counts the row names. The
 record carries a release-only line with those counts. The release
 checklist has each step, and

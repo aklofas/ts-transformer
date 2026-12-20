@@ -153,10 +153,14 @@ step 3).
    `tests/coverage/evidence-archives.toml` to the SHA-256 it prints. It is
    a SHA-256 over the digests the directory's `manifest.txt` lists, the
    value a sweep against that directory records as
-   `baseline_digests_sha256`; from 0.12.0 it equals the previous release's
-   corpus row's `digests_sha256`, so check that too. A directory without a
-   whole manifest is refused (exit 2). A release-mode qualification with
-   the pin empty is NO-GO.
+   `baseline_digests_sha256`. A directory without a whole manifest is
+   refused (exit 2). A release-mode qualification with the pin empty is
+   NO-GO, and so is one whose pin is not the `digests_sha256` the previous
+   release's record names for its corpus run: the collector reads the
+   `docs/project/qualification.json` committed at the tag the semver report
+   compared with. A record without the key, as 0.10.0's, checks nothing
+   (from 0.12.0 every previous record has it); a previous tag that is not
+   recorded, or whose record cannot be read, is NO-GO.
 
    The same PR pins the RustSec advisory database: set `rev` in
    `tests/coverage/advisory-db-pin.toml` to the head commit that
