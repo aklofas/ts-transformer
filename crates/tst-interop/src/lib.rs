@@ -10,6 +10,7 @@
 /// logs are unchanged.
 pub(crate) const HEARTBEAT_INTERVAL: std::time::Duration = std::time::Duration::from_secs(60);
 
+pub mod build_info;
 pub mod cli;
 pub mod corpus;
 pub mod corrupt;
