@@ -962,6 +962,17 @@ mod tests {
         assert!(text.contains("xff") && text.contains("xfe"), "{text}");
     }
 
+    /// Text that begins with the second marker is escaped too: shown as
+    /// written, it would read as the escaped form of text that begins with
+    /// the first.
+    #[test]
+    fn text_that_begins_with_either_marker_is_escaped() {
+        let first = stream_text(b"(not UTF-8) a");
+        let second = stream_text(b"(escaped) (not UTF-8) a");
+        assert_eq!(first, "(escaped) (not UTF-8) a");
+        assert_eq!(second, "(escaped) (escaped) (not UTF-8) a");
+    }
+
     /// The byte 0xFF against the text its escaped form spells: the two
     /// streams differ, and so do the values shown and recorded for them.
     #[test]
