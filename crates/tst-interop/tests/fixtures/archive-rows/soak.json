@@ -1,0 +1,18 @@
+{
+  "kind": "soak",
+  "tree": "0123456789abcdef0123456789abcdef01234567",
+  "date": "2026-12-20",
+  "completed_utc": "2026-12-20T08:15:30Z",
+  "overall_pass": false,
+  "expected_duration_s": 600,
+  "legs": [
+    "rist",
+    "rtsp-publish",
+    "rtsp-publish-es",
+    "srt",
+    "whep"
+  ],
+  "arch": "x86_64",
+  "judge_commit": "5d00bc9d98fb768cf81f7503c6d39e9f821f73d3",
+  "release_profile": false
+}
