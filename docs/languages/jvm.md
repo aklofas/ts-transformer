@@ -1271,6 +1271,11 @@ itself safe from another thread at any time — `cancelHandle()` returns
 promptly even while `sendBytes` / `send*` / `recvBytes` / `next()` / `accept()`
 is parked on the same object, so it need not be taken before iterating.
 
+On a `tcp://` or `tcps://` sender your cancel also makes its `close()` reset
+the connection when bytes it wrote have not left the machine. `close()` from
+the other thread wakes the parked call the same way and closes in order;
+see [A cancelled TCP sender resets](/docs/reference/srt-cancel-handle.md#a-cancelled-tcp-sender-resets).
+
 Since 0.7.0 `isCancelled()` reports the SHELL's one cancel state, not the
 handle's own: it is `true` once `cancel()` was called on ANY handle of that
 shell, or the shell was `close()`d (close cancels first). Every handle of one
