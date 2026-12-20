@@ -3154,7 +3154,9 @@ pub fn release_profile(
                 declared.join("/"),
                 drawn.join("/")
             )),
-            Err(e) => reasons.push(format!("legs.srt/rist.profile: seed {seed} draws none: {e}")),
+            Err(e) => reasons.push(format!(
+                "legs.srt/rist.profile: seed {seed} draws none: {e}"
+            )),
         }
     }
 
@@ -9230,7 +9232,9 @@ pub(crate) mod tests {
         assert_reasons(
             config,
             release_echo(),
-            &["legs.srt/rist.profile is baseline/baseline, not audio/av1-klv-b, the draw of seed 1"],
+            &[
+                "legs.srt/rist.profile is baseline/baseline, not audio/av1-klv-b, the draw of seed 1",
+            ],
         );
         // The draw names a profile per leg, in order.
         let mut config = release_config();
@@ -9705,7 +9709,9 @@ mod soak_script_literals {
         assert!(row < summary);
         // Only a judge that wrote its results (exit 0 or 1) gets a row.
         let guard = "if [[ \"$REPORT_RC\" -eq 0 || \"$REPORT_RC\" -eq 1 ]]; then\n";
-        let guard_at = after.find(guard).expect("the row's guard on the judge's exit");
+        let guard_at = after
+            .find(guard)
+            .expect("the row's guard on the judge's exit");
         assert!(guard_at < row);
         assert!(!after[..guard_at].contains("\"$BIN\""));
         let guard_end = guard_at + after[guard_at..].find("\nfi\n").expect("the guard's fi");
