@@ -181,8 +181,10 @@ fn rejecting_peer(code: u32) -> (SocketAddr, std::thread::JoinHandle<Result<(), 
 #[test]
 fn a_rejection_with_an_unknown_code_is_not_a_connection() {
     require_loopback!();
-    // 17 is past this libsrt's last predefined reason.
-    let (addr, peer) = rejecting_peer(17);
+    // Below the server-defined codes (1000 and up) and past every reason
+    // libsrt defines: 17 is `SRT_REJ_CRYPTO` in a libsrt built with its AEAD
+    // preview, so the last code below 1000 stands for any unknown one.
+    let (addr, peer) = rejecting_peer(999);
     let started = Instant::now();
     let result = SrtSocketBuilder::new()
         .connect_timeout(Duration::from_secs(3))
