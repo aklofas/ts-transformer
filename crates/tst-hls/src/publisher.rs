@@ -39,6 +39,8 @@ impl HlsPublisher {
         let bind = config.bind;
         #[cfg(feature = "serve")]
         let basic_auth = config.basic_auth.clone();
+        #[cfg(feature = "serve")]
+        let limits = config.http_limits;
 
         #[cfg(feature = "tls")]
         let tls_config = match (&config.tls_cert, &config.tls_key) {
@@ -65,6 +67,7 @@ impl HlsPublisher {
                 state.clone(),
                 bind,
                 basic_auth,
+                limits,
                 #[cfg(feature = "tls")]
                 tls_config,
             )?)

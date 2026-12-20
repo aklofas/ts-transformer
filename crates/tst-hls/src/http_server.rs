@@ -16,13 +16,15 @@ use hyper::header::{AUTHORIZATION, CONTENT_TYPE, WWW_AUTHENTICATE};
 use hyper::server::conn::http1;
 use hyper::service::service_fn;
 use hyper::{Request, Response, StatusCode};
-use hyper_util::rt::TokioIo;
-use tokio::net::TcpListener;
+use hyper_util::rt::{TokioIo, TokioTimer};
+use tokio::io::{AsyncRead, AsyncWrite};
+use tokio::net::{TcpListener, TcpStream};
 use tokio_util::sync::CancellationToken;
 
 use crate::auth::check_basic_auth;
 use crate::config::HlsMode;
 use crate::error::HlsError;
+use crate::limits::HttpLimits;
 use crate::playlist;
 use crate::publisher::State;
 
@@ -91,14 +93,18 @@ impl ServerHandle {
         state: Arc<Mutex<State>>,
         bind: std::net::SocketAddr,
         basic_auth: Option<(String, String)>,
+        limits: HttpLimits,
         #[cfg(feature = "tls")] tls_config: Option<Arc<rustls::ServerConfig>>,
     ) -> Result<Self, HlsError> {
         let cancel = CancellationToken::new();
-        let cancel_for_task = cancel.clone();
-        let state_for_task = state.clone();
-
-        #[cfg(feature = "tls")]
-        let acceptor = tls_config.map(tokio_rustls::TlsAcceptor::from);
+        let server = Arc::new(Server {
+            state,
+            basic_auth,
+            limits,
+            cancel: cancel.clone(),
+            #[cfg(feature = "tls")]
+            acceptor: tls_config.map(tokio_rustls::TlsAcceptor::from),
+        });
 
         let (ready_tx, ready_rx) =
             std::sync::mpsc::channel::<Result<std::net::SocketAddr, HlsError>>();
@@ -134,54 +140,8 @@ impl ServerHandle {
                         }
                     };
                     let _ = ready_tx.send(Ok(local_addr));
-            loop {
-                tokio::select! {
-                    _ = cancel_for_task.cancelled() => break,
-                    accepted = listener.accept() => {
-                        let (sock, _peer) = match accepted {
-                            Ok(p) => p,
-                            Err(_) => continue,
-                        };
-                        let state = state_for_task.clone();
-                        let auth = basic_auth.clone();
-                        let conn_cancel = cancel_for_task.clone();
-                        #[cfg(feature = "tls")]
-                        let acceptor_clone = acceptor.clone();
-
-                        tokio::spawn(async move {
-                            #[cfg(feature = "tls")]
-                            if let Some(acc) = &acceptor_clone {
-                                // A bad TLS handshake drops the connection.
-                                if let Ok(tls_sock) = acc.accept(sock).await {
-                                    let io = TokioIo::new(tls_sock);
-                                    let svc = service_fn(move |req| {
-                                        let state = state.clone();
-                                        let auth = auth.clone();
-                                        async move { Ok::<_, Infallible>(serve(req, state, auth).await) }
-                                    });
-                                    let _ = tokio::select! {
-                                        _ = conn_cancel.cancelled() => Ok(()),
-                                        r = http1::Builder::new().serve_connection(io, svc) => r,
-                                    };
-                                }
-                                return;
-                            }
-                            // Plain HTTP path (no TLS feature OR TLS feature but no config)
-                            let io = TokioIo::new(sock);
-                            let svc = service_fn(move |req| {
-                                let state = state.clone();
-                                let auth = auth.clone();
-                                async move { Ok::<_, Infallible>(serve(req, state, auth).await) }
-                            });
-                            let _ = tokio::select! {
-                                _ = conn_cancel.cancelled() => Ok(()),
-                                r = http1::Builder::new().serve_connection(io, svc) => r,
-                            };
-                        });
-                    }
-                }
-            }
-        });
+                    accept_loop(listener, server).await;
+                });
                 // Dropping the runtime here ends any connection task still open.
             })
             .map_err(HlsError::Io)?;
@@ -244,15 +204,81 @@ impl Drop for ServerHandle {
     }
 }
 
-/// Per-request handler.
-async fn serve(
-    req: Request<Incoming>,
+/// What the accept loop and every connection's task share.
+struct Server {
     state: Arc<Mutex<State>>,
     basic_auth: Option<(String, String)>,
-) -> Response<Full<Bytes>> {
+    limits: HttpLimits,
+    cancel: CancellationToken,
+    #[cfg(feature = "tls")]
+    acceptor: Option<tokio_rustls::TlsAcceptor>,
+}
+
+async fn accept_loop(listener: TcpListener, server: Arc<Server>) {
+    loop {
+        let accepted = tokio::select! {
+            _ = server.cancel.cancelled() => return,
+            a = listener.accept() => a,
+        };
+        let Ok((sock, _peer)) = accepted else {
+            continue;
+        };
+        tokio::spawn(connection(sock, Arc::clone(&server)));
+    }
+}
+
+/// One connection: the TLS handshake when the server has a certificate,
+/// then HTTP until the client leaves, a limit ends it, or the server stops.
+async fn connection(sock: TcpStream, server: Arc<Server>) {
+    let cancel = server.cancel.clone();
+    #[cfg(feature = "tls")]
+    if let Some(acceptor) = server.acceptor.clone() {
+        // The handshake gets its own `request_timeout`; hyper's head timer
+        // starts only once it is done.
+        let handshake = tokio::time::timeout(server.limits.request_timeout, acceptor.accept(sock));
+        let done = tokio::select! {
+            _ = cancel.cancelled() => return,
+            r = handshake => r,
+        };
+        // A handshake that fails or runs out of time drops the connection.
+        if let Ok(Ok(tls)) = done {
+            serve_conn(tls, server, &cancel).await;
+        }
+        return;
+    }
+    serve_conn(sock, server, &cancel).await;
+}
+
+/// The one serve path for TLS and plain connections. hyper's head timer
+/// bounds each request head, and also the idle time before the next one on
+/// a keep-alive connection; a head over the limits gets hyper's 431.
+async fn serve_conn<I>(io: I, server: Arc<Server>, cancel: &CancellationToken)
+where
+    I: AsyncRead + AsyncWrite + Unpin + Send + 'static,
+{
+    let limits = server.limits;
+    let svc = service_fn(move |req| {
+        let server = Arc::clone(&server);
+        async move { Ok::<_, Infallible>(serve(req, &server).await) }
+    });
+    let served = http1::Builder::new()
+        .timer(TokioTimer::new())
+        .header_read_timeout(limits.request_timeout)
+        .max_header_size(limits.max_header_bytes)
+        .max_headers(limits.max_headers)
+        .serve_connection(TokioIo::new(io), svc);
+    tokio::select! {
+        _ = cancel.cancelled() => {}
+        _ = served => {}
+    }
+}
+
+/// Per-request handler.
+async fn serve(req: Request<Incoming>, server: &Server) -> Response<Full<Bytes>> {
+    let state = &server.state;
     // Auth check (if configured) — runs before routing so every route is
     // covered, including the playlist endpoint.
-    if let Some((user, pass)) = &basic_auth {
+    if let Some((user, pass)) = &server.basic_auth {
         let header = req
             .headers()
             .get(AUTHORIZATION)
