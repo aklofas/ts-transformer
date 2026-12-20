@@ -1151,8 +1151,9 @@ JUDGED. Another file is told from the copy by its device and inode, so on
 Windows, where Rust offers no stable file identity, another file with the
 copy's bytes passes. Clearing the copies follows no link and changes no
 permission: the read-only copies are removed as they are. The harvest itself is
-hashed before and after both runs; a change leaves it NOT JUDGED. Every
-harvest not judged prints `result: NOT JUDGED:` and the reason.
+hashed before and after both runs, and each judge's copies must be the bytes
+first hashed, so both judges read the same inputs; a change leaves it NOT
+JUDGED. Every harvest not judged prints `result: NOT JUDGED:` and the reason.
 
 Compared: the exit codes, and stdout and stderr byte for byte; the two
 outputs by value. Objects are compared key by key; arrays of records are

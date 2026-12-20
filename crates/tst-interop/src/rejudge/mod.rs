@@ -617,9 +617,10 @@ pub fn exit_code(statuses: &[Status]) -> i32 {
 
 /// Runs the base and then the candidate judge on fresh read-only copies of
 /// the case's inputs under `dir`, compares the two, and writes the case's
-/// record. A harvest that changed between the two snapshots, a judge that
-/// could not start, ran past its bound or changed its staged inputs leaves
-/// the case not judged.
+/// record. A harvest that changed between the two snapshots or whose inputs
+/// read otherwise when copied for a judge, a judge that could not start,
+/// ran past its bound or changed its staged inputs leaves the case not
+/// judged.
 ///
 /// # Errors
 /// The reason the case was not judged.
@@ -654,7 +655,10 @@ pub fn run_case(
         let side_dir = dir.join(side);
         fs::create_dir_all(&side_dir).map_err(|e| format!("create {}: {e}", side_dir.display()))?;
         let out = side_dir.join(RESULTS_NAME);
-        stage.refresh(case)?;
+        if let Err(e) = stage.refresh(case, &before[..case.inputs.len()], side) {
+            stage.clear()?;
+            return Err(e);
+        }
         let argv = judge_argv(case, &input, &out);
         let mut run = match judge.run(&bin.path, &argv, dir, &side_dir) {
             Ok(run) => run,
@@ -869,9 +873,11 @@ impl Staged {
 
 impl Stage {
     /// Removes the previous copy and copies every input afresh, read-only.
-    fn refresh(&mut self, case: &Case) -> Result<(), String> {
+    /// Each copy must be the bytes hashed before the runs (`hashed`, in the
+    /// inputs' order), so both judges are given the same inputs.
+    fn refresh(&mut self, case: &Case, hashed: &[(String, u64)], side: &str) -> Result<(), String> {
         self.clear()?;
-        for rel in &case.inputs {
+        for (rel, (first, _)) in case.inputs.iter().zip(hashed) {
             let from = under(&case.harvest, rel);
             let to = under(&self.dir, rel);
             if let Some(parent) = to.parent() {
@@ -882,6 +888,12 @@ impl Stage {
             // read-only harvest file's permissions over to the copy.
             let bytes = fs::read(&from).map_err(|e| format!("read {rel}: {e}"))?;
             let sha256 = sha256_bytes(&bytes);
+            if sha256 != *first {
+                return Err(format!(
+                    "harvest changed: {rel} (sha256 {first} before the runs, {sha256} when \
+                     copied for the {side} judge)"
+                ));
+            }
             fs::write(&to, bytes).map_err(|e| format!("write {}: {e}", to.display()))?;
             let meta =
                 fs::symlink_metadata(&to).map_err(|e| format!("stat {}: {e}", to.display()))?;
