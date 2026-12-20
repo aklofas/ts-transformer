@@ -736,6 +736,66 @@ def _judge_soak(root, sha, soaks, memo, required_s, kind):
     return soak, reasons
 
 
+def _corpus_release_reasons(c, expected_files, pins, root):
+    """Why corpus row `c` cannot be a release's corpus evidence; [] when it can. The release
+    gate asks it of the row it chooses and of every newer row whose tree git cannot resolve
+    (that row could have been the chosen one). `pins` is load_archives' triple, None to skip
+    the comparisons with it; `root` is the repository the archive table belongs to."""
+    reasons = []
+    if pins is not None:
+        pin, base_pin = pins[:2]
+        if not c.get(MANIFEST_KEY):
+            reasons.append("corpus: archive %s records no %s; a release corpus row names the "
+                           "capture set it swept" % (c["id"], MANIFEST_KEY))
+        elif c[MANIFEST_KEY] != pin:
+            reasons.append("corpus: archive %s swept the capture set %s, not the pinned %s; a "
+                           "deliberate change of the capture set moves `[corpus] "
+                           "expected_manifest_sha256` and `expected_files` in "
+                           "tests/coverage/evidence-archives.toml"
+                           % (c["id"], c[MANIFEST_KEY], pin))
+        if c.get(BASELINE_KEY) and c[BASELINE_KEY] != base_pin:
+            reasons.append("corpus: archive %s compared with the baseline %s, not the pinned %s; "
+                           "after a release `[corpus] expected_baseline_manifest_sha256` in "
+                           "tests/coverage/evidence-archives.toml becomes the released set's digest"
+                           % (c["id"], c[BASELINE_KEY], base_pin))
+    # A sweep with no baseline compares nothing: a release corpus
+    # run is judged against the previous release's digests.
+    if not c.get(BASELINE_KEY):
+        reasons.append("corpus: archive %s names no baseline (%s): a release corpus run "
+                       "compares with the previous release's baseline" % (c["id"], BASELINE_KEY))
+    # The release cites the counts; a row without them is hand-typed.
+    if any(k not in c for k in CORPUS_COUNTS):
+        reasons.append("corpus: archive %s records no counts; the release gate needs the "
+                       "eight the corpus tool's archive row carries" % c["id"])
+    r = _raw_verdict_reason("corpus", {"id": c["id"], "disposition": disposition(c),
+                                       "waiver": c.get("waiver")})
+    if r:
+        reasons.append(r)
+    if all(k in c for k in CORPUS_COUNTS):
+        if c["replay_paths"] != 5:
+            reasons.append("corpus: archive %s replayed %s path(s), not 5"
+                           % (c["id"], c["replay_paths"]))
+        if c["files"] != expected_files:
+            reasons.append("corpus: archive %s swept %d files; the release corpus has %d"
+                           % (c["id"], c["files"], expected_files))
+        # A row that predates `new_explained` cannot say how many captures were
+        # accepted as new, so only an over-count is certain.
+        parts = c["identical"] + c["changed_explained"] + c.get(NEW_KEY, 0)
+        if parts > c["files"] or (NEW_KEY in c and parts != c["files"]):
+            reasons.append("corpus: archive %s: %d identical + %d explained + %d new != %d files"
+                           % (c["id"], c["identical"], c["changed_explained"], c.get(NEW_KEY, 0),
+                              c["files"]))
+        if not c["replay_files"] > 0:
+            reasons.append("corpus: archive %s replayed no files" % c["id"])
+        for k in ("parse_failures", "invariant_failures"):
+            if c[k] != 0:
+                reasons.append("corpus: archive %s has %s = %s" % (c["id"], k, c[k]))
+        if c["replay_failed"] != 0:
+            reasons.append("corpus: archive %s has %s failed replay(s)"
+                           % (c["id"], c["replay_failed"]))
+    return reasons
+
+
 def release_vm(root, sha, archives, release, expected_files, required_s, expected_pins=None):
     """The release gate: on each architecture the chosen soak archive (see _judge_soak)
     must stand for `sha`, have passed and declared at least the required duration, and a
@@ -766,11 +826,12 @@ def release_vm(root, sha, archives, release, expected_files, required_s, expecte
                 candidates.append(a)
         c = _newest(candidates)
         # An unresolvable tree matters only where the row could be the newest
-        # equivalent one and would fail: a pass, or a row older than the
-        # chosen candidate, cannot change the verdict.
+        # equivalent one and could not stand for a release: an older row, or one
+        # that meets every release requirement, cannot change the verdict.
         cpos = {id(a): i for i, a in enumerate(archives)}
         for a in unresolved:
-            if disposition(a) != "pass" and (c is None or (a["date"], cpos[id(a)]) > (c["date"], cpos[id(c)])):
+            newer = c is None or (a["date"], cpos[id(a)]) > (c["date"], cpos[id(c)])
+            if newer and _corpus_release_reasons(a, expected_files, expected_pins, root):
                 reasons.append("corpus: git could not resolve %s: %s" % (a["tree"], memo[a["tree"]][1]))
         if c is None:
             reasons.append("corpus: no corpus archive on a tree equivalent to the qualified commit %s" % soak["tree"][:12])
@@ -782,56 +843,7 @@ def release_vm(root, sha, archives, release, expected_files, required_s, expecte
                 corpus[NEW_KEY] = c[NEW_KEY]
             corpus[BASELINE_KEY] = c.get(BASELINE_KEY)
             corpus[MANIFEST_KEY] = c.get(MANIFEST_KEY)
-            if expected_pins is not None:
-                pin, base_pin = expected_pins[:2]
-                if not c.get(MANIFEST_KEY):
-                    reasons.append("corpus: archive %s records no %s; a release corpus row names the "
-                                   "capture set it swept" % (c["id"], MANIFEST_KEY))
-                elif c[MANIFEST_KEY] != pin:
-                    reasons.append("corpus: archive %s swept the capture set %s, not the pinned %s; a "
-                                   "deliberate change of the capture set moves `[corpus] "
-                                   "expected_manifest_sha256` and `expected_files` in "
-                                   "tests/coverage/evidence-archives.toml"
-                                   % (c["id"], c[MANIFEST_KEY], pin))
-                if c.get(BASELINE_KEY) and c[BASELINE_KEY] != base_pin:
-                    reasons.append("corpus: archive %s compared with the baseline %s, not the pinned %s; "
-                                   "after a release `[corpus] expected_baseline_manifest_sha256` in "
-                                   "tests/coverage/evidence-archives.toml becomes the released set's digest"
-                                   % (c["id"], c[BASELINE_KEY], base_pin))
-            # A sweep with no baseline compares nothing: a release corpus
-            # run is judged against the previous release's digests.
-            if not c.get(BASELINE_KEY):
-                reasons.append("corpus: archive %s names no baseline (%s): a release corpus run "
-                               "compares with the previous release's baseline" % (c["id"], BASELINE_KEY))
-            # The release cites the counts; a row without them is hand-typed.
-            if any(k not in c for k in CORPUS_COUNTS):
-                reasons.append("corpus: archive %s records no counts; the release gate needs the "
-                               "eight the corpus tool's archive row carries" % c["id"])
-            r = _raw_verdict_reason("corpus", corpus)
-            if r:
-                reasons.append(r)
-            if all(k in c for k in CORPUS_COUNTS):
-                if c["replay_paths"] != 5:
-                    reasons.append("corpus: archive %s replayed %s path(s), not 5"
-                                   % (c["id"], c["replay_paths"]))
-                if c["files"] != expected_files:
-                    reasons.append("corpus: archive %s swept %d files; the release corpus has %d"
-                                   % (c["id"], c["files"], expected_files))
-                # A row that predates `new_explained` cannot say how many captures were
-                # accepted as new, so only an over-count is certain.
-                parts = c["identical"] + c["changed_explained"] + c.get(NEW_KEY, 0)
-                if parts > c["files"] or (NEW_KEY in c and parts != c["files"]):
-                    reasons.append("corpus: archive %s: %d identical + %d explained + %d new != %d files"
-                                   % (c["id"], c["identical"], c["changed_explained"], c.get(NEW_KEY, 0),
-                                      c["files"]))
-                if not c["replay_files"] > 0:
-                    reasons.append("corpus: archive %s replayed no files" % c["id"])
-                for k in ("parse_failures", "invariant_failures"):
-                    if c[k] != 0:
-                        reasons.append("corpus: archive %s has %s = %s" % (c["id"], k, c[k]))
-                if c["replay_failed"] != 0:
-                    reasons.append("corpus: archive %s has %s failed replay(s)"
-                                   % (c["id"], c["replay_failed"]))
+            reasons.extend(_corpus_release_reasons(c, expected_files, expected_pins, root))
     judged = [soak, corpus]
     if release:
         arm, arm_reasons = _judge_soak(root, sha, arm_soaks, memo, required_s, "soak (aarch64)")

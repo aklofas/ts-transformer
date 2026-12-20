@@ -2027,6 +2027,26 @@ class ReleaseModeTests(unittest.TestCase):
         self.assertIn("corpus: archive corpus-bad recorded overall_pass=false", rec["verdict_reasons"])
         self.assertFalse(any("could not resolve" in r for r in rec["verdict_reasons"]))
 
+    def test_an_unresolvable_newer_passing_corpus_row_that_fails_a_release_requirement_is_a_reason(self):
+        # Had git resolved it, it could have been the chosen row and the release would fail on it.
+        D = "d" * 40
+        for name, newer in (("one path", archive_row("corpus-new", "corpus", D, date="2026-10-18",
+                                                     counts=dict(COUNTS, replay_paths=1))),
+                            ("no replay", archive_row("corpus-new", "corpus", D, date="2026-10-18",
+                                                      counts=dict(COUNTS, replay_files=0))),
+                            ("too few files", archive_row("corpus-new", "corpus", D, date="2026-10-18",
+                                                          counts=dict(COUNTS, files=3, identical=1))),
+                            ("no counts", archive_row("corpus-new", "corpus", D, date="2026-10-18")),
+                            ("no baseline", archive_row("corpus-new", "corpus", D, date="2026-10-18",
+                                                        counts=COUNTS, baseline=None))):
+            with self.subTest(name=name):
+                rec = self._unresolvable(archives_toml(
+                    archive_row("soak-72", "soak", SHA, legs=FIVE),
+                    archive_row("corpus-rel", "corpus", SHA, date="2026-10-17", counts=COUNTS), newer))
+                self.assertEqual(rec["verdict"], "NO-GO")
+                self.assertEqual(rec["verdict_reasons"], ["corpus: git could not resolve %s: fatal: bad object" % D])
+                self.assertEqual(rec["release_vm"]["corpus"]["id"], "corpus-rel")
+
     def test_equal_date_rows_are_ordered_by_file_position(self):
         for kind in ("corpus", "soak"):
             def row(i, ok):
