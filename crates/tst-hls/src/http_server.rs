@@ -525,7 +525,9 @@ const LINGER_DISCARD_CAP: usize = 64 * 1024;
 enum LingerEnd {
     /// The client has taken every byte: the connection is closed.
     Taken,
-    /// The client reset the connection.
+    /// An error is pending on the socket: the client's reset, or a soft
+    /// error (on Linux, one ICMP unreachable about the connection) that
+    /// leaves the connection and the bytes it holds in place.
     Gone,
     /// The client took nothing for `write_timeout`.
     Stalled,
@@ -584,8 +586,8 @@ impl StallGuard {
     /// what the client still sends is read and discarded, never parsed or
     /// answered; it is reset when the client takes nothing for
     /// `write_timeout` (counted in `write_timeouts`), sends more than
-    /// [`LINGER_DISCARD_CAP`], or the server stops. The client's reset ends
-    /// it at once; its end of its side ends only the reading. Where the
+    /// [`LINGER_DISCARD_CAP`], the server stops, or an error is pending on
+    /// the socket; its end of its side ends only the reading. Where the
     /// system gives no count of the bytes held, the client's end of its
     /// side ends it with a close, and it is reset one `write_timeout` after
     /// it began.
@@ -602,7 +604,7 @@ impl StallGuard {
         };
         match linger_until(sock, self.client_ended, self.write_timeout, &self.cancel).await {
             LingerEnd::Taken | LingerEnd::Stopped => {}
-            LingerEnd::Gone => self.failed = true,
+            LingerEnd::Gone => self.reset = true,
             LingerEnd::Stalled => {
                 self.reset = true;
                 bump(&self.counters.write_timeouts);
@@ -690,7 +692,8 @@ async fn linger_until(
             }
             _ = tokio::time::sleep_until(wake) => {}
         }
-        // A reset that came after the client's end of its side.
+        // A pending error (see `LingerEnd::Gone`), also once the client has
+        // ended its side and nothing more is read.
         if !matches!(sock.take_error(), Ok(None)) {
             return LingerEnd::Gone;
         }

@@ -836,6 +836,138 @@ fn a_client_that_resets_in_the_middle_of_a_response_frees_its_place_at_once() {
     p.finish().unwrap();
 }
 
+/// The client's kernel's next expected sequence number, read in
+/// `TCP_REPAIR` mode (needs `CAP_NET_ADMIN`).
+#[cfg(target_os = "linux")]
+fn next_expected_seq(s: &TcpStream) -> u32 {
+    use std::os::fd::AsRawFd;
+    const TCP_RECV_QUEUE: libc::c_int = 1;
+    let fd = s.as_raw_fd();
+    let set = |opt: libc::c_int, v: libc::c_int| {
+        // SAFETY: `s` keeps the descriptor open; the option reads one int.
+        let rc = unsafe {
+            libc::setsockopt(fd, libc::SOL_TCP, opt, (&v as *const libc::c_int).cast(), 4)
+        };
+        assert_eq!(rc, 0, "option {opt}: {}", std::io::Error::last_os_error());
+    };
+    set(libc::TCP_REPAIR, 1);
+    set(libc::TCP_REPAIR_QUEUE, TCP_RECV_QUEUE);
+    let mut seq: u32 = 0;
+    let mut len: libc::socklen_t = 4;
+    // SAFETY: as above; the option writes four bytes through the pointer.
+    let rc = unsafe {
+        libc::getsockopt(
+            fd,
+            libc::SOL_TCP,
+            libc::TCP_QUEUE_SEQ,
+            (&mut seq as *mut u32).cast(),
+            &mut len,
+        )
+    };
+    assert_eq!(rc, 0, "{}", std::io::Error::last_os_error());
+    set(libc::TCP_REPAIR, 0);
+    seq
+}
+
+/// The internet checksum (RFC 1071) of `b`.
+#[cfg(target_os = "linux")]
+fn internet_checksum(b: &[u8]) -> u16 {
+    let mut sum: u32 = b
+        .chunks(2)
+        .map(|c| u32::from(u16::from_be_bytes([c[0], c.get(1).copied().unwrap_or(0)])))
+        .sum();
+    while sum >> 16 != 0 {
+        sum = (sum & 0xffff) + (sum >> 16);
+    }
+    !(sum as u16)
+}
+
+/// One ICMP host unreachable about the server's segment `seq` on the
+/// loopback connection between the two ports, as a router on the path
+/// may send it (needs `CAP_NET_RAW`).
+#[cfg(target_os = "linux")]
+fn send_host_unreachable(server_port: u16, client_port: u16, seq: u32) {
+    // The quoted IPv4 header of the server's segment, then the first eight
+    // bytes of its TCP header.
+    let mut ip = vec![
+        0x45, 0, 0, 40, 0, 0, 0x40, 0, 64, 6, 0, 0, 127, 0, 0, 1, 127, 0, 0, 1,
+    ];
+    let c = internet_checksum(&ip);
+    ip[10..12].copy_from_slice(&c.to_be_bytes());
+    let mut m = vec![3u8, 1, 0, 0, 0, 0, 0, 0];
+    m.extend_from_slice(&ip);
+    m.extend_from_slice(&server_port.to_be_bytes());
+    m.extend_from_slice(&client_port.to_be_bytes());
+    m.extend_from_slice(&seq.to_be_bytes());
+    let c = internet_checksum(&m);
+    m[2..4].copy_from_slice(&c.to_be_bytes());
+    // SAFETY: a raw socket opened, used once with valid buffers and closed.
+    unsafe {
+        let fd = libc::socket(libc::AF_INET, libc::SOCK_RAW, libc::IPPROTO_ICMP);
+        assert!(fd >= 0, "raw socket: {}", std::io::Error::last_os_error());
+        let to = libc::sockaddr_in {
+            sin_family: libc::AF_INET as libc::sa_family_t,
+            sin_port: 0,
+            sin_addr: libc::in_addr {
+                s_addr: u32::from_ne_bytes([127, 0, 0, 1]),
+            },
+            sin_zero: [0; 8],
+        };
+        let sent = libc::sendto(
+            fd,
+            m.as_ptr().cast(),
+            m.len(),
+            0,
+            (&to as *const libc::sockaddr_in).cast(),
+            std::mem::size_of::<libc::sockaddr_in>() as libc::socklen_t,
+        );
+        let err = std::io::Error::last_os_error();
+        libc::close(fd);
+        assert_eq!(sent, m.len() as isize, "{err}");
+    }
+}
+
+/// Linux reports one ICMP error about an established connection as the
+/// socket's pending error, and leaves the connection and the bytes it
+/// holds in place: a linger it ends must reset, or those bytes stay in the
+/// kernel outside the cap. Run it alone in a private network namespace:
+/// `unshare -rn sh -c 'ip link set lo up && cargo test -p tst-hls --test net_http_admission -- --ignored --exact an_icmp_error_about_a_lingering_connection_resets_it'`
+#[cfg(target_os = "linux")]
+#[test]
+#[ignore = "needs raw sockets and TCP_REPAIR: run it under unshare -rn"]
+fn an_icmp_error_about_a_lingering_connection_resets_it() {
+    // The write deadline is far off: only the ICMP error ends this.
+    let (p, addr, _dir) = start(
+        "linger-icmp",
+        "write_timeout=600000&max_connections=1",
+        KERNEL_SIZED_SEGMENT,
+    );
+    let mut s = connect(addr);
+    s.write_all(get_closing("/segment_00000.ts").as_bytes())
+        .unwrap();
+    wait_lingering(addr.port());
+    let client_port = s.local_addr().unwrap().port();
+    // An acknowledgement from the client clears the soft error before the
+    // server reads it, as the persist timer's probes bring: send again
+    // until the linger ends.
+    let deadline = Instant::now() + SLACK;
+    while playlist_status(addr) != Some(200) {
+        assert!(Instant::now() < deadline, "the ICMP error ended no linger");
+        send_host_unreachable(addr.port(), client_port, next_expected_seq(&s));
+        std::thread::sleep(Duration::from_millis(5));
+    }
+    assert_nothing_held(addr.port());
+    let (end, took, got) = wait_end_tcp(&mut s, Instant::now(), SLACK);
+    assert_eq!(
+        (end, got < KERNEL_SIZED_SEGMENT),
+        (End::Reset, true),
+        "{got} bytes read, the end after {took:?}"
+    );
+    let st = p.server_stats().unwrap();
+    assert_eq!(st.write_timeouts, 0, "{st:?}");
+    p.finish().unwrap();
+}
+
 #[test]
 fn a_lingering_client_that_never_ends_its_side_is_reset_and_its_place_freed() {
     let write_timeout = Duration::from_millis(1000);

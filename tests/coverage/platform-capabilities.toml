@@ -328,7 +328,9 @@ note = """
 Three tests are `#[cfg(target_os = "linux")]`: a client that ends its side
 after a short response keeps its place, a slow reader of a closed
 connection gets every byte past the write timeout, and a client's reset
-after it ended its side frees the place at once. A connection the server
+after it ended its side frees the place at once. A fourth, `#[ignore]`d and
+run by hand in a network namespace, sends an ICMP error about a lingering
+connection through a raw socket and `TCP_REPAIR`. A connection the server
 ends lingers while the kernel holds bytes its client has not taken, and only
 Linux gives the server that count (`SIOCOUTQ`). Elsewhere the client's end
 of its side ends the linger and a linger ends one write timeout after it
