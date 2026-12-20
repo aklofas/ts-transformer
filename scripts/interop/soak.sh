@@ -230,6 +230,16 @@ done
   echo "soak.sh: --hours must be a positive number, got: $HOURS" >&2
   exit 2
 }
+# The judge refuses a threshold that is not a positive number only at
+# teardown, after the whole run: refuse here anything but a plain positive
+# decimal. Empty is the same as no flag (the default below).
+if [[ -n "$RSS_SLOPE_THRESHOLD" ]]; then
+  [[ "$RSS_SLOPE_THRESHOLD" =~ ^[0-9]+(\.[0-9]+)?$ ]] &&
+    awk -v t="$RSS_SLOPE_THRESHOLD" 'BEGIN{exit !(t>0)}' || {
+    echo "soak.sh: --rss-slope-threshold-kb-per-hour must be a positive decimal number, got: $RSS_SLOPE_THRESHOLD" >&2
+    exit 2
+  }
+fi
 # Canonicalize + bound-check every user-supplied integer WITHOUT bash
 # arithmetic, BEFORE anything does arithmetic on it.
 #

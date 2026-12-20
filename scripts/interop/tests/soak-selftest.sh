@@ -1,9 +1,11 @@
 #!/usr/bin/env bash
-# Self-test for soak.sh's teardown: a reused --outdir may hold an earlier
+# Self-test for soak.sh. Its teardown: a reused --outdir may hold an earlier
 # run's soak-results.json and archive-row.json, and neither may pass for
 # this run's. The lines run are soak.sh's own, from the judge's banner to
 # the end of the archive row, under soak.sh's shell options; the judge and
-# `report soak-row` are a stub binary.
+# `report soak-row` are a stub binary. Its launch: what it refuses before
+# it builds, run in a throwaway checkout with a stub cargo and binary, up
+# to the preflight's exit.
 set -uo pipefail
 
 HERE=$(cd "$(dirname "${BASH_SOURCE[0]}")" && pwd)
@@ -93,6 +95,87 @@ for rc in 0 1; do
     fail=1
   else
     echo "ok: a judge that exits $rc gets this run's row"
+  fi
+done
+
+# A throwaway checkout holding soak.sh and what it sources. cargo is a stub
+# first on PATH (`metadata` names STUB_TARGET_DIR); the binary at the path
+# soak.sh runs is a stub built "from" the checkout's HEAD that draws two
+# profiles and passes the declaration's validation.
+repo=$WORK/repo
+mkdir -p "$repo/scripts/interop" "$repo/target/release" "$WORK/stubs"
+cp "$SOAK" "$HERE/../lib.sh" "$repo/scripts/interop/"
+cp -R "$HERE/../lib" "$repo/scripts/interop/"
+export GIT_CONFIG_GLOBAL=/dev/null GIT_CONFIG_NOSYSTEM=1
+git -C "$repo" init -q
+git -C "$repo" -c user.name=t -c user.email=t@example.com -c commit.gpgsign=false \
+  commit -q --allow-empty -m one
+head=$(git -C "$repo" rev-parse HEAD)
+cat >"$WORK/stubs/cargo" <<'STUB'
+#!/usr/bin/env bash
+echo "cargo $*" >>"$STUB_CALLS"
+[[ "$1" != metadata ]] || printf '{"target_directory": "%s"}\n' "$STUB_TARGET_DIR"
+exit 0
+STUB
+cat >"$repo/target/release/tst-interop" <<'STUB'
+#!/usr/bin/env bash
+echo "bin $*" >>"$STUB_CALLS"
+case "$1" in
+  build-commit) echo "$STUB_HEAD" ;;
+  pick-profiles) printf 'audio\nav1-klv-b\n' ;;
+  report) [[ "$*" == *--validate-only* ]] || exit 9 ;;
+  *) exit 9 ;;
+esac
+STUB
+chmod +x "$WORK/stubs/cargo" "$repo/target/release/tst-interop"
+
+# launch <outdir> <soak.sh args...>: a preflight without the optional legs,
+# its output in $out, its status in $rc, the stubs' calls in $WORK/calls.
+launch() {
+  local dir=$1
+  shift
+  : >"$WORK/calls"
+  rc=0
+  out=$(PATH="$WORK/stubs:$PATH" SRT_RECONNECT_MODE=background SOAK_MEM_BUDGET=1 SOAK_MEM_HEADROOM=1 \
+    STUB_CALLS=$WORK/calls STUB_HEAD=$head STUB_TARGET_DIR=${STUB_TARGET_DIR:-$repo/target} \
+    env -u CARGO_TARGET_DIR -u TSTRANS_NOT_A_RELEASE bash "$repo/scripts/interop/soak.sh" \
+    --outdir "$dir" --preflight-only --no-rtsp-publish --no-rtsp-publish-es --no-whep "$@" 2>&1) || rc=$?
+}
+
+launch "$WORK/plain" --hours 48
+if [[ $rc -ne 0 || "$out" != *"soak: preflight ok"* ]]; then
+  echo "FAIL: the throwaway checkout's preflight must pass (rc=$rc):"
+  echo "$out" | sed 's/^/    /'
+  exit 1
+fi
+
+# The RSS-slope threshold is refused at launch unless it is a plain positive
+# decimal: the judge would refuse it only at teardown, after the whole run.
+for value in nan inf 0 0.0 -1 1e999 2e2 +200 .5 '200 '; do
+  launch "$WORK/threshold" --rss-slope-threshold-kb-per-hour "$value"
+  if [[ $rc -ne 2 || -e "$WORK/threshold" || -s "$WORK/calls" ||
+    "$out" != *"soak.sh: --rss-slope-threshold-kb-per-hour must be a positive decimal number, got: $value"* ]]; then
+    echo "FAIL: the threshold '$value' must be refused before anything is written or built (rc=$rc):"
+    echo "$out" | sed 's/^/    /'
+    fail=1
+  else
+    echo "ok: the threshold '$value' is refused at launch"
+  fi
+done
+# What is declared: a plain decimal as given; empty, as without the flag,
+# the default for a run of 48 h.
+for case in "150.5 150.5" "'' 200"; do
+  read -r value want <<<"$case"
+  [[ "$value" != "''" ]] || value=""
+  rm -rf "$WORK/declared"
+  launch "$WORK/declared" --hours 48 --rss-slope-threshold-kb-per-hour "$value"
+  got=$(jq -r '.rss_slope_threshold_kb_per_hour' "$WORK/declared/soak-config.json" 2>/dev/null)
+  if [[ $rc -ne 0 || "$got" != "$want" ]]; then
+    echo "FAIL: the threshold '$value' must be declared as $want, got '$got' (rc=$rc):"
+    echo "$out" | sed 's/^/    /'
+    fail=1
+  else
+    echo "ok: the threshold '$value' is declared as $want"
   fi
 done
 
