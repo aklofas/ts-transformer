@@ -1,7 +1,8 @@
 //! Admission limits of the built-in HTTP server against clients nobody has
 //! authenticated: the head and TLS handshake deadlines, the head's size, the
-//! cap on connections, the write stall and its reset. Each test sets small
-//! limits through `hls://` URL keys.
+//! cap on connections, the write stall and its reset, and the linger of a
+//! connection the server ends. Each test sets small limits through `hls://`
+//! URL keys.
 //!
 //! Timing: lower bounds are asserted exactly; upper bounds leave the
 //! deadline plus 5 s. Where a test waits for the server it waits on a
@@ -193,6 +194,114 @@ fn connect(addr: SocketAddr) -> TcpStream {
     let s = TcpStream::connect(addr).unwrap();
     s.set_read_timeout(Some(Duration::from_secs(10))).unwrap();
     s
+}
+
+/// A segment of a usual live size, 2.1 MB: a loopback connection's kernel
+/// takes it whole, so the server's last write returns at once and only the
+/// kernel holds what the client has not taken.
+const KERNEL_SIZED_SEGMENT: usize = 188 * 11_200;
+
+/// A GET after which the server closes the connection.
+fn get_closing(path: &str) -> String {
+    format!("GET {path} HTTP/1.1\r\nHost: t\r\nConnection: close\r\n\r\n")
+}
+
+/// Reads `s` at about `rate` bytes a second until the connection ends or
+/// `within` runs out; returns how it ended, when, and the bytes read.
+fn read_at_rate(s: &mut TcpStream, rate: usize, within: Duration) -> (End, Duration, usize) {
+    let t0 = Instant::now();
+    let mut buf = vec![0u8; 64 * 1024];
+    let step = (rate / 10).clamp(1, buf.len());
+    let mut got = 0usize;
+    loop {
+        let left = within.saturating_sub(t0.elapsed());
+        if left.is_zero() {
+            return (End::Open, t0.elapsed(), got);
+        }
+        s.set_read_timeout(Some(left)).unwrap();
+        match s.read(&mut buf[..step]) {
+            Ok(0) => return (End::Eof, t0.elapsed(), got),
+            Ok(n) => got += n,
+            Err(e) => return (end_of(&e), t0.elapsed(), got),
+        }
+        let due = Duration::from_secs_f64(got as f64 / rate as f64);
+        if let Some(wait) = due.checked_sub(t0.elapsed()) {
+            std::thread::sleep(wait);
+        }
+    }
+}
+
+/// The server's connections on `port`, its listener left out: each one's
+/// TCP state and the bytes its kernel holds that the client has not
+/// acknowledged (`st` and `tx_queue` in /proc/net/tcp).
+#[cfg(target_os = "linux")]
+fn server_sockets(port: u16) -> Vec<(u8, u64)> {
+    const LISTEN: u8 = 0x0A;
+    std::fs::read_to_string("/proc/self/net/tcp")
+        .unwrap()
+        .lines()
+        .skip(1)
+        .filter_map(|line| {
+            let c: Vec<&str> = line.split_whitespace().collect();
+            let local = u16::from_str_radix(c.get(1)?.rsplit_once(':')?.1, 16).ok()?;
+            let state = u8::from_str_radix(c.get(3)?, 16).ok()?;
+            let held = u64::from_str_radix(c.get(4)?.split_once(':')?.0, 16).ok()?;
+            (local == port && state != LISTEN).then_some((state, held))
+        })
+        .collect()
+}
+
+/// Waits until no connection of the server on `port` holds a byte its
+/// client has not acknowledged.
+#[cfg(target_os = "linux")]
+fn assert_nothing_held(port: u16) {
+    let deadline = Instant::now() + SLACK;
+    loop {
+        let sockets = server_sockets(port);
+        if sockets.iter().all(|&(_, held)| held == 0) {
+            return;
+        }
+        assert!(
+            Instant::now() < deadline,
+            "the server's sockets still hold bytes (state, bytes): {sockets:?}"
+        );
+        std::thread::sleep(Duration::from_millis(20));
+    }
+}
+
+/// Waits until the server has shut its side of a connection on `port`
+/// whose kernel still holds bytes: the connection lingers.
+fn wait_lingering(port: u16) {
+    #[cfg(target_os = "linux")]
+    {
+        const FIN_WAIT1: u8 = 0x04;
+        let deadline = Instant::now() + SLACK;
+        while !server_sockets(port)
+            .iter()
+            .any(|&(state, held)| state == FIN_WAIT1 && held > 0)
+        {
+            assert!(Instant::now() < deadline, "no connection lingers");
+            std::thread::sleep(Duration::from_millis(10));
+        }
+    }
+    #[cfg(not(target_os = "linux"))]
+    {
+        let _ = port;
+        std::thread::sleep(Duration::from_millis(300));
+    }
+}
+
+/// Connects past the cap with a request and expects the server to end the
+/// connection with nothing sent: a connection let in would be answered.
+fn assert_refused_at_the_cap(addr: SocketAddr) {
+    let mut over = connect(addr);
+    let _ = over.write_all(get("/playlist.m3u8").as_bytes());
+    let (end, took, got) = wait_end_tcp(&mut over, Instant::now(), SLACK);
+    assert_eq!(
+        (end != End::Open, got),
+        (true, 0),
+        "the connection over the cap was served or held {took:?}"
+    );
 }
 
 #[test]
@@ -389,13 +498,7 @@ fn a_client_that_shuts_its_side_and_reads_nothing_keeps_its_place_until_the_rese
     server_stats_when(&p, |s| s.connections_accepted >= 1);
     // Well inside the write timeout: the place is still held.
     std::thread::sleep(Duration::from_millis(300));
-    let mut over = connect(addr);
-    let (end, took, got) = wait_end_tcp(&mut over, Instant::now(), SLACK);
-    assert_eq!(
-        (end != End::Open, got),
-        (true, 0),
-        "the connection over the cap was served or held {took:?}"
-    );
+    assert_refused_at_the_cap(addr);
     let st = server_stats_when(&p, |s| s.write_timeouts >= 1);
     assert_eq!(
         (
@@ -431,6 +534,225 @@ fn a_client_that_shuts_its_side_and_then_reads_gets_the_segment_whole() {
     );
     let st = p.server_stats().unwrap();
     assert_eq!(st.write_timeouts, 0, "{st:?}");
+    p.finish().unwrap();
+}
+
+#[test]
+fn a_closed_connection_whose_client_takes_nothing_keeps_its_place_until_the_reset() {
+    let (p, addr, _dir) = start(
+        "close-held",
+        "write_timeout=2000&max_connections=2",
+        KERNEL_SIZED_SEGMENT,
+    );
+    let t0 = Instant::now();
+    let mut held = Vec::new();
+    // Both ends the server makes after a whole response.
+    for req in [
+        get_closing("/segment_00000.ts"),
+        "GET /segment_00000.ts HTTP/1.0\r\n\r\n".to_string(),
+    ] {
+        let mut s = connect(addr);
+        s.write_all(req.as_bytes()).unwrap();
+        held.push(s);
+    }
+    server_stats_when(&p, |s| s.connections_accepted >= 2);
+    // Well inside the write timeout.
+    std::thread::sleep(Duration::from_millis(300));
+    assert_refused_at_the_cap(addr);
+    let st = server_stats_when(&p, |s| s.write_timeouts >= 2);
+    assert_eq!(
+        (
+            st.connections_accepted,
+            st.connections_refused_cap,
+            st.write_timeouts
+        ),
+        (2, 1, 2),
+        "{st:?}"
+    );
+    for s in &mut held {
+        let (end, took, got) = wait_end_tcp(s, t0, SLACK);
+        assert_eq!(
+            (end, got < KERNEL_SIZED_SEGMENT),
+            (End::Reset, true),
+            "{got} bytes read, the end after {took:?}"
+        );
+    }
+    #[cfg(target_os = "linux")]
+    assert_nothing_held(addr.port());
+    p.finish().unwrap();
+}
+
+#[test]
+fn a_connection_ended_at_the_head_deadline_keeps_its_place_while_its_client_takes_nothing() {
+    let (p, addr, _dir) = start(
+        "head-deadline-held",
+        "request_timeout=500&write_timeout=2000&max_connections=1",
+        KERNEL_SIZED_SEGMENT,
+    );
+    let t0 = Instant::now();
+    let mut s = connect(addr);
+    s.write_all(get("/segment_00000.ts").as_bytes()).unwrap();
+    // Past the head deadline, inside the write timeout.
+    std::thread::sleep(Duration::from_millis(1000));
+    assert_refused_at_the_cap(addr);
+    let st = server_stats_when(&p, |s| s.write_timeouts >= 1);
+    // Only Linux tells the server that the client had not taken the
+    // response when the head deadline came.
+    let request_timeouts = if cfg!(target_os = "linux") { 0 } else { 1 };
+    assert_eq!(
+        (
+            st.connections_accepted,
+            st.connections_refused_cap,
+            st.write_timeouts,
+            st.request_timeouts
+        ),
+        (1, 1, 1, request_timeouts),
+        "{st:?}"
+    );
+    let (end, took, got) = wait_end_tcp(&mut s, t0, SLACK);
+    assert_eq!(
+        (end, got < KERNEL_SIZED_SEGMENT),
+        (End::Reset, true),
+        "{got} bytes read, the end after {took:?}"
+    );
+    #[cfg(target_os = "linux")]
+    assert_nothing_held(addr.port());
+    p.finish().unwrap();
+}
+
+/// Elsewhere the server has no count of the bytes its kernel holds, and
+/// the client's end of its side ends the linger.
+#[cfg(target_os = "linux")]
+#[test]
+fn a_client_that_shuts_its_side_and_takes_nothing_of_a_short_response_keeps_its_place() {
+    let (p, addr, _dir) = start(
+        "half-close-short",
+        "write_timeout=2000&max_connections=1",
+        KERNEL_SIZED_SEGMENT,
+    );
+    let t0 = Instant::now();
+    let mut s = connect(addr);
+    s.write_all(get("/segment_00000.ts").as_bytes()).unwrap();
+    s.shutdown(std::net::Shutdown::Write).unwrap();
+    server_stats_when(&p, |s| s.connections_accepted >= 1);
+    // Well inside the write timeout.
+    std::thread::sleep(Duration::from_millis(300));
+    assert_refused_at_the_cap(addr);
+    let st = server_stats_when(&p, |s| s.write_timeouts >= 1);
+    assert_eq!(
+        (
+            st.connections_accepted,
+            st.connections_refused_cap,
+            st.write_timeouts
+        ),
+        (1, 1, 1),
+        "{st:?}"
+    );
+    let (end, took, got) = wait_end_tcp(&mut s, t0, SLACK);
+    assert_eq!(
+        (end, got < KERNEL_SIZED_SEGMENT),
+        (End::Reset, true),
+        "{got} bytes read, the end after {took:?}"
+    );
+    assert_nothing_held(addr.port());
+    p.finish().unwrap();
+}
+
+/// Elsewhere the server has no count of the bytes its kernel holds, and a
+/// linger ends one write timeout after it began.
+#[cfg(target_os = "linux")]
+#[test]
+fn a_slow_reader_of_a_closed_connection_gets_every_byte() {
+    let write_timeout = Duration::from_millis(1000);
+    let (p, addr, _dir) = start("slow-close", "write_timeout=1000", KERNEL_SIZED_SEGMENT);
+    let mut s = connect(addr);
+    s.write_all(get_closing("/segment_00000.ts").as_bytes())
+        .unwrap();
+    let (status, len, have) = read_head(&mut s);
+    assert_eq!((status, len), (200, KERNEL_SIZED_SEGMENT));
+    // About four seconds for the whole body.
+    let (end, took, got) = read_at_rate(&mut s, 512 * 1024, SLACK * 2);
+    assert_eq!(
+        (end, have + got),
+        (End::Eof, KERNEL_SIZED_SEGMENT),
+        "the end after {took:?}"
+    );
+    assert!(
+        took > 2 * write_timeout,
+        "read in {took:?}: too fast to outlast the write timeout"
+    );
+    let st = p.server_stats().unwrap();
+    assert_eq!((st.write_timeouts, st.request_timeouts), (0, 0), "{st:?}");
+    p.finish().unwrap();
+}
+
+#[test]
+fn a_client_that_ends_its_side_after_taking_its_response_frees_its_place_at_once() {
+    let (p, addr, _dir) = start("client-end", "max_connections=1", 376);
+    // Each round connects only once the server has ended the last one.
+    for round in 0..10 {
+        let mut s = connect(addr);
+        s.write_all(get("/playlist.m3u8").as_bytes()).unwrap();
+        assert_eq!(read_response(&mut s), 200, "round {round}");
+        s.shutdown(std::net::Shutdown::Write).unwrap();
+        let (end, took, _) = wait_end_tcp(&mut s, Instant::now(), SLACK);
+        assert_eq!(end, End::Eof, "round {round}, the end after {took:?}");
+    }
+    let st = p.server_stats().unwrap();
+    assert_eq!(
+        (st.connections_accepted, st.connections_refused_cap),
+        (10, 0),
+        "{st:?}"
+    );
+    p.finish().unwrap();
+}
+
+#[test]
+fn a_lingering_connection_is_reset_when_the_server_stops() {
+    // The write deadline is far off: only the stop ends this connection.
+    let (p, addr, _dir) = start("linger-stop", "write_timeout=600000", KERNEL_SIZED_SEGMENT);
+    let mut s = connect(addr);
+    s.write_all(get_closing("/segment_00000.ts").as_bytes())
+        .unwrap();
+    wait_lingering(addr.port());
+    p.finish().unwrap();
+    let (end, took, got) = wait_end_tcp(&mut s, Instant::now(), SLACK);
+    assert_eq!(
+        (end, got < KERNEL_SIZED_SEGMENT),
+        (End::Reset, true),
+        "{got} bytes read in {took:?} after the stop"
+    );
+}
+
+#[test]
+fn a_lingering_client_that_never_ends_its_side_is_reset_and_its_place_freed() {
+    let write_timeout = Duration::from_millis(1000);
+    let (p, addr, _dir) = start(
+        "linger-reset",
+        "write_timeout=1000&max_connections=1",
+        KERNEL_SIZED_SEGMENT,
+    );
+    let t0 = Instant::now();
+    let mut s = connect(addr);
+    s.write_all(get_closing("/segment_00000.ts").as_bytes())
+        .unwrap();
+    // Reads nothing until the server has given up on the client.
+    let st = server_stats_when(&p, |s| s.write_timeouts >= 1);
+    let (end, took, got) = wait_end_tcp(&mut s, t0, SLACK);
+    assert_eq!(
+        (end, got < KERNEL_SIZED_SEGMENT),
+        (End::Reset, true),
+        "{got} bytes read, the end after {took:?}"
+    );
+    assert!(took >= write_timeout, "reset after {took:?}");
+    assert_eq!((st.write_timeouts, st.request_timeouts), (1, 0), "{st:?}");
+    let deadline = Instant::now() + SLACK;
+    while playlist_status(addr) != Some(200) {
+        assert!(Instant::now() < deadline, "the reset freed no place");
+        std::thread::sleep(Duration::from_millis(20));
+    }
+    #[cfg(target_os = "linux")]
+    assert_nothing_held(addr.port());
     p.finish().unwrap();
 }
 

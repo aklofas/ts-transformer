@@ -40,12 +40,16 @@ tst_core::binding_record! {
         pub connections_refused_cap: u64,
         /// Connections ended by `request_timeout`: the TLS handshake, a
         /// request head, or the idle time before the next request ran out.
+        /// On Linux a keep-alive connection whose client is still taking the
+        /// last response when the deadline comes is not counted; elsewhere
+        /// it is.
         pub request_timeouts: u64,
         /// Request heads over `max_header_bytes` or `max_headers`, answered
         /// 431.
         pub heads_too_large: u64,
         /// Connections reset because the client took nothing for
-        /// `write_timeout`.
+        /// `write_timeout`, while the server wrote or after it had ended the
+        /// connection.
         pub write_timeouts: u64,
         /// `accept` calls that failed, such as when the process is out of
         /// file descriptors.

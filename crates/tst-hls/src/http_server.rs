@@ -22,9 +22,9 @@ use hyper::server::conn::http1;
 use hyper::service::service_fn;
 use hyper::{Request, Response, StatusCode};
 use hyper_util::rt::{TokioIo, TokioTimer};
-use tokio::io::{AsyncRead, AsyncWrite, ReadBuf};
+use tokio::io::{AsyncRead, AsyncWrite, AsyncWriteExt, ReadBuf};
 use tokio::net::{TcpListener, TcpStream};
-use tokio::sync::{OwnedSemaphorePermit, Semaphore};
+use tokio::sync::{OwnedSemaphorePermit, Semaphore, oneshot};
 use tokio::time::Sleep;
 use tokio_util::sync::CancellationToken;
 
@@ -349,37 +349,71 @@ fn setup(sock: TcpStream, server: &Arc<Server>) -> Conn {
 }
 
 /// One connection: the TLS handshake when the server has a certificate,
-/// then HTTP until the client leaves, a limit ends it, or the server stops.
+/// then HTTP until the client leaves, a limit ends it, or the server stops;
+/// then, when the server ended it, the linger. The task's place is freed
+/// only once this returns.
 async fn connection(conn: Conn) {
     let Conn {
         sock,
         server,
         cancel,
     } = conn;
+    let (back, lingering) = oneshot::channel();
     let sock = StallGuard::new(
         sock,
         server.limits.write_timeout,
         cancel.clone(),
         Arc::clone(&server.counters),
+        back,
     );
+    let ended = handshake_and_serve(sock, &server, &cancel).await;
+    // The guard comes back here unless it was reset or its socket failed.
+    let mut guard = lingering.await.ok();
+    if let Some(e) = ended {
+        if e.is_timeout() {
+            // hyper starts the head timer once a response is in the kernel:
+            // a client still taking it is slow, not idle.
+            let taking = guard
+                .as_ref()
+                .and_then(StallGuard::unacknowledged)
+                .is_some_and(|n| n > 0);
+            if !taking {
+                bump(&server.counters.request_timeouts);
+            }
+        } else if e.is_parse_too_large() {
+            bump(&server.counters.heads_too_large);
+        }
+    }
+    if let Some(guard) = guard.as_mut() {
+        guard.linger().await;
+    }
+}
+
+/// The TLS handshake when the server has a certificate, then HTTP; the
+/// error hyper ended the connection with, if any.
+async fn handshake_and_serve(
+    sock: StallGuard,
+    server: &Arc<Server>,
+    cancel: &CancellationToken,
+) -> Option<hyper::Error> {
     #[cfg(feature = "tls")]
     if let Some(acceptor) = server.acceptor.clone() {
         // The handshake gets its own `request_timeout`; hyper's head timer
         // starts only once it is done.
         let handshake = tokio::time::timeout(server.limits.request_timeout, acceptor.accept(sock));
         let done = tokio::select! {
-            _ = cancel.cancelled() => return,
+            _ = cancel.cancelled() => return None,
             r = handshake => r,
         };
         // A handshake that fails or runs out of time drops the connection.
         match done {
-            Ok(Ok(tls)) => serve_conn(tls, server, &cancel).await,
+            Ok(Ok(tls)) => return serve_conn(tls, Arc::clone(server), cancel).await,
             Ok(Err(_)) => bump(&server.counters.tls_handshake_failures),
             Err(_) => bump(&server.counters.request_timeouts),
         }
-        return;
+        return None;
     }
-    serve_conn(sock, server, &cancel).await;
+    serve_conn(sock, Arc::clone(server), cancel).await
 }
 
 /// hyper adds the head deadline to the clock, which panics past `Instant`'s
@@ -389,13 +423,17 @@ const FAR_FUTURE: Duration = Duration::from_secs(86_400 * 365 * 30);
 
 /// The one serve path for TLS and plain connections. hyper's head timer
 /// bounds each request head, and also the idle time before the next one on
-/// a keep-alive connection; a head over the limits gets hyper's 431.
-async fn serve_conn<I>(io: I, server: Arc<Server>, cancel: &CancellationToken)
+/// a keep-alive connection; a head over the limits gets hyper's 431. The
+/// connection's socket is dropped by the time this returns.
+async fn serve_conn<I>(
+    io: I,
+    server: Arc<Server>,
+    cancel: &CancellationToken,
+) -> Option<hyper::Error>
 where
     I: AsyncRead + AsyncWrite + Unpin + Send + 'static,
 {
     let limits = server.limits;
-    let counters = Arc::clone(&server.counters);
     let svc = service_fn(move |req| {
         let server = Arc::clone(&server);
         async move { Ok::<_, Infallible>(serve(req, &server).await) }
@@ -409,34 +447,71 @@ where
         .max_header_size(limits.max_header_bytes)
         .max_headers(limits.max_headers)
         .serve_connection(TokioIo::new(io), svc);
-    let ended = tokio::select! {
-        _ = cancel.cancelled() => return,
-        r = served => r,
-    };
     // hyper's own timer is the only timeout it reports; a write stall is
     // counted where it is seen.
-    if let Err(e) = ended {
-        if e.is_timeout() {
-            bump(&counters.request_timeouts);
-        } else if e.is_parse_too_large() {
-            bump(&counters.heads_too_large);
-        }
+    tokio::select! {
+        _ = cancel.cancelled() => None,
+        r = served => r.err(),
     }
 }
 
-/// The connection's socket, under TLS when the server has TLS. A write or
-/// flush that makes no progress for `write_timeout` fails with `TimedOut`.
-/// A connection that ends that way, or is still open when the server stops,
-/// is reset on drop rather than closed: the kernel would otherwise hold its
-/// unsent bytes until the client leaves, outside the cap.
+/// The connection's socket from its admission to its end, under TLS when
+/// the server has TLS, and the one place that decides how it ends
+/// ([`StallGuard::ending`]):
+///
+/// - a write or flush that makes no progress for `write_timeout` fails with
+///   `TimedOut`, and the connection is reset;
+/// - a connection still open when the server stops is reset;
+/// - one whose socket has failed (the client reset it) is closed;
+/// - every other end lingers ([`StallGuard::linger`]): the kernel may still
+///   hold bytes the client has not taken, and a close would leave them
+///   there, outside the cap.
 struct StallGuard {
-    sock: TcpStream,
+    /// Taken only when the guard is dropped.
+    sock: Option<TcpStream>,
     write_timeout: Duration,
     /// Armed while the client takes nothing.
     stall: Option<Pin<Box<Sleep>>>,
-    fired: bool,
+    /// The connection ends with a reset; every write fails from now on.
+    reset: bool,
+    /// A read, write or shutdown of the socket failed.
+    failed: bool,
+    /// A read gave no byte: the client has ended its side.
+    client_ended: bool,
+    /// The write side is shut.
+    shut: bool,
     cancel: CancellationToken,
     counters: Arc<Counters>,
+    /// Where the guard goes to linger; `None` once it lingers.
+    back: Option<oneshot::Sender<StallGuard>>,
+}
+
+/// How a connection ends, decided once, when its guard is dropped.
+enum Ending {
+    Reset,
+    Close,
+    Linger(oneshot::Sender<StallGuard>),
+}
+
+/// How often a lingering connection asks the kernel what it still holds.
+const LINGER_POLL: Duration = Duration::from_millis(50);
+
+/// The most a lingering connection reads and discards: four heads at the
+/// default `max_header_bytes`. A client that sends more is reset.
+const LINGER_DISCARD_CAP: usize = 64 * 1024;
+
+/// What ended a linger.
+enum LingerEnd {
+    /// The client has taken every byte: the connection is closed.
+    Taken,
+    /// The client reset the connection.
+    Gone,
+    /// The client took nothing for `write_timeout`.
+    Stalled,
+    /// The client sent more than [`LINGER_DISCARD_CAP`].
+    Flooded,
+    /// The server stopped.
+    Stopped,
 }
 
 impl StallGuard {
@@ -445,14 +520,73 @@ impl StallGuard {
         write_timeout: Duration,
         cancel: CancellationToken,
         counters: Arc<Counters>,
+        back: oneshot::Sender<StallGuard>,
     ) -> Self {
         Self {
-            sock,
+            sock: Some(sock),
             write_timeout,
             stall: None,
-            fired: false,
+            reset: false,
+            failed: false,
+            client_ended: false,
+            shut: false,
             cancel,
             counters,
+            back: Some(back),
+        }
+    }
+
+    fn sock(&mut self) -> &mut TcpStream {
+        self.sock
+            .as_mut()
+            .expect("the socket leaves its guard only on drop")
+    }
+
+    /// Decides, once, how the connection ends.
+    fn ending(&mut self) -> Ending {
+        if self.reset || self.cancel.is_cancelled() {
+            return Ending::Reset;
+        }
+        match self.back.take() {
+            Some(back) if !self.failed => Ending::Linger(back),
+            _ => Ending::Close,
+        }
+    }
+
+    /// The bytes the kernel holds that the client has not acknowledged.
+    fn unacknowledged(&self) -> Option<usize> {
+        self.sock.as_ref().and_then(unacknowledged)
+    }
+
+    /// A connection the server has ended keeps its place until the client
+    /// has taken every byte the kernel holds for it. Its write side is shut;
+    /// what the client still sends is read and discarded, never parsed or
+    /// answered; it is reset when the client takes nothing for
+    /// `write_timeout` (counted in `write_timeouts`), sends more than
+    /// [`LINGER_DISCARD_CAP`], or the server stops. The client's reset ends
+    /// it at once; its end of its side ends only the reading. Where the
+    /// system gives no count of the bytes held, the client's end of its
+    /// side ends it with a close, and it is reset one `write_timeout` after
+    /// it began.
+    async fn linger(&mut self) {
+        if !self.shut {
+            if self.sock().shutdown().await.is_err() {
+                self.failed = true;
+                return;
+            }
+            self.shut = true;
+        }
+        let Some(sock) = self.sock.as_ref() else {
+            return;
+        };
+        match linger_until(sock, self.client_ended, self.write_timeout, &self.cancel).await {
+            LingerEnd::Taken | LingerEnd::Stopped => {}
+            LingerEnd::Gone => self.failed = true,
+            LingerEnd::Stalled => {
+                self.reset = true;
+                bump(&self.counters.write_timeouts);
+            }
+            LingerEnd::Flooded => self.reset = true,
         }
     }
 
@@ -466,6 +600,9 @@ impl StallGuard {
     ) -> Poll<io::Result<T>> {
         if polled.is_ready() {
             self.stall = None;
+            if let Poll::Ready(Err(_)) = &polled {
+                self.failed = true;
+            }
             return polled;
         }
         let timeout = self.write_timeout;
@@ -475,10 +612,99 @@ impl StallGuard {
         if stall.as_mut().poll(cx).is_pending() {
             return Poll::Pending;
         }
-        self.fired = true;
+        self.reset = true;
         bump(&self.counters.write_timeouts);
         Poll::Ready(Err(write_stalled()))
     }
+}
+
+/// The linger's wait (see [`StallGuard::linger`]) on a socket whose write
+/// side is shut.
+async fn linger_until(
+    sock: &TcpStream,
+    mut client_ended: bool,
+    write_timeout: Duration,
+    cancel: &CancellationToken,
+) -> LingerEnd {
+    let timeout = write_timeout.min(FAR_FUTURE);
+    let mut deadline = tokio::time::Instant::now() + timeout;
+    let mut held = unacknowledged(sock);
+    let mut discarded = 0usize;
+    let mut buf = [0u8; 4096];
+    loop {
+        match held {
+            // The server's FIN counts one: once at most it is left, the
+            // client has taken every byte.
+            Some(0 | 1) => return LingerEnd::Taken,
+            None if client_ended => return LingerEnd::Taken,
+            _ => {}
+        }
+        let now = tokio::time::Instant::now();
+        if now >= deadline {
+            return LingerEnd::Stalled;
+        }
+        // The kernel tells nobody when the client takes a byte: ask it.
+        let wake = match held {
+            Some(_) => deadline.min(now + LINGER_POLL),
+            None => deadline,
+        };
+        tokio::select! {
+            biased;
+            _ = cancel.cancelled() => return LingerEnd::Stopped,
+            r = sock.readable(), if !client_ended => {
+                if r.is_err() {
+                    return LingerEnd::Gone;
+                }
+                match sock.try_read(&mut buf) {
+                    Ok(0) => client_ended = true,
+                    Ok(n) => {
+                        discarded += n;
+                        if discarded > LINGER_DISCARD_CAP {
+                            return LingerEnd::Flooded;
+                        }
+                    }
+                    Err(e) if e.kind() == io::ErrorKind::WouldBlock => {}
+                    Err(_) => return LingerEnd::Gone,
+                }
+            }
+            _ = tokio::time::sleep_until(wake) => {}
+        }
+        // A reset that came after the client's end of its side.
+        if !matches!(sock.take_error(), Ok(None)) {
+            return LingerEnd::Gone;
+        }
+        let now_held = unacknowledged(sock);
+        if let (Some(before), Some(after)) = (held, now_held)
+            && after < before
+        {
+            deadline = tokio::time::Instant::now() + timeout;
+        }
+        held = now_held;
+    }
+}
+
+/// The bytes the kernel holds for `sock` that the client has not
+/// acknowledged, sent or not, the server's FIN included: `SIOCOUTQ`
+/// (tcp(7)). `None` when the call fails.
+#[cfg(target_os = "linux")]
+fn unacknowledged(sock: &TcpStream) -> Option<usize> {
+    use std::os::fd::AsRawFd;
+    let mut n: libc::c_int = 0;
+    // SAFETY: `sock` keeps the descriptor open for the call, and the
+    // request writes one `c_int` through the valid pointer. `TIOCOUTQ` is
+    // `SIOCOUTQ`'s other name; its type differs between C libraries.
+    let rc = unsafe { libc::ioctl(sock.as_raw_fd(), libc::TIOCOUTQ as _, &mut n) };
+    if rc == 0 {
+        usize::try_from(n).ok()
+    } else {
+        None
+    }
+}
+
+/// No count of the bytes held is read here on this system.
+#[cfg(not(target_os = "linux"))]
+fn unacknowledged(_sock: &TcpStream) -> Option<usize> {
+    None
 }
 
 fn write_stalled() -> io::Error {
@@ -494,7 +720,16 @@ impl AsyncRead for StallGuard {
         cx: &mut Context<'_>,
         buf: &mut ReadBuf<'_>,
     ) -> Poll<io::Result<()>> {
-        Pin::new(&mut self.sock).poll_read(cx, buf)
+        let before = buf.filled().len();
+        let polled = Pin::new(self.sock()).poll_read(cx, buf);
+        match &polled {
+            Poll::Ready(Ok(())) if buf.filled().len() == before && buf.remaining() > 0 => {
+                self.client_ended = true;
+            }
+            Poll::Ready(Err(_)) => self.failed = true,
+            _ => {}
+        }
+        polled
     }
 }
 
@@ -504,10 +739,10 @@ impl AsyncWrite for StallGuard {
         cx: &mut Context<'_>,
         buf: &[u8],
     ) -> Poll<io::Result<usize>> {
-        if self.fired {
+        if self.reset {
             return Poll::Ready(Err(write_stalled()));
         }
-        let polled = Pin::new(&mut self.sock).poll_write(cx, buf);
+        let polled = Pin::new(self.sock()).poll_write(cx, buf);
         self.progress(cx, polled)
     }
 
@@ -516,34 +751,64 @@ impl AsyncWrite for StallGuard {
         cx: &mut Context<'_>,
         bufs: &[io::IoSlice<'_>],
     ) -> Poll<io::Result<usize>> {
-        if self.fired {
+        if self.reset {
             return Poll::Ready(Err(write_stalled()));
         }
-        let polled = Pin::new(&mut self.sock).poll_write_vectored(cx, bufs);
+        let polled = Pin::new(self.sock()).poll_write_vectored(cx, bufs);
         self.progress(cx, polled)
     }
 
     fn is_write_vectored(&self) -> bool {
-        self.sock.is_write_vectored()
+        self.sock.as_ref().is_some_and(|s| s.is_write_vectored())
     }
 
     fn poll_flush(mut self: Pin<&mut Self>, cx: &mut Context<'_>) -> Poll<io::Result<()>> {
-        if self.fired {
+        if self.reset {
             return Poll::Ready(Err(write_stalled()));
         }
-        let polled = Pin::new(&mut self.sock).poll_flush(cx);
+        let polled = Pin::new(self.sock()).poll_flush(cx);
         self.progress(cx, polled)
     }
 
     fn poll_shutdown(mut self: Pin<&mut Self>, cx: &mut Context<'_>) -> Poll<io::Result<()>> {
-        Pin::new(&mut self.sock).poll_shutdown(cx)
+        let polled = Pin::new(self.sock()).poll_shutdown(cx);
+        match &polled {
+            Poll::Ready(Ok(())) => self.shut = true,
+            Poll::Ready(Err(_)) => self.failed = true,
+            Poll::Pending => {}
+        }
+        polled
     }
 }
 
 impl Drop for StallGuard {
     fn drop(&mut self) {
-        if self.fired || self.cancel.is_cancelled() {
-            let _ = self.sock.set_zero_linger();
+        let Some(sock) = self.sock.take() else {
+            return;
+        };
+        match self.ending() {
+            Ending::Reset => {
+                let _ = sock.set_zero_linger();
+            }
+            Ending::Close => {}
+            Ending::Linger(back) => {
+                let guard = StallGuard {
+                    sock: Some(sock),
+                    write_timeout: self.write_timeout,
+                    stall: None,
+                    reset: false,
+                    failed: false,
+                    client_ended: self.client_ended,
+                    shut: self.shut,
+                    cancel: self.cancel.clone(),
+                    counters: Arc::clone(&self.counters),
+                    back: None,
+                };
+                // Refused only while the task unwinds: no linger, a reset.
+                if let Err(mut guard) = back.send(guard) {
+                    guard.reset = true;
+                }
+            }
         }
     }
 }
