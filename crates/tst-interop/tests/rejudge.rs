@@ -813,6 +813,42 @@ mod script_judges {
         );
     }
 
+    /// With both flags given, a report that cannot be opened still leaves
+    /// the harvest NOT JUDGED (its bytes cannot be hashed), and no note says
+    /// the case goes on with the flags alone.
+    #[test]
+    fn an_unopenable_report_with_both_flags_is_not_judged_without_a_note() {
+        use std::os::unix::fs::PermissionsExt;
+        let ws = Workspace::new("report-000");
+        let harvest = ws.harvest("archive", "harvest");
+        let report = harvest.join(ARCHIVED_NAME);
+        fs::set_permissions(&report, fs::Permissions::from_mode(0o000)).unwrap();
+        if fs::File::open(&report).is_ok() {
+            return; // running as a user the mode does not bind
+        }
+        let out = Command::new(BIN)
+            .args(["rejudge", "soak", "--base-bin", BIN, "--cand-bin", BIN])
+            .args(["--outage-period-s", "240"])
+            .args(["--rss-slope-threshold-kb-per-hour", "200"])
+            .arg("--harvest")
+            .arg(&harvest)
+            .arg("--work")
+            .arg(ws.root.join("work"))
+            .output()
+            .unwrap();
+        fs::set_permissions(&report, fs::Permissions::from_mode(0o644)).unwrap();
+        let text = stdout(&out);
+        assert_eq!(out.status.code(), Some(2), "{text}");
+        assert!(
+            text.contains("  result: NOT JUDGED: soak-results.json cannot be read: "),
+            "{text}"
+        );
+        assert!(
+            !text.contains("both flags come from the command line alone"),
+            "{text}"
+        );
+    }
+
     #[test]
     fn a_long_stream_is_printed_by_its_ends() {
         let ws = Workspace::new("long-stream");
