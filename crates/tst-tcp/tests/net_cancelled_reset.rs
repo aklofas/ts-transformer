@@ -177,9 +177,12 @@ impl Peer {
         &self.accepted().0
     }
 
-    /// The sender's local port, which names its `/proc/self/net/tcp` row.
-    fn sender_port(&mut self) -> u16 {
-        self.accepted().1
+    /// The sender's `/proc/self/net/tcp` row: its local port and this
+    /// peer's port name it (a local port alone can also name a socket of an
+    /// earlier connection still in `TIME_WAIT`).
+    fn sender_row(&mut self) -> Option<(u8, u64)> {
+        let port = self.accepted().1;
+        proc_row(port, self.port)
     }
 
     fn go(&self) {
@@ -204,12 +207,12 @@ impl Peer {
     fn assert_kernel_held(&mut self, sent: usize, what: &str) {
         let queued = fionread(self.conn());
         let read = self.read_so_far();
-        let port = self.sender_port();
+        let row = self.sender_row();
         let reached = queued.unwrap_or(0) + read + READ_CHUNK;
         eprintln!(
             "precondition {what}: sent {sent}, peer FIONREAD {queued:?}, peer read {read}, \
              sender row (state, tx_queue) {:?}, sent / reached {:.1}",
-            proc_row(port),
+            row,
             sent as f64 / reached as f64
         );
         if cfg!(target_os = "linux") {
@@ -230,9 +233,8 @@ impl Peer {
         if !cfg!(target_os = "linux") {
             return;
         }
-        let port = self.sender_port();
         let deadline = Instant::now() + Duration::from_secs(2);
-        while let Some(row) = proc_row(port) {
+        while let Some(row) = self.sender_row() {
             assert!(
                 Instant::now() < deadline,
                 "the sender's socket is still there 2 s after its end: {row:?}"
@@ -260,14 +262,15 @@ fn fionread(_: &TcpStream) -> Option<usize> {
     None
 }
 
-/// The `(state, tx_queue)` of the IPv4 row whose local port is `port` in
-/// `/proc/self/net/tcp`; `None` when there is none (and off Linux).
-fn proc_row(port: u16) -> Option<(u8, u64)> {
+/// The `(state, tx_queue)` of the IPv4 row of `/proc/self/net/tcp` whose
+/// local port is `local` and remote port `remote`; `None` when there is
+/// none (and off Linux).
+fn proc_row(local: u16, remote: u16) -> Option<(u8, u64)> {
     let text = std::fs::read_to_string("/proc/self/net/tcp").ok()?;
+    let port = |field: &str| u16::from_str_radix(field.rsplit(':').next()?, 16).ok();
     text.lines().skip(1).find_map(|line| {
         let f: Vec<&str> = line.split_whitespace().collect();
-        let local = u16::from_str_radix(f.get(1)?.rsplit(':').next()?, 16).ok()?;
-        if local != port {
+        if port(f.get(1)?)? != local || port(f.get(2)?)? != remote {
             return None;
         }
         let state = u8::from_str_radix(f.get(3)?, 16).ok()?;
