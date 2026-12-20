@@ -216,7 +216,7 @@ def _waiver_ok(w):
         return False
     if not all(isinstance(w[k], str) and w[k] for k in ("reason", "reviewer", "fixed_in")):
         return False
-    return bool(re.fullmatch(r"\d{4}-\d\d-\d\d", str(w["date"])))
+    return bool(re.fullmatch(r"[0-9]{4}-[0-9]{2}-[0-9]{2}", str(w["date"])))
 
 
 def disposition(row):
@@ -234,7 +234,9 @@ def _is_commit_or_unknown(v):
 
 
 def _is_utc_time(v):
-    if not isinstance(v, str) or not re.fullmatch(r"\d{4}-\d\d-\d\dT\d\d:\d\d:\d\dZ", v):
+    """A UTC time to the second, YYYY-MM-DDTHH:MM:SSZ, in ASCII digits, on a real day of a
+    year after 0: the rule of the corpus tool's and the soak judge's own checks."""
+    if not isinstance(v, str) or not re.fullmatch(r"[0-9]{4}-[0-9]{2}-[0-9]{2}T[0-9]{2}:[0-9]{2}:[0-9]{2}Z", v):
         return False
     try:
         datetime.datetime.strptime(v, "%Y-%m-%dT%H:%M:%SZ")
@@ -371,7 +373,7 @@ def validate_archives(rows, root=None):
             problems.append("%s: tree is not a 40-hex commit" % i)
         if not isinstance(r.get("overall_pass"), bool):
             problems.append("%s: overall_pass must be true or false" % i)
-        if not r.get("note") or not re.fullmatch(r"\d{4}-\d\d-\d\d", str(r.get("date", ""))):
+        if not r.get("note") or not re.fullmatch(r"[0-9]{4}-[0-9]{2}-[0-9]{2}", str(r.get("date", ""))):
             problems.append("%s: note and a YYYY-MM-DD date are required" % i)
         if "waiver" in r:
             if r.get("overall_pass") is not False:
@@ -398,7 +400,7 @@ def validate_archives(rows, root=None):
             elif r["arch"] not in ARCHES:
                 problems.append("%s: arch must be one of %s" % (i, ", ".join(ARCHES)))
         elif (r.get("kind") in ("soak", "stress")
-              and re.fullmatch(r"\d{4}-\d\d-\d\d", str(r.get("date", "")))
+              and re.fullmatch(r"[0-9]{4}-[0-9]{2}-[0-9]{2}", str(r.get("date", "")))
               and str(r["date"]) >= ARCH_REQUIRED_FROM):
             problems.append("%s: a soak or stress row dated %s or later must name its arch (%s)"
                             % (i, ARCH_REQUIRED_FROM, ", ".join(ARCHES)))
