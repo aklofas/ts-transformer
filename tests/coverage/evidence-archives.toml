@@ -72,10 +72,9 @@ expected_baseline_manifest_sha256 = "e56aa6f57282b92271a56bdedc3b2eed7f555958eb2
 
 # The decoded results a release corpus row's baseline must hold: the corpus tool's
 # `baseline_digests_sha256`, a SHA-256 over the baseline's manifest-listed digest files. A
-# release refuses it empty. Bootstrapped once, at 0.11.0, by the archive-entry pull request:
-# from the release corpus row's own `baseline_digests_sha256`, once that row's
-# `baseline_manifest_sha256` matched the pin above. After each release the first pull request
-# after the tag moves it to the released corpus row's `digests_sha256`.
+# release refuses it empty. Each release-prep pull request sets it, before the freeze, to what
+# `tst-interop corpus fingerprint` prints for the previous release's digests (from 0.12.0 also
+# that release's corpus row's `digests_sha256`); the archive-entry pull request only checks it.
 expected_baseline_digests_sha256 = ""
 
 # The release soak's required length in seconds. A soak row qualifies as a release soak
