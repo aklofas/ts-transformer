@@ -127,6 +127,8 @@ class ScriptedRecordServer:
         self.after_record = after_record
         self.methods: list[str] = []
         self.rtp_frames = 0
+        # The client's address, as the accepted connection names it.
+        self.client_addr: Optional[tuple] = None
         self.done = threading.Event()
         self.lsock = socket.socket(socket.AF_INET, socket.SOCK_STREAM)
         if stop_reading:
@@ -145,6 +147,7 @@ class ScriptedRecordServer:
             conn, _ = self.lsock.accept()
         except OSError:
             return
+        self.client_addr = conn.getpeername()
         conn.settimeout(0.05)
         buf = b""
         try:
@@ -264,6 +267,57 @@ def _push_until_parked(push: RtspPushSession) -> dict[str, Any]:
             return state
         ended.wait(0.02)
     raise AssertionError(f"the send never parked: {state!r}")
+
+
+def _sndbuf_of_socket_at(addr: tuple) -> int:
+    """`SO_SNDBUF` of this process's socket whose local address is `addr`,
+    found by duplicating each descriptor the process holds."""
+    for name in os.listdir("/dev/fd"):
+        try:
+            dup = os.dup(int(name))
+        except (OSError, ValueError):
+            continue
+        try:
+            sock = socket.socket(fileno=dup)
+        except OSError:
+            os.close(dup)
+            continue
+        with sock:
+            try:
+                if sock.getsockname() == addr:
+                    return sock.getsockopt(socket.SOL_SOCKET, socket.SO_SNDBUF)
+            except OSError:
+                continue
+    raise AssertionError(f"no socket of this process is bound to {addr}")
+
+
+def _sndbuf_after_asking(size: int) -> tuple[int, int]:
+    """A fresh socket's `SO_SNDBUF` before and after a request for `size`
+    (kernels differ: Linux doubles the request), the control the client's
+    socket is compared with."""
+    with socket.socket(socket.AF_INET, socket.SOCK_STREAM) as control:
+        default = control.getsockopt(socket.SOL_SOCKET, socket.SO_SNDBUF)
+        control.setsockopt(socket.SOL_SOCKET, socket.SO_SNDBUF, size)
+        return default, control.getsockopt(socket.SOL_SOCKET, socket.SO_SNDBUF)
+
+
+@pytest.mark.skipif(
+    sys.platform == "win32", reason="reads the client's socket through its descriptor"
+)
+def test_sndbuf_sizes_the_clients_control_socket() -> None:
+    default, sized = _sndbuf_after_asking(65536)
+    assert default != sized, "a 64 KiB request must be distinguishable from the default"
+    server = ScriptedRecordServer(stop_reading=True)
+    push = RtspClient.push(RtspClientConfig(server.url, sndbuf=65536), PushDescription.mp2t())
+    try:
+        state = _push_until_parked(push)
+        assert server.client_addr is not None
+        assert _sndbuf_of_socket_at(server.client_addr) == sized
+        push.cancel_handle().cancel()
+        assert state["ended"].wait(WAIT_S), "the parked send did not end"
+    finally:
+        server.close()
+        push.close()
 
 
 # ---------------------------------------------------------------------------
