@@ -1488,6 +1488,23 @@ class AcceptanceAppendixTests(unittest.TestCase):
         text = good.replace("accepted removed 1", "accepted\u00a0removed \u00e9t\u00e9 1")
         self.assertEqual(self.problems(self.rows(acceptances=sha256_text(text)), {"corpus-rel": text}), "")
 
+    def test_a_reason_the_corpus_tool_refuses_is_an_archives_problem(self):
+        # The control characters end at U+001F, run from DEL to U+009F, and a reason is never
+        # empty: one appendix per character at each edge of the two ranges.
+        good = appendix_text(2, 1, 1)
+        for ch in ("\x1f", "\x7f", "\x9f"):
+            with self.subTest(ch=repr(ch)):
+                text = good.replace("accepted removed 1", "accepted%sremoved 1" % ch)
+                self.assertIn("corpus-rel: %s line 4 is not" % self.PATH,
+                              self.problems(self.rows(acceptances=sha256_text(text)), {"corpus-rel": text}))
+        for ch in ("\x20", "\x7e", "\xa0"):
+            with self.subTest(ch=repr(ch)):
+                text = good.replace("accepted removed 1", "accepted%sremoved 1" % ch)
+                self.assertEqual(self.problems(self.rows(acceptances=sha256_text(text)), {"corpus-rel": text}), "")
+        text = good.replace(" accepted removed 1\n", " \n")
+        self.assertIn("corpus-rel: %s line 4 is not" % self.PATH,
+                      self.problems(self.rows(acceptances=sha256_text(text)), {"corpus-rel": text}))
+
     def test_an_appendix_whose_counts_are_not_the_rows_is_an_archives_problem(self):
         for text, want in ((appendix_text(1, 1, 1), "lists 1 changed acceptance(s); the row's changed_explained is 2"),
                            (appendix_text(2, 0, 1), "lists 0 new acceptance(s); the row's new_explained is 1"),
@@ -1525,6 +1542,10 @@ class AcceptanceAppendixTests(unittest.TestCase):
         rows = archives_toml(archive_row("a/b", "corpus", SHA, counts=COUNTS))
         self.assertIn("a/b: an archive id that names an acceptance appendix is a plain file name",
                       self.problems(rows, {"a/b": None}))
+        # Nor a hidden one.
+        rows = archives_toml(archive_row(".hidden", "corpus", SHA, counts=COUNTS))
+        self.assertIn(".hidden: an archive id that names an acceptance appendix is a plain file name",
+                      self.problems(rows, {".hidden": None}))
 
 
 class CorpusProducerTests(unittest.TestCase):
