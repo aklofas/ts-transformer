@@ -135,6 +135,16 @@ if [[ $rc -eq 0 || "$out" != *"cannot move the previous run dir $RUN_DIR aside"*
   fail=1
 fi
 rm -rf "$RUN_DIR"
+# A run path that is a plain file is moved aside as well.
+rm -rf "$RUN_DIR"-prev-*
+touch "$RUN_DIR"
+corpus "$WORK/home/ts-transformer/target"
+if [[ $rc -ne 0 || "$out" != *"previous run dir moved to $RUN_DIR-prev-"* || "$out" != *"inventory rc=0"* ]]; then
+  echo "FAIL: a run path that is a plain file must be moved aside before the inventory (rc=$rc):"
+  echo "$out"
+  fail=1
+fi
+rm -rf "$RUN_DIR" "$RUN_DIR"-prev-*
 
 # The sync writes captures only outside annotations/, baselines/ and
 # quarantine/; a .ts there is a leftover of a reused VM the sweep would count.
@@ -148,6 +158,19 @@ if [[ $rc -eq 0 || "$out" != *"2 capture(s) under captures/annotations, captures
   fail=1
 fi
 rm -rf "$CAPTURES"
+# One leftover is enough, under any of the three.
+for sub in annotations baselines quarantine; do
+  mkdir -p "$CAPTURES/$sub"
+  touch "$CAPTURES/$sub/one.ts" "$CAPTURES/kept.ts"
+  corpus "$WORK/home/ts-transformer/target"
+  if [[ $rc -eq 0 || "$out" != *"1 capture(s) under captures/annotations, captures/baselines or captures/quarantine"* ||
+    "$out" != *"unsynced-captures rc=1"* || "$out" == *"inventory rc="* || "$out" != *"CORPUS-DONE rc=1"* ]]; then
+    echo "FAIL: one capture under captures/$sub must end the phase before the inventory (rc=$rc):"
+    echo "$out"
+    fail=1
+  fi
+  rm -rf "$CAPTURES"
+done
 
 [[ $fail -eq 0 ]] && echo "release-vm-corpus-selftest: ok"
 exit "$fail"
