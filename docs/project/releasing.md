@@ -450,9 +450,10 @@ step 3).
      up to less than `files`). Its `files`
      must equal `expected_files` in the file's `[corpus]` table. When the
      corpus has changed, the same PR updates `expected_files` and
-     `expected_manifest_sha256` (step 6). The same PR commits the run's
-     `acceptances.txt` as `tests/coverage/corpus-acceptances/<id>.txt`,
-     byte for byte: the table does not load while a corpus row's
+     `expected_manifest_sha256` (step 6). The same PR commits each corpus
+     row's `acceptances.txt` (a failed run's too, in its
+     `<dir>-prev-<UTC>` directory once a later run has moved it aside) as
+     `tests/coverage/corpus-acceptances/<id>.txt`, byte for byte: the table does not load while a corpus row's
      `acceptances_sha256` names a file that is missing, differs, or counts
      another number of acceptances of a kind than the row;
    - the arm64 soak, from its own `archive-row.json` (`arch = "aarch64"`),
