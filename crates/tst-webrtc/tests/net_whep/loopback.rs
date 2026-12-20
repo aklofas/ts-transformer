@@ -6,13 +6,13 @@ use std::collections::HashSet;
 use std::io::Write;
 use std::net::TcpStream;
 use std::sync::Arc;
-use std::time::Duration;
+use std::time::{Duration, Instant};
 
 use tst_core::mpegts::common::Pts90khz;
 use tst_webrtc::url::WhepUrl;
 use tst_webrtc::{
-    KlvCarriage, ManualClock, MountConfig, MountKind, PushError, VideoCodec, WhepServer,
-    WhepServerError,
+    KlvCarriage, ManualClock, MountConfig, MountHandle, MountKind, PushError, VideoCodec,
+    WhepServer, WhepServerError,
 };
 
 use crate::fixtures::ts::{FIRST_PTS, TICKS_PER_FRAME, build_ts, record};
@@ -35,6 +35,23 @@ fn has_idr(au: &[u8]) -> bool {
         .any(|w| w[..4] == [0, 0, 0, 1] && w[4] & 0x1f == 5)
 }
 
+/// Pumps `v` until the server shows the data channel of the mount's one
+/// session open. The server's channel opens one round trip after the
+/// viewer's (on the viewer's acknowledgement), and a record pushed before
+/// then is not sent on it.
+fn wait_for_the_servers_channel(m: &MountHandle, v: &mut TestViewer) {
+    let deadline = Instant::now() + CONNECT;
+    while !m.sessions().first().is_some_and(|s| s.data_channel_open) {
+        assert!(
+            Instant::now() < deadline,
+            "the server's data channel never opened: {} {:?}",
+            v.trace(),
+            m.sessions()
+        );
+        v.pump(|_| false, Duration::from_millis(20));
+    }
+}
+
 #[test]
 fn one_viewer_gets_sei_and_data_channel_klv_frame_locked() {
     let srv = WhepServer::bind("whep://127.0.0.1:0").unwrap();
@@ -53,6 +70,7 @@ fn one_viewer_gets_sei_and_data_channel_klv_frame_locked() {
         "{}",
         v.trace()
     );
+    wait_for_the_servers_channel(&m, &mut v);
 
     let aus = h264_gop();
     assert_eq!(aus.len(), 30);
@@ -61,7 +79,7 @@ fn one_viewer_gets_sei_and_data_channel_klv_frame_locked() {
         m.push_video(au, pts(i), *key).unwrap();
     }
     let done = v.pump(|v| v.frames.len() >= 30 && v.dc_msgs.len() >= 30, DELIVER);
-    assert!(done, "{}", v.trace());
+    assert!(done, "{} {:?}", v.trace(), m.stats());
     assert_eq!(v.frames.len(), 30);
     assert_eq!(v.dc_msgs.len(), 30);
     for (i, (rtp_ts, au)) in v.frames.iter().enumerate() {
@@ -86,6 +104,7 @@ fn one_viewer_gets_sei_and_data_channel_klv_frame_locked() {
     assert_eq!(ms.klv_sei_inserted, 30);
     assert_eq!(ms.klv_dc_messages_sent, 30);
     assert_eq!(ms.klv_dc_dropped_viewer, 0);
+    assert_eq!(ms.klv_dc_skipped_unopened, 0);
     assert_eq!(ms.viewers, 1);
 }
 
@@ -968,6 +987,7 @@ fn a_record_whose_message_exceeds_the_viewers_max_message_size_is_dropped() {
         "{}",
         v.trace()
     );
+    wait_for_the_servers_channel(&m, &mut v);
 
     // The larger record goes first, while the send buffer is empty, so the
     // message size alone refuses it: 262 132 + 13 = 262 145 bytes.
@@ -986,6 +1006,7 @@ fn a_record_whose_message_exceeds_the_viewers_max_message_size_is_dropped() {
     assert_eq!(&v.dc_msgs[0][13..], &largest[..]);
     let ms = m.stats();
     assert_eq!((ms.klv_dc_messages_sent, ms.klv_dc_dropped_viewer), (1, 1));
+    assert_eq!(ms.klv_dc_skipped_unopened, 0);
     let session = m.sessions().pop().expect("the session");
     assert_eq!(session.dc_messages_dropped, 1);
 }
@@ -1002,6 +1023,7 @@ fn an_mp2t_mount_delivers_the_ts_frames_with_their_klv_to_a_viewer() {
     join(srv.local_addr(), "/ts", &mut v, true);
     connect_all(&m, std::slice::from_mut(&mut v));
     assert!(v.pump(|v| v.dc_open, CONNECT), "{}", v.trace());
+    wait_for_the_servers_channel(&m, &mut v);
 
     // One access unit more than asserted: the demuxer emits an access unit
     // when the next one starts.
@@ -1012,7 +1034,7 @@ fn an_mp2t_mount_delivers_the_ts_frames_with_their_klv_to_a_viewer() {
         |v| v.frames.len() >= FRAMES && v.dc_msgs.len() >= FRAMES,
         DELIVER,
     );
-    assert!(done, "{}", v.trace());
+    assert!(done, "{} {:?}", v.trace(), m.stats());
     assert_eq!(v.frames.len(), FRAMES);
     assert!(has_idr(&v.frames[0].1));
     for (i, (rtp_ts, au)) in v.frames.iter().enumerate() {
@@ -1028,5 +1050,6 @@ fn an_mp2t_mount_delivers_the_ts_frames_with_their_klv_to_a_viewer() {
     let ms = m.stats();
     assert_eq!(ms.frames_pushed, FRAMES as u64);
     assert_eq!(ms.klv_sei_inserted, FRAMES as u64);
+    assert_eq!(ms.klv_dc_skipped_unopened, 0);
     assert_eq!(ms.demux_nonconformant, 0);
 }
