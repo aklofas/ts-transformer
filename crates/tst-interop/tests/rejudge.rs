@@ -469,6 +469,38 @@ fn soak_row_refuses_results_whose_judge_names_no_commit() {
 }
 
 #[test]
+fn soak_row_refuses_a_longer_head_and_a_duration_of_no_whole_seconds() {
+    let ws = Workspace::new("soak-row-shapes");
+    let dir = soak_row_harvest(&ws, serde_json::json!(false));
+    let out_path = ws.root.join("refused-row.json");
+    let refused = |why: &str| {
+        let out = soak_row(&dir, "2026-12-20T08:15:30Z", Some(&out_path));
+        let err = String::from_utf8_lossy(&out.stderr).to_string();
+        assert_eq!(out.status.code(), Some(2), "{why}: {err}");
+        assert!(err.contains(why), "{err}");
+        assert!(!out_path.exists(), "{why}: a refused row was written");
+    };
+    let provenance =
+        |head: &str| serde_json::json!({"source": {"head": head, "dirty": false}}).to_string();
+    fs::write(
+        dir.join("provenance.json"),
+        provenance(&format!("{SOURCE_HEAD}0")),
+    )
+    .unwrap();
+    refused("provenance.json has no source.head of 40 lower-case hex digits");
+
+    fs::write(dir.join("provenance.json"), provenance(SOURCE_HEAD)).unwrap();
+    for duration in [serde_json::json!(3599.5), serde_json::json!(-1)] {
+        let mut results = fixture_results();
+        results["expected_duration_s"] = duration.clone();
+        fs::write(dir.join(ARCHIVED_NAME), results.to_string()).unwrap();
+        refused(&format!(
+            "soak-results.json's expected_duration_s {duration} is not a whole number of seconds"
+        ));
+    }
+}
+
+#[test]
 fn a_threshold_too_large_for_a_number_is_refused() {
     let ws = Workspace::new("threshold-range");
     let out = ws.root.join("results.json");
