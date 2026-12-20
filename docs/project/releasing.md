@@ -420,7 +420,15 @@ step 3).
    its `tree`. Every run `release-vm-soak.sh launch` started on a candidate
    commit gets a row, and so does every `release-vm-corpus.sh` run on one,
    failed runs included; a drill (`soak.sh` run directly, or a run under
-   `TSTRANS_NOT_A_RELEASE=1`) never does. A run stopped for an operator
+   `TSTRANS_NOT_A_RELEASE=1`) never does. A run on the candidate commit
+   that is not the release experiment (another `--profile`, a bisect form)
+   is launched under `TSTRANS_NOT_A_RELEASE=1`, so it gets no row: its
+   `soak.sh` still writes `archive-row.json`, with `release_profile =
+   false` (its judge's reasons include `not_a_release is true`). Such a
+   row in the table, newer than the release run on the same tree and
+   declaring at least `[soak] required_duration_s`, is the soak the gate
+   judges, and the gate refuses it: it did not run the release profile.
+   A run stopped for an operator
    error gets a failed row, with the cause in an `[archive.waiver]` table.
    A row's `date` is the UTC date the run completed, the date part of its
    emitted `completed_utc` (the validator refuses a row whose two
