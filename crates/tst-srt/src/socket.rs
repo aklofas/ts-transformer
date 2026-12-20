@@ -515,6 +515,11 @@ impl SrtSocket {
     }
 
     /// Receive into a buffer. Returns bytes received (one libsrt message).
+    ///
+    /// A receive in progress when this socket's cancel handle fires reports
+    /// libsrt's error; when a message was due at that moment it can be
+    /// `RecvError::Other` of kind `SrtErrno::Connection` ("Connection does
+    /// not exist") rather than `ConnectionBroken`.
     pub fn recv(&mut self, buf: &mut [u8]) -> Result<usize, RecvError> {
         let Some(_op) = crate::exit_guard::enter() else {
             return Err(RecvError::ConnectionBroken);

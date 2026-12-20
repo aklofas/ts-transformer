@@ -2,20 +2,18 @@
 //! Each test is the shape of a binding's `open`. Every wait that could
 //! park is bounded by [`WATCHDOG`] and FAILS on expiry.
 //!
-//! # Why every peer streams continuously instead of sending a fixed burst
+//! # Why the peers stream continuously instead of sending a fixed burst
 //!
 //! In these tests the shell under test is the CALLER (the shape the
 //! bindings use, and the one the project mandates — a managed listener on
-//! the main thread blocks it in libsrt's linger). The listener-side peer's
-//! `accept()` therefore completes BEFORE the caller's `connect()` returns,
-//! and anything the peer sends into that window is gone by the time the
-//! caller first reads: measured, a peer that sent two bundles and then
-//! held the socket 500 ms produced
-//! `Broken { msg: "connection broken", errno_code: Some(2) }` on the
-//! caller's first `next_packet()` — not the bundles. So each peer below
-//! sends in a loop until the test releases it, which also matches the
-//! "post-reconnect bytes must actually flow" pattern the live SRT tests in
-//! this repo already use.
+//! the main thread blocks it in libsrt's linger). A peer that sent a fixed
+//! burst and closed would end the connection while the test still reads,
+//! and a managed shell would re-dial. So the peers below send in a loop
+//! until the test releases them, which also matches the "post-reconnect
+//! bytes must actually flow" pattern the live SRT tests in this repo
+//! already use. The tests about the end of a stream
+//! (`a_managed_receiver_reads_the_tail_before_it_redials`) close their
+//! peer on purpose.
 
 use std::sync::Arc;
 use std::sync::atomic::{AtomicBool, Ordering};
