@@ -157,9 +157,9 @@ fn walk_dials_the_first_address_even_with_no_budget_left() {
         Err(SrtConnectError::TimedOut) => {}
         other => panic!("expected TimedOut, got {other:?}"),
     }
-    // A dial with nothing left to spend ends at libsrt's first look at its
-    // deadline (measured about 10 ms). Whether the second address was
-    // dialled is read off the datagrams below.
+    // A dial with nothing left to spend ends at once: its wait is zero.
+    // Whether the second address was dialled is read off the datagrams
+    // below.
     assert!(
         elapsed < Duration::from_millis(500),
         "a dial with a spent budget must end at once; elapsed={elapsed:?}",

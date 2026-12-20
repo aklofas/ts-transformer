@@ -3131,10 +3131,12 @@ mod dial_tests {
     }
 
     /// Sets libsrt's own connect timeout far past the dial's budget, as if
-    /// its receive thread noticed the timeout late.
+    /// its receive thread noticed the timeout late, on this attempt and
+    /// every later one of the test's thread.
     fn a_late_libsrt_timeout(handle: srt_sys::SRTSOCKET) {
         super::set_int(handle, srt_sys::SRT_SOCKOPT_SRTO_CONNTIMEO, 5_000)
             .expect("set SRTO_CONNTIMEO");
+        arm(&dial_hooks::BEFORE_OPTION, a_late_libsrt_timeout);
     }
 
     /// An attempt ends at its share whatever libsrt's own connect timeout
@@ -3147,7 +3149,7 @@ mod dial_tests {
         }
         let (first, a) = silent();
         let (second, b) = silent();
-        // One-shot: only the first attempt's timeout is late.
+        // Both attempts: the last one must end at the dial's deadline too.
         arm(&dial_hooks::BEFORE_OPTION, a_late_libsrt_timeout);
         let budget = Duration::from_millis(600);
         let started = Instant::now();
