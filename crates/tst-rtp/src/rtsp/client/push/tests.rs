@@ -3152,9 +3152,12 @@ fn end(push: RtspPush, how: End) {
 type SlowSeen = (u64, bool, Option<ErrorKind>);
 
 /// A listener whose accepted connection has a receive buffer of a few KiB,
-/// served by a script that answers every request and reads 4 KiB every
-/// 50 ms (80 KB/s): a peer that takes bytes steadily and slowly, so the client holds
-/// bytes the kernel has not taken for as long as it sends.
+/// served by a script that reads 4 KiB every 50 ms (80 KB/s): a peer that
+/// takes bytes steadily and slowly, so the client holds bytes the kernel
+/// has not taken for as long as it sends. It answers every request but a
+/// TEARDOWN: the client may have closed by the time one is read, a reply
+/// written to a closed connection is answered with a reset, and that reset
+/// would be the script's own doing, not the way the client closed.
 fn serve_slowly() -> (u16, JoinHandle<SlowSeen>) {
     use socket2::{Domain, Socket, Type};
     let sock = Socket::new(Domain::IPV4, Type::STREAM, None).unwrap();
@@ -3187,8 +3190,11 @@ fn serve_slowly() -> (u16, JoinHandle<SlowSeen>) {
             while let Some((unit, used)) = split_unit(&pending[at..]) {
                 at += used;
                 if let Unit::Request(r) = &unit {
-                    saw |= r.method == RtspMethod::Teardown;
-                    let _ = peer.sock.write_all(&reply(r, "200 OK", ""));
+                    if r.method == RtspMethod::Teardown {
+                        saw = true;
+                    } else {
+                        let _ = peer.sock.write_all(&reply(r, "200 OK", ""));
+                    }
                 }
             }
             pending.drain(..at);
@@ -3225,10 +3231,10 @@ fn a_slow_server_that_reads_steadily_is_closed_in_order() {
             push.send_ts(&ts(7, 0)).unwrap();
         }
         end(push, how);
-        let (bytes, _saw, ended) = joined(server);
+        let (bytes, saw, ended) = joined(server);
         assert_eq!(
             ended, None,
-            "{how:?}: the server's read ended with {ended:?}"
+            "{how:?}: the server's read ended with {ended:?} after {bytes} bytes (a TEARDOWN read: {saw})"
         );
         assert!(bytes > 0, "{how:?}: the server read nothing");
     }
