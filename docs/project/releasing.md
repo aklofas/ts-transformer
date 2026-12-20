@@ -296,7 +296,8 @@ step 3).
      a row whose `baseline_digests_sha256` is not `[corpus]
      expected_baseline_digests_sha256` and a release whose pin is empty, so a
      baseline of the right captures from the wrong run (the candidate's own
-     earlier sweep, an older release) reads differently. The row also names
+     earlier sweep, an older release) reads differently whenever its
+     decoded results differ. The row also names
      the build that produced it, `producer_commit`: the sweep and the replay
      record the commit `tst-interop` was built from, the replay refuses a
      `sweep.json` another build wrote, the report counts no replay by
