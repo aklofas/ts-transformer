@@ -25,7 +25,8 @@ import org.tstrans.Redact;
  * <p>{@code mediaSource} chooses the senders a session over UDP takes its media from (see
  * {@link MediaSource}; default {@link MediaSource#setupReply()}); {@code udpPortRange} is where
  * such a session binds its media ports, unset until set (an even pair the operating system
- * picks).
+ * picks); {@code sndbuf} sizes the send buffer of the control connection, unset until set (the
+ * system's own).
  */
 public final class RtspClientConfig {
     private final String url;
@@ -41,6 +42,7 @@ public final class RtspClientConfig {
     private final MediaSource mediaSource;
     private final Integer udpPortLow;     // both null = unset
     private final Integer udpPortHigh;
+    private final Integer sndbuf;         // null = unset
 
     private RtspClientConfig(Builder b) {
         this.url = b.url;
@@ -56,6 +58,7 @@ public final class RtspClientConfig {
         this.mediaSource = b.mediaSource;
         this.udpPortLow = b.udpPortLow;
         this.udpPortHigh = b.udpPortHigh;
+        this.sndbuf = b.sndbuf;
     }
 
     /** All-defaults config for {@code url}. */
@@ -100,6 +103,9 @@ public final class RtspClientConfig {
     /** @return the highest port of the UDP media port range, if set */
     public OptionalInt udpPortRangeHigh() { return optionalInt(udpPortHigh); }
 
+    /** @return the send buffer (<code>SO_SNDBUF</code>) size of the control connection in bytes, if set */
+    public OptionalInt sndbuf() { return optionalInt(sndbuf); }
+
     private static OptionalInt optionalInt(Integer v) {
         return v == null ? OptionalInt.empty() : OptionalInt.of(v);
     }
@@ -120,7 +126,8 @@ public final class RtspClientConfig {
             + ", requestTimeoutMs=" + (requestTimeoutMs != null ? requestTimeoutMs : "None")
             + ", userAgent=" + (userAgent != null ? userAgent : "None")
             + ", mediaSource=" + mediaSource
-            + ", udpPortRange=" + (udpPortLow != null ? udpPortLow + "-" + udpPortHigh : "None") + ")";
+            + ", udpPortRange=" + (udpPortLow != null ? udpPortLow + "-" + udpPortHigh : "None")
+            + ", sndbuf=" + (sndbuf != null ? sndbuf : "None") + ")";
     }
 
     /** Builder for {@link RtspClientConfig}. */
@@ -138,6 +145,7 @@ public final class RtspClientConfig {
         private MediaSource mediaSource = MediaSource.setupReply();
         private Integer udpPortLow;
         private Integer udpPortHigh;
+        private Integer sndbuf;
 
         private Builder(String url) {
             Objects.requireNonNull(url, "url");
@@ -241,9 +249,30 @@ public final class RtspClientConfig {
         }
 
         /**
+         * The send buffer ({@code SO_SNDBUF}) of the control connection: the client's only TCP
+         * connection, which also carries a TCP-interleaved session's media and a push's frames. Set
+         * right after the TCP connect and, for {@code rtsps://}, before the TLS handshake. Unset,
+         * the system's buffer stays as it is. What a server that stops reading leaves unsent in
+         * this machine's kernel is about the buffer the system GRANTS, never "at most the
+         * request": Linux caps the request at {@code net.core.wmem_max} and then doubles it (with
+         * the default cap of 212&nbsp;992, a request of 262&nbsp;144 holds about 416&nbsp;KiB and a
+         * warning is logged at every connect; 131&nbsp;072 holds 256&nbsp;KiB without one); without
+         * the setting it sizes the buffer itself, to a few megabytes (about 2.6&nbsp;MB, measured on
+         * loopback). A size the system refuses fails the connect with {@code RtspException(IO)}.
+         * A UDP session's media sockets are not affected.
+         *
+         * @param bytes the size, 1 to 256&nbsp;MiB; checked at {@link #build()}
+         */
+        public Builder sndbuf(int bytes) {
+            this.sndbuf = bytes;
+            return this;
+        }
+
+        /**
          * @throws IllegalArgumentException for an interval or timeout of 0 or below, an
          *     interval together with {@code keepalive(false)}, or a {@code udpPortRange} that
-         *     holds no even port {@code p >= 1} with {@code p + 1} in it
+         *     holds no even port {@code p >= 1} with {@code p + 1} in it, or a {@code sndbuf}
+         *     below 1 or above 256&nbsp;MiB
          */
         public RtspClientConfig build() {
             positive(keepaliveIntervalMs, "keepaliveIntervalMs");
@@ -257,8 +286,15 @@ public final class RtspClientConfig {
                 throw new IllegalArgumentException("udpPortRange " + udpPortLow + "-" + udpPortHigh
                     + " holds no even port p >= 1 with p + 1 <= " + udpPortHigh);
             }
+            if (sndbuf != null && (sndbuf < 1 || sndbuf > MAX_SNDBUF)) {
+                throw new IllegalArgumentException("sndbuf must be between 1 and " + MAX_SNDBUF
+                    + " bytes, got " + sndbuf);
+            }
             return new RtspClientConfig(this);
         }
+
+        /** The largest send buffer the client's connect takes: 256 MiB. */
+        private static final int MAX_SNDBUF = 256 * 1024 * 1024;
 
         /** The rule the client's connect refuses a port range by. */
         private static boolean holdsAnEvenPair(int lo, int hi) {

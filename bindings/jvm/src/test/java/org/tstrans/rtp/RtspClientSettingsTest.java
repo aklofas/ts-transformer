@@ -119,6 +119,29 @@ class RtspClientSettingsTest {
     }
 
     @Test
+    void sndbufRoundTrips() {
+        RtspClientConfig unset = RtspClientConfig.of(URL);
+        assertEquals(OptionalInt.empty(), unset.sndbuf());
+        RtspClientConfig set = RtspClientConfig.builder(URL).sndbuf(262144).build();
+        assertEquals(OptionalInt.of(262144), set.sndbuf());
+        assertTrue(set.toString().contains("sndbuf=262144"), set.toString());
+        assertTrue(unset.toString().contains("sndbuf=None"), unset.toString());
+        int largest = 256 * 1024 * 1024;
+        assertEquals(OptionalInt.of(largest), RtspClientConfig.builder(URL).sndbuf(largest).build().sndbuf());
+    }
+
+    @Test
+    void aBadSndbufIsRefused() {
+        for (int bytes : new int[] {0, -1, 256 * 1024 * 1024 + 1}) {
+            RtspClientConfig.Builder b = RtspClientConfig.builder(URL).sndbuf(bytes);
+            IllegalArgumentException e = assertThrows(IllegalArgumentException.class, b::build,
+                Integer.toString(bytes));
+            assertTrue(e.getMessage().contains("sndbuf") && e.getMessage().contains(Integer.toString(bytes)),
+                e.getMessage());
+        }
+    }
+
+    @Test
     void aBadPortRangeIsRefused() {
         int[][] refused = {{0, 10}, {10, 5}, {5005, 5006}, {5004, 5004}, {65534, 65536}, {-1, 10},
             {65535, 65535}};
