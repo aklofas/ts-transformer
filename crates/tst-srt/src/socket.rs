@@ -2341,7 +2341,7 @@ mod dial_tests {
     use crate::error::{
         OptionError, RecvError, RejectReason, SendError, SrtConnectError, SrtErrno,
     };
-    use crate::options::{Passphrase, StreamId};
+    use crate::options::StreamId;
     use crate::{SrtListener, SrtListenerBuilder};
     use std::cell::{Cell, RefCell};
     use std::net::{SocketAddr, UdpSocket};
@@ -2882,12 +2882,7 @@ mod dial_tests {
         if !loopback() {
             return;
         }
-        let mut b = SrtListenerBuilder::new();
-        b.passphrase(Passphrase::new("AAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAA").unwrap());
-        let listener = b.bind("127.0.0.1:0").expect("bind");
-        let addr = listener.local_addr().expect("listener address");
-        let mut cfg = config(Duration::from_secs(3));
-        cfg.passphrase = Some(Passphrase::new("BBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBB").unwrap());
+        let (listener, addr, cfg) = refusing_listener();
         LEFT_CONNECTING.with(|l| l.set(false));
         HOOK_RETURNED.with(|t| t.set(None));
         arm(&dial_hooks::AFTER_CONNECT, wait_until_not_connecting);
@@ -2900,10 +2895,10 @@ mod dial_tests {
         );
         match r {
             Err(SrtConnectError::Rejected {
-                reason: RejectReason::BadSecret,
+                reason: RejectReason::Forbidden,
                 ..
             }) => {}
-            other => panic!("expected Rejected(BadSecret), got {other:?}"),
+            other => panic!("expected Rejected(Forbidden), got {other:?}"),
         }
         let after = ended.saturating_duration_since(returned);
         assert!(
@@ -2913,16 +2908,15 @@ mod dial_tests {
         drop(listener);
     }
 
-    /// A listener that refuses every caller for its passphrase, and a
-    /// caller config with another one.
+    /// A listener whose default rule refuses every caller with
+    /// `Forbidden`, and a caller config for it. No passphrase: a build
+    /// without encryption refuses one.
     fn refusing_listener() -> (SrtListener, SocketAddr, SrtSocketConfig) {
         let mut b = SrtListenerBuilder::new();
-        b.passphrase(Passphrase::new("AAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAA").unwrap());
+        b.default_rule(crate::ListenRule::Reject(RejectReason::Forbidden));
         let listener = b.bind("127.0.0.1:0").expect("bind");
         let addr = listener.local_addr().expect("listener address");
-        let mut cfg = config(Duration::from_secs(3));
-        cfg.passphrase = Some(Passphrase::new("BBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBB").unwrap());
-        (listener, addr, cfg)
+        (listener, addr, config(Duration::from_secs(3)))
     }
 
     /// Runs `fire` on a thread of its own whose close of the socket stops
@@ -2956,7 +2950,7 @@ mod dial_tests {
 
     fn note_the_rejection(handle: srt_sys::SRTSOCKET) {
         let reason = crate::error::last_reject(handle);
-        REJECTED_FIRST.with(|r| r.set(reason == RejectReason::BadSecret));
+        REJECTED_FIRST.with(|r| r.set(reason == RejectReason::Forbidden));
     }
 
     fn after_the_rejection_cancel_the_slot(handle: srt_sys::SRTSOCKET) {
