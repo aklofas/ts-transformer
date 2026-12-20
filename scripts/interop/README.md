@@ -1136,8 +1136,9 @@ takes about 0.2 s on a 48-hour harvest) is killed and the harvest is NOT
 JUDGED. On Unix each judge leads a process group of its own and the whole
 group is killed, so a process it started goes with it, unless that process
 moved into a new session or process group (`setsid`); on Windows only the
-judge's own process is killed. A judge that exits on its own leaves any
-process it started running; the real judge starts none. On Unix an
+judge's own process is killed. On Unix what is left of a judge's group is
+also killed once the judge has exited, before the tool goes on; on Windows a
+process a judge leaves runs on. The real judge starts none. On Unix an
 interrupt of the tool (Ctrl-C, which signals the terminal's foreground
 process group) ends the tool but not a judge still running, since that
 judge is in a group of its own: its staged `input/` stays under `--work`
@@ -1155,10 +1156,11 @@ its harvest's folder under `--work`, and the tool makes that folder, each
 judge's folder in it and the record new: a name a judge took first (a link
 included) is not followed and leaves the harvest NOT JUDGED, and so does a
 judge that replaces the folder it runs in, after which nothing under that
-name is touched, its copies included. The harvest itself is
-hashed before and after both runs, and each judge's copies must be the bytes
-first hashed, so both judges read the same inputs; a change leaves it NOT
-JUDGED. Every harvest not judged prints `result: NOT JUDGED:` and the reason.
+name is touched, its copies included. Every harvest is hashed before the
+first judge runs and must still be what was hashed before its own runs,
+when copied for each judge and after both runs, so both judges read the
+same inputs; a change leaves it NOT JUDGED. Every harvest not judged prints
+`result: NOT JUDGED:` and the reason.
 
 Compared: the exit codes, and stdout and stderr byte for byte; the two
 outputs by value. Objects are compared key by key; arrays of records are
@@ -1192,13 +1194,36 @@ never written under a report's name.
 
 Exit 0 when every harvest's two judges agree and 1 when any differ; 2 on a
 usage error or when any harvest was NOT JUDGED (a missing input, a flag
-value it cannot derive, a harvest that changed, a judge that could not
-start, changed its inputs or the tool's folders, was killed at its bound or
-left something other than a file as its output, or no report from either
-judge), which wins over 1. `--work` must be empty or absent and lie outside
+value it cannot derive, a harvest that changed, a build's copy that changed,
+a judge that could not start, changed its inputs or the tool's folders, was
+killed at its bound or left something other than a file as its output, or
+no report from either judge), which wins over 1. `--work` must be empty or absent and lie outside
 each harvest and the folder that holds it; that is checked before anything
 is written. Keep it outside the archive collection too: the tool does not
 know where that collection starts.
+
+The judges are builds of this repository's own tool, and these checks exist
+so that a run over the release archives cannot change them and cannot read
+EQUAL by accident. The tool assumes a judge may write anywhere under
+`--work`, and in a harvest when it has the rights. It withstands a judge
+that writes anywhere under `--work`; that replaces its outputs, its staged
+inputs or the tool's own files with links, FIFOs or other things (each is
+opened without following a link or waiting and read only when it is a
+file, and the tool's files are made new); that rewrites the other build's
+copy (each copy is hashed again before every run and on Unix must still be
+the same file); that swaps `--work` (its canonical path, and on Unix its
+device and inode, are kept from the start and checked before each harvest
+and each run: a swapped `--work` stops the whole run with exit 2, and
+nothing more is written); that leaves processes in its process group (on
+Unix the group is killed after every run, before the tool touches the
+harvest's folder again); or that edits a harvest, its own or a later one
+(every harvest is hashed before the first judge runs, and on Unix a file is
+also told by its device and inode). Each of these reads NOT JUDGED and the
+reason, or stops the run, and never EQUAL. It does not withstand a judge
+that leaves its process group by starting a new session and races the
+tool; on Windows, anything that needs a file's identity or a process group;
+or a judge with rights to the archive that rewrites a file and puts back
+the same bytes and the same identity.
 
 What it cannot show:
 
