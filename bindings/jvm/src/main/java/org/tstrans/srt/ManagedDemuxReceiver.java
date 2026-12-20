@@ -166,9 +166,9 @@ public final class ManagedDemuxReceiver extends NativeHandle implements Iterable
      * {@code cancel}: its {@link OpenCancel#cancel()} from another thread ends a
      * listener-mode first accept, and an object already cancelled refuses the open
      * before the URL is parsed (nothing is bound or dialled); either way this throws
-     * {@code SrtException(CLOSED)}. A caller-mode dial is not interrupted, but an
-     * open that finishes after the cancel throws {@code CLOSED} and closes the
-     * connection again. Once this returns, {@link #cancelHandle()} is the receiver's
+     * {@code SrtException(CLOSED)}. A caller-mode dial ends too, once its address is
+     * resolved, and an open that finishes after the cancel throws {@code CLOSED} and
+     * closes the connection again. Once this returns, {@link #cancelHandle()} is the receiver's
      * cancel: the {@code OpenCancel} no longer reaches it or its reconnects (see
      * {@link OpenCancel} for every rule).
      *

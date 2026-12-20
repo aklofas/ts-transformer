@@ -72,9 +72,9 @@ public final class ManagedSender extends NativeHandle {
      * Same as {@link #fromUrl(String, ReconnectPolicy)}, under {@code cancel}: an
      * object already cancelled refuses the open with {@code SrtException(CLOSED)}
      * before the URL is parsed, and nothing is dialled. A cancel while the
-     * initial connect runs does not interrupt it, but the open then throws
-     * {@code SrtException(CLOSED)} and the connection is closed again (see
-     * {@link OpenCancel}).
+     * initial connect runs ends it (once its address is resolved) and the open
+     * throws {@code SrtException(CLOSED)}; a connection made just before the cancel
+     * is closed again (see {@link OpenCancel}).
      *
      * @param url    {@code srt://host:port[?key=value&...]} with {@code mode=caller}
      * @param policy reconnect tuning; {@code null} applies the defaults

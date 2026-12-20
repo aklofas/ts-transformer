@@ -124,8 +124,9 @@ impl PyManagedSender {
     ///
     /// `cancel`: an `OpenCancel` already cancelled refuses the open with
     /// `SrtError(CLOSED)` before the URL is parsed; one cancelled while the
-    /// connect runs does not interrupt it, but the open then raises
-    /// `SrtError(CLOSED)` and the connection is closed again.
+    /// connect runs ends it (once its address is resolved) and the open
+    /// raises `SrtError(CLOSED)`; a connection made just before the cancel
+    /// is closed again.
     #[staticmethod]
     #[pyo3(signature = (url, *, policy=None, cancel=None))]
     fn from_url(

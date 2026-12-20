@@ -825,9 +825,9 @@ class ManagedDemuxReceiver:
     ) -> ManagedDemuxReceiver:
         """In listener mode this blocks in the first accept. An
         `OpenCancel` passed as `cancel=` ends it from another thread with
-        `SrtError(CLOSED)`; a caller-mode connect is not interrupted, but an
-        open that ends after the cancel raises `SrtError(CLOSED)` and the
-        connection is closed again. After this returns, `cancel_handle()`
+        `SrtError(CLOSED)`; a caller-mode connect ends too, once its address is
+        resolved, and an open that ends after the cancel raises
+        `SrtError(CLOSED)` and a connection it had made is closed again. After this returns, `cancel_handle()`
         is the receiver's cancel."""
     def __iter__(self) -> Iterator[DemuxEvent]: ...
     def __next__(self) -> DemuxEvent:

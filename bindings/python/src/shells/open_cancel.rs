@@ -12,7 +12,8 @@ use tst_pipeline::binding::{BindingError, Domain, OpenCancel, OpenSlot};
 use crate::raise::raise;
 
 /// A sticky cancel for opens in progress: `cancel()` ends every open
-/// parked in a listener-mode first accept with it, and every open given it
+/// parked in a listener-mode first accept with it and every `srt://`
+/// caller-mode dial in progress, and every open given it
 /// later raises `CLOSED` without opening anything. With an
 /// already-cancelled object an open is refused with `CLOSED` before its
 /// configuration and its URL are looked at. Ctrl-C does not interrupt an

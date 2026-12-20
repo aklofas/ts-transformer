@@ -140,8 +140,9 @@ impl PyManagedMuxSender {
     /// `cancel`: an `OpenCancel` already cancelled refuses the open with
     /// `SrtError(CLOSED)` before the program config and the URL are looked
     /// at; one cancelled while the
-    /// connect runs does not interrupt it, but the open then raises
-    /// `SrtError(CLOSED)` and the connection is closed again.
+    /// connect runs ends it (once its address is resolved) and the open
+    /// raises `SrtError(CLOSED)`; a connection made just before the cancel
+    /// is closed again.
     #[staticmethod]
     #[pyo3(signature = (url, program_config, *, policy = None, cancel = None))]
     fn from_url(
@@ -774,9 +775,9 @@ impl PyManagedDemuxReceiver {
     /// object already cancelled refuses the open before `demux_config` and
     /// the URL are looked at (a `demux_config` it cannot read is reported
     /// before a bad URL).
-    /// A caller-mode connect is not interrupted by it, but an open that
-    /// ends after the cancel raises `SrtError(CLOSED)` and the connection
-    /// is closed again. Interpreter exit wakes the first accept too, with
+    /// A caller-mode connect ends too, once its address is resolved, and an
+    /// open that ends after the cancel raises `SrtError(CLOSED)` and closes
+    /// a connection it had made again. Interpreter exit wakes the first accept too, with
     /// or without it. After this returns, `cancel_handle()` is the
     /// receiver's cancel: the `OpenCancel` no longer reaches it or its
     /// reconnects.

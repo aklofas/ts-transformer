@@ -75,9 +75,10 @@ public class MuxSender extends NativeHandle {
     /**
      * Same as {@link #open(String, MuxerConfig)}, under {@code cancel}: an object
      * already cancelled refuses the open before the program configuration and the
-     * URL are looked at, and nothing is dialled. A cancel while the connect runs
-     * does not interrupt it, but the open then throws {@code CLOSED} and the
-     * connection is closed again (see {@link OpenCancel}).
+     * URL are looked at, and nothing is dialled. A cancel while an {@code srt://}
+     * connect runs ends it (once its address is resolved); another scheme's
+     * connect runs to its end. Either way the open then throws {@code CLOSED}
+     * and a connection it had made is closed again (see {@link OpenCancel}).
      *
      * @param url           {@code scheme://...} with per-transport query options
      * @param programConfig the muxer program configuration

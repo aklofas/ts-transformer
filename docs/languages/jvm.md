@@ -1333,10 +1333,13 @@ The overloads are `Receiver.open(url, cancel)`, `Sender.open(url, cancel)`,
   still throws `IllegalArgumentException`: there is no transport to name). The
   managed `fromUrl`s are SRT only and throw `SrtException(CLOSED)` whatever
   the URL.
-- It ends a listener-mode first accept at any time. It does not interrupt a
-  caller-mode connect, but an open that finishes after the cancel throws
-  `CLOSED` whatever it did, and a connection it had just made is closed
-  again: nothing is handed out. The senders' opens take the object for this
+- It ends a listener-mode first accept at any time, and an `srt://`
+  caller-mode connect once its address is resolved (the name lookup runs
+  on); another scheme's connect runs to its end. An open that finishes after
+  the cancel throws `CLOSED` whatever it did, and a connection it had just
+  made is closed again: nothing is handed out. A cancelled SRT connect sends
+  nothing to the peer, so a listener that had already accepted it keeps that
+  connection until its peer idle timeout (5 s by default). The senders' opens take the object for this
   rule and for the refusal of an object already cancelled.
 - It is not the shell's cancel handle. An open that returned before the
   cancel is untouched by it, and so are a managed receiver's later

@@ -102,9 +102,9 @@ public final class ManagedMuxSender extends NativeHandle {
      * {@code cancel}: an object already cancelled refuses the open with
      * {@code SrtException(CLOSED)} before the program configuration and the URL
      * are looked at, and nothing is dialled. A cancel while the initial connect
-     * runs does not interrupt it, but the open then throws
-     * {@code SrtException(CLOSED)} and the connection is closed again (see
-     * {@link OpenCancel}).
+     * runs ends it (once its address is resolved) and the open throws
+     * {@code SrtException(CLOSED)}; a connection made just before the cancel is
+     * closed again (see {@link OpenCancel}).
      *
      * @param url           {@code srt://host:port[?key=value&...]} with {@code mode=caller}
      * @param programConfig the muxer program configuration
