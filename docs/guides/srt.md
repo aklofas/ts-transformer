@@ -59,9 +59,10 @@ The connection model mirrors `std::net::TcpStream` / `TcpListener`:
   everything has been read (about a second after the peer's close on a local
   link), and then drop the socket. `SrtTransport` and every shell over it do
   this for you: they read the broken connection on for at most one latency
-  plus 50 ms and then report the break once. A `SrtTransport` used both ways
-  stops that read when a `send_bytes` meets the break, before or during it:
-  the send closes the socket and the rest is lost. A `recv` already waiting
+  plus 50 ms and then report the break once. On a `SrtTransport` used both
+  ways, a `send_bytes` that meets the break returns `Broken` and every later
+  send `Closed`, while the receive side still reads what libsrt holds and
+  then reports the break once. A `recv` already waiting
   when the close arrives returns `ConnectionBroken`; with the vendored libsrt
   (the Python wheels and the JVM JAR bundle it; a build from source uses it
   unless pkg-config finds a suitable system libsrt, 1.5.7 or later with the

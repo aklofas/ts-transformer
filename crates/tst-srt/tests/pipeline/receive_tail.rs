@@ -273,6 +273,43 @@ fn a_receive_shell_with_nothing_held_reports_the_break_at_once() {
     );
 }
 
+/// A send that meets the break with nothing held closes the socket there,
+/// as on a send-only transport: a receive on the same transport then reads
+/// `Closed` at once. The link goes silent through a muted relay, so libsrt
+/// breaks the connection at its idle timeout (about 5 s) with no close
+/// anywhere in the process, and the socket still reads `Broken`, holding
+/// nothing, when the send meets the break.
+#[test]
+fn a_send_that_meets_the_break_with_nothing_held_closes_the_socket() {
+    require_loopback!();
+    let mut lb = listener(Duration::from_millis(120), None);
+    let relay = crate::relay::Relay::start(std::net::SocketAddr::from(([127, 0, 0, 1], lb.port)));
+    let ours = SrtSocket::connect_with(&SrtSocketConfig::default(), relay.addr()).expect("connect");
+    let (_peer, _) = lb
+        .listener
+        .accept_timeout(scaled(WATCHDOG))
+        .expect("accept");
+    let _watchdog = watch(&ours);
+    let mut transport = SrtTransport::new(ours);
+    assert_eq!(relay.mute_existing(), 1, "the relay's flows");
+    let at_the_break = loop {
+        match tst_core::transport::Transport::send_bytes(&mut transport, &numbered(0)) {
+            Ok(()) => std::thread::sleep(Duration::from_millis(1)),
+            Err(e) => break e,
+        }
+    };
+    assert!(
+        matches!(at_the_break, TransportError::Broken { .. }),
+        "the send that met the break: {at_the_break:?}"
+    );
+    let mut buf = [0u8; 1500];
+    let after = transport.recv_bytes(&mut buf);
+    assert!(
+        matches!(after, Err(TransportError::Closed)),
+        "the receive after the send's break: {after:?}"
+    );
+}
+
 /// The read on after the close waits for the NEGOTIATED latency: the
 /// receiver asks for 120 ms, the sender for 1 000 ms, and every message
 /// still comes out, the last about a second after it was sent.

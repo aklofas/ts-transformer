@@ -103,9 +103,15 @@ const DRAIN_SLACK: Duration = Duration::from_millis(50);
 /// closes about 60 SRT sockets or more within one latency of a peer's close
 /// can still lose the end of that stream.
 ///
-/// A transport used both ways whose `send_bytes` meets the break, before
-/// or during this read, closes its socket there, and what libsrt still
-/// held for the receive side is lost.
+/// On a transport used both ways, a `send_bytes` that meets the break
+/// while this read is under way, or while libsrt still holds data in order
+/// for the receive side, returns `Broken` and leaves the socket to the
+/// receive side, which reads it to its end as above; the bound counts from
+/// the first receive after the break, and until one comes nothing runs and
+/// the socket stays until `close()` or drop. Every later `send_bytes`
+/// answers `Closed` without calling libsrt (`ExplicitClose` once a cancel
+/// has fired or process exit has begun), and `is_alive` reads `false`.
+/// With nothing held, the send closes the socket at once.
 ///
 /// # `TransportError::Backpressure` / `Broken` `errno_code` mapping
 ///
@@ -150,6 +156,9 @@ pub struct SrtTransport {
     /// Set while a receive reads a broken connection on (see the type's
     /// docs); `None` on a live connection.
     drain: Option<Drain>,
+    /// Set when a send met the break and left the socket to the receive
+    /// side: every later send answers `Closed` without calling libsrt.
+    send_failed: bool,
 }
 
 /// The read of a broken connection: until when, and the receive timeout
@@ -222,6 +231,7 @@ impl SrtTransport {
             closed: false,
             end_reason: EndReasonHandle::default(),
             drain: None,
+            send_failed: false,
         }
     }
 
@@ -328,7 +338,12 @@ impl Transport for SrtTransport {
                 max: self.max_payload,
             });
         }
+        // Read before `slot()` borrows the socket.
+        let (draining, send_failed) = (self.drain.is_some(), self.send_failed);
         let socket = self.slot()?;
+        if send_failed {
+            return Err(TransportError::Closed);
+        }
         let result = match socket.send(msg) {
             Ok(_) => Ok(()),
             Err(SendError::TimedOut) => Err(TransportError::Backpressure {
@@ -348,7 +363,17 @@ impl Transport for SrtTransport {
                 max: self.max_payload,
             }),
             Err(SendError::ConnectionBroken) => {
-                self.socket = None;
+                // What libsrt still holds in order is the receive side's to
+                // read (see the type's docs): leave it the socket and fail
+                // this side only. A read that fails holds nothing.
+                if draining
+                    || (socket.state() == SrtSocketState::Broken
+                        && socket.held_in_order().is_some_and(|held| held > 0))
+                {
+                    self.send_failed = true;
+                } else {
+                    self.socket = None;
+                }
                 Err(TransportError::Broken {
                     msg: "connection broken".into(),
                     errno_code: Some(SrtErrno::Connection.raw_code()),
@@ -397,7 +422,7 @@ impl Transport for SrtTransport {
     }
 
     fn is_alive(&self) -> bool {
-        self.socket.is_some() && !self.cancel.is_cancelled()
+        self.socket.is_some() && !self.send_failed && !self.cancel.is_cancelled()
     }
 
     fn close(&mut self) {
@@ -793,7 +818,7 @@ mod tests {
         use crate::{SrtListenerBuilder, SrtSocket, SrtSocketConfig, SrtSocketState, SrtTransport};
         use std::cell::{Cell, RefCell};
         use std::time::{Duration, Instant};
-        use tst_core::transport::{RecvTransport, TransportError};
+        use tst_core::transport::{RecvTransport, Transport, TransportError};
 
         fn loopback() -> bool {
             if std::env::var_os("SKIP_LOOPBACK").is_some()
@@ -957,6 +982,135 @@ mod tests {
             assert!(
                 took <= Duration::from_millis(250),
                 "the drain ended {took:?} after the cancel; one pause is 5 ms"
+            );
+        }
+
+        /// One small message, for a transport that also sends.
+        const PROBE: [u8; 4] = [0x47, 0x1f, 0xff, 0x10];
+
+        /// Sends until a send fails and returns that error. Fails the test
+        /// if no send fails within 5 s.
+        fn send_until_the_break(transport: &mut SrtTransport) -> TransportError {
+            let until = Instant::now() + Duration::from_secs(5);
+            loop {
+                match transport.send_bytes(&PROBE) {
+                    Ok(()) => {
+                        assert!(Instant::now() < until, "no send met the break");
+                        std::thread::sleep(Duration::from_millis(1));
+                    }
+                    Err(e) => return e,
+                }
+            }
+        }
+
+        /// A send that meets the break leaves the socket to the receive
+        /// side: the send reads `Broken`, every later send `Closed`, and the
+        /// receive side still hands out all ten messages, then `Broken`
+        /// once, then `Closed`.
+        #[test]
+        fn a_send_that_meets_the_break_leaves_the_tail_to_the_receive_side_on_loopback() {
+            if !loopback() {
+                return;
+            }
+            let mut transport = a_closed_link_holding_ten_messages();
+            let at_the_break = send_until_the_break(&mut transport);
+            assert!(
+                matches!(at_the_break, TransportError::Broken { .. }),
+                "the send that met the break: {at_the_break:?}"
+            );
+            assert!(
+                !Transport::is_alive(&transport),
+                "alive after a send read Broken"
+            );
+            let next = transport.send_bytes(&PROBE);
+            assert!(
+                matches!(next, Err(TransportError::Closed)),
+                "the send after the break: {next:?}"
+            );
+            let (delivered, end, _) = read_to_the_end(&mut transport);
+            assert_eq!(delivered, 10, "messages read after the send's break");
+            assert!(
+                matches!(end, TransportError::Broken { .. }),
+                "the receive's end: {end:?}"
+            );
+            let mut buf = [0u8; 1500];
+            let after = transport.recv_bytes(&mut buf);
+            assert!(
+                matches!(after, Err(TransportError::Closed)),
+                "the receive after the end: {after:?}"
+            );
+            let last = transport.send_bytes(&PROBE);
+            assert!(
+                matches!(last, Err(TransportError::Closed)),
+                "the send after the end: {last:?}"
+            );
+        }
+
+        /// A send on a socket libsrt has already removed (its peer closed
+        /// with nothing sent) closes the socket there, as before: nothing
+        /// is kept for a receive, which then reads `Closed` at once.
+        #[test]
+        fn a_send_on_a_socket_libsrt_removed_closes_it_on_loopback() {
+            if !loopback() {
+                return;
+            }
+            let mut listener = SrtListenerBuilder::new().bind("127.0.0.1:0").expect("bind");
+            let port = listener.local_addr().expect("local_addr").port();
+            let peer =
+                SrtSocket::connect_with(&SrtSocketConfig::sender_defaults(), ("127.0.0.1", port))
+                    .expect("connect");
+            let (socket, _) = listener
+                .accept_timeout(Duration::from_secs(10))
+                .expect("accept");
+            peer.close();
+            let until = Instant::now() + Duration::from_secs(5);
+            while socket.state() != SrtSocketState::Closed {
+                assert!(Instant::now() < until, "libsrt never dropped the socket");
+                std::thread::sleep(Duration::from_millis(1));
+            }
+            let mut transport = SrtTransport::new(socket);
+            let at_the_break = transport.send_bytes(&PROBE);
+            assert!(
+                matches!(at_the_break, Err(TransportError::Broken { .. })),
+                "the send on the removed socket: {at_the_break:?}"
+            );
+            assert!(
+                transport.socket.is_none(),
+                "the send kept a socket libsrt had removed"
+            );
+            let mut buf = [0u8; 1500];
+            let after = transport.recv_bytes(&mut buf);
+            assert!(
+                matches!(after, Err(TransportError::Closed)),
+                "the receive after the send's break: {after:?}"
+            );
+        }
+
+        /// A cancel fired after a send met the break, before the receive
+        /// side has read the tail: a send and a receive both read the
+        /// cancel, not `Closed` or the tail.
+        #[test]
+        fn a_cancel_after_a_sends_break_is_read_by_both_sides_on_loopback() {
+            if !loopback() {
+                return;
+            }
+            let mut transport = a_closed_link_holding_ten_messages();
+            let at_the_break = send_until_the_break(&mut transport);
+            assert!(
+                matches!(at_the_break, TransportError::Broken { .. }),
+                "the send that met the break: {at_the_break:?}"
+            );
+            transport.srt_cancel_handle().cancel();
+            let send = transport.send_bytes(&PROBE);
+            assert!(
+                matches!(send, Err(TransportError::ExplicitClose)),
+                "the send after the cancel: {send:?}"
+            );
+            let mut buf = [0u8; 1500];
+            let recv = transport.recv_bytes(&mut buf);
+            assert!(
+                matches!(recv, Err(TransportError::ExplicitClose)),
+                "the receive after the cancel: {recv:?}"
             );
         }
     }
