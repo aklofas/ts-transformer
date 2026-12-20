@@ -823,7 +823,7 @@ fn wait_for_peer(peer: &Peer, n: usize) {
 }
 
 // ---------------------------------------------------------------------------
-// A shell retired by the binding layer closes in order (decision 1)
+// A shell retired by the binding layer closes in order
 // ---------------------------------------------------------------------------
 
 /// About 128 KiB at a 512 KiB sender buffer; the peer reads 2 s after its
