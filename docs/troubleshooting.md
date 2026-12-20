@@ -990,6 +990,35 @@ only from a builder-made client. In Python pass
 `RtspClientConfig.builder(url).keepaliveIntervalMs(5000)`, to `push`;
 both keep pings on by default and refuse an interval with keepalive off.
 
+**A push to a server that stops reading holds megabytes in the kernel for a while**
+
+**Symptom:** the server stops reading the connection (a stalled process, a
+full disk behind it). The push's sends park, and after 5 s without progress
+the push ends. Or the caller cancels, closes or drops the push while the
+server reads nothing, and `ss -tn` shows the connection in `FIN-WAIT-1`
+with a large `Send-Q` for minutes.
+
+**Diagnosis:** the bytes sit in this machine's kernel, in the connection's
+send buffer, which Linux sizes by itself (measured on loopback: about
+2.6 MB). The client resets the connection, which frees them, only when its
+own 5 s write stall ends it (a server that stopped reading, or one that
+reads so slowly that the kernel takes no byte for 5 s; measured on loopback
+at 8 and 16 KB/s). A drop, or a cancel followed by a close, ends the
+connection at once and in order and leaves them queued: on Linux for about
+340 s (measured), unless the server reads them. A push's `close()` without a
+cancel first sends its queued media, so it meets the write stall and
+resets. Without `sndbuf` the kernel's buffer took about 5 s
+of a 4 Mbit/s stream to fill on loopback, so a silent server shows as
+stalled only after that.
+
+**Fix:** size the buffer: `RtspClientBuilder::sndbuf(131072)` in Rust,
+`RtspClientConfig(url, sndbuf=131072)` in Python,
+`RtspClientConfig.builder(url).sndbuf(131072)` on the JVM. Linux caps the
+request at `net.core.wmem_max` and then doubles it, so 131072 holds 256 KiB
+on a stock kernel (its cap is 212 992) without a warning; a request above the
+cap holds twice the cap and the library logs a warning at every connect.
+Raise `net.core.wmem_max` to hold more.
+
 **The session ends right after `pause()`**
 
 **Symptom:** `pause()` returns `Ok` (the server answered `200`), and the

@@ -2653,6 +2653,20 @@ try (RtspSession session = RtspClient.connect(cfg);
   system picks); `build()` throws `IllegalArgumentException` for a range
   that holds no such pair. A session over TCP-interleaved is affected by
   neither.
+  `sndbuf(bytes)` sizes the send buffer (`SO_SNDBUF`) of the control
+  connection, which also carries a TCP-interleaved session's media and a
+  push's frames, read back by `sndbuf()` (`OptionalInt`, empty by default:
+  the system's buffer stays). A server that stops reading leaves about the
+  granted buffer unsent in the kernel (on Linux the request capped at
+  `net.core.wmem_max`, then doubled). The client resets the connection only
+  when its own 5 s write stall ends it (the kernel took no byte for 5 s: a
+  server that stopped reading, or one that reads so slowly its window opens
+  less often; measured on loopback at 8 and 16 KB/s). A drop, or a cancel
+  followed by a `close()`, ends it at once and in order and leaves what the
+  kernel holds queued (on Linux about 340 s, measured, unless the server
+  reads it); a push's `close()` without a cancel first sends its queued
+  media, so to a server that has stopped reading the write stall ends it,
+  with a reset. `build()` throws `IllegalArgumentException` below 1 or above 256 MiB.
 - **URL credentials.** Without `auth` the URL's userinfo answers a challenge;
   a user name without a password (`rtsp://admin@cam/…`) answers with an empty
   password, as `rtsp://admin:@cam/…` does. `auth` overrides it. An empty user

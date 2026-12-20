@@ -1388,7 +1388,21 @@ with RtspClient.connect(cfg) as session:
   hi)` binds the session's media ports in that range (an even RTP port and
   the next one); `None`, the default, lets the operating system pick. A bad
   value raises `ValueError`, another type `TypeError`, at construction. A
-  session over TCP-interleaved is affected by neither.
+  session over TCP-interleaved is affected by neither. `sndbuf=` sizes the
+  send buffer (`SO_SNDBUF`) of the control connection, which also carries
+  a TCP-interleaved session's media and a push's frames; `None`, the
+  default, leaves the system's buffer alone, and a server that stops
+  reading leaves about the granted buffer (on Linux the request capped at
+  `net.core.wmem_max`, then doubled)
+  unsent in the kernel. The client resets the connection only when its own
+  5 s write stall ends it (the kernel took no byte for 5 s: a server that
+  stopped reading, or one that reads so slowly its window opens less often;
+  measured on loopback at 8 and 16 KB/s). A drop, or a cancel followed by a
+  `close()`, ends it at once and in order and leaves what the kernel holds
+  queued (on Linux about 340 s, measured, unless the server reads it); a
+  push's `close()` without a cancel first sends its queued media, so to a
+  server that has stopped reading the write stall ends it, with a reset. Outside 1 byte to 256 MiB
+  raises `ValueError`.
 - **Transport and version.** `transport_pref` and `rtsp_version` override the
   URL's `?transport=` / `?rtsp_version=` when set to a non-default value;
   the defaults (`TransportPref.AUTO`, `RtspVersion.V1_0`) leave the URL in
