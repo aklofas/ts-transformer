@@ -28,6 +28,10 @@ pub(crate) enum InnerStream {
     Plain(TcpStream),
     #[cfg(feature = "tls")]
     Tls(Box<crate::tls::TlsStream>),
+    /// The socket is gone: [`Transport::abandon`] reset it. Liveness is
+    /// down before the stream is replaced and every entry checks it, so no
+    /// read or write reaches this.
+    Closed,
 }
 
 impl InnerStream {
@@ -36,6 +40,7 @@ impl InnerStream {
             Self::Plain(s) => s.read(buf),
             #[cfg(feature = "tls")]
             Self::Tls(s) => s.read(buf),
+            Self::Closed => Err(std::io::ErrorKind::NotConnected.into()),
         }
     }
     fn write(&mut self, buf: &[u8]) -> std::io::Result<usize> {
@@ -43,6 +48,7 @@ impl InnerStream {
             Self::Plain(s) => s.write(buf),
             #[cfg(feature = "tls")]
             Self::Tls(s) => s.write(buf),
+            Self::Closed => Err(std::io::ErrorKind::NotConnected.into()),
         }
     }
     fn shutdown(&mut self) {
@@ -57,6 +63,15 @@ impl InnerStream {
                 // transport would otherwise keep the peer parked on a read.
                 s.shutdown();
             }
+            Self::Closed => {}
+        }
+    }
+    fn socket(&self) -> Option<&TcpStream> {
+        match self {
+            Self::Plain(s) => Some(s),
+            #[cfg(feature = "tls")]
+            Self::Tls(s) => Some(s.socket()),
+            Self::Closed => None,
         }
     }
 }
@@ -100,6 +115,14 @@ impl InnerStream {
 /// The transport's own [`tst_core::transport::Transport::close`] drops
 /// `alive` WITHOUT latching the cancel, so a post-close operation reports
 /// `Closed` and a post-cancel one `ExplicitClose`.
+///
+/// A cancel never touches the socket. A pipeline shell (`Sender`,
+/// `RawSender`, `MuxSender`) whose caller fired its cancel ends with
+/// [`tst_core::transport::Transport::abandon`] instead of `close`: the
+/// connection is reset when bytes written to it have not left the machine,
+/// and closed in order otherwise (see `TcpTransport`'s `abandon`). A cancel
+/// the library fires itself to wake a parked call, as `MuxSender::close`
+/// does, ends with the ordinary close.
 ///
 /// `TcpCancelHandle` is `Clone + Send + Sync`; multiple holders can race
 /// `cancel()` safely (the flag is an `Arc<AtomicBool>`, idempotent).
@@ -181,6 +204,13 @@ pub struct TcpTransport {
     /// [`RecvTransport::end_reason_handle`]; written first-writer-wins
     /// through [`record_tcp_end`]. A send-only user never reads it.
     end_reason: EndReasonHandle,
+    /// Whether the last send that reached the socket met a full send buffer
+    /// (a write timed out or took a short count). [`Transport::abandon`]
+    /// reads it where the kernel gives no count of unsent bytes.
+    stalled: bool,
+    /// An end ran (`close` from either trait, or `abandon`): the first end
+    /// wins, so an `abandon` after it does nothing.
+    ended: bool,
 }
 
 /// The reasons a TCP receive stream can end with: a cancel or close, the
@@ -278,6 +308,8 @@ impl TcpTransport {
             alive: Arc::new(AtomicBool::new(true)),
             cancel: FlagCancel::new(),
             end_reason: EndReasonHandle::default(),
+            stalled: false,
+            ended: false,
         })
     }
 
@@ -296,6 +328,8 @@ impl TcpTransport {
             alive: Arc::new(AtomicBool::new(true)),
             cancel: FlagCancel::new(),
             end_reason: EndReasonHandle::default(),
+            stalled: false,
+            ended: false,
         })
     }
 
@@ -310,6 +344,8 @@ impl TcpTransport {
             alive: Arc::new(AtomicBool::new(true)),
             cancel: FlagCancel::new(),
             end_reason: EndReasonHandle::default(),
+            stalled: false,
+            ended: false,
         }
     }
 
@@ -442,6 +478,30 @@ fn write_loop<W: FnMut(&[u8]) -> std::io::Result<usize>>(
     Ok(())
 }
 
+/// Wrap the writer [`write_loop`] drives so `stalled` records whether one of
+/// its writes met a full send buffer: the send deadline ticked over
+/// (`WouldBlock`, or `TimedOut` on Windows) or the kernel took a short
+/// count. It sees every write, whichever arm of the loop then ends the send.
+fn noting_stalls<'a>(
+    stalled: &'a mut bool,
+    mut write: impl FnMut(&[u8]) -> std::io::Result<usize> + 'a,
+) -> impl FnMut(&[u8]) -> std::io::Result<usize> + 'a {
+    move |b| {
+        let r = write(b);
+        match &r {
+            Ok(n) if *n < b.len() => *stalled = true,
+            Err(e)
+                if e.kind() != std::io::ErrorKind::Interrupted
+                    && classify_send_error(e) == SendClass::Transient =>
+            {
+                *stalled = true;
+            }
+            _ => {}
+        }
+        r
+    }
+}
+
 /// What a transport that is no longer live reports: the cancel if one
 /// latched, else the plain close.
 fn dead_kind(cancel: &FlagCancel) -> TransportError {
@@ -533,7 +593,16 @@ impl Transport for TcpTransport {
         }
         #[cfg(feature = "tls")]
         self.drive_tls_handshake()?;
-        match write_loop(msg, &self.alive, &self.cancel, |b| self.inner.write(b)) {
+        let mut stalled = false;
+        let inner = &mut self.inner;
+        let r = write_loop(
+            msg,
+            &self.alive,
+            &self.cancel,
+            noting_stalls(&mut stalled, |b| inner.write(b)),
+        );
+        self.stalled = stalled;
+        match r {
             Ok(()) => {
                 self.stats.send_calls = self.stats.send_calls.saturating_add(1);
                 self.stats.bytes_sent = self.stats.bytes_sent.saturating_add(msg.len() as u64);
@@ -560,8 +629,49 @@ impl Transport for TcpTransport {
     fn close(&mut self) {
         // No end reason is recorded here: the shells call the RecvTransport
         // close, and the send side has no end reason to report.
+        self.ended = true;
         self.alive.store(false, Ordering::Release);
         self.inner.shutdown();
+    }
+
+    /// Reset the connection when bytes written to it have not left the
+    /// machine; otherwise close it as [`Transport::close`] does. It never waits.
+    ///
+    /// Bytes are left when the kernel holds bytes it has not sent (Linux,
+    /// where that count alone decides); on macOS and Windows, which give no
+    /// such count, when the last send met a full send buffer; and on every
+    /// system when a `tcps://` connection holds TLS records not yet written
+    /// to the socket. A reset sends no TLS `close_notify` and discards what
+    /// the kernel holds, so the peer reads an error, not an end of stream.
+    ///
+    /// The pipeline shells call this at their end after the caller's cancel.
+    /// Even a healthy connection holds unsent bytes for about one round trip
+    /// after its last send, so a caller who cancels a sender on a slow path
+    /// will usually lose what the kernel had not yet sent.
+    ///
+    /// After any end (`close` from either trait, or an earlier `abandon`)
+    /// this does nothing. Like `close`, it latches no cancel: a later send
+    /// reports `Closed`.
+    fn abandon(&mut self) {
+        if self.ended {
+            return;
+        }
+        self.ended = true;
+        self.alive.store(false, Ordering::Release);
+        if !self.holds_unsent() {
+            self.inner.shutdown();
+            return;
+        }
+        let Some(socket) = self.inner.socket() else {
+            return;
+        };
+        if let Err(e) = socket2::SockRef::from(socket).set_linger(Some(std::time::Duration::ZERO)) {
+            tracing::debug!(error = %e, "abandon: a zero linger was refused; closing in order");
+            self.inner.shutdown();
+            return;
+        }
+        // Dropping the stream with a zero linger resets the connection.
+        drop(std::mem::replace(&mut self.inner, InnerStream::Closed));
     }
 
     fn cancel_handle(&self) -> Option<Arc<dyn TransportCancel + Send + Sync>> {
@@ -570,6 +680,30 @@ impl Transport for TcpTransport {
 
     fn socket_stats(&self) -> Option<SocketStats> {
         Some(self.stats.to_socket_stats())
+    }
+}
+
+impl TcpTransport {
+    /// Whether bytes written to this connection have not left the machine,
+    /// as [`Transport::abandon`] reads it.
+    fn holds_unsent(&self) -> bool {
+        #[cfg(feature = "tls")]
+        if let InnerStream::Tls(tls) = &self.inner
+            && tls.holds_unwritten()
+        {
+            return true;
+        }
+        let Some(socket) = self.inner.socket() else {
+            return false;
+        };
+        #[cfg(unix)]
+        let count = tst_core::net::unsent_bytes(std::os::fd::AsFd::as_fd(socket));
+        #[cfg(windows)]
+        let count = tst_core::net::unsent_bytes(std::os::windows::io::AsSocket::as_socket(socket));
+        match count {
+            Some(n) => n > 0,
+            None => self.stalled,
+        }
     }
 }
 
@@ -683,6 +817,7 @@ impl RecvTransport for TcpTransport {
     }
 
     fn close(&mut self) {
+        self.ended = true;
         self.alive.store(false, Ordering::Release);
         record_tcp_end(&self.end_reason, EndReason::Cancelled);
         self.inner.shutdown();
@@ -1187,6 +1322,81 @@ mod cancel_window_tests {
         assert!(matches!(r, Err(TransportError::ExplicitClose)), "{r:?}");
         assert_eq!(t.stats().bytes_sent, 0);
         assert_eq!(t.stats().send_errors, 0);
+    }
+}
+
+#[cfg(test)]
+mod stall_tests {
+    use super::{TcpTransport, noting_stalls, write_loop};
+    use std::io;
+    use std::sync::atomic::AtomicBool;
+    use tst_core::cancel::FlagCancel;
+    use tst_core::transport::{Transport, TransportError};
+
+    /// Run `write_loop` over `writer` and return its result with the stall.
+    fn run(
+        cancel: &FlagCancel,
+        writer: impl FnMut(&[u8]) -> io::Result<usize>,
+    ) -> (Result<(), (TransportError, bool)>, bool) {
+        let mut stalled = false;
+        let alive = AtomicBool::new(true);
+        let r = write_loop(
+            &[0u8; 188],
+            &alive,
+            cancel,
+            noting_stalls(&mut stalled, writer),
+        );
+        (r, stalled)
+    }
+
+    #[test]
+    fn a_write_that_times_out_and_then_sees_the_cancel_stalled() {
+        let cancel = FlagCancel::new();
+        let (r, stalled) = run(&cancel.clone(), move |_| {
+            cancel.cancel();
+            Err(io::ErrorKind::WouldBlock.into())
+        });
+        assert!(
+            matches!(r, Err((TransportError::ExplicitClose, false))),
+            "{r:?}"
+        );
+        assert!(stalled);
+    }
+
+    #[test]
+    fn a_short_count_stalled() {
+        let mut steps = [Ok(100), Ok(88)].into_iter();
+        let (r, stalled) = run(&FlagCancel::new(), move |_| steps.next().unwrap());
+        assert!(r.is_ok(), "{r:?}");
+        assert!(stalled);
+    }
+
+    #[test]
+    fn a_whole_write_did_not_stall() {
+        let (r, stalled) = run(&FlagCancel::new(), |b| Ok(b.len()));
+        assert!(r.is_ok(), "{r:?}");
+        assert!(!stalled);
+    }
+
+    /// A send refused at entry (a cancel, the size check) leaves the last
+    /// send's stall as it was; a send that reaches the socket sets it.
+    #[test]
+    fn only_a_send_that_reaches_the_socket_sets_the_stall_loopback() {
+        let l = std::net::TcpListener::bind("127.0.0.1:0").unwrap();
+        let port = l.local_addr().unwrap().port();
+        let mut t = TcpTransport::connect(&format!("tcp://127.0.0.1:{port}")).unwrap();
+        let _peer = l.accept().unwrap();
+        t.stalled = true;
+        let r = t.send_bytes(&vec![0x47; t.pkt_size + 1]);
+        assert!(matches!(r, Err(TransportError::TooLarge { .. })), "{r:?}");
+        assert!(t.stalled);
+        t.send_bytes(&[0x47; 188]).expect("send");
+        assert!(!t.stalled);
+        t.stalled = true;
+        t.cancel.cancel();
+        let r = t.send_bytes(&[0x47; 188]);
+        assert!(matches!(r, Err(TransportError::ExplicitClose)), "{r:?}");
+        assert!(t.stalled);
     }
 }
 

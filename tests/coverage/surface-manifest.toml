@@ -5252,6 +5252,15 @@ bindings = ["c:n/a(Rust transport hook; the bindings arm silent-peer detection t
 scenario_ids = []
 tier = "A"
 
+[[surface]]
+kind = "rust"
+crate = "tst-tcp"
+item = "tst_tcp::transport::TcpTransport::abandon"
+owning_tests = ["crates/tst-tcp/tests/net_cancelled_reset.rs"]
+bindings = ["c:n/a(Rust transport method; the bindings reach it through a shell's close after the caller's cancel)", "python:n/a(Rust transport method; the bindings reach it through a shell's close after the caller's cancel)", "java:n/a(Rust transport method; the bindings reach it through a shell's close after the caller's cancel)", "swift:deferred", "kotlin:deferred"]
+scenario_ids = []
+tier = "A"
+
 [[exempt]]
 item = "tst_pipeline::mux_publisher::Segmented"
 reason = "the transport in MuxPublisher's generic position (MuxSender<Segmented<P>>); public only because the newtype's inner type is, constructed by MuxPublisher alone — every binding holds MuxPublisher<HlsPublisher>, whose rows carry the coverage"

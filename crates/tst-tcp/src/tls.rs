@@ -40,6 +40,22 @@ impl TlsStream {
         }
     }
 
+    /// Whether rustls holds TLS records not yet written to the socket.
+    pub(crate) fn holds_unwritten(&self) -> bool {
+        match self {
+            Self::Client(s) => s.conn.wants_write(),
+            Self::Server(s) => s.conn.wants_write(),
+        }
+    }
+
+    /// The TCP socket under the TLS session.
+    pub(crate) fn socket(&self) -> &TcpStream {
+        match self {
+            Self::Client(s) => &s.sock,
+            Self::Server(s) => &s.sock,
+        }
+    }
+
     /// Flush what rustls wants written, then make at most ONE `read_tls`
     /// and process it. Errors: the poll tick (`WouldBlock`/`TimedOut`) when
     /// nothing arrived; `UnexpectedEof` on `read_tls` == 0; `InvalidData`
