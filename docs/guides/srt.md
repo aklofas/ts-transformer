@@ -59,13 +59,24 @@ The connection model mirrors `std::net::TcpStream` / `TcpListener`:
   everything has been read (about a second after the peer's close on a local
   link), and then drop the socket. `SrtTransport` and every shell over it do
   this for you: they read the broken connection on for at most one latency
-  plus 50 ms and then report the break once. A `recv` already waiting when the
-  close arrives returns `ConnectionBroken`; with the vendored libsrt (every
-  published package) the message it was about to hand out is kept for the
-  next call, so nothing that arrived is lost on a link without loss, while a
-  system libsrt found by pkg-config drops it, at most one message per close.
+  plus 50 ms and then report the break once. A `SrtTransport` used both ways
+  stops that read when a `send_bytes` meets the break, before or during it:
+  the send closes the socket and the rest is lost. A `recv` already waiting
+  when the close arrives returns `ConnectionBroken`; with the vendored libsrt
+  (the Python wheels and the JVM JAR bundle it; a build from source uses it
+  unless pkg-config finds a suitable system libsrt, 1.5.7 or later with the
+  same crypto backend, and `SRT_FORCE_VENDORED=1` always uses it) the message
+  it was about to hand out is kept for the next call, so nothing that arrived
+  is lost on a link without loss, while a system libsrt found by pkg-config
+  drops it, at most one message per close.
   On a lossy link the messages behind a missing packet at the close are not
-  handed out, as libsrt hands out only in-order messages that are due. `Closed`: nothing more can be read or sent, so drop the socket; it means the peer closed the
+  handed out, as libsrt hands out only in-order messages that are due.
+  libsrt keeps a broken connection's remaining data only until its clean-up
+  thread has run about 60 times after a peer's close (30 after a link
+  timeout); that thread runs about once a second and also each time an SRT
+  socket is closed anywhere in the process, so a process that closes about 60
+  SRT sockets or more within one latency of a peer's close can still lose the
+  end of that stream. `Closed`: nothing more can be read or sent, so drop the socket; it means the peer closed the
   socket, this side did, or process exit has begun. `Connected` does not
   prove the peer is still there: a peer that closes within about 1 ms of
   accepting a caller that dialled in libsrt's blocking mode (a third-party
