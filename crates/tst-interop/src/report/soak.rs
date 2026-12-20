@@ -9493,19 +9493,27 @@ pub(crate) mod tests {
     #[test]
     fn an_unknown_key_is_refused_at_every_level() {
         parse_soak_config(&launcher_config().to_string()).expect("the fixture must parse");
+        // The fixture predates the srt leg's outage declaration.
+        let config_with_outage = || {
+            let mut config = launcher_config();
+            config["legs"]["srt"]["outage"] = serde_json::json!({"period_s": 240, "dur_s": 20});
+            config
+        };
+        parse_soak_config(&config_with_outage().to_string()).expect("the outage must parse");
         for at in [
             "",
             "/memory_gate",
             "/corruption_spec",
             "/legs/srt",
             "/legs/srt/schedule",
+            "/legs/srt/outage",
             "/legs/rist",
             "/legs/rist/schedule",
             "/legs/rtsp-publish",
             "/legs/rtsp-publish-es",
             "/legs/whep",
         ] {
-            let mut config = launcher_config();
+            let mut config = config_with_outage();
             config
                 .pointer_mut(at)
                 .and_then(serde_json::Value::as_object_mut)
