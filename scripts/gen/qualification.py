@@ -53,6 +53,7 @@ written, so the job that runs it must never use `continue-on-error`. Stdlib only
 """
 import argparse
 import base64
+import datetime
 import hashlib
 import json
 import os
@@ -152,6 +153,25 @@ MANIFEST_KEY = "manifest_sha256"
 # Captures accepted as new since the baseline; a ninth count that older rows lack, so it is
 # not part of the all-or-none eight.
 NEW_KEY = "new_explained"
+# Keys the two row emitters write (`tst-interop report soak-row`, `tst-interop corpus report
+# --archive-row`); rows before 0.11.0 carry none, so each is optional here and only the
+# release gate requires them of the rows it chooses.
+# Soak rows: the commit the judge was built from (40 hex, or `unknown` when the build
+# could not tell) and whether the run was the release experiment.
+JUDGE_KEY = "judge_commit"
+PROFILE_KEY = "release_profile"
+SOAK_EMITTED = (JUDGE_KEY, PROFILE_KEY)
+# Corpus rows: SHA-256 fingerprints over the manifest-listed decoded results the sweep
+# wrote and the ones its baseline held, the SHA-256 of the run's acceptance appendix,
+# the baseline captures accepted as removed, and the commit the tool was built from.
+DIGESTS_KEY = "digests_sha256"
+BASELINE_DIGESTS_KEY = "baseline_digests_sha256"
+ACCEPTANCES_KEY = "acceptances_sha256"
+REMOVED_KEY = "removed_explained"
+PRODUCER_KEY = "producer_commit"
+CORPUS_EMITTED = (DIGESTS_KEY, BASELINE_DIGESTS_KEY, ACCEPTANCES_KEY, REMOVED_KEY, PRODUCER_KEY)
+# Both: the UTC time the run completed; the row's `date` is its date part.
+COMPLETED_KEY = "completed_utc"
 
 
 def parse_archives(text):
@@ -169,9 +189,11 @@ def parse_corpus_expectation(text):
 
 
 def parse_corpus_pins(text):
-    """(manifest digest, baseline manifest digest) the release corpus is pinned to; None for a missing one."""
+    """(manifest digest, baseline manifest digest, baseline decoded-results digest) the release
+    corpus is pinned to; None for a missing one."""
     t = tomllib.loads(text).get("corpus", {})
-    return t.get("expected_manifest_sha256"), t.get("expected_baseline_manifest_sha256")
+    return (t.get("expected_manifest_sha256"), t.get("expected_baseline_manifest_sha256"),
+            t.get("expected_baseline_digests_sha256"))
 
 
 WAIVER_KEYS = ("verdicts", "reason", "reviewer", "date", "fixed_in")
@@ -196,6 +218,57 @@ def disposition(row):
 
 
 DISPOSITION_ORDER = ("pass", "waived", "fail")
+
+
+def _is_commit_or_unknown(v):
+    return v == "unknown" or (isinstance(v, str) and re.fullmatch(r"[0-9a-f]{40}", v) is not None)
+
+
+def _is_utc_time(v):
+    if not isinstance(v, str) or not re.fullmatch(r"\d{4}-\d\d-\d\dT\d\d:\d\d:\d\dZ", v):
+        return False
+    try:
+        datetime.datetime.strptime(v, "%Y-%m-%dT%H:%M:%SZ")
+    except ValueError:
+        return False
+    return True
+
+
+def _emitted_key_problems(i, r):
+    """What is wrong with row `r`'s emitted keys (SOAK_EMITTED, CORPUS_EMITTED, COMPLETED_KEY)."""
+    problems = []
+    kind = r.get("kind")
+    for k in SOAK_EMITTED:
+        if k in r and kind != "soak":
+            problems.append("%s: %s belongs to soak rows only" % (i, k))
+    for k in CORPUS_EMITTED:
+        if k in r and kind != "corpus":
+            problems.append("%s: %s belongs to corpus rows only" % (i, k))
+    if kind == "soak":
+        if JUDGE_KEY in r and not _is_commit_or_unknown(r[JUDGE_KEY]):
+            problems.append("%s: %s must be a 40-hex commit or unknown" % (i, JUDGE_KEY))
+        if PROFILE_KEY in r and not isinstance(r[PROFILE_KEY], bool):
+            problems.append("%s: %s must be true or false" % (i, PROFILE_KEY))
+    if kind == "corpus":
+        for k in (DIGESTS_KEY, BASELINE_DIGESTS_KEY, ACCEPTANCES_KEY):
+            if k in r and not (isinstance(r[k], str) and re.fullmatch(r"[0-9a-f]{64}", r[k])):
+                problems.append("%s: %s must be 64 lowercase hex characters" % (i, k))
+        if REMOVED_KEY in r and (isinstance(r[REMOVED_KEY], bool) or not isinstance(r[REMOVED_KEY], int)
+                                 or r[REMOVED_KEY] < 0):
+            problems.append("%s: %s must be an integer, 0 or more" % (i, REMOVED_KEY))
+        if PRODUCER_KEY in r and not _is_commit_or_unknown(r[PRODUCER_KEY]):
+            problems.append("%s: %s must be a 40-hex commit or unknown" % (i, PRODUCER_KEY))
+    if COMPLETED_KEY in r:
+        t = r[COMPLETED_KEY]
+        if kind not in ("soak", "corpus"):
+            problems.append("%s: %s belongs to soak and corpus rows only" % (i, COMPLETED_KEY))
+        elif not _is_utc_time(t):
+            problems.append("%s: %s must be a UTC time YYYY-MM-DDTHH:MM:SSZ" % (i, COMPLETED_KEY))
+        # The date that orders the rows is the day the run completed, never the day it was
+        # harvested or judged again.
+        elif str(r.get("date", "")) != t[:10]:
+            problems.append("%s: date %s is not the date of %s %s" % (i, r.get("date"), COMPLETED_KEY, t))
+    return problems
 
 
 def validate_archives(rows):
@@ -257,6 +330,7 @@ def validate_archives(rows):
                 problems.append("%s: %s belongs to corpus rows only" % (i, NEW_KEY))
             elif isinstance(r[NEW_KEY], bool) or not isinstance(r[NEW_KEY], int) or r[NEW_KEY] < 0:
                 problems.append("%s: %s must be an integer, 0 or more" % (i, NEW_KEY))
+        problems.extend(_emitted_key_problems(i, r))
         present = [k for k in CORPUS_COUNTS if k in r]
         if present and r.get("kind") != "corpus":
             problems.append("%s: %s: belongs to corpus rows only" % (i, ", ".join(present)))
@@ -290,6 +364,9 @@ def load_archives(root):
     for name, pin in zip(("expected_manifest_sha256", "expected_baseline_manifest_sha256"), pins):
         if not isinstance(pin, str) or not re.fullmatch(r"[0-9a-f]{64}", pin):
             probs.append("[corpus] %s is required, 64 lowercase hex characters" % name)
+    # Empty between releases: the release-prep pull request sets it, and a release refuses it empty.
+    if not isinstance(pins[2], str) or not re.fullmatch(r"(?:[0-9a-f]{64})?", pins[2]):
+        probs.append('[corpus] expected_baseline_digests_sha256 is required, "" or 64 lowercase hex characters')
     if probs:
         die("evidence-archives.toml: " + "; ".join(probs), 1)
     out = []
@@ -309,6 +386,7 @@ def load_archives(root):
         if NEW_KEY in r:
             row[NEW_KEY] = r[NEW_KEY]
         row.update({k: r[k] for k in CORPUS_COUNTS if k in r})
+        row.update({k: r[k] for k in SOAK_EMITTED + CORPUS_EMITTED + (COMPLETED_KEY,) if k in r})
         out.append(row)
     return out, expected, required, pins
 
@@ -689,7 +767,7 @@ def release_vm(root, sha, archives, release, expected_files, required_s, expecte
             corpus[BASELINE_KEY] = c.get(BASELINE_KEY)
             corpus[MANIFEST_KEY] = c.get(MANIFEST_KEY)
             if expected_pins is not None:
-                pin, base_pin = expected_pins
+                pin, base_pin = expected_pins[:2]
                 if not c.get(MANIFEST_KEY):
                     reasons.append("corpus: archive %s records no %s; a release corpus row names the "
                                    "capture set it swept" % (c["id"], MANIFEST_KEY))
