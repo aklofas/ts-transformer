@@ -390,7 +390,7 @@ pub fn stats_records() -> Vec<Entry> {
         WhepServerStats::BINDING_SCHEMA,
     );
     whep_server.py_repr = Some((
-        "ServerStats(mounts={}, active_sessions={}, sessions_total={}, sessions_rejected_cap={}, sessions_rejected_codec={}, sessions_rejected_auth={}, sessions_reaped_ice_timeout={}, sessions_reaped_disconnected={}, rtp_packets_sent={}, rtp_bytes_sent={}, datagrams_unrouted={})",
+        "ServerStats(mounts={}, active_sessions={}, sessions_total={}, sessions_rejected_cap={}, sessions_rejected_codec={}, sessions_rejected_auth={}, sessions_reaped_ice_timeout={}, sessions_reaped_disconnected={}, sessions_ended_panic={}, rtp_packets_sent={}, rtp_bytes_sent={}, datagrams_unrouted={}, datagrams_panicked={})",
         &[
             "self.mounts",
             "self.active_sessions",
@@ -400,9 +400,11 @@ pub fn stats_records() -> Vec<Entry> {
             "self.sessions_rejected_auth",
             "self.sessions_reaped_ice_timeout",
             "self.sessions_reaped_disconnected",
+            "self.sessions_ended_panic",
             "self.rtp_packets_sent",
             "self.rtp_bytes_sent",
             "self.datagrams_unrouted",
+            "self.datagrams_panicked",
         ],
     ));
     let mut whep_mount = stats(
@@ -413,7 +415,7 @@ pub fn stats_records() -> Vec<Entry> {
         WhepMountStats::BINDING_SCHEMA,
     );
     whep_mount.py_repr = Some((
-        "MountStats(frames_pushed={}, keyframes_pushed={}, keyframe_flag_mismatch={}, viewers={}, viewers_waiting_keyframe={}, klv_records_pushed={}, klv_records_dropped_unbound={}, klv_sei_inserted={}, klv_sei_dropped_oversize={}, klv_dc_messages_sent={}, klv_dc_dropped_oversize={}, klv_dc_dropped_viewer={}, audio_frames_pushed={}, audio_frames_dropped={}, plis_received={}, nacks_received={}, viewer_packets_dropped_queue_full={}, rtp_clock_rebases={}, frames_pts_reordered={}, demux_nonconformant={})",
+        "MountStats(frames_pushed={}, keyframes_pushed={}, keyframe_flag_mismatch={}, viewers={}, viewers_waiting_keyframe={}, klv_records_pushed={}, klv_records_dropped_unbound={}, klv_sei_inserted={}, klv_sei_dropped_oversize={}, klv_dc_messages_sent={}, klv_dc_dropped_oversize={}, klv_dc_dropped_viewer={}, klv_dc_skipped_unopened={}, audio_frames_pushed={}, audio_frames_dropped={}, plis_received={}, nacks_received={}, viewer_packets_dropped_queue_full={}, rtp_clock_rebases={}, frames_pts_reordered={}, demux_nonconformant={})",
         &[
             "self.frames_pushed",
             "self.keyframes_pushed",
@@ -427,6 +429,7 @@ pub fn stats_records() -> Vec<Entry> {
             "self.klv_dc_messages_sent",
             "self.klv_dc_dropped_oversize",
             "self.klv_dc_dropped_viewer",
+            "self.klv_dc_skipped_unopened",
             "self.audio_frames_pushed",
             "self.audio_frames_dropped",
             "self.plis_received",
