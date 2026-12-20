@@ -84,6 +84,9 @@ const DRAIN_SLACK: Duration = Duration::from_millis(50);
 /// peer) + 50 ms from the break. Then the receive reports `Broken` and the
 /// socket is closed, as before. Messages behind a lost packet are never
 /// due after the break, so on a lossy link the read ends at once there.
+/// The bound limits the waiting, not what is delivered: a caller that
+/// pauses past it still gets, at its next receives, each message libsrt
+/// holds ready, and `Broken` from the first receive that finds none.
 ///
 /// With a receive timeout, a receive in this read that gets no message
 /// within the timeout answers `Backpressure`, as a timeout does on a live
