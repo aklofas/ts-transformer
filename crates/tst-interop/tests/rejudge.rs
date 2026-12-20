@@ -578,6 +578,30 @@ mod script_judges {
         assert!(!work.join("1-archive-harvest").join("input").exists());
     }
 
+    /// A harvest file the base judge's run changes and the candidate's run
+    /// puts back: the snapshot after both runs matches the first, but the
+    /// candidate would have been given other inputs than the base.
+    #[test]
+    fn a_harvest_changed_between_the_runs_and_put_back_is_not_judged() {
+        let ws = Workspace::new("changed-between");
+        let harvest = ws.harvest("archive", "harvest");
+        let rss = harvest.join("rss.csv");
+        let saved = ws.root.join("rss.saved");
+        fs::copy(&rss, &saved).unwrap();
+        let change = format!("printf changed > '{}'\n", rss.display());
+        let put_back = format!("cp '{}' '{}'\n", saved.display(), rss.display());
+        let base = judge(&ws, "base", "{}", &change);
+        let cand = judge(&ws, "cand", "{}", &put_back);
+        let out = rejudge_with(&base, &cand, &harvest, &ws.root.join("work"));
+        let text = stdout(&out);
+        assert_eq!(out.status.code(), Some(2), "{text}");
+        assert!(
+            text.contains("NOT JUDGED: harvest changed: rss.csv (sha256 ")
+                && text.contains(" when copied for the cand judge)"),
+            "{text}"
+        );
+    }
+
     #[test]
     fn a_long_stream_is_printed_by_its_ends() {
         let ws = Workspace::new("long-stream");
