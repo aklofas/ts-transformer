@@ -415,6 +415,16 @@ pub(crate) fn release_parked_calls() {
     }
 }
 
+/// The cancel registered for `handle`: the one its owner holds.
+#[cfg(test)]
+pub(crate) fn registered_cancel(handle: srt_sys::SRTSOCKET) -> Option<ResourceCancel> {
+    open_sockets()
+        .as_ref()?
+        .values()
+        .find(|s| s.handle == handle)
+        .map(|s| s.cancel.clone())
+}
+
 /// Put the guard in its exiting state without running the exit handler.
 /// Process-global and never reset: only for a test that owns its process.
 #[cfg(test)]
