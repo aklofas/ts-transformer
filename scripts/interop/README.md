@@ -927,7 +927,9 @@ declared, and its srt proxy echoed, exactly the release defaults of
 `soak.sh` and `release-vm-soak.sh` — the RSS-slope threshold of 200 kB/h;
 corruption on at `rate=5,min_gap=1000` with every class; on the srt and
 rist legs a 12-phase schedule of `expected_duration_s / 12` s each (any
-seed); the srt leg's reconnect mode `background`; its outage 14 400 s / 90 s,
+seed) and the two profiles `--profile auto` draws from that seed, in leg
+order (a named `--profile` pins both legs, so a bisect run is not a
+release); the srt leg's reconnect mode `background`; its outage 14 400 s / 90 s,
 declared and echoed; and `not_a_release` false. Each unmet or undeclared
 item is one reason. `overall_pass` never reads it: a drill passes or fails
 on its verdicts and is still not a release.

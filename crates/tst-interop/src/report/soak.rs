@@ -3140,6 +3140,23 @@ pub fn release_profile(
             )),
         }
     }
+    // `--profile auto` declares the profiles the seed draws; a named
+    // `--profile` pins both legs to one. A missing leg or schedule is
+    // already a reason above.
+    if let (Some(srt), Some(rist)) = (config.legs.get("srt"), config.legs.get("rist"))
+        && let Some(seed) = srt.schedule.as_ref().map(|s| s.seed)
+    {
+        let declared = [srt.profile.as_str(), rist.profile.as_str()];
+        match crate::profiles::pick(seed, declared.len()) {
+            Ok(drawn) if drawn == declared => {}
+            Ok(drawn) => reasons.push(format!(
+                "legs.srt/rist.profile is {}, not {}, the draw of seed {seed}",
+                declared.join("/"),
+                drawn.join("/")
+            )),
+            Err(e) => reasons.push(format!("legs.srt/rist.profile: seed {seed} draws none: {e}")),
+        }
+    }
 
     let srt = config.legs.get("srt");
     match srt.and_then(|decl| decl.reconnect_mode.as_deref()) {
@@ -9056,13 +9073,13 @@ pub(crate) mod tests {
     }
 
     /// The config `soak.sh` writes for a release run (48 h, every knob
-    /// at its default).
+    /// at its default: seed 1 draws the fixture's profiles).
     fn release_config() -> serde_json::Value {
         let mut config = launcher_config();
         config["expected_duration_s"] = serde_json::json!(172_800);
         for leg in ["srt", "rist"] {
             config["legs"][leg]["schedule"] =
-                serde_json::json!({"seed": 7, "phases": 12, "phase_s": 14_400});
+                serde_json::json!({"seed": 1, "phases": 12, "phase_s": 14_400});
         }
         config["legs"]["srt"]["outage"] = serde_json::json!({"period_s": 14_400, "dur_s": 90});
         config["rss_slope_threshold_kb_per_hour"] = serde_json::json!(200);
@@ -9188,6 +9205,49 @@ pub(crate) mod tests {
         let mut config = release_config();
         config["legs"].as_object_mut().unwrap().remove("rist");
         assert_reasons(config, release_echo(), &["legs.rist is not declared"]);
+    }
+
+    #[test]
+    fn a_pinned_profile_is_not_the_release_profile() {
+        // `--profile baseline` pins both legs to one profile.
+        let mut config = release_config();
+        for leg in ["srt", "rist"] {
+            config["legs"][leg]["profile"] = serde_json::json!("baseline");
+        }
+        assert_reasons(
+            config,
+            release_echo(),
+            &["legs.srt/rist.profile is baseline/baseline, not audio/av1-klv-b, the draw of seed 1"],
+        );
+        // The draw names a profile per leg, in order.
+        let mut config = release_config();
+        config["legs"]["srt"]["profile"] = serde_json::json!("av1-klv-b");
+        config["legs"]["rist"]["profile"] = serde_json::json!("audio");
+        assert_reasons(
+            config,
+            release_echo(),
+            &["legs.srt/rist.profile is av1-klv-b/audio, not audio/av1-klv-b, the draw of seed 1"],
+        );
+        // Another seed draws other profiles.
+        let drawn = crate::profiles::pick(7, 2).unwrap();
+        assert_ne!(drawn, ["audio", "av1-klv-b"]);
+        let mut config = release_config();
+        for leg in ["srt", "rist"] {
+            config["legs"][leg]["schedule"]["seed"] = serde_json::json!(7);
+        }
+        let reason = format!(
+            "legs.srt/rist.profile is audio/av1-klv-b, not {}/{}, the draw of seed 7",
+            drawn[0], drawn[1]
+        );
+        assert_reasons(config, release_echo(), &[reason.as_str()]);
+        // ... and a run declaring them is the release profile.
+        let mut config = release_config();
+        for (leg, profile) in ["srt", "rist"].into_iter().zip(drawn) {
+            config["legs"][leg]["schedule"]["seed"] = serde_json::json!(7);
+            config["legs"][leg]["profile"] = serde_json::json!(profile);
+        }
+        let profile = profile_of(&config, release_echo());
+        assert!(profile.eligible, "{profile:?}");
     }
 
     #[test]
@@ -9479,8 +9539,9 @@ mod soak_script_literals {
         assert!(text.contains(&warmup), "soak.sh has no {warmup:?}");
     }
 
-    /// The release profile's items are `soak.sh`'s defaults, and the
-    /// reconnect mode the release launcher sets.
+    /// The release profile's items are `soak.sh`'s defaults (the profiles
+    /// `--profile auto` draws among them), and the reconnect mode the
+    /// release launcher sets.
     #[test]
     fn the_release_profile_matches_soak_sh() {
         use super::*;
@@ -9498,6 +9559,16 @@ mod soak_script_literals {
             "SCHEDULE_PHASE_S=$((TOTAL_SECONDS / SCHEDULE_PHASES))\n".to_string(),
             format!("OUTAGE_PERIOD_S=\"${{OUTAGE_PERIOD_S:-{RELEASE_OUTAGE_PERIOD_S}}}\""),
             format!("OUTAGE_DUR_S=\"${{OUTAGE_DUR_S:-{RELEASE_OUTAGE_DUR_S}}}\"\n"),
+            // `--profile auto` declares the draw of the schedule's seed.
+            "PROFILE=auto\n".to_string(),
+            "if [[ \"$PROFILE\" == \"auto\" ]]; then\n  mapfile -t PICKED < <(\"$BIN\" pick-profiles \
+             --seed \"$SEED\" --legs 2)\n"
+                .to_string(),
+            "  SRT_PROFILE=${PICKED[0]}\n  RIST_PROFILE=${PICKED[1]}\n".to_string(),
+            "SCHEDULE_DECL=$(jq -n --argjson seed \"$SEED\" ".to_string(),
+            "--arg srt_profile \"$SRT_PROFILE\" --arg rist_profile \"$RIST_PROFILE\"".to_string(),
+            "{srt: {profile: $srt_profile, schedule: $schedule,".to_string(),
+            "rist: {profile: $rist_profile, schedule: $schedule,".to_string(),
         ] {
             assert!(text.contains(&line), "soak.sh has no {line:?}");
         }
