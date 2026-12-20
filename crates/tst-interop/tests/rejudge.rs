@@ -385,6 +385,7 @@ fn soak_row_refuses_a_dirty_source_a_malformed_time_and_a_missing_file() {
         "2026-12-20T08:60:00Z",
         "2026-12-20T08:15:60Z",
         "2026-12-2OT08:15:30Z",
+        "0000-01-01T00:00:00Z",
     ] {
         refused(&dir, bad, "--completed-utc must be YYYY-MM-DDTHH:MM:SSZ");
     }
