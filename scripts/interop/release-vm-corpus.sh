@@ -174,18 +174,33 @@ run target-dir built_in_repo_target || finish $?
 run sync-captures aws s3 sync "s3://$BUCKET/" "$CAPTURES/" --only-show-errors --delete \
   --exclude '*' --include '*.ts' --exclude 'quarantine/*' --exclude 'annotations/*' --exclude 'baselines/*' || finish $?
 run sync-annotations aws s3 sync "s3://$BUCKET/annotations/" "$ANNOTATIONS/" --only-show-errors --delete || finish $?
+
+# The sync excludes these prefixes, and --delete leaves what it excludes: a
+# capture under one is a leftover of an earlier sync on a reused VM, which
+# the inventory would count. The maintainer removes it by hand.
+unsynced_captures() {
+  local n
+  n=$(find "$CAPTURES/annotations" "$CAPTURES/baselines" "$CAPTURES/quarantine" -name '*.ts' 2>/dev/null | wc -l)
+  [[ $n -eq 0 ]] ||
+    { echo "release-vm-corpus.sh: $n capture(s) under captures/annotations, captures/baselines or captures/quarantine, which the sync never writes; remove them" >&2; return 1; }
+}
+run unsynced-captures unsynced_captures || finish $?
 if [[ "$DRY_RUN" -eq 0 ]]; then
   echo "captures=$(find "$CAPTURES" -name '*.ts' | wc -l) annotations=$(find "$ANNOTATIONS" -name '*.toml' 2>/dev/null | wc -l)"
+  # A run directory left in place would mix this run's files with the last one's.
   if [[ -e "$RUN_DIR" ]]; then
     prev="$RUN_DIR-prev-$(date -u +%Y%m%dT%H%M%SZ)"
-    mv "$RUN_DIR" "$prev" && echo "previous run dir moved to $prev"
+    mv "$RUN_DIR" "$prev" ||
+      { rc=$?; echo "release-vm-corpus.sh: cannot move the previous run dir $RUN_DIR aside" >&2; finish "$rc"; }
+    echo "previous run dir moved to $prev"
   fi
 fi
 
 # 4. Inventory -> sweep -> replay -> report. The sweep and the replay
 # exit 1 on a failed verdict; the report describes whatever happened and
 # exits 0, so it runs even after a failure and the archive row is there
-# to read.
+# to read. The report also writes the acceptance appendix the row names,
+# and dates the row by the time the last stage before it ended.
 run inventory "$BIN" corpus inventory "$CAPTURES" --out "$RUN_DIR" || finish $?
 sweep_args=(--out "$RUN_DIR" --annotations "$ANNOTATIONS")
 [[ -z "$BASELINE" ]] || sweep_args+=(--baseline "$BASELINE")
@@ -196,9 +211,17 @@ replay_rc=0
 if [[ $sweep_rc -eq 0 ]]; then
   run replay "$BIN" corpus replay "$CAPTURES" --out "$RUN_DIR" || replay_rc=$?
 fi
+completed=$(date -u +%Y-%m-%dT%H:%M:%SZ)
 report_rc=0
-run report "$BIN" corpus report "$RUN_DIR" --markdown "$RUN_DIR/report.md" --archive-row "$RUN_DIR/archive-row.json" || report_rc=$?
-[[ "$DRY_RUN" -eq 1 || ! -f "$RUN_DIR/archive-row.json" ]] || cat "$RUN_DIR/archive-row.json"
+run report "$BIN" corpus report "$RUN_DIR" --markdown "$RUN_DIR/report.md" --archive-row "$RUN_DIR/archive-row.json" \
+  --acceptances "$RUN_DIR/acceptances.txt" --completed-utc "$completed" || report_rc=$?
+if [[ "$DRY_RUN" -eq 0 ]]; then
+  [[ ! -f "$RUN_DIR/archive-row.json" ]] || cat "$RUN_DIR/archive-row.json"
+  if [[ -f "$RUN_DIR/acceptances.txt" ]]; then
+    echo "acceptances ($RUN_DIR/acceptances.txt):"
+    cat "$RUN_DIR/acceptances.txt"
+  fi
+fi
 [[ $sweep_rc -eq 0 ]] || finish "$sweep_rc"
 [[ $replay_rc -eq 0 ]] || finish "$replay_rc"
 [[ $report_rc -eq 0 ]] || finish "$report_rc"
