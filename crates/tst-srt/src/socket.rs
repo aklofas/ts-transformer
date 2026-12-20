@@ -336,6 +336,7 @@ impl SrtSocket {
             if slot.is_cancelled() {
                 return Err(closed_during_dial());
             }
+            let started = Instant::now();
             let share = if total == 1 {
                 None
             } else {
@@ -343,7 +344,7 @@ impl SrtSocket {
                 // The next share comes from the time actually left, so an
                 // attempt that overran its share a little costs the later
                 // ones, not the budget.
-                let share = deadline.saturating_duration_since(Instant::now()) / left;
+                let share = deadline.saturating_duration_since(started) / left;
                 // The first address is always dialled, with whatever is left.
                 // A later address with nothing left is not: a spent budget
                 // ends the walk. A sub-round-trip budget does not make the
@@ -385,8 +386,10 @@ impl SrtSocket {
             let cancel = make_cancel_handle(handle);
             let os_addr = to_sockaddr(sa);
             slot.install(Arc::new(cancel.clone()));
-            let wait = share.unwrap_or(budget) + Duration::from_secs(1);
-            let outcome = dial(handle, &os_addr, &cancel, slot, wait);
+            // The attempt ends at its share, never past the whole deadline,
+            // whenever libsrt's receive thread notices its own timeout.
+            let until = share.map_or(deadline, |share| started + share);
+            let outcome = dial(handle, &os_addr, &cancel, slot, until);
             slot.clear();
             crate::exit_guard::checkpoint(crate::exit_guard::Checkpoint::AfterBlockingCall);
             if let Err(e) = outcome {
@@ -1440,15 +1443,17 @@ fn raw_error_of(code: c_int) -> crate::error::RawError {
 /// sets subscribed at that moment, and a subscription made after either
 /// never sees it (`CUDT::addEPoll`, srtcore/core.cpp).
 ///
-/// `wait` bounds the wait; libsrt's own connect timeout, set on the socket,
-/// ends the attempt first. A cancel of `cancel`, through `slot` or the
-/// process-exit guard, closes the socket, which ends the wait.
+/// The wait ends at `until`, the attempt's deadline. libsrt's own connect
+/// timeout is set on the socket to the same time, but libsrt notices it
+/// only on its receive thread's next pass, so the wait does not count on
+/// it. A cancel of `cancel`, through `slot` or the process-exit guard,
+/// closes the socket, which ends the wait.
 fn dial(
     handle: srt_sys::SRTSOCKET,
     addr: &OsSocketAddr,
     cancel: &tst_core::ResourceCancel,
     slot: &CancelSlot,
-    wait: Duration,
+    until: Instant,
 ) -> Result<(), SrtConnectError> {
     let ended = || slot.is_cancelled() || cancel.is_cancelled() || crate::exit_guard::is_exiting();
     #[cfg(test)]
@@ -1499,6 +1504,7 @@ fn dial(
     dial_hooks::run(&dial_hooks::AFTER_CONNECT, handle);
 
     // At most what libsrt can scale to microseconds without overflow.
+    let wait = until.saturating_duration_since(Instant::now());
     let wait_ms = wait.as_millis().min((i64::MAX / 1000) as u128) as i64;
     let mut ready = [srt_sys::SRT_EPOLL_EVENT { fd: 0, events: 0 }; 1];
     #[cfg(test)]
@@ -3122,6 +3128,48 @@ mod dial_tests {
             sent.is_err(),
             "the dial sent a handshake after its cancel had latched: {sent:?}"
         );
+    }
+
+    /// Sets libsrt's own connect timeout far past the dial's budget, as if
+    /// its receive thread noticed the timeout late.
+    fn a_late_libsrt_timeout(handle: srt_sys::SRTSOCKET) {
+        super::set_int(handle, srt_sys::SRT_SOCKOPT_SRTO_CONNTIMEO, 5_000)
+            .expect("set SRTO_CONNTIMEO");
+    }
+
+    /// An attempt ends at its share whatever libsrt's own connect timeout
+    /// does: the next address is still dialled and the dial ends at its
+    /// budget.
+    #[test]
+    fn an_attempt_ends_at_its_share_whatever_libsrts_own_timeout() {
+        if !loopback() {
+            return;
+        }
+        let (first, a) = silent();
+        let (second, b) = silent();
+        // One-shot: only the first attempt's timeout is late.
+        arm(&dial_hooks::BEFORE_OPTION, a_late_libsrt_timeout);
+        let budget = Duration::from_millis(600);
+        let started = Instant::now();
+        let r = SrtSocket::connect_with(&config(budget), &[a, b][..]);
+        let took = started.elapsed();
+        assert!(
+            matches!(r, Err(SrtConnectError::TimedOut)),
+            "expected TimedOut, got {r:?}"
+        );
+        assert!(
+            took < budget + Duration::from_millis(250),
+            "the dial took {took:?}, its budget is {budget:?}"
+        );
+        second
+            .set_read_timeout(Some(Duration::from_millis(200)))
+            .expect("read timeout");
+        let mut buf = [0u8; 1500];
+        assert!(
+            second.recv_from(&mut buf).is_ok(),
+            "the second address was never dialled"
+        );
+        drop(first);
     }
 
     /// What a cancelled or exited dial reports is libsrt's own error for an
