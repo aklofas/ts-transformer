@@ -290,13 +290,49 @@ fn is_backpressure(e: &TransportError) -> bool {
     matches!(e, TransportError::Backpressure { .. })
 }
 
+thread_local! {
+    /// The bundles of this thread's `send_all_*` call whose send reported
+    /// `Backpressure` at least once, for the message of a failed comparison.
+    static REFUSED: std::cell::RefCell<Vec<usize>> = const { std::cell::RefCell::new(Vec::new()) };
+}
+
+fn note_refused(bundle: usize) {
+    REFUSED.with(|r| {
+        let mut r = r.borrow_mut();
+        if r.last() != Some(&bundle) {
+            r.push(bundle);
+        }
+    });
+}
+
+/// Where `got` leaves `sent`, in numbered packets, and which bundles a send
+/// refused first: a bundle that arrives twice shows as its own packets again.
+fn departure(got: &[u8], sent: &[u8]) -> String {
+    let number = |b: &[u8], k: usize| {
+        b.get(k * 188 + 4..k * 188 + 8)
+            .map(|n| u32::from_be_bytes([n[0], n[1], n[2], n[3]]))
+    };
+    let at = (0..got.len().max(sent.len()) / 188)
+        .find(|k| got.get(k * 188..k * 188 + 188) != sent.get(k * 188..k * 188 + 188));
+    let refused = REFUSED.with(|r| r.borrow().clone());
+    match at {
+        Some(k) => format!(
+            "packet {k} (bundle {}) holds number {:?}, the next {:?}; bundles refused first: {refused:?}",
+            k * 188 / BUNDLE,
+            number(got, k),
+            number(got, k + 1),
+        ),
+        None => format!("no whole packet differs; bundles refused first: {refused:?}"),
+    }
+}
+
 /// Send `data` in bundles, retrying `Backpressure` as the contract allows.
 fn send_all_transport<T: Transport + ?Sized>(t: &mut T, data: &[u8]) {
-    for b in data.chunks(BUNDLE) {
+    for (i, b) in data.chunks(BUNDLE).enumerate() {
         loop {
             match t.send_bytes(b) {
                 Ok(()) => break,
-                Err(e) if is_backpressure(&e) => {}
+                Err(e) if is_backpressure(&e) => note_refused(i),
                 Err(e) => panic!("send: {e:?}"),
             }
         }
@@ -304,12 +340,12 @@ fn send_all_transport<T: Transport + ?Sized>(t: &mut T, data: &[u8]) {
 }
 
 fn send_all_raw<T: Transport>(s: &mut RawSender<T>, data: &[u8]) {
-    for b in data.chunks(BUNDLE) {
+    for (i, b) in data.chunks(BUNDLE).enumerate() {
         loop {
             match s.send(b) {
                 Ok(()) => break,
                 Err(e) => match e.source {
-                    RawSenderErrorSource::Transport(t) if is_backpressure(&t) => {}
+                    RawSenderErrorSource::Transport(t) if is_backpressure(&t) => note_refused(i),
                     other => panic!("send: {other:?}"),
                 },
             }
@@ -329,10 +365,13 @@ fn send_all_sender<T: Transport>(s: &mut Sender<T>, data: &[u8]) {
             }
         }
     };
-    for b in data.chunks(BUNDLE) {
+    for (i, b) in data.chunks(BUNDLE).enumerate() {
         match s.send_ts(b).map_err(of_sender) {
             Ok(()) => {}
-            Err(e) if is_backpressure(&e) => flush(s),
+            Err(e) if is_backpressure(&e) => {
+                note_refused(i);
+                flush(s);
+            }
             Err(e) => panic!("send_ts: {e:?}"),
         }
     }
@@ -414,12 +453,22 @@ fn send_until_parked<S: Send + 'static>(
         let mut shell = shell;
         let bundle = payload(1);
         let mut ok = 0usize;
+        // When the kernel began to refuse the bundle. One refusal is not a
+        // park: with a 4 KiB send buffer a delayed ACK alone holds a write
+        // past its deadline while the peer has taken every byte.
+        let mut refused = None::<Instant>;
         for _ in 0..100_000 {
             *in_call.lock().unwrap() = Some(Instant::now());
             let r = send(&mut shell, &bundle);
             *in_call.lock().unwrap() = None;
             match r {
-                Ok(()) => ok += BUNDLE,
+                Ok(()) => {
+                    ok += BUNDLE;
+                    refused = None;
+                }
+                Err(e)
+                    if is_backpressure(&e)
+                        && refused.get_or_insert_with(Instant::now).elapsed() < ms(300) => {}
                 Err(e) if is_backpressure(&e) => {
                     let _ = bp_tx.send(());
                     fired_rx.recv().expect("the cancel fires");
@@ -674,8 +723,9 @@ fn delivers_every_byte(end: End) {
     match muxed {
         None => assert!(
             got == data,
-            "{end:?}: {} of {sent} bytes, or out of order",
-            got.len()
+            "{end:?}: {} of {sent} bytes, or out of order: {}",
+            got.len(),
+            departure(&got, &data)
         ),
         Some(_) => {
             assert_eq!(got.len(), sent, "{end:?}");
@@ -1200,9 +1250,13 @@ mod tls {
 
     /// The OS error a read returns once the peer has reset the connection.
     fn is_reset_code(code: i32) -> bool {
+        // macOS reports a write to a reset connection as EPIPE, and the TLS
+        // peer writes before its first read returns (its session tickets).
         #[cfg(unix)]
         {
-            code == libc::ECONNRESET || code == libc::ECONNABORTED
+            code == libc::ECONNRESET
+                || code == libc::ECONNABORTED
+                || (cfg!(target_os = "macos") && code == libc::EPIPE)
         }
         // WSAECONNRESET, WSAECONNABORTED.
         #[cfg(windows)]
