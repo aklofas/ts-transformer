@@ -7,7 +7,8 @@
 # raw pass, so the release gate refuses a waived row; a mid-cycle collect may admit one.
 # A corpus row may also carry eight integer counts (files, identical, changed_explained,
 # invariant_failures, parse_failures, replay_files, replay_paths, replay_failed); they are
-# all-or-none and belong to corpus rows only.
+# all-or-none and belong to corpus rows only. A passing corpus row records no
+# parse_failures, invariant_failures or replay_failed.
 # It may carry a ninth, `new_explained` (captures accepted as new since the baseline); with it the
 # release gate requires identical + changed_explained + new_explained = files, without it only that
 # the first two do not exceed files.
@@ -26,6 +27,29 @@
 # wrote (the capture set it swept); the release gate refuses a chosen corpus row whose value is
 # absent or is not `[corpus] expected_manifest_sha256`, and a baseline digest that is not
 # `[corpus] expected_baseline_manifest_sha256`. Rows before 0.11.0 carry none.
+# Keys the two row emitters write (`tst-interop report soak-row` and `tst-interop corpus report
+# --archive-row`; each row is copied verbatim, with `id` and `note` added). Rows before 0.11.0
+# carry none.
+#   soak and corpus rows: `completed_utc`, the UTC time the run completed
+#   (YYYY-MM-DDTHH:MM:SSZ); the row's `date` must be its date part.
+#   soak rows: `judge_commit`, the commit the judge that printed the verdict was built from
+#   (40 hex, or `unknown`); `release_profile`, true when the run was the release experiment.
+#   The release gate requires `release_profile = true` and `judge_commit` equal to the row's
+#   `tree`: a harvest judged again by another build is a diagnostic, never release evidence.
+#   corpus rows: `producer_commit`, the commit the corpus tool that swept and replayed was built
+#   from (40 hex, or `unknown`); `digests_sha256`, a SHA-256 over the decoded results the sweep
+#   wrote (the manifest-listed digest files, in manifest order), and `baseline_digests_sha256`,
+#   the same over the ones its baseline held; `removed_explained`, the baseline captures accepted
+#   as removed (they are not swept, so not part of `files`); `acceptances_sha256`, the SHA-256 of
+#   the run's acceptance appendix, committed as tests/coverage/corpus-acceptances/<id>.txt (the
+#   corpus tool writes it with `--acceptances`): one line per acceptance, `<changed|new|removed>
+#   <capture sha256> <reason>`, whose count of each kind is the row's changed_explained,
+#   new_explained and removed_explained. The table does not load while a row's appendix is
+#   missing or differs from it. The release gate requires `producer_commit` equal to the row's
+#   `tree`, `digests_sha256`, `acceptances_sha256`, and `baseline_digests_sha256` equal to
+#   `[corpus] expected_baseline_digests_sha256`, which must be set.
+# The release gate's reasons, in full: `release_vm` in scripts/gen/qualification.py and the two
+# functions it calls, `_judge_soak` and `_corpus_release_reasons`.
 # Rendered into the qualification block by scripts/gen/qualification.sh.
 schema_version = 0
 
@@ -47,11 +71,11 @@ expected_manifest_sha256 = "e56aa6f57282b92271a56bdedc3b2eed7f555958eb2a3d6bca89
 expected_baseline_manifest_sha256 = "e56aa6f57282b92271a56bdedc3b2eed7f555958eb2a3d6bca898949b4d8770b"
 
 # The decoded results a release corpus row's baseline must hold: the corpus tool's
-# `baseline_digests_sha256`, a SHA-256 over the baseline's manifest-listed digest files.
-# Empty between releases (a release refuses it empty). The release-prep pull request sets it:
-# at 0.11.0 from the release corpus row's `baseline_digests_sha256` once that row's
-# `baseline_manifest_sha256` matched the pin above (bootstrapped once), after that from the
-# released row's `digests_sha256`.
+# `baseline_digests_sha256`, a SHA-256 over the baseline's manifest-listed digest files. A
+# release refuses it empty. Bootstrapped once, at 0.11.0, by the archive-entry pull request:
+# from the release corpus row's own `baseline_digests_sha256`, once that row's
+# `baseline_manifest_sha256` matched the pin above. After each release the first pull request
+# after the tag moves it to the released corpus row's `digests_sha256`.
 expected_baseline_digests_sha256 = ""
 
 # The release soak's required length in seconds. A soak row qualifies as a release soak

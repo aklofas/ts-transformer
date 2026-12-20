@@ -2,7 +2,9 @@
 # The qualification record and its evidence-page block. See scripts/gen/qualification.py.
 #   qualification.sh [--write|--check]   render docs/project/qualification.json into the page
 #                                        (no JSON committed = the page says none is recorded)
-#   qualification.sh collect|render|checksums|archives|release-eligible|tree-equivalence ...   pass straight through
+#   qualification.sh collect|checksums ...      pass straight through
+#   qualification.sh render|archives|tree-equivalence ...   given --root (the checkout)
+#   qualification.sh release-eligible ...       given --root and --json (the committed record)
 set -euo pipefail
 ROOT="$(cd "$(dirname "$0")/../.." && pwd)"
 PY=(python3 -I "$ROOT/scripts/gen/qualification.py")
