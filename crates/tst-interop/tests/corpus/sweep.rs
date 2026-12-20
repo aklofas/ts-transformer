@@ -1199,3 +1199,80 @@ fn a_because_with_a_unicode_line_separator_is_refused() {
         assert!(!run.join("sweep.json").exists(), "{why:?}");
     }
 }
+
+fn fingerprint(args: &[&std::ffi::OsStr]) -> Output {
+    bin()
+        .args(["corpus", "fingerprint"])
+        .args(args)
+        .output()
+        .unwrap()
+}
+
+#[test]
+fn corpus_fingerprint_prints_what_a_sweep_against_the_directory_records() {
+    let (dir, shas) = two_files("sw-fpcli");
+    let first = temp_dir_named("sw-fpcli-first");
+    assert_eq!(sweep(&dir, &first, &[]).status.code(), Some(0));
+    let base = first.join("digests");
+    // A digest the manifest does not list takes no part, as in the sweep.
+    std::fs::write(base.join(format!("{}.json", "e".repeat(64))), b"{}").unwrap();
+    let out = fingerprint(&[base.as_os_str()]);
+    assert_eq!(out.status.code(), Some(0), "{out:?}");
+    let printed = String::from_utf8(out.stdout).unwrap();
+    let second = temp_dir_named("sw-fpcli-second");
+    let swept = sweep(&dir, &second, &["--baseline", base.to_str().unwrap()]);
+    assert_eq!(swept.status.code(), Some(0), "{swept:?}");
+    let recorded = json(&second.join("sweep.json"))["baseline_digests_sha256"]
+        .as_str()
+        .unwrap()
+        .to_string();
+    assert_eq!(printed, format!("{recorded}\n"));
+    assert_eq!(recorded, listed_fingerprint(&base, &shas));
+}
+
+#[test]
+fn corpus_fingerprint_refuses_a_directory_without_a_whole_manifest() {
+    let (dir, shas) = two_files("sw-fpcli-bad");
+    let first = temp_dir_named("sw-fpcli-bad-first");
+    assert_eq!(sweep(&dir, &first, &[]).status.code(), Some(0));
+    let base = first.join("digests");
+    let copy = |name: &str| {
+        let to = temp_dir_named(name);
+        for f in std::fs::read_dir(&base).unwrap() {
+            let f = f.unwrap().file_name();
+            std::fs::copy(base.join(&f), to.join(&f)).unwrap();
+        }
+        to
+    };
+    let no_manifest = copy("sw-fpcli-nomanifest");
+    std::fs::remove_file(no_manifest.join("manifest.txt")).unwrap();
+    let bad_line = copy("sw-fpcli-badline");
+    std::fs::write(bad_line.join("manifest.txt"), "not a sha\n").unwrap();
+    let missing = copy("sw-fpcli-missing");
+    std::fs::remove_file(missing.join(format!("{}.json", shas[1]))).unwrap();
+    let absent = first.join("no-such-directory");
+    let cases: Vec<(Vec<&std::ffi::OsStr>, &str)> = vec![
+        (vec![no_manifest.as_os_str()], "has no manifest.txt"),
+        (vec![bad_line.as_os_str()], "line 1 is not a SHA-256"),
+        (vec![missing.as_os_str()], "1 listed digest(s) are missing"),
+        (vec![absent.as_os_str()], "must name an existing directory"),
+        (vec![], "a digests directory is required"),
+        (
+            vec![base.as_os_str(), base.as_os_str()],
+            "only one directory is accepted",
+        ),
+        (
+            vec!["--expect-files".as_ref(), base.as_os_str()],
+            "unknown option",
+        ),
+    ];
+    for (args, want) in cases {
+        let out = fingerprint(&args);
+        assert_eq!(out.status.code(), Some(2), "{args:?}: {out:?}");
+        assert!(out.stdout.is_empty(), "{args:?}: {out:?}");
+        assert!(
+            String::from_utf8_lossy(&out.stderr).contains(want),
+            "{args:?}: want {want:?}: {out:?}"
+        );
+    }
+}
