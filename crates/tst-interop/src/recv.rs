@@ -514,6 +514,7 @@ pub fn recv_over_transport_with_layout(
     let mut deadline = Instant::now() + NO_DATA_TIMEOUT;
     let start = Instant::now();
     let mut events_seen: u64 = 0;
+    let mut last_media: Option<Instant> = None;
     let mut last_heartbeat = Instant::now();
 
     loop {
@@ -544,6 +545,12 @@ pub fn recv_over_transport_with_layout(
                     deadline = Instant::now() + Duration::from_secs_f64(seconds) + POST_START_GRACE;
                 }
                 events_seen += 1;
+                // Media before the deadline, as `run_managed` stamps it.
+                if matches!(ev, DemuxEvent::Sample { .. } | DemuxEvent::Metadata { .. })
+                    && let Some(t) = media_stamp(Instant::now(), deadline)
+                {
+                    last_media = Some(t);
+                }
                 // New injections BEFORE this event is stamped — and
                 // before `drain_wire_evidence` notes a PCR, so one logged
                 // with no PCR anchor is still placeable (see
@@ -597,6 +604,7 @@ pub fn recv_over_transport_with_layout(
     // the real tally.
     report.metrics.bytes = bytes;
     report.metrics.stream_sha256 = stream_sha256;
+    report.media_tail_s = media_tail_s(deadline, last_media);
     // Which profile this capture was judged against, for `report soak`'s
     // `profile_declared_<leg>` check — see `VerifyReport::profile`.
     report.profile = Some(expect.name.to_string());
@@ -875,7 +883,7 @@ fn media_stamp(now: Instant, deadline: Instant) -> Option<Instant> {
 
 /// Seconds between the last media event and the receiver's deadline; `None`
 /// when none arrived. The zero case (media at or after the deadline) is
-/// defensive: `run_managed` no longer stamps such events.
+/// defensive: neither receive loop stamps such events.
 fn media_tail_s(deadline: Instant, last_media: Option<Instant>) -> Option<f64> {
     last_media.map(|t| deadline.saturating_duration_since(t).as_secs_f64())
 }
@@ -891,6 +899,103 @@ mod tests {
         assert_eq!(media_stamp(before, d), Some(before));
         assert_eq!(media_stamp(d, d), None);
         assert_eq!(media_stamp(d + Duration::from_secs(1), d), None);
+    }
+
+    /// Hands out a generated stream one 1316-byte chunk every `pace`,
+    /// starting over at its end, until `media_until`; then reports a quiet
+    /// link (`Backpressure` every `pace`, as a real transport's bounded
+    /// receive does) until it is closed.
+    struct Scripted {
+        bytes: Vec<u8>,
+        at: usize,
+        media_until: Instant,
+        pace: Duration,
+        closed: bool,
+    }
+
+    impl RecvTransport for Scripted {
+        fn recv_bytes(&mut self, buf: &mut [u8]) -> Result<usize, TransportError> {
+            if self.closed {
+                return Err(TransportError::Closed);
+            }
+            thread::sleep(self.pace);
+            if Instant::now() >= self.media_until {
+                return Err(TransportError::Backpressure {
+                    msg: "quiet".to_string(),
+                    errno_code: None,
+                });
+            }
+            if self.at == self.bytes.len() {
+                self.at = 0;
+            }
+            let n = (self.bytes.len() - self.at).min(buf.len()).min(1316);
+            buf[..n].copy_from_slice(&self.bytes[self.at..self.at + n]);
+            self.at += n;
+            Ok(n)
+        }
+
+        fn max_payload(&self) -> usize {
+            1316
+        }
+
+        fn is_alive(&self) -> bool {
+            !self.closed
+        }
+
+        fn close(&mut self) {
+            self.closed = true;
+        }
+    }
+
+    /// The plain loop's tail, for a stream that carries media for
+    /// `media_for` and then falls quiet, judged over `seconds`.
+    fn plain_tail(media_for: Duration, seconds: f64) -> Option<f64> {
+        let profile = profiles::by_name("baseline").unwrap();
+        let path = std::env::temp_dir().join(format!(
+            "tst-interop-plain-tail-{}-{}.ts",
+            std::process::id(),
+            media_for.as_millis()
+        ));
+        crate::r#gen::run(
+            profile,
+            2.0,
+            &path,
+            crate::fixtures::KlvSet::Compact,
+            0,
+            crate::fixtures::AuSizeMode::Compact,
+        )
+        .unwrap();
+        let bytes = std::fs::read(&path).unwrap();
+        let _ = std::fs::remove_file(&path);
+        let transport = Scripted {
+            bytes,
+            at: 0,
+            media_until: Instant::now() + media_for,
+            pace: Duration::from_millis(5),
+            closed: false,
+        };
+        let report = recv_over_transport(
+            Box::new(transport),
+            profile,
+            seconds,
+            false,
+            false,
+            KlvExpect::compact(),
+            None,
+        )
+        .unwrap();
+        report.media_tail_s
+    }
+
+    #[test]
+    fn the_plain_loop_records_the_media_tail() {
+        // The deadline is the first event plus `seconds` plus the 2 s
+        // grace: media for 0.2 s leaves well over a second of quiet.
+        let quiet = plain_tail(Duration::from_millis(200), 0.5).expect("media arrived");
+        assert!((1.5..3.0).contains(&quiet), "{quiet}");
+        // Media up to the deadline: almost no tail.
+        let busy = plain_tail(Duration::from_secs(60), 0.5).expect("media arrived");
+        assert!(busy < 1.0, "{busy}");
     }
 
     #[test]
