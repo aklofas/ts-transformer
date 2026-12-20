@@ -171,9 +171,11 @@ fn the_same_judge_twice_is_equal() {
         "{text}"
     );
     // Each judge ran from a copy taken before the first case, so a rebuild
-    // during the run cannot change what the record names.
+    // during the run cannot change what the record names. The record names
+    // the copy by its canonical path, which a temp folder may not be.
     let ran = PathBuf::from(record["base"]["ran"].as_str().unwrap());
-    assert!(ran.starts_with(work.join("bin")), "{}", ran.display());
+    let bin = work.canonicalize().unwrap().join("bin");
+    assert!(ran.starts_with(&bin), "{} {}", ran.display(), bin.display());
     assert_eq!(record["cand"]["ran"], record["base"]["ran"]);
     assert_eq!(record["base"]["bin"].as_str().unwrap(), BIN);
     assert!(fs::read(&ran).unwrap() == fs::read(BIN).unwrap());
