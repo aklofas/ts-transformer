@@ -575,6 +575,19 @@ fn a_child_that_dies_after_the_last_verdict_fails_the_replay() {
 }
 
 #[test]
+fn a_replay_records_the_build_that_ran_it() {
+    let (dir, _) = two_files("rp-producer");
+    let run = dir.join("run");
+    sweep(&dir, &run);
+    let out = replay(&dir, &run, &[]);
+    assert_eq!(out.status.code(), Some(0), "{}", text(&out));
+    assert_eq!(
+        json(&run.join("replay.json"))["producer_commit"],
+        tst_interop::build_info::BUILD_COMMIT
+    );
+}
+
+#[test]
 fn a_clean_replay_records_no_unexpected_exit_and_an_old_summary_reads_as_none() {
     let (dir, _) = two_files("rp-clean-exits");
     let run = dir.join("run");
