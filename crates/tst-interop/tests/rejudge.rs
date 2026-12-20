@@ -7,7 +7,9 @@ use std::process::{Command, Output};
 use std::sync::atomic::{AtomicUsize, Ordering};
 
 use tst_interop::rejudge::compare::{Json, compare_json};
-use tst_interop::rejudge::{ARCHIVED_NAME, Overrides, RECORD_NAME, derive_case, judge_argv};
+use tst_interop::rejudge::{
+    ARCHIVED_NAME, IDENTITY_PATHS, Overrides, RECORD_NAME, derive_case, judge_argv,
+};
 
 const BIN: &str = env!("CARGO_BIN_EXE_tst-interop");
 
@@ -237,7 +239,7 @@ fn the_current_judge_reproduces_the_fixture() {
     assert_eq!(run.status.code(), Some(1));
     let recorded = Json::parse(&fs::read(fixture().join(ARCHIVED_NAME)).unwrap()).unwrap();
     let rejudged = Json::parse(&fs::read(&out).unwrap()).unwrap();
-    let entries = compare_json(&recorded, &rejudged, &[]);
+    let entries = compare_json(&recorded, &rejudged, IDENTITY_PATHS);
     assert!(
         entries.is_empty(),
         "the judge moved the fixture: {entries:#?}"

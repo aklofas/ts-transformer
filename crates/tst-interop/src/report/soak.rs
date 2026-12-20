@@ -1304,6 +1304,12 @@ pub struct SoakResults {
     /// passed.
     pub overall_pass: bool,
     pub limitations: Vec<String>,
+    /// The commit the judge that wrote this was built from
+    /// ([`crate::build_info::BUILD_COMMIT`]), `unknown` when its build could
+    /// not say. After every older key, so a results file written before it
+    /// keeps its key order. `rejudge` compares it for presence only.
+    #[serde(default)]
+    pub judge_commit: String,
 }
 
 /// One publish leg's result: what its receiver judged, and the
@@ -3013,6 +3019,7 @@ pub fn build_soak_results(inputs: SoakInputs) -> Result<SoakResults, String> {
             ],
             ))
             .collect(),
+        judge_commit: crate::build_info::BUILD_COMMIT.to_string(),
     })
 }
 
@@ -8704,6 +8711,23 @@ pub(crate) mod tests {
             let r = judge(None, flag).unwrap();
             assert_eq!(r.rss_slope_threshold_kb_per_hour, flag);
         }
+    }
+
+    #[test]
+    fn the_results_name_the_judges_commit() {
+        let r = build_soak_results(healthy_inputs()).unwrap();
+        assert_eq!(r.judge_commit, crate::build_info::BUILD_COMMIT);
+        // After every key a results file written before it carried, so
+        // the keys both share keep their positions.
+        let text = serde_json::to_string(&r).unwrap();
+        let json = crate::rejudge::compare::Json::parse(text.as_bytes()).unwrap();
+        let crate::rejudge::compare::Json::Object(entries) = json else {
+            panic!("{text}")
+        };
+        let keys: Vec<&str> = entries.iter().map(|(k, _)| k.as_str()).collect();
+        let limitations = keys.iter().position(|k| *k == "limitations").unwrap();
+        let commit = keys.iter().position(|k| *k == "judge_commit").unwrap();
+        assert!(commit > limitations, "{keys:?}");
     }
 
     /// A [`healthy_inputs`] run whose srt leg was judged with
