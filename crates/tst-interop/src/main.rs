@@ -65,7 +65,9 @@ Subcommands:
             --rss-slope-threshold-kb-per-hour F [--rss-slope-ungated
             transport/process,...]`, `report hold --dir D
             --rss-slope-threshold-kb-per-hour F`; `report stress --outdir D`
-            folds a whole sweep + hold into one overall_pass verdict)
+            folds a whole sweep + hold into one overall_pass verdict;
+            `report soak-row --dir D --completed-utc YYYY-MM-DDTHH:MM:SSZ
+            [--out FILE]` writes a judged soak's archive row)
   pick-profiles --seed N --legs K
             Print K distinct profile names, drawn deterministically from
             the seed (soak.sh --profile auto's per-leg selection)
@@ -1729,19 +1731,21 @@ fn run_pick_profiles(args: &[String]) -> ! {
 /// `report` sub-subcommands.
 fn run_report(args: &[String]) -> ! {
     if args.is_empty() {
-        eprintln!("report: expected a subcommand (merge|render|soak|step|hold|stress)");
+        eprintln!("report: expected a subcommand (merge|render|soak|soak-row|step|hold|stress)");
         std::process::exit(2);
     }
     match args[0].as_str() {
         "merge" => run_report_merge(&args[1..]),
         "render" => run_report_render(&args[1..]),
         "soak" => run_report_soak(&args[1..]),
+        "soak-row" => run_report_soak_row(&args[1..]),
         "step" => run_report_step(&args[1..]),
         "hold" => run_report_hold(&args[1..]),
         "stress" => run_report_stress(&args[1..]),
         other => {
             eprintln!(
-                "report: unknown subcommand: {other} (expected merge|render|soak|step|hold|stress)"
+                "report: unknown subcommand: {other} (expected \
+                 merge|render|soak|soak-row|step|hold|stress)"
             );
             std::process::exit(2);
         }
@@ -2278,21 +2282,66 @@ fn run_report_soak(args: &[String]) -> ! {
         std::process::exit(2);
     });
 
-    // The judge validates only the legs the run declared, so the final line
-    // names them for the maintainer to copy into the archive row.
-    let legs = std::fs::read_to_string(&config)
-        .ok()
-        .and_then(|text| report::soak::parse_soak_config(&text).ok())
-        .map(|cfg| cfg.legs.keys().cloned().collect::<Vec<_>>().join(", "))
-        .unwrap_or_default();
+    // The legs the judge judged, as `report soak-row` writes them.
     eprintln!(
         "report soak: overall_pass={} legs={} ({} verdict(s), {} provisional)",
         results.overall_pass,
-        legs,
+        results.judged_legs().join(", "),
         results.verdicts.len(),
         results.verdicts.iter().filter(|v| v.provisional).count()
     );
     std::process::exit(if results.overall_pass { 0 } else { 1 });
+}
+
+/// `report soak-row --dir HARVEST --completed-utc YYYY-MM-DDTHH:MM:SSZ
+/// [--out FILE]`
+///
+/// Writes the soak's archive row (`report::soak::soak_row`) as JSON to
+/// `--out`, or to stdout without it. `--completed-utc` is when the run's
+/// workers ended. Exits 0 when the row was written, whatever the run's
+/// verdict; 2 on a usage error or a refusal, writing nothing.
+fn run_report_soak_row(args: &[String]) -> ! {
+    let mut dir: Option<PathBuf> = None;
+    let mut completed_utc: Option<String> = None;
+    let mut out: Option<String> = None;
+    let mut i = 0;
+    while i < args.len() {
+        match args[i].as_str() {
+            "--dir" => {
+                dir = Some(PathBuf::from(require_value(
+                    args,
+                    i,
+                    "report soak-row: --dir",
+                )));
+                i += 2;
+            }
+            "--completed-utc" => {
+                completed_utc = Some(require_value(args, i, "report soak-row: --completed-utc"));
+                i += 2;
+            }
+            "--out" => {
+                out = Some(require_value(args, i, "report soak-row: --out"));
+                i += 2;
+            }
+            other => {
+                eprintln!("report soak-row: unknown argument: {other}");
+                std::process::exit(2);
+            }
+        }
+    }
+    let (Some(dir), Some(completed_utc)) = (dir, completed_utc) else {
+        eprintln!("report soak-row: --dir and --completed-utc are required");
+        std::process::exit(2);
+    };
+    let row = report::soak::soak_row(&dir, &completed_utc).unwrap_or_else(|e| {
+        eprintln!("report soak-row: {e}");
+        std::process::exit(2);
+    });
+    if let Err(e) = cli::write_json(out.as_deref().unwrap_or("-"), &row) {
+        eprintln!("report soak-row: {e}");
+        std::process::exit(2);
+    }
+    std::process::exit(0);
 }
 
 /// Shared flag parsing for `report step`/`report hold`: `--dir DIR

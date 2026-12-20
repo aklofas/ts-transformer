@@ -274,6 +274,147 @@ fn a_threshold_that_is_not_a_positive_number_is_refused() {
     }
 }
 
+/// A copy of the fixture with the `provenance.json` a launch writes:
+/// `source.head` is not the fixture's `judge_commit`, so a row that took its
+/// tree from the judge would show it.
+const SOURCE_HEAD: &str = "0123456789abcdef0123456789abcdef01234567";
+
+fn soak_row_harvest(ws: &Workspace, dirty: serde_json::Value) -> PathBuf {
+    let dir = ws.harvest("archive", "harvest");
+    let provenance = serde_json::json!({"source": {"head": SOURCE_HEAD, "dirty": dirty}});
+    fs::write(dir.join("provenance.json"), provenance.to_string()).unwrap();
+    dir
+}
+
+fn soak_row(dir: &Path, completed_utc: &str, out: Option<&Path>) -> Output {
+    let mut cmd = Command::new(BIN);
+    cmd.args(["report", "soak-row", "--dir"])
+        .arg(dir)
+        .args(["--completed-utc", completed_utc]);
+    if let Some(out) = out {
+        cmd.arg("--out").arg(out);
+    }
+    cmd.output().unwrap()
+}
+
+fn fixture_results() -> serde_json::Value {
+    serde_json::from_slice(&fs::read(fixture().join(ARCHIVED_NAME)).unwrap()).unwrap()
+}
+
+#[test]
+fn soak_row_from_the_fixture() {
+    let ws = Workspace::new("soak-row");
+    let dir = soak_row_harvest(&ws, serde_json::json!(false));
+    let out_path = ws.root.join("archive-row.json");
+    let out = soak_row(&dir, "2026-12-20T08:15:30Z", Some(&out_path));
+    assert_eq!(out.status.code(), Some(0), "{out:?}");
+    let row: serde_json::Value = serde_json::from_slice(&fs::read(&out_path).unwrap()).unwrap();
+    let judge_commit = fixture_results()["judge_commit"].clone();
+    assert_ne!(judge_commit, SOURCE_HEAD);
+    assert_eq!(
+        row,
+        serde_json::json!({
+            "kind": "soak",
+            "tree": SOURCE_HEAD,
+            "date": "2026-12-20",
+            "completed_utc": "2026-12-20T08:15:30Z",
+            "overall_pass": false,
+            "expected_duration_s": 600,
+            "legs": ["rist", "rtsp-publish", "rtsp-publish-es", "srt", "whep"],
+            "arch": "x86_64",
+            "judge_commit": judge_commit,
+            "release_profile": false,
+        })
+    );
+    // Without `--out` the row goes to stdout.
+    let printed = soak_row(&dir, "2026-12-20T08:15:30Z", None);
+    assert_eq!(printed.status.code(), Some(0), "{printed:?}");
+    let printed: serde_json::Value = serde_json::from_slice(&printed.stdout).unwrap();
+    assert_eq!(printed, row);
+
+    // The legs are the ones the judge judged, not the ones the config
+    // declared; the verdict and the profile are the results' own.
+    let mut results = fixture_results();
+    results["whep_legs"] = serde_json::json!([]);
+    results["overall_pass"] = serde_json::json!(true);
+    results["release_profile"] = serde_json::json!({"eligible": true, "reasons": []});
+    fs::write(dir.join(ARCHIVED_NAME), results.to_string()).unwrap();
+    let out = soak_row(&dir, "2026-12-31T23:59:59Z", None);
+    assert_eq!(out.status.code(), Some(0), "{out:?}");
+    let row: serde_json::Value = serde_json::from_slice(&out.stdout).unwrap();
+    assert_eq!(
+        row["legs"],
+        serde_json::json!(["rist", "rtsp-publish", "rtsp-publish-es", "srt"])
+    );
+    assert_eq!(row["overall_pass"], true);
+    assert_eq!(row["release_profile"], true);
+    assert_eq!(row["date"], "2026-12-31");
+}
+
+#[test]
+fn soak_row_refuses_a_dirty_source_a_malformed_time_and_a_missing_file() {
+    let refused = |dir: &Path, completed_utc: &str, why: &str| {
+        let out_path = dir.parent().unwrap().join("refused-row.json");
+        let out = soak_row(dir, completed_utc, Some(&out_path));
+        let err = String::from_utf8_lossy(&out.stderr).to_string();
+        assert_eq!(out.status.code(), Some(2), "{completed_utc}: {err}");
+        assert!(err.starts_with("report soak-row: "), "{err}");
+        assert!(err.contains(why), "{completed_utc}: {err}");
+        assert!(
+            !out_path.exists(),
+            "{completed_utc}: a refused row was written"
+        );
+    };
+    let ws = Workspace::new("soak-row-refused");
+    let dir = soak_row_harvest(&ws, serde_json::json!(true));
+    refused(&dir, "2026-12-20T08:15:30Z", "source.dirty: true");
+
+    let ws = Workspace::new("soak-row-time");
+    let dir = soak_row_harvest(&ws, serde_json::json!(false));
+    for bad in [
+        "",
+        "2026-12-20",
+        "2026-12-20 08:15:30Z",
+        "2026-12-20T08:15:30",
+        "2026-12-20T08:15:30+00:00",
+        "2026-12-20T08:15:30.5Z",
+        "2026-13-01T00:00:00Z",
+        "2026-02-29T00:00:00Z",
+        "2026-04-31T00:00:00Z",
+        "2026-12-20T24:00:00Z",
+        "2026-12-20T08:60:00Z",
+        "2026-12-20T08:15:60Z",
+        "2026-12-2OT08:15:30Z",
+    ] {
+        refused(&dir, bad, "--completed-utc must be YYYY-MM-DDTHH:MM:SSZ");
+    }
+    // A leap day is a day.
+    assert_eq!(
+        soak_row(&dir, "2028-02-29T00:00:00Z", None).status.code(),
+        Some(0)
+    );
+
+    for (name, value) in [
+        (
+            "provenance.json",
+            serde_json::json!({"source": {"head": SOURCE_HEAD}}),
+        ),
+        (
+            "provenance.json",
+            serde_json::json!({"source": {"head": "abc", "dirty": false}}),
+        ),
+    ] {
+        fs::write(dir.join(name), value.to_string()).unwrap();
+        refused(&dir, "2026-12-20T08:15:30Z", "provenance.json");
+    }
+    for name in ["provenance.json", "soak-config.json", ARCHIVED_NAME] {
+        let ws = Workspace::new("soak-row-missing");
+        let dir = soak_row_harvest(&ws, serde_json::json!(false));
+        fs::remove_file(dir.join(name)).unwrap();
+        refused(&dir, "2026-12-20T08:15:30Z", name);
+    }
+}
+
 #[test]
 fn a_declared_leg_without_its_report_is_not_judged() {
     let ws = Workspace::new("missing");

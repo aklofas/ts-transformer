@@ -3193,6 +3193,138 @@ pub fn release_profile(
     }
 }
 
+impl SoakResults {
+    /// The legs the judge judged, sorted by name: the srt and rist legs,
+    /// the publish legs and the WHEP legs.
+    #[must_use]
+    pub fn judged_legs(&self) -> Vec<String> {
+        let mut legs: Vec<String> = self
+            .legs
+            .iter()
+            .map(|l| l.leg.clone())
+            .chain(self.publish_legs.iter().map(|l| l.leg.clone()))
+            .chain(self.whep_legs.iter().map(|l| l.leg.clone()))
+            .collect();
+        legs.sort();
+        legs
+    }
+}
+
+/// The archive row of one soak (`report soak-row`): the run's facts, in
+/// the keys a soak row of `tests/coverage/evidence-archives.toml` uses. The
+/// release gate judges them; nothing here does.
+#[derive(Debug, Clone, PartialEq, Serialize)]
+pub struct SoakRow {
+    pub kind: String,
+    /// The commit the run was launched from (`provenance.json`'s
+    /// `source.head`).
+    pub tree: String,
+    /// `completed_utc`'s date.
+    pub date: String,
+    pub completed_utc: String,
+    pub overall_pass: bool,
+    pub expected_duration_s: u64,
+    /// [`SoakResults::judged_legs`].
+    pub legs: Vec<String>,
+    /// `soak-config.json`'s `arch`; left out when the config has none.
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub arch: Option<String>,
+    /// The commit of the binary that judged the run.
+    pub judge_commit: String,
+    /// `release_profile.eligible`.
+    pub release_profile: bool,
+}
+
+/// Reads `soak-results.json`, `soak-config.json` and `provenance.json` in
+/// `dir` and builds the run's [`SoakRow`]. Refuses a file that is missing
+/// or does not parse, a `completed_utc` that is not a real
+/// `YYYY-MM-DDTHH:MM:SSZ` time, and a run launched from a tree with
+/// uncommitted changes (`source.dirty: true`), which no commit names.
+pub fn soak_row(dir: &Path, completed_utc: &str) -> Result<SoakRow, String> {
+    if !is_utc_second(completed_utc) {
+        return Err(format!(
+            "--completed-utc must be YYYY-MM-DDTHH:MM:SSZ, a real UTC time to the second, got \
+             '{completed_utc}'"
+        ));
+    }
+    let read = |name: &str| {
+        let path = dir.join(name);
+        std::fs::read_to_string(&path).map_err(|e| format!("read {}: {e}", path.display()))
+    };
+    let results: SoakResults = serde_json::from_str(&read("soak-results.json")?)
+        .map_err(|e| format!("parse soak-results.json: {e}"))?;
+    let config = parse_soak_config(&read("soak-config.json")?)
+        .map_err(|e| format!("soak-config.json: {e}"))?;
+    let provenance: serde_json::Value = serde_json::from_str(&read("provenance.json")?)
+        .map_err(|e| format!("parse provenance.json: {e}"))?;
+    let tree = provenance
+        .pointer("/source/head")
+        .and_then(serde_json::Value::as_str)
+        .filter(|head| head.len() == 40 && head.bytes().all(|b| b.is_ascii_hexdigit()))
+        .ok_or("provenance.json has no source.head of 40 hex digits")?;
+    match provenance
+        .pointer("/source/dirty")
+        .and_then(serde_json::Value::as_bool)
+    {
+        Some(false) => {}
+        Some(true) => {
+            return Err(format!(
+                "provenance.json says source.dirty: true: the run was launched from {tree} with \
+                 uncommitted changes, which no commit names"
+            ));
+        }
+        None => return Err("provenance.json has no boolean source.dirty".to_string()),
+    }
+    let duration = results.expected_duration_s;
+    if !(duration >= 0.0 && duration.fract() == 0.0) {
+        return Err(format!(
+            "soak-results.json's expected_duration_s {duration} is not a whole number of seconds"
+        ));
+    }
+    Ok(SoakRow {
+        kind: "soak".to_string(),
+        tree: tree.to_string(),
+        date: completed_utc[..10].to_string(),
+        completed_utc: completed_utc.to_string(),
+        overall_pass: results.overall_pass,
+        expected_duration_s: duration as u64,
+        legs: results.judged_legs(),
+        arch: config.arch,
+        judge_commit: results.judge_commit,
+        release_profile: results.release_profile.eligible,
+    })
+}
+
+/// `YYYY-MM-DDTHH:MM:SSZ`, a date that exists and a time of day without a
+/// leap second.
+fn is_utc_second(s: &str) -> bool {
+    let b = s.as_bytes();
+    if b.len() != 20 {
+        return false;
+    }
+    let shape = b"dddd-dd-ddTdd:dd:ddZ";
+    if !b.iter().zip(shape).all(|(c, want)| {
+        if *want == b'd' {
+            c.is_ascii_digit()
+        } else {
+            c == want
+        }
+    }) {
+        return false;
+    }
+    let num = |from: usize, to: usize| s[from..to].parse::<u32>().expect("checked digits");
+    let (year, month, day) = (num(0, 4), num(5, 7), num(8, 10));
+    let leap = year % 4 == 0 && (year % 100 != 0 || year % 400 == 0);
+    let days = match month {
+        1 | 3 | 5 | 7 | 8 | 10 | 12 => 31,
+        4 | 6 | 9 | 11 => 30,
+        2 if leap => 29,
+        2 => 28,
+        _ => return false,
+    };
+    (1..=days).contains(&day) && num(11, 13) < 24 && num(14, 16) < 60 && num(17, 19) < 60
+}
+
 /// The `sample_misses` limitation: empty RSS reads of a pid that reported
 /// again afterwards. Absent when there were none.
 fn sample_miss_limitations(misses: &[&RssSample]) -> Option<String> {
