@@ -92,8 +92,25 @@ Every capture that changed against the baseline, every capture the baseline
 does not hold and every capture the baseline holds that this corpus lacks
 fails the sweep until it is accepted by name with
 `--accept <sha256> --because <text>`. The reason is evidence: the sweep
-summary keeps it for each addition and removal, and the report prints it. An
+summary keeps it for every acceptance, a change as much as an addition or a
+removal, and the report prints it and writes it to the run's acceptance
+appendix (see [How results are cited](#how-results-are-cited)). An
 `--accept` that matches no such capture fails the sweep too.
+
+The two manifests name capture sets. Two fingerprints name decoded results:
+the sweep summary's `baseline_digests_sha256` is a SHA-256 over the digest
+files the baseline's manifest lists (each file's name, its length and its
+bytes, in manifest order), and `digests_sha256` is the same over the digests
+this sweep wrote. A baseline of the same captures from another run reads
+differently whenever its decoded results differ. The first can be read off a
+digests directory before any sweep:
+
+```bash
+tst-interop corpus fingerprint BASELINE
+```
+
+It prints the SHA-256 and refuses a directory without a whole manifest
+(exit 2).
 
 A digests directory written before manifests existed needs one, once:
 
@@ -250,32 +267,65 @@ tst-interop corpus sweep DIR --out RUN
 #    --budget-seconds changes the two-hour budget.
 tst-interop corpus replay DIR --out RUN --paths srt,tcp --budget-seconds 1800
 
-# 4. Report: a Markdown summary and the one-line archive row.
-tst-interop corpus report RUN --markdown RUN/report.md --archive-row RUN/archive-row.json
+# 4. Report: a Markdown summary, the one-line archive row and the acceptance
+#    appendix. --completed-utc dates the row by when the run completed.
+tst-interop corpus report RUN --markdown RUN/report.md --archive-row RUN/archive-row.json \
+  --acceptances RUN/acceptances.txt --completed-utc "$(date -u +%Y-%m-%dT%H:%M:%SZ)"
 ```
 
 Exit status is 0 on a pass, 1 when the sweep or replay fails, and 2 on a usage
 or I/O error. `report` exits 0 even for a failed run, because its job is to
 describe it.
 
-The release VM runs exactly this sequence, with the bucket sync before it and
-the digest push after, through `scripts/interop/release-vm-corpus.sh`. The
+The release VM runs this sequence, with the bucket sync before it and the
+digest push after, through `scripts/interop/release-vm-corpus.sh`. Its report
+step writes the appendix to `RUN/acceptances.txt` and passes, as
+`--completed-utc`, the time the last stage before the report ended. The
 script takes either `--baseline DIR` or `--no-baseline` and refuses to run
 with neither, so a release run never skips the comparison by a forgotten
 flag.
 
 ## How results are cited
 
-The archive row holds nine counts: files, identical, changed and explained,
-new and accepted, invariant failures, parse failures, replayed files, transport
-paths and failed replays (a row written before 0.11.0 has no new and accepted
-count). A run without a replay is not a pass, and neither is a run whose
-replay belongs to an earlier sweep: a new sweep removes the old replay's
-results, and the report accepts a replay only when it recorded the sweep's
-tree and the digests it ran against. The row is added to the archive
-list that the release qualification reads.
+The archive row holds ten counts: files, identical, changed and explained,
+new and accepted, removed and accepted, invariant failures, parse failures,
+replayed files, transport paths and failed replays (a row written before
+0.11.0 has neither the new nor the removed count). Beside them it carries the
+two manifest digests, the two fingerprints, `acceptances_sha256`,
+`producer_commit` and, with `--completed-utc`, `completed_utc` and its date
+part as `date` (without the flag it carries neither, and the date is the
+maintainer's to write).
 
-A release qualification run requires a passing corpus archive for the exact
-tree that was soaked, and its record carries a release-only line with those
-counts. See [validation evidence](/docs/project/validation-evidence.md)
-for how the record is published.
+A run without a replay is not a pass, and neither is a run whose replay
+belongs to an earlier sweep or another build. The sweep and the replay record
+the commit `tst-interop` was built from as `producer_commit`, and
+`corpus replay` refuses a `sweep.json` that names another build or none:
+sweep again with the same build. A new sweep removes the old replay's
+results, and the report accepts a replay only when it recorded the sweep's
+tree, the digests it ran against and the sweep's build; any other replay
+counts as none. The row is added to the archive list that the release
+qualification reads.
+
+The acceptance appendix (`--acceptances FILE`) has one line per accepted
+capture, sorted: `changed`, `new` or `removed`, its SHA-256 and the reason.
+The row's `acceptances_sha256` is the file's SHA-256, and its three explained
+counts count its lines of each kind. A release commits the file beside the
+archive list as `tests/coverage/corpus-acceptances/<id>.txt`, so it is
+published: a reason names no capture's file name, path or internal name,
+only what changed and why that is right. `--because` takes one line of text
+and refuses a control character or a line separator.
+
+A release qualification run requires a passing corpus archive on a tree
+equivalent to the qualified commit: the same tree, or one that differs from
+it only in release documents, the files the
+[release checklist](/docs/project/releasing.md)'s freeze step lists. The
+row's `producer_commit` must be its own `tree`, its
+`baseline_digests_sha256` must be the pin `[corpus]
+expected_baseline_digests_sha256` in `tests/coverage/evidence-archives.toml`
+(the previous release's decoded results; a release with the pin empty is
+refused), its two manifest digests must be the pinned capture sets, and its
+appendix must be committed with the SHA-256 and counts the row names. The
+record carries a release-only line with those counts. The release
+checklist has each step, and
+[validation evidence](/docs/project/validation-evidence.md) how the record
+is published.
