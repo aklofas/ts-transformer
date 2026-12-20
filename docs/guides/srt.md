@@ -61,12 +61,15 @@ The connection model mirrors `std::net::TcpStream` / `TcpListener`:
   this for you: they read the broken connection on for at most one latency
   plus 50 ms and then report the break once. On a `SrtTransport` used both
   ways, a `send_bytes` that meets the break returns `Broken` and every later
-  send `Closed`, while the receive side still reads what libsrt holds and
-  then reports the break once. A `recv` already waiting
+  send `Closed`. When libsrt still holds data for the receive side, or a
+  receive is already reading the broken connection on, the receive side
+  reads what is held and then reports the break once; otherwise the next
+  receive reads `Closed` at once. A `recv` already waiting
   when the close arrives returns `ConnectionBroken`; with the vendored libsrt
   (the Python wheels and the JVM JAR bundle it; a build from source uses it
-  unless pkg-config finds a suitable system libsrt, 1.5.7 or later with the
-  same crypto backend, and `SRT_FORCE_VENDORED=1` always uses it) the message
+  unless pkg-config finds a suitable system libsrt, 1.5.7 or later and built
+  against mbedTLS when the default `mbedtls` feature is on;
+  `SRT_FORCE_VENDORED=1` always uses it) the message
   it was about to hand out is kept for the next call, so nothing that arrived
   is lost on a link without loss, while a system libsrt found by pkg-config
   drops it, at most one message per close.

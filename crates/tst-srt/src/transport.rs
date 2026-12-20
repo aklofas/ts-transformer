@@ -110,7 +110,8 @@ const DRAIN_SLACK: Duration = Duration::from_millis(50);
 /// the first receive after the break, and until one comes nothing runs and
 /// the socket stays until `close()` or drop. Every later `send_bytes`
 /// answers `Closed` without calling libsrt (`ExplicitClose` once a cancel
-/// has fired or process exit has begun), and `is_alive` reads `false`.
+/// has fired or process exit has begun; a message over the payload limit
+/// still answers `TooLarge` first), and `is_alive` reads `false`.
 /// With nothing held, the send closes the socket at once.
 ///
 /// # `TransportError::Backpressure` / `Broken` `errno_code` mapping
@@ -260,7 +261,13 @@ impl SrtTransport {
     /// Snapshot the libsrt-flavored 17-field [`SrtStats`] for the underlying
     /// socket. Returns `Err(IoError::SocketClosed)` once the transport
     /// has been closed (either explicitly via [`Transport::close`] or
-    /// implicitly after a `Broken` send/recv tore the socket down).
+    /// implicitly after a `Broken` send/recv tore the socket down) and
+    /// once libsrt has removed the socket. While the socket is kept after
+    /// the break (a receive reading the broken connection to its end, or a
+    /// `Broken` send that left it to the receive side), libsrt refuses
+    /// statistics for the broken connection and this returns its error,
+    /// `Err(IoError::Other { kind: SrtErrno::Connection, .. })` ("Connection
+    /// was broken").
     ///
     /// Use [`Transport::socket_stats`] / [`tst_core::transport::RecvTransport::socket_stats`]
     /// for the scheme-neutral 16-field projection; this accessor exposes
