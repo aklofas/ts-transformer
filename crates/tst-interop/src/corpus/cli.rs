@@ -344,6 +344,7 @@ fn run_replay(args: &[String]) -> ! {
 
 fn run_report(args: &[String]) -> ! {
     let (mut run, mut markdown, mut archive, mut acceptances) = (None, None, None, None);
+    let mut completed_utc = None;
     let mut i = 0;
     while i < args.len() {
         match args[i].as_str() {
@@ -352,6 +353,7 @@ fn run_report(args: &[String]) -> ! {
             "--acceptances" => {
                 acceptances = Some(PathBuf::from(value(args, i, "--acceptances")));
             }
+            "--completed-utc" => completed_utc = Some(value(args, i, "--completed-utc")),
             a if a.starts_with("--") => fail("unknown option"),
             _ => {
                 if run.is_some() {
@@ -371,6 +373,7 @@ fn run_report(args: &[String]) -> ! {
         markdown: markdown.as_deref(),
         archive_row: archive.as_deref(),
         acceptances: acceptances.as_deref(),
+        completed_utc: completed_utc.as_deref(),
     };
     // A failed run is still reported: this exits 0 or 2 only.
     match super::report::run(&run, &outputs) {

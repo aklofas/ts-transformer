@@ -64,6 +64,13 @@ pub struct ArchiveRow {
     /// the row counts a replay. The release gate requires the row's tree.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub producer_commit: Option<String>,
+    /// The UTC time the run's last stage completed (`--completed-utc`,
+    /// `YYYY-MM-DDTHH:MM:SSZ`), and its date: the date that orders the row
+    /// in the archive table. Absent without the flag.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub completed_utc: Option<String>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub date: Option<String>,
     pub note: String,
 }
 
@@ -74,6 +81,40 @@ pub struct ReportOutputs<'a> {
     pub archive_row: Option<&'a Path>,
     /// The acceptance appendix the row's `acceptances_sha256` names.
     pub acceptances: Option<&'a Path>,
+    /// When the run completed, `YYYY-MM-DDTHH:MM:SSZ`: sets the row's
+    /// `completed_utc` and `date`.
+    pub completed_utc: Option<&'a str>,
+}
+
+/// `t` is `YYYY-MM-DDTHH:MM:SSZ` and names a real UTC time (no leap second).
+fn is_utc_time(t: &str) -> bool {
+    let b = t.as_bytes();
+    let shaped = b.len() == 20
+        && b.iter().enumerate().all(|(i, c)| match i {
+            4 | 7 => *c == b'-',
+            10 => *c == b'T',
+            13 | 16 => *c == b':',
+            19 => *c == b'Z',
+            _ => c.is_ascii_digit(),
+        });
+    if !shaped {
+        return false;
+    }
+    let n = |from: usize, to: usize| {
+        b[from..to]
+            .iter()
+            .fold(0u32, |acc, c| acc * 10 + u32::from(c - b'0'))
+    };
+    let (year, month, day) = (n(0, 4), n(5, 7), n(8, 10));
+    let leap = year % 4 == 0 && (year % 100 != 0 || year % 400 == 0);
+    let days = match month {
+        1 | 3 | 5 | 7 | 8 | 10 | 12 => 31,
+        4 | 6 | 9 | 11 => 30,
+        2 if leap => 29,
+        2 => 28,
+        _ => return false,
+    };
+    (1..=days).contains(&day) && n(11, 13) < 24 && n(14, 16) < 60 && n(17, 19) < 60
 }
 
 fn appendix_text(sweep: &SweepSummary) -> String {
@@ -178,6 +219,8 @@ pub fn archive_row(sweep: &SweepSummary, replay: Option<&ReplaySummary>) -> Arch
         digests_sha256: sweep.digests_sha256.clone(),
         acceptances_sha256: sha256_hex(appendix_text(sweep).as_bytes()),
         producer_commit: sweep.producer_commit.clone(),
+        completed_utc: None,
+        date: None,
         note,
     }
 }
@@ -309,6 +352,13 @@ fn read_json<T: DeserializeOwned>(root: &Path, name: &str) -> Result<T, String> 
 /// Reads `sweep.json` (required) and `replay.json` (optional), writes the
 /// requested files and returns the row.
 pub fn run(run: &RunDir, outputs: &ReportOutputs) -> Result<ArchiveRow, String> {
+    if let Some(t) = outputs.completed_utc
+        && !is_utc_time(t)
+    {
+        return Err(format!(
+            "--completed-utc must be a UTC time YYYY-MM-DDTHH:MM:SSZ, not {t:?}"
+        ));
+    }
     let sweep: SweepSummary = read_json(&run.root, "sweep.json")?;
     // Checked before anything is written.
     let appendix = acceptances_appendix(&sweep)?;
@@ -329,6 +379,10 @@ pub fn run(run: &RunDir, outputs: &ReportOutputs) -> Result<ArchiveRow, String> 
         r => (r, false),
     };
     let mut row = archive_row(&sweep, replay.as_ref());
+    if let Some(t) = outputs.completed_utc {
+        row.completed_utc = Some(t.to_string());
+        row.date = Some(t[..10].to_string());
+    }
     if stale {
         row.note
             .push_str(" The replay belongs to an earlier sweep.");

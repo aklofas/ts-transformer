@@ -727,3 +727,69 @@ fn a_replay_by_another_build_is_no_replay() {
         assert_eq!(row.replay_files, 0);
     }
 }
+
+#[test]
+fn the_row_takes_its_date_from_completed_utc() {
+    let run = write_run("rep-completed", true);
+    let row_file = run.join("row.json");
+    let row = |extra: &[&str]| {
+        let mut args: Vec<&std::ffi::OsStr> = vec!["--archive-row".as_ref(), row_file.as_os_str()];
+        args.extend(extra.iter().map(|a| std::ffi::OsStr::new(*a)));
+        let out = report_cli(&run, &args);
+        assert_eq!(out.status.code(), Some(0), "{out:?}");
+        serde_json::from_str::<serde_json::Value>(&std::fs::read_to_string(&row_file).unwrap())
+            .unwrap()
+    };
+    let dated = row(&["--completed-utc", "2026-12-20T07:08:09Z"]);
+    assert_eq!(dated["completed_utc"], "2026-12-20T07:08:09Z");
+    assert_eq!(dated["date"], "2026-12-20");
+    let leap = row(&["--completed-utc", "2028-02-29T23:59:59Z"]);
+    assert_eq!(leap["date"], "2028-02-29");
+    // Without the flag the row carries neither: the date is then the
+    // operator's to write.
+    let bare = row(&[]);
+    let o = bare.as_object().unwrap();
+    assert!(
+        !o.contains_key("completed_utc") && !o.contains_key("date"),
+        "{bare}"
+    );
+}
+
+#[test]
+fn a_malformed_completed_utc_is_refused() {
+    let run = write_run("rep-completed-bad", true);
+    let row_file = run.join("row.json");
+    for bad in [
+        "2026-12-20 07:08:09",
+        "2026-12-20T07:08:09",
+        "2026-12-20T07:08:09+00:00",
+        "2026-12-20T07:08:09.5Z",
+        "2026-13-01T00:00:00Z",
+        "2026-00-10T00:00:00Z",
+        "2026-02-29T00:00:00Z",
+        "2026-04-31T00:00:00Z",
+        "2026-12-00T00:00:00Z",
+        "2026-12-20T24:00:00Z",
+        "2026-12-20T23:60:00Z",
+        "2026-12-20T23:59:60Z",
+        "２026-12-20T07:08:09Z",
+        "",
+    ] {
+        let out = report_cli(
+            &run,
+            &[
+                "--archive-row".as_ref(),
+                row_file.as_os_str(),
+                "--completed-utc".as_ref(),
+                bad.as_ref(),
+            ],
+        );
+        assert_eq!(out.status.code(), Some(2), "{bad:?}: {out:?}");
+        assert!(
+            String::from_utf8_lossy(&out.stderr)
+                .contains("--completed-utc must be a UTC time YYYY-MM-DDTHH:MM:SSZ"),
+            "{bad:?}: {out:?}"
+        );
+        assert!(!row_file.exists(), "{bad:?}");
+    }
+}
