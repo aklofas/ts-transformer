@@ -17,7 +17,7 @@
 
 use std::io::{ErrorKind, Read};
 use std::net::{TcpListener as StdTcpListener, TcpStream};
-use std::sync::atomic::{AtomicUsize, Ordering};
+use std::sync::atomic::{AtomicBool, AtomicUsize, Ordering};
 use std::sync::{Arc, Mutex, mpsc};
 use std::thread;
 use std::time::{Duration, Instant};
@@ -848,6 +848,157 @@ fn a_shell_retired_by_a_panic_delivers_every_byte_loopback() {
 #[test]
 fn a_shell_dropped_by_the_binding_layer_delivers_every_byte_loopback() {
     retired_without_the_callers_cancel(drop);
+}
+
+// ---------------------------------------------------------------------------
+// An end on one thread wakes a call on another: still no caller's cancel
+// ---------------------------------------------------------------------------
+
+/// A `TcpTransport` whose next send, once `park` is set, waits until the
+/// transport's latch is set and then sends (and fails as a cancelled send
+/// does). Its cancel handle's first `cancel`, when held, keeps its caller
+/// after the latch is set until `open`: an end that has fired its cancel
+/// and not yet gone on.
+struct Hold {
+    t: TcpTransport,
+    latch: Arc<HoldCancel>,
+    park: Arc<AtomicBool>,
+    parked: Arc<AtomicBool>,
+    sent: Arc<AtomicUsize>,
+}
+
+struct HoldCancel {
+    inner: Arc<dyn TransportCancel + Send + Sync>,
+    hold: AtomicBool,
+    open: AtomicBool,
+}
+
+impl HoldCancel {
+    fn open(&self) {
+        self.open.store(true, Ordering::SeqCst);
+    }
+}
+
+impl TransportCancel for HoldCancel {
+    fn cancel(&self) {
+        self.inner.cancel();
+        if self.hold.swap(false, Ordering::SeqCst) {
+            let deadline = Instant::now() + scaled(Duration::from_secs(10));
+            while !self.open.load(Ordering::SeqCst) {
+                assert!(Instant::now() < deadline, "the held cancel was never opened");
+                thread::sleep(ms(1));
+            }
+        }
+    }
+    fn is_cancelled(&self) -> bool {
+        self.inner.is_cancelled()
+    }
+}
+
+impl Hold {
+    fn connect(url: &str, hold: bool) -> Self {
+        let t = connect(url);
+        let latch = Arc::new(HoldCancel {
+            inner: Arc::new(t.cancel_handle()),
+            hold: AtomicBool::new(hold),
+            open: AtomicBool::new(false),
+        });
+        Self {
+            t,
+            latch,
+            park: Arc::default(),
+            parked: Arc::default(),
+            sent: Arc::default(),
+        }
+    }
+}
+
+impl Transport for Hold {
+    fn send_bytes(&mut self, b: &[u8]) -> Result<(), TransportError> {
+        if self.park.swap(false, Ordering::SeqCst) {
+            self.parked.store(true, Ordering::SeqCst);
+            let deadline = Instant::now() + scaled(Duration::from_secs(10));
+            while !self.latch.is_cancelled() {
+                assert!(Instant::now() < deadline, "the parked send was never woken");
+                thread::sleep(ms(1));
+            }
+        }
+        let r = self.t.send_bytes(b);
+        if r.is_ok() {
+            self.sent.fetch_add(b.len(), Ordering::SeqCst);
+        }
+        r
+    }
+    fn max_payload(&self) -> usize {
+        self.t.max_payload()
+    }
+    fn close(&mut self) {
+        Transport::close(&mut self.t);
+    }
+    fn abandon(&mut self) {
+        self.t.abandon();
+    }
+    fn is_alive(&self) -> bool {
+        Transport::is_alive(&self.t)
+    }
+    fn cancel_handle(&self) -> Option<Arc<dyn TransportCancel + Send + Sync>> {
+        Some(Arc::clone(&self.latch) as Arc<dyn TransportCancel + Send + Sync>)
+    }
+}
+
+/// Every byte `sent` reached the peer, in order, and then the end of the
+/// stream; the precondition is taken first.
+fn assert_delivered(peer: &mut Peer, sent: usize, what: &str) {
+    peer.assert_kernel_held(sent, what);
+    peer.go();
+    let (got, end) = peer.end();
+    assert_eq!(end, PeerEnd::Eof, "{what}: after {} of {sent} bytes", got.len());
+    assert_eq!(got.len(), sent, "{what}");
+}
+
+/// Two ordinary `MuxSender::close()` calls, no caller's cancel: a
+/// watchdog's close wakes a send parked on the sending thread, which then
+/// closes on the error it got back. Every byte arrives in order, whichever
+/// close takes the lock first: odd rounds hold the watchdog's close inside
+/// its own cancel until the sending thread's close has ended the
+/// connection.
+#[test]
+fn two_ordinary_mux_closes_on_two_threads_deliver_every_byte_loopback() {
+    let mut au = vec![0xBBu8; 3 * 1024];
+    for round in 0..6u32 {
+        let hold = round % 2 == 1;
+        let mut peer = Peer::spawn(Start::WhenTold, Pace::Fast);
+        let t = Hold::connect(&peer.url(BIG_SNDBUF), hold);
+        let (latch, park, parked, sent) = (
+            Arc::clone(&t.latch),
+            Arc::clone(&t.park),
+            Arc::clone(&t.parked),
+            Arc::clone(&t.sent),
+        );
+        let m = Arc::new(MuxSender::new(t, mux_config()).expect("mux sender"));
+        for i in 0..40u32 {
+            au[..5].copy_from_slice(&[0, 0, 0, 1, if i == 0 { 0x65 } else { 0x41 }]);
+            m.send_video(&au, Pts90khz::new(i64::from(i) * 3000), i == 0)
+                .expect("the kernel takes it");
+        }
+        park.store(true, Ordering::SeqCst);
+        let sending = {
+            let (m, latch, au) = (Arc::clone(&m), Arc::clone(&latch), au.clone());
+            thread::spawn(move || {
+                let r = m.send_video(&au, Pts90khz::new(40 * 3000), false);
+                m.close();
+                latch.open();
+                r.is_err()
+            })
+        };
+        while !parked.load(Ordering::SeqCst) {
+            thread::sleep(ms(1));
+        }
+        m.close();
+        assert!(sending.join().expect("the sending thread"), "the woken send failed");
+        let sent = sent.load(Ordering::SeqCst);
+        assert_delivered(&mut peer, sent, &format!("round {round}, hold {hold}"));
+    }
 }
 
 // ---------------------------------------------------------------------------

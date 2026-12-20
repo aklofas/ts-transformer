@@ -65,6 +65,7 @@ use tst_core::transport::{BrokenCause, Transport, TransportError};
 
 use crate::binding::kind::{coarsen, kind_of_mux, kind_of_transport};
 use crate::ending::{self, Ending};
+use core::sync::atomic::{AtomicU8, Ordering};
 use crate::mutex::ShellMutex;
 use crate::shell_error::ShellErrorKind;
 
@@ -176,6 +177,9 @@ pub struct MuxSender<T: Transport> {
     /// time. Held outside the inner Mutex so `close()` can fire it
     /// without competing with a concurrent `send_*` for the lock.
     cancel: Option<Arc<dyn tst_core::transport::TransportCancel + Send + Sync>>,
+    /// How every end ends the transport, decided once by the first `close`
+    /// or the drop (`decide_ending`): `UNDECIDED` until then.
+    ending: AtomicU8,
     /// Lifetime span — see [`crate::shell_error::ShellSpan`] for the
     /// unwind-safe rationale. Private; never exposed publicly.
     _span: crate::shell_error::ShellSpan,
@@ -259,6 +263,11 @@ pub(crate) enum PartsError {
     Drain(MuxSenderError),
 }
 
+/// The values of `MuxSender::ending`.
+const UNDECIDED: u8 = 0;
+const CLOSE: u8 = 1;
+const ABANDON: u8 = 2;
+
 /// Build the poisoned-lock error for a named `send_*` site.
 ///
 /// Called when `self.inner.lock()` returns `Err` (the Mutex is poisoned
@@ -299,6 +308,7 @@ impl<T: Transport> MuxSender<T> {
                 scratch: Vec::new(),
             }),
             cancel,
+            ending: AtomicU8::new(UNDECIDED),
             _span: core::panic::AssertUnwindSafe(span),
         })
     }
@@ -1066,22 +1076,23 @@ impl<T: Transport> MuxSender<T> {
     /// the buffered tail must be delivered — it drains first, reports
     /// failure, and only then closes.
     ///
-    /// The cancel `close` fires itself is not the caller's: the transport is
-    /// closed.
-    /// When the caller had fired the cancel ([`Self::cancel_handle`]) before
-    /// `close`, the transport is abandoned instead
-    /// ([`Transport::abandon`]): a `tcp://` or `tcps://` connection whose
-    /// written bytes have not left the machine is reset. After
-    /// [`Self::finish`] or an earlier `close`, it is closed.
+    /// The transport is closed, or abandoned ([`Transport::abandon`]) when
+    /// the caller had fired the cancel ([`Self::cancel_handle`]) before the
+    /// sender's first `close` or its drop began: a `tcp://` or `tcps://`
+    /// connection whose written bytes have not left the machine is then
+    /// reset. That first end decides for every later one, on any thread: the
+    /// cancel a `close` fires itself, and a caller's cancel fired after the
+    /// first `close` began, abandon nothing. After [`Self::finish`] the
+    /// transport is closed.
     ///
     /// Poisoned-lock handling: if a prior panic poisoned the inner
     /// mutex, `close` still cancels (waking any parked peer) and skips
     /// the drain/close bookkeeping rather than panicking — parity with
     /// `Drop`.
     pub fn close(&self) {
-        // Read from the stored handle, before this call's own cancel and
-        // before the lock a parked send holds.
-        let mut ending = ending::at_end_of(self.cancel.as_ref());
+        // Before this call's own cancel and before the lock a parked send
+        // holds.
+        let mut ending = self.decide_ending();
         if let Some(c) = &self.cancel {
             c.cancel();
         }
@@ -1092,6 +1103,26 @@ impl<T: Transport> MuxSender<T> {
             let _ = inner.drain_pending();
             inner.closed = true;
             ending.apply(&mut inner.transport);
+        }
+    }
+
+    /// The ending of this sender's ends, decided once: the first `close` or
+    /// the drop reads it here, before it fires its own cancel, and every
+    /// later end gets that answer. A later end must not read the latch
+    /// itself: an earlier `close` set it to wake a parked send.
+    fn decide_ending(&self) -> Ending {
+        let now = ending::at_end_of(self.cancel.as_ref());
+        let code = match now {
+            Ending::Close => CLOSE,
+            Ending::Abandon => ABANDON,
+        };
+        match self
+            .ending
+            .compare_exchange(UNDECIDED, code, Ordering::SeqCst, Ordering::SeqCst)
+        {
+            Ok(_) => now,
+            Err(ABANDON) => Ending::Abandon,
+            Err(_) => Ending::Close,
         }
     }
 
@@ -1178,10 +1209,11 @@ impl<T: Transport> MuxSender<T> {
         // field is moved out exactly once via ptr::read and `this` is
         // never touched afterwards (not even implicitly — it falls out of
         // scope with no destructor to run).
-        let (inner, cancel, span) = unsafe {
+        let (inner, cancel, _ending, span) = unsafe {
             (
                 std::ptr::read(&this.inner),
                 std::ptr::read(&this.cancel),
+                std::ptr::read(&this.ending),
                 std::ptr::read(&this._span),
             )
         };
@@ -1233,8 +1265,8 @@ impl<T: Transport> Drop for MuxSender<T> {
         // a prior explicit close() already drained + closed, so close-then-drop
         // would otherwise call transport.close() twice. Idempotent in practice,
         // but the gate keeps the contract consistent across the three shells.
-        // After the caller's cancel the transport is abandoned instead.
-        let ending = ending::at_end_of(self.cancel.as_ref());
+        // The first end's decision, as for `close`.
+        let ending = self.decide_ending();
         if let Ok(mut inner) = self.inner.lock()
             && !inner.closed
         {
@@ -3178,16 +3210,14 @@ mod ceiling_tests {
 #[cfg(test)]
 mod ending_tests {
     use super::*;
-    use crate::ending::testing::{EndLog, Ends, seen};
+    use crate::ending::testing::{EndLog, Ends, Gate, seen, wait_for};
+    use core::sync::atomic::{AtomicBool, Ordering};
     use tst_core::mpegts::mux::{MuxerProgramConfigBuilder, VideoCodec};
+    use tst_core::transport::TransportCancel;
 
     fn sender(cancelled: bool) -> (MuxSender<EndLog>, Ends) {
         let (t, ends) = EndLog::new();
-        let mut prog = MuxerProgramConfigBuilder::new(1, 0x1000);
-        prog.add_video(0x1011, VideoCodec::H264);
-        let mut b = MuxerConfig::builder();
-        b.add_program(prog.build());
-        let m = MuxSender::new(t, b.build().expect("config")).expect("mux sender");
+        let m = MuxSender::new(t, config()).expect("mux sender");
         if cancelled {
             m.cancel_handle().expect("a cancel handle").cancel();
         }
@@ -3216,6 +3246,129 @@ mod ending_tests {
             let _ = m.finish();
             assert_eq!(seen(&ends), ["close"], "cancelled {cancelled}");
         }
+    }
+
+    /// A transport whose next send, once `park` is set, waits until its
+    /// latch is set and then fails as a cancelled send does; its cancel
+    /// handle is a [`Gate`].
+    struct Parking {
+        gate: Arc<Gate>,
+        ends: Ends,
+        park: Arc<AtomicBool>,
+        parked: Arc<AtomicBool>,
+    }
+
+    impl Transport for Parking {
+        fn send_bytes(&mut self, _: &[u8]) -> Result<(), TransportError> {
+            if self.park.swap(false, Ordering::SeqCst) {
+                self.parked.store(true, Ordering::SeqCst);
+                wait_for("the latch", || self.gate.is_cancelled());
+            }
+            if self.gate.is_cancelled() {
+                Err(TransportError::ExplicitClose)
+            } else {
+                Ok(())
+            }
+        }
+        fn max_payload(&self) -> usize {
+            1316
+        }
+        fn close(&mut self) {
+            self.ends.lock().unwrap().push("close");
+        }
+        fn abandon(&mut self) {
+            self.ends.lock().unwrap().push("abandon");
+        }
+        fn is_alive(&self) -> bool {
+            !self.gate.is_cancelled()
+        }
+        fn cancel_handle(&self) -> Option<Arc<dyn TransportCancel + Send + Sync>> {
+            Some(Arc::clone(&self.gate) as Arc<dyn TransportCancel + Send + Sync>)
+        }
+    }
+
+    /// A sender over a [`Parking`] transport whose first cancel is held when
+    /// `hold`; its gate, ends, `park` and `parked`.
+    #[allow(clippy::type_complexity)]
+    fn parking(
+        hold: bool,
+    ) -> (
+        Arc<MuxSender<Parking>>,
+        Arc<Gate>,
+        Ends,
+        Arc<AtomicBool>,
+        Arc<AtomicBool>,
+    ) {
+        let (log, ends) = EndLog::new();
+        let gate = Gate::new(log.latch, hold);
+        let park = Arc::new(AtomicBool::new(false));
+        let parked = Arc::new(AtomicBool::new(false));
+        let t = Parking {
+            gate: Arc::clone(&gate),
+            ends: Arc::clone(&ends),
+            park: Arc::clone(&park),
+            parked: Arc::clone(&parked),
+        };
+        let m = MuxSender::new(t, config()).expect("mux sender");
+        (Arc::new(m), gate, ends, park, parked)
+    }
+
+    fn config() -> MuxerConfig {
+        let mut prog = MuxerProgramConfigBuilder::new(1, 0x1000);
+        prog.add_video(0x1011, VideoCodec::H264);
+        let mut b = MuxerConfig::builder();
+        b.add_program(prog.build());
+        b.build().expect("config")
+    }
+
+    /// A watchdog's `close` wakes a send parked on the sending thread, and
+    /// that thread then closes too, on the error it got back. Neither close
+    /// follows the caller's cancel, so the transport is closed, whichever
+    /// close takes the lock first: even rounds hold the watchdog's close
+    /// inside its own cancel until the sending thread's close has ended the
+    /// transport.
+    #[test]
+    fn a_close_after_another_closes_cancel_closes_the_transport() {
+        let au = [0, 0, 0, 1, 0x65, 0x88, 0x84, 0x00];
+        for round in 0..20 {
+            let hold = round % 2 == 0;
+            let (m, gate, ends, park, parked) = parking(hold);
+            park.store(true, Ordering::SeqCst);
+            let sending = {
+                let (m, gate) = (Arc::clone(&m), Arc::clone(&gate));
+                std::thread::spawn(move || {
+                    let r = m.send_video(&au, Pts90khz::new(0), true);
+                    m.close();
+                    gate.open();
+                    r.is_err()
+                })
+            };
+            wait_for("the send parked", || parked.load(Ordering::SeqCst));
+            m.close();
+            assert!(sending.join().expect("the sending thread"), "round {round}");
+            assert_eq!(
+                seen(&ends),
+                ["close", "close"],
+                "round {round}, hold {hold}"
+            );
+        }
+    }
+
+    /// The first `close` decides: a caller's cancel fired after it began,
+    /// and a `close` after that cancel, close the transport.
+    #[test]
+    fn a_callers_cancel_after_the_first_close_began_abandons_nothing() {
+        let (m, gate, ends, _, _) = parking(true);
+        let first = {
+            let m = Arc::clone(&m);
+            std::thread::spawn(move || m.close())
+        };
+        wait_for("the first close fired its cancel", || gate.is_cancelled());
+        m.cancel_handle().expect("a cancel handle").cancel();
+        m.close();
+        gate.open();
+        first.join().expect("the first close");
+        assert_eq!(seen(&ends), ["close", "close"]);
     }
 
     /// A `close` after `finish` closes the transport again, as before; the

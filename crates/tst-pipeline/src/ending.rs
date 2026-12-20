@@ -86,6 +86,7 @@ pub(crate) fn scoped<R>(_e: Ending, f: impl FnOnce() -> R) -> R {
 pub(crate) mod testing {
     use alloc::sync::Arc;
     use alloc::vec::Vec;
+    use core::sync::atomic::{AtomicBool, Ordering};
     use std::sync::Mutex;
 
     use tst_core::cancel::FlagCancel;
@@ -140,6 +141,50 @@ pub(crate) mod testing {
     /// What `ends` holds now.
     pub(crate) fn seen(ends: &Ends) -> Vec<&'static str> {
         ends.lock().unwrap().clone()
+    }
+
+    /// Wait up to 10 s for `cond`.
+    pub(crate) fn wait_for(what: &str, cond: impl Fn() -> bool) {
+        let deadline = std::time::Instant::now() + std::time::Duration::from_secs(10);
+        while !cond() {
+            assert!(std::time::Instant::now() < deadline, "never: {what}");
+            std::thread::sleep(std::time::Duration::from_millis(1));
+        }
+    }
+
+    /// A cancel handle over `latch` whose first `cancel`, when held, keeps
+    /// its caller after the latch is set until [`Gate::open`]: an end that
+    /// has fired its cancel and not yet gone on.
+    pub(crate) struct Gate {
+        pub(crate) latch: FlagCancel,
+        hold: AtomicBool,
+        open: AtomicBool,
+    }
+
+    impl Gate {
+        pub(crate) fn new(latch: FlagCancel, hold: bool) -> Arc<Self> {
+            Arc::new(Self {
+                latch,
+                hold: AtomicBool::new(hold),
+                open: AtomicBool::new(false),
+            })
+        }
+
+        pub(crate) fn open(&self) {
+            self.open.store(true, Ordering::SeqCst);
+        }
+    }
+
+    impl TransportCancel for Gate {
+        fn cancel(&self) {
+            self.latch.cancel();
+            if self.hold.swap(false, Ordering::SeqCst) {
+                wait_for("the gate opened", || self.open.load(Ordering::SeqCst));
+            }
+        }
+        fn is_cancelled(&self) -> bool {
+            self.latch.is_cancelled()
+        }
     }
 }
 
