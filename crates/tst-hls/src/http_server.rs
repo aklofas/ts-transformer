@@ -19,6 +19,7 @@ use hyper::{Request, Response, StatusCode};
 use hyper_util::rt::{TokioIo, TokioTimer};
 use tokio::io::{AsyncRead, AsyncWrite};
 use tokio::net::{TcpListener, TcpStream};
+use tokio::sync::{OwnedSemaphorePermit, Semaphore};
 use tokio_util::sync::CancellationToken;
 
 use crate::auth::check_basic_auth;
@@ -215,6 +216,10 @@ struct Server {
 }
 
 async fn accept_loop(listener: TcpListener, server: Arc<Server>) {
+    // A value past tokio's limit is as good as no cap.
+    let places = Arc::new(Semaphore::new(
+        server.limits.max_connections.min(Semaphore::MAX_PERMITS),
+    ));
     loop {
         let accepted = tokio::select! {
             _ = server.cancel.cancelled() => return,
@@ -223,14 +228,53 @@ async fn accept_loop(listener: TcpListener, server: Arc<Server>) {
         let Ok((sock, _peer)) = accepted else {
             continue;
         };
-        tokio::spawn(connection(sock, Arc::clone(&server)));
+        // The place is taken before the task exists, so a connection over
+        // the cap holds nothing: it is closed at once, with nothing sent.
+        let Some(place) = admit(&places) else {
+            drop(sock);
+            continue;
+        };
+        let conn = setup(sock, &server);
+        tokio::spawn(async move {
+            // Freed only once the connection's socket is closed.
+            let _place = place;
+            connection(conn).await;
+        });
+    }
+}
+
+/// A place under the cap for a connection just accepted, or `None` when
+/// `max_connections` are open.
+fn admit(places: &Arc<Semaphore>) -> Option<OwnedSemaphorePermit> {
+    Arc::clone(places).try_acquire_owned().ok()
+}
+
+/// A connection admitted under the cap, before its task starts.
+struct Conn {
+    sock: TcpStream,
+    server: Arc<Server>,
+    /// Ends this connection alone; a child of the server's, so `stop()`
+    /// ends every connection.
+    cancel: CancellationToken,
+}
+
+/// Every admitted socket passes through here before its task is spawned.
+fn setup(sock: TcpStream, server: &Arc<Server>) -> Conn {
+    Conn {
+        sock,
+        server: Arc::clone(server),
+        cancel: server.cancel.child_token(),
     }
 }
 
 /// One connection: the TLS handshake when the server has a certificate,
 /// then HTTP until the client leaves, a limit ends it, or the server stops.
-async fn connection(sock: TcpStream, server: Arc<Server>) {
-    let cancel = server.cancel.clone();
+async fn connection(conn: Conn) {
+    let Conn {
+        sock,
+        server,
+        cancel,
+    } = conn;
     #[cfg(feature = "tls")]
     if let Some(acceptor) = server.acceptor.clone() {
         // The handshake gets its own `request_timeout`; hyper's head timer

@@ -238,6 +238,63 @@ fn a_head_over_the_default_limits_is_answered_431_and_closed() {
     p.finish().unwrap();
 }
 
+/// The status of a playlist GET on a fresh connection, or `None` when the
+/// server ends the connection before answering.
+fn playlist_status(addr: SocketAddr) -> Option<u16> {
+    let mut s = connect(addr);
+    s.write_all(get("/playlist.m3u8").as_bytes()).ok()?;
+    let mut buf = Vec::new();
+    let mut b = [0u8; 4096];
+    while !buf.windows(4).any(|w| w == b"\r\n\r\n") {
+        match s.read(&mut b) {
+            Ok(0) => return None,
+            Ok(n) => buf.extend_from_slice(&b[..n]),
+            Err(e) if end_of(&e) == End::Reset => return None,
+            Err(e) => panic!("{e}"),
+        }
+    }
+    String::from_utf8_lossy(&buf[9..12]).parse().ok()
+}
+
+#[test]
+fn the_connection_over_the_cap_is_closed_at_once_and_a_freed_place_serves_the_next() {
+    // The head deadline is long: no held connection ends by it here.
+    let (p, addr) = start("cap", "max_connections=2&request_timeout=60000", 376);
+    let mut a = connect(addr);
+    let mut b = connect(addr);
+    let t0 = Instant::now();
+    let mut over = connect(addr);
+    let (end, took, got) = wait_end_tcp(&mut over, t0, SLACK);
+    assert_ne!(
+        end,
+        End::Open,
+        "the connection over the cap was held {took:?}"
+    );
+    assert_eq!(got, 0, "nothing is sent to a connection over the cap");
+    for s in [&mut a, &mut b] {
+        s.write_all(get("/playlist.m3u8").as_bytes()).unwrap();
+        assert_eq!(
+            read_response(s),
+            200,
+            "a connection within the cap is served"
+        );
+    }
+    drop(a);
+    // The place is free once the server has seen the close.
+    let deadline = Instant::now() + SLACK;
+    while playlist_status(addr) != Some(200) {
+        assert!(Instant::now() < deadline, "no place was freed by the close");
+        std::thread::sleep(Duration::from_millis(20));
+    }
+    b.write_all(get("/playlist.m3u8").as_bytes()).unwrap();
+    assert_eq!(
+        read_response(&mut b),
+        200,
+        "the other connection is still served"
+    );
+    p.finish().unwrap();
+}
+
 #[cfg(feature = "tls")]
 mod tls {
     use super::*;
