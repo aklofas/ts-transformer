@@ -95,8 +95,10 @@ impl PySender {
     ///
     /// `cancel`: an `OpenCancel` already cancelled refuses the open with
     /// the transport's `CLOSED` before the URL is parsed; one cancelled
-    /// while the connect runs does not interrupt it, but the open then
-    /// raises `CLOSED` and the connection is closed again.
+    /// during an `srt://` connect ends it (once its address is resolved),
+    /// and during another scheme's connect the connect runs to its end.
+    /// Either way the open then raises `CLOSED` and a connection it had
+    /// made is closed again.
     #[classmethod]
     #[pyo3(signature = (url, *, cancel = None))]
     fn open(

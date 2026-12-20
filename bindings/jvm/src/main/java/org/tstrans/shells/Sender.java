@@ -59,9 +59,10 @@ public class Sender extends NativeHandle {
     /**
      * Same as {@link #open(String)}, under {@code cancel}: an object already
      * cancelled refuses the open before the URL is parsed, and nothing is
-     * dialled. A cancel while the connect runs does not interrupt it, but the
-     * open then throws {@code CLOSED} and the connection is closed again (see
-     * {@link OpenCancel}).
+     * dialled. A cancel while an {@code srt://} connect runs ends it (once its
+     * address is resolved); another scheme's connect runs to its end. Either way
+     * the open then throws {@code CLOSED} and a connection it had made is closed
+     * again (see {@link OpenCancel}).
      *
      * @param url    {@code scheme://...} with per-transport query options
      * @param cancel the open's cancel; {@code null} is the same as {@link #open(String)}

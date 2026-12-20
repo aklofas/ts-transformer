@@ -24,11 +24,14 @@ import org.tstrans.NativeLoader;
  *       because there is no transport whose {@code CLOSED} could be thrown. The managed
  *       {@code fromUrl}s are SRT only and throw {@code SrtException(CLOSED)} whatever the
  *       URL.</li>
- *   <li>It ends a listener-mode first accept at any time. It does not interrupt a
- *       caller-mode dial (every sender, and a caller-mode {@code ManagedDemuxReceiver}):
- *       the dial runs to its end, and an open that finishes after the cancel throws
- *       {@code CLOSED} whatever the dial did. A connection it had just made is closed
- *       again and nothing is handed out.</li>
+ *   <li>It ends a listener-mode first accept at any time, and an {@code srt://}
+ *       caller-mode dial (every SRT sender, and a caller-mode {@code ManagedDemuxReceiver})
+ *       once its address is resolved: the name lookup runs on. The dial of another scheme
+ *       runs to its end. Either way an open that finishes after the cancel throws
+ *       {@code CLOSED} whatever the dial did, and a connection it had just made is closed
+ *       again and nothing is handed out. A cancelled SRT dial sends nothing to the peer,
+ *       so a listener that had already accepted it keeps that connection until its peer
+ *       idle timeout (5 s by default).</li>
  *   <li>It is not the shell's cancel handle. Once an open has returned, {@code cancel()}
  *       does nothing to the shell it returned (a managed receiver keeps reconnecting); use
  *       the shell's {@code cancelHandle()} from then on.</li>

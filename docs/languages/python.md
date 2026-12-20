@@ -761,10 +761,13 @@ The rules:
   (`CLOSED`), the muxer or demuxer configuration, the URL, then the
   connect or bind; so `MuxSender.open` refuses a program configuration
   without connecting.
-- It ends a listener-mode first accept at any time. It does not interrupt
-  a caller-mode connect, but an open that finishes after the cancel raises
-  `CLOSED` whatever it did, and a connection it had just made is closed
-  again: nothing is handed out. The senders' opens (`Sender.open`,
+- It ends a listener-mode first accept at any time, and an `srt://`
+  caller-mode connect once its address is resolved (the name lookup runs
+  on); another scheme's connect runs to its end. An open that finishes after
+  the cancel raises `CLOSED` whatever it did, and a connection it had just
+  made is closed again: nothing is handed out. A cancelled SRT connect sends
+  nothing to the peer, so a listener that had already accepted it keeps that
+  connection until its peer idle timeout (5 s by default). The senders' opens (`Sender.open`,
   `MuxSender.open`, `ManagedSender.from_url`,
   `ManagedMuxSender.from_url`) take the argument for this rule and for the
   refusal of an object already cancelled.

@@ -462,6 +462,9 @@ pub unsafe extern "C" fn tst_managed_sender_close(p: *mut TstManagedSender) {
 /// transport's cancel handle through `ManagedTransport`'s atomic
 /// snapshot.
 ///
+/// A cancel also ends a re-dial in progress (once its address is resolved),
+/// so a send parked in the reconnect returns at once.
+///
 /// Returns 0 on success, `TST_E_INVALID_CONFIG` if the pointer is null.
 ///
 /// After cancel a `_send_*` reports `TST_E_CLOSED` (-7), as on the plain

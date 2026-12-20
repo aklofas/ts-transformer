@@ -192,9 +192,13 @@ class OpenCancel:
       then the URL, then connects.
     - `cancel()` ends a listener-mode first accept at any time: the open
       raises `SrtError(CLOSED)` and the port is released.
-    - It does not interrupt a caller-mode connect, but an open that
-      finishes after the cancel raises `CLOSED` and the connection is
-      closed again: nothing is handed out.
+    - It ends an `srt://` caller-mode connect once its address is
+      resolved (the name lookup runs on); another scheme's connect runs to
+      its end. An open that finishes after the cancel raises `CLOSED` and a
+      connection it had made is closed again: nothing is handed out. A
+      cancelled SRT connect sends nothing to the peer, so a listener that
+      had already accepted it keeps that connection until its peer idle
+      timeout (5 s by default).
     - It is not the shell's cancel handle. An open that returned before
       the cancel is untouched by it, a managed receiver's later
       reconnects included; from then on use the shell's
@@ -225,8 +229,10 @@ class Sender:
     @classmethod
     def open(cls, url: str, *, cancel: Optional[OpenCancel] = ...) -> Sender:
         """`cancel`: an `OpenCancel` already cancelled raises the transport's
-        `CLOSED`; one cancelled during the connect does not interrupt it, but
-        the open then raises `CLOSED` and the connection is closed again."""
+        `CLOSED`; one cancelled during an `srt://` connect ends it (once its
+        address is resolved), and during another scheme's connect the connect
+        runs to its end. Either way the open then raises `CLOSED` and a
+        connection it had made is closed again."""
     def send_bytes(self, data: _BytesLike) -> None:
         """After ``cancel_handle().cancel()`` this raises ``CLOSED``, buffered data included."""
     def flush(self) -> None:
@@ -395,8 +401,10 @@ class MuxSender:
         cancel: Optional[OpenCancel] = ...,
     ) -> MuxSender:
         """`cancel`: an `OpenCancel` already cancelled raises the transport's
-        `CLOSED`; one cancelled during the connect does not interrupt it, but
-        the open then raises `CLOSED` and the connection is closed again."""
+        `CLOSED`; one cancelled during an `srt://` connect ends it (once its
+        address is resolved), and during another scheme's connect the connect
+        runs to its end. Either way the open then raises `CLOSED` and a
+        connection it had made is closed again."""
 
     # Send surface — single stream.
     def send_video(

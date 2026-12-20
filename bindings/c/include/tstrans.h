@@ -4174,6 +4174,9 @@ int tst_managed_demux_receiver_recv_event(struct tst_managed_demux_receiver_t *p
  * transport's cancel handle through `ManagedTransport`'s atomic
  * snapshot.
  *
+ * A cancel also ends a re-dial in progress (once its address is resolved),
+ * so a send parked in the reconnect returns at once.
+ *
  * Returns 0 on success, `TST_E_INVALID_CONFIG` if the pointer is null.
  *
  * After cancel the `_send_*` entry points report `TST_E_CLOSED` (-7) — the
@@ -4723,6 +4726,9 @@ int tst_managed_raw_receiver_recv(struct tst_managed_raw_receiver_t *p,
  * transport's cancel handle through `ManagedTransport`'s atomic
  * snapshot.
  *
+ * A cancel also ends a re-dial in progress (once its address is resolved),
+ * so a send parked in the reconnect returns at once.
+ *
  * Returns 0 on success, `TST_E_INVALID_CONFIG` if the pointer is null.
  *
  * After cancel a `_send` reports `TST_E_CLOSED` (-7) — the managed
@@ -4985,6 +4991,9 @@ struct tst_managed_receiver_t *tst_managed_receiver_open_listener(const char *sr
  * `tst_sender_cancel`; reaches the currently-active inner
  * transport's cancel handle through `ManagedTransport`'s atomic
  * snapshot.
+ *
+ * A cancel also ends a re-dial in progress (once its address is resolved),
+ * so a send parked in the reconnect returns at once.
  *
  * Returns 0 on success, `TST_E_INVALID_CONFIG` if the pointer is null.
  *
