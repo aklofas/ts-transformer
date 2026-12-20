@@ -401,6 +401,9 @@ where
         async move { Ok::<_, Infallible>(serve(req, &server).await) }
     });
     let served = http1::Builder::new()
+        // A client's end of its side does not end a response: one that
+        // shuts its side and reads nothing stalls the writer like any other.
+        .half_close(true)
         .timer(TokioTimer::new())
         .header_read_timeout(limits.request_timeout.min(FAR_FUTURE))
         .max_header_size(limits.max_header_bytes)

@@ -376,6 +376,65 @@ fn a_client_that_reads_nothing_is_reset_at_the_write_timeout() {
 }
 
 #[test]
+fn a_client_that_shuts_its_side_and_reads_nothing_keeps_its_place_until_the_reset() {
+    let (p, addr, _dir) = start(
+        "half-close",
+        "write_timeout=2000&max_connections=1",
+        STALLING_SEGMENT,
+    );
+    let t0 = Instant::now();
+    let mut s = connect(addr);
+    s.write_all(get("/segment_00000.ts").as_bytes()).unwrap();
+    s.shutdown(std::net::Shutdown::Write).unwrap();
+    server_stats_when(&p, |s| s.connections_accepted >= 1);
+    // Well inside the write timeout: the place is still held.
+    std::thread::sleep(Duration::from_millis(300));
+    let mut over = connect(addr);
+    let (end, took, got) = wait_end_tcp(&mut over, Instant::now(), SLACK);
+    assert_eq!(
+        (end != End::Open, got),
+        (true, 0),
+        "the connection over the cap was served or held {took:?}"
+    );
+    let st = server_stats_when(&p, |s| s.write_timeouts >= 1);
+    assert_eq!(
+        (
+            st.connections_accepted,
+            st.connections_refused_cap,
+            st.write_timeouts
+        ),
+        (1, 1, 1),
+        "{st:?}"
+    );
+    let (end, took, got) = wait_end_tcp(&mut s, t0, SLACK);
+    assert_eq!(
+        (end, got < STALLING_SEGMENT),
+        (End::Reset, true),
+        "{got} bytes read, the end after {took:?}"
+    );
+    p.finish().unwrap();
+}
+
+#[test]
+fn a_client_that_shuts_its_side_and_then_reads_gets_the_segment_whole() {
+    let (p, addr, _dir) = start("half-close-reader", "", STALLING_SEGMENT);
+    let mut s = connect(addr);
+    s.write_all(get("/segment_00000.ts").as_bytes()).unwrap();
+    s.shutdown(std::net::Shutdown::Write).unwrap();
+    let (status, len, have) = read_head(&mut s);
+    assert_eq!((status, len), (200, STALLING_SEGMENT));
+    let (end, took, got) = wait_end_tcp(&mut s, Instant::now(), SLACK);
+    assert_eq!(
+        (end, have + got),
+        (End::Eof, STALLING_SEGMENT),
+        "the end after {took:?}"
+    );
+    let st = p.server_stats().unwrap();
+    assert_eq!(st.write_timeouts, 0, "{st:?}");
+    p.finish().unwrap();
+}
+
+#[test]
 fn a_client_that_reads_gets_a_segment_of_many_chunks_whole() {
     let (p, addr, dir) = start("whole", "write_timeout=1000", STALLING_SEGMENT);
     let file = std::fs::read(dir.0.join("segment_00000.ts")).unwrap();
