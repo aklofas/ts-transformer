@@ -363,8 +363,8 @@ step 3).
      media. Run `launch` detached too (it waits for the marker and then for
      the roles, which can be an hour). The same `ci-green` and `launch`
      steps run on the arm64 soak VM after its drill. Its archive row is
-     written by hand and copies `arch` (`"aarch64"`) from the run's
-     `soak-config.json`. For that VM `ci-green` is run without
+     the `archive-row.json` its `soak.sh` writes (`arch = "aarch64"`),
+     copied as step 7 says. For that VM `ci-green` is run without
      `--dispatch-wheels`: the dispatch already happened for the x86 VM, and
      the marker is bound to the sha either way.
    - Check the run at 24 hours (the midpoint) and again before the end,
