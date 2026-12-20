@@ -902,15 +902,29 @@ mod tests {
     }
 
     /// Hands out a generated stream one 1316-byte chunk every `pace`,
-    /// starting over at its end, until `media_until`; then reports a quiet
-    /// link (`Backpressure` every `pace`, as a real transport's bounded
-    /// receive does) until it is closed.
+    /// starting over at its end, until `media_until`; then `after` the same
+    /// way, or, when `after` is empty, reports a quiet link (`Backpressure`
+    /// every `pace`, as a real transport's bounded receive does) until it
+    /// is closed.
     struct Scripted {
         bytes: Vec<u8>,
         at: usize,
         media_until: Instant,
         pace: Duration,
         closed: bool,
+        after: Vec<u8>,
+        after_at: usize,
+    }
+
+    /// The next chunk of `bytes` from `*at`, starting over at its end.
+    fn next_chunk(bytes: &[u8], at: &mut usize, buf: &mut [u8]) -> usize {
+        if *at == bytes.len() {
+            *at = 0;
+        }
+        let n = (bytes.len() - *at).min(buf.len()).min(1316);
+        buf[..n].copy_from_slice(&bytes[*at..*at + n]);
+        *at += n;
+        n
     }
 
     impl RecvTransport for Scripted {
@@ -919,19 +933,16 @@ mod tests {
                 return Err(TransportError::Closed);
             }
             thread::sleep(self.pace);
-            if Instant::now() >= self.media_until {
+            if Instant::now() < self.media_until {
+                return Ok(next_chunk(&self.bytes, &mut self.at, buf));
+            }
+            if self.after.is_empty() {
                 return Err(TransportError::Backpressure {
                     msg: "quiet".to_string(),
                     errno_code: None,
                 });
             }
-            if self.at == self.bytes.len() {
-                self.at = 0;
-            }
-            let n = (self.bytes.len() - self.at).min(buf.len()).min(1316);
-            buf[..n].copy_from_slice(&self.bytes[self.at..self.at + n]);
-            self.at += n;
-            Ok(n)
+            Ok(next_chunk(&self.after, &mut self.after_at, buf))
         }
 
         fn max_payload(&self) -> usize {
@@ -950,6 +961,16 @@ mod tests {
     /// The plain loop's tail, for a stream that carries media for
     /// `media_for` and then falls quiet, judged over `seconds`.
     fn plain_tail(media_for: Duration, seconds: f64) -> Option<f64> {
+        plain_tail_then(media_for, seconds, |_| Vec::new())
+    }
+
+    /// [`plain_tail`], for a stream followed by `after(stream)` once its
+    /// media stops.
+    fn plain_tail_then(
+        media_for: Duration,
+        seconds: f64,
+        after: impl Fn(&[u8]) -> Vec<u8>,
+    ) -> Option<f64> {
         let profile = profiles::by_name("baseline").unwrap();
         let path = std::env::temp_dir().join(format!(
             "tst-interop-plain-tail-{}-{}.ts",
@@ -968,11 +989,13 @@ mod tests {
         let bytes = std::fs::read(&path).unwrap();
         let _ = std::fs::remove_file(&path);
         let transport = Scripted {
+            after: after(&bytes),
             bytes,
             at: 0,
             media_until: Instant::now() + media_for,
             pace: Duration::from_millis(5),
             closed: false,
+            after_at: 0,
         };
         let report = recv_over_transport(
             Box::new(transport),
@@ -997,6 +1020,57 @@ mod tests {
         // Media up to the deadline: almost no tail.
         let busy = plain_tail(Duration::from_secs(60), 0.5).expect("media arrived");
         assert!(busy < 1.0, "{busy}");
+    }
+
+    /// The packets of `pid` in `stream`, in order.
+    fn packets_of(stream: &[u8], pid: u16) -> Vec<&[u8]> {
+        stream
+            .chunks_exact(188)
+            .filter(|p| u16::from(p[1] & 0x1F) << 8 | u16::from(p[2]) == pid)
+            .collect()
+    }
+
+    /// The stream's first PMT, sent again under each of the 31 other
+    /// version numbers and then its own: every packet is a new PMT, so
+    /// each one is a `ProgramMap` event, and none carries media.
+    fn new_pmt_versions(stream: &[u8]) -> Vec<u8> {
+        let first = packets_of(stream, crate::mux_setup::PROG1_PMT_PID)
+            .into_iter()
+            .find(|p| p[1] & 0x40 != 0)
+            .expect("the stream has a PMT");
+        assert_eq!(first[3] & 0x30, 0x10, "a PMT packet of payload only");
+        let start = 5 + usize::from(first[4]);
+        let len = 3 + (usize::from(first[start + 1] & 0x0F) << 8 | usize::from(first[start + 2]));
+        let version = (first[start + 5] >> 1) & 0x1F;
+        let mut out = Vec::new();
+        for k in 1..=32u8 {
+            let mut p = first.to_vec();
+            p[3] = (p[3] & 0xF0) | (k & 0x0F);
+            p[start + 5] = (p[start + 5] & 0xC1) | ((version + k) & 0x1F) << 1;
+            let crc = tst_core::mpegts::common::crc32::crc32_mpeg2(&p[start..start + len - 4]);
+            p[start + len - 4..start + len].copy_from_slice(&crc.to_be_bytes());
+            out.extend_from_slice(&p);
+        }
+        out
+    }
+
+    #[test]
+    fn tables_after_the_media_stops_leave_the_tail_growing() {
+        // As `the_plain_loop_records_the_media_tail`'s quiet case, but the
+        // link carries a new PMT every few milliseconds instead of nothing.
+        let quiet =
+            plain_tail_then(Duration::from_secs(1), 1.0, new_pmt_versions).expect("media arrived");
+        assert!((1.8..3.5).contains(&quiet), "{quiet}");
+    }
+
+    #[test]
+    fn metadata_alone_after_the_video_stops_is_media() {
+        // The video stops after 1 s; the KLV goes on to the deadline.
+        let tail = plain_tail_then(Duration::from_secs(1), 1.0, |stream| {
+            packets_of(stream, crate::mux_setup::PROG1_KLV_PID).concat()
+        })
+        .expect("media arrived");
+        assert!(tail < 1.0, "{tail}");
     }
 
     #[test]
