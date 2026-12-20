@@ -328,9 +328,6 @@ mod accepted_stream_mode_tests {
             "listener must poll non-blocking"
         );
 
-        // Irrefutable (and clippy says so) when the `tls` feature is off —
-        // `InnerStream` has only the `Plain` variant in that build.
-        #[allow(irrefutable_let_patterns)]
         let InnerStream::Plain(stream) = &accepted.inner else {
             panic!("plain listener must hand back a plain stream");
         };
