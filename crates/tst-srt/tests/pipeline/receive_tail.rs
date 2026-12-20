@@ -117,6 +117,8 @@ struct Read {
     /// When each `Backpressure` answer came.
     backpressure: Vec<Instant>,
     first_end: Option<ShellErrorKind>,
+    /// When the first end came.
+    ended_at: Option<Instant>,
     after_end: Option<ShellErrorKind>,
     /// libsrt's receive-side drop count, last read while the link was up.
     dropped: u64,
@@ -153,6 +155,7 @@ fn read_to_the_end(socket: SrtSocket) -> Read {
             }
             Err(e) => {
                 read.first_end = Some(e.kind);
+                read.ended_at = Some(Instant::now());
                 break;
             }
         }
@@ -220,6 +223,54 @@ fn a_receive_shell_keeps_the_tail_when_the_sender_closes_after_its_last_send() {
         assert_all_in_order(&read, &sent, 0..100, &what);
         assert_broken_then_end(&read, &what);
     }
+}
+
+/// A receive shell that has nothing left to read when the sender closes
+/// reports the break at once instead of waiting out the drain's bound
+/// (one latency + 50 ms). The sender (1 000 ms latency) sends five
+/// messages and closes one latency + 200 ms after the last, so every one
+/// is due before the close; all five come out, and `TransportBroken`
+/// comes within 500 ms of the close, where the bound would take about a
+/// second.
+#[test]
+fn a_receive_shell_with_nothing_held_reports_the_break_at_once() {
+    require_loopback!();
+    let latency = Duration::from_millis(1_000);
+    let lb = listener(latency, None);
+    let port = lb.port;
+    let receiver = lb.spawn_accept(read_to_the_end);
+    receiver.wait_ready();
+    let mut config = SrtSocketConfig::sender_defaults();
+    config.latency = Some(latency);
+    let mut socket = SrtSocket::connect_with(&config, ("127.0.0.1", port)).expect("connect");
+    let mut sent_at = Vec::new();
+    for n in 0..5 {
+        socket.send(&numbered(n)).expect("send");
+        sent_at.push(Instant::now());
+    }
+    // Part of the setup, not a wait for the reader: a message that is due
+    // is handed out at once, whether or not the reader has taken it yet.
+    std::thread::sleep(latency + Duration::from_millis(200));
+    let dropped = socket.stats().map_or(0, |s| s.packets_dropped_send_side);
+    let closed_at = Instant::now();
+    socket.close();
+    let sent = Sent {
+        sent_at,
+        closed_at,
+        dropped,
+    };
+    let read = receiver.join();
+    assert_all_in_order(&read, &sent, 0..5, "nothing held");
+    assert_broken_then_end(&read, "nothing held");
+    let after_close = read
+        .ended_at
+        .expect("the read ended")
+        .saturating_duration_since(sent.closed_at);
+    assert!(
+        after_close <= Duration::from_millis(500),
+        "the break came {after_close:?} after the close: with nothing held there is nothing \
+         to wait for"
+    );
 }
 
 /// The read on after the close waits for the NEGOTIATED latency: the
