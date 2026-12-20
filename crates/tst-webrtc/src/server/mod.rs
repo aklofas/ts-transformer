@@ -441,6 +441,48 @@ impl WhepServer {
         Ok(())
     }
 
+    /// Closes every viewer session on the mount at `path` and returns how
+    /// many were open. The mount stays and admits new viewers; an ended
+    /// session's resource answers 404 to its DELETE, as after a reap, and
+    /// the browser sees its media stop. The readers no longer list the ended
+    /// sessions once this returns.
+    ///
+    /// The sessions live on the media thread, so this asks it and waits at
+    /// most 2 s for the answer.
+    ///
+    /// # Errors
+    ///
+    /// [`WhepServerError::MountNotFound`] when no mount is at `path`;
+    /// [`WhepServerError::Shutdown`] after [`stop`](Self::stop);
+    /// [`WhepServerError::Timeout`] when the media thread did not answer in
+    /// time (busy, or its request queue full): the sessions may still close
+    /// once it gets to the request.
+    pub fn end_sessions(&self, path: &str) -> Result<usize, WhepServerError> {
+        if self.shared.shutdown.load(Ordering::Acquire) {
+            return Err(WhepServerError::Shutdown);
+        }
+        let mount =
+            self.shared
+                .mount_by_path(path)
+                .ok_or_else(|| WhepServerError::MountNotFound {
+                    path: path.to_string(),
+                })?;
+        let answer = self
+            .shared
+            .control
+            .request(|reply| ControlMsg::EndSessions {
+                mount: mount.id,
+                reply,
+            });
+        match answer {
+            Some(Some(n)) => Ok(n),
+            // The thread was ending when it read the request.
+            Some(None) => Err(WhepServerError::Shutdown),
+            None if self.shared.shutdown.load(Ordering::Acquire) => Err(WhepServerError::Shutdown),
+            None => Err(WhepServerError::Timeout),
+        }
+    }
+
     /// The server's counters, as the media thread last published them: the
     /// call never waits for that thread. A change of the set of sessions (an
     /// offer answered, a DELETE answered, a session closed) is published

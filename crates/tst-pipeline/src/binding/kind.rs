@@ -455,10 +455,10 @@ kinds! {
     /// `WhepServerError::{MountExists, MountNotFound, InvalidMountPath,
     /// InvalidConfig}` (C projection: `HlsInvalidConfig`'s, -35).
     WebrtcMount = -109 => "WEBRTC_MOUNT", "MOUNT", -35;
-    /// The WHEP server itself failed.
+    /// The WHEP server itself failed: its media thread did not answer a
+    /// request in time.
     ///
-    /// No `WhepServerError` variant maps here yet (C projection:
-    /// `HlsBindFailed`'s, -34).
+    /// `WhepServerError::Timeout` (C projection: `HlsBindFailed`'s, -34).
     WebrtcServer = -110 => "WEBRTC_SERVER", "SERVER", -34;
     /// A push into a mount was refused: the wrong push family, an unusable
     /// access unit or audio frame, or a KLV record over the data-channel

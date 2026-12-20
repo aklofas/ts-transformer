@@ -875,6 +875,99 @@ fn the_viewer_limit_changes_while_running() {
     ));
 }
 
+/// Ending one mount's sessions closes exactly those: the other mount's
+/// viewer keeps playing, the ended sessions' resources are gone, and the
+/// mount admits new viewers.
+#[test]
+fn ending_one_mounts_sessions_leaves_the_other_mount_playing() {
+    let srv = WhepServer::bind("whep://127.0.0.1:0").unwrap();
+    let ma = srv.add_mount("/a", MountConfig::default()).unwrap();
+    let mb = srv.add_mount("/b", MountConfig::default()).unwrap();
+    let mut on_a = [TestViewer::new(), TestViewer::new()];
+    let ended: Vec<String> = on_a
+        .iter_mut()
+        .map(|v| join(srv.local_addr(), "/a", v, false))
+        .collect();
+    connect_all(&ma, &mut on_a);
+    let mut b = TestViewer::new();
+    join(srv.local_addr(), "/b", &mut b, false);
+    connect_all(&mb, std::slice::from_mut(&mut b));
+
+    assert_eq!(srv.end_sessions("/a").unwrap(), 2);
+    assert!(ma.sessions().is_empty(), "{:?}", ma.sessions());
+    assert_eq!(mb.sessions().len(), 1);
+    assert_eq!(srv.stats().active_sessions, 1);
+    assert_eq!(srv.end_sessions("/a").unwrap(), 0);
+
+    for (i, (au, key)) in h264_gop().iter().take(5).enumerate() {
+        mb.push_video(au, pts(i), *key).unwrap();
+    }
+    assert!(b.pump(|v| v.frames.len() >= 5, DELIVER), "{}", b.trace());
+    for location in &ended {
+        let (status, _, _) = http(srv.local_addr(), "DELETE", location, &[], b"");
+        assert_eq!(status, 404, "{location}");
+    }
+    let offer = TestViewer::new().offer(true);
+    let (status, _, _) = whep_post(srv.local_addr(), "/a", &offer, None);
+    assert_eq!(status, 201);
+    assert_eq!(ma.sessions().len(), 1);
+
+    match srv.end_sessions("/nowhere") {
+        Err(WhepServerError::MountNotFound { path }) => assert_eq!(path, "/nowhere"),
+        other => panic!("{other:?}"),
+    }
+    srv.stop();
+    assert!(matches!(
+        srv.end_sessions("/a"),
+        Err(WhepServerError::Shutdown)
+    ));
+}
+
+/// A media thread held past the request's bound makes `end_sessions` a
+/// `Timeout`, never `Ok(0)`; once the thread wakes it does what was asked.
+#[cfg(feature = "test-hooks")]
+#[test]
+fn ending_sessions_while_the_media_thread_is_stalled_is_a_timeout() {
+    let srv = WhepServer::bind("whep://127.0.0.1:0").unwrap();
+    let m = srv.add_mount("/cam", MountConfig::default()).unwrap();
+    let poke = std::net::UdpSocket::bind("127.0.0.1:0").unwrap();
+    // The stall lasts 3 s and the request's bound is 2 s: a call that
+    // starts more than 1 s into the stall may be answered, which says
+    // nothing; such a round is run again.
+    for round in 0..3 {
+        let mut v = TestViewer::new();
+        join(srv.local_addr(), "/cam", &mut v, false);
+        connect_all(&m, std::slice::from_mut(&mut v));
+        let before = srv.stall_for_test().0;
+        poke.send_to(STALL_MARKER, srv.media_addr()).unwrap();
+        assert!(
+            eventually(|| srv.stall_for_test().0 != before, CONNECT),
+            "round {round}: the media thread never stalled"
+        );
+        let began = srv.stall_for_test().0.expect("the stall began");
+        let called = Instant::now();
+        let got = srv.end_sessions("/cam");
+        let into_stall = called.saturating_duration_since(began);
+        match got {
+            Err(WhepServerError::Timeout) => {
+                assert!(
+                    eventually(
+                        || m.sessions().is_empty() && srv.stats().active_sessions == 0,
+                        CONNECT
+                    ),
+                    "round {round}: the sessions were not ended after the stall: {:?}",
+                    m.sessions()
+                );
+                assert!(srv.stall_for_test().1.is_some());
+                return;
+            }
+            Ok(_) if into_stall > Duration::from_millis(900) => {}
+            other => panic!("round {round}: {other:?}, called {into_stall:?} into the stall"),
+        }
+    }
+    panic!("every call started too late into the stall to judge");
+}
+
 /// The media thread's test hooks: a datagram starting with the first
 /// panics while it is classified, from any source; one starting with the
 /// second panics in the step of the session that accepted it.

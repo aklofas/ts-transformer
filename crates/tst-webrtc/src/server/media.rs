@@ -203,6 +203,14 @@ pub(crate) enum ControlMsg {
         /// `true` when the session existed.
         reply: SyncSender<bool>,
     },
+    /// Close every session of a mount; the reply is how many were open, or
+    /// `None` when the thread is ending.
+    EndSessions {
+        /// The mount whose sessions close.
+        mount: MountId,
+        /// The count, before anything else is answered.
+        reply: SyncSender<Option<usize>>,
+    },
     /// Answered once the pass that read it has run to its end (timers,
     /// reapers, gauges), so a test that moved a manual clock knows the
     /// thread has acted on the new time.
@@ -914,6 +922,21 @@ impl Media {
                     self.publish(false);
                     let _ = reply.try_send(found);
                 }
+                ControlMsg::EndSessions { mount, reply } => {
+                    let mut open = 0;
+                    self.viewers.retain(|v| {
+                        if v.mount != mount {
+                            return true;
+                        }
+                        // A session a panic flagged has ended already.
+                        open += usize::from(!v.panicked);
+                        false
+                    });
+                    self.gauges_dirty = true;
+                    self.sessions_dirty = true;
+                    self.publish(false);
+                    let _ = reply.try_send(Some(open));
+                }
                 ControlMsg::Sync { reply } => self.syncs.push(reply),
             }
         }
@@ -1241,6 +1264,9 @@ impl Media {
                 }
                 ControlMsg::Delete { reply, .. } => {
                     let _ = reply.try_send(false);
+                }
+                ControlMsg::EndSessions { reply, .. } => {
+                    let _ = reply.try_send(None);
                 }
                 ControlMsg::Sync { reply } => {
                     let _ = reply.try_send(());

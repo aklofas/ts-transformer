@@ -20,6 +20,7 @@ impl From<WhepServerError> for BindingError {
             | WhepServerError::InvalidMountPath { .. }
             | WhepServerError::InvalidConfig { .. } => K::WebrtcMount,
             WhepServerError::Shutdown => K::Closed,
+            WhepServerError::Timeout => K::WebrtcServer,
         };
         BindingError::new(kind, e.to_string())
     }
@@ -92,6 +93,7 @@ mod tests {
             -35,
         );
         check(WhepServerError::Shutdown, K::Closed, -7);
+        check(WhepServerError::Timeout, K::WebrtcServer, -34);
     }
 
     #[test]

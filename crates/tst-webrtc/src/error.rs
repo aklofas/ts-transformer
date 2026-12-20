@@ -45,6 +45,11 @@ pub enum WhepServerError {
     /// The server has been shut down.
     #[error("WHEP server has been shut down")]
     Shutdown,
+    /// The media thread did not answer a request within its bound (2 s):
+    /// it was busy, or its request queue was full. The request may still
+    /// be carried out once the thread gets to it.
+    #[error("the media thread did not answer in time")]
+    Timeout,
 }
 
 /// A failure pushing media into a mount.
