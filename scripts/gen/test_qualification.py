@@ -1741,6 +1741,72 @@ class EmittedKeyTests(unittest.TestCase):
                               'characters', err.getvalue())
 
 
+
+class ArchiveDateTests(unittest.TestCase):
+    """The table is judged newest first by `date`, and on one date by file order: so on one
+    date, rows of one kind that both record when their run completed are in that order, and
+    no row is dated after the current UTC day."""
+
+    TODAY = "2026-12-20"
+
+    def problems(self, *rows):
+        with mock.patch.object(q, "_utc_today", return_value=self.TODAY):
+            return q.validate_archives(q.parse_archives(toml_rows(*rows)))
+
+    @staticmethod
+    def soak(i, completed=None, date="2026-12-19", **keys):
+        row = dict(SOAK_ROW, id=i, date=date, arch="x86_64", **keys)
+        if completed:
+            row["completed_utc"] = "%sT%sZ" % (date, completed)
+        return row
+
+    def test_rows_of_one_date_in_the_order_their_runs_completed_validate(self):
+        self.assertEqual(self.problems(self.soak("a", "10:00:00"), self.soak("b", "20:00:00")), [])
+        # The same second: the file's order settles it.
+        self.assertEqual(self.problems(self.soak("a", "10:00:00"), self.soak("b", "10:00:00")), [])
+
+    def test_a_row_above_a_later_run_of_its_kind_on_its_date_is_refused(self):
+        late, early = self.soak("late", "20:00:00", overall_pass=False), self.soak("early", "10:00:00")
+        self.assertEqual(self.problems(late, early), [
+            "early: completed_utc 2026-12-19T10:00:00Z is before that of late above it on the same date "
+            "(2026-12-19T20:00:00Z); rows of one date are in the order their runs completed"])
+        # Against the latest above it, not only the row just above it.
+        self.assertEqual(len(self.problems(late, self.soak("mid", "15:00:00", date="2026-12-19"), early)), 2)
+
+    def test_the_order_is_kept_per_kind_and_per_arch_and_only_where_both_times_are_known(self):
+        late, early = self.soak("late", "20:00:00"), self.soak("early", "10:00:00")
+        for rows in ((late, dict(early, arch="aarch64")),
+                     (dict(late, arch="aarch64"), early),
+                     (late, dict(CORPUS_ROW, id="c", date="2026-12-19", completed_utc="2026-12-19T10:00:00Z")),
+                     (late, dict(early, date="2026-12-18", completed_utc="2026-12-18T10:00:00Z")),
+                     (late, self.soak("untimed")),
+                     (self.soak("untimed"), late)):
+            with self.subTest(rows=[r["id"] for r in rows]):
+                self.assertEqual(self.problems(*rows), [])
+        # A soak without an arch (one dated before arch was required) is an x86_64 soak, as
+        # the gate reads it.
+        old = self.soak("late", "20:00:00", date="2026-11-01")
+        del old["arch"]
+        self.assertEqual(self.problems(old, self.soak("early", "10:00:00", date="2026-11-01")), [
+            "early: completed_utc 2026-11-01T10:00:00Z is before that of late above it on the same date "
+            "(2026-11-01T20:00:00Z); rows of one date are in the order their runs completed"])
+
+    def test_a_row_dated_after_the_current_utc_day_is_refused(self):
+        self.assertEqual(self.problems(self.soak("today", "23:59:59", date=self.TODAY)), [])
+        self.assertEqual(self.problems(self.soak("typo", date="2027-12-20")), [
+            "typo: date 2027-12-20 is after the current UTC day %s" % self.TODAY])
+        self.assertEqual(self.problems(dict(CORPUS_ROW, date="2026-12-21")), [
+            "c: date 2026-12-21 is after the current UTC day %s" % self.TODAY])
+        self.assertIn("typo: completed_utc 2027-12-20T10:00:00Z is after the current UTC day %s" % self.TODAY,
+                      self.problems(self.soak("typo", "10:00:00", date="2027-12-20")))
+
+    def test_the_current_utc_day_is_the_clocks(self):
+        with mock.patch.object(q.datetime, "datetime", wraps=q.datetime.datetime) as dt:
+            dt.now.return_value = q.datetime.datetime(2026, 12, 20, 23, 30, tzinfo=q.datetime.timezone.utc)
+            self.assertEqual(q._utc_today(), "2026-12-20")
+            dt.now.assert_called_once_with(q.datetime.timezone.utc)
+
+
 class ReleaseModeTests(unittest.TestCase):
     def arm_rows(self, arm_pass=True, with_x86=True):
         rows = []
