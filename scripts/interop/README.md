@@ -1163,7 +1163,9 @@ verdict is one addition and one order entry. A verdict whose `pass`,
 `provisional` or `excused` changes is listed as moved. An output is a report
 when it is one JSON object: a judge that wrote none differs from one that
 did, and when neither did (no file, an empty one, or anything else that is
-not a JSON object) the harvest is NOT JUDGED. Two outputs equal in values
+not a JSON object) the harvest is NOT JUDGED. An output is opened without
+following a link or waiting, and one that is not a file (a link, a FIFO, a
+folder) is not read: the harvest is NOT JUDGED. Two outputs equal in values
 and order are equal whatever their bytes, so a dependency bump that only
 reformats numbers or whitespace reads equal; each harvest's block says
 `output bytes identical: yes`, or `no (values and order equal)` when only
@@ -1186,8 +1188,9 @@ never written under a report's name.
 Exit 0 when every harvest's two judges agree and 1 when any differ; 2 on a
 usage error or when any harvest was NOT JUDGED (a missing input, a flag
 value it cannot derive, a harvest that changed, a judge that could not
-start, changed its inputs or was killed at its bound, or no report from
-either judge), which wins over 1. `--work` must be empty or absent and lie outside each harvest
+start, changed its inputs, was killed at its bound or left something other
+than a file as its output, or no report from either judge), which wins
+over 1. `--work` must be empty or absent and lie outside each harvest
 and the folder that holds it; that is checked before anything is written.
 Keep it outside the archive collection too: the tool does not know where
 that collection starts.

@@ -672,12 +672,11 @@ pub fn run_case(
             stage.clear()?;
             return Err(e);
         }
-        run.results = match fs::read(&out) {
-            Ok(bytes) => Some(bytes),
-            Err(e) if e.kind() == std::io::ErrorKind::NotFound => None,
+        run.results = match read_results(&out) {
+            Ok(results) => results,
             Err(e) => {
                 stage.clear()?;
-                return Err(format!("read {}: {e}", out.display()));
+                return Err(format!("the {side} judge {e}"));
             }
         };
         runs.push((argv, run));
@@ -776,6 +775,70 @@ pub fn run_case(
         archived,
         record: record_path,
     })
+}
+
+/// The results a judge left at `out`, `None` when it left none. The path is
+/// opened without following a link and without waiting (a FIFO's open
+/// waits for a writer), and read only when what was opened is a file. The
+/// error follows "the base judge".
+fn read_results(out: &Path) -> Result<Option<Vec<u8>>, String> {
+    use std::io::Read;
+    let mut options = fs::OpenOptions::new();
+    options.read(true);
+    #[cfg(unix)]
+    std::os::unix::fs::OpenOptionsExt::custom_flags(
+        &mut options,
+        libc::O_NOFOLLOW | libc::O_NONBLOCK,
+    );
+    // FILE_FLAG_OPEN_REPARSE_POINT: a link is opened as itself.
+    #[cfg(windows)]
+    std::os::windows::fs::OpenOptionsExt::custom_flags(&mut options, 0x0020_0000);
+    let not_a_file = |what: &str| format!("left {what} at {}, not a results file", out.display());
+    let unreadable = |e: std::io::Error| {
+        format!(
+            "left a results file that cannot be read: {}: {e}",
+            out.display()
+        )
+    };
+    let mut file = match options.open(out) {
+        Ok(file) => file,
+        Err(e) if e.kind() == std::io::ErrorKind::NotFound => return Ok(None),
+        // How `O_NOFOLLOW` refuses a link.
+        #[cfg(unix)]
+        Err(e) if e.raw_os_error() == Some(libc::ELOOP) => return Err(not_a_file("a link")),
+        Err(e) => return Err(unreadable(e)),
+    };
+    let kind = file.metadata().map_err(unreadable)?.file_type();
+    if !kind.is_file() {
+        return Err(not_a_file(kind_name(kind)));
+    }
+    let mut bytes = Vec::new();
+    file.read_to_end(&mut bytes).map_err(unreadable)?;
+    Ok(Some(bytes))
+}
+
+/// What a path holds that is not a file, as an error names it.
+fn kind_name(kind: fs::FileType) -> &'static str {
+    #[cfg(unix)]
+    {
+        use std::os::unix::fs::FileTypeExt;
+        if kind.is_fifo() {
+            return "a FIFO";
+        }
+        if kind.is_socket() {
+            return "a socket";
+        }
+        if kind.is_block_device() || kind.is_char_device() {
+            return "a device";
+        }
+    }
+    if kind.is_dir() {
+        "a folder"
+    } else if kind.is_symlink() {
+        "a link"
+    } else {
+        "something other than a file"
+    }
 }
 
 /// A case's record: what was judged, with what, and every difference.
@@ -1551,6 +1614,60 @@ mod tests {
         let dir = scratch.0.join("work").join(&case.name);
         let judged = run_case_unblocked(&case, &base, &cand, &dir).unwrap();
         assert_eq!(judged.cand.stdout, b"real-output\n");
+    }
+
+    #[cfg(unix)]
+    #[test]
+    fn a_fifo_left_at_the_results_path_is_not_judged() {
+        let scratch = Scratch::new("out-fifo");
+        let case = five_leg_case(&scratch.0);
+        let base = script(
+            &scratch.0,
+            "base",
+            &format!("{FIND_OUT}printf '{{}}' > \"$out\"\n"),
+        );
+        let cand = script(&scratch.0, "cand", &format!("{FIND_OUT}mkfifo \"$out\"\n"));
+        let dir = scratch.0.join("work").join(&case.name);
+        let err = run_case_unblocked(&case, &base, &cand, &dir).unwrap_err();
+        let out = dir.join("cand").join(RESULTS_NAME);
+        assert_eq!(
+            err,
+            format!(
+                "the cand judge left a FIFO at {}, not a results file",
+                out.display()
+            )
+        );
+    }
+
+    /// A link at the results path is not followed: the file it names is
+    /// never read as the judge's results.
+    #[cfg(unix)]
+    #[test]
+    fn a_link_left_at_the_results_path_is_not_followed() {
+        let scratch = Scratch::new("out-link");
+        let case = five_leg_case(&scratch.0);
+        let outside = scratch.0.join("outside.json");
+        fs::write(&outside, r#"{"outside":true}"#).unwrap();
+        let base = script(
+            &scratch.0,
+            "base",
+            &format!("{FIND_OUT}printf '{{}}' > \"$out\"\n"),
+        );
+        let cand = script(
+            &scratch.0,
+            "cand",
+            &format!("{FIND_OUT}ln -s '{}' \"$out\"\n", outside.display()),
+        );
+        let dir = scratch.0.join("work").join(&case.name);
+        let err = run_case_unblocked(&case, &base, &cand, &dir).unwrap_err();
+        let out = dir.join("cand").join(RESULTS_NAME);
+        assert_eq!(
+            err,
+            format!(
+                "the cand judge left a link at {}, not a results file",
+                out.display()
+            )
+        );
     }
 
     #[test]
