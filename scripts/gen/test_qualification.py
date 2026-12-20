@@ -1429,6 +1429,28 @@ class AcceptanceAppendixTests(unittest.TestCase):
         self.assertIn("corpus-rel: no acceptance appendix at %s" % self.PATH,
                       self.problems(self.rows(), {"corpus-rel": None}))
 
+    def test_an_appendix_path_that_cannot_be_read_is_an_archives_problem(self):
+        def problems(make):
+            _, root = build(tempfile.mkdtemp(), archives=self.rows(), appendices={"corpus-rel": None})
+            path = os.path.join(root, self.PATH)
+            os.makedirs(os.path.dirname(path), exist_ok=True)
+            make(path)
+            try:
+                with contextlib.redirect_stderr(io.StringIO()) as err, self.assertRaises(SystemExit):
+                    q.load_archives(root)
+            finally:
+                if os.path.isfile(path):
+                    os.chmod(path, 0o644)
+            return err.getvalue()
+        self.assertIn("corpus-rel: cannot read the acceptance appendix at %s: Is a directory" % self.PATH,
+                      problems(os.mkdir))
+        if os.geteuid() != 0:
+            def unreadable(path):
+                spit(path, appendix_text(2, 1, 1))
+                os.chmod(path, 0)
+            self.assertIn("corpus-rel: cannot read the acceptance appendix at %s: Permission denied" % self.PATH,
+                          problems(unreadable))
+
     def test_an_edited_appendix_is_an_archives_problem(self):
         text = appendix_text(2, 1, 1)
         edited = text.replace("accepted removed 1", "accepted removed one")
