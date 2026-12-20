@@ -410,7 +410,7 @@ def load_archives(root):
     for name, pin in zip(("expected_manifest_sha256", "expected_baseline_manifest_sha256"), pins):
         if not isinstance(pin, str) or not re.fullmatch(r"[0-9a-f]{64}", pin):
             probs.append("[corpus] %s is required, 64 lowercase hex characters" % name)
-    # Empty between releases: the release-prep pull request sets it, and a release refuses it empty.
+    # Empty until 0.11.0's archive-entry pull request bootstraps it; a release refuses it empty.
     if not isinstance(pins[2], str) or not re.fullmatch(r"(?:[0-9a-f]{64})?", pins[2]):
         probs.append('[corpus] expected_baseline_digests_sha256 is required, "" or 64 lowercase hex characters')
     if probs:
@@ -844,7 +844,8 @@ def _corpus_release_reasons(c, expected_files, pins):
     if pins is not None and not pins[2]:
         reasons.append("corpus: [corpus] expected_baseline_digests_sha256 in %s is empty, so archive %s's "
                        "baseline cannot be checked against the previous release's decoded results; the "
-                       "release-prep pull request sets it" % (ARCHIVE_TABLE, c["id"]))
+                       "archive-entry pull request sets it (docs/project/releasing.md, step 7)"
+                       % (ARCHIVE_TABLE, c["id"]))
     if not c.get(BASELINE_DIGESTS_KEY):
         reasons.append("corpus: archive %s records no %s; a release corpus row names the decoded results its "
                        "baseline held" % (c["id"], BASELINE_DIGESTS_KEY))
