@@ -1,6 +1,7 @@
 use std::collections::BTreeMap;
 use std::process::Command;
 
+use tst_interop::build_info::BUILD_COMMIT;
 use tst_interop::corpus::inventory::{self, FileEntry, Inventory};
 use tst_interop::corpus::replay::{self, ReplayArgs, ReplaySummary, UnexpectedExit};
 use tst_interop::corpus::report::{self, ArchiveRow, ReportOutputs};
@@ -18,6 +19,7 @@ fn sweep(pass: bool) -> SweepSummary {
     SweepSummary {
         schema_version: 1,
         tree: Some("0123abcd".into()),
+        producer_commit: Some(BUILD_COMMIT.into()),
         configs: vec!["default".into()],
         files: 12,
         identical: 10,
@@ -68,6 +70,7 @@ fn replay(pass: bool) -> ReplaySummary {
         schema_version: 1,
         sweep_tree: "0123abcd".into(),
         sweep_digests_sha256: fingerprint_of_digest_files(),
+        producer_commit: Some(BUILD_COMMIT.into()),
         plan: ReplayPlan {
             schema_version: 1,
             budget_seconds: 7200,
@@ -688,4 +691,39 @@ fn a_reason_with_a_control_character_never_reaches_the_appendix() {
         "{err}"
     );
     assert!(!appendix.exists());
+}
+
+#[test]
+fn the_row_names_the_build_that_produced_the_sweep() {
+    let mut v = serde_json::to_value(sweep(true)).unwrap();
+    v["producer_commit"] = "1".repeat(40).into();
+    let s: SweepSummary = serde_json::from_value(v).unwrap();
+    let row = serde_json::to_value(report::archive_row(&s, None)).unwrap();
+    assert_eq!(row["producer_commit"], "1".repeat(40).as_str());
+}
+
+#[test]
+fn a_replay_by_another_build_is_no_replay() {
+    let run = write_run("rep-producer", true);
+    let with = |name: &str, producer: Option<&str>| {
+        let mut v: serde_json::Value =
+            serde_json::from_str(&std::fs::read_to_string(run.join(name)).unwrap()).unwrap();
+        let o = v.as_object_mut().unwrap();
+        match producer {
+            Some(p) => o.insert("producer_commit".into(), p.into()),
+            None => o.remove("producer_commit"),
+        };
+        std::fs::write(run.join(name), v.to_string()).unwrap();
+    };
+    let (a, b) = ("a".repeat(40), "b".repeat(40));
+    with("sweep.json", Some(&a));
+    with("replay.json", Some(&a));
+    assert!(report_of(&run).overall_pass);
+    for other in [Some(b.as_str()), None] {
+        with("replay.json", other);
+        let row = report_of(&run);
+        assert!(!row.overall_pass, "{other:?}");
+        assert!(row.note.contains("earlier sweep"), "{}", row.note);
+        assert_eq!(row.replay_files, 0);
+    }
 }

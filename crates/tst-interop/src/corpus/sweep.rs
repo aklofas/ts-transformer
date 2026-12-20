@@ -14,6 +14,7 @@ use super::digest::{self, CONFIG_KEYS, FileDigest};
 use super::invariants::{self, InvariantFailure, WireWalk};
 use super::inventory::{self, FileEntry};
 use super::{RunDir, Sha256Hex};
+use crate::build_info::BUILD_COMMIT;
 
 /// The list of captures a digests directory stands for: one SHA-256 per
 /// line, sorted, newline-terminated. Without it a baseline missing digests
@@ -73,6 +74,11 @@ pub struct SweepSummary {
     /// `git rev-parse HEAD` of the repository the tool ran from (its working
     /// directory, not the corpus), `None` outside one.
     pub tree: Option<String>,
+    /// The commit the tool that swept was built from
+    /// ([`BUILD_COMMIT`](crate::build_info::BUILD_COMMIT)): the replay
+    /// refuses a sweep another build wrote. Absent in older files.
+    #[serde(default)]
+    pub producer_commit: Option<String>,
     pub configs: Vec<String>,
     pub files: u64,
     pub identical: u64,
@@ -473,6 +479,7 @@ pub fn run(args: &SweepArgs) -> Result<SweepSummary, String> {
     let mut summary = SweepSummary {
         schema_version: 1,
         tree: git_head(),
+        producer_commit: Some(BUILD_COMMIT.to_string()),
         configs: CONFIG_KEYS.iter().map(|k| k.to_string()).collect(),
         files: inv.files.len() as u64,
         identical: 0,

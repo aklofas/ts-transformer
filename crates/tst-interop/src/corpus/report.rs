@@ -60,6 +60,10 @@ pub struct ArchiveRow {
     /// committed beside the archive table as the row's own file, so every
     /// acceptance and its reason is reviewed with the row.
     pub acceptances_sha256: Sha256Hex,
+    /// The sweep's `producer_commit`: the build that swept, and replayed when
+    /// the row counts a replay. The release gate requires the row's tree.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub producer_commit: Option<String>,
     pub note: String,
 }
 
@@ -173,6 +177,7 @@ pub fn archive_row(sweep: &SweepSummary, replay: Option<&ReplaySummary>) -> Arch
         baseline_digests_sha256: sweep.baseline_digests_sha256.clone(),
         digests_sha256: sweep.digests_sha256.clone(),
         acceptances_sha256: sha256_hex(appendix_text(sweep).as_bytes()),
+        producer_commit: sweep.producer_commit.clone(),
         note,
     }
 }
@@ -312,11 +317,12 @@ pub fn run(run: &RunDir, outputs: &ReportOutputs) -> Result<ArchiveRow, String> 
     } else {
         None
     };
-    // A replay of another sweep is no replay of this one.
+    // A replay of another sweep, or by another build, is no replay of this one.
     let (replay, stale) = match replay {
         Some(r)
             if r.sweep_tree != sweep.tree.clone().unwrap_or_default()
-                || r.sweep_digests_sha256 != digests_fingerprint(run)? =>
+                || r.sweep_digests_sha256 != digests_fingerprint(run)?
+                || r.producer_commit != sweep.producer_commit =>
         {
             (None, true)
         }

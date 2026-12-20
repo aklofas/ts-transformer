@@ -82,6 +82,7 @@ use super::receive::{STALL_ENV, net_core, udp_rcvbuf_need};
 use super::subset::{self, Pick, ReplayPlan};
 use super::sweep::{DOWNSTREAM_OUTPUTS, SweepSummary, digests_fingerprint};
 use super::{PATHS, REPLAY_PICK_MAX_BYTES, RunDir, STALL_SECONDS, Sha256Hex};
+use crate::build_info::BUILD_COMMIT;
 use crate::report::csv::RSS_HEADER;
 use crate::report::rss::{
     MAX_GAP_CADENCES, MAX_WARMUP_S, MIN_SAMPLE_COVERAGE, RSS_SLOPE_THRESHOLD_KB_PER_HOUR,
@@ -112,6 +113,11 @@ pub struct ReplaySummary {
     /// started; absent from older files.
     #[serde(default = "no_fingerprint")]
     pub sweep_digests_sha256: Sha256Hex,
+    /// The commit the replaying tool was built from
+    /// ([`BUILD_COMMIT`]): the sweep's own, or the replay refuses to start.
+    /// Absent in older files.
+    #[serde(default)]
+    pub producer_commit: Option<String>,
     pub plan: ReplayPlan,
     /// Pick by pick in plan order, each pick's verdicts in path order.
     pub verdicts: Vec<FileVerdict>,
@@ -1099,6 +1105,26 @@ fn check_dir(dir: &Path, inv: &inventory::Inventory) -> Result<(), String> {
     Ok(())
 }
 
+/// The sweep was written by this build: a replay judges results against the
+/// digests its own decoder writes, so a sweep from another build (or one
+/// that cannot name its build) would compare two decoders.
+fn check_producer(sweep: &SweepSummary) -> Result<(), String> {
+    if BUILD_COMMIT == "unknown" {
+        return Err(
+            "this build cannot name the commit it was built from (unknown); build from a git checkout".into(),
+        );
+    }
+    match sweep.producer_commit.as_deref() {
+        None => Err(format!(
+            "sweep.json names no producer_commit; sweep again with this build ({BUILD_COMMIT})"
+        )),
+        Some(p) if p != BUILD_COMMIT => Err(format!(
+            "sweep.json was written by the build of {p}, not by this build ({BUILD_COMMIT}); sweep again with this build"
+        )),
+        Some(_) => Ok(()),
+    }
+}
+
 /// Replays the subset of the swept corpus and writes `replay-plan.json`,
 /// `replay.json` and `replay-rss.csv` into the run directory, calling
 /// `on_verdict` as each verdict lands. A previous attempt's three files are
@@ -1123,6 +1149,7 @@ pub fn run_with(
     }
     let sweep: SweepSummary =
         serde_json::from_str(&sweep_text).map_err(|e| format!("parse sweep.json: {e}"))?;
+    check_producer(&sweep)?;
     check_paths(&args.paths)?;
     if !args.run.root.join("digests").is_dir() {
         return Err("the run directory holds no digests: run the sweep first".into());
@@ -1241,6 +1268,7 @@ pub fn run_with(
         schema_version: 1,
         sweep_tree: sweep.tree.unwrap_or_default(),
         sweep_digests_sha256,
+        producer_commit: Some(BUILD_COMMIT.to_string()),
         files: plan.picks.len() as u64,
         paths: args.paths.clone(),
         failed,
