@@ -1713,7 +1713,7 @@ expect "release-vm-setup: the architecture stamps and the per-arch browser insta
 expect "release-vm-corpus: a redirected cargo target directory ends the phase" 0 bash scripts/interop/tests/release-vm-corpus-selftest.sh
 expect "release-version-check: a release run is refused on an unswept or tagless checkout" 0 bash scripts/interop/tests/release-version-check-selftest.sh
 expect "lib.sh require_built_commit: a soak runs only a binary built from HEAD" 0 bash scripts/interop/tests/lib-built-commit-selftest.sh
-expect "soak.sh: an earlier run's results and row in a reused outdir are never this run's" 0 bash scripts/interop/tests/soak-selftest.sh
+expect "soak.sh: a reused outdir's results and row are never this run's; what a launch refuses before it builds" 0 bash scripts/interop/tests/soak-selftest.sh
 expect "semver-checks: the previous tag is recorded before the tool is needed" 0 bash scripts/dev/test_semver_checks.sh
 
 # publish-guards: a callable workflow's publish-shaped job keeps `!inputs.dry_run` as a

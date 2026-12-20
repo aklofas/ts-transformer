@@ -1151,6 +1151,9 @@ final 24 h was at most 18 KiB/h. Runs under 24 h stay provisional unless a
 threshold is passed, because under realistic AU sizes the senders take
 about 7 h to reach that plateau; `--no-rss-slope-gate` keeps a longer run
 provisional on purpose, and an explicit threshold wins over it.
+`soak.sh` refuses at launch (exit 2) a `--rss-slope-threshold-kb-per-hour`
+that is not a plain positive decimal (`nan`, `inf`, `0`, `2e2`); an empty
+one is the same as no flag.
 
 ### Re-judging a harvest
 
