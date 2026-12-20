@@ -1005,8 +1005,8 @@ def test_the_new_knobs_read_back():
 
 def test_the_repr_prints_the_user_agent_as_text():
     cfg = RtspClientConfig("rtsp://127.0.0.1:1/x", user_agent="example-agent/1.0")
-    assert repr(cfg).endswith(', user_agent="example-agent/1.0")'), repr(cfg)
-    assert repr(RtspClientConfig("rtsp://127.0.0.1:1/x")).endswith(", user_agent=None)")
+    assert ', user_agent="example-agent/1.0", ' in repr(cfg), repr(cfg)
+    assert ", user_agent=None, " in repr(RtspClientConfig("rtsp://127.0.0.1:1/x"))
 
 
 def _pings_after_play(requests: list[str]) -> list[str]:
