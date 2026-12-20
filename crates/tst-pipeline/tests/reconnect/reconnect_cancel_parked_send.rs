@@ -14,10 +14,10 @@
 //! cleanup on every path, and the cancel runs on its own thread so "cancel
 //! never returned" surfaces as `joined == false` rather than a hang.
 
-use crate::common::{broken, wait_for};
+use crate::common::{Gate, broken, wait_for};
 
+use std::sync::Arc;
 use std::sync::atomic::{AtomicBool, AtomicU32, Ordering};
-use std::sync::{Arc, Condvar, Mutex};
 use std::time::Duration;
 
 use tst_core::transport::{Transport, TransportCancel, TransportError};
@@ -30,36 +30,6 @@ const PARK_DEADLINE: Duration = Duration::from_secs(5);
 /// How long the cancel gets to return. Post-fix it never waits on the send
 /// mutex and returns in microseconds; pre-fix it never returns at all.
 const CANCEL_DEADLINE: Duration = Duration::from_secs(2);
-
-/// One-way gate a parked send waits on. `open()` releases every waiter and
-/// stays open, so opening twice (once from the cancel handle, once from the
-/// test's cleanup) is safe.
-struct Gate {
-    open: Mutex<bool>,
-    cv: Condvar,
-}
-
-impl Gate {
-    fn new() -> Self {
-        Self {
-            open: Mutex::new(false),
-            cv: Condvar::new(),
-        }
-    }
-
-    fn open(&self) {
-        let mut open = self.open.lock().expect("gate mutex is never poisoned");
-        *open = true;
-        self.cv.notify_all();
-    }
-
-    fn wait(&self) {
-        let mut open = self.open.lock().expect("gate mutex is never poisoned");
-        while !*open {
-            open = self.cv.wait(open).expect("gate mutex is never poisoned");
-        }
-    }
-}
 
 #[derive(Clone, Copy, PartialEq, Eq)]
 enum Behavior {
