@@ -8593,7 +8593,11 @@ mod soak_script_literals {
         let (_, list) = err
             .split_once("unknown field `?`, expected ")
             .unwrap_or_else(|| panic!("not an unknown-field refusal: {err}"));
-        list.split('`').skip(1).step_by(2).map(str::to_string).collect()
+        list.split('`')
+            .skip(1)
+            .step_by(2)
+            .map(str::to_string)
+            .collect()
     }
 
     /// The jq filter (the single-quoted program) that follows `marker`.
@@ -8619,7 +8623,8 @@ mod soak_script_literals {
                 Some(token)
             } else if c.is_ascii_alphabetic() || c == '_' || c == '$' {
                 let start = i;
-                while i < chars.len() && (chars[i].is_ascii_alphanumeric() || "_$".contains(chars[i]))
+                while i < chars.len()
+                    && (chars[i].is_ascii_alphanumeric() || "_$".contains(chars[i]))
                 {
                     i += 1;
                 }
@@ -8647,7 +8652,10 @@ mod soak_script_literals {
     }
 
     fn assert_modelled(keys: &[String], modelled: &[String], what: &str) {
-        assert!(!keys.is_empty(), "soak.sh writes no {what} key: the scan is broken");
+        assert!(
+            !keys.is_empty(),
+            "soak.sh writes no {what} key: the scan is broken"
+        );
         for key in keys {
             assert!(
                 modelled.contains(key),
@@ -8675,13 +8683,20 @@ mod soak_script_literals {
         let top = jq_keys(jq_filter(&text, "jq -n --argjson dur \"$TOTAL_SECONDS\""));
         let top_keys = at_depth(&top, 1);
         assert!(top_keys.contains(&"arch".to_string()), "{top_keys:?}");
-        assert!(top_keys.contains(&"not_a_release".to_string()), "{top_keys:?}");
+        assert!(
+            top_keys.contains(&"not_a_release".to_string()),
+            "{top_keys:?}"
+        );
         assert_modelled(&top_keys, &modelled::<SoakConfig>(), "top-level");
         let legs: Vec<String> = KNOWN_LEGS.iter().map(|l| l.to_string()).collect();
         assert_modelled(&at_depth(&top, 2), &legs, "leg name");
         let leg_fields = modelled::<LegDeclaration>();
         assert_modelled(&at_depth(&top, 3), &leg_fields, "transport leg");
-        for decl in ["PUBLISH_LEG_DECL=$(", "PUBLISH_ES_LEG_DECL=$(", "WHEP_LEG_DECL=$("] {
+        for decl in [
+            "PUBLISH_LEG_DECL=$(",
+            "PUBLISH_ES_LEG_DECL=$(",
+            "WHEP_LEG_DECL=$(",
+        ] {
             let keys = at_depth(&jq_keys(jq_filter(&text, decl)), 1);
             assert_modelled(&keys, &leg_fields, decl);
         }
@@ -8699,7 +8714,10 @@ mod soak_script_literals {
         assert_modelled(&added, &leg_fields, "added publish leg");
         for (decl, fields) in [
             ("SCHEDULE_DECL=$(", modelled::<ScheduleDeclaration>()),
-            ("CORRUPTION_SPEC_DECL=$(", modelled::<CorruptionDeclaration>()),
+            (
+                "CORRUPTION_SPEC_DECL=$(",
+                modelled::<CorruptionDeclaration>(),
+            ),
             ("MEMORY_GATE_DECL=$(", modelled::<MemoryGate>()),
         ] {
             let keys = at_depth(&jq_keys(jq_filter(&text, decl)), 1);
