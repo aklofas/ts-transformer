@@ -1046,6 +1046,59 @@ mod tests {
             );
         }
 
+        /// A send made while the drain is under way but libsrt holds nothing
+        /// more (the receive has taken the last held message, the next
+        /// receive has not yet ended the drain) keeps the socket too: the
+        /// next receive reads `Broken` once, then `Closed`, and the end
+        /// reason is `TransportFailed`.
+        #[test]
+        fn a_send_after_the_last_held_message_leaves_the_break_to_the_receive_side_on_loopback() {
+            if !loopback() {
+                return;
+            }
+            let mut transport = a_closed_link_holding_ten_messages();
+            let until = Instant::now() + Duration::from_secs(5);
+            while transport.socket.as_ref().map(SrtSocket::state) != Some(SrtSocketState::Broken) {
+                assert!(Instant::now() < until, "the link never broke");
+                std::thread::sleep(Duration::from_millis(1));
+            }
+            let mut buf = [0u8; 1500];
+            for n in 0..10 {
+                let read = transport.recv_bytes(&mut buf);
+                assert!(read.is_ok(), "message {n} of 10: {read:?}");
+            }
+            let held = transport.socket.as_ref().and_then(SrtSocket::held_in_order);
+            assert!(
+                transport.drain.is_some() && !held.is_some_and(|held| held > 0),
+                "after the tenth message: the drain under way and nothing held (held {held:?})"
+            );
+            let at_the_break = transport.send_bytes(&PROBE);
+            assert!(
+                matches!(at_the_break, Err(TransportError::Broken { .. })),
+                "the send after the last held message: {at_the_break:?}"
+            );
+            let end = transport.recv_bytes(&mut buf);
+            assert!(
+                matches!(end, Err(TransportError::Broken { .. })),
+                "the receive after the send: {end:?}"
+            );
+            let after = transport.recv_bytes(&mut buf);
+            assert!(
+                matches!(after, Err(TransportError::Closed)),
+                "the receive after the end: {after:?}"
+            );
+            let reason = RecvTransport::end_reason_handle(&transport)
+                .expect("an SRT transport records its end")
+                .get();
+            assert!(
+                matches!(
+                    reason,
+                    Some(tst_core::transport::EndReason::TransportFailed { .. })
+                ),
+                "the end reason: {reason:?}"
+            );
+        }
+
         /// A send on a socket libsrt has already removed (its peer closed
         /// with nothing sent) closes the socket there, as before: nothing
         /// is kept for a receive, which then reads `Closed` at once.
