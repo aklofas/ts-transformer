@@ -934,7 +934,10 @@ declared and echoed; and `not_a_release` false. Each unmet or undeclared
 item is one reason. `overall_pass` never reads it: a drill passes or fails
 on its verdicts and is still not a release.
 
-Right after its build, `soak.sh` checks that `tst-interop build-commit` is
+Right after its build, `soak.sh` checks that cargo built into the
+checkout's own `target/` (the binary it runs is read at
+`target/release/tst-interop`; under `CARGO_TARGET_DIR` or
+`build.target-dir` it exits 2), then that `tst-interop build-commit` is
 the checkout's HEAD (`git rev-parse HEAD`), and exits 2 before any worker
 starts when it is not: a binary built from another commit, one stamped
 `unknown`, one that is missing or does not answer. The run's evidence names
