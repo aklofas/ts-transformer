@@ -6,6 +6,7 @@ use std::time::Duration;
 
 use crate::config::{HlsConfig, HlsMode};
 use crate::error::HlsError;
+use crate::limits::HttpLimits;
 use crate::publisher::HlsPublisher;
 #[cfg(feature = "serve")]
 use crate::url::HlsUrl;
@@ -94,6 +95,14 @@ impl HlsPublisherBuilder {
         self
     }
 
+    /// The bounds the built-in HTTP server holds every client to; see
+    /// [`HttpLimits`]. Start from [`HttpLimits::default`] and change a field
+    /// with its `with_*` setter.
+    pub fn http_limits(&mut self, limits: HttpLimits) -> &mut Self {
+        self.config.http_limits = limits;
+        self
+    }
+
     /// Enable HTTPS by supplying cert + key paths (PEM).  Requires the `tls`
     /// cargo feature; without it [`HlsPublisherBuilder::build`] returns
     /// [`HlsError::TlsDisabled`], unless [`no_server`](Self::no_server) was
@@ -148,6 +157,30 @@ mod tests {
             .unwrap();
         assert_eq!(b.config.mode, HlsMode::Vod);
         assert_eq!(b.config.playlist_window, 10);
+    }
+
+    #[test]
+    fn http_limits_sets_the_config_and_a_zero_is_refused_at_build() {
+        let mut b = HlsPublisherBuilder::new();
+        let limits = HttpLimits::default()
+            .with_max_connections(3)
+            .with_request_timeout(Duration::from_millis(700));
+        b.http_limits(limits);
+        assert_eq!(b.config.http_limits.max_connections, 3);
+        assert_eq!(
+            b.config.http_limits.request_timeout,
+            Duration::from_millis(700)
+        );
+        assert_eq!(
+            b.config.http_limits.write_timeout,
+            HttpLimits::default().write_timeout
+        );
+        b.http_limits(HttpLimits::default().with_max_headers(0));
+        match b.build() {
+            Err(HlsError::InvalidConfig(msg)) => assert!(msg.contains("max_headers"), "{msg}"),
+            Err(e) => panic!("refused with {e}"),
+            Ok(_) => panic!("a zero max_headers was accepted"),
+        }
     }
 
     #[cfg(feature = "serve")]

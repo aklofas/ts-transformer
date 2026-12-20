@@ -4,6 +4,8 @@ use std::net::SocketAddr;
 use std::path::PathBuf;
 use std::time::Duration;
 
+use crate::limits::HttpLimits;
+
 /// HLS playlist mode.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Hash)]
 #[non_exhaustive]
@@ -152,6 +154,10 @@ pub struct HlsConfig {
     /// [`Self::serve`] is `true`. With [`Self::serve`] `false` no server
     /// starts and this field is ignored.
     pub tls: bool,
+    /// The bounds the built-in HTTP server holds every client to: the cap on
+    /// connections, the head and write deadlines, the head's size. Ignored
+    /// when [`Self::serve`] is `false` or the `serve` feature is disabled.
+    pub http_limits: HttpLimits,
 }
 
 /// `Debug` prints the Basic-auth user name and `<redacted>` for the password.
@@ -175,6 +181,7 @@ impl std::fmt::Debug for HlsConfig {
             .field("tls_cert", &self.tls_cert)
             .field("tls_key", &self.tls_key)
             .field("tls", &self.tls)
+            .field("http_limits", &self.http_limits)
             .finish()
     }
 }
@@ -193,6 +200,7 @@ impl Default for HlsConfig {
             tls_cert: None,
             tls_key: None,
             tls: false,
+            http_limits: HttpLimits::default(),
         }
     }
 }
@@ -241,8 +249,12 @@ impl HlsConfig {
             }
         }
         if !self.serve {
-            // No server: the TLS fields are ignored, so none of them can be inconsistent.
+            // No server: the TLS fields and the limits are ignored, so none
+            // of them can be inconsistent.
             return None;
+        }
+        if let Some(msg) = self.http_limits.validate() {
+            return Some(msg);
         }
         match (&self.tls_cert, &self.tls_key) {
             (Some(_), None) => Some("tls_cert set but tls_key missing".into()),

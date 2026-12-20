@@ -1063,6 +1063,12 @@ mod url_corpus_leg {
         }
         put_opt(&mut k, "cert", path(&c.tls_cert));
         put_opt(&mut k, "key", path(&c.tls_key));
+        let l = &c.http_limits;
+        put(&mut k, "max_connections", l.max_connections);
+        put(&mut k, "request_timeout", l.request_timeout.as_millis());
+        put(&mut k, "write_timeout", l.write_timeout.as_millis());
+        put(&mut k, "max_header_bytes", l.max_header_bytes);
+        put(&mut k, "max_headers", l.max_headers);
         record(
             if c.tls { "hlss" } else { "hls" },
             &c.bind.ip().to_string(),

@@ -3,7 +3,10 @@
 //! - `hls://0.0.0.0:8080` — plain HTTP, bind on `0.0.0.0:8080`
 //! - `hlss://0.0.0.0:8443?cert=server.crt&key=server.key` — HTTPS via rustls
 //! - Query params: `output_dir`, `segment_duration`, `playlist_window`,
-//!   `mode` (live/event/vod), `auth_user`, `auth_pass`, `cert`, `key`
+//!   `mode` (live/event/vod), `auth_user`, `auth_pass`, `cert`, `key`, and
+//!   the server's limits (see [`crate::HttpLimits`]): `max_connections`,
+//!   `request_timeout` and `write_timeout` (milliseconds),
+//!   `max_header_bytes`, `max_headers`
 //!
 //! `output_dir` is optional — see [`crate::config::HlsConfig::output_dir`]
 //! for the default when omitted.
@@ -13,7 +16,7 @@ use std::path::PathBuf;
 use std::time::Duration;
 
 use tst_core::url::UrlError;
-use tst_core::url::common::{parse_int, parse_url};
+use tst_core::url::common::{parse_int, parse_size, parse_url};
 use tst_core::url::query::{QueryKey, UnknownKeys, apply_query};
 
 use crate::config::{HlsConfig, HlsMode};
@@ -83,6 +86,33 @@ fn set_key(c: &mut HlsConfig, _key: &str, value: &str) -> Applied {
     Ok(())
 }
 
+// A zero parses here and is refused by `HlsConfig::validate`, which also
+// sees limits set through the builder.
+fn set_max_connections(c: &mut HlsConfig, key: &str, value: &str) -> Applied {
+    c.http_limits.max_connections = parse_int(key, value)?;
+    Ok(())
+}
+
+fn set_request_timeout(c: &mut HlsConfig, key: &str, value: &str) -> Applied {
+    c.http_limits.request_timeout = Duration::from_millis(parse_int(key, value)?);
+    Ok(())
+}
+
+fn set_write_timeout(c: &mut HlsConfig, key: &str, value: &str) -> Applied {
+    c.http_limits.write_timeout = Duration::from_millis(parse_int(key, value)?);
+    Ok(())
+}
+
+fn set_max_header_bytes(c: &mut HlsConfig, key: &str, value: &str) -> Applied {
+    c.http_limits.max_header_bytes = parse_size(key, value)?;
+    Ok(())
+}
+
+fn set_max_headers(c: &mut HlsConfig, key: &str, value: &str) -> Applied {
+    c.http_limits.max_headers = parse_int(key, value)?;
+    Ok(())
+}
+
 /// The query keys an `hls://` or `hlss://` URL accepts; the parser and the
 /// generated key documentation both read this table.
 #[doc(hidden)]
@@ -142,6 +172,41 @@ pub const URL_KEYS: &[QueryKey<HlsConfig>] = &[
         "Server private key",
         "PEM file path; an `hlss` publisher",
         set_key,
+    ),
+    QueryKey::new(
+        "max_connections",
+        &[],
+        "Connections served at once; one over the cap is closed at once",
+        "count",
+        set_max_connections,
+    ),
+    QueryKey::new(
+        "request_timeout",
+        &[],
+        "Deadline for the TLS handshake, then for each request head; also the keep-alive idle bound",
+        "milliseconds",
+        set_request_timeout,
+    ),
+    QueryKey::new(
+        "write_timeout",
+        &[],
+        "A write that makes no progress this long resets the connection",
+        "milliseconds",
+        set_write_timeout,
+    ),
+    QueryKey::new(
+        "max_header_bytes",
+        &[],
+        "Largest request head; a larger one is answered 431",
+        "bytes with the `K`/`M` forms",
+        set_max_header_bytes,
+    ),
+    QueryKey::new(
+        "max_headers",
+        &[],
+        "Most header lines in one request; more are answered 431",
+        "count",
+        set_max_headers,
     ),
 ];
 
@@ -271,6 +336,79 @@ mod tests {
             HlsUrl::parse("hls2://host:8080"),
             Err(UrlError::BadScheme { .. })
         ));
+    }
+
+    #[test]
+    fn each_http_limit_key_sets_its_field_in_its_unit() {
+        let l = HlsUrl::parse(
+            "hls://127.0.0.1:8080?max_connections=7&request_timeout=1500\
+             &write_timeout=2500&max_header_bytes=4096&max_headers=12",
+        )
+        .unwrap()
+        .config
+        .http_limits;
+        assert_eq!(l.max_connections, 7);
+        assert_eq!(l.request_timeout, Duration::from_millis(1500));
+        assert_eq!(l.write_timeout, Duration::from_millis(2500));
+        assert_eq!(l.max_header_bytes, 4096);
+        assert_eq!(l.max_headers, 12);
+        let l = HlsUrl::parse("hls://127.0.0.1:8080?max_header_bytes=16K")
+            .unwrap()
+            .config
+            .http_limits;
+        assert_eq!(l.max_header_bytes, 16 * 1024);
+    }
+
+    #[test]
+    fn the_http_limits_default_when_no_key_names_them() {
+        let l = HlsUrl::parse("hls://127.0.0.1:8080")
+            .unwrap()
+            .config
+            .http_limits;
+        assert_eq!(l, crate::HttpLimits::default());
+        assert_eq!(l.max_connections, 256);
+        assert_eq!(l.request_timeout, Duration::from_secs(10));
+        assert_eq!(l.write_timeout, Duration::from_secs(30));
+        assert_eq!(l.max_header_bytes, 16 * 1024);
+        assert_eq!(l.max_headers, 64);
+    }
+
+    #[test]
+    fn an_http_limit_value_that_does_not_parse_is_refused() {
+        for q in [
+            "max_connections=many",
+            "request_timeout=-1",
+            "write_timeout=1.5",
+            "max_header_bytes=16Q",
+            "max_headers=",
+        ] {
+            assert!(
+                matches!(
+                    HlsUrl::parse(&format!("hls://127.0.0.1:8080?{q}")),
+                    Err(UrlError::BadQueryValue { .. })
+                ),
+                "{q}"
+            );
+        }
+    }
+
+    #[test]
+    fn a_zero_http_limit_is_refused_by_validate_when_serving() {
+        for key in [
+            "max_connections",
+            "request_timeout",
+            "write_timeout",
+            "max_header_bytes",
+            "max_headers",
+        ] {
+            let mut c = HlsUrl::parse(&format!("hls://127.0.0.1:8080?{key}=0"))
+                .unwrap()
+                .config;
+            let msg = c.validate().unwrap_or_else(|| panic!("{key}=0 passed"));
+            assert!(msg.contains(key), "{key}: {msg}");
+            c.serve = false;
+            assert_eq!(c.validate(), None, "{key}=0 without a server");
+        }
     }
 
     #[test]

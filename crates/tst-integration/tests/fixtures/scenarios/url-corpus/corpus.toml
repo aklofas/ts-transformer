@@ -24,10 +24,13 @@
 #                           (srt `mode`, rtsp `rtsp_version`, rist `profile`,
 #                           `buffer`, `compression`, `pkt_size`, hls
 #                           `segment_duration`, `playlist_window`, `mode`,
-#                           tcp `listen`, `nodelay`, whep `media_port`,
-#                           `max_viewers`, `cors_origin`) always appears; hls
-#                           `output_dir` appears only when the URL sets it,
-#                           because its default is the platform's temp dir.
+#                           `max_connections`, `request_timeout`,
+#                           `write_timeout`, `max_header_bytes`,
+#                           `max_headers`, tcp `listen`, `nodelay`, whep
+#                           `media_port`, `max_viewers`, `cors_origin`)
+#                           always appears; hls `output_dir` appears only
+#                           when the URL sets it, because its default is the
+#                           platform's temp dir.
 # An invalid row's `expect` is `{ error_kind = "..." }`: the binding-neutral
 # kind name (`BindingErrorKind::name()`, `exc.kind.name` in Python) inside the
 # scheme's error domain. C compares `TST_E_*` codes: the expected kind's
@@ -109,7 +112,7 @@ aliases = 0
 no_invalid = ["cert", "key", "ca"]        # paths; a missing file fails at open
 
 [schemes.hls]    # hls and hlss share one table
-keys = 8
+keys = 13
 aliases = 0
 no_invalid = ["output_dir", "auth_user", "auth_pass", "cert", "key"]
 
@@ -1746,7 +1749,7 @@ scheme = "hls"
 role = "publisher"
 case = "default"
 url = "hls://127.0.0.1:31701"
-expect = { scheme = "hls", host = "127.0.0.1", port = 31701, keys = { segment_duration = "4", playlist_window = "6", mode = "live" } }
+expect = { scheme = "hls", host = "127.0.0.1", port = 31701, keys = { segment_duration = "4", playlist_window = "6", mode = "live", max_connections = "256", request_timeout = "10000", write_timeout = "30000", max_header_bytes = "16384", max_headers = "64" } }
 
 [[url]]
 scheme = "hlss"
@@ -1755,7 +1758,7 @@ case = "default"
 open = { jvm = "INVALID_CONFIG" }
 open_why = "the JVM builds the publisher, and an HTTPS server needs a certificate and a key"
 url = "hlss://127.0.0.1:31701"
-expect = { scheme = "hlss", host = "127.0.0.1", port = 31701, keys = { segment_duration = "4", playlist_window = "6", mode = "live" } }
+expect = { scheme = "hlss", host = "127.0.0.1", port = 31701, keys = { segment_duration = "4", playlist_window = "6", mode = "live", max_connections = "256", request_timeout = "10000", write_timeout = "30000", max_header_bytes = "16384", max_headers = "64" } }
 
 [[url]]
 scheme = "hls"
@@ -1763,7 +1766,7 @@ role = "publisher"
 case = "explicit"
 key = "output_dir"
 url = "hls://127.0.0.1:31701?output_dir=segments"
-expect = { scheme = "hls", host = "127.0.0.1", port = 31701, keys = { output_dir = "segments", segment_duration = "4", playlist_window = "6", mode = "live" } }
+expect = { scheme = "hls", host = "127.0.0.1", port = 31701, keys = { output_dir = "segments", segment_duration = "4", playlist_window = "6", mode = "live", max_connections = "256", request_timeout = "10000", write_timeout = "30000", max_header_bytes = "16384", max_headers = "64" } }
 
 [[url]]
 scheme = "hls"
@@ -1771,7 +1774,7 @@ role = "publisher"
 case = "explicit"
 key = "segment_duration"
 url = "hls://127.0.0.1:31701?segment_duration=2"
-expect = { scheme = "hls", host = "127.0.0.1", port = 31701, keys = { segment_duration = "2", playlist_window = "6", mode = "live" } }
+expect = { scheme = "hls", host = "127.0.0.1", port = 31701, keys = { segment_duration = "2", playlist_window = "6", mode = "live", max_connections = "256", request_timeout = "10000", write_timeout = "30000", max_header_bytes = "16384", max_headers = "64" } }
 
 [[url]]
 scheme = "hls"
@@ -1779,7 +1782,7 @@ role = "publisher"
 case = "explicit"
 key = "playlist_window"
 url = "hls://127.0.0.1:31701?playlist_window=10"
-expect = { scheme = "hls", host = "127.0.0.1", port = 31701, keys = { segment_duration = "4", playlist_window = "10", mode = "live" } }
+expect = { scheme = "hls", host = "127.0.0.1", port = 31701, keys = { segment_duration = "4", playlist_window = "10", mode = "live", max_connections = "256", request_timeout = "10000", write_timeout = "30000", max_header_bytes = "16384", max_headers = "64" } }
 
 [[url]]
 scheme = "hls"
@@ -1787,7 +1790,7 @@ role = "publisher"
 case = "explicit"
 key = "mode"
 url = "hls://127.0.0.1:31701?mode=event"
-expect = { scheme = "hls", host = "127.0.0.1", port = 31701, keys = { segment_duration = "4", playlist_window = "6", mode = "event" } }
+expect = { scheme = "hls", host = "127.0.0.1", port = 31701, keys = { segment_duration = "4", playlist_window = "6", mode = "event", max_connections = "256", request_timeout = "10000", write_timeout = "30000", max_header_bytes = "16384", max_headers = "64" } }
 
 [[url]]
 scheme = "hls"
@@ -1795,7 +1798,7 @@ role = "publisher"
 case = "explicit"
 key = "auth_user"
 url = "hls://127.0.0.1:31701?auth_user=viewer&auth_pass=hunter2"
-expect = { scheme = "hls", host = "127.0.0.1", port = 31701, keys = { segment_duration = "4", playlist_window = "6", mode = "live", auth_user = "viewer", auth_pass = "hunter2" } }
+expect = { scheme = "hls", host = "127.0.0.1", port = 31701, keys = { segment_duration = "4", playlist_window = "6", mode = "live", auth_user = "viewer", auth_pass = "hunter2", max_connections = "256", request_timeout = "10000", write_timeout = "30000", max_header_bytes = "16384", max_headers = "64" } }
 
 [[url]]
 scheme = "hls"
@@ -1803,7 +1806,7 @@ role = "publisher"
 case = "explicit"
 key = "auth_pass"
 url = "hls://127.0.0.1:31701?auth_pass=hunter2&auth_user=viewer"
-expect = { scheme = "hls", host = "127.0.0.1", port = 31701, keys = { segment_duration = "4", playlist_window = "6", mode = "live", auth_user = "viewer", auth_pass = "hunter2" } }
+expect = { scheme = "hls", host = "127.0.0.1", port = 31701, keys = { segment_duration = "4", playlist_window = "6", mode = "live", auth_user = "viewer", auth_pass = "hunter2", max_connections = "256", request_timeout = "10000", write_timeout = "30000", max_header_bytes = "16384", max_headers = "64" } }
 
 [[url]]
 scheme = "hlss"
@@ -1811,7 +1814,7 @@ role = "publisher"
 case = "explicit"
 key = "cert"
 url = "hlss://127.0.0.1:31701?cert={dir}/server.crt&key={dir}/server.key"
-expect = { scheme = "hlss", host = "127.0.0.1", port = 31701, keys = { segment_duration = "4", playlist_window = "6", mode = "live", cert = "{dir}/server.crt", key = "{dir}/server.key" } }
+expect = { scheme = "hlss", host = "127.0.0.1", port = 31701, keys = { segment_duration = "4", playlist_window = "6", mode = "live", cert = "{dir}/server.crt", key = "{dir}/server.key", max_connections = "256", request_timeout = "10000", write_timeout = "30000", max_header_bytes = "16384", max_headers = "64" } }
 
 [[url]]
 scheme = "hlss"
@@ -1821,7 +1824,47 @@ key = "key"
 open = { jvm = "INVALID_CONFIG" }
 open_why = "the JVM builds the publisher, and an HTTPS server needs a certificate and a key"
 url = "hlss://127.0.0.1:31701?key=server.key"
-expect = { scheme = "hlss", host = "127.0.0.1", port = 31701, keys = { segment_duration = "4", playlist_window = "6", mode = "live", key = "server.key" } }
+expect = { scheme = "hlss", host = "127.0.0.1", port = 31701, keys = { segment_duration = "4", playlist_window = "6", mode = "live", key = "server.key", max_connections = "256", request_timeout = "10000", write_timeout = "30000", max_header_bytes = "16384", max_headers = "64" } }
+
+[[url]]
+scheme = "hls"
+role = "publisher"
+case = "explicit"
+key = "max_connections"
+url = "hls://127.0.0.1:31701?max_connections=32"
+expect = { scheme = "hls", host = "127.0.0.1", port = 31701, keys = { segment_duration = "4", playlist_window = "6", mode = "live", max_connections = "32", request_timeout = "10000", write_timeout = "30000", max_header_bytes = "16384", max_headers = "64" } }
+
+[[url]]
+scheme = "hls"
+role = "publisher"
+case = "explicit"
+key = "request_timeout"
+url = "hls://127.0.0.1:31701?request_timeout=2500"
+expect = { scheme = "hls", host = "127.0.0.1", port = 31701, keys = { segment_duration = "4", playlist_window = "6", mode = "live", max_connections = "256", request_timeout = "2500", write_timeout = "30000", max_header_bytes = "16384", max_headers = "64" } }
+
+[[url]]
+scheme = "hls"
+role = "publisher"
+case = "explicit"
+key = "write_timeout"
+url = "hls://127.0.0.1:31701?write_timeout=5000"
+expect = { scheme = "hls", host = "127.0.0.1", port = 31701, keys = { segment_duration = "4", playlist_window = "6", mode = "live", max_connections = "256", request_timeout = "10000", write_timeout = "5000", max_header_bytes = "16384", max_headers = "64" } }
+
+[[url]]
+scheme = "hls"
+role = "publisher"
+case = "explicit"
+key = "max_header_bytes"
+url = "hls://127.0.0.1:31701?max_header_bytes=32K"
+expect = { scheme = "hls", host = "127.0.0.1", port = 31701, keys = { segment_duration = "4", playlist_window = "6", mode = "live", max_connections = "256", request_timeout = "10000", write_timeout = "30000", max_header_bytes = "32768", max_headers = "64" } }
+
+[[url]]
+scheme = "hls"
+role = "publisher"
+case = "explicit"
+key = "max_headers"
+url = "hls://127.0.0.1:31701?max_headers=100"
+expect = { scheme = "hls", host = "127.0.0.1", port = 31701, keys = { segment_duration = "4", playlist_window = "6", mode = "live", max_connections = "256", request_timeout = "10000", write_timeout = "30000", max_header_bytes = "16384", max_headers = "100" } }
 
 [[url]]
 scheme = "hls"
@@ -1836,7 +1879,7 @@ role = "publisher"
 case = "conflict"
 key = "auth_user"
 url = "hls://127.0.0.1:31701?auth_user=viewer"
-expect = { scheme = "hls", host = "127.0.0.1", port = 31701, keys = { segment_duration = "4", playlist_window = "6", mode = "live" } }
+expect = { scheme = "hls", host = "127.0.0.1", port = 31701, keys = { segment_duration = "4", playlist_window = "6", mode = "live", max_connections = "256", request_timeout = "10000", write_timeout = "30000", max_header_bytes = "16384", max_headers = "64" } }
 
 [[url]]
 scheme = "hls"
@@ -1844,7 +1887,7 @@ role = "publisher"
 case = "conflict"
 key = "mode"
 url = "hls://127.0.0.1:31701?mode=vod&mode=event"
-expect = { scheme = "hls", host = "127.0.0.1", port = 31701, keys = { segment_duration = "4", playlist_window = "6", mode = "event" } }
+expect = { scheme = "hls", host = "127.0.0.1", port = 31701, keys = { segment_duration = "4", playlist_window = "6", mode = "event", max_connections = "256", request_timeout = "10000", write_timeout = "30000", max_header_bytes = "16384", max_headers = "64" } }
 
 [[url]]
 scheme = "hls"
@@ -1874,8 +1917,48 @@ expect = { error_kind = "URL" }
 scheme = "hls"
 role = "publisher"
 case = "invalid"
+key = "max_connections"
+url = "hls://127.0.0.1:31701?max_connections=-1"
+expect = { error_kind = "URL" }
+
+[[url]]
+scheme = "hls"
+role = "publisher"
+case = "invalid"
+key = "request_timeout"
+url = "hls://127.0.0.1:31701?request_timeout=1.5"
+expect = { error_kind = "URL" }
+
+[[url]]
+scheme = "hls"
+role = "publisher"
+case = "invalid"
+key = "write_timeout"
+url = "hls://127.0.0.1:31701?write_timeout=soon"
+expect = { error_kind = "URL" }
+
+[[url]]
+scheme = "hls"
+role = "publisher"
+case = "invalid"
+key = "max_header_bytes"
+url = "hls://127.0.0.1:31701?max_header_bytes=16Q"
+expect = { error_kind = "URL" }
+
+[[url]]
+scheme = "hls"
+role = "publisher"
+case = "invalid"
+key = "max_headers"
+url = "hls://127.0.0.1:31701?max_headers=many"
+expect = { error_kind = "URL" }
+
+[[url]]
+scheme = "hls"
+role = "publisher"
+case = "invalid"
 url = "hls://127.0.0.1:31701?foo=1"
-expect = { scheme = "hls", host = "127.0.0.1", port = 31701, keys = { segment_duration = "4", playlist_window = "6", mode = "live" } }
+expect = { scheme = "hls", host = "127.0.0.1", port = 31701, keys = { segment_duration = "4", playlist_window = "6", mode = "live", max_connections = "256", request_timeout = "10000", write_timeout = "30000", max_header_bytes = "16384", max_headers = "64" } }
 
 [[url]]
 scheme = "hls"

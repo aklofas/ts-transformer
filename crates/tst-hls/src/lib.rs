@@ -29,6 +29,7 @@
 pub mod builder;
 pub mod config;
 pub mod error;
+pub mod limits;
 pub mod publisher;
 pub mod stats;
 #[cfg(feature = "serve")]
@@ -49,6 +50,7 @@ mod tls;
 pub use builder::HlsPublisherBuilder;
 pub use config::{HlsConfig, HlsMode};
 pub use error::HlsError;
+pub use limits::HttpLimits;
 pub use publisher::HlsPublisher;
 #[cfg(feature = "serve")]
 pub use publisher::HlsServerHandle;
