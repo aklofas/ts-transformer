@@ -64,6 +64,19 @@ check "a binary whose build-commit fails is refused" "$tmp/failing" 2 \
   "'$tmp/failing build-commit' failed"
 check "a missing binary is refused" "$tmp/absent" 2 \
   "$tmp/absent is missing or not executable"
+# The whole commit is compared: a stamp that differs from HEAD only in its
+# last character, or shares only HEAD's abbreviation, is another commit.
+last=${head: -1}
+[[ "$last" == 0 ]] && other_last=1 || other_last=0
+stub last_differs "${head%?}$other_last"
+stub abbreviation_shared "${head:0:7}$(printf '%033d' 0)"
+stub abbreviation "${head:0:7}"
+check "a binary whose commit differs from HEAD in its last character is refused" \
+  "$tmp/last_differs" 2 "was built from ${head%?}$other_last, but $repo's HEAD is $head"
+check "a binary whose commit shares only HEAD's first seven characters is refused" \
+  "$tmp/abbreviation_shared" 2 "but $repo's HEAD is $head"
+check "a binary stamped with HEAD's abbreviation is refused" "$tmp/abbreviation" 2 \
+  "was built from ${head:0:7}, but $repo's HEAD is $head"
 mv "$repo/.git" "$tmp/git-away"
 check "a directory that is not a checkout is refused" "$tmp/good" 2 "rev-parse HEAD failed"
 mv "$tmp/git-away" "$repo/.git"
