@@ -623,6 +623,50 @@ fn report_cli(run: &std::path::Path, extra: &[&std::ffi::OsStr]) -> std::process
         .unwrap()
 }
 
+/// `tests/fixtures/archive-rows/corpus-run/` is a release-shaped run: the
+/// build of the swept tree swept it against a baseline, accepted two changes
+/// and replayed it. `corpus.json` and `corpus-acceptances.txt` beside it are
+/// what `corpus report` writes for it, byte for byte; the qualification
+/// collector's tests (`scripts/gen/test_qualification.py`) load the same two
+/// files as an archive-table row and its committed appendix. A change to
+/// either turns this red; regenerate them from the workspace root with
+///
+/// ```text
+/// F=crates/tst-interop/tests/fixtures/archive-rows
+/// cargo run -p tst-interop -- corpus report $F/corpus-run \
+///   --archive-row $F/corpus.json --acceptances $F/corpus-acceptances.txt \
+///   --completed-utc 2026-12-20T07:08:09Z
+/// ```
+///
+/// and run the collector's tests on the result.
+#[test]
+fn the_release_shaped_run_writes_the_golden_row_and_appendix() {
+    let golden =
+        std::path::Path::new(env!("CARGO_MANIFEST_DIR")).join("tests/fixtures/archive-rows");
+    let out = temp_dir_named("rep-golden");
+    let (row, appendix) = (out.join("row.json"), out.join("acceptances.txt"));
+    let o = report_cli(
+        &golden.join("corpus-run"),
+        &[
+            "--archive-row".as_ref(),
+            row.as_os_str(),
+            "--acceptances".as_ref(),
+            appendix.as_os_str(),
+            "--completed-utc".as_ref(),
+            "2026-12-20T07:08:09Z".as_ref(),
+        ],
+    );
+    assert_eq!(o.status.code(), Some(0), "{o:?}");
+    for (written, name) in [(&row, "corpus.json"), (&appendix, "corpus-acceptances.txt")] {
+        let got = std::fs::read(written).unwrap();
+        assert!(
+            got == std::fs::read(golden.join(name)).unwrap(),
+            "tests/fixtures/archive-rows/{name} moved:\n{}",
+            String::from_utf8_lossy(&got)
+        );
+    }
+}
+
 #[test]
 fn the_appendix_lists_every_acceptance_sorted() {
     let run = run_with_acceptances("rep-appendix", "a stated reason");

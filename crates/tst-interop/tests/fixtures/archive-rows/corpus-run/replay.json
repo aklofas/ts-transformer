@@ -1,0 +1,65 @@
+{
+  "schema_version": 1,
+  "sweep_tree": "5e1ec7ed5e1ec7ed5e1ec7ed5e1ec7ed5e1ec7ed",
+  "sweep_digests_sha256": "7d3fd854aba870bf44a81bceb27df0a66103e3f6484698c2d7cc6ce53db84ee2",
+  "producer_commit": "5e1ec7ed5e1ec7ed5e1ec7ed5e1ec7ed5e1ec7ed",
+  "plan": {
+    "schema_version": 1,
+    "budget_seconds": 7200,
+    "paths": [
+      "srt",
+      "rist",
+      "udp",
+      "tcp",
+      "rtsp-publish"
+    ],
+    "picks": [
+      {
+        "sha256": "aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa",
+        "why": "largest",
+        "prefix_seconds": 600,
+        "seconds": 600.0
+      }
+    ],
+    "trimmed": [
+      "bbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbb"
+    ],
+    "skipped": [
+      [
+        "cccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccc",
+        "over the pick size cap"
+      ]
+    ],
+    "total_seconds": 600.0,
+    "predicted_peak_bytes": 4096
+  },
+  "verdicts": [],
+  "files": 3,
+  "paths": [
+    "srt",
+    "rist",
+    "udp",
+    "tcp",
+    "rtsp-publish"
+  ],
+  "failed": 0,
+  "rss_max_kb_by_path": {
+    "rist": 120000,
+    "rtsp-publish": 120000,
+    "srt": 120000,
+    "tcp": 120000,
+    "udp": 120000
+  },
+  "rss_slope_kb_per_hour_by_path": {
+    "rist": 1.5,
+    "rtsp-publish": 1.5,
+    "srt": 1.5,
+    "tcp": 1.5,
+    "udp": 1.5
+  },
+  "rss_judged_by_path": {},
+  "rss_note_by_path": {},
+  "restarted_before_by_path": {},
+  "unexpected_exits_by_path": {},
+  "pass": true
+}

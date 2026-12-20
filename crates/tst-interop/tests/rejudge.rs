@@ -301,6 +301,23 @@ fn fixture_results() -> serde_json::Value {
     serde_json::from_slice(&fs::read(fixture().join(ARCHIVED_NAME)).unwrap()).unwrap()
 }
 
+/// `tests/fixtures/archive-rows/soak.json` is the row `report soak-row`
+/// writes for the fixture, byte for byte; the qualification collector's
+/// tests (`scripts/gen/test_qualification.py`) load the same file as an
+/// archive-table row. A change to the row turns this red; regenerate the
+/// file from the workspace root with
+///
+/// ```text
+/// T=$(mktemp -d)/harvest
+/// cp -r crates/tst-interop/tests/fixtures/rejudge/five-legs "$T"
+/// echo '{"source":{"head":"0123456789abcdef0123456789abcdef01234567","dirty":false}}' \
+///   > "$T/provenance.json"
+/// cargo run -p tst-interop -- report soak-row --dir "$T" \
+///   --completed-utc 2026-12-20T08:15:30Z \
+///   --out crates/tst-interop/tests/fixtures/archive-rows/soak.json
+/// ```
+///
+/// and run the collector's tests on the result.
 #[test]
 fn soak_row_from_the_fixture() {
     let ws = Workspace::new("soak-row");
@@ -308,24 +325,20 @@ fn soak_row_from_the_fixture() {
     let out_path = ws.root.join("archive-row.json");
     let out = soak_row(&dir, "2026-12-20T08:15:30Z", Some(&out_path));
     assert_eq!(out.status.code(), Some(0), "{out:?}");
-    let row: serde_json::Value = serde_json::from_slice(&fs::read(&out_path).unwrap()).unwrap();
+    let golden =
+        Path::new(env!("CARGO_MANIFEST_DIR")).join("tests/fixtures/archive-rows/soak.json");
+    let written = fs::read(&out_path).unwrap();
+    assert!(
+        written == fs::read(&golden).unwrap(),
+        "the soak row moved from tests/fixtures/archive-rows/soak.json:\n{}",
+        String::from_utf8_lossy(&written)
+    );
+    let row: serde_json::Value = serde_json::from_slice(&written).unwrap();
+    // The fixture was judged by another build than the tree it names.
     let judge_commit = fixture_results()["judge_commit"].clone();
     assert_ne!(judge_commit, SOURCE_HEAD);
-    assert_eq!(
-        row,
-        serde_json::json!({
-            "kind": "soak",
-            "tree": SOURCE_HEAD,
-            "date": "2026-12-20",
-            "completed_utc": "2026-12-20T08:15:30Z",
-            "overall_pass": false,
-            "expected_duration_s": 600,
-            "legs": ["rist", "rtsp-publish", "rtsp-publish-es", "srt", "whep"],
-            "arch": "x86_64",
-            "judge_commit": judge_commit,
-            "release_profile": false,
-        })
-    );
+    assert_eq!(row["judge_commit"], judge_commit);
+    assert_eq!(row["tree"], SOURCE_HEAD);
     // Without `--out` the row goes to stdout.
     let printed = soak_row(&dir, "2026-12-20T08:15:30Z", None);
     assert_eq!(printed.status.code(), Some(0), "{printed:?}");

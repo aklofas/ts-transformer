@@ -3979,5 +3979,62 @@ class PreviousReleasePinTests(unittest.TestCase):
             read.assert_not_called()
 
 
+# The rows tst-interop's tests compare `report soak-row` and `corpus report` with, byte for byte.
+EMITTED_ROWS = os.path.join(os.path.dirname(os.path.dirname(os.path.dirname(os.path.abspath(__file__)))),
+                            "crates/tst-interop/tests/fixtures/archive-rows")
+
+
+class EmittedRowJoinTests(unittest.TestCase):
+    """The rows the tools emit, pasted into the archive table as the runbook's step 7 says:
+    each JSON copied into TOML with `id` added and a `note` on the soak row, the corpus row's
+    appendix committed beside the table, the table's pins set to the corpus run's. A key that
+    an emitter renames or retypes, or that the collector reads under another name or type,
+    fails here; the emitters' own tests keep the files equal to what the tools write."""
+
+    def table(self):
+        def load(name):
+            with open(os.path.join(EMITTED_ROWS, name)) as f:
+                return json.load(f)
+        soak = {"id": "soak-emitted", **load("soak.json"), "note": "The five-leg fixture."}
+        corpus = {"id": "corpus-emitted", **load("corpus.json")}
+        text = ("schema_version = 0\n\n[corpus]\nexpected_files = %d\nexpected_manifest_sha256 = %s\n"
+                "expected_baseline_manifest_sha256 = %s\nexpected_baseline_digests_sha256 = %s\n\n"
+                "[soak]\nrequired_duration_s = 172800\n"
+                % (corpus["files"], json.dumps(corpus["manifest_sha256"]),
+                   json.dumps(corpus["baseline_manifest_sha256"]), json.dumps(corpus["baseline_digests_sha256"])))
+        text += "".join("\n[[archive]]\n" + "".join("%s = %s\n" % (k, json.dumps(v)) for k, v in r.items())
+                        for r in (soak, corpus))
+        root = tempfile.mkdtemp()
+        put(os.path.join(root, "tests/coverage/evidence-archives.toml"), text)
+        with open(os.path.join(EMITTED_ROWS, "corpus-acceptances.txt"), "rb") as f:
+            appendix = f.read()
+        os.makedirs(os.path.join(root, q.ACCEPTANCES_DIR))
+        with open(os.path.join(root, q.ACCEPTANCES_DIR, "corpus-emitted.txt"), "wb") as f:
+            f.write(appendix)
+        return root, text
+
+    def test_the_emitted_rows_load_and_are_judged_by_their_keys(self):
+        root, text = self.table()
+        with mock.patch.object(q, "_utc_today", return_value="2026-12-31"):
+            self.assertEqual(q.validate_archives(q.parse_archives(text), root), [])
+            rows, expected, required, pins = q.load_archives(root)
+        soak, corpus = rows
+        # The five-leg fixture failed, ran ten minutes, outside the release profile, and was
+        # judged by another build than its tree's: one reason per key the gate reads.
+        _, reasons = q._judge_soak(root, soak["tree"], [soak], {}, required, "soak")
+        self.assertEqual(reasons, [
+            "soak: archive soak-emitted recorded overall_pass=false",
+            "soak: archive soak-emitted declares 600 s, below the required 172800",
+            "soak: archive soak-emitted did not run the release profile (release_profile = false)",
+            "soak: archive soak-emitted was judged by the build of %s, not of its tree %s; a result "
+            "judged by another build never qualifies" % (soak["judge_commit"], soak["tree"]),
+        ])
+        # The corpus run is release-shaped: its own tree's build, the pinned baseline and
+        # capture set, the appendix its counts describe.
+        self.assertEqual(q._corpus_release_reasons(corpus, expected, pins), [])
+        self.assertEqual((corpus["files"], corpus["changed_explained"], corpus["producer_commit"]),
+                         (12, 2, corpus["tree"]))
+
+
 if __name__ == "__main__":
     unittest.main()

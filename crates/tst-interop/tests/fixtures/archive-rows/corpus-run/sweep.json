@@ -1,0 +1,41 @@
+{
+  "schema_version": 1,
+  "tree": "5e1ec7ed5e1ec7ed5e1ec7ed5e1ec7ed5e1ec7ed",
+  "producer_commit": "5e1ec7ed5e1ec7ed5e1ec7ed5e1ec7ed5e1ec7ed",
+  "configs": [
+    "default"
+  ],
+  "files": 12,
+  "identical": 10,
+  "changed_explained": 2,
+  "changed_unexplained": 0,
+  "new_no_baseline": 0,
+  "parse_failures": 0,
+  "invariant_failures": 0,
+  "unused_accepts": [],
+  "baseline_matched": 12,
+  "baseline_manifest_sha256": "3333333333333333333333333333333333333333333333333333333333333333",
+  "manifest_sha256": "4444444444444444444444444444444444444444444444444444444444444444",
+  "baseline_digests_sha256": "dddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddd",
+  "digests_sha256": "7d3fd854aba870bf44a81bceb27df0a66103e3f6484698c2d7cc6ce53db84ee2",
+  "klv_field_errors": 0,
+  "files_with_klv_field_errors": 0,
+  "new_explained": 0,
+  "new_unexplained": 0,
+  "baseline_only": [],
+  "baseline_only_explained": 0,
+  "accepted": [
+    {
+      "sha": "bbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbb",
+      "kind": "changed",
+      "because": "its ST 0605 packs now decode"
+    },
+    {
+      "sha": "cccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccc",
+      "kind": "changed",
+      "because": "the program map that spans two packets now reads"
+    }
+  ],
+  "per_file": [],
+  "pass": true
+}
