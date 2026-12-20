@@ -7,7 +7,11 @@
 //! Callers see only the sync `Publisher` API.
 
 use std::convert::Infallible;
+use std::future::Future;
+use std::io;
+use std::pin::Pin;
 use std::sync::{Arc, Mutex};
+use std::task::{Context, Poll};
 use std::time::Duration;
 
 use bytes::Bytes;
@@ -18,9 +22,10 @@ use hyper::server::conn::http1;
 use hyper::service::service_fn;
 use hyper::{Request, Response, StatusCode};
 use hyper_util::rt::{TokioIo, TokioTimer};
-use tokio::io::{AsyncRead, AsyncWrite};
+use tokio::io::{AsyncRead, AsyncWrite, ReadBuf};
 use tokio::net::{TcpListener, TcpStream};
 use tokio::sync::{OwnedSemaphorePermit, Semaphore};
+use tokio::time::Sleep;
 use tokio_util::sync::CancellationToken;
 
 use crate::auth::check_basic_auth;
@@ -304,6 +309,7 @@ async fn connection(conn: Conn) {
         server,
         cancel,
     } = conn;
+    let sock = StallGuard::new(sock, server.limits.write_timeout, cancel.clone());
     #[cfg(feature = "tls")]
     if let Some(acceptor) = server.acceptor.clone() {
         // The handshake gets its own `request_timeout`; hyper's head timer
@@ -343,6 +349,122 @@ where
     tokio::select! {
         _ = cancel.cancelled() => {}
         _ = served => {}
+    }
+}
+
+/// The connection's socket, under TLS when the server has TLS. A write or
+/// flush that makes no progress for `write_timeout` fails with `TimedOut`.
+/// A connection that ends that way, or is still open when the server stops,
+/// is reset on drop rather than closed: the kernel would otherwise hold its
+/// unsent bytes until the client leaves, outside the cap.
+struct StallGuard {
+    sock: TcpStream,
+    write_timeout: Duration,
+    /// Armed while the client takes nothing.
+    stall: Option<Pin<Box<Sleep>>>,
+    fired: bool,
+    cancel: CancellationToken,
+}
+
+impl StallGuard {
+    fn new(sock: TcpStream, write_timeout: Duration, cancel: CancellationToken) -> Self {
+        Self {
+            sock,
+            write_timeout,
+            stall: None,
+            fired: false,
+            cancel,
+        }
+    }
+
+    /// Every write and flush result passes through here: progress clears
+    /// the stall, `Pending` arms it, and once it has run out the write
+    /// fails.
+    fn progress<T>(
+        &mut self,
+        cx: &mut Context<'_>,
+        polled: Poll<io::Result<T>>,
+    ) -> Poll<io::Result<T>> {
+        if polled.is_ready() {
+            self.stall = None;
+            return polled;
+        }
+        let timeout = self.write_timeout;
+        let stall = self
+            .stall
+            .get_or_insert_with(|| Box::pin(tokio::time::sleep(timeout)));
+        if stall.as_mut().poll(cx).is_pending() {
+            return Poll::Pending;
+        }
+        self.fired = true;
+        Poll::Ready(Err(write_stalled()))
+    }
+}
+
+fn write_stalled() -> io::Error {
+    io::Error::new(
+        io::ErrorKind::TimedOut,
+        "the client took nothing for write_timeout",
+    )
+}
+
+impl AsyncRead for StallGuard {
+    fn poll_read(
+        mut self: Pin<&mut Self>,
+        cx: &mut Context<'_>,
+        buf: &mut ReadBuf<'_>,
+    ) -> Poll<io::Result<()>> {
+        Pin::new(&mut self.sock).poll_read(cx, buf)
+    }
+}
+
+impl AsyncWrite for StallGuard {
+    fn poll_write(
+        mut self: Pin<&mut Self>,
+        cx: &mut Context<'_>,
+        buf: &[u8],
+    ) -> Poll<io::Result<usize>> {
+        if self.fired {
+            return Poll::Ready(Err(write_stalled()));
+        }
+        let polled = Pin::new(&mut self.sock).poll_write(cx, buf);
+        self.progress(cx, polled)
+    }
+
+    fn poll_write_vectored(
+        mut self: Pin<&mut Self>,
+        cx: &mut Context<'_>,
+        bufs: &[io::IoSlice<'_>],
+    ) -> Poll<io::Result<usize>> {
+        if self.fired {
+            return Poll::Ready(Err(write_stalled()));
+        }
+        let polled = Pin::new(&mut self.sock).poll_write_vectored(cx, bufs);
+        self.progress(cx, polled)
+    }
+
+    fn is_write_vectored(&self) -> bool {
+        self.sock.is_write_vectored()
+    }
+
+    fn poll_flush(mut self: Pin<&mut Self>, cx: &mut Context<'_>) -> Poll<io::Result<()>> {
+        if self.fired {
+            return Poll::Ready(Err(write_stalled()));
+        }
+        let polled = Pin::new(&mut self.sock).poll_flush(cx);
+        self.progress(cx, polled)
+    }
+
+    fn poll_shutdown(mut self: Pin<&mut Self>, cx: &mut Context<'_>) -> Poll<io::Result<()>> {
+        Pin::new(&mut self.sock).poll_shutdown(cx)
+    }
+}
+
+impl Drop for StallGuard {
+    fn drop(&mut self) {
+        if self.fired || self.cancel.is_cancelled() {
+            let _ = self.sock.set_zero_linger();
+        }
     }
 }
 

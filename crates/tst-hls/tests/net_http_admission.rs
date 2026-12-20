@@ -19,7 +19,16 @@ use tst_hls::{HlsPublisher, HlsPublisherBuilder};
 /// The room an upper bound leaves past the deadline it checks.
 const SLACK: Duration = Duration::from_secs(5);
 
-fn tmpdir(label: &str) -> std::path::PathBuf {
+/// A fresh directory under the system's temp dir, removed on drop.
+struct Dir(std::path::PathBuf);
+
+impl Drop for Dir {
+    fn drop(&mut self) {
+        let _ = std::fs::remove_dir_all(&self.0);
+    }
+}
+
+fn tmpdir(label: &str) -> Dir {
     let d = std::env::temp_dir().join(format!(
         "hls-admission-{label}-{}-{}",
         std::process::id(),
@@ -29,15 +38,16 @@ fn tmpdir(label: &str) -> std::path::PathBuf {
             .as_nanos()
     ));
     let _ = std::fs::remove_dir_all(&d);
-    d
+    Dir(d)
 }
 
 /// A publisher serving `url` (its query sets the limits) with one committed
-/// EVENT segment of `segment_bytes`, a multiple of 188.
-fn publish(label: &str, url: &str, segment_bytes: usize) -> (HlsPublisher, SocketAddr) {
+/// EVENT segment, `segment_00000.ts`, of `segment_bytes`, a multiple of 188.
+fn publish(label: &str, url: &str, segment_bytes: usize) -> (HlsPublisher, SocketAddr, Dir) {
+    let dir = tmpdir(label);
     let mut p = HlsPublisherBuilder::from_url(url)
         .unwrap()
-        .output_dir(tmpdir(label))
+        .output_dir(&dir.0)
         .build()
         .unwrap();
     let addr = p.local_addr().unwrap();
@@ -47,16 +57,21 @@ fn publish(label: &str, url: &str, segment_bytes: usize) -> (HlsPublisher, Socke
     }
     p.push_ts(&seg).unwrap();
     p.cut_segment().unwrap();
-    (p, addr)
+    (p, addr, dir)
 }
 
-fn start(label: &str, query: &str, segment_bytes: usize) -> (HlsPublisher, SocketAddr) {
+fn start(label: &str, query: &str, segment_bytes: usize) -> (HlsPublisher, SocketAddr, Dir) {
     publish(
         label,
         &format!("hls://127.0.0.1:0?mode=event&{query}"),
         segment_bytes,
     )
 }
+
+/// A 32 MB segment: far more than a loopback connection holds in flight
+/// (about 2.6 MB on Linux), so a client that reads nothing stalls the
+/// server's writer.
+const STALLING_SEGMENT: usize = 188 * 178_000;
 
 fn get(path: &str) -> String {
     format!("GET {path} HTTP/1.1\r\nHost: t\r\n\r\n")
@@ -161,16 +176,13 @@ fn connect(addr: SocketAddr) -> TcpStream {
 
 #[test]
 fn a_silent_client_is_closed_at_the_head_deadline() {
-    let (p, addr) = start("silent", "request_timeout=500", 376);
+    let (p, addr, _dir) = start("silent", "request_timeout=500", 376);
     let t0 = Instant::now();
     let mut s = connect(addr);
     let deadline = Duration::from_millis(500);
     let (end, took, _) = wait_end_tcp(&mut s, t0, deadline + SLACK);
-    assert_ne!(
-        end,
-        End::Open,
-        "a silent client is still open after {took:?}"
-    );
+    // A deadline closes; only a stall or a stop resets.
+    assert_eq!(end, End::Eof, "a silent client, after {took:?}");
     assert!(
         took >= deadline,
         "closed after {took:?}, before the deadline"
@@ -180,7 +192,7 @@ fn a_silent_client_is_closed_at_the_head_deadline() {
 
 #[test]
 fn an_idle_keep_alive_connection_is_closed_at_the_head_deadline() {
-    let (p, addr) = start("idle", "request_timeout=500", 376);
+    let (p, addr, _dir) = start("idle", "request_timeout=500", 376);
     let mut s = connect(addr);
     let t0 = Instant::now();
     s.write_all(get("/playlist.m3u8").as_bytes()).unwrap();
@@ -208,7 +220,7 @@ fn request_with_headers(extra: usize) -> String {
 
 #[test]
 fn a_head_over_the_default_limits_is_answered_431_and_closed() {
-    let (p, addr) = start("head-limits", "", 376);
+    let (p, addr, _dir) = start("head-limits", "", 376);
     let big = format!(
         "GET /playlist.m3u8 HTTP/1.1\r\nHost: t\r\nX-Pad: {}\r\n\r\n",
         "a".repeat(17 * 1024)
@@ -259,7 +271,7 @@ fn playlist_status(addr: SocketAddr) -> Option<u16> {
 #[test]
 fn the_connection_over_the_cap_is_closed_at_once_and_a_freed_place_serves_the_next() {
     // The head deadline is long: no held connection ends by it here.
-    let (p, addr) = start("cap", "max_connections=2&request_timeout=60000", 376);
+    let (p, addr, _dir) = start("cap", "max_connections=2&request_timeout=60000", 376);
     let mut a = connect(addr);
     let mut b = connect(addr);
     let t0 = Instant::now();
@@ -295,6 +307,39 @@ fn the_connection_over_the_cap_is_closed_at_once_and_a_freed_place_serves_the_ne
     p.finish().unwrap();
 }
 
+#[test]
+fn a_client_that_reads_nothing_is_reset_at_the_write_timeout() {
+    let (p, addr, _dir) = start("stall", "write_timeout=1000", STALLING_SEGMENT);
+    let mut s = connect(addr);
+    s.write_all(get("/segment_00000.ts").as_bytes()).unwrap();
+    // Reads nothing until well past the write deadline.
+    std::thread::sleep(Duration::from_millis(1000) + SLACK);
+    let (end, took, got) = wait_end_tcp(&mut s, Instant::now(), SLACK);
+    assert_eq!(
+        (end, got < STALLING_SEGMENT),
+        (End::Reset, true),
+        "{got} bytes read in {took:?}"
+    );
+    p.finish().unwrap();
+}
+
+#[test]
+fn a_stalled_client_is_reset_when_the_server_stops() {
+    // The write deadline is far off: only the stop ends this connection.
+    let (p, addr, _dir) = start("stall-stop", "write_timeout=600000", STALLING_SEGMENT);
+    let mut s = connect(addr);
+    s.write_all(get("/segment_00000.ts").as_bytes()).unwrap();
+    let (status, _, _) = read_head(&mut s);
+    assert_eq!(status, 200);
+    p.finish().unwrap();
+    let (end, took, got) = wait_end_tcp(&mut s, Instant::now(), SLACK);
+    assert_eq!(
+        (end, got < STALLING_SEGMENT),
+        (End::Reset, true),
+        "{got} bytes read in {took:?} after the stop"
+    );
+}
+
 #[cfg(feature = "tls")]
 mod tls {
     use super::*;
@@ -308,15 +353,13 @@ mod tls {
         pub(super) der: rustls::pki_types::CertificateDer<'static>,
     }
 
-    pub(super) fn cert(label: &str) -> Cert {
+    pub(super) fn cert(dir: &Dir) -> Cert {
         let made = rcgen::generate_simple_self_signed(vec![
             "localhost".to_string(),
             "127.0.0.1".to_string(),
         ])
         .unwrap();
-        let dir = tmpdir(&format!("{label}-cert"));
-        std::fs::create_dir_all(&dir).unwrap();
-        let (cert, key) = (dir.join("cert.pem"), dir.join("key.pem"));
+        let (cert, key) = (dir.0.join("cert.pem"), dir.0.join("key.pem"));
         std::fs::write(&cert, made.cert.pem()).unwrap();
         std::fs::write(&key, made.signing_key.serialize_pem()).unwrap();
         Cert {
@@ -330,15 +373,17 @@ mod tls {
         label: &str,
         query: &str,
         segment_bytes: usize,
-    ) -> (HlsPublisher, SocketAddr, Cert) {
-        let c = cert(label);
+    ) -> (HlsPublisher, SocketAddr, Cert, Dir, Dir) {
+        let cert_dir = tmpdir(&format!("{label}-cert"));
+        std::fs::create_dir_all(&cert_dir.0).unwrap();
+        let c = cert(&cert_dir);
         let url = format!(
             "hlss://127.0.0.1:0?mode=event&cert={}&key={}&{query}",
             c.cert.display(),
             c.key.display()
         );
-        let (p, addr) = publish(label, &url, segment_bytes);
-        (p, addr, c)
+        let (p, addr, dir) = publish(label, &url, segment_bytes);
+        (p, addr, c, dir, cert_dir)
     }
 
     /// A TLS stream to `addr` that trusts `c`, its handshake done.
@@ -366,7 +411,7 @@ mod tls {
 
     #[test]
     fn a_tls_client_that_stops_inside_its_client_hello_is_closed() {
-        let (p, addr, _c) = start_tls("half-hello", "request_timeout=500", 376);
+        let (p, addr, _c, _dir, _cert_dir) = start_tls("half-hello", "request_timeout=500", 376);
         let t0 = Instant::now();
         let mut s = connect(addr);
         // A handshake record header announcing 512 bytes, then 4 of them.
@@ -374,11 +419,7 @@ mod tls {
             .unwrap();
         let deadline = Duration::from_millis(500);
         let (end, took, _) = wait_end_tcp(&mut s, t0, deadline + SLACK);
-        assert_ne!(
-            end,
-            End::Open,
-            "a half handshake is still open after {took:?}"
-        );
+        assert_eq!(end, End::Eof, "a half handshake, after {took:?}");
         assert!(
             took >= deadline,
             "closed after {took:?}, before the deadline"
@@ -388,10 +429,33 @@ mod tls {
 
     #[test]
     fn a_tls_client_is_served_within_the_limits() {
-        let (p, addr, c) = start_tls("tls-served", "request_timeout=5000", 376);
+        let (p, addr, c, _dir, _cert_dir) = start_tls("tls-served", "request_timeout=5000", 376);
         let mut s = client(addr, &c);
         s.write_all(get("/playlist.m3u8").as_bytes()).unwrap();
         assert_eq!(read_response(&mut s), 200);
+        p.finish().unwrap();
+    }
+
+    #[test]
+    fn a_tls_client_that_reads_nothing_is_reset_at_the_write_timeout() {
+        let (p, addr, c, _dir, _cert_dir) =
+            start_tls("tls-stall", "write_timeout=1000", STALLING_SEGMENT);
+        let mut s = client(addr, &c);
+        s.write_all(get("/segment_00000.ts").as_bytes()).unwrap();
+        s.flush().unwrap();
+        std::thread::sleep(Duration::from_millis(1000) + SLACK);
+        let probe = s.sock.try_clone().unwrap();
+        let (end, took, got) = wait_end(
+            &mut s,
+            |d| probe.set_read_timeout(Some(d)).unwrap(),
+            Instant::now(),
+            SLACK,
+        );
+        assert_eq!(
+            (end, got < STALLING_SEGMENT),
+            (End::Reset, true),
+            "{got} bytes read in {took:?}"
+        );
         p.finish().unwrap();
     }
 }
