@@ -301,11 +301,12 @@ impl RtspClientBuilder {
     /// What a server that stops reading leaves unsent in this machine's
     /// kernel is about the buffer the system GRANTS, never "at most the
     /// request": Linux caps the request at `net.core.wmem_max` and then
-    /// doubles it (with the default cap of 212 992, a request of 262 144
-    /// holds about 416 KiB and a warning is logged at every connect; 131072
-    /// holds 256 KiB without one). Without the setting Linux sizes the
-    /// buffer itself, to a few megabytes (about 2.6 MB, measured on
-    /// loopback). A size the system refuses fails the connect with
+    /// doubles it. The cap's default is 4 194 304 on kernels since a 2025
+    /// change and 212 992 on older ones: under the old cap a request of
+    /// 262 144 holds about 416 KiB and a warning is logged at every
+    /// connect; 131072 holds 256 KiB under either. Without the setting
+    /// Linux sizes the buffer itself, to a few megabytes (about 2.6 MB,
+    /// measured on loopback). A size the system refuses fails the connect with
     /// [`RtspError::Io`]. A UDP session's media sockets are not affected.
     ///
     /// What the kernel holds for a server that stops reading is freed only
