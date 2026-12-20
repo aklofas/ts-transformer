@@ -469,6 +469,23 @@ fn soak_row_refuses_results_whose_judge_names_no_commit() {
 }
 
 #[test]
+fn a_threshold_too_large_for_a_number_is_refused() {
+    let ws = Workspace::new("threshold-range");
+    let out = ws.root.join("results.json");
+    let argv = fixture_argv_with("--rss-slope-threshold-kb-per-hour", "1e999", &out);
+    let run = Command::new(BIN).args(&argv).output().unwrap();
+    let err = String::from_utf8_lossy(&run.stderr);
+    assert_eq!(run.status.code(), Some(2), "{err}");
+    assert!(
+        err.contains(
+            "--rss-slope-threshold-kb-per-hour must be a finite number above 0, got '1e999'"
+        ),
+        "{err}"
+    );
+    assert!(!out.exists(), "a refused judge wrote a report");
+}
+
+#[test]
 fn a_declared_leg_without_its_report_is_not_judged() {
     let ws = Workspace::new("missing");
     let harvest = ws.harvest("archive", "harvest");

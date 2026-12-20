@@ -9598,6 +9598,19 @@ pub(crate) mod tests {
         }
     }
 
+    /// A threshold too large for an `f64` is refused as JSON: it never
+    /// reaches the finite-and-positive check as an infinity.
+    #[test]
+    fn an_over_range_threshold_in_the_config_is_refused() {
+        let text = release_config().to_string().replace(
+            "\"rss_slope_threshold_kb_per_hour\":200",
+            "\"rss_slope_threshold_kb_per_hour\":1e999",
+        );
+        assert!(text.contains("1e999"), "{text}");
+        let err = parse_soak_config(&text).expect_err("1e999 must be refused");
+        assert!(err.contains("number out of range"), "{err}");
+    }
+
     /// The five-leg harvest's config: a `soak.sh` launch with every
     /// optional block present.
     pub(crate) fn launcher_config() -> serde_json::Value {
