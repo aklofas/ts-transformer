@@ -317,6 +317,16 @@ fn the_connection_over_the_cap_is_closed_at_once_and_a_freed_place_serves_the_ne
     let (p, addr, _dir) = start("cap", "max_connections=2&request_timeout=60000", 376);
     let mut a = connect(addr);
     let mut b = connect(addr);
+    // Both are served first, so their tasks are running when the third
+    // arrives: the places are held by live connections.
+    for s in [&mut a, &mut b] {
+        s.write_all(get("/playlist.m3u8").as_bytes()).unwrap();
+        assert_eq!(
+            read_response(s),
+            200,
+            "a connection within the cap is served"
+        );
+    }
     let t0 = Instant::now();
     let mut over = connect(addr);
     let (end, took, got) = wait_end_tcp(&mut over, t0, SLACK);
@@ -332,14 +342,6 @@ fn the_connection_over_the_cap_is_closed_at_once_and_a_freed_place_serves_the_ne
         (2, 1),
         "{st:?}"
     );
-    for s in [&mut a, &mut b] {
-        s.write_all(get("/playlist.m3u8").as_bytes()).unwrap();
-        assert_eq!(
-            read_response(s),
-            200,
-            "a connection within the cap is served"
-        );
-    }
     drop(a);
     // The place is free once the server has seen the close.
     let deadline = Instant::now() + SLACK;
