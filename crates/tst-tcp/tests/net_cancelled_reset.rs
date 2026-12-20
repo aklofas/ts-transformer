@@ -1015,7 +1015,9 @@ fn two_ordinary_mux_closes_on_two_threads_deliver_every_byte_loopback() {
                 r.is_err()
             })
         };
+        let deadline = Instant::now() + scaled(Duration::from_secs(10));
         while !parked.load(Ordering::SeqCst) {
+            assert!(Instant::now() < deadline, "the send never parked");
             thread::sleep(ms(1));
         }
         m.close();
@@ -1057,7 +1059,9 @@ fn a_close_that_wakes_a_call_that_then_panics_delivers_every_byte_loopback() {
             matches!(r, Err(HandleState::Panicked { .. }))
         })
     };
+    let deadline = Instant::now() + scaled(Duration::from_secs(10));
     while !parked.load(Ordering::SeqCst) {
+        assert!(Instant::now() < deadline, "the call never parked");
         thread::sleep(ms(1));
     }
     owned.close().expect("close");
