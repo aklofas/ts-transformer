@@ -1740,12 +1740,16 @@ REPORT_ARGS=(
 REPORT_RC=0
 "$BIN" "${REPORT_ARGS[@]}" || REPORT_RC=$?
 
-# The run's archive row, from what `report soak` wrote. A judge that wrote
-# nothing (exit 2) leaves no row to emit; this never changes REPORT_RC.
-ROW_RC=0
-ROW_ERR=$("$BIN" report soak-row --dir "$OUTDIR" --completed-utc "$SOAK_ENDED_UTC" \
-  --out "$OUTDIR/archive-row.json" 2>&1) || ROW_RC=$?
-[[ "$ROW_RC" -eq 0 ]] || echo "soak: no archive-row.json (report soak-row exited $ROW_RC): ${ROW_ERR//$'\n'/ }" >&2
+# The run's archive row, from the results this run's judge wrote: only a
+# judge that wrote them (exit 0 or 1) has a row. This never changes
+# REPORT_RC.
+ROW_RC=""
+if [[ "$REPORT_RC" -eq 0 || "$REPORT_RC" -eq 1 ]]; then
+  ROW_RC=0
+  ROW_ERR=$("$BIN" report soak-row --dir "$OUTDIR" --completed-utc "$SOAK_ENDED_UTC" \
+    --out "$OUTDIR/archive-row.json" 2>&1) || ROW_RC=$?
+  [[ "$ROW_RC" -eq 0 ]] || echo "soak: no archive-row.json (report soak-row exited $ROW_RC): ${ROW_ERR//$'\n'/ }" >&2
+fi
 
 {
   echo "=== soak summary ==="
@@ -1828,7 +1832,7 @@ ROW_ERR=$("$BIN" report soak-row --dir "$OUTDIR" --completed-utc "$SOAK_ENDED_UT
       cat "$OUTDIR/archive-row.json"
       echo
     else
-      echo "no archive-row.json (report soak-row rc=$ROW_RC)"
+      echo "no archive-row.json (report soak-row rc=${ROW_RC:-not run})"
     fi
   else
     echo "no soak-results.json (report soak rc=$REPORT_RC — run did not produce a complete artifact set)"
