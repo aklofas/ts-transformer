@@ -871,7 +871,7 @@ impl Media {
                             self.gauges_dirty |= !was_waiting;
                         }
                         Enqueued::Queued => self.gauges_dirty |= was_waiting,
-                        Enqueued::Skipped => {}
+                        Enqueued::Skipped | Enqueued::SkippedUnopened => {}
                     }
                 }
             }
@@ -881,11 +881,17 @@ impl Media {
                     .iter_mut()
                     .filter(|v| v.mount == mount && v.connected)
                 {
-                    if let Enqueued::Dropped(n) = v.enqueue_klv(&msg, now) {
-                        v.mount_state
-                            .stats
-                            .klv_dc_dropped_viewer
-                            .fetch_add(n, Ordering::Relaxed);
+                    match v.enqueue_klv(&msg, now) {
+                        Enqueued::Dropped(n) => {
+                            v.mount_state
+                                .stats
+                                .klv_dc_dropped_viewer
+                                .fetch_add(n, Ordering::Relaxed);
+                        }
+                        Enqueued::SkippedUnopened => {
+                            bump(&v.mount_state.stats.klv_dc_skipped_unopened);
+                        }
+                        Enqueued::Queued | Enqueued::Skipped => {}
                     }
                 }
             }
@@ -1502,6 +1508,27 @@ mod tests {
         media.handle_media_msg(MediaMsg::MountRemoved(id), now);
         assert!(media.viewers.is_empty());
         assert_eq!(gauges(&state), (0, 0));
+    }
+
+    #[test]
+    fn a_klv_record_before_the_channel_opens_counts_in_the_mount() {
+        let (mut media, state, now) = media_with_seeded_session();
+        media.viewers[0].connected = true;
+        media.viewers[0].waiting_keyframe = false;
+        let msg = Arc::new(KlvMessage {
+            rtp_ts: 9000,
+            klv_pts_90k: 0,
+            klv: vec![1, 2, 3],
+        });
+        let klv = || MediaMsg::Klv {
+            mount: state.id,
+            msg: Arc::clone(&msg),
+        };
+        media.handle_media_msg(klv(), now);
+        media.handle_media_msg(klv(), now);
+        assert_eq!(state.stats.snapshot().klv_dc_skipped_unopened, 2);
+        assert_eq!(media.viewers[0].stats.klv_dc_skipped_unopened, 2);
+        assert_eq!(state.stats.snapshot().klv_dc_dropped_viewer, 0);
     }
 
     #[test]

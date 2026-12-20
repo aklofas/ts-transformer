@@ -38,6 +38,8 @@ pub(crate) struct SessionCounters {
     /// KLV messages dropped: the queue was full, or the data channel
     /// refused or failed the write.
     pub(crate) dc_messages_dropped: u64,
+    /// KLV messages skipped because the data channel was not open yet.
+    pub(crate) klv_dc_skipped_unopened: u64,
 }
 
 /// One queued write for a viewer.
@@ -68,6 +70,9 @@ pub(crate) enum ReapCause {
 pub(crate) enum Enqueued {
     /// The viewer waits for a keyframe and this frame is not one.
     Skipped,
+    /// A KLV message met a data channel that is not open yet; counted in
+    /// the session's `klv_dc_skipped_unopened`.
+    SkippedUnopened,
     /// Every payload of the frame is queued.
     Queued,
     /// The frame did not fit and was dropped whole; this many payloads
@@ -231,10 +236,15 @@ impl Viewer {
     }
 
     /// Queues a KLV message for the data channel. Skipped when the channel
-    /// is not open or the viewer has not started on a keyframe yet;
-    /// dropped and counted in `dc_messages_dropped` when the queue is full.
+    /// is not open (counted in `klv_dc_skipped_unopened`) or the viewer has
+    /// not started on a keyframe yet; dropped and counted in
+    /// `dc_messages_dropped` when the queue is full.
     pub(crate) fn enqueue_klv(&mut self, msg: &Arc<KlvMessage>, now: Instant) -> Enqueued {
-        if self.dc.is_none() || self.waiting_keyframe {
+        if self.dc.is_none() {
+            self.stats.klv_dc_skipped_unopened += 1;
+            return Enqueued::SkippedUnopened;
+        }
+        if self.waiting_keyframe {
             return Enqueued::Skipped;
         }
         if self.queue.len() >= self.queue_cap {
@@ -288,6 +298,8 @@ impl Viewer {
             dc_messages: self.stats.dc_messages,
             packets_dropped_queue_full: self.stats.packets_dropped_queue_full,
             dc_messages_dropped: self.stats.dc_messages_dropped,
+            klv_dc_skipped_unopened: self.stats.klv_dc_skipped_unopened,
+            data_channel_open: self.dc.is_some(),
         }
     }
 }
@@ -452,6 +464,45 @@ mod tests {
         assert_eq!(v.enqueue_klv(&msg, clock.now()), Enqueued::Dropped(1));
         assert_eq!(v.stats.dc_messages_dropped, 1);
         assert_eq!(v.stats.packets_dropped_queue_full, 0);
+    }
+
+    #[test]
+    fn a_klv_message_before_the_channel_opens_is_counted_as_skipped_unopened() {
+        let clock = ManualClock::new();
+        let now = clock.now();
+        let msg = Arc::new(KlvMessage {
+            rtp_ts: 9000,
+            klv_pts_90k: 0,
+            klv: vec![1, 2, 3],
+        });
+
+        // Started on a keyframe, but the channel is not open yet.
+        let mut v = viewer(&clock, 8);
+        connect(&mut v, now);
+        assert_eq!(v.enqueue_frame(&frame(1, true), now), Enqueued::Queued);
+        assert_eq!(v.enqueue_klv(&msg, now), Enqueued::SkippedUnopened);
+        assert_eq!(v.stats.klv_dc_skipped_unopened, 1);
+        let snap = v.snapshot(now);
+        assert_eq!(snap.klv_dc_skipped_unopened, 1);
+        assert!(!snap.data_channel_open);
+
+        // The channel is open but the viewer waits for a keyframe: skipped,
+        // and not counted as unopened.
+        let mut w = viewer(&clock, 8);
+        connect(&mut w, now);
+        let mut api = w.rtc.sdp_api();
+        let cid = api.add_channel_with_config(str0m::channel::ChannelConfig {
+            label: "klv".into(),
+            negotiated: Some(0),
+            ..Default::default()
+        });
+        let _ = api.apply();
+        w.dc = Some(cid);
+        assert_eq!(w.enqueue_klv(&msg, now), Enqueued::Skipped);
+        assert_eq!(w.stats.klv_dc_skipped_unopened, 0);
+        let snap = w.snapshot(now);
+        assert_eq!(snap.klv_dc_skipped_unopened, 0);
+        assert!(snap.data_channel_open);
     }
 
     #[test]

@@ -61,6 +61,12 @@ tst_core::binding_record! {
         /// browser's `max-message-size`, a closed channel). The video behind
         /// such a message is sent regardless.
         pub klv_dc_dropped_viewer: u64,
+        /// KLV records not sent on a viewer's data channel because it was not
+        /// open yet, counted once per viewer: the server's channel opens one
+        /// round trip after the viewer first sees it, and a viewer whose offer
+        /// has no data-channel section never opens one. Such a record still
+        /// rides its frame's SEI when the mount carries KLV in SEI.
+        pub klv_dc_skipped_unopened: u64,
         /// Audio packets accepted by `push_audio` for the viewers.
         pub audio_frames_pushed: u64,
         /// Audio pushes discarded: `push_audio` calls under `AudioPolicy::Drop`
@@ -157,6 +163,15 @@ pub struct SessionStats {
     /// KLV messages dropped for the viewer: its queue was full, or its data
     /// channel refused or failed the write.
     pub dc_messages_dropped: u64,
+    /// KLV records not sent on the viewer's data channel because it was not
+    /// open yet: the server's channel opens one round trip after the viewer
+    /// first sees it, and a viewer whose offer has no data-channel section
+    /// never opens one. Such a record still rides its frame's SEI when the
+    /// mount carries KLV in SEI.
+    pub klv_dc_skipped_unopened: u64,
+    /// The server's data channel to the viewer is open: KLV records are sent
+    /// on it from here on.
+    pub data_channel_open: bool,
 }
 
 /// The ICE connection state of a viewer session.
@@ -197,6 +212,8 @@ pub(crate) struct MountCounters {
     /// Written by the push calls (media queue full) and by the media
     /// thread.
     pub(crate) klv_dc_dropped_viewer: AtomicU64,
+    /// Written by the media thread.
+    pub(crate) klv_dc_skipped_unopened: AtomicU64,
     /// Written by `push_audio` under `AudioPolicy::PassthroughOpus`.
     pub(crate) audio_frames_pushed: AtomicU64,
     pub(crate) audio_frames_dropped: AtomicU64,
@@ -235,6 +252,7 @@ impl MountCounters {
             klv_dc_messages_sent: r(&self.klv_dc_messages_sent),
             klv_dc_dropped_oversize: r(&self.klv_dc_dropped_oversize),
             klv_dc_dropped_viewer: r(&self.klv_dc_dropped_viewer),
+            klv_dc_skipped_unopened: r(&self.klv_dc_skipped_unopened),
             audio_frames_pushed: r(&self.audio_frames_pushed),
             audio_frames_dropped: r(&self.audio_frames_dropped),
             plis_received: r(&self.plis_received),
