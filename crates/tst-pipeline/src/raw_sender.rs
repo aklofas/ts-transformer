@@ -15,6 +15,7 @@ use tracing::info_span;
 use tst_core::transport::{Transport, TransportError};
 
 use crate::binding::kind::{coarsen, kind_of_transport};
+use crate::ending::{self, Ending};
 use crate::shell_error::ShellErrorKind;
 
 /// Construction-time knobs for [`RawSender`].
@@ -117,8 +118,10 @@ pub struct RawSenderStats {
 ///    (the explicit `close()` is the canonical close path). The
 ///    underlying transport's own `Drop` runs after this struct's `Drop`
 ///    and takes as long as that transport's close takes; see its docs.
+///    After the caller's cancel, with no `close()` before it, the drop
+///    abandons the transport ([`Transport::abandon`]).
 /// 2. **Explicit close** — call [`Self::close`]. Closes the underlying
-///    transport. Idempotent.
+///    transport, or abandons it after the caller's cancel. Idempotent.
 /// 3. **Cross-thread cancel** — call [`Self::cancel_handle`] to obtain a
 ///    `Send + Sync` [`tst_core::transport::TransportCancel`] handle,
 ///    then `cancel()` from any thread. Wakes a peer thread parked in
@@ -142,6 +145,8 @@ pub struct RawSender<T: Transport> {
     transport: T,
     _config: RawSenderConfig,
     stats: RawSenderStats,
+    /// `close()` ran: the first end wins.
+    ended: bool,
     /// Lifetime span — see [`crate::shell_error::ShellSpan`] for the
     /// unwind-safe rationale. Private; never exposed publicly.
     _span: crate::shell_error::ShellSpan,
@@ -171,6 +176,7 @@ impl<T: Transport> RawSender<T> {
             transport,
             _config: config,
             stats: RawSenderStats::default(),
+            ended: false,
             _span: core::panic::AssertUnwindSafe(span),
         }
     }
@@ -236,8 +242,16 @@ impl<T: Transport> RawSender<T> {
         Ok(())
     }
 
+    /// Close the transport, or abandon it ([`Transport::abandon`]) after the
+    /// caller fired the cancel ([`Self::cancel_handle`]): a `tcp://` or
+    /// `tcps://` connection whose written bytes have not left the machine
+    /// is reset. Idempotent: a second call does nothing.
     pub fn close(&mut self) {
-        self.transport.close();
+        if self.ended {
+            return;
+        }
+        self.ended = true;
+        ending::at_end(&self.transport).apply(&mut self.transport);
     }
 
     #[must_use]
@@ -282,6 +296,11 @@ impl<T: Transport> RawSender<T> {
 
 impl<T: Transport> Drop for RawSender<T> {
     fn drop(&mut self) {
+        // Only the caller's cancel makes the drop end the transport; any
+        // other drop leaves it to the transport's own `Drop`, as before.
+        if !self.ended && ending::at_end(&self.transport) == Ending::Abandon {
+            self.transport.abandon();
+        }
         let _enter = self._span.0.enter();
         tracing::info!("RawSender closed");
     }
@@ -430,5 +449,55 @@ mod tests {
         // shell layer too.
         let err_closed: RawSenderError = TransportError::Closed.into();
         assert_eq!(err_closed.errno_code(), None);
+    }
+}
+
+#[cfg(test)]
+mod ending_tests {
+    use super::*;
+    use crate::ending::testing::{EndLog, Ends, seen};
+
+    fn sender(cancelled: bool) -> (RawSender<EndLog>, Ends) {
+        let (t, ends) = EndLog::new();
+        let s = RawSender::new(t, RawSenderConfig::default());
+        if cancelled {
+            s.cancel_handle().expect("a cancel handle").cancel();
+        }
+        (s, ends)
+    }
+
+    #[test]
+    fn close_abandons_exactly_after_the_callers_cancel() {
+        let (mut s, ends) = sender(false);
+        s.close();
+        assert_eq!(seen(&ends), ["close"]);
+        let (mut s, ends) = sender(true);
+        s.close();
+        assert_eq!(seen(&ends), ["abandon"]);
+    }
+
+    /// A drop ends nothing, as before, unless the caller had cancelled.
+    #[test]
+    fn a_drop_abandons_only_after_the_callers_cancel() {
+        let (s, ends) = sender(false);
+        drop(s);
+        assert!(seen(&ends).is_empty(), "{:?}", seen(&ends));
+        let (s, ends) = sender(true);
+        drop(s);
+        assert_eq!(seen(&ends), ["abandon"]);
+    }
+
+    #[test]
+    fn after_close_the_callers_cancel_abandons_nothing() {
+        for by_close in [true, false] {
+            let (mut s, ends) = sender(false);
+            s.close();
+            s.cancel_handle().expect("a cancel handle").cancel();
+            if by_close {
+                s.close();
+            }
+            drop(s);
+            assert_eq!(seen(&ends), ["close"], "by close {by_close}");
+        }
     }
 }

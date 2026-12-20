@@ -64,6 +64,7 @@ use tst_core::mpegts::mux::{
 use tst_core::transport::{BrokenCause, Transport, TransportError};
 
 use crate::binding::kind::{coarsen, kind_of_mux, kind_of_transport};
+use crate::ending::{self, Ending};
 use crate::mutex::ShellMutex;
 use crate::shell_error::ShellErrorKind;
 
@@ -117,7 +118,9 @@ pub struct MuxSenderStats {
 /// supports four shutdown patterns:
 ///
 /// 1. **Drop** — the [`Drop`] impl best-effort drains `pending_bytes` and
-///    closes the underlying transport, with no cancel first. Synchronous:
+///    closes the underlying transport, with no cancel first, or abandons
+///    it ([`Transport::abandon`]) when the caller fired the cancel
+///    before the drop. Synchronous:
 ///    it takes as long as the drain send and the transport's own close
 ///    take; see the transport's docs.
 /// 2. **Explicit prompt close** — call [`Self::close`]. Cancels the
@@ -128,7 +131,9 @@ pub struct MuxSenderStats {
 ///    others notice at their next poll tick; see
 ///    [the cancel coverage table](https://github.com/aklofas/ts-transformer/blob/main/docs/reference/srt-cancel-handle.md#cancel-coverage-by-transport).
 ///    Idempotent. The price of cancelling first is that `pending_bytes`
-///    retained from a prior transient send error are abandoned.
+///    retained from a prior transient send error are abandoned. That
+///    cancel is not the caller's: the transport is closed, or abandoned
+///    when the caller had fired the cancel before `close`.
 /// 3. **Graceful finish** — call [`Self::finish`]. Drains
 ///    `pending_bytes` to the still-live transport FIRST (fallible — the
 ///    caller learns whether the tail was delivered), then closes. May
@@ -137,8 +142,10 @@ pub struct MuxSenderStats {
 /// 4. **Cross-thread cancel** — call [`Self::cancel_handle`] to obtain a
 ///    `Send + Sync` [`tst_core::transport::TransportCancel`] handle,
 ///    then `cancel()` from any thread. Wakes a parked send without
-///    closing the `MuxSender` itself; equivalent to what `close()`
-///    fires internally.
+///    closing the `MuxSender` itself; the same cancel `close()` fires
+///    internally, except that a later `close()` or Drop then abandons
+///    the transport (a `tcp://` one resets a connection whose written
+///    bytes have not left the machine). A `finish()` closes it.
 ///
 /// ## Per-language idiom
 ///
@@ -1059,18 +1066,32 @@ impl<T: Transport> MuxSender<T> {
     /// the buffered tail must be delivered — it drains first, reports
     /// failure, and only then closes.
     ///
+    /// The cancel `close` fires itself is not the caller's: the transport is
+    /// closed.
+    /// When the caller had fired the cancel ([`Self::cancel_handle`]) before
+    /// `close`, the transport is abandoned instead
+    /// ([`Transport::abandon`]): a `tcp://` or `tcps://` connection whose
+    /// written bytes have not left the machine is reset. After
+    /// [`Self::finish`] or an earlier `close`, it is closed.
+    ///
     /// Poisoned-lock handling: if a prior panic poisoned the inner
     /// mutex, `close` still cancels (waking any parked peer) and skips
     /// the drain/close bookkeeping rather than panicking — parity with
     /// `Drop`.
     pub fn close(&self) {
+        // Read from the stored handle, before this call's own cancel and
+        // before the lock a parked send holds.
+        let mut ending = ending::at_end_of(self.cancel.as_ref());
         if let Some(c) = &self.cancel {
             c.cancel();
         }
         if let Ok(mut inner) = self.inner.lock() {
+            if inner.closed {
+                ending = Ending::Close;
+            }
             let _ = inner.drain_pending();
             inner.closed = true;
-            inner.transport.close();
+            ending.apply(&mut inner.transport);
         }
     }
 
@@ -1211,11 +1232,13 @@ impl<T: Transport> Drop for MuxSender<T> {
         // a prior explicit close() already drained + closed, so close-then-drop
         // would otherwise call transport.close() twice. Idempotent in practice,
         // but the gate keeps the contract consistent across the three shells.
+        // After the caller's cancel the transport is abandoned instead.
+        let ending = ending::at_end_of(self.cancel.as_ref());
         if let Ok(mut inner) = self.inner.lock()
             && !inner.closed
         {
             let _ = inner.drain_pending();
-            inner.transport.close();
+            ending.apply(&mut inner.transport);
         }
         tracing::info!("MuxSender closed");
     }
@@ -3148,5 +3171,65 @@ mod ceiling_tests {
 
     fn lens(msgs: &[Vec<u8>]) -> Vec<usize> {
         msgs.iter().map(Vec::len).collect()
+    }
+}
+
+#[cfg(test)]
+mod ending_tests {
+    use super::*;
+    use crate::ending::testing::{EndLog, Ends, seen};
+    use tst_core::mpegts::mux::{MuxerProgramConfigBuilder, VideoCodec};
+
+    fn sender(cancelled: bool) -> (MuxSender<EndLog>, Ends) {
+        let (t, ends) = EndLog::new();
+        let mut prog = MuxerProgramConfigBuilder::new(1, 0x1000);
+        prog.add_video(0x1011, VideoCodec::H264);
+        let mut b = MuxerConfig::builder();
+        b.add_program(prog.build());
+        let m = MuxSender::new(t, b.build().expect("config")).expect("mux sender");
+        if cancelled {
+            m.cancel_handle().expect("a cancel handle").cancel();
+        }
+        (m, ends)
+    }
+
+    /// `close` fires the cancel itself: without the caller's cancel before
+    /// it, the transport is still closed.
+    #[test]
+    fn close_and_drop_abandon_exactly_after_the_callers_cancel() {
+        for cancelled in [false, true] {
+            let want = if cancelled { "abandon" } else { "close" };
+            let (m, ends) = sender(cancelled);
+            m.close();
+            assert_eq!(seen(&ends), [want], "close, cancelled {cancelled}");
+            let (m, ends) = sender(cancelled);
+            drop(m);
+            assert_eq!(seen(&ends), [want], "drop, cancelled {cancelled}");
+        }
+    }
+
+    #[test]
+    fn finish_always_closes() {
+        for cancelled in [false, true] {
+            let (m, ends) = sender(cancelled);
+            let _ = m.finish();
+            assert_eq!(seen(&ends), ["close"], "cancelled {cancelled}");
+        }
+    }
+
+    /// A `close` after `finish` closes the transport again, as before; the
+    /// caller's cancel between them abandons nothing.
+    #[test]
+    fn after_finish_the_callers_cancel_abandons_nothing() {
+        for (by_close, want) in [(true, &["close", "close"][..]), (false, &["close"][..])] {
+            let (m, ends) = sender(false);
+            m.finish().expect("finish");
+            m.cancel_handle().expect("a cancel handle").cancel();
+            if by_close {
+                m.close();
+            }
+            drop(m);
+            assert_eq!(seen(&ends), want, "by close {by_close}");
+        }
     }
 }
