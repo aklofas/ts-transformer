@@ -858,6 +858,14 @@ def _corpus_release_reasons(c, expected_files, pins):
     if not c.get(ACCEPTANCES_KEY):
         reasons.append("corpus: archive %s records no %s; a release corpus row commits its acceptance appendix "
                        "at %s/%s.txt" % (c["id"], ACCEPTANCES_KEY, ACCEPTANCES_DIR, c["id"]))
+    # The row's own tree, which may be an earlier one than the qualified commit: the results
+    # are those of the build that tree's tool was compiled from.
+    if not c.get(PRODUCER_KEY):
+        reasons.append("corpus: archive %s names no %s; a release corpus row names the build that swept and "
+                       "replayed it" % (c["id"], PRODUCER_KEY))
+    elif c[PRODUCER_KEY] != c["tree"]:
+        reasons.append("corpus: archive %s was produced by the build of %s, not of its tree %s; a corpus result "
+                       "from another build never qualifies" % (c["id"], c[PRODUCER_KEY], c["tree"]))
     return reasons
 
 
@@ -911,6 +919,7 @@ def release_vm(root, sha, archives, release, expected_files, required_s, expecte
             corpus[DIGESTS_KEY] = c.get(DIGESTS_KEY)
             corpus[BASELINE_DIGESTS_KEY] = c.get(BASELINE_DIGESTS_KEY)
             corpus[ACCEPTANCES_KEY] = c.get(ACCEPTANCES_KEY)
+            corpus[PRODUCER_KEY] = c.get(PRODUCER_KEY)
             reasons.extend(_corpus_release_reasons(c, expected_files, expected_pins))
     judged = [soak, corpus]
     if release:
