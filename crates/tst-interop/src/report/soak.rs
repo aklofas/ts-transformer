@@ -9536,7 +9536,7 @@ mod soak_script_literals {
     /// the same variables. The archive row is written once the judge's exit
     /// status is taken, and leaves it alone.
     #[test]
-    fn the_declarations_and_the_judge_read_the_same_variables() {
+    fn soak_sh_declares_the_threshold_and_outage_it_passes() {
         let text = soak_sh();
         let config_at = text
             .find("jq -n --argjson dur \"$TOTAL_SECONDS\"")
