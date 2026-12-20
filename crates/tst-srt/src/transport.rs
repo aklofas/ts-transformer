@@ -193,8 +193,9 @@ impl SrtTransport {
     /// configuring it (passphrase, latency, etc.) before passing in.
     ///
     /// `max_payload` is this side's local send budget: the `SRTO_PAYLOADSIZE`
-    /// read back after the handshake (via [`SrtSocket::payload_limit`]). It is
-    /// not negotiated with the peer. It is libsrt's default of 1316 bytes for
+    /// read back after the handshake, or the configured value when libsrt
+    /// has already dropped the socket (via [`SrtSocket::payload_limit`]). It
+    /// is not negotiated with the peer. It is libsrt's default of 1316 bytes for
     /// unconfigured sockets, or the configured value (for example 1456) when
     /// the `payloadsize=` URL key (or [`SrtSocketConfig::payload_size`]) was
     /// set on this side.

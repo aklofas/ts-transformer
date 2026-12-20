@@ -375,8 +375,18 @@ impl SrtSocket {
                 continue;
             }
 
-            let cached_stream_id = read_stream_id(handle);
-            let cached_payload_limit = read_payload_size(handle);
+            // libsrt may already have dropped the socket (the peer closed
+            // right after the handshake); a caller's stream ID and payload
+            // size are then its configured ones.
+            let cached_stream_id = read_stream_id(handle)
+                .or_else(|| config.stream_id.as_ref().map(|s| s.as_str().to_owned()));
+            let cached_payload_limit = read_payload_size(handle).unwrap_or_else(|| {
+                config
+                    .payload_size
+                    .map(usize::from)
+                    .filter(|&n| n > 0)
+                    .unwrap_or(SRT_TS_BUNDLE_BYTES)
+            });
 
             return Ok(Self {
                 handle,
@@ -402,7 +412,7 @@ impl SrtSocket {
         recv_timeout: Option<Duration>,
     ) -> Result<Self, IoError> {
         let cached_stream_id = read_stream_id(handle);
-        let cached_payload_limit = read_payload_size(handle);
+        let cached_payload_limit = read_payload_size(handle).unwrap_or(SRT_TS_BUNDLE_BYTES);
         // Construct the owner first so its Drop closes `handle` on any early
         // return below. Option application now goes through the owned socket.
         let socket = Self {
@@ -550,15 +560,17 @@ impl SrtSocket {
     /// Post-handshake `SRTO_PAYLOADSIZE`, cached at construction.
     ///
     /// Returned in bytes. This is this side's local send budget: the
-    /// `SRTO_PAYLOADSIZE` option read back once the handshake completed. It is
+    /// `SRTO_PAYLOADSIZE` option read back after the handshake, or the
+    /// configured value when libsrt has already dropped the socket. It is
     /// not negotiated with the peer. It is the upper bound on the per-message
     /// length passed to [`Self::send`] in live mode — exceeding it causes
     /// [`SendError::PayloadTooLarge`]. The receive ceiling is documented on
     /// `RecvTransport::max_payload` for `SrtRecvTransport`.
     ///
     /// Defaults to libsrt's `SRT_LIVE_DEF_PLSIZE` (1316 bytes — i.e.
-    /// [`tst_core::mpegts::common::SRT_TS_BUNDLE_BYTES`]) when libsrt's
-    /// option-readback fails or returns a non-positive value.
+    /// [`tst_core::mpegts::common::SRT_TS_BUNDLE_BYTES`]) when neither the
+    /// read-back nor a configured value gives a positive size (an accepted
+    /// socket has no configured value of its own).
     ///
     /// Used by [`SrtTransport::new`] to derive its `max_payload`; callers
     /// that build their own transport wrappers should query the same way.
@@ -1237,7 +1249,9 @@ pub(crate) fn read_stream_id_bytes(handle: srt_sys::SRTSOCKET) -> Vec<u8> {
     buf[..len as usize].to_vec()
 }
 
-pub(crate) fn read_payload_size(handle: srt_sys::SRTSOCKET) -> usize {
+/// `SRTO_PAYLOADSIZE`; `None` when libsrt refuses the read or reports a
+/// value that is not positive.
+pub(crate) fn read_payload_size(handle: srt_sys::SRTSOCKET) -> Option<usize> {
     let mut value: c_int = 0;
     let mut len = std::mem::size_of::<c_int>() as c_int;
     let rc = unsafe {
@@ -1249,10 +1263,9 @@ pub(crate) fn read_payload_size(handle: srt_sys::SRTSOCKET) -> usize {
         )
     };
     if rc < 0 || value <= 0 {
-        // libsrt's SRT_LIVE_DEF_PLSIZE — see SRT_TS_BUNDLE_BYTES.
-        return SRT_TS_BUNDLE_BYTES;
+        return None;
     }
-    value as usize
+    Some(value as usize)
 }
 
 /// The silent-peer reading of one statistics snapshot: the wrapping sum of
@@ -2279,7 +2292,7 @@ mod dial_tests {
     use super::{SrtSocket, SrtSocketConfig, SrtSocketState, closed_during_dial};
     use crate::config::SrtListenerConfig;
     use crate::error::{RecvError, RejectReason, SendError, SrtConnectError};
-    use crate::options::Passphrase;
+    use crate::options::{Passphrase, StreamId};
     use crate::{SrtListener, SrtListenerBuilder};
     use std::cell::{Cell, RefCell};
     use std::net::{SocketAddr, UdpSocket};
@@ -2547,7 +2560,7 @@ mod dial_tests {
 
     /// The peer closes with nothing sent, and libsrt drops the dialling
     /// socket before the dial reads it: still a connection, handed out
-    /// broken.
+    /// broken, with its configured payload size and stream ID.
     #[test]
     fn a_dial_whose_socket_libsrt_already_dropped_is_handed_out_broken() {
         if !loopback() {
@@ -2557,13 +2570,24 @@ mod dial_tests {
         CLOSE_PEER.with(|c| *c.borrow_mut() = Some(close_tx));
         SAW.with(|b| b.set(false));
         arm(&dial_hooks::AFTER_WAIT, close_peer_then_wait_until_gone);
-        let r = SrtSocket::connect_with(&config(Duration::from_secs(3)), addr);
+        let config = SrtSocketConfig {
+            payload_size: Some(1000),
+            stream_id: Some(StreamId::new("handed-out").expect("stream id")),
+            ..config(Duration::from_secs(3))
+        };
+        let r = SrtSocket::connect_with(&config, addr);
         let ran = dial_hooks::AFTER_WAIT.with(Cell::take).is_none();
         CLOSE_PEER.with(|c| c.borrow_mut().take());
         assert!(ran, "the hook never ran");
         assert!(SAW.with(Cell::get), "libsrt never dropped the socket");
         let mut socket = r.expect("a connection libsrt dropped is handed out");
         assert_ne!(socket.state(), SrtSocketState::Connected);
+        assert_eq!(socket.payload_limit(), 1000, "the configured payload size");
+        assert_eq!(
+            socket.stream_id(),
+            Some("handed-out"),
+            "the configured stream id"
+        );
         let mut buf = [0u8; 1500];
         let got = socket.recv(&mut buf);
         assert!(
@@ -2577,6 +2601,89 @@ mod dial_tests {
         );
         drop(socket);
         assert!(peer.join().expect("peer"), "the peer accepted");
+    }
+
+    /// A managed sender configured below libsrt's default payload size
+    /// whose first connection is handed out after libsrt dropped it sizes
+    /// its messages for the configured limit from the start: the bundle
+    /// that meets the dead connection is sent again on the next one
+    /// without a refusal, and nothing is lost.
+    #[test]
+    fn a_managed_sender_whose_first_dial_was_dropped_keeps_the_configured_limit_on_loopback() {
+        use crate::shells::managed_sender_from_url;
+        use crate::url::SrtUrl;
+        use tst_core::transport::Transport;
+        use tst_pipeline::{BackoffStrategy, ReconnectPolicy, SenderConfig};
+
+        const PACKETS: u8 = 21;
+        if !loopback() {
+            return;
+        }
+        let mut listener = SrtListener::bind_with(&SrtListenerConfig::default(), "127.0.0.1:0")
+            .expect("bind a listener");
+        let port = listener.local_addr().expect("listener address").port();
+        let (close_tx, close_rx) = mpsc::channel::<()>();
+        let peer = thread::spawn(move || {
+            let first = listener.accept_timeout(scaled(Duration::from_secs(5)));
+            let _ = close_rx.recv_timeout(Duration::from_secs(10));
+            drop(first);
+            let (mut second, _) = listener
+                .accept_timeout(scaled(Duration::from_secs(10)))
+                .map_err(|e| format!("the second accept: {e:?}"))?;
+            second
+                .set_recv_timeout(Some(scaled(Duration::from_secs(5))))
+                .map_err(|e| format!("the receive timeout: {e:?}"))?;
+            let mut numbers = Vec::new();
+            let mut buf = [0u8; 1500];
+            while numbers.len() < usize::from(PACKETS) {
+                let n = second
+                    .recv(&mut buf)
+                    .map_err(|e| format!("after {numbers:?}: {e:?}"))?;
+                numbers.extend(buf[..n].chunks(188).map(|p| p[4]));
+            }
+            Ok::<_, String>(numbers)
+        });
+
+        CLOSE_PEER.with(|c| *c.borrow_mut() = Some(close_tx));
+        SAW.with(|b| b.set(false));
+        arm(&dial_hooks::AFTER_WAIT, close_peer_then_wait_until_gone);
+        let url = SrtUrl::parse(&format!(
+            "srt://127.0.0.1:{port}?mode=caller&payloadsize=1000&conntimeo=3000"
+        ))
+        .expect("url");
+        let mut policy = ReconnectPolicy::default();
+        policy.max_attempts = Some(3);
+        policy.backoff = BackoffStrategy::Constant(Duration::from_millis(50));
+        let opened = managed_sender_from_url(&url, policy, SenderConfig::default());
+        let ran = dial_hooks::AFTER_WAIT.with(Cell::take).is_none();
+        CLOSE_PEER.with(|c| c.borrow_mut().take());
+        assert!(ran, "the hook never ran");
+        assert!(SAW.with(Cell::get), "libsrt never dropped the socket");
+        let (mut sender, _handles, _stats) = opened.expect("the first dial is handed out");
+
+        let mut limits = vec![sender.transport().max_payload()];
+        for i in 0..PACKETS {
+            let mut packet = [0u8; 188];
+            packet[..4].copy_from_slice(&[0x47, 0x01, 0x00, 0x10]);
+            packet[4] = i;
+            if let Err(e) = sender.send_ts(&packet) {
+                panic!("packet {i} was refused: {e:?}");
+            }
+            limits.push(sender.transport().max_payload());
+        }
+        sender.flush().expect("flush");
+        limits.push(sender.transport().max_payload());
+        let numbers = peer.join().expect("peer").expect("the peer");
+        drop(sender);
+        assert!(
+            limits.iter().all(|&l| l == 1000),
+            "the limits the sender reported: {limits:?}"
+        );
+        assert_eq!(
+            numbers,
+            (0..PACKETS).collect::<Vec<_>>(),
+            "the packets received"
+        );
     }
 
     /// A cancel that lands after the statistics call has read the
