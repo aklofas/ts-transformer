@@ -1076,7 +1076,7 @@ mod tests {
             }
             let held = transport.socket.as_ref().and_then(SrtSocket::held_in_order);
             assert!(
-                transport.drain.is_some() && !held.is_some_and(|held| held > 0),
+                transport.drain.is_some() && held.is_none_or(|held| held <= 0),
                 "after the tenth message: the drain under way and nothing held (held {held:?})"
             );
             let at_the_break = transport.send_bytes(&PROBE);
