@@ -130,7 +130,7 @@ class SenderTcpResetTest {
         }
     }
 
-    /** J1a: the website watchdog's sequence; the parked sender's close resets. */
+    /** A watchdog's sequence: the caller's cancel of a parked sender, then its close, resets. */
     @Test
     @Timeout(60)
     void aParkedSenderCancelledThenClosedResets() throws Exception {
@@ -180,7 +180,7 @@ class SenderTcpResetTest {
         }
     }
 
-    /** J1b: an ordinary close, no cancel, delivers every byte in order. */
+    /** An ordinary close, no cancel, delivers every byte in order. */
     @Test
     @Timeout(60)
     void aSenderClosedWithoutACancelDeliversEveryByte() throws Exception {
@@ -201,7 +201,7 @@ class SenderTcpResetTest {
         }
     }
 
-    /** J1c: the first end wins; a cancel and a close after {@code finish()} abandon nothing. */
+    /** The first end wins: a cancel and a close after {@code finish()} abandon nothing. */
     @Test
     @Timeout(60)
     void aFinishedSenderCancelledThenClosedDeliversEveryByte() throws Exception {

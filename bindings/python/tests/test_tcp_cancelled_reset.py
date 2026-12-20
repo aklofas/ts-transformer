@@ -170,7 +170,7 @@ def _assert_every_byte(peer: _Peer, payload: bytes) -> None:
 
 
 def test_a_parked_sender_cancelled_then_closed_resets() -> None:
-    """P1a."""
+    """The caller's cancel of a parked sender, then `close()`: the peer reads a reset."""
     peer = _Peer(slow=False)
     try:
         tx = shells.Sender.open(peer.url("?sndbuf=4096"))
@@ -183,7 +183,7 @@ def test_a_parked_sender_cancelled_then_closed_resets() -> None:
 
 
 def test_a_sender_left_by_its_with_block_delivers_every_byte() -> None:
-    """P1b: the `with` exit is the ordinary close, although it cancels first."""
+    """The `with` exit is the ordinary close, although it cancels first."""
     peer = _Peer(slow=True)
     payload = _numbered(399)
     try:
@@ -197,7 +197,7 @@ def test_a_sender_left_by_its_with_block_delivers_every_byte() -> None:
 
 
 def test_a_parked_tcp_transport_cancelled_then_closed_resets() -> None:
-    """P1c."""
+    """The same through a `tcp.Transport`: its cancel handle is the caller's."""
     peer = _Peer(slow=False)
     try:
         t = tcp.Transport.builder().url(peer.url("?sndbuf=4096")).build()
@@ -209,7 +209,7 @@ def test_a_parked_tcp_transport_cancelled_then_closed_resets() -> None:
 
 
 def test_a_finished_sender_cancelled_then_closed_delivers_every_byte() -> None:
-    """P1d: the first end wins."""
+    """The first end wins."""
     peer = _Peer(slow=True)
     payload = _numbered(399)
     try:
@@ -225,7 +225,7 @@ def test_a_finished_sender_cancelled_then_closed_delivers_every_byte() -> None:
 
 
 def test_a_sender_collected_without_close_delivers_every_byte() -> None:
-    """D1: the implicit drop's own cancel is not the caller's."""
+    """The implicit drop's own cancel is not the caller's."""
     peer = _Peer(slow=True)
     payload = _numbered(100)
     try:
@@ -241,7 +241,7 @@ def test_a_sender_collected_without_close_delivers_every_byte() -> None:
 
 
 def test_a_parked_sender_cancelled_then_collected_resets() -> None:
-    """P1e: the collection of a sender the caller cancelled is its end."""
+    """The collection of a sender the caller cancelled is its end."""
     peer = _Peer(slow=False)
     try:
         tx = shells.Sender.open(peer.url("?sndbuf=4096"))
@@ -296,7 +296,7 @@ def _run_to_exit(peer: _Peer, how: str) -> subprocess.CompletedProcess[str]:
 
 
 def test_a_sender_open_at_interpreter_exit_delivers_every_byte() -> None:
-    """D2: the exit hook's cancel is not the caller's."""
+    """The exit hook's cancel is not the caller's."""
     peer = _Peer(slow=True)
     payload = _numbered(100)
     try:
@@ -309,7 +309,7 @@ def test_a_sender_open_at_interpreter_exit_delivers_every_byte() -> None:
 
 
 def test_a_sender_left_in_a_module_global_at_exit_delivers_every_byte() -> None:
-    """D2b: without a handler, CPython drops the module-global shell while
+    """Without a handler, CPython drops the module-global shell while
     it finalises, after the exit hook: that end is the ordinary close too."""
     peer = _Peer(slow=True)
     payload = _numbered(100)
