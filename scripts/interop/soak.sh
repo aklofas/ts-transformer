@@ -873,6 +873,7 @@ jq -n --argjson dur "$TOTAL_SECONDS" --argjson cad "$RSS_CADENCE_S" \
   --argjson corruption_spec "$CORRUPTION_SPEC_DECL" \
   --arg arch "$(uname -m)" \
   --argjson not_a_release "$([[ "${TSTRANS_NOT_A_RELEASE:-}" == 1 ]] && echo true || echo false)" \
+  --argjson rss_slope_threshold "${RSS_SLOPE_THRESHOLD:-null}" \
   --arg srt_profile "$SRT_PROFILE" --arg rist_profile "$RIST_PROFILE" \
   --argjson schedule "$SCHEDULE_DECL" \
   --arg klv_set "$KLV_SET" --argjson klv_seed "$SEED" \
@@ -882,6 +883,7 @@ jq -n --argjson dur "$TOTAL_SECONDS" --argjson cad "$RSS_CADENCE_S" \
   --argjson whep_leg "$WHEP_LEG_DECL" \
   --argjson memory_gate "$MEMORY_GATE_DECL" \
   '{expected_duration_s: $dur, arch: $arch, not_a_release: $not_a_release,
+    rss_slope_threshold_kb_per_hour: $rss_slope_threshold,
     memory_gate: $memory_gate, rss_cadence_s: $cad, warmup_fraction: 0.1667,
     sampler_end_slack_s: $slack, expected_worker_exits: {},
     corruption: $corruption, corruption_spec: $corruption_spec,
