@@ -22,8 +22,9 @@ pub mod cli;
 pub mod compare;
 
 /// Paths compared for presence only: fields whose value differs between
-/// two runs of one judge on the same inputs. None today.
-pub const IDENTITY_PATHS: &[&str] = &[];
+/// two runs of one judge on the same inputs. The judge's build commit
+/// differs between any two builds.
+pub const IDENTITY_PATHS: &[&str] = &["judge_commit"];
 
 /// The name each judge's output is written under.
 pub const RESULTS_NAME: &str = "rejudged-results.json";
@@ -1539,6 +1540,22 @@ mod tests {
         assert_eq!(archived.entries.len(), 1, "{:?}", archived.entries);
         assert_eq!(judged.status(), Status::Equal);
         assert_eq!(exit_code(&[judged.status()]), 0);
+    }
+
+    /// Two runs of one judge differ in nothing but the build that wrote
+    /// them, which only a rebuild changes.
+    #[test]
+    fn the_judge_commit_is_an_identity_path() {
+        assert_eq!(IDENTITY_PATHS, ["judge_commit"]);
+        let one = compare::Json::parse(br#"{"overall_pass":true,"judge_commit":"a"}"#).unwrap();
+        let two = compare::Json::parse(br#"{"overall_pass":true,"judge_commit":"b"}"#).unwrap();
+        assert!(compare::compare_json(&one, &two, IDENTITY_PATHS).is_empty());
+        let without = compare::Json::parse(br#"{"overall_pass":true}"#).unwrap();
+        assert_eq!(
+            compare::compare_json(&without, &one, IDENTITY_PATHS).len(),
+            1,
+            "a judge commit is still compared for presence"
+        );
     }
 
     #[test]
