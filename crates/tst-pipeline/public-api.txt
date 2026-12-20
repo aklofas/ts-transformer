@@ -2188,6 +2188,7 @@ pub fn tst_pipeline::reconnect::ManagedTransport<T>::reconnects_handle(&self) ->
 pub fn tst_pipeline::reconnect::ManagedTransport<T>::stats_handle(&self) -> tst_pipeline::reconnect::ManagedStatsHandle
 pub fn tst_pipeline::reconnect::ManagedTransport<T>::with_silent_peer_timeout(self, core::time::Duration) -> Self
 impl<T: tst_core::transport::Transport + 'static> tst_core::transport::Transport for tst_pipeline::reconnect::ManagedTransport<T>
+pub fn tst_pipeline::reconnect::ManagedTransport<T>::abandon(&mut self)
 pub fn tst_pipeline::reconnect::ManagedTransport<T>::cancel_handle(&self) -> core::option::Option<alloc::sync::Arc<(dyn tst_core::transport::TransportCancel + core::marker::Send + core::marker::Sync)>>
 pub fn tst_pipeline::reconnect::ManagedTransport<T>::close(&mut self)
 pub fn tst_pipeline::reconnect::ManagedTransport<T>::is_alive(&self) -> bool
@@ -2939,6 +2940,7 @@ pub fn tst_pipeline::reconnect::ManagedTransport<T>::reconnects_handle(&self) ->
 pub fn tst_pipeline::reconnect::ManagedTransport<T>::stats_handle(&self) -> tst_pipeline::reconnect::ManagedStatsHandle
 pub fn tst_pipeline::reconnect::ManagedTransport<T>::with_silent_peer_timeout(self, core::time::Duration) -> Self
 impl<T: tst_core::transport::Transport + 'static> tst_core::transport::Transport for tst_pipeline::reconnect::ManagedTransport<T>
+pub fn tst_pipeline::reconnect::ManagedTransport<T>::abandon(&mut self)
 pub fn tst_pipeline::reconnect::ManagedTransport<T>::cancel_handle(&self) -> core::option::Option<alloc::sync::Arc<(dyn tst_core::transport::TransportCancel + core::marker::Send + core::marker::Sync)>>
 pub fn tst_pipeline::reconnect::ManagedTransport<T>::close(&mut self)
 pub fn tst_pipeline::reconnect::ManagedTransport<T>::is_alive(&self) -> bool
