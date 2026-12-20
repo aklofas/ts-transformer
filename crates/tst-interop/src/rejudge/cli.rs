@@ -4,7 +4,7 @@ use std::path::{Path, PathBuf};
 
 use super::compare::{Entry, Outcome, RunOutput, clipped, stream_text};
 use super::{
-    Binary, Folder, Overrides, ProcessJudge, Status, check_work_dir, derive_case, exit_code,
+    Binary, Case, Folder, Overrides, ProcessJudge, Status, check_work_dir, derive_case, exit_code,
     run_case, work_moved,
 };
 
@@ -115,8 +115,15 @@ pub fn run(args: &[String]) -> ! {
         );
     }
 
+    // Every harvest is read and hashed before the first judge runs, so a
+    // judge cannot change a later one unseen.
+    let cases: Vec<Result<Case, String>> = harvests
+        .iter()
+        .enumerate()
+        .map(|(index, harvest)| derive_case(index + 1, harvest, &overrides))
+        .collect();
     let mut statuses = Vec::new();
-    for (index, harvest) in harvests.iter().enumerate() {
+    for (index, (harvest, case)) in harvests.iter().zip(cases).enumerate() {
         // A judge can swap `--work` for a link to any folder: once one has,
         // the run writes nothing more.
         if !work.in_place() {
@@ -127,7 +134,7 @@ pub fn run(args: &[String]) -> ! {
             ));
         }
         println!();
-        let status = judge_one(index + 1, harvest, &overrides, &base, &cand, &work);
+        let status = judge_one(index + 1, harvest, case, &base, &cand, &work);
         statuses.push(status);
     }
     let count = |s: Status| statuses.iter().filter(|&&x| x == s).count();
@@ -142,16 +149,16 @@ pub fn run(args: &[String]) -> ! {
     std::process::exit(exit_code(&statuses));
 }
 
-/// Judges one harvest and prints its block.
+/// Judges one derived harvest and prints its block.
 fn judge_one(
     number: usize,
     harvest: &Path,
-    overrides: &Overrides,
+    case: Result<Case, String>,
     base: &Binary,
     cand: &Binary,
     work: &Folder,
 ) -> Status {
-    let case = match derive_case(number, harvest, overrides) {
+    let case = match case {
         Ok(case) => case,
         Err(reason) => {
             println!("case {number}: {}", harvest.display());
