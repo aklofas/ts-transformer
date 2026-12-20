@@ -1,5 +1,6 @@
 //! A rebuild in progress ends at the wrapper's own end: `close()`, a
-//! cancel and `Drop` cancel the slot the factory dials through.
+//! cancel and `Drop` cancel the slot the factory dials through. So does an
+//! inner, or a dial, that reports the cancel of its own handle.
 //!
 //! The factory below stands in for a dial: it installs a wake handle into
 //! the slot, parks until that handle fires, and reports `ExplicitClose`
@@ -12,7 +13,7 @@
 
 use crate::common::{Gate, broken, wait_for};
 
-use std::sync::atomic::{AtomicBool, Ordering};
+use std::sync::atomic::{AtomicBool, AtomicU32, Ordering};
 use std::sync::{Arc, Mutex};
 use std::time::{Duration, Instant};
 
@@ -241,4 +242,144 @@ fn drop_ends_a_background_redial_in_progress() {
         dial.fired.load(Ordering::SeqCst),
         "the factory's dial was never cancelled"
     );
+}
+
+/// An inner that sends nothing: it breaks, or once its own handle was
+/// cancelled from outside the wrapper, reports that (`ExplicitClose`).
+struct Fails {
+    cancelled: bool,
+}
+
+impl Transport for Fails {
+    fn send_bytes(&mut self, _msg: &[u8]) -> Result<(), TransportError> {
+        if self.cancelled {
+            Err(TransportError::ExplicitClose)
+        } else {
+            Err(broken("inner is down"))
+        }
+    }
+    fn max_payload(&self) -> usize {
+        1316
+    }
+    fn is_alive(&self) -> bool {
+        false
+    }
+    fn close(&mut self) {}
+    fn cancel_handle(&self) -> Option<Arc<dyn TransportCancel + Send + Sync>> {
+        None
+    }
+}
+
+/// What the test reads of the factory's calls.
+#[derive(Clone, Default)]
+struct Calls {
+    made: Arc<AtomicU32>,
+    returned: Arc<AtomicBool>,
+}
+
+/// A factory that answers every call with `answer`.
+fn answering(
+    calls: Calls,
+    answer: fn() -> Result<Fails, TransportError>,
+) -> impl Fn() -> Result<Fails, TransportError> + Send + Sync + 'static {
+    move || {
+        calls.made.fetch_add(1, Ordering::SeqCst);
+        let r = answer();
+        calls.returned.store(true, Ordering::SeqCst);
+        r
+    }
+}
+
+fn managed_over(
+    first: Fails,
+    calls: &Calls,
+    answer: fn() -> Result<Fails, TransportError>,
+    mode: ReconnectMode,
+    slot: &Arc<FactoryCancel>,
+) -> ManagedTransport<Fails> {
+    ManagedTransport::new_with_factory_cancel(
+        first,
+        answering(calls.clone(), answer),
+        policy(mode),
+        Arc::clone(slot),
+    )
+    .expect("the policy validates")
+}
+
+/// A Blocking send whose inner reports its own cancel ends the wrapper as
+/// its cancel does, the factory's slot included: no re-dial starts.
+#[test]
+fn an_inner_cancelled_through_its_own_handle_cancels_the_factory_slot() {
+    let slot = Arc::new(FactoryCancel::new());
+    let calls = Calls::default();
+    let mut managed = managed_over(
+        Fails { cancelled: true },
+        &calls,
+        || Ok(Fails { cancelled: false }),
+        ReconnectMode::Blocking,
+        &slot,
+    );
+    assert_eq!(managed.send_bytes(b"x"), Err(TransportError::ExplicitClose));
+    assert!(slot.is_cancelled(), "the factory's slot was not cancelled");
+    assert_eq!(calls.made.load(Ordering::SeqCst), 0, "a re-dial started");
+}
+
+/// Waits for the worker's one factory call to return, then for the
+/// factory's slot to read cancelled: whether it did within [`END_BOUND`].
+fn the_worker_cancels_the_slot(calls: &Calls, slot: &FactoryCancel) -> bool {
+    assert!(
+        wait_for(PARK_DEADLINE, || calls.returned.load(Ordering::SeqCst)),
+        "the worker never called the factory"
+    );
+    wait_for(END_BOUND, || slot.is_cancelled())
+}
+
+/// The Background worker's dial reports the cancel of the dialling
+/// socket's own handle (the slot untouched): the worker ends the wrapper,
+/// the factory's slot included.
+#[test]
+fn a_background_dial_cancelled_through_its_own_handle_cancels_the_factory_slot() {
+    let slot = Arc::new(FactoryCancel::new());
+    let calls = Calls::default();
+    let mut managed = managed_over(
+        Fails { cancelled: false },
+        &calls,
+        || Err(TransportError::ExplicitClose),
+        ReconnectMode::Background,
+        &slot,
+    );
+    managed
+        .send_bytes(b"x")
+        .expect("background mode queues the send");
+    assert!(
+        the_worker_cancels_the_slot(&calls, &slot),
+        "the factory's slot was not cancelled {END_BOUND:?} after the dial's cancel"
+    );
+    assert_eq!(managed.send_bytes(b"y"), Err(TransportError::ExplicitClose));
+    assert_eq!(calls.made.load(Ordering::SeqCst), 1, "dials made");
+}
+
+/// The Background worker's new inner reports the cancel of its own handle
+/// at the drain's first send: the worker ends the wrapper, the factory's
+/// slot included.
+#[test]
+fn a_background_drain_into_an_inner_cancelled_through_its_own_handle_cancels_the_factory_slot() {
+    let slot = Arc::new(FactoryCancel::new());
+    let calls = Calls::default();
+    let mut managed = managed_over(
+        Fails { cancelled: false },
+        &calls,
+        || Ok(Fails { cancelled: true }),
+        ReconnectMode::Background,
+        &slot,
+    );
+    managed
+        .send_bytes(b"x")
+        .expect("background mode queues the send");
+    assert!(
+        the_worker_cancels_the_slot(&calls, &slot),
+        "the factory's slot was not cancelled {END_BOUND:?} after the drain's cancel"
+    );
+    assert_eq!(managed.send_bytes(b"y"), Err(TransportError::ExplicitClose));
+    assert_eq!(calls.made.load(Ordering::SeqCst), 1, "dials made");
 }
