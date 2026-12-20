@@ -240,6 +240,20 @@ def test_a_sender_collected_without_close_delivers_every_byte() -> None:
         peer.close()
 
 
+def test_a_parked_sender_cancelled_then_collected_resets() -> None:
+    """P1e: the collection of a sender the caller cancelled is its end."""
+    peer = _Peer(slow=False)
+    try:
+        tx = shells.Sender.open(peer.url("?sndbuf=4096"))
+        handle = tx.cancel_handle()
+        sent = _send_until_parked(tx.send_bytes, handle.cancel)
+        del tx
+        gc.collect()
+        _assert_reset(peer, sent)
+    finally:
+        peer.close()
+
+
 _EXIT_SCRIPT = """
     import atexit, gc, sys
 
