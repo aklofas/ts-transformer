@@ -117,9 +117,10 @@ PIN_SET = 'rev = "%s"\n' % ("ab" * 20)
 PIN_EMPTY = 'rev = ""\n'
 
 
-def build(tmp, mutate=None, archives=ARCHIVES, pin=PIN_SET):
+def build(tmp, mutate=None, archives=ARCHIVES, pin=PIN_SET, appendices=None):
     """A complete artefact directory + repo root; `mutate(files)` edits the dict first;
-    `pin` is tests/coverage/advisory-db-pin.toml (None: no file)."""
+    `pin` is tests/coverage/advisory-db-pin.toml (None: no file); `appendices` as for
+    put_archives."""
     files = {
         "context.json": dict(CONTEXT),
         "legs.json": json.loads(json.dumps(LEGS)),
@@ -142,10 +143,26 @@ def build(tmp, mutate=None, archives=ARCHIVES, pin=PIN_SET):
             put(os.path.join(art, rel), obj)
     root = os.path.join(tmp, "root")
     put(os.path.join(root, "tests/coverage/fuzz-targets.toml"), FUZZ_TOML)
-    put(os.path.join(root, "tests/coverage/evidence-archives.toml"), archives)
+    put_archives(root, archives, appendices)
     if pin is not None:
         put(os.path.join(root, "tests/coverage/advisory-db-pin.toml"), pin)
     return art, root
+
+
+def put_archives(root, archives, appendices=None):
+    """The archive table under `root`, with each corpus row's acceptance appendix that
+    APPENDICES knows by its SHA-256; `appendices` maps a row id to the text to commit
+    instead (None: no file)."""
+    put(os.path.join(root, "tests/coverage/evidence-archives.toml"), archives)
+    try:
+        rows = q.tomllib.loads(archives).get("archive", [])
+    except q.tomllib.TOMLDecodeError:
+        rows = []
+    texts = {r["id"]: APPENDICES.get(r.get("acceptances_sha256")) for r in rows if isinstance(r.get("id"), str)}
+    texts.update(appendices or {})
+    for i, text in texts.items():
+        if text is not None:
+            put(os.path.join(root, "tests/coverage/corpus-acceptances", i + ".txt"), text)
 
 
 @contextlib.contextmanager
@@ -158,7 +175,7 @@ def at_version(version=VERSION, roster=ROSTER):
 
 
 def collect(mutate=None, release=False, archives=ARCHIVES, version=VERSION, arm=True, roster=ROSTER,
-            pin=PIN_SET):
+            pin=PIN_SET, appendices=None):
     """One collected record. A release needs a soak on both architectures, so a release
     fixture that names no aarch64 row gets a passing one on the qualified commit (ARM_OK)
     and a test about the x86_64 soak or the corpus stays about that; `arm=False` leaves
@@ -166,7 +183,7 @@ def collect(mutate=None, release=False, archives=ARCHIVES, version=VERSION, arm=
     if release and arm and 'arch = "aarch64"' not in archives:
         archives += ARM_OK
     tmp = tempfile.mkdtemp()
-    art, root = build(tmp, mutate, archives, pin)
+    art, root = build(tmp, mutate, archives, pin, appendices)
     with at_version(version, roster):
         return q.collect(art, root, release=release)
 
@@ -1074,12 +1091,32 @@ DIG = "9" * 64
 _DEFAULT = object()
 
 
+def appendix_text(changed=0, new=0, removed=0):
+    """An acceptance appendix as `corpus report --acceptances` writes it: one line per
+    acceptance, sorted by kind, then by capture SHA."""
+    lines = []
+    for kind, n in (("changed", changed), ("new", new), ("removed", removed)):
+        lines += ["%s %064x accepted %s %d\n" % (kind, k + 1, kind, k + 1) for k in range(n)]
+    return "".join(lines)
+
+
+def sha256_text(text):
+    return hashlib.sha256(text.encode()).hexdigest()
+
+
+# Every appendix a fixture row names, by its SHA-256: `build` commits the one a corpus row
+# names at tests/coverage/corpus-acceptances/<id>.txt.
+APPENDICES = {}
+
+
 def archive_row(id, kind, tree, overall_pass=True, date="2026-10-18", duration=259200, counts=None, legs=None, arch=None,
                 baseline=_DEFAULT, manifest=_DEFAULT, judge=_DEFAULT, profile=_DEFAULT, digests=_DEFAULT,
-                bdigests=_DEFAULT):
+                bdigests=_DEFAULT, new=None, removed=None, acceptances=_DEFAULT):
     """One `[[archive]]` row. A soak row is by default the release profile judged by its own
     tree's build (`judge`, `profile`); a corpus row by default compared with the pinned
-    decoded results BDIG and wrote DIG (`bdigests`, `digests`). None leaves a key out."""
+    decoded results BDIG, wrote DIG (`bdigests`, `digests`) and names the appendix its counts
+    describe (`acceptances`, the text or its SHA-256; `new` and `removed` write those counts).
+    None leaves a key out."""
     row = ('\n[[archive]]\nid = "%s"\nkind = "%s"\ntree = "%s"\noverall_pass = %s\n'
            'note = "n"\ndate = "%s"\n' % (id, kind, tree, "true" if overall_pass else "false", date))
     if kind == "soak":
@@ -1109,6 +1146,16 @@ def archive_row(id, kind, tree, overall_pass=True, date="2026-10-18", duration=2
             value = default if value is _DEFAULT else value
             if value is not None:
                 row += '%s = "%s"\n' % (key, value)
+        for key, value in (("new_explained", new), ("removed_explained", removed)):
+            if value is not None:
+                row += "%s = %d\n" % (key, value)
+        if acceptances is _DEFAULT:
+            acceptances = appendix_text((counts or {}).get("changed_explained", 0), new or 0, removed or 0)
+        if acceptances is not None and not re.fullmatch(r"[0-9a-f]{64}", acceptances):
+            APPENDICES[sha256_text(acceptances)] = acceptances
+            acceptances = sha256_text(acceptances)
+        if acceptances is not None:
+            row += 'acceptances_sha256 = "%s"\n' % acceptances
     for k, v in (counts or {}).items():
         row += "%s = %s\n" % (k, str(v).lower() if isinstance(v, bool) else v)
     return row
@@ -1179,7 +1226,7 @@ class CorpusCountTests(unittest.TestCase):
                       "invariant failures 0, parse failures 0; replay 12 files \u00d7 5 paths, 0 failed)", text)
 
     def test_new_explained_is_recorded_and_rendered_when_the_row_has_it(self):
-        row = archive_row("corpus-rel", "corpus", SHA, counts=dict(COUNTS, identical=257)) + "new_explained = 1\n"
+        row = archive_row("corpus-rel", "corpus", SHA, counts=dict(COUNTS, identical=257), new=1)
         rec = collect(release=True, archives=archives_toml(archive_row("soak-rel", "soak", SHA, legs=FIVE), row))
         self.assertEqual(rec["release_vm"]["corpus"]["new_explained"], 1)
         self.assertIn("changed+explained 2, new+explained 1, invariant failures 0", q.render_block(rec))
@@ -1290,6 +1337,102 @@ class CorpusFingerprintTests(unittest.TestCase):
         self.assertIsNone(rec["release_vm"]["corpus"]["digests_sha256"])
 
 
+class AcceptanceAppendixTests(unittest.TestCase):
+    """Every acceptance of a corpus row and its reason is committed beside the archive table,
+    at tests/coverage/corpus-acceptances/<id>.txt, tied to the row by its SHA-256 and by the
+    per-kind counts; a release corpus row names one."""
+
+    PATH = "tests/coverage/corpus-acceptances/corpus-rel.txt"
+    # A removed capture is one the baseline held and the sweep did not: not one of the files.
+    COUNTS = dict(COUNTS, identical=257)
+
+    def rows(self, **corpus):
+        corpus.setdefault("new", 1)
+        corpus.setdefault("removed", 1)
+        return archives_toml(archive_row("soak-rel", "soak", SHA, legs=FIVE),
+                             archive_row("corpus-rel", "corpus", SHA, counts=self.COUNTS, **corpus))
+
+    def problems(self, archives, appendices=None):
+        """The `archives` problems load_archives reports; "" when it loads."""
+        _, root = build(tempfile.mkdtemp(), archives=archives, appendices=appendices)
+        with contextlib.redirect_stderr(io.StringIO()) as err:
+            try:
+                q.load_archives(root)
+            except SystemExit as e:
+                self.assertEqual(e.code, 1)
+                return err.getvalue()
+        return ""
+
+    def test_a_row_with_its_appendix_is_go_and_recorded(self):
+        rec = collect(release=True, archives=self.rows())
+        self.assertEqual(rec["verdict"], "GO", rec["verdict_reasons"])
+        self.assertEqual(rec["release_vm"]["corpus"]["acceptances_sha256"], sha256_text(appendix_text(2, 1, 1)))
+        # Nothing accepted: the appendix is an empty file, still committed.
+        none = archives_toml(archive_row("soak-rel", "soak", SHA, legs=FIVE),
+                             archive_row("corpus-rel", "corpus", SHA, counts=dict(COUNTS, identical=260,
+                                                                                  changed_explained=0)))
+        self.assertEqual(collect(release=True, archives=none)["verdict"], "GO")
+        self.assertEqual(self.problems(none), "")
+
+    def test_a_release_row_without_an_appendix_is_no_go(self):
+        rec = collect(release=True, archives=self.rows(acceptances=None))
+        self.assertEqual(rec["verdict"], "NO-GO")
+        self.assertEqual(rec["verdict_reasons"], [
+            "corpus: archive corpus-rel records no acceptances_sha256; a release corpus row commits its "
+            "acceptance appendix at %s" % self.PATH])
+        self.assertIsNone(rec["release_vm"]["corpus"]["acceptances_sha256"])
+        self.assertEqual(collect(archives=self.rows(acceptances=None))["verdict"], "GO")
+
+    def test_a_named_appendix_that_is_not_committed_is_an_archives_problem(self):
+        self.assertIn("corpus-rel: no acceptance appendix at %s" % self.PATH,
+                      self.problems(self.rows(), {"corpus-rel": None}))
+
+    def test_an_edited_appendix_is_an_archives_problem(self):
+        text = appendix_text(2, 1, 1)
+        edited = text.replace("accepted removed 1", "accepted removed one")
+        self.assertIn("corpus-rel: %s has SHA-256 %s, not the row's acceptances_sha256 %s"
+                      % (self.PATH, sha256_text(edited), sha256_text(text)),
+                      self.problems(self.rows(), {"corpus-rel": edited}))
+
+    def test_an_appendix_whose_counts_are_not_the_rows_is_an_archives_problem(self):
+        for text, want in ((appendix_text(1, 1, 1), "lists 1 changed acceptance(s); the row's changed_explained is 2"),
+                           (appendix_text(2, 0, 1), "lists 0 new acceptance(s); the row's new_explained is 1"),
+                           (appendix_text(2, 1, 2), "lists 2 removed acceptance(s); the row's removed_explained is 1")):
+            with self.subTest(want=want):
+                self.assertIn("corpus-rel: %s %s" % (self.PATH, want), self.problems(self.rows(acceptances=text)))
+        # A count the row does not carry is 0.
+        self.assertIn("corpus-rel: %s lists 1 removed acceptance(s); the row's removed_explained is 0" % self.PATH,
+                      self.problems(self.rows(removed=None, acceptances=appendix_text(2, 1, 1))))
+
+    def test_a_line_that_is_not_an_acceptance_is_an_archives_problem(self):
+        sha = "1a" * 32
+        for line in ("changed %s\n" % sha, "renamed %s why\n" % sha, "changed %s why" % sha,
+                     "changed %s why\tnot\n" % sha, "changed %s why\r\n" % sha, "changed abc why\n",
+                     "changed %s why\n" % sha.upper()):
+            with self.subTest(line=line):
+                self.assertIn("corpus-rel: %s line 1 is not `<changed|new|removed> <64-hex sha> <reason>`" % self.PATH,
+                              self.problems(self.rows(new=None, removed=None, acceptances=line)))
+
+    def test_an_appendix_that_is_not_utf8_is_an_archives_problem(self):
+        _, root = build(tempfile.mkdtemp(), archives=self.rows(new=None, removed=None, acceptances="d" * 64))
+        os.makedirs(os.path.dirname(os.path.join(root, self.PATH)), exist_ok=True)
+        with open(os.path.join(root, self.PATH), "wb") as f:
+            f.write(b"changed " + b"1" * 64 + b" \xff\n")
+        with open(os.path.join(root, self.PATH), "rb") as f:
+            text_sha = hashlib.sha256(f.read()).hexdigest()
+        with open(os.path.join(root, "tests/coverage/evidence-archives.toml")) as f:
+            table = f.read().replace("d" * 64, text_sha)
+        put(os.path.join(root, "tests/coverage/evidence-archives.toml"), table)
+        with contextlib.redirect_stderr(io.StringIO()) as err, self.assertRaises(SystemExit):
+            q.load_archives(root)
+        self.assertIn("corpus-rel: %s is not UTF-8" % self.PATH, err.getvalue())
+
+    def test_an_id_that_names_an_appendix_is_a_plain_file_name(self):
+        rows = archives_toml(archive_row("a/b", "corpus", SHA, counts=COUNTS))
+        self.assertIn("a/b: an archive id that names an acceptance appendix is a plain file name",
+                      self.problems(rows, {"a/b": None}))
+
+
 class AdvisoryDbPinTests(unittest.TestCase):
     REASON = "advisory-db pin not set at the freeze"
 
@@ -1323,7 +1466,7 @@ class AdvisoryDbPinTests(unittest.TestCase):
 class SoakRequirementTests(unittest.TestCase):
     def load(self, text):
         with tempfile.TemporaryDirectory() as d:
-            put(os.path.join(d, "tests/coverage/evidence-archives.toml"), text)
+            put_archives(d, text)
             return q.load_archives(d)
 
     def test_load_archives_returns_the_required_duration(self):
@@ -1347,7 +1490,7 @@ class SoakRequirementTests(unittest.TestCase):
 class ArchTests(unittest.TestCase):
     def load(self, text):
         with tempfile.TemporaryDirectory() as d:
-            put(os.path.join(d, "tests/coverage/evidence-archives.toml"), text)
+            put_archives(d, text)
             return q.load_archives(d)
 
     def test_arch_is_kept_on_soak_and_stress_rows(self):
@@ -1410,7 +1553,7 @@ class EmittedKeyTests(unittest.TestCase):
 
     def load(self, text):
         with tempfile.TemporaryDirectory() as d:
-            put(os.path.join(d, "tests/coverage/evidence-archives.toml"), text)
+            put_archives(d, text)
             return q.load_archives(d)
 
     def test_well_formed_keys_validate(self):
@@ -1875,9 +2018,7 @@ class ReleaseModeTests(unittest.TestCase):
             self.assertTrue(any(r.startswith("corpus: archive corpus-rel") for r in rec["verdict_reasons"]), bad)
 
     def _parts_reasons(self, counts, new=None):
-        row = archive_row("corpus-rel", "corpus", SHA, counts=counts)
-        if new is not None:
-            row += "new_explained = %d\n" % new
+        row = archive_row("corpus-rel", "corpus", SHA, counts=counts, new=new)
         rows = archives_toml(archive_row("soak-rel", "soak", SHA, legs=FIVE), row)
         return [r for r in collect(release=True, archives=rows)["verdict_reasons"] if "explained" in r]
 
@@ -2186,7 +2327,7 @@ class ReleaseModeTests(unittest.TestCase):
         self.assertIsNone(q.parse_corpus_expectation(text))
         self.assertEqual(q.parse_corpus_expectation(RELEASE_OK), COUNTS["files"])
         with tempfile.TemporaryDirectory() as d:
-            put(os.path.join(d, "tests/coverage/evidence-archives.toml"), text)
+            put_archives(d, text)
             with self.assertRaises(SystemExit) as e:
                 q.load_archives(d)
             self.assertEqual(e.exception.code, 1)
@@ -2203,7 +2344,7 @@ class ReleaseModeTests(unittest.TestCase):
                   'manifest_sha256 = "%s"\n' % (SHA, PIN), "belongs to corpus rows only")]
         for text, want in cases:
             with tempfile.TemporaryDirectory() as d:
-                put(os.path.join(d, "tests/coverage/evidence-archives.toml"), text)
+                put_archives(d, text)
                 with self.assertRaises(SystemExit), contextlib.redirect_stderr(io.StringIO()) as err:
                     q.load_archives(d)
                 self.assertIn(want, err.getvalue())
@@ -2212,7 +2353,7 @@ class ReleaseModeTests(unittest.TestCase):
         for bad in ("0", "true", "2.5", '"253"'):
             text = RELEASE_OK.replace("expected_files = %d" % COUNTS["files"], "expected_files = " + bad)
             with tempfile.TemporaryDirectory() as d:
-                put(os.path.join(d, "tests/coverage/evidence-archives.toml"), text)
+                put_archives(d, text)
                 with self.assertRaises(SystemExit) as e, contextlib.redirect_stderr(io.StringIO()) as err:
                     q.load_archives(d)
                 self.assertEqual(e.exception.code, 1, bad)
@@ -2485,7 +2626,8 @@ SOAK72 = dict(ROW, id="soak-rel", expected_duration_s=259200, legs=list(FIVE), j
 ARM72 = dict(SOAK72, id="soak-arm-rel", arch="aarch64")
 CORPUS = dict(ROW, id="corpus-rel", kind="corpus", expected_duration_s=None,
               baseline_manifest_sha256=BASELINE, manifest_sha256=PIN, digests_sha256=DIG,
-              baseline_digests_sha256=BDIG, **dict(COUNTS, files=251, identical=249))
+              baseline_digests_sha256=BDIG, acceptances_sha256=sha256_text(appendix_text(2)),
+              **dict(COUNTS, files=251, identical=249))
 
 
 class WaiverTests(unittest.TestCase):
@@ -2737,7 +2879,7 @@ class TagAndEquivalenceTests(unittest.TestCase):
             art, _ = build(os.path.join(d, "a"), mutate)
             put(os.path.join(root, "tests/coverage/fuzz-targets.toml"), FUZZ_TOML)
             put(os.path.join(root, "tests/coverage/advisory-db-pin.toml"), PIN_SET)
-            put(os.path.join(root, "tests/coverage/evidence-archives.toml"), archives_toml(
+            put_archives(root, archives_toml(
                 archive_row("soak-rel", "soak", soaked, legs=FIVE),
                 archive_row("soak-arm-rel", "soak", soaked, legs=FIVE, arch="aarch64"),
                 archive_row("corpus-rel", "corpus", soaked, counts=COUNTS)))
