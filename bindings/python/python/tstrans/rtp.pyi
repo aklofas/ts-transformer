@@ -329,9 +329,11 @@ class RtspClientConfig:
     default) leaves the system's buffer alone. What a server that stops
     reading leaves unsent in this machine's kernel is about the buffer the
     system grants, never "at most the request": Linux caps the request at
-    `net.core.wmem_max` and then doubles it (with the default cap of
-    212 992, a request of 262144 holds about 416 KiB and a warning is
-    logged at every connect; 131072 holds 256 KiB without one); without
+    `net.core.wmem_max` and then doubles it (the cap's default is
+    4 194 304 on kernels since a 2025 change and 212 992 on older ones:
+    under the old cap a request of 262144 holds about 416 KiB and a
+    warning is logged at every connect; 131072 holds 256 KiB under
+    either); without
     the setting it sizes the buffer itself, to a few megabytes (about
     2.6 MB, measured on loopback). A size the system refuses raises `RtspError(IO)` at
     connect. A UDP session's media sockets are not affected. Anything

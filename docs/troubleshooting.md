@@ -1015,9 +1015,10 @@ stalled only after that.
 `RtspClientConfig(url, sndbuf=131072)` in Python,
 `RtspClientConfig.builder(url).sndbuf(131072)` on the JVM. Linux caps the
 request at `net.core.wmem_max` and then doubles it, so 131072 holds 256 KiB
-on a stock kernel (its cap is 212 992) without a warning; a request above the
-cap holds twice the cap and the library logs a warning at every connect.
-Raise `net.core.wmem_max` to hold more.
+without a warning under either default of the cap (4 194 304 on kernels
+since a 2025 change, 212 992 on older ones); a request above the cap holds
+twice the cap and the library logs a warning at every connect. Read the cap
+with `sysctl net.core.wmem_max` and raise it to hold more.
 
 **The session ends right after `pause()`**
 

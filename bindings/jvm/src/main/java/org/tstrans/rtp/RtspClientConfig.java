@@ -254,9 +254,10 @@ public final class RtspClientConfig {
          * right after the TCP connect and, for {@code rtsps://}, before the TLS handshake. Unset,
          * the system's buffer stays as it is. What a server that stops reading leaves unsent in
          * this machine's kernel is about the buffer the system GRANTS, never "at most the
-         * request": Linux caps the request at {@code net.core.wmem_max} and then doubles it (with
-         * the default cap of 212&nbsp;992, a request of 262&nbsp;144 holds about 416&nbsp;KiB and a
-         * warning is logged at every connect; 131&nbsp;072 holds 256&nbsp;KiB without one); without
+         * request": Linux caps the request at {@code net.core.wmem_max} and then doubles it (the
+         * cap's default is 4&nbsp;194&nbsp;304 on kernels since a 2025 change and 212&nbsp;992 on
+         * older ones: under the old cap a request of 262&nbsp;144 holds about 416&nbsp;KiB and a
+         * warning is logged at every connect; 131&nbsp;072 holds 256&nbsp;KiB under either); without
          * the setting it sizes the buffer itself, to a few megabytes (about 2.6&nbsp;MB, measured on
          * loopback). A size the system refuses fails the connect with {@code RtspException(IO)}.
          * A UDP session's media sockets are not affected.
