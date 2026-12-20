@@ -174,6 +174,7 @@ fi
 # The RSS-slope threshold is refused at launch unless it is a plain positive
 # decimal: the judge would refuse it only at teardown, after the whole run.
 for value in nan inf 0 0.0 -1 1e999 2e2 +200 .5 '200 '; do
+  rm -rf "$WORK/threshold"
   launch "$WORK/threshold" --rss-slope-threshold-kb-per-hour "$value"
   if [[ $rc -ne 2 || -e "$WORK/threshold" || -s "$WORK/calls" ||
     "$out" != *"soak.sh: --rss-slope-threshold-kb-per-hour must be a positive decimal number, got: $value"* ]]; then
