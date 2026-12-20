@@ -866,8 +866,9 @@ fn recv_handles_attempts_count_failed_factory_calls_not_successes() {
 /// A caller-mode managed receiver reads what libsrt still holds of a
 /// connection whose peer closed before it re-dials: the listener's peer
 /// sends 20 numbered bundles 10 ms apart and closes right after the last,
-/// then accepts the re-dial and sends 20 more. All 40 come out in order
-/// over one re-dial (at most one lost at the close with a system libsrt).
+/// then accepts the re-dial, sends 20 more and keeps that connection open
+/// until the receiver is done. All 40 come out in order over one re-dial
+/// (at most one lost at the close with a system libsrt).
 #[test]
 fn a_managed_receiver_reads_the_tail_before_it_redials() {
     use crate::receive_tail::{Watchdog, number_of, numbered};
@@ -877,6 +878,7 @@ fn a_managed_receiver_reads_the_tail_before_it_redials() {
     let lb = crate::common::Loopback::bind_with(builder);
     let port = lb.port;
     let mut listener = lb.listener;
+    let (done, receiver_done) = mpsc::channel::<()>();
     let peer = std::thread::spawn(move || {
         for first in [0u32, 20] {
             let (mut sock, _) = listener
@@ -887,6 +889,11 @@ fn a_managed_receiver_reads_the_tail_before_it_redials() {
                     std::thread::sleep(PEER_TICK);
                 }
                 sock.send(&numbered(n)).expect("the peer's send");
+            }
+            // A system libsrt can lose one message at each close; only the
+            // first close is what this test reads.
+            if first == 20 {
+                let _ = receiver_done.recv_timeout(scaled(WATCHDOG));
             }
             sock.close();
         }
@@ -914,6 +921,7 @@ fn a_managed_receiver_reads_the_tail_before_it_redials() {
         }
     };
     let reconnects = handles.reconnects.load(Ordering::Acquire);
+    let _ = done.send(());
     rx.close();
     peer.join().expect("peer thread");
 
