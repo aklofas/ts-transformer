@@ -56,6 +56,10 @@ item_regex = '^tst_pipeline::reconnect::ReconnectPolicy::with_(max_attempts|back
 reason = "consuming field setter; the policy is exercised through every managed-transport test"
 
 [[exempt_rule]]
+item_regex = '^tst_hls::limits::HttpLimits::with_(max_connections|request_timeout|write_timeout|max_header_bytes|max_headers)$'
+reason = "consuming field setter; each limit is exercised through its URL key and the admission tests"
+
+[[exempt_rule]]
 item_regex = '^rist_sys::'
 reason = "bindgen surface"
 
@@ -1895,6 +1899,51 @@ crate = "tst-hls"
 item = "tst_hls::publisher::HlsPublisher::hls_stats"
 owning_tests = ["bindings/jvm/src/test/java/org/tstrans/hls/HlsPublisherTest.java"]
 bindings = ["java:org.tstrans.hls.HlsPublisher.hlsStats", "c:unaudited", "python:tstrans.hls.HlsPublisher.hls_stats", "swift:deferred", "kotlin:deferred"]
+scenario_ids = []
+tier = "A"
+
+[[surface]]
+kind = "rust"
+crate = "tst-hls"
+item = "tst_hls::publisher::HlsPublisher::server_stats"
+owning_tests = ["crates/tst-hls/tests/net_http_admission.rs"]
+bindings = ["java:deferred(not in the bindings yet)", "c:deferred(not in the bindings yet)", "python:deferred(not in the bindings yet)", "swift:deferred", "kotlin:deferred"]
+scenario_ids = []
+tier = "A"
+
+[[surface]]
+kind = "rust"
+crate = "tst-hls"
+item = "tst_hls::publisher::HlsServerHandle::server_stats"
+owning_tests = ["crates/tst-hls/tests/net_http_admission.rs"]
+bindings = ["java:deferred(not in the bindings yet)", "c:deferred(not in the bindings yet)", "python:deferred(not in the bindings yet)", "swift:deferred", "kotlin:deferred"]
+scenario_ids = []
+tier = "A"
+
+[[surface]]
+kind = "rust"
+crate = "tst-hls"
+item = "tst_hls::builder::HlsPublisherBuilder::http_limits"
+owning_tests = ["crates/tst-hls/src/builder.rs", "crates/tst-hls/tests/net_http_admission.rs"]
+bindings = ["java:deferred(not in the bindings yet)", "c:deferred(not in the bindings yet)", "python:deferred(not in the bindings yet)", "swift:deferred", "kotlin:deferred"]
+scenario_ids = []
+tier = "A"
+
+[[surface]]
+kind = "rust"
+crate = "tst-hls"
+item = "tst_hls::HttpLimits"
+owning_tests = ["crates/tst-hls/src/url.rs", "crates/tst-hls/tests/net_http_admission.rs"]
+bindings = ["java:deferred(not in the bindings yet)", "c:deferred(not in the bindings yet)", "python:deferred(not in the bindings yet)", "swift:deferred", "kotlin:deferred"]
+scenario_ids = []
+tier = "A"
+
+[[surface]]
+kind = "rust"
+crate = "tst-hls"
+item = "tst_hls::HlsServerStats"
+owning_tests = ["crates/tst-hls/tests/net_http_admission.rs"]
+bindings = ["java:deferred(not in the bindings yet)", "c:deferred(not in the bindings yet)", "python:deferred(not in the bindings yet)", "swift:deferred", "kotlin:deferred"]
 scenario_ids = []
 tier = "A"
 

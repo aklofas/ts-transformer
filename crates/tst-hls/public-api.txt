@@ -7,6 +7,7 @@ pub fn tst_hls::builder::HlsPublisherBuilder::bind(&mut self, core::net::socket_
 pub fn tst_hls::builder::HlsPublisherBuilder::build(&self) -> core::result::Result<tst_hls::publisher::HlsPublisher, tst_hls::error::HlsError>
 pub fn tst_hls::builder::HlsPublisherBuilder::enable_tls<P: core::convert::AsRef<std::path::Path>>(&mut self, P, P) -> &mut Self
 pub fn tst_hls::builder::HlsPublisherBuilder::from_url(&str) -> core::result::Result<Self, tst_core::url::common::UrlError>
+pub fn tst_hls::builder::HlsPublisherBuilder::http_limits(&mut self, tst_hls::limits::HttpLimits) -> &mut Self
 pub fn tst_hls::builder::HlsPublisherBuilder::max_segment_duration(&mut self, core::time::Duration) -> &mut Self
 pub fn tst_hls::builder::HlsPublisherBuilder::mode(&mut self, tst_hls::config::HlsMode) -> &mut Self
 pub fn tst_hls::builder::HlsPublisherBuilder::new() -> Self
@@ -53,6 +54,7 @@ impl core::panic::unwind_safe::UnwindSafe for tst_hls::config::HlsMode
 #[non_exhaustive] pub struct tst_hls::config::HlsConfig
 pub tst_hls::config::HlsConfig::basic_auth: core::option::Option<(alloc::string::String, alloc::string::String)>
 pub tst_hls::config::HlsConfig::bind: core::net::socket_addr::SocketAddr
+pub tst_hls::config::HlsConfig::http_limits: tst_hls::limits::HttpLimits
 pub tst_hls::config::HlsConfig::max_segment_duration: core::option::Option<core::time::Duration>
 pub tst_hls::config::HlsConfig::mode: tst_hls::config::HlsMode
 pub tst_hls::config::HlsConfig::output_dir: std::path::PathBuf
@@ -108,6 +110,37 @@ impl core::marker::Unpin for tst_hls::error::HlsError
 impl core::marker::UnsafeUnpin for tst_hls::error::HlsError
 impl !core::panic::unwind_safe::RefUnwindSafe for tst_hls::error::HlsError
 impl !core::panic::unwind_safe::UnwindSafe for tst_hls::error::HlsError
+pub mod tst_hls::limits
+#[non_exhaustive] pub struct tst_hls::limits::HttpLimits
+pub tst_hls::limits::HttpLimits::max_connections: usize
+pub tst_hls::limits::HttpLimits::max_header_bytes: usize
+pub tst_hls::limits::HttpLimits::max_headers: usize
+pub tst_hls::limits::HttpLimits::request_timeout: core::time::Duration
+pub tst_hls::limits::HttpLimits::write_timeout: core::time::Duration
+impl tst_hls::limits::HttpLimits
+pub fn tst_hls::limits::HttpLimits::with_max_connections(self, usize) -> Self
+pub fn tst_hls::limits::HttpLimits::with_max_header_bytes(self, usize) -> Self
+pub fn tst_hls::limits::HttpLimits::with_max_headers(self, usize) -> Self
+pub fn tst_hls::limits::HttpLimits::with_request_timeout(self, core::time::Duration) -> Self
+pub fn tst_hls::limits::HttpLimits::with_write_timeout(self, core::time::Duration) -> Self
+impl core::clone::Clone for tst_hls::limits::HttpLimits
+pub fn tst_hls::limits::HttpLimits::clone(&self) -> tst_hls::limits::HttpLimits
+impl core::cmp::Eq for tst_hls::limits::HttpLimits
+impl core::cmp::PartialEq for tst_hls::limits::HttpLimits
+pub fn tst_hls::limits::HttpLimits::eq(&self, &tst_hls::limits::HttpLimits) -> bool
+impl core::default::Default for tst_hls::limits::HttpLimits
+pub fn tst_hls::limits::HttpLimits::default() -> Self
+impl core::fmt::Debug for tst_hls::limits::HttpLimits
+pub fn tst_hls::limits::HttpLimits::fmt(&self, &mut core::fmt::Formatter<'_>) -> core::fmt::Result
+impl core::marker::Copy for tst_hls::limits::HttpLimits
+impl core::marker::StructuralPartialEq for tst_hls::limits::HttpLimits
+impl core::marker::Freeze for tst_hls::limits::HttpLimits
+impl core::marker::Send for tst_hls::limits::HttpLimits
+impl core::marker::Sync for tst_hls::limits::HttpLimits
+impl core::marker::Unpin for tst_hls::limits::HttpLimits
+impl core::marker::UnsafeUnpin for tst_hls::limits::HttpLimits
+impl core::panic::unwind_safe::RefUnwindSafe for tst_hls::limits::HttpLimits
+impl core::panic::unwind_safe::UnwindSafe for tst_hls::limits::HttpLimits
 pub mod tst_hls::publisher
 pub struct tst_hls::publisher::HlsPublisher
 impl tst_hls::publisher::HlsPublisher
@@ -116,6 +149,7 @@ impl tst_hls::publisher::HlsPublisher
 pub fn tst_hls::publisher::HlsPublisher::hls_stats(&self) -> tst_hls::stats::HlsStats
 pub fn tst_hls::publisher::HlsPublisher::local_addr(&self) -> core::option::Option<core::net::socket_addr::SocketAddr>
 pub fn tst_hls::publisher::HlsPublisher::render_playlist(&self, bool) -> alloc::string::String
+pub fn tst_hls::publisher::HlsPublisher::server_stats(&self) -> core::option::Option<tst_hls::stats::HlsServerStats>
 pub fn tst_hls::publisher::HlsPublisher::with_config(tst_hls::config::HlsConfig) -> core::result::Result<Self, tst_hls::error::HlsError>
 impl tst_core::publisher::Publisher for tst_hls::publisher::HlsPublisher
 pub type tst_hls::publisher::HlsPublisher::Error = tst_hls::error::HlsError
@@ -136,6 +170,7 @@ impl core::panic::unwind_safe::UnwindSafe for tst_hls::publisher::HlsPublisher
 pub struct tst_hls::publisher::HlsServerHandle
 impl tst_hls::publisher::HlsServerHandle
 pub fn tst_hls::publisher::HlsServerHandle::local_addr(&self) -> core::net::socket_addr::SocketAddr
+pub fn tst_hls::publisher::HlsServerHandle::server_stats(&self) -> tst_hls::stats::HlsServerStats
 pub fn tst_hls::publisher::HlsServerHandle::shutdown(self)
 impl !core::marker::Freeze for tst_hls::publisher::HlsServerHandle
 impl core::marker::Send for tst_hls::publisher::HlsServerHandle
@@ -145,6 +180,29 @@ impl core::marker::UnsafeUnpin for tst_hls::publisher::HlsServerHandle
 impl core::panic::unwind_safe::RefUnwindSafe for tst_hls::publisher::HlsServerHandle
 impl core::panic::unwind_safe::UnwindSafe for tst_hls::publisher::HlsServerHandle
 pub mod tst_hls::stats
+#[non_exhaustive] pub struct tst_hls::stats::HlsServerStats
+pub tst_hls::stats::HlsServerStats::accept_errors: u64
+pub tst_hls::stats::HlsServerStats::auth_rejected: u64
+pub tst_hls::stats::HlsServerStats::connections_accepted: u64
+pub tst_hls::stats::HlsServerStats::connections_refused_cap: u64
+pub tst_hls::stats::HlsServerStats::heads_too_large: u64
+pub tst_hls::stats::HlsServerStats::request_timeouts: u64
+pub tst_hls::stats::HlsServerStats::tls_handshake_failures: u64
+pub tst_hls::stats::HlsServerStats::write_timeouts: u64
+impl core::clone::Clone for tst_hls::stats::HlsServerStats
+pub fn tst_hls::stats::HlsServerStats::clone(&self) -> tst_hls::stats::HlsServerStats
+impl core::default::Default for tst_hls::stats::HlsServerStats
+pub fn tst_hls::stats::HlsServerStats::default() -> tst_hls::stats::HlsServerStats
+impl core::fmt::Debug for tst_hls::stats::HlsServerStats
+pub fn tst_hls::stats::HlsServerStats::fmt(&self, &mut core::fmt::Formatter<'_>) -> core::fmt::Result
+impl core::marker::Copy for tst_hls::stats::HlsServerStats
+impl core::marker::Freeze for tst_hls::stats::HlsServerStats
+impl core::marker::Send for tst_hls::stats::HlsServerStats
+impl core::marker::Sync for tst_hls::stats::HlsServerStats
+impl core::marker::Unpin for tst_hls::stats::HlsServerStats
+impl core::marker::UnsafeUnpin for tst_hls::stats::HlsServerStats
+impl core::panic::unwind_safe::RefUnwindSafe for tst_hls::stats::HlsServerStats
+impl core::panic::unwind_safe::UnwindSafe for tst_hls::stats::HlsServerStats
 #[non_exhaustive] pub struct tst_hls::stats::HlsStats
 pub tst_hls::stats::HlsStats::bytes_pushed_total: u64
 pub tst_hls::stats::HlsStats::forced_cuts: u64
@@ -235,6 +293,7 @@ impl core::panic::unwind_safe::UnwindSafe for tst_hls::config::HlsMode
 #[non_exhaustive] pub struct tst_hls::HlsConfig
 pub tst_hls::HlsConfig::basic_auth: core::option::Option<(alloc::string::String, alloc::string::String)>
 pub tst_hls::HlsConfig::bind: core::net::socket_addr::SocketAddr
+pub tst_hls::HlsConfig::http_limits: tst_hls::limits::HttpLimits
 pub tst_hls::HlsConfig::max_segment_duration: core::option::Option<core::time::Duration>
 pub tst_hls::HlsConfig::mode: tst_hls::config::HlsMode
 pub tst_hls::HlsConfig::output_dir: std::path::PathBuf
@@ -266,6 +325,7 @@ impl tst_hls::publisher::HlsPublisher
 pub fn tst_hls::publisher::HlsPublisher::hls_stats(&self) -> tst_hls::stats::HlsStats
 pub fn tst_hls::publisher::HlsPublisher::local_addr(&self) -> core::option::Option<core::net::socket_addr::SocketAddr>
 pub fn tst_hls::publisher::HlsPublisher::render_playlist(&self, bool) -> alloc::string::String
+pub fn tst_hls::publisher::HlsPublisher::server_stats(&self) -> core::option::Option<tst_hls::stats::HlsServerStats>
 pub fn tst_hls::publisher::HlsPublisher::with_config(tst_hls::config::HlsConfig) -> core::result::Result<Self, tst_hls::error::HlsError>
 impl tst_core::publisher::Publisher for tst_hls::publisher::HlsPublisher
 pub type tst_hls::publisher::HlsPublisher::Error = tst_hls::error::HlsError
@@ -290,6 +350,7 @@ pub fn tst_hls::builder::HlsPublisherBuilder::bind(&mut self, core::net::socket_
 pub fn tst_hls::builder::HlsPublisherBuilder::build(&self) -> core::result::Result<tst_hls::publisher::HlsPublisher, tst_hls::error::HlsError>
 pub fn tst_hls::builder::HlsPublisherBuilder::enable_tls<P: core::convert::AsRef<std::path::Path>>(&mut self, P, P) -> &mut Self
 pub fn tst_hls::builder::HlsPublisherBuilder::from_url(&str) -> core::result::Result<Self, tst_core::url::common::UrlError>
+pub fn tst_hls::builder::HlsPublisherBuilder::http_limits(&mut self, tst_hls::limits::HttpLimits) -> &mut Self
 pub fn tst_hls::builder::HlsPublisherBuilder::max_segment_duration(&mut self, core::time::Duration) -> &mut Self
 pub fn tst_hls::builder::HlsPublisherBuilder::mode(&mut self, tst_hls::config::HlsMode) -> &mut Self
 pub fn tst_hls::builder::HlsPublisherBuilder::new() -> Self
@@ -313,6 +374,7 @@ impl core::panic::unwind_safe::UnwindSafe for tst_hls::builder::HlsPublisherBuil
 pub struct tst_hls::HlsServerHandle
 impl tst_hls::publisher::HlsServerHandle
 pub fn tst_hls::publisher::HlsServerHandle::local_addr(&self) -> core::net::socket_addr::SocketAddr
+pub fn tst_hls::publisher::HlsServerHandle::server_stats(&self) -> tst_hls::stats::HlsServerStats
 pub fn tst_hls::publisher::HlsServerHandle::shutdown(self)
 impl !core::marker::Freeze for tst_hls::publisher::HlsServerHandle
 impl core::marker::Send for tst_hls::publisher::HlsServerHandle
@@ -321,6 +383,29 @@ impl core::marker::Unpin for tst_hls::publisher::HlsServerHandle
 impl core::marker::UnsafeUnpin for tst_hls::publisher::HlsServerHandle
 impl core::panic::unwind_safe::RefUnwindSafe for tst_hls::publisher::HlsServerHandle
 impl core::panic::unwind_safe::UnwindSafe for tst_hls::publisher::HlsServerHandle
+#[non_exhaustive] pub struct tst_hls::HlsServerStats
+pub tst_hls::HlsServerStats::accept_errors: u64
+pub tst_hls::HlsServerStats::auth_rejected: u64
+pub tst_hls::HlsServerStats::connections_accepted: u64
+pub tst_hls::HlsServerStats::connections_refused_cap: u64
+pub tst_hls::HlsServerStats::heads_too_large: u64
+pub tst_hls::HlsServerStats::request_timeouts: u64
+pub tst_hls::HlsServerStats::tls_handshake_failures: u64
+pub tst_hls::HlsServerStats::write_timeouts: u64
+impl core::clone::Clone for tst_hls::stats::HlsServerStats
+pub fn tst_hls::stats::HlsServerStats::clone(&self) -> tst_hls::stats::HlsServerStats
+impl core::default::Default for tst_hls::stats::HlsServerStats
+pub fn tst_hls::stats::HlsServerStats::default() -> tst_hls::stats::HlsServerStats
+impl core::fmt::Debug for tst_hls::stats::HlsServerStats
+pub fn tst_hls::stats::HlsServerStats::fmt(&self, &mut core::fmt::Formatter<'_>) -> core::fmt::Result
+impl core::marker::Copy for tst_hls::stats::HlsServerStats
+impl core::marker::Freeze for tst_hls::stats::HlsServerStats
+impl core::marker::Send for tst_hls::stats::HlsServerStats
+impl core::marker::Sync for tst_hls::stats::HlsServerStats
+impl core::marker::Unpin for tst_hls::stats::HlsServerStats
+impl core::marker::UnsafeUnpin for tst_hls::stats::HlsServerStats
+impl core::panic::unwind_safe::RefUnwindSafe for tst_hls::stats::HlsServerStats
+impl core::panic::unwind_safe::UnwindSafe for tst_hls::stats::HlsServerStats
 #[non_exhaustive] pub struct tst_hls::HlsStats
 pub tst_hls::HlsStats::bytes_pushed_total: u64
 pub tst_hls::HlsStats::forced_cuts: u64
@@ -355,3 +440,33 @@ impl core::marker::Unpin for tst_hls::url::HlsUrl
 impl core::marker::UnsafeUnpin for tst_hls::url::HlsUrl
 impl core::panic::unwind_safe::RefUnwindSafe for tst_hls::url::HlsUrl
 impl core::panic::unwind_safe::UnwindSafe for tst_hls::url::HlsUrl
+#[non_exhaustive] pub struct tst_hls::HttpLimits
+pub tst_hls::HttpLimits::max_connections: usize
+pub tst_hls::HttpLimits::max_header_bytes: usize
+pub tst_hls::HttpLimits::max_headers: usize
+pub tst_hls::HttpLimits::request_timeout: core::time::Duration
+pub tst_hls::HttpLimits::write_timeout: core::time::Duration
+impl tst_hls::limits::HttpLimits
+pub fn tst_hls::limits::HttpLimits::with_max_connections(self, usize) -> Self
+pub fn tst_hls::limits::HttpLimits::with_max_header_bytes(self, usize) -> Self
+pub fn tst_hls::limits::HttpLimits::with_max_headers(self, usize) -> Self
+pub fn tst_hls::limits::HttpLimits::with_request_timeout(self, core::time::Duration) -> Self
+pub fn tst_hls::limits::HttpLimits::with_write_timeout(self, core::time::Duration) -> Self
+impl core::clone::Clone for tst_hls::limits::HttpLimits
+pub fn tst_hls::limits::HttpLimits::clone(&self) -> tst_hls::limits::HttpLimits
+impl core::cmp::Eq for tst_hls::limits::HttpLimits
+impl core::cmp::PartialEq for tst_hls::limits::HttpLimits
+pub fn tst_hls::limits::HttpLimits::eq(&self, &tst_hls::limits::HttpLimits) -> bool
+impl core::default::Default for tst_hls::limits::HttpLimits
+pub fn tst_hls::limits::HttpLimits::default() -> Self
+impl core::fmt::Debug for tst_hls::limits::HttpLimits
+pub fn tst_hls::limits::HttpLimits::fmt(&self, &mut core::fmt::Formatter<'_>) -> core::fmt::Result
+impl core::marker::Copy for tst_hls::limits::HttpLimits
+impl core::marker::StructuralPartialEq for tst_hls::limits::HttpLimits
+impl core::marker::Freeze for tst_hls::limits::HttpLimits
+impl core::marker::Send for tst_hls::limits::HttpLimits
+impl core::marker::Sync for tst_hls::limits::HttpLimits
+impl core::marker::Unpin for tst_hls::limits::HttpLimits
+impl core::marker::UnsafeUnpin for tst_hls::limits::HttpLimits
+impl core::panic::unwind_safe::RefUnwindSafe for tst_hls::limits::HttpLimits
+impl core::panic::unwind_safe::UnwindSafe for tst_hls::limits::HttpLimits
