@@ -155,6 +155,8 @@ fn a_keyframe_larger_than_the_viewer_queue_still_starts_the_viewer() {
     assert!(v.pump(|v| !v.frames.is_empty(), DELIVER), "{}", v.trace());
     m.push_video(&big_keyframe(), pts(1), true).unwrap();
     assert!(v.pump(|v| v.frames.len() >= 2, DELIVER), "{}", v.trace());
+    // A full pass publishes the session's counters.
+    assert!(srv.wake_for_test());
     let session = m.sessions().pop().expect("the session");
     assert!(session.rtp_packets > 32, "{session:?}");
     assert_eq!(session.packets_dropped_queue_full, 0, "{session:?}");
@@ -209,6 +211,7 @@ fn two_oversize_keyframes_pushed_together_admit_the_second_only_in_a_later_pass(
         "{}",
         v.trace()
     );
+    assert!(srv.wake_for_test());
     let after = m.sessions().pop().expect("the session");
     assert_eq!(
         after.packets_dropped_queue_full, session.packets_dropped_queue_full,

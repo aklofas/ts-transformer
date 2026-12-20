@@ -159,6 +159,9 @@ pub(crate) struct Viewer {
     pub(crate) pinned: Option<SocketAddr>,
     /// str0m's next deadline for this session.
     pub(crate) timeout: Instant,
+    /// The session's state (connected, ICE state, data channel, address)
+    /// changed since its statistics were last published.
+    pub(crate) state_changed: bool,
 }
 
 impl Viewer {
@@ -199,6 +202,7 @@ impl Viewer {
             dtls_source: None,
             pinned: None,
             timeout: now,
+            state_changed: true,
         }
     }
 

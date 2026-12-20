@@ -30,14 +30,16 @@ use crate::clock::{Clock, SystemClock};
 use crate::config::MountConfig;
 use crate::error::WhepServerError;
 use crate::mount::{MediaMsg, MountHandle, MountId, MountState};
-use crate::stats::{MountStats, ServerStats, SessionStats};
+use crate::stats::{MountStats, ServerStats};
 use crate::url::WhepUrl;
 
 use accept::AcceptThread;
-use media::{ControlMsg, MediaConfig, MediaThread, ServerCounters, Waker};
+use media::{ControlMsg, MediaConfig, MediaThread, Waker};
 
-/// How long a control request (an offer, a delete, a statistics read)
-/// waits for the media thread's reply.
+pub(crate) use media::Published;
+
+/// How long a control request (an offer, a delete) waits for the media
+/// thread's reply.
 const CONTROL_REPLY_TIMEOUT: Duration = Duration::from_secs(2);
 
 /// How long [`WhepServer::stop`] waits for each of its two threads.
@@ -83,11 +85,6 @@ impl ControlLink {
         self.waker.wake();
         rx.recv_timeout(CONTROL_REPLY_TIMEOUT).ok()
     }
-
-    /// Every open session's statistics.
-    pub(crate) fn sessions(&self) -> Option<(ServerCounters, Vec<SessionStats>)> {
-        self.request(|reply| ControlMsg::Stats { reply })
-    }
 }
 
 /// The state the server, its accept thread and its mounts share.
@@ -105,9 +102,9 @@ pub(crate) struct Shared {
     /// The server session config of a `wheps://` server.
     #[cfg(feature = "tls")]
     pub(crate) tls: Option<Arc<rustls::ServerConfig>>,
-    /// The newest of the media thread's snapshots any `stats` call read,
-    /// returned after stop.
-    last_counters: Mutex<ServerCounters>,
+    /// What the media thread publishes: its counters and the sessions'
+    /// statistics.
+    published: Arc<Published>,
 }
 
 impl Shared {
@@ -260,6 +257,7 @@ impl WhepServer {
         let (media_tx, media_rx) = mpsc::sync_channel(MEDIA_QUEUE);
         let (ctrl_tx, ctrl_rx) = mpsc::sync_channel(CONTROL_QUEUE);
         let mounts = Arc::new(Mutex::new(HashMap::new()));
+        let published = Arc::new(Published::default());
         let cfg = MediaConfig {
             bind: SocketAddr::new(url.addr, url.media_port),
             advertise: url.advertise,
@@ -267,9 +265,15 @@ impl WhepServer {
             ice_timeout: ICE_TIMEOUT,
             disconnect_timeout: DISCONNECT_TIMEOUT,
         };
-        let (media, waker, media_addr) =
-            MediaThread::spawn(cfg, clock, media_rx, ctrl_rx, Arc::clone(&mounts))
-                .map_err(|e| WhepServerError::Bind(e.kind()))?;
+        let (media, waker, media_addr) = MediaThread::spawn(
+            cfg,
+            clock,
+            media_rx,
+            ctrl_rx,
+            Arc::clone(&mounts),
+            Arc::clone(&published),
+        )
+        .map_err(|e| WhepServerError::Bind(e.kind()))?;
 
         let shared = Arc::new(Shared {
             url,
@@ -281,7 +285,7 @@ impl WhepServer {
             rejected_auth: AtomicU64::new(0),
             #[cfg(feature = "tls")]
             tls,
-            last_counters: Mutex::new(ServerCounters::default()),
+            published,
         });
         let accept = match AcceptThread::spawn(listener, Arc::clone(&shared)) {
             Ok(accept) => accept,
@@ -343,7 +347,7 @@ impl WhepServer {
             cfg,
             self.shared.media_tx.clone(),
             self.shared.control.waker.clone(),
-            Some(self.shared.control.clone()),
+            Some(Arc::clone(&self.shared.published)),
         )?);
         mounts.insert(id, Arc::clone(&state));
         Ok(MountHandle { state })
@@ -393,17 +397,14 @@ impl WhepServer {
         Ok(())
     }
 
-    /// The server's counters. After [`stop`](Self::stop), the counters as
-    /// a `stats` call last read them before it.
+    /// The server's counters, as the media thread last published them: the
+    /// call never waits for that thread. A change of the set of sessions (an
+    /// offer answered, a DELETE answered, a session closed) is published
+    /// before anything is answered, so a read after a `201` or a DELETE's
+    /// `200` counts it. After [`stop`](Self::stop), the media thread's final
+    /// values once it has exited (`active_sessions` 0).
     pub fn stats(&self) -> ServerStats {
-        // Ask the media thread first, holding no lock: the wait is bounded
-        // but long, and concurrent callers must not queue behind it.
-        let fresh = if self.shared.shutdown.load(Ordering::Acquire) {
-            None
-        } else {
-            self.shared.control.sessions().map(|(counters, _)| counters)
-        };
-        let counters = remember_newest(&self.shared.last_counters, fresh);
+        let counters = self.shared.published.counters();
         let mounts = self
             .shared
             .mounts
@@ -495,7 +496,9 @@ impl WhepServer {
 
     /// Wakes the media thread and waits (at most 2 s) until it has run one
     /// full pass (timers, reapers, gauges) after this call, so the pass saw
-    /// the clock as it is now. `false` when the thread did not answer. A
+    /// the clock as it is now, and has published its statistics, the
+    /// sessions' own counters included. `false` when the thread did not
+    /// answer. A
     /// test seam for a server bound with a manual clock; not a supported
     /// API.
     #[doc(hidden)]
@@ -506,26 +509,25 @@ impl WhepServer {
             .is_some()
     }
 
+    /// When the media thread's last test-hook stall began, and when it woke
+    /// from it. A test seam; not a supported API.
+    #[cfg(feature = "test-hooks")]
+    #[doc(hidden)]
+    pub fn stall_for_test(&self) -> (Option<std::time::Instant>, Option<std::time::Instant>) {
+        *self
+            .shared
+            .published
+            .stall
+            .lock()
+            .unwrap_or_else(PoisonError::into_inner)
+    }
+
     /// `true` once [`stop`](Self::stop) has joined both server threads
     /// within its bound. A test seam; not a supported API.
     #[doc(hidden)]
     pub fn threads_joined_for_test(&self) -> bool {
         self.threads_joined.load(Ordering::Acquire)
     }
-}
-
-/// Stores `fresh` in `last` unless `last` already holds a newer snapshot,
-/// and returns what `last` then holds. Two `stats` calls can receive their
-/// snapshots in one order and reach here in the other; the sequence number
-/// keeps the older one from replacing the newer.
-fn remember_newest(last: &Mutex<ServerCounters>, fresh: Option<ServerCounters>) -> ServerCounters {
-    let mut last = last.lock().unwrap_or_else(PoisonError::into_inner);
-    if let Some(counters) = fresh
-        && counters.snapshot_seq > last.snapshot_seq
-    {
-        *last = counters;
-    }
-    last.clone()
 }
 
 /// Cancels and detaches: the threads end on their own once they see the
@@ -591,56 +593,4 @@ pub(crate) fn validate_mount_path(path: &str) -> Result<(), WhepServerError> {
         ));
     }
     Ok(())
-}
-
-#[cfg(test)]
-mod tests {
-    use std::sync::Barrier;
-    use std::thread;
-
-    use super::*;
-
-    fn snapshot(seq: u64) -> ServerCounters {
-        ServerCounters {
-            snapshot_seq: seq,
-            // A value that tells the snapshots apart in a failure message.
-            rtp_packets_sent: seq * 100,
-            ..ServerCounters::default()
-        }
-    }
-
-    #[test]
-    fn an_older_snapshot_arriving_last_does_not_replace_the_newer() {
-        let last = Mutex::new(ServerCounters::default());
-        assert_eq!(remember_newest(&last, Some(snapshot(2))).snapshot_seq, 2);
-        let kept = remember_newest(&last, Some(snapshot(1)));
-        assert_eq!((kept.snapshot_seq, kept.rtp_packets_sent), (2, 200));
-        // A call that read nothing (after stop) returns the newest.
-        assert_eq!(remember_newest(&last, None).snapshot_seq, 2);
-    }
-
-    #[test]
-    fn concurrent_writers_leave_the_newest_snapshot() {
-        const WRITERS: u64 = 8;
-        for _ in 0..50 {
-            let last = Mutex::new(ServerCounters::default());
-            let start = Barrier::new(WRITERS as usize);
-            thread::scope(|s| {
-                // The writers start together, so they reach the cache in
-                // whatever order the scheduler picks.
-                for seq in 1..=WRITERS {
-                    let (last, start) = (&last, &start);
-                    s.spawn(move || {
-                        start.wait();
-                        remember_newest(last, Some(snapshot(seq)));
-                    });
-                }
-            });
-            let got = remember_newest(&last, None);
-            assert_eq!(
-                (got.snapshot_seq, got.rtp_packets_sent),
-                (WRITERS, WRITERS * 100)
-            );
-        }
-    }
 }

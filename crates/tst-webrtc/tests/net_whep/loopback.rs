@@ -218,7 +218,12 @@ fn klv_goes_to_the_server_opened_channel_whatever_the_viewer_calls_its_own() {
     assert_eq!(v.dc_msgs.len(), 5);
     assert_eq!(v.own_channel_msgs, 0, "{}", v.trace());
     assert_eq!(m.stats().klv_dc_dropped_viewer, 0);
-    assert_eq!(srv_sessions().dc_messages, 5);
+    // A session's counters are published at most every 100 ms.
+    assert!(
+        eventually(|| srv_sessions().dc_messages == 5, DELIVER),
+        "{:?}",
+        srv_sessions()
+    );
 }
 
 #[test]
@@ -334,8 +339,16 @@ fn a_full_data_channel_drops_klv_and_keeps_the_video() {
     let ms = m.stats();
     assert!(dropped, "{ms:?}");
     assert!(ms.klv_dc_dropped_viewer >= 3, "{ms:?}");
-    let session = m.sessions().pop().expect("the session");
-    assert_eq!(session.dc_messages_dropped, ms.klv_dc_dropped_viewer);
+    // A session's counters are published at most every 100 ms.
+    let session = || m.sessions().pop().expect("the session");
+    assert!(
+        eventually(
+            || session().dc_messages_dropped == ms.klv_dc_dropped_viewer,
+            DELIVER
+        ),
+        "{:?} {ms:?}",
+        session()
+    );
 
     // Reading again, the viewer gets every frame and every message the
     // channel took.
@@ -433,6 +446,101 @@ fn delete_ends_the_session() {
         b"",
     );
     assert_eq!(other, 404);
+}
+
+/// The statistics readers show a session from its `201` on and stop showing
+/// it from its DELETE's `200` on, read at once, with no wait between.
+#[test]
+fn a_session_shows_in_both_readers_from_its_201_until_its_delete() {
+    let srv = WhepServer::bind("whep://127.0.0.1:0").unwrap();
+    let m = srv.add_mount("/cam", MountConfig::default()).unwrap();
+    for round in 0..5 {
+        let offer = TestViewer::new().offer(true);
+        let (status, headers, _) = whep_post(srv.local_addr(), "/cam", &offer, None);
+        assert_eq!(status, 201, "round {round}");
+        let location = &headers["location"];
+        let sessions = m.sessions();
+        assert_eq!(srv.stats().active_sessions, 1, "round {round}");
+        assert_eq!(sessions.len(), 1, "round {round}");
+        assert!(location.ends_with(&sessions[0].id), "round {round}");
+        let (status, _, _) = http(srv.local_addr(), "DELETE", location, &[], b"");
+        assert_eq!(status, 200, "round {round}");
+        assert!(m.sessions().is_empty(), "round {round}");
+        assert_eq!(srv.stats().active_sessions, 0, "round {round}");
+    }
+    assert_eq!(srv.stats().sessions_total, 5);
+}
+
+/// After `stop` the readers show the media thread's final state at once: no
+/// session, and the counters it kept.
+#[test]
+fn after_stop_the_readers_show_no_session() {
+    let srv = WhepServer::bind("whep://127.0.0.1:0").unwrap();
+    let m = srv.add_mount("/cam", MountConfig::default()).unwrap();
+    let mut v = TestViewer::new();
+    join(srv.local_addr(), "/cam", &mut v, false);
+    connect_all(&m, std::slice::from_mut(&mut v));
+    assert_eq!(srv.stats().active_sessions, 1);
+    srv.stop();
+    let s = srv.stats();
+    assert_eq!((s.active_sessions, s.sessions_total), (0, 1));
+    assert!(m.sessions().is_empty());
+}
+
+/// The media thread's test hook: a datagram starting with these bytes makes
+/// it sleep for 3 s.
+#[cfg(feature = "test-hooks")]
+const STALL_MARKER: &[u8] = b"\x80tsthookstall";
+
+/// A stalled media thread does not hold up a statistics read, and the read
+/// still shows the connected viewer.
+#[cfg(feature = "test-hooks")]
+#[test]
+fn stats_answer_while_the_media_thread_is_stalled() {
+    let srv = WhepServer::bind("whep://127.0.0.1:0").unwrap();
+    let m = srv.add_mount("/cam", MountConfig::default()).unwrap();
+    let mut v = TestViewer::new();
+    join(srv.local_addr(), "/cam", &mut v, false);
+    connect_all(&m, std::slice::from_mut(&mut v));
+    assert!(
+        eventually(
+            || m.sessions().len() == 1 && srv.stats().active_sessions == 1,
+            CONNECT
+        ),
+        "{:?}",
+        srv.stats()
+    );
+
+    let poke = std::net::UdpSocket::bind("127.0.0.1:0").unwrap();
+    poke.send_to(STALL_MARKER, srv.media_addr()).unwrap();
+    assert!(
+        eventually(|| srv.stall_for_test().0.is_some(), CONNECT),
+        "the media thread never stalled"
+    );
+    let t = Instant::now();
+    let sessions = m.sessions();
+    let sessions_took = t.elapsed();
+    let t = Instant::now();
+    let stats = srv.stats();
+    let stats_took = t.elapsed();
+    let returned = Instant::now();
+    let (_, woke) = srv.stall_for_test();
+
+    // 500 ms, not microseconds: under ThreadSanitizer a run's first events
+    // can stall for seconds.
+    let bound = Duration::from_millis(500);
+    let seen = format!(
+        "sessions() took {sessions_took:?} and read {} sessions; stats() took {stats_took:?} \
+         and read {} active",
+        sessions.len(),
+        stats.active_sessions
+    );
+    assert!(sessions_took < bound && stats_took < bound, "{seen}");
+    assert_eq!((sessions.len(), stats.active_sessions), (1, 1), "{seen}");
+    assert!(
+        woke.is_none_or(|w| returned < w),
+        "the reads waited for the media thread to wake"
+    );
 }
 
 /// A trickle-ICE fragment as a WHEP player sends it.
@@ -1007,8 +1115,13 @@ fn a_record_whose_message_exceeds_the_viewers_max_message_size_is_dropped() {
     let ms = m.stats();
     assert_eq!((ms.klv_dc_messages_sent, ms.klv_dc_dropped_viewer), (1, 1));
     assert_eq!(ms.klv_dc_skipped_unopened, 0);
-    let session = m.sessions().pop().expect("the session");
-    assert_eq!(session.dc_messages_dropped, 1);
+    // A session's counters are published at most every 100 ms.
+    let session = || m.sessions().pop().expect("the session");
+    assert!(
+        eventually(|| session().dc_messages_dropped == 1, DELIVER),
+        "{:?}",
+        session()
+    );
 }
 
 #[test]

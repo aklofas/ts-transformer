@@ -34,7 +34,7 @@ use tst_core::mpegts::demux::{
 use crate::config::{AudioPolicy, KlvCarriage, MountConfig, MountKind, VideoCodec};
 use crate::error::{PushError, WhepServerError};
 use crate::packetize::{DEFAULT_MTU_PAYLOAD, Packetizer, RtpPayload, packetizer_for};
-use crate::server::ControlLink;
+use crate::server::Published;
 use crate::server::media::Waker;
 use crate::stats::{MountCounters, MountStats, SessionStats, bump};
 
@@ -203,9 +203,9 @@ pub(crate) struct MountState {
     pub(crate) tx: SyncSender<MediaMsg>,
     pub(crate) wake: Waker,
     pub(crate) stats: MountCounters,
-    /// The server's control path, for the session table; `None` for a
-    /// mount driven without a server.
-    control: Option<ControlLink>,
+    /// What the server's media thread publishes, for the session table;
+    /// `None` for a mount driven without a server.
+    published: Option<Arc<Published>>,
 }
 
 /// The state a push call changes.
@@ -337,7 +337,7 @@ impl MountState {
         cfg: MountConfig,
         tx: SyncSender<MediaMsg>,
         wake: Waker,
-        control: Option<ControlLink>,
+        published: Option<Arc<Published>>,
     ) -> Result<Self, WhepServerError> {
         cfg.validate()?;
         let cfg_kind = cfg.kind;
@@ -368,7 +368,7 @@ impl MountState {
             tx,
             wake,
             stats: MountCounters::default(),
-            control,
+            published,
         })
     }
 
@@ -1069,20 +1069,28 @@ impl MountHandle {
         self.state.stats.snapshot()
     }
 
-    /// Statistics of each viewer session on this mount, read from the
-    /// server's media thread (a bounded wait of at most 2 seconds). Empty
-    /// once the mount is closed, and for a mount driven without a server.
+    /// Statistics of each viewer session on this mount, as the server's
+    /// media thread last published them: the call never waits for that
+    /// thread. A session is listed from its offer's `201` on and is gone
+    /// once its DELETE is answered or the server closes it, and a change of
+    /// its state (connected, ICE state, data channel, address) shows once
+    /// the media thread has acted on it. Its counters are refreshed at most
+    /// every 100 ms, so they can be that much older than the media thread's.
+    /// Empty once the mount is closed, and for a mount driven without a
+    /// server.
     pub fn sessions(&self) -> Vec<SessionStats> {
         let s = &*self.state;
         if s.closed.load(Ordering::Acquire) {
             return Vec::new();
         }
-        let Some((_, sessions)) = s.control.as_ref().and_then(ControlLink::sessions) else {
+        let Some(published) = &s.published else {
             return Vec::new();
         };
-        sessions
-            .into_iter()
-            .filter(|session| session.mount_path == s.path)
+        published
+            .sessions()
+            .iter()
+            .filter(|(mount, _)| *mount == s.id)
+            .map(|(_, session)| session.clone())
             .collect()
     }
 }

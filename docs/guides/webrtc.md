@@ -353,9 +353,10 @@ Counters: `WhepServer::stats()` (sessions, reaps, packets, unrouted
 datagrams), `MountHandle::stats()` (frames, keyframes, KLV by carriage and
 drop reason, audio, PLIs, NACKs, queue drops, clock rebases) and
 `MountHandle::sessions()` (one `SessionStats` per viewer: ICE state, remote
-address, packets, NACKs, drops). `stats()` on the server and `sessions()`
-ask the media thread and can wait up to 2 s for its reply; a mount's
-`stats()` never waits.
+address, packets, NACKs, drops). None of them waits: the server's
+`stats()` and `sessions()` read what the media thread last published, which
+counts a session from its offer's `201` until its DELETE is answered or the
+server closes it; a session's own counters there can be up to 100 ms old.
 
 ## The WHEP endpoint
 

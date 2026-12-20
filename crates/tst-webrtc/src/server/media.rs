@@ -9,13 +9,15 @@
 //! Mounts queue frames and KLV messages on a bounded channel and wake the
 //! thread through a [`Waker`]: a one-byte datagram from a second, local
 //! socket, which ends the media socket's bounded read. The control side
-//! (offers, deletes, statistics) sends [`ControlMsg`]s and wakes the
-//! thread the same way. Time comes only from the server's [`Clock`].
+//! (offers, deletes) sends [`ControlMsg`]s and wakes the thread the same
+//! way. Statistics are never asked for: the thread publishes them
+//! ([`Published`]) and readers take the last published values. Time comes
+//! only from the server's [`Clock`].
 
 use std::collections::HashMap;
 use std::io::{self, ErrorKind};
 use std::net::{IpAddr, Ipv4Addr, Ipv6Addr, SocketAddr, UdpSocket};
-use std::sync::atomic::{AtomicBool, Ordering};
+use std::sync::atomic::{AtomicBool, AtomicU64, Ordering};
 use std::sync::mpsc::{self, Receiver, RecvTimeoutError, SyncSender, TryRecvError};
 use std::sync::{Arc, Mutex, PoisonError};
 use std::thread::{self, JoinHandle};
@@ -57,6 +59,10 @@ const MEDIA_BATCH: usize = 1024;
 
 /// The largest datagram read.
 const DATAGRAM_MAX: usize = 65_535;
+
+/// How old the published session list may grow while only its sessions'
+/// counters changed.
+const SESSIONS_REFRESH: Duration = Duration::from_millis(100);
 
 /// The label of the KLV data channel the server opens on each session.
 const KLV_LABEL: &str = "klv";
@@ -193,11 +199,6 @@ pub(crate) enum ControlMsg {
         /// `true` when the session existed.
         reply: SyncSender<bool>,
     },
-    /// A statistics snapshot.
-    Stats {
-        /// The thread's counters and every session's statistics.
-        reply: SyncSender<(ServerCounters, Vec<SessionStats>)>,
-    },
     /// Answered once the pass that read it has run to its end (timers,
     /// reapers, gauges), so a test that moved a manual clock knows the
     /// thread has acted on the new time.
@@ -255,9 +256,6 @@ pub(crate) struct ServerCounters {
     pub(crate) rtp_bytes_sent: u64,
     /// Datagrams no session accepted.
     pub(crate) datagrams_unrouted: u64,
-    /// Which snapshot this is: every snapshot the thread takes gets the
-    /// next number, so a reader holding two can tell the newer one.
-    pub(crate) snapshot_seq: u64,
 }
 
 impl ServerCounters {
@@ -280,6 +278,94 @@ impl ServerCounters {
     }
 }
 
+/// What the media thread publishes for the server's other threads: its
+/// counters, and every open session's statistics with the mount it plays.
+/// The media thread is the only writer; a reader never waits for it.
+///
+/// The counters are stored at the end of every pass and before every
+/// control reply. The session list is replaced whole, never edited: before
+/// a reply or at the end of a pass that follows a change to the set of
+/// sessions or to a session's state (connected, ICE state, data channel,
+/// address); when a `Sync` is answered; otherwise at most every
+/// [`SESSIONS_REFRESH`], so a session's counters can be that much older
+/// than the media thread's. The thread publishes once more when it ends,
+/// after every session is dropped.
+#[derive(Default)]
+pub(crate) struct Published {
+    active_sessions: AtomicU64,
+    sessions_total: AtomicU64,
+    sessions_rejected_cap: AtomicU64,
+    sessions_rejected_codec: AtomicU64,
+    sessions_reaped_ice_timeout: AtomicU64,
+    sessions_reaped_disconnected: AtomicU64,
+    rtp_packets_sent: AtomicU64,
+    rtp_bytes_sent: AtomicU64,
+    datagrams_unrouted: AtomicU64,
+    /// At most one entry per session, so at most the viewer cap's.
+    sessions: Mutex<Arc<Vec<(MountId, SessionStats)>>>,
+    /// Test-only: when the last stall the stall marker asked for began, and
+    /// when the media thread woke from it.
+    #[cfg(feature = "test-hooks")]
+    pub(crate) stall: Mutex<(Option<Instant>, Option<Instant>)>,
+}
+
+impl Published {
+    /// The counters as last published. Each is read on its own, so two of
+    /// them may come from consecutive publications.
+    pub(crate) fn counters(&self) -> ServerCounters {
+        let r = |c: &AtomicU64| c.load(Ordering::Acquire);
+        ServerCounters {
+            active_sessions: r(&self.active_sessions),
+            sessions_total: r(&self.sessions_total),
+            sessions_rejected_cap: r(&self.sessions_rejected_cap),
+            sessions_rejected_codec: r(&self.sessions_rejected_codec),
+            sessions_reaped_ice_timeout: r(&self.sessions_reaped_ice_timeout),
+            sessions_reaped_disconnected: r(&self.sessions_reaped_disconnected),
+            rtp_packets_sent: r(&self.rtp_packets_sent),
+            rtp_bytes_sent: r(&self.rtp_bytes_sent),
+            datagrams_unrouted: r(&self.datagrams_unrouted),
+        }
+    }
+
+    /// The open sessions as last published.
+    pub(crate) fn sessions(&self) -> Arc<Vec<(MountId, SessionStats)>> {
+        Arc::clone(&self.sessions.lock().unwrap_or_else(PoisonError::into_inner))
+    }
+
+    fn store_counters(&self, c: &ServerCounters) {
+        let w = |a: &AtomicU64, v: u64| a.store(v, Ordering::Release);
+        w(&self.active_sessions, c.active_sessions);
+        w(&self.sessions_total, c.sessions_total);
+        w(&self.sessions_rejected_cap, c.sessions_rejected_cap);
+        w(&self.sessions_rejected_codec, c.sessions_rejected_codec);
+        w(
+            &self.sessions_reaped_ice_timeout,
+            c.sessions_reaped_ice_timeout,
+        );
+        w(
+            &self.sessions_reaped_disconnected,
+            c.sessions_reaped_disconnected,
+        );
+        w(&self.rtp_packets_sent, c.rtp_packets_sent);
+        w(&self.rtp_bytes_sent, c.rtp_bytes_sent);
+        w(&self.datagrams_unrouted, c.datagrams_unrouted);
+    }
+
+    fn store_sessions(&self, list: Vec<(MountId, SessionStats)>) {
+        let old = std::mem::replace(
+            &mut *self.sessions.lock().unwrap_or_else(PoisonError::into_inner),
+            Arc::new(list),
+        );
+        // A reader may still hold it; either way it goes outside the lock.
+        drop(old);
+    }
+}
+
+/// Test-only: a datagram starting with this, from any source, makes the
+/// media thread sleep for 3 s before it reads anything else.
+#[cfg(feature = "test-hooks")]
+const STALL_MARKER: &[u8] = b"\x80tsthookstall";
+
 /// The running media thread.
 pub(crate) struct MediaThread {
     handle: JoinHandle<()>,
@@ -300,6 +386,7 @@ impl MediaThread {
         media_rx: Receiver<MediaMsg>,
         ctrl_rx: Receiver<ControlMsg>,
         mounts: Arc<Mutex<HashMap<MountId, Arc<MountState>>>>,
+        published: Arc<Published>,
     ) -> io::Result<(Self, Waker, SocketAddr)> {
         let socket = UdpSocket::bind(cfg.bind)?;
         let local = socket.local_addr()?;
@@ -333,10 +420,14 @@ impl MediaThread {
             media_rx,
             ctrl_rx,
             mounts,
+            published,
             candidates,
             viewers: Vec::new(),
             counters: ServerCounters::default(),
             gauges_dirty: true,
+            sessions_dirty: true,
+            sessions_published_at: None,
+            sessions_stale: false,
             busy: false,
             syncs: Vec::new(),
             buf: vec![0; DATAGRAM_MAX],
@@ -565,11 +656,19 @@ struct Media {
     media_rx: Receiver<MediaMsg>,
     ctrl_rx: Receiver<ControlMsg>,
     mounts: Arc<Mutex<HashMap<MountId, Arc<MountState>>>>,
+    published: Arc<Published>,
     candidates: Vec<SocketAddr>,
     viewers: Vec<Viewer>,
     counters: ServerCounters,
     /// The per-mount viewer gauges need rewriting.
     gauges_dirty: bool,
+    /// The set of sessions changed since the session list was published.
+    sessions_dirty: bool,
+    /// When the session list was last published, on the server's clock.
+    sessions_published_at: Option<Instant>,
+    /// A pass ran since the session list was last published, so its
+    /// sessions' counters may have moved: the thread wakes to refresh it.
+    sessions_stale: bool,
     /// The last pass left mount messages queued; do not wait.
     busy: bool,
     /// `Sync` requests read this pass, answered at its end.
@@ -609,7 +708,8 @@ impl Media {
                 }
             }
             self.reap(now);
-            self.update_gauges();
+            // A `Sync` answer means everything is published.
+            self.publish(!self.syncs.is_empty());
             for reply in self.syncs.drain(..) {
                 let _ = reply.try_send(());
             }
@@ -617,15 +717,20 @@ impl Media {
         self.finish();
     }
 
-    /// The earliest session deadline, at most [`MAX_WAIT`] away; `now`
-    /// when mount messages are still queued.
+    /// The earliest session deadline or session-list refresh, at most
+    /// [`MAX_WAIT`] away; `now` when mount messages are still queued.
     fn next_deadline(&self, now: Instant) -> Instant {
         if self.busy {
             return now;
         }
+        let refresh = self
+            .sessions_published_at
+            .filter(|_| self.sessions_stale)
+            .map(|t| t + SESSIONS_REFRESH);
         self.viewers
             .iter()
             .map(|v| v.timeout)
+            .chain(refresh)
             .fold(now + MAX_WAIT, Instant::min)
     }
 
@@ -641,6 +746,22 @@ impl Media {
             }
         };
         if source == self.wake_addr {
+            return;
+        }
+        #[cfg(feature = "test-hooks")]
+        if self.buf[..n].starts_with(STALL_MARKER) {
+            let began = Instant::now();
+            *self
+                .published
+                .stall
+                .lock()
+                .unwrap_or_else(PoisonError::into_inner) = (Some(began), None);
+            thread::sleep(Duration::from_secs(3));
+            self.published
+                .stall
+                .lock()
+                .unwrap_or_else(PoisonError::into_inner)
+                .1 = Some(Instant::now());
             return;
         }
         let now = self.clock.now();
@@ -706,23 +827,45 @@ impl Media {
                     self.viewers.retain(|v| !(v.id == id && v.mount == mount));
                     let found = self.viewers.len() != before;
                     self.gauges_dirty |= found;
+                    self.sessions_dirty |= found;
+                    self.publish(false);
                     let _ = reply.try_send(found);
-                }
-                ControlMsg::Stats { reply } => {
-                    let _ = reply.try_send(self.snapshot());
                 }
                 ControlMsg::Sync { reply } => self.syncs.push(reply),
             }
         }
     }
 
-    fn snapshot(&mut self) -> (ServerCounters, Vec<SessionStats>) {
+    /// Publishes the counters and the viewer gauges, and the session list
+    /// when it is due (see [`Published`]) or `full` asks for it. Every path
+    /// that changes the set of sessions marks it dirty, and this runs
+    /// before anything is answered.
+    fn publish(&mut self, full: bool) {
+        self.update_gauges();
         let now = self.clock.now();
-        self.counters.snapshot_seq += 1;
+        let changed = self.sessions_dirty || self.viewers.iter().any(|v| v.state_changed);
+        let due = self
+            .sessions_published_at
+            .is_none_or(|t| now.saturating_duration_since(t) >= SESSIONS_REFRESH);
+        if full || changed || due {
+            let list = self
+                .viewers
+                .iter_mut()
+                .map(|v| {
+                    v.state_changed = false;
+                    (v.mount, v.snapshot(now))
+                })
+                .collect();
+            self.published.store_sessions(list);
+            self.sessions_dirty = false;
+            self.sessions_stale = false;
+            self.sessions_published_at = Some(now);
+        } else {
+            self.sessions_stale = !self.viewers.is_empty();
+        }
         let mut counters = self.counters.clone();
         counters.active_sessions = self.viewers.len() as u64;
-        let sessions = self.viewers.iter().map(|v| v.snapshot(now)).collect();
-        (counters, sessions)
+        self.published.store_counters(&counters);
     }
 
     fn handle_offer(&mut self, req: OfferRequest) {
@@ -736,6 +879,7 @@ impl Media {
             Err(RejectReason::Codec) => self.counters.sessions_rejected_codec += 1,
             Err(RejectReason::Shutdown | RejectReason::Internal) => {}
         }
+        self.publish(false);
         let _ = req.reply.try_send(result);
     }
 
@@ -826,6 +970,7 @@ impl Media {
         })??;
         self.viewers.push(v);
         self.gauges_dirty = true;
+        self.sessions_dirty = true;
         Ok(CreatedSession {
             id,
             answer: repair_rejected_media(&answer.to_sdp_string()),
@@ -918,7 +1063,9 @@ impl Media {
                     zero_gauges(&v.mount_state);
                     false
                 });
-                self.gauges_dirty |= self.viewers.len() != before;
+                let removed = self.viewers.len() != before;
+                self.gauges_dirty |= removed;
+                self.sessions_dirty |= removed;
             }
             MediaMsg::Stop => return Flow::Stop,
         }
@@ -948,7 +1095,9 @@ impl Media {
             }
             false
         });
-        self.gauges_dirty |= self.viewers.len() != before;
+        let removed = self.viewers.len() != before;
+        self.gauges_dirty |= removed;
+        self.sessions_dirty |= removed;
     }
 
     /// Rewrites every mount's `viewers` and `viewers_waiting_keyframe`.
@@ -969,11 +1118,13 @@ impl Media {
         }
     }
 
-    /// Drops every session and answers what is still queued.
+    /// Drops every session, publishes the final state and answers what is
+    /// still queued.
     fn finish(mut self) {
         self.viewers.clear();
         self.gauges_dirty = true;
-        self.update_gauges();
+        self.sessions_dirty = true;
+        self.publish(true);
         while let Ok(msg) = self.ctrl_rx.try_recv() {
             match msg {
                 ControlMsg::Offer(req) => {
@@ -981,9 +1132,6 @@ impl Media {
                 }
                 ControlMsg::Delete { reply, .. } => {
                     let _ = reply.try_send(false);
-                }
-                ControlMsg::Stats { reply } => {
-                    let _ = reply.try_send(self.snapshot());
                 }
                 ControlMsg::Sync { reply } => {
                     let _ = reply.try_send(());
@@ -1057,7 +1205,10 @@ fn drain_rtc(v: &mut Viewer, socket: &dyn DatagramSink, now: Instant) {
                     debug!(session = %v.id, to = %t.destination, "datagram for an address other than the pinned one dropped");
                     continue;
                 }
-                v.remote = Some(t.destination);
+                if v.remote != Some(t.destination) {
+                    v.remote = Some(t.destination);
+                    v.state_changed = true;
+                }
                 socket.send(&t.contents, t.destination);
             }
             Ok(Output::Event(ev)) => handle_event(v, ev, now),
@@ -1073,6 +1224,15 @@ fn drain_rtc(v: &mut Viewer, socket: &dyn DatagramSink, now: Instant) {
 }
 
 fn handle_event(v: &mut Viewer, ev: Event, now: Instant) {
+    if matches!(
+        ev,
+        Event::Connected
+            | Event::IceConnectionStateChange(_)
+            | Event::ChannelOpen(..)
+            | Event::ChannelClose(_)
+    ) {
+        v.state_changed = true;
+    }
     match ev {
         Event::Connected => {
             v.connected = true;
@@ -1483,10 +1643,14 @@ mod tests {
             media_rx,
             ctrl_rx,
             mounts: Arc::new(Mutex::new(HashMap::new())),
+            published: Arc::default(),
             candidates: Vec::new(),
             viewers: vec![Viewer::new("0".repeat(32), Arc::clone(&state), rtc, 0, now)],
             counters: ServerCounters::default(),
             gauges_dirty: false,
+            sessions_dirty: false,
+            sessions_published_at: None,
+            sessions_stale: false,
             busy: false,
             syncs: Vec::new(),
             buf: Vec::new(),

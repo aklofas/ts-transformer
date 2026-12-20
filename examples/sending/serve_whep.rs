@@ -354,9 +354,9 @@ fn main() -> Result<(), Box<dyn Error>> {
     Ok(())
 }
 
-/// One line per period. `server.stats()` asks the media thread for the
-/// session counters and may wait up to 2 s for its reply; `mount.stats()`
-/// and `rx.stats()` read counters in place and never wait.
+/// One line per period. None of the three calls waits: `server.stats()`
+/// reads what the media thread last published, `mount.stats()` and
+/// `rx.stats()` read counters in place.
 fn print_stats(server: &WhepServer, mount: &MountHandle, rx: &Receiver<impl RecvTransport>) {
     let s = server.stats();
     let m = mount.stats();
