@@ -548,7 +548,7 @@ sha256 = "f5528e5c3b9852a265858dc3e05bf6444f1797784f7055801d4409c7670e7dc3"
 
 [[file]]
 path = "crates/tst-interop/tests/fixtures/rejudge/five-legs/soak-results.json"
-sha256 = "b497ce562c535a187ba6244296f20112ca8ce2c796d4828b607f9f2acd3fd052"
+sha256 = "270acc9c9490b841d80c58cc96928724c620ac0a505ad425bdf8f8955e9e34c1"
 
 [[file]]
 path = "crates/tst-interop/tests/fixtures/rejudge/five-legs/srt/proxy-stats.json"

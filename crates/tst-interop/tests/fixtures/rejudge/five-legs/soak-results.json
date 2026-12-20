@@ -1024,5 +1024,16 @@
     "legs[].managed_send's gap_messages_dropped / gap_bytes_dropped are recorded, not gated, and are not the whole of what an outage cost: they count what the managed sender's gap buffer evicted once it knew the link was down. What the transport had already accepted and never delivered in the seconds before it noticed the break is in neither counter, and has been measured as most of an outage's loss. The difference between send_video_aus and recv_video_aus is the fuller figure. gap_len_at_exit is the backlog stranded at exit, recorded beside the drop counters and not gated.",
     "memory gate: predicted 195 MB x headroom 1.5 <= budget 1464 MB (MemTotal 1953 MB); checked by soak.sh at launch, recorded here for provenance, not a verdict"
   ],
-  "judge_commit": "3904a14a954086667c6e4b98a1ee39f9e085cdf7"
+  "judge_commit": "ccbd320a753fb177ab84179ec4ab9a2a09d5341f",
+  "release_profile": {
+    "eligible": false,
+    "reasons": [
+      "rss_slope_threshold_kb_per_hour is not declared",
+      "legs.srt.schedule is 2 phase(s) of 300 s, not 12 of 50 s",
+      "legs.rist.schedule is 2 phase(s) of 300 s, not 12 of 50 s",
+      "legs.srt.outage is not declared",
+      "the srt proxy echoed outage_period_s 240, outage_dur_s 20, not 14400 and 90",
+      "not_a_release is not declared"
+    ]
+  }
 }
