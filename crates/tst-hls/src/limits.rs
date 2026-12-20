@@ -8,7 +8,8 @@ use std::time::Duration;
 /// setters below, or the `hls://` URL keys of the same names
 /// (`request_timeout` and `write_timeout` in milliseconds). With
 /// [`HlsConfig::serve`] set, [`HlsConfig::validate`] refuses a zero in any
-/// field; without a server they are ignored.
+/// field and a `max_header_bytes` or `max_headers` over its most; without a
+/// server they are ignored.
 ///
 /// A connection holds one of the `max_connections` places from its accept
 /// to its end. When the server ends a connection (after a `Connection:
@@ -17,13 +18,13 @@ use std::time::Duration;
 /// kernel still holds bytes the client has not taken: the server shuts its
 /// side, reads on and discards what the client still sends, and frees the
 /// place once the client has taken every byte, or resets the connection
-/// when the client takes nothing for `write_timeout`. A slow client still
-/// reading gets every byte, and the kernel never holds unsent bytes for
-/// more connections than the cap. Only Linux gives the server that count:
-/// elsewhere the client's end of its side ends the wait with a close, so a
-/// client that ends its side and reads nothing leaves its bytes in the
-/// kernel, and a client still reading one `write_timeout` after the
-/// server's end is reset.
+/// when the client takes nothing for `write_timeout`, sends more than
+/// 64 KiB, or the server stops. A slow client still reading gets every
+/// byte, and the kernel never holds unsent bytes for more connections than
+/// the cap. Only Linux gives the server that count: elsewhere the client's
+/// end of its side ends the wait with a close, so a client that ends its
+/// side and reads nothing leaves its bytes in the kernel, and a client
+/// still reading one `write_timeout` after the server's end is reset.
 ///
 /// [`HlsPublisherBuilder::http_limits`]: crate::HlsPublisherBuilder::http_limits
 /// [`HlsConfig::serve`]: crate::HlsConfig::serve
