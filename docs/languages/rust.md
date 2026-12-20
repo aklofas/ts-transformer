@@ -392,6 +392,23 @@ picks; `RtspClientBuilder::udp_port_range(lo, hi)` keeps them inside a
 range a firewall passes. A session over TCP-interleaved (`?transport=tcp`)
 is affected by neither.
 
+`RtspClientBuilder::sndbuf(bytes)` sizes the send buffer (`SO_SNDBUF`) of the
+control connection, which also carries a TCP-interleaved session's media and
+a push's frames. What a server that stops reading leaves unsent in the
+kernel is about the buffer the system grants (on Linux the request, capped at
+`net.core.wmem_max` and then doubled),
+not the request: without the setting Linux sizes it to a few megabytes
+(about 2.6 MB, measured on loopback). `connect()` refuses 0 and a size
+above 256 MiB. The client resets the connection only when its own 5 s write
+stall ends it (this machine's kernel took no byte for 5 s: a server that
+stopped reading, or one that reads so slowly its window opens less often,
+measured on loopback at 8 and 16 KB/s). A drop, or a cancel followed by a
+`close()`, ends the connection at once and in order, and what the kernel
+still holds for a server that has stopped reading stays queued (on Linux
+about 340 s, measured, unless the server reads it); `sndbuf` bounds that
+amount. A push's `close()` without a cancel first sends its queued media, so
+to a server that has stopped reading the write stall ends it, with a reset.
+
 ### Key types
 
 | Type | Notes |

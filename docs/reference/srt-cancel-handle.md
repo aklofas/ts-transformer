@@ -405,6 +405,20 @@ connection has taken no byte for 5 s, which ends it. The 5 s count from
 when the operating system stops taking bytes, not from when the server
 stops reading; a server that keeps taking a few bytes within every 5 s
 holds the wait for as long as it does so, and the cancel is the way out.
+When the 5 s write stall ends the connection, the client resets it instead
+of closing it in order: closing in order would leave the kernel retrying
+what it holds for minutes. That is the only end that resets. The stall is
+the kernel taking no byte for 5 s, so it also ends a connection to a server
+that reads so slowly that its window opens less often than that (measured
+on loopback at 8 and 16 KB/s; the connection ended in order before). A
+cancel followed by a close, or a drop, closes in order, to a server that
+reads and to one that has stopped alike; what the kernel still holds for a
+server that has stopped reading stays queued until that server reads it or
+the kernel gives up (about 340 s, measured on Linux), at most the send
+buffer the system grants. `sndbuf` on the client's builder sets that
+buffer. A `close()` without a cancel first waits for the queued media, so to
+a server that has stopped reading the write stall ends it, with a reset. No
+call waits longer for it.
 Keepalive pings go out one at a time: one still waiting for the connection
 to take its bytes is not followed by another, which falls due one interval
 later. However long such a server holds the connection, what waits on it
