@@ -3261,7 +3261,7 @@ pub struct SoakRow {
 /// judge's), and a run launched from a tree with uncommitted changes
 /// (`source.dirty: true`), which no commit names.
 pub fn soak_row(dir: &Path, completed_utc: &str) -> Result<SoakRow, String> {
-    if !is_utc_second(completed_utc) {
+    if !crate::cli::is_utc_second(completed_utc) {
         return Err(format!(
             "--completed-utc must be YYYY-MM-DDTHH:MM:SSZ, a real UTC time to the second, got \
              '{completed_utc}'"
@@ -3325,36 +3325,6 @@ pub fn soak_row(dir: &Path, completed_utc: &str) -> Result<SoakRow, String> {
         judge_commit: results.judge_commit,
         release_profile: results.release_profile.eligible,
     })
-}
-
-/// `YYYY-MM-DDTHH:MM:SSZ`, a date that exists and a time of day without a
-/// leap second.
-fn is_utc_second(s: &str) -> bool {
-    let b = s.as_bytes();
-    if b.len() != 20 {
-        return false;
-    }
-    let shape = b"dddd-dd-ddTdd:dd:ddZ";
-    if !b.iter().zip(shape).all(|(c, want)| {
-        if *want == b'd' {
-            c.is_ascii_digit()
-        } else {
-            c == want
-        }
-    }) {
-        return false;
-    }
-    let num = |from: usize, to: usize| s[from..to].parse::<u32>().expect("checked digits");
-    let (year, month, day) = (num(0, 4), num(5, 7), num(8, 10));
-    let leap = year % 4 == 0 && (year % 100 != 0 || year % 400 == 0);
-    let days = match month {
-        1 | 3 | 5 | 7 | 8 | 10 | 12 => 31,
-        4 | 6 | 9 | 11 => 30,
-        2 if leap => 29,
-        2 => 28,
-        _ => return false,
-    };
-    (1..=days).contains(&day) && num(11, 13) < 24 && num(14, 16) < 60 && num(17, 19) < 60
 }
 
 /// The `sample_misses` limitation: empty RSS reads of a pid that reported

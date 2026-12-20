@@ -86,39 +86,6 @@ pub struct ReportOutputs<'a> {
     pub completed_utc: Option<&'a str>,
 }
 
-/// `t` is `YYYY-MM-DDTHH:MM:SSZ` and names a real UTC time (no leap second).
-fn is_utc_time(t: &str) -> bool {
-    let b = t.as_bytes();
-    let shaped = b.len() == 20
-        && b.iter().enumerate().all(|(i, c)| match i {
-            4 | 7 => *c == b'-',
-            10 => *c == b'T',
-            13 | 16 => *c == b':',
-            19 => *c == b'Z',
-            _ => c.is_ascii_digit(),
-        });
-    if !shaped {
-        return false;
-    }
-    let n = |from: usize, to: usize| {
-        b[from..to]
-            .iter()
-            .fold(0u32, |acc, c| acc * 10 + u32::from(c - b'0'))
-    };
-    let (year, month, day) = (n(0, 4), n(5, 7), n(8, 10));
-    let leap = year % 4 == 0 && (year % 100 != 0 || year % 400 == 0);
-    let days = match month {
-        1 | 3 | 5 | 7 | 8 | 10 | 12 => 31,
-        4 | 6 | 9 | 11 => 30,
-        2 if leap => 29,
-        2 => 28,
-        _ => return false,
-    };
-    // No year 0: the collector reads the time in the proleptic Gregorian
-    // calendar, which has none.
-    year > 0 && (1..=days).contains(&day) && n(11, 13) < 24 && n(14, 16) < 60 && n(17, 19) < 60
-}
-
 fn appendix_text(sweep: &SweepSummary) -> String {
     let kind = |k: Acceptance| match k {
         Acceptance::Changed => "changed",
@@ -355,7 +322,7 @@ fn read_json<T: DeserializeOwned>(root: &Path, name: &str) -> Result<T, String> 
 /// requested files and returns the row.
 pub fn run(run: &RunDir, outputs: &ReportOutputs) -> Result<ArchiveRow, String> {
     if let Some(t) = outputs.completed_utc
-        && !is_utc_time(t)
+        && !crate::cli::is_utc_second(t)
     {
         return Err(format!(
             "--completed-utc must be a UTC time YYYY-MM-DDTHH:MM:SSZ, not {t:?}"

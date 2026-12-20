@@ -19,6 +19,40 @@ pub fn parse_seconds(s: &str) -> Option<f64> {
     }
 }
 
+/// `YYYY-MM-DDTHH:MM:SSZ` in ASCII digits: a day that exists, a time of day
+/// without a leap second, and no year 0 (the release collector reads the
+/// time in the proleptic Gregorian calendar, which has none). The one rule
+/// for every `--completed-utc`.
+pub fn is_utc_second(s: &str) -> bool {
+    let b = s.as_bytes();
+    let shaped = b.len() == 20
+        && b.iter().enumerate().all(|(i, c)| match i {
+            4 | 7 => *c == b'-',
+            10 => *c == b'T',
+            13 | 16 => *c == b':',
+            19 => *c == b'Z',
+            _ => c.is_ascii_digit(),
+        });
+    if !shaped {
+        return false;
+    }
+    let n = |from: usize, to: usize| {
+        b[from..to]
+            .iter()
+            .fold(0u32, |acc, c| acc * 10 + u32::from(c - b'0'))
+    };
+    let (year, month, day) = (n(0, 4), n(5, 7), n(8, 10));
+    let leap = year % 4 == 0 && (year % 100 != 0 || year % 400 == 0);
+    let days = match month {
+        1 | 3 | 5 | 7 | 8 | 10 | 12 => 31,
+        4 | 6 | 9 | 11 => 30,
+        2 if leap => 29,
+        2 => 28,
+        _ => return false,
+    };
+    year > 0 && (1..=days).contains(&day) && n(11, 13) < 24 && n(14, 16) < 60 && n(17, 19) < 60
+}
+
 /// Serialize `value` to pretty JSON and write it to `target`, or print it
 /// to stdout if `target` is `"-"`.
 ///
