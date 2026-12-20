@@ -30,6 +30,8 @@ fn sweep(pass: bool) -> SweepSummary {
         baseline_matched: Some(12),
         manifest_sha256: Some(sha('o')),
         baseline_manifest_sha256: Some(sha('m')),
+        baseline_digests_sha256: Some(sha('d')),
+        digests_sha256: Some(sha('e')),
         klv_field_errors: 0,
         files_with_klv_field_errors: 0,
         new_explained: 0,
@@ -572,4 +574,22 @@ fn an_archive_row_without_the_manifest_digest_and_new_count_still_reads() {
     assert!(o.remove("new_explained").is_some());
     let back: report::ArchiveRow = serde_json::from_value(v).unwrap();
     assert_eq!((back.manifest_sha256, back.new_explained), (None, 0));
+}
+
+#[test]
+fn the_row_names_the_decoded_results_its_baseline_held_and_its_sweep_wrote() {
+    let row = serde_json::to_value(report::archive_row(&sweep(true), Some(&replay(true)))).unwrap();
+    assert_eq!(row["baseline_digests_sha256"], sha('d').0.as_str());
+    assert_eq!(row["digests_sha256"], sha('e').0.as_str());
+    // A sweep.json from before the fields: the row writes neither key, so
+    // the archive table never holds a null.
+    let mut v = serde_json::to_value(sweep(true)).unwrap();
+    let o = v.as_object_mut().unwrap();
+    assert!(o.remove("baseline_digests_sha256").is_some());
+    assert!(o.remove("digests_sha256").is_some());
+    let old: SweepSummary = serde_json::from_value(v).unwrap();
+    let row = serde_json::to_value(report::archive_row(&old, None)).unwrap();
+    let o = row.as_object().unwrap();
+    assert!(!o.contains_key("baseline_digests_sha256"), "{row}");
+    assert!(!o.contains_key("digests_sha256"), "{row}");
 }

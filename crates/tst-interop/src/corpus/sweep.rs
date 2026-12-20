@@ -92,6 +92,17 @@ pub struct SweepSummary {
     /// set it swept. Absent in a `sweep.json` written before the field.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub manifest_sha256: Option<Sha256Hex>,
+    /// [`listed_digests_fingerprint`] of the `--baseline` directory: names
+    /// the decoded results the baseline held, which its manifest digest does
+    /// not (two baselines of one capture set share a manifest). `None` when
+    /// the sweep compared with none, and in older files.
+    #[serde(default)]
+    pub baseline_digests_sha256: Option<Sha256Hex>,
+    /// [`listed_digests_fingerprint`] of the digests this sweep wrote: the
+    /// `baseline_digests_sha256` of a later sweep that compares with them.
+    /// Absent in older files.
+    #[serde(default)]
+    pub digests_sha256: Option<Sha256Hex>,
     /// ST 0601 field errors over every capture's `default` configuration,
     /// one per field the lenient decoder could not read in a record it
     /// kept. No absolute threshold; against a baseline a changed count marks the
@@ -185,6 +196,32 @@ pub fn digests_fingerprint(run: &RunDir) -> Result<Sha256Hex, String> {
         let bytes =
             std::fs::read(dir.join(&n)).map_err(|e| format!("read a digest file: {}", e.kind()))?;
         h.update(n.to_string_lossy().as_bytes());
+        h.update((bytes.len() as u64).to_le_bytes());
+        h.update(&bytes);
+    }
+    Ok(Sha256Hex(
+        h.finalize().iter().map(|b| format!("{b:02x}")).collect(),
+    ))
+}
+
+/// SHA-256 over the decoded results a digests directory holds for `shas`,
+/// the captures its manifest lists, taken in the manifest's (sorted) order:
+/// per capture the file name `<sha>.json`, the byte length (u64
+/// little-endian), then the bytes, the framing of [`digests_fingerprint`].
+/// Files the manifest does not list (a replay's prefix digests, a capture
+/// no longer swept) take no part, so a sweep's `digests_sha256` is the
+/// `baseline_digests_sha256` of a later sweep against its digests. Errors
+/// name no path.
+pub fn listed_digests_fingerprint<'a>(
+    dir: &Path,
+    shas: impl IntoIterator<Item = &'a Sha256Hex>,
+) -> Result<Sha256Hex, String> {
+    let mut h = Sha256::new();
+    for sha in shas {
+        let name = format!("{sha}.json");
+        let bytes = std::fs::read(dir.join(&name))
+            .map_err(|e| format!("read digest {name}: {}", e.kind()))?;
+        h.update(name.as_bytes());
         h.update((bytes.len() as u64).to_le_bytes());
         h.update(&bytes);
     }
@@ -342,12 +379,13 @@ pub fn run(args: &SweepArgs) -> Result<SweepSummary, String> {
         }
     }
     // Read before any file is digested, so a bad baseline costs nothing.
-    let (mut listed, baseline_manifest_sha256) = match &args.baseline {
+    let (mut listed, baseline_manifest_sha256, baseline_digests_sha256) = match &args.baseline {
         Some(b) => {
             let (listed, manifest) = read_baseline_manifest(b)?;
-            (Some(listed), Some(manifest))
+            let results = listed_digests_fingerprint(b, listed.keys())?;
+            (Some(listed), Some(manifest), Some(results))
         }
-        None => (None, None),
+        None => (None, None, None),
     };
     // Only an absent inventory is rebuilt; an unreadable one is an error.
     let inv = if inventory::exists(&args.run) {
@@ -431,6 +469,8 @@ pub fn run(args: &SweepArgs) -> Result<SweepSummary, String> {
         baseline_matched: None,
         baseline_manifest_sha256,
         manifest_sha256: None,
+        baseline_digests_sha256,
+        digests_sha256: None,
         klv_field_errors: 0,
         files_with_klv_field_errors: 0,
         new_explained: 0,
@@ -538,6 +578,10 @@ pub fn run(args: &SweepArgs) -> Result<SweepSummary, String> {
         }
     }
     summary.manifest_sha256 = Some(write_manifest_lines(
+        &args.run.root.join("digests"),
+        &digested,
+    )?);
+    summary.digests_sha256 = Some(listed_digests_fingerprint(
         &args.run.root.join("digests"),
         &digested,
     )?);
