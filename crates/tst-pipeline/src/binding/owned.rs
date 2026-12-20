@@ -262,9 +262,10 @@ impl<T, S> Owned<T, S> {
     /// The cancel `Owned` fires itself to wake a parked call before it ends
     /// the value: [`Self::cancel`] without the caller's mark.
     ///
-    /// Every end here reads the mark before it wakes, and the tests pin that
-    /// order; the wake leaving the mark unset as well keeps the rule for a
-    /// later path that reads the mark after a wake.
+    /// Leaving the mark unset is what keeps an end on ANOTHER thread in
+    /// order: a call this wake makes return, and that then panics, is
+    /// retired with the mark read after the wake, and so is a second `close`
+    /// that starts after it. Each end reads the mark before its own wake.
     fn wake(&self) {
         self.cancel.wake();
     }
@@ -1908,7 +1909,7 @@ mod tests {
 mod ending_tests {
     use super::*;
     use crate::binding::shells::SendHalf;
-    use crate::ending::testing::{EndLog, Ends, seen};
+    use crate::ending::testing::{EndLog, Ends, Gate, seen, wait_for};
     use crate::{MuxSender, RawSender, RawSenderConfig, Sender, SenderConfig};
     use alloc::vec::Vec;
     use core::convert::Infallible;
@@ -2066,6 +2067,64 @@ mod ending_tests {
             assert!(matches!(got, Err(HandleState::Panicked { .. })), "{got:?}");
             assert_eq!(read(&r), [("drop", want)], "cancelled {cancelled}");
         }
+    }
+
+    /// A `close` on another thread wakes a call parked in `with_mut`, which
+    /// then panics: the panic retire reads the mark after that wake, and the
+    /// wake is not the caller's cancel.
+    #[test]
+    fn a_panic_retire_after_another_threads_close_reads_close() {
+        let (owned, latch, r) = probe(false);
+        let owned = Arc::new(owned);
+        let parked = Arc::new(AtomicBool::new(false));
+        let call = {
+            let (owned, parked) = (Arc::clone(&owned), Arc::clone(&parked));
+            std::thread::spawn(move || {
+                let got: Result<(), HandleState> = owned.with_mut(|_| {
+                    parked.store(true, Ordering::SeqCst);
+                    wait_for("the close's wake", || latch.is_cancelled());
+                    panic!("woken");
+                });
+                matches!(got, Err(HandleState::Panicked { .. }))
+            })
+        };
+        wait_for("the call parked", || parked.load(Ordering::SeqCst));
+        owned.close().expect("close");
+        assert!(call.join().expect("the parked call"), "it panicked");
+        assert_eq!(read(&r), [("drop", Ending::Close)]);
+    }
+
+    /// A `close` that starts after another thread's `close` has woken the
+    /// value (that close held inside its cancel, before its take) reads the
+    /// mark after the wake, and ends the value: the wake is not the
+    /// caller's cancel.
+    #[test]
+    fn a_close_after_another_threads_wake_reads_close() {
+        let (t, _) = EndLog::new();
+        let gate = Gate::new(t.latch.clone(), true);
+        let r = Readings::default();
+        let value = Probe {
+            t,
+            readings: Arc::clone(&r),
+            close_panics: false,
+        };
+        let owned = Arc::new(Owned::new(
+            value,
+            Arc::clone(&gate) as Arc<dyn TransportCancel>,
+            (),
+        ));
+        let first = {
+            let owned = Arc::clone(&owned);
+            std::thread::spawn(move || owned.close().expect("the first close"))
+        };
+        wait_for("the first close's wake", || gate.is_cancelled());
+        owned.close().expect("the second close");
+        gate.open();
+        first.join().expect("the first close");
+        assert_eq!(
+            read(&r),
+            [("close", Ending::Close), ("drop", Ending::Close)]
+        );
     }
 
     /// First end wins through `Owned` too: the shell ended (`finish`, or a

@@ -1012,6 +1012,47 @@ fn two_ordinary_mux_closes_on_two_threads_deliver_every_byte_loopback() {
     }
 }
 
+/// A `close` on one thread wakes a call parked inside the `Owned` on
+/// another, and that call then panics: the panic retire ends the shell
+/// after the close's wake, which is not the caller's cancel.
+#[test]
+fn a_close_that_wakes_a_call_that_then_panics_delivers_every_byte_loopback() {
+    let mut peer = Peer::spawn(Start::WhenTold, Pace::Fast);
+    let t = Hold::connect(&peer.url(BIG_SNDBUF), false);
+    let (park, parked, sent) = (
+        Arc::clone(&t.park),
+        Arc::clone(&t.parked),
+        Arc::clone(&t.sent),
+    );
+    let s = Sender::new(t, SenderConfig::default());
+    let c: Arc<dyn TransportCancel> = s.cancel_handle().expect("a cancel handle");
+    let owned = Arc::new(Owned::new(s, c, ()));
+    owned
+        .with_mut(|s| send_all_sender(s, &payload(100)))
+        .expect("the sends");
+    park.store(true, Ordering::SeqCst);
+    let call = {
+        let owned = Arc::clone(&owned);
+        thread::spawn(move || {
+            let r: Result<(), HandleState> = owned.with_mut(|s| {
+                let r = s.send_ts(&payload(1)).and_then(|()| s.flush());
+                panic!("woken: {}", r.is_err());
+            });
+            matches!(r, Err(HandleState::Panicked { .. }))
+        })
+    };
+    while !parked.load(Ordering::SeqCst) {
+        thread::sleep(ms(1));
+    }
+    owned.close().expect("close");
+    assert!(
+        call.join().expect("the parked call"),
+        "the parked call panicked"
+    );
+    let sent = sent.load(Ordering::SeqCst);
+    assert_delivered(&mut peer, sent, "a panic retire after a close's wake");
+}
+
 // ---------------------------------------------------------------------------
 // tcps:// (N6, N7)
 // ---------------------------------------------------------------------------
