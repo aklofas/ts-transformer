@@ -384,12 +384,21 @@ step 3).
      way. From 0.11.0 an arm64 failure blocks the release as an x86 one
      does; in 0.10.0 it was recorded in its row as a finding only.
    - After the verdict, `soak.sh` writes the run's archive row
-     (`tst-interop report soak-row`) to `archive-row.json` in the outdir:
-     the tree, the completion time, the verdict, the declared duration, the
-     judged legs, `arch`, `judge_commit` (the commit the judge was built
-     from) and `release_profile` (whether the run was the release
-     experiment). A run whose judge wrote nothing gets a failed row typed by
-     hand (step 7).
+     (`tst-interop report soak-row`) to `archive-row.json` in the outdir,
+     with the keys `kind`, `tree` (the commit the run was launched from),
+     `date` and `completed_utc` (when the workers ended), `overall_pass`,
+     `expected_duration_s` (the declared duration), `legs` (the judged
+     legs), `arch` (left out when the run's config has none),
+     `judge_commit` (the commit the judge was built from) and
+     `release_profile` (whether the run was the release experiment). Before
+     the judge runs, `soak.sh` removes the outdir's `soak-results.json` and
+     `archive-row.json`, so a re-used outdir never offers an earlier run's.
+     It writes the row only when the judge exits 0 or 1, the two exits that
+     wrote results. A judge that wrote nothing, or a row `report soak-row`
+     refused (it prints why: a run launched from a tree with uncommitted
+     changes, results without a `judge_commit`), leaves no
+     `archive-row.json`, and the run gets a failed row typed by hand
+     (step 7).
    - A commit that replaces the frozen one restarts the whole step on the
      same VM (and on the arm64 VMs): `release-vm-soak.sh stop` on the running soak, then setup's
      checkout stage (or `release-vm-corpus.sh` on the new sha, which checks
@@ -415,8 +424,10 @@ step 3).
    validator refuses a `date` or `completed_utc` after the current UTC day.
 
    The soak and corpus rows are written by the tools, as JSON in each run's
-   `archive-row.json`. Copy each verbatim into TOML, add `id` and `note`,
-   and paste the JSON into the PR's description; change no other key.
+   `archive-row.json`. Copy each verbatim into TOML and add `id`; a soak
+   row also gets a `note` (the corpus tool writes the corpus row's own, so
+   adding one there is a duplicate key). Paste the JSON into the PR's
+   description; change no other key.
    - the soak, from the x86 soak's `archive-row.json`: `expected_duration_s`
      is the one its `soak-config.json` declares (at least `[soak]
      required_duration_s`), `legs` the judged legs, `arch = "x86_64"`; the
