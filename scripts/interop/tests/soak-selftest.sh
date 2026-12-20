@@ -149,6 +149,28 @@ if [[ $rc -ne 0 || "$out" != *"soak: preflight ok"* ]]; then
   exit 1
 fi
 
+# The binary soak.sh runs is at a fixed path: a build that cargo sends
+# elsewhere (CARGO_TARGET_DIR or build.target-dir) ends the launch before
+# that binary runs.
+if ! grep -q '^cargo metadata ' "$WORK/calls" || ! grep -q '^bin build-commit$' "$WORK/calls"; then
+  echo "FAIL: a build into the checkout's target must pass the target check and reach the commit check:"
+  sed 's/^/    call: /' "$WORK/calls"
+  fail=1
+else
+  echo "ok: a build into the checkout's target passes the target check"
+fi
+mkdir -p "$WORK/elsewhere"
+STUB_TARGET_DIR=$WORK/elsewhere launch "$WORK/redirected"
+if [[ $rc -ne 2 || "$out" != *"soak.sh: cargo builds into $WORK/elsewhere, not $repo/target (CARGO_TARGET_DIR or build.target-dir is set)"* ]] ||
+  grep -q '^bin ' "$WORK/calls"; then
+  echo "FAIL: a redirected target directory must end the launch before the binary runs (rc=$rc):"
+  echo "$out" | sed 's/^/    /'
+  sed 's/^/    call: /' "$WORK/calls"
+  fail=1
+else
+  echo "ok: a redirected target directory ends the launch before the binary runs"
+fi
+
 # The RSS-slope threshold is refused at launch unless it is a plain positive
 # decimal: the judge would refuse it only at teardown, after the whole run.
 for value in nan inf 0 0.0 -1 1e999 2e2 +200 .5 '200 '; do

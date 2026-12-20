@@ -637,6 +637,15 @@ write_provenance "$REPO_ROOT" "$OUTDIR/provenance.json" "$ARGV_JSON" "$ENV_JSON"
 # before any EVIDENCE exists, i.e. before a single worker launches.
 echo "soak: building tst-interop (release)..." >&2
 (cd "$REPO_ROOT" && SRT_FORCE_VENDORED=1 RIST_FORCE_VENDORED=1 cargo build --release -p tst-interop)
+# The binary below is read at a fixed path. Under a redirected Cargo output
+# directory the build went elsewhere, and a binary an earlier build left at
+# that path would run this soak.
+TARGET_DIR=$(cargo metadata --format-version 1 --no-deps --manifest-path "$REPO_ROOT/Cargo.toml" |
+  python3 -c 'import json, sys; print(json.load(sys.stdin)["target_directory"])')
+[[ "$TARGET_DIR" -ef "$REPO_ROOT/target" ]] || {
+  echo "soak.sh: cargo builds into $TARGET_DIR, not $REPO_ROOT/target (CARGO_TARGET_DIR or build.target-dir is set)" >&2
+  exit 2
+}
 BIN="$REPO_ROOT/target/release/tst-interop"
 # The binary that runs and judges the soak is the commit provenance.json
 # names, or nothing starts.
