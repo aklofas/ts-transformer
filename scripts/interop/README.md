@@ -954,8 +954,9 @@ the judge judged, sorted), `arch`, `judge_commit` and `release_profile`
 (`release_profile.eligible`); the release gate judges them. `report
 soak-row` refuses (exit 2, nothing written) a missing input, a time that is
 not a real `YYYY-MM-DDTHH:MM:SSZ`, and a run whose `source.dirty` is true.
-A judge that wrote nothing (exit 2) leaves no row; the row's own failure
-prints one line and never changes `soak.sh`'s exit status.
+Only a judge that wrote its results (exit 0 or 1) gets a row: after one
+that wrote nothing (exit 2) `report soak-row` does not run. The row's own
+failure prints one line and never changes `soak.sh`'s exit status.
 
 ### Topology
 

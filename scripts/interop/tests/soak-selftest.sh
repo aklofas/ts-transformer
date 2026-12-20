@@ -74,6 +74,14 @@ if [[ "$out" != *"teardown ended: REPORT_RC=2"* || -e "$dir/soak-results.json" |
 else
   echo "ok: a judge that wrote nothing leaves neither the earlier run's results nor its row"
 fi
+if grep -q '^report soak-row ' "$WORK/calls" || [[ "$out" == *"no archive-row.json"* ]]; then
+  echo "FAIL: after a judge that wrote nothing, report soak-row must not run:"
+  sed 's/^/    call: /' "$WORK/calls"
+  echo "$out" | sed 's/^/    /'
+  fail=1
+else
+  echo "ok: after a judge that wrote nothing, report soak-row does not run"
+fi
 
 for rc in 0 1; do
   teardown "$rc"

@@ -9611,6 +9611,13 @@ mod soak_script_literals {
             .find("\"$BIN\" report soak-row --dir \"$OUTDIR\" --completed-utc \"$SOAK_ENDED_UTC\"")
             .expect("the soak-row call");
         assert!(row < summary);
+        // Only a judge that wrote its results (exit 0 or 1) gets a row.
+        let guard = "if [[ \"$REPORT_RC\" -eq 0 || \"$REPORT_RC\" -eq 1 ]]; then\n";
+        let guard_at = after.find(guard).expect("the row's guard on the judge's exit");
+        assert!(guard_at < row);
+        assert!(!after[..guard_at].contains("\"$BIN\""));
+        let guard_end = guard_at + after[guard_at..].find("\nfi\n").expect("the guard's fi");
+        assert!(row < guard_end && guard_end < summary);
         assert!(
             !after[..summary].contains("REPORT_RC="),
             "the row's lines assign REPORT_RC"
