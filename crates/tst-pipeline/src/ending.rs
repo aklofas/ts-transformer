@@ -1,0 +1,194 @@
+//! How a sending shell ends its transport: [`Transport::close`], or
+//! [`Transport::abandon`] when its caller fired its cancel before the end.
+//!
+//! A shell reads the ending at the START of its own end, before it fires
+//! any cancel of its own: a cancel the library fires to wake a parked call
+//! is not the caller's, and must end with the ordinary close. Inner layers
+//! never decide: a wrapper's `close` closes its inner transport and its
+//! `abandon` abandons it.
+//!
+//! The binding layer cannot be read off the latch: it fires the shell's
+//! cancel itself before it ends the shell. It knows whose cancel it was and
+//! says so through [`scoped`], which every reader below takes over the
+//! latch. **Any binding path that fires a shell's cancel itself and then
+//! ends the shell must go through [`crate::binding::Owned::close`] or
+//! [`scoped`].**
+//!
+//! Without `std` there is no scope, and the readers read the latch.
+
+use alloc::sync::Arc;
+
+use tst_core::transport::{Transport, TransportCancel};
+
+/// How a shell ends its transport.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub(crate) enum Ending {
+    Close,
+    Abandon,
+}
+
+impl Ending {
+    pub(crate) fn apply<T: Transport + ?Sized>(self, t: &mut T) {
+        match self {
+            Self::Close => t.close(),
+            Self::Abandon => t.abandon(),
+        }
+    }
+}
+
+#[cfg(feature = "std")]
+std::thread_local! {
+    static SCOPE: core::cell::Cell<Option<Ending>> = const { core::cell::Cell::new(None) };
+}
+
+/// The ending for `t`: the scope's, if one is set, else `Abandon` when its
+/// cancel is latched, else `Close`.
+pub(crate) fn at_end<T: Transport + ?Sized>(t: &T) -> Ending {
+    at_end_of(t.cancel_handle().as_ref())
+}
+
+/// [`at_end`] over a stored cancel handle, for a shell that cannot reach its
+/// transport without a lock a parked send holds.
+pub(crate) fn at_end_of(cancel: Option<&Arc<dyn TransportCancel + Send + Sync>>) -> Ending {
+    #[cfg(feature = "std")]
+    if let Some(e) = SCOPE.try_with(core::cell::Cell::get).ok().flatten() {
+        return e;
+    }
+    if cancel.is_some_and(|c| c.is_cancelled()) {
+        Ending::Abandon
+    } else {
+        Ending::Close
+    }
+}
+
+/// Run `f` with every reader on this thread answering `e`. The previous
+/// answer comes back when `f` returns or unwinds.
+#[cfg(feature = "std")]
+pub(crate) fn scoped<R>(e: Ending, f: impl FnOnce() -> R) -> R {
+    struct Restore(Option<Ending>);
+    impl Drop for Restore {
+        fn drop(&mut self) {
+            let _ = SCOPE.try_with(|s| s.set(self.0));
+        }
+    }
+    let _restore = Restore(SCOPE.try_with(|s| s.replace(Some(e))).ok().flatten());
+    f()
+}
+
+/// Without `std` there is no scope: the readers read the latch.
+#[cfg(not(feature = "std"))]
+pub(crate) fn scoped<R>(_e: Ending, f: impl FnOnce() -> R) -> R {
+    f()
+}
+
+/// A transport for the shells' unit tests that records how it was ended.
+#[cfg(all(test, feature = "std"))]
+pub(crate) mod testing {
+    use alloc::sync::Arc;
+    use alloc::vec::Vec;
+    use std::sync::Mutex;
+
+    use tst_core::cancel::FlagCancel;
+    use tst_core::transport::{Transport, TransportCancel, TransportError};
+
+    /// Every `close` and `abandon`, in order.
+    pub(crate) type Ends = Arc<Mutex<Vec<&'static str>>>;
+
+    /// A transport with a cancel latch that records its ends. A send after
+    /// the cancel reports it, as a real transport's does.
+    pub(crate) struct EndLog {
+        pub(crate) latch: FlagCancel,
+        pub(crate) ends: Ends,
+    }
+
+    impl EndLog {
+        pub(crate) fn new() -> (Self, Ends) {
+            let ends = Ends::default();
+            let log = Self {
+                latch: FlagCancel::new(),
+                ends: Arc::clone(&ends),
+            };
+            (log, ends)
+        }
+    }
+
+    impl Transport for EndLog {
+        fn send_bytes(&mut self, _: &[u8]) -> Result<(), TransportError> {
+            if self.latch.is_cancelled() {
+                Err(TransportError::ExplicitClose)
+            } else {
+                Ok(())
+            }
+        }
+        fn max_payload(&self) -> usize {
+            1316
+        }
+        fn close(&mut self) {
+            self.ends.lock().unwrap().push("close");
+        }
+        fn abandon(&mut self) {
+            self.ends.lock().unwrap().push("abandon");
+        }
+        fn is_alive(&self) -> bool {
+            !self.latch.is_cancelled()
+        }
+        fn cancel_handle(&self) -> Option<Arc<dyn TransportCancel + Send + Sync>> {
+            Some(Arc::new(self.latch.clone()))
+        }
+    }
+
+    /// What `ends` holds now.
+    pub(crate) fn seen(ends: &Ends) -> Vec<&'static str> {
+        ends.lock().unwrap().clone()
+    }
+}
+
+#[cfg(all(test, feature = "std"))]
+mod tests {
+    use super::testing::EndLog;
+    use super::*;
+    use tst_core::cancel::FlagCancel;
+
+    fn latched(cancelled: bool) -> EndLog {
+        let (t, _) = EndLog::new();
+        if cancelled {
+            t.latch.cancel();
+        }
+        t
+    }
+
+    #[test]
+    fn outside_a_scope_the_latch_decides() {
+        assert_eq!(at_end(&latched(false)), Ending::Close);
+        assert_eq!(at_end(&latched(true)), Ending::Abandon);
+        let c: Arc<dyn TransportCancel + Send + Sync> = Arc::new(FlagCancel::new());
+        assert_eq!(at_end_of(Some(&c)), Ending::Close);
+        c.cancel();
+        assert_eq!(at_end_of(Some(&c)), Ending::Abandon);
+        assert_eq!(at_end_of(None), Ending::Close);
+    }
+
+    #[test]
+    fn a_scope_decides_over_the_latch_and_a_nested_one_restores_the_outer() {
+        scoped(Ending::Close, || {
+            assert_eq!(at_end(&latched(true)), Ending::Close);
+            scoped(Ending::Abandon, || {
+                assert_eq!(at_end(&latched(false)), Ending::Abandon);
+            });
+            assert_eq!(at_end(&latched(true)), Ending::Close);
+        });
+        assert_eq!(at_end(&latched(true)), Ending::Abandon);
+    }
+
+    #[test]
+    fn a_panic_inside_a_scope_restores_the_outer_one() {
+        scoped(Ending::Abandon, || {
+            let r = std::panic::catch_unwind(|| {
+                scoped(Ending::Close, || panic!("inside"));
+            });
+            assert!(r.is_err());
+            assert_eq!(at_end(&latched(false)), Ending::Abandon);
+        });
+        assert_eq!(at_end(&latched(false)), Ending::Close);
+    }
+}

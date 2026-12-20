@@ -14,6 +14,7 @@ use tst_core::transport::{RecvTransport, Transport};
 use super::owned::Close;
 #[cfg(feature = "std")]
 use crate::ManagedDemuxReceiver;
+use crate::ending;
 use crate::{DemuxReceiver, MuxSender, RawReceiver, RawSender, Receiver, Sender};
 
 impl<T: Transport> Close for Sender<T> {
@@ -76,7 +77,8 @@ impl<R: RecvTransport> Close for ManagedDemuxReceiver<R> {
 }
 
 /// A raw transport held by a binding object that exposes its SEND side.
-/// `Close::close` is [`Transport::close`]. The field is `pub` so the
+/// `Close::close` is [`Transport::close`], or [`Transport::abandon`] after
+/// the caller's cancel, as a shell's end. The field is `pub` so the
 /// binding reaches the transport with one deref inside `with_mut`.
 ///
 /// Two reasons this exists rather than a blanket impl or a binding-side
@@ -92,7 +94,7 @@ pub struct SendHalf<T>(pub T);
 impl<T: Transport> Close for SendHalf<T> {
     type Error = Infallible;
     fn close(&mut self) -> Result<(), Infallible> {
-        self.0.close();
+        ending::at_end(&self.0).apply(&mut self.0);
         Ok(())
     }
 }
