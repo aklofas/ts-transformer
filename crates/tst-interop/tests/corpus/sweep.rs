@@ -941,6 +941,24 @@ fn a_corrupt_or_mismatched_baseline_digest_is_refused_before_digesting() {
 }
 
 #[test]
+fn a_baseline_digest_of_a_replayed_prefix_is_refused_as_not_whole() {
+    let (err, shas) = refused_baseline("sw-prefixbase", |base, shas| {
+        let path = base.join(format!("{}.json", shas[0]));
+        let mut digest: Value =
+            serde_json::from_str(&std::fs::read_to_string(&path).unwrap()).unwrap();
+        digest["prefix_seconds"] = serde_json::json!(5);
+        std::fs::write(&path, digest.to_string()).unwrap();
+    });
+    let first = &shas[0];
+    assert!(
+        err.contains(&format!(
+            "baseline digest {first}.json is not the whole-capture digest of {first}"
+        )),
+        "{err}"
+    );
+}
+
+#[test]
 fn an_unsorted_or_repeated_manifest_line_is_refused() {
     let rewrite = |f: fn(&mut Vec<String>)| {
         move |base: &Path, _: &[String]| {
