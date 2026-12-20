@@ -3403,4 +3403,67 @@ mod ending_tests {
             assert_eq!(seen(&ends), want, "by close {by_close}");
         }
     }
+
+    /// A cancel handle that sets its latch and then panics, once.
+    struct LatchThenPanic {
+        latch: tst_core::cancel::FlagCancel,
+        armed: AtomicBool,
+    }
+
+    impl TransportCancel for LatchThenPanic {
+        fn cancel(&self) {
+            self.latch.cancel();
+            if self.armed.swap(false, Ordering::SeqCst) {
+                panic!("the cancel handle panics after setting its latch");
+            }
+        }
+        fn is_cancelled(&self) -> bool {
+            self.latch.is_cancelled()
+        }
+    }
+
+    /// An [`EndLog`] whose cancel handle is a [`LatchThenPanic`].
+    struct PanickingCancel {
+        log: EndLog,
+        cancel: Arc<LatchThenPanic>,
+    }
+
+    impl Transport for PanickingCancel {
+        fn send_bytes(&mut self, b: &[u8]) -> Result<(), TransportError> {
+            self.log.send_bytes(b)
+        }
+        fn max_payload(&self) -> usize {
+            self.log.max_payload()
+        }
+        fn close(&mut self) {
+            self.log.close();
+        }
+        fn abandon(&mut self) {
+            self.log.abandon();
+        }
+        fn is_alive(&self) -> bool {
+            self.log.is_alive()
+        }
+        fn cancel_handle(&self) -> Option<Arc<dyn TransportCancel + Send + Sync>> {
+            Some(Arc::clone(&self.cancel) as Arc<dyn TransportCancel + Send + Sync>)
+        }
+    }
+
+    /// A `close` whose own cancel unwinds before it takes the lock leaves the
+    /// drop to end the transport, and the drop keeps that close's decision:
+    /// the latch its cancel set is the library's, not the caller's.
+    #[test]
+    fn a_close_whose_own_cancel_panics_leaves_the_drop_closing() {
+        let (log, ends) = EndLog::new();
+        let cancel = Arc::new(LatchThenPanic {
+            latch: log.latch.clone(),
+            armed: AtomicBool::new(true),
+        });
+        let m = MuxSender::new(PanickingCancel { log, cancel }, config()).expect("mux sender");
+        let r = std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| m.close()));
+        assert!(r.is_err(), "the close's cancel panicked");
+        assert!(seen(&ends).is_empty(), "the close ended nothing");
+        drop(m);
+        assert_eq!(seen(&ends), ["close"]);
+    }
 }
