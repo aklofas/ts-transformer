@@ -1134,8 +1134,16 @@ with only `PATH` (and `SystemRoot` on Windows) in its environment, writes
 in `stdout` and `stderr`. A judge still running after 300 s (the real judge
 takes about 0.2 s on a 48-hour harvest) is killed and the harvest is NOT
 JUDGED. On Unix each judge leads a process group of its own and the whole
-group is killed, so a process it started goes with it; on Windows only the
-judge's own process is killed. A judge that changes its staged inputs (rewrites one, swaps a
+group is killed, so a process it started goes with it, unless that process
+moved into a new session or process group (`setsid`); on Windows only the
+judge's own process is killed. A judge that exits on its own leaves any
+process it started running; the real judge starts none. On Unix an
+interrupt of the tool (Ctrl-C, which signals the terminal's foreground
+process group) ends the tool but not a judge still running, since that
+judge is in a group of its own: its staged `input/` stays under `--work`
+in a folder named from the harvest's path, and its command line names its
+build's copy under `--work`'s `bin/`, so `ps` finds it and it is ended by
+its pid. A judge that changes its staged inputs (rewrites one, swaps a
 file or folder for a link, or puts another file in a copy's place, a hard
 link to the harvest's own file or a new file with the same bytes alike: it
 wrote where it must not) did not judge the harvest: the harvest is NOT
@@ -1164,7 +1172,9 @@ bytes line's answer and every entry) is `rejudge-record.json` in its folder
 under `--work`. A long stream is printed by its first and last ten lines and
 a changed one at its first different line, and a printed line or value
 longer than 300 characters is cut there with its length; the record keeps
-all of it whole.
+all of it whole. Two values that differ only past their 300th character
+therefore print alike: when a printed difference shows two lines that look
+the same, read the two values in the record.
 
 The candidate's output is also compared with the harvest's own
 `soak-results.json` and printed as the "archived" column: it shows how far
