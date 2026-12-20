@@ -1350,7 +1350,7 @@ class CorpusFingerprintTests(unittest.TestCase):
         self.assertEqual(rec["verdict_reasons"], [
             "corpus: [corpus] expected_baseline_digests_sha256 in tests/coverage/evidence-archives.toml is empty, "
             "so archive corpus-rel's baseline cannot be checked against the previous release's decoded results; "
-            "the release-prep pull request sets it"])
+            "the archive-entry pull request sets it (docs/project/releasing.md, step 7)"])
         self.assertEqual(self.reasons(release=False, pin="")["verdict"], "GO")
 
     def test_a_baseline_that_held_other_decoded_results_is_no_go(self):
