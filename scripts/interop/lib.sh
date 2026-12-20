@@ -797,6 +797,34 @@ git_or_null() {
   fi
 }
 
+# require_built_commit <bin> <repo_root> <who>
+#
+# Exits 2 unless <bin> says it was built from the commit <repo_root>'s HEAD
+# names (`<bin> build-commit`). The run's evidence names that commit, so a
+# binary left from another commit, one built without git (`unknown`), or
+# one that is missing or does not answer would run a tree the evidence
+# does not name. Neither side sees uncommitted changes; provenance.json
+# records them.
+require_built_commit() {
+  local bin=$1 repo_root=$2 who=$3 built head
+  if [[ ! -x "$bin" ]]; then
+    echo "$who: $bin is missing or not executable: cannot tell which commit it was built from" >&2
+    exit 2
+  fi
+  if ! built=$("$bin" build-commit 2>/dev/null); then
+    echo "$who: '$bin build-commit' failed: cannot tell which commit it was built from" >&2
+    exit 2
+  fi
+  if ! head=$(git -C "$repo_root" rev-parse HEAD 2>/dev/null); then
+    echo "$who: git -C $repo_root rev-parse HEAD failed: no commit to hold $bin to" >&2
+    exit 2
+  fi
+  if [[ "$built" != "$head" ]]; then
+    echo "$who: $bin was built from $built, but $repo_root's HEAD is $head: rebuild it from HEAD" >&2
+    exit 2
+  fi
+}
+
 # write_provenance <repo_root> <out_json> <argv_json> <env_json>
 #
 # WHAT ran, from WHICH tree, on WHAT host. Recorded, not gated. `git` is
