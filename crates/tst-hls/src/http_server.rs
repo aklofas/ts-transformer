@@ -8,6 +8,7 @@
 
 use std::convert::Infallible;
 use std::sync::{Arc, Mutex};
+use std::time::Duration;
 
 use bytes::Bytes;
 use http_body_util::Full;
@@ -220,13 +221,27 @@ async fn accept_loop(listener: TcpListener, server: Arc<Server>) {
     let places = Arc::new(Semaphore::new(
         server.limits.max_connections.min(Semaphore::MAX_PERMITS),
     ));
+    let mut backoff = None;
     loop {
         let accepted = tokio::select! {
             _ = server.cancel.cancelled() => return,
             a = listener.accept() => a,
         };
-        let Ok((sock, _peer)) = accepted else {
-            continue;
+        let sock = match accepted {
+            Ok((sock, _peer)) => {
+                backoff = None;
+                sock
+            }
+            // Out of descriptors, or a connection aborted before it was
+            // taken: wait, so the loop never spins, and never past a stop.
+            Err(_) => {
+                let wait = next_backoff(backoff);
+                backoff = Some(wait);
+                tokio::select! {
+                    _ = server.cancel.cancelled() => return,
+                    _ = tokio::time::sleep(wait) => continue,
+                }
+            }
         };
         // The place is taken before the task exists, so a connection over
         // the cap holds nothing: it is closed at once, with nothing sent.
@@ -241,6 +256,20 @@ async fn accept_loop(listener: TcpListener, server: Arc<Server>) {
             connection(conn).await;
         });
     }
+}
+
+/// The first wait after a failed `accept`.
+const ACCEPT_BACKOFF_MIN: Duration = Duration::from_millis(50);
+
+/// The longest wait after repeated `accept` failures.
+const ACCEPT_BACKOFF_MAX: Duration = Duration::from_secs(1);
+
+/// The wait after an `accept` failure, given the previous one: 50 ms
+/// first, doubling to at most 1 s.
+fn next_backoff(previous: Option<Duration>) -> Duration {
+    previous.map_or(ACCEPT_BACKOFF_MIN, |d| {
+        d.saturating_mul(2).min(ACCEPT_BACKOFF_MAX)
+    })
 }
 
 /// A place under the cap for a connection just accepted, or `None` when
@@ -383,5 +412,22 @@ async fn serve(req: Request<Incoming>, server: &Server) -> Response<Full<Bytes>>
             .status(StatusCode::NOT_FOUND)
             .body(Full::new(Bytes::from_static(b"Not Found")))
             .unwrap(),
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn accept_failures_back_off_from_50_ms_to_at_most_1_s() {
+        let mut waits = Vec::new();
+        let mut backoff = None;
+        for _ in 0..8 {
+            let wait = next_backoff(backoff);
+            waits.push(wait.as_millis());
+            backoff = Some(wait);
+        }
+        assert_eq!(waits, [50, 100, 200, 400, 800, 1000, 1000, 1000]);
     }
 }
