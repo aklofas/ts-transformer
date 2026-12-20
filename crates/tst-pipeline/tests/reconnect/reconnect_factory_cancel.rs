@@ -10,10 +10,10 @@
 //! Every wait is bounded. The park itself gives up after [`PARK_CEILING`],
 //! so a regression fails at the bounds below instead of hanging.
 
-use crate::common::{broken, wait_for};
+use crate::common::{Gate, broken, wait_for};
 
 use std::sync::atomic::{AtomicBool, Ordering};
-use std::sync::{Arc, Condvar, Mutex};
+use std::sync::{Arc, Mutex};
 use std::time::{Duration, Instant};
 
 use tst_core::transport::{Transport, TransportCancel, TransportError};
@@ -30,35 +30,6 @@ const PARK_CEILING: Duration = Duration::from_secs(10);
 /// bound leaves room for a loaded single core and still sits far below the
 /// park ceiling a missing wake runs to.
 const END_BOUND: Duration = Duration::from_millis(250);
-
-/// One-way gate the factory parks on.
-struct Gate {
-    open: Mutex<bool>,
-    cv: Condvar,
-}
-
-impl Gate {
-    fn new() -> Self {
-        Self {
-            open: Mutex::new(false),
-            cv: Condvar::new(),
-        }
-    }
-
-    fn open(&self) {
-        *self.open.lock().expect("gate mutex is never poisoned") = true;
-        self.cv.notify_all();
-    }
-
-    /// Wait until opened, at most `ceiling`.
-    fn wait(&self, ceiling: Duration) {
-        let open = self.open.lock().expect("gate mutex is never poisoned");
-        let _ = self
-            .cv
-            .wait_timeout_while(open, ceiling, |open| !*open)
-            .expect("gate mutex is never poisoned");
-    }
-}
 
 /// The wake handle the factory installs: what closing a dialling socket
 /// does to a dial.
@@ -135,7 +106,7 @@ fn parking_factory(
             gate: Arc::clone(&gate),
         }));
         dial.parked.store(true, Ordering::SeqCst);
-        gate.wait(PARK_CEILING);
+        gate.wait_at_most(PARK_CEILING);
         slot.clear();
         dial.returned.store(true, Ordering::SeqCst);
         if slot.is_cancelled() {

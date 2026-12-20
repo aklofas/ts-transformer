@@ -12,7 +12,7 @@
 
 use std::collections::VecDeque;
 use std::sync::atomic::{AtomicBool, AtomicU32, Ordering};
-use std::sync::{Arc, Mutex};
+use std::sync::{Arc, Condvar, Mutex};
 use std::time::{Duration, Instant};
 
 use tst_core::mpegts::mux::Muxer;
@@ -318,5 +318,42 @@ impl Transport for ScriptedSend {
     }
     fn close(&mut self) {
         self.alive = false;
+    }
+}
+
+/// One-way gate: `open()` releases every waiter and stays open, so opening
+/// it twice (once from a cancel handle, once from a test's cleanup) is safe.
+#[derive(Default)]
+pub struct Gate {
+    open: Mutex<bool>,
+    cv: Condvar,
+}
+
+impl Gate {
+    pub fn new() -> Self {
+        Self::default()
+    }
+
+    pub fn open(&self) {
+        *self.open.lock().expect("gate mutex is never poisoned") = true;
+        self.cv.notify_all();
+    }
+
+    /// Wait until opened.
+    pub fn wait(&self) {
+        let open = self.open.lock().expect("gate mutex is never poisoned");
+        let _open = self
+            .cv
+            .wait_while(open, |open| !*open)
+            .expect("gate mutex is never poisoned");
+    }
+
+    /// Wait until opened, at most `ceiling`.
+    pub fn wait_at_most(&self, ceiling: Duration) {
+        let open = self.open.lock().expect("gate mutex is never poisoned");
+        let _open = self
+            .cv
+            .wait_timeout_while(open, ceiling, |open| !*open)
+            .expect("gate mutex is never poisoned");
     }
 }
