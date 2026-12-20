@@ -135,6 +135,19 @@ const TS_SYNC_BYTE: u8 = 0x47;
 /// The `errno_code` of a `Broken` from a push is always `None`: a failed
 /// connection is named in the error's text only.
 ///
+/// The client resets the connection only when its own 5 s write stall ends
+/// it: this machine's kernel took no byte of the connection for 5 s, which a
+/// server that has stopped reading causes, and so does one that reads so
+/// slowly that its window opens less often than that (measured on loopback
+/// at 8 and 16 KB/s). A cancel followed by a close, or a drop, closes the
+/// connection in order, even to a server that has stopped reading: what the
+/// kernel holds for that server stays queued (on Linux about 340 s,
+/// measured, unless the server reads it), at most the send buffer the system
+/// grants ([`RtspClientBuilder::sndbuf`](crate::RtspClientBuilder::sndbuf)).
+/// A [`close`](Self::close) without a cancel first sends what is queued, so
+/// to a server that has stopped reading it is ended by the write stall, with
+/// a reset.
+///
 /// # Send
 ///
 /// This type is `Send` and not `Sync`: one thread sends, and another ends
@@ -519,7 +532,10 @@ impl RtspPush {
     ///   unanswered one [`RtspError::Timeout`], one on a connection that
     ///   has ended [`RtspError::Io`].
     ///
-    /// The client's thread is stopped on every outcome.
+    /// The client's thread is stopped on every outcome. The call first waits
+    /// for the media still queued, so to a server that has stopped reading it
+    /// ends at the client's 5 s write stall, which resets the connection (see
+    /// "How it ends"); after a cancel it does not wait and closes in order.
     ///
     /// The case of the result is kept as the push's close outcome
     /// ([`PushStatsHandle::close_outcome`]), unless an earlier

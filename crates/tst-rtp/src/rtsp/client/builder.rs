@@ -118,8 +118,11 @@ pub struct RtspClientBuilder {
     user_agent: String,
     media_source: RtspMediaSource,
     udp_port_range: Option<(u16, u16)>,
+    sndbuf: Option<usize>,
     #[cfg(feature = "tls")]
     tls_root_certs: Option<rustls::RootCertStore>,
+    #[cfg(test)]
+    socket_probe: Option<std::sync::mpsc::Sender<std::net::TcpStream>>,
 }
 
 impl RtspClientBuilder {
@@ -159,8 +162,11 @@ impl RtspClientBuilder {
             user_agent: "tst-rtp/0.1".into(),
             media_source: RtspMediaSource::default(),
             udp_port_range: None,
+            sndbuf: None,
             #[cfg(feature = "tls")]
             tls_root_certs: None,
+            #[cfg(test)]
+            socket_probe: None,
         }
     }
 
@@ -286,6 +292,43 @@ impl RtspClientBuilder {
         self
     }
 
+    /// The send buffer (`SO_SNDBUF`) of the control connection: the client's
+    /// only TCP connection, which also carries a TCP-interleaved session's
+    /// media and a push's frames. Set right after the TCP connect and, for
+    /// `rtsps://`, before the TLS handshake. Unset, the default, leaves the
+    /// system's buffer alone.
+    ///
+    /// What a server that stops reading leaves unsent in this machine's
+    /// kernel is about the buffer the system GRANTS, never "at most the
+    /// request": Linux caps the request at `net.core.wmem_max` and then
+    /// doubles it (with the default cap of 212 992, a request of 262 144
+    /// holds about 416 KiB and a warning is logged at every connect; 131072
+    /// holds 256 KiB without one). Without the setting Linux sizes the
+    /// buffer itself, to a few megabytes (about 2.6 MB, measured on
+    /// loopback). A size the system refuses fails the connect with
+    /// [`RtspError::Io`]. A UDP session's media sockets are not affected.
+    ///
+    /// What the kernel holds for a server that stops reading is freed only
+    /// when the client resets the connection, which it does when its own 5 s
+    /// write stall ends it. A drop, or a cancel followed by a close, ends the
+    /// connection at once and in order, and the kernel keeps what it holds
+    /// queued (on Linux about 340 s, measured, unless the server reads it):
+    /// this setting bounds that amount. A push's `close()` without a cancel
+    /// first sends its queued media and meets the write stall instead.
+    ///
+    /// [`Self::connect`] refuses 0 and a size above 256 MiB.
+    pub fn sndbuf(mut self, bytes: usize) -> Self {
+        self.sndbuf = Some(bytes);
+        self
+    }
+
+    /// Hands a unit test a clone of the control socket.
+    #[cfg(test)]
+    pub(crate) fn socket_probe(mut self, tx: std::sync::mpsc::Sender<std::net::TcpStream>) -> Self {
+        self.socket_probe = Some(tx);
+        self
+    }
+
     /// Override the `User-Agent` header. Default: `tst-rtp/0.1`.
     pub fn user_agent(mut self, ua: impl Into<String>) -> Self {
         self.user_agent = ua.into();
@@ -379,7 +422,8 @@ impl RtspClientBuilder {
     /// - [`RtspError::Io`]`(InvalidInput)`, before any socket is opened,
     ///   for a [`Self::udp_port_range`] that holds no pair, and for a
     ///   [`RtspMediaSource::Ip`] no datagram can come from (an unspecified,
-    ///   multicast or broadcast address).
+    ///   multicast or broadcast address), and for a [`Self::sndbuf`] of 0 or
+    ///   above 256 MiB.
     /// - The errors of [`RtspClient::connect_with`].
     pub fn connect(self) -> Result<RtspClient, RtspError> {
         // Fail fast on header injection: a User-Agent or credential
@@ -401,6 +445,11 @@ impl RtspClientBuilder {
         }
         if let Some((lo, hi)) = self.udp_port_range
             && even_rtp_ports(lo, hi).is_none()
+        {
+            return Err(RtspError::Io(std::io::ErrorKind::InvalidInput));
+        }
+        if let Some(n) = self.sndbuf
+            && !(1..=tst_core::url::common::MAX_BYTE_SIZE).contains(&n)
         {
             return Err(RtspError::Io(std::io::ErrorKind::InvalidInput));
         }
@@ -429,8 +478,9 @@ impl RtspClientBuilder {
             auth_schemes: self.auth_schemes,
             media_source: self.media_source,
             udp_port_range: self.udp_port_range,
+            sndbuf: self.sndbuf,
             #[cfg(test)]
-            socket_probe: None,
+            socket_probe: self.socket_probe,
             #[cfg(test)]
             exit_gate: None,
         };

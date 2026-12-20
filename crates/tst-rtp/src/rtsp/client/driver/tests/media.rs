@@ -356,6 +356,37 @@ fn a_peer_that_reads_nothing_parks_send_and_the_stall_ends_it_broken() {
     h.stop_and_join();
 }
 
+/// A client that gives up on a peer taking nothing resets the connection:
+/// the peer, which reads at last, gets what had reached it and then an
+/// error, never the clean end an in-order close would end with.
+#[test]
+fn a_stalled_connection_is_reset_and_not_closed_in_order() {
+    let (stream, mut peer) = plain_pair();
+    let h = drive_with(stream, stall());
+    let _unhang = unhang(&h.cancel);
+    recording(&h, &mut peer, &mut Vec::new());
+    assert_eq!(
+        send_until_refused(&h, &media_frame(0, BIG)),
+        MediaWaitEnd::Ended
+    );
+    let mut chunk = vec![0; 64 * 1024];
+    let end = loop {
+        match peer.read(&mut chunk) {
+            Ok(0) => break None,
+            Ok(_) => {}
+            Err(e) => break Some(e.kind()),
+        }
+    };
+    assert!(
+        matches!(
+            end,
+            Some(io::ErrorKind::ConnectionReset | io::ErrorKind::ConnectionAborted)
+        ),
+        "the peer's read ended with {end:?}"
+    );
+    h.stop_and_join();
+}
+
 /// A connected pair whose kernel buffers hold a few KiB, so what the peer
 /// does not read stays with the client.
 #[cfg(target_os = "linux")]
