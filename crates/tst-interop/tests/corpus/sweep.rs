@@ -1252,7 +1252,11 @@ fn corpus_fingerprint_refuses_a_directory_without_a_whole_manifest() {
     std::fs::remove_file(missing.join(format!("{}.json", shas[1]))).unwrap();
     let absent = first.join("no-such-directory");
     let cases: Vec<(Vec<&std::ffi::OsStr>, &str)> = vec![
-        (vec![no_manifest.as_os_str()], "has no manifest.txt"),
+        // Its own words: the sweep's say `--baseline`, which this command has no option of.
+        (
+            vec![no_manifest.as_os_str()],
+            "the digests directory has no manifest.txt",
+        ),
         (vec![bad_line.as_os_str()], "line 1 is not a SHA-256"),
         (vec![missing.as_os_str()], "1 listed digest(s) are missing"),
         (vec![absent.as_os_str()], "must name an existing directory"),
