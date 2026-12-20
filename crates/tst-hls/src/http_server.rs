@@ -281,10 +281,13 @@ async fn accept_loop(listener: TcpListener, server: Arc<Server>) {
                 backoff = None;
                 sock
             }
-            // Out of descriptors, or a connection aborted before it was
-            // taken: wait, so the loop never spins, and never past a stop.
-            Err(_) => {
+            Err(e) => {
                 bump(&server.counters.accept_errors);
+                if one_connection_failed(&e) {
+                    continue;
+                }
+                // Out of descriptors or memory: wait, so the loop never
+                // spins, and never past a stop.
                 let wait = next_backoff(backoff);
                 backoff = Some(wait);
                 tokio::select! {
@@ -308,6 +311,24 @@ async fn accept_loop(listener: TcpListener, server: Arc<Server>) {
             connection(conn).await;
         });
     }
+}
+
+/// Whether a failed `accept` failed for the one connection it was taking (a
+/// connection reset or aborted while it waited, a network error Linux
+/// passes on from it, a signal): the next `accept` is tried at once. Any
+/// other failure, such as running out of descriptors or memory, waits.
+fn one_connection_failed(e: &io::Error) -> bool {
+    use io::ErrorKind::*;
+    matches!(
+        e.kind(),
+        ConnectionAborted
+            | ConnectionReset
+            | ConnectionRefused
+            | HostUnreachable
+            | NetworkUnreachable
+            | NetworkDown
+            | Interrupted
+    )
 }
 
 /// The first wait after a failed `accept`.
@@ -898,6 +919,24 @@ async fn serve(req: Request<Incoming>, server: &Server) -> Response<ResponseBody
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn only_a_failure_of_the_one_connection_is_retried_at_once() {
+        use io::ErrorKind::*;
+        for kind in [ConnectionAborted, ConnectionReset, Interrupted] {
+            assert!(one_connection_failed(&kind.into()), "{kind:?}");
+        }
+        #[cfg(unix)]
+        let out_of_resources = [libc::EMFILE, libc::ENFILE, libc::ENOBUFS, libc::ENOMEM];
+        // WSAEMFILE, WSAENOBUFS
+        #[cfg(windows)]
+        let out_of_resources = [10024, 10055];
+        for code in out_of_resources {
+            let e = io::Error::from_raw_os_error(code);
+            assert!(!one_connection_failed(&e), "{e}");
+        }
+        assert!(!one_connection_failed(&io::Error::other("unknown")));
+    }
 
     #[test]
     fn accept_failures_back_off_from_50_ms_to_at_most_1_s() {
