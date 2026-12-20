@@ -42,7 +42,8 @@
 #   corpus rows: `producer_commit`, the commit the corpus tool that swept and replayed was built
 #   from (40 hex, or `unknown`); `digests_sha256`, a SHA-256 over the decoded results the sweep
 #   wrote (the manifest-listed digest files, in manifest order), and `baseline_digests_sha256`,
-#   the same over the ones its baseline held; `removed_explained`, the baseline captures accepted
+#   the same over the ones its baseline held (the two agree only when nothing was accepted, or
+#   the table does not load); `removed_explained`, the baseline captures accepted
 #   as removed (they are not swept, so not part of `files`); `acceptances_sha256`, the SHA-256 of
 #   the run's acceptance appendix, committed as tests/coverage/corpus-acceptances/<id>.txt (the
 #   corpus tool writes it with `--acceptances`): one line per acceptance, `<changed|new|removed>

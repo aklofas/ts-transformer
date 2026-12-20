@@ -308,7 +308,10 @@ step 3).
 
      A reviewed change is accepted with `--accept <sha256> --because <text>`
      (the reason is one line of text: a control character, a newline among
-     them, is refused). The report writes every acceptance to
+     them, or a Unicode line separator is refused). The reason is published:
+     the appendix below is committed to this repository, so it names no
+     capture file name, path or internal name, only what changed and why
+     that is right. The report writes every acceptance to
      `acceptances.txt` in the run directory (the script prints it after the
      row): one line per accepted capture, `changed`, `new` or `removed`, its
      SHA-256 and the reason, sorted. The row's `acceptances_sha256` is that

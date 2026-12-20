@@ -309,6 +309,14 @@ def _emitted_key_problems(i, r):
             problems.append("%s: %s must be an integer, 0 or more" % (i, REMOVED_KEY))
         if PRODUCER_KEY in r and not _is_commit_or_unknown(r[PRODUCER_KEY]):
             problems.append("%s: %s must be a 40-hex commit or unknown" % (i, PRODUCER_KEY))
+        # An accepted change, new or removed capture changes the listed digests, so the two
+        # fingerprints cannot agree while the row counts one: only a hand edit makes that.
+        accepted = sum(r[k] for k in ("changed_explained", NEW_KEY, REMOVED_KEY)
+                       if isinstance(r.get(k), int) and not isinstance(r[k], bool) and r[k] > 0)
+        if isinstance(r.get(DIGESTS_KEY), str) and r[DIGESTS_KEY] == r.get(BASELINE_DIGESTS_KEY) and accepted:
+            problems.append("%s: %s is %s while the row counts %d acceptance(s); an accepted change, new or "
+                            "removed capture always changes the decoded results"
+                            % (i, DIGESTS_KEY, BASELINE_DIGESTS_KEY, accepted))
     if COMPLETED_KEY in r:
         t = r[COMPLETED_KEY]
         if kind not in ("soak", "corpus"):

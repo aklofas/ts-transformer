@@ -1707,6 +1707,23 @@ class EmittedKeyTests(unittest.TestCase):
                 self.assertEqual(q.validate_archives([dict(failed, waiver=dict(waiver, date=d))]), [
                     "s: waiver needs verdicts, reason, reviewer, date and fixed_in"])
 
+    def test_unchanged_decoded_results_with_an_acceptance_are_refused(self):
+        # An accepted change, new or removed capture always changes the decoded results, so a
+        # row whose two fingerprints agree while it counts an acceptance was edited by hand.
+        same = dict(CORPUS_ROW, digests_sha256="9" * 64, baseline_digests_sha256="9" * 64)
+        none = dict(same, identical=260, changed_explained=0)
+        self.assertEqual(self.problems(none), [])
+        self.assertEqual(self.problems(dict(none, new_explained=0, removed_explained=0)), [])
+        for row, n in ((same, 2), (dict(none, new_explained=1), 1), (dict(none, removed_explained=3), 3)):
+            with self.subTest(n=n):
+                self.assertEqual(self.problems(row), [
+                    "c: digests_sha256 is baseline_digests_sha256 while the row counts %d acceptance(s); an "
+                    "accepted change, new or removed capture always changes the decoded results" % n])
+        # Either fingerprint absent, or the two different: nothing to compare.
+        self.assertEqual(self.problems(dict(same, digests_sha256="8" * 64)), [])
+        del same["baseline_digests_sha256"]
+        self.assertEqual(self.problems(same), [])
+
     def test_a_malformed_key_is_named(self):
         for row, want in (
                 (dict(SOAK_ROW, judge_commit="abc"), "s: judge_commit must be a 40-hex commit or unknown"),
