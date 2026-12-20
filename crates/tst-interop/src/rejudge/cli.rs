@@ -4,7 +4,8 @@ use std::path::{Path, PathBuf};
 
 use super::compare::{Entry, Outcome, RunOutput, clipped, stream_text};
 use super::{
-    Binary, Overrides, ProcessJudge, Status, check_work_dir, derive_case, exit_code, run_case,
+    Binary, Folder, Overrides, ProcessJudge, Status, check_work_dir, derive_case, exit_code,
+    run_case, work_moved,
 };
 
 fn fail(msg: &str) -> ! {
@@ -90,8 +91,9 @@ pub fn run(args: &[String]) -> ! {
     let work = check_work_dir(&work, &harvests).unwrap_or_else(|e| fail(&e));
     std::fs::create_dir_all(&work)
         .unwrap_or_else(|e| fail(&format!("create {}: {e}", work.display())));
+    let work = Folder::existing(&work).unwrap_or_else(|e| fail(&e));
 
-    let bin_dir = work.join("bin");
+    let bin_dir = work.path().join("bin");
     let base = Binary::copy(&base_bin, &bin_dir.join("base")).unwrap_or_else(|e| fail(&e));
     // One build given twice (a determinism run) is copied once.
     let cand = if base_bin == cand_bin {
@@ -115,6 +117,15 @@ pub fn run(args: &[String]) -> ! {
 
     let mut statuses = Vec::new();
     for (index, harvest) in harvests.iter().enumerate() {
+        // A judge can swap `--work` for a link to any folder: once one has,
+        // the run writes nothing more.
+        if !work.in_place() {
+            fail(&format!(
+                "{}: stopped before harvest {}, and nothing more is written",
+                work_moved(&work),
+                index + 1
+            ));
+        }
         println!();
         let status = judge_one(index + 1, harvest, &overrides, &base, &cand, &work);
         statuses.push(status);
@@ -138,7 +149,7 @@ fn judge_one(
     overrides: &Overrides,
     base: &Binary,
     cand: &Binary,
-    work: &Path,
+    work: &Folder,
 ) -> Status {
     let case = match derive_case(number, harvest, overrides) {
         Ok(case) => case,
@@ -152,13 +163,7 @@ fn judge_one(
     for note in &case.notes {
         println!("  note: {note}");
     }
-    let judged = match run_case(
-        &case,
-        base,
-        cand,
-        &work.join(&case.name),
-        &mut ProcessJudge::new(),
-    ) {
+    let judged = match run_case(&case, base, cand, work, &mut ProcessJudge::new()) {
         Ok(judged) => judged,
         Err(reason) => {
             println!("  result: NOT JUDGED: {reason}");
