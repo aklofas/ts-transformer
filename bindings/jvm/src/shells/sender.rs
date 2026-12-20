@@ -225,13 +225,12 @@ jni_native! {
 }
 
 jni_native! {
-    /// Close the sender, deallocating the native box. Cancel first, so a send
-    /// parked on another thread ends promptly.
+    /// Close the sender, deallocating the native box. Wake first, so a send
+    /// parked on another thread ends promptly; the transport is abandoned
+    /// only after the caller's `cancelHandle().cancel()`.
     fn Java_org_tstrans_shells_Sender_nClose(_env, _class, handle: jlong) = () => {
-        // Atomic + idempotent: the winning close gets the shell back for teardown.
-        if let Some(mut inner) = REGISTRY.close(handle as u64) {
-            inner.close();
-        }
+        // Atomic + idempotent: the winning close ends the shell.
+        REGISTRY.close_shell(handle as u64);
     }
 }
 
