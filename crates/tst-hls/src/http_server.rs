@@ -487,6 +487,10 @@ where
 /// - every other end lingers ([`StallGuard::linger`]): the kernel may still
 ///   hold bytes the client has not taken, and a close would leave them
 ///   there, outside the cap.
+///
+/// A lingering guard closes only once its client has taken every byte. One
+/// that ends without that (its linger reset it, or it was dropped before
+/// its linger ended, as when its task is dropped) is reset.
 struct StallGuard {
     /// Taken only when the guard is dropped.
     sock: Option<TcpStream>,
@@ -501,6 +505,8 @@ struct StallGuard {
     client_ended: bool,
     /// The write side is shut.
     shut: bool,
+    /// The linger ended with every byte taken.
+    taken: bool,
     cancel: CancellationToken,
     counters: Arc<Counters>,
     /// Where the guard goes to linger; `None` once it lingers.
@@ -553,6 +559,7 @@ impl StallGuard {
             failed: false,
             client_ended: false,
             shut: false,
+            taken: false,
             cancel,
             counters,
             back: Some(back),
@@ -572,7 +579,8 @@ impl StallGuard {
         }
         match self.back.take() {
             Some(back) if !self.failed => Ending::Linger(back),
-            _ => Ending::Close,
+            _ if self.failed || self.taken => Ending::Close,
+            _ => Ending::Reset,
         }
     }
 
@@ -603,7 +611,8 @@ impl StallGuard {
             return;
         };
         match linger_until(sock, self.client_ended, self.write_timeout, &self.cancel).await {
-            LingerEnd::Taken | LingerEnd::Stopped => {}
+            LingerEnd::Taken => self.taken = true,
+            LingerEnd::Stopped => {}
             LingerEnd::Gone => self.reset = true,
             LingerEnd::Stalled => {
                 self.reset = true;
@@ -824,14 +833,16 @@ impl Drop for StallGuard {
                     failed: false,
                     client_ended: self.client_ended,
                     shut: self.shut,
+                    taken: false,
                     cancel: self.cancel.clone(),
                     counters: Arc::clone(&self.counters),
                     back: None,
                 };
-                // Refused only while the task unwinds: no linger, a reset.
-                if let Err(mut guard) = back.send(guard) {
-                    guard.reset = true;
-                }
+                // The connection's task takes it to linger. When the task is
+                // dropped instead (a panic, the runtime's drop), the guard
+                // goes with the channel, or comes back refused, undecided:
+                // a reset.
+                let _ = back.send(guard);
             }
         }
     }
@@ -951,5 +962,105 @@ mod tests {
             backoff = Some(wait);
         }
         assert_eq!(waits, [50, 100, 200, 400, 800, 1000, 1000, 1000]);
+    }
+
+    fn on_a_runtime<T>(f: impl Future<Output = T>) -> T {
+        tokio::runtime::Builder::new_current_thread()
+            .enable_all()
+            .build()
+            .unwrap()
+            .block_on(f)
+    }
+
+    /// A guard whose kernel holds 16 KiB its client has not read, where it
+    /// goes to linger, and the client.
+    async fn guard_holding_bytes() -> (
+        StallGuard,
+        oneshot::Receiver<StallGuard>,
+        std::net::TcpStream,
+    ) {
+        let listener = TcpListener::bind("127.0.0.1:0").await.unwrap();
+        let client = std::net::TcpStream::connect(listener.local_addr().unwrap()).unwrap();
+        let (sock, _) = listener.accept().await.unwrap();
+        let (back, lingering) = oneshot::channel();
+        let mut guard = StallGuard::new(
+            sock,
+            Duration::from_secs(10),
+            CancellationToken::new(),
+            Arc::new(Counters::default()),
+            back,
+        );
+        guard.write_all(&[0; 16 * 1024]).await.unwrap();
+        (guard, lingering, client)
+    }
+
+    /// Whether the client, reading everything, sees its connection reset
+    /// rather than closed.
+    fn reset_seen_by(mut client: std::net::TcpStream) -> bool {
+        use std::io::Read;
+        client
+            .set_read_timeout(Some(Duration::from_secs(5)))
+            .unwrap();
+        let mut buf = [0u8; 16 * 1024];
+        loop {
+            match client.read(&mut buf) {
+                Ok(0) => return false,
+                Ok(_) => {}
+                Err(e)
+                    if matches!(
+                        e.kind(),
+                        io::ErrorKind::ConnectionReset | io::ErrorKind::ConnectionAborted
+                    ) =>
+                {
+                    return true;
+                }
+                Err(e) => panic!("{e}"),
+            }
+        }
+    }
+
+    #[test]
+    fn a_guard_handed_back_and_dropped_with_its_channel_resets() {
+        let client = on_a_runtime(async {
+            let (guard, lingering, client) = guard_holding_bytes().await;
+            // As when the connection's task is dropped while hyper holds
+            // the guard: the handback succeeds, then the channel goes.
+            drop(guard);
+            drop(lingering);
+            client
+        });
+        assert!(reset_seen_by(client));
+    }
+
+    #[test]
+    fn a_guard_dropped_before_its_linger_ends_resets() {
+        let client = on_a_runtime(async {
+            let (guard, lingering, client) = guard_holding_bytes().await;
+            drop(guard);
+            drop(lingering.await.unwrap());
+            client
+        });
+        assert!(reset_seen_by(client));
+    }
+
+    #[test]
+    fn a_linger_that_ends_with_every_byte_taken_closes() {
+        on_a_runtime(async {
+            let (guard, lingering, mut client) = guard_holding_bytes().await;
+            drop(guard);
+            let mut guard = lingering.await.unwrap();
+            let reader = std::thread::spawn(move || {
+                use std::io::Read;
+                let mut buf = vec![0u8; 16 * 1024];
+                client.read_exact(&mut buf).unwrap();
+                // Where the kernel's count is not read, the client's end
+                // of its side ends the linger.
+                client.shutdown(std::net::Shutdown::Write).unwrap();
+                client
+            });
+            guard.linger().await;
+            assert!(matches!(guard.ending(), Ending::Close));
+            drop(reader.join().unwrap());
+        });
     }
 }
