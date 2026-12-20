@@ -36,7 +36,13 @@ The connection model mirrors `std::net::TcpStream` / `TcpListener`:
 
 - Caller: `SrtSocketBuilder::new()...connect(addr)` returns a `SrtSocket`.
   Synchronous; blocks until the SRT handshake completes (including
-  key-material exchange when encryption is on) or errors.
+  key-material exchange when encryption is on) or errors. A cancel ends it
+  once the address is resolved (see
+  [Cross-thread cancellation](/docs/reference/srt-cancel-handle.md)). A
+  listener that accepted the caller and closed at once is not an error: the
+  call returns a socket that reads `Broken` (`Closed` when libsrt has
+  already removed it), and a receive on it hands out what the listener sent
+  before it closed and then reports the break.
 - Listener: `SrtListenerBuilder::new()...bind(addr)` returns a `SrtListener`.
   `listener.accept()` blocks until the next peer's handshake completes
   and returns `(SrtSocket, SocketAddr)`.
@@ -47,19 +53,25 @@ The connection model mirrors `std::net::TcpStream` / `TcpListener`:
   `Connected`: carry on. `Broken`: the link is gone but received data may
   still be waiting. A message that arrived within the latency before the
   close is handed out when it is due, and until then `recv` fails at once
-  with `ConnectionBroken`: the first error is not the end of the data. A
-  `recv` already waiting when the close arrives returns `ConnectionBroken`
-  without the message it was about to hand out, which libsrt drops: at
-  most one message is lost that way. So keep calling `recv`, pausing a few
-  milliseconds after each `ConnectionBroken`, while `state()` reads
-  `Broken`; it reads `Closed` once everything has been read (about a
-  second after the peer's close on a local link), and then drop the
-  socket. `Closed`: nothing more can be read or sent, so drop the socket; it means the peer closed the
+  with `ConnectionBroken`: the first error is not the end of the data. So
+  keep calling `recv`, pausing a few milliseconds after each
+  `ConnectionBroken`, while `state()` reads `Broken`; it reads `Closed` once
+  everything has been read (about a second after the peer's close on a local
+  link), and then drop the socket. `SrtTransport` and every shell over it do
+  this for you: they read the broken connection on for at most one latency
+  plus 50 ms and then report the break once. A `recv` already waiting when the
+  close arrives returns `ConnectionBroken`; with the vendored libsrt (every
+  published package) the message it was about to hand out is kept for the
+  next call, so nothing that arrived is lost on a link without loss, while a
+  system libsrt found by pkg-config drops it, at most one message per close.
+  On a lossy link the messages behind a missing packet at the close are not
+  handed out, as libsrt hands out only in-order messages that are due. `Closed`: nothing more can be read or sent, so drop the socket; it means the peer closed the
   socket, this side did, or process exit has begun. `Connected` does not
   prove the peer is still there: a peer that closes within about 1 ms of
-  accepting a caller that connected in libsrt's blocking mode leaves the
-  caller reading `Connected` until its peer idle timeout (libsrt's default:
-  5 s). The answer is about that socket only while the `SrtSocket` is alive,
+  accepting a caller that dialled in libsrt's blocking mode (a third-party
+  caller; this library's dials see such a close within about 10 ms) leaves
+  the caller reading `Connected` until its peer idle timeout (libsrt's
+  default: 5 s). The answer is about that socket only while the `SrtSocket` is alive,
   because libsrt may reuse a closed socket's id.
 
 Caller, sending five messages then closing:
@@ -71,6 +83,10 @@ use std::time::Duration;
 fn main() -> Result<(), Box<dyn std::error::Error>> {
     let mut socket = SrtSocketBuilder::new()
         .latency(Duration::from_millis(120))
+        // libsrt's default is linger off: close() would drop the messages
+        // still queued for the peer. With a linger, close() waits (up to
+        // this long) for them to leave.
+        .linger(Duration::from_secs(1))
         .connect("127.0.0.1:9000")?;
     for i in 0..5 {
         let msg = format!("hello {i}");
@@ -180,9 +196,8 @@ The 15 s `connect_timeout` accommodates LOS interruptions, antenna
 repointing, and radio warm-up. It is the deadline for the whole connect,
 shared across the host's resolved addresses: each address gets the
 remaining time divided by the addresses left, and a single address gets
-the whole budget. libsrt polls the connect deadline about once a second,
-so each attempt against a silent address costs at least one second, and a
-budget below about a second per address may not reach a later address.
+the whole budget. Each attempt keeps to its share to about 10 ms, so a
+silent address costs no more than its share.
 
 The 5 s sender-side `linger` lets a small backlog flush on graceful close
 without stalling a `ManagedTransport` reconnect cycle. The `role` flag
@@ -469,8 +484,9 @@ fn serve() -> Result<(), Box<dyn std::error::Error>> {
   availability loss, never an admission.
   When `accept()` is already waiting as the caller connects, either close
   comes within about 1 ms of the handshake, and a caller that connected in
-  libsrt's blocking mode (every caller this library opens does) learns of it
-  only at its peer idle timeout (libsrt's default: 5 s): see
+  libsrt's blocking mode (a third-party caller; the dials of this library run
+  in non-blocking mode and see it within about 10 ms) learns of it only at
+  its peer idle timeout (libsrt's default: 5 s): see
   [Troubleshooting](/docs/troubleshooting.md).
 - **The default rule is `Accept`.** A listener whose table you never touch
   behaves exactly as it did before, including a builder-wide passphrase.
@@ -728,7 +744,7 @@ Recovery summary:
 | Error variant | Recoverable? | Action |
 | --- | --- | --- |
 | `RecvError::TimedOut` | Yes | Continue / retry |
-| `RecvError::ConnectionBroken` | No | Close, re-bind / re-connect |
+| `RecvError::ConnectionBroken` | No, once `state()` reads `Closed` | While `state()` reads `Broken`, keep calling `recv`: data may still be waiting. Then close, re-bind / re-connect |
 | `SendError::Other { kind: SrtErrno::Async, .. }` | Yes | Send buffer full (libsrt `EASYNCSND`) — backoff / retry. `SrtTransport` maps it to `TransportError::Backpressure`. (`SendError::QueueFull` exists but is never produced.) |
 | `SendError::ConnectionBroken` | No | Reconnect (consider `ManagedTransport`) |
 | `SrtConnectError::TimedOut` | Yes | Retry with longer timeout |
@@ -952,7 +968,7 @@ when both name the same option.
 | `fc` | `SRTO_FC` | INT | u32 range; ffmpeg-style alias `ffs` |
 | `packetfilter` | `SRTO_PACKETFILTER` | STRING | filter spec |
 | `congestion` | `SRTO_CONGESTION` | ENUM | `live` or `file` (lowercase); ffmpeg-style alias `smoother` (libsrt's pre-1.4.1 name) |
-| `conntimeo` | `SRTO_CONNTIMEO` | INT (ms) | non-negative; the whole connect's deadline, shared across the resolved addresses and polled about once a second; ffmpeg-style alias `connect_timeout` |
+| `conntimeo` | `SRTO_CONNTIMEO` | INT (ms) | non-negative; the whole connect's deadline, shared across the resolved addresses and kept to about 10 ms; ffmpeg-style alias `connect_timeout` |
 | `peeridletimeo` | `SRTO_PEERIDLETIMEO` | INT (ms) | 1 to 2147483 (libsrt multiplies the value by 1000 into an int); values below about 5 s do not detect a silent peer sooner (see below) |
 | `linger` | `SRTO_LINGER` | INT (seconds) | non-negative; matches ffmpeg URL units; `0` closes immediately |
 | `udprcvbuf` | `SRTO_UDP_RCVBUF` | INT (bytes) | kernel UDP recv buffer; ffmpeg-style alias `recv_buffer_size`; Linux clamps to `net.core.rmem_max` |
@@ -974,7 +990,7 @@ FFmpeg, GStreamer, etc.) — use builder-style config if portability matters.
 
 | URL key | libsrt option | Type | Notes |
 |---|---|---|---|
-| `x-recvtimeout` | `SRTO_RCVTIMEO` | INT (ms) | bounds blocking recv on a connected/accepted socket; on a Listener this sets the timeout inherited by accepted sockets, but does **not** bound the `accept` call itself — libsrt ignores `SRTO_RCVTIMEO` on `srt_accept` |
+| `x-recvtimeout` | `SRTO_RCVTIMEO` | INT (ms) | bounds blocking recv on a connected/accepted socket (with a system libsrt, a timeout shorter than the latency can hand a message out before its play time; the vendored libsrt does not); on a Listener this sets the timeout inherited by accepted sockets, but does **not** bound the `accept` call itself — libsrt ignores `SRTO_RCVTIMEO` on `srt_accept` |
 | `x-sendtimeout` | `SRTO_SNDTIMEO` | INT (ms) | bounds blocking send; use `conntimeo` / `connect_timeout` for the whole-connect budget |
 | `x-silentpeertimeout` | none | INT (ms), 1000 to 2147483 | arms silent-peer detection on a managed SRT sender opened from a URL; every other SRT open refuses it (CONFIG_INVALID; `TST_E_INVALID_CONFIG` in C), as it refuses a value outside the range; the window must be longer than the link's round trip plus its jitter, and one at or above libsrt's own break (about 5 s) never fires first; see [Detecting a silent peer](#detecting-a-silent-peer) |
 

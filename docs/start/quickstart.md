@@ -122,7 +122,8 @@ acknowledgment that a receiving application has processed the data.
 Save this as `src/bin/receive.rs`:
 
 ```rust
-use tst_srt::SrtListenerBuilder;
+use tst_core::transport::{RecvTransport, TransportError};
+use tst_srt::{SrtListenerBuilder, SrtTransport};
 use std::time::Duration;
 
 fn main() -> Result<(), Box<dyn std::error::Error>> {
@@ -130,13 +131,19 @@ fn main() -> Result<(), Box<dyn std::error::Error>> {
     let mut lb = SrtListenerBuilder::new();
     lb.latency(Duration::from_millis(120));
     let mut listener = lb.bind("127.0.0.1:9000")?;
-    let (mut socket, peer) = listener.accept()?;
+    let (socket, peer) = listener.accept()?;
     println!("accepted from {peer}");
+    // `SrtTransport` reads what the sender's last messages left in libsrt
+    // when the connection ends, so the end of the stream is not lost; a
+    // bare `socket.recv` loop that stops at the first error can drop it.
+    let mut rx = SrtTransport::new(socket);
     let mut buf = [0u8; 1500];
     loop {
-        match socket.recv(&mut buf) {
+        match rx.recv_bytes(&mut buf) {
             Ok(n) => println!("recv {n} bytes: {:?}", &buf[..n.min(20)]),
-            Err(tst_srt::error::RecvError::ConnectionBroken) => break,
+            // The sender closed (or the link broke) and everything libsrt
+            // still held has been handed out.
+            Err(TransportError::Broken { .. }) => break,
             Err(e) => return Err(Box::new(e)),
         }
     }
