@@ -992,6 +992,57 @@ mod tests {
             );
         }
 
+        thread_local! {
+            /// The read-on's pauses: each follows one receive that read the
+            /// break.
+            static PAUSES: Cell<usize> = const { Cell::new(0) };
+        }
+
+        fn count_the_pause() {
+            PAUSES.with(|n| n.set(n.get() + 1));
+            drain_hooks::PAUSE.with(|h| h.set(Some(count_the_pause)));
+        }
+
+        fn latency_150_ms(_read: Duration) -> Duration {
+            DRAIN_STARTED.with(|at| at.set(Some(Instant::now())));
+            Duration::from_millis(150)
+        }
+
+        /// The read-on pauses between its receives: over its bound (the
+        /// hook's 150 ms + 50 ms) with every message held and not due, a
+        /// 5 ms pause allows about 40 receives.
+        #[test]
+        fn the_drain_pauses_between_its_receives_on_loopback() {
+            if !loopback() {
+                return;
+            }
+            let mut transport = a_closed_link_holding_ten_messages();
+            PAUSES.with(|n| n.set(0));
+            drain_hooks::LATENCY.with(|h| h.set(Some(latency_150_ms)));
+            drain_hooks::PAUSE.with(|h| h.set(Some(count_the_pause)));
+            let (delivered, end, ended_at) = read_to_the_end(&mut transport);
+            drain_hooks::PAUSE.with(Cell::take);
+            let started = DRAIN_STARTED
+                .with(Cell::get)
+                .expect("the drain started (the latency hook ran)");
+            let took = ended_at.saturating_duration_since(started);
+            let pauses = PAUSES.with(Cell::get);
+            eprintln!("{pauses} receives in a read-on of {took:?}");
+            assert!(
+                matches!(end, TransportError::Broken { .. }),
+                "the end: {end:?}"
+            );
+            assert!(delivered < 10, "{delivered} of 10 messages came out");
+            assert!(
+                took >= Duration::from_millis(150),
+                "the read-on lasted {took:?}; its bound is 200 ms"
+            );
+            assert!(
+                pauses > 0 && pauses <= 200,
+                "{pauses} receives in a read-on of {took:?}; the pause is 5 ms"
+            );
+        }
+
         /// One small message, for a transport that also sends.
         const PROBE: [u8; 4] = [0x47, 0x1f, 0xff, 0x10];
 
