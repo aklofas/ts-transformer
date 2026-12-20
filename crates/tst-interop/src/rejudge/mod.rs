@@ -377,6 +377,8 @@ pub struct Binary {
     pub path: PathBuf,
     pub sha256: String,
     pub bytes: u64,
+    /// The copy's identity (`file_id`) as it was made.
+    pub id: Option<(u64, u64)>,
 }
 
 impl Binary {
@@ -412,6 +414,7 @@ impl Binary {
             copy.write_all(&buf[..n]).map_err(write_err)?;
             bytes += n as u64;
         }
+        let id = file_id(&copy.metadata().map_err(write_err)?);
         drop(copy);
         fs::set_permissions(&to, permissions).map_err(write_err)?;
         Ok(Binary {
@@ -419,7 +422,26 @@ impl Binary {
             path: to,
             sha256: hex(&hasher.finalize()),
             bytes,
+            id,
         })
+    }
+
+    /// Fails, naming the build, unless the copy is still the file `copy`
+    /// made and hashed. A judge can write anywhere under `--work`, the
+    /// other build's copy included, so this runs before each judge does.
+    fn unchanged(&self, side: &str) -> Result<(), String> {
+        let copy = format!("the {side} build's copy {}", self.path.display());
+        let now = hash_file(&self.path).map_err(|why| format!("{copy} {why}"))?;
+        if now.id != self.id {
+            return Err(format!("{copy} was replaced by another file"));
+        }
+        if now.sha256 != self.sha256 {
+            return Err(format!(
+                "{copy} changed (sha256 {} when copied, {} now)",
+                self.sha256, now.sha256
+            ));
+        }
+        Ok(())
     }
 }
 
@@ -632,7 +654,8 @@ pub fn exit_code(statuses: &[Status]) -> i32 {
 /// Runs the base and then the candidate judge on fresh read-only copies of
 /// the case's inputs under `dir`, compares the two, and writes the case's
 /// record. A harvest that changed between the two snapshots or whose inputs
-/// read otherwise when copied for a judge, a judge that could not start,
+/// read otherwise when copied for a judge, a build's copy that is no longer
+/// the one hashed when it was made, a judge that could not start,
 /// ran past its bound, changed its staged inputs or the case's folders, or
 /// left something where the tool writes leaves the case not judged.
 ///
@@ -681,6 +704,10 @@ pub fn run_case(
             return Err(e);
         }
         let argv = judge_argv(case, &input, &out);
+        if let Err(e) = bin.unchanged(side) {
+            stage.clear()?;
+            return Err(e);
+        }
         let ran = judge.run(&bin.path, &argv, dir, &side_dir);
         if !case_dir.in_place() {
             return Err(format!(
@@ -1285,13 +1312,11 @@ mod tests {
 
     const RESULTS: &str = r#"{"rss_slope_threshold_kb_per_hour":200.0,"legs":[{"leg":"srt","outage_period_s":14400},{"leg":"rist","outage_period_s":null}],"verdicts":[{"name":"a","pass":true}],"overall_pass":true}"#;
 
-    fn binary(path: &str) -> Binary {
-        Binary {
-            given: PathBuf::from(path),
-            path: PathBuf::from(path),
-            sha256: "00".repeat(32),
-            bytes: 1,
-        }
+    /// A build's copy under `dir`, for a judge that never starts it.
+    fn binary(dir: &Path, name: &str) -> Binary {
+        let build = dir.join(format!("{name}.build"));
+        fs::write(&build, name).unwrap();
+        Binary::copy(&build, &dir.join("bin").join(name)).unwrap()
     }
 
     /// A judge that runs a closure: given the call's number (0 = base) and
@@ -1349,7 +1374,7 @@ mod tests {
         let path = dir.join(name);
         fs::write(&path, format!("#!/bin/sh\n{body}")).unwrap();
         fs::set_permissions(&path, fs::Permissions::from_mode(0o755)).unwrap();
-        binary(path.to_str().unwrap())
+        Binary::copy(&path, &dir.join("bin").join(name)).unwrap()
     }
 
     /// Shell that sets `$out` to the path the judge is given with `--out`.
@@ -1390,8 +1415,8 @@ mod tests {
         );
         let judged = run_case(
             &case,
-            &binary("base"),
-            &binary("cand"),
+            &binary(&scratch.0, "base"),
+            &binary(&scratch.0, "cand"),
             &scratch.0.join("work").join(&case.name),
             &mut judge,
         )
@@ -1418,8 +1443,8 @@ mod tests {
         );
         let judged = run_case(
             &case,
-            &binary("base"),
-            &binary("cand"),
+            &binary(&scratch.0, "base"),
+            &binary(&scratch.0, "cand"),
             &scratch.0.join("work").join(&case.name),
             &mut judge,
         )
@@ -1575,7 +1600,14 @@ mod tests {
             0,
         );
         let work = scratch.0.join("work").join(&case.name);
-        let judged = run_case(&case, &binary("base"), &binary("cand"), &work, &mut judge).unwrap();
+        let judged = run_case(
+            &case,
+            &binary(&scratch.0, "base"),
+            &binary(&scratch.0, "cand"),
+            &work,
+            &mut judge,
+        )
+        .unwrap();
         assert_eq!(judged.status(), Status::Equal);
         assert_eq!(exit_code(&[judged.status()]), 0);
         let archived = judged.archived.unwrap();
@@ -1625,8 +1657,8 @@ mod tests {
         );
         let err = run_case(
             &case,
-            &binary("base"),
-            &binary("cand"),
+            &binary(&scratch.0, "base"),
+            &binary(&scratch.0, "cand"),
             &scratch.0.join("work").join(&case.name),
             &mut judge,
         )
@@ -1656,7 +1688,14 @@ mod tests {
             0,
         );
         let dir = scratch.0.join("work").join(&case.name);
-        let err = run_case(&case, &binary("base"), &binary("cand"), &dir, &mut judge).unwrap_err();
+        let err = run_case(
+            &case,
+            &binary(&scratch.0, "base"),
+            &binary(&scratch.0, "cand"),
+            &dir,
+            &mut judge,
+        )
+        .unwrap_err();
         assert_eq!(
             err,
             "the cand judge changed its staged input: rss.csv (its bytes changed)"
@@ -1686,7 +1725,14 @@ mod tests {
             0,
         );
         let dir = scratch.0.join("work").join(&case.name);
-        run_case(&case, &binary("base"), &binary("cand"), &dir, &mut judge).unwrap();
+        run_case(
+            &case,
+            &binary(&scratch.0, "base"),
+            &binary(&scratch.0, "cand"),
+            &dir,
+            &mut judge,
+        )
+        .unwrap();
         let rss = fs::read(case.harvest.join("rss.csv")).unwrap();
         assert_eq!(
             seen,
@@ -1821,8 +1867,14 @@ mod tests {
                 0,
             );
             let dir = scratch.0.join("work").join(&case.name);
-            let err = run_case_unblocked_with(&case, &binary("base"), &binary("cand"), &dir, judge)
-                .unwrap_err();
+            let err = run_case_unblocked_with(
+                &case,
+                &binary(&scratch.0, "base"),
+                &binary(&scratch.0, "cand"),
+                &dir,
+                judge,
+            )
+            .unwrap_err();
             assert_eq!(
                 err,
                 format!("harvest changed: rss.csv is a FIFO, not a file, {then}")
@@ -1872,9 +1924,14 @@ mod tests {
                     0,
                 );
                 let dir = scratch.0.join("work").join(&case.name);
-                let err =
-                    run_case_unblocked_with(&case, &binary("base"), &binary("cand"), &dir, judge)
-                        .unwrap_err();
+                let err = run_case_unblocked_with(
+                    &case,
+                    &binary(&scratch.0, "base"),
+                    &binary(&scratch.0, "cand"),
+                    &dir,
+                    judge,
+                )
+                .unwrap_err();
                 assert_eq!(err, want, "{how}, by the {by} run");
             }
         }
@@ -1987,7 +2044,14 @@ mod tests {
             |_: usize, _: &[OsString]| (0, String::new(), Some(RESULTS.to_string())),
             0,
         );
-        let err = run_case(&case, &binary("base"), &binary("cand"), &dir, &mut judge).unwrap_err();
+        let err = run_case(
+            &case,
+            &binary(&scratch.0, "base"),
+            &binary(&scratch.0, "cand"),
+            &dir,
+            &mut judge,
+        )
+        .unwrap_err();
         assert!(
             err.starts_with(&format!("create {}: ", dir.display())),
             "{err}"

@@ -105,17 +105,19 @@ fn rejudge(harvest: &Path, work: &Path) -> Output {
 }
 
 fn rejudge_with(base: &Path, cand: &Path, harvest: &Path, work: &Path) -> Output {
-    Command::new(BIN)
-        .args(["rejudge", "soak", "--base-bin"])
+    rejudge_many(base, cand, &[harvest], work)
+}
+
+fn rejudge_many(base: &Path, cand: &Path, harvests: &[&Path], work: &Path) -> Output {
+    let mut cmd = Command::new(BIN);
+    cmd.args(["rejudge", "soak", "--base-bin"])
         .arg(base)
         .arg("--cand-bin")
-        .arg(cand)
-        .arg("--harvest")
-        .arg(harvest)
-        .arg("--work")
-        .arg(work)
-        .output()
-        .unwrap()
+        .arg(cand);
+    for harvest in harvests {
+        cmd.arg("--harvest").arg(harvest);
+    }
+    cmd.arg("--work").arg(work).output().unwrap()
 }
 
 fn stdout(out: &Output) -> String {
@@ -686,6 +688,65 @@ mod script_judges {
             text.contains(&format!(
                 "NOT JUDGED: the base judge replaced its case folder {}",
                 dir.display()
+            )),
+            "{text}"
+        );
+    }
+
+    /// The base judge writes its own script over the candidate's copy: the
+    /// candidate's run would be the base's, and the two would read equal.
+    #[test]
+    fn a_judge_that_rewrites_the_other_builds_copy_is_not_judged() {
+        let ws = Workspace::new("rewrite-copy");
+        let harvest = ws.harvest("archive", "harvest");
+        let plant = "cat \"$0\" > \"$(dirname \"$0\")/../cand/cand\"\n";
+        let base = judge(&ws, "base", r#"{"overall_pass":true,"v":1}"#, plant);
+        let cand = judge(&ws, "cand", r#"{"overall_pass":true,"v":2}"#, "");
+        let work = ws.root.join("work");
+        let out = rejudge_with(&base, &cand, &harvest, &work);
+        let text = stdout(&out);
+        assert_eq!(out.status.code(), Some(2), "{text}");
+        let copy = work
+            .canonicalize()
+            .unwrap()
+            .join("bin")
+            .join("cand")
+            .join("cand");
+        assert!(
+            text.contains(&format!(
+                "NOT JUDGED: the cand build's copy {} changed (sha256 ",
+                copy.display()
+            )),
+            "{text}"
+        );
+    }
+
+    /// The same across harvests, with the candidate putting a new file in
+    /// the base's copy's place: the next harvest's base run is refused.
+    #[test]
+    fn a_copy_replaced_during_an_earlier_harvest_is_not_run() {
+        let ws = Workspace::new("replace-copy");
+        let first = ws.harvest("archive", "h1");
+        let second = ws.harvest("archive", "h2");
+        let plant = "cp \"$0\" \"$0.new\"; mv \"$0.new\" \"$(dirname \"$0\")/../base/base\"\n";
+        let base = judge(&ws, "base", r#"{"overall_pass":true,"v":1}"#, "");
+        let cand = judge(&ws, "cand", r#"{"overall_pass":true,"v":2}"#, plant);
+        let work = ws.root.join("work");
+        let out = rejudge_many(&base, &cand, &[&first, &second], &work);
+        let text = stdout(&out);
+        assert_eq!(out.status.code(), Some(2), "{text}");
+        let copy = work
+            .canonicalize()
+            .unwrap()
+            .join("bin")
+            .join("base")
+            .join("base");
+        let (one, two) = text.split_once("case 2-archive-h2").unwrap();
+        assert!(one.contains("  result: DIFFER"), "{text}");
+        assert!(
+            two.contains(&format!(
+                "NOT JUDGED: the base build's copy {} was replaced by another file",
+                copy.display()
             )),
             "{text}"
         );
