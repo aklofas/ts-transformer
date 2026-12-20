@@ -1472,6 +1472,14 @@ fn dial(
     if unsafe { srt_sys::srt_epoll_add_usock(set.0, handle, &raw const events) } < 0 {
         return Err(failed_before_the_handshake(ended()));
     }
+    // A cancel latches before its close runs, and a close made inside a
+    // listener's decider runs on another thread: a dial whose cancel has
+    // latched sends no handshake. This narrows the window, it cannot close
+    // it: a cancel that latches after this check still lets the handshake
+    // go out, and the rules after the wait decide.
+    if ended() {
+        return Err(closed_during_dial());
+    }
     #[cfg(test)]
     dial_hooks::run(&dial_hooks::BEFORE_CONNECT, handle);
     let rc = unsafe { srt_sys::srt_connect(handle, addr.as_ptr().cast(), addr.len() as c_int) };
@@ -3078,6 +3086,42 @@ mod dial_tests {
             return;
         }
         assert_a_cancel_at(&dial_hooks::BEFORE_CONNECT);
+    }
+
+    fn latch_the_cancel_with_the_close_held(_: srt_sys::SRTSOCKET) {
+        let slot = SLOT.with(|s| s.borrow().clone()).expect("the test's slot");
+        fire_with_the_close_held(move || slot.cancel());
+    }
+
+    /// A cancel that has latched with its close still to run (a close made
+    /// inside a listener's decider runs on another thread) sends no
+    /// handshake.
+    #[test]
+    fn a_latched_cancel_whose_close_has_not_run_sends_no_handshake() {
+        if !loopback() {
+            return;
+        }
+        let (peer, addr) = silent();
+        let slot = Arc::new(CancelSlot::new());
+        SLOT.with(|s| *s.borrow_mut() = Some(Arc::clone(&slot)));
+        SAW.with(|b| b.set(false));
+        arm(
+            &dial_hooks::BEFORE_SUBSCRIBE,
+            latch_the_cancel_with_the_close_held,
+        );
+        let r = SrtSocket::connect_with_slot(&config(Duration::from_millis(300)), addr, &slot);
+        release_the_close();
+        SLOT.with(|s| s.borrow_mut().take());
+        assert!(SAW.with(Cell::get), "the close never reached srt_close");
+        assert_closed_during_dial(r);
+        peer.set_read_timeout(Some(Duration::from_millis(200)))
+            .expect("read timeout");
+        let mut buf = [0u8; 1500];
+        let sent = peer.recv_from(&mut buf);
+        assert!(
+            sent.is_err(),
+            "the dial sent a handshake after its cancel had latched: {sent:?}"
+        );
     }
 
     /// What a cancelled or exited dial reports is libsrt's own error for an
