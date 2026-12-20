@@ -114,7 +114,9 @@ fn is_utc_time(t: &str) -> bool {
         2 => 28,
         _ => return false,
     };
-    (1..=days).contains(&day) && n(11, 13) < 24 && n(14, 16) < 60 && n(17, 19) < 60
+    // No year 0: the collector reads the time in the proleptic Gregorian
+    // calendar, which has none.
+    year > 0 && (1..=days).contains(&day) && n(11, 13) < 24 && n(14, 16) < 60 && n(17, 19) < 60
 }
 
 fn appendix_text(sweep: &SweepSummary) -> String {

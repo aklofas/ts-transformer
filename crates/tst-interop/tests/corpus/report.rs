@@ -773,6 +773,10 @@ fn a_malformed_completed_utc_is_refused() {
         "2026-12-20T23:60:00Z",
         "2026-12-20T23:59:60Z",
         "２026-12-20T07:08:09Z",
+        "\u{662}026-12-20T07:08:09Z",
+        // There is no year 0 in the proleptic Gregorian calendar the
+        // collector reads the time with.
+        "0000-01-01T00:00:00Z",
         "",
     ] {
         let out = report_cli(

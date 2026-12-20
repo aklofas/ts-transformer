@@ -1667,6 +1667,24 @@ class EmittedKeyTests(unittest.TestCase):
             with self.subTest(row=row):
                 self.assertEqual(self.problems(row), [])
 
+    def test_a_time_or_date_is_written_in_ascii_digits_and_has_a_year_after_0(self):
+        # One rule with the corpus tool's and the soak judge's time checks.
+        for t in ("\uff12\uff10\uff12\uff16-12-20T10:00:00Z", "\u0662\u0660\u0662\u0666-12-20T10:00:00Z",
+                  "2026-12-20T1\u0660:00:00Z", "0000-01-01T00:00:00Z"):
+            with self.subTest(t=t):
+                self.assertFalse(q._is_utc_time(t))
+                self.assertIn("s: completed_utc must be a UTC time YYYY-MM-DDTHH:MM:SSZ",
+                              self.problems(dict(SOAK_ROW, completed_utc=t)))
+        self.assertTrue(q._is_utc_time("0001-01-01T00:00:00Z"))
+        waiver = dict(verdicts=["srt"], reason="r", reviewer="w", date="2026-10-19", fixed_in="0.11.0")
+        failed = dict(SOAK_ROW, overall_pass=False)
+        self.assertEqual(q.validate_archives([dict(failed, waiver=waiver)]), [])
+        for d in ("\uff12\uff10\uff12\uff16-10-18", "\u0662\u0660\u0662\u0666-10-18", "2026-1\u0660-18"):
+            with self.subTest(d=d):
+                self.assertIn("s: note and a YYYY-MM-DD date are required", self.problems(dict(SOAK_ROW, date=d)))
+                self.assertEqual(q.validate_archives([dict(failed, waiver=dict(waiver, date=d))]), [
+                    "s: waiver needs verdicts, reason, reviewer, date and fixed_in"])
+
     def test_a_malformed_key_is_named(self):
         for row, want in (
                 (dict(SOAK_ROW, judge_commit="abc"), "s: judge_commit must be a 40-hex commit or unknown"),
