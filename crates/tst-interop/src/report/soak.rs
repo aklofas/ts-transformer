@@ -9452,6 +9452,95 @@ pub(crate) mod tests {
         }
     }
 
+    /// The declared outage and the echoed one are each held to the
+    /// release's 90 s on their own: either one alone of another length is
+    /// its own reason.
+    #[test]
+    fn an_outage_of_another_length_is_not_the_release_profile() {
+        let mut config = release_config();
+        config["legs"]["srt"]["outage"] = serde_json::json!({"period_s": 14_400, "dur_s": 60});
+        assert_reasons(
+            config,
+            release_echo(),
+            &["legs.srt.outage is period_s 14400, dur_s 60, not 14400 and 90"],
+        );
+        assert_reasons(
+            release_config(),
+            echo(Some(14_400), 60),
+            &["the srt proxy echoed outage_period_s 14400, outage_dur_s 60, not 14400 and 90"],
+        );
+    }
+
+    /// Every class exactly once: a list of the right length that repeats
+    /// one class, or one that holds every class and a repeat, is another
+    /// spec.
+    #[test]
+    fn a_corruption_spec_that_repeats_a_class_is_not_the_release_profile() {
+        use crate::corrupt::Class;
+        let every: Vec<&str> = Class::ALL.iter().map(|c| c.name()).collect();
+        let mut with_a_repeat = every.clone();
+        with_a_repeat.insert(1, every[0]);
+        let one_class = vec![every[0]; every.len()];
+        for classes in [with_a_repeat, one_class] {
+            let mut config = release_config();
+            config["corruption_spec"]["classes"] = serde_json::json!(classes);
+            let reason = format!(
+                "corruption_spec is rate_per_10k 5, min_gap 1000, classes {}, not rate_per_10k 5, \
+                 min_gap 1000, every class",
+                classes.join("+")
+            );
+            assert_reasons(config, release_echo(), &[reason.as_str()]);
+        }
+    }
+
+    /// The release schedule's phase length is `soak.sh`'s: the run's whole
+    /// seconds over twelve phases, and at least 1 s.
+    #[test]
+    fn the_release_phase_length_is_the_whole_seconds_over_twelve_and_at_least_one() {
+        let profile = |duration: f64, phase_s: u64| {
+            let mut config = release_config();
+            config["expected_duration_s"] = serde_json::json!(duration);
+            config["rss_cadence_s"] = serde_json::json!(1);
+            config["sampler_end_slack_s"] = serde_json::json!(0);
+            for leg in ["srt", "rist"] {
+                config["legs"][leg]["schedule"]["phase_s"] = serde_json::json!(phase_s);
+            }
+            profile_of(&config, release_echo())
+        };
+        // Shorter than twelve seconds: twelve phases of 1 s.
+        let short = profile(5.0, 1);
+        assert!(short.eligible, "{short:?}");
+        // A fraction of a second is dropped, not rounded.
+        let fractional = profile(3_599.9, 299);
+        assert!(fractional.eligible, "{fractional:?}");
+        assert_eq!(
+            profile(3_599.9, 300).reasons,
+            [
+                "legs.srt.schedule is 12 phase(s) of 300 s, not 12 of 299 s",
+                "legs.rist.schedule is 12 phase(s) of 300 s, not 12 of 299 s",
+            ]
+        );
+    }
+
+    /// The profiles are the draw of the srt leg's schedule seed. `soak.sh`
+    /// declares one seed for both legs; a config whose rist seed differs is
+    /// judged by the srt seed alone.
+    #[test]
+    fn the_profile_draw_is_the_srt_legs_seed() {
+        let mut config = release_config();
+        config["legs"]["rist"]["schedule"]["seed"] = serde_json::json!(7);
+        let profile = profile_of(&config, release_echo());
+        assert!(profile.eligible, "{profile:?}");
+        let mut config = release_config();
+        config["legs"]["srt"]["schedule"]["seed"] = serde_json::json!(7);
+        let drawn = crate::profiles::pick(7, 2).unwrap();
+        let reason = format!(
+            "legs.srt/rist.profile is audio/av1-klv-b, not {}/{}, the draw of seed 7",
+            drawn[0], drawn[1]
+        );
+        assert_reasons(config, release_echo(), &[reason.as_str()]);
+    }
+
     /// The five-leg harvest's config: a `soak.sh` launch with every
     /// optional block present.
     pub(crate) fn launcher_config() -> serde_json::Value {
