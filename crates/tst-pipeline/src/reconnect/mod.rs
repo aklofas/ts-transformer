@@ -245,6 +245,8 @@ use tracing::{debug, info, warn};
 use tst_core::cancel::CancelSlot;
 use tst_core::transport::{BrokenCause, Transport, TransportCancel, TransportError};
 
+use crate::ending::Ending;
+
 tst_core::binding_record! {
     /// Frozen reconnect and gap telemetry snapshot of a managed
     /// (auto-reconnect) sender.
@@ -541,6 +543,9 @@ pub struct ManagedTransport<T: Transport> {
     /// (locking invariant 6). Not in `ManagedShared`: a stats handle may
     /// already share that when the sender is armed.
     silent: Option<Arc<Mutex<SilentPeer>>>,
+    /// `close` or `abandon` ran: the first end wins. The latch cannot say
+    /// so, as a caller's cancel latches it too.
+    ended: bool,
 }
 
 impl<T: Transport + 'static> ManagedTransport<T> {
@@ -588,6 +593,7 @@ impl<T: Transport + 'static> ManagedTransport<T> {
             bg_thread: Mutex::new(None),
             active,
             silent: None,
+            ended: false,
         })
     }
 
@@ -1520,6 +1526,48 @@ impl<T: Transport + 'static> Transport for ManagedTransport<T> {
     }
 
     fn close(&mut self) {
+        self.end(Ending::Close);
+    }
+
+    /// As [`Transport::close`], with the inner transport's `abandon` in
+    /// place of its `close`. After an earlier `close` or `abandon`, the
+    /// inner transport is closed: the first end wins. The pipeline shells
+    /// call this at their end after the caller's cancel.
+    fn abandon(&mut self) {
+        let e = if self.ended {
+            Ending::Close
+        } else {
+            Ending::Abandon
+        };
+        self.end(e);
+    }
+
+    fn cancel_handle(&self) -> Option<Arc<dyn TransportCancel + Send + Sync>> {
+        Some(Arc::new(ManagedCancel {
+            latch: Arc::clone(&self.latch),
+            shutdown: Arc::clone(&self.shutdown),
+            active: Arc::clone(&self.active),
+        }))
+    }
+
+    fn socket_stats(&self) -> Option<tst_core::transport::SocketStats> {
+        // Mirror max_payload() / is_alive() shape: when inner is None
+        // (mid-reconnect or after close), there's no socket to query.
+        // Returns None rather than fake-zero — the C ABI maps that to
+        // TST_E_NOT_AVAILABLE so callers can distinguish "no socket"
+        // from "socket exists with zero counters".
+        self.inner
+            .lock()
+            .ok()
+            .and_then(|g| g.as_ref().and_then(|t| t.socket_stats()))
+    }
+}
+
+impl<T: Transport + 'static> ManagedTransport<T> {
+    /// The body of `close` and `abandon`: `ending` says how the live
+    /// inner transport ends.
+    fn end(&mut self, ending: Ending) {
+        self.ended = true;
         // Latch, wake the backoff wait, AND fire the live inner's wake
         // handle BEFORE the join below: a worker parked inside
         // an inner `send_bytes` only returns — so the join only completes —
@@ -1554,28 +1602,8 @@ impl<T: Transport + 'static> Transport for ManagedTransport<T> {
         if let Ok(mut guard) = self.inner.lock()
             && let Some(t) = guard.as_mut()
         {
-            t.close();
+            ending.apply(t);
         }
-    }
-
-    fn cancel_handle(&self) -> Option<Arc<dyn TransportCancel + Send + Sync>> {
-        Some(Arc::new(ManagedCancel {
-            latch: Arc::clone(&self.latch),
-            shutdown: Arc::clone(&self.shutdown),
-            active: Arc::clone(&self.active),
-        }))
-    }
-
-    fn socket_stats(&self) -> Option<tst_core::transport::SocketStats> {
-        // Mirror max_payload() / is_alive() shape: when inner is None
-        // (mid-reconnect or after close), there's no socket to query.
-        // Returns None rather than fake-zero — the C ABI maps that to
-        // TST_E_NOT_AVAILABLE so callers can distinguish "no socket"
-        // from "socket exists with zero counters".
-        self.inner
-            .lock()
-            .ok()
-            .and_then(|g| g.as_ref().and_then(|t| t.socket_stats()))
     }
 }
 
@@ -2786,5 +2814,49 @@ mod silent_peer_tests {
             assert_eq!(calls.load(Ordering::SeqCst), 0, "{mode:?}: dialled");
             assert_eq!(m.stats_handle().stats().unwrap().gap_len, 0, "{mode:?}");
         }
+    }
+}
+
+#[cfg(test)]
+mod ending_tests {
+    use super::*;
+    use crate::ending::testing::{EndLog, Ends, seen};
+
+    fn managed() -> (ManagedTransport<EndLog>, Ends) {
+        let (t, ends) = EndLog::new();
+        let m = ManagedTransport::new(
+            t,
+            || Err(TransportError::Closed),
+            ReconnectPolicy::default(),
+        )
+        .expect("the policy validates");
+        (m, ends)
+    }
+
+    /// The wrapper never decides: its own latch (a caller's cancel sets it,
+    /// and so does a shell's wake) does not turn `close` into `abandon`.
+    #[test]
+    fn close_closes_the_inner_even_after_the_callers_cancel() {
+        let (mut m, ends) = managed();
+        m.cancel_handle().expect("a cancel handle").cancel();
+        m.close();
+        assert_eq!(seen(&ends), ["close"]);
+    }
+
+    #[test]
+    fn abandon_abandons_the_inner() {
+        let (mut m, ends) = managed();
+        m.abandon();
+        assert_eq!(seen(&ends), ["abandon"]);
+    }
+
+    #[test]
+    fn an_abandon_after_close_does_not_abandon_the_inner() {
+        let (mut m, ends) = managed();
+        m.close();
+        m.abandon();
+        let ends = seen(&ends);
+        assert_eq!(ends.first(), Some(&"close"), "{ends:?}");
+        assert!(!ends.contains(&"abandon"), "{ends:?}");
     }
 }
