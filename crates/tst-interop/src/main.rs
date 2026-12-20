@@ -78,9 +78,10 @@ Subcommands:
             inventory <dir> --out RUN · sweep <dir> --out RUN [--baseline DIR]
             [--accept SHA --because TEXT]... · replay <dir> --out RUN
             [--paths srt,rist,udp,tcp,rtsp-publish] [--budget-seconds N] ·
-            report RUN [--markdown FILE] [--archive-row FILE]. Files are
-            named by SHA-256 in every output; paths appear only in
-            RUN/inventory.json.
+            report RUN [--markdown FILE] [--archive-row FILE]
+            [--acceptances FILE] [--completed-utc T] · fingerprint DIR.
+            Files are named by SHA-256 in every output; paths appear only
+            in RUN/inventory.json.
   rejudge   soak --base-bin FILE --cand-bin FILE --harvest DIR
             [--harvest DIR ...] --work DIR [--outage-period-s N]
             [--rss-slope-threshold-kb-per-hour F]
