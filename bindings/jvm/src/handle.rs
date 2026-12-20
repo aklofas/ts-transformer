@@ -86,6 +86,7 @@
 //! and they register with `cancel = None`.
 
 use std::collections::HashMap;
+use std::convert::Infallible;
 use std::panic::{AssertUnwindSafe, catch_unwind, resume_unwind};
 use std::sync::{Arc, Mutex};
 
@@ -94,7 +95,7 @@ use jni::sys::jlong;
 use tst_core::transport::EndReason;
 use tst_core::transport::TransportCancel;
 use tst_pipeline::binding::view::BlockingReason;
-use tst_pipeline::binding::{HandleState, Owned};
+use tst_pipeline::binding::{Close, CloseFailure, HandleState, Owned};
 
 /// An optional cross-thread cancel hook fired by [`HandleRegistry::close`] *before*
 /// the resource is taken, so a parked native op (a blocked `recv`/`accept`) wakes
@@ -610,6 +611,10 @@ impl<T: Send + 'static, S: Send + Sync + 'static> OwnedRegistry<T, S> {
     /// Remove the id (the single atomic idempotency gate), cancel (wakes a
     /// parked op, sets the flag every view reads), take the shell and hand
     /// it back for its own `close()`. Second call → `None`.
+    ///
+    /// The cancel it fires is the PUBLIC one, which counts as the caller's:
+    /// a TCP-capable sender must end through [`Self::close_shell`] instead,
+    /// or its ordinary close would reset the connection.
     pub(crate) fn close(&self, id: u64) -> Option<T> {
         let entry = self
             .inner
@@ -626,6 +631,9 @@ impl<T: Send + 'static, S: Send + Sync + 'static> OwnedRegistry<T, S> {
     /// cell — so a reason the teardown records (`Cancelled`) is part of the
     /// snapshot. The outer `None` is the lost race (second close, absent
     /// id); the inner `None` is "no reason recorded".
+    ///
+    /// Like [`Self::close`], it fires the PUBLIC cancel, which counts as the
+    /// caller's: a TCP-capable sender must end through [`Self::close_shell`].
     pub(crate) fn close_with_end_reason(
         &self,
         id: u64,
@@ -641,6 +649,30 @@ impl<T: Send + 'static, S: Send + Sync + 'static> OwnedRegistry<T, S> {
             teardown(shell);
         }
         Some(entry.owned.end_reason())
+    }
+}
+
+impl<T: Close<Error = Infallible> + Send + 'static, S: Send + Sync + 'static> OwnedRegistry<T, S> {
+    /// Remove the id (the single atomic idempotency gate) and end the shell
+    /// through [`Owned::close`]: it wakes a parked op without marking the
+    /// cancel as the caller's, so the shell closes its transport in order,
+    /// and abandons it only when the caller had cancelled first. A panic in
+    /// the shell's close or drop is re-raised for the native's boundary.
+    /// Second call: nothing.
+    pub(crate) fn close_shell(&self, id: u64) {
+        let Some(entry) = self
+            .inner
+            .lock()
+            .unwrap_or_else(|e| e.into_inner())
+            .remove(id)
+        else {
+            return;
+        };
+        match entry.owned.close() {
+            Ok(()) => {}
+            Err(CloseFailure::Inner(never)) => match never {},
+            Err(CloseFailure::Panicked { detail }) => resume_unwind(Box::new(detail)),
+        }
     }
 }
 

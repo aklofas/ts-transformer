@@ -613,12 +613,12 @@ jni_native! {
 // ── Lifecycle ──────────────────────────────────────────────────────────────
 
 jni_native! {
-    /// `nClose(handle)` — cancel first, then take the sender and close it
-    /// (best-effort drain). Atomic + idempotent: a double `close()` is safe.
+    /// `nClose(handle)` — wake first, then take the sender and close it
+    /// (best-effort drain); the transport is abandoned only after the
+    /// caller's `cancelHandle().cancel()`. Atomic + idempotent: a double
+    /// `close()` is safe.
     fn Java_org_tstrans_shells_MuxSender_nClose(_env, _class, handle: jlong) = () => {
-        if let Some(inner) = REGISTRY.close(handle as u64) {
-            inner.close();
-        }
+        REGISTRY.close_shell(handle as u64);
     }
 }
 
