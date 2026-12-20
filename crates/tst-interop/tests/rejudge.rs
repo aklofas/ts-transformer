@@ -234,7 +234,7 @@ fn the_current_judge_reproduces_the_fixture() {
     assert_eq!(
         String::from_utf8_lossy(&run.stderr),
         "report soak: overall_pass=false legs=rist, rtsp-publish, rtsp-publish-es, srt, whep \
-         (96 verdict(s), 2 provisional)\n"
+         (97 verdict(s), 2 provisional)\n"
     );
     assert_eq!(run.status.code(), Some(1));
     let recorded = Json::parse(&fs::read(fixture().join(ARCHIVED_NAME)).unwrap()).unwrap();

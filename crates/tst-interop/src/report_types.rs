@@ -384,7 +384,7 @@ pub struct VerifyReport {
     /// Written by `recv`, plain or `--managed`; `None` when no media
     /// arrived, for every other producer, and for a report written before
     /// the field existed.
-    /// `report soak` judges it on a leg with an outage schedule
+    /// `report soak` judges it on every srt and rist leg
     /// (`media_until_end_<leg>`).
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub media_tail_s: Option<f64>,

@@ -162,6 +162,11 @@ pub const RELEASE_RECONNECT_MODE: &str = "background";
 /// `outage_dur_s + 30` s before the sender stops.
 const MEDIA_TAIL_OUTAGES: u64 = 2;
 
+/// `media_until_end_<leg>` on a leg with no outage schedule holds a
+/// receiver's last media to this many seconds of its deadline. A healthy
+/// receiver's tail is the post-start grace, about 2 s.
+const MEDIA_TAIL_NO_OUTAGE_S: u64 = 30;
+
 /// `media_delivered_<leg>` holds a leg with no outage schedule to this
 /// fraction of the video access units its sender pushed. Such a leg loses
 /// media only to what its transport could not repair, which every archived
@@ -896,30 +901,41 @@ fn is_sha256_hex(s: &str) -> bool {
 }
 
 /// `media_until_end_<leg>`: the receiver's last media arrived within
-/// [`MEDIA_TAIL_OUTAGES`] outage durations of its deadline.
-fn media_until_end_verdict(leg_name: &str, outage_dur_s: u64, tail: Option<f64>) -> SoakVerdict {
-    let bound = MEDIA_TAIL_OUTAGES * outage_dur_s;
+/// [`MEDIA_TAIL_OUTAGES`] outage durations of its deadline on a leg with an
+/// outage schedule (`outage_dur_s`), within [`MEDIA_TAIL_NO_OUTAGE_S`] on
+/// a leg without one.
+fn media_until_end_verdict(
+    leg_name: &str,
+    outage_dur_s: Option<u64>,
+    tail: Option<f64>,
+) -> SoakVerdict {
+    let (bound, why) = match outage_dur_s {
+        Some(dur) => (
+            MEDIA_TAIL_OUTAGES * dur,
+            format!("{MEDIA_TAIL_OUTAGES} x the {dur} s outage"),
+        ),
+        None => (MEDIA_TAIL_NO_OUTAGE_S, "a leg with no outage".to_string()),
+    };
     let (pass, detail) = match tail {
         Some(t) if t <= bound as f64 => (
             true,
             format!(
                 "{leg_name}: last media {t:.1} s before the receiver's deadline, within \
-                 {bound} s (2 x the {outage_dur_s} s outage)"
+                 {bound} s ({why})"
             ),
         ),
         Some(t) => (
             false,
             format!(
                 "{leg_name}: last media {t:.1} s before the receiver's deadline, more than \
-                 {bound} s (2 x the {outage_dur_s} s outage): the receiver stopped receiving \
-                 before the run ended"
+                 {bound} s ({why}): the receiver stopped receiving before the run ended"
             ),
         ),
         None => (
             false,
             format!(
-                "{leg_name}: the recv report records no last-media time (no media arrived, or \
-                 recv was not run with --managed)"
+                "{leg_name}: the recv report recorded no media tail (no media arrived, or it \
+                 was written by a recv that does not record one)"
             ),
         ),
     };
@@ -2177,17 +2193,21 @@ pub fn build_soak_results(inputs: SoakInputs) -> Result<SoakResults, String> {
 
         // The count floors are aggregates over the run, so a receiver that
         // stopped recovering in the last hours still clears them; its last
-        // media time does not. Only a leg with an outage schedule has a
-        // bound to judge it against; a leg without one records no last
-        // media time (its receiver is not managed), and is held to the
-        // share of the sender's access units it delivered instead.
+        // media time does not. A leg with an outage schedule is held to two
+        // outage durations of quiet; a leg without one to a fixed bound,
+        // and to the share of the sender's access units it delivered.
         if artifacts.outage_period_s.is_some() && outage_dur_s > 0 {
             verdicts.push(media_until_end_verdict(
                 leg_name,
-                outage_dur_s,
+                Some(outage_dur_s),
                 artifacts.recv_report.media_tail_s,
             ));
         } else {
+            verdicts.push(media_until_end_verdict(
+                leg_name,
+                None,
+                artifacts.recv_report.media_tail_s,
+            ));
             verdicts.push(media_delivered_verdict(
                 leg_name,
                 artifacts.send_metrics.video_aus,
@@ -4655,16 +4675,39 @@ pub(crate) mod tests {
         );
     }
 
-    /// Only a leg with an outage schedule has a bound to judge against.
+    /// A leg with no outage schedule is held to [`MEDIA_TAIL_NO_OUTAGE_S`]
+    /// of quiet before its deadline, beside `media_delivered_<leg>`: a
+    /// healthy plain receiver over loopback measured about 2 s (the
+    /// post-start grace).
     #[test]
-    fn media_until_end_is_judged_only_on_a_leg_with_an_outage() {
-        let r = build_soak_results(healthy_inputs()).unwrap();
+    fn media_until_end_is_judged_on_a_leg_without_an_outage() {
+        let judge = |tail: Option<f64>| {
+            let mut i = healthy_inputs();
+            i.legs[0].1.recv_report.media_tail_s = tail;
+            build_soak_results(i).unwrap()
+        };
+        for tail in [0.0, 2.0, 30.0] {
+            let r = judge(Some(tail));
+            let v = verdict(&r, "media_until_end_srt");
+            assert!(v.pass && !v.provisional, "{tail}: {}", v.detail);
+            assert!(verdict(&r, "media_delivered_srt").pass);
+            assert!(r.overall_pass, "{tail}");
+        }
+        for tail in [Some(30.5), Some(3600.0), None] {
+            let r = judge(tail);
+            let v = verdict(&r, "media_until_end_srt");
+            assert!(!v.pass && !v.provisional, "{tail:?}: {}", v.detail);
+            assert!(!r.overall_pass, "{tail:?}");
+        }
         assert!(
-            r.verdicts
-                .iter()
-                .all(|v| !v.name.starts_with("media_until_end_")),
-            "{:?}",
-            r.verdicts
+            verdict(&judge(Some(31.0)), "media_until_end_srt")
+                .detail
+                .contains("more than 30 s (a leg with no outage)"),
+        );
+        assert!(
+            verdict(&judge(None), "media_until_end_srt")
+                .detail
+                .contains("recorded no media tail"),
         );
     }
 
