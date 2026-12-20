@@ -878,6 +878,7 @@ jq -n --argjson dur "$TOTAL_SECONDS" --argjson cad "$RSS_CADENCE_S" \
   --argjson schedule "$SCHEDULE_DECL" \
   --arg klv_set "$KLV_SET" --argjson klv_seed "$SEED" \
   --arg srt_reconnect_mode "$SRT_RECONNECT_MODE" \
+  --argjson outage_period_s "$OUTAGE_PERIOD_S" --argjson outage_dur_s "$OUTAGE_DUR_S" \
   --argjson publish_leg "$PUBLISH_LEG_DECL" \
   --argjson publish_es_leg "$PUBLISH_ES_LEG_DECL" \
   --argjson whep_leg "$WHEP_LEG_DECL" \
@@ -889,7 +890,8 @@ jq -n --argjson dur "$TOTAL_SECONDS" --argjson cad "$RSS_CADENCE_S" \
     corruption: $corruption, corruption_spec: $corruption_spec,
     legs: ({srt: {profile: $srt_profile, schedule: $schedule,
                  klv_set: $klv_set, klv_seed: $klv_seed,
-                 reconnect_mode: $srt_reconnect_mode},
+                 reconnect_mode: $srt_reconnect_mode,
+                 outage: {period_s: $outage_period_s, dur_s: $outage_dur_s}},
            rist: {profile: $rist_profile, schedule: $schedule,
                   klv_set: $klv_set, klv_seed: $klv_seed,
                   reconnect_mode: null}}
