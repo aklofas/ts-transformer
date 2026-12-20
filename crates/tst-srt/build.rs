@@ -4,6 +4,8 @@ fn main() {
     println!("cargo::rustc-check-cfg=cfg(libsrt_source_fixups)");
     // Set by srt-sys only when it built the vendored libsrt with its source
     // fixups applied; a system libsrt found through pkg-config has none.
+    // CI builds the vendored libsrt only (`SRT_FORCE_VENDORED=1` in ci.yml),
+    // so no CI leg compiles or runs the tests' branch for a system libsrt.
     if std::env::var_os("DEP_SRT_SOURCE_FIXUPS").is_some() {
         println!("cargo:rustc-cfg=libsrt_source_fixups");
     }

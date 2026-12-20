@@ -29,8 +29,9 @@ pub fn open_sender(url: &str) -> Result<Opened<Box<dyn Transport>>, BindingError
 }
 
 /// [`open_sender`] whose dial a cancel of `dial` ends. A slot cancelled
-/// before the call refuses the open with the `Closed` kind before the URL's
-/// keys are checked or its host is resolved; a cancel during the dial ends
+/// before the call refuses the open with the `Closed` kind after the URL
+/// and its keys are checked (a bad URL or another mode is reported first)
+/// and before its host is resolved; a cancel during the dial ends
 /// it once its address is resolved, with the same kind. A dial that had
 /// connected when the cancel came is returned (a success wins).
 ///

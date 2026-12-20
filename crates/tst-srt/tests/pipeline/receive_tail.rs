@@ -8,7 +8,8 @@
 //! `TransportBroken`, then `EndOfStream`. With the vendored libsrt (the
 //! `libsrt_source_fixups` cfg) nothing is lost on loopback; a system libsrt
 //! drops the message a receive was waiting for when the close arrived, at
-//! most one per close.
+//! most one per close. CI builds the vendored libsrt only, so the branches
+//! for a system libsrt run only in a local build that links one.
 
 use std::sync::mpsc;
 use std::time::{Duration, Instant};
