@@ -673,6 +673,7 @@ pub fn tst_rtp::rtsp::client::builder::RtspClientBuilder::no_auto_keepalive(self
 pub fn tst_rtp::rtsp::client::builder::RtspClientBuilder::read_timeout(self, core::time::Duration) -> Self
 pub fn tst_rtp::rtsp::client::builder::RtspClientBuilder::request_timeout(self, core::option::Option<core::time::Duration>) -> Self
 pub fn tst_rtp::rtsp::client::builder::RtspClientBuilder::rtsp_version(self, tst_rtp::url::RtspVersion) -> Self
+pub fn tst_rtp::rtsp::client::builder::RtspClientBuilder::sndbuf(self, usize) -> Self
 pub fn tst_rtp::rtsp::client::builder::RtspClientBuilder::tcp_keepalive(self, core::time::Duration) -> Self
 pub fn tst_rtp::rtsp::client::builder::RtspClientBuilder::tls_root_certs(self, rustls::webpki::anchors::RootCertStore) -> Self
 pub fn tst_rtp::rtsp::client::builder::RtspClientBuilder::transport_preference(self, tst_rtp::url::RtspTransportPref) -> Self
@@ -2986,6 +2987,7 @@ pub fn tst_rtp::rtsp::client::builder::RtspClientBuilder::no_auto_keepalive(self
 pub fn tst_rtp::rtsp::client::builder::RtspClientBuilder::read_timeout(self, core::time::Duration) -> Self
 pub fn tst_rtp::rtsp::client::builder::RtspClientBuilder::request_timeout(self, core::option::Option<core::time::Duration>) -> Self
 pub fn tst_rtp::rtsp::client::builder::RtspClientBuilder::rtsp_version(self, tst_rtp::url::RtspVersion) -> Self
+pub fn tst_rtp::rtsp::client::builder::RtspClientBuilder::sndbuf(self, usize) -> Self
 pub fn tst_rtp::rtsp::client::builder::RtspClientBuilder::tcp_keepalive(self, core::time::Duration) -> Self
 pub fn tst_rtp::rtsp::client::builder::RtspClientBuilder::tls_root_certs(self, rustls::webpki::anchors::RootCertStore) -> Self
 pub fn tst_rtp::rtsp::client::builder::RtspClientBuilder::transport_preference(self, tst_rtp::url::RtspTransportPref) -> Self

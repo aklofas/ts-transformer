@@ -35,6 +35,7 @@ use driver::{Command, DriverHandle};
 use engine::{ClientEngine, Credentials, EngineConfig};
 use secrecy::SecretString;
 use tst_core::cancel::FlagCancel;
+use tst_core::net::udp_socket::set_socket_buffers;
 use tst_core::transport::EndReason;
 
 /// Queued control-connection bytes the peer takes none of for this long
@@ -625,6 +626,9 @@ pub(crate) struct ConnectParams {
     /// The local port range of a UDP session's media sockets; `None`: a
     /// pair the operating system picks.
     pub(crate) udp_port_range: Option<(u16, u16)>,
+    /// `SO_SNDBUF` of the control connection (`RtspClientBuilder::sndbuf`);
+    /// `None` leaves the system's buffer alone.
+    pub(crate) sndbuf: Option<usize>,
     /// Gets a clone of the control socket before the client's thread
     /// takes it, so a test can read or set its options.
     #[cfg(test)]
@@ -644,6 +648,7 @@ impl Default for ConnectParams {
             auth_schemes: crate::rtsp::auth::AuthSchemes::default(),
             media_source: builder::RtspMediaSource::default(),
             udp_port_range: None,
+            sndbuf: None,
             #[cfg(test)]
             socket_probe: None,
             #[cfg(test)]
@@ -774,6 +779,9 @@ impl RtspClient {
                 .set_tcp_keepalive(&ka)
                 .map_err(|e| RtspError::Io(e.kind()))?;
         }
+        // `RtspClientBuilder::sndbuf`: on the raw socket before any TLS wrap,
+        // so rtsps:// gets it too; a refused size propagates like keepalive.
+        set_socket_buffers(&tcp, None, params.sndbuf).map_err(|e| RtspError::Io(e.kind()))?;
         #[cfg(test)]
         if let Some(probe) = &params.socket_probe {
             let _ = probe.send(tcp.try_clone().map_err(|e| RtspError::Io(e.kind()))?);
@@ -945,6 +953,13 @@ impl RtspClient {
     /// was set before the TEARDOWN: that `Cancelled` is recorded before the
     /// TEARDOWN is written, so the server's answer cannot replace it.
     ///
+    /// The connection is closed in order, to a server that reads and to one
+    /// that has stopped reading alike; only the client's own 5 s write stall
+    /// resets it. What the kernel still holds for a server that has stopped
+    /// reading stays queued (on Linux about 340 s, measured), at most the
+    /// send buffer the system grants
+    /// ([`RtspClientBuilder::sndbuf`](crate::RtspClientBuilder::sndbuf)).
+    ///
     /// Dropping the client instead sets the cancel, writes TEARDOWN within
     /// the same 500 ms bound when a session is open, and tells the thread
     /// to stop without waiting for it. It records `Cancelled` before the
@@ -997,6 +1012,7 @@ impl Drop for RtspClient {
 
 #[cfg(test)]
 mod tests {
+    use super::builder::RtspClientBuilder;
     use super::*;
     use std::net::TcpListener;
     use std::time::Instant;
@@ -1048,6 +1064,111 @@ mod tests {
         assert!(
             !keepalive_state(""),
             "knob absent -> SO_KEEPALIVE stays off"
+        );
+    }
+
+    /// What the kernel reports for `SO_SNDBUF` on a fresh TCP socket before
+    /// and after a request for `bytes`. Kernels differ (Linux doubles the
+    /// request and clamps it; macOS and Windows store it as given), so the
+    /// client's socket is compared against a control socket that got the
+    /// same request, never against a fixed number.
+    fn control_sndbuf(bytes: usize) -> (usize, usize) {
+        let c = socket2::Socket::new(socket2::Domain::IPV4, socket2::Type::STREAM, None).unwrap();
+        let default = c.send_buffer_size().unwrap();
+        c.set_send_buffer_size(bytes).unwrap();
+        (default, c.send_buffer_size().unwrap())
+    }
+
+    /// The control socket's `SO_SNDBUF` of a client built with `build`
+    /// against a loopback listener that only accepts.
+    fn connected_sndbuf(build: impl FnOnce(RtspClientBuilder) -> RtspClientBuilder) -> usize {
+        let listener = TcpListener::bind("127.0.0.1:0").unwrap();
+        let port = listener.local_addr().unwrap().port();
+        let peer = std::thread::spawn(move || listener.accept().map(|(s, _)| s));
+        let (tx, rx) = std::sync::mpsc::channel();
+        let builder = RtspClientBuilder::new(&format!("rtsp://127.0.0.1:{port}/test")).unwrap();
+        let _client = build(builder.socket_probe(tx)).connect().unwrap();
+        let socket = rx.recv().unwrap();
+        let _ = peer.join();
+        socket2::SockRef::from(&socket).send_buffer_size().unwrap()
+    }
+
+    #[test]
+    fn sndbuf_sizes_the_control_socket() {
+        let (default, expected) = control_sndbuf(64 * 1024);
+        assert_ne!(
+            default, expected,
+            "a 64 KiB request must be distinguishable from the default on this host"
+        );
+        let got = connected_sndbuf(|b| b.sndbuf(64 * 1024));
+        assert_eq!(got, expected, "SO_SNDBUF not applied from sndbuf()");
+    }
+
+    #[test]
+    fn an_unset_sndbuf_leaves_the_control_socket_alone() {
+        let (_, sized) = control_sndbuf(64 * 1024);
+        let got = connected_sndbuf(|b| b);
+        assert_eq!(
+            got,
+            connected_sndbuf(|b| b),
+            "two untouched connections must read the same buffer"
+        );
+        assert_ne!(got, sized, "an unset sndbuf must not size the socket");
+    }
+
+    #[test]
+    #[cfg(feature = "tls")]
+    fn sndbuf_is_applied_before_the_tls_handshake() {
+        use crate::rtsp::client::tls::test_peer::tls_test_peer;
+        let (_, expected) = control_sndbuf(64 * 1024);
+        let (port, roots, peer) = tls_test_peer(drop, |_| {});
+        let (tx, rx) = std::sync::mpsc::channel();
+        let _client = RtspClientBuilder::new(&format!("rtsps://127.0.0.1:{port}/test"))
+            .unwrap()
+            .tls_root_certs(roots)
+            .sndbuf(64 * 1024)
+            .socket_probe(tx)
+            .connect()
+            .unwrap();
+        let socket = rx.recv().unwrap();
+        peer.join().unwrap();
+        let got = socket2::SockRef::from(&socket).send_buffer_size().unwrap();
+        assert_eq!(got, expected, "SO_SNDBUF not applied before the handshake");
+    }
+
+    #[test]
+    fn an_out_of_range_sndbuf_is_refused_before_any_socket() {
+        use tst_core::url::common::MAX_BYTE_SIZE;
+        let listener = TcpListener::bind("127.0.0.1:0").unwrap();
+        listener.set_nonblocking(true).unwrap();
+        let port = listener.local_addr().unwrap().port();
+        let url = format!("rtsp://127.0.0.1:{port}/test");
+        for bad in [0, MAX_BYTE_SIZE + 1] {
+            let e = RtspClientBuilder::new(&url)
+                .unwrap()
+                .sndbuf(bad)
+                .connect()
+                .err();
+            assert!(
+                matches!(e, Some(RtspError::Io(std::io::ErrorKind::InvalidInput))),
+                "sndbuf({bad}): {e:?}"
+            );
+        }
+        assert_eq!(
+            listener.accept().unwrap_err().kind(),
+            std::io::ErrorKind::WouldBlock,
+            "a refused size must not open a connection"
+        );
+        // The largest size passes the check; the kernel may clamp it or
+        // refuse it, but not as an invalid argument of ours.
+        let e = RtspClientBuilder::new(&url)
+            .unwrap()
+            .sndbuf(MAX_BYTE_SIZE)
+            .connect()
+            .err();
+        assert!(
+            !matches!(e, Some(RtspError::Io(std::io::ErrorKind::InvalidInput))),
+            "sndbuf(MAX_BYTE_SIZE) must pass the range check: {e:?}"
         );
     }
 

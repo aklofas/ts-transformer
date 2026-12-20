@@ -673,7 +673,7 @@ impl Driver {
         }
         self.engine.handle_closed(StreamEnd::Stopped);
         self.deliver();
-        self.drop_stream();
+        self.drop_stream(false);
         // `self` is dropped here, with the reason recorded: its `Drop`
         // closes the media queue.
     }
@@ -808,7 +808,7 @@ impl Driver {
         }
         // A framing violation closed the engine: the socket goes with it.
         if self.engine.is_closed() {
-            self.drop_stream();
+            self.drop_stream(false);
         }
     }
 
@@ -1137,13 +1137,25 @@ impl Driver {
     }
 
     fn end_stream(&mut self, end: StreamEnd) {
+        let stalled = matches!(end, StreamEnd::WriteStalled { .. });
         self.engine.handle_closed(end);
-        self.drop_stream();
+        self.drop_stream(stalled);
     }
 
-    fn drop_stream(&mut self) {
+    /// Drop the stream. With `reset` the close is a reset, which discards
+    /// what the kernel still holds for the peer instead of retrying it.
+    fn drop_stream(&mut self, reset: bool) {
         if let Some(mut stream) = self.stream.take() {
             let _ = self.poll.registry().deregister(stream.source());
+            // This machine's kernel took no byte for the write-stall bound:
+            // closing in order would leave what the kernel holds queued and
+            // retried for minutes, so the connection is reset.
+            if reset
+                && let Err(e) =
+                    socket2::SockRef::from(&*stream.source()).set_linger(Some(Duration::ZERO))
+            {
+                tracing::debug!(target: "tst_rtp::client::driver", error = %e, "setting linger 0 on the control connection failed");
+            }
         }
         self.segments.clear();
         self.pings_unwritten = 0;
