@@ -146,6 +146,17 @@ const EXCUSAL_BUDGET_BASE: u64 = 8;
 /// that healthy run; one sized for 72 h would be meaningless at 1 h.
 const EXCUSAL_PER_HOUR: u64 = 16;
 
+/// `soak.sh`'s defaults, which [`release_profile`] holds a run to: the
+/// corruption tap's spec (with every class), the impairment schedule's
+/// phase count (each phase `expected_duration_s / phases` long), the srt
+/// outage, and the srt sender's reconnect mode the release launcher sets.
+pub const RELEASE_CORRUPT_RATE_PER_10K: u32 = 5;
+pub const RELEASE_CORRUPT_MIN_GAP: u64 = 1000;
+pub const RELEASE_SCHEDULE_PHASES: u32 = 12;
+pub const RELEASE_OUTAGE_PERIOD_S: u64 = 14_400;
+pub const RELEASE_OUTAGE_DUR_S: u64 = 90;
+pub const RELEASE_RECONNECT_MODE: &str = "background";
+
 /// `media_until_end_<leg>` holds a receiver's last media to this many
 /// outage durations of its deadline: a run's last outage window can open
 /// `outage_dur_s + 30` s before the sender stops.
@@ -1310,6 +1321,23 @@ pub struct SoakResults {
     /// keeps its key order. `rejudge` compares it for presence only.
     #[serde(default)]
     pub judge_commit: String,
+    /// Whether the run was the release experiment ([`release_profile`]).
+    /// [`Self::overall_pass`] does not read it: a run outside the profile
+    /// can pass; a release needs both.
+    #[serde(default)]
+    pub release_profile: ReleaseProfile,
+}
+
+/// Whether a run was the release experiment: every knob that changes
+/// what a soak exercises at `soak.sh`'s default, read from what the run
+/// declared and what its srt proxy echoed, never from the judge's own
+/// command line.
+#[derive(Debug, Clone, Default, PartialEq, Serialize, Deserialize)]
+pub struct ReleaseProfile {
+    pub eligible: bool,
+    /// One short sentence per item not met, naming it and the value
+    /// found; empty when eligible.
+    pub reasons: Vec<String>,
 }
 
 /// One publish leg's result: what its receiver judged, and the
@@ -2960,6 +2988,12 @@ pub fn build_soak_results(inputs: SoakInputs) -> Result<SoakResults, String> {
 
     let overall_pass = verdicts.iter().all(|v| v.provisional || v.pass);
 
+    let release_profile = release_profile(
+        &config,
+        legs.iter()
+            .find(|(leg, _)| leg == "srt")
+            .map(|(_, artifacts)| &artifacts.proxy_stats.config),
+    );
     Ok(SoakResults {
         run_duration_s,
         expected_duration_s: config.expected_duration_s,
@@ -3020,7 +3054,123 @@ pub fn build_soak_results(inputs: SoakInputs) -> Result<SoakResults, String> {
             ))
             .collect(),
         judge_commit: crate::build_info::BUILD_COMMIT.to_string(),
+        release_profile,
     })
+}
+
+/// The release profile of a run declared as `config`, whose srt proxy
+/// echoed `srt_echo` (`None` without an srt leg).
+pub fn release_profile(
+    config: &SoakConfig,
+    srt_echo: Option<&crate::proxy::ConfigEcho>,
+) -> ReleaseProfile {
+    use super::rss::RSS_SLOPE_THRESHOLD_KB_PER_HOUR;
+    use crate::corrupt::Class;
+    let mut reasons = Vec::new();
+
+    match config.rss_slope_threshold_kb_per_hour {
+        Some(Some(kb)) if kb == RSS_SLOPE_THRESHOLD_KB_PER_HOUR => {}
+        Some(Some(kb)) => reasons.push(format!(
+            "rss_slope_threshold_kb_per_hour is {kb}, not {RSS_SLOPE_THRESHOLD_KB_PER_HOUR}"
+        )),
+        Some(None) => reasons.push(format!(
+            "rss_slope_threshold_kb_per_hour is null (no gate), not \
+             {RSS_SLOPE_THRESHOLD_KB_PER_HOUR}"
+        )),
+        None => reasons.push("rss_slope_threshold_kb_per_hour is not declared".to_string()),
+    }
+
+    match (config.corruption, &config.corruption_spec) {
+        (false, _) => reasons.push("corruption is off".to_string()),
+        (true, None) => reasons.push("corruption_spec is not declared".to_string()),
+        (true, Some(spec)) => {
+            let every_class = spec.classes.len() == Class::ALL.len()
+                && Class::ALL.iter().all(|c| spec.classes.contains(c));
+            if !(spec.rate_per_10k == RELEASE_CORRUPT_RATE_PER_10K
+                && spec.min_gap == RELEASE_CORRUPT_MIN_GAP
+                && every_class)
+            {
+                let classes: Vec<&str> = spec.classes.iter().map(|c| c.name()).collect();
+                reasons.push(format!(
+                    "corruption_spec is rate_per_10k {}, min_gap {}, classes {}, not \
+                     rate_per_10k {RELEASE_CORRUPT_RATE_PER_10K}, min_gap \
+                     {RELEASE_CORRUPT_MIN_GAP}, every class",
+                    spec.rate_per_10k,
+                    spec.min_gap,
+                    classes.join("+")
+                ));
+            }
+        }
+    }
+
+    // `soak.sh`'s phase length: the run's whole seconds over the phase
+    // count, at least 1.
+    let phase_s = (config.expected_duration_s as u64 / u64::from(RELEASE_SCHEDULE_PHASES)).max(1);
+    for leg in ["srt", "rist"] {
+        match config.legs.get(leg).map(|decl| &decl.schedule) {
+            None => reasons.push(format!("legs.{leg} is not declared")),
+            Some(None) => reasons.push(format!(
+                "legs.{leg}.schedule is not declared (a fixed impairment)"
+            )),
+            Some(Some(s)) if s.phases == RELEASE_SCHEDULE_PHASES && s.phase_s == phase_s => {}
+            Some(Some(s)) => reasons.push(format!(
+                "legs.{leg}.schedule is {} phase(s) of {} s, not {RELEASE_SCHEDULE_PHASES} of \
+                 {phase_s} s",
+                s.phases, s.phase_s
+            )),
+        }
+    }
+
+    let srt = config.legs.get("srt");
+    match srt.and_then(|decl| decl.reconnect_mode.as_deref()) {
+        Some(RELEASE_RECONNECT_MODE) => {}
+        Some(mode) => reasons.push(format!(
+            "legs.srt.reconnect_mode is {mode}, not {RELEASE_RECONNECT_MODE}"
+        )),
+        // A missing srt leg is already a reason above.
+        None if srt.is_some() => {
+            reasons.push("legs.srt.reconnect_mode is not declared".to_string());
+        }
+        None => {}
+    }
+    let release_outage = OutageDeclaration {
+        period_s: RELEASE_OUTAGE_PERIOD_S,
+        dur_s: RELEASE_OUTAGE_DUR_S,
+    };
+    match srt.and_then(|decl| decl.outage) {
+        Some(outage) if outage == release_outage => {}
+        Some(outage) => reasons.push(format!(
+            "legs.srt.outage is period_s {}, dur_s {}, not {RELEASE_OUTAGE_PERIOD_S} and \
+             {RELEASE_OUTAGE_DUR_S}",
+            outage.period_s, outage.dur_s
+        )),
+        None if srt.is_some() => reasons.push("legs.srt.outage is not declared".to_string()),
+        None => {}
+    }
+    match srt_echo {
+        Some(echo)
+            if echo.outage_period_s == Some(RELEASE_OUTAGE_PERIOD_S)
+                && echo.outage_dur_s == RELEASE_OUTAGE_DUR_S => {}
+        Some(echo) => reasons.push(format!(
+            "the srt proxy echoed outage_period_s {}, outage_dur_s {}, not \
+             {RELEASE_OUTAGE_PERIOD_S} and {RELEASE_OUTAGE_DUR_S}",
+            echo.outage_period_s
+                .map_or("none".to_string(), |p| p.to_string()),
+            echo.outage_dur_s
+        )),
+        None => reasons.push("the srt leg has no proxy echo".to_string()),
+    }
+
+    match config.not_a_release {
+        Some(false) => {}
+        Some(true) => reasons.push("not_a_release is true".to_string()),
+        None => reasons.push("not_a_release is not declared".to_string()),
+    }
+
+    ReleaseProfile {
+        eligible: reasons.is_empty(),
+        reasons,
+    }
 }
 
 /// The `sample_misses` limitation: empty RSS reads of a pid that reported
@@ -8730,6 +8880,225 @@ pub(crate) mod tests {
         assert!(commit > limitations, "{keys:?}");
     }
 
+    /// The config `soak.sh` writes for a release run (48 h, every knob
+    /// at its default).
+    fn release_config() -> serde_json::Value {
+        let mut config = launcher_config();
+        config["expected_duration_s"] = serde_json::json!(172_800);
+        for leg in ["srt", "rist"] {
+            config["legs"][leg]["schedule"] =
+                serde_json::json!({"seed": 7, "phases": 12, "phase_s": 14_400});
+        }
+        config["legs"]["srt"]["outage"] = serde_json::json!({"period_s": 14_400, "dur_s": 90});
+        config["rss_slope_threshold_kb_per_hour"] = serde_json::json!(200);
+        config["not_a_release"] = serde_json::json!(false);
+        config
+    }
+
+    fn echo(period_s: Option<u64>, dur_s: u64) -> crate::proxy::ConfigEcho {
+        proxy_stats(0, 0, 0.0, period_s, dur_s).config
+    }
+
+    fn profile_of(config: &serde_json::Value, echo: crate::proxy::ConfigEcho) -> ReleaseProfile {
+        let config = parse_soak_config(&config.to_string()).unwrap();
+        release_profile(&config, Some(&echo))
+    }
+
+    fn assert_reasons(config: serde_json::Value, echo: crate::proxy::ConfigEcho, reasons: &[&str]) {
+        let profile = profile_of(&config, echo);
+        assert!(!profile.eligible, "{profile:?}");
+        assert_eq!(profile.reasons, reasons);
+    }
+
+    fn release_echo() -> crate::proxy::ConfigEcho {
+        echo(Some(14_400), 90)
+    }
+
+    #[test]
+    fn a_release_run_is_the_release_profile() {
+        let profile = profile_of(&release_config(), release_echo());
+        assert_eq!(
+            profile,
+            ReleaseProfile {
+                eligible: true,
+                reasons: Vec::new()
+            }
+        );
+    }
+
+    #[test]
+    fn a_run_with_another_threshold_is_not_the_release_profile() {
+        for (value, reason) in [
+            (
+                serde_json::json!(150),
+                "rss_slope_threshold_kb_per_hour is 150, not 200",
+            ),
+            (
+                serde_json::json!(500),
+                "rss_slope_threshold_kb_per_hour is 500, not 200",
+            ),
+            (
+                serde_json::Value::Null,
+                "rss_slope_threshold_kb_per_hour is null (no gate), not 200",
+            ),
+        ] {
+            let mut config = release_config();
+            config["rss_slope_threshold_kb_per_hour"] = value;
+            assert_reasons(config, release_echo(), &[reason]);
+        }
+        let mut config = release_config();
+        config
+            .as_object_mut()
+            .unwrap()
+            .remove("rss_slope_threshold_kb_per_hour");
+        assert_reasons(
+            config,
+            release_echo(),
+            &["rss_slope_threshold_kb_per_hour is not declared"],
+        );
+    }
+
+    #[test]
+    fn a_run_without_corruption_is_not_the_release_profile() {
+        let mut config = release_config();
+        config["corruption"] = serde_json::json!(false);
+        config["corruption_spec"] = serde_json::Value::Null;
+        assert_reasons(config, release_echo(), &["corruption is off"]);
+        let mut config = release_config();
+        config["corruption_spec"] = serde_json::Value::Null;
+        assert_reasons(config, release_echo(), &["corruption_spec is not declared"]);
+        for (field, value) in [
+            ("rate_per_10k", serde_json::json!(3)),
+            ("min_gap", serde_json::json!(2000)),
+            ("classes", serde_json::json!(["body_flip", "header"])),
+        ] {
+            let mut config = release_config();
+            config["corruption_spec"][field] = value;
+            let profile = profile_of(&config, release_echo());
+            assert!(!profile.eligible, "{field}");
+            assert_eq!(profile.reasons.len(), 1, "{field}: {:?}", profile.reasons);
+            assert!(
+                profile.reasons[0].starts_with("corruption_spec is ")
+                    && profile.reasons[0]
+                        .ends_with(", not rate_per_10k 5, min_gap 1000, every class"),
+                "{field}: {:?}",
+                profile.reasons
+            );
+        }
+    }
+
+    #[test]
+    fn a_run_with_another_schedule_is_not_the_release_profile() {
+        let mut config = release_config();
+        config["legs"]["srt"]["schedule"] = serde_json::Value::Null;
+        assert_reasons(
+            config,
+            release_echo(),
+            &["legs.srt.schedule is not declared (a fixed impairment)"],
+        );
+        let mut config = release_config();
+        config["legs"]["rist"]["schedule"]["phases"] = serde_json::json!(2);
+        assert_reasons(
+            config,
+            release_echo(),
+            &["legs.rist.schedule is 2 phase(s) of 14400 s, not 12 of 14400 s"],
+        );
+        let mut config = release_config();
+        config["legs"]["srt"]["schedule"]["phase_s"] = serde_json::json!(3600);
+        assert_reasons(
+            config,
+            release_echo(),
+            &["legs.srt.schedule is 12 phase(s) of 3600 s, not 12 of 14400 s"],
+        );
+        let mut config = release_config();
+        config["legs"].as_object_mut().unwrap().remove("rist");
+        assert_reasons(config, release_echo(), &["legs.rist is not declared"]);
+    }
+
+    #[test]
+    fn a_blocking_run_is_not_the_release_profile() {
+        let mut config = release_config();
+        config["legs"]["srt"]["reconnect_mode"] = serde_json::json!("blocking");
+        assert_reasons(
+            config,
+            release_echo(),
+            &["legs.srt.reconnect_mode is blocking, not background"],
+        );
+        let mut config = release_config();
+        config["legs"]["srt"]["reconnect_mode"] = serde_json::Value::Null;
+        assert_reasons(
+            config,
+            release_echo(),
+            &["legs.srt.reconnect_mode is not declared"],
+        );
+    }
+
+    #[test]
+    fn a_run_with_another_outage_is_not_the_release_profile() {
+        let mut config = release_config();
+        config["legs"]["srt"]["outage"] = serde_json::json!({"period_s": 3600, "dur_s": 90});
+        assert_reasons(
+            config,
+            echo(Some(3600), 90),
+            &[
+                "legs.srt.outage is period_s 3600, dur_s 90, not 14400 and 90",
+                "the srt proxy echoed outage_period_s 3600, outage_dur_s 90, not 14400 and 90",
+            ],
+        );
+        let mut config = release_config();
+        config["legs"]["srt"]
+            .as_object_mut()
+            .unwrap()
+            .remove("outage");
+        assert_reasons(config, release_echo(), &["legs.srt.outage is not declared"]);
+        let config = parse_soak_config(&release_config().to_string()).unwrap();
+        assert_eq!(
+            release_profile(&config, None).reasons,
+            ["the srt leg has no proxy echo"]
+        );
+    }
+
+    #[test]
+    fn a_run_marked_not_a_release_is_not_the_release_profile() {
+        let mut config = release_config();
+        config["not_a_release"] = serde_json::json!(true);
+        assert_reasons(config, release_echo(), &["not_a_release is true"]);
+    }
+
+    /// A config written before the threshold, the outage and
+    /// `not_a_release` were declared (the 0.9.1 release harvests' shape).
+    #[test]
+    fn an_old_config_is_not_the_release_profile() {
+        let mut config = release_config();
+        let object = config.as_object_mut().unwrap();
+        object.remove("rss_slope_threshold_kb_per_hour");
+        object.remove("not_a_release");
+        config["legs"]["srt"]
+            .as_object_mut()
+            .unwrap()
+            .remove("outage");
+        assert_reasons(
+            config,
+            release_echo(),
+            &[
+                "rss_slope_threshold_kb_per_hour is not declared",
+                "legs.srt.outage is not declared",
+                "not_a_release is not declared",
+            ],
+        );
+    }
+
+    #[test]
+    fn a_passing_run_outside_the_profile_still_passes() {
+        let r = build_soak_results(healthy_inputs()).unwrap();
+        assert!(r.overall_pass, "{:?}", r.verdicts);
+        assert!(!r.release_profile.eligible);
+        assert!(!r.release_profile.reasons.is_empty());
+        // Written after the judge's commit, so older keys keep their places.
+        let text = serde_json::to_string(&r).unwrap();
+        assert!(text.find("\"release_profile\"") > text.find("\"judge_commit\""));
+    }
+
     /// A [`healthy_inputs`] run whose srt leg was judged with
     /// `--outage-period-s flag`, whose proxy echoed `echo` (period,
     /// duration), and whose config declared `declared` (period, duration).
@@ -8933,6 +9302,41 @@ mod soak_script_literals {
         assert!(lib.contains("h>=24"), "rss-slope.sh has no 24-h floor");
         let warmup = format!("warmup_fraction: {WARMUP_FRACTION}");
         assert!(text.contains(&warmup), "soak.sh has no {warmup:?}");
+    }
+
+    /// The release profile's items are `soak.sh`'s defaults, and the
+    /// reconnect mode the release launcher sets.
+    #[test]
+    fn the_release_profile_matches_soak_sh() {
+        use super::*;
+        use crate::corrupt::Class;
+        let text = soak_sh();
+        for line in [
+            format!(
+                "CORRUPT_SPEC=\"rate={RELEASE_CORRUPT_RATE_PER_10K},min_gap={RELEASE_CORRUPT_MIN_GAP}\"\n"
+            ),
+            format!(
+                "CORRUPT_CLASSES=\"{}\"\n",
+                Class::ALL.map(Class::name).join("+")
+            ),
+            format!("SCHEDULE_PHASES={RELEASE_SCHEDULE_PHASES}\n"),
+            "SCHEDULE_PHASE_S=$((TOTAL_SECONDS / SCHEDULE_PHASES))\n".to_string(),
+            format!("OUTAGE_PERIOD_S=\"${{OUTAGE_PERIOD_S:-{RELEASE_OUTAGE_PERIOD_S}}}\""),
+            format!("OUTAGE_DUR_S=\"${{OUTAGE_DUR_S:-{RELEASE_OUTAGE_DUR_S}}}\"\n"),
+        ] {
+            assert!(text.contains(&line), "soak.sh has no {line:?}");
+        }
+        let vm = std::path::Path::new(env!("CARGO_MANIFEST_DIR"))
+            .join("..")
+            .join("..")
+            .join("scripts")
+            .join("interop")
+            .join("release-vm-soak.sh");
+        let vm = std::fs::read_to_string(vm).unwrap().replace("\r\n", "\n");
+        let mode = format!(
+            "export SRT_RECONNECT_MODE=${{SRT_RECONNECT_MODE:-{RELEASE_RECONNECT_MODE}}}\n"
+        );
+        assert!(vm.contains(&mode), "release-vm-soak.sh has no {mode:?}");
     }
 
     fn soak_sh() -> String {
