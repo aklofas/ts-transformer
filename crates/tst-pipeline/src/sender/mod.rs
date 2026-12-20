@@ -53,6 +53,7 @@ impl Default for SenderConfig {
 }
 
 use crate::binding::kind::{coarsen, kind_of_transport};
+use crate::ending::{self, Ending};
 use crate::shell_error::ShellErrorKind;
 
 /// Error returned by [`Sender`] methods.
@@ -151,26 +152,30 @@ impl crate::shell_error::ShellError for SenderError {
 ///
 /// 1. **Drop** — the [`Drop`] impl best-effort flushes any buffered
 ///    partial bundle, makes the same end-of-stream pass as
-///    [`Self::finish`] and closes the underlying transport. It reports
-///    nothing: bytes it could not send as TS are dropped, with one
+///    [`Self::finish`] and closes the underlying transport, or abandons
+///    it ([`Transport::abandon`]) when the caller fired the cancel
+///    before the drop. It reports nothing: bytes it could not send as TS are dropped, with one
 ///    `tracing` warning that carries their count. Synchronous:
 ///    it takes as long as those sends and the transport's own close
 ///    take; see the transport's docs. A binding object dropped without
 ///    `close()` (a C handle freed, a JVM or Python object collected)
 ///    cancels the transport first, so this flush fails fast instead of
 ///    parking in a `ManagedTransport` reconnect loop against a
-///    lost peer; the buffered partial bundle is not sent.
+///    lost peer; the buffered partial bundle is not sent. That cancel is
+///    the library's, not the caller's: the transport is still closed.
 /// 2. **Explicit close** — call [`Self::close`]. Best-effort flushes
 ///    any buffered partial bundle and ends the stream (same as Drop,
 ///    as silently), marks the sender
 ///    closed so subsequent `send_ts` / `flush` calls return
 ///    [`SenderErrorSource::Transport`]`(`[`tst_core::transport::TransportError::Closed`]`)`,
-///    then closes the transport. Idempotent. Called directly in Rust it
+///    then closes the transport, or abandons it when the caller fired
+///    the cancel before the close. Idempotent. Called directly in Rust it
 ///    is equivalent to Drop. A binding's `close()`
 ///    (`AutoCloseable`/`__exit__`/`.use { }`/`tst_sender_close`) cancels
 ///    the transport first and then closes, so a partial bundle buffered
 ///    against a lost peer is dropped rather than replayed through a
-///    reconnect.
+///    reconnect; that cancel is not the caller's, and the transport is
+///    abandoned only when the caller had cancelled first.
 /// 3. **Graceful finish** — call [`Self::finish`]. Sends the retained
 ///    bundles, the partial bundle and whatever its end-of-stream pass
 ///    still verifies to the still-live transport, and reports what it
@@ -187,6 +192,9 @@ impl crate::shell_error::ShellError for SenderError {
 ///    `send_ts`; how soon depends on the transport (SRT closes the
 ///    socket, the others notice at their next poll tick); see
 ///    [the cancel coverage table](https://github.com/aklofas/ts-transformer/blob/main/docs/reference/srt-cancel-handle.md#cancel-coverage-by-transport).
+///    A later `close()` or Drop abandons the transport (a `tcp://` one
+///    resets a connection whose written bytes have not left the
+///    machine); a `finish()` before the cancel, or after it, closes it.
 ///
 /// ## Per-language idiom
 ///
@@ -568,7 +576,7 @@ impl<T: Transport> Sender<T> {
         if self.closed {
             return Ok(());
         }
-        self.end()
+        self.end(Ending::Close)
     }
 
     /// Ends the stream as [`Self::finish`] does, best-effort and without
@@ -576,26 +584,33 @@ impl<T: Transport> Sender<T> {
     /// as TS leave one `tracing` warning with their count. Mirrors Drop,
     /// so explicit close == drop for AutoCloseable / __exit__ / .use { } /
     /// tst_sender_close(...) idioms.
+    ///
+    /// After the caller fired the cancel ([`Self::cancel_handle`]), the
+    /// transport is abandoned instead of closed
+    /// ([`Transport::abandon`]): a `tcp://` or `tcps://` connection whose
+    /// written bytes have not left the machine is reset. Without that
+    /// cancel, and after an earlier end, nothing changes.
     pub fn close(&mut self) {
         if self.closed {
             return;
         }
-        self.end_quietly();
+        self.end_quietly(ending::at_end(&self.transport));
     }
 
     /// The end of the stream, shared by `finish`, `close` and drop: one
     /// attempt at everything a flush sends and everything the framer's
     /// end-of-stream pass still verifies, then the sender is closed and
-    /// the transport with it. A send error is the result; without one,
-    /// bytes the framer could not verify are.
-    fn end(&mut self) -> Result<(), SenderError> {
+    /// the transport with it (closed or abandoned, as `ending` says). A
+    /// send error is the result; without one, bytes the framer could not
+    /// verify are.
+    fn end(&mut self, ending: Ending) -> Result<(), SenderError> {
         let sent = self.drain_pending().and_then(|()| {
             let bundles = self.framing.finish();
             self.send_framed(bundles)
         });
         let left = self.framing.buffered_bytes();
         self.closed = true;
-        self.transport.close();
+        ending.apply(&mut self.transport);
         sent?;
         if left > 0 {
             return Err(TsFramingError::UnsentTail { bytes: left as u64 }.into());
@@ -603,11 +618,11 @@ impl<T: Transport> Sender<T> {
         Ok(())
     }
 
-    fn end_quietly(&mut self) {
+    fn end_quietly(&mut self, ending: Ending) {
         if let Err(SenderError {
             source: SenderErrorSource::Framing(TsFramingError::UnsentTail { bytes }),
             ..
-        }) = self.end()
+        }) = self.end(ending)
         {
             tracing::warn!(
                 bytes,
@@ -645,12 +660,13 @@ impl<T: Transport> Sender<T> {
 }
 
 /// Drop ends the stream (best-effort: the buffered partial bundle and the
-/// end-of-stream pass), then closes the transport. Equivalent to calling
-/// [`Sender::close`] explicitly — FFI bindings may use either idiom.
+/// end-of-stream pass), then closes the transport, or abandons it after the
+/// caller's cancel. Equivalent to calling [`Sender::close`] explicitly — FFI
+/// bindings may use either idiom.
 impl<T: Transport> Drop for Sender<T> {
     fn drop(&mut self) {
         if !self.closed {
-            self.end_quietly();
+            self.end_quietly(ending::at_end(&self.transport));
         }
         let _enter = self._span.0.enter();
         tracing::info!("Sender closed");
@@ -1494,5 +1510,56 @@ mod tests {
             SenderErrorSource::Transport(TransportError::Closed)
         ));
         assert!(state.lock().unwrap().delivered.is_empty());
+    }
+}
+
+#[cfg(test)]
+mod ending_tests {
+    use super::*;
+    use crate::ending::testing::{EndLog, Ends, seen};
+
+    fn sender(cancelled: bool) -> (Sender<EndLog>, Ends) {
+        let (t, ends) = EndLog::new();
+        let s = Sender::new(t, SenderConfig::default());
+        if cancelled {
+            s.cancel_handle().expect("a cancel handle").cancel();
+        }
+        (s, ends)
+    }
+
+    #[test]
+    fn close_and_drop_abandon_exactly_after_the_callers_cancel() {
+        for cancelled in [false, true] {
+            let want = if cancelled { "abandon" } else { "close" };
+            let (mut s, ends) = sender(cancelled);
+            s.close();
+            assert_eq!(seen(&ends), [want], "close, cancelled {cancelled}");
+            let (s, ends) = sender(cancelled);
+            drop(s);
+            assert_eq!(seen(&ends), [want], "drop, cancelled {cancelled}");
+        }
+    }
+
+    #[test]
+    fn finish_always_closes() {
+        for cancelled in [false, true] {
+            let (mut s, ends) = sender(cancelled);
+            let _ = s.finish();
+            assert_eq!(seen(&ends), ["close"], "cancelled {cancelled}");
+        }
+    }
+
+    #[test]
+    fn after_finish_the_callers_cancel_abandons_nothing() {
+        for by_close in [true, false] {
+            let (mut s, ends) = sender(false);
+            s.finish().expect("finish");
+            s.cancel_handle().expect("a cancel handle").cancel();
+            if by_close {
+                s.close();
+            }
+            drop(s);
+            assert_eq!(seen(&ends), ["close"], "by close {by_close}");
+        }
     }
 }

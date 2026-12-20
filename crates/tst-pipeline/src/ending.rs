@@ -82,7 +82,7 @@ pub(crate) fn scoped<R>(_e: Ending, f: impl FnOnce() -> R) -> R {
 }
 
 /// A transport for the shells' unit tests that records how it was ended.
-#[cfg(all(test, feature = "std"))]
+#[cfg(test)]
 pub(crate) mod testing {
     use alloc::sync::Arc;
     use alloc::vec::Vec;
