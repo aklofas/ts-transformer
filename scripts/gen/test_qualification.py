@@ -2788,6 +2788,25 @@ class SoakProfileGateTests(unittest.TestCase):
 
     KIND = {"x86_64": "soak", "aarch64": "soak (aarch64)"}
 
+    def test_a_newer_release_length_run_outside_the_profile_is_the_judged_soak_and_refused(self):
+        # The gate judges the newest release-length soak on an equivalent tree, so such a run
+        # in the table hides an older release-profile pass (it fails closed). A run that is not
+        # the release experiment is launched under TSTRANS_NOT_A_RELEASE=1 and gets no row.
+        def gate(duration):
+            return collect(release=True, archives=archives_toml(
+                archive_row("soak-rel", "soak", SHA, legs=FIVE, arch="x86_64", date="2026-12-01"),
+                archive_row("soak-other", "soak", SHA, legs=FIVE, arch="x86_64", date="2026-12-02",
+                            duration=duration, profile=False),
+                archive_row("corpus-rel", "corpus", SHA, counts=COUNTS)))
+        rec = gate(172800)
+        self.assertEqual(rec["release_vm"]["soak"]["id"], "soak-other")
+        self.assertEqual(rec["verdict_reasons"], [
+            "soak: archive soak-other did not run the release profile (release_profile = false)"])
+        # A shorter one is not release-length, and a pass is no negative evidence.
+        rec = gate(180)
+        self.assertEqual(rec["release_vm"]["soak"]["id"], "soak-rel")
+        self.assertEqual(rec["verdict"], "GO", rec["verdict_reasons"])
+
     def collect(self, arch, **row):
         rows = [archive_row("soak-" + a, "soak", SHA, legs=FIVE, arch=a, **(row if a == arch else {}))
                 for a in q.ARCHES]
