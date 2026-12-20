@@ -500,7 +500,11 @@ public class MuxSender extends NativeHandle {
      * buffer) ends with the transport's {@code CLOSED} and this call returns
      * promptly; then best-effort drains any pending bytes and drops the
      * underlying transport. Idempotent — subsequent calls are no-ops. A {@code close()}
-     * with nothing parked simply closes.
+     * with nothing parked simply closes. That cancel is not yours: the connection
+     * closes in order. After your own {@code cancelHandle().cancel()}, a
+     * {@code tcp://} or {@code tcps://} connection is reset instead when bytes the
+     * sender wrote have not left the machine; a {@link #finish()} before the cancel
+     * keeps the in-order end.
      */
     @Override public void close() { super.close(); }
 

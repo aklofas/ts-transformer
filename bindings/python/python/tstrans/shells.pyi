@@ -253,7 +253,12 @@ class Sender:
     def socket_stats(self) -> SocketStats: ...
     def srt_stats(self) -> SrtStats:
         """Raises TypeError unless the shell was opened from an srt:// URL."""
-    def close(self) -> None: ...
+    def close(self) -> None:
+        """Cancel a ``send_bytes()`` parked on another thread, then close
+        the transport in order, sending nothing still buffered. After your
+        own ``cancel_handle().cancel()`` a ``tcp://`` or ``tcps://``
+        connection is reset instead when bytes the sender wrote have not
+        left the machine. Idempotent."""
     def finish(self) -> None:
         """Flush the partial and retained bundles, close the transport
         without cancelling first, and raise the flush's error (the
@@ -477,7 +482,12 @@ class MuxSender:
 
     def stats(self) -> Tuple[SocketStats, MuxerStats]: ...
     def cancel_handle(self) -> CancelHandle: ...
-    def close(self) -> None: ...
+    def close(self) -> None:
+        """Cancel a send parked on another thread, then close the transport
+        in order, discarding pending bytes. After your own
+        ``cancel_handle().cancel()`` a ``tcp://`` or ``tcps://`` connection
+        is reset instead when bytes the sender wrote have not left the
+        machine. Idempotent."""
     def finish(self) -> None:
         """Drain pending bytes to the transport, raise the first drain error
         (the transport's error class), then close.

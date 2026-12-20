@@ -250,6 +250,16 @@ already have pre-muxed TS bytes from elsewhere (e.g. ffmpeg pipe).
 `RawSender<T>` is the byte-blind one-message-per-call primitive — rarely
 the right choice unless you're building your own framing layer.
 
+**A shell you cancelled abandons its transport.** When you fired a
+sender shell's cancel (`cancel_handle()`) before its `close()` or drop,
+the shell ends its transport with `Transport::abandon` instead of
+`close`: a `tcp://` or `tcps://` connection whose written bytes have not
+left the machine is reset, and the receiver reads a reset, not the end of
+the stream. `finish()` never resets, and neither does an end after it. A
+`TcpTransport` or `ManagedTransport` used without a shell is not reset by
+its `close()`: call `abandon()` for that. See
+[A cancelled TCP sender resets](/docs/reference/srt-cancel-handle.md#a-cancelled-tcp-sender-resets).
+
 **Reconnect is opt-in via wrappers.** A bare `SrtTransport` connects
 once and fails hard on disconnect. To get exponential-backoff reconnect
 + a configurable gap buffer, wrap with `ManagedTransport<T>` on the

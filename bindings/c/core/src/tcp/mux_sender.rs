@@ -99,6 +99,14 @@ pub unsafe extern "C" fn tst_tcp_mux_sender_open(
 /// discarded. Call `tst_tcp_mux_sender_finish` first for a lossless end of
 /// stream.
 ///
+/// The connection then closes in order. After `tst_tcp_mux_sender_cancel`,
+/// the close resets the connection instead when bytes the sender wrote
+/// have not left the machine (on Linux, the kernel holds bytes it has not
+/// sent; on macOS and Windows, the last send met a full send buffer; a
+/// `tcps://` connection still holds TLS records), and the receiver reads a
+/// reset. A `tst_tcp_mux_sender_finish` before the cancel keeps the
+/// in-order end.
+///
 /// # Safety
 ///
 /// `p` must be NULL or a valid non-freed `*mut TstTcpMuxSender` returned
@@ -125,7 +133,9 @@ pub unsafe extern "C" fn tst_tcp_mux_sender_close(p: *mut TstTcpMuxSender) {
 /// `tst_tcp_mux_sender_close`.
 ///
 /// The cancel is terminal: the call that observes it and every later
-/// `push_*` on this handle return `TST_E_CLOSED`.
+/// `push_*` on this handle return `TST_E_CLOSED`. The
+/// `tst_tcp_mux_sender_close` after it resets the connection when bytes
+/// the sender wrote have not left the machine.
 ///
 /// Returns 0, or `TST_E_INVALID_CONFIG` if `p` is null.
 ///

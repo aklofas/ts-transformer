@@ -571,7 +571,7 @@ impl<T: Transport> Sender<T> {
     ///   [`SenderStats::bytes_skipped_for_sync`] only.
     ///
     /// The sender is marked closed and the transport closed whatever is
-    /// returned.
+    /// returned, never abandoned, also after the caller's cancel.
     pub fn finish(&mut self) -> Result<(), SenderError> {
         if self.closed {
             return Ok(());

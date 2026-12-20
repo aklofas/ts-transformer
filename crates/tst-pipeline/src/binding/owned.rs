@@ -101,7 +101,10 @@ use tst_core::transport::{EndReason, EndReasonHandle};
 pub trait Close {
     /// The shell's own close error (e.g. a failed final flush).
     type Error: core::fmt::Debug + core::fmt::Display;
-    /// Close the value. Called at most once per value by [`Owned::close`].
+    /// Close the value. Called at most once per value by [`Owned::close`],
+    /// inside the ending scope set from the caller's mark: a sending shell
+    /// reads its ending there, not off the latch `Owned::close` has just
+    /// set to wake it.
     fn close(&mut self) -> Result<(), Self::Error>;
 }
 

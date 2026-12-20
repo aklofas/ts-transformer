@@ -254,8 +254,11 @@ public class Sender extends NativeHandle {
      * thread ends with the transport's {@code CLOSED} and this call returns
      * promptly; a partial bundle in the framing buffer is not delivered, so
      * {@link #finish()} (or {@link #flush()}) first when the tail matters.
-     * Idempotent. After close, further calls throw {@code IllegalStateException},
-     * except {@link #finish()}, which does nothing.
+     * That cancel is not yours: the connection closes in order. After your own
+     * {@code cancelHandle().cancel()}, a {@code tcp://} or {@code tcps://}
+     * connection is reset instead when bytes the sender wrote have not left the
+     * machine. Idempotent. After close, further calls throw
+     * {@code IllegalStateException}, except {@link #finish()}, which does nothing.
      */
     @Override public void close() { super.close(); }
 

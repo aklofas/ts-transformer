@@ -1063,7 +1063,11 @@ that start inside them (one for 188 bytes, two for 376, and one more for each
 further 188 non-packet bytes sent before the sender finds the real grid),
 which the sender would otherwise have found; it takes a flush or the end
 inside the first 376 bytes, and about one random start in 256.
-`close()` cancels first and sends nothing the sender holds.
+`close()` cancels first and sends nothing the sender holds. That cancel is
+not yours: a `tcp://` or `tcps://` sender's `close()` closes the connection in
+order. After your own `cancelHandle().cancel()`, `close()` resets it instead
+when bytes it wrote have not left the machine; see
+[A cancelled TCP sender resets](/docs/reference/srt-cancel-handle.md#a-cancelled-tcp-sender-resets).
 
 ### RecvTransport hello
 
@@ -1341,7 +1345,7 @@ falls into two groups.
 
 | Accessor | While a call is parked | Once closed |
 |---|---|---|
-| `close()` (every class but `RtspSession`, `RtspServer` and `OpenCancel`: see below), `CancelHandle.cancel()` / `isCancelled()` | cancel first, then free | quiet |
+| `close()` (every class but `RtspSession`, `RtspServer` and `OpenCancel`: see below), `CancelHandle.cancel()` / `isCancelled()` | cancel first, then free (a `tcp://` sender's `close()` resets its connection only after your own `cancel()`) | quiet |
 | `cancelHandle()` | a new handle | throws `IllegalStateException` |
 | `isAlive()` | `true` — a parked call means the object is open | `false` |
 | `localAddr()` (`srt.Listener`, `H264Receiver`) | the value captured when the object was built | throws `IllegalStateException` |

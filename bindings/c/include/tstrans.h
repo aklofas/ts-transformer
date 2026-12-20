@@ -12321,7 +12321,9 @@ struct TstTcpDemuxReceiver *tst_tcp_demux_receiver_open(const char *url,
  * `tst_tcp_mux_sender_close`.
  *
  * The cancel is terminal: the call that observes it and every later
- * `push_*` on this handle return `TST_E_CLOSED`.
+ * `push_*` on this handle return `TST_E_CLOSED`. The
+ * `tst_tcp_mux_sender_close` after it resets the connection when bytes
+ * the sender wrote have not left the machine.
  *
  * Returns 0, or `TST_E_INVALID_CONFIG` if `p` is null.
  *
@@ -12341,6 +12343,14 @@ struct TstTcpDemuxReceiver *tst_tcp_demux_receiver_open(const char *url,
  * Close is cancel-first and abortive: packets still buffered are
  * discarded. Call `tst_tcp_mux_sender_finish` first for a lossless end of
  * stream.
+ *
+ * The connection then closes in order. After `tst_tcp_mux_sender_cancel`,
+ * the close resets the connection instead when bytes the sender wrote
+ * have not left the machine (on Linux, the kernel holds bytes it has not
+ * sent; on macOS and Windows, the last send met a full send buffer; a
+ * `tcps://` connection still holds TLS records), and the receiver reads a
+ * reset. A `tst_tcp_mux_sender_finish` before the cancel keeps the
+ * in-order end.
  *
  * # Safety
  *
@@ -12854,7 +12864,9 @@ int tst_tcp_receiver_recv_ts(struct TstTcpReceiver *p,
  * `tst_tcp_sender_close`.
  *
  * The cancel is terminal: the call that observes it and every later
- * `_send_*` on this handle return `TST_E_CLOSED`.
+ * `_send_*` on this handle return `TST_E_CLOSED`. The
+ * `tst_tcp_sender_close` after it resets the connection when bytes the
+ * sender wrote have not left the machine.
  *
  * Returns 0, or `TST_E_INVALID_CONFIG` if `p` is null.
  *
@@ -12877,6 +12889,14 @@ int tst_tcp_receiver_recv_ts(struct TstTcpReceiver *p,
  * `tst_tcp_sender_flush` has sent, which is up to six packets that have
  * not yet formed a bundle, plus any bundles a failed send left queued
  * for the next call. Call `_flush` first to send what is buffered.
+ *
+ * The connection then closes in order: the receiver reads what it still
+ * takes, then the end of the stream. After `tst_tcp_sender_cancel`, the
+ * close resets the connection instead when bytes the sender wrote have
+ * not left the machine (on Linux, the kernel holds bytes it has not
+ * sent; on macOS and Windows, the last send met a full send buffer; a
+ * `tcps://` connection still holds TLS records), and the receiver reads a
+ * reset.
  *
  * # Safety
  *

@@ -140,7 +140,9 @@ class Transport:
 
     def cancel_handle(self) -> CancelHandle:
         """Lock-free cross-thread cancel handle; never waits behind a
-        parked call."""
+        parked call. Its ``cancel()`` is yours: a ``close()`` after it
+        resets the connection when bytes written to it have not left the
+        machine."""
         ...
 
     def send(self, payload: _BytesLike) -> None:
@@ -224,7 +226,11 @@ class Transport:
         ...
 
     def close(self) -> None:
-        """Close the transport. Idempotent."""
+        """Close the transport, in order. After ``cancel_handle().cancel()``
+        it resets the connection instead when bytes written to it have not
+        left the machine (on Linux, the kernel holds bytes it has not sent;
+        on macOS and Windows, the last ``send()`` met a full send buffer;
+        a ``tcps://`` connection still holds TLS records). Idempotent."""
         ...
 
     def stats(self) -> SocketStats:

@@ -254,7 +254,11 @@ both kinds ([Python](/docs/languages/python.md#what-answers-while-another-thread
   only marks the transport closed: its socket stays open, and its port
   bound, until the transport is dropped. TCP marks it closed and shuts the
   stream down (a TLS stream sends its `close_notify` first); the
-  descriptor is released when the transport drops. RTP drops its socket
+  descriptor is released when the transport drops. A TCP transport's
+  `Transport::abandon` (which the shells call after the caller's cancel,
+  see [A cancelled TCP sender resets](#a-cancelled-tcp-sender-resets))
+  resets the connection instead when bytes written to it have not left
+  the machine; it never waits either. RTP drops its socket
   at `close()` (a receiver fed by an RTSP interleaved session drops its
   channel instead), so the port is free when `close()` returns.
 - An `SrtListener`'s `close()`, `Drop` and cancel wait for a decision its
@@ -266,7 +270,9 @@ both kinds ([Python](/docs/languages/python.md#what-answers-while-another-thread
   decider returns.
 - `MuxSender::close()` cancels first, then waits for a send parked on
   another thread to honour the cancel and release the sender's lock, then
-  closes the transport. `MuxSender::finish()` cancels nothing: it waits
+  closes the transport. That cancel is its own, not the caller's: the
+  transport is abandoned instead only when the caller had fired the
+  cancel before `close()`. `MuxSender::finish()` cancels nothing: it waits
   behind a parked send, and each of its drain sends can take as long as
   the transport's send does.
 - `Sender::finish()` cancels nothing either: it waits behind a parked
@@ -284,14 +290,21 @@ both kinds ([Python](/docs/languages/python.md#what-answers-while-another-thread
 - `Drop` of a `MuxSender` or a `Sender` sends what is still buffered (a
   `Sender`: what its end-of-stream pass can verify) and then closes the
   transport, with no cancel first, so it takes as long as
-  that send and close take. The other shells' `Drop` adds nothing to the
-  transport's own.
+  that send and close take; when the caller had fired the cancel, the
+  transport is abandoned instead. A `RawSender`'s `Drop` abandons its
+  transport after the caller's cancel and otherwise adds nothing; the
+  other shells' `Drop` adds nothing to the transport's own.
 - A binding's `close()` (`Owned::close`) cancels, waits for the call
-  parked on the handle to return, then closes and drops the shell.
+  parked on the handle to return, then closes and drops the shell. That
+  cancel is the binding's own: the shell closes its transport, and
+  abandons it only when the caller had cancelled first.
 - `ManagedTransport::close()` runs the same wake-up as its cancel (without
   latching the cancel, so later sends report `Closed`), then
   joins an active reconnect worker, which waits for a `factory()` call in
-  flight; its `Drop` signals the same way and does not join.
+  flight, then closes the live inner transport; its `Drop` signals the
+  same way and does not join. It closes the inner whatever its latch
+  says; `ManagedTransport::abandon()` does the same and abandons the
+  inner (a shell over it calls that after the caller's cancel).
 - The servers and the RTSP client own threads or a runtime. The
   [Runtime ownership](/docs/reference/architecture.md#runtime-ownership)
   table lists what each one's `stop()`, `shutdown()`, `close()` and `Drop`
@@ -371,6 +384,37 @@ doesn't deprecate the cancel handle — sync consumers stay on the
 trait-object pattern above. See the **Sync vs. async** section in
 [`architecture.md`](./architecture.md) for the long form.
 
+## A cancelled TCP sender resets
+
+A `tcp://` or `tcps://` sender whose caller fired its cancel before its
+end resets the connection at that end when bytes it wrote have not left
+the machine: on Linux, the kernel holds bytes it has not sent; on macOS
+and Windows, which give no such count, its last send met a full send
+buffer; on every system, a `tcps://` connection holds TLS records not yet
+written to the socket. Otherwise it closes in order. Without the reset
+the operating system keeps those bytes and retries them for minutes after
+the sender has given up (about 340 s, measured on Linux 7.0 with its
+default TCP settings, against a receiver that accepts and never reads).
+
+The end is `close()` or the drop of a `Sender`, `MuxSender` or
+`RawSender`, and in every binding `close()`, the end of a `with` block or
+try-with-resources, or the collection of an object the caller had
+cancelled. `finish()` never resets, and neither does an end after it.
+
+Only the caller's cancel counts: a cancel handle's `cancel()` in Rust,
+Python and the JVM, and C's `tst_*_cancel`. The cancels the library fires
+itself to wake a parked call (in a binding's `close()`,
+`MuxSender::close()`, a managed sender's close), and the ones fired when
+an object is dropped or collected without `close()`, when a call panics,
+or in Python at interpreter exit, end with the ordinary close, as before.
+
+Even a healthy connection on a slow path holds part of the stream in the
+kernel for about one round trip after the last send, so a caller who
+cancels a healthy sender there will usually lose what the kernel had not
+yet sent: the receiver reads a connection reset, not the end of the
+stream. To deliver everything, end without a cancel: `finish()`, or
+`flush()` then `close()`.
+
 ## Cancel coverage by transport
 
 | Transport | Cancel handle | Notes |
@@ -379,7 +423,7 @@ trait-object pattern above. See the **Sync vs. async** section in
 | RTP (`tst-rtp`) | `RtpCancelHandle` | From `RtpTransport::cancel_handle()`, `RtpRecvTransport::cancel_handle()`, `H264Receiver::cancel_handle()` or the pipeline shell. A parked send or socket receive notices it at its next 100 ms socket timeout, a receive fed by an RTSP interleaved session at its next 100 ms channel wait, and `H264Receiver::recv_au` at its next 100 ms read timeout; the H.264 receiver then hands out the complete access units it holds and the one it can flush, and returns `ExplicitClose` on every later call. |
 | RTSP client and server (`tst-rtp`) | `RtspCancelHandle`, `RtspServerCancelHandle` | From `RtspClient::cancel_handle()` / `RtspServer::cancel_handle()`. On the client, a request waiting for its reply notices it within 100 ms and returns `RtspError::LocalCancel`. A request made after the cancel is still written first; if its write, its reply wait or its deadline then fails, it returns `LocalCancel` too. A request whose bytes the peer is not taking does not read the cancel until its write completes, its deadline passes or 5 s without progress end the control connection. The client's thread (`tst-rtsp-client`) reads the flag before each keepalive ping and starts no ping once it is set; it keeps reading the control connection and delivering interleaved media, since the receiver has its own `RtpCancelHandle`. On the server it is the hard cancel, on a started or a never-started server: registration and removal, rule edits, mount pushes and `start()` read it and are refused at once, a parked `next_publisher` notices it within 100 ms, and a task on the server's runtime notices it within 100 ms and ends the sessions, the listener, multicast senders and the publish side. Each publish mount's receiver then reads end of stream, as after `stop()`, in every binding; the receiver's own cancel, or its publish mount's, still reads as the cancel. A hard cancel fired while a `stop()` runs shortens that `stop()` only by ending the connections the server still reads after their last message (see [What each close, stop and drop waits for](#threading-guarantees)); see `RtspServerCancelHandle` for the detail. |
 | RTSP push (`tst-rtp`) | `RtspCancelHandle` | From `RtspPush::cancel_handle()` (`cancel_handle()` in Python, `cancelHandle()` on the JVM) or a sender shell over the push. A send waiting for room in the push's queue, `pause()` and `close()` waiting for the queue notice it within about 100 ms; the send returns `ExplicitClose`, as does every later data call. The session stays open until the push is closed or dropped. See [RTSP push](#rtsp-push-what-a-cancel-and-each-close-do). |
-| TCP / TLS (`tst-tcp`) | `TcpCancelHandle` | From the inherent `TcpTransport::cancel_handle()`, from `Transport::cancel_handle` / `RecvTransport::cancel_handle` on the same transport, or from the pipeline shell (which reads the trait method). All three hand back the same handle. A parked receive or send notices it at its next 100 ms socket timeout and returns `ExplicitClose`; a parked `TcpListener::accept_blocking` notices it at its next 5 ms poll and returns `TcpError::Closed`. |
+| TCP / TLS (`tst-tcp`) | `TcpCancelHandle` | From the inherent `TcpTransport::cancel_handle()`, from `Transport::cancel_handle` / `RecvTransport::cancel_handle` on the same transport, or from the pipeline shell (which reads the trait method). All three hand back the same handle. A parked receive or send notices it at its next 100 ms socket timeout and returns `ExplicitClose`; a parked `TcpListener::accept_blocking` notices it at its next 5 ms poll and returns `TcpError::Closed`. The cancel does not touch the socket; a sender's end after it resets the connection when written bytes have not left the machine (see [A cancelled TCP sender resets](#a-cancelled-tcp-sender-resets)). |
 | UDP (`tst-udp`) | `UdpCancelHandle` | From the inherent `UdpTransport::cancel_handle()` / `UdpRecvTransport::cancel_handle()`, the trait forms, or the pipeline shell. A parked `recv_bytes` observes it at its next ~100 ms poll tick and returns `ExplicitClose`; `send_bytes` never parks and checks it at entry. `close()` stays `Closed`. `recv_timeout` (per-call deadline) does not observe it — check `is_cancelled()` between slices. |
 | RIST (`tst-rist`) | `RistCancelHandle` | From the inherent `RistTransport::cancel_handle()` / `RistRecvTransport::cancel_handle()`, the trait forms, or the pipeline shell. Observed when the current 100 ms `rist_receiver_data_read2` tick returns (`ExplicitClose` instead of that tick's `Backpressure`) and at `send_bytes` entry. `close()` (→ `rist_destroy`) stays `Closed`. |
 | Managed wrappers (`tst-pipeline`) | `ManagedCancel`, `ManagedRecvCancel` | From `ManagedTransport` / `ManagedRecvTransport` `cancel_handle()` or the pipeline shell. Latches the wrapper, wakes a backoff wait at once and fires the live inner transport's handle, so a parked inner call notices it as that transport does. A `factory()` call in progress is not reached on the send side (`ManagedTransport::close()` waits for it); on the receive side only through a `FactoryCancel` slot (see [Managed receivers in listener mode](#managed-receivers-in-listener-mode)). |
