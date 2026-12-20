@@ -752,6 +752,40 @@ mod script_judges {
         );
     }
 
+    /// The first harvest's base judge swaps `--work` for a link to another
+    /// folder (standing in for an archive): the run stops before the next
+    /// harvest and makes nothing there.
+    #[test]
+    fn a_work_folder_swapped_for_a_link_stops_the_run() {
+        let ws = Workspace::new("work-link");
+        let first = ws.harvest("archive", "h1");
+        let second = ws.harvest("archive", "h2");
+        let elsewhere = ws.root.join("elsewhere");
+        fs::create_dir(&elsewhere).unwrap();
+        let swap = format!(
+            "w=$(dirname \"$(pwd)\"); mv \"$w\" \"$w.moved\"; ln -s '{}' \"$w\"\n",
+            elsewhere.display()
+        );
+        let base = judge(&ws, "base", "{}", &swap);
+        let cand = judge(&ws, "cand", "{}", "");
+        let work = ws.root.join("work");
+        let out = rejudge_many(&base, &cand, &[&first, &second], &work);
+        let err = String::from_utf8_lossy(&out.stderr);
+        let text = stdout(&out);
+        assert_eq!(fs::read_dir(&elsewhere).unwrap().count(), 0, "{text}{err}");
+        assert_eq!(out.status.code(), Some(2), "{text}{err}");
+        let work = ws.root.canonicalize().unwrap().join("work");
+        assert_eq!(
+            err,
+            format!(
+                "rejudge: --work {} is no longer the folder this run began with: stopped before \
+                 harvest 2, and nothing more is written\n",
+                work.display()
+            )
+        );
+        assert!(!text.contains("case 2-archive-h2"), "{text}");
+    }
+
     #[test]
     fn a_long_stream_is_printed_by_its_ends() {
         let ws = Workspace::new("long-stream");

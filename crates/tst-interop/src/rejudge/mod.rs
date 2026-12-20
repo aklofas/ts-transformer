@@ -665,9 +665,15 @@ pub fn run_case(
     case: &Case,
     base: &Binary,
     cand: &Binary,
-    dir: &Path,
+    work: &Folder,
     judge: &mut dyn Judge,
 ) -> Result<Judged, String> {
+    // A judge of an earlier case can have swapped `--work` for a link:
+    // nothing is made through it.
+    if !work.in_place() {
+        return Err(work_moved(work));
+    }
+    let dir = work.path.join(&case.name);
     let mut hashed: Vec<&str> = case.inputs.iter().map(String::as_str).collect();
     if case.archived {
         hashed.push(ARCHIVED_NAME);
@@ -683,7 +689,7 @@ pub fn run_case(
         None
     };
 
-    let case_dir = CaseFolder::create(dir)?;
+    let case_dir = Folder::create(&dir)?;
     let input = dir.join("input");
     let mut stage = Stage {
         dir: input.clone(),
@@ -704,11 +710,14 @@ pub fn run_case(
             return Err(e);
         }
         let argv = judge_argv(case, &input, &out);
+        if !work.in_place() {
+            return Err(work_moved(work));
+        }
         if let Err(e) = bin.unchanged(side) {
             stage.clear()?;
             return Err(e);
         }
-        let ran = judge.run(&bin.path, &argv, dir, &side_dir);
+        let ran = judge.run(&bin.path, &argv, &dir, &side_dir);
         if !case_dir.in_place() {
             return Err(format!(
                 "the {side} judge replaced its case folder {}, so nothing under that name is \
@@ -988,34 +997,49 @@ struct SideRecord {
     results_sha256: Option<String>,
 }
 
-/// A case's folder as the tool made it. The judges run inside it and can
-/// swap it for a link or another folder; once one has, the tool does
-/// nothing more under its name (a removal there would follow the link).
-struct CaseFolder {
+/// A folder by its name and identity: `--work` as the run began with it,
+/// or a case's folder as the tool made it. The judges run inside `--work`
+/// and can swap any folder there for a link or another folder; once one
+/// has, the tool does nothing more under its name (a removal there would
+/// follow the link).
+#[derive(Debug, Clone)]
+pub struct Folder {
     path: PathBuf,
     canonical: PathBuf,
     id: Option<(u64, u64)>,
 }
 
-impl CaseFolder {
-    /// Makes the folder new, so a name already taken (a judge of an earlier
-    /// case can leave a link at the next case's) is not used.
-    fn create(path: &Path) -> Result<CaseFolder, String> {
-        let err = |e: std::io::Error| format!("create {}: {e}", path.display());
-        if let Some(parent) = path.parent() {
-            fs::create_dir_all(parent).map_err(err)?;
-        }
-        fs::create_dir(path).map_err(err)?;
+impl Folder {
+    /// The folder at `path` as it is now; a link to one is refused.
+    ///
+    /// # Errors
+    /// When `path` is not a folder.
+    pub fn existing(path: &Path) -> Result<Folder, String> {
+        let err = |e: std::io::Error| format!("{}: {e}", path.display());
         let meta = fs::symlink_metadata(path).map_err(err)?;
-        Ok(CaseFolder {
+        if !meta.is_dir() {
+            return Err(format!("{} is not a folder", path.display()));
+        }
+        Ok(Folder {
             path: path.to_path_buf(),
             canonical: path.canonicalize().map_err(err)?,
             id: file_id(&meta),
         })
     }
 
-    /// Still the folder that was made, under the same name.
-    fn in_place(&self) -> bool {
+    pub fn path(&self) -> &Path {
+        &self.path
+    }
+
+    /// Makes the folder new, so a name already taken (a judge of an earlier
+    /// case can leave a link at the next case's) is not used.
+    fn create(path: &Path) -> Result<Folder, String> {
+        fs::create_dir(path).map_err(|e| format!("create {}: {e}", path.display()))?;
+        Folder::existing(path).map_err(|e| format!("create {e}"))
+    }
+
+    /// Still the same folder, under the same name.
+    pub fn in_place(&self) -> bool {
         matches!(fs::symlink_metadata(&self.path),
             Ok(meta) if meta.is_dir() && file_id(&meta) == self.id)
             && self
@@ -1023,6 +1047,14 @@ impl CaseFolder {
                 .canonicalize()
                 .is_ok_and(|resolved| resolved == self.canonical)
     }
+}
+
+/// Why nothing more is done under `--work` once a judge has swapped it.
+pub fn work_moved(work: &Folder) -> String {
+    format!(
+        "--work {} is no longer the folder this run began with",
+        work.path.display()
+    )
 }
 
 /// The staged copies one judge reads.
@@ -1312,6 +1344,13 @@ mod tests {
 
     const RESULTS: &str = r#"{"rss_slope_threshold_kb_per_hour":200.0,"legs":[{"leg":"srt","outage_period_s":14400},{"leg":"rist","outage_period_s":null}],"verdicts":[{"name":"a","pass":true}],"overall_pass":true}"#;
 
+    /// `<root>/work`, made when missing, as a run's `--work`.
+    fn work_folder(root: &Path) -> Folder {
+        let work = root.join("work");
+        fs::create_dir_all(&work).unwrap();
+        Folder::existing(&work).unwrap()
+    }
+
     /// A build's copy under `dir`, for a judge that never starts it.
     fn binary(dir: &Path, name: &str) -> Binary {
         let build = dir.join(format!("{name}.build"));
@@ -1390,8 +1429,8 @@ mod tests {
         let write = format!("{FIND_OUT}printf '{{}}' > \"$out\"\n");
         let base = script(&scratch.0, "base", &format!("{write}printf '\\377' >&2\n"));
         let cand = script(&scratch.0, "cand", &format!("{write}printf '\\376' >&2\n"));
-        let dir = scratch.0.join("work").join(&case.name);
-        let judged = run_case(&case, &base, &cand, &dir, &mut ProcessJudge::new()).unwrap();
+        let work = work_folder(&scratch.0);
+        let judged = run_case(&case, &base, &cand, &work, &mut ProcessJudge::new()).unwrap();
         let Outcome::Differ(entries) = &judged.outcome else {
             panic!("two different stderr bytes read {:?}", judged.outcome);
         };
@@ -1417,7 +1456,7 @@ mod tests {
             &case,
             &binary(&scratch.0, "base"),
             &binary(&scratch.0, "cand"),
-            &scratch.0.join("work").join(&case.name),
+            &work_folder(&scratch.0),
             &mut judge,
         )
         .unwrap();
@@ -1445,7 +1484,7 @@ mod tests {
             &case,
             &binary(&scratch.0, "base"),
             &binary(&scratch.0, "cand"),
-            &scratch.0.join("work").join(&case.name),
+            &work_folder(&scratch.0),
             &mut judge,
         )
         .unwrap();
@@ -1599,7 +1638,7 @@ mod tests {
             |_: usize, _: &[OsString]| (0, String::new(), Some(RESULTS.to_string())),
             0,
         );
-        let work = scratch.0.join("work").join(&case.name);
+        let work = work_folder(&scratch.0);
         let judged = run_case(
             &case,
             &binary(&scratch.0, "base"),
@@ -1659,7 +1698,7 @@ mod tests {
             &case,
             &binary(&scratch.0, "base"),
             &binary(&scratch.0, "cand"),
-            &scratch.0.join("work").join(&case.name),
+            &work_folder(&scratch.0),
             &mut judge,
         )
         .unwrap_err();
@@ -1687,12 +1726,13 @@ mod tests {
             },
             0,
         );
-        let dir = scratch.0.join("work").join(&case.name);
+        let work = work_folder(&scratch.0);
+        let dir = work.path().join(&case.name);
         let err = run_case(
             &case,
             &binary(&scratch.0, "base"),
             &binary(&scratch.0, "cand"),
-            &dir,
+            &work,
             &mut judge,
         )
         .unwrap_err();
@@ -1724,12 +1764,13 @@ mod tests {
             },
             0,
         );
-        let dir = scratch.0.join("work").join(&case.name);
+        let work = work_folder(&scratch.0);
+        let dir = work.path().join(&case.name);
         run_case(
             &case,
             &binary(&scratch.0, "base"),
             &binary(&scratch.0, "cand"),
-            &dir,
+            &work,
             &mut judge,
         )
         .unwrap();
@@ -1763,13 +1804,14 @@ mod tests {
                 started.display()
             ),
         );
-        let dir = scratch.0.join("work").join(&case.name);
+        let work = work_folder(&scratch.0);
+        let dir = work.path().join(&case.name);
         // The bound also governs the base script, which must not read as
         // hung on a box that stalls its start for a moment.
         let mut judge = ProcessJudge {
             bound: Duration::from_secs(5),
         };
-        let err = run_case(&case, &base, &cand, &dir, &mut judge).unwrap_err();
+        let err = run_case(&case, &base, &cand, &work, &mut judge).unwrap_err();
         let prefix = "the cand judge did not finish within 5 s and was killed (pid ";
         assert!(err.starts_with(prefix), "{err}");
         assert!(!dir.join("input").exists());
@@ -1822,9 +1864,9 @@ mod tests {
         case: &Case,
         base: &Binary,
         cand: &Binary,
-        dir: &Path,
+        work: &Folder,
     ) -> Result<Judged, String> {
-        run_case_unblocked_with(case, base, cand, dir, ProcessJudge::new())
+        run_case_unblocked_with(case, base, cand, work, ProcessJudge::new())
     }
 
     #[cfg(unix)]
@@ -1832,11 +1874,11 @@ mod tests {
         case: &Case,
         base: &Binary,
         cand: &Binary,
-        dir: &Path,
+        work: &Folder,
         mut judge: impl Judge + Send + 'static,
     ) -> Result<Judged, String> {
-        let (case, base, cand, dir) = (case.clone(), base.clone(), cand.clone(), dir.to_owned());
-        unblocked(move || run_case(&case, &base, &cand, &dir, &mut judge))
+        let (case, base, cand, work) = (case.clone(), base.clone(), cand.clone(), work.clone());
+        unblocked(move || run_case(&case, &base, &cand, &work, &mut judge))
     }
 
     #[cfg(unix)]
@@ -1866,12 +1908,12 @@ mod tests {
                 },
                 0,
             );
-            let dir = scratch.0.join("work").join(&case.name);
+            let work = work_folder(&scratch.0);
             let err = run_case_unblocked_with(
                 &case,
                 &binary(&scratch.0, "base"),
                 &binary(&scratch.0, "cand"),
-                &dir,
+                &work,
                 judge,
             )
             .unwrap_err();
@@ -1923,12 +1965,12 @@ mod tests {
                     },
                     0,
                 );
-                let dir = scratch.0.join("work").join(&case.name);
+                let work = work_folder(&scratch.0);
                 let err = run_case_unblocked_with(
                     &case,
                     &binary(&scratch.0, "base"),
                     &binary(&scratch.0, "cand"),
-                    &dir,
+                    &work,
                     judge,
                 )
                 .unwrap_err();
@@ -1969,8 +2011,8 @@ mod tests {
                  d=$(dirname \"$out\"); rm -f \"$d/stdout\"; mkfifo \"$d/stdout\"\n"
             ),
         );
-        let dir = scratch.0.join("work").join(&case.name);
-        let judged = run_case_unblocked(&case, &base, &cand, &dir).unwrap();
+        let work = work_folder(&scratch.0);
+        let judged = run_case_unblocked(&case, &base, &cand, &work).unwrap();
         assert_eq!(judged.cand.stdout, b"real-output\n");
     }
 
@@ -1985,8 +2027,9 @@ mod tests {
             &format!("{FIND_OUT}printf '{{}}' > \"$out\"\n"),
         );
         let cand = script(&scratch.0, "cand", &format!("{FIND_OUT}mkfifo \"$out\"\n"));
-        let dir = scratch.0.join("work").join(&case.name);
-        let err = run_case_unblocked(&case, &base, &cand, &dir).unwrap_err();
+        let work = work_folder(&scratch.0);
+        let dir = work.path().join(&case.name);
+        let err = run_case_unblocked(&case, &base, &cand, &work).unwrap_err();
         let out = dir.join("cand").join(RESULTS_NAME);
         assert_eq!(
             err,
@@ -2016,8 +2059,9 @@ mod tests {
             "cand",
             &format!("{FIND_OUT}ln -s '{}' \"$out\"\n", outside.display()),
         );
-        let dir = scratch.0.join("work").join(&case.name);
-        let err = run_case_unblocked(&case, &base, &cand, &dir).unwrap_err();
+        let work = work_folder(&scratch.0);
+        let dir = work.path().join(&case.name);
+        let err = run_case_unblocked(&case, &base, &cand, &work).unwrap_err();
         let out = dir.join("cand").join(RESULTS_NAME);
         assert_eq!(
             err,
@@ -2026,6 +2070,40 @@ mod tests {
                 out.display()
             )
         );
+    }
+
+    /// `--work` swapped for a link before a case starts (by a judge of an
+    /// earlier case): nothing is made through the link.
+    #[cfg(unix)]
+    #[test]
+    fn a_work_folder_swapped_before_a_case_is_not_written_through() {
+        let scratch = Scratch::new("work-swapped");
+        let case = five_leg_case(&scratch.0);
+        let work = work_folder(&scratch.0);
+        let elsewhere = scratch.0.join("elsewhere");
+        fs::create_dir(&elsewhere).unwrap();
+        fs::rename(work.path(), scratch.0.join("work.moved")).unwrap();
+        std::os::unix::fs::symlink(&elsewhere, work.path()).unwrap();
+        let mut judge = Fake(
+            |_: usize, _: &[OsString]| (0, String::new(), Some(RESULTS.to_string())),
+            0,
+        );
+        let err = run_case(
+            &case,
+            &binary(&scratch.0, "base"),
+            &binary(&scratch.0, "cand"),
+            &work,
+            &mut judge,
+        )
+        .unwrap_err();
+        assert_eq!(
+            err,
+            format!(
+                "--work {} is no longer the folder this run began with",
+                work.path().display()
+            )
+        );
+        assert_eq!(fs::read_dir(&elsewhere).unwrap().count(), 0);
     }
 
     /// The tool creates a case's folder new: a name already taken (here by
@@ -2037,7 +2115,8 @@ mod tests {
         let case = five_leg_case(&scratch.0);
         let elsewhere = scratch.0.join("elsewhere");
         fs::create_dir_all(&elsewhere).unwrap();
-        let dir = scratch.0.join("work").join(&case.name);
+        let work = work_folder(&scratch.0);
+        let dir = work.path().join(&case.name);
         fs::create_dir_all(dir.parent().unwrap()).unwrap();
         std::os::unix::fs::symlink(&elsewhere, &dir).unwrap();
         let mut judge = Fake(
@@ -2048,7 +2127,7 @@ mod tests {
             &case,
             &binary(&scratch.0, "base"),
             &binary(&scratch.0, "cand"),
-            &dir,
+            &work,
             &mut judge,
         )
         .unwrap_err();
