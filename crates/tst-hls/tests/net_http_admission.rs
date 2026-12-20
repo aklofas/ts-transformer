@@ -600,8 +600,8 @@ fn a_connection_ended_at_the_head_deadline_keeps_its_place_while_its_client_take
     std::thread::sleep(Duration::from_millis(1000));
     assert_refused_at_the_cap(addr);
     let st = server_stats_when(&p, |s| s.write_timeouts >= 1);
-    // Only Linux tells the server that the client had not taken the
-    // response when the head deadline came.
+    // Only on Linux does the server read that the client had not taken
+    // the response when the head deadline came.
     let request_timeouts = if cfg!(target_os = "linux") { 0 } else { 1 };
     assert_eq!(
         (

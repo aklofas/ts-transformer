@@ -331,8 +331,8 @@ connection gets every byte past the write timeout, and a client's reset
 after it ended its side frees the place at once. A fourth, `#[ignore]`d and
 run by hand in a network namespace, sends an ICMP error about a lingering
 connection through a raw socket and `TCP_REPAIR`. A connection the server
-ends lingers while the kernel holds bytes its client has not taken, and only
-Linux gives the server that count (`SIOCOUTQ`). Elsewhere the client's end
+ends lingers while the kernel holds bytes its client has not taken, and the
+server reads that count only on Linux (`SIOCOUTQ`). Elsewhere the client's end
 of its side ends the linger and a linger ends one write timeout after it
 began, so the three would fail there by design. Whether macOS's
 `SO_NWRITE` or Windows's `SIO_TCP_INFO` can give that count was not
