@@ -623,7 +623,8 @@ def _soak_entry(root, sha, s, memo):
     e = {"id": s["id"], "tree": s["tree"], "date": s["date"],
          "overall_pass": s["overall_pass"], "expected_duration_s": s.get("expected_duration_s"),
          "legs": s.get("legs"), "arch": s.get("arch"), "waiver": s.get("waiver"), "disposition": disposition(s),
-         "changed_paths": 0, "git_error": None}
+         "changed_paths": 0, "git_error": None,
+         JUDGE_KEY: s.get(JUDGE_KEY), PROFILE_KEY: s.get(PROFILE_KEY), COMPLETED_KEY: s.get(COMPLETED_KEY)}
     changed = _changed(root, sha, s["tree"], memo)
     if changed is None:
         e["changed_paths"] = None
@@ -717,6 +718,21 @@ def _judge_soak(root, sha, soaks, memo, required_s, kind):
         reasons.append("%s: archive %s ran legs %s; the release soak needs %s"
                        % (kind, soak["id"], ", ".join(soak.get("legs") or ()) or "none (undeclared)",
                           ", ".join(RELEASE_SOAK_LEGS)))
+    # The judge records whether the run was the release experiment; a row that does not
+    # say is one from before the judge could tell.
+    if soak[PROFILE_KEY] is None:
+        reasons.append("%s: archive %s does not say whether it ran the release profile (%s)"
+                       % (kind, soak["id"], PROFILE_KEY))
+    elif soak[PROFILE_KEY] is not True:
+        reasons.append("%s: archive %s did not run the release profile (%s = false)" % (kind, soak["id"], PROFILE_KEY))
+    # A harvest judged again by a newer build is a diagnostic: the verdict that qualifies
+    # is the one the tested tree's own judge printed.
+    if not soak[JUDGE_KEY]:
+        reasons.append("%s: archive %s names no %s; a release soak names the build that judged it"
+                       % (kind, soak["id"], JUDGE_KEY))
+    elif soak[JUDGE_KEY] != soak["tree"]:
+        reasons.append("%s: archive %s was judged by the build of %s, not of its tree %s; a result judged by "
+                       "another build never qualifies" % (kind, soak["id"], soak[JUDGE_KEY], soak["tree"]))
     return soak, reasons
 
 
