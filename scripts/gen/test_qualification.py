@@ -77,6 +77,7 @@ schema_version = 0
 expected_files = 260
 expected_manifest_sha256 = "cccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccc"
 expected_baseline_manifest_sha256 = "bbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbb"
+expected_baseline_digests_sha256 = "aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa"
 
 [soak]
 required_duration_s = 172800
@@ -1025,7 +1026,7 @@ class ArchiveTests(unittest.TestCase):
     def test_validate_archives(self):
         good = q.parse_archives(ARCHIVES)
         self.assertEqual(q.validate_archives(good), [])
-        bad = q.parse_archives(ARCHIVES + ARCHIVES.split("\n", 8)[8].replace("soak-x", "soak-x"))
+        bad = q.parse_archives(ARCHIVES + ARCHIVES.split("\n", 9)[9].replace("soak-x", "soak-x"))
         self.assertTrue(any("duplicate" in p for p in q.validate_archives(bad)))
         bad_kind = q.parse_archives(ARCHIVES.replace('"soak"', '"drill"'))
         self.assertTrue(any("kind" in p for p in q.validate_archives(bad_kind)))
@@ -1066,6 +1067,9 @@ COUNTS = dict(files=260, identical=258, changed_explained=2, invariant_failures=
 
 BASELINE = "b" * 64
 PIN = "c" * 64
+# The fixtures' `[corpus] expected_baseline_digests_sha256`: the decoded results a release
+# corpus row's baseline must hold.
+BDIG = "a" * 64
 _DEFAULT = object()
 
 
@@ -1098,8 +1102,8 @@ ARM_OK = archive_row("soak-arm-ok", "soak", SHA, legs=FIVE, arch="aarch64")
 
 def archives_toml(*rows):
     return ("schema_version = 0\n\n[corpus]\nexpected_files = %d\nexpected_manifest_sha256 = \"%s\"\n"
-            "expected_baseline_manifest_sha256 = \"%s\"\n\n"
-            "[soak]\nrequired_duration_s = 172800\n" % (COUNTS["files"], PIN, BASELINE) + "".join(rows))
+            "expected_baseline_manifest_sha256 = \"%s\"\nexpected_baseline_digests_sha256 = \"%s\"\n\n"
+            "[soak]\nrequired_duration_s = 172800\n" % (COUNTS["files"], PIN, BASELINE, BDIG) + "".join(rows))
 
 
 NO_SOAK = archives_toml(archive_row("corpus-rel", "corpus", SHA))
@@ -1313,6 +1317,112 @@ class ArchTests(unittest.TestCase):
     def test_soak_desc_and_block_name_the_arch_only_when_present(self):
         self.assertTrue(q._soak_desc(dict(ROW, arch="aarch64", legs=["srt"])).endswith(", legs srt, aarch64)"))
         self.assertTrue(q._soak_desc(dict(ROW, legs=["srt"])).endswith(", legs srt)"))
+
+
+def toml_rows(*rows):
+    """The archive table holding `rows`, each a dict of a row's keys (JSON values are TOML values here)."""
+    return archives_toml(*("\n[[archive]]\n" + "".join("%s = %s\n" % (k, json.dumps(v)) for k, v in r.items())
+                           for r in rows))
+
+
+SOAK_ROW = dict(id="s", kind="soak", tree=SHA, overall_pass=True, note="n", date="2026-10-18",
+                expected_duration_s=172800, legs=list(FIVE))
+CORPUS_ROW = dict(id="c", kind="corpus", tree=SHA, overall_pass=True, note="n", date="2026-10-18", **COUNTS)
+
+
+class EmittedKeyTests(unittest.TestCase):
+    """The keys the two row emitters write (`tst-interop report soak-row`, `corpus report
+    --archive-row`): typed, each on its own kind of row, and a row's date is its completion time's."""
+
+    def problems(self, *rows):
+        return q.validate_archives(q.parse_archives(toml_rows(*rows)))
+
+    def load(self, text):
+        with tempfile.TemporaryDirectory() as d:
+            put(os.path.join(d, "tests/coverage/evidence-archives.toml"), text)
+            return q.load_archives(d)
+
+    def test_well_formed_keys_validate(self):
+        for row in (dict(SOAK_ROW, judge_commit=SHA, release_profile=True),
+                    dict(SOAK_ROW, judge_commit="unknown", release_profile=False),
+                    dict(SOAK_ROW, completed_utc="2026-10-18T23:59:59Z"),
+                    dict(CORPUS_ROW, digests_sha256="9" * 64, baseline_digests_sha256="a" * 64,
+                         removed_explained=0, producer_commit=SHA, completed_utc="2026-10-18T00:00:00Z")):
+            with self.subTest(row=row):
+                self.assertEqual(self.problems(row), [])
+
+    def test_a_malformed_key_is_named(self):
+        for row, want in (
+                (dict(SOAK_ROW, judge_commit="abc"), "s: judge_commit must be a 40-hex commit or unknown"),
+                (dict(SOAK_ROW, judge_commit=SHA.upper()), "s: judge_commit must be a 40-hex commit or unknown"),
+                (dict(SOAK_ROW, release_profile="true"), "s: release_profile must be true or false"),
+                (dict(SOAK_ROW, release_profile=1), "s: release_profile must be true or false"),
+                (dict(SOAK_ROW, completed_utc="2026-10-18 23:59:59"),
+                 "s: completed_utc must be a UTC time YYYY-MM-DDTHH:MM:SSZ"),
+                (dict(SOAK_ROW, completed_utc="2026-10-18T24:00:00Z"),
+                 "s: completed_utc must be a UTC time YYYY-MM-DDTHH:MM:SSZ"),
+                (dict(SOAK_ROW, completed_utc=20261018), "s: completed_utc must be a UTC time YYYY-MM-DDTHH:MM:SSZ"),
+                (dict(CORPUS_ROW, digests_sha256="ABC"), "c: digests_sha256 must be 64 lowercase hex characters"),
+                (dict(CORPUS_ROW, baseline_digests_sha256="9" * 63),
+                 "c: baseline_digests_sha256 must be 64 lowercase hex characters"),
+                (dict(CORPUS_ROW, removed_explained=-1), "c: removed_explained must be an integer, 0 or more"),
+                (dict(CORPUS_ROW, removed_explained=True), "c: removed_explained must be an integer, 0 or more"),
+                (dict(CORPUS_ROW, producer_commit="HEAD"), "c: producer_commit must be a 40-hex commit or unknown")):
+            with self.subTest(want=want):
+                self.assertIn(want, self.problems(row))
+
+    def test_each_key_belongs_to_its_own_kind_of_row(self):
+        for row, want in (
+                (dict(CORPUS_ROW, judge_commit=SHA), "c: judge_commit belongs to soak rows only"),
+                (dict(CORPUS_ROW, release_profile=True), "c: release_profile belongs to soak rows only"),
+                (dict(SOAK_ROW, digests_sha256="9" * 64), "s: digests_sha256 belongs to corpus rows only"),
+                (dict(SOAK_ROW, baseline_digests_sha256="9" * 64),
+                 "s: baseline_digests_sha256 belongs to corpus rows only"),
+                (dict(SOAK_ROW, removed_explained=0), "s: removed_explained belongs to corpus rows only"),
+                (dict(SOAK_ROW, producer_commit=SHA), "s: producer_commit belongs to corpus rows only"),
+                (dict(id="t", kind="stress", tree=SHA, overall_pass=True, note="n", date="2026-10-18",
+                      completed_utc="2026-10-18T01:00:00Z"),
+                 "t: completed_utc belongs to soak and corpus rows only")):
+            with self.subTest(want=want):
+                self.assertIn(want, self.problems(row))
+
+    def test_a_row_is_dated_by_the_utc_day_its_run_completed(self):
+        for kind_row in (SOAK_ROW, CORPUS_ROW):
+            with self.subTest(kind=kind_row["kind"]):
+                self.assertEqual(self.problems(dict(kind_row, completed_utc="2026-10-18T00:00:00Z")), [])
+                self.assertIn("%s: date 2026-10-18 is not the date of completed_utc 2026-10-19T00:00:01Z"
+                              % kind_row["id"],
+                              self.problems(dict(kind_row, completed_utc="2026-10-19T00:00:01Z")))
+        # A hand-typed row for a stopped run has no completion time; its date stands alone.
+        self.assertEqual(self.problems(SOAK_ROW), [])
+
+    def test_load_archives_keeps_the_emitted_keys(self):
+        soak = dict(SOAK_ROW, judge_commit=SHA, release_profile=True, completed_utc="2026-10-18T01:02:03Z")
+        corpus = dict(CORPUS_ROW, id="c2", digests_sha256="9" * 64, baseline_digests_sha256="a" * 64,
+                      removed_explained=3, producer_commit=SHA, completed_utc="2026-10-18T04:05:06Z")
+        loaded, *_ = self.load(toml_rows(soak, corpus))
+        for got, want in zip(loaded, (soak, corpus)):
+            self.assertEqual({k: got[k] for k in want}, want)
+        # A row without them gains none.
+        loaded, *_ = self.load(toml_rows(SOAK_ROW))
+        self.assertFalse(set(loaded[0]) & {"judge_commit", "release_profile", "completed_utc"})
+
+    def test_the_baseline_digests_pin_is_empty_or_64_hex(self):
+        line = 'expected_baseline_digests_sha256 = "%s"\n' % BDIG
+        self.assertIn(line, archives_toml())
+        _, _, _, pins = self.load(archives_toml())
+        self.assertEqual(pins, (PIN, BASELINE, BDIG))
+        _, _, _, pins = self.load(archives_toml().replace(line, 'expected_baseline_digests_sha256 = ""\n'))
+        self.assertEqual(pins[2], "")
+        for text in (archives_toml().replace(line, ""),
+                     archives_toml().replace(line, 'expected_baseline_digests_sha256 = "xyz"\n'),
+                     archives_toml().replace(line, "expected_baseline_digests_sha256 = 0\n")):
+            with self.subTest(text=text):
+                with self.assertRaises(SystemExit) as e, contextlib.redirect_stderr(io.StringIO()) as err:
+                    self.load(text)
+                self.assertEqual(e.exception.code, 1)
+                self.assertIn('[corpus] expected_baseline_digests_sha256 is required, "" or 64 lowercase hex '
+                              'characters', err.getvalue())
 
 
 class ReleaseModeTests(unittest.TestCase):

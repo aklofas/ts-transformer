@@ -46,6 +46,14 @@ expected_files = 251
 expected_manifest_sha256 = "e56aa6f57282b92271a56bdedc3b2eed7f555958eb2a3d6bca898949b4d8770b"
 expected_baseline_manifest_sha256 = "e56aa6f57282b92271a56bdedc3b2eed7f555958eb2a3d6bca898949b4d8770b"
 
+# The decoded results a release corpus row's baseline must hold: the corpus tool's
+# `baseline_digests_sha256`, a SHA-256 over the baseline's manifest-listed digest files.
+# Empty between releases (a release refuses it empty). The release-prep pull request sets it:
+# at 0.11.0 from the release corpus row's `baseline_digests_sha256` once that row's
+# `baseline_manifest_sha256` matched the pin above (bootstrapped once), after that from the
+# released row's `digests_sha256`.
+expected_baseline_digests_sha256 = ""
+
 # The release soak's required length in seconds. A soak row qualifies as a release soak
 # when its expected_duration_s is at least this; the gate judges the newest such row that
 # stands for the tree. 48 hours from 0.10.0: hours are a proxy for event counts,
