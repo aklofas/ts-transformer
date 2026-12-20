@@ -481,7 +481,9 @@ public final class RtspPushSession extends NativeHandle {
      * session is not cancelled, and the close does not wait for it to run: it runs
      * nothing and throws {@code CLOSED}. Afterwards {@link #stats()} and
      * {@link #endReason()} keep the values the session ended with; on a session already
-     * converted into a sender, this call only fixes those values.
+     * converted into a sender, this call only fixes those values. It first sends
+     * the media still queued, so to a server that has stopped reading it ends at the client's 5 s
+     * write stall, which resets the connection; after a cancel it closes in order.
      */
     @Override public void close() {
         super.close();

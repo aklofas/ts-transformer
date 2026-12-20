@@ -1307,6 +1307,63 @@ class RtspPushTest {
         }
     }
 
+    /**
+     * What a server that reads nothing leaves in the client's kernel is bounded by the send
+     * buffer the system grants for {@code sndbuf}: read from the client's row in
+     * {@code /proc/self/net/tcp} (its {@code tx_queue}), the one place a JVM sees another
+     * library's socket.
+     */
+    @Test
+    @Timeout(30)
+    void aServerThatReadsNothingHoldsAtMostTheSendBuffer() throws Exception {
+        assumeTrue(isLinux(), "reads the client's socket in /proc/self/net/tcp");
+        try (ScriptedRecordServer peer = new ScriptedRecordServer(200, true);
+             RtspPushSession push = RtspClient.push(
+                 RtspClientConfig.builder(peer.url()).keepalive(false).sndbuf(256 * 1024).build(),
+                 PushDescription.mp2t())) {
+            Sending sending = Sending.start(push);
+            sending.awaitParked();
+            long queued = steadyTxQueue(peer.clientPort(), peer.serverPort());
+            assertTrue(queued > 0 && queued < 1024 * 1024, "tx_queue " + queued + " bytes");
+            try (RtspCancelHandle h = push.cancelHandle()) {
+                h.cancel();
+            }
+            assertTrue(sending.join(scaledMs(5_000)), "the parked send did not end");
+        }
+    }
+
+    /**
+     * The {@code tx_queue} once it is not zero and has stopped growing (three reads 20 ms
+     * apart). A starved client thread can have the send parked before the kernel has taken
+     * a byte, and what the kernel took early the server has acknowledged.
+     */
+    private static long steadyTxQueue(int local, int remote) throws Exception {
+        long deadline = System.nanoTime() + scaledMs(5_000) * 1_000_000L;
+        long last = txQueue(local, remote);
+        int steady = 0;
+        while (steady < 3) {
+            assertTrue(System.nanoTime() < deadline, "tx_queue never full and steady: " + last);
+            Thread.sleep(20);
+            long now = txQueue(local, remote);
+            steady = now > 0 && now == last ? steady + 1 : 0;
+            last = now;
+        }
+        return last;
+    }
+
+    /** The {@code tx_queue} of the IPv4 connection from {@code local} to {@code remote}. */
+    private static long txQueue(int local, int remote) throws IOException {
+        String localHex = String.format(":%04X", local);
+        String remoteHex = String.format(":%04X", remote);
+        for (String line : java.nio.file.Files.readAllLines(java.nio.file.Path.of("/proc/self/net/tcp"))) {
+            String[] f = line.trim().split("\\s+");
+            if (f.length > 4 && f[1].endsWith(localHex) && f[2].endsWith(remoteHex)) {
+                return Long.parseLong(f[4].substring(0, f[4].indexOf(':')), 16);
+            }
+        }
+        throw new AssertionError("no row for port " + local + " -> " + remote);
+    }
+
     private static void assumeLinux() {
         assumeTrue(isLinux(), "RTSP publish mounts gated to Linux (real sockets + tokio runtime)");
     }
@@ -1489,6 +1546,15 @@ class RtspPushTest {
 
         String url() {
             return "rtsp://127.0.0.1:" + listener.getLocalPort() + "/pub";
+        }
+
+        int serverPort() {
+            return listener.getLocalPort();
+        }
+
+        /** The client's local port: the accepted socket's remote port. */
+        int clientPort() {
+            return conn.getPort();
         }
 
         RtspClientConfig config() {

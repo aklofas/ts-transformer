@@ -245,7 +245,8 @@ public final class RtspSession extends NativeHandle {
      * the cancelled session: the TEARDOWN's reply is not awaited, and a live receiver
      * ends {@code RtpException(CLOSED)} whatever the server answers. An idle
      * {@code close()} does not cancel first. Handles from {@link #cancelHandle()} read
-     * cancelled afterwards.
+     * cancelled afterwards. The connection is closed in order; only the client's own 5 s
+     * write stall resets it.
      *
      * <p>A live TCP-interleaved {@link org.tstrans.shells.DemuxReceiver} from
      * {@link #intoDemuxReceiver()} ends with end of stream when the server accepts the
