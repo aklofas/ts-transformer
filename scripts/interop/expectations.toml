@@ -190,20 +190,6 @@ reason = "SRT-specific tail loss with a paced (tsp -P regulate --linger 5) sende
 failure_contains = "stream_sha256 mismatch"
 
 [[expect]]
-cell = "srt/tsp-to-us"
-profile = "baseline"
-verdict = "expected_unsupported"
-reason = "SRT-specific tail loss with a paced (tsp -P regulate --linger 5) sender: tst-interop recv's Teeing tap (below the demuxer, i.e. what libsrt actually delivered) already shows the shortfall, ruling out post-receipt processing loss. Tripling the sender's --linger to 15s reproduced the identical byte count, ruling out a sender-drain problem. A receive-deadline cause is ruled out as well: giving recv --seconds 20 (2.5x the peer's real 8s content) reproduces the identical byte shortfall for both tsp and gst senders — recv's own natural end-of-stream detection fires within ~1ms of the sender's own process exit regardless of the extra deadline margin, so no receive-side wait recovers bytes the sender's own -O srt/srtsink output path never queued for srt_sendmsg() in the first place. Narrowed to tsp's/GStreamer's own SRT output-plugin closing behavior (not reproduced over RIST/UDP with the identical -P regulate pacing over the same recv code) — exact upstream mechanism not independently confirmed against their source. No script-only fix exists; residual work is upstream or needs send-side reproduction outside this driver, not a tst-interop recv change. See README.md's 'Known, already-evidenced gaps' item 2."
-failure_contains = "stream_sha256 mismatch"
-
-[[expect]]
-cell = "srt/tsp-to-us-encrypted"
-profile = "baseline"
-verdict = "expected_unsupported"
-reason = "SRT-specific tail loss with a paced (tsp -P regulate --linger 5) sender: tst-interop recv's Teeing tap (below the demuxer, i.e. what libsrt actually delivered) already shows the shortfall, ruling out post-receipt processing loss. Tripling the sender's --linger to 15s reproduced the identical byte count, ruling out a sender-drain problem. A receive-deadline cause is ruled out as well: giving recv --seconds 20 (2.5x the peer's real 8s content) reproduces the identical byte shortfall for both tsp and gst senders — recv's own natural end-of-stream detection fires within ~1ms of the sender's own process exit regardless of the extra deadline margin, so no receive-side wait recovers bytes the sender's own -O srt/srtsink output path never queued for srt_sendmsg() in the first place. Narrowed to tsp's/GStreamer's own SRT output-plugin closing behavior (not reproduced over RIST/UDP with the identical -P regulate pacing over the same recv code) — exact upstream mechanism not independently confirmed against their source. No script-only fix exists; residual work is upstream or needs send-side reproduction outside this driver, not a tst-interop recv change. See README.md's 'Known, already-evidenced gaps' item 2."
-failure_contains = "stream_sha256 mismatch"
-
-[[expect]]
 cell = "rist/us-to-ffmpeg"
 profile = "baseline"
 verdict = "expected_unsupported"
@@ -341,90 +327,6 @@ profile = "klv-sync"
 verdict = "expected_unsupported"
 reason = "Companion finding to the async-KLV payload truncation (see the baseline reason on this same cell axis): for SynchronousMetadata KLV (stream_type 0x15, real H.222.0 5-byte Metadata_AU_cell header + real PES PTS), ffmpeg's remux strips that AU-cell header (the same 5-byte consumption, this time removing genuine wrapper bytes instead of UL-key bytes) AND downgrades the PMT's KLV stream_type from 0x15 to 0x06 on write-back, even though it correctly read 0x15 + the KLVA descriptor on input. This codebase's own demuxer then classifies the remuxed PID as Async carriage, matching what the wire PMT now says — self-consistent, not a demuxer bug. Verified byte-for-byte with tsp -P pes --save-es + tspsi PMT diff on a file-to-file remux. See README.md's 'Known, already-evidenced gaps' item 1. Verified on ffmpeg 6.1.1."
 failure_contains = "KLV records: got 0"
-
-[[expect]]
-cell = "srt-live/tsp-to-us/baseline"
-profile = "baseline"
-verdict = "expected_unsupported"
-reason = "SRT-specific tail loss with a paced (tsp -P regulate --linger 5) sender: tst-interop recv's Teeing tap (below the demuxer, i.e. what libsrt actually delivered) already shows the shortfall, ruling out post-receipt processing loss. Tripling the sender's --linger to 15s reproduced the identical byte count, ruling out a sender-drain problem. A receive-deadline cause is ruled out as well: giving recv --seconds 20 (2.5x the peer's real 8s content) reproduces the identical byte shortfall for both tsp and gst senders — recv's own natural end-of-stream detection fires within ~1ms of the sender's own process exit regardless of the extra deadline margin, so no receive-side wait recovers bytes the sender's own -O srt/srtsink output path never queued for srt_sendmsg() in the first place. Narrowed to tsp's/GStreamer's own SRT output-plugin closing behavior (not reproduced over RIST/UDP with the identical -P regulate pacing over the same recv code) — exact upstream mechanism not independently confirmed against their source. No script-only fix exists; residual work is upstream or needs send-side reproduction outside this driver, not a tst-interop recv change. See README.md's 'Known, already-evidenced gaps' item 2."
-failure_contains = "stream_sha256 mismatch"
-
-[[expect]]
-cell = "srt-live/tsp-to-us/klv-sync"
-profile = "klv-sync"
-verdict = "expected_unsupported"
-reason = "SRT-specific tail loss with a paced (tsp -P regulate --linger 5) sender: tst-interop recv's Teeing tap (below the demuxer, i.e. what libsrt actually delivered) already shows the shortfall, ruling out post-receipt processing loss. Tripling the sender's --linger to 15s reproduced the identical byte count, ruling out a sender-drain problem. A receive-deadline cause is ruled out as well: giving recv --seconds 20 (2.5x the peer's real 8s content) reproduces the identical byte shortfall for both tsp and gst senders — recv's own natural end-of-stream detection fires within ~1ms of the sender's own process exit regardless of the extra deadline margin, so no receive-side wait recovers bytes the sender's own -O srt/srtsink output path never queued for srt_sendmsg() in the first place. Narrowed to tsp's/GStreamer's own SRT output-plugin closing behavior (not reproduced over RIST/UDP with the identical -P regulate pacing over the same recv code) — exact upstream mechanism not independently confirmed against their source. No script-only fix exists; residual work is upstream or needs send-side reproduction outside this driver, not a tst-interop recv change. See README.md's 'Known, already-evidenced gaps' item 2."
-failure_contains = "stream_sha256 mismatch"
-
-[[expect]]
-cell = "srt-live/tsp-to-us/misp"
-profile = "misp"
-verdict = "expected_unsupported"
-reason = "SRT-specific tail loss with a paced (tsp -P regulate --linger 5) sender: tst-interop recv's Teeing tap (below the demuxer, i.e. what libsrt actually delivered) already shows the shortfall, ruling out post-receipt processing loss. Tripling the sender's --linger to 15s reproduced the identical byte count, ruling out a sender-drain problem. A receive-deadline cause is ruled out as well: giving recv --seconds 20 (2.5x the peer's real 8s content) reproduces the identical byte shortfall for both tsp and gst senders — recv's own natural end-of-stream detection fires within ~1ms of the sender's own process exit regardless of the extra deadline margin, so no receive-side wait recovers bytes the sender's own -O srt/srtsink output path never queued for srt_sendmsg() in the first place. Narrowed to tsp's/GStreamer's own SRT output-plugin closing behavior (not reproduced over RIST/UDP with the identical -P regulate pacing over the same recv code) — exact upstream mechanism not independently confirmed against their source. No script-only fix exists; residual work is upstream or needs send-side reproduction outside this driver, not a tst-interop recv change. See README.md's 'Known, already-evidenced gaps' item 2."
-failure_contains = "stream_sha256 mismatch"
-
-[[expect]]
-cell = "srt-live/tsp-to-us/h265-klv"
-profile = "h265-klv"
-verdict = "expected_unsupported"
-reason = "SRT-specific tail loss with a paced (tsp -P regulate --linger 5) sender: tst-interop recv's Teeing tap (below the demuxer, i.e. what libsrt actually delivered) already shows the shortfall, ruling out post-receipt processing loss. Tripling the sender's --linger to 15s reproduced the identical byte count, ruling out a sender-drain problem. A receive-deadline cause is ruled out as well: giving recv --seconds 20 (2.5x the peer's real 8s content) reproduces the identical byte shortfall for both tsp and gst senders — recv's own natural end-of-stream detection fires within ~1ms of the sender's own process exit regardless of the extra deadline margin, so no receive-side wait recovers bytes the sender's own -O srt/srtsink output path never queued for srt_sendmsg() in the first place. Narrowed to tsp's/GStreamer's own SRT output-plugin closing behavior (not reproduced over RIST/UDP with the identical -P regulate pacing over the same recv code) — exact upstream mechanism not independently confirmed against their source. No script-only fix exists; residual work is upstream or needs send-side reproduction outside this driver, not a tst-interop recv change. See README.md's 'Known, already-evidenced gaps' item 2."
-failure_contains = "stream_sha256 mismatch"
-
-[[expect]]
-cell = "srt-live/tsp-to-us/av1-klv-a"
-profile = "av1-klv-a"
-verdict = "expected_unsupported"
-reason = "SRT-specific tail loss with a paced (tsp -P regulate --linger 5) sender: tst-interop recv's Teeing tap (below the demuxer, i.e. what libsrt actually delivered) already shows the shortfall, ruling out post-receipt processing loss. Tripling the sender's --linger to 15s reproduced the identical byte count, ruling out a sender-drain problem. A receive-deadline cause is ruled out as well: giving recv --seconds 20 (2.5x the peer's real 8s content) reproduces the identical byte shortfall for both tsp and gst senders — recv's own natural end-of-stream detection fires within ~1ms of the sender's own process exit regardless of the extra deadline margin, so no receive-side wait recovers bytes the sender's own -O srt/srtsink output path never queued for srt_sendmsg() in the first place. Narrowed to tsp's/GStreamer's own SRT output-plugin closing behavior (not reproduced over RIST/UDP with the identical -P regulate pacing over the same recv code) — exact upstream mechanism not independently confirmed against their source. No script-only fix exists; residual work is upstream or needs send-side reproduction outside this driver, not a tst-interop recv change. See README.md's 'Known, already-evidenced gaps' item 2."
-failure_contains = "stream_sha256 mismatch"
-
-[[expect]]
-cell = "srt-live/tsp-to-us/av1-klv-b"
-profile = "av1-klv-b"
-verdict = "expected_unsupported"
-reason = "SRT-specific tail loss with a paced (tsp -P regulate --linger 5) sender: tst-interop recv's Teeing tap (below the demuxer, i.e. what libsrt actually delivered) already shows the shortfall, ruling out post-receipt processing loss. Tripling the sender's --linger to 15s reproduced the identical byte count, ruling out a sender-drain problem. A receive-deadline cause is ruled out as well: giving recv --seconds 20 (2.5x the peer's real 8s content) reproduces the identical byte shortfall for both tsp and gst senders — recv's own natural end-of-stream detection fires within ~1ms of the sender's own process exit regardless of the extra deadline margin, so no receive-side wait recovers bytes the sender's own -O srt/srtsink output path never queued for srt_sendmsg() in the first place. Narrowed to tsp's/GStreamer's own SRT output-plugin closing behavior (not reproduced over RIST/UDP with the identical -P regulate pacing over the same recv code) — exact upstream mechanism not independently confirmed against their source. No script-only fix exists; residual work is upstream or needs send-side reproduction outside this driver, not a tst-interop recv change. See README.md's 'Known, already-evidenced gaps' item 2."
-failure_contains = "stream_sha256 mismatch"
-
-[[expect]]
-cell = "srt-live/tsp-to-us/h266-klv"
-profile = "h266-klv"
-verdict = "expected_unsupported"
-reason = "SRT-specific tail loss with a paced (tsp -P regulate --linger 5) sender: tst-interop recv's Teeing tap (below the demuxer, i.e. what libsrt actually delivered) already shows the shortfall, ruling out post-receipt processing loss. Tripling the sender's --linger to 15s reproduced the identical byte count, ruling out a sender-drain problem. A receive-deadline cause is ruled out as well: giving recv --seconds 20 (2.5x the peer's real 8s content) reproduces the identical byte shortfall for both tsp and gst senders — recv's own natural end-of-stream detection fires within ~1ms of the sender's own process exit regardless of the extra deadline margin, so no receive-side wait recovers bytes the sender's own -O srt/srtsink output path never queued for srt_sendmsg() in the first place. Narrowed to tsp's/GStreamer's own SRT output-plugin closing behavior (not reproduced over RIST/UDP with the identical -P regulate pacing over the same recv code) — exact upstream mechanism not independently confirmed against their source. No script-only fix exists; residual work is upstream or needs send-side reproduction outside this driver, not a tst-interop recv change. See README.md's 'Known, already-evidenced gaps' item 2."
-failure_contains = "stream_sha256 mismatch"
-
-[[expect]]
-cell = "srt-live/tsp-to-us/audio"
-profile = "audio"
-verdict = "expected_unsupported"
-reason = "SRT-specific tail loss with a paced (tsp -P regulate --linger 5) sender: tst-interop recv's Teeing tap (below the demuxer, i.e. what libsrt actually delivered) already shows the shortfall, ruling out post-receipt processing loss. Tripling the sender's --linger to 15s reproduced the identical byte count, ruling out a sender-drain problem. A receive-deadline cause is ruled out as well: giving recv --seconds 20 (2.5x the peer's real 8s content) reproduces the identical byte shortfall for both tsp and gst senders — recv's own natural end-of-stream detection fires within ~1ms of the sender's own process exit regardless of the extra deadline margin, so no receive-side wait recovers bytes the sender's own -O srt/srtsink output path never queued for srt_sendmsg() in the first place. Narrowed to tsp's/GStreamer's own SRT output-plugin closing behavior (not reproduced over RIST/UDP with the identical -P regulate pacing over the same recv code) — exact upstream mechanism not independently confirmed against their source. No script-only fix exists; residual work is upstream or needs send-side reproduction outside this driver, not a tst-interop recv change. See README.md's 'Known, already-evidenced gaps' item 2."
-failure_contains = "stream_sha256 mismatch"
-
-[[expect]]
-cell = "srt-live/tsp-to-us/two-program"
-profile = "two-program"
-verdict = "expected_unsupported"
-reason = "SRT-specific tail loss with a paced (tsp -P regulate --linger 5) sender: tst-interop recv's Teeing tap (below the demuxer, i.e. what libsrt actually delivered) already shows the shortfall, ruling out post-receipt processing loss. Tripling the sender's --linger to 15s reproduced the identical byte count, ruling out a sender-drain problem. A receive-deadline cause is ruled out as well: giving recv --seconds 20 (2.5x the peer's real 8s content) reproduces the identical byte shortfall for both tsp and gst senders — recv's own natural end-of-stream detection fires within ~1ms of the sender's own process exit regardless of the extra deadline margin, so no receive-side wait recovers bytes the sender's own -O srt/srtsink output path never queued for srt_sendmsg() in the first place. Narrowed to tsp's/GStreamer's own SRT output-plugin closing behavior (not reproduced over RIST/UDP with the identical -P regulate pacing over the same recv code) — exact upstream mechanism not independently confirmed against their source. No script-only fix exists; residual work is upstream or needs send-side reproduction outside this driver, not a tst-interop recv change. See README.md's 'Known, already-evidenced gaps' item 2."
-failure_contains = "stream_sha256 mismatch"
-
-[[expect]]
-cell = "srt-live/tsp-to-us/pcr-tight"
-profile = "pcr-tight"
-verdict = "expected_unsupported"
-reason = "SRT-specific tail loss with a paced (tsp -P regulate --linger 5) sender: tst-interop recv's Teeing tap (below the demuxer, i.e. what libsrt actually delivered) already shows the shortfall, ruling out post-receipt processing loss. Tripling the sender's --linger to 15s reproduced the identical byte count, ruling out a sender-drain problem. A receive-deadline cause is ruled out as well: giving recv --seconds 20 (2.5x the peer's real 8s content) reproduces the identical byte shortfall for both tsp and gst senders — recv's own natural end-of-stream detection fires within ~1ms of the sender's own process exit regardless of the extra deadline margin, so no receive-side wait recovers bytes the sender's own -O srt/srtsink output path never queued for srt_sendmsg() in the first place. Narrowed to tsp's/GStreamer's own SRT output-plugin closing behavior (not reproduced over RIST/UDP with the identical -P regulate pacing over the same recv code) — exact upstream mechanism not independently confirmed against their source. No script-only fix exists; residual work is upstream or needs send-side reproduction outside this driver, not a tst-interop recv change. See README.md's 'Known, already-evidenced gaps' item 2."
-failure_contains = "stream_sha256 mismatch"
-
-[[expect]]
-cell = "srt-live/tsp-to-us/pcr-sparse"
-profile = "pcr-sparse"
-verdict = "expected_unsupported"
-reason = "SRT-specific tail loss with a paced (tsp -P regulate --linger 5) sender: tst-interop recv's Teeing tap (below the demuxer, i.e. what libsrt actually delivered) already shows the shortfall, ruling out post-receipt processing loss. Tripling the sender's --linger to 15s reproduced the identical byte count, ruling out a sender-drain problem. A receive-deadline cause is ruled out as well: giving recv --seconds 20 (2.5x the peer's real 8s content) reproduces the identical byte shortfall for both tsp and gst senders — recv's own natural end-of-stream detection fires within ~1ms of the sender's own process exit regardless of the extra deadline margin, so no receive-side wait recovers bytes the sender's own -O srt/srtsink output path never queued for srt_sendmsg() in the first place. Narrowed to tsp's/GStreamer's own SRT output-plugin closing behavior (not reproduced over RIST/UDP with the identical -P regulate pacing over the same recv code) — exact upstream mechanism not independently confirmed against their source. No script-only fix exists; residual work is upstream or needs send-side reproduction outside this driver, not a tst-interop recv change. See README.md's 'Known, already-evidenced gaps' item 2."
-failure_contains = "stream_sha256 mismatch"
-
-[[expect]]
-cell = "srt-live/tsp-to-us/pts-rollover"
-profile = "pts-rollover"
-verdict = "expected_unsupported"
-reason = "SRT-specific tail loss with a paced (tsp -P regulate --linger 5) sender: tst-interop recv's Teeing tap (below the demuxer, i.e. what libsrt actually delivered) already shows the shortfall, ruling out post-receipt processing loss. Tripling the sender's --linger to 15s reproduced the identical byte count, ruling out a sender-drain problem. A receive-deadline cause is ruled out as well: giving recv --seconds 20 (2.5x the peer's real 8s content) reproduces the identical byte shortfall for both tsp and gst senders — recv's own natural end-of-stream detection fires within ~1ms of the sender's own process exit regardless of the extra deadline margin, so no receive-side wait recovers bytes the sender's own -O srt/srtsink output path never queued for srt_sendmsg() in the first place. Narrowed to tsp's/GStreamer's own SRT output-plugin closing behavior (not reproduced over RIST/UDP with the identical -P regulate pacing over the same recv code) — exact upstream mechanism not independently confirmed against their source. No script-only fix exists; residual work is upstream or needs send-side reproduction outside this driver, not a tst-interop recv change. See README.md's 'Known, already-evidenced gaps' item 2."
-failure_contains = "stream_sha256 mismatch"
 
 [[expect]]
 cell = "decode/mpv/av1-klv-a"
