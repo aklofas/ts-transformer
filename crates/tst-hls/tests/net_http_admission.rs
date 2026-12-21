@@ -1301,6 +1301,118 @@ fn at_the_cap_the_connection_stalled_longest_gives_its_place_reset() {
     p.finish().unwrap();
 }
 
+/// From one address, the connection whose client has taken nothing for
+/// longest gives its place, reset, though it joined after one whose client
+/// took some of its response since, which keeps its place and its response.
+#[cfg(any(target_os = "linux", target_os = "macos"))]
+#[test]
+fn at_the_cap_the_connection_stalled_longest_gives_its_place_though_it_joined_last() {
+    let (p, addr, _dir) = start_both("cap-longest-last", "max_connections=2", STALLING_SEGMENT);
+    let mut older = connect(addr);
+    older
+        .write_all(get("/segment_00000.ts").as_bytes())
+        .unwrap();
+    let _ = server_stats_when(&p, |s| s.connections_accepted >= 1);
+    std::thread::sleep(Duration::from_millis(300));
+    let mut newer = connect(addr);
+    newer
+        .write_all(get("/segment_00000.ts").as_bytes())
+        .unwrap();
+    let _ = server_stats_when(&p, |s| s.connections_accepted >= 2);
+    std::thread::sleep(Duration::from_millis(500));
+    // The older client takes some of its response, more than its kernel
+    // needs to open its window again, then nothing.
+    let (status, len, mut have) = read_head(&mut older);
+    assert_eq!((status, len), (200, STALLING_SEGMENT));
+    let mut some = vec![0u8; 256 * 1024];
+    older.read_exact(&mut some).unwrap();
+    have += some.len();
+    // Both have taken nothing for more than three seconds since.
+    std::thread::sleep(Duration::from_millis(3600));
+    assert_eq!(
+        status_from(addr, SECOND, Duration::ZERO),
+        Some(200),
+        "the newcomer is served"
+    );
+    let (end, took, got) = wait_end_tcp(&mut newer, Instant::now(), SLACK);
+    assert_eq!(
+        (end, got < STALLING_SEGMENT),
+        (End::Reset, true),
+        "the newer: {got} bytes read, its end after {took:?}"
+    );
+    read_body(&mut older, len, have);
+    let st = p.server_stats().unwrap();
+    assert_eq!(
+        (
+            st.connections_accepted,
+            st.connections_refused_cap,
+            st.connections_evicted,
+            st.write_timeouts
+        ),
+        (3, 0, 1, 0),
+        "{st:?}"
+    );
+    p.finish().unwrap();
+}
+
+/// Of two sources whose clients take nothing, the one that holds more places
+/// gives one of them, though the other's client has taken nothing for longer;
+/// the other keeps its place and its response.
+#[cfg(target_os = "linux")]
+#[test]
+fn at_the_cap_the_source_holding_more_stalled_places_gives_one() {
+    use std::net::Ipv4Addr;
+    let (p, addr, _dir) = start("cap-more-places", "max_connections=3", STALLING_SEGMENT);
+    let mut alone = connect_from(addr, IpAddr::V4(Ipv4Addr::new(127, 0, 0, 2)));
+    alone
+        .write_all(get("/segment_00000.ts").as_bytes())
+        .unwrap();
+    let _ = server_stats_when(&p, |s| s.connections_accepted >= 1);
+    std::thread::sleep(Duration::from_millis(300));
+    let mut pair: Vec<TcpStream> = (2..=3)
+        .map(|n| {
+            let mut s = connect(addr);
+            s.write_all(get("/segment_00000.ts").as_bytes()).unwrap();
+            let _ = server_stats_when(&p, |s| s.connections_accepted >= n);
+            s
+        })
+        .collect();
+    // All three have taken nothing for more than three seconds since.
+    std::thread::sleep(Duration::from_millis(3600));
+    assert_eq!(
+        status_from(
+            addr,
+            IpAddr::V4(Ipv4Addr::new(127, 0, 0, 3)),
+            Duration::ZERO
+        ),
+        Some(200),
+        "the newcomer is served"
+    );
+    // The pair's reset one ends at once; the other reads on until the wait
+    // runs out.
+    let mut ends: Vec<End> = pair
+        .iter_mut()
+        .map(|s| wait_end_tcp(s, Instant::now(), Duration::from_secs(1)).0)
+        .collect();
+    ends.sort_by_key(|e| *e != End::Reset);
+    assert_eq!(ends, [End::Reset, End::Open], "the pair's ends");
+    let (status, len, have) = read_head(&mut alone);
+    assert_eq!((status, len), (200, STALLING_SEGMENT));
+    read_body(&mut alone, len, have);
+    let st = p.server_stats().unwrap();
+    assert_eq!(
+        (
+            st.connections_accepted,
+            st.connections_refused_cap,
+            st.connections_evicted,
+            st.write_timeouts
+        ),
+        (4, 0, 1, 0),
+        "{st:?}"
+    );
+    p.finish().unwrap();
+}
+
 /// A connection whose client has taken nothing for less than three seconds
 /// keeps its place, and its response arrives whole once the client reads.
 #[test]
