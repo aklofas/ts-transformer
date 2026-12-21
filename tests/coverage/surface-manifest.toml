@@ -2439,6 +2439,14 @@ item = "tst_core::cancel::ACCEPT_POLL_INTERVAL"
 reason = "added 2026-09-14: shorter accept-poll cadence for TcpListener::accept_blocking, consumed by crates/tst-tcp/src/listener.rs; not directly value-asserted by any test (the tst-tcp listener tests assert cancel/accept behaviour completes within a bounded window, not this exact constant), matching CANCEL_POLL_INTERVAL's own treatment below"
 
 [[exempt]]
+item = "tst_core::net::dial::checked_dial_addrs"
+reason = "seam: the one check of a list of addresses to dial, before any socket; consumed by tst-tcp and tst-rtp, and the bindings reach it through their connect_to settings"
+
+[[exempt]]
+item = "tst_core::net::dial::names_one_host"
+reason = "seam: the one single-host predicate of dial lists, RTSP media sources and SETUP reply sources; consumed by tst-rtp and the bindings' connect_to settings"
+
+[[exempt]]
 item = "tst_core::net::udp_socket::bind_udp_socket_multicast"
 reason = "WP13 seam: shared SO_REUSEADDR multicast recv helper; consumed by tst-udp/tst-rtp recv paths"
 

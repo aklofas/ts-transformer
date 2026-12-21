@@ -7285,6 +7285,9 @@ impl core::marker::UnsafeUnpin for tst_core::mpegts::stats::StreamStats
 impl core::panic::unwind_safe::RefUnwindSafe for tst_core::mpegts::stats::StreamStats
 impl core::panic::unwind_safe::UnwindSafe for tst_core::mpegts::stats::StreamStats
 pub mod tst_core::net
+pub mod tst_core::net::dial
+pub fn tst_core::net::dial::checked_dial_addrs(&[core::net::ip_addr::IpAddr], u16) -> core::result::Result<alloc::vec::Vec<core::net::socket_addr::SocketAddr>, alloc::string::String>
+pub fn tst_core::net::dial::names_one_host(core::net::ip_addr::IpAddr) -> bool
 pub mod tst_core::net::io_classify
 pub enum tst_core::net::io_classify::RecvAction
 pub tst_core::net::io_classify::RecvAction::Fatal

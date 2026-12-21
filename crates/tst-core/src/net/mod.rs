@@ -7,6 +7,7 @@
 //! future transport crates. Public for binding-crate use; not part of
 //! the user-facing API.
 
+pub mod dial;
 pub mod io_classify;
 pub mod udp_socket;
 #[cfg(feature = "tls")]
