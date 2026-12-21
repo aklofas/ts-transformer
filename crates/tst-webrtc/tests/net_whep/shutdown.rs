@@ -595,6 +595,61 @@ fn a_request_a_running_media_thread_drops_unanswered_is_a_timeout() {
     srv.stop();
 }
 
+/// A request the media thread first reads as it finishes on a stop is
+/// `Shutdown`, never `Ok(0)`: the thread ended no session for it.
+#[cfg(feature = "test-hooks")]
+#[test]
+fn a_request_read_as_the_media_thread_finishes_on_a_stop_is_shutdown() {
+    let (srv, m, _viewers) = serving(2);
+    arm_the_end_sessions_hook(&srv, 6);
+    thread::scope(|s| {
+        let asked = s.spawn(|| srv.end_sessions("/cam"));
+        assert!(
+            eventually(|| srv.stall_for_test().1.is_some(), Duration::from_secs(5)),
+            "the request was never queued"
+        );
+        srv.stop();
+        let got = asked.join().unwrap();
+        assert!(matches!(got, Err(WhepServerError::Shutdown)), "{got:?}");
+    });
+    assert_eq!(readers(&srv, &m), (0, 0, 0));
+    assert!(srv.threads_joined_for_test());
+}
+
+/// A request queued before `stop()` and not answered within its bound is
+/// `Shutdown` once the server is stopped, never `Timeout`.
+#[cfg(feature = "test-hooks")]
+#[test]
+fn a_late_answer_once_the_server_is_stopped_is_shutdown() {
+    let (srv, m, _viewers) = serving(2);
+    arm_the_end_sessions_hook(&srv, 7);
+    thread::scope(|s| {
+        let asked = s.spawn(|| {
+            let t = Instant::now();
+            (srv.end_sessions("/cam"), t.elapsed())
+        });
+        assert!(
+            eventually(|| srv.stall_for_test().1.is_some(), Duration::from_secs(5)),
+            "the request was never queued"
+        );
+        // Returns after its own 2 s bound: the thread holds past the
+        // request's.
+        srv.stop();
+        let (got, took) = asked.join().unwrap();
+        assert!(matches!(got, Err(WhepServerError::Shutdown)), "{got:?}");
+        assert!(
+            took >= Duration::from_millis(1900),
+            "not the late answer: {took:?}"
+        );
+    });
+    assert!(!srv.threads_joined_for_test());
+    assert!(
+        eventually(|| readers(&srv, &m) == (0, 0, 0), Duration::from_secs(5)),
+        "the readers after the media thread ended: {:?}",
+        readers(&srv, &m)
+    );
+}
+
 /// A refusal through the media thread's death comes only once the readers
 /// show no session: while the dying thread holds before it publishes that,
 /// `set_max_viewers` still answers `Ok` with the sessions showing, and the

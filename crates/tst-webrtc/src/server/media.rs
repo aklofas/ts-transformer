@@ -470,8 +470,21 @@ const ACCEPTS_PANIC_MARKER: &[u8] = b"\x80tsthookacceptspanic";
 /// request is involved: the thread panics at once and holds, unwinding,
 /// for the whole `HOLD_LIMIT`. Each unwinding hold is recorded in the
 /// stall slot.
+///
+/// `6` and `7` hold the thread without a panic: the pass that read the
+/// marker goes on past its requests and holds until a request is queued,
+/// then until the server stops, each at most `HOLD_LIMIT`; the stall slot
+/// records when the hold began and when the request was seen. With `6`
+/// the pass then goes on, so the thread first reads that request as it
+/// finishes; `7` holds on until the request's reply bound has passed, plus
+/// [`REPLY_BOUND_MARGIN`].
 #[cfg(feature = "test-hooks")]
 const END_SESSIONS_HOOK_MARKER: &[u8] = b"\x80tsthookendsessions";
+
+/// Test-only: how far past a request's reply bound the hooks that outlast
+/// it hold, so the caller's wait has ended before the thread reads again.
+#[cfg(feature = "test-hooks")]
+const REPLY_BOUND_MARGIN: Duration = Duration::from_secs(1);
 
 /// The running media thread.
 pub(crate) struct MediaThread {
@@ -550,6 +563,8 @@ impl MediaThread {
             hold_before_reap: false,
             #[cfg(feature = "test-hooks")]
             end_sessions_hook: 0,
+            #[cfg(feature = "test-hooks")]
+            hold_for_the_stop: 0,
             #[cfg(feature = "test-hooks")]
             panic_in_publish: false,
             buf: vec![0; DATAGRAM_MAX],
@@ -865,6 +880,10 @@ struct Media {
     /// `EndSessions` request; 0 for nothing.
     #[cfg(feature = "test-hooks")]
     end_sessions_hook: u8,
+    /// Test-only: the [`END_SESSIONS_HOOK_MARKER`] mode, `6` or `7`, that
+    /// holds this pass until a request and the stop; 0 for none.
+    #[cfg(feature = "test-hooks")]
+    hold_for_the_stop: u8,
     /// Test-only: the next publish panics between the session list and the
     /// counters.
     #[cfg(feature = "test-hooks")]
@@ -913,6 +932,16 @@ impl Media {
             #[cfg(feature = "test-hooks")]
             if std::mem::take(&mut self.hold_before_reap) {
                 hold_until_a_request_is_queued(&self.pending, &self.published);
+            }
+            #[cfg(feature = "test-hooks")]
+            match std::mem::take(&mut self.hold_for_the_stop) {
+                0 => {}
+                hook => hold_until_a_request_then_the_stop(
+                    &self.pending,
+                    &self.shutdown,
+                    &self.published,
+                    hook == 7,
+                ),
             }
             self.reap(now);
             // A `Sync` answer means everything is published.
@@ -964,6 +993,10 @@ impl Media {
                 // A flag nothing sets: the guard holds its whole limit.
                 self._on_unwind.hold_on = Some(Arc::new(AtomicBool::new(false)));
                 panic!("test hook: a panic with no request in hand");
+            }
+            if hook == 6 || hook == 7 {
+                self.hold_for_the_stop = hook;
+                return;
             }
             self.end_sessions_hook = hook;
             hold_until_a_request_is_queued(&self.pending, &self.published);
@@ -1939,6 +1972,42 @@ fn hold_until_a_request_is_queued(pending: &AtomicBool, published: &Published) {
         .1 = Some(Instant::now());
 }
 
+/// Test-only: holds the pass until a request is queued, then until the
+/// server stops, each at most [`HOLD_LIMIT`], and with
+/// `past_the_reply_bound` on until that request's reply bound has passed,
+/// plus [`REPLY_BOUND_MARGIN`]. The stall slot records when the hold began
+/// and when the request was seen.
+#[cfg(feature = "test-hooks")]
+fn hold_until_a_request_then_the_stop(
+    pending: &AtomicBool,
+    shutdown: &AtomicBool,
+    published: &Published,
+    past_the_reply_bound: bool,
+) {
+    pending.store(false, Ordering::Release);
+    let began = Instant::now();
+    *published
+        .stall
+        .lock()
+        .unwrap_or_else(PoisonError::into_inner) = (Some(began), None);
+    while !pending.load(Ordering::Acquire) && began.elapsed() < HOLD_LIMIT {
+        thread::sleep(Duration::from_millis(1));
+    }
+    let seen = Instant::now();
+    published
+        .stall
+        .lock()
+        .unwrap_or_else(PoisonError::into_inner)
+        .1 = Some(seen);
+    while !shutdown.load(Ordering::Acquire) && seen.elapsed() < HOLD_LIMIT {
+        thread::sleep(Duration::from_millis(1));
+    }
+    if past_the_reply_bound {
+        let until = seen + super::CONTROL_REPLY_TIMEOUT + REPLY_BOUND_MARGIN;
+        thread::sleep(until.saturating_duration_since(Instant::now()));
+    }
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -2189,6 +2258,8 @@ mod tests {
             hold_before_reap: false,
             #[cfg(feature = "test-hooks")]
             end_sessions_hook: 0,
+            #[cfg(feature = "test-hooks")]
+            hold_for_the_stop: 0,
             #[cfg(feature = "test-hooks")]
             panic_in_publish: false,
             buf: Vec::new(),
