@@ -1151,6 +1151,12 @@ impl Media {
                 v.audio_seq = random_seq();
                 v.candidates = candidates;
                 drain_rtc(&mut v, &self.socket, now);
+                // Test-only: an offer whose ICE ufrag carries this marker
+                // gives a session whose check of any datagram panics.
+                #[cfg(feature = "test-hooks")]
+                {
+                    v.hook_accepts_panics = offer_sdp.contains("a=ice-ufrag:tsthookcheckpanic");
+                }
                 // Test-only: an offer whose ICE ufrag carries the marker panics
                 // here, the last step of the guarded span.
                 #[cfg(feature = "test-hooks")]
