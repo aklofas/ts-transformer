@@ -313,6 +313,8 @@ findings). Every `FAIL` is a genuine, understood finding from developing
 and running this script — not a bug in the orchestrator — falling into
 five root causes below. This is exactly what `expectations.toml`'s rows
 exist to document with a reason + reference, not something to paper over.
+Item 2 turned out to be mostly this library's own defect: since its fix
+two of its three cells pass, and `srt/gst-to-us` passes most runs.
 
 1. **ffmpeg `-c copy` corrupts our KLV PID's elementary-stream payload
    (10 of 17 transport-axis FAILs: 9 cells whose only cited mechanism is
@@ -428,88 +430,27 @@ exist to document with a reason + reference, not something to paper over.
    (`baseline`, transport-axis) is the one cell where this finding
    *compounds* with a second, unrelated gap — see item 5 below.
 
-2. **SRT (only) loses a small tail even with a paced/lingered `tsp`/`gst`
-   sender (3 of 17 transport-axis FAILs; reproduces on every profile's
-   `srt-live/tsp-to-us` cell too).** `tsp -P regulate -O srt --caller ...
-   --linger 5` (needed — without `-P regulate`, `tsp` bursts an entire
-   file's worth of packets almost instantly and the live transport drops
-   nearly all of it; see the `-P regulate` note below) and a
-   similarly-paced `gst filesrc ! tsparse set-timestamps=true ! srtsink`
-   both land comfortably inside `tst-interop`'s 70% nominal-count slack
-   (`recv: PASS`), but the received `stream_sha256` does not exactly
-   match the source file's — a handful of trailing video AUs/KLV records
-   (order of magnitude 3% for `tsp`, ~18% for `gst`, in local testing)
-   never arrive. **This is SRT-specific, not a generic "any live recv
-   loses a tail" effect**: the identical `tsp -P regulate` pattern over
-   RIST (`rist/tsp-to-us`) and UDP (`udp/tsp-to-us`) is **byte-perfect**
-   (PASS) in the same run — only the SRT direction shows the mismatch.
-
-   ★Investigated twice (bounded investigation both rounds,
-   live SRT sessions with wall-clock instrumentation on both sides).
-   **Round 1** ruled out a sender-side drain/linger problem:
-   `tst-interop recv`'s `Teeing` tap (`crates/tst-interop/src/transport.rs`)
-   tallies bytes at the transport boundary — *below* the demuxer, i.e.
-   exactly what libsrt delivered to this codebase's own code — and it
-   already shows the shortfall (87044/90240 bytes on an 8s baseline
-   run), which rules out "we received it but discarded it during our own
-   processing" and confirms libsrt itself never handed those bytes to
-   the recv side. Tripling `tsp`'s `--linger` (5s → 15s) reproduced the
-   **exact same byte count**. Given `recv`'s own process exit landed
-   within 3ms of `tsp`'s in that same test, round 1 concluded the cause
-   was `tst-interop recv`'s own receive-side deadline
-   (`crates/tst-interop/src/recv.rs`'s `seconds + POST_START_GRACE`
-   window) closing the connection while `tsp` was still transmitting.
-
-   **Round 2 tested that conclusion directly with
-   a script-only mitigation, and it disproves round 1's root cause.**
-   Giving `tst-interop recv` a *much* longer window than the peer's
-   actual content duration — `--seconds 10` (2s of extra margin) and
-   `--seconds 20` (12s of extra margin, 2.5x the source's real 8s) —
-   while the peer (`tsp` and, separately, `gst-launch-1.0`) still only
-   sends 8s worth of paced data, produced the **identical byte count in
-   every case** (87044/90240 for `tsp`, 74072/90240 for `gst`,
-   byte-for-byte the same as the original `--seconds 8` run). At
-   `--seconds 20`, `recv`'s own deadline would not fire until roughly
-   22s after the connection's first byte — vastly more slack than the
-   sender needs to finish its 8s of regulated pacing — yet `recv`'s
-   process still exited (via a natural end-of-stream signal, not a
-   deadline timeout) within ~1ms of `tsp`'s own process exit, with the
-   identical bytes missing. **This conclusively rules out
-   `tst-interop recv`'s deadline as the cause**, in either direction: no
-   amount of additional receive-side waiting recovers the missing bytes,
-   because the connection closes (from the *sender's* side) once
-   `tsp`/`gst` decide they're done, and whatever wasn't queued for
-   `srt_sendmsg()` by then is gone — there is no "still draining" window
-   for a longer receive-side deadline to exploit.
-
-   This narrows the true mechanism to something in `tsp`'s (and,
-   separately, `gst-launch-1.0`'s) own `-O srt`/`srtsink` output path —
-   specifically SRT, since the identical `-P regulate` pacing over RIST
-   and UDP is byte-perfect with the same source file and the same
-   `tst-interop recv` code on the receiving end. Plausible shape (not
-   independently confirmed against `tsp`/GStreamer's own source or
-   `--statistics-interval` instrumentation in this round either): the
-   regulate/pacing stage's own internal dispatch still has a handful of
-   trailing packets queued when it decides "duration reached, stop
-   feeding the output plugin," and the SRT output plugin's closing
-   sequence (unlike its RIST/UDP counterparts, which apparently flush or
-   don't need to) discards whatever was never explicitly handed to
-   `srt_sendmsg()` — a `--linger`-*insensitive* loss, consistent with
-   round 1's linger test, since `--linger` only governs bytes already
-   inside libsrt's own send buffer, not bytes tsp's own dispatcher never
-   got around to submitting.
-
-   **No script-only fix exists for this** (per the round-2 evaluation
-   above) — the residual work is either upstream (`tsp`/GStreamer's own
-   SRT output-plugin flush behavior) or would need this codebase's own
-   send-side instrumentation/reproduction outside this driver entirely,
-   not a `tst-interop recv` change. Noted here, not filed as a formal
-   backlog entry (out of scope for this scripts-only task). The
-   `transparent`-tier byte-hash comparison this script does for
-   `tsp`/`gst` peer-to-us SRT cells is specifically designed to surface
-   this class of gap, not something to loosen away. Affects:
-   `srt/tsp-to-us[-encrypted]`, `srt/gst-to-us`, and `srt-live/tsp-to-us`
-   for every profile.
+2. **SRT lost a small tail from a paced `tsp` / `gst` sender (3 of the 17
+   transport-axis FAILs, and `srt-live/tsp-to-us` on every profile): for
+   `tsp` a defect of this library's receive side, fixed; `srt/gst-to-us`
+   still loses a short tail in some runs.** `tsp -P regulate -O srt
+   --caller ... --linger 5` and a paced `gst filesrc ! tsparse
+   set-timestamps=true ! srtsink` arrived a few trailing access units short
+   (about 3 % for `tsp`, 18 % for `gst`), so the received `stream_sha256`
+   missed the source's, while the same pacing over RIST and UDP was
+   byte-perfect. `SrtTransport` dropped its socket at the first
+   `ConnectionBroken` and with it what libsrt still held for it, the last
+   receive latency of the stream; it now reads a broken connection to its
+   end (CHANGELOG, "A receive shell over SRT keeps the end of the stream
+   when the sender closes"). Since then the fourteen `tsp` cells
+   (`srt/tsp-to-us[-encrypted]`, `srt-live/tsp-to-us/*`) receive the source
+   byte for byte and their `expectations.toml` rows are gone. The rows and
+   this item had blamed the senders' SRT output paths for never queuing the
+   tail; for `tsp` that diagnosis was wrong. `srt/gst-to-us` passes most
+   runs but still arrived 14 or 21 TS packets short in 3 of 25 local runs
+   on 2026-12-21, with every access unit and KLV record counted and no
+   continuity gap (the shape of a loss at the stream's very end, not
+   proven), so its row stays until that is explained.
 
 3. **`ffmpeg` hangs against a live RIST or UDP listener with nothing ever
    received (2 of 17 FAILs).** `rist/us-to-ffmpeg`: ffmpeg's librist
