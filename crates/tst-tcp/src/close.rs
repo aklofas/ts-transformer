@@ -16,16 +16,68 @@ use crate::transport::InnerStream;
 const CLOSE_BOUND_FLOOR: Duration = Duration::from_millis(250);
 
 /// The longest bound, whatever the round trip reads: the house's other
-/// "the peer took nothing" bound (the RTSP client's write stall).
+/// "the peer took nothing" bound (the RTSP client's write stall). Also the
+/// longest an ordinary close waits in all, however often its peer takes
+/// bytes.
 const CLOSE_BOUND_CAP: Duration = Duration::from_secs(5);
+
+/// When an ordinary close gives up: its bound after it began or after the
+/// last bytes the kernel took from its write-out, whichever is later, and
+/// never later than [`CLOSE_BOUND_CAP`] after it began. A receiver that is
+/// still reading keeps the write-out going; one that takes nothing ends it
+/// at the bound, and the read-on after it waits at most the bound from the
+/// write-out's last progress.
+pub(crate) struct CloseDeadline {
+    at: Instant,
+    bound: Duration,
+    began: Instant,
+}
+
+impl CloseDeadline {
+    fn new(bound: Duration) -> Self {
+        Self::starting(Instant::now(), bound)
+    }
+
+    fn starting(now: Instant, bound: Duration) -> Self {
+        Self {
+            at: now + bound,
+            bound,
+            began: now,
+        }
+    }
+
+    /// The instant the close gives up at, as things stand.
+    pub(crate) fn at(&self) -> Instant {
+        self.at
+    }
+
+    /// The kernel took bytes of the write-out: the bound counts from now.
+    #[cfg(feature = "tls")]
+    pub(crate) fn progressed(&mut self) {
+        self.progressed_at(Instant::now());
+    }
+
+    #[cfg_attr(not(feature = "tls"), allow(dead_code))]
+    fn progressed_at(&mut self, now: Instant) {
+        self.at = (now + self.bound).min(self.began + CLOSE_BOUND_CAP);
+    }
+
+    /// Whether [`CLOSE_BOUND_CAP`] ends the close, not its bound after the
+    /// last progress.
+    #[cfg_attr(not(feature = "tls"), allow(dead_code))]
+    fn capped(&self) -> bool {
+        self.at == self.began + CLOSE_BOUND_CAP && self.at > self.began + self.bound
+    }
+}
 
 /// The most an ordinary close reads and discards after it shut its write
 /// side: a peer that keeps sending ends the reading here.
 const CLOSE_DISCARD_CAP: usize = 1024 * 1024;
 
-/// How long an ordinary close may wait for its peer: twice the connection's
-/// smoothed round trip, at least [`CLOSE_BOUND_FLOOR`], at most
-/// [`CLOSE_BOUND_CAP`]; the floor when the system gives no round trip.
+/// How long an ordinary close waits for a peer that takes nothing: twice
+/// the connection's smoothed round trip, at least [`CLOSE_BOUND_FLOOR`], at
+/// most [`CLOSE_BOUND_CAP`]; the floor when the system gives no round trip.
+/// [`CloseDeadline`] says what it counts from.
 ///
 /// A TLS 1.3 receiver's session tickets reach the sender about one round
 /// trip after the handshake, behind its data on a shared path, so a bound
@@ -165,13 +217,13 @@ impl fmt::Display for Undelivered {
     }
 }
 
-/// The ordinary close of `inner` within `bound`: over `tcps://` the records
-/// rustls holds and the `close_notify` are written while the send buffer
-/// takes them; then the write side is shut and, when nothing was left
-/// unwritten, the socket is read and discarded until the peer's end of
-/// file, the bound, `stop()`, [`CLOSE_DISCARD_CAP`] or an error. The
-/// descriptor itself stays open (it closes with the transport); the kernel
-/// keeps sending what it holds.
+/// The ordinary close of `inner` within its [`CloseDeadline`]: over
+/// `tcps://` the records rustls holds and the `close_notify` are written
+/// while the send buffer takes them; then the write side is shut and, when
+/// nothing was left unwritten, the socket is read and discarded until the
+/// peer's end of file, the deadline, `stop()`, [`CLOSE_DISCARD_CAP`] or an
+/// error. The descriptor itself stays open (it closes with the transport);
+/// the kernel keeps sending what it holds.
 ///
 /// `stalled` stands in for the kernel's count of unsent bytes where the
 /// system gives none: the last send met a full send buffer.
@@ -181,20 +233,29 @@ pub(crate) fn close_in_order(
     stop: &dyn Fn() -> bool,
     stalled: bool,
 ) -> Option<Undelivered> {
-    let deadline = Instant::now() + bound;
+    #[cfg_attr(not(feature = "tls"), allow(unused_mut))]
+    let mut deadline = CloseDeadline::new(bound);
     let sock = match inner {
         InnerStream::Plain(s) => s,
         #[cfg(feature = "tls")]
         InnerStream::Tls(t) => {
-            let (left, err) = t.write_out(deadline, stop);
+            let (left, err) = t.write_out(&mut deadline, stop);
             if left > 0 {
                 let _ = t.sock_mut().shutdown(Shutdown::Write);
                 let (why, errno_code) = match err {
                     Some(e) => (format!("write error: {e}"), e.raw_os_error()),
                     None if stop() => ("a cancel ended the close".to_string(), None),
+                    None if deadline.capped() => (
+                        format!(
+                            "the close's limit of {} s ran out; the receiver reads a \
+                             truncated stream",
+                            CLOSE_BOUND_CAP.as_secs()
+                        ),
+                        None,
+                    ),
                     None => (
                         format!(
-                            "the receiver did not take them within {} ms; it reads a \
+                            "the receiver took none of them for {} ms; it reads a \
                              truncated stream",
                             bound.as_millis()
                         ),
@@ -213,7 +274,7 @@ pub(crate) fn close_in_order(
         InnerStream::Closed => return None,
     };
     let _ = sock.shutdown(Shutdown::Write);
-    read_on(sock, deadline, stop, stalled)
+    read_on(sock, deadline.at(), stop, stalled)
 }
 
 /// The calls the read-on makes on its socket.
@@ -544,6 +605,23 @@ mod tests {
         assert!(lost.is_none());
         assert!(sock.discarded, "what had arrived was not read");
         assert_eq!(sock.reads.len(), 1, "a read was made after the stop");
+    }
+
+    #[test]
+    fn the_deadline_counts_the_bound_from_the_last_progress_up_to_5_s() {
+        let ms = Duration::from_millis;
+        let t0 = Instant::now();
+        let mut d = CloseDeadline::starting(t0, ms(250));
+        assert_eq!(d.at(), t0 + ms(250), "no progress: the bound");
+        assert!(!d.capped());
+        d.progressed_at(t0 + ms(100));
+        assert_eq!(d.at(), t0 + ms(350), "the bound from the last progress");
+        d.progressed_at(t0 + ms(4_900));
+        assert_eq!(d.at(), t0 + ms(5_000), "never past 5 s in all");
+        assert!(d.capped());
+        let d = CloseDeadline::starting(t0, ms(5_000));
+        assert_eq!(d.at(), t0 + ms(5_000));
+        assert!(!d.capped(), "a bound of 5 s with no progress is the bound");
     }
 
     #[test]

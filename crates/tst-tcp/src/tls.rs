@@ -8,6 +8,7 @@ use std::time::Instant;
 use rustls::pki_types::ServerName;
 use rustls::{ClientConfig, ClientConnection, ServerConfig, ServerConnection, StreamOwned};
 
+use crate::close::CloseDeadline;
 use crate::config::TcpConfig;
 use crate::error::TcpError;
 use crate::poll_stream::{PollStream, WaitRefused};
@@ -108,7 +109,8 @@ impl TlsStream {
     /// The first half of an ordinary close: read what the peer has already
     /// sent, queue the `close_notify` behind the records rustls holds, then
     /// write them while the send buffer takes bytes, until all are written,
-    /// `deadline`, `stop()` or a socket error; at the deadline or the stop,
+    /// `deadline` (which every write the kernel takes bytes of moves on),
+    /// `stop()` or a socket error; at the deadline or the stop,
     /// what the send buffer takes without a wait is still written. A wait
     /// the socket refuses stands for the error it has pending; with none
     /// pending, what the send buffer takes without a wait is written and
@@ -122,7 +124,7 @@ impl TlsStream {
     /// reads a truncated stream), and the error that stopped the writes.
     pub(crate) fn write_out(
         &mut self,
-        deadline: Instant,
+        deadline: &mut CloseDeadline,
         stop: &dyn Fn() -> bool,
     ) -> (usize, Option<io::Error>) {
         match self {
@@ -178,7 +180,7 @@ where
 fn write_out<C, D>(
     conn: &mut C,
     sock: &mut PollStream,
-    deadline: Instant,
+    deadline: &mut CloseDeadline,
     stop: &dyn Fn() -> bool,
 ) -> (usize, Option<io::Error>)
 where
@@ -188,7 +190,7 @@ where
     conn.send_close_notify();
     let mut err = None;
     while conn.wants_write() {
-        let left = deadline.saturating_duration_since(Instant::now());
+        let left = deadline.at().saturating_duration_since(Instant::now());
         if left.is_zero() || stop() {
             err = write_what_fits(conn, sock);
             break;
@@ -207,7 +209,8 @@ where
             }
         }
         match conn.write_tls(sock) {
-            Ok(_) => {}
+            Ok(0) => {}
+            Ok(_) => deadline.progressed(),
             Err(e) if e.kind() == io::ErrorKind::Interrupted => {}
             Err(e) if is_poll_timeout(&e) => sock.discard_arrived(),
             Err(e) => {
