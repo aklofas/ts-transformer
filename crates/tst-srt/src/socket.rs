@@ -112,7 +112,9 @@ pub enum SrtSocketState {
     /// libsrt's blocking mode itself (a third party's `srt_connect`) does
     /// not: when the peer closes within about 1 ms of accepting it, its
     /// socket keeps reading `Connected` until its peer idle timeout
-    /// (libsrt's default: 5 s).
+    /// (libsrt's default: 5 s). Right after the first `ConnectionBroken` a
+    /// receive reports, the state can still read `Connected` for a moment:
+    /// a raw receive loop reads on until the state reads `Closed`.
     Connected,
     /// libsrt gave up on the connection (the peer went silent past the peer
     /// idle timeout), or the peer closed it. The link is gone, but received

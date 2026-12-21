@@ -117,7 +117,8 @@ fn state_reads_broken_while_data_sent_before_the_peers_close_is_unread() {
 
     // What the peer sent before its close is still handed out, each message
     // when it is due: until then `recv` fails at once, so the reading goes on
-    // while the state reads `Broken`.
+    // until the state reads `Closed`. The state already reads `Broken` here
+    // (waited for above), so the loop can run while it does.
     let deadline = Instant::now() + scaled(Duration::from_secs(3));
     let mut read = 0;
     while caller.state() == SrtSocketState::Broken {
