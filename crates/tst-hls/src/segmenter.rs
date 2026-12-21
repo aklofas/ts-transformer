@@ -51,9 +51,9 @@ pub(crate) struct Segmenter {
     history: VecDeque<Segment>,
     grace: VecDeque<GraceEntry>,
     current: Option<OpenSegment>,
-    /// True once at least one explicit (keyframe-driven) cut has been noted.
-    /// Switches `tick` from wall-clock segmenting to keyframe-owned cutting
-    /// where only the hard cap force-cuts (see [`Segmenter::tick_at`]).
+    /// True once keyframe-driven cutting is armed: by `keyframe_driven` before
+    /// any cut, or by the first explicit cut. Switches `tick` from wall-clock
+    /// segmenting to keyframe-owned cutting where only the hard cap force-cuts (see [`Segmenter::tick_at`]).
     has_explicit_cuts: bool,
     /// Count of segments cut by the stall guard (no cut arrived in time).
     /// Surfaced via `HlsStats::forced_cuts`.
@@ -208,8 +208,8 @@ impl Segmenter {
     /// eviction (older segments live in the grace queue until their
     /// availability window elapses); Event/Vod retain everything — so all
     /// modes render the full history.
-    pub(crate) fn visible_segments(&self) -> Vec<Segment> {
-        self.history.iter().cloned().collect()
+    pub(crate) fn visible_segments(&self) -> &VecDeque<Segment> {
+        &self.history
     }
 
     /// First sequence number in `visible_segments`.

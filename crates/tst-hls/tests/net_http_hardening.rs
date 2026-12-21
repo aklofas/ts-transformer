@@ -203,9 +203,7 @@ fn the_access_matrix_under_auth() {
         for (extra, want) in [("", bare), (credential, with)] {
             let resp = http_raw(
                 addr,
-                &format!(
-                    "{method} {path} HTTP/1.1\r\nHost: t\r\n{extra}Connection: close\r\n\r\n"
-                ),
+                &format!("{method} {path} HTTP/1.1\r\nHost: t\r\n{extra}Connection: close\r\n\r\n"),
             );
             assert!(
                 resp.starts_with_status(want),
