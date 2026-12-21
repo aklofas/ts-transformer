@@ -1100,6 +1100,72 @@ fn stalled_clients_from_one_address_take_no_place_from_slow_readers_from_another
     p.finish().unwrap();
 }
 
+/// The source that holds the most places, all of them taking their
+/// responses, does not keep a newcomer from the places of a source whose
+/// clients take nothing: of the sources with a stalled connection, the
+/// one that holds the most gives its place.
+#[cfg(any(target_os = "linux", target_os = "macos"))]
+#[test]
+fn readers_of_the_largest_source_do_not_shield_clients_of_another_that_take_nothing() {
+    use std::sync::Arc;
+    use std::sync::atomic::{AtomicBool, Ordering::Relaxed};
+    allow_open_files(1024);
+    let (p, addr, _dir) = start_both("cap-shield", "max_connections=16", STALLING_SEGMENT);
+    let stop = Arc::new(AtomicBool::new(false));
+    // Nine readers from the second source, each taking 64 KiB every 50 ms:
+    // more than a second of their segment is left when the test ends.
+    let readers: Vec<_> = (0..9)
+        .map(|_| {
+            let stop = Arc::clone(&stop);
+            let mut s = connect_from(addr, SECOND);
+            s.write_all(get("/segment_00000.ts").as_bytes()).unwrap();
+            std::thread::spawn(move || {
+                let mut b = vec![0u8; 64 * 1024];
+                let mut got = 0usize;
+                while !stop.load(Relaxed) {
+                    match s.read(&mut b) {
+                        Ok(0) => return Err(format!("ended after {got} bytes")),
+                        Ok(n) => got += n,
+                        Err(e) => return Err(format!("{e} after {got} bytes")),
+                    }
+                    std::thread::sleep(Duration::from_millis(50));
+                }
+                Ok(got)
+            })
+        })
+        .collect();
+    let _ = server_stats_when(&p, |s| s.connections_accepted >= 9);
+    // Seven clients from 127.0.0.1 that request the segment and read
+    // nothing.
+    let stalled: Vec<_> = (0..7)
+        .map(|_| {
+            let mut s = connect_from(addr, LOOPBACK);
+            s.write_all(get("/segment_00000.ts").as_bytes()).unwrap();
+            s
+        })
+        .collect();
+    let st = server_stats_when(&p, |s| s.connections_accepted >= 16);
+    assert_eq!(st.connections_accepted, 16, "{st:?}");
+    std::thread::sleep(Duration::from_millis(3600));
+    let status = status_from(addr, SECOND, Duration::ZERO);
+    stop.store(true, Relaxed);
+    let read: Vec<_> = readers.into_iter().map(|r| r.join().unwrap()).collect();
+    drop(stalled);
+    let st = p.server_stats().unwrap();
+    assert!(read.iter().all(Result::is_ok), "{read:?}; {st:?}");
+    assert_eq!(
+        (
+            status,
+            st.connections_refused_cap,
+            st.connections_evicted,
+            st.write_timeouts
+        ),
+        (Some(200), 0, 1, 0),
+        "{st:?}"
+    );
+    p.finish().unwrap();
+}
+
 /// From one address, the connection whose client has taken nothing for
 /// longest gives its place, reset; one whose client took some of its
 /// response since keeps its place and its response.

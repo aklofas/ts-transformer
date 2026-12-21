@@ -466,10 +466,10 @@ impl Held {
     /// At the cap, the connection a newcomer takes the place of: the oldest
     /// idle connection of the source that holds the most places among the
     /// sources with one, ties going to the source of the oldest; failing
-    /// that, the connection stalled longest among those of the source that
-    /// holds the most places (of sources that tie, the one stalled longest).
-    /// A response is cut only in the source that holds the most places. A
-    /// connection whose source cannot win is not asked.
+    /// that, the connection stalled longest of the source that holds the
+    /// most places among the sources with one, ties going to the source of
+    /// the one stalled longest. A connection whose source cannot win is not
+    /// asked.
     fn to_take(&self, now: Instant, floor: Duration) -> Option<(usize, Taking)> {
         self.oldest_idle().map(|at| (at, Taking::Idle)).or_else(|| {
             self.longest_stalled(now, floor)
@@ -498,21 +498,21 @@ impl Held {
     }
 
     fn longest_stalled(&self, now: Instant, floor: Duration) -> Option<usize> {
-        let most = self.most()?;
-        // (stalled since, position)
-        let mut best: Option<(Instant, usize)> = None;
+        // (places of its source, stalled since, position)
+        let mut best: Option<(usize, Instant, usize)> = None;
         for (at, holder) in self.list.iter().enumerate() {
-            if holder.places.load(Ordering::Relaxed) < most {
+            let places = holder.places.load(Ordering::Relaxed);
+            if best.is_some_and(|(more, _, _)| places < more) {
                 continue;
             }
             let Some(since) = holder.activity.stalled_since(now, floor) else {
                 continue;
             };
-            if best.is_none_or(|(longest, _)| since < longest) {
-                best = Some((since, at));
+            if best.is_none_or(|(more, longest, _)| places > more || since < longest) {
+                best = Some((places, since, at));
             }
         }
-        best.map(|(_, at)| at)
+        best.map(|(_, _, at)| at)
     }
 }
 
