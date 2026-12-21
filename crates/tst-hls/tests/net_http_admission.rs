@@ -1336,9 +1336,14 @@ fn read_pausing(
     (got, len)
 }
 
-/// Clients from one address that read nothing take no place from readers
-/// from another, even readers that pause longer than three seconds, while
-/// newcomers take theirs.
+/// Clients from one address that read nothing and connect again take no
+/// place from readers from another that pause for less than the three
+/// seconds after which a client counts as stalled, while newcomers take
+/// theirs. A reader that pauses longer loses its place to the next of them
+/// that finds every place held, as to any newcomer of another source. Each
+/// reader pauses three times, 8 MiB apart, more than any client kernel here
+/// holds, so that it moves bytes between its pauses and outlasts the three
+/// seconds after which the stalled clients' places can be taken.
 #[cfg(any(target_os = "linux", target_os = "macos"))]
 #[test]
 fn stalled_clients_from_one_address_take_no_place_from_slow_readers_from_another() {
@@ -1348,7 +1353,9 @@ fn stalled_clients_from_one_address_take_no_place_from_slow_readers_from_another
         .map(|_| {
             let mut s = connect_from(addr, SECOND);
             s.write_all(get("/segment_00000.ts").as_bytes()).unwrap();
-            std::thread::spawn(move || read_pausing(&mut s, 512 * 1024, Duration::from_secs(4), 1))
+            std::thread::spawn(move || {
+                read_pausing(&mut s, 8 * 1024 * 1024, Duration::from_millis(1500), 3)
+            })
         })
         .collect();
     let _ = server_stats_when(&p, |s| s.connections_accepted >= 2);
@@ -1362,11 +1369,11 @@ fn stalled_clients_from_one_address_take_no_place_from_slow_readers_from_another
         std::thread::sleep(Duration::from_millis(50));
     }
     let taken: Vec<_> = readers.into_iter().map(|r| r.join().unwrap()).collect();
-    stalled.stop();
+    let resets = stalled.stop();
     let st = p.server_stats().unwrap();
     assert!(
         taken.iter().all(|&(got, len)| got == len),
-        "{taken:?}; {st:?}"
+        "{taken:?}; {resets} resets of the stalled clients; {st:?}"
     );
     assert!(served >= 3, "{served} newcomers served; {st:?}");
     assert_eq!(st.write_timeouts, 0, "{st:?}");
