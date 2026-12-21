@@ -81,11 +81,11 @@ fn slot_held_for_test(obj: &Bound<'_, PyAny>) -> PyResult<bool> {
     }
     #[cfg(feature = "hls")]
     if let Ok(s) = obj.cast::<crate::hls::publisher::PyHlsPublisher>() {
-        return Ok(s.borrow().slot_held());
+        return Ok(s.borrow().slot_held(obj.py()));
     }
     #[cfg(feature = "hls")]
     if let Ok(s) = obj.cast::<crate::hls::mux_publisher::PyMuxPublisher>() {
-        return Ok(s.borrow().slot_held());
+        return Ok(s.borrow().slot_held(obj.py()));
     }
     Err(pyo3::exceptions::PyTypeError::new_err(format!(
         "no slot probe for {}",

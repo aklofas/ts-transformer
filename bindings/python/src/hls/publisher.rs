@@ -112,13 +112,16 @@ impl PyHlsPublisher {
         });
     }
 
-    /// Whether a call on another thread holds `inner`. Never waits.
+    /// Whether a call on another thread holds `inner`. Never waits; the
+    /// lock is tried with the GIL released, as every lock of `inner` is.
     #[cfg(feature = "py-test-hooks")]
-    pub(crate) fn slot_held(&self) -> bool {
-        matches!(
-            self.inner.try_lock(),
-            Err(std::sync::TryLockError::WouldBlock)
-        )
+    pub(crate) fn slot_held(&self, py: Python<'_>) -> bool {
+        crate::util::allow_threads_parking(py, || {
+            matches!(
+                self.inner.try_lock(),
+                Err(std::sync::TryLockError::WouldBlock)
+            )
+        })
     }
 
     fn finished_error(py: Python<'_>, detail: &'static str) -> PyErr {
