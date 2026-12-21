@@ -947,15 +947,17 @@ mod tls {
         });
     }
 
-    /// The receiver stops after its first read, before it has written its
-    /// session tickets; the sender sends until a send takes 80 ms (the send
-    /// buffer is full), then closes. The receiver resumes 150 ms into the
-    /// close and writes its tickets at its next read: the close reads and
-    /// discards them, and the receiver gets every byte, then `close_notify`.
+    /// The receiver stops after its first read; the sender sends until a
+    /// send takes 80 ms (the send buffer is full), then closes. The receiver
+    /// resumes 150 ms into the close and writes a record of application
+    /// data before it reads on: the close reads and discards it, and the
+    /// receiver gets every byte, then `close_notify`. (The receiver's session
+    /// tickets usually leave during its first read, before the close: the
+    /// record is what reaches the sender while the close reads on.)
     #[test]
-    fn session_tickets_written_during_the_close_lose_nothing_loopback() {
+    fn a_record_the_receiver_writes_during_the_close_loses_nothing_loopback() {
         let certs = Certs::new();
-        let rx = StallingReceiver::spawn(&certs, 1, ms(150));
+        let rx = StallingReceiver::spawn_writing(&certs, 1, ms(150), 64);
         let mut t = TcpTransport::connect(&certs.url(rx.port)).expect("connect");
         let data = numbered(BUNDLE * 8000);
         let until = Instant::now() + scaled(Duration::from_secs(20));
@@ -989,7 +991,7 @@ mod tls {
              the receiver read {} bytes, then {end:?}",
             got.len()
         );
-        assert_clean_and_whole("tickets during the close", &got, &end, &data[..accepted]);
+        assert_clean_and_whole("a record during the close", &got, &end, &data[..accepted]);
     }
 
     /// A cancel fired while the close writes out the records a stalled
