@@ -34,12 +34,17 @@ pub enum WhepServerError {
         /// Which rule the path broke.
         detail: String,
     },
-    /// The mount configuration, or a viewer limit given to
-    /// [`WhepServer::set_max_viewers`](crate::WhepServer::set_max_viewers),
-    /// is out of range or unsupported.
+    /// The mount configuration is out of range or unsupported.
     #[error("invalid mount config: {detail}")]
     InvalidConfig {
         /// Which field was rejected and why.
+        detail: String,
+    },
+    /// A server setting is out of range: a viewer limit given to
+    /// [`WhepServer::set_max_viewers`](crate::WhepServer::set_max_viewers).
+    #[error("invalid server config: {detail}")]
+    InvalidServerConfig {
+        /// Which setting was rejected and why.
         detail: String,
     },
     /// The server has been shut down.

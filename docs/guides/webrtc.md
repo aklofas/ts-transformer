@@ -345,9 +345,10 @@ Timeouts, all on the server's media thread:
   connection open delays every other POST and DELETE by up to 5 s.
 
 `max_viewers` (1 to 64, default 10) caps the sessions across all mounts; a
-POST over the cap is answered 503 with `Retry-After: 5`. `WhepServer::set_max_viewers` changes the cap while the server runs, from 0
-to 64: 0 refuses every new viewer and keeps the connected ones, and a
-lower cap ends no session. `WhepServer::end_sessions(path)` closes every viewer
+POST over the cap is answered 503 with `Retry-After: 5`.
+`WhepServer::set_max_viewers` changes the cap while the server runs, from 0
+to 64: 0 refuses every new viewer and keeps the connected ones, and a lower
+cap ends no session. `WhepServer::end_sessions(path)` closes every viewer
 session of one mount and returns how many were open; the mount stays and
 admits new viewers. The mount-to-media queue holds 4096
 messages; a push that finds it full drops its frame and, until the next

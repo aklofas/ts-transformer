@@ -431,15 +431,15 @@ impl WhepServer {
     ///
     /// # Errors
     ///
-    /// [`WhepServerError::InvalidConfig`] above 64;
+    /// [`WhepServerError::InvalidServerConfig`] above 64;
     /// [`WhepServerError::Shutdown`] after [`stop`](Self::stop).
     pub fn set_max_viewers(&self, n: usize) -> Result<(), WhepServerError> {
         if self.shared.shutdown.load(Ordering::Acquire) {
             return Err(WhepServerError::Shutdown);
         }
         check_max_viewers(n)?;
-        // An offer reaches the media thread through its control channel,
-        // which orders this store before the thread's read for that offer.
+        // The media thread loads the limit once per offer: an offer that
+        // arrives after this returns reads the new limit.
         self.shared.max_viewers.store(n, Ordering::Relaxed);
         Ok(())
     }
@@ -690,7 +690,7 @@ const MAX_VIEWERS: usize = 64;
 /// Refuses a viewer limit above [`MAX_VIEWERS`].
 fn check_max_viewers(n: usize) -> Result<(), WhepServerError> {
     if n > MAX_VIEWERS {
-        return Err(WhepServerError::InvalidConfig {
+        return Err(WhepServerError::InvalidServerConfig {
             detail: format!("max_viewers must be 0 to {MAX_VIEWERS}; got {n}"),
         });
     }
@@ -706,8 +706,11 @@ mod tests {
         assert!(check_max_viewers(0).is_ok());
         assert!(check_max_viewers(64).is_ok());
         match check_max_viewers(65) {
-            Err(WhepServerError::InvalidConfig { detail }) => {
-                assert_eq!(detail, "max_viewers must be 0 to 64; got 65");
+            Err(e @ WhepServerError::InvalidServerConfig { .. }) => {
+                assert_eq!(
+                    e.to_string(),
+                    "invalid server config: max_viewers must be 0 to 64; got 65"
+                );
             }
             other => panic!("{other:?}"),
         }

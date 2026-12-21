@@ -458,7 +458,8 @@ kinds! {
     /// The WHEP server itself failed.
     ///
     /// `WhepServerError::Timeout`: its media thread did not answer a request
-    /// in time (C projection: `HlsBindFailed`'s, -34).
+    /// in time; `WhepServerError::InvalidServerConfig`: a server setting was
+    /// out of range (C projection: `HlsBindFailed`'s, -34).
     WebrtcServer = -110 => "WEBRTC_SERVER", "SERVER", -34;
     /// A push into a mount was refused: the wrong push family, an unusable
     /// access unit or audio frame, or a KLV record over the data-channel

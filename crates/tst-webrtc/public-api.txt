@@ -134,6 +134,8 @@ pub tst_webrtc::error::WhepServerError::InvalidConfig
 pub tst_webrtc::error::WhepServerError::InvalidConfig::detail: alloc::string::String
 pub tst_webrtc::error::WhepServerError::InvalidMountPath
 pub tst_webrtc::error::WhepServerError::InvalidMountPath::detail: alloc::string::String
+pub tst_webrtc::error::WhepServerError::InvalidServerConfig
+pub tst_webrtc::error::WhepServerError::InvalidServerConfig::detail: alloc::string::String
 pub tst_webrtc::error::WhepServerError::InvalidUrl(tst_core::url::common::UrlError)
 pub tst_webrtc::error::WhepServerError::MountExists
 pub tst_webrtc::error::WhepServerError::MountExists::path: alloc::string::String
@@ -540,6 +542,8 @@ pub tst_webrtc::WhepServerError::InvalidConfig
 pub tst_webrtc::WhepServerError::InvalidConfig::detail: alloc::string::String
 pub tst_webrtc::WhepServerError::InvalidMountPath
 pub tst_webrtc::WhepServerError::InvalidMountPath::detail: alloc::string::String
+pub tst_webrtc::WhepServerError::InvalidServerConfig
+pub tst_webrtc::WhepServerError::InvalidServerConfig::detail: alloc::string::String
 pub tst_webrtc::WhepServerError::InvalidUrl(tst_core::url::common::UrlError)
 pub tst_webrtc::WhepServerError::MountExists
 pub tst_webrtc::WhepServerError::MountExists::path: alloc::string::String

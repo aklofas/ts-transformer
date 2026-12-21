@@ -865,7 +865,7 @@ fn the_viewer_limit_changes_while_running() {
 
     assert!(matches!(
         srv.set_max_viewers(65),
-        Err(WhepServerError::InvalidConfig { .. })
+        Err(WhepServerError::InvalidServerConfig { .. })
     ));
     srv.set_max_viewers(64).unwrap();
     srv.stop();
