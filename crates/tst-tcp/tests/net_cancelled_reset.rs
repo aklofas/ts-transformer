@@ -15,6 +15,10 @@
 //! Every test carries `loopback` in its name, so nextest runs it in the
 //! serialised `network` group.
 
+#[path = "support/small_window.rs"]
+mod small_window;
+use small_window::small_window_listener;
+
 use std::io::{ErrorKind, Read};
 use std::net::{TcpListener as StdTcpListener, TcpStream};
 use std::sync::atomic::{AtomicBool, AtomicUsize, Ordering};
@@ -58,19 +62,6 @@ fn payload(bundles: usize) -> Vec<u8> {
         out.extend_from_slice(&p);
     }
     out
-}
-
-/// A listener whose connections advertise a 4 KiB window from the
-/// handshake on: the buffer is set before `listen`.
-fn small_window_listener() -> StdTcpListener {
-    use socket2::{Domain, Socket, Type};
-    let s = Socket::new(Domain::IPV4, Type::STREAM, None).expect("socket");
-    s.set_recv_buffer_size(4096)
-        .expect("SO_RCVBUF before listen");
-    let addr: std::net::SocketAddr = "127.0.0.1:0".parse().unwrap();
-    s.bind(&addr.into()).expect("bind");
-    s.listen(1).expect("listen");
-    s.into()
 }
 
 /// When a peer starts reading, counted from its accept.
