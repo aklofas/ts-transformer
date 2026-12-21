@@ -1995,17 +1995,20 @@ mod tests {
         for t in threads {
             t.join().unwrap();
         }
-        assert!(all_given_up(&holders));
-        let st = server.stats();
         let connects = connects.load(Ordering::Relaxed);
         assert!(connects >= 9_000, "{connects} connects");
         // A connection reset while it waited to be accepted may fail its
-        // accept.
-        assert_eq!(
-            st.connections_accepted + st.connections_refused_cap + st.accept_errors,
-            connects,
-            "{st:?}"
-        );
+        // accept. The last ones may still wait to be accepted.
+        let seen = |st: &HlsServerStats| {
+            st.connections_accepted + st.connections_refused_cap + st.accept_errors
+        };
+        let deadline = std::time::Instant::now() + Duration::from_secs(10);
+        while seen(&server.stats()) < connects && std::time::Instant::now() < deadline {
+            std::thread::sleep(Duration::from_millis(10));
+        }
+        assert!(all_given_up(&holders));
+        let st = server.stats();
+        assert_eq!(seen(&st), connects, "{st:?}");
         p.finish().unwrap();
         let _ = std::fs::remove_dir_all(dir);
     }
