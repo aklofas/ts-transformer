@@ -217,8 +217,27 @@ Even a healthy connection on a slow path holds part of the stream in the
 kernel for about one round trip after the last send, so cancelling a healthy
 sender there will usually lose what the kernel had not yet sent. To deliver
 everything, end the sender without a cancel: `finish()`, or `flush()` then
-`close()`. A binding's own `close()`, a drop or collection without `close()`
-and (in Python) interpreter exit never reset.
+`close()`. The end then waits up to twice the round trip (250 ms to 5 s) for
+the receiver to take it; a receiver stalled past that bound still loses what
+TLS had not written, and `finish()` says so. A binding's own `close()`, a
+drop or collection without `close()` and (in Python) interpreter exit never
+reset.
+
+A receiver that sends data after the sender's close has ended (after its
+bound, below) is answered with a reset too, and loses what the sender's
+kernel had not yet sent. Only the receiver can avoid that: read to the end
+of the stream before writing, or write nothing.
+
+**A close or drop of a TCP sender takes 250 ms or more**
+
+The receiver is slow, stalled, or keeps its socket open after the sender's
+end. An ordinary close of a `tcp://` or `tcps://` sender waits for the
+receiver to take what was sent and to end its side, at most twice the
+connection's round trip (250 ms to 5 s), so that data the receiver sends
+meanwhile does not reset the connection. A receiver that reads the stream to
+its end and closes ends the wait at once on a local network. A cancel fired
+during the wait ends it within 100 ms (the connection still closes in
+order); a sender that sent nothing closes at once.
 
 ## HLS publishing
 
