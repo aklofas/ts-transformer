@@ -169,11 +169,18 @@ public class Sender extends NativeHandle {
      * skipped on the way (a good packet in front of damage early in the stream among
      * them) are dropped without that report.
      *
+     * <p>Over {@code tcp://} and {@code tcps://} the close waits as {@link #close()}
+     * does, and throws {@code BROKEN} (before {@code INPUT_MALFORMED}) when it could not
+     * deliver what the sends accepted: TLS records a receiver stalled past that bound
+     * never took, or what the kernel still held when the receiver reset the connection
+     * during the close.
+     *
      * <p>After {@code cancelHandle().cancel()} every call throws the transport's
      * {@code CLOSED}, a repeated one included.
      *
      * @throws BindingException the transport's exception: the first send error,
-     *     else {@code INPUT_MALFORMED} for bytes it could not send as TS
+     *     else {@code BROKEN} for what the close could not deliver, else
+     *     {@code INPUT_MALFORMED} for bytes it could not send as TS
      */
     public void finish() throws BindingException {
         long h = peekHandle();
@@ -255,7 +262,9 @@ public class Sender extends NativeHandle {
      * thread ends with the transport's {@code CLOSED} and this call returns
      * promptly; a partial bundle in the framing buffer is not delivered, so
      * {@link #finish()} (or {@link #flush()}) first when the tail matters.
-     * That cancel is not yours: the connection closes in order. After your own
+     * That cancel is not yours: the connection closes in order, and over
+     * {@code tcp://} and {@code tcps://} the close waits for the receiver to take
+     * what was sent, at most twice the round trip (250 ms to 5 s). After your own
      * {@code cancelHandle().cancel()}, a {@code tcp://} or {@code tcps://}
      * connection is reset instead when bytes the sender wrote have not left the
      * machine. Idempotent. After close, further calls throw

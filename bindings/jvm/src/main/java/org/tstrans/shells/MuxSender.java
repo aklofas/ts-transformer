@@ -502,7 +502,9 @@ public class MuxSender extends NativeHandle {
      * promptly; then best-effort drains any pending bytes and drops the
      * underlying transport. Idempotent — subsequent calls are no-ops. A {@code close()}
      * with nothing parked simply closes. That cancel is not yours: the connection
-     * closes in order. After your own {@code cancelHandle().cancel()}, a
+     * closes in order, and over {@code tcp://} and {@code tcps://} the close waits
+     * for the receiver to take what was sent, at most twice the round trip (250 ms
+     * to 5 s). After your own {@code cancelHandle().cancel()}, a
      * {@code tcp://} or {@code tcps://} connection is reset instead when bytes the
      * sender wrote have not left the machine; a {@link #finish()} before the cancel
      * keeps the in-order end.
@@ -523,9 +525,12 @@ public class MuxSender extends NativeHandle {
      * handle still needs a {@link #close()} afterwards.
      *
      * <p>After {@code cancelHandle().cancel()} this throws the transport's
-     * {@code CLOSED}, buffered data included.
+     * {@code CLOSED}, buffered data included. Over {@code tcp://} and
+     * {@code tcps://} it throws {@code BROKEN} when the close could not deliver
+     * what was sent (as {@link Sender#finish()}).
      *
-     * @throws BindingException with the first drain error's kind
+     * @throws BindingException with the first drain error's kind, else
+     *     {@code BROKEN} for what the close could not deliver
      */
     public void finish() throws BindingException {
         long h = peekHandle();
