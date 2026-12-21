@@ -7,10 +7,15 @@ the wheel jobs run it against a wheel:
 
     python hook_names.py absent           # the installed tstrans has none
     python hook_names.py present          # it has exactly EXPECTED
-    python hook_names.py absent-in F...   # no EXPECTED name in the extension
-                                          # binary of wheel or library F
-                                          # (a wheel this host cannot import)
-    python hook_names.py present-in F...  # every EXPECTED name in it
+    python hook_names.py absent-in F...   # no EXPECTED name and no MARKER in
+                                          # the extension binary of wheel or
+                                          # library F (a wheel this host
+                                          # cannot import)
+    python hook_names.py present-in F...  # every EXPECTED name and MARKER in it
+
+A test hook that adds no Python name is found by its bytes: every datagram
+marker of tst-webrtc's `test-hooks` feature starts with `MARKER`, which a
+build with that feature holds as data (`py-test-hooks` enables it).
 """
 
 from __future__ import annotations
@@ -21,6 +26,8 @@ import types
 import zipfile
 
 SUFFIXES = ("_for_test", "_probe", "ForTest")
+
+MARKER = b"\x80tsthook"
 
 EXPECTED = (
     "_native._addr_tuple_for_test",
@@ -74,10 +81,9 @@ def hook_names() -> list[str]:
     return sorted(found)
 
 
-def names_in_binary(path: str) -> list[str]:
-    """The `EXPECTED` names whose NUL-terminated form (as PyO3 stores a
-    function's name) is in the extension binary `path`, or in the
-    `tstrans/_native` binary inside the wheel `path`."""
+def binary_of(path: str) -> bytes:
+    """The extension binary `path`, or the `tstrans/_native` binary inside
+    the wheel `path`."""
     if path.endswith(".whl"):
         with zipfile.ZipFile(path) as whl:
             members = [n for n in whl.namelist() if n.startswith("tstrans/_native.")]
@@ -87,6 +93,12 @@ def names_in_binary(path: str) -> list[str]:
     else:
         with open(path, "rb") as f:
             data = f.read()
+    return data
+
+
+def names_in_binary(data: bytes) -> list[str]:
+    """The `EXPECTED` names whose NUL-terminated form (as PyO3 stores a
+    function's name) is in the extension binary `data`."""
     return [n for n in EXPECTED if n.rsplit(".", 1)[1].encode() + b"\0" in data]
 
 
@@ -95,16 +107,30 @@ def main(argv: list[str]) -> int:
     if mode in ("absent-in", "present-in") and len(argv) > 2:
         bad = 0
         for path in argv[2:]:
-            found = names_in_binary(path)
-            if mode == "absent-in" and found:
-                bad = 1
-                print(f"test-only names in {path}:", *found, sep="\n  ")
-            elif mode == "present-in" and len(found) != len(EXPECTED):
-                bad = 1
-                missing = sorted(set(EXPECTED) - set(found))
-                print(f"missing from {path}:", *missing, sep="\n  ")
+            data = binary_of(path)
+            found = names_in_binary(data)
+            marker = MARKER in data
+            ok = True
+            if mode == "absent-in":
+                if found:
+                    ok = False
+                    print(f"test-only names in {path}:", *found, sep="\n  ")
+                if marker:
+                    ok = False
+                    print(f"the test hook marker {MARKER!r} in {path}")
             else:
-                print(f"{mode} {path}: {len(found)} of {len(EXPECTED)} test-only names")
+                if len(found) != len(EXPECTED):
+                    ok = False
+                    missing = sorted(set(EXPECTED) - set(found))
+                    print(f"missing from {path}:", *missing, sep="\n  ")
+                if not marker:
+                    ok = False
+                    print(f"no test hook marker {MARKER!r} in {path}")
+            if ok:
+                held = "the test hook marker" if marker else "no test hook marker"
+                print(f"{mode} {path}: {len(found)} of {len(EXPECTED)} test-only names, {held}")
+            else:
+                bad = 1
         return bad
     if mode not in ("absent", "present") or len(argv) != 2:
         print(

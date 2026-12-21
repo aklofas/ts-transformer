@@ -403,6 +403,14 @@ impl Published {
     }
 }
 
+/// Test-only: the bytes every datagram marker below starts with. A build
+/// with the test hooks keeps them as data (`spawn` reads them through
+/// `black_box`, so no target folds them into instructions), and the binding
+/// guards look for them: a shipped native that holds them is refused, and a
+/// hook build without them fails.
+#[cfg(feature = "test-hooks")]
+static TEST_HOOK_MARKER: [u8; 8] = *b"\x80tsthook";
+
 /// Test-only: a datagram starting with this, from any source, makes the
 /// media thread sleep for 3 s before it reads anything else.
 #[cfg(feature = "test-hooks")]
@@ -484,6 +492,8 @@ impl MediaThread {
         mounts: Arc<Mutex<HashMap<MountId, Arc<MountState>>>>,
         published: Arc<Published>,
     ) -> io::Result<(Self, Waker, SocketAddr)> {
+        #[cfg(feature = "test-hooks")]
+        std::hint::black_box(&TEST_HOOK_MARKER);
         let socket = UdpSocket::bind(cfg.bind)?;
         let local = socket.local_addr()?;
         // The wake socket sends to the media socket on an address it is
@@ -1916,6 +1926,24 @@ mod tests {
     use crate::VideoCodec;
 
     const SAFARI: &str = include_str!("../../tests/fixtures/offers/safari-26.sdp");
+
+    /// The binding guards find a hook build by `TEST_HOOK_MARKER` alone.
+    #[cfg(feature = "test-hooks")]
+    #[test]
+    fn every_datagram_marker_starts_with_the_bytes_the_binding_guards_look_for() {
+        for marker in [
+            STALL_MARKER,
+            THREAD_PANIC_MARKER,
+            CLASSIFY_PANIC_MARKER,
+            SESSION_PANIC_MARKER,
+            HOLD_THEN_PANIC_MARKER,
+            BROKEN_SESSION_MARKER,
+            ACCEPTS_PANIC_MARKER,
+            END_SESSIONS_HOOK_MARKER,
+        ] {
+            assert!(marker.starts_with(&TEST_HOOK_MARKER), "{marker:?}");
+        }
+    }
 
     #[test]
     fn a_panicking_closure_is_contained_as_an_internal_refusal() {

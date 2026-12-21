@@ -27,8 +27,14 @@ rather than writing the attribute in a shape this parser happens to accept.
       positive control, run against a hook build) it fails unless every
       native holds a hook symbol.
 
-Symbols are found as byte strings, so the scan reads ELF, Mach-O and PE
-libraries alike without a platform tool.
+A test hook that adds no JNI symbol is found by its bytes: every datagram
+marker of tst-webrtc's `test-hooks` feature starts with MARKER, which a build
+with that feature holds as data (`jni-test-hooks` enables it). `check` also
+refuses a native that holds MARKER, and `--expect-hooks` requires it in every
+native.
+
+Symbols and the marker are found as byte strings, so the scan reads ELF,
+Mach-O and PE libraries alike without a platform tool.
 """
 
 import os
@@ -44,6 +50,7 @@ JAVA_NATIVE_RE = re.compile(
     r"^[ \t]*(?:(?:public|protected|private|static|final|synchronized)\s+)*native\s+[\w.<>\[\], ]+?\s+\w+\s*\(",
     re.M)
 SYMBOL_RE = re.compile(rb"Java_[A-Za-z0-9_]+")
+MARKER = b"\x80tsthook"
 
 
 def fail(msg):
@@ -234,6 +241,7 @@ def check(src, files, expect_hooks):
         for name, data in libs:
             found = sorted({m.decode() for m in SYMBOL_RE.findall(data)})
             hits = [s for s in found if is_hook(s, hookset, prefixes)]
+            marker = MARKER in data
             if not found:
                 bad.append(f"{name}: no JNI symbol (not a binding library?)")
             elif expect_hooks:
@@ -241,10 +249,17 @@ def check(src, files, expect_hooks):
                     print(f"OK (expected): {name} holds {len(hits)} hook symbol(s), e.g. {hits[0]}")
                 else:
                     bad.append(f"{name}: no hook symbol in a library built with the hooks")
-            elif hits:
-                bad.append(f"{name}: test-hook symbol(s) {', '.join(hits[:5])}")
+                if marker:
+                    print(f"OK (expected): {name} holds the test hook marker")
+                else:
+                    bad.append(f"{name}: no test hook marker {MARKER!r} in a library built with the hooks")
             else:
-                print(f"OK: {name}: {len(found)} JNI symbol(s), none a test hook")
+                if hits:
+                    bad.append(f"{name}: test-hook symbol(s) {', '.join(hits[:5])}")
+                if marker:
+                    bad.append(f"{name}: the test hook marker {MARKER!r} (a test hook that adds no symbol)")
+                if not hits and not marker:
+                    print(f"OK: {name}: {len(found)} JNI symbol(s), none a test hook, no test hook marker")
     if bad:
         for b in bad:
             print(f"FAIL: {b}")

@@ -1,14 +1,16 @@
 #!/usr/bin/env bash
 # Fails when a JVM archive or native library carries a test-hook native (a
-# JNI symbol compiled only under the tst-jni `jni-test-hooks` feature), or
-# when a sources JAR carries any native library. The hook symbols are read
-# from bindings/jvm/src by jvm_hook_guard.py, never listed by hand.
+# JNI symbol compiled only under the tst-jni `jni-test-hooks` feature) or the
+# test hook marker (the bytes every tst-webrtc test-hook datagram marker
+# starts with), or when a sources JAR carries any native library. The hook
+# symbols are read from bindings/jvm/src by jvm_hook_guard.py, never listed
+# by hand.
 #
 # Usage: jvm-hook-guard.sh check [--expect-hooks] FILE...   (JAR, zip or library)
 #        jvm-hook-guard.sh derive                           (print the hook symbols)
 # --expect-hooks is the positive control: run against a build WITH the hooks,
-# it fails unless every native holds a hook symbol, so a guard that sees
-# nothing cannot pass. Runs on Linux, macOS and Windows (Git Bash).
+# it fails unless every native holds a hook symbol and the marker, so a guard
+# that sees nothing cannot pass. Runs on Linux, macOS and Windows (Git Bash).
 set -euo pipefail
 
 here="$(CDPATH='' cd -- "$(dirname "${BASH_SOURCE[0]}")" && pwd)"

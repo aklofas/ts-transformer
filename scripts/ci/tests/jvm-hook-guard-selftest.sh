@@ -3,8 +3,9 @@
 # fixture source tree (each way a native can be compiled only under the
 # hooks, the test-only Java classes that declare natives, and the forms the
 # parser must refuse), then archives and libraries with and without a hook
-# symbol, a sources JAR carrying a native, checks that read nothing, and the
-# positive control. Ends with the derivation over the real tree.
+# symbol or the test hook marker, a sources JAR carrying a native, checks that
+# read nothing, and the positive control. Ends with the derivation over the
+# real tree.
 set -euo pipefail
 
 ROOT="$(cd "$(dirname "$0")/../../.." && pwd)"
@@ -179,6 +180,12 @@ mklib "$TMP/hook.so" Java_org_tstrans_rtp_Session_nOpen Java_org_tstrans_rtp_Ses
 mklib "$TMP/hook.dylib" _Java_org_tstrans_rtp_Session_nOpen _Java_org_tstrans_internal_AttrProbe_nThree
 # A hook native the parser has never seen, in a hook-only class.
 mklib "$TMP/newhook.dll" Java_org_tstrans_rtp_Session_nOpen Java_org_tstrans_internal_AttrProbe_nNew
+# The test hook marker: the bytes every tst-webrtc test-hook datagram marker
+# starts with, held as data by a build with that crate's test hooks.
+marker() { printf '\200tsthookthreadpanic\0' >> "$1"; }
+cp "$TMP/plain.so" "$TMP/marker.so"; marker "$TMP/marker.so"
+cp "$TMP/hook.so" "$TMP/hookmarker.so"; marker "$TMP/hookmarker.so"
+cp "$TMP/hook.dylib" "$TMP/hookmarker.dylib"; marker "$TMP/hookmarker.dylib"
 
 run check --src "$S" "$TMP/plain.so"
 expect_rc 0 "plain library"
@@ -189,6 +196,10 @@ for lib in hook.so hook.dylib newhook.dll; do
   has "test-hook symbol(s)" "$lib"
 done
 has "Java_org_tstrans_internal_AttrProbe_nNew" "a new native in a hook class"
+run check --src "$S" "$TMP/marker.so"
+expect_rc 1 "a library with no hook symbol but the test hook marker"
+has "the test hook marker" "a library with no hook symbol but the test hook marker"
+lacks "none a test hook" "a library with no hook symbol but the test hook marker"
 mklib "$TMP/newclasshook.so" Java_org_tstrans_rtp_Session_nOpen Java_org_tstrans_rtp_HookOnly_nNew
 run check --src "$S" "$TMP/newclasshook.so"
 expect_rc 1 "a new native of a hook-only class in a package with shipped natives"
@@ -229,8 +240,12 @@ echo "PASS: check"
 run check --src "$S" --expect-hooks "$TMP/hook.so" "$TMP/hookfat.jar"
 expect_rc 1 "expect-hooks over a JAR with one plain entry"
 has "linux-x86_64/libtstjni.so: no hook symbol" "the plain entry is named"
-run check --src "$S" --expect-hooks "$TMP/hook.so" "$TMP/hook.dylib"
+run check --src "$S" --expect-hooks "$TMP/hookmarker.so" "$TMP/hookmarker.dylib"
 expect_rc 0 "expect-hooks over hook builds"
+has "holds the test hook marker" "expect-hooks over hook builds"
+run check --src "$S" --expect-hooks "$TMP/hook.so"
+expect_rc 1 "expect-hooks over a hook build without the test hook marker"
+has "no test hook marker" "expect-hooks over a hook build without the test hook marker"
 run check --src "$S" --expect-hooks "$TMP/plain.so"
 expect_rc 1 "expect-hooks over a plain build"
 run check --src "$S" --expect-hooks "$TMP/x-sources.jar"

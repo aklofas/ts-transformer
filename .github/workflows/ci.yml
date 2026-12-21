@@ -418,6 +418,12 @@ jobs:
         if: matrix.name == 'linux-x86_64'
         run: bash scripts/ci/tests/free-disk-selftest.sh
 
+      - name: hook-names self-test (the wheels' scan for test-only names and the test hook marker)
+        # Runs the binary modes of bindings/python/tests/_builders/hook_names.py
+        # against stand-in extension binaries and wheels.
+        if: matrix.name == 'linux-x86_64'
+        run: bash scripts/ci/tests/hook-names-selftest.sh
+
       - name: No duplicate test helpers
         # A Rust fn / Python def / Java private static body identical in two
         # or more test files fails unless listed, with a reason, in
