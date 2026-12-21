@@ -20,7 +20,7 @@ use std::net::{IpAddr, Ipv4Addr, Ipv6Addr, SocketAddr, TcpListener, TcpStream};
 #[cfg(feature = "tls")]
 use std::path::Path;
 use std::sync::atomic::{AtomicBool, AtomicU32, AtomicU64, AtomicUsize, Ordering};
-use std::sync::mpsc::{self, SyncSender};
+use std::sync::mpsc::{self, RecvTimeoutError, SyncSender, TrySendError};
 use std::sync::{Arc, Mutex, PoisonError};
 use std::time::Duration;
 
@@ -75,15 +75,39 @@ pub(crate) struct ControlLink {
     waker: Waker,
 }
 
+/// Why a control request got no reply.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub(crate) enum Unanswered {
+    /// The queue was full (the request was not queued), or the reply did
+    /// not come within [`CONTROL_REPLY_TIMEOUT`] (the thread may still act
+    /// on it).
+    Late,
+    /// The media thread is gone: its queue is disconnected, or the request
+    /// was dropped unanswered as the thread ended.
+    Gone,
+}
+
 impl ControlLink {
     /// Sends the request `make` builds around a fresh reply channel and
-    /// waits up to [`CONTROL_REPLY_TIMEOUT`] for the reply. `None` when the
-    /// queue is full, the media thread is gone, or the reply is late.
-    pub(crate) fn request<T>(&self, make: impl FnOnce(SyncSender<T>) -> ControlMsg) -> Option<T> {
+    /// waits up to [`CONTROL_REPLY_TIMEOUT`] for the reply.
+    pub(crate) fn request<T>(
+        &self,
+        make: impl FnOnce(SyncSender<T>) -> ControlMsg,
+    ) -> Result<T, Unanswered> {
         let (reply, rx) = mpsc::sync_channel(1);
-        self.tx.try_send(make(reply)).ok()?;
+        match self.tx.try_send(make(reply)) {
+            Ok(()) => {}
+            Err(TrySendError::Full(_)) => return Err(Unanswered::Late),
+            Err(TrySendError::Disconnected(_)) => return Err(Unanswered::Gone),
+        }
         self.waker.wake();
-        rx.recv_timeout(CONTROL_REPLY_TIMEOUT).ok()
+        rx.recv_timeout(CONTROL_REPLY_TIMEOUT).map_err(|e| match e {
+            RecvTimeoutError::Timeout => Unanswered::Late,
+            // The thread answers every request it reads, and as it ends the
+            // ones still queued: a reply channel dropped unanswered means it
+            // has ended.
+            RecvTimeoutError::Disconnected => Unanswered::Gone,
+        })
     }
 }
 
@@ -179,8 +203,10 @@ struct Threads {
 /// A panic in this crate's own code on the media thread, outside these
 /// guards, ends the thread and every session with it: from then on the
 /// readers show no session open or listed and no viewer on any mount (the
-/// counters keep their last values), a new offer is answered 503 and a
-/// push returns [`PushError::Closed`](crate::PushError::Closed).
+/// counters keep their last values), a new offer is answered 503, a push
+/// returns [`PushError::Closed`](crate::PushError::Closed) and
+/// [`end_sessions`](Self::end_sessions) returns
+/// [`WhepServerError::Shutdown`].
 /// The default panic hook still
 /// prints a line to stderr for each panic, so an application whose peers
 /// could trigger one with every datagram may want its own hook. A build
@@ -465,10 +491,12 @@ impl WhepServer {
     /// # Errors
     ///
     /// [`WhepServerError::MountNotFound`] when no mount is at `path`;
-    /// [`WhepServerError::Shutdown`] after [`stop`](Self::stop);
-    /// [`WhepServerError::Timeout`] when the media thread did not answer in
-    /// time (busy, or its request queue full): the sessions may still close
-    /// once it gets to the request.
+    /// [`WhepServerError::Shutdown`] after [`stop`](Self::stop), and once
+    /// the media thread is gone (see the type's `# A panic in the WebRTC
+    /// stack`); [`WhepServerError::Timeout`] when the media thread did not
+    /// answer in time: busy (the sessions may still close once it gets to
+    /// the request), or its request queue full (the request was not
+    /// queued).
     pub fn end_sessions(&self, path: &str) -> Result<usize, WhepServerError> {
         if self.shared.shutdown.load(Ordering::Acquire) {
             return Err(WhepServerError::Shutdown);
@@ -487,11 +515,13 @@ impl WhepServer {
                 reply,
             });
         match answer {
-            Some(Some(n)) => Ok(n),
-            // The thread was ending when it read the request.
-            Some(None) => Err(WhepServerError::Shutdown),
-            None if self.shared.shutdown.load(Ordering::Acquire) => Err(WhepServerError::Shutdown),
-            None => Err(WhepServerError::Timeout),
+            Ok(Some(n)) => Ok(n),
+            // The thread was ending when it read the request, or is gone.
+            Ok(None) | Err(Unanswered::Gone) => Err(WhepServerError::Shutdown),
+            Err(Unanswered::Late) if self.shared.shutdown.load(Ordering::Acquire) => {
+                Err(WhepServerError::Shutdown)
+            }
+            Err(Unanswered::Late) => Err(WhepServerError::Timeout),
         }
     }
 
@@ -608,7 +638,7 @@ impl WhepServer {
         self.shared
             .control
             .request(|reply| ControlMsg::Sync { reply })
-            .is_some()
+            .is_ok()
     }
 
     /// When the media thread's last test-hook stall began, and when it woke

@@ -416,6 +416,7 @@ fn answer(
             match shared
                 .control
                 .request(|reply| ControlMsg::Delete { mount, id, reply })
+                .ok()
             {
                 Some(true) => resp(200, ""),
                 Some(false) => resp(404, ""),
@@ -476,7 +477,7 @@ fn create_session(
             reply,
         })
     });
-    match outcome {
+    match outcome.ok() {
         Some(Ok(created)) => {
             let mut r = resp(201, created.answer.into_bytes());
             r.headers

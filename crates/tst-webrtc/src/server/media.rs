@@ -399,8 +399,10 @@ impl Published {
 #[cfg(feature = "test-hooks")]
 const STALL_MARKER: &[u8] = b"\x80tsthookstall";
 
-/// Test-only: a datagram starting with this, from any source, panics the
-/// media thread outside every guard, so the thread ends.
+/// Test-only: a datagram starting with this, from any source, holds the
+/// media thread until a control request or a mount message is queued (at
+/// most [`HOLD_LIMIT`]), then panics it outside every guard, so the thread
+/// ends with that request unanswered.
 #[cfg(feature = "test-hooks")]
 const THREAD_PANIC_MARKER: &[u8] = b"\x80tsthookthreadpanic";
 
@@ -878,6 +880,7 @@ impl Media {
         }
         #[cfg(feature = "test-hooks")]
         if self.buf[..n].starts_with(THREAD_PANIC_MARKER) {
+            hold_until_a_request_is_queued(&self.pending, &self.published);
             panic!("test hook: a panic outside every guard of the media thread");
         }
         #[cfg(feature = "test-hooks")]
@@ -1794,7 +1797,8 @@ fn guard_session(
 #[cfg(feature = "test-hooks")]
 fn hold_until_a_request_is_queued(pending: &AtomicBool, published: &Published) {
     // A request queued before this point is still read by this pass's
-    // `drain_control`; only the wait needs a fresh flag.
+    // `drain_control`, unless the thread then panics; only the wait needs a
+    // fresh flag.
     pending.store(false, Ordering::Release);
     let began = Instant::now();
     *published

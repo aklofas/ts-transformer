@@ -47,12 +47,15 @@ pub enum WhepServerError {
         /// Which setting was rejected and why.
         detail: String,
     },
-    /// The server has been shut down.
+    /// The server has been shut down, or its media thread is gone (see
+    /// [`WhepServer`](crate::WhepServer)'s `# A panic in the WebRTC
+    /// stack`).
     #[error("WHEP server has been shut down")]
     Shutdown,
     /// The media thread did not answer a request within its bound (2 s):
-    /// it was busy, or its request queue was full. The request may still
-    /// be carried out once the thread gets to it.
+    /// it was busy (the request may still be carried out once the thread
+    /// gets to it), or its request queue was full (the request was not
+    /// queued).
     #[error("the media thread did not answer in time")]
     Timeout,
 }

@@ -387,8 +387,8 @@ fn after_a_stop_that_timed_out_the_readers_show_no_session_once_the_thread_ends(
     assert!(srv.stall_for_test().1.is_some());
 }
 
-/// A datagram starting with this ends the media thread by a panic outside
-/// every guard.
+/// A datagram starting with this holds the media thread until a request or
+/// a push is queued, then ends it by a panic outside every guard.
 #[cfg(feature = "test-hooks")]
 const THREAD_PANIC_MARKER: &[u8] = b"\x80tsthookthreadpanic";
 
@@ -399,9 +399,63 @@ const THREAD_PANIC_MARKER: &[u8] = b"\x80tsthookthreadpanic";
 #[test]
 fn a_media_thread_that_dies_leaves_the_readers_showing_no_session() {
     let (srv, m, _viewers) = serving(2);
+    hold_the_media_thread_before_it_dies(&srv);
+    wait_until_the_media_thread_is_gone(&m);
+    assert_eq!(readers(&srv, &m), (0, 0, 0));
+    assert_eq!(srv.stats().sessions_total, 2);
+    let (status, _, _) = whep_post(
+        srv.local_addr(),
+        "/cam",
+        &TestViewer::new().offer(false),
+        None,
+    );
+    assert_eq!(status, 503);
+    thread::sleep(Duration::from_millis(500));
+    assert_eq!(readers(&srv, &m), (0, 0, 0));
+    let t = Instant::now();
+    srv.stop();
+    assert!(t.elapsed() < Duration::from_secs(1) && srv.threads_joined_for_test());
+    assert_eq!(readers(&srv, &m), (0, 0, 0));
+}
+
+/// `end_sessions` on a server whose media thread is gone is `Shutdown` at
+/// once, whether the thread ended with the request queued or before it was
+/// sent: nothing will ever carry it out, so it is not a `Timeout`.
+#[cfg(feature = "test-hooks")]
+#[test]
+fn ending_sessions_once_the_media_thread_is_gone_is_shutdown() {
+    let (srv, m, _viewers) = serving(1);
+    hold_the_media_thread_before_it_dies(&srv);
+    for when in ["queued as the thread died", "sent after it died"] {
+        let t = Instant::now();
+        let got = srv.end_sessions("/cam");
+        let took = t.elapsed();
+        assert!(
+            matches!(got, Err(WhepServerError::Shutdown)),
+            "{when}: {got:?}"
+        );
+        assert!(took < Duration::from_millis(500), "{when}: {took:?}");
+        assert_eq!(readers(&srv, &m), (0, 0, 0), "{when}");
+    }
+    wait_until_the_media_thread_is_gone(&m);
+}
+
+/// Sends `srv`'s media thread the datagram that ends it and waits until it
+/// holds: the next request or push queued ends it.
+#[cfg(feature = "test-hooks")]
+fn hold_the_media_thread_before_it_dies(srv: &WhepServer) {
     let poke = std::net::UdpSocket::bind("127.0.0.1:0").unwrap();
     poke.send_to(THREAD_PANIC_MARKER, srv.media_addr()).unwrap();
-    // A push is refused as closed once the media thread is gone.
+    assert!(
+        eventually(|| srv.stall_for_test().0.is_some(), Duration::from_secs(5)),
+        "the media thread never held"
+    );
+}
+
+/// Pushes on `m` until a push is refused as closed: the media thread is
+/// gone.
+#[cfg(feature = "test-hooks")]
+fn wait_until_the_media_thread_is_gone(m: &MountHandle) {
     let aus = h264_gop();
     let next = std::cell::Cell::new(0);
     assert!(
@@ -418,19 +472,4 @@ fn a_media_thread_that_dies_leaves_the_readers_showing_no_session() {
         ),
         "the media thread did not end"
     );
-    assert_eq!(readers(&srv, &m), (0, 0, 0));
-    assert_eq!(srv.stats().sessions_total, 2);
-    let (status, _, _) = whep_post(
-        srv.local_addr(),
-        "/cam",
-        &TestViewer::new().offer(false),
-        None,
-    );
-    assert_eq!(status, 503);
-    thread::sleep(Duration::from_millis(500));
-    assert_eq!(readers(&srv, &m), (0, 0, 0));
-    let t = Instant::now();
-    srv.stop();
-    assert!(t.elapsed() < Duration::from_secs(1) && srv.threads_joined_for_test());
-    assert_eq!(readers(&srv, &m), (0, 0, 0));
 }
