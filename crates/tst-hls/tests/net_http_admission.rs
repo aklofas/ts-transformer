@@ -149,7 +149,17 @@ fn wait_end(
 
 fn wait_end_tcp(s: &mut TcpStream, t0: Instant, within: Duration) -> (End, Duration, usize) {
     let probe = s.try_clone().unwrap();
-    wait_end(s, |d| probe.set_read_timeout(Some(d)).unwrap(), t0, within)
+    wait_end(s, |d| read_timeout(&probe, d), t0, within)
+}
+
+/// Sets `s`'s read timeout to `d`. macOS refuses every socket option
+/// (`EINVAL`) once both directions of a socket are shut, as after a reset
+/// or a FIN each way; a read there never waits, so it goes on without one.
+fn read_timeout(s: &TcpStream, d: Duration) {
+    match s.set_read_timeout(Some(d)) {
+        Err(e) if cfg!(target_os = "macos") && e.kind() == ErrorKind::InvalidInput => {}
+        set => set.unwrap(),
+    }
 }
 
 /// Reads one response head and its `Content-Length` body; returns the
@@ -229,7 +239,7 @@ fn read_at_rate_hitting(
         if left.is_zero() {
             return (End::Open, t0.elapsed(), got);
         }
-        s.set_read_timeout(Some(left)).unwrap();
+        read_timeout(s, left);
         match s.read(&mut buf[..step]) {
             Ok(0) => return (End::Eof, t0.elapsed(), got),
             Ok(n) => got += n,
@@ -931,8 +941,7 @@ impl StalledClients {
             )
         };
         let mut b = [0u8; 1];
-        sock.set_read_timeout(Some(Duration::from_millis(20)))
-            .unwrap();
+        read_timeout(sock, Duration::from_millis(20));
         while !stop.load(std::sync::atomic::Ordering::Relaxed) {
             // A reset is pending on the socket while the bytes before it
             // wait unread.
@@ -2788,12 +2797,7 @@ mod tls {
         s.flush().unwrap();
         let st = server_stats_when(&p, |s| s.write_timeouts >= 1);
         let probe = s.sock.try_clone().unwrap();
-        let (end, took, got) = wait_end(
-            &mut s,
-            |d| probe.set_read_timeout(Some(d)).unwrap(),
-            Instant::now(),
-            SLACK,
-        );
+        let (end, took, got) = wait_end(&mut s, |d| read_timeout(&probe, d), Instant::now(), SLACK);
         assert_eq!(
             (end, got < STALLING_SEGMENT),
             (End::Reset, true),
@@ -2826,7 +2830,7 @@ mod tls {
         let timed = stalled.sock.try_clone().unwrap();
         let (end, took, got) = wait_end(
             &mut stalled,
-            |d| timed.set_read_timeout(Some(d)).unwrap(),
+            |d| read_timeout(&timed, d),
             Instant::now(),
             SLACK,
         );

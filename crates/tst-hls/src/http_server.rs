@@ -2122,9 +2122,12 @@ mod tests {
     /// rather than closed.
     fn reset_seen_by(mut client: std::net::TcpStream) -> bool {
         use std::io::Read;
-        client
-            .set_read_timeout(Some(Duration::from_secs(5)))
-            .unwrap();
+        // macOS refuses every socket option (`EINVAL`) once both directions
+        // are shut, as after the reset; a read there never waits.
+        match client.set_read_timeout(Some(Duration::from_secs(5))) {
+            Err(e) if cfg!(target_os = "macos") && e.kind() == io::ErrorKind::InvalidInput => {}
+            set => set.unwrap(),
+        }
         let mut buf = [0u8; 16 * 1024];
         loop {
             match client.read(&mut buf) {
