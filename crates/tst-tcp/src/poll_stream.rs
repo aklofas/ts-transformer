@@ -59,7 +59,11 @@ impl PollStream {
     /// One call on the socket. On Windows it is retried while `WSAPoll`
     /// reports the socket ready for it, for at most one tick; elsewhere it is
     /// the blocking call itself.
-    fn call<T>(&self, write: bool, mut op: impl FnMut(&TcpStream) -> io::Result<T>) -> io::Result<T> {
+    fn call<T>(
+        &self,
+        write: bool,
+        mut op: impl FnMut(&TcpStream) -> io::Result<T>,
+    ) -> io::Result<T> {
         #[cfg(windows)]
         {
             within_tick(

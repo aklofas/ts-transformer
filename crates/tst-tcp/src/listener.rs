@@ -195,7 +195,8 @@ impl TcpListener {
         // read/write timeouts are meaningless on a non-blocking socket and
         // every recv/send would spin on WouldBlock. Linux does not inherit
         // O_NONBLOCK across accept(2); BSD/macOS and Windows do — so set it
-        // explicitly rather than rely on the platform.
+        // explicitly rather than rely on the platform. (On Windows the
+        // transport makes it non-blocking again and waits with `WSAPoll`.)
         sock.set_nonblocking(false)
             .map_err(|e| self.accept_error(e))?;
 
@@ -331,7 +332,7 @@ mod accepted_stream_mode_tests {
         let InnerStream::Plain(stream) = &accepted.inner else {
             panic!("plain listener must hand back a plain stream");
         };
-        let flags = get_flags(stream.as_raw_fd());
+        let flags = get_flags(stream.get_ref().as_raw_fd());
         assert_eq!(
             flags & libc::O_NONBLOCK,
             0,

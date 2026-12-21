@@ -10,14 +10,15 @@ use rustls::{ClientConfig, ClientConnection, ServerConfig, ServerConnection, Str
 
 use crate::config::TcpConfig;
 use crate::error::TcpError;
+use crate::poll_stream::PollStream;
 use crate::recv_knobs::apply_knobs;
 use crate::transport::TcpTransport;
 use crate::url::TcpUrl;
 
-/// TLS stream — wraps a rustls ClientConnection or ServerConnection + the underlying TcpStream.
-pub enum TlsStream {
-    Client(StreamOwned<ClientConnection, TcpStream>),
-    Server(StreamOwned<ServerConnection, TcpStream>),
+/// TLS stream — wraps a rustls ClientConnection or ServerConnection + the underlying socket.
+pub(crate) enum TlsStream {
+    Client(StreamOwned<ClientConnection, PollStream>),
+    Server(StreamOwned<ServerConnection, PollStream>),
 }
 
 impl TlsStream {
@@ -27,13 +28,13 @@ impl TlsStream {
     /// dripping a record one byte at a time keeps it inside that loop past
     /// any cancel. Returning `WouldBlock` after each socket read hands the
     /// caller's receive loop a chance to observe a cancel in between.
-    pub fn read(&mut self, buf: &mut [u8]) -> io::Result<usize> {
+    pub(crate) fn read(&mut self, buf: &mut [u8]) -> io::Result<usize> {
         match self {
             Self::Client(s) => read_stepwise(&mut s.conn, &mut s.sock, buf),
             Self::Server(s) => read_stepwise(&mut s.conn, &mut s.sock, buf),
         }
     }
-    pub fn write(&mut self, buf: &[u8]) -> io::Result<usize> {
+    pub(crate) fn write(&mut self, buf: &[u8]) -> io::Result<usize> {
         match self {
             Self::Client(s) => s.write(buf),
             Self::Server(s) => s.write(buf),
@@ -51,8 +52,8 @@ impl TlsStream {
     /// The TCP socket under the TLS session.
     pub(crate) fn socket(&self) -> &TcpStream {
         match self {
-            Self::Client(s) => &s.sock,
-            Self::Server(s) => &s.sock,
+            Self::Client(s) => s.sock.get_ref(),
+            Self::Server(s) => s.sock.get_ref(),
         }
     }
 
@@ -119,7 +120,7 @@ pub(crate) enum HandshakeStep {
 /// `StreamOwned`'s lazy `complete_io` loops until the handshake ends, so a
 /// peer delivering a byte inside every socket tick would keep it there; one
 /// step per call lets the caller observe a cancel in between.
-fn handshake_step<C, D>(conn: &mut C, sock: &mut TcpStream) -> io::Result<HandshakeStep>
+fn handshake_step<C, D>(conn: &mut C, sock: &mut PollStream) -> io::Result<HandshakeStep>
 where
     C: std::ops::DerefMut<Target = rustls::ConnectionCommon<D>>,
 {
@@ -176,7 +177,7 @@ where
 /// One step of a TLS read: buffered plaintext first; otherwise flush any
 /// pending handshake output, make one `read_tls`, process it and look for
 /// plaintext once more. `WouldBlock` means "no plaintext yet, call again".
-fn read_stepwise<C, D>(conn: &mut C, sock: &mut TcpStream, buf: &mut [u8]) -> io::Result<usize>
+fn read_stepwise<C, D>(conn: &mut C, sock: &mut PollStream, buf: &mut [u8]) -> io::Result<usize>
 where
     C: std::ops::DerefMut<Target = rustls::ConnectionCommon<D>>,
 {
@@ -227,20 +228,20 @@ pub(crate) fn is_poll_timeout(e: &io::Error) -> bool {
 }
 
 /// Read and discard the TLS records the peer has already delivered, without
-/// ever waiting for more: the socket is switched to non-blocking for the
-/// duration, every outcome other than "a record was read" ends the loop, and
-/// the loop is capped so a peer still streaming cannot hold `close()` either.
+/// ever waiting for more: the socket is non-blocking for the duration, every
+/// outcome other than "a record was read" ends the loop, and the loop is
+/// capped so a peer still streaming cannot hold `close()` either.
 /// Application data consumed here is discarded — the caller is closing.
-fn drain_unread<C, D>(conn: &mut C, sock: &mut TcpStream)
+fn drain_unread<C, D>(conn: &mut C, sock: &mut PollStream)
 where
     C: std::ops::DerefMut<Target = rustls::ConnectionCommon<D>>,
 {
     const MAX_READS: usize = 32;
-    if sock.set_nonblocking(true).is_err() {
+    let Ok(raw) = sock.begin_no_wait() else {
         return;
-    }
+    };
     for _ in 0..MAX_READS {
-        match conn.read_tls(sock) {
+        match conn.read_tls(raw) {
             Ok(0) | Err(_) => break,
             Ok(_) => {
                 if conn.process_new_packets().is_err() {
@@ -249,7 +250,7 @@ where
             }
         }
     }
-    let _ = sock.set_nonblocking(false);
+    sock.end_no_wait();
 }
 
 /// Build a TLS-wrapped TcpTransport (caller side).
@@ -283,6 +284,7 @@ pub fn connect_tls(url: &TcpUrl, cfg: &TcpConfig) -> Result<TcpTransport, TcpErr
         crate::transport::connect_stream(&url.host, url.port, cfg.connect_timeout_or_default())
             .map_err(|e| crate::transport::map_connect_err(e, cfg))?;
     apply_knobs(&socket, cfg).map_err(TcpError::Io)?;
+    let socket = PollStream::new(socket).map_err(TcpError::Io)?;
 
     let mut stream = StreamOwned::new(conn, socket);
     complete_client_handshake(&mut stream.conn, &mut stream.sock, cfg)?;
@@ -352,7 +354,7 @@ fn native_roots(
 /// `read_stepwise`.
 fn complete_client_handshake(
     conn: &mut ClientConnection,
-    sock: &mut TcpStream,
+    sock: &mut PollStream,
     cfg: &TcpConfig,
 ) -> Result<(), TcpError> {
     let budget = cfg.connect_timeout_or_default();
@@ -439,7 +441,7 @@ pub fn accept_tls(
     apply_knobs(&socket, cfg).map_err(TcpError::Io)?;
     let conn = ServerConnection::new(server_config)
         .map_err(|e| TcpError::Tls(format!("ServerConnection::new: {e}")))?;
-    let stream = StreamOwned::new(conn, socket);
+    let stream = StreamOwned::new(conn, PollStream::new(socket).map_err(TcpError::Io)?);
     let tls = TlsStream::Server(stream);
     Ok(TcpTransport::from_tls(tls, peer, cfg))
 }

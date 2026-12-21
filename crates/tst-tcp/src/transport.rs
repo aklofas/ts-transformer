@@ -14,6 +14,7 @@ use tst_core::transport::{
 
 use crate::config::TcpConfig;
 use crate::error::TcpError;
+use crate::poll_stream::PollStream;
 use crate::recv_knobs::apply_knobs;
 use crate::stats::TcpStats;
 use crate::url::TcpUrl;
@@ -25,7 +26,7 @@ use crate::url::TcpUrl;
 /// every `TcpTransport` would pay the TLS-sized footprint regardless of which
 /// variant is active (clippy `large_enum_variant`).
 pub(crate) enum InnerStream {
-    Plain(TcpStream),
+    Plain(PollStream),
     #[cfg(feature = "tls")]
     Tls(Box<crate::tls::TlsStream>),
     /// The socket is gone: [`Transport::abandon`] reset it. Liveness is
@@ -68,7 +69,7 @@ impl InnerStream {
     }
     fn socket(&self) -> Option<&TcpStream> {
         match self {
-            Self::Plain(s) => Some(s),
+            Self::Plain(s) => Some(s.get_ref()),
             #[cfg(feature = "tls")]
             Self::Tls(s) => Some(s.socket()),
             Self::Closed => None,
@@ -303,7 +304,7 @@ impl TcpTransport {
         apply_knobs(&socket, cfg).map_err(TcpError::Io)?;
 
         Ok(Self {
-            inner: InnerStream::Plain(socket),
+            inner: InnerStream::Plain(PollStream::new(socket).map_err(TcpError::Io)?),
             pkt_size: cfg.pkt_size_or_default(),
             peer,
             stats: TcpStats::default(),
@@ -323,7 +324,7 @@ impl TcpTransport {
     ) -> Result<Self, TcpError> {
         apply_knobs(&socket, cfg).map_err(TcpError::Io)?;
         Ok(Self {
-            inner: InnerStream::Plain(socket),
+            inner: InnerStream::Plain(PollStream::new(socket).map_err(TcpError::Io)?),
             pkt_size: cfg.pkt_size_or_default(),
             peer,
             stats: TcpStats::default(),
@@ -396,8 +397,10 @@ fn reports_alive(alive: &AtomicBool, cancel: &FlagCancel) -> bool {
 /// `WouldBlock` (the prefix is already on the wire, so the *caller* must not
 /// retry the slice — but the stream itself is intact: the kernel accepted the
 /// prefix in order, and the `WouldBlock` (`TimedOut` on Windows —
-/// [`classify_send_error`]) is only the 100 ms send deadline (`apply_knobs`)
-/// ticking over). In that second case the loop keeps writing
+/// [`classify_send_error`]) is only the 100 ms send deadline ticking over:
+/// `apply_knobs`' `SO_SNDTIMEO`, or on Windows the `WSAPoll` wait of
+/// `PollStream`, so that a Windows write that runs it out has taken nothing
+/// too). In that second case the loop keeps writing
 /// `&msg[written..]`, re-checking `alive` at every tick so a cancel or close
 /// from another thread bounds the wait — the same poll shape `recv_bytes`
 /// uses. Tearing the connection down here instead would desync the peer's
