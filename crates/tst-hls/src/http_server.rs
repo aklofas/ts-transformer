@@ -326,7 +326,7 @@ async fn accept_loop(listener: TcpListener, server: Arc<Server>, holders: Holder
         // the cap holds nothing: it is closed at once, with nothing sent.
         let place = match admit(&places) {
             Some(place) => place,
-            None => match take_place(&holders, floor) {
+            None => match take_place(&holders, floor, source) {
                 Some(place) => {
                     bump(&server.counters.connections_evicted);
                     place
@@ -463,16 +463,18 @@ impl Held {
         }
     }
 
-    /// At the cap, the connection a newcomer takes the place of: the oldest
-    /// idle connection of the source that holds the most places among the
-    /// sources with one, ties going to the source of the oldest; failing
-    /// that, the connection stalled longest of the source that holds the
-    /// most places among the sources with one, ties going to the source of
-    /// the one stalled longest. A connection whose source cannot win is not
-    /// asked.
-    fn to_take(&self, now: Instant, floor: Duration) -> Option<(usize, Taking)> {
+    /// At the cap, the connection a newcomer from `newcomer` takes the place
+    /// of: the oldest idle connection of the source that holds the most
+    /// places among the sources with one, ties going to the source of the
+    /// oldest; failing that, the connection stalled longest of the source
+    /// that holds the most places among the sources other than the
+    /// newcomer's with one, ties going to the source of the one stalled
+    /// longest. A newcomer never cuts a response of its own source, so
+    /// clients that connect again and again cannot take each other's places
+    /// before others can. A connection whose source cannot win is not asked.
+    fn to_take(&self, now: Instant, floor: Duration, newcomer: Source) -> Option<(usize, Taking)> {
         self.oldest_idle().map(|at| (at, Taking::Idle)).or_else(|| {
-            self.longest_stalled(now, floor)
+            self.longest_stalled(now, floor, newcomer)
                 .map(|at| (at, Taking::Stalled))
         })
     }
@@ -497,12 +499,12 @@ impl Held {
         best.map(|(_, at)| at)
     }
 
-    fn longest_stalled(&self, now: Instant, floor: Duration) -> Option<usize> {
+    fn longest_stalled(&self, now: Instant, floor: Duration, newcomer: Source) -> Option<usize> {
         // (places of its source, stalled since, position)
         let mut best: Option<(usize, Instant, usize)> = None;
         for (at, holder) in self.list.iter().enumerate() {
             let places = holder.places.load(Ordering::Relaxed);
-            if best.is_some_and(|(more, _, _)| places < more) {
+            if holder.source == newcomer || best.is_some_and(|(more, _, _)| places < more) {
                 continue;
             }
             let Some(since) = holder.activity.stalled_since(now, floor) else {
@@ -535,11 +537,15 @@ fn unpoisoned<T>(m: &Mutex<T>) -> MutexGuard<'_, T> {
 }
 
 /// At the cap, the place of the connection [`Held::to_take`] names goes to
-/// the newcomer: an idle one is closed, a stalled one reset. `None` when
-/// there is none.
-fn take_place(holders: &Holders, floor: Duration) -> Option<OwnedSemaphorePermit> {
+/// the newcomer from `newcomer`: an idle one is closed, a stalled one reset.
+/// `None` when there is none.
+fn take_place(
+    holders: &Holders,
+    floor: Duration,
+    newcomer: Source,
+) -> Option<OwnedSemaphorePermit> {
     let mut held = unpoisoned(holders);
-    let (at, taking) = held.to_take(Instant::now(), floor)?;
+    let (at, taking) = held.to_take(Instant::now(), floor, newcomer)?;
     let taken = held.remove(at)?;
     match taking {
         Taking::Idle => taken.activity.evict.cancel(),
@@ -1899,18 +1905,30 @@ mod tests {
             let busy = |h: &Holder| h.activity.responding.fetch_add(1, Ordering::Relaxed);
             busy(&made[1]);
             let now = Instant::now();
-            // a holds three places, b two: a's oldest idle one.
-            assert_eq!(held.to_take(now, EVICTABLE_STALL), Some((3, Taking::Idle)));
+            // a holds three places, b two: a's oldest idle one, also for a
+            // newcomer from a.
+            for newcomer in [a, b] {
+                assert_eq!(
+                    held.to_take(now, EVICTABLE_STALL, newcomer),
+                    Some((3, Taking::Idle))
+                );
+            }
             // Two each: the source of the oldest idle connection.
             assert!(held.remove(4).is_some());
-            assert_eq!(held.to_take(now, EVICTABLE_STALL), Some((0, Taking::Idle)));
+            assert_eq!(
+                held.to_take(now, EVICTABLE_STALL, a),
+                Some((0, Taking::Idle))
+            );
             // A source with no idle connection is passed over.
             busy(&made[3]);
             assert!(held.remove(0).is_some());
-            assert_eq!(held.to_take(now, EVICTABLE_STALL), Some((1, Taking::Idle)));
+            assert_eq!(
+                held.to_take(now, EVICTABLE_STALL, a),
+                Some((1, Taking::Idle))
+            );
             // Nothing idle, nothing stalled: the newcomer is refused.
             busy(&made[2]);
-            assert_eq!(held.to_take(now, EVICTABLE_STALL), None);
+            assert_eq!(held.to_take(now, EVICTABLE_STALL, a), None);
         });
     }
 
