@@ -386,6 +386,8 @@ where
 /// Resolution to a socket address happens at connect time.
 pub fn connect_tls(url: &TcpUrl, cfg: &TcpConfig) -> Result<TcpTransport, TcpError> {
     cfg.check_pkt_size()?;
+    // Before the `ca` file is read, as before any socket.
+    let given = cfg.given_addrs(url.port)?;
     let roots = if let Some(ca_path) = &cfg.ca {
         let pem = std::fs::read(ca_path).map_err(TcpError::Io)?;
         tst_core::net::tls::load_root_store(&pem).map_err(tls_load_error)?
@@ -403,9 +405,13 @@ pub fn connect_tls(url: &TcpUrl, cfg: &TcpConfig) -> Result<TcpTransport, TcpErr
     let conn = ClientConnection::new(Arc::new(client_config), server_name)
         .map_err(|e| TcpError::Tls(format!("ClientConnection::new: {e}")))?;
 
-    let (socket, peer) =
-        crate::transport::connect_stream(&url.host, url.port, cfg.connect_timeout_or_default())
-            .map_err(|e| crate::transport::map_connect_err(e, cfg))?;
+    let (socket, peer) = crate::transport::connect_stream(
+        &url.host,
+        url.port,
+        given,
+        cfg.connect_timeout_or_default(),
+    )
+    .map_err(|e| crate::transport::map_connect_err(e, cfg))?;
     apply_knobs(&socket, cfg).map_err(TcpError::Io)?;
     let socket = PollStream::new(socket).map_err(TcpError::Io)?;
 

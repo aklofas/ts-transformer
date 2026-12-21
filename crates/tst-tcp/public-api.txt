@@ -23,6 +23,7 @@ pub struct tst_tcp::builder::TcpTransportBuilder
 impl tst_tcp::builder::TcpTransportBuilder
 pub fn tst_tcp::builder::TcpTransportBuilder::build(&self) -> core::result::Result<tst_tcp::transport::TcpTransport, tst_tcp::error::TcpError>
 pub fn tst_tcp::builder::TcpTransportBuilder::connect_timeout(&mut self, core::time::Duration) -> &mut Self
+pub fn tst_tcp::builder::TcpTransportBuilder::connect_to(&mut self, &[core::net::ip_addr::IpAddr]) -> &mut Self
 pub fn tst_tcp::builder::TcpTransportBuilder::from_url(&str) -> core::result::Result<Self, tst_core::url::common::UrlError>
 pub fn tst_tcp::builder::TcpTransportBuilder::keepalive(&mut self, core::time::Duration) -> &mut Self
 pub fn tst_tcp::builder::TcpTransportBuilder::nodelay(&mut self, bool) -> &mut Self
@@ -45,6 +46,7 @@ pub mod tst_tcp::config
 pub tst_tcp::config::TcpConfig::ca: core::option::Option<std::path::PathBuf>
 pub tst_tcp::config::TcpConfig::cert: core::option::Option<std::path::PathBuf>
 pub tst_tcp::config::TcpConfig::connect_timeout: core::option::Option<core::time::Duration>
+pub tst_tcp::config::TcpConfig::connect_to: core::option::Option<alloc::vec::Vec<core::net::ip_addr::IpAddr>>
 pub tst_tcp::config::TcpConfig::keepalive: core::option::Option<core::time::Duration>
 pub tst_tcp::config::TcpConfig::key: core::option::Option<std::path::PathBuf>
 pub tst_tcp::config::TcpConfig::nodelay: core::option::Option<bool>
@@ -238,6 +240,7 @@ impl core::panic::unwind_safe::UnwindSafe for tst_tcp::transport::TcpCancelHandl
 pub tst_tcp::TcpConfig::ca: core::option::Option<std::path::PathBuf>
 pub tst_tcp::TcpConfig::cert: core::option::Option<std::path::PathBuf>
 pub tst_tcp::TcpConfig::connect_timeout: core::option::Option<core::time::Duration>
+pub tst_tcp::TcpConfig::connect_to: core::option::Option<alloc::vec::Vec<core::net::ip_addr::IpAddr>>
 pub tst_tcp::TcpConfig::keepalive: core::option::Option<core::time::Duration>
 pub tst_tcp::TcpConfig::key: core::option::Option<std::path::PathBuf>
 pub tst_tcp::TcpConfig::nodelay: core::option::Option<bool>
@@ -354,6 +357,7 @@ pub struct tst_tcp::TcpTransportBuilder
 impl tst_tcp::builder::TcpTransportBuilder
 pub fn tst_tcp::builder::TcpTransportBuilder::build(&self) -> core::result::Result<tst_tcp::transport::TcpTransport, tst_tcp::error::TcpError>
 pub fn tst_tcp::builder::TcpTransportBuilder::connect_timeout(&mut self, core::time::Duration) -> &mut Self
+pub fn tst_tcp::builder::TcpTransportBuilder::connect_to(&mut self, &[core::net::ip_addr::IpAddr]) -> &mut Self
 pub fn tst_tcp::builder::TcpTransportBuilder::from_url(&str) -> core::result::Result<Self, tst_core::url::common::UrlError>
 pub fn tst_tcp::builder::TcpTransportBuilder::keepalive(&mut self, core::time::Duration) -> &mut Self
 pub fn tst_tcp::builder::TcpTransportBuilder::nodelay(&mut self, bool) -> &mut Self

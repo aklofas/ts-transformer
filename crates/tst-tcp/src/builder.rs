@@ -1,5 +1,6 @@
 //! Builder types for [`TcpTransport`] and [`TcpListener`].
 
+use std::net::IpAddr;
 use std::time::Duration;
 
 use crate::config::TcpConfig;
@@ -104,8 +105,9 @@ impl TcpTransportBuilder {
 
     /// Set the connection timeout (caller-side only).
     ///
-    /// Applied per resolved address — a hostname that resolves to multiple
-    /// addresses may take up to N× this value before the overall attempt fails.
+    /// Applied per address dialled, resolved or given
+    /// ([`Self::connect_to`]) — N addresses may take up to N× this value
+    /// before the overall attempt fails.
     /// For `tcps://` the TLS handshake runs inside [`build`](Self::build) as
     /// well, with its own budget of this value after the TCP connect.
     /// Default: 10 seconds.
@@ -114,11 +116,43 @@ impl TcpTransportBuilder {
         self
     }
 
+    /// Dial these addresses, and only these, in place of resolving the
+    /// URL's host.
+    ///
+    /// For a service that dials addresses its users name: it resolves the
+    /// host, checks every address, and gives the checked ones here, so the
+    /// address checked is the address dialled. They are dialled in this
+    /// order at the URL's port, each in canonical form (an IPv4-mapped IPv6
+    /// address goes out over IPv4), with the whole
+    /// [`connect_timeout`](Self::connect_timeout) each. When all of them
+    /// fail the last connect error is returned; the host is never resolved.
+    /// Every [`build`](Self::build) of this builder, or of a clone, dials
+    /// the same list.
+    ///
+    /// For `tcps://` the URL's host stays the TLS server name and the name
+    /// the certificate is checked against. A URL whose host is itself an IP
+    /// literal may be given other addresses: they are dialled, and the
+    /// certificate is checked against the URL's literal.
+    ///
+    /// [`build`](Self::build) refuses an empty list, and an address that is
+    /// unspecified, multicast or broadcast. Default (if not set): the host
+    /// is resolved. A URL cannot set it.
+    ///
+    /// **Stability: Provisional** — see the
+    /// [API stability reference](https://github.com/aklofas/ts-transformer/blob/main/docs/reference/api-stability.md).
+    pub fn connect_to(&mut self, addrs: &[IpAddr]) -> &mut Self {
+        self.config.connect_to = Some(addrs.to_vec());
+        self
+    }
+
     /// Establish the TCP connection with accumulated config.
     ///
     /// # Errors
     ///
     /// Returns [`TcpError`] if:
+    /// - The [`connect_to`](Self::connect_to) list is empty or holds an
+    ///   address that names no single host (`InvalidConfig`, before any
+    ///   socket is opened).
     /// - The connection times out (`ConnectTimeout`) — for `tcps://` this
     ///   includes a TLS handshake that does not complete within
     ///   `connect_timeout` after the TCP connect.

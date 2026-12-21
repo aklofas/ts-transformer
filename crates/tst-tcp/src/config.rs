@@ -1,5 +1,6 @@
 //! Socket configuration knobs for TCP transports.
 
+use std::net::{IpAddr, SocketAddr};
 use std::path::PathBuf;
 use std::time::Duration;
 
@@ -23,9 +24,9 @@ pub struct TcpConfig {
     pub sndbuf: Option<usize>,
     /// Connect timeout (caller-side only).
     ///
-    /// Applied per resolved address — a hostname that resolves to multiple
-    /// addresses may take up to N× this value before the connection attempt
-    /// fails overall. For `tcps://` the TLS handshake runs inside the connect
+    /// Applied per address dialled, resolved or given
+    /// ([`TcpConfig::connect_to`]) — N addresses may take up to N× this
+    /// value before the connection attempt fails overall. For `tcps://` the TLS handshake runs inside the connect
     /// too, with its own budget of this value after the TCP connect; a
     /// handshake that does not complete in time is `ConnectTimeout`.
     /// Default: 10 s (see [`TcpConfig::connect_timeout_or_default`]).
@@ -41,6 +42,16 @@ pub struct TcpConfig {
     /// Trust anchors, PEM (`tcps://` caller only). `None` uses the system
     /// roots.
     pub ca: Option<PathBuf>,
+    /// The addresses a caller dials in place of resolving the URL's host
+    /// (see [`TcpTransportBuilder::connect_to`]; caller-side only, a
+    /// [`TcpListener`] ignores it). `None` resolves the host. No URL key
+    /// sets it.
+    ///
+    /// **Stability: Provisional.**
+    ///
+    /// [`TcpTransportBuilder::connect_to`]: crate::TcpTransportBuilder::connect_to
+    /// [`TcpListener`]: crate::TcpListener
+    pub connect_to: Option<Vec<IpAddr>>,
 }
 
 impl Default for TcpConfig {
@@ -57,6 +68,7 @@ impl Default for TcpConfig {
             cert: None,
             key: None,
             ca: None,
+            connect_to: None,
         }
     }
 }
@@ -79,6 +91,19 @@ impl TcpConfig {
             ));
         }
         Ok(())
+    }
+
+    /// Where [`Self::connect_to`] dials at `port`, checked; `None` when the
+    /// URL's host is to be resolved.
+    pub(crate) fn given_addrs(
+        &self,
+        port: u16,
+    ) -> Result<Option<Vec<SocketAddr>>, crate::error::TcpError> {
+        self.connect_to
+            .as_deref()
+            .map(|addrs| tst_core::net::dial::checked_dial_addrs(addrs, port))
+            .transpose()
+            .map_err(crate::error::TcpError::InvalidConfig)
     }
 
     pub fn connect_timeout_or_default(&self) -> Duration {

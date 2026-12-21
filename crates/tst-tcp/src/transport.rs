@@ -273,17 +273,23 @@ fn record_tcp_end(h: &EndReasonHandle, r: EndReason) {
     h.record(r);
 }
 
-/// Resolve `host:port` (IP literal or DNS name) and connect with `timeout`
-/// applied per candidate address, returning the stream + the address that
-/// accepted. Hostnames resolve here, never at URL-parse time.
+/// Connect to the `given` addresses, else to those `host:port` (IP literal
+/// or DNS name) resolves to, with `timeout` applied per address, returning
+/// the stream + the address that accepted. Hostnames resolve here, never at
+/// URL-parse time.
 pub(crate) fn connect_stream(
     host: &str,
     port: u16,
+    given: Option<Vec<SocketAddr>>,
     timeout: std::time::Duration,
 ) -> std::io::Result<(TcpStream, SocketAddr)> {
     use std::net::ToSocketAddrs;
+    let addrs = match given {
+        Some(addrs) => addrs,
+        None => (host, port).to_socket_addrs()?.collect(),
+    };
     let mut last_err = None;
-    for addr in (host, port).to_socket_addrs()? {
+    for addr in addrs {
         match TcpStream::connect_timeout(&addr, timeout) {
             Ok(s) => return Ok((s, addr)),
             Err(e) => last_err = Some(e),
@@ -337,8 +343,10 @@ impl TcpTransport {
             }
         }
 
-        let (socket, peer) = connect_stream(&url.host, url.port, cfg.connect_timeout_or_default())
-            .map_err(|e| map_connect_err(e, cfg))?;
+        let given = cfg.given_addrs(url.port)?;
+        let (socket, peer) =
+            connect_stream(&url.host, url.port, given, cfg.connect_timeout_or_default())
+                .map_err(|e| map_connect_err(e, cfg))?;
         apply_knobs(&socket, cfg).map_err(TcpError::Io)?;
 
         Ok(Self {
@@ -1559,7 +1567,7 @@ mod connect_stream_tests {
         // "localhost" may resolve to ::1 first — the per-address loop must
         // fall through to 127.0.0.1.
         let (s, peer) =
-            connect_stream("localhost", port, std::time::Duration::from_secs(5)).unwrap();
+            connect_stream("localhost", port, None, std::time::Duration::from_secs(5)).unwrap();
         assert_eq!(peer.port(), port);
         drop((s, l));
     }
@@ -1588,7 +1596,7 @@ mod connect_stream_tests {
         // resolver query is issued, so this stays hermetic even on a runner
         // with blocked or misconfigured DNS. (A real NXDOMAIN path is
         // resolver-dependent and deliberately not exercised in unit tests.)
-        let err = connect_stream("", 7001, std::time::Duration::from_secs(5)).unwrap_err();
+        let err = connect_stream("", 7001, None, std::time::Duration::from_secs(5)).unwrap_err();
         let _ = err; // any io::Error is acceptable; must not panic
     }
 }

@@ -7456,3 +7456,14 @@ owning_tests = ["crates/tst-srt/tests/builder/listener.rs", "bindings/python/tes
 bindings = ["c:deferred(the C listener handle has no address getter)", "python:Listener.local_addr", "java:org.tstrans.srt.Listener.localAddr", "swift:deferred", "kotlin:deferred"]
 scenario_ids = []
 tier = "A"
+
+# connect_to: the addresses a caller dials in place of resolving the URL's
+# host, which stays the name for TLS and for the RTSP request.
+[[surface]]
+kind = "rust"
+crate = "tst-tcp"
+item = "tst_tcp::builder::TcpTransportBuilder::connect_to"
+owning_tests = ["crates/tst-tcp/tests/net_connect_to.rs"]
+bindings = ["c:deferred(C has no TCP builder; its TCP opens take a URL alone)", "python:deferred", "java:deferred", "swift:deferred", "kotlin:deferred"]
+scenario_ids = []
+tier = "A"

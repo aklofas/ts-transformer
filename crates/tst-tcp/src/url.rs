@@ -19,6 +19,11 @@
 //! - If you dial a hostname, the certificate must carry a matching `dnsName`
 //!   SAN.
 //!
+//! A URL carries no address to dial in place of its host, by design: the
+//! author of the URL would then choose where the connection goes. The caller
+//! gives such addresses to
+//! [`TcpTransportBuilder::connect_to`](crate::TcpTransportBuilder::connect_to).
+//!
 //! ## Listener URLs — IP literals required
 //!
 //! Listener URLs (`?listen=1`) must use an IP literal because the OS must bind
