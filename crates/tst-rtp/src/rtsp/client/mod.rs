@@ -636,6 +636,9 @@ pub(crate) struct ConnectParams {
     /// Handed to the client's thread: see `driver::Shared::exit_gate`.
     #[cfg(test)]
     pub(crate) exit_gate: Option<(std::sync::mpsc::Sender<()>, std::sync::mpsc::Receiver<()>)>,
+    /// Handed to the client's thread: see `driver::Shared::drop_gate`.
+    #[cfg(test)]
+    pub(crate) drop_gate: Option<(std::sync::mpsc::Sender<bool>, std::sync::mpsc::Receiver<()>)>,
     /// The thread's write-stall bound in place of [`CONTROL_WRITE_TIMEOUT`].
     #[cfg(test)]
     pub(crate) write_stall: Option<Duration>,
@@ -656,6 +659,8 @@ impl Default for ConnectParams {
             socket_probe: None,
             #[cfg(test)]
             exit_gate: None,
+            #[cfg(test)]
+            drop_gate: None,
             #[cfg(test)]
             write_stall: None,
         }
@@ -848,6 +853,8 @@ impl RtspClient {
             play_generation: play_generation.clone(),
             #[cfg(test)]
             exit_gate: params.exit_gate,
+            #[cfg(test)]
+            drop_gate: params.drop_gate,
             #[cfg(test)]
             pass_gate: Default::default(),
             #[cfg(test)]

@@ -124,6 +124,8 @@ pub struct RtspClientBuilder {
     #[cfg(test)]
     socket_probe: Option<std::sync::mpsc::Sender<std::net::TcpStream>>,
     #[cfg(test)]
+    pub(crate) drop_gate: Option<(std::sync::mpsc::Sender<bool>, std::sync::mpsc::Receiver<()>)>,
+    #[cfg(test)]
     write_stall: Option<Duration>,
 }
 
@@ -169,6 +171,8 @@ impl RtspClientBuilder {
             tls_root_certs: None,
             #[cfg(test)]
             socket_probe: None,
+            #[cfg(test)]
+            drop_gate: None,
             #[cfg(test)]
             write_stall: None,
         }
@@ -498,6 +502,8 @@ impl RtspClientBuilder {
             socket_probe: self.socket_probe,
             #[cfg(test)]
             exit_gate: None,
+            #[cfg(test)]
+            drop_gate: self.drop_gate,
             #[cfg(test)]
             write_stall: self.write_stall,
         };

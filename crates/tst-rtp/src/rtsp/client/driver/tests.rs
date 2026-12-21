@@ -73,6 +73,7 @@ fn drive_engine(stream: Stream, engine: ClientEngine, write_stall: Duration) -> 
         frames_dropped_inbound: Arc::new(AtomicU64::new(0)),
         play_generation: Arc::default(),
         exit_gate: None,
+        drop_gate: None,
         pass_gate: Arc::default(),
         cnonces_drawn: Arc::default(),
     };

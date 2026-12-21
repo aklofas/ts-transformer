@@ -171,6 +171,10 @@ pub(crate) struct Shared {
     /// socket: it sends on the first and waits on the second.
     #[cfg(test)]
     pub exit_gate: Option<(mpsc::Sender<()>, mpsc::Receiver<()>)>,
+    /// Holds the thread between the choice of the ending and the close of
+    /// the socket: it sends the choice (a reset or not) and waits.
+    #[cfg(test)]
+    pub drop_gate: Option<(mpsc::Sender<bool>, mpsc::Receiver<()>)>,
     /// Holds the thread at the top of its loop, before it takes commands:
     /// a test puts a pair here while the thread runs, and the thread sends
     /// on the first and waits on the second.
@@ -1194,6 +1198,11 @@ impl Driver {
             let reset = reset
                 || (self.ending.load(Ordering::Acquire) == ENDING_ABANDON
                     && kernel_holds_unsent(stream.source()));
+            #[cfg(test)]
+            if let Some((held, release)) = self.shared.drop_gate.take() {
+                let _ = held.send(reset);
+                let _ = release.recv();
+            }
             if reset
                 && let Err(e) =
                     socket2::SockRef::from(&*stream.source()).set_linger(Some(Duration::ZERO))

@@ -3492,10 +3492,12 @@ fn a_reading_server_sees_the_teardown_of_every_drop_after_a_burst() {
 /// A push its caller cancels right after a burst, to a server that reads
 /// normally, either closes in order (the server reads the TEARDOWN, then
 /// the clean end) or, when the kernel still held bytes it had not sent, is
-/// reset before the TEARDOWN. How many reset depends on the machine's load:
-/// the count is printed, not bounded. The server answers nothing: a reply
-/// written after the client has gone would be answered with a reset of the
-/// server's own making.
+/// reset. What had not been sent is lost, so the server reads the reset
+/// without the TEARDOWN; but the kernel goes on sending until the connection
+/// closes, so it can also read the TEARDOWN and then the reset. How many reset
+/// depends on the machine's load: the count is printed, not bounded. The
+/// server answers nothing: a reply written after the client has gone would be
+/// answered with a reset of the server's own making.
 #[test]
 fn a_cancel_after_a_burst_closes_in_order_or_resets() {
     let mut resets = 0;
@@ -3511,7 +3513,6 @@ fn a_cancel_after_a_burst_closes_in_order_or_resets() {
         end(push, End::CancelThenClose);
         let ended = joined(server);
         if ended.is_reset() {
-            assert!(!ended.teardown, "round {round}: a TEARDOWN, then {ended:?}");
             resets += 1;
         } else {
             assert!(
@@ -4165,6 +4166,54 @@ fn the_servers_end_racing_the_callers_close_gives_one_of_two_ends() {
         }
     }
     eprintln!("the server's end racing the close: {resets} reset, {in_order} in order");
+}
+
+/// What the kernel holds unsent when the client chooses the reset can still
+/// leave before the connection closes, the TEARDOWN with it: the server then
+/// reads everything, the TEARDOWN, and the reset.
+#[cfg(target_os = "linux")]
+#[test]
+fn a_reset_chosen_before_the_kernel_drains_follows_the_teardown() {
+    let (open, gate) = mpsc::channel::<()>();
+    let (drained_tx, drained) = mpsc::channel::<()>();
+    let (port, server) = serve_small(move |peer| {
+        peer.accept_push();
+        gate.recv_timeout(scaled(Duration::from_secs(20)))
+            .expect("the test opens the gate");
+        while let Some(unit) = peer.read_unit() {
+            if matches!(&unit, Unit::Request(r) if r.method == RtspMethod::Teardown) {
+                drained_tx.send(()).unwrap();
+                let rest = peer.read_through(64 * 1024, Duration::ZERO);
+                return (true, rest.end);
+            }
+        }
+        (false, None)
+    });
+    let (held_tx, held) = mpsc::channel();
+    let (release, release_rx) = mpsc::channel();
+    let mut client = builder(port, "/live");
+    client.drop_gate = Some((held_tx, release_rx));
+    let (mut push, socket) = push_with_socket_from(client);
+    held_in_the_kernel(&mut push, &socket, 100);
+    drop(socket);
+    push.cancel_handle().cancel();
+    let closing = std::thread::spawn(move || push.close());
+    let reset = held
+        .recv_timeout(scaled(Duration::from_secs(5)))
+        .expect("the client's thread reached the drop");
+    assert!(
+        reset,
+        "the kernel held unsent bytes, yet no reset was chosen"
+    );
+    open.send(()).unwrap();
+    let read = drained.recv_timeout(scaled(Duration::from_secs(5)));
+    release.send(()).unwrap();
+    assert!(read.is_ok(), "no TEARDOWN reached the server");
+    let closed = closing.join().unwrap();
+    assert!(matches!(closed, Err(RtspError::LocalCancel)), "{closed:?}");
+    let (teardown, end) = joined(server);
+    assert!(teardown);
+    assert_eq!(end, Some(ErrorKind::ConnectionReset));
 }
 
 /// Accept an `rtsps://` push's handshake on the server's TLS stream, each
