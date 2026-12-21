@@ -58,8 +58,8 @@ impl std::fmt::Debug for ServerAuthConfig {
 /// - `max_sessions`: 64
 /// - `max_readers`: no cap
 /// - `session_timeout`: 60 s
-/// - `fanout_capacity`: 256 frames (broadcast channel size; slow peers
-///   drop oldest beyond this)
+/// - `fanout_capacity`: 256 frames (broadcast channel size, rounded up to
+///   a power of two; slow peers drop oldest beyond this)
 /// - `graceful_shutdown_drain`: 100 ms
 /// - `tls_handshake_timeout`: 30 s (`rtsps://` only)
 /// - `accept_unregistered_publishers`: off
@@ -288,7 +288,8 @@ impl RtspServerBuilder {
     /// Broadcast channel capacity (per mount). When a peer's per-session
     /// task can't keep up, broadcast drops the oldest frames for that
     /// peer; the per-peer dropped-frame counter ticks but the muxer is
-    /// not back-pressured. Defaults to 256.
+    /// not back-pressured. The channel holds `frames` rounded up to a
+    /// power of two. Defaults to 256.
     pub fn fanout_capacity(&mut self, frames: usize) -> &mut Self {
         self.fanout_capacity = frames.max(1);
         self
