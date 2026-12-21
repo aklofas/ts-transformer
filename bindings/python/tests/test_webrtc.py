@@ -363,6 +363,47 @@ def test_after_the_media_thread_dies_the_calls_that_need_it_are_closed_as_after_
     _assert_the_calls_that_need_the_media_thread_are_closed(server)
 
 
+def test_end_sessions_waits_for_the_media_thread_without_holding_the_gil(server):
+    _probe()  # the datagram below stalls the media thread only in a py-test-hooks build
+    m = server.add_mount("/cam")
+    for _ in range(3):
+        # The media thread sleeps 3 s on this datagram, past the 2 s an
+        # `end_sessions` waits for it.
+        with socket.socket(socket.AF_INET, socket.SOCK_DGRAM) as s:
+            s.sendto(b"\x80tsthookstall", server.media_addr())
+        time.sleep(0.2)
+        calling = threading.Event()
+        ended = {}
+
+        def end():
+            calling.set()
+            ended["called"] = time.monotonic()
+            try:
+                ended["got"] = server.end_sessions("/cam")
+            except WebrtcError as e:
+                ended["got"] = e
+            ended["returned"] = time.monotonic()
+
+        t = threading.Thread(target=end)
+        t.start()
+        calling.wait()
+        time.sleep(0.3)
+        stats, sessions = server.stats(), m.sessions()
+        answered = time.monotonic()
+        t.join()
+        got = ended["got"]
+        if isinstance(got, WebrtcError) and got.kind == WebrtcErrorKind.SERVER:
+            break
+        # The stall began after the call: it was answered, which says
+        # nothing here. Wait out the stall and go again.
+        time.sleep(3.5)
+    else:
+        pytest.fail(f"end_sessions never waited for the stalled media thread: {got!r}")
+    assert (stats.active_sessions, sessions) == (0, [])
+    assert answered < ended["returned"], "the readers waited for end_sessions"
+    assert answered - ended["called"] < 1.5, "the readers waited for end_sessions"
+
+
 def test_the_viewer_calls_after_close_raise_closed():
     s = WhepServer.bind("whep://127.0.0.1:0")
     s.close()
