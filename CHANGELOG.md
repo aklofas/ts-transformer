@@ -632,7 +632,7 @@ Each carries `@Deprecated(since = "0.11.0", forRemoval = true)` and works as bef
 ### Fixed — tst-tcp
 
 - **`TcpTransport::is_alive()` reads `false` from the moment its cancel handle fires.** A cancel sets its own flag and then the liveness flag. A send or receive that returned `ExplicitClose` between the two could be followed by an `is_alive()` that still read `true` for an instant; and a call that started between the two could still complete. `is_alive()` now reads both flags, and a send or receive that starts once the cancel is set reports `ExplicitClose`. Nothing changes outside that instant.
-- **On Windows, a `tcp://` or `tcps://` send that waited 100 ms on a full send buffer no longer sends its bytes twice.** Windows reports such a send as timed out after it has already queued the bytes, and the send returned `Backpressure`, which promises that nothing was taken. So every retry, by the caller or by `Sender`, `MuxSender` or a managed sender, put the same bytes on the wire a second time. Over `tcps://` the receiver failed the stream with a decrypt error. Against a receiver that stopped reading, each timed-out send also stayed queued in the kernel beyond the send buffer. On Windows the socket is now non-blocking, and each send or receive waits at most 100 ms for the socket to be ready; one that runs out that wait has taken nothing. The error code stays 10060 (`WSAETIMEDOUT`). Linux and macOS are unchanged. One change shows on Windows: an ordinary `close()` of a `tcps://` sender writes the TLS records rustls still holds and the `close_notify` with one write, as on Linux and macOS, so when the receiver is not reading at that moment the records not yet written are lost and the receiver reads a truncated stream, never a decrypt error (the timed-out write used to queue them).
+- **On Windows, a `tcp://` or `tcps://` send that waited 100 ms on a full send buffer no longer sends its bytes twice.** Windows reports such a send as timed out after it has already queued the bytes, and the send returned `Backpressure`, which promises that nothing was taken. So every retry, by the caller or by `Sender`, `MuxSender` or a managed sender, put the same bytes on the wire a second time. Over `tcps://` the receiver failed the stream with a decrypt error. Against a receiver that stopped reading, each timed-out send also stayed queued in the kernel beyond the send buffer. On Windows the socket is now non-blocking, and each send or receive waits at most 100 ms for the socket to be ready; one that runs out that wait has taken nothing. The error code stays 10060 (`WSAETIMEDOUT`). Linux and macOS are unchanged. One change shows on Windows: an ordinary `close()` of a `tcps://` sender writes the TLS records rustls still holds and the `close_notify` with one write, as on Linux and macOS, so when that one write finds no room in the send buffer (a receiver that has stopped reading, behind a full buffer) the records not yet written are lost and the receiver reads a truncated stream, never a decrypt error (the timed-out write used to queue them).
 
 ### Fixed — tst-py, tst-jni
 
@@ -722,7 +722,9 @@ Each carries `@Deprecated(since = "0.11.0", forRemoval = true)` and works as bef
 - `SocketConfig` (and `config::SocketConfig`) is removed: use `TcpConfig`.
 - `tls::TlsStream` is removed from the public API (no function returned or
   accepted it): a `tcps://` connection is a `TcpTransport`, from a `tcps://`
-  URL, `tls::connect_tls` or `tls::accept_tls`.
+  URL, `tls::connect_tls` or `tls::accept_tls`; a caller who built a
+  `TlsStream` around their own `StreamOwned` uses rustls' `StreamOwned`
+  directly.
 
 ### Removed — tst-py (BREAKING)
 

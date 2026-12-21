@@ -631,10 +631,12 @@ impl Transport for TcpTransport {
         reports_alive(&self.alive, &self.cancel)
     }
 
-    /// An ordinary close: over `tcps://` it first writes the TLS records
-    /// rustls still holds and the `close_notify`, with one write that waits
-    /// at most one tick for room in the send buffer; then it shuts the
-    /// socket down in both directions. It never waits longer.
+    /// An ordinary close: over `tcps://` it first reads and discards what the
+    /// peer has already sent (at most 32 socket reads, never waiting for
+    /// more), then writes the TLS records rustls still holds and the
+    /// `close_notify`, with one write that waits at most one tick for room in
+    /// the send buffer; then it shuts the socket down in both directions. It
+    /// never waits longer.
     ///
     /// When that write finds no room (a `tcps://` receiver that is not
     /// reading, behind a full buffer), the records not yet written are lost:
@@ -642,14 +644,18 @@ impl Transport for TcpTransport {
     /// (an end of file without `close_notify`), never a decrypt error. A send
     /// that returned `Backpressure` leaves records there, and so can one that
     /// returned `Ok` (rustls took its bytes; writing their records found the
-    /// buffer full). Over `tcps://` every byte arrives only when the receiver
-    /// takes bytes during the close. A `tcp://` send that returned `Ok` has
-    /// handed every byte to the kernel, which sends them before the end of
-    /// the stream.
+    /// buffer full). Over `tcps://`, the records rustls still holds and the
+    /// `close_notify` arrive only if that one write finds room in the send
+    /// buffer. A `tcp://` send that returned `Ok` has handed every byte to
+    /// the kernel, which sends them before the end of the stream.
     ///
-    /// Data the receiver sends after the close (a TLS receiver writes its
-    /// session tickets at its first read past the handshake) is answered with
-    /// a reset, and the bytes the kernel had not yet sent are lost.
+    /// Data the receiver sends after the close (a rustls receiver, ours
+    /// included, writes its session tickets at its first read past the
+    /// handshake) is answered with a reset. Data it sent before the close
+    /// and the sender never read (`tcp://`; over `tcps://` the drain reads
+    /// what has already arrived) also ends in a reset, when the transport is
+    /// dropped (on Windows already at the close). Either way the bytes the
+    /// kernel had not yet sent are lost.
     fn close(&mut self) {
         // No end reason is recorded here: the shells call the RecvTransport
         // close, and the send side has no end reason to report.
