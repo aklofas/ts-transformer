@@ -403,6 +403,11 @@ pub(crate) fn fire_cancel_sources_at_exit(py: Python<'_>) -> usize {
     let fired = live.len();
     py.detach(move || {
         for src in live {
+            // A cancel, not a wake: a `tcp://` / `tcps://` sender's close
+            // during finalisation then does not wait for its peer, so N
+            // senders left open do not hold exit N bounds. It sets no
+            // caller's mark on the shell's `Owned`, so that close stays in
+            // order (written out, the write side shut), not a reset.
             TransportCancel::cancel(&*src);
         }
         // Settle window. Cancelling only WAKES the parked call. A woken

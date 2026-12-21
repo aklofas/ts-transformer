@@ -695,6 +695,9 @@ impl Transport for TcpTransport {
     /// receiver ends it at once on a local network and after about one round
     /// trip on a remote one. A slow, stalled or silent receiver holds it for
     /// the bound, and the kernel then keeps sending what it still holds.
+    /// After the caller's cancel the close reads what has already arrived
+    /// and does not wait; over `tcps://` it writes only what the send
+    /// buffer takes at once.
     ///
     /// What is lost: TLS records the send buffer still had no room for at
     /// the bound (a receiver stalled past it), and everything the kernel had

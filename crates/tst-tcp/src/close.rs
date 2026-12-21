@@ -219,6 +219,8 @@ trait ReadOnSocket {
     /// How long the next read may wait.
     fn set_wait(&mut self, wait: Duration) -> io::Result<()>;
     fn read(&mut self, buf: &mut [u8]) -> io::Result<usize>;
+    /// Read and discard what has arrived, without waiting.
+    fn discard_arrived(&mut self);
     /// The kernel's count of unsent bytes, where the system gives one.
     fn unsent(&self) -> Option<usize>;
 }
@@ -230,6 +232,10 @@ impl ReadOnSocket for PollStream {
 
     fn read(&mut self, buf: &mut [u8]) -> io::Result<usize> {
         Read::read(self, buf)
+    }
+
+    fn discard_arrived(&mut self) {
+        PollStream::discard_arrived(self);
     }
 
     fn unsent(&self) -> Option<usize> {
@@ -251,7 +257,9 @@ fn read_error(e: &io::Error) -> String {
 /// the kernel has not sent (the peer reset the connection, or this end
 /// closes with unread data, which resets it), so either reports it when
 /// there was any. A refused wait stands for the read it was set for
-/// (macOS refuses a socket option on a reset connection).
+/// (macOS refuses a socket option on a reset connection). A stop still
+/// reads what has already arrived, without waiting, so the descriptor's
+/// close that follows does not reset the connection over it.
 fn read_on(
     sock: &mut impl ReadOnSocket,
     deadline: Instant,
@@ -275,8 +283,12 @@ fn read_on(
     let mut discarded = 0usize;
     let mut chunk = [0u8; 16 * 1024];
     loop {
+        if stop() {
+            sock.discard_arrived();
+            return None;
+        }
         let left = deadline.saturating_duration_since(Instant::now());
-        if left.is_zero() || stop() {
+        if left.is_zero() {
             return None;
         }
         if discarded >= CLOSE_DISCARD_CAP {
@@ -321,6 +333,7 @@ mod tests {
         before: Option<usize>,
         after: Option<usize>,
         failed: bool,
+        discarded: bool,
     }
 
     impl Scripted {
@@ -331,6 +344,7 @@ mod tests {
                 before,
                 after,
                 failed: false,
+                discarded: false,
             }
         }
     }
@@ -357,6 +371,10 @@ mod tests {
                 self.failed = true;
             }
             r
+        }
+
+        fn discard_arrived(&mut self) {
+            self.discarded = true;
         }
 
         fn unsent(&self) -> Option<usize> {
@@ -417,6 +435,24 @@ mod tests {
             .push_back(Err(io::ErrorKind::ConnectionReset.into()));
         let lost = read_on_for(&mut sock, false).expect("the reset is reported");
         assert!(lost.to_string().starts_with("7 bytes "), "{lost}");
+    }
+
+    /// A stop still reads what has arrived, without a wait, and makes no
+    /// read that waits.
+    #[test]
+    fn a_stop_discards_what_arrived_and_reads_no_more() {
+        let mut sock = Scripted::new(Some(3), Some(3));
+        sock.reads
+            .push_back(Err(io::ErrorKind::ConnectionReset.into()));
+        let lost = read_on(
+            &mut sock,
+            Instant::now() + Duration::from_secs(5),
+            &|| true,
+            false,
+        );
+        assert!(lost.is_none());
+        assert!(sock.discarded, "what had arrived was not read");
+        assert_eq!(sock.reads.len(), 1, "a read was made after the stop");
     }
 
     #[test]

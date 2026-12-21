@@ -76,17 +76,31 @@ impl PollStream {
 
     /// The socket, switched to not wait at all (the TLS close drain). Undo
     /// with [`Self::end_no_wait`]. On Windows it never waits anyway.
-    #[cfg(feature = "tls")]
     pub(crate) fn begin_no_wait(&mut self) -> io::Result<&mut TcpStream> {
         #[cfg(not(windows))]
         self.sock.set_nonblocking(true)?;
         Ok(&mut self.sock)
     }
 
-    #[cfg(feature = "tls")]
     pub(crate) fn end_no_wait(&mut self) {
         #[cfg(not(windows))]
         let _ = self.sock.set_nonblocking(false);
+    }
+
+    /// Read and discard what the peer has sent, without waiting (at most
+    /// 64 reads of 16 KiB).
+    pub(crate) fn discard_arrived(&mut self) {
+        let Ok(raw) = self.begin_no_wait() else {
+            return;
+        };
+        let mut chunk = [0u8; 16 * 1024];
+        for _ in 0..64 {
+            match raw.read(&mut chunk) {
+                Ok(0) | Err(_) => break,
+                Ok(_) => {}
+            }
+        }
+        self.end_no_wait();
     }
 
     /// One call on the socket. On Windows it is retried while `WSAPoll`

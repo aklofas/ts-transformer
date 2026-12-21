@@ -1,18 +1,24 @@
 """An ordinary close of a `tcp://` sender waits for its receiver, at most
 twice the round trip (250 ms on loopback), with the GIL released; `finish()`
-raises when the close could not deliver what the sends accepted.
+raises when the close could not deliver what the sends accepted. A sender
+left open at interpreter exit closes in order without that wait.
 """
 
 from __future__ import annotations
 
+import os
 import socket
 import struct
+import subprocess
 import sys
+import textwrap
 import threading
 import time
+from pathlib import Path
 
 import pytest
 
+import tstrans
 from tstrans import shells
 from tstrans.exceptions import TcpError, TcpErrorKind
 
@@ -119,4 +125,85 @@ def test_a_close_to_a_receiver_that_stays_open_lets_other_threads_run() -> None:
         assert during >= 10, f"the other thread ran {during} times during a {took * 1000:.1f} ms close"
     finally:
         stop.set()
+        srv.close()
+
+
+_EXIT_WITH_SENDERS_OPEN = """
+    import sys, time
+    from tstrans import shells
+
+    port, n = int(sys.argv[1]), int(sys.argv[2])
+    payload = bytearray()
+    for k in range(10 * 1316 // 188):
+        payload += bytes([0x47, 0x1F, 0xFF, 0x10]) + k.to_bytes(4, "big") + bytes(180)
+    senders = []
+    for _ in range(n):
+        tx = shells.Sender.open(f"tcp://127.0.0.1:{port}")
+        for off in range(0, len(payload), 1316):
+            tx.send_bytes(bytes(payload[off : off + 1316]))
+        tx.flush()
+        senders.append(tx)
+    print(f"EXIT_AT {time.time():.6f}", flush=True)
+"""
+
+
+def test_an_exit_with_senders_left_open_does_not_wait_for_their_receivers() -> None:
+    """Four senders left open at exit, each to a receiver that reads
+    everything and stays open: the exit waits no close bound per sender,
+    and each receiver still gets every byte, then the end of the stream."""
+    n = 4
+    srv = _listener(small_window=False)
+    srv.listen(n)
+    ends: list[tuple[bytes, OSError | None]] = []
+    lock = threading.Lock()
+
+    def read_one(conn: socket.socket) -> None:
+        conn.settimeout(WAIT_S)
+        got = bytearray()
+        end = None
+        try:
+            while chunk := conn.recv(64 * 1024):
+                got += chunk
+        except OSError as e:
+            end = e
+        with lock:
+            ends.append((bytes(got), end))
+        # Open past the close's bound, so only a wait for it would show.
+        time.sleep(3.0)
+        conn.close()
+
+    def accept_all() -> None:
+        for _ in range(n):
+            conn, _ = srv.accept()
+            threading.Thread(target=read_one, args=(conn,), daemon=True).start()
+
+    threading.Thread(target=accept_all, daemon=True).start()
+    try:
+        port = srv.getsockname()[1]
+        pkg_parent = str(Path(tstrans.__file__).resolve().parent.parent)
+        child = subprocess.Popen(
+            [sys.executable, "-c", textwrap.dedent(_EXIT_WITH_SENDERS_OPEN), str(port), str(n)],
+            stdout=subprocess.PIPE,
+            stderr=subprocess.PIPE,
+            text=True,
+            env={**os.environ, "PYTHONPATH": pkg_parent},
+        )
+        assert child.stdout is not None
+        line = child.stdout.readline()
+        assert line.startswith("EXIT_AT "), line + child.communicate(timeout=WAIT_S)[1]
+        exit_at = float(line.split()[1])
+        _, err = child.communicate(timeout=WAIT_S)
+        took = time.time() - exit_at
+        print(f"the exit with {n} senders left open took {took * 1000:.0f} ms")
+        assert child.returncode == 0, err
+        assert took < 0.5, f"the exit with {n} senders left open took {took * 1000:.0f} ms"
+        deadline = time.monotonic() + WAIT_S
+        while len(ends) < n and time.monotonic() < deadline:
+            time.sleep(0.01)
+        want = numbered(10)
+        assert len(ends) == n, f"{len(ends)} of {n} receivers saw their stream end"
+        for got, end in ends:
+            assert end is None, f"a receiver read {len(got)} bytes, then {end!r}"
+            assert got == want, f"a receiver read {len(got)} of {len(want)} bytes"
+    finally:
         srv.close()
