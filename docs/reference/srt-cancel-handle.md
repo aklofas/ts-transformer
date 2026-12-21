@@ -598,7 +598,13 @@ The conversions into a sender shell (`into_mux_sender` / `into_sender`,
 `intoMuxSender` / `intoSender`) do not wait for a send, `pause()` or
 `resume()`: they raise `RuntimeError` (throw `IllegalStateException`),
 consume nothing and leave the session usable; a read holding the session
-they wait for. These are the rules of
+they wait for. A cancel handle taken from the session before a conversion
+stays the caller's: fired before the shell's end, that end (its `close()`,
+the `with` / try-with-resources exit, a Python shell's collection) counts
+the cancel as the shell's own `cancel_handle()` (`cancelHandle()`) does, as
+a Rust shell reads the push's cancel, and resets as above. The shell's
+close waking a send, Python's exit hook, and a handle fired after the
+shell's end began do not count. These are the rules of
 `tst_pipeline::binding::parking::ParkingSlot`, which both bindings' push
 sessions hold the push in. After a panic inside a call the slot refuses
 every call that takes the session (`RtspError(CLOSED)`,

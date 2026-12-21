@@ -395,6 +395,11 @@ public final class RtspPushSession extends NativeHandle {
      * {@code close()} for a lossless end; it does not report the TEARDOWN's answer,
      * {@link #closeOutcome()} on this session does.
      *
+     * <p>A {@link #cancelHandle()} taken from this session before the conversion stays
+     * the caller's: fired before the sender's {@code close()}, that close resets as after
+     * the sender's own {@code cancelHandle()} (on Linux, while the kernel holds unsent
+     * bytes; see {@link RtspClientConfig.Builder#sndbuf(int)}).
+     *
      * <p>Called while a send, {@code pause()} or {@code resume()} is running on another
      * thread (a send waiting for a slow server, for example), it does not wait: it throws
      * {@link IllegalStateException} and consumes nothing, and the session stays usable
@@ -443,6 +448,11 @@ public final class RtspPushSession extends NativeHandle {
      * flushes the sender, then the session writes its queue and sends TEARDOWN. Like
      * {@code MuxSender.finish()} it does not report the TEARDOWN's answer or a queue
      * the server's end dropped; {@link #closeOutcome()} on this session tells both.
+     *
+     * <p>A {@link #cancelHandle()} taken from this session before the conversion stays
+     * the caller's: fired before the sender's {@code close()}, that close resets as after
+     * the sender's own {@code cancelHandle()} (on Linux, while the kernel holds unsent
+     * bytes; see {@link RtspClientConfig.Builder#sndbuf(int)}).
      *
      * <p>Called while a send, {@code pause()} or {@code resume()} is running on another
      * thread, it does not wait: it throws {@link IllegalStateException} and consumes

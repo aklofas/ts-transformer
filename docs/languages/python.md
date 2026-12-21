@@ -1426,8 +1426,9 @@ with RtspClient.connect(cfg) as session:
   stopped reading, or one that reads so slowly its window opens less often;
   measured on loopback at 8 and 16 KB/s), and, on Linux, when a push
   session whose `cancel_handle()` fired before its end began ends
-  (`close()`, `teardown()`, the `with` exit, collection) while the kernel
-  still holds bytes it has not sent: the server reads what had reached it,
+  (`close()`, `teardown()`, the `with` exit, collection), or a `Sender` or
+  `MuxSender` the push moved into ends after that cancel or its own, while
+  the kernel still holds bytes it has not sent: the server reads what had reached it,
   then the reset, and no TEARDOWN (a server that reads normally sees the
   same when the cancel comes right after a burst of media). Any other end,
   a session left open at interpreter exit included, and a cancel followed
@@ -1833,7 +1834,11 @@ The surface:
   each leaving the session as it was. Neither waits for a send, `pause()`
   or `resume()` running on another thread: they raise `RuntimeError`,
   consume nothing and leave the session open; an `is_session_alive()`
-  peeking at the session they wait for.
+  peeking at the session they wait for. A `cancel_handle()` taken from the
+  session before the conversion stays the caller's: fired before the
+  shell's end (`close()`, the `with` exit, collection), that end counts it
+  as the shell's own `cancel_handle()` (see `sndbuf=` for what that
+  changes).
 - `RtspPushStats`: `packets_sent`, `bytes_sent`, `sender_reports_sent`,
   `receiver_reports`, `fraction_lost_q8`, `cumulative_lost`,
   `frames_dropped_inbound`, `frames_dropped_at_close` (media a close

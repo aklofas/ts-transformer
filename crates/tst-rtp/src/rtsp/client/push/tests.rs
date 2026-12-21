@@ -4039,10 +4039,10 @@ fn the_ending_scope_decides_over_the_flag() {
     assert_eq!(ended.end, Some(ErrorKind::ConnectionReset), "{ended:?}");
 }
 
-/// Off Linux the kernel gives no count of unsent bytes: the caller's cancel
-/// and a close of a push to a server that has stopped reading close in
-/// order, as before.
-#[cfg(not(target_os = "linux"))]
+/// Off Linux and Android the kernel gives no count of unsent bytes: the
+/// caller's cancel and a close of a push to a server that has stopped
+/// reading close in order, as before.
+#[cfg(not(any(target_os = "linux", target_os = "android")))]
 #[test]
 fn a_cancelled_push_to_a_stopped_server_closes_in_order_off_linux() {
     let (port, open, server) = stopped_server();

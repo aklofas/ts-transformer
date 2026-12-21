@@ -1016,14 +1016,16 @@ with a large `Send-Q` for minutes.
 
 **Diagnosis:** the bytes sit in this machine's kernel, in the connection's
 send buffer, which Linux sizes by itself (measured on loopback: about
-2.6 MB). The client resets the connection, which frees them, only when its
-own 5 s write stall ends it (a server that stopped reading, or one that
-reads so slowly that the kernel takes no byte for 5 s; measured on loopback
-at 8 and 16 KB/s), and, on Linux, when the caller cancelled the push before
-closing it (the push's cancel handle, then `close()`; in Python and on the
-JVM the session's cancel handle, then its close). A drop, and on macOS and
-Windows a cancel followed by a close, ends the connection at once and in
-order and leaves them queued: on Linux for about 340 s (measured), unless
+2.6 MB). The client resets the connection, which frees them, in two cases:
+when its own 5 s write stall ends it (a server that stopped reading, or one
+that reads so slowly that the kernel takes no byte for 5 s; measured on
+loopback at 8 and 16 KB/s), and, on Linux, when the caller cancelled the
+push before ending it (the push's cancel handle, then `close()`; in Python
+and on the JVM the session's cancel handle, then its close, or a sender
+shell's close after the shell's or the session's cancel handle; in Python a
+collection after it too). A Rust drop, and on macOS and Windows a cancel
+followed by an end, ends the connection at once and in order and leaves
+them queued: on Linux for about 340 s (measured), unless
 the server reads them. A push's `close()` without a cancel first sends its
 queued media, so it meets the write stall and resets. Without `sndbuf` the kernel's buffer took about 5 s
 of a 4 Mbit/s stream to fill on loopback, so a silent server shows as

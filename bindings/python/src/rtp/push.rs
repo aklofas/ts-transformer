@@ -583,10 +583,14 @@ impl PyRtspPushSession {
     /// while a send, `pause()` or `resume()` on another thread holds the
     /// session, each leaving the session as it was; an `is_session_alive()`
     /// peeking at it is waited for. The sender's `close()` cancels first;
-    /// `finish()` cancels nothing and ends without loss. `stats()`,
-    /// `end_reason()` and `close_outcome()` keep answering on this session,
-    /// for the push the sender now owns; after the sender's `finish()`,
-    /// `close_outcome()` says how the TEARDOWN went.
+    /// `finish()` cancels nothing and ends without loss. A `cancel_handle()`
+    /// taken from this session before the conversion stays the caller's:
+    /// fired before the sender's end, that end resets as after the sender's
+    /// own `cancel_handle()` (on Linux, while the kernel holds unsent
+    /// bytes). `stats()`, `end_reason()` and `close_outcome()` keep
+    /// answering on this session, for the push the sender now owns; after
+    /// the sender's `finish()`, `close_outcome()` says how the TEARDOWN
+    /// went.
     #[allow(clippy::wrong_self_convention)]
     fn into_mux_sender(
         &self,
@@ -607,10 +611,13 @@ impl PyRtspPushSession {
     /// `is_session_alive()` peeking at it is waited for. The sender's
     /// `close()` cancels first; its `finish()` cancels nothing, writes
     /// what the sender and the push hold, then sends TEARDOWN: the end
-    /// without loss. `stats()`, `end_reason()` and `close_outcome()` keep
-    /// answering on this session, for the push the sender now owns; after
-    /// the sender's `finish()`, `close_outcome()` says how the TEARDOWN
-    /// went.
+    /// without loss. A `cancel_handle()` taken from this session before
+    /// the conversion stays the caller's: fired before the sender's end,
+    /// that end resets as after the sender's own `cancel_handle()` (on
+    /// Linux, while the kernel holds unsent bytes). `stats()`,
+    /// `end_reason()` and `close_outcome()` keep answering on this session,
+    /// for the push the sender now owns; after the sender's `finish()`,
+    /// `close_outcome()` says how the TEARDOWN went.
     #[allow(clippy::wrong_self_convention)]
     fn into_sender(&self, py: Python<'_>) -> PyResult<PySender> {
         self.refuse_conversion(py, "into_sender")?;

@@ -796,9 +796,13 @@ class RtspPushSession:
         session, each leaving the session as it was; an
         `is_session_alive()` peeking at it is waited for. The sender's
         `close()` cancels first; `finish()` cancels nothing and ends without
-        loss. `stats()`, `end_reason()` and `close_outcome()` keep answering
-        for the push the sender owns; after the sender's `finish()`,
-        `close_outcome()` says how the TEARDOWN went."""
+        loss. A `cancel_handle()` taken from this session before the
+        conversion stays the caller's: fired before the sender's end, that
+        end resets as after the sender's own `cancel_handle()` (on Linux,
+        while the kernel holds unsent bytes). `stats()`, `end_reason()` and
+        `close_outcome()` keep answering for the push the sender owns;
+        after the sender's `finish()`, `close_outcome()` says how the
+        TEARDOWN went."""
         ...
     def into_sender(self) -> Sender:
         """Move an MPEG-TS push into a `Sender`; the session is closed
@@ -808,9 +812,13 @@ class RtspPushSession:
         `is_session_alive()` peeking at it is waited for. The sender's
         `close()` cancels first; its `finish()` cancels nothing, writes what
         the sender and the push hold, then sends TEARDOWN: the end without
-        loss. `stats()`, `end_reason()` and `close_outcome()` keep answering
-        for the push the sender owns; after the sender's `finish()`,
-        `close_outcome()` says how the TEARDOWN went."""
+        loss. A `cancel_handle()` taken from this session before the
+        conversion stays the caller's: fired before the sender's end, that
+        end resets as after the sender's own `cancel_handle()` (on Linux,
+        while the kernel holds unsent bytes). `stats()`, `end_reason()` and
+        `close_outcome()` keep answering for the push the sender owns;
+        after the sender's `finish()`, `close_outcome()` says how the
+        TEARDOWN went."""
         ...
     def __enter__(self) -> RtspPushSession: ...
     def __exit__(

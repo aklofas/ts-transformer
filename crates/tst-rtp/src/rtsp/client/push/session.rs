@@ -619,8 +619,9 @@ impl RtspPush {
     /// any thread. A cancelled push queues no more media. Its requests
     /// are still written: a `resume`, and the TEARDOWN of closing or
     /// dropping it. A cancel fired before the push's end begins makes
-    /// [`Self::close`] reset the connection when the kernel still holds
-    /// bytes of it that it has not sent (see the type's "How it ends").
+    /// [`Self::close`] reset the connection, on Linux and Android, when the
+    /// kernel still holds bytes of it that it has not sent (see the type's
+    /// "How it ends").
     pub fn cancel_handle(&self) -> RtspCancelHandle {
         self.client.cancel_handle()
     }
@@ -950,10 +951,11 @@ impl Transport for RtspPush {
 
     /// End the session after the caller's cancel: as [`Self::close`], with
     /// the push's cancel fired first so that the TEARDOWN's reply is not
-    /// awaited, and the connection is reset when the kernel still holds
-    /// bytes of it that it has not sent (Linux and Android; elsewhere it
-    /// closes in order). A sending shell calls it when its caller fired
-    /// the push's cancel.
+    /// awaited. The TEARDOWN is still written, within 500 ms, so to a server
+    /// that reads nothing this takes up to that long. Then the connection is
+    /// reset when the kernel still holds bytes of it that it has not sent
+    /// (Linux and Android; elsewhere it closes in order). A sending shell
+    /// calls it when its caller fired the push's cancel.
     fn abandon(&mut self) {
         self.client.driver.decide_ending(Ending::Abandon);
         self.client.cancel.cancel();

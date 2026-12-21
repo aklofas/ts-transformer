@@ -2685,8 +2685,9 @@ try (RtspSession session = RtspClient.connect(cfg);
   server that stopped reading, or one that reads so slowly its window opens
   less often; measured on loopback at 8 and 16 KB/s), and, on Linux, when a
   push session whose `cancelHandle()` fired before its end began is closed
-  (`close()`, `teardown()`) while the kernel still holds bytes it has not
-  sent: the server reads what had reached it, then the reset, and no
+  (`close()`, `teardown()`), or a `Sender` or `MuxSender` the push moved
+  into is closed after that cancel or its own, while the kernel still holds
+  bytes it has not sent: the server reads what had reached it, then the reset, and no
   TEARDOWN (a server that reads normally sees the same when the cancel
   comes right after a burst of media). Any other end, and a cancel followed
   by a `close()` on macOS and Windows, ends it at once and in order and
@@ -3109,7 +3110,10 @@ The surface:
   `MuxException(CONFIG_INVALID)` for a refused config, each leaving the
   session open. Neither waits for a send, `pause()` or `resume()` running on
   another thread: they throw `IllegalStateException`, consume nothing and
-  leave the session usable.
+  leave the session usable. A `cancelHandle()` taken from the session
+  before the conversion stays the caller's: fired before the shell's
+  `close()`, that close counts it as the shell's own `cancelHandle()` (see
+  `sndbuf` for what that changes).
 - `RtspPushStats` record: `packetsSent`, `bytesSent`, `senderReportsSent`,
   `receiverReports`, `fractionLostQ8`, `cumulativeLost`,
   `framesDroppedInbound`, `framesDroppedAtClose` (media a close
