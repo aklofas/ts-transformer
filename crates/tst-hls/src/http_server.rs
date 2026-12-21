@@ -319,6 +319,15 @@ async fn accept_loop(listener: TcpListener, server: Arc<Server>) {
 /// other failure, such as running out of descriptors or memory, waits.
 fn one_connection_failed(e: &io::Error) -> bool {
     use io::ErrorKind::*;
+    // The rest of the network errors accept(2) lists for TCP, which have
+    // no kind of their own.
+    #[cfg(target_os = "linux")]
+    if matches!(
+        e.raw_os_error(),
+        Some(libc::EPROTO | libc::ENOPROTOOPT | libc::EHOSTDOWN | libc::ENONET | libc::EOPNOTSUPP)
+    ) {
+        return true;
+    }
     matches!(
         e.kind(),
         ConnectionAborted
@@ -939,6 +948,22 @@ mod tests {
         use io::ErrorKind::*;
         for kind in [ConnectionAborted, ConnectionReset, Interrupted] {
             assert!(one_connection_failed(&kind.into()), "{kind:?}");
+        }
+        // The network errors accept(2) says Linux passes on from the
+        // connection it takes, for TCP.
+        #[cfg(target_os = "linux")]
+        for code in [
+            libc::ENETDOWN,
+            libc::EPROTO,
+            libc::ENOPROTOOPT,
+            libc::EHOSTDOWN,
+            libc::ENONET,
+            libc::EHOSTUNREACH,
+            libc::EOPNOTSUPP,
+            libc::ENETUNREACH,
+        ] {
+            let e = io::Error::from_raw_os_error(code);
+            assert!(one_connection_failed(&e), "{e}");
         }
         #[cfg(unix)]
         let out_of_resources = [libc::EMFILE, libc::ENFILE, libc::ENOBUFS, libc::ENOMEM];
