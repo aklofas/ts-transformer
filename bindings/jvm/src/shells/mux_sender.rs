@@ -179,6 +179,7 @@ pub(crate) fn register(
         transport,
         cancel,
         domain,
+        caller_mark,
         ..
     } = opened;
     match RustMuxSender::new(transport, cfg) {
@@ -186,7 +187,8 @@ pub(crate) fn register(
             // Read before the sender moves into the slot: the handle
             // getters answer from this, never from the slot a parked send holds.
             let handles = StreamHandlesCell::new(StreamHandles::of(&sender));
-            REGISTRY.insert(Owned::new(sender, cancel, Snapshot { domain, handles })) as jlong
+            let owned = Owned::new(sender, cancel, Snapshot { domain, handles });
+            REGISTRY.insert(owned.with_caller_mark(caller_mark)) as jlong
         }
         Err(e) => {
             throw_mux_error(env, &e);

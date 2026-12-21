@@ -142,6 +142,7 @@ impl PyMuxSender {
             transport,
             cancel,
             domain,
+            caller_mark,
             ..
         } = opened;
         let cancel = cancel_source(&cancel);
@@ -151,7 +152,8 @@ impl PyMuxSender {
         // answer from this cell, never from the slot a parked send holds.
         let handles = StreamHandlesCell::new(StreamHandles::of(&sender));
         Ok(Self {
-            owned: Owned::new(sender, cancel.as_dyn(), Snapshot { domain, handles }),
+            owned: Owned::new(sender, cancel.as_dyn(), Snapshot { domain, handles })
+                .with_caller_mark(caller_mark),
             cancel,
         })
     }

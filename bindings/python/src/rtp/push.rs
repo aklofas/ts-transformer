@@ -25,6 +25,7 @@
 #![allow(unsafe_op_in_unsafe_fn, clippy::useless_conversion)]
 
 use std::sync::Arc;
+use std::sync::atomic::AtomicBool;
 
 use pyo3::exceptions::{PyRuntimeError, PyValueError};
 use pyo3::intern;
@@ -400,10 +401,12 @@ impl PyRtspPushSession {
 }
 
 /// The push as an opened shell transport; its cancel is taken before it is
-/// boxed.
-fn opened(push: RustRtspPush) -> Opened<Box<dyn Transport>> {
+/// boxed. `mark` is the session's caller's mark: a handle taken from the
+/// session stays the caller's at the shell's end.
+fn opened(push: RustRtspPush, mark: Arc<AtomicBool>) -> Opened<Box<dyn Transport>> {
     let cancel: Arc<dyn TransportCancel> = Arc::new(push.cancel_handle());
-    Opened::new(Box::new(push), cancel, Domain::Rtp)
+    let transport: Box<dyn Transport> = Box::new(push);
+    Opened::new(transport, cancel, Domain::Rtp).with_caller_mark(mark)
 }
 
 #[pymethods]
@@ -594,7 +597,7 @@ impl PyRtspPushSession {
         // Validate before the take: a refused config consumes nothing.
         let muxer_cfg = PyMuxSender::muxer_config_for(py, &program_config)?;
         let push = self.take_for_conversion(py, "into_mux_sender")?;
-        PyMuxSender::from_opened_with_config(py, opened(push), muxer_cfg)
+        PyMuxSender::from_opened_with_config(py, opened(push, self.slot.caller_mark()), muxer_cfg)
     }
 
     /// Move an MPEG-TS push into a `Sender`; the session is closed
@@ -612,7 +615,7 @@ impl PyRtspPushSession {
     fn into_sender(&self, py: Python<'_>) -> PyResult<PySender> {
         self.refuse_conversion(py, "into_sender")?;
         let push = self.take_for_conversion(py, "into_sender")?;
-        PySender::from_opened(py, opened(push))
+        PySender::from_opened(py, opened(push, self.slot.caller_mark()))
     }
 
     fn __enter__(slf: PyRef<'_, Self>) -> PyRef<'_, Self> {

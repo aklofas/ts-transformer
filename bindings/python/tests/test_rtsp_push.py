@@ -883,7 +883,7 @@ import atexit, sys, threading, time
 
 def close_after_the_exit_hook():
     worker.join(10)
-    push.close()
+    target.close()
     print("CLOSED", flush=True)
 
 # Registered before tstrans is imported, so it runs after tstrans's own
@@ -895,12 +895,15 @@ from tstrans.rtp import PushDescription, RtspClient, RtspClientConfig
 
 bundle = (bytes([0x47, 0x1F, 0xFF, 0x10]) + b"\\xff" * 184) * 7
 push = RtspClient.push(RtspClientConfig(sys.argv[1]), PushDescription.mp2t())
+# With "sender" the sends and the close go through a Sender the push moved into.
+target = push.into_sender() if sys.argv[3] == "sender" else push
+send = target.send_bytes if sys.argv[3] == "sender" else push.send_ts
 sent = [0]
 
 def run():
     try:
         while True:
-            push.send_ts(bundle)
+            send(bundle)
             sent[0] += 1
     except Exception:
         pass
@@ -916,13 +919,17 @@ print("PARKED", flush=True)
 """
 
 
-def _exit_with_a_parked_push(server: ScriptedRecordServer, how: str) -> str:
+def _exit_with_a_parked_push(
+    server: ScriptedRecordServer, how: str, through: str = "session"
+) -> str:
     """Run a child interpreter that parks a send to `server` and exits;
     `how` is "close" for a child whose own exit handler closes the session
-    after tstrans's exit hook, "open" for one that leaves it open."""
+    after tstrans's exit hook, "open" for one that leaves it open.
+    `through` is "sender" for a child that moves the push into a `Sender`
+    first and sends and closes through it."""
     pkg_parent = os.path.dirname(os.path.dirname(os.path.abspath(tstrans.__file__)))
     r = subprocess.run(
-        [sys.executable, "-c", _PARKED_PUSH_CHILD, server.url, how],
+        [sys.executable, "-c", _PARKED_PUSH_CHILD, server.url, how, through],
         capture_output=True,
         text=True,
         timeout=30.0,
@@ -935,8 +942,9 @@ def _exit_with_a_parked_push(server: ScriptedRecordServer, how: str) -> str:
 
 def test_interpreter_exit_closes_a_parked_push_in_order() -> None:
     """A child interpreter that exits with a send parked and the session
-    open: the exit hook fires the push's cancel, which is not the caller's,
-    so the server reads what the kernel held and then a clean end."""
+    open: the session is never ended in the process, and the process's exit
+    closes the connection in order, so the server reads what the kernel held
+    and then a clean end."""
     server = ScriptedRecordServer(stop_reading=True)
     try:
         _exit_with_a_parked_push(server, "open")
@@ -956,6 +964,158 @@ def test_a_push_closed_after_the_exit_hook_closes_in_order() -> None:
         assert server.read_to_the_end() == "a clean end"
     finally:
         server.close()
+
+
+def test_a_sender_closed_after_the_exit_hook_closes_its_push_in_order() -> None:
+    """As above for a push moved into a `Sender`: the exit hook's cancel is
+    not the caller's at the sender's close either."""
+    server = ScriptedRecordServer(stop_reading=True)
+    try:
+        out = _exit_with_a_parked_push(server, "close", "sender")
+        assert "CLOSED" in out, out
+        assert server.read_to_the_end() == "a clean end"
+    finally:
+        server.close()
+
+
+@pytest.mark.skipif(
+    sys.platform in ("linux", "android"), reason="there the caller's cancel resets"
+)
+def test_cancel_then_close_ends_a_push_in_order_off_linux() -> None:
+    """Without the kernel's unsent count (macOS, Windows) the caller's
+    cancel and close() end the connection in order: the server reads what
+    the kernel held and then a clean end."""
+    server = ScriptedRecordServer(stop_reading=True)
+    push = RtspClient.push(RtspClientConfig(server.url, sndbuf=262144), PushDescription.mp2t())
+    try:
+        state = _push_until_parked(push)
+        push.cancel_handle().cancel()
+        assert state["ended"].wait(WAIT_S), "the parked send did not end"
+        push.close()
+        assert server.read_to_the_end() == "a clean end"
+    finally:
+        server.close()
+        push.close()
+
+
+def _fill_the_kernel(
+    push: RtspPushSession, server: ScriptedRecordServer
+) -> tuple[tuple, tuple]:
+    """Send 100 bundles to a server that stopped reading (they fit in the
+    client's buffers without a send parking) and wait until the kernel
+    holds bytes it has not sent. Returns the client's and the server's
+    addresses."""
+    for _ in range(100):
+        push.send_ts(TS_BUNDLE)
+    client, ours = server.client_addr, server.lsock.getsockname()
+    assert client is not None
+    _steady_unsent(client, ours)
+    return client, ours
+
+
+def _wait_fin_wait1(local: tuple, remote: tuple) -> None:
+    """Wait until the client's socket is in FIN_WAIT1: closed in order with
+    bytes unsent. A socket already gone (a reset) fails at once."""
+    deadline = time.monotonic() + WAIT_S
+    while (state := _tcp_row_state(local, remote)) != FIN_WAIT1:
+        assert state is not None, "the client's socket is gone (a reset)"
+        assert time.monotonic() < deadline, f"the client's socket stayed: {state:#04x}"
+        time.sleep(0.005)
+
+
+def _convert(push: RtspPushSession, into: str) -> Any:
+    if into == "sender":
+        return push.into_sender()
+    return push.into_mux_sender(video_only_program())
+
+
+@pytest.mark.skipif(sys.platform != "linux", reason="reads /proc/self/net/tcp")
+@pytest.mark.parametrize("into", ["sender", "mux_sender"])
+@pytest.mark.parametrize("end", ["close", "with", "collect"])
+def test_a_handle_taken_before_the_conversion_resets_the_shells_end(into: str, end: str) -> None:
+    """A cancel handle taken from the session before the conversion stays
+    the caller's: fired, then the shell's close(), its `with` exit or its
+    collection resets the connection whose kernel holds unsent bytes."""
+    server = ScriptedRecordServer(stop_reading=True)
+    push = RtspClient.push(RtspClientConfig(server.url, sndbuf=262144), PushDescription.mp2t())
+    try:
+        handle = push.cancel_handle()
+        client, ours = _fill_the_kernel(push, server)
+        shell: Any = _convert(push, into)
+        handle.cancel()
+        if end == "close":
+            shell.close()
+        elif end == "with":
+            with shell:
+                pass
+        else:
+            shell = None
+            gc.collect()
+        _wait_row_gone(client, ours)
+        assert server.read_to_the_end() == "a reset"
+    finally:
+        server.close()
+        push.close()
+
+
+@pytest.mark.skipif(sys.platform != "linux", reason="reads /proc/self/net/tcp")
+@pytest.mark.parametrize("into", ["sender", "mux_sender"])
+def test_the_shells_own_handle_resets_its_close(into: str) -> None:
+    """The shell's own cancel handle fired, then its close(): a reset."""
+    server = ScriptedRecordServer(stop_reading=True)
+    push = RtspClient.push(RtspClientConfig(server.url, sndbuf=262144), PushDescription.mp2t())
+    try:
+        client, ours = _fill_the_kernel(push, server)
+        shell = _convert(push, into)
+        shell.cancel_handle().cancel()
+        shell.close()
+        _wait_row_gone(client, ours)
+        assert server.read_to_the_end() == "a reset"
+    finally:
+        server.close()
+        push.close()
+
+
+@pytest.mark.skipif(sys.platform != "linux", reason="reads /proc/self/net/tcp")
+@pytest.mark.parametrize("into", ["sender", "mux_sender"])
+def test_a_shell_closed_without_a_cancel_ends_its_push_in_order(into: str) -> None:
+    """A session handle taken and never fired: the shell's close() ends the
+    connection in order although the kernel holds unsent bytes."""
+    server = ScriptedRecordServer(stop_reading=True)
+    push = RtspClient.push(RtspClientConfig(server.url, sndbuf=262144), PushDescription.mp2t())
+    try:
+        _never_fired = push.cancel_handle()
+        client, ours = _fill_the_kernel(push, server)
+        shell = _convert(push, into)
+        shell.close()
+        _wait_fin_wait1(client, ours)
+        assert server.read_to_the_end() == "a clean end"
+    finally:
+        server.close()
+        push.close()
+
+
+@pytest.mark.skipif(sys.platform != "linux", reason="reads /proc/self/net/tcp")
+def test_a_session_handle_fired_after_the_shells_close_began_ends_in_order() -> None:
+    """The session's handle fired once the shell's close() has woken the
+    push, so after that close read whose cancel it was: the connection
+    ends in order and the close returns once, without an error."""
+    server = ScriptedRecordServer(stop_reading=True)
+    push = RtspClient.push(RtspClientConfig(server.url, sndbuf=262144), PushDescription.mp2t())
+    try:
+        handle = push.cancel_handle()
+        client, ours = _fill_the_kernel(push, server)
+        sender = push.into_sender()
+        own = sender.cancel_handle()
+        closing = _Side(sender.close)
+        assert wait_until(own.is_cancelled, WAIT_S), "the close never woke the push"
+        handle.cancel()
+        assert closing.outcome() is None
+        _wait_fin_wait1(client, ours)
+        assert server.read_to_the_end() == "a clean end"
+    finally:
+        server.close()
+        push.close()
 
 
 def test_close_during_a_parked_send_cancels_first() -> None:

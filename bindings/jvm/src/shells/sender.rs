@@ -69,17 +69,21 @@ pub(crate) fn register(opened: Opened<Box<dyn Transport>>) -> jlong {
         transport,
         cancel,
         domain,
+        caller_mark,
         ..
     } = opened;
     let inner = PlSender::new(transport, SenderConfig::default());
-    REGISTRY.insert(Owned::new(
-        inner,
-        cancel,
-        Snapshot {
-            domain,
-            handles: (),
-        },
-    )) as jlong
+    REGISTRY.insert(
+        Owned::new(
+            inner,
+            cancel,
+            Snapshot {
+                domain,
+                handles: (),
+            },
+        )
+        .with_caller_mark(caller_mark),
+    ) as jlong
 }
 
 jni_native! {

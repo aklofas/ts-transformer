@@ -69,6 +69,7 @@ impl PySender {
             transport,
             cancel,
             domain,
+            caller_mark,
             ..
         } = opened;
         let cancel = cancel_source(&cancel);
@@ -81,7 +82,8 @@ impl PySender {
                     domain,
                     handles: (),
                 },
-            ),
+            )
+            .with_caller_mark(caller_mark),
             cancel,
         })
     }

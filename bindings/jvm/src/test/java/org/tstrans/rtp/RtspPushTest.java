@@ -8,6 +8,7 @@ import static org.junit.jupiter.api.Assertions.assertNotNull;
 import static org.junit.jupiter.api.Assertions.assertThrows;
 import static org.junit.jupiter.api.Assertions.assertTrue;
 import static org.junit.jupiter.api.Assertions.fail;
+import static org.junit.jupiter.api.Assumptions.assumeFalse;
 import static org.junit.jupiter.api.Assumptions.assumeTrue;
 import static org.tstrans.TestSupport.awaitInNative;
 import static org.tstrans.TestSupport.isLinux;
@@ -48,6 +49,7 @@ import org.tstrans.internal.PushProbe;
 import org.tstrans.mpegts.DemuxEvent;
 import org.tstrans.mpegts.MuxerConfig;
 import org.tstrans.mpegts.VideoCodec;
+import org.tstrans.shells.CancelHandle;
 import org.tstrans.shells.DemuxReceiver;
 import org.tstrans.shells.EndReason;
 import org.tstrans.shells.MuxSender;
@@ -1387,7 +1389,8 @@ class RtspPushTest {
     /**
      * A handle kept past an answered {@code teardown()}: its cancel finds the session over
      * and changes nothing. {@code close()} throws nothing, and the server read the TEARDOWN
-     * and then a clean end.
+     * and then a clean end. The push has ended before the cancel, so no ending is read
+     * after it: whose cancel counts at an end is for the tests around this one.
      */
     @Test
     @Timeout(30)
@@ -1404,6 +1407,167 @@ class RtspPushTest {
             }
             assertEquals(ScriptedRecordServer.CLEAN_END, peer.readToTheEnd());
             assertTrue(peer.methods.contains("TEARDOWN"), peer.methods.toString());
+        }
+    }
+
+    /**
+     * Without the kernel's unsent count (macOS, Windows) the caller's cancel and
+     * {@code close()} end the connection in order: the server reads what the kernel held
+     * and then a clean end.
+     */
+    @Test
+    @Timeout(30)
+    void aCancelledPushToAServerThatReadsNothingClosesInOrderOffLinux() throws Exception {
+        assumeFalse(isLinux(), "on Linux the caller's cancel resets");
+        try (ScriptedRecordServer peer = new ScriptedRecordServer(200, true)) {
+            RtspPushSession push = RtspClient.push(
+                RtspClientConfig.builder(peer.url()).keepalive(false).sndbuf(256 * 1024).build(),
+                PushDescription.mp2t());
+            Sending sending = Sending.start(push);
+            sending.awaitParked();
+            try (RtspCancelHandle h = push.cancelHandle()) {
+                h.cancel();
+            }
+            assertTrue(sending.join(scaledMs(5_000)), "the parked send did not end");
+            push.close();
+            assertEquals(ScriptedRecordServer.CLEAN_END, peer.readToTheEnd());
+        }
+    }
+
+    /**
+     * A cancel handle taken from the session before {@code intoSender()} or
+     * {@code intoMuxSender()} stays the caller's: fired, then the shell's {@code close()}
+     * (what try-with-resources calls), and the connection whose kernel holds unsent bytes
+     * is reset.
+     */
+    @Test
+    @Timeout(60)
+    void aHandleTakenBeforeTheConversionResetsTheShellsClose() throws Exception {
+        assumeTrue(isLinux(), "reads the client's socket in /proc/self/net/tcp");
+        for (boolean mux : new boolean[] {false, true}) {
+            try (ScriptedRecordServer peer = new ScriptedRecordServer(200, true)) {
+                RtspPushSession push = RtspClient.push(stoppedReaderConfig(peer), PushDescription.mp2t());
+                try (RtspCancelHandle h = push.cancelHandle()) {
+                    fillTheKernel(push, peer);
+                    try (AutoCloseable shell = convert(push, mux)) {
+                        h.cancel();
+                    }
+                }
+                awaitRowGone(peer.clientPort(), peer.serverPort());
+                String ended = peer.readToTheEnd();
+                assertTrue(ended.contains("Connection reset"), (mux ? "MuxSender: " : "Sender: ") + ended);
+                push.close();
+            }
+        }
+    }
+
+    /** The shell's own cancel handle fired, then its {@code close()}: a reset. */
+    @Test
+    @Timeout(60)
+    void theShellsOwnHandleResetsItsClose() throws Exception {
+        assumeTrue(isLinux(), "reads the client's socket in /proc/self/net/tcp");
+        for (boolean mux : new boolean[] {false, true}) {
+            try (ScriptedRecordServer peer = new ScriptedRecordServer(200, true)) {
+                RtspPushSession push = RtspClient.push(stoppedReaderConfig(peer), PushDescription.mp2t());
+                fillTheKernel(push, peer);
+                if (mux) {
+                    try (MuxSender tx = push.intoMuxSender(roundtripConfig());
+                         CancelHandle c = tx.cancelHandle()) {
+                        c.cancel();
+                    }
+                } else {
+                    try (Sender tx = push.intoSender(); CancelHandle c = tx.cancelHandle()) {
+                        c.cancel();
+                    }
+                }
+                awaitRowGone(peer.clientPort(), peer.serverPort());
+                String ended = peer.readToTheEnd();
+                assertTrue(ended.contains("Connection reset"), (mux ? "MuxSender: " : "Sender: ") + ended);
+                push.close();
+            }
+        }
+    }
+
+    /**
+     * A session handle taken and never fired: the shell's {@code close()} ends the
+     * connection in order although the kernel holds unsent bytes.
+     */
+    @Test
+    @Timeout(60)
+    void aShellClosedWithoutACancelEndsItsPushInOrder() throws Exception {
+        assumeTrue(isLinux(), "reads the client's socket in /proc/self/net/tcp");
+        for (boolean mux : new boolean[] {false, true}) {
+            try (ScriptedRecordServer peer = new ScriptedRecordServer(200, true)) {
+                RtspPushSession push = RtspClient.push(stoppedReaderConfig(peer), PushDescription.mp2t());
+                try (RtspCancelHandle neverFired = push.cancelHandle()) {
+                    fillTheKernel(push, peer);
+                    convert(push, mux).close();
+                }
+                awaitFinWait1(peer.clientPort(), peer.serverPort());
+                assertEquals(ScriptedRecordServer.CLEAN_END, peer.readToTheEnd(), mux ? "MuxSender" : "Sender");
+                push.close();
+            }
+        }
+    }
+
+    /**
+     * The session's handle fired once the shell's {@code close()} has woken the push, so
+     * after that close read whose cancel it was: the connection ends in order and the
+     * close returns once, without an exception.
+     */
+    @Test
+    @Timeout(30)
+    void aSessionHandleFiredAfterTheShellsCloseBeganEndsInOrder() throws Exception {
+        assumeTrue(isLinux(), "reads the client's socket in /proc/self/net/tcp");
+        try (ScriptedRecordServer peer = new ScriptedRecordServer(200, true)) {
+            RtspPushSession push = RtspClient.push(stoppedReaderConfig(peer), PushDescription.mp2t());
+            try (RtspCancelHandle h = push.cancelHandle()) {
+                fillTheKernel(push, peer);
+                Sender tx = push.intoSender();
+                try (CancelHandle own = tx.cancelHandle()) {
+                    Side closing = Side.start("shell-close", tx::close);
+                    assertTrue(waitUntil(own::isCancelled, scaledMs(5_000)), "the close never woke the push");
+                    h.cancel();
+                    closing.assertEndedNormally();
+                }
+            }
+            awaitFinWait1(peer.clientPort(), peer.serverPort());
+            assertEquals(ScriptedRecordServer.CLEAN_END, peer.readToTheEnd());
+            push.close();
+        }
+    }
+
+    private static RtspClientConfig stoppedReaderConfig(ScriptedRecordServer peer) {
+        return RtspClientConfig.builder(peer.url()).keepalive(false).sndbuf(256 * 1024).build();
+    }
+
+    private static AutoCloseable convert(RtspPushSession push, boolean mux) throws Exception {
+        return mux ? push.intoMuxSender(roundtripConfig()) : push.intoSender();
+    }
+
+    /**
+     * Send 100 bundles to a server that stopped reading (they fit in the client's buffers
+     * without a send parking), then wait until the kernel holds bytes it has not sent.
+     */
+    private static void fillTheKernel(RtspPushSession push, ScriptedRecordServer peer) throws Exception {
+        for (int i = 0; i < 100; i++) {
+            push.sendTs(NULL_BUNDLE);
+        }
+        steadyTxQueue(peer.clientPort(), peer.serverPort());
+    }
+
+    /**
+     * Wait until the client's row of the connection is in {@code FIN_WAIT1}: closed in
+     * order with bytes unsent. A row already gone (a reset) fails at once.
+     */
+    private static void awaitFinWait1(int local, int remote) throws Exception {
+        long deadline = System.nanoTime() + scaledMs(5_000) * 1_000_000L;
+        while (true) {
+            Optional<String> state = rowState(local, remote);
+            assertTrue(state.isPresent(), "the client's socket is gone (a reset)");
+            if (state.get().equals("04")) return;
+            assertTrue(System.nanoTime() < deadline, "the client's socket stayed: " + state.get());
+            Thread.sleep(5);
         }
     }
 

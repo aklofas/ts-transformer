@@ -767,7 +767,10 @@ fn take_opened(env: &mut Env, handle: jlong) -> Option<Opened<Box<dyn Transport>
     // entry first took nothing from the slot, so the push is converted either way.
     let _ = REGISTRY_PUSH.close(handle as u64);
     let cancel: Arc<dyn TransportCancel> = Arc::new(push.cancel_handle());
-    Some(Opened::new(Box::new(push), cancel, Domain::Rtp))
+    let transport: Box<dyn Transport> = Box::new(push);
+    // The session's mark goes with the push: a handle taken from the session
+    // stays the caller's at the shell's end.
+    Some(Opened::new(transport, cancel, Domain::Rtp).with_caller_mark(slot.caller_mark()))
 }
 
 jni_native! {
