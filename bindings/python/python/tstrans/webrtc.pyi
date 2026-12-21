@@ -228,7 +228,10 @@ class MountHandle:
     def push_ts(self, data: _BytesLike) -> None:
         """Push MPEG-TS bytes (MP2T mounts)."""
     def stats(self) -> MountStats: ...
-    def sessions(self) -> list[SessionStats]: ...
+    def sessions(self) -> list[SessionStats]:
+        """One ``SessionStats`` per viewer session; never waits. Empty once
+        the mount is closed or the server's media thread has ended."""
+        ...
     def mount_path(self) -> str: ...
     def close(self) -> None: ...
 
@@ -262,10 +265,14 @@ class WhepServer:
         2 s for the media thread (the GIL released). Raises
         ``WebrtcError(MOUNT)`` for an unknown path, ``WebrtcError(SERVER)``
         when the media thread does not answer in time (the sessions may still
-        be closed once it does) and ``WebrtcError(CLOSED)`` after
-        ``stop()``."""
+        be closed once it does) and ``WebrtcError(CLOSED)`` after ``stop()``
+        or once the media thread is gone."""
         ...
-    def stats(self) -> ServerStats: ...
+    def stats(self) -> ServerStats:
+        """The server's counters; never waits. Once the media thread has
+        ended (``stop()`` waits up to 2 s for it), ``active_sessions`` is
+        0."""
+        ...
     def local_addr(self) -> Tuple[str, int]:
         """The signalling (HTTP) address as `(host, port)`, with the kernel's
         port when the URL asked for port 0. An IPv6 host carries

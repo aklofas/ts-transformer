@@ -2497,7 +2497,9 @@ with WhepServer.bind("whep://0.0.0.0:8889?advertise=192.0.2.10") as server:
   snapshots.
   None of the three waits: they read what the media thread last published
   (a session appears before its offer's reply reaches the viewer, and a
-  session's own counters can be up to 100 ms old). `SessionStats` also
+  session's own counters can be up to 100 ms old). Once the media thread has
+  ended (`stop()` waits up to 2 s for it), `active_sessions` is 0 and no
+  session is listed. `SessionStats` also
   carries `data_channel_open` and `klv_dc_skipped_unopened`, the KLV records
   skipped for that viewer before its data channel opened.
 - **Operating a running server.** `WhepServer.set_max_viewers(n)` changes
@@ -2510,7 +2512,8 @@ with WhepServer.bind("whep://0.0.0.0:8889?advertise=192.0.2.10") as server:
   It waits up to 2 s for the media thread (the GIL released) and raises
   `WebrtcError(MOUNT)` for an unknown path and `WebrtcError(SERVER)` when the
   media thread does not answer in time. After `stop()` both raise
-  `WebrtcError(CLOSED)`.
+  `WebrtcError(CLOSED)`, and so does `end_sessions` once the media thread is
+  gone.
 
 ## Pipeline pairing (`tstrans.pipeline.Pairer`)
 

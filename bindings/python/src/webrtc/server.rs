@@ -144,14 +144,16 @@ impl PyWhepServer {
     /// Raises `WebrtcError(MOUNT)` when nothing is mounted there,
     /// `WebrtcError(SERVER)` when the media thread does not answer in time
     /// (the sessions may still be closed once it does) and
-    /// `WebrtcError(CLOSED)` once the server is stopped.
+    /// `WebrtcError(CLOSED)` once the server is stopped or its media thread
+    /// is gone.
     pub fn end_sessions(&self, py: Python<'_>, path: &str) -> PyResult<usize> {
         let server = self.server(py)?;
         crate::util::allow_threads_parking(py, || server.end_sessions(path))
             .map_err(|e| webrtc_err(py, e))
     }
 
-    /// The server's counters; never waits.
+    /// The server's counters; never waits. Once the media thread has ended
+    /// (`stop()` waits up to 2 s for it), `active_sessions` is 0.
     pub fn stats(&self, py: Python<'_>) -> PyResult<ServerStats> {
         let server = self.server(py)?;
         let s = crate::util::allow_threads_parking(py, || server.stats());

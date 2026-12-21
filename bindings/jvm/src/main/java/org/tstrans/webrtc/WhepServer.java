@@ -116,7 +116,8 @@ public final class WhepServer extends NativeHandle {
      *
      * @throws WebrtcException {@code MOUNT} when nothing is mounted at {@code path};
      *     {@code SERVER} when the media thread does not answer in time (the sessions may
-     *     still be closed once it does); {@code CLOSED} after {@link #stop()}
+     *     still be closed once it does); {@code CLOSED} after {@link #stop()} or once the
+     *     media thread is gone
      * @throws IllegalStateException if closed
      */
     public int endSessions(String path) throws WebrtcException {
@@ -126,7 +127,9 @@ public final class WhepServer extends NativeHandle {
     }
 
     /**
-     * Server-wide counters; never waits. @throws IllegalStateException if closed.
+     * Server-wide counters; never waits. Once the media thread has ended ({@link #stop()}
+     * waits up to 2 seconds for it), {@code activeSessions()} is 0.
+     * @throws IllegalStateException if closed.
      */
     public ServerStats stats() { ensureOpen(); return nStats(peekHandle()); }
 

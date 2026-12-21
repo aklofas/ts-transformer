@@ -93,7 +93,7 @@ public final class MountHandle extends NativeHandle {
      * One entry per viewer session of the mount, as the media thread last published
      * them; never waits. A session appears before the offer's reply reaches the
      * viewer and its own counters can be up to 100 ms old. Empty once the mount is
-     * closed.
+     * closed or the server's media thread has ended.
      * @throws IllegalStateException if closed.
      */
     public List<SessionStats> sessions() {

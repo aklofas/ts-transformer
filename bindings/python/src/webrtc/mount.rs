@@ -134,7 +134,8 @@ impl PyMountHandle {
         Ok(MountStats::from(&self.mount(py)?.stats()))
     }
 
-    /// One `SessionStats` per viewer session; never waits.
+    /// One `SessionStats` per viewer session; never waits. Empty once the
+    /// mount is closed or the server's media thread has ended.
     pub fn sessions(&self, py: Python<'_>) -> PyResult<Vec<PySessionStats>> {
         let mount = self.mount(py)?;
         let sessions = crate::util::allow_threads_parking(py, || mount.sessions());

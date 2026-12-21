@@ -3483,7 +3483,9 @@ try (WhepServer server = WhepServer.bind("whep://0.0.0.0:8889?advertise=192.0.2.
   (`Optional<Duration>`) are empty until ICE has connected the viewer.
   None of the three waits: they read what the media thread last published
   (a session appears before its offer's reply reaches the viewer, and a
-  session's own counters can be up to 100 ms old). `SessionStats` also
+  session's own counters can be up to 100 ms old). Once the media thread has
+  ended (`stop()` waits up to 2 s for it), `activeSessions()` is 0 and no
+  session is listed. `SessionStats` also
   carries `dataChannelOpen()` and `klvDcSkippedUnopened()`, the KLV records
   skipped for that viewer before its data channel opened.
 - **Operating a running server.** `WhepServer.setMaxViewers(n)` changes how
@@ -3496,7 +3498,8 @@ try (WhepServer server = WhepServer.bind("whep://0.0.0.0:8889?advertise=192.0.2.
   waits up to 2 s for the media thread, holding no lock another call needs,
   and throws `WebrtcException(MOUNT)` for an unknown path and
   `WebrtcException(SERVER)` when the media thread does not answer in time.
-  After `stop()` both throw `WebrtcException(CLOSED)`.
+  After `stop()` both throw `WebrtcException(CLOSED)`, and so does
+  `endSessions` once the media thread is gone.
 
 ### Example: serve a `.ts` file to browsers
 

@@ -362,6 +362,11 @@ address, packets, NACKs, drops). None of them waits: the server's
 `stats()` and `sessions()` read what the media thread last published, which
 counts a session from its offer's `201` until its DELETE is answered or the
 server closes it; a session's own counters there can be up to 100 ms old.
+Once the media thread has ended, `active_sessions` is 0 and no session is
+listed: after `stop()`, which waits up to 2 s for the thread (until a thread
+still busy then has ended, `stats()` shows what it last published, while a
+closed mount's `sessions()` is empty at once), and after a panic outside the
+containment below ended it.
 
 A panic inside the WebRTC stack ends only the session it belongs to
 (`sessions_ended_panic`), and a panic while a datagram is matched to its
@@ -373,7 +378,10 @@ a panic lasts at most until the session connects or is closed at its 10 s
 connect deadline. The default panic hook still prints one line to stderr per panic, so an
 application whose peers could trigger one with every datagram may want its
 own hook, and a build with `panic = "abort"` gets no containment: the first
-panic ends the process.
+panic ends the process. A panic in the server's own code on the media
+thread, outside this containment, ends the thread and every session with
+it: from then on the readers show no session, a new offer gets 503, a push
+returns `PushError::Closed` and `end_sessions` returns `Shutdown`.
 
 ## The WHEP endpoint
 
