@@ -1874,12 +1874,14 @@ fn a_client_that_takes_a_closed_response_frees_its_place_at_once() {
     let (p, addr, _dir) = start("client-takes", "max_connections=1", 376);
     let mut kept = Vec::new();
     for round in 0..10 {
-        let mut s = connect(addr);
-        s.write_all(get_closing("/playlist.m3u8").as_bytes())
-            .unwrap();
-        assert_eq!(read_response(&mut s), 200, "round {round}");
-        let (end, took, _) = wait_end_tcp(&mut s, Instant::now(), SLACK);
+        let Some((mut s, status, len, have)) = served_closing(addr, "/playlist.m3u8") else {
+            let st = p.server_stats().unwrap();
+            panic!("refused at the cap after {} served; {st:?}", kept.len());
+        };
+        assert_eq!(status, 200, "after {} served", kept.len());
+        let (end, took, got) = wait_end_tcp(&mut s, Instant::now(), SLACK);
         assert_eq!(end, End::Eof, "round {round}, the end after {took:?}");
+        assert_eq!(have + got, len, "after {} served", kept.len());
         kept.push(s);
     }
     let st = p.server_stats().unwrap();

@@ -324,7 +324,10 @@ async fn accept_loop(listener: TcpListener, server: Arc<Server>, holders: Holder
         };
         // The place is taken before the task exists, so a connection over
         // the cap holds nothing: it is closed at once, with nothing sent.
-        let place = match admit(&places) {
+        let place = match admit(&places).or_else(|| {
+            unpoisoned(&holders).free_taken();
+            admit(&places)
+        }) {
             Some(place) => place,
             None => match take_place(&holders, floor, source) {
                 Some(place) => {
@@ -452,6 +455,24 @@ impl Held {
             .values()
             .map(|n| n.load(Ordering::Relaxed))
             .max()
+    }
+
+    /// Frees the places of connections the server has ended whose clients
+    /// have taken every byte ([`Activity::ended_and_taken`]). A linger looks
+    /// at the kernel's count only every [`LINGER_POLL`], so a newcomer at the
+    /// cap would otherwise be refused a place about to be freed, as when a
+    /// client reads its whole response and connects again at once.
+    fn free_taken(&mut self) {
+        let mut at = 0;
+        while at < self.list.len() {
+            if !self.list[at].activity.ended_and_taken() {
+                at += 1;
+                continue;
+            }
+            if let Some(holder) = self.remove(at) {
+                unpoisoned(&holder.place).take();
+            }
+        }
     }
 
     /// Notes what each client has taken ([`Activity::note_taken`]).
@@ -771,6 +792,19 @@ impl Activity {
                 !self.ended.load(Ordering::Relaxed) && self.unflushed.load(Ordering::Relaxed);
             holds.then_some(written)
         }
+    }
+
+    /// Whether the server has ended the connection and its client has
+    /// acknowledged every byte, the server's FIN too where the kernel counts
+    /// it: its linger closes it at its next look at the count. Never where
+    /// the kernel is not asked.
+    fn ended_and_taken(&self) -> bool {
+        #[cfg(any(target_os = "linux", target_os = "macos"))]
+        return self.ended.load(Ordering::Relaxed)
+            && !self.closed.load(Ordering::Relaxed)
+            && unacknowledged_fd(self.fd) == Some(0);
+        #[cfg(not(any(target_os = "linux", target_os = "macos")))]
+        false
     }
 
     /// Notes that the client has taken `bytes` by `now`; the time it has
@@ -1993,6 +2027,53 @@ mod tests {
                 Some((1, Taking::Idle))
             );
         });
+    }
+
+    /// At the cap, a connection the server has ended whose client has taken
+    /// every byte gives its place up at once; one whose kernel still holds
+    /// bytes for its client keeps it, as does one the server has not ended.
+    #[cfg(any(target_os = "linux", target_os = "macos"))]
+    #[test]
+    fn an_ended_connection_whose_client_has_taken_every_byte_gives_up_its_place() {
+        let source = Source::of("192.0.2.1".parse().unwrap());
+        on_a_runtime(async {
+            let places = Arc::new(Semaphore::new(3));
+            let mut held = Held::default();
+            let (taken, _a) = accepted_pair(None).await;
+            let (holding, _b) = accepted_pair(Some(4096)).await;
+            // More than the client's window: the rest waits unacknowledged.
+            holding.writable().await.unwrap();
+            while holding.try_write(&[0u8; 64 * 1024]).is_ok() {}
+            let (open, _c) = accepted_pair(None).await;
+            let mut join = |sock: &TcpStream, ended: bool| {
+                let activity = Arc::new(Activity::new(sock, &CancellationToken::new()));
+                activity.ended.store(ended, Ordering::Relaxed);
+                held.join(activity, source, admit(&places))
+            };
+            let freed = join(&taken, true);
+            join(&holding, true);
+            join(&open, false);
+            assert_eq!(places.available_permits(), 0);
+            held.free_taken();
+            assert_eq!(places.available_permits(), 1);
+            assert_eq!(held.places_of(source), 2);
+            assert!(!held.list.iter().any(|h| Arc::ptr_eq(h, &freed)));
+        });
+    }
+
+    /// An accepted connection and its client, whose receive buffer is
+    /// `client_buffer` when given.
+    async fn accepted_pair(client_buffer: Option<usize>) -> (TcpStream, std::net::TcpStream) {
+        let listener = TcpListener::bind("127.0.0.1:0").await.unwrap();
+        let client =
+            socket2::Socket::new(socket2::Domain::IPV4, socket2::Type::STREAM, None).unwrap();
+        if let Some(bytes) = client_buffer {
+            client.set_recv_buffer_size(bytes).unwrap();
+        }
+        client
+            .connect(&listener.local_addr().unwrap().into())
+            .unwrap();
+        (listener.accept().await.unwrap().0, client.into())
     }
 
     /// A publisher with a server under `query` and one segment of `bytes`.
