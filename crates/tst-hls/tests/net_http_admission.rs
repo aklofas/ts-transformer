@@ -207,10 +207,16 @@ fn connect(addr: SocketAddr) -> TcpStream {
     s
 }
 
-/// A 244 KB segment: within the default send buffer (256 KiB) on every
-/// system, so the server's last write returns at once and only the kernel
-/// holds what the client has not taken.
+/// A segment the server's last write hands the kernel at once while its
+/// client takes nothing through a small window ([`connect_small_window`]),
+/// so only the kernel holds what the client has not taken: more than that
+/// window, and within it and the default send buffer (256 KiB). 244 KB; on
+/// macOS, whose window there is about 327 KB and whose send buffer about
+/// 278 KB, 470 KB.
+#[cfg(not(target_os = "macos"))]
 const KERNEL_SIZED_SEGMENT: usize = 188 * 1_300;
+#[cfg(target_os = "macos")]
+const KERNEL_SIZED_SEGMENT: usize = 188 * 2_500;
 
 /// A GET after which the server closes the connection.
 fn get_closing(path: &str) -> String {
@@ -1317,13 +1323,15 @@ fn at_the_cap_the_connection_stalled_longest_gives_its_place_reset() {
 #[test]
 fn at_the_cap_the_connection_stalled_longest_gives_its_place_though_it_joined_last() {
     let (p, addr, _dir) = start_both("cap-longest-last", "max_connections=2", STALLING_SEGMENT);
-    let mut older = connect(addr);
+    // Small windows: a kernel that sizes its own window goes on taking
+    // bytes for a while after its client stops reading.
+    let mut older = connect_small_window(addr);
     older
         .write_all(get("/segment_00000.ts").as_bytes())
         .unwrap();
     let _ = server_stats_when(&p, |s| s.connections_accepted >= 1);
     std::thread::sleep(Duration::from_millis(300));
-    let mut newer = connect(addr);
+    let mut newer = connect_small_window(addr);
     newer
         .write_all(get("/segment_00000.ts").as_bytes())
         .unwrap();
@@ -1691,7 +1699,7 @@ fn a_closed_connection_whose_client_takes_nothing_keeps_its_place_until_the_rese
         get_closing("/segment_00000.ts"),
         "GET /segment_00000.ts HTTP/1.0\r\n\r\n".to_string(),
     ] {
-        let mut s = connect(addr);
+        let mut s = connect_small_window(addr);
         s.write_all(req.as_bytes()).unwrap();
         held.push(s);
     }
@@ -1730,7 +1738,7 @@ fn a_connection_ended_at_the_head_deadline_keeps_its_place_while_its_client_take
         KERNEL_SIZED_SEGMENT,
     );
     let t0 = Instant::now();
-    let mut s = connect(addr);
+    let mut s = connect_small_window(addr);
     s.write_all(get("/segment_00000.ts").as_bytes()).unwrap();
     // Past the head deadline, inside the write timeout.
     std::thread::sleep(Duration::from_millis(1000));
@@ -1776,7 +1784,7 @@ fn a_client_that_shuts_its_side_and_takes_nothing_of_a_short_response_keeps_its_
         KERNEL_SIZED_SEGMENT,
     );
     let t0 = Instant::now();
-    let mut s = connect(addr);
+    let mut s = connect_small_window(addr);
     s.write_all(get("/segment_00000.ts").as_bytes()).unwrap();
     s.shutdown(std::net::Shutdown::Write).unwrap();
     server_stats_when(&p, |s| s.connections_accepted >= 1);
@@ -1971,7 +1979,7 @@ fn a_client_that_takes_a_long_closed_response_frees_its_place_within_a_second() 
 fn a_lingering_connection_is_reset_when_the_server_stops() {
     // The write deadline is far off: only the stop ends this connection.
     let (p, addr, _dir) = start("linger-stop", "write_timeout=600000", KERNEL_SIZED_SEGMENT);
-    let mut s = connect(addr);
+    let mut s = connect_small_window(addr);
     s.write_all(get_closing("/segment_00000.ts").as_bytes())
         .unwrap();
     wait_lingering(addr.port());
@@ -1992,7 +2000,7 @@ fn a_lingering_client_that_sends_more_than_it_may_is_reset() {
         "write_timeout=600000&max_connections=1",
         KERNEL_SIZED_SEGMENT,
     );
-    let mut s = connect(addr);
+    let mut s = connect_small_window(addr);
     s.write_all(get_closing("/segment_00000.ts").as_bytes())
         .unwrap();
     wait_lingering(addr.port());
@@ -2344,7 +2352,7 @@ fn a_lingering_client_that_never_ends_its_side_is_reset_and_its_place_freed() {
         KERNEL_SIZED_SEGMENT,
     );
     let t0 = Instant::now();
-    let mut s = connect(addr);
+    let mut s = connect_small_window(addr);
     s.write_all(get_closing("/segment_00000.ts").as_bytes())
         .unwrap();
     // Reads nothing until the server has given up on the client.
@@ -2394,7 +2402,14 @@ fn a_steady_reader_outlasts_the_write_timeout() {
 }
 
 /// A connection whose receive buffer is a few KiB: a client reading it
-/// slowly lets bytes through often, a few at a time.
+/// slowly lets bytes through often, a few at a time, and one reading
+/// nothing takes no more of a response than that. It is asked before the
+/// connection opens, and a buffer asked for is not sized by the kernel's
+/// own tuning. macOS still enlarges it to whole segments, at least the
+/// loopback route's 48 KiB, and grows it by sixteen segments whenever less
+/// than that is free (`tcp_mss` in its `tcp_input.c`, `tcp_sbrcv_grow_rwin`
+/// in `tcp_subr.c`): on loopback, with 16 KiB segments, to about 327 KB,
+/// once.
 fn connect_small_window(addr: SocketAddr) -> TcpStream {
     let sock = socket2::Socket::new(socket2::Domain::IPV4, socket2::Type::STREAM, None).unwrap();
     sock.set_recv_buffer_size(4096).unwrap();
