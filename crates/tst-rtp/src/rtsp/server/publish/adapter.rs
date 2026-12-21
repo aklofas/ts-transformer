@@ -173,7 +173,9 @@ impl TrackSource {
 /// into bundles of at most [`RTP_PAYLOAD_SIZE`] bytes (7 TS packets), the
 /// framing a muxer-backed mount emits:
 ///
-/// - PLAY readers get each bundle as a zero-copy slice of the packet.
+/// - PLAY readers get each bundle as a slice of one copy of the packet's
+///   payload, so a bundle a lagging reader's queue holds keeps no header
+///   extension, CSRC list or padding allocated.
 /// - The application transport gets each bundle behind a synthesized
 ///   12-byte RTP header: V=2, no padding, extension or CSRCs, marker 0,
 ///   PT 33 (whatever PT the publisher's SDP declared, so
@@ -259,12 +261,12 @@ impl PublishAdapter for Mp2tAdapter {
             Admit::Same | Admit::FirstUnlikeReport => {}
             Admit::Switched => self.mount.tick(|s| s.ssrc_changes += 1),
         }
-        // One copy of the packet; readers get slices of it.
-        let source = Bytes::copy_from_slice(packet);
-        let mut at = start;
-        while at < end {
-            let chunk_end = (at + RTP_PAYLOAD_SIZE).min(end);
-            let ts = source.slice(at..chunk_end);
+        // One copy of the payload; readers get slices of it.
+        let payload = Bytes::copy_from_slice(&packet[start..end]);
+        let mut at = 0;
+        while at < payload.len() {
+            let chunk_end = (at + RTP_PAYLOAD_SIZE).min(payload.len());
+            let ts = payload.slice(at..chunk_end);
             let app = synth_rtp_packet(
                 self.next_seq,
                 parsed.header.timestamp,
@@ -412,6 +414,73 @@ mod tests {
         pkt.extend_from_slice(&[0, 0, 3]);
         a.on_rtp(0, &pkt);
         assert_eq!(reader.try_recv().unwrap().len(), 188);
+    }
+
+    /// `payload` behind every header field a publisher may grow: fifteen
+    /// CSRCs and a 62 000-byte header extension, followed by 255 bytes of
+    /// padding. The packet still fits one interleaved frame.
+    fn rtp_with_large_header(payload: &[u8]) -> Vec<u8> {
+        let mut v = vec![0xBF, 33, 0, 1, 0, 0, 0x10, 0, 0xDE, 0xAD, 0xBE, 0xEF];
+        v.extend_from_slice(&[0xCC; 15 * 4]);
+        let words: u16 = 15_500;
+        v.extend_from_slice(&[0xBE, 0xDE]);
+        v.extend_from_slice(&words.to_be_bytes());
+        v.resize(v.len() + 4 * usize::from(words), 0xEE);
+        v.extend_from_slice(payload);
+        v.resize(v.len() + 254, 0);
+        v.push(255);
+        assert!(v.len() <= usize::from(u16::MAX));
+        v
+    }
+
+    /// The bytes a `Bytes` that nothing else refers to keeps allocated: made
+    /// into a `Vec` it keeps its buffer, whose capacity is the whole buffer.
+    fn bytes_kept(b: Bytes) -> usize {
+        Vec::from(b).capacity()
+    }
+
+    #[test]
+    fn a_queued_bundle_keeps_only_the_packets_payload_allocated() {
+        let pkt = rtp_with_large_header(&ts(1));
+        let start = RtpHeader::decode(&pkt).unwrap().payload_offset;
+        // The measure sees a whole-packet buffer behind a slice of it.
+        let slice_of_whole = Bytes::copy_from_slice(&pkt).slice(start..start + 188);
+        assert_eq!(bytes_kept(slice_of_whole), pkt.len());
+
+        let m = mount();
+        let mut reader = m.fanout.subscribe();
+        let mut a = Mp2tAdapter::new(m.clone(), 33);
+        a.on_rtp(0, &pkt);
+        let queued = reader.try_recv().unwrap();
+        assert_eq!(queued.as_ref(), &ts(1)[..]);
+        // Nothing else may refer to the buffer: drop the channel's slot.
+        drop(reader);
+        drop(a);
+        drop(m);
+        assert_eq!(bytes_kept(queued), 188);
+    }
+
+    #[test]
+    fn the_bundles_of_one_packet_share_one_copy_of_its_payload() {
+        let payload = ts(8);
+        let pkt = rtp_with_large_header(&payload);
+        let m = mount();
+        let mut reader = m.fanout.subscribe();
+        let mut a = Mp2tAdapter::new(m.clone(), 33);
+        a.on_rtp(0, &pkt);
+        let first = reader.try_recv().unwrap();
+        let second = reader.try_recv().unwrap();
+        assert_eq!((first.len(), second.len()), (1316, 188));
+        assert_eq!(
+            first.as_ptr_range().end,
+            second.as_ptr(),
+            "one buffer, not a copy per bundle"
+        );
+        drop(reader);
+        drop(a);
+        drop(m);
+        drop(first);
+        assert_eq!(bytes_kept(second), payload.len());
     }
 
     #[test]

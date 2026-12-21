@@ -22,6 +22,7 @@ authority.
 - `net_rtsp_push`
 - `net_rtsp_server`
 - `net_rtsp_server_runtime`
+- `net_rtsp_server_alloc` (a counting allocator shows what an MPEG-TS publish mount's reader fan-out keeps allocated while a reader has stopped reading)
 
 The rest of this file records the consolidation that produced them; it is history, and the list above is the current layout.
 
