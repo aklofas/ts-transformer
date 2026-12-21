@@ -213,7 +213,7 @@ fn connect(addr: SocketAddr) -> TcpStream {
 /// so only the kernel holds what the client has not taken: more than that
 /// window, and within it and the default send buffer (256 KiB). 244 KB; on
 /// macOS, whose window there is about 327 KB and whose send buffer about
-/// 278 KB, 470 KB. A Windows client takes it whole ([`KERNEL_SIZED`]).
+/// 278 KB, 470 KB.
 #[cfg(not(target_os = "macos"))]
 const KERNEL_SIZED_SEGMENT: usize = 188 * 1_300;
 #[cfg(target_os = "macos")]
@@ -221,12 +221,11 @@ const KERNEL_SIZED_SEGMENT: usize = 188 * 2_500;
 
 /// The send buffer asked and the segment for a lingering connection whose
 /// client takes nothing, so that the server's kernel holds what the client
-/// has not taken: [`KERNEL_SIZED_SEGMENT`] at the default send buffer. A
-/// Windows client's receive buffer does not bound its window (Winsock's
-/// `SO_RCVBUF` "does not necessarily correspond to the size of the TCP
-/// receive window"), and one there took [`KERNEL_SIZED_SEGMENT`] whole:
-/// there the segment is 8.4 MB and the send buffer 16 MiB, room for all of
-/// it in the server's kernel.
+/// has not taken: [`KERNEL_SIZED_SEGMENT`] at the default send buffer. On
+/// Windows the segment is 8.4 MB, far more than any client's window there,
+/// and the send buffer 16 MiB, room for all of it in the server's kernel: a
+/// client that reads it whole after the reset was due tells of a close in
+/// order, not of a response its own kernel had taken.
 #[cfg(not(windows))]
 const KERNEL_SIZED: (&str, usize) = ("", KERNEL_SIZED_SEGMENT);
 #[cfg(windows)]
@@ -390,7 +389,8 @@ impl Seen {
     /// busy cores, longer as the client's receive buffer grew; a macOS
     /// client announces a larger window while it holds data only once the
     /// window opens by a quarter of its buffer, which at that rate is
-    /// 0.75 s of reading with a 1.5 MiB buffer and 1 s with 2 MiB.
+    /// 0.75 s of reading with a 1.5 MiB buffer and 1 s with 2 MiB. Where
+    /// there is no timeline (Windows, musl) it checks nothing.
     fn assert_shape(&self, write_timeout: Duration) {
         let Some(shape) = &self.shape else { return };
         assert!(shape.found, "the server's socket was not found; {self}");
@@ -406,9 +406,10 @@ impl Seen {
         if cfg!(target_os = "macos") {
             assert!(
                 shape.standstill < write_timeout * 3 / 4,
-                "the reader did not move the server's count often enough for this row to mean \
-                 what its name says: it stood still {:?}, three quarters of the write timeout or \
-                 more; {self}",
+                "for {:?}, three quarters of the write timeout or more, the client's kernel \
+                 received no byte and the server's count did not move, while the server's kernel \
+                 held bytes: too long for this row to mean what its name says, unless a stalled \
+                 machine kept the reader or the looks from running; {self}",
                 shape.standstill
             );
         }
@@ -853,7 +854,9 @@ fn assert_nothing_held(port: u16) {
 }
 
 /// Waits until the server has shut its side of a connection on `port`
-/// whose kernel still holds bytes: the connection lingers.
+/// whose kernel still holds bytes: the connection lingers. Off Linux it only
+/// waits and checks nothing: a test whose assertions would also pass without
+/// a linger there must check that the place is held.
 fn wait_lingering(port: u16) {
     #[cfg(target_os = "linux")]
     {
@@ -3023,7 +3026,8 @@ fn a_steady_reader_outlasts_the_write_timeout() {
 /// (`tcp_output.c`), so its window next opens only once the client has read
 /// down to that size, by sixteen segments, about 261 KB, at once: a reader
 /// of 128 KiB a second lets the server's kernel take nothing for about 2 s
-/// at a time. On Windows it does not bound the window ([`KERNEL_SIZED`]).
+/// at a time. On Windows such a client's kernel held 8 KiB of an 8.4 MB
+/// response while it read nothing (seen on a CI runner).
 fn connect_small_window(addr: SocketAddr) -> TcpStream {
     let sock = socket2::Socket::new(socket2::Domain::IPV4, socket2::Type::STREAM, None).unwrap();
     sock.set_recv_buffer_size(4096).unwrap();
@@ -3135,8 +3139,9 @@ fn a_reader_below_the_minimum_send_rate_is_reset_and_one_above_it_reads_on() {
 
 /// The rate rule holds while a connection the server has ended lingers:
 /// the kernel takes the whole response at once, and its count falls only
-/// as fast as a client with a small window reads.
-#[cfg(any(target_os = "linux", target_os = "macos"))]
+/// as fast as a client with a small window reads. On macOS the window of
+/// the reader below the rate opens too rarely for the rule to judge it:
+/// there the write timeout resets it, and the rule itself is not tried.
 #[test]
 fn a_lingering_reader_below_the_minimum_send_rate_is_reset_and_one_above_it_is_let_go() {
     let (p, addr, _dir) = start(

@@ -325,20 +325,16 @@ platform = "macos-arm64,windows-msvc"
 capability = "tcp_unacknowledged_count"
 class = "gap"
 note = """
-Twenty tests are gated. Three are
+Nineteen tests are gated. Two are
 `#[cfg(any(target_os = "linux", target_os = "macos"))]` because of
-Windows. Two free a place at once when a client takes a closed response
+Windows. They free a place at once when a client takes a closed response
 and keeps its socket, a short one and a long one: a newcomer at the cap
 learns that the client has taken every byte from the kernel's count,
 which the server reads for a newcomer only on Linux (`SIOCOUTQ`, the
 server's FIN counted as one) and macOS (`SO_NWRITE`, the send buffer's
 bytes, the FIN not counted); on Windows the lingering connection reads
 its own count (`SIO_TCP_INFO`) and frees the place at its next look, and
-a newcomer that comes before it is refused. The third resets a lingering
-reader below the minimum send rate and lets one above it go: a Windows
-client's receive buffer does not bound its window, so a response it does
-not take whole is 8.4 MB there, more than the reader above the rate reads
-in the test's time. One more keeps a client's place at the cap while its request
+a newcomer that comes before it is refused. One more keeps a client's place at the cap while its request
 waits unread in the kernel (`FIONREAD`, read on Linux and macOS only):
 elsewhere that client can be closed for a newcomer. Eleven more need a
 newcomer at the cap to find a client that has taken nothing, read from
