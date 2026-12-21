@@ -33,6 +33,10 @@ pub(crate) enum PeerTransport {
         /// SETUP-allocated channel for RTP (server's response Transport
         /// header carried e.g. `interleaved=0-1`; RTP rides 0, RTCP 1).
         rtp_channel: u8,
+        /// Fired when the reader's role ends, and by nothing else: not by a
+        /// PAUSE or a second PLAY, whose retired fanout still writes the
+        /// payload it has taken.
+        role_ended: CancellationToken,
         /// The server's [`InterleavedWriteProbe`].
         probe: Arc<InterleavedWriteProbe>,
     },
@@ -123,6 +127,8 @@ impl PeerDropCounter {
 /// The task exits when:
 /// - `cancel` is triggered (graceful or hard).
 /// - `server_cancel` (the server's graceful cancel) is triggered.
+/// - The reader's role ended while a TCP-interleaved frame waited for the
+///   writer; that frame is not written.
 /// - The broadcast channel is closed (mount removed / server shutting down).
 /// - The peer transport returns a fatal I/O error.
 ///
@@ -207,7 +213,7 @@ pub(crate) fn spawn_peer_fanout(
                                 }
                                 sent.add(datagram.len());
                             }
-                            PeerTransport::Interleaved { writer, rtp_channel, probe } => {
+                            PeerTransport::Interleaved { writer, rtp_channel, role_ended, probe } => {
                                 // RFC 7826 §14: `$<channel:u8><length:u16-BE><payload>`.
                                 framed.clear();
                                 framed.push(b'$');
@@ -215,6 +221,12 @@ pub(crate) fn spawn_peer_fanout(
                                 framed.extend_from_slice(&(datagram.len() as u16).to_be_bytes());
                                 framed.extend_from_slice(&datagram);
                                 let mut g = writer.lock().await;
+                                // Under the lock: replies take it too, so past
+                                // this check no SETUP reply that gives these
+                                // channels to a new session is on the wire yet.
+                                if role_ended.is_cancelled() {
+                                    return;
+                                }
                                 let in_flight = InFlight::enter(&probe.in_flight);
                                 if let Err(e) = crate::rtsp::server::session::write_flushed(&mut **g, &framed).await {
                                     tracing::warn!(
@@ -450,6 +462,7 @@ mod tests {
             PeerTransport::Interleaved {
                 writer: crate::rtsp::server::session::session_writer(ours),
                 rtp_channel: 0,
+                role_ended: CancellationToken::new(),
                 probe: Arc::clone(&probe),
             },
             CancellationToken::new(),

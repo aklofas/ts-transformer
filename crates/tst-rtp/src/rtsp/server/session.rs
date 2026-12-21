@@ -440,6 +440,12 @@ pub struct ServerSessionState {
     /// mount rule's refusal that ends the role; TEARDOWN cancels it without
     /// replacement.
     pub peer_cancel: tokio_util::sync::CancellationToken,
+    /// Fired by [`Self::end_role`] alone, which leaves a fresh one for the
+    /// connection's next role. Every fanout of the reader holds it, those
+    /// retired earlier by PAUSE or a second PLAY included: the next SETUP may
+    /// be given the same interleaved channels, so none of them may write a
+    /// frame behind the last reply of the role.
+    pub(crate) role_ended: tokio_util::sync::CancellationToken,
     /// Fanouts retired by PAUSE, TEARDOWN or a second PLAY (see
     /// [`Self::retire_fanout`]). Their token is cancelled and they exit at
     /// their next frame boundary — which an interleaved peer that never
@@ -491,6 +497,7 @@ impl ServerSessionState {
             request_authenticated: false,
             stale_challenged: false,
             peer_cancel: tokio_util::sync::CancellationToken::new(),
+            role_ended: tokio_util::sync::CancellationToken::new(),
             retired_fanouts: Vec::new(),
             writer: None,
             peer_addr: std::net::SocketAddr::from(([0, 0, 0, 0], 0)),
@@ -579,10 +586,12 @@ impl ServerSessionState {
         }
     }
 
-    /// Leave the current role for `Idle`: retire the reader's fanout, end a
+    /// Leave the current role for `Idle`: retire the reader's fanout, which
+    /// drops a TCP-interleaved frame it has not begun to write, end a
     /// publisher (once), and drop the transport state with it.
     pub(crate) fn end_role(&mut self) {
         self.retire_fanout();
+        std::mem::take(&mut self.role_ended).cancel();
         self.reader_slot = None;
         if let Role::Publisher(mut p) = std::mem::replace(&mut self.role, Role::Idle) {
             // Frees the mount's publisher slot (bumping its generation) so a

@@ -942,6 +942,7 @@ pub(crate) fn handle_play(
             crate::rtsp::server::fanout::PeerTransport::Interleaved {
                 writer,
                 rtp_channel: channels.0,
+                role_ended: session.role_ended.clone(),
                 probe: state.interleaved_writes.clone(),
             }
         }
@@ -2435,6 +2436,205 @@ mod tests {
             setup_channels(&state, &mut session, ";interleaved=6-7"),
             six
         );
+    }
+
+    /// One message of the server on a reader's connection.
+    #[derive(Debug, PartialEq)]
+    enum Sent {
+        Reply(u16),
+        Frame {
+            channel: u8,
+            ssrc: u32,
+            seq: u16,
+            payload: Vec<u8>,
+        },
+    }
+
+    /// The next message on `client`.
+    async fn next_sent(client: &mut tokio::io::DuplexStream) -> Sent {
+        use tokio::io::AsyncReadExt;
+        let read = async {
+            let mut head = vec![0u8; 4];
+            client.read_exact(&mut head).await.unwrap();
+            if head[0] == b'$' {
+                let mut rtp = vec![0u8; usize::from(u16::from_be_bytes([head[2], head[3]]))];
+                client.read_exact(&mut rtp).await.unwrap();
+                return Sent::Frame {
+                    channel: head[1],
+                    ssrc: u32::from_be_bytes(rtp[8..12].try_into().unwrap()),
+                    seq: u16::from_be_bytes([rtp[2], rtp[3]]),
+                    payload: rtp[12..].to_vec(),
+                };
+            }
+            while !head.ends_with(b"\r\n\r\n") {
+                head.push(client.read_u8().await.unwrap());
+            }
+            let text = String::from_utf8(head).unwrap();
+            Sent::Reply(text.split(' ').nth(1).unwrap().parse().unwrap())
+        };
+        tokio::time::timeout(std::time::Duration::from_secs(10), read)
+            .await
+            .expect("a message within the deadline")
+    }
+
+    /// A reader playing `/live` over channels 6-7 of an in-memory
+    /// connection, and the means to order its fanout against its requests.
+    struct InterleavedReader {
+        state: Arc<ServerState>,
+        session: ServerSessionState,
+        writer: crate::rtsp::server::session::SessionWriter,
+        client: tokio::io::DuplexStream,
+    }
+
+    impl InterleavedReader {
+        async fn playing() -> Self {
+            let (server, client) = tokio::io::duplex(64 * 1024);
+            let writer = crate::rtsp::server::session::session_writer(server);
+            let mut session = ServerSessionState::new();
+            session.writer = Some(writer.clone());
+            let mut reader = Self {
+                state: make_state_with_mount(),
+                session,
+                writer,
+                client,
+            };
+            for method in [RtspMethod::Setup, RtspMethod::Play] {
+                assert_eq!(reader.request(method).status, 200, "{method:?}");
+            }
+            reader
+        }
+
+        /// Dispatch `method` on `/live`, a SETUP asking for channels 6-7.
+        fn request(&mut self, method: RtspMethod) -> RtspResponse {
+            let mut req = make_req(method, "rtsp://127.0.0.1:8554/live");
+            if method == RtspMethod::Setup {
+                req.headers.insert(
+                    "transport".into(),
+                    "RTP/AVP/TCP;unicast;interleaved=6-7".into(),
+                );
+            }
+            let resp = crate::rtsp::server::session::dispatch(&req, &self.state, &mut self.session);
+            if method == RtspMethod::Setup {
+                let transport = &resp.headers["transport"];
+                assert!(transport.contains(";interleaved=6-7;"), "{transport}");
+            }
+            resp
+        }
+
+        fn read_rule(&self, policy: crate::rtsp::server::mount_rules::MountPolicy) {
+            let rule = crate::rtsp::server::mount_rules::MountRule::both(policy);
+            self.state.mount_rules.set("/live", rule).unwrap();
+        }
+
+        /// The session's SSRC and next sequence number.
+        fn source(&self) -> (u32, u16) {
+            let Role::Reader(r) = &self.session.role else {
+                panic!("a reader");
+            };
+            (r.rtp.ssrc, r.rtp.next_seq.load(Ordering::Relaxed))
+        }
+
+        fn push(&self, payload: &[u8]) {
+            let mounts = self.state.mounts.lock().unwrap();
+            let fanout = mounts["/live"].fanout();
+            fanout.send(Bytes::copy_from_slice(payload)).unwrap();
+        }
+
+        /// Push `payload` and return once the fanout has taken it and waits
+        /// for the writer, which the caller holds. The fanout numbers a
+        /// payload right before it waits, and on this single-threaded
+        /// runtime nothing runs between the two.
+        async fn push_behind_the_held_writer(&self, payload: &[u8]) {
+            assert!(self.writer.try_lock().is_err(), "the caller holds it");
+            let (_, seq) = self.source();
+            self.push(payload);
+            let deadline = tokio::time::Instant::now() + std::time::Duration::from_secs(10);
+            while self.source().1 == seq {
+                assert!(tokio::time::Instant::now() < deadline, "payload not taken");
+                tokio::task::yield_now().await;
+            }
+        }
+    }
+
+    /// A fanout that has taken a payload when its reader's role ends does not
+    /// write it: the next SETUP on the connection is given the same channels,
+    /// and nothing of the ended session follows its reply. The fanout may
+    /// have been retired before that, by a PAUSE.
+    #[tokio::test]
+    async fn no_frame_of_an_ended_reader_follows_the_next_setup_on_its_channels() {
+        use crate::rtsp::server::mount_rules::{MountPolicy, RefuseStatus};
+        for paused in [false, true] {
+            let mut reader = InterleavedReader::playing().await;
+            let writer = reader.writer.clone();
+            let mut held = writer.lock().await;
+            reader.push_behind_the_held_writer(b"old").await;
+            if paused {
+                assert_eq!(reader.request(RtspMethod::Pause).status, 200);
+            }
+            let (old_ssrc, _) = reader.source();
+
+            reader.read_rule(MountPolicy::Refuse(RefuseStatus::Forbidden));
+            assert_eq!(reader.request(RtspMethod::Pause).status, 403);
+            reader.read_rule(MountPolicy::Open);
+            let setup = reader.request(RtspMethod::Setup);
+            assert_eq!(setup.status, 200);
+            let (ssrc, seq) = reader.source();
+            assert_ne!(ssrc, old_ssrc);
+            crate::rtsp::server::session::write_flushed(&mut **held, &setup.encode())
+                .await
+                .unwrap();
+            drop(held);
+
+            // The old fanout was first in line for the writer, so a frame of
+            // its would stand before the new session's.
+            assert_eq!(reader.request(RtspMethod::Play).status, 200);
+            reader.push(b"new");
+            assert_eq!(next_sent(&mut reader.client).await, Sent::Reply(200));
+            assert_eq!(
+                next_sent(&mut reader.client).await,
+                Sent::Frame {
+                    channel: 6,
+                    ssrc,
+                    seq,
+                    payload: b"new".to_vec(),
+                },
+                "paused before the end: {paused}"
+            );
+        }
+    }
+
+    /// A fanout retired by a PAUSE or a second PLAY still writes the payload
+    /// it had taken: the session goes on, and the fanout that replaces it
+    /// subscribed too late to get that payload.
+    #[tokio::test]
+    async fn a_payload_taken_before_a_pause_or_a_second_play_is_still_sent() {
+        for requests in [
+            &[RtspMethod::Pause, RtspMethod::Play][..],
+            &[RtspMethod::Play][..],
+        ] {
+            let mut reader = InterleavedReader::playing().await;
+            let (ssrc, seq) = reader.source();
+            let writer = reader.writer.clone();
+            let held = writer.lock().await;
+            reader.push_behind_the_held_writer(b"before").await;
+            for &method in requests {
+                assert_eq!(reader.request(method).status, 200);
+            }
+            reader.push(b"after");
+            drop(held);
+            for (n, payload) in [b"before".as_slice(), b"after"].into_iter().enumerate() {
+                assert_eq!(
+                    next_sent(&mut reader.client).await,
+                    Sent::Frame {
+                        channel: 6,
+                        ssrc,
+                        seq: seq.wrapping_add(n as u16),
+                        payload: payload.to_vec(),
+                    },
+                    "{requests:?}"
+                );
+            }
+        }
     }
 
     /// A reader that is playing or paused cannot be set up again: the
