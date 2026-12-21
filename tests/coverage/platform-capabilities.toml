@@ -325,20 +325,26 @@ platform = "macos-arm64,windows-msvc"
 capability = "tcp_unacknowledged_count"
 class = "gap"
 note = """
-Three tests are `#[cfg(target_os = "linux")]`: a client that ends its side
-after a short response keeps its place, a slow reader of a closed
-connection gets every byte past the write timeout, and a client's reset
-after it ended its side frees the place at once. A fourth, `#[ignore]`d and
-run by hand in a network namespace, sends an ICMP error about a lingering
-connection through a raw socket and `TCP_REPAIR`. A connection the server
-ends lingers while the kernel holds bytes its client has not taken, and the
-server reads that count only on Linux (`SIOCOUTQ`). Elsewhere the client's end
-of its side ends the linger and a linger ends one write timeout after it
-began, so the three would fail there by design. Whether macOS's
-`SO_NWRITE` or Windows's `SIO_TCP_INFO` can give that count was not
-checked: neither could be run where this was built. The kernel-side
-checks of the other linger tests (no server socket left holding bytes) read
-/proc and are Linux-only too; those tests run everywhere.
+Seven tests are `#[cfg(target_os = "linux")]`. Four free a place or keep
+it by the count of the bytes the kernel holds that the client has not
+taken, which the server reads only on Linux (`SIOCOUTQ`): a client that
+ends its side after a short response keeps its place, a slow reader of a
+closed connection gets every byte past the write timeout, a client that
+takes a closed response and keeps its socket frees the place at once, and
+one that takes a long closed response frees it within a second. A fifth,
+a client's reset after it ended its side frees the place at once, needs
+the same count. Elsewhere the client's end of its side ends the linger and
+a linger ends one write timeout after it began, so these would fail there
+by design: off Linux a client that takes the whole response and keeps its
+socket holds its place until the write timeout. Two more send ICMP
+unreachables about a lingering connection through a raw socket and read
+sequence numbers with `TCP_REPAIR`, inside a network namespace they enter
+by re-running themselves (the `NETNS` capability, required on CI's Linux
+legs). Whether macOS's `SO_NWRITE` or Windows's `SIO_TCP_INFO` can give
+that count was not checked: neither could be run where this was built.
+The kernel-side checks of the other linger tests (no server socket left
+holding bytes) read /proc and are Linux-only too; those tests run
+everywhere.
 """
 
 [[platform_skip]]

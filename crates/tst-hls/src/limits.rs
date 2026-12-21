@@ -19,14 +19,16 @@ use std::time::Duration;
 /// side, reads on and discards what the client still sends, and frees the
 /// place once the client has taken every byte, or resets the connection
 /// when the client takes nothing for `write_timeout`, sends more than
-/// 64 KiB, the network reports an error on the connection (on Linux one
-/// ICMP unreachable is enough), or the server stops. A slow client still
-/// reading gets every byte, and the kernel never holds unsent bytes for
-/// more connections than the cap. The server reads that count only on
-/// Linux: elsewhere the client's end of its side ends the wait with a
-/// close, so a client that ends its side and reads nothing leaves its
-/// bytes in the kernel, and a client still reading one `write_timeout`
-/// after the server's end is reset.
+/// 64 KiB, the network reports the connection gone, or the server stops.
+/// A slow client still reading gets every byte, and the kernel never holds
+/// unsent bytes for more connections than the cap. The server reads that
+/// count only on Linux: elsewhere the client's end of its side ends the
+/// wait with a close, so a client that ends its side and reads nothing
+/// leaves its bytes in the kernel, and a client still reading one
+/// `write_timeout` after the server's end is reset. There a client that
+/// takes the whole response but keeps its socket open also holds its place
+/// until `write_timeout`, and is then reset and counted in
+/// `write_timeouts`.
 ///
 /// [`HlsPublisherBuilder::http_limits`]: crate::HlsPublisherBuilder::http_limits
 /// [`HlsConfig::serve`]: crate::HlsConfig::serve

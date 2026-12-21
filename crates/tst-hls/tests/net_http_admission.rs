@@ -209,6 +209,16 @@ fn get_closing(path: &str) -> String {
 /// Reads `s` at about `rate` bytes a second until the connection ends or
 /// `within` runs out; returns how it ended, when, and the bytes read.
 fn read_at_rate(s: &mut TcpStream, rate: usize, within: Duration) -> (End, Duration, usize) {
+    read_at_rate_hitting(s, rate, within, |_| {})
+}
+
+/// [`read_at_rate`], calling `between` with the stream after each read.
+fn read_at_rate_hitting(
+    s: &mut TcpStream,
+    rate: usize,
+    within: Duration,
+    mut between: impl FnMut(&TcpStream),
+) -> (End, Duration, usize) {
     let t0 = Instant::now();
     let mut buf = vec![0u8; 64 * 1024];
     let step = (rate / 10).clamp(1, buf.len());
@@ -224,6 +234,7 @@ fn read_at_rate(s: &mut TcpStream, rate: usize, within: Duration) -> (End, Durat
             Ok(n) => got += n,
             Err(e) => return (end_of(&e), t0.elapsed(), got),
         }
+        between(s);
         let due = Duration::from_secs_f64(got as f64 / rate as f64);
         if let Some(wait) = due.checked_sub(t0.elapsed()) {
             std::thread::sleep(wait);
@@ -713,6 +724,8 @@ fn a_client_that_ends_its_side_after_taking_its_response_frees_its_place_at_once
 
 /// A client that keeps its socket open holds back its acknowledgement of
 /// the server's FIN for tens of milliseconds: that FIN holds no place.
+/// Elsewhere such a client holds its place until the write timeout.
+#[cfg(target_os = "linux")]
 #[test]
 fn a_client_that_takes_a_closed_response_frees_its_place_at_once() {
     let (p, addr, _dir) = start("client-takes", "max_connections=1", 376);
@@ -1039,45 +1052,152 @@ fn send_host_unreachable(server_port: u16, client_port: u16, seq: u32) {
     }
 }
 
-/// Linux reports one ICMP error about an established connection as the
-/// socket's pending error, and leaves the connection and the bytes it
-/// holds in place: a linger it ends must reset, or those bytes stay in the
-/// kernel outside the cap. Run it alone in a private network namespace:
-/// `unshare -rn sh -c 'ip link set lo up && cargo test -p tst-hls --test net_http_admission -- --ignored --exact an_icmp_error_about_a_lingering_connection_resets_it'`
+/// Runs `scenario` in this test's copy inside a new network namespace,
+/// whose only interface is loopback: there the test may send ICMP errors
+/// through a raw socket and read sequence numbers in `TCP_REPAIR` mode,
+/// and the kernel's counters see only this server and its clients. The
+/// namespace is unprivileged (a user namespace) where the host allows it,
+/// and entered through `sudo -n` where `TST_NETNS_SUDO=1` says the host has
+/// password-less sudo.
+#[cfg(target_os = "linux")]
+fn in_a_network_namespace(test: &str, scenario: impl FnOnce()) {
+    use std::process::Command;
+    use tst_test_helpers::capability::skip_unless_required;
+    /// Set in the copy of the test that runs inside the namespace.
+    const CHILD: &str = "TST_HLS_NETNS_CHILD";
+    let ip = |args: &[&str]| Command::new("ip").args(args).output();
+    if std::env::var_os(CHILD).is_some() {
+        let up = ip(&["link", "set", "lo", "up"]).expect("run ip");
+        assert!(
+            up.status.success(),
+            "{}",
+            String::from_utf8_lossy(&up.stderr)
+        );
+        return scenario();
+    }
+    if let Err(e) = ip(&["-V"]) {
+        return skip_unless_required("NETNS", format!("no ip tool: {e}"));
+    }
+    let exe = std::env::current_exe().unwrap();
+    let args = [test, "--exact", "--nocapture", "--test-threads=1"];
+    let sudo = std::env::var("TST_NETNS_SUDO").is_ok_and(|v| v == "1");
+    let mut cmd = if sudo {
+        let mut c = Command::new("sudo");
+        c.args(["-n", "unshare", "--net", "--", "env"])
+            .arg(format!("{CHILD}=1"));
+        c
+    } else {
+        let mut c = Command::new("unshare");
+        c.args(["--user", "--map-root-user", "--net", "--"])
+            .env(CHILD, "1");
+        c
+    };
+    let out = match cmd.arg(&exe).args(args).output() {
+        Ok(out) => out,
+        Err(e) => return skip_unless_required("NETNS", format!("cannot run unshare: {e}")),
+    };
+    let text = format!(
+        "{}{}",
+        String::from_utf8_lossy(&out.stdout),
+        String::from_utf8_lossy(&out.stderr)
+    );
+    // The child ran the scenario only if the harness reports this test.
+    if out.status.success() {
+        assert!(text.contains("1 passed"), "the child ran no test: {text}");
+        return;
+    }
+    if !text.contains("running 1 test") {
+        return skip_unless_required("NETNS", format!("no network namespace: {text}"));
+    }
+    panic!("the scenario failed inside the namespace:\n{text}");
+}
+
+/// One ICMP host unreachable about the server's next segment to `s`.
+#[cfg(target_os = "linux")]
+fn hit(server: SocketAddr, s: &TcpStream) {
+    let client_port = s.local_addr().unwrap().port();
+    send_host_unreachable(server.port(), client_port, next_expected_seq(s));
+}
+
+/// Linux takes an ICMP unreachable about an established connection as a
+/// soft error: the connection and the bytes it holds stay. A client still
+/// reading while its linger is hit by them gets every byte.
 #[cfg(target_os = "linux")]
 #[test]
-#[ignore = "needs raw sockets and TCP_REPAIR: run it under unshare -rn"]
-fn an_icmp_error_about_a_lingering_connection_resets_it() {
-    // The write deadline is far off: only the ICMP error ends this.
-    let (p, addr, _dir) = start(
-        "linger-icmp",
-        "write_timeout=600000&max_connections=1",
-        KERNEL_SIZED_SEGMENT,
+fn icmp_unreachables_during_a_linger_cost_its_reader_nothing() {
+    in_a_network_namespace(
+        "icmp_unreachables_during_a_linger_cost_its_reader_nothing",
+        || {
+            let (p, addr, _dir) = start(
+                "linger-icmp-reader",
+                "write_timeout=2000&max_connections=1",
+                KERNEL_SIZED_SEGMENT,
+            );
+            let mut s = connect(addr);
+            s.write_all(get_closing("/segment_00000.ts").as_bytes())
+                .unwrap();
+            wait_lingering(addr.port());
+            let (status, len, have) = read_head(&mut s);
+            assert_eq!((status, len), (200, KERNEL_SIZED_SEGMENT));
+            // About four seconds for the whole body, one error a read.
+            let mut sent = 0;
+            let (end, took, got) = read_at_rate_hitting(&mut s, 512 * 1024, SLACK * 2, |s| {
+                hit(addr, s);
+                sent += 1;
+            });
+            assert_eq!(
+                (end, have + got),
+                (End::Eof, KERNEL_SIZED_SEGMENT),
+                "{sent} ICMP errors, the end after {took:?}"
+            );
+            let st = p.server_stats().unwrap();
+            assert_eq!(st.write_timeouts, 0, "{st:?}");
+            assert_nothing_held(addr.port());
+            p.finish().unwrap();
+        },
     );
-    let mut s = connect(addr);
-    s.write_all(get_closing("/segment_00000.ts").as_bytes())
-        .unwrap();
-    wait_lingering(addr.port());
-    let client_port = s.local_addr().unwrap().port();
-    // An acknowledgement from the client, such as its answer to the
-    // server's persist timer, clears the soft error before the server
-    // reads it: send again until the linger ends.
-    let deadline = Instant::now() + SLACK;
-    while playlist_status(addr) != Some(200) {
-        assert!(Instant::now() < deadline, "the ICMP error ended no linger");
-        send_host_unreachable(addr.port(), client_port, next_expected_seq(&s));
-        std::thread::sleep(Duration::from_millis(5));
-    }
-    assert_nothing_held(addr.port());
-    let (end, took, got) = wait_end_tcp(&mut s, Instant::now(), SLACK);
-    assert_eq!(
-        (end, got < KERNEL_SIZED_SEGMENT),
-        (End::Reset, true),
-        "{got} bytes read, the end after {took:?}"
+}
+
+/// A client that takes nothing keeps its place through the ICMP errors,
+/// so the bytes its kernel holds stay inside the cap until the write
+/// timeout resets it.
+#[cfg(target_os = "linux")]
+#[test]
+fn icmp_unreachables_during_a_linger_leave_a_non_reader_inside_the_cap() {
+    in_a_network_namespace(
+        "icmp_unreachables_during_a_linger_leave_a_non_reader_inside_the_cap",
+        || {
+            let write_timeout = Duration::from_millis(2000);
+            let (p, addr, _dir) = start(
+                "linger-icmp-idle",
+                "write_timeout=2000&max_connections=1",
+                KERNEL_SIZED_SEGMENT,
+            );
+            let t0 = Instant::now();
+            let mut s = connect(addr);
+            s.write_all(get_closing("/segment_00000.ts").as_bytes())
+                .unwrap();
+            wait_lingering(addr.port());
+            // Its answers to the server's persist timer would clear a soft
+            // error before the server's next look at it: send many.
+            for _ in 0..100 {
+                hit(addr, &s);
+                std::thread::sleep(Duration::from_millis(5));
+            }
+            assert_refused_at_the_cap(addr);
+            let st = server_stats_when(&p, |s| s.write_timeouts >= 1);
+            let (end, took, got) = wait_end_tcp(&mut s, t0, SLACK);
+            assert_eq!(
+                (end, got < KERNEL_SIZED_SEGMENT),
+                (End::Reset, true),
+                "{got} bytes read, the end after {took:?}"
+            );
+            assert!(took >= write_timeout, "reset after {took:?}");
+            assert_eq!(st.write_timeouts, 1, "{st:?}");
+            assert_nothing_held(addr.port());
+            p.finish().unwrap();
+        },
     );
-    let st = p.server_stats().unwrap();
-    assert_eq!(st.write_timeouts, 0, "{st:?}");
-    p.finish().unwrap();
 }
 
 #[test]

@@ -540,9 +540,11 @@ const LINGER_DISCARD_CAP: usize = 64 * 1024;
 enum LingerEnd {
     /// The client has taken every byte: the connection is closed.
     Taken,
-    /// An error is pending on the socket: the client's reset, or a soft
-    /// error (on Linux, one ICMP unreachable about the connection) that
-    /// leaves the connection and the bytes it holds in place.
+    /// The kernel reports the connection gone: an error is pending on a
+    /// socket it has closed (the client's reset, its own time-out). On
+    /// Linux an error that leaves the connection open, such as the one an
+    /// ICMP unreachable leaves, does not end the linger; elsewhere every
+    /// pending error does.
     Gone,
     /// The client took nothing for `write_timeout`.
     Stalled,
@@ -603,8 +605,8 @@ impl StallGuard {
     /// what the client still sends is read and discarded, never parsed or
     /// answered; it is reset when the client takes nothing for
     /// `write_timeout` (counted in `write_timeouts`), sends more than
-    /// [`LINGER_DISCARD_CAP`], the server stops, or an error is pending on
-    /// the socket; its end of its side ends only the reading. Where the
+    /// [`LINGER_DISCARD_CAP`], the server stops, or the kernel reports the
+    /// connection gone; its end of its side ends only the reading. Where the
     /// system gives no count of the bytes held, the client's end of its
     /// side ends it with a close, and it is reset one `write_timeout` after
     /// it began.
@@ -710,9 +712,11 @@ async fn linger_until(
             }
             _ = tokio::time::sleep_until(wake) => {}
         }
-        // A pending error (see `LingerEnd::Gone`), also once the client has
-        // ended its side and nothing more is read.
-        if !matches!(sock.take_error(), Ok(None)) {
+        // A pending error, also once the client has ended its side and
+        // nothing more is read. One that leaves the connection open (on
+        // Linux, the soft error an ICMP unreachable leaves) is cleared by
+        // this read, and the wait goes on.
+        if !matches!(sock.take_error(), Ok(None)) && connection_ended(sock) {
             return LingerEnd::Gone;
         }
         let now_held = unacknowledged(sock);
@@ -747,6 +751,37 @@ fn unacknowledged(sock: &TcpStream) -> Option<usize> {
 #[cfg(not(target_os = "linux"))]
 fn unacknowledged(_sock: &TcpStream) -> Option<usize> {
     None
+}
+
+/// Whether the kernel has ended the connection: its state is `TCP_CLOSE`
+/// (`TCP_INFO`, tcp(7)), as after the client's reset or the kernel's own
+/// time-out. A failed read of the state counts as an end.
+#[cfg(target_os = "linux")]
+fn connection_ended(sock: &TcpStream) -> bool {
+    use std::os::fd::AsRawFd;
+    /// `TCP_CLOSE` in the kernel's `include/net/tcp_states.h`.
+    const TCP_CLOSE: u8 = 7;
+    // SAFETY: `tcp_info` is plain integers, for which zero is valid.
+    let mut info: libc::tcp_info = unsafe { std::mem::zeroed() };
+    let mut len = std::mem::size_of::<libc::tcp_info>() as libc::socklen_t;
+    // SAFETY: `sock` keeps the descriptor open for the call, and the
+    // option writes at most `len` bytes through the valid pointer.
+    let rc = unsafe {
+        libc::getsockopt(
+            sock.as_raw_fd(),
+            libc::IPPROTO_TCP,
+            libc::TCP_INFO,
+            (&mut info as *mut libc::tcp_info).cast(),
+            &mut len,
+        )
+    };
+    rc != 0 || info.tcpi_state == TCP_CLOSE
+}
+
+/// The state is not read here: every pending error counts as an end.
+#[cfg(not(target_os = "linux"))]
+fn connection_ended(_sock: &TcpStream) -> bool {
+    true
 }
 
 fn write_stalled() -> io::Error {
