@@ -958,7 +958,7 @@ impl Transport for RtspPush {
     /// calls it when its caller fired the push's cancel.
     fn abandon(&mut self) {
         self.client.driver.decide_ending(Ending::Abandon);
-        self.client.cancel.cancel();
+        self.client.cancel.wake();
         Transport::close(self);
     }
 
