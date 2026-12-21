@@ -786,7 +786,7 @@ impl Media {
             // removed stays in place until the next request is queued.
             #[cfg(feature = "test-hooks")]
             if std::mem::take(&mut self.hold_before_reap) {
-                hold_until_a_request_is_queued(&self.pending, None);
+                hold_until_a_request_is_queued(&self.pending, &self.published);
             }
             self.reap(now);
             // A `Sync` answer means everything is published.
@@ -968,7 +968,7 @@ impl Media {
             }
             #[cfg(feature = "test-hooks")]
             if buf.starts_with(HOLD_THEN_PANIC_MARKER) {
-                hold_until_a_request_is_queued(&pending, Some(&published));
+                hold_until_a_request_is_queued(&pending, &published);
                 panic!("test hook: panic after a request was queued");
             }
             if let Err(e) = v.rtc.handle_input(input) {
@@ -1725,23 +1725,26 @@ fn guard_session(
 
 /// Test-only: clears the wake flag and waits until a sender sets it again
 /// (a request or a mount message was queued before the flag was set) or
-/// [`HOLD_LIMIT`] has passed. With `record`, when the hold began and ended
-/// go to [`Published::stall`].
+/// [`HOLD_LIMIT`] has passed. When the hold began and ended go to
+/// [`Published::stall`], so a test sends its request after the hold began.
 #[cfg(feature = "test-hooks")]
-fn hold_until_a_request_is_queued(pending: &AtomicBool, record: Option<&Published>) {
+fn hold_until_a_request_is_queued(pending: &AtomicBool, published: &Published) {
     // A request queued before this point is still read by this pass's
     // `drain_control`; only the wait needs a fresh flag.
     pending.store(false, Ordering::Release);
     let began = Instant::now();
-    if let Some(p) = record {
-        *p.stall.lock().unwrap_or_else(PoisonError::into_inner) = (Some(began), None);
-    }
+    *published
+        .stall
+        .lock()
+        .unwrap_or_else(PoisonError::into_inner) = (Some(began), None);
     while !pending.load(Ordering::Acquire) && began.elapsed() < HOLD_LIMIT {
         thread::sleep(Duration::from_millis(1));
     }
-    if let Some(p) = record {
-        p.stall.lock().unwrap_or_else(PoisonError::into_inner).1 = Some(Instant::now());
-    }
+    published
+        .stall
+        .lock()
+        .unwrap_or_else(PoisonError::into_inner)
+        .1 = Some(Instant::now());
 }
 
 #[cfg(test)]

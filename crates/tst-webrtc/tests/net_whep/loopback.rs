@@ -1093,7 +1093,7 @@ fn two_viewers(url: &str) -> (WhepServer, MountHandle, [TestViewer; 2], String) 
 }
 
 /// Sends the hold-then-panic trigger from `v`'s socket and returns when
-/// the hold began.
+/// the first hold began.
 #[cfg(feature = "test-hooks")]
 fn hold_then_panic(srv: &WhepServer, v: &TestViewer) -> Instant {
     let before = srv.stall_for_test().0;
@@ -1105,6 +1105,17 @@ fn hold_then_panic(srv: &WhepServer, v: &TestViewer) -> Instant {
         "the session's step was never held"
     );
     srv.stall_for_test().0.expect("the hold began")
+}
+
+/// Waits until the second hold, before the panicked session is removed,
+/// has begun, then ends it with a request queued after that.
+#[cfg(feature = "test-hooks")]
+fn end_the_second_hold(srv: &WhepServer, first: Instant) {
+    assert!(
+        eventually(|| srv.stall_for_test().0 != Some(first), CONNECT),
+        "the pass never held before removing the panicked session"
+    );
+    assert!(srv.wake_for_test());
 }
 
 /// An offer read in the pass of a session panic: the panicked session
@@ -1121,8 +1132,7 @@ fn an_offer_in_the_pass_of_a_session_panic_does_not_count_that_session() {
         let (status, headers, answer) = whep_post(srv.local_addr(), "/cam", &offer, None);
         let (stats, listed, gauge) = (srv.stats(), m.sessions(), m.stats().viewers);
         let read_in_time = began.elapsed() < HOLD_LIMIT;
-        // Ends the second hold.
-        assert!(srv.wake_for_test());
+        end_the_second_hold(&srv, began);
         if !read_in_time {
             continue;
         }
@@ -1170,7 +1180,7 @@ fn end_sessions_in_the_pass_of_a_session_panic_counts_only_open_sessions() {
         let ended = srv.end_sessions("/cam");
         let (stats, listed, gauge) = (srv.stats(), m.sessions(), m.stats().viewers);
         let read_in_time = began.elapsed() < HOLD_LIMIT;
-        assert!(srv.wake_for_test());
+        end_the_second_hold(&srv, began);
         if !read_in_time {
             continue;
         }
