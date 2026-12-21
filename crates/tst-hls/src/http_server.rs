@@ -1236,7 +1236,16 @@ impl StallGuard {
     /// tell the server when to send it, so there the write side is shut as
     /// elsewhere, and the close after it is in order.
     async fn linger(&mut self) {
-        let shut_first = !cfg!(windows) || self.unacknowledged().is_none();
+        let written = self.activity.written.load(Ordering::Relaxed);
+        self.linger_on(cfg!(windows), |sock| unacknowledged(sock, written))
+            .await;
+    }
+
+    /// [`StallGuard::linger`] in its form for Windows or for the other
+    /// systems, with `count` for the bytes the kernel holds: every form,
+    /// one without a count included, runs on every system in the tests.
+    async fn linger_on(&mut self, windows: bool, count: impl Fn(&TcpStream) -> Option<usize>) {
+        let shut_first = !windows || self.sock.as_ref().and_then(&count).is_none();
         if !self.shut && shut_first {
             if self.sock().shutdown().await.is_err() {
                 self.failed = true;
@@ -1251,8 +1260,7 @@ impl StallGuard {
             write_timeout: self.write_timeout,
             min_send_rate: self.min_send_rate,
         };
-        let written = self.activity.written.load(Ordering::Relaxed);
-        match linger_until(sock, written, self.client_ended, rule, &self.cancel).await {
+        match linger_until(sock, windows, count, self.client_ended, rule, &self.cancel).await {
             LingerEnd::Taken => self.taken = true,
             LingerEnd::Stopped => {}
             LingerEnd::Gone => self.reset = true,
@@ -1352,17 +1360,18 @@ struct Rule {
 }
 
 /// The linger's wait (see [`StallGuard::linger`]) on a socket whose write
-/// side is shut (open on Windows) and that took `written` bytes.
+/// side is shut (open on Windows).
 async fn linger_until(
     sock: &TcpStream,
-    written: u64,
+    windows: bool,
+    count: impl Fn(&TcpStream) -> Option<usize>,
     mut client_ended: bool,
     rule: Rule,
     cancel: &CancellationToken,
 ) -> LingerEnd {
     let timeout = rule.write_timeout.min(FAR_FUTURE);
     let mut deadline = tokio::time::Instant::now() + timeout;
-    let mut held = unacknowledged(sock, written);
+    let mut held = count(sock);
     // The rate rule's window: when it began and what the kernel held then.
     let mut window = (tokio::time::Instant::now(), held);
     let mut discarded = 0usize;
@@ -1409,7 +1418,7 @@ async fn linger_until(
         // is in progress, as after the client has ended its side; a read
         // finds it ("If the connection has been reset, a recv will fail with
         // the error WSAECONNRESET", Winsock's `recv`).
-        if cfg!(windows)
+        if windows
             && client_ended
             && matches!(sock.try_read(&mut buf), Err(e) if e.kind() != io::ErrorKind::WouldBlock)
         {
@@ -1422,7 +1431,7 @@ async fn linger_until(
         if !matches!(sock.take_error(), Ok(None)) && connection_ended(sock) {
             return LingerEnd::Gone;
         }
-        let now_held = unacknowledged(sock, written);
+        let now_held = count(sock);
         // macOS sets no error for a reset that comes once the client has
         // ended its side (in `CLOSING` or `LAST_ACK`, `tcp_input.c`), and
         // its count keeps the bytes never acknowledged: closed with any is
@@ -1532,43 +1541,51 @@ fn unread_fd(fd: std::os::fd::RawFd) -> Option<usize> {
 
 /// The bytes the kernel holds for `sock` that the client has not
 /// acknowledged, on Windows: of the `written` bytes the kernel took, those
-/// not acknowledged by its TCP statistics (`SIO_TCP_INFO`, `TCP_INFO_v0`):
-/// the bytes sent, less those in flight. Whether `BytesOut` counts a byte
-/// sent again twice is not documented; if it does, the count reads low by
-/// the bytes sent again, so a client may read as having taken everything
-/// a little early (its connection is then closed in order, its place
-/// freed), never as holding bytes it has taken. `None` when the call
-/// fails.
+/// not acknowledged by its TCP statistics (`SIO_TCP_INFO`, `TCP_INFO_v0`;
+/// [`held_by_statistics`]). `None` when the call fails.
+/// Whether `BytesOut` counts a byte sent again twice is not documented; if
+/// it does, the count reads low by the bytes sent again, so a client may
+/// read as having taken everything a little early.
 #[cfg(windows)]
 fn unacknowledged(sock: &TcpStream, written: u64) -> Option<usize> {
     use std::os::windows::io::AsRawSocket;
     use windows_sys::Win32::Networking::WinSock::{SIO_TCP_INFO, SOCKET, TCP_INFO_v0, WSAIoctl};
+    held_by_statistics(written, || {
+        let version: u32 = 0;
+        let mut info = TCP_INFO_v0::default();
+        let mut returned: u32 = 0;
+        // SAFETY: `sock` keeps the socket open for the call; the input and
+        // output buffers are valid for the sizes given; with no overlapped
+        // structure the call completes before it returns.
+        let rc = unsafe {
+            WSAIoctl(
+                sock.as_raw_socket() as SOCKET,
+                SIO_TCP_INFO,
+                (&version as *const u32).cast(),
+                std::mem::size_of::<u32>() as u32,
+                (&mut info as *mut TCP_INFO_v0).cast(),
+                std::mem::size_of::<TCP_INFO_v0>() as u32,
+                &mut returned,
+                std::ptr::null_mut(),
+                None,
+            )
+        };
+        let whole = rc == 0 && returned as usize >= std::mem::size_of::<TCP_INFO_v0>();
+        whole.then_some((info.BytesOut, info.BytesInFlight))
+    })
+}
+
+/// Of `written` bytes the kernel took, those the client has not
+/// acknowledged, by the bytes sent and the bytes in flight that `ask`
+/// reads: `None` when it reads none. It is not asked when nothing was
+/// written.
+#[cfg(any(windows, test))]
+fn held_by_statistics(written: u64, ask: impl FnOnce() -> Option<(u64, u32)>) -> Option<usize> {
     if written == 0 {
         return Some(0);
     }
-    let version: u32 = 0;
-    let mut info = TCP_INFO_v0::default();
-    let mut returned: u32 = 0;
-    // SAFETY: `sock` keeps the socket open for the call; the input and
-    // output buffers are valid for the sizes given; with no overlapped
-    // structure the call completes before it returns.
-    let rc = unsafe {
-        WSAIoctl(
-            sock.as_raw_socket() as SOCKET,
-            SIO_TCP_INFO,
-            (&version as *const u32).cast(),
-            std::mem::size_of::<u32>() as u32,
-            (&mut info as *mut TCP_INFO_v0).cast(),
-            std::mem::size_of::<TCP_INFO_v0>() as u32,
-            &mut returned,
-            std::ptr::null_mut(),
-            None,
-        )
-    };
-    if rc != 0 || (returned as usize) < std::mem::size_of::<TCP_INFO_v0>() {
-        return None;
-    }
-    let acknowledged = info.BytesOut.saturating_sub(u64::from(info.BytesInFlight));
+    let (sent, in_flight) = ask()?;
+    let acknowledged = sent.saturating_sub(u64::from(in_flight));
     usize::try_from(written.saturating_sub(acknowledged)).ok()
 }
 
@@ -2481,6 +2498,106 @@ mod tests {
             guard.linger().await;
             assert!(matches!(guard.ending(), Ending::Close));
             drop(reader.join().unwrap());
+        });
+    }
+
+    #[test]
+    fn the_statistics_give_the_bytes_written_and_not_acknowledged() {
+        let held =
+            |written, sent, in_flight| held_by_statistics(written, || Some((sent, in_flight)));
+        assert_eq!(held_by_statistics(0, || panic!("asked")), Some(0));
+        assert_eq!(held_by_statistics(100, || None), None);
+        assert_eq!(held(100, 0, 0), Some(100));
+        assert_eq!(held(100, 60, 10), Some(50));
+        assert_eq!(held(100, 100, 0), Some(0));
+        // More sent than written, as when a byte sent again counts twice.
+        assert_eq!(held(100, 130, 20), Some(0));
+    }
+
+    /// [`guard_holding_bytes`]'s guard as it begins to linger, and the client.
+    async fn lingering_guard() -> (StallGuard, std::net::TcpStream) {
+        let (guard, lingering, client) = guard_holding_bytes().await;
+        drop(guard);
+        (lingering.await.unwrap(), client)
+    }
+
+    /// Without a count nothing says when the client has taken every byte,
+    /// so the server's side is shut first on Windows too, and the client's
+    /// end of its side ends the linger.
+    #[test]
+    fn without_a_count_a_linger_shuts_first_and_ends_with_the_clients_side() {
+        on_a_runtime(async {
+            let (mut guard, mut client) = lingering_guard().await;
+            let reader = std::thread::spawn(move || {
+                use std::io::Read;
+                client
+                    .set_read_timeout(Some(Duration::from_secs(5)))
+                    .unwrap();
+                let mut got = Vec::new();
+                client.read_to_end(&mut got).map(|_| got.len())
+            });
+            guard.linger_on(true, |_| None).await;
+            assert_eq!(reader.join().unwrap().unwrap(), 16 * 1024);
+            assert!(guard.shut);
+            assert!(matches!(guard.ending(), Ending::Close));
+        });
+    }
+
+    #[test]
+    fn without_a_count_a_client_that_keeps_its_side_open_ends_at_the_write_timeout() {
+        on_a_runtime(async {
+            let (mut guard, _client) = lingering_guard().await;
+            guard.write_timeout = Duration::from_millis(200);
+            let began = Instant::now();
+            guard.linger_on(true, |_| None).await;
+            assert!(began.elapsed() >= Duration::from_millis(200));
+            assert_eq!(guard.counters.write_timeouts.load(Ordering::Relaxed), 1);
+            assert!(matches!(guard.ending(), Ending::Reset));
+        });
+    }
+
+    /// A count that reads 0 too early lets the client go with a close in
+    /// order: it still gets every byte.
+    #[test]
+    fn a_count_that_reads_low_ends_the_linger_early_and_cuts_no_byte() {
+        use std::io::Read;
+        on_a_runtime(async {
+            let (mut guard, mut client) = lingering_guard().await;
+            let linger = guard.linger_on(true, |_| Some(0));
+            tokio::time::timeout(Duration::from_secs(5), linger)
+                .await
+                .expect("a count of 0 ends the linger");
+            assert!(!guard.shut, "the close itself sends the end on Windows");
+            assert!(matches!(guard.ending(), Ending::Close));
+            drop(guard);
+            let mut got = Vec::new();
+            client.read_to_end(&mut got).unwrap();
+            assert_eq!(got.len(), 16 * 1024);
+        });
+    }
+
+    /// The client's reset is seen before a count that fails because of it,
+    /// which would read as the end of a client that has ended its side.
+    #[test]
+    fn a_count_that_fails_after_the_clients_reset_does_not_read_as_taken() {
+        on_a_runtime(async {
+            let (mut guard, client) = lingering_guard().await;
+            client.shutdown(std::net::Shutdown::Write).unwrap();
+            let reset = std::cell::Cell::new(false);
+            tokio::join!(
+                guard.linger_on(true, |_| (!reset.get()).then_some(16 * 1024)),
+                async {
+                    // Long enough for the linger to read the client's end.
+                    tokio::time::sleep(Duration::from_millis(200)).await;
+                    // Closed with the bytes unread: the client's kernel resets.
+                    drop(client);
+                    // Holds up the linger's next look until the reset is in.
+                    std::thread::sleep(Duration::from_millis(50));
+                    reset.set(true);
+                }
+            );
+            assert!(guard.reset && !guard.taken);
+            assert_eq!(guard.counters.write_timeouts.load(Ordering::Relaxed), 0);
         });
     }
 }
