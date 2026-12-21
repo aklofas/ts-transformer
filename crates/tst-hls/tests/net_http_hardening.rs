@@ -130,7 +130,7 @@ fn traversal_and_unknown_names_404() {
     p.finish().unwrap();
 }
 
-/// Non-GET methods are rejected (404 or 405).
+/// A POST is answered 404, whatever the path.
 #[test]
 fn non_get_methods_rejected() {
     let (p, addr) = publisher_with_one_segment("non-get");
@@ -140,9 +140,80 @@ fn non_get_methods_rejected() {
         "POST /playlist.m3u8 HTTP/1.1\r\nHost: t\r\nConnection: close\r\n\r\n",
     );
     assert!(
-        resp.starts_with_status(404) || resp.starts_with_status(405),
-        "POST must return 404 or 405, got:\n{resp}"
+        resp.starts_with_status(404),
+        "POST must return 404, got:\n{resp}"
     );
+
+    p.finish().unwrap();
+}
+
+/// HEAD is served as GET without the body (RFC 9110 section 9.1).
+#[test]
+fn head_is_served_as_get_without_a_body() {
+    let (p, addr) = publisher_with_one_segment("head");
+
+    for path in ["/playlist.m3u8", "/segment_00000.ts"] {
+        let resp = http_raw(
+            addr,
+            &format!("HEAD {path} HTTP/1.1\r\nHost: t\r\nConnection: close\r\n\r\n"),
+        );
+        assert!(resp.starts_with_status(200), "HEAD {path}: {resp}");
+        let (head, body) = resp.split_once("\r\n\r\n").expect("a response head");
+        assert!(
+            head.to_ascii_lowercase().contains("content-length: "),
+            "{head}"
+        );
+        assert!(body.is_empty(), "HEAD {path} sent a body: {body:?}");
+    }
+    let resp = http_raw(
+        addr,
+        "HEAD /nothing.ts HTTP/1.1\r\nHost: t\r\nConnection: close\r\n\r\n",
+    );
+    assert!(resp.starts_with_status(404), "{resp}");
+
+    p.finish().unwrap();
+}
+
+/// Under Basic auth every method and route is refused before it is routed,
+/// and a request with the credential reaches the route.
+#[test]
+fn the_access_matrix_under_auth() {
+    let dir = tmpdir("matrix");
+    let mut p = HlsPublisherBuilder::new()
+        .bind("127.0.0.1:0".parse().unwrap())
+        .output_dir(&dir)
+        .segment_duration(Duration::from_secs(10))
+        .mode(HlsMode::Event)
+        .basic_auth("alice", "s3cret")
+        .build()
+        .unwrap();
+    let addr = p.local_addr().unwrap();
+    p.push_ts(&[0x47u8; 376]).unwrap();
+    p.cut_segment().unwrap();
+
+    let credential = "Authorization: Basic YWxpY2U6czNjcmV0\r\n";
+    for (method, path, bare, with) in [
+        ("GET", "/playlist.m3u8", 401, 200),
+        ("HEAD", "/playlist.m3u8", 401, 200),
+        ("HEAD", "/segment_00000.ts", 401, 200),
+        ("GET", "/nothing.ts", 401, 404),
+        ("HEAD", "/nothing.ts", 401, 404),
+        ("POST", "/playlist.m3u8", 401, 404),
+    ] {
+        for (extra, want) in [("", bare), (credential, with)] {
+            let resp = http_raw(
+                addr,
+                &format!(
+                    "{method} {path} HTTP/1.1\r\nHost: t\r\n{extra}Connection: close\r\n\r\n"
+                ),
+            );
+            assert!(
+                resp.starts_with_status(want),
+                "{method} {path} (credential: {}) must be {want}, got:\n{resp}",
+                !extra.is_empty()
+            );
+        }
+    }
 
     p.finish().unwrap();
 }

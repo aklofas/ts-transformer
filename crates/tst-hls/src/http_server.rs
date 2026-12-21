@@ -51,12 +51,13 @@ pub(crate) enum Route {
 
 /// Method + path dispatcher.
 ///
-/// Only GET is routed; every other method maps to `NotFound` (→ 404).
+/// GET and HEAD are routed alike (hyper leaves the body off a response to
+/// HEAD); every other method maps to `NotFound` (→ 404).
 /// The `path` argument is the raw, percent-encoded URI path as delivered by
 /// hyper — `%2F` sequences are intentionally left encoded so they never act
 /// as real path separators in a lookup key.
 pub(crate) fn route(method: &hyper::Method, path: &str) -> Route {
-    if method != hyper::Method::GET {
+    if method != hyper::Method::GET && method != hyper::Method::HEAD {
         return Route::NotFound;
     }
     if path == "/playlist.m3u8" {
