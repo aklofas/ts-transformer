@@ -7,7 +7,8 @@
 //! peer failed the stream with a decrypt error). On Windows each send test
 //! fails as vacuous when none of its sends was refused with `Backpressure`:
 //! a send that never waited proves nothing here. Elsewhere the count is
-//! printed (see `Waits::check`).
+//! printed (see `Waits::check`): Linux and macOS never had the defect, and
+//! there these tests check only that each byte still arrives once.
 //!
 //! Every peer that reads late or slowly sets a 4 KiB receive buffer on its
 //! LISTENING socket, so each accepted connection advertises a small window
@@ -76,7 +77,9 @@ fn departure(got: &[u8], want: &[u8]) -> String {
 /// How a raw peer reads.
 #[derive(Clone, Copy)]
 enum Pace {
-    /// 200 ms after the accept, then one read every 10 ms.
+    /// 350 ms after the accept, then one read every 10 ms. The wait is
+    /// three and a half ticks, so a sender meets more than one refusal even
+    /// when its first full buffer comes late.
     Slow,
     /// Nothing for this long after the accept, then everything at once.
     Stall(Duration),
@@ -98,7 +101,7 @@ impl Peer {
             let (mut s, _) = listener.accept().expect("peer accept");
             s.set_read_timeout(Some(Duration::from_secs(30))).unwrap();
             thread::sleep(match pace {
-                Pace::Slow => ms(200),
+                Pace::Slow => ms(350),
                 Pace::Stall(d) => d,
             });
             let mut buf = vec![0u8; READ_CHUNK];
@@ -167,10 +170,11 @@ impl Waits {
     }
 
     /// The precondition, asserted on Windows: a send was refused with
-    /// `Backpressure`, the retry that sent bytes twice there. Windows takes a
-    /// send whole or refuses it. Linux and macOS also take part of a send and
-    /// the rest waits inside it, and Linux's self-tuning send buffer can take
-    /// a whole test's stream at once, so there it is printed only.
+    /// `Backpressure`, the retry that sent bytes twice there. As measured,
+    /// Windows took each send whole or refused it. Linux and macOS also take
+    /// part of a send and the rest waits inside it, and Linux's self-tuning
+    /// send buffer can take a whole test's stream at once, so there it is
+    /// printed only.
     fn check(&self, what: &str) {
         eprintln!("{what}: {self:?}");
         if cfg!(windows) {
@@ -379,77 +383,211 @@ fn a_mux_sender_sends_a_refused_chunk_once_loopback() {
     );
 }
 
-/// A send parked against a peer that never reads ends with `ExplicitClose`
-/// within about one tick of a cancel from another thread. The cancel fires
-/// only once the send can do nothing but wait: three sends were refused, or
-/// one send has waited three ticks with part of its bundle taken (Linux and
-/// macOS can take part of a send; Windows takes it whole or refuses it).
-#[test]
-fn a_cancel_ends_a_send_parked_on_a_full_buffer_within_a_tick_loopback() {
-    use std::sync::Arc;
-    use std::sync::atomic::{AtomicU64, AtomicUsize, Ordering};
+/// How a peer that never reads ends its connection.
+enum PeerEnd {
+    Close,
+    Reset,
+}
 
-    let listener = small_window_listener();
-    let port = listener.local_addr().unwrap().port();
-    let (hold_tx, hold_rx) = mpsc::channel::<()>();
-    let peer = thread::spawn(move || {
-        let (s, _) = listener.accept().expect("peer accept");
-        let _ = hold_rx.recv_timeout(Duration::from_secs(30));
-        drop(s);
-    });
-    let mut t =
-        TcpTransport::connect(&format!("tcp://127.0.0.1:{port}?sndbuf=4096")).expect("connect");
-    let cancel = t.cancel_handle();
-    let t0 = Instant::now();
-    let since_t0 = move || t0.elapsed().as_millis() as u64;
-    let refused = Arc::new(AtomicUsize::new(0));
-    // When the send in progress began, in ms since `t0` plus one; 0 between sends.
-    let in_send = Arc::new(AtomicU64::new(0));
-    let (done_tx, done_rx) = mpsc::channel();
-    let sender = {
-        let (refused, in_send) = (Arc::clone(&refused), Arc::clone(&in_send));
+/// One send call of a [`Parked`] sender.
+struct Call {
+    began: Instant,
+    ended: Instant,
+    result: Result<(), TransportError>,
+}
+
+/// A sender on a 4 KiB send buffer sending bundles from its own thread to a
+/// peer that never reads, until a send ends other than `Ok` or
+/// `Backpressure`.
+struct Parked {
+    t0: Instant,
+    refused: std::sync::Arc<std::sync::atomic::AtomicUsize>,
+    /// When the send in progress began, in ms since `t0` plus one; 0 between
+    /// sends.
+    in_send: std::sync::Arc<std::sync::atomic::AtomicU64>,
+    done: mpsc::Receiver<(Vec<Call>, bool)>,
+    sender: thread::JoinHandle<()>,
+    peer_end: mpsc::Sender<PeerEnd>,
+    /// When the peer's socket was gone.
+    peer_gone: mpsc::Receiver<Instant>,
+    cancel: tst_tcp::TcpCancelHandle,
+}
+
+impl Parked {
+    fn start() -> Self {
+        use std::sync::Arc;
+        use std::sync::atomic::{AtomicU64, AtomicUsize, Ordering};
+
+        let listener = small_window_listener();
+        let port = listener.local_addr().unwrap().port();
+        let (peer_end, end_rx) = mpsc::channel::<PeerEnd>();
+        let (gone_tx, peer_gone) = mpsc::channel();
         thread::spawn(move || {
-            let bundle = numbered(BUNDLE);
-            let r = loop {
-                in_send.store(since_t0() + 1, Ordering::SeqCst);
-                let r = t.send_bytes(&bundle);
-                in_send.store(0, Ordering::SeqCst);
-                match r {
-                    Ok(()) => {}
-                    Err(e) if is_backpressure(&e) => {
+            let (s, _) = listener.accept().expect("peer accept");
+            let end = end_rx
+                .recv_timeout(Duration::from_secs(30))
+                .unwrap_or(PeerEnd::Close);
+            if let PeerEnd::Reset = end {
+                socket2::SockRef::from(&s)
+                    .set_linger(Some(Duration::ZERO))
+                    .expect("zero linger");
+            }
+            drop(s);
+            let _ = gone_tx.send(Instant::now());
+        });
+        let mut t =
+            TcpTransport::connect(&format!("tcp://127.0.0.1:{port}?sndbuf=4096")).expect("connect");
+        let cancel = t.cancel_handle();
+        let t0 = Instant::now();
+        let refused = Arc::new(AtomicUsize::new(0));
+        let in_send = Arc::new(AtomicU64::new(0));
+        let (done_tx, done) = mpsc::channel();
+        let sender = {
+            let (refused, in_send) = (Arc::clone(&refused), Arc::clone(&in_send));
+            thread::spawn(move || {
+                let bundle = numbered(BUNDLE);
+                let mut calls = Vec::new();
+                loop {
+                    let began = Instant::now();
+                    in_send.store(
+                        began.duration_since(t0).as_millis() as u64 + 1,
+                        Ordering::SeqCst,
+                    );
+                    let result = t.send_bytes(&bundle);
+                    in_send.store(0, Ordering::SeqCst);
+                    let last = !matches!(result, Ok(()) | Err(TransportError::Backpressure { .. }));
+                    if matches!(result, Err(TransportError::Backpressure { .. })) {
                         refused.fetch_add(1, Ordering::SeqCst);
                     }
-                    other => break other,
+                    if result.is_err() {
+                        calls.push(Call {
+                            began,
+                            ended: Instant::now(),
+                            result,
+                        });
+                    }
+                    if last {
+                        break;
+                    }
                 }
-            };
-            let _ = done_tx.send((r, Transport::is_alive(&t)));
-        })
-    };
-    let ticks = TICK.as_millis() as u64;
-    let parked = |since: u64| since != 0 && since_t0() + 1 >= since + 3 * ticks;
-    let fill_until = Instant::now() + scaled(Duration::from_secs(20));
-    while refused.load(Ordering::SeqCst) < 3 && !parked(in_send.load(Ordering::SeqCst)) {
-        assert!(Instant::now() < fill_until, "the send never parked");
-        thread::sleep(ms(5));
+                let _ = done_tx.send((calls, Transport::is_alive(&t)));
+            })
+        };
+        Self {
+            t0,
+            refused,
+            in_send,
+            done,
+            sender,
+            peer_end,
+            peer_gone,
+            cancel,
+        }
     }
+
+    fn refused(&self) -> usize {
+        self.refused.load(std::sync::atomic::Ordering::SeqCst)
+    }
+
+    /// Wait until the send can do nothing but wait: three sends were
+    /// refused, or one send has waited three ticks with part of its bundle
+    /// taken (Linux and macOS can take part of a send).
+    fn wait(&self) {
+        let ticks = TICK.as_millis() as u64;
+        let parked = || {
+            let since = self.in_send.load(std::sync::atomic::Ordering::SeqCst);
+            since != 0 && self.t0.elapsed().as_millis() as u64 + 1 >= since + 3 * ticks
+        };
+        let until = Instant::now() + scaled(Duration::from_secs(20));
+        while self.refused() < 3 && !parked() {
+            assert!(Instant::now() < until, "the send never parked");
+            thread::sleep(ms(5));
+        }
+    }
+
+    /// The peer ends its connection; returns when its socket was gone.
+    fn end_peer(&self, how: PeerEnd) -> Instant {
+        self.peer_end.send(how).expect("the peer waits");
+        self.peer_gone
+            .recv_timeout(Duration::from_secs(5))
+            .expect("the peer ended")
+    }
+
+    /// The sends that did not succeed, the last one ending the run, and
+    /// whether the transport read alive after it.
+    fn end(self) -> (Vec<Call>, bool) {
+        let r = self
+            .done
+            .recv_timeout(scaled(Duration::from_secs(5)))
+            .expect("the sends ended");
+        self.sender.join().unwrap();
+        let _ = self.peer_end.send(PeerEnd::Close);
+        r
+    }
+}
+
+/// A send parked against a peer that never reads ends with `ExplicitClose`
+/// within about one tick of a cancel from another thread.
+#[test]
+fn a_cancel_ends_a_send_parked_on_a_full_buffer_within_a_tick_loopback() {
+    let parked = Parked::start();
+    parked.wait();
     let fired = Instant::now();
-    cancel.cancel();
-    let (r, alive) = done_rx
-        .recv_timeout(scaled(Duration::from_secs(5)))
-        .expect("the cancel ended the parked send");
-    let woke = fired.elapsed();
-    sender.join().unwrap();
-    let _ = hold_tx.send(());
-    peer.join().unwrap();
+    parked.cancel.cancel();
+    let refused = parked.refused();
+    let (calls, alive) = parked.end();
+    let last = calls.last().expect("a last send");
+    let woke = last.ended - fired;
     eprintln!(
-        "the parked send ended {woke:?} after the cancel ({} refused): {r:?}",
-        refused.load(Ordering::SeqCst)
+        "the parked send ended {woke:?} after the cancel ({refused} refused): {:?}",
+        last.result
     );
-    assert!(matches!(r, Err(TransportError::ExplicitClose)), "{r:?}");
+    assert!(
+        matches!(last.result, Err(TransportError::ExplicitClose)),
+        "{:?}",
+        last.result
+    );
     assert!(!alive, "a cancelled transport reads dead");
     assert!(
         woke <= scaled(TICK + ms(500)),
         "the parked send ended {woke:?} after the cancel"
+    );
+}
+
+/// A peer that resets while a send is parked against it ends that send, or
+/// at the latest the next one, with `Broken`: no send that begins after the
+/// reset is refused with `Backpressure`, and the transport reads dead.
+#[test]
+fn a_peer_reset_ends_a_parked_send_loopback() {
+    let parked = Parked::start();
+    parked.wait();
+    let refused = parked.refused();
+    let reset = parked.end_peer(PeerEnd::Reset);
+    let (calls, alive) = parked.end();
+    let last = calls.last().expect("a last send");
+    let after = last.ended.saturating_duration_since(reset);
+    let refused_later: Vec<_> = calls
+        .iter()
+        .filter(|c| c.began >= reset && is_backpressure(c.result.as_ref().unwrap_err()))
+        .map(|c| c.ended - reset)
+        .collect();
+    eprintln!(
+        "the sends ended {after:?} after the reset ({refused} refused before it): {:?}",
+        last.result
+    );
+    assert!(
+        matches!(last.result, Err(TransportError::Broken { .. })),
+        "{:?}",
+        last.result
+    );
+    assert!(
+        refused_later.is_empty(),
+        "sends begun after the reset were refused: {refused_later:?}"
+    );
+    assert!(!alive, "a reset transport reads dead");
+    assert!(
+        after <= scaled(TICK + ms(500)),
+        "the sends ended {after:?} after the reset"
     );
 }
 
@@ -466,10 +604,12 @@ impl Rng {
 }
 
 /// `recv_bytes` over writes with gaps of 50 to 300 ms, so many receives run
-/// out their tick: each of eight streams arrives whole, in order.
+/// out their tick: each of eight streams arrives whole, in order. 32 writes
+/// keep the slowest stream near 6.4 s of gaps, inside the network group's
+/// slow mark (10 s) with room for a runner's oversleeping.
 #[test]
 fn receives_that_run_out_their_tick_lose_nothing_loopback() {
-    const WRITES: usize = 48;
+    const WRITES: usize = 32;
     let streams: Vec<_> = (0..8u64)
         .map(|i| {
             thread::spawn(move || {
@@ -531,48 +671,100 @@ mod tls {
     use std::sync::Arc;
     use tst_tcp::TcpConfig;
 
-    /// `tcps://` to a peer that reads one record's worth, then nothing for
-    /// 1.5 s, then the rest: the peer decrypts every byte once, in order,
+    /// A self-signed `localhost` certificate: the server's config and the
+    /// client's `ca=` file (kept while the directory lives).
+    struct Certs {
+        dir: tempfile::TempDir,
+        server: Arc<rustls::ServerConfig>,
+    }
+
+    impl Certs {
+        fn new() -> Self {
+            let cert = rcgen::generate_simple_self_signed(vec!["localhost".to_string()])
+                .expect("self-signed cert");
+            let dir = tempfile::tempdir().expect("tempdir");
+            std::fs::write(dir.path().join("cert.pem"), cert.cert.pem()).expect("write cert.pem");
+            let server = tst_core::net::tls::server_config_from_pem(
+                cert.cert.pem().as_bytes(),
+                cert.signing_key.serialize_pem().as_bytes(),
+            )
+            .expect("server config");
+            Self {
+                dir,
+                server: Arc::new(server),
+            }
+        }
+
+        fn url(&self, port: u16, query: &str) -> String {
+            format!(
+                "tcps://localhost:{port}?ca={}{query}",
+                self.dir.path().join("cert.pem").display()
+            )
+        }
+    }
+
+    /// Read to the end of the stream: two reads, nothing for 1.5 s, then the
+    /// rest. Returns what was read and the error that ended the reads.
+    ///
+    /// The second read is the first to reach the socket (the first takes
+    /// all the plaintext the handshake's last read left), and a TLS server
+    /// writes its session tickets there. A server that wrote them only after
+    /// its stall would meet a sender that had already shut its socket down,
+    /// whose kernel answers data with a reset.
+    fn read_with_a_stall(t: &mut TcpTransport) -> (Vec<u8>, TransportError) {
+        let mut buf = vec![0u8; 16 * 1024];
+        let mut got = Vec::new();
+        let mut reads = 0;
+        let end = loop {
+            match t.recv_bytes(&mut buf) {
+                Ok(n) => {
+                    got.extend_from_slice(&buf[..n]);
+                    reads += 1;
+                    if reads == 2 {
+                        thread::sleep(ms(1500));
+                    }
+                }
+                Err(e) => break e,
+            }
+        };
+        (got, end)
+    }
+
+    fn is_clean_end(e: &TransportError) -> bool {
+        matches!(
+            e,
+            TransportError::Broken {
+                cause: BrokenCause::CleanEof,
+                ..
+            }
+        )
+    }
+
+    /// A `tcps://` receiver on a small window that reads with a stall, on
+    /// its own thread.
+    fn stalling_tls_receiver(certs: &Certs) -> (u16, mpsc::Receiver<(Vec<u8>, TransportError)>) {
+        let listener = small_window_listener();
+        let port = listener.local_addr().unwrap().port();
+        let server = Arc::clone(&certs.server);
+        let (done_tx, done) = mpsc::channel();
+        thread::spawn(move || {
+            let (s, addr) = listener.accept().expect("peer accept");
+            let mut conn = tst_tcp::tls::accept_tls(s, addr, &TcpConfig::default(), server)
+                .expect("accept_tls");
+            let _ = done_tx.send(read_with_a_stall(&mut conn));
+        });
+        (port, done)
+    }
+
+    /// `tcps://` to a peer that reads twice, then nothing for 1.5 s, then
+    /// the rest: the peer decrypts every byte once, in order,
     /// and the stream ends with `close_notify`. On Windows a TLS record
     /// written twice ended the stream with a decrypt error.
     #[test]
     fn a_tls_stream_through_a_stalled_peer_arrives_whole_loopback() {
-        let cert = rcgen::generate_simple_self_signed(vec!["localhost".to_string()])
-            .expect("self-signed cert");
-        let dir = tempfile::tempdir().expect("tempdir");
-        let ca = dir.path().join("cert.pem");
-        std::fs::write(&ca, cert.cert.pem()).expect("write cert.pem");
-        let server = tst_core::net::tls::server_config_from_pem(
-            cert.cert.pem().as_bytes(),
-            cert.signing_key.serialize_pem().as_bytes(),
-        )
-        .expect("server config");
-        let listener = small_window_listener();
-        let port = listener.local_addr().unwrap().port();
-        let (done_tx, done) = mpsc::channel();
-        thread::spawn(move || {
-            let (s, addr) = listener.accept().expect("peer accept");
-            let mut conn =
-                tst_tcp::tls::accept_tls(s, addr, &TcpConfig::default(), Arc::new(server))
-                    .expect("accept_tls");
-            let mut buf = vec![0u8; 16 * 1024];
-            let mut got = Vec::new();
-            let end = loop {
-                match conn.recv_bytes(&mut buf) {
-                    Ok(n) => {
-                        let first = got.is_empty();
-                        got.extend_from_slice(&buf[..n]);
-                        if first {
-                            thread::sleep(ms(1500));
-                        }
-                    }
-                    Err(e) => break e,
-                }
-            };
-            let _ = done_tx.send((got, end));
-        });
-        let url = format!("tcps://localhost:{port}?ca={}", ca.display());
-        let mut t = TcpTransport::connect(&url).expect("connect");
+        let certs = Certs::new();
+        let (port, done) = stalling_tls_receiver(&certs);
+        let mut t = TcpTransport::connect(&certs.url(port, "")).expect("connect");
         let data = numbered(BUNDLE * 4000);
         let sent = send_retrying(&mut t, &data, BUNDLE, None);
         Transport::close(&mut t);
@@ -581,16 +773,108 @@ mod tls {
             .expect("the peer's reads ended");
         sent.waits.check("tcps:// sends to a stalled peer");
         assert!(
-            matches!(
-                end,
-                TransportError::Broken {
-                    cause: BrokenCause::CleanEof,
-                    ..
-                }
-            ),
+            is_clean_end(&end),
             "the stream did not end with close_notify after {} bytes: {end:?}",
             got.len()
         );
         assert!(got == data, "{}", departure(&got, &data));
+    }
+
+    /// The same the other way round: an accepted `tcps://` transport, whose
+    /// first send drives the server's handshake, sends to a client that
+    /// reads twice, then nothing for 1.5 s, then the rest. The stream is
+    /// larger than Linux's largest send buffer (4 MiB by default) and the
+    /// client's window together, so the sends outlast the stall.
+    #[test]
+    fn a_tls_server_sending_to_a_stalled_client_arrives_whole_loopback() {
+        let certs = Certs::new();
+        let listener = StdTcpListener::bind("127.0.0.1:0").expect("bind");
+        let port = listener.local_addr().unwrap().port();
+        let url = certs.url(port, "");
+        let client = thread::spawn(move || {
+            let mut t = TcpTransport::connect(&url).expect("connect");
+            read_with_a_stall(&mut t)
+        });
+        let (s, addr) = listener.accept().expect("accept");
+        let mut t =
+            tst_tcp::tls::accept_tls(s, addr, &TcpConfig::default(), Arc::clone(&certs.server))
+                .expect("accept_tls");
+        let data = numbered(BUNDLE * 8000);
+        let sent = send_retrying(&mut t, &data, BUNDLE, None);
+        Transport::close(&mut t);
+        let (got, end) = client.join().expect("the client's reads ended");
+        sent.waits.check("tcps:// server sends to a stalled client");
+        assert!(
+            is_clean_end(&end),
+            "the stream did not end with close_notify after {} bytes: {end:?}",
+            got.len()
+        );
+        assert!(got == data, "{}", departure(&got, &data));
+    }
+
+    /// An ordinary close of a `tcps://` sender while its receiver reads
+    /// nothing returns within about one tick. It writes what rustls still
+    /// holds and the `close_notify` once; the receiver, reading on later,
+    /// gets a prefix of what the sends accepted and then a truncated stream
+    /// (the records not yet written are lost), never a decrypt error.
+    #[test]
+    fn an_ordinary_close_while_the_peer_stalls_reports_a_truncation_loopback() {
+        let certs = Certs::new();
+        let (port, done) = stalling_tls_receiver(&certs);
+        let mut t = TcpTransport::connect(&certs.url(port, "")).expect("connect");
+        let data = numbered(BUNDLE * 4000);
+        let mut sent = Sent::default();
+        let until = Instant::now() + scaled(Duration::from_secs(10));
+        for chunk in data.chunks(BUNDLE) {
+            if sent.waits.backpressure >= 3 {
+                break;
+            }
+            assert!(
+                Instant::now() < until,
+                "no third Backpressure: {:?}",
+                sent.waits
+            );
+            loop {
+                match sent.waits.time(|| t.send_bytes(chunk)) {
+                    Ok(()) => {
+                        sent.bytes += chunk.len();
+                        break;
+                    }
+                    Err(TransportError::Backpressure { errno_code, .. }) => {
+                        sent.waits.refused(errno_code);
+                        if sent.waits.backpressure >= 3 {
+                            break;
+                        }
+                    }
+                    Err(e) => panic!("send after {} bytes: {e:?}", sent.bytes),
+                }
+            }
+        }
+        let t0 = Instant::now();
+        Transport::close(&mut t);
+        let took = t0.elapsed();
+        let (got, end) = done
+            .recv_timeout(scaled(Duration::from_secs(30)))
+            .expect("the peer's reads ended");
+        eprintln!(
+            "close took {took:?}; the sends accepted {} bytes, the peer read {}, then {end:?}",
+            sent.bytes,
+            got.len()
+        );
+        assert!(took <= scaled(TICK + ms(500)), "close took {took:?}");
+        assert!(got.len() <= sent.bytes, "the peer read more than was sent");
+        assert!(
+            got == data[..got.len()],
+            "{}",
+            departure(&got, &data[..sent.bytes])
+        );
+        match &end {
+            TransportError::Broken {
+                msg,
+                errno_code: None,
+                cause: BrokenCause::Unspecified,
+            } if msg.contains("unexpected end of file") => {}
+            other => panic!("not a truncated stream: {other:?}"),
+        }
     }
 }
