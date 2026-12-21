@@ -2810,6 +2810,14 @@ mod tls {
         sock: TcpStream,
         c: &Cert,
     ) -> rustls::StreamOwned<rustls::ClientConnection, TcpStream> {
+        try_client_on(sock, c).expect("handshake")
+    }
+
+    /// [`client_on`], or what ended the handshake.
+    fn try_client_on(
+        sock: TcpStream,
+        c: &Cert,
+    ) -> std::io::Result<rustls::StreamOwned<rustls::ClientConnection, TcpStream>> {
         let mut roots = rustls::RootCertStore::empty();
         roots.add(c.der.clone()).unwrap();
         let config = rustls::ClientConfig::builder_with_provider(Arc::new(
@@ -2823,9 +2831,9 @@ mod tls {
         let conn = rustls::ClientConnection::new(Arc::new(config), name).unwrap();
         let mut s = rustls::StreamOwned::new(conn, sock);
         while s.conn.is_handshaking() {
-            s.conn.complete_io(&mut s.sock).expect("handshake");
+            s.conn.complete_io(&mut s.sock)?;
         }
-        s
+        Ok(s)
     }
 
     #[test]
@@ -2961,12 +2969,13 @@ mod tls {
                 // Apart enough that this client's own ended connections are
                 // gone before its next.
                 std::thread::sleep(Duration::from_millis(100));
-                let mut s = client_on(connect_from(addr, SECOND), &c);
                 let t0 = Instant::now();
-                match s
-                    .write_all(get("/playlist.m3u8").as_bytes())
-                    .and_then(|()| status_of(&mut s))
-                {
+                let handshake = try_client_on(connect_from(addr, SECOND), &c)
+                    .map_err(|e| std::io::Error::new(e.kind(), format!("in the handshake: {e}")));
+                match handshake.and_then(|mut s| {
+                    s.write_all(get("/playlist.m3u8").as_bytes())?;
+                    status_of(&mut s)
+                }) {
                     Ok(200) => {}
                     other => failed.push((i, other, t0.elapsed(), p.server_stats().unwrap())),
                 }
