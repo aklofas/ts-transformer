@@ -908,9 +908,9 @@ fn a_shell_dropped_by_the_binding_layer_delivers_every_byte_loopback() {
 
 /// A `TcpTransport` whose next send, once `park` is set, waits until the
 /// transport's latch is set and then sends (and fails as a cancelled send
-/// does). Its cancel handle's first `cancel`, when held, keeps its caller
-/// after the latch is set until `open`: an end that has fired its cancel
-/// and not yet gone on.
+/// does). Its cancel handle's first fire (`cancel` or `wake`), when held,
+/// keeps its caller after the latch is set until `open`: an end that has
+/// fired its cancel and not yet gone on.
 struct Hold {
     t: TcpTransport,
     latch: Arc<HoldCancel>,
@@ -923,17 +923,19 @@ struct HoldCancel {
     inner: Arc<dyn TransportCancel + Send + Sync>,
     hold: AtomicBool,
     open: AtomicBool,
+    /// How many times `cancel` (not `wake`) ran on it.
+    cancels: AtomicUsize,
 }
 
 impl HoldCancel {
     fn open(&self) {
         self.open.store(true, Ordering::SeqCst);
     }
-}
-
-impl TransportCancel for HoldCancel {
-    fn cancel(&self) {
-        self.inner.cancel();
+    fn cancels(&self) -> usize {
+        self.cancels.load(Ordering::SeqCst)
+    }
+    /// After the first fire, when held: wait for `open`.
+    fn held(&self) {
         if self.hold.swap(false, Ordering::SeqCst) {
             let deadline = Instant::now() + scaled(Duration::from_secs(10));
             while !self.open.load(Ordering::SeqCst) {
@@ -945,8 +947,22 @@ impl TransportCancel for HoldCancel {
             }
         }
     }
+}
+
+impl TransportCancel for HoldCancel {
+    fn cancel(&self) {
+        self.cancels.fetch_add(1, Ordering::SeqCst);
+        self.inner.cancel();
+        self.held();
+    }
     fn is_cancelled(&self) -> bool {
         self.inner.is_cancelled()
+    }
+    /// The shell's own wake reaches the transport as its `wake`, as a
+    /// shell's cancel handle forwards it.
+    fn wake(&self) {
+        self.inner.wake();
+        self.held();
     }
 }
 
@@ -957,6 +973,7 @@ impl Hold {
             inner: Arc::new(t.cancel_handle()),
             hold: AtomicBool::new(hold),
             open: AtomicBool::new(false),
+            cancels: AtomicUsize::new(0),
         });
         Self {
             t,
@@ -1061,6 +1078,7 @@ fn two_ordinary_mux_closes_on_two_threads_deliver_every_byte_loopback() {
             sending.join().expect("the sending thread"),
             "the woken send failed"
         );
+        assert_eq!(latch.cancels(), 0, "round {round}: the closes only woke it");
         let sent = sent.load(Ordering::SeqCst);
         assert_delivered(&mut peer, sent, &format!("round {round}, hold {hold}"));
     }
@@ -1073,7 +1091,8 @@ fn two_ordinary_mux_closes_on_two_threads_deliver_every_byte_loopback() {
 fn a_close_that_wakes_a_call_that_then_panics_delivers_every_byte_loopback() {
     let mut peer = Peer::spawn(Start::WhenTold, Pace::Fast);
     let t = Hold::connect(&peer.url(BIG_SNDBUF), false);
-    let (park, parked, sent) = (
+    let (latch, park, parked, sent) = (
+        Arc::clone(&t.latch),
         Arc::clone(&t.park),
         Arc::clone(&t.parked),
         Arc::clone(&t.sent),
@@ -1105,6 +1124,7 @@ fn a_close_that_wakes_a_call_that_then_panics_delivers_every_byte_loopback() {
         call.join().expect("the parked call"),
         "the parked call panicked"
     );
+    assert_eq!(latch.cancels(), 0, "the close and the retire only woke it");
     let sent = sent.load(Ordering::SeqCst);
     assert_delivered(&mut peer, sent, "a panic retire after a close's wake");
 }
