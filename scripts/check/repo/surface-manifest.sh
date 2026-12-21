@@ -60,8 +60,8 @@ SURFACE_JAVA_DIR="${SURFACE_JAVA_DIR:-$ROOT/bindings/jvm/src/main/java}"
 # [[exempt]] row names, pinned by count and by the sha256 of their sorted
 # list. The 2026-06-03 bootstrap left them uncatalogued. Giving one a row
 # shrinks the set: re-pin both values with --print-baseline in that change.
-UNAUDITED_COUNT=1015
-UNAUDITED_SHA256=3f66c8ea286606621f635091a6ac0b4715009c79ff2b76bd2f6c15d4bdc3b8b0
+UNAUDITED_COUNT=1012
+UNAUDITED_SHA256=f686462669ad6d60d4bcf402ac221cb6874a0b5ad8abdc66db317be73573a9b0
 
 # Rule (b3): the most :unaudited cells each binding column may hold, in the
 # order "c python java". The number may only fall: auditing a cell lowers it,
