@@ -744,7 +744,10 @@ mod tests {
         let from_url = [5, 1500, 2500, 1000, 4096, 2048, 10];
         for (i, set) in setters.into_iter().enumerate() {
             let b = unsafe { tst_hls_publisher_builder_new() };
-            assert_eq!(unsafe { tst_hls_publisher_builder_from_url(b, url.as_ptr()) }, 0);
+            assert_eq!(
+                unsafe { tst_hls_publisher_builder_from_url(b, url.as_ptr()) },
+                0
+            );
             assert_eq!(read(b), from_url);
             assert_eq!(unsafe { set(b, 777) }, 0);
             let mut want = from_url;
