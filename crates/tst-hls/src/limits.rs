@@ -134,9 +134,10 @@ pub struct HttpLimits {
     /// trip, about 5 000 a second at the default cap; with 100 ms between
     /// requests, newcomers got 99 of 100). A client with many addresses is as
     /// many sources, an IPv6 /56 or /48 or a block of IPv4 addresses as many
-    /// strangers (nine clients that read nothing and connect again, each from
-    /// its own IPv4 address, at a cap of 8 with `write_timeout` 2 s: 1 to 3 of
-    /// 100 served; holding every place so takes about `max_connections` new
+    /// strangers (nine clients that read nothing and connect again, at a cap of
+    /// 8 with `write_timeout` 2 s: 67 to 68 of 100 served from one address, 19
+    /// to 28 with the clients over two addresses, 1 to 3 with each on its own
+    /// IPv4 address; holding every place so takes about `max_connections` new
     /// connections in each stall bound, about 85 a second at the defaults). A
     /// NAT or a reverse proxy is one source, whose keep-alive connections
     /// waiting between two requests are the first a newcomer from elsewhere
