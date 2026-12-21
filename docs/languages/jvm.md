@@ -3417,7 +3417,8 @@ seeds a builder from a URL; later setters overlay it. The built-in server holds
 every client to the bounds described in the
 [HLS guide](/docs/guides/hls.md#what-the-built-in-server-bounds): the URL keys
 carry them, and `httpLimits(HttpLimits)` sets them from code. It replaces all
-seven, those a URL named included; `httpLimits()` reads the limits in effect
+seven, those a URL named included; the later call wins, so a `fromUrl` after it
+replaces them in turn with the URL's. `httpLimits()` reads the limits in effect
 (the URL's over the defaults), so `b.httpLimits(b.httpLimits().withMaxConnections(8))`
 changes one and keeps the others. `HttpLimits` has a getter per limit
 (`maxConnections()`, `requestTimeoutMs()`, …), `equals` and a `toString` that

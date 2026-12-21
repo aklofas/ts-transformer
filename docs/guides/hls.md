@@ -233,12 +233,16 @@ with the URL keys of the same names (see the URL key table in
 `HlsPublisherBuilder::http_limits` replaces all seven, those a URL named
 included, and `config().http_limits` reads the limits in effect, so
 `b.http_limits(b.config().http_limits.with_max_connections(8))` changes one
-and keeps the others. The bindings do the same: Python
-`http_limits(max_connections=8)` changes the limits it is given and keeps the
-rest (`http_limits_in_effect()` reads them), the JVM reads them with
-`httpLimits()` (`b.httpLimits(b.httpLimits().withMaxConnections(8))`), and C
-has one setter per limit (`tst_hls_publisher_builder_max_connections`, …),
-each keeping the others. A zero cap or timeout is refused when the publisher
+and keeps the others. The JVM does the same: `httpLimits(HttpLimits)`
+replaces all seven and `httpLimits()` reads them
+(`b.httpLimits(b.httpLimits().withMaxConnections(8))`). Python and C change
+one limit at a time: Python `http_limits(max_connections=8)` changes the
+limits it is given and keeps the rest (`http_limits_in_effect()` reads them),
+and C has one setter per limit (`tst_hls_publisher_builder_max_connections`,
+…), each keeping the others, and one getter per limit
+(`tst_hls_publisher_builder_get_max_connections`, …). In every binding the
+later call wins: a `from_url` (JVM `fromUrl`) replaces the limits set before
+it, and a limits call after a `from_url` changes what the URL set. A zero cap or timeout is refused when the publisher
 is built. A head limit or send buffer over its most is refused where it is
 given: in a URL when the URL is parsed (kind `URL`), through a setter when
 the publisher is built (kind `INVALID_CONFIG`); C reports `TST_E_HLS_CONFIG`
@@ -260,34 +264,62 @@ its kernel buffer: one waiting for its first request, or between two. That
 connection is closed (counted in `connections_evicted`). With no such
 connection the newcomer is closed at once with nothing sent (counted in
 `connections_refused_cap`). A connection being sent a response, or one the
-server has ended, is never closed for a newcomer. This keeps a few clients
-that connect, say nothing and reconnect as soon as they are closed from
-holding every place, at one cost: an honest client that has sent nothing
-while all the others cycled can be closed too, and a browser then retries
-its request on a new connection. Where the server cannot read what its
-kernel holds (neither Linux nor macOS), only a connection never written to
-can be closed for a newcomer, so a keep-alive connection between two requests
-keeps its place until `request_timeout`.
+server has ended, is never closed for a newcomer. Where the server cannot
+read what its kernel holds (neither Linux nor macOS), only a connection never
+written to can be closed for a newcomer, and also one whose request waits
+unread, so a keep-alive connection between two requests keeps its place until
+`request_timeout`.
+
+This keeps a place for clients that speak at once. While silent clients
+connect again faster than a client speaks, a client that has not yet sent its
+request is closed in its turn: every `hlss://` client during its TLS
+handshake, and a plain client that waits a millisecond or more after its
+connect. Measured on loopback against clients that connect and send nothing,
+connecting again as soon as they are closed: at a cap of 64 against 256 of
+them, 2 of 100 `hlss://` clients were served, 36 of 100 plain clients that
+waited 1 ms, 1 of 100 that waited 10 ms, and 300 of 300 that sent their
+request with their connect; at a cap of 8 against 8 of them, 100 of 100 that
+sent their request with their connect, 1, 0 and 0 of 100 in three runs that
+waited 1 ms, and 0 of 100 that waited 10 ms.
+
+The server has no limit per client address. Clients that request a segment
+and read nothing each hold a place for `write_timeout`: such a connection is
+being sent a response, so it is never closed for a newcomer, and
+`min_send_rate` does not end it sooner, because the opening fill is not
+counted and the first judgment comes one `write_timeout` after the window
+opens. About nine new connections a second hold the default 256 (by
+arithmetic: 256 places over 30 s). Measured on loopback at a cap of 8 with
+`write_timeout` 2 s, 8 such clients reconnecting after each reset let 1 to 2
+of 100 honest requests through. Keep the default loopback bind, or put a
+reverse proxy in front of the server, when clients are not trusted.
 
 **A slow reader.** `min_send_rate` is judged over each `write_timeout`
 while a response body is being sent: the kernel must take at least that
 many bytes from the server over the window. A player on a link below it
-(256 kbit/s at the default, below any video rendition) is reset; a player
-that pauses for less than `write_timeout` and then reads fast passes, since
-the judgment is the window's average, and the time between two requests
-counts for nothing. The first window of a response may pass on the send
-buffer alone, because the buffer is filled at the response's start. Set
+(262 kbit/s of payload at the default: a link must carry about 275 kbit/s
+(measured)) is reset; a player that pauses for less than `write_timeout` and
+then reads fast passes, since the judgment is the window's average, and the
+time between two requests counts for nothing. The bytes that fill the
+kernel's buffer at a response's start do not count, and only a response that
+outlasts the kernel's buffer and hyper's by a `write_timeout` is judged: a
+response under about 0.9 MB is never judged, nor the last 0.9 MB of a larger
+one. A low rendition is safe for that reason, not for its bit rate: its
+segments are under 0.9 MB and never judged. Set
 `min_send_rate` to 0 to turn the rule off; `write_timeout` still resets a
 client that takes nothing at all. A client that is reset is counted in
 `write_timeouts`.
 
 **The send buffer.** Each accepted connection's kernel send buffer is set
 to `send_buffer`, which bounds what the kernel holds for a client that
-stops reading, and the cap multiplies it (256 connections at the default
-hold about 104 MiB, not the 600 MiB that the kernel's own sizing of a loopback
-connection would allow). Linux doubles the value for its own bookkeeping and
-holds about 416 KiB at the default, which carries about 34 Mbit/s to a client
-100 ms away; where the value is not doubled, about 21 Mbit/s. Raise it for a
+stops reading, and the cap multiplies it: 256 stalled readers at the
+default hold about 105 MB in the process plus 104 MiB in the kernel, where
+the kernel's own sizing of a loopback connection would allow 600 MiB. A
+client that reads nothing holds about 410 KB in the process at the default
+`send_buffer` (hyper's write queue full), about 160 KB with the kernel's own
+sizing. Linux doubles the value for its own bookkeeping and holds about
+416 KiB at the default, which carries about 40 Mbit/s to a client 100 ms away
+(measured on Linux: 37 to 42 Mbit/s); where the value is not doubled, about
+21 Mbit/s by arithmetic (256 KiB a round trip; not measured). Raise it for a
 faster, longer link.
 
 **A connection the server ends.** After a `Connection: close` or HTTP/1.0

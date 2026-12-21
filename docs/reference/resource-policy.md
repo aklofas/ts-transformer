@@ -172,8 +172,10 @@ opens a session, so the check and the insert happen on one thread.
 
 The built-in HLS server runs every connection as a task on one thread. A
 segment is streamed from its file in chunks of at most 64 KiB, so the
-server holds no segment in memory, and what it holds for a client is the
-kernel's send buffer and one request head. The guide
+server holds no segment in memory. What it holds for a client is one
+request head and, for a client that reads nothing, about 410 KB in the
+process at the default `send_buffer` (hyper's write queue full), about
+160 KB with the kernel's own sizing, beside what the kernel holds. The guide
 ([HLS publisher](/docs/guides/hls.md)) describes each bound's behaviour.
 
 | Bound | Default | Where |
@@ -182,14 +184,17 @@ kernel's send buffer and one request head. The guide
 | TLS handshake and each request head, also the keep-alive idle time | 10 s | `request_timeout` |
 | A write that makes no progress | 30 s | `write_timeout` |
 | Slowest a client may take a response | 32 KiB a second over each `write_timeout`; 0 is off | `min_send_rate` |
-| Kernel send buffer per connection | 256 KiB (about 416 KiB held on Linux, which doubles it: about 34 Mbit/s to a client 100 ms away); 0 is the kernel's sizing | `send_buffer` |
+| Kernel send buffer per connection | 256 KiB (about 416 KiB held on Linux, which doubles it: about 40 Mbit/s to a client 100 ms away (measured on Linux: 37 to 42 Mbit/s)); 0 is the kernel's sizing | `send_buffer` |
 | Request head | 16 KiB (at most 64 KiB) | `max_header_bytes` |
 | Header lines per request | 64 (at most 1 024) | `max_headers` |
 | Bytes read from a client after the server ended the connection | 64 KiB | fixed |
 | Wait after a failed `accept` | 50 ms, doubling to 1 s | fixed |
 
-At the defaults the kernel holds at most about 104 MiB for 256 clients that
-stop reading, each until `write_timeout` or `min_send_rate` resets it.
+At the defaults 256 stalled readers hold about 105 MB in the process plus
+104 MiB in the kernel, each until `write_timeout` or `min_send_rate` resets
+it. The server has no limit per client address: clients that request a
+segment and read nothing each hold a place for `write_timeout` (about nine
+new connections a second hold the default 256).
 
 | Queue | Bound | When full | Counter |
 |---|---|---|---|

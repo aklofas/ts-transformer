@@ -439,8 +439,8 @@ impl PyHlsPublisherBuilder {
 
     /// The bounds the built-in HTTP server holds every client to. A
     /// keyword left out keeps its value: what `from_url` or an earlier call
-    /// set, else its default (`http_limits_in_effect()` reads them). Times
-    /// are in milliseconds. A value the server cannot run with (a zero cap
+    /// set, else its default (`http_limits_in_effect()` reads them); a later
+    /// `from_url` replaces them all. Times are in milliseconds. A value the server cannot run with (a zero cap
     /// or timeout, a head limit or send buffer over its most) raises
     /// `HlsError(INVALID_CONFIG)` at `build()`.
     #[pyo3(signature = (

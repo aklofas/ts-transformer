@@ -424,8 +424,9 @@ class HlsPublisherBuilder:
 
         A keyword left out keeps its value: what :meth:`from_url` or an
         earlier call set, else its default (:meth:`http_limits_in_effect`
-        reads them). Times are in milliseconds. A value the server cannot
-        run with raises ``HlsError(kind=INVALID_CONFIG)`` at :meth:`build`.
+        reads them); a later :meth:`from_url` replaces them all. Times are in
+        milliseconds. A value the server cannot run with raises
+        ``HlsError(kind=INVALID_CONFIG)`` at :meth:`build`.
         """
         ...
 

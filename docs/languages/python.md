@@ -2412,7 +2412,8 @@ and `HlsPublisherBuilder.http_limits(...)` sets them from keywords
 (`max_connections`, `request_timeout_ms`, `write_timeout_ms`,
 `min_send_rate`, `send_buffer`, `max_header_bytes`, `max_headers`): a keyword
 left out keeps its value, what the URL or an earlier call set, else its
-default. `http_limits_in_effect()` reads the seven as an `HttpLimits`
+default. The later call wins: a `from_url` after `http_limits(...)` replaces
+the limits it set. `http_limits_in_effect()` reads the seven as an `HttpLimits`
 (read-only attributes named as the keywords). A value the server cannot run
 with raises `HlsError(INVALID_CONFIG)` at `build()`.
 

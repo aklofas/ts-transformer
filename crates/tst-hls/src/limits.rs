@@ -8,9 +8,9 @@ use std::time::Duration;
 /// setters below, or the `hls://` URL keys of the same names
 /// (`request_timeout` and `write_timeout` in milliseconds). With
 /// [`HlsConfig::serve`] set, [`HlsConfig::validate`] refuses a zero in any
-/// field but `min_send_rate` and `send_buffer`, and a `max_header_bytes`,
-/// `max_headers` or `send_buffer` over its most; without a server they are
-/// ignored.
+/// field but `min_send_rate` and `send_buffer`, a `max_header_bytes`,
+/// `max_headers` or `send_buffer` over its most, and a `max_connections`
+/// the platform's `usize` cannot hold; without a server they are ignored.
 ///
 /// A connection holds one of the `max_connections` places from its accept to
 /// its end, or until a newcomer at the cap takes the place of an idle one
@@ -61,6 +61,18 @@ pub struct HttpLimits {
     /// `hlss://` clients were served, 36 of 100 plain clients that waited
     /// 1 ms, 1 of 100 that waited 10 ms, and 300 of 300 that sent their
     /// request with their connect.
+    ///
+    /// The server has no limit per client address. Clients that request a
+    /// segment and read nothing each hold a place for `write_timeout`: such
+    /// a connection is being sent a response, so it is never closed for a
+    /// newcomer, and `min_send_rate` does not end it sooner, because the
+    /// opening fill is not counted and the first judgment comes one
+    /// `write_timeout` after the window opens. About nine new connections a
+    /// second hold the default 256 (by arithmetic: 256 places over 30 s).
+    /// Measured on loopback at a cap of 8 with `write_timeout` 2 s, 8 such
+    /// clients reconnecting after each reset let 1 to 2 of 100 honest
+    /// requests through. Keep the default loopback bind, or put a reverse
+    /// proxy in front of the server, when clients are not trusted.
     pub max_connections: u64,
     /// How long the TLS handshake may take, and then each request head,
     /// each on its own (default 10 s). It also ends a keep-alive connection
@@ -72,7 +84,8 @@ pub struct HttpLimits {
     /// long the client may take none of the bytes the kernel still holds.
     pub write_timeout: Duration,
     /// The slowest a client may take a response, in bytes a second
-    /// (default 32 KiB, about 262 kbit/s); 0 turns the rule off. While the
+    /// (default 32 KiB, 262 kbit/s of payload: a link must carry about
+    /// 275 kbit/s (measured)); 0 turns the rule off. While the
     /// server sends a response's body, over each `write_timeout` the kernel
     /// must take at least this from it; the time between requests counts
     /// for nothing, and the bytes that fill the kernel's buffer at a
@@ -103,8 +116,10 @@ pub struct HttpLimits {
     /// on Linux and a distant one's up to the system's most. It bounds what
     /// the kernel holds for a client that stops reading, which the cap
     /// multiplies. Linux doubles the value set for its own bookkeeping and
-    /// holds about 416 KiB at the default, which carries about 34 Mbit/s to
-    /// a client 100 ms away; where it is not doubled, about 21 Mbit/s.
+    /// holds about 416 KiB at the default, which carries about 40 Mbit/s to
+    /// a client 100 ms away (measured on Linux: 37 to 42 Mbit/s); where it
+    /// is not doubled, about 21 Mbit/s by arithmetic (256 KiB a round trip;
+    /// not measured).
     pub send_buffer: u64,
 }
 

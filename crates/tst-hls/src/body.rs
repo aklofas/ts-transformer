@@ -1,7 +1,8 @@
 //! The HTTP server's response body: small bodies held whole, segments read
 //! from their file a chunk at a time, so a connection holds a few chunks of
-//! a segment rather than all of it (about 160 KiB measured for a reader that
-//! takes nothing, the chunks in hyper's write queue included).
+//! a segment rather than all of it. A client that reads nothing holds about
+//! 410 KB in the process at the default `send_buffer` (hyper's write queue
+//! full), about 160 KB with the kernel's own sizing.
 
 use std::fs::File;
 use std::io::{self, Read};
