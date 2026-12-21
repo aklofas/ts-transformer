@@ -16,12 +16,9 @@ categories = ["multimedia::video", "network-programming"]
 # tst-core behind its own `tls` feature.
 default = ["tls"]
 tls = ["dep:rustls", "tst-core/tls"]
-# Test-only: compiles triggers into the media thread so tests can prove what
-# a panic or a stall there does: a panic in the offer path (an offer whose ICE
-# ufrag starts with `tsthookpanic`), and datagrams that stall the thread for
-# 3 s, panic while they are classified, or panic in the step of the session
-# that accepts them. Never enable it in a release build; the all-features
-# test leg does.
+# Test-only: compiles triggers for a panic or a stall into the media thread,
+# so tests can prove what one does there. Never enable it in a release build;
+# the all-features test leg does.
 test-hooks = []
 
 [dependencies]
