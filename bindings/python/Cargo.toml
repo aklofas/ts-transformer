@@ -51,9 +51,10 @@ rist    = ["dep:tst-rist", "tst-rist/mbedtls", "dep:secrecy"]
 webrtc  = ["dep:tst-webrtc"]
 # Test-only: the WebRTC loopback viewer probe
 # (`tstrans._native.webrtc._loopback_viewer_probe`), the str0m test viewer
-# of tst-test-helpers. Off by default and never enabled for the wheels; CI's
-# python-core job builds with it.
-py-test-hooks = ["webrtc", "dep:tst-test-helpers"]
+# of tst-test-helpers, and tst-webrtc's own test hooks (datagrams that stall
+# or end its media thread). Off by default and never enabled for the wheels;
+# CI's python-core job builds with it.
+py-test-hooks = ["webrtc", "dep:tst-test-helpers", "tst-webrtc/test-hooks"]
 # `pipeline` gates the ext::pairing PairingDemuxer composite. tst-pipeline
 # itself is an UNCONDITIONAL dependency: `src/raise.rs`
 # (the one Rust->Python raise path) and the mux / demux / klv / codec error

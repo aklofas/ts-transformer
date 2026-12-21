@@ -25,8 +25,9 @@ doctest    = false
 # probes in src/rtp/server.rs) used by PanicIsolationTest + RtspPanicPoisoningTest.
 # Default-OFF; never enabled for the published cdylib.
 # It also builds the WebRTC viewer probe, which plays a mount with the str0m
-# test viewer of tst-test-helpers' `whep-viewer` feature.
-jni-test-hooks = ["dep:tst-test-helpers"]
+# test viewer of tst-test-helpers' `whep-viewer` feature, and tst-webrtc's own
+# test hooks (datagrams that stall or end its media thread).
+jni-test-hooks = ["dep:tst-test-helpers", "tst-webrtc/test-hooks"]
 
 [dependencies]
 # jni-rs: self-contained JNI bindings. Compiling the cdylib needs no JDK/JVM;

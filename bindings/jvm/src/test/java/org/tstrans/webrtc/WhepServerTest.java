@@ -1,5 +1,7 @@
 package org.tstrans.webrtc;
 
+import java.net.DatagramPacket;
+import java.net.DatagramSocket;
 import java.net.Inet4Address;
 import java.net.InetSocketAddress;
 import java.time.Duration;
@@ -13,6 +15,7 @@ import java.net.http.HttpRequest;
 import java.net.http.HttpResponse;
 import org.junit.jupiter.api.Test;
 import org.junit.jupiter.api.Timeout;
+import org.junit.jupiter.api.condition.EnabledIfSystemProperty;
 import org.tstrans.WebrtcException;
 
 class WhepServerTest {
@@ -113,6 +116,58 @@ class WhepServerTest {
         s.close();
         assertThrows(IllegalStateException.class, () -> s.setMaxViewers(4));
         assertThrows(IllegalStateException.class, () -> s.endSessions("/cam"));
+    }
+
+    /** On a server whose media thread has ended: what {@code stop()} leaves. */
+    private static void assertTheCallsThatNeedTheMediaThreadAreClosed(WhepServer s) {
+        assertEquals(WebrtcException.Kind.CLOSED, assertThrows(WebrtcException.class,
+            () -> s.addMount("/new", MountConfig.defaults())).kind());
+        assertEquals(WebrtcException.Kind.CLOSED, assertThrows(WebrtcException.class,
+            () -> s.setMaxViewers(4)).kind());
+        assertEquals(WebrtcException.Kind.CLOSED, assertThrows(WebrtcException.class,
+            () -> s.endSessions("/cam")).kind());
+        assertEquals(WebrtcException.Kind.CLOSED, assertThrows(WebrtcException.class,
+            () -> s.endSessions("/nope")).kind());
+        // A mount can still be taken out: nothing is left to close.
+        assertDoesNotThrow(() -> s.removeMount("/cam"));
+        assertEquals(0L, s.stats().mounts());
+    }
+
+    @Test @Timeout(15)
+    void afterAStopTheCallsThatNeedTheMediaThreadAreClosed() throws Exception {
+        try (WhepServer s = WhepServer.bind("whep://127.0.0.1:0")) {
+            s.addMount("/cam", MountConfig.defaults()).close();
+            s.stop();
+            assertTheCallsThatNeedTheMediaThreadAreClosed(s);
+        }
+    }
+
+    @Test @Timeout(30)
+    @EnabledIfSystemProperty(named = "tst.jniTestHooks", matches = "true")
+    void afterTheMediaThreadDiesTheCallsThatNeedItAreClosedAsAfterAStop() throws Exception {
+        try (WhepServer s = WhepServer.bind("whep://127.0.0.1:0");
+             MountHandle m = s.addMount("/cam", MountConfig.defaults())) {
+            // In a jni-test-hooks build the media thread holds on this datagram
+            // until a push is queued, then ends by a panic outside every guard.
+            byte[] marker = "\u0080tsthookthreadpanic".getBytes(
+                java.nio.charset.StandardCharsets.ISO_8859_1);
+            try (DatagramSocket d = new DatagramSocket()) {
+                d.send(new DatagramPacket(marker, marker.length, s.mediaAddr()));
+            }
+            long deadline = System.nanoTime() + 5_000_000_000L;
+            while (true) {
+                try {
+                    m.pushVideo(tinyIdrAu(), 0L, true);
+                } catch (WebrtcException e) {
+                    assertEquals(WebrtcException.Kind.CLOSED, e.kind());
+                    break;
+                }
+                assertTrue(System.nanoTime() < deadline, "the media thread did not end");
+                Thread.sleep(1);
+            }
+            assertEquals(0L, s.stats().activeSessions());
+            assertTheCallsThatNeedTheMediaThreadAreClosed(s);
+        }
     }
 
     @Test @Timeout(15)

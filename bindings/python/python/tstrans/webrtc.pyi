@@ -257,7 +257,8 @@ class WhepServer:
         refuses every new viewer and keeps the connected ones, a lower number
         ends no session. Raises ``WebrtcError(SERVER)`` above 64, a
         ``ValueError`` for a negative number and ``WebrtcError(CLOSED)``
-        after ``stop()``."""
+        after ``stop()`` or once the media thread has died, whatever the
+        number."""
         ...
     def end_sessions(self, path: str) -> int:
         """Close every viewer session of the mount at ``path`` and return how
@@ -266,7 +267,7 @@ class WhepServer:
         ``WebrtcError(MOUNT)`` for an unknown path, ``WebrtcError(SERVER)``
         when the media thread does not answer in time (the sessions may still
         be closed once it does) and ``WebrtcError(CLOSED)`` after ``stop()``
-        or once the media thread is gone."""
+        or once the media thread has died, whatever the path."""
         ...
     def stats(self) -> ServerStats:
         """The server's counters; never waits. Once the media thread has

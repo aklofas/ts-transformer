@@ -10,6 +10,7 @@ from __future__ import annotations
 
 import http.client
 import os
+import socket
 import threading
 import time
 from pathlib import Path
@@ -324,6 +325,42 @@ def test_the_viewer_calls_after_stop_are_closed(server):
     # stop() leaves the object open: the stopped server answers CLOSED.
     assert _kind_of(lambda: server.set_max_viewers(4)) == WebrtcErrorKind.CLOSED
     assert _kind_of(lambda: server.end_sessions("/cam")) == WebrtcErrorKind.CLOSED
+
+
+def _assert_the_calls_that_need_the_media_thread_are_closed(server):
+    assert _kind_of(lambda: server.add_mount("/new")) == WebrtcErrorKind.CLOSED
+    assert _kind_of(lambda: server.set_max_viewers(4)) == WebrtcErrorKind.CLOSED
+    assert _kind_of(lambda: server.end_sessions("/cam")) == WebrtcErrorKind.CLOSED
+    assert _kind_of(lambda: server.end_sessions("/nope")) == WebrtcErrorKind.CLOSED
+    # A mount can still be taken out: nothing is left to close.
+    server.remove_mount("/cam")
+    assert server.stats().mounts == 0
+
+
+def test_after_a_stop_the_calls_that_need_the_media_thread_are_closed(server):
+    server.add_mount("/cam")
+    server.stop()
+    _assert_the_calls_that_need_the_media_thread_are_closed(server)
+
+
+def test_after_the_media_thread_dies_the_calls_that_need_it_are_closed_as_after_a_stop(server):
+    _probe()  # the datagram below ends the thread only in a py-test-hooks build
+    m = server.add_mount("/cam")
+    # The media thread holds on this datagram until a push is queued, then
+    # ends by a panic outside every guard.
+    with socket.socket(socket.AF_INET, socket.SOCK_DGRAM) as s:
+        s.sendto(b"\x80tsthookthreadpanic", server.media_addr())
+    deadline = time.monotonic() + 5
+    while True:
+        try:
+            m.push_video(_TINY_IDR_AU, pts=Pts90khz(0), key_frame=True)
+        except WebrtcError as e:
+            assert e.kind == WebrtcErrorKind.CLOSED
+            break
+        assert time.monotonic() < deadline, "the media thread did not end"
+        time.sleep(0.001)
+    assert server.stats().active_sessions == 0
+    _assert_the_calls_that_need_the_media_thread_are_closed(server)
 
 
 def test_the_viewer_calls_after_close_raise_closed():

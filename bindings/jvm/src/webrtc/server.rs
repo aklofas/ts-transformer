@@ -212,7 +212,7 @@ jni_native! {
 jni_native! {
     /// `WhepServer.nEndSessions(handle, path)` → how many sessions were open, or
     /// 0 with a pending `WebrtcException` (`MOUNT`, `SERVER` on a timeout,
-    /// `CLOSED` after stop or once the media thread is gone).
+    /// `CLOSED` after stop or once the media thread has died).
     ///
     /// The call waits up to 2 s for the media thread; like `nRemoveMount` it
     /// runs on the `Arc` cloned out under a short lease, so a concurrent

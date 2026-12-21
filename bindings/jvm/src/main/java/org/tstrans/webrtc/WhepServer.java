@@ -62,7 +62,8 @@ public final class WhepServer extends NativeHandle {
      * @throws WebrtcException {@code MOUNT} for an invalid or already mounted path or
      *     a configuration the server refuses (H.266 or AV1 video, an SEI budget
      *     outside 1 to 1 MiB, a viewer queue below 16, Opus passthrough on an MP2T
-     *     mount); {@code CLOSED} after {@link #stop()}
+     *     mount); {@code CLOSED} after {@link #stop()} or once the media thread has
+     *     died
      */
     public MountHandle addMount(String path, MountConfig config) throws WebrtcException {
         Objects.requireNonNull(path, "path");
@@ -82,7 +83,8 @@ public final class WhepServer extends NativeHandle {
      * Remove the mount at {@code path}: its handles' pushes then throw {@code CLOSED}
      * and its viewers' sessions are closed. It does not wait for the media thread:
      * {@link #stats()} stops counting the mount's sessions once that thread has removed
-     * them.
+     * them. On a stopped server, or one whose media thread has died, it still removes
+     * the mount.
      *
      * @throws WebrtcException {@code MOUNT} when nothing is mounted at {@code path}
      */
@@ -100,6 +102,7 @@ public final class WhepServer extends NativeHandle {
      * @throws IllegalArgumentException when {@code n} is negative
      * @throws WebrtcException {@code SERVER} above 64 ("invalid server config:
      *     max_viewers must be 0 to 64; got 65"); {@code CLOSED} after {@link #stop()}
+     *     or once the media thread has died, whatever {@code n}
      * @throws IllegalStateException if closed
      */
     public void setMaxViewers(int n) throws WebrtcException {
@@ -119,7 +122,7 @@ public final class WhepServer extends NativeHandle {
      * @throws WebrtcException {@code MOUNT} when nothing is mounted at {@code path};
      *     {@code SERVER} when the media thread does not answer in time (the sessions may
      *     still be closed once it does); {@code CLOSED} after {@link #stop()} or once the
-     *     media thread is gone
+     *     media thread has died, whatever {@code path}
      * @throws IllegalStateException if closed
      */
     public int endSessions(String path) throws WebrtcException {

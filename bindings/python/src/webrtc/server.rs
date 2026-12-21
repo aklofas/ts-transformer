@@ -86,7 +86,8 @@ impl PyWhepServer {
     ///
     /// Raises `WebrtcError(MOUNT)` for an invalid or duplicate path or a
     /// configuration `MountConfig` validation refuses, and
-    /// `WebrtcError(CLOSED)` once the server is stopped.
+    /// `WebrtcError(CLOSED)` once the server is stopped or its media thread
+    /// has died.
     #[pyo3(signature = (path, config = None))]
     pub fn add_mount(
         &self,
@@ -107,8 +108,9 @@ impl PyWhepServer {
     /// Removes the mount at `path`: its viewers' sessions end and its
     /// handles' pushes raise `WebrtcError(CLOSED)`. It does not wait for the
     /// media thread: `stats()` stops counting the mount's sessions once that
-    /// thread has removed them. Raises `WebrtcError(MOUNT)` when nothing is
-    /// mounted there.
+    /// thread has removed them. On a stopped server, or one whose media
+    /// thread has died, it still removes the mount. Raises
+    /// `WebrtcError(MOUNT)` when nothing is mounted there.
     pub fn remove_mount(&self, py: Python<'_>, path: &str) -> PyResult<()> {
         let server = self.server(py)?;
         crate::util::allow_threads_parking(py, || server.remove_mount(path))
@@ -121,7 +123,8 @@ impl PyWhepServer {
     ///
     /// Raises `WebrtcError(SERVER)` above 64 ("invalid server config:
     /// max_viewers must be 0 to 64; got 65") and `WebrtcError(CLOSED)` once
-    /// the server is stopped; a negative number is a `ValueError`.
+    /// the server is stopped or its media thread has died, whatever the
+    /// number; a negative number is a `ValueError`.
     pub fn set_max_viewers(&self, py: Python<'_>, n: &Bound<'_, PyAny>) -> PyResult<()> {
         let server = self.server(py)?;
         // An int too large for `usize` is above 64 all the same: the
@@ -157,7 +160,7 @@ impl PyWhepServer {
     /// `WebrtcError(SERVER)` when the media thread does not answer in time
     /// (the sessions may still be closed once it does) and
     /// `WebrtcError(CLOSED)` once the server is stopped or its media thread
-    /// is gone.
+    /// has died, whatever the path.
     pub fn end_sessions(&self, py: Python<'_>, path: &str) -> PyResult<usize> {
         let server = self.server(py)?;
         crate::util::allow_threads_parking(py, || server.end_sessions(path))
