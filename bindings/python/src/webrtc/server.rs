@@ -21,7 +21,7 @@ use pyo3::intern;
 use pyo3::prelude::*;
 use pyo3::types::PyString;
 use tst_pipeline::binding::{BindingError, BindingErrorKind};
-use tst_webrtc::{AudioPolicy, KlvCarriage, MountConfig, MountKind, WhepServer};
+use tst_webrtc::{AudioPolicy, KlvCarriage, MountConfig, MountKind, WhepServer, WhepServerError};
 
 use crate::generated::stats_webrtc::ServerStats;
 use crate::mux::py_video_codec;
@@ -123,18 +123,28 @@ impl PyWhepServer {
     pub fn set_max_viewers(&self, py: Python<'_>, n: &Bound<'_, PyAny>) -> PyResult<()> {
         let server = self.server(py)?;
         // An int too large for `usize` is above 64 all the same: the
-        // server refuses it with the documented error.
-        let n = match int_in_range(n, |v| v.extract::<usize>())? {
-            Some(n) => n,
+        // server refuses it with the documented error, which then names the
+        // caller's number instead of the one it was given.
+        let (given, too_large) = match int_in_range(n, |v| v.extract::<usize>())? {
+            Some(given) => (given, false),
             None if n.lt(0)? => {
                 return Err(pyo3::exceptions::PyValueError::new_err(format!(
                     "max_viewers must be 0 to 64; got {n}"
                 )));
             }
-            None => usize::MAX,
+            None => (usize::MAX, true),
         };
-        crate::util::allow_threads_parking(py, || server.set_max_viewers(n))
-            .map_err(|e| webrtc_err(py, e))
+        crate::util::allow_threads_parking(py, || server.set_max_viewers(given)).map_err(|e| {
+            let e = match e {
+                WhepServerError::InvalidServerConfig { .. } if too_large => {
+                    WhepServerError::InvalidServerConfig {
+                        detail: format!("max_viewers must be 0 to 64; got {n}"),
+                    }
+                }
+                e => e,
+            };
+            webrtc_err(py, e)
+        })
     }
 
     /// Closes every viewer session of the mount at `path` and returns how

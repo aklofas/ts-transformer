@@ -295,6 +295,7 @@ def test_set_max_viewers_takes_zero_to_64_and_refuses_above(server):
     with pytest.raises(WebrtcError) as exc:
         server.set_max_viewers(2**70)
     assert exc.value.kind == WebrtcErrorKind.SERVER
+    assert f"max_viewers must be 0 to 64; got {2**70}" in str(exc.value)
     with pytest.raises(ValueError):
         server.set_max_viewers(-1)
     with pytest.raises(TypeError):
