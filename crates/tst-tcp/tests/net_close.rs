@@ -409,6 +409,60 @@ fn sixteen_closes_at_once_end_together_loopback() {
     );
 }
 
+/// Over `tcp://`, a receiver that reset the connection while the close
+/// read on dropped what the sender's kernel still held: `finish` reports
+/// it, with the count. Linux only: elsewhere the system gives no count,
+/// and the close knows of the loss only when the last send met a full
+/// buffer, which a plain send there never reports without parking.
+#[cfg(target_os = "linux")]
+#[test]
+fn finish_reports_what_a_reset_during_the_close_dropped_loopback() {
+    let l = small_window_listener();
+    let port = l.local_addr().unwrap().port();
+    let (closing, closing_rx) = mpsc::channel::<Instant>();
+    let peer = thread::spawn(move || {
+        let (s, _) = l.accept().expect("peer accept");
+        let at = closing_rx
+            .recv_timeout(scaled(Duration::from_secs(30)))
+            .expect("the close began");
+        thread::sleep((at + ms(50)).saturating_duration_since(Instant::now()));
+        socket2::SockRef::from(&s)
+            .set_linger(Some(Duration::ZERO))
+            .expect("SO_LINGER 0");
+        drop(s);
+    });
+    // 48 bundles fit the send buffer asked for, so no send waits; the
+    // peer's 4 KiB window leaves most of them in the sender's kernel.
+    let mut t =
+        TcpTransport::connect(&format!("tcp://127.0.0.1:{port}?sndbuf=262144")).expect("connect");
+    let data = numbered(BUNDLE * 48);
+    for chunk in data.chunks(BUNDLE) {
+        t.send_bytes(chunk).expect("send");
+    }
+    let mut ended = None;
+    let took = timed_end(&closing, || ended = Some(Transport::finish(&mut t)));
+    peer.join().expect("peer");
+    let ended = ended.expect("finish ran");
+    eprintln!("finish took {took:?} and returned {ended:?}");
+    match ended {
+        Err(TransportError::Broken {
+            msg,
+            cause: tst_core::transport::BrokenCause::Unspecified,
+            ..
+        }) => assert!(
+            msg.contains("accepted bytes undelivered")
+                && msg.contains("read error")
+                && msg.contains(char::is_numeric),
+            "{msg}"
+        ),
+        other => panic!("finish returned {other:?} after the receiver's reset"),
+    }
+    assert!(
+        took < at_least_the_bound(),
+        "the close took {took:?}: it did not end at the reset"
+    );
+}
+
 #[cfg(feature = "tls")]
 mod tls {
     use super::*;

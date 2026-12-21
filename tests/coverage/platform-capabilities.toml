@@ -387,6 +387,20 @@ Elsewhere those cases take the other rule by design. Every other test in
 the file runs on every platform.
 """
 
+[[platform_skip]]
+file = "crates/tst-tcp/tests/net_close.rs"
+platform = "macos-arm64,windows-msvc"
+capability = "tcp_unsent_byte_count"
+class = "portability"
+note = """
+One test is `#[cfg(target_os = "linux")]`: a receiver's reset during an
+ordinary close makes `finish` report what the sender's kernel still held,
+with its count. Only Linux reports that count; macOS and Windows know of
+the loss only when the last send met a full buffer, and a plain send there
+does not report one without parking. Every other test in the file runs on
+every platform.
+"""
+
 # ─── declarative platform capability + CI-promotion state (I4) ──────────────
 
 [[capability]]
