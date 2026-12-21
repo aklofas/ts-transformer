@@ -1476,6 +1476,7 @@ mod tests {
     }
 
     /// Waits up to 5 s for `done`, looking every millisecond.
+    #[cfg(any(target_os = "linux", target_os = "macos"))]
     async fn soon(done: impl Fn() -> bool) -> bool {
         let deadline = Instant::now() + Duration::from_secs(5);
         while !done() && Instant::now() < deadline {
