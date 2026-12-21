@@ -3413,7 +3413,16 @@ empty after `noServer()` like `localAddr()`. `finishServing()` returns an
 `HlsServerHandle` that keeps the terminal playlist fetchable until
 `shutdown()`; its `localAddr()` is an `InetSocketAddress`.
 `HlsPublisher.builder().fromUrl("hls://127.0.0.1:8080?segment_duration=4")`
-seeds a builder from a URL; later setters overlay it. Basic auth
+seeds a builder from a URL; later setters overlay it. The built-in server holds
+every client to the bounds described in the
+[HLS guide](/docs/guides/hls.md#what-the-built-in-server-bounds): the URL keys
+carry them, and `httpLimits(HttpLimits.defaults().withMaxConnections(8)...)`
+sets them from code. It replaces all the limits at once, those a URL named
+included; a limit not changed takes its default, and a value the server cannot
+run with is refused by `build()` as `HlsException(INVALID_CONFIG)`.
+`publisher.serverStats()` returns an `Optional<HlsServerStats>` (empty after
+`noServer()`) and `HlsServerHandle.serverStats()` the same record after
+`finishServing()`. Basic auth
 (`basicAuth(user, pass)`) and HTTPS (`enableTls(certPath, keyPath)`) are on the
 builder. Errors are `HlsException` with `Kind` {`IO`, `INVALID_CONFIG`,
 `FINISHED`, `TLS`, `URL`, `BIND_FAILED`, `UNALIGNED_PUSH_TS`, `TLS_DISABLED`,

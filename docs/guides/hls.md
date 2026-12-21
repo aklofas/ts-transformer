@@ -224,13 +224,107 @@ shapes are:
   server must face untrusted clients directly, but a reverse proxy is the
   more flexible option.
 
-The built-in server does not bound its clients: it has no connection limit,
-no deadline for a client to finish sending request headers or the TLS
-handshake, and no back-off when `accept` fails. Each open connection holds a
-task until the client finishes or the server shuts down, so a client that
-opens many connections and stays silent consumes resources without limit.
-Keep the default loopback bind, or put a reverse proxy that enforces
-connection limits and timeouts in front of it.
+### What the built-in server bounds
+
+The built-in server holds every client to the bounds of `HttpLimits`. Each
+has a default that a public-facing server would also choose; change them
+with `HlsPublisherBuilder::http_limits` (Python `http_limits(...)`, JVM
+`httpLimits(HttpLimits)`, C `tst_hls_publisher_builder_http_limits`) or the
+URL keys of the same names (see the URL key table in
+[conventions](/docs/reference/conventions.md)). `http_limits` replaces all
+the limits at once, those a URL named included. A zero cap or timeout, a
+head limit over its most, or a send buffer over its most is refused when
+the publisher is built.
+
+| Limit | Default | What it bounds |
+|---|---|---|
+| `max_connections` | 256 | Connections served at once; one the server has ended and that still holds bytes in its kernel keeps its place. |
+| `request_timeout` | 10 s | The TLS handshake, then each request head, each on its own. It is also the keep-alive idle bound: a connection that sends no next request within it is closed, counted from when the last response was handed to the kernel, not from when the client had it. |
+| `write_timeout` | 30 s | A write that makes no progress this long resets the connection. |
+| `min_send_rate` | 32 KiB a second | The slowest a client may take a response (0 turns the rule off). |
+| `send_buffer` | 256 KiB | Each connection's send buffer in the kernel (0 leaves it to the kernel). |
+| `max_header_bytes` | 16 KiB (at most 64 KiB) | The largest request head; a larger one is answered `431`. |
+| `max_headers` | 64 (at most 1 024) | The most header lines in one request; more are answered `431`. |
+
+**The cap and eviction.** At `max_connections` a newcomer takes the place of
+the oldest connection that has no request in progress and nothing left in
+its kernel buffer: one waiting for its first request, or between two. That
+connection is closed (counted in `connections_evicted`). With no such
+connection the newcomer is closed at once with nothing sent (counted in
+`connections_refused_cap`). A connection being sent a response, or one the
+server has ended, is never closed for a newcomer. This keeps a few clients
+that connect, say nothing and reconnect as soon as they are closed from
+holding every place, at one cost: an honest client that has sent nothing
+while all the others cycled can be closed too, and a browser then retries
+its request on a new connection. Where the server cannot read what its
+kernel holds (neither Linux nor macOS), only a connection never written to
+can be closed for a newcomer, so a keep-alive connection between two requests
+keeps its place until `request_timeout`.
+
+**A slow reader.** `min_send_rate` is judged over each `write_timeout`
+while a response body is being sent: the kernel must take at least that
+many bytes from the server over the window. A player on a link below it
+(256 kbit/s at the default, below any video rendition) is reset; a player
+that pauses for less than `write_timeout` and then reads fast passes, since
+the judgment is the window's average, and the time between two requests
+counts for nothing. The first window of a response may pass on the send
+buffer alone, because the buffer is filled at the response's start. Set
+`min_send_rate` to 0 to turn the rule off; `write_timeout` still resets a
+client that takes nothing at all. A client that is reset is counted in
+`write_timeouts`.
+
+**The send buffer.** Each accepted connection's kernel send buffer is set
+to `send_buffer`, which bounds what the kernel holds for a client that
+stops reading, and the cap multiplies it (256 connections at the default
+hold about 104 MiB, not the 600 MiB that the kernel's own sizing of a loopback
+connection would allow). Linux doubles the value for its own bookkeeping.
+256 KiB carries about 40 Mbit/s to a client 100 ms away; raise it for a
+faster, longer link.
+
+**A connection the server ends.** After a `Connection: close` or HTTP/1.0
+response, at the head deadline, after a `431`, or once the client has ended
+its side, the server shuts its side and keeps the connection, with its
+place under the cap, while its kernel still holds bytes the client has not
+taken (a lingering close). The client gets every byte, in order. It is reset
+instead when it takes nothing for `write_timeout`, takes less than
+`min_send_rate` over one, sends more than 64 KiB after the end, the network
+reports the connection gone, or the server stops. Where the server cannot
+count what its kernel holds (other than Linux and macOS), the client's end
+of its side ends the wait with a close, and the wait is reset one
+`write_timeout` after it began: a client that takes the whole response but
+keeps its socket open holds its place until then, and is counted in
+`write_timeouts`.
+
+**Descriptors and a disk read.** A connection holds one descriptor, its
+socket; one that is being sent a segment holds a second, the open segment
+file, so the process needs about twice `max_connections` plus a few. A
+segment is read from disk in chunks of at most 64 KiB on the server's one
+thread, so a slow disk read stalls every connection for the length of that
+read. When `accept` fails (for example the process is out of descriptors)
+the server waits 50 ms, doubling to 1 s, before it tries again, and
+resets the wait on the next success.
+
+**Statistics.** `HlsPublisher.server_stats()` and
+`HlsServerHandle.server_stats()` (Python `server_stats()`, JVM
+`serverStats()`, C `tst_hls_publisher_get_server_stats` and
+`tst_hls_server_handle_get_server_stats`) return the counters of
+`HlsServerStats`: `connections_accepted`, `connections_refused_cap`,
+`connections_evicted`, `request_timeouts`, `heads_too_large`,
+`write_timeouts`, `accept_errors`, `tls_handshake_failures` and
+`auth_rejected`. They are counted by the server as it goes; in Rust the read never takes the
+publisher's lock. Where the publisher was built without a server,
+`server_stats()` is `None` (Python), empty (JVM) or `TST_E_HLS_CONFIG` (C).
+After `finish_serving()` the handle keeps the counts from before.
+
+**Credentials.** `auth_user` without `auth_pass`, or the reverse, is refused
+at build time, as is an empty user name or password or a user name
+holding a colon. The `Basic` scheme in an `Authorization` header is matched
+in any letter case. A `HEAD` is served as a `GET` without a body; a `POST`
+is answered `404`.
+
+The server has no request-rate limit and no limit per client address, so keep
+the default loopback bind, or put a reverse proxy in front of it, when the
+clients are not trusted.
 
 On Unix the `output_dir` must be trusted: owned by the user running the
 publisher, not a symbolic link, and not writable by group or others. A

@@ -927,7 +927,7 @@ finish, not for a peer.
 | `HlsPublisher.local_addr()` / `local_port()` | the address captured when the publisher was built | raises `HlsError(FINISHED)` |
 | `repr()` on both classes | the `open` form | the `finished` form |
 | `MuxPublisher.stats()` | the counters as they stand, read one by one (a push in flight may show in one before another; none ever decreases) | raises `CLOSED` |
-| `HlsPublisher.stats()` / `hls_stats()` / `render_playlist()`, `MuxPublisher.publisher_stats()` | waits for the push, GIL released | raises `FINISHED` (`MuxPublisher`: `CLOSED`) |
+| `HlsPublisher.stats()` / `hls_stats()` / `server_stats()` / `render_playlist()`, `MuxPublisher.publisher_stats()` | waits for the push, GIL released | raises `FINISHED` (`MuxPublisher`: `CLOSED`) |
 | `push_ts()`, `cut_segment()`, `send_*()` from a second thread | waits its turn, GIL released; calls are serialized, never interleaved | raises `FINISHED` / `CLOSED` |
 | `finish()`, `finish_serving()`, `close()`, `finish_into_publisher()` | waits for the push, then consumes the publisher | `close()` is quiet, the others raise |
 
@@ -2402,6 +2402,23 @@ Both classes may be shared between threads — a pusher and a thread that
 polls `stats()` or reads `local_addr()`, say. What each call does while a
 push is in flight is listed under
 [What answers while another thread is parked](#what-answers-while-another-thread-is-parked).
+
+### The built-in server's limits and statistics
+
+The server holds every client to the bounds described in the
+[HLS guide](/docs/guides/hls.md#what-the-built-in-server-bounds). The
+`hls://` URL keys carry them (`from_url("hls://127.0.0.1:0?max_connections=8")`),
+and `HlsPublisherBuilder.http_limits(...)` sets them from keywords
+(`max_connections`, `request_timeout_ms`, `write_timeout_ms`,
+`min_send_rate`, `send_buffer`, `max_header_bytes`, `max_headers`): it
+replaces all of them at once, those a URL named included, and a keyword left
+out takes its default. A value the server cannot run with raises
+`HlsError(INVALID_CONFIG)` at `build()`.
+
+`HlsPublisher.server_stats()` returns an `HlsServerStats` (`None` when the
+publisher was built with `no_server()`), and `HlsServerHandle.server_stats()`
+the same record after `finish_serving()`; both raise `HlsError(FINISHED)`
+once the publisher is consumed or the server shut down.
 
 ### Keeping a completed VOD / EVENT playlist served
 

@@ -168,6 +168,37 @@ to the shared frame, not copies.
 The viewer cap needs no reservation: the media thread is the only code that
 opens a session, so the check and the insert happen on one thread.
 
+## HLS server
+
+The built-in HLS server runs every connection as a task on one thread. A
+segment is streamed from its file in chunks of at most 64 KiB, so the
+server holds no segment in memory, and what it holds for a client is the
+kernel's send buffer and one request head. The guide
+([HLS publisher](/docs/guides/hls.md)) describes each bound's behaviour.
+
+| Bound | Default | Where |
+|---|---|---|
+| Connections served at once | 256 | `HttpLimits::max_connections`, `max_connections` URL key |
+| TLS handshake and each request head, also the keep-alive idle time | 10 s | `request_timeout` |
+| A write that makes no progress | 30 s | `write_timeout` |
+| Slowest a client may take a response | 32 KiB a second over each `write_timeout`; 0 is off | `min_send_rate` |
+| Kernel send buffer per connection | 256 KiB (about 416 KiB held on Linux, which doubles it); 0 is the kernel's sizing | `send_buffer` |
+| Request head | 16 KiB (at most 64 KiB) | `max_header_bytes` |
+| Header lines per request | 64 (at most 1 024) | `max_headers` |
+| Bytes read from a client after the server ended the connection | 64 KiB | fixed |
+| Wait after a failed `accept` | 50 ms, doubling to 1 s | fixed |
+
+At the defaults the kernel holds at most about 104 MiB for 256 clients that
+stop reading, each until `write_timeout` or `min_send_rate` resets it.
+
+| Queue | Bound | When full | Counter |
+|---|---|---|---|
+| Connection places | `max_connections`, 256 | evict: the oldest connection with no request in progress and nothing in its kernel buffer is closed for the newcomer; with none, refuse: the newcomer is closed at once, nothing sent | `connections_evicted`, `connections_refused_cap` |
+| Kernel send buffer, per connection | `send_buffer`, 256 KiB | the write waits; a client that takes nothing for `write_timeout`, or less than `min_send_rate` over it, is reset | `write_timeouts` |
+| Request head | `max_header_bytes`, `max_headers` | refuse: answered `431` and the connection closed | `heads_too_large` |
+| Handshake, request head, idle keep-alive | `request_timeout`, 10 s | the connection is closed | `request_timeouts`, `tls_handshake_failures` for a failed handshake |
+| Connection ended by the server, bytes still in the kernel | the place under the cap, up to `write_timeout` | the connection is reset | `write_timeouts` |
+
 ## Send-path ladder
 
 A message sent through `MuxSender` meets three bounds in turn, from the

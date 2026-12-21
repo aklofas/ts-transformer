@@ -506,7 +506,7 @@ baseline (by design)" for the full rationale.
   incompatible change to the ABI shape. **0** today.
 - `TST_ABI_VERSION_MINOR` — incremented on additive, source-compatible
   changes (new event kinds, new C entry points, new error codes).
-  **34** today. History (additive bumps only — major stays at 0 pre-1.0):
+  **35** today. History (additive bumps only — major stays at 0 pre-1.0):
     - `1`: receiver-surface initial drop.
     - `2`: `ManagedDemuxReceiver` wired into
       `tst-c`; `TST_EVENT_KIND_RECONNECT_DISCONTINUITY = 6` added; TS-bytes
@@ -864,6 +864,17 @@ baseline (by design)" for the full rationale.
       RTSP client's UDP sessions take media only from the server's address
       and bind an even port pair the operating system picks in the same
       release (listed in the CHANGELOG).
+    - `35` — new symbols `tst_hls_publisher_get_server_stats` and
+      `tst_hls_server_handle_get_server_stats` (what the built-in HTTP
+      server has done since it started, into the new struct
+      `TstHlsServerStats`: connections taken, refused at the cap and
+      evicted, request and write timeouts, oversized heads, accept errors,
+      failed TLS handshakes, requests answered 401), and
+      `tst_hls_http_limits_default` and
+      `tst_hls_publisher_builder_http_limits` (the server's bounds, in the
+      new struct `TstHlsHttpLimits`). No existing symbol, layout, enum
+      value or error code changed. The server holds every client to its
+      bounds in the same release (listed in the CHANGELOG).
 - `TST_ABI_VERSION_PATCH` — incremented on internal fixes that
   preserve both shape and behaviour.
 

@@ -85,7 +85,7 @@ Every release exposes two pairs of macros in `tstrans.h` plus matching runtime a
 #define TST_VERSION_MINOR        10
 #define TST_VERSION_PATCH        0
 #define TST_ABI_VERSION_MAJOR    0   // C ABI contract version
-#define TST_ABI_VERSION_MINOR    34
+#define TST_ABI_VERSION_MINOR    35
 ```
 
 The **ABI** pair is what binding consumers should pin against. Minor bumps are additive (new entry points / new enum variants); a future major bump will be breaking (none yet — sitting at `0` pre-1.0). Check at process startup:
@@ -367,6 +367,8 @@ The ABI-18 additions harden the terminal-playlist story:
 
 - `tst_hls_publisher_finish_serving` returns an opaque `TstHlsServerHandle` (`tst_hls_server_handle_local_addr` / `_shutdown` / `_free`) that keeps the built-in server up so a completed VOD/EVENT playlist and its segments stay fetchable after the stream ends.
 - `tst_hls_publisher_builder_max_segment_duration_ms` sets the wall-clock stall guard, which force-cuts an open segment when no cut has arrived (`0` leaves the `2 × segment_duration` default); `tst_hls_publisher_get_forced_cuts` reads how often it fired.
+
+ABI 35 adds the built-in server's limits and statistics. `tst_hls_http_limits_default` fills a `TstHlsHttpLimits` (`max_connections`, `request_timeout_ms`, `write_timeout_ms`, `min_send_rate`, `send_buffer`, `max_header_bytes`, `max_headers`) with the defaults described in the [HLS guide](/docs/guides/hls.md#what-the-built-in-server-bounds); change the fields you need and pass it to `tst_hls_publisher_builder_http_limits`, which replaces all the limits at once, those a `from_url` named included. A value the server cannot run with makes `tst_hls_publisher_builder_build` fail with `TST_E_HLS_CONFIG`. `tst_hls_publisher_get_server_stats` and `tst_hls_server_handle_get_server_stats` fill a `TstHlsServerStats` (nine counters; `TST_E_HLS_CONFIG` when the publisher is finished or the handle shut down).
 
 The ABI-19 additions carry MISB ST 0604 MISP timestamps through the C ABI:
 
