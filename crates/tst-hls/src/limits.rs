@@ -60,12 +60,16 @@ pub struct HttpLimits {
     /// Elsewhere it has taken what the kernel took from the server, so a
     /// connection is stalled only while a write waits (never once the
     /// server has ended it), and only a connection never written to is
-    /// idle, or one whose request waits unread. A client that takes bytes,
-    /// however slowly, is not stalled: measured between Linux hosts 20 ms
-    /// apart, an application that reads 32 KiB a second (`min_send_rate`'s
-    /// default) left at most 1.9 s between two acknowledgments, one that
-    /// reads 16 KiB a second 2.8 s, and a client behind a 285 kbit/s link
-    /// 0.15 s. Below a `write_timeout` of 6 s, a client whose
+    /// idle, or one whose request waits unread; the kernel takes bytes in
+    /// steps, which for a client that reads slowly can come further apart
+    /// than the bound (on Linux, where this reading is not used: 6.5 to
+    /// 7.7 s behind a 285 kbit/s link), so there such a client can lose its
+    /// place, which was not measured. On Linux and macOS a client that
+    /// takes bytes, however slowly, is not stalled: measured between Linux
+    /// hosts 20 ms apart, an application that reads 32 KiB a second
+    /// (`min_send_rate`'s default) left at most 1.9 s between two
+    /// acknowledgments, one that reads 16 KiB a second 2.8 s, and a client
+    /// behind a 285 kbit/s link 0.15 s. Below a `write_timeout` of 6 s, a client whose
     /// acknowledgments come further apart than half of it can lose its
     /// place; at such a timeout, a client that reads 32 KiB a second is
     /// reset by `write_timeout` itself (measured: 5.6 to 7.0 s between two
