@@ -414,7 +414,10 @@ impl WhepServer {
 
     /// Removes the mount at `path`: its handles' pushes return
     /// [`PushError::Closed`](crate::PushError::Closed) and its viewers'
-    /// sessions are closed.
+    /// sessions are closed. It does not wait for the media thread: the
+    /// mount's [`sessions`](crate::MountHandle::sessions) is empty at once,
+    /// and the server's [`stats`](Self::stats) stops counting its sessions
+    /// once the media thread has removed them.
     ///
     /// # Errors
     ///

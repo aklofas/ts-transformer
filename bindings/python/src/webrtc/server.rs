@@ -105,8 +105,10 @@ impl PyWhepServer {
     }
 
     /// Removes the mount at `path`: its viewers' sessions end and its
-    /// handles' pushes raise `WebrtcError(CLOSED)`. Raises
-    /// `WebrtcError(MOUNT)` when nothing is mounted there.
+    /// handles' pushes raise `WebrtcError(CLOSED)`. It does not wait for the
+    /// media thread: `stats()` stops counting the mount's sessions once that
+    /// thread has removed them. Raises `WebrtcError(MOUNT)` when nothing is
+    /// mounted there.
     pub fn remove_mount(&self, py: Python<'_>, path: &str) -> PyResult<()> {
         let server = self.server(py)?;
         crate::util::allow_threads_parking(py, || server.remove_mount(path))

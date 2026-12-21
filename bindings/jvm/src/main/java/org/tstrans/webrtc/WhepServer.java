@@ -80,7 +80,9 @@ public final class WhepServer extends NativeHandle {
 
     /**
      * Remove the mount at {@code path}: its handles' pushes then throw {@code CLOSED}
-     * and its viewers' sessions are closed.
+     * and its viewers' sessions are closed. It does not wait for the media thread:
+     * {@link #stats()} stops counting the mount's sessions once that thread has removed
+     * them.
      *
      * @throws WebrtcException {@code MOUNT} when nothing is mounted at {@code path}
      */
