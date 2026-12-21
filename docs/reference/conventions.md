@@ -401,14 +401,16 @@ bind URL takes no query.
 | `auth_user` | HTTP Basic user name | text | `hls(s)` |
 | `cert` | Server certificate | PEM file path; an `hlss` publisher | `hls(s)` |
 | `key` | Server private key | PEM file path; an `hlss` publisher | `hls(s)` |
-| `max_connections` | Connections served at once; one over the cap is closed at once | count | `hls(s)` |
+| `max_connections` | Connections served at once; at the cap a newcomer takes the place of an idle one, or is closed at once | count | `hls(s)` |
 | `max_header_bytes` | Largest request head; a larger one is answered 431 | bytes with the `K`/`M` forms, at most 64K | `hls(s)` |
 | `max_headers` | Most header lines in one request; more are answered 431 | count, at most 1024 | `hls(s)` |
+| `min_send_rate` | A client that takes less over each write_timeout while a response is sent is reset; 0 turns it off | bytes a second with the `K`/`M` forms | `hls(s)` |
 | `mode` | Playlist mode | `live`, `event`, `vod` | `hls(s)` |
 | `output_dir` | Where segments and playlists are written | directory path | `hls(s)` |
 | `playlist_window` | Segments kept in a live playlist | count | `hls(s)` |
 | `request_timeout` | Deadline for the TLS handshake, then for each request head; also the keep-alive idle bound | milliseconds | `hls(s)` |
 | `segment_duration` | Target segment length | seconds | `hls(s)` |
+| `send_buffer` | Each connection's send buffer in the kernel; 0 leaves it to the kernel | bytes with the `K`/`M` forms | `hls(s)` |
 | `write_timeout` | A write that makes no progress this long resets the connection | milliseconds | `hls(s)` |
 | `aes-type` | Encryption key size | 128, 192 or 256; needs `secret` | `rist` |
 | `bandwidth` | Alias of `recovery_maxbitrate`; a different value is an error | kilobits per second | `rist` |
