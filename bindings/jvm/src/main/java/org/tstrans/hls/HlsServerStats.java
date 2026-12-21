@@ -11,7 +11,10 @@ package org.tstrans.hls;
  *
  * @param connectionsAccepted Connections taken under the cap.
  * @param connectionsRefusedCap Connections closed at once, nothing sent, because {@code
- *     max_connections} were open and none could give its place.
+ *     max_connections} were open and none could give its place. Refusals rising while {@code
+ *     connectionsEvicted} stays flat and {@code writeTimeouts} rise mean clients of one source that
+ *     read nothing, such as behind a NAT or proxy: no newcomer of their own source takes their
+ *     places.
  * @param connectionsEvicted Connections that gave their place to a newcomer at the cap (see {@code
  *     max_connections}): an idle one, waiting for its first request or for the next with nothing of
  *     it in progress or in the kernel, closed; or one of another source than the newcomer's whose

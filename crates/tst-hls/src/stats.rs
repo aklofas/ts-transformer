@@ -45,6 +45,10 @@ tst_core::binding_record! {
         pub connections_accepted: u64,
         /// Connections closed at once, nothing sent, because
         /// `max_connections` were open and none could give its place.
+        /// Refusals rising while `connections_evicted` stays flat and
+        /// `write_timeouts` rise mean clients of one source that read
+        /// nothing, such as behind a NAT or proxy: no newcomer of their own
+        /// source takes their places.
         pub connections_refused_cap: u64,
         /// Connections that gave their place to a newcomer at the cap (see
         /// `HttpLimits::max_connections`): an idle one, waiting for its
