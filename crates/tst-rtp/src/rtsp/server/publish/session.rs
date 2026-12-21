@@ -362,6 +362,9 @@ mod tests {
         // A degenerate request (one channel for both) is not honoured.
         assert_eq!(s.interleaved_pair_for(Some((4, 4))), Some((2, 3)));
         assert_eq!(s.interleaved_pair_for(Some((8, 9))), Some((8, 9)));
+        // Free as an RTP channel, but its RTCP channel is the first track's RTP.
+        s.tracks[0].transport = Some(TrackTransport::Interleaved { rtp: 6, rtcp: 7 });
+        assert_eq!(s.interleaved_pair_for(Some((5, 6))), Some((0, 1)));
     }
 
     /// Models the synchronous tail of a UDP ingest poll that has already
