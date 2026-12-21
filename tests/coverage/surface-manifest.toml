@@ -1925,7 +1925,7 @@ kind = "rust"
 crate = "tst-hls"
 item = "tst_hls::builder::HlsPublisherBuilder::http_limits"
 owning_tests = ["crates/tst-hls/src/builder.rs", "crates/tst-hls/tests/net_http_admission.rs", "bindings/c/tests/transports/hls_server_limits.rs", "bindings/python/tests/test_hls_server_limits.py", "bindings/jvm/src/test/java/org/tstrans/hls/HlsServerLimitsTest.java"]
-bindings = ["java:org.tstrans.hls.HlsPublisherBuilder.httpLimits", "c:tst_hls_publisher_builder_http_limits", "python:tstrans.hls.HlsPublisherBuilder.http_limits", "swift:deferred", "kotlin:deferred"]
+bindings = ["java:org.tstrans.hls.HlsPublisherBuilder.httpLimits", "c:tst_hls_publisher_builder_max_connections", "python:tstrans.hls.HlsPublisherBuilder.http_limits", "swift:deferred", "kotlin:deferred"]
 scenario_ids = []
 tier = "A"
 
@@ -1934,7 +1934,63 @@ kind = "rust"
 crate = "tst-hls"
 item = "tst_hls::HttpLimits"
 owning_tests = ["crates/tst-hls/src/url.rs", "crates/tst-hls/tests/net_http_admission.rs", "bindings/c/tests/transports/hls_server_limits.rs", "bindings/python/tests/test_hls_server_limits.py", "bindings/jvm/src/test/java/org/tstrans/hls/HlsServerLimitsTest.java"]
-bindings = ["java:org.tstrans.hls.HttpLimits", "c:TstHlsHttpLimits", "python:tstrans.hls.HlsPublisherBuilder.http_limits", "swift:deferred", "kotlin:deferred"]
+bindings = ["java:org.tstrans.hls.HttpLimits", "c:n/a(one builder setter per limit: tst_hls_publisher_builder_max_connections and its six siblings)", "python:tstrans.hls.HttpLimits", "swift:deferred", "kotlin:deferred"]
+scenario_ids = []
+tier = "A"
+
+[[surface]]
+kind = "rust"
+crate = "tst-hls"
+item = "tst_hls::publisher::HlsPublisher::server_stats_handle"
+owning_tests = ["crates/tst-hls/src/publisher.rs", "bindings/c/tests/transports/hls_server_limits.rs", "bindings/python/tests/test_hls_server_limits.py", "bindings/jvm/src/test/java/org/tstrans/hls/HlsServerLimitsTest.java"]
+bindings = ["java:org.tstrans.hls.HlsPublisher.serverStats", "c:tst_hls_publisher_get_server_stats", "python:tstrans.hls.HlsPublisher.server_stats", "swift:deferred", "kotlin:deferred"]
+scenario_ids = []
+tier = "A"
+
+[[surface]]
+kind = "rust"
+crate = "tst-hls"
+item = "tst_hls::publisher::HlsServerHandle::server_stats_handle"
+owning_tests = ["crates/tst-hls/src/publisher.rs"]
+bindings = ["java:n/a(HlsServerHandle.serverStats reads the same counters)", "c:n/a(tst_hls_server_handle_get_server_stats reads the same counters)", "python:n/a(HlsServerHandle.server_stats reads the same counters)", "swift:deferred", "kotlin:deferred"]
+scenario_ids = []
+tier = "A"
+
+# HlsServerStatsHandle: the server's counters read without the publisher; each
+# binding's mux publisher reads them through it.
+[[surface]]
+kind = "rust"
+crate = "tst-hls"
+item = "tst_hls::HlsServerStatsHandle"
+owning_tests = ["crates/tst-hls/src/publisher.rs", "bindings/c/tests/transports/hls_server_limits.rs", "bindings/python/tests/test_hls_server_limits.py", "bindings/jvm/src/test/java/org/tstrans/hls/HlsServerLimitsTest.java"]
+bindings = ["java:org.tstrans.hls.MuxPublisher.serverStats", "c:tst_mux_publisher_get_server_stats", "python:tstrans.hls.MuxPublisher.server_stats", "swift:deferred", "kotlin:deferred"]
+scenario_ids = []
+tier = "A"
+
+[[surface]]
+kind = "rust"
+crate = "tst-hls"
+item = "tst_hls::stats::HlsServerStatsHandle"
+owning_tests = ["crates/tst-hls/src/publisher.rs", "bindings/c/tests/transports/hls_server_limits.rs", "bindings/python/tests/test_hls_server_limits.py", "bindings/jvm/src/test/java/org/tstrans/hls/HlsServerLimitsTest.java"]
+bindings = ["java:org.tstrans.hls.MuxPublisher.serverStats", "c:tst_mux_publisher_get_server_stats", "python:tstrans.hls.MuxPublisher.server_stats", "swift:deferred", "kotlin:deferred"]
+scenario_ids = []
+tier = "A"
+
+[[surface]]
+kind = "rust"
+crate = "tst-hls"
+item = "tst_hls::stats::HlsServerStatsHandle::stats"
+owning_tests = ["crates/tst-hls/src/publisher.rs", "bindings/c/tests/transports/hls_server_limits.rs", "bindings/python/tests/test_hls_server_limits.py", "bindings/jvm/src/test/java/org/tstrans/hls/HlsServerLimitsTest.java"]
+bindings = ["java:org.tstrans.hls.MuxPublisher.serverStats", "c:tst_mux_publisher_get_server_stats", "python:tstrans.hls.MuxPublisher.server_stats", "swift:deferred", "kotlin:deferred"]
+scenario_ids = []
+tier = "A"
+
+[[surface]]
+kind = "rust"
+crate = "tst-hls"
+item = "tst_hls::builder::HlsPublisherBuilder::config"
+owning_tests = ["crates/tst-hls/src/builder.rs", "bindings/c/tests/transports/hls_server_limits.rs", "bindings/python/tests/test_hls_server_limits.py", "bindings/jvm/src/test/java/org/tstrans/hls/HlsServerLimitsTest.java"]
+bindings = ["java:org.tstrans.hls.HlsPublisherBuilder.httpLimits", "c:deferred(no C builder getter for any setting)", "python:tstrans.hls.HlsPublisherBuilder.http_limits_in_effect", "swift:deferred", "kotlin:deferred"]
 scenario_ids = []
 tier = "A"
 

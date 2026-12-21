@@ -791,6 +791,10 @@ const HLS_PARSE: &[Row] = &[
         R("`auth_pass` needs `auth_user`: name both or neither"),
     ),
     (
+        "hls://192.0.2.10:8080?auth_user=alice&auth_pass=s3cret",
+        A(&[("auth_user", "alice"), ("auth_pass", "s3cret")]),
+    ),
+    (
         "hlss://192.0.2.10:8443?cert=/tmp/s.crt&key=/tmp/s.key",
         A(&[("cert", "/tmp/s.crt"), ("key", "/tmp/s.key")]),
     ),
@@ -822,21 +826,11 @@ fn effective_hls(url: &str) -> Effective {
             "none".into()
         }
     };
-    // A credential given alone is dropped by the config (no auth is
-    // configured), so a lone one is read back from the query text.
-    let lone = |key: &str| {
-        url.split_once('?')
-            .and_then(|(_, q)| {
-                q.split('&')
-                    .filter_map(|p| p.split_once('='))
-                    .rfind(|(k, _)| *k == key)
-                    .map(|(_, v)| v.to_string())
-            })
-            .unwrap_or_else(|| "none".into())
-    };
+    // A URL that parses names both credentials or neither (a lone one is
+    // refused), so no auth means neither was given.
     let (auth_user, auth_pass) = match &c.basic_auth {
         Some((user, pass)) => (user.clone(), pass.clone()),
-        None => (lone("auth_user"), lone("auth_pass")),
+        None => ("none".into(), "none".into()),
     };
     Ok(vec![
         ("addr", c.bind.ip().to_string()),

@@ -228,13 +228,20 @@ shapes are:
 
 The built-in server holds every client to the bounds of `HttpLimits`. Each
 has a default that a public-facing server would also choose; change them
-with `HlsPublisherBuilder::http_limits` (Python `http_limits(...)`, JVM
-`httpLimits(HttpLimits)`, C `tst_hls_publisher_builder_http_limits`) or the
-URL keys of the same names (see the URL key table in
-[conventions](/docs/reference/conventions.md)). `http_limits` replaces all
-the limits at once, those a URL named included. A zero cap or timeout, a
-head limit over its most, or a send buffer over its most is refused when
-the publisher is built.
+with the URL keys of the same names (see the URL key table in
+[conventions](/docs/reference/conventions.md)) or from code. In Rust,
+`HlsPublisherBuilder::http_limits` replaces all seven, those a URL named
+included, and `config().http_limits` reads the limits in effect, so
+`b.http_limits(b.config().http_limits.with_max_connections(8))` changes one
+and keeps the others. The bindings do the same: Python
+`http_limits(max_connections=8)` changes the limits it is given and keeps the
+rest (`http_limits_in_effect()` reads them), the JVM reads them with
+`httpLimits()` (`b.httpLimits(b.httpLimits().withMaxConnections(8))`), and C
+has one setter per limit (`tst_hls_publisher_builder_max_connections`, …),
+each keeping the others. A zero cap or timeout is refused when the publisher
+is built. A head limit or send buffer over its most is refused where it is
+given: in a URL when the URL is parsed (kind `URL`), through a setter when
+the publisher is built (kind `INVALID_CONFIG`, C `TST_E_HLS_CONFIG`).
 
 | Limit | Default | What it bounds |
 |---|---|---|
@@ -277,8 +284,9 @@ client that takes nothing at all. A client that is reset is counted in
 to `send_buffer`, which bounds what the kernel holds for a client that
 stops reading, and the cap multiplies it (256 connections at the default
 hold about 104 MiB, not the 600 MiB that the kernel's own sizing of a loopback
-connection would allow). Linux doubles the value for its own bookkeeping.
-256 KiB carries about 40 Mbit/s to a client 100 ms away; raise it for a
+connection would allow). Linux doubles the value for its own bookkeeping and
+holds about 416 KiB at the default, which carries about 34 Mbit/s to a client
+100 ms away; where the value is not doubled, about 21 Mbit/s. Raise it for a
 faster, longer link.
 
 **A connection the server ends.** After a `Connection: close` or HTTP/1.0
@@ -311,14 +319,27 @@ resets the wait on the next success.
 `HlsServerStats`: `connections_accepted`, `connections_refused_cap`,
 `connections_evicted`, `request_timeouts`, `heads_too_large`,
 `write_timeouts`, `accept_errors`, `tls_handshake_failures` and
-`auth_rejected`. They are counted by the server as it goes; in Rust the read never takes the
-publisher's lock. Where the publisher was built without a server,
-`server_stats()` is `None` (Python), empty (JVM) or `TST_E_HLS_CONFIG` (C).
-After `finish_serving()` the handle keeps the counts from before.
+`auth_rejected`. They are counted by the server as it goes, and a read never
+waits for a push or cut on another thread: each counter is read on its own,
+so a read while the server counts may show one ahead of another, and none
+ever decreases. The counters stay readable while a `MuxPublisher` runs the
+publisher: in Rust take `HlsPublisher::server_stats_handle()` before the
+publisher moves into the shell (an `HlsServerStatsHandle`, which also keeps
+answering after the publisher is gone); the bindings' mux publishers read
+them directly (Python `MuxPublisher.server_stats()`, JVM
+`MuxPublisher.serverStats()`, C `tst_mux_publisher_get_server_stats`). Where
+the publisher was built without a server, `server_stats()` is `None` (Rust,
+Python), empty (JVM) or `TST_E_HLS_CONFIG` (C). After `finish_serving()` the
+handle keeps the counts from before.
 
-**Credentials.** `auth_user` without `auth_pass`, or the reverse, is refused
-at build time, as is an empty user name or password or a user name
-holding a colon. The `Basic` scheme in an `Authorization` header is matched
+**Credentials.** `auth_user` without `auth_pass`, or the reverse, is refused,
+as is an empty user name or password or a user name holding a colon (a colon
+in the password is fine). In a URL the refusal comes when the URL is parsed,
+with kind `URL` (Rust `from_url`, Python `from_url`, C
+`tst_hls_publisher_builder_from_url`; the JVM parses the URL in `build()`);
+through `basic_auth` it comes when the publisher is built, with kind
+`INVALID_CONFIG` (C `TST_E_HLS_CONFIG`). Without a server `basic_auth` is
+ignored, so `no_server()` builds with a pair the URL path refuses. The `Basic` scheme in an `Authorization` header is matched
 in any letter case. A `HEAD` is served as a `GET` without a body; a `POST`
 is answered `404`.
 

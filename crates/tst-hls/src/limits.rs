@@ -102,8 +102,9 @@ pub struct HttpLimits {
     /// sizing, which grows a loopback connection's buffer to about 2.6 MB
     /// on Linux and a distant one's up to the system's most. It bounds what
     /// the kernel holds for a client that stops reading, which the cap
-    /// multiplies. Linux doubles the value set for its own bookkeeping; 256
-    /// KiB carries about 40 Mbit/s to a client 100 ms away.
+    /// multiplies. Linux doubles the value set for its own bookkeeping and
+    /// holds about 416 KiB at the default, which carries about 34 Mbit/s to
+    /// a client 100 ms away; where it is not doubled, about 21 Mbit/s.
     pub send_buffer: usize,
 }
 

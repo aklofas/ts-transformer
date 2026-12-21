@@ -43,8 +43,10 @@ impl HlsPublisherBuilder {
     }
 
     /// Files-only mode: write segments and the playlist, start no HTTP
-    /// server. `bind`, `basic_auth` and TLS are then ignored (no TLS path
-    /// is checked or loaded); with the `serve` feature,
+    /// server. `bind`, `basic_auth`, the HTTP limits and TLS are then
+    /// ignored (no TLS path is checked or loaded, and a credential pair the
+    /// URL path would refuse is not checked either); with the `serve`
+    /// feature,
     /// [`HlsPublisher::local_addr`] is `None` and
     /// [`HlsPublisher::finish_serving`] is refused after it writes the
     /// terminal playlist. Without the `serve` feature no server ever starts.

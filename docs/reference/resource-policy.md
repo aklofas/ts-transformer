@@ -182,7 +182,7 @@ kernel's send buffer and one request head. The guide
 | TLS handshake and each request head, also the keep-alive idle time | 10 s | `request_timeout` |
 | A write that makes no progress | 30 s | `write_timeout` |
 | Slowest a client may take a response | 32 KiB a second over each `write_timeout`; 0 is off | `min_send_rate` |
-| Kernel send buffer per connection | 256 KiB (about 416 KiB held on Linux, which doubles it); 0 is the kernel's sizing | `send_buffer` |
+| Kernel send buffer per connection | 256 KiB (about 416 KiB held on Linux, which doubles it: about 34 Mbit/s to a client 100 ms away); 0 is the kernel's sizing | `send_buffer` |
 | Request head | 16 KiB (at most 64 KiB) | `max_header_bytes` |
 | Header lines per request | 64 (at most 1 024) | `max_headers` |
 | Bytes read from a client after the server ended the connection | 64 KiB | fixed |

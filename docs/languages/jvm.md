@@ -3416,13 +3416,18 @@ empty after `noServer()` like `localAddr()`. `finishServing()` returns an
 seeds a builder from a URL; later setters overlay it. The built-in server holds
 every client to the bounds described in the
 [HLS guide](/docs/guides/hls.md#what-the-built-in-server-bounds): the URL keys
-carry them, and `httpLimits(HttpLimits.defaults().withMaxConnections(8)...)`
-sets them from code. It replaces all the limits at once, those a URL named
-included; a limit not changed takes its default, and a value the server cannot
-run with is refused by `build()` as `HlsException(INVALID_CONFIG)`.
-`publisher.serverStats()` returns an `Optional<HlsServerStats>` (empty after
-`noServer()`) and `HlsServerHandle.serverStats()` the same record after
-`finishServing()`. Basic auth
+carry them, and `httpLimits(HttpLimits)` sets them from code. It replaces all
+seven, those a URL named included; `httpLimits()` reads the limits in effect
+(the URL's over the defaults), so `b.httpLimits(b.httpLimits().withMaxConnections(8))`
+changes one and keeps the others. `HttpLimits` has a getter per limit
+(`maxConnections()`, `requestTimeoutMs()`, …), `equals` and a `toString` that
+names them. A value the server cannot run with is refused by `build()` as
+`HlsException(INVALID_CONFIG)`. `publisher.serverStats()` returns an
+`Optional<HlsServerStats>` (empty after `noServer()`),
+`MuxPublisher.serverStats()` the same counters while the shell runs the
+publisher, and `HlsServerHandle.serverStats()` the same record after
+`finishServing()`, with the counts from before kept. None of them waits for a
+push on another thread. Basic auth
 (`basicAuth(user, pass)`) and HTTPS (`enableTls(certPath, keyPath)`) are on the
 builder. Errors are `HlsException` with `Kind` {`IO`, `INVALID_CONFIG`,
 `FINISHED`, `TLS`, `URL`, `BIND_FAILED`, `UNALIGNED_PUSH_TS`, `TLS_DISABLED`,
