@@ -806,29 +806,56 @@ fn a_response_in_progress_is_never_cut_for_a_newcomer() {
     p.finish().unwrap();
 }
 
-/// A TCP connection to `addr` from the source address `src`.
+/// A TCP connection from the source address `src` to the server at `addr`
+/// on 127.0.0.1, reached on ::1 from an IPv6 source.
 fn connect_from(addr: SocketAddr, src: IpAddr) -> TcpStream {
-    let sock = socket2::Socket::new(socket2::Domain::IPV4, socket2::Type::STREAM, None).unwrap();
+    let to = match src {
+        IpAddr::V4(_) => addr,
+        IpAddr::V6(_) => SocketAddr::new(std::net::Ipv6Addr::LOCALHOST.into(), addr.port()),
+    };
+    let sock = socket2::Socket::new(
+        socket2::Domain::for_address(to),
+        socket2::Type::STREAM,
+        None,
+    )
+    .unwrap();
     sock.bind(&SocketAddr::new(src, 0).into()).unwrap();
-    sock.connect(&addr.into()).unwrap();
+    sock.connect(&to.into()).unwrap();
     let s: TcpStream = sock.into();
     s.set_read_timeout(Some(SLACK)).unwrap();
     s
 }
 
-/// A second loopback source address, 127.0.0.2. All of 127/8 is the
-/// loopback on Linux and Windows; macOS has only 127.0.0.1, and the tests
-/// that need a second address are skipped there.
-fn second_source(test: &str) -> Option<IpAddr> {
-    let second = IpAddr::from([127, 0, 0, 2]);
-    match std::net::TcpListener::bind((second, 0)) {
-        Ok(_) => Some(second),
-        Err(e) if cfg!(target_os = "linux") => panic!("127.0.0.2: {e}"),
-        Err(e) => {
-            eprintln!("{test}: skipped, no second loopback address here ({e})");
-            None
-        }
-    }
+/// The second source of the tests whose clients come from two; to the
+/// server a source is an IPv4 address or an IPv6 /64. All of 127/8 is the
+/// loopback on Linux and Windows, so there it is 127.0.0.2. macOS has only
+/// 127.0.0.1: there it is ::1, and the server binds both families
+/// ([`BOTH`]).
+#[cfg(not(target_os = "macos"))]
+const SECOND: IpAddr = IpAddr::V4(std::net::Ipv4Addr::new(127, 0, 0, 2));
+#[cfg(target_os = "macos")]
+const SECOND: IpAddr = IpAddr::V6(std::net::Ipv6Addr::LOCALHOST);
+
+/// Where a server with clients from [`SECOND`] binds.
+#[cfg(not(target_os = "macos"))]
+const BOTH: &str = "127.0.0.1";
+#[cfg(target_os = "macos")]
+const BOTH: &str = "[::]";
+
+/// Like [`start`], for clients from 127.0.0.1 and from [`SECOND`]; the
+/// address given is the server's on 127.0.0.1.
+fn start_both(label: &str, query: &str, segment_bytes: usize) -> (HlsPublisher, SocketAddr, Dir) {
+    let (p, addr, dir) = publish(
+        label,
+        &format!("hls://{BOTH}:0?mode=event&{query}"),
+        segment_bytes,
+    );
+    (p, on_127_0_0_1(addr), dir)
+}
+
+/// The server's address on 127.0.0.1, whatever it is bound to.
+fn on_127_0_0_1(addr: SocketAddr) -> SocketAddr {
+    SocketAddr::from(([127, 0, 0, 1], addr.port()))
 }
 
 /// Threads that each open a connection, send a request for the segment,
@@ -991,15 +1018,12 @@ fn clients_that_read_nothing_and_connect_again_do_not_keep_others_out() {
 /// place a newcomer takes is one of the source that holds the most.
 #[test]
 fn silent_clients_from_one_address_do_not_keep_out_a_client_from_another() {
-    let Some(second) = second_source("silent_clients_from_one_address") else {
-        return;
-    };
-    let (p, addr, _dir) = start("cap-source", "max_connections=8", 376);
+    let (p, addr, _dir) = start_both("cap-source", "max_connections=8", 376);
     let silent = SilentClients::start(addr, 8);
     let st = server_stats_when(&p, |s| s.connections_accepted >= 8);
     assert!(st.connections_accepted >= 8, "{st:?}");
     let served = (0..40)
-        .filter(|_| status_from(addr, second, Duration::from_millis(10)) == Some(200))
+        .filter(|_| status_from(addr, SECOND, Duration::from_millis(10)) == Some(200))
         .count();
     silent.stop();
     let st = p.server_stats().unwrap();
@@ -1045,14 +1069,11 @@ fn read_pausing(
 #[cfg(any(target_os = "linux", target_os = "macos"))]
 #[test]
 fn stalled_clients_from_one_address_take_no_place_from_slow_readers_from_another() {
-    let Some(second) = second_source("stalled_clients_from_one_address") else {
-        return;
-    };
     allow_open_files(1024);
-    let (p, addr, _dir) = start("cap-mix", "max_connections=8", STALLING_SEGMENT);
+    let (p, addr, _dir) = start_both("cap-mix", "max_connections=8", STALLING_SEGMENT);
     let readers: Vec<_> = (0..2)
         .map(|_| {
-            let mut s = connect_from(addr, second);
+            let mut s = connect_from(addr, SECOND);
             s.write_all(get("/segment_00000.ts").as_bytes()).unwrap();
             std::thread::spawn(move || read_pausing(&mut s, 512 * 1024, Duration::from_secs(4), 1))
         })
@@ -1062,7 +1083,7 @@ fn stalled_clients_from_one_address_take_no_place_from_slow_readers_from_another
     let _ = server_stats_when(&p, |s| s.connections_accepted >= 8);
     let mut served = 0;
     while readers.iter().any(|r| !r.is_finished()) {
-        if status_from(addr, second, Duration::ZERO) == Some(200) {
+        if status_from(addr, SECOND, Duration::ZERO) == Some(200) {
             served += 1;
         }
         std::thread::sleep(Duration::from_millis(50));
@@ -2309,16 +2330,36 @@ mod tls {
         query: &str,
         segment_bytes: usize,
     ) -> (HlsPublisher, SocketAddr, Cert, Dir, Dir) {
+        start_tls_on("127.0.0.1", label, query, segment_bytes)
+    }
+
+    /// Like [`start_tls`], for clients from 127.0.0.1 and from [`SECOND`].
+    fn start_tls_both(
+        label: &str,
+        query: &str,
+        segment_bytes: usize,
+    ) -> (HlsPublisher, SocketAddr, Cert, Dir, Dir) {
+        start_tls_on(BOTH, label, query, segment_bytes)
+    }
+
+    /// An `hlss://` server bound to `host`; the address given is its
+    /// address on 127.0.0.1.
+    fn start_tls_on(
+        host: &str,
+        label: &str,
+        query: &str,
+        segment_bytes: usize,
+    ) -> (HlsPublisher, SocketAddr, Cert, Dir, Dir) {
         let cert_dir = tmpdir(&format!("{label}-cert"));
         std::fs::create_dir_all(&cert_dir.0).unwrap();
         let c = cert(&cert_dir);
         let url = format!(
-            "hlss://127.0.0.1:0?mode=event&cert={}&key={}&{query}",
+            "hlss://{host}:0?mode=event&cert={}&key={}&{query}",
             c.cert.display(),
             c.key.display()
         );
         let (p, addr, dir) = publish(label, &url, segment_bytes);
-        (p, addr, c, dir, cert_dir)
+        (p, on_127_0_0_1(addr), c, dir, cert_dir)
     }
 
     /// A TLS stream to `addr` that trusts `c`, its handshake done.
@@ -2474,14 +2515,11 @@ mod tls {
     /// connection waiting longer than any plain request.
     #[test]
     fn silent_clients_from_one_address_do_not_keep_out_tls_clients_from_another() {
-        let Some(second) = second_source("silent_clients_from_one_address_tls") else {
-            return;
-        };
         #[cfg(unix)]
         allow_open_files(2048);
         for (cap, silent) in [(8, 8), (64, 256)] {
             let (p, addr, c, _dir, _cert_dir) =
-                start_tls("tls-source", &format!("max_connections={cap}"), 376);
+                start_tls_both("tls-source", &format!("max_connections={cap}"), 376);
             let loops = SilentClients::start(addr, silent);
             let st = server_stats_when(&p, |s| s.connections_accepted >= cap);
             assert!(st.connections_accepted >= cap, "{st:?}");
@@ -2490,7 +2528,7 @@ mod tls {
                     // Apart enough that this client's own ended connections
                     // are gone before its next.
                     std::thread::sleep(Duration::from_millis(100));
-                    let mut s = client_on(connect_from(addr, second), &c);
+                    let mut s = client_on(connect_from(addr, SECOND), &c);
                     s.write_all(get("/playlist.m3u8").as_bytes()).is_ok()
                         && read_response(&mut s) == 200
                 })
