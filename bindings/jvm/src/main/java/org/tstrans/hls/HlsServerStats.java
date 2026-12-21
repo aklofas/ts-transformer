@@ -11,11 +11,13 @@ package org.tstrans.hls;
  *
  * @param connectionsAccepted Connections taken under the cap.
  * @param connectionsRefusedCap Connections closed at once, nothing sent, because {@code
- *     max_connections} were open, none of them idle.
- * @param connectionsEvicted Connections closed to give their place to a newcomer at the cap: each
- *     the oldest waiting for its first request or for the next with nothing of it in progress or in
- *     the kernel either way (see {@code max_connections}). Where the server does not ask the kernel
- *     (neither Linux nor macOS), only a connection never written to is closed for a newcomer.
+ *     max_connections} were open and none could give its place.
+ * @param connectionsEvicted Connections that gave their place to a newcomer at the cap (see {@code
+ *     max_connections}): an idle one, waiting for its first request or for the next with nothing of
+ *     it in progress or in the kernel, closed; or one whose client had taken nothing for 3 s (or
+ *     half of {@code write_timeout}, when shorter) while the server had bytes for it, reset. Where
+ *     the server does not ask the kernel (neither Linux nor macOS), only a connection never written
+ *     to is idle.
  * @param requestTimeouts Connections ended by {@code request_timeout}: the TLS handshake, a request
  *     head, or the idle time before the next request ran out. On Linux and macOS a keep-alive
  *     connection whose client is still taking the last response when the deadline comes is not

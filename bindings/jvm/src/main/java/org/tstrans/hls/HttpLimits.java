@@ -59,9 +59,12 @@ public final class HttpLimits {
 
     /**
      * Connections served at once, one the server has ended and that still holds its
-     * place included (default 256). At the cap a newcomer takes the place of the
-     * oldest connection with no request in progress and nothing in the kernel; with
-     * none such it is closed at once, with nothing sent.
+     * place included (default 256). At the cap a newcomer takes the place of an idle
+     * connection, which is closed, or failing that of one whose client has taken
+     * nothing for 3 s (or half the write timeout, when shorter) while the server has
+     * bytes for it, which is reset; either is chosen among the connections of the
+     * client address that holds the most places. With neither, the newcomer is closed
+     * at once, with nothing sent.
      *
      * @throws IllegalArgumentException if {@code n < 0}
      */

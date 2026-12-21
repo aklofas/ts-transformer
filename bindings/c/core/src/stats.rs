@@ -815,9 +815,11 @@ pub struct TstHlsServerStats {
     /// Connections taken under the cap.
     pub connections_accepted: u64,
     /// Connections closed at once, nothing sent, because `max_connections`
-    /// were open, none of them idle.
+    /// were open and none could give its place.
     pub connections_refused_cap: u64,
-    /// Connections closed to give their place to a newcomer at the cap.
+    /// Connections that gave their place to a newcomer at the cap: an idle
+    /// one, closed, or one whose client had taken nothing for 3 s (or half
+    /// the write timeout, when shorter), reset.
     pub connections_evicted: u64,
     /// Connections ended by the request timeout: the TLS handshake, a
     /// request head, or the idle time before the next request ran out.
