@@ -35,6 +35,7 @@ pub mod tls;
 
 mod binding_kind;
 
+mod poll_stream;
 mod recv_knobs;
 
 pub use builder::{TcpListenerBuilder, TcpTransportBuilder};

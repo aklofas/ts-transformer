@@ -3033,6 +3033,7 @@ dependencies = [
  "tst-core",
  "tst-pipeline",
  "tst-test-helpers",
+ "windows-sys 0.61.2",
 ]
 
 [[package]]
