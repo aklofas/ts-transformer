@@ -440,6 +440,83 @@ fn ending_sessions_once_the_media_thread_is_gone_is_shutdown() {
     wait_until_the_media_thread_is_gone(&m);
 }
 
+/// A datagram starting with this and a mode byte holds the media thread
+/// until a request is queued; the next `end_sessions` request then meets a
+/// panic (`1` before the sessions close, `2` after, `3` inside the publish)
+/// or has its reply dropped unanswered (`4`). After such a panic the thread
+/// holds once more, before it publishes that no session is open, until the
+/// next request is queued.
+#[cfg(feature = "test-hooks")]
+const END_SESSIONS_HOOK_MARKER: &[u8] = b"\x80tsthookendsessions";
+
+/// Arms `mode` of the end-sessions hook on `srv` and waits until the media
+/// thread holds for the request.
+#[cfg(feature = "test-hooks")]
+fn arm_the_end_sessions_hook(srv: &WhepServer, mode: u8) {
+    let poke = std::net::UdpSocket::bind("127.0.0.1:0").unwrap();
+    let datagram = [END_SESSIONS_HOOK_MARKER, &[mode]].concat();
+    poke.send_to(&datagram, srv.media_addr()).unwrap();
+    assert!(
+        eventually(|| srv.stall_for_test().0.is_some(), Duration::from_secs(5)),
+        "the media thread never held"
+    );
+}
+
+/// `end_sessions` whose request the media thread held when a panic ended
+/// it: `Shutdown` only once the readers show no session, however long the
+/// unwinding takes, and `stop()` then joins at once.
+#[cfg(feature = "test-hooks")]
+fn a_request_held_as_the_thread_dies_reads_shutdown_after_the_readers_clear(mode: u8) {
+    let (srv, m, _viewers) = serving(2);
+    arm_the_end_sessions_hook(&srv, mode);
+    let t = Instant::now();
+    let got = srv.end_sessions("/cam");
+    let at_return = readers(&srv, &m);
+    let took = t.elapsed();
+    assert!(matches!(got, Err(WhepServerError::Shutdown)), "{got:?}");
+    assert_eq!(at_return, (0, 0, 0), "the readers when it returned");
+    assert!(took < Duration::from_secs(1), "{took:?}");
+    let t = Instant::now();
+    srv.stop();
+    assert!(t.elapsed() < Duration::from_secs(1) && srv.threads_joined_for_test());
+}
+
+#[cfg(feature = "test-hooks")]
+#[test]
+fn a_panic_before_the_sessions_close_reads_shutdown_after_the_readers_clear() {
+    a_request_held_as_the_thread_dies_reads_shutdown_after_the_readers_clear(1);
+}
+
+#[cfg(feature = "test-hooks")]
+#[test]
+fn a_panic_after_the_sessions_close_reads_shutdown_after_the_readers_clear() {
+    a_request_held_as_the_thread_dies_reads_shutdown_after_the_readers_clear(2);
+}
+
+#[cfg(feature = "test-hooks")]
+#[test]
+fn a_panic_inside_the_publish_reads_shutdown_after_the_readers_clear() {
+    a_request_held_as_the_thread_dies_reads_shutdown_after_the_readers_clear(3);
+}
+
+/// A request a running media thread dropped unanswered is a `Timeout`,
+/// never `Shutdown`: the thread answers the check that follows, so it is
+/// not gone. Nothing was carried out, and the next request is.
+#[cfg(feature = "test-hooks")]
+#[test]
+fn a_request_a_running_media_thread_drops_unanswered_is_a_timeout() {
+    let (srv, m, _viewers) = serving(1);
+    arm_the_end_sessions_hook(&srv, 4);
+    let t = Instant::now();
+    let got = srv.end_sessions("/cam");
+    assert!(matches!(got, Err(WhepServerError::Timeout)), "{got:?}");
+    assert!(t.elapsed() < Duration::from_secs(1), "{:?}", t.elapsed());
+    assert_eq!(readers(&srv, &m), (1, 1, 1));
+    assert_eq!(srv.end_sessions("/cam").unwrap(), 1);
+    assert_eq!(readers(&srv, &m), (0, 0, 0));
+    srv.stop();
+}
+
 /// Sends `srv`'s media thread the datagram that ends it and waits until it
 /// holds: the next request or push queued ends it.
 #[cfg(feature = "test-hooks")]

@@ -22,7 +22,7 @@ use std::path::Path;
 use std::sync::atomic::{AtomicBool, AtomicU32, AtomicU64, AtomicUsize, Ordering};
 use std::sync::mpsc::{self, RecvTimeoutError, SyncSender, TrySendError};
 use std::sync::{Arc, Mutex, PoisonError};
-use std::time::Duration;
+use std::time::{Duration, Instant};
 
 use tracing::warn;
 
@@ -78,12 +78,13 @@ pub(crate) struct ControlLink {
 /// Why a control request got no reply.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub(crate) enum Unanswered {
-    /// The queue was full (the request was not queued), or the reply did
-    /// not come within [`CONTROL_REPLY_TIMEOUT`] (the thread may still act
-    /// on it).
+    /// The queue was full (the request was not queued), the reply did not
+    /// come within [`CONTROL_REPLY_TIMEOUT`] (the thread may still act on
+    /// it), or a running thread dropped the request unanswered (whether it
+    /// acted is unknown).
     Late,
-    /// The media thread is gone: its queue is disconnected, or the request
-    /// was dropped unanswered as the thread ended.
+    /// The media thread is gone, and has published that no session is
+    /// open: its queue is disconnected, or dropped with the request in it.
     Gone,
 }
 
@@ -94,6 +95,7 @@ impl ControlLink {
         &self,
         make: impl FnOnce(SyncSender<T>) -> ControlMsg,
     ) -> Result<T, Unanswered> {
+        let deadline = Instant::now() + CONTROL_REPLY_TIMEOUT;
         let (reply, rx) = mpsc::sync_channel(1);
         match self.tx.try_send(make(reply)) {
             Ok(()) => {}
@@ -104,10 +106,37 @@ impl ControlLink {
         rx.recv_timeout(CONTROL_REPLY_TIMEOUT).map_err(|e| match e {
             RecvTimeoutError::Timeout => Unanswered::Late,
             // The thread answers every request it reads, and as it ends the
-            // ones still queued: a reply channel dropped unanswered means it
-            // has ended.
-            RecvTimeoutError::Disconnected => Unanswered::Gone,
+            // ones still queued. A reply dropped unanswered was dropped by a
+            // panic: with the queue, which goes after the thread has
+            // published that no session is open, or while the thread held
+            // the request, before it has.
+            RecvTimeoutError::Disconnected => self.confirm_gone(deadline),
         })
+    }
+
+    /// After a reply was dropped unanswered: waits, at most until
+    /// `deadline`, for a `Sync` through the same queue. It is dropped
+    /// unanswered too only with the queue, so `Gone` holds once the readers
+    /// show no session; an answer means the thread still runs (`Late`).
+    fn confirm_gone(&self, deadline: Instant) -> Unanswered {
+        let (reply, rx) = mpsc::sync_channel(1);
+        let mut msg = ControlMsg::Sync { reply };
+        loop {
+            match self.tx.try_send(msg) {
+                Ok(()) => break,
+                Err(TrySendError::Disconnected(_)) => return Unanswered::Gone,
+                Err(TrySendError::Full(back)) if Instant::now() < deadline => {
+                    msg = back;
+                    std::thread::sleep(Duration::from_millis(1));
+                }
+                Err(TrySendError::Full(_)) => return Unanswered::Late,
+            }
+        }
+        self.waker.wake();
+        match rx.recv_timeout(deadline.saturating_duration_since(Instant::now())) {
+            Err(RecvTimeoutError::Disconnected) => Unanswered::Gone,
+            Ok(()) | Err(RecvTimeoutError::Timeout) => Unanswered::Late,
+        }
     }
 }
 

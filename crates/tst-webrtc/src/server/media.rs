@@ -441,6 +441,18 @@ const BROKEN_SESSION_MARKER: &[u8] = b"\x80tsthookbroken";
 #[cfg(feature = "test-hooks")]
 const ACCEPTS_PANIC_MARKER: &[u8] = b"\x80tsthookacceptspanic";
 
+/// Test-only: a datagram starting with this and one more byte holds the
+/// media thread until a request is queued (at most [`HOLD_LIMIT`]), and the
+/// next `EndSessions` request then meets what the byte names: `1` a panic
+/// before the mount's sessions close, `2` one after they close and before
+/// the publish, `3` one inside the publish, between the session list and
+/// the counters, each outside every guard; `4` its reply dropped
+/// unanswered, the thread going on. After such a panic the thread holds
+/// once more, unwinding, before it publishes that no session is open,
+/// until the next request is queued (at most `HOLD_LIMIT`).
+#[cfg(feature = "test-hooks")]
+const END_SESSIONS_HOOK_MARKER: &[u8] = b"\x80tsthookendsessions";
+
 /// The running media thread.
 pub(crate) struct MediaThread {
     handle: JoinHandle<()>,
@@ -488,6 +500,8 @@ impl MediaThread {
             _on_unwind: NoSessionsOnUnwind {
                 published: Arc::clone(&published),
                 mounts: Arc::clone(&mounts),
+                #[cfg(feature = "test-hooks")]
+                hold_on: None,
             },
             cfg,
             clock,
@@ -512,6 +526,10 @@ impl MediaThread {
             syncs: Vec::new(),
             #[cfg(feature = "test-hooks")]
             hold_before_reap: false,
+            #[cfg(feature = "test-hooks")]
+            end_sessions_hook: 0,
+            #[cfg(feature = "test-hooks")]
+            panic_in_publish: false,
             buf: vec![0; DATAGRAM_MAX],
         };
         let (done_tx, done) = mpsc::sync_channel::<()>(0);
@@ -733,12 +751,23 @@ enum Flow {
 struct NoSessionsOnUnwind {
     published: Arc<Published>,
     mounts: Arc<Mutex<HashMap<MountId, Arc<MountState>>>>,
+    /// Test-only: the wake flag to hold on before storing, set by
+    /// [`END_SESSIONS_HOOK_MARKER`]'s panics.
+    #[cfg(feature = "test-hooks")]
+    hold_on: Option<Arc<AtomicBool>>,
 }
 
 impl Drop for NoSessionsOnUnwind {
     fn drop(&mut self) {
         if !thread::panicking() {
             return;
+        }
+        #[cfg(feature = "test-hooks")]
+        if let Some(pending) = &self.hold_on {
+            let began = Instant::now();
+            while !pending.load(Ordering::Acquire) && began.elapsed() < HOLD_LIMIT {
+                thread::sleep(Duration::from_millis(1));
+            }
         }
         self.published.store_no_sessions();
         let mounts = self.mounts.lock().unwrap_or_else(PoisonError::into_inner);
@@ -755,7 +784,10 @@ impl Drop for NoSessionsOnUnwind {
 struct Media {
     /// The first field, so it is dropped before the queues below
     /// disconnect: a push refused as closed, or a request refused because
-    /// the thread is gone, finds the readers already showing no session.
+    /// the thread is gone, finds the readers already showing no session. A
+    /// request the thread held when it panicked is dropped before this
+    /// runs; `ControlLink::request` then waits for the control queue to go
+    /// too.
     _on_unwind: NoSessionsOnUnwind,
     cfg: MediaConfig,
     clock: Arc<dyn Clock>,
@@ -792,6 +824,14 @@ struct Media {
     /// the pass holds again before `reap`.
     #[cfg(feature = "test-hooks")]
     hold_before_reap: bool,
+    /// Test-only: what [`END_SESSIONS_HOOK_MARKER`] asked of the next
+    /// `EndSessions` request; 0 for nothing.
+    #[cfg(feature = "test-hooks")]
+    end_sessions_hook: u8,
+    /// Test-only: the next publish panics between the session list and the
+    /// counters.
+    #[cfg(feature = "test-hooks")]
+    panic_in_publish: bool,
     buf: Vec<u8>,
 }
 
@@ -876,6 +916,15 @@ impl Media {
             }
         };
         if source == self.wake_addr {
+            return;
+        }
+        #[cfg(feature = "test-hooks")]
+        if let Some(&hook) = self.buf[..n]
+            .strip_prefix(END_SESSIONS_HOOK_MARKER)
+            .and_then(<[u8]>::first)
+        {
+            self.end_sessions_hook = hook;
+            hold_until_a_request_is_queued(&self.pending, &self.published);
             return;
         }
         #[cfg(feature = "test-hooks")]
@@ -1058,6 +1107,17 @@ impl Media {
                     let _ = reply.try_send(found);
                 }
                 ControlMsg::EndSessions { mount, reply } => {
+                    #[cfg(feature = "test-hooks")]
+                    let hook = std::mem::take(&mut self.end_sessions_hook);
+                    #[cfg(feature = "test-hooks")]
+                    match hook {
+                        1 => self.die_holding_a_request(),
+                        4 => {
+                            drop(reply);
+                            continue;
+                        }
+                        _ => {}
+                    }
                     let mut open = 0;
                     self.viewers.retain(|v| {
                         if v.mount != mount {
@@ -1069,6 +1129,12 @@ impl Media {
                     });
                     self.gauges_dirty = true;
                     self.sessions_dirty = true;
+                    #[cfg(feature = "test-hooks")]
+                    match hook {
+                        2 => self.die_holding_a_request(),
+                        3 => self.panic_in_publish = true,
+                        _ => {}
+                    }
                     self.publish(false);
                     let _ = reply.try_send(Some(open));
                 }
@@ -1101,6 +1167,10 @@ impl Media {
                 }
             }
             self.published.store_sessions(list);
+            #[cfg(feature = "test-hooks")]
+            if std::mem::take(&mut self.panic_in_publish) {
+                self.die_holding_a_request();
+            }
             self.sessions_dirty = false;
             self.sessions_stale = false;
             self.sessions_published_at = Some(now);
@@ -1116,6 +1186,18 @@ impl Media {
     /// removes at the end of the pass.
     fn open_sessions(&self) -> usize {
         self.viewers.iter().filter(|v| !v.panicked).count()
+    }
+
+    /// Test-only: a panic outside every guard while a request is in hand;
+    /// unwinding then holds before the readers clear until the next request
+    /// is queued.
+    #[cfg(feature = "test-hooks")]
+    fn die_holding_a_request(&mut self) -> ! {
+        // The request in hand was queued, and its wake sent, before the
+        // marker's hold ended: only a later request sets the flag again.
+        self.pending.store(false, Ordering::Release);
+        self._on_unwind.hold_on = Some(Arc::clone(&self.pending));
+        panic!("test hook: a panic while the media thread holds a request");
     }
 
     fn handle_offer(&mut self, req: OfferRequest) {
@@ -2019,6 +2101,8 @@ mod tests {
             _on_unwind: NoSessionsOnUnwind {
                 published: Arc::clone(&published),
                 mounts: Arc::clone(&mounts),
+                #[cfg(feature = "test-hooks")]
+                hold_on: None,
             },
             cfg,
             clock,
@@ -2043,6 +2127,10 @@ mod tests {
             syncs: Vec::new(),
             #[cfg(feature = "test-hooks")]
             hold_before_reap: false,
+            #[cfg(feature = "test-hooks")]
+            end_sessions_hook: 0,
+            #[cfg(feature = "test-hooks")]
+            panic_in_publish: false,
             buf: Vec::new(),
         };
         (media, state, now)
