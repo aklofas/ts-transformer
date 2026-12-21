@@ -874,8 +874,11 @@ baseline (by design)" for the full rationale.
       never waits for a push), and one setter per server bound, each
       keeping the others: `tst_hls_publisher_builder_max_connections`,
       `_request_timeout_ms`, `_write_timeout_ms`, `_min_send_rate`,
-      `_send_buffer`, `_max_header_bytes` and `_max_headers`. No existing
-      symbol, layout, enum value or error code changed. The server holds
+      `_send_buffer`, `_max_header_bytes` and `_max_headers`, with a getter
+      for each limit in effect (`tst_hls_publisher_builder_get_max_connections`,
+      … `_get_max_headers`), and `tst_hls_publisher_builder_no_server` (files
+      only; the server-stats getter then answers `TST_E_HLS_CONFIG`). No
+      existing symbol, layout, enum value or error code changed. The server holds
       every client to its bounds in the same release (listed in the
       CHANGELOG).
 - `TST_ABI_VERSION_PATCH` — incremented on internal fixes that

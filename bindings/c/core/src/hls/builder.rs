@@ -576,6 +576,205 @@ pub unsafe extern "C" fn tst_hls_publisher_builder_max_headers(
     })
 }
 
+/// Files-only mode: write segments and the playlist, start no HTTP server.
+/// The bind address, credentials, HTTP limits and TLS paths are then
+/// ignored (no TLS path is checked or loaded, and a credential pair a URL
+/// would have refused is not checked either), the publisher has no local
+/// address, and `tst_hls_publisher_get_server_stats` answers
+/// `TST_E_HLS_CONFIG`. A later `tst_hls_publisher_builder_from_url` replaces
+/// it with the URL's server, as it replaces every setting.
+///
+/// Returns 0 on success, `TST_E_INVALID_CONFIG` if `b` is null.
+///
+/// # Safety
+///
+/// `b` must be a valid non-freed builder.
+#[unsafe(no_mangle)]
+pub unsafe extern "C" fn tst_hls_publisher_builder_no_server(
+    b: *mut TstHlsPublisherBuilder,
+) -> libc::c_int {
+    crate::panic::ffi_catch(TstError::Internal as i32, || {
+        let Some(builder) = (unsafe { b.as_mut() }) else {
+            set_last_error(TstError::InvalidConfig, "null hls builder pointer");
+            return TstError::InvalidConfig as i32;
+        };
+        map_inner(builder, |inner| {
+            inner.no_server();
+        });
+        0
+    })
+}
+
+/// Read one HTTP limit in effect on the builder into `*out`.
+///
+/// # Safety
+///
+/// `b` is null or a valid non-freed builder; `out` is null or writable.
+unsafe fn read_limit(
+    b: *const TstHlsPublisherBuilder,
+    out: *mut u64,
+    read: impl FnOnce(&HttpLimits) -> u64,
+) -> libc::c_int {
+    let Some(builder) = (unsafe { b.as_ref() }) else {
+        set_last_error(TstError::InvalidConfig, "null hls builder pointer");
+        return TstError::InvalidConfig as i32;
+    };
+    if out.is_null() {
+        set_last_error(TstError::InvalidConfig, "null out pointer");
+        return TstError::InvalidConfig as i32;
+    }
+    let Some(inner) = builder.inner.as_ref() else {
+        set_last_error(TstError::HlsConfig, "hls builder already consumed");
+        return TstError::HlsConfig as i32;
+    };
+    unsafe { *out = read(&inner.config().http_limits) };
+    0
+}
+
+fn millis(d: Duration) -> u64 {
+    u64::try_from(d.as_millis()).unwrap_or(u64::MAX)
+}
+
+/// Read the connections served at once in effect on the builder into `*out`: the default, or what
+/// `tst_hls_publisher_builder_from_url` or `tst_hls_publisher_builder_max_connections`
+/// set last.
+///
+/// Returns 0 on success, `TST_E_INVALID_CONFIG` if either pointer is null.
+///
+/// # Safety
+///
+/// `b` must be a valid non-freed builder. `out` must point to a writable
+/// `uint64_t`.
+#[unsafe(no_mangle)]
+pub unsafe extern "C" fn tst_hls_publisher_builder_get_max_connections(
+    b: *const TstHlsPublisherBuilder,
+    out: *mut u64,
+) -> libc::c_int {
+    crate::panic::ffi_catch(TstError::Internal as i32, || unsafe {
+        read_limit(b, out, |l| l.max_connections)
+    })
+}
+
+/// Read the TLS handshake's and each request head's bound, in milliseconds in effect on the builder into `*out`: the default, or what
+/// `tst_hls_publisher_builder_from_url` or `tst_hls_publisher_builder_request_timeout_ms`
+/// set last.
+///
+/// Returns 0 on success, `TST_E_INVALID_CONFIG` if either pointer is null.
+///
+/// # Safety
+///
+/// `b` must be a valid non-freed builder. `out` must point to a writable
+/// `uint64_t`.
+#[unsafe(no_mangle)]
+pub unsafe extern "C" fn tst_hls_publisher_builder_get_request_timeout_ms(
+    b: *const TstHlsPublisherBuilder,
+    out: *mut u64,
+) -> libc::c_int {
+    crate::panic::ffi_catch(TstError::Internal as i32, || unsafe {
+        read_limit(b, out, |l| millis(l.request_timeout))
+    })
+}
+
+/// Read how long a write may make no progress, in milliseconds in effect on the builder into `*out`: the default, or what
+/// `tst_hls_publisher_builder_from_url` or `tst_hls_publisher_builder_write_timeout_ms`
+/// set last.
+///
+/// Returns 0 on success, `TST_E_INVALID_CONFIG` if either pointer is null.
+///
+/// # Safety
+///
+/// `b` must be a valid non-freed builder. `out` must point to a writable
+/// `uint64_t`.
+#[unsafe(no_mangle)]
+pub unsafe extern "C" fn tst_hls_publisher_builder_get_write_timeout_ms(
+    b: *const TstHlsPublisherBuilder,
+    out: *mut u64,
+) -> libc::c_int {
+    crate::panic::ffi_catch(TstError::Internal as i32, || unsafe {
+        read_limit(b, out, |l| millis(l.write_timeout))
+    })
+}
+
+/// Read the slowest a client may take a response, in bytes a second (0: off) in effect on the builder into `*out`: the default, or what
+/// `tst_hls_publisher_builder_from_url` or `tst_hls_publisher_builder_min_send_rate`
+/// set last.
+///
+/// Returns 0 on success, `TST_E_INVALID_CONFIG` if either pointer is null.
+///
+/// # Safety
+///
+/// `b` must be a valid non-freed builder. `out` must point to a writable
+/// `uint64_t`.
+#[unsafe(no_mangle)]
+pub unsafe extern "C" fn tst_hls_publisher_builder_get_min_send_rate(
+    b: *const TstHlsPublisherBuilder,
+    out: *mut u64,
+) -> libc::c_int {
+    crate::panic::ffi_catch(TstError::Internal as i32, || unsafe {
+        read_limit(b, out, |l| l.min_send_rate)
+    })
+}
+
+/// Read each connection's send buffer in the kernel, in bytes (0: the kernel's own sizing) in effect on the builder into `*out`: the default, or what
+/// `tst_hls_publisher_builder_from_url` or `tst_hls_publisher_builder_send_buffer`
+/// set last.
+///
+/// Returns 0 on success, `TST_E_INVALID_CONFIG` if either pointer is null.
+///
+/// # Safety
+///
+/// `b` must be a valid non-freed builder. `out` must point to a writable
+/// `uint64_t`.
+#[unsafe(no_mangle)]
+pub unsafe extern "C" fn tst_hls_publisher_builder_get_send_buffer(
+    b: *const TstHlsPublisherBuilder,
+    out: *mut u64,
+) -> libc::c_int {
+    crate::panic::ffi_catch(TstError::Internal as i32, || unsafe {
+        read_limit(b, out, |l| l.send_buffer)
+    })
+}
+
+/// Read the largest request head, in bytes in effect on the builder into `*out`: the default, or what
+/// `tst_hls_publisher_builder_from_url` or `tst_hls_publisher_builder_max_header_bytes`
+/// set last.
+///
+/// Returns 0 on success, `TST_E_INVALID_CONFIG` if either pointer is null.
+///
+/// # Safety
+///
+/// `b` must be a valid non-freed builder. `out` must point to a writable
+/// `uint64_t`.
+#[unsafe(no_mangle)]
+pub unsafe extern "C" fn tst_hls_publisher_builder_get_max_header_bytes(
+    b: *const TstHlsPublisherBuilder,
+    out: *mut u64,
+) -> libc::c_int {
+    crate::panic::ffi_catch(TstError::Internal as i32, || unsafe {
+        read_limit(b, out, |l| l.max_header_bytes)
+    })
+}
+
+/// Read the most header lines in one request in effect on the builder into `*out`: the default, or what
+/// `tst_hls_publisher_builder_from_url` or `tst_hls_publisher_builder_max_headers`
+/// set last.
+///
+/// Returns 0 on success, `TST_E_INVALID_CONFIG` if either pointer is null.
+///
+/// # Safety
+///
+/// `b` must be a valid non-freed builder. `out` must point to a writable
+/// `uint64_t`.
+#[unsafe(no_mangle)]
+pub unsafe extern "C" fn tst_hls_publisher_builder_get_max_headers(
+    b: *const TstHlsPublisherBuilder,
+    out: *mut u64,
+) -> libc::c_int {
+    crate::panic::ffi_catch(TstError::Internal as i32, || unsafe {
+        read_limit(b, out, |l| l.max_headers)
+    })
+}
+
 /// Replace the builder's accumulated config by parsing an `hls://` or
 /// `hlss://` URL (e.g., `"hls://127.0.0.1:9100?mode=vod&playlist_window=10"`).
 ///
@@ -704,50 +903,126 @@ mod tests {
         unsafe { tst_hls_publisher_builder_free(b) };
     }
 
+    type Setter = unsafe extern "C" fn(*mut TstHlsPublisherBuilder, u64) -> libc::c_int;
+    type Getter = unsafe extern "C" fn(*const TstHlsPublisherBuilder, *mut u64) -> libc::c_int;
+
+    /// The seven limits, each set to a value no other holds.
+    const DISTINCT_URL: &str = "hls://127.0.0.1:0?max_connections=5&request_timeout=1500\
+         &write_timeout=2500&min_send_rate=1000&send_buffer=4096&max_header_bytes=2048\
+         &max_headers=10";
+    const FROM_URL: [u64; 7] = [5, 1500, 2500, 1000, 4096, 2048, 10];
+
+    const SETTERS: [Setter; 7] = [
+        tst_hls_publisher_builder_max_connections,
+        tst_hls_publisher_builder_request_timeout_ms,
+        tst_hls_publisher_builder_write_timeout_ms,
+        tst_hls_publisher_builder_min_send_rate,
+        tst_hls_publisher_builder_send_buffer,
+        tst_hls_publisher_builder_max_header_bytes,
+        tst_hls_publisher_builder_max_headers,
+    ];
+    const GETTERS: [Getter; 7] = [
+        tst_hls_publisher_builder_get_max_connections,
+        tst_hls_publisher_builder_get_request_timeout_ms,
+        tst_hls_publisher_builder_get_write_timeout_ms,
+        tst_hls_publisher_builder_get_min_send_rate,
+        tst_hls_publisher_builder_get_send_buffer,
+        tst_hls_publisher_builder_get_max_header_bytes,
+        tst_hls_publisher_builder_get_max_headers,
+    ];
+
+    fn from_url(b: *mut TstHlsPublisherBuilder, url: &str) {
+        let url = std::ffi::CString::new(url).unwrap();
+        assert_eq!(
+            unsafe { tst_hls_publisher_builder_from_url(b, url.as_ptr()) },
+            0
+        );
+    }
+
+    fn read_all(b: *mut TstHlsPublisherBuilder) -> [u64; 7] {
+        GETTERS.map(|get| {
+            let mut v = u64::MAX;
+            assert_eq!(unsafe { get(b, &mut v) }, 0);
+            v
+        })
+    }
+
+    /// Each getter reads its own limit: the defaults, then a URL's.
+    #[test]
+    fn each_limit_getter_reads_its_own_limit() {
+        let b = unsafe { tst_hls_publisher_builder_new() };
+        let d = HttpLimits::default();
+        assert_eq!(
+            read_all(b),
+            [
+                d.max_connections,
+                millis(d.request_timeout),
+                millis(d.write_timeout),
+                d.min_send_rate,
+                d.send_buffer,
+                d.max_header_bytes,
+                d.max_headers,
+            ]
+        );
+        from_url(b, DISTINCT_URL);
+        assert_eq!(read_all(b), FROM_URL);
+        unsafe { tst_hls_publisher_builder_free(b) };
+    }
+
     /// Each limit setter sets its own limit and keeps the six others, those
     /// a URL named included.
     #[test]
     fn each_limit_setter_sets_its_limit_and_keeps_the_others() {
-        type Setter = unsafe extern "C" fn(*mut TstHlsPublisherBuilder, u64) -> libc::c_int;
-        let url = std::ffi::CString::new(
-            "hls://127.0.0.1:0?max_connections=5&request_timeout=1500&write_timeout=2500\
-             &min_send_rate=1000&send_buffer=4096&max_header_bytes=2048&max_headers=10",
-        )
-        .unwrap();
-        let read = |b: *mut TstHlsPublisherBuilder| {
-            let l = unsafe { &*b }.inner.as_ref().unwrap().config().http_limits;
-            [
-                l.max_connections,
-                l.request_timeout.as_millis() as u64,
-                l.write_timeout.as_millis() as u64,
-                l.min_send_rate,
-                l.send_buffer,
-                l.max_header_bytes,
-                l.max_headers,
-            ]
-        };
-        let setters: [Setter; 7] = [
-            tst_hls_publisher_builder_max_connections,
-            tst_hls_publisher_builder_request_timeout_ms,
-            tst_hls_publisher_builder_write_timeout_ms,
-            tst_hls_publisher_builder_min_send_rate,
-            tst_hls_publisher_builder_send_buffer,
-            tst_hls_publisher_builder_max_header_bytes,
-            tst_hls_publisher_builder_max_headers,
-        ];
-        let from_url = [5, 1500, 2500, 1000, 4096, 2048, 10];
-        for (i, set) in setters.into_iter().enumerate() {
+        for (i, set) in SETTERS.into_iter().enumerate() {
             let b = unsafe { tst_hls_publisher_builder_new() };
-            assert_eq!(
-                unsafe { tst_hls_publisher_builder_from_url(b, url.as_ptr()) },
-                0
-            );
-            assert_eq!(read(b), from_url);
+            from_url(b, DISTINCT_URL);
             assert_eq!(unsafe { set(b, 777) }, 0);
-            let mut want = from_url;
+            let mut want = FROM_URL;
             want[i] = 777;
-            assert_eq!(read(b), want, "setter {i}");
+            assert_eq!(read_all(b), want, "setter {i}");
             unsafe { tst_hls_publisher_builder_free(b) };
         }
+    }
+
+    /// The later call wins: a URL replaces the limits set before it, and a
+    /// setter after a URL changes its one limit.
+    #[test]
+    fn a_later_from_url_replaces_the_limits_set_before_it() {
+        let b = unsafe { tst_hls_publisher_builder_new() };
+        assert_eq!(
+            unsafe { tst_hls_publisher_builder_max_connections(b, 777) },
+            0
+        );
+        from_url(b, DISTINCT_URL);
+        assert_eq!(read_all(b), FROM_URL);
+        assert_eq!(
+            unsafe { tst_hls_publisher_builder_max_connections(b, 777) },
+            0
+        );
+        let mut want = FROM_URL;
+        want[0] = 777;
+        assert_eq!(read_all(b), want);
+        unsafe { tst_hls_publisher_builder_free(b) };
+    }
+
+    #[test]
+    fn a_limit_getter_refuses_a_null_pointer() {
+        let b = unsafe { tst_hls_publisher_builder_new() };
+        for get in GETTERS {
+            let mut v = 0;
+            assert_eq!(
+                unsafe { get(std::ptr::null(), &mut v) },
+                TstError::InvalidConfig as i32
+            );
+            assert_eq!(
+                unsafe { get(b, std::ptr::null_mut()) },
+                TstError::InvalidConfig as i32
+            );
+        }
+        assert_eq!(
+            unsafe { tst_hls_publisher_builder_no_server(std::ptr::null_mut()) },
+            TstError::InvalidConfig as i32
+        );
+        unsafe { tst_hls_publisher_builder_free(b) };
     }
 }

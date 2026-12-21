@@ -1861,8 +1861,8 @@ tier = "A"
 kind = "rust"
 crate = "tst-hls"
 item = "tst_hls::builder::HlsPublisherBuilder::no_server"
-owning_tests = ["crates/tst-hls/tests/net_hls_e2e.rs", "bindings/jvm/src/test/java/org/tstrans/hls/HlsPublisherTest.java"]
-bindings = ["java:org.tstrans.hls.HlsPublisherBuilder.noServer", "c:deferred(C parity backlog: the C HLS publisher always serves)", "python:tstrans.hls.HlsPublisherBuilder.no_server", "swift:deferred", "kotlin:deferred"]
+owning_tests = ["crates/tst-hls/tests/net_hls_e2e.rs", "bindings/jvm/src/test/java/org/tstrans/hls/HlsPublisherTest.java", "bindings/c/tests/transports/hls_server_limits.rs"]
+bindings = ["java:org.tstrans.hls.HlsPublisherBuilder.noServer", "c:tst_hls_publisher_builder_no_server", "python:tstrans.hls.HlsPublisherBuilder.no_server", "swift:deferred", "kotlin:deferred"]
 scenario_ids = []
 tier = "A"
 
@@ -1934,7 +1934,7 @@ kind = "rust"
 crate = "tst-hls"
 item = "tst_hls::HttpLimits"
 owning_tests = ["crates/tst-hls/src/url.rs", "crates/tst-hls/tests/net_http_admission.rs", "bindings/c/tests/transports/hls_server_limits.rs", "bindings/python/tests/test_hls_server_limits.py", "bindings/jvm/src/test/java/org/tstrans/hls/HlsServerLimitsTest.java"]
-bindings = ["java:org.tstrans.hls.HttpLimits", "c:n/a(one builder setter per limit: tst_hls_publisher_builder_max_connections and its six siblings)", "python:tstrans.hls.HttpLimits", "swift:deferred", "kotlin:deferred"]
+bindings = ["java:org.tstrans.hls.HttpLimits", "c:n/a(one builder setter and one getter per limit: tst_hls_publisher_builder_max_connections, tst_hls_publisher_builder_get_max_connections and their siblings)", "python:tstrans.hls.HttpLimits", "swift:deferred", "kotlin:deferred"]
 scenario_ids = []
 tier = "A"
 
@@ -1990,7 +1990,7 @@ kind = "rust"
 crate = "tst-hls"
 item = "tst_hls::builder::HlsPublisherBuilder::config"
 owning_tests = ["crates/tst-hls/src/builder.rs", "bindings/c/tests/transports/hls_server_limits.rs", "bindings/python/tests/test_hls_server_limits.py", "bindings/jvm/src/test/java/org/tstrans/hls/HlsServerLimitsTest.java"]
-bindings = ["java:org.tstrans.hls.HlsPublisherBuilder.httpLimits", "c:deferred(no C builder getter for any setting)", "python:tstrans.hls.HlsPublisherBuilder.http_limits_in_effect", "swift:deferred", "kotlin:deferred"]
+bindings = ["java:org.tstrans.hls.HlsPublisherBuilder.httpLimits", "c:tst_hls_publisher_builder_get_max_connections", "python:tstrans.hls.HlsPublisherBuilder.http_limits_in_effect", "swift:deferred", "kotlin:deferred"]
 scenario_ids = []
 tier = "A"
 

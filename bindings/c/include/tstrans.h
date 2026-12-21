@@ -3536,6 +3536,132 @@ int tst_hls_publisher_builder_enable_tls(struct TstHlsPublisherBuilder *b,
 
 #if defined(TST_HAS_HLS)
 /**
+ * Read the connections served at once in effect on the builder into `*out`: the default, or what
+ * `tst_hls_publisher_builder_from_url` or `tst_hls_publisher_builder_max_connections`
+ * set last.
+ *
+ * Returns 0 on success, `TST_E_INVALID_CONFIG` if either pointer is null.
+ *
+ * # Safety
+ *
+ * `b` must be a valid non-freed builder. `out` must point to a writable
+ * `uint64_t`.
+ */
+
+int tst_hls_publisher_builder_get_max_connections(const struct TstHlsPublisherBuilder *b,
+                                                  uint64_t *out);
+#endif
+
+#if defined(TST_HAS_HLS)
+/**
+ * Read the largest request head, in bytes in effect on the builder into `*out`: the default, or what
+ * `tst_hls_publisher_builder_from_url` or `tst_hls_publisher_builder_max_header_bytes`
+ * set last.
+ *
+ * Returns 0 on success, `TST_E_INVALID_CONFIG` if either pointer is null.
+ *
+ * # Safety
+ *
+ * `b` must be a valid non-freed builder. `out` must point to a writable
+ * `uint64_t`.
+ */
+
+int tst_hls_publisher_builder_get_max_header_bytes(const struct TstHlsPublisherBuilder *b,
+                                                   uint64_t *out);
+#endif
+
+#if defined(TST_HAS_HLS)
+/**
+ * Read the most header lines in one request in effect on the builder into `*out`: the default, or what
+ * `tst_hls_publisher_builder_from_url` or `tst_hls_publisher_builder_max_headers`
+ * set last.
+ *
+ * Returns 0 on success, `TST_E_INVALID_CONFIG` if either pointer is null.
+ *
+ * # Safety
+ *
+ * `b` must be a valid non-freed builder. `out` must point to a writable
+ * `uint64_t`.
+ */
+
+int tst_hls_publisher_builder_get_max_headers(const struct TstHlsPublisherBuilder *b,
+                                              uint64_t *out);
+#endif
+
+#if defined(TST_HAS_HLS)
+/**
+ * Read the slowest a client may take a response, in bytes a second (0: off) in effect on the builder into `*out`: the default, or what
+ * `tst_hls_publisher_builder_from_url` or `tst_hls_publisher_builder_min_send_rate`
+ * set last.
+ *
+ * Returns 0 on success, `TST_E_INVALID_CONFIG` if either pointer is null.
+ *
+ * # Safety
+ *
+ * `b` must be a valid non-freed builder. `out` must point to a writable
+ * `uint64_t`.
+ */
+
+int tst_hls_publisher_builder_get_min_send_rate(const struct TstHlsPublisherBuilder *b,
+                                                uint64_t *out);
+#endif
+
+#if defined(TST_HAS_HLS)
+/**
+ * Read the TLS handshake's and each request head's bound, in milliseconds in effect on the builder into `*out`: the default, or what
+ * `tst_hls_publisher_builder_from_url` or `tst_hls_publisher_builder_request_timeout_ms`
+ * set last.
+ *
+ * Returns 0 on success, `TST_E_INVALID_CONFIG` if either pointer is null.
+ *
+ * # Safety
+ *
+ * `b` must be a valid non-freed builder. `out` must point to a writable
+ * `uint64_t`.
+ */
+
+int tst_hls_publisher_builder_get_request_timeout_ms(const struct TstHlsPublisherBuilder *b,
+                                                     uint64_t *out);
+#endif
+
+#if defined(TST_HAS_HLS)
+/**
+ * Read each connection's send buffer in the kernel, in bytes (0: the kernel's own sizing) in effect on the builder into `*out`: the default, or what
+ * `tst_hls_publisher_builder_from_url` or `tst_hls_publisher_builder_send_buffer`
+ * set last.
+ *
+ * Returns 0 on success, `TST_E_INVALID_CONFIG` if either pointer is null.
+ *
+ * # Safety
+ *
+ * `b` must be a valid non-freed builder. `out` must point to a writable
+ * `uint64_t`.
+ */
+
+int tst_hls_publisher_builder_get_send_buffer(const struct TstHlsPublisherBuilder *b,
+                                              uint64_t *out);
+#endif
+
+#if defined(TST_HAS_HLS)
+/**
+ * Read how long a write may make no progress, in milliseconds in effect on the builder into `*out`: the default, or what
+ * `tst_hls_publisher_builder_from_url` or `tst_hls_publisher_builder_write_timeout_ms`
+ * set last.
+ *
+ * Returns 0 on success, `TST_E_INVALID_CONFIG` if either pointer is null.
+ *
+ * # Safety
+ *
+ * `b` must be a valid non-freed builder. `out` must point to a writable
+ * `uint64_t`.
+ */
+
+int tst_hls_publisher_builder_get_write_timeout_ms(const struct TstHlsPublisherBuilder *b,
+                                                   uint64_t *out);
+#endif
+
+#if defined(TST_HAS_HLS)
+/**
  * Set how many connections the built-in HTTP server serves at once, one
  * it has ended and that still holds its place included (default 256). At
  * the cap a newcomer takes the place of the oldest connection with no
@@ -3668,6 +3794,25 @@ int tst_hls_publisher_builder_min_send_rate(struct TstHlsPublisherBuilder *b,
  * `tst_hls_publisher_builder_free`.
  */
  struct TstHlsPublisherBuilder *tst_hls_publisher_builder_new(void);
+#endif
+
+#if defined(TST_HAS_HLS)
+/**
+ * Files-only mode: write segments and the playlist, start no HTTP server.
+ * The bind address, credentials, HTTP limits and TLS paths are then
+ * ignored (no TLS path is checked or loaded, and a credential pair a URL
+ * would have refused is not checked either), the publisher has no local
+ * address, and `tst_hls_publisher_get_server_stats` answers
+ * `TST_E_HLS_CONFIG`. A later `tst_hls_publisher_builder_from_url` replaces
+ * it with the URL's server, as it replaces every setting.
+ *
+ * Returns 0 on success, `TST_E_INVALID_CONFIG` if `b` is null.
+ *
+ * # Safety
+ *
+ * `b` must be a valid non-freed builder.
+ */
+ int tst_hls_publisher_builder_no_server(struct TstHlsPublisherBuilder *b);
 #endif
 
 #if defined(TST_HAS_HLS)

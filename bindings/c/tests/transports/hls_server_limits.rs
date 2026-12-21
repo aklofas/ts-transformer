@@ -1,6 +1,6 @@
-//! The HLS server's limits and statistics through the C ABI: one setter per
-//! limit, the URL keys, and the three statistics getters, driven over real
-//! sockets on loopback.
+//! The HLS server's limits and statistics through the C ABI: one setter and
+//! one getter per limit, the URL keys, a publisher without a server, and the
+//! three statistics getters, driven over real sockets on loopback.
 //!
 //! A client that connects and sends nothing is an idle connection: at the
 //! cap a newcomer takes its place, which the server counts.
@@ -11,18 +11,19 @@ use std::io::{Read, Write};
 use std::net::{SocketAddr, TcpStream};
 use std::time::{Duration, Instant};
 
-use crate::common::scaled;
+use crate::common::{last_error_msg, scaled};
 use tstrans::error::{TstError, tst_get_last_error};
 use tstrans::hls::{
     TstHlsPublisherBuilder, TstMuxPublisher, TstPublisher, tst_hls_publisher_builder_basic_auth,
     tst_hls_publisher_builder_bind, tst_hls_publisher_builder_build,
-    tst_hls_publisher_builder_from_url, tst_hls_publisher_builder_max_connections,
+    tst_hls_publisher_builder_from_url, tst_hls_publisher_builder_get_max_connections,
+    tst_hls_publisher_builder_get_request_timeout_ms, tst_hls_publisher_builder_max_connections,
     tst_hls_publisher_builder_max_header_bytes, tst_hls_publisher_builder_max_headers,
     tst_hls_publisher_builder_min_send_rate, tst_hls_publisher_builder_new,
-    tst_hls_publisher_builder_output_dir, tst_hls_publisher_builder_request_timeout_ms,
-    tst_hls_publisher_builder_send_buffer, tst_hls_publisher_builder_write_timeout_ms,
-    tst_hls_publisher_finish_serving, tst_hls_publisher_get_server_stats,
-    tst_hls_publisher_local_addr, tst_hls_server_handle_free,
+    tst_hls_publisher_builder_no_server, tst_hls_publisher_builder_output_dir,
+    tst_hls_publisher_builder_request_timeout_ms, tst_hls_publisher_builder_send_buffer,
+    tst_hls_publisher_builder_write_timeout_ms, tst_hls_publisher_finish_serving,
+    tst_hls_publisher_get_server_stats, tst_hls_publisher_local_addr, tst_hls_server_handle_free,
     tst_hls_server_handle_get_server_stats, tst_hls_server_handle_local_addr,
     tst_hls_server_handle_shutdown, tst_mux_publisher_finish_into_publisher,
     tst_mux_publisher_get_server_stats, tst_mux_publisher_send_video,
@@ -547,4 +548,98 @@ fn basic_auth_takes_a_colon_in_the_password() {
     assert!(get(Some("dmlld2VyOmE6Yg==")).starts_with("HTTP/1.1 200"));
     assert!(get(Some("dmlld2VyOmE=")).starts_with("HTTP/1.1 401"));
     unsafe { tst_publisher_free(publisher) };
+}
+
+/// A files-only publisher has no server: its server-stats getter and the
+/// mux publisher's over it answer `TST_E_HLS_CONFIG`, and the server
+/// settings it was given (an empty credential, a zero cap) are not checked.
+#[test]
+fn a_publisher_built_without_a_server_reads_no_server_stats() {
+    use tstrans::config::streams::{TstVideoCodec, tst_mux_config_add_video_stream};
+    use tstrans::config::{tst_mux_config_add_program, tst_mux_config_free, tst_mux_config_new};
+
+    let dir = tempfile::tempdir().unwrap();
+    let builder = builder_on_loopback(dir.path());
+    assert_eq!(unsafe { tst_hls_publisher_builder_no_server(builder) }, 0);
+    let (user, pass) = (CString::new("").unwrap(), CString::new("").unwrap());
+    assert_eq!(
+        unsafe { tst_hls_publisher_builder_basic_auth(builder, user.as_ptr(), pass.as_ptr()) },
+        0
+    );
+    assert_eq!(
+        unsafe { tst_hls_publisher_builder_max_connections(builder, 0) },
+        0
+    );
+    let publisher = unsafe { tst_hls_publisher_builder_build(builder) };
+    assert!(!publisher.is_null(), "build failed: {}", last_error_msg());
+    let mut s = TstHlsServerStats::default();
+    assert_eq!(
+        unsafe { tst_hls_publisher_get_server_stats(publisher, &mut s) },
+        TstError::HlsConfig as i32
+    );
+    assert!(
+        last_error_msg().contains("without a server"),
+        "{}",
+        last_error_msg()
+    );
+
+    let cfg = unsafe { tst_mux_config_new() };
+    let prog = unsafe { tst_mux_config_add_program(cfg, 1, 0x1000) };
+    assert_eq!(
+        unsafe { tst_mux_config_add_video_stream(cfg, prog, 0x100, TstVideoCodec::H264 as i32) },
+        0
+    );
+    let mp = unsafe { tst_mux_publisher_with_config_hls(publisher, cfg) };
+    unsafe { tst_mux_config_free(cfg) };
+    assert!(!mp.is_null(), "with_config_hls: {}", last_error_msg());
+    assert_eq!(
+        unsafe { tst_mux_publisher_get_server_stats(mp, &mut s) },
+        TstError::HlsConfig as i32
+    );
+    let publisher = unsafe { tst_mux_publisher_finish_into_publisher(mp) };
+    assert!(!publisher.is_null());
+    unsafe { tst_publisher_free(publisher) };
+}
+
+/// The later call wins, in both orders: a URL replaces the limits set
+/// before it; a setter after the URL changes its one limit.
+#[test]
+fn the_later_of_a_url_and_a_limit_setter_wins() {
+    let read = |b: *mut TstHlsPublisherBuilder| {
+        let (mut cap, mut idle) = (0u64, 0u64);
+        assert_eq!(
+            unsafe { tst_hls_publisher_builder_get_max_connections(b, &mut cap) },
+            0
+        );
+        assert_eq!(
+            unsafe { tst_hls_publisher_builder_get_request_timeout_ms(b, &mut idle) },
+            0
+        );
+        (cap, idle)
+    };
+    let url = CString::new("hls://127.0.0.1:0?request_timeout=1500&max_connections=4").unwrap();
+
+    let b = unsafe { tst_hls_publisher_builder_new() };
+    assert_eq!(
+        unsafe { tst_hls_publisher_builder_max_connections(b, 9) },
+        0
+    );
+    assert_eq!(
+        unsafe { tst_hls_publisher_builder_from_url(b, url.as_ptr()) },
+        0
+    );
+    assert_eq!(read(b), (4, 1500));
+    unsafe { tstrans::hls::tst_hls_publisher_builder_free(b) };
+
+    let b = unsafe { tst_hls_publisher_builder_new() };
+    assert_eq!(
+        unsafe { tst_hls_publisher_builder_from_url(b, url.as_ptr()) },
+        0
+    );
+    assert_eq!(
+        unsafe { tst_hls_publisher_builder_max_connections(b, 9) },
+        0
+    );
+    assert_eq!(read(b), (9, 1500));
+    unsafe { tstrans::hls::tst_hls_publisher_builder_free(b) };
 }
