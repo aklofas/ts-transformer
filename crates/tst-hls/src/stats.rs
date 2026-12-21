@@ -44,14 +44,16 @@ tst_core::binding_record! {
         /// Connections taken under the cap.
         pub connections_accepted: u64,
         /// Connections closed at once, nothing sent, because
-        /// `max_connections` were open, none of them idle.
+        /// `max_connections` were open and none could give its place.
         pub connections_refused_cap: u64,
-        /// Connections closed to give their place to a newcomer at the cap:
-        /// each the oldest waiting for its first request or for the next
-        /// with nothing of it in progress or in the kernel either way (see
-        /// `HttpLimits::max_connections`). Where the server does not ask the
-        /// kernel (neither Linux nor macOS), only a connection never written
-        /// to is closed for a newcomer.
+        /// Connections that gave their place to a newcomer at the cap (see
+        /// `HttpLimits::max_connections`): an idle one, waiting for its
+        /// first request or for the next with nothing of it in progress or
+        /// in the kernel, closed; or one whose client had taken nothing for
+        /// 3 s (or half of `write_timeout`, when shorter) while the server
+        /// had bytes for it, reset. Where the server does not ask the
+        /// kernel (neither Linux nor macOS), only a connection never
+        /// written to is idle.
         pub connections_evicted: u64,
         /// Connections ended by `request_timeout`: the TLS handshake, a
         /// request head, or the idle time before the next request ran out.

@@ -13,8 +13,8 @@ use std::time::Duration;
 /// the platform's `usize` cannot hold; without a server they are ignored.
 ///
 /// A connection holds one of the `max_connections` places from its accept to
-/// its end, or until a newcomer at the cap takes the place of an idle one
-/// (see `max_connections`). When the server ends a connection (after a
+/// its end, or until a newcomer at the cap takes its place (see
+/// `max_connections`). When the server ends a connection (after a
 /// `Connection: close` or HTTP/1.0 response, at the head deadline, after a
 /// 431, or once the client has ended its side), the connection keeps its
 /// place while the kernel still holds bytes the client has not taken: the
@@ -40,39 +40,73 @@ use std::time::Duration;
 pub struct HttpLimits {
     /// Connections served at once, one the server has ended and that still
     /// holds its place included (default 256). At the cap a newcomer takes
-    /// the place of the oldest connection waiting for its first request or
-    /// for the next with nothing of it in progress: no response being sent
-    /// or left to write, no bytes from its client waiting unread in the
-    /// kernel, none its client has not acknowledged. That connection is
-    /// closed and counted in `connections_evicted`. Where the kernel is not
-    /// asked (neither Linux nor macOS), only a connection never written to
-    /// is closed so, and one whose request waits unread can be. With none
-    /// such, the newcomer is closed at once, with nothing sent. A
-    /// connection that is sent a response, or that the server has ended,
-    /// is never closed for a newcomer.
+    /// the place of an idle connection: one waiting for its first request
+    /// or for the next with nothing of it in progress (no response being
+    /// sent or left to write, no bytes from its client waiting unread in
+    /// the kernel, none its client has not acknowledged). Of the idle
+    /// connections it takes the oldest of the client source that holds the
+    /// most places; a source is an IPv4 address or an IPv6 /64, and an
+    /// IPv4-mapped address counts as its IPv4 address. That connection is
+    /// closed. Failing an idle one, the newcomer takes the place of a
+    /// stalled connection: its client has taken nothing for 3 s, or half of
+    /// `write_timeout` when that is shorter, while the server has bytes for
+    /// it. It is taken only from the source that holds the most places, the
+    /// one stalled longest, and it is reset, cutting what it was sent.
+    /// Either is counted in `connections_evicted`. With neither, the
+    /// newcomer is closed at once, with nothing sent. There is no number of
+    /// places per source to set.
     ///
-    /// This keeps a place for clients that speak at once. While silent
-    /// clients connect again faster than a client speaks, a client that has
-    /// not yet sent its request is closed in its turn: every `hlss://`
-    /// client during its TLS handshake, and a plain client that waits a
-    /// millisecond or more after its connect. Measured on loopback against
-    /// clients that connect and send nothing, connecting again as soon as
-    /// they are closed: at a cap of 64 against 256 of them, 2 of 100
-    /// `hlss://` clients were served, 36 of 100 plain clients that waited
-    /// 1 ms, 1 of 100 that waited 10 ms, and 300 of 300 that sent their
-    /// request with their connect.
+    /// On Linux and macOS a client has taken what it has acknowledged.
+    /// Elsewhere it has taken what the kernel took from the server, so a
+    /// connection is stalled only while a write waits (never once the
+    /// server has ended it), and only a connection never written to is
+    /// idle, or one whose request waits unread. A client that takes bytes,
+    /// however slowly, is not stalled: measured between Linux hosts 20 ms
+    /// apart, an application that reads 32 KiB a second (`min_send_rate`'s
+    /// default) left at most 1.9 s between two acknowledgments, one that
+    /// reads 16 KiB a second 2.8 s, and a client behind a 285 kbit/s link
+    /// 0.15 s. Below a `write_timeout` of 6 s, a client whose
+    /// acknowledgments come further apart than half of it can lose its
+    /// place; at such a timeout, a client that reads 32 KiB a second is
+    /// reset by `write_timeout` itself (measured: 5.6 to 7.0 s between two
+    /// writes the kernel took). A client that pauses longer than the bound
+    /// while every place is held loses its connection to the next newcomer
+    /// (measured: reset 3.1 s into a pause; requested again from the start,
+    /// the segment came whole).
     ///
-    /// The server has no limit per client address. Clients that request a
-    /// segment and read nothing each hold a place for `write_timeout`: such
-    /// a connection is being sent a response, so it is never closed for a
-    /// newcomer, and `min_send_rate` does not end it sooner, because the
-    /// opening fill is not counted and the first judgment comes one
-    /// `write_timeout` after the window opens. About nine new connections a
-    /// second hold the default 256 (by arithmetic: 256 places over 30 s).
-    /// Measured on loopback at a cap of 8 with `write_timeout` 2 s, 8 such
-    /// clients reconnecting after each reset let 1 to 2 of 100 honest
-    /// requests through. Keep the default loopback bind, or put a reverse
-    /// proxy in front of the server, when clients are not trusted.
+    /// Measured on loopback, 100 requests of an honest client in each run.
+    /// Against as many clients as the cap that request a segment, read
+    /// nothing and connect again after each reset: at a cap of 8 with
+    /// `write_timeout` 2 s, 67 to 68 served from the same address or
+    /// another (1 to 5 before this rule), 21 to 28 `hlss://` requests from
+    /// the same address; with the default `write_timeout`, 24 served in
+    /// 10 s (none before) and 9 `hlss://` requests from another address.
+    /// Against clients that connect, send nothing and connect again as soon
+    /// as they are closed (8 at a cap of 8, 256 at a cap of 64): a client
+    /// of another address was served 100 of 100 times whether it waited 1,
+    /// 10 or 50 ms after its connect (1, 0 and 0 before, at a cap of 8), and
+    /// so were 100 of 100 `hlss://` clients of another address (18 and 1
+    /// before). A client of the same address that has not yet sent its
+    /// request is closed in its turn: every `hlss://` client during its TLS
+    /// handshake, and a plain client that waits a millisecond or more after
+    /// its connect (at a cap of 64 against 256, in runs before and after
+    /// this rule: 0 to 2 of 100 `hlss://` clients served, 36 to 100 of 100
+    /// plain clients that waited 1 ms, 1 of 100 that waited 10 ms, and 300
+    /// of 300 that sent their request with their connect).
+    ///
+    /// Still not bounded: one client more than the cap that connects again
+    /// at once takes each place as it becomes stalled, before most
+    /// newcomers (9 at a cap of 8: 1 to 2 of 100 served, from the same
+    /// address or another); holding every place so takes about
+    /// `max_connections` new connections in each stall bound (about 85 a
+    /// second at the defaults, against about nine before). A client that
+    /// takes a few bytes within every bound is not stalled and holds its
+    /// place until `min_send_rate` judges it (clients that read 1.5 to 2 KB
+    /// every 0.5 to 2 s over a 1 500-byte link: 8 to 11 of 100 served). An `hlss://` client is idle
+    /// during its handshake, so clients that read nothing and connect again
+    /// after each reset take its place, from any address. Keep the default
+    /// loopback bind, or put a reverse proxy in front of the server, when
+    /// clients are not trusted.
     pub max_connections: u64,
     /// How long the TLS handshake may take, and then each request head,
     /// each on its own (default 10 s). It also ends a keep-alive connection

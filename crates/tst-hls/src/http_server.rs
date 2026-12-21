@@ -6,10 +6,11 @@
 //! duration.
 //! Callers see only the sync `Publisher` API.
 
-use std::collections::VecDeque;
+use std::collections::{HashMap, VecDeque};
 use std::convert::Infallible;
 use std::future::Future;
 use std::io;
+use std::net::IpAddr;
 use std::pin::Pin;
 use std::sync::atomic::{AtomicBool, AtomicU64, AtomicUsize, Ordering};
 use std::sync::{Arc, Mutex, MutexGuard, PoisonError};
@@ -83,6 +84,8 @@ pub(crate) struct ServerHandle {
     thread: Mutex<Option<std::thread::JoinHandle<()>>>,
     done: Done,
     pub(crate) local_addr: std::net::SocketAddr,
+    #[cfg(test)]
+    holders: Holders,
 }
 
 /// Set when the server thread's body ends; `shutdown()` waits on it.
@@ -120,6 +123,10 @@ impl ServerHandle {
             acceptor: tls_config.map(tokio_rustls::TlsAcceptor::from),
         });
 
+        let holders: Holders = Arc::default();
+        #[cfg(test)]
+        let held_by_handle = Arc::clone(&holders);
+
         let (ready_tx, ready_rx) =
             std::sync::mpsc::channel::<Result<std::net::SocketAddr, HlsError>>();
         let done: Done = Arc::new((Mutex::new(false), std::sync::Condvar::new()));
@@ -154,7 +161,7 @@ impl ServerHandle {
                         }
                     };
                     let _ = ready_tx.send(Ok(local_addr));
-                    accept_loop(listener, server).await;
+                    accept_loop(listener, server, holders).await;
                 });
                 // Dropping the runtime here ends any connection task still open.
             })
@@ -180,6 +187,8 @@ impl ServerHandle {
             thread: Mutex::new(Some(thread)),
             done,
             local_addr,
+            #[cfg(test)]
+            holders: held_by_handle,
         })
     }
 
@@ -273,22 +282,30 @@ struct Server {
     acceptor: Option<tokio_rustls::TlsAcceptor>,
 }
 
-async fn accept_loop(listener: TcpListener, server: Arc<Server>) {
+async fn accept_loop(listener: TcpListener, server: Arc<Server>, holders: Holders) {
     // A value past tokio's limit is as good as no cap.
     let places = Arc::new(Semaphore::new(
         size(server.limits.max_connections).min(Semaphore::MAX_PERMITS),
     ));
-    let holders: Holders = Arc::default();
+    let floor = EVICTABLE_STALL.min(server.limits.write_timeout / 2);
     let mut backoff = None;
+    let mut look = tokio::time::interval(LOOK_EVERY);
+    look.set_missed_tick_behavior(tokio::time::MissedTickBehavior::Delay);
     loop {
         let accepted = tokio::select! {
             _ = server.cancel.cancelled() => return,
+            // While every place is held, what each client has taken is
+            // read, so a newcomer knows which have taken nothing for long.
+            _ = look.tick(), if places.available_permits() == 0 => {
+                unpoisoned(&holders).look(Instant::now());
+                continue;
+            }
             a = listener.accept() => a,
         };
-        let sock = match accepted {
-            Ok((sock, _peer)) => {
+        let (sock, source) = match accepted {
+            Ok((sock, peer)) => {
                 backoff = None;
-                sock
+                (sock, Source::of(peer.ip()))
             }
             Err(e) => {
                 bump(&server.counters.accept_errors);
@@ -309,7 +326,7 @@ async fn accept_loop(listener: TcpListener, server: Arc<Server>) {
         // the cap holds nothing: it is closed at once, with nothing sent.
         let place = match admit(&places) {
             Some(place) => place,
-            None => match evict_oldest_idle(&holders) {
+            None => match take_place(&holders, floor) {
                 Some(place) => {
                     bump(&server.counters.connections_evicted);
                     place
@@ -323,11 +340,7 @@ async fn accept_loop(listener: TcpListener, server: Arc<Server>) {
         };
         bump(&server.counters.connections_accepted);
         let conn = setup(sock, &server);
-        let holder = Arc::new(Holder {
-            activity: Arc::clone(&conn.activity),
-            place: Mutex::new(Some(place)),
-        });
-        unpoisoned(&holders).push_back(Arc::clone(&holder));
+        let holder = unpoisoned(&holders).join(Arc::clone(&conn.activity), source, Some(place));
         let leave = Leave(Arc::clone(&holders), holder);
         tokio::spawn(async move {
             // The place is freed only once the connection's socket is
@@ -338,24 +351,179 @@ async fn accept_loop(listener: TcpListener, server: Arc<Server>) {
     }
 }
 
+/// Where a connection comes from, as the cap counts it: its IPv4 address,
+/// or the /64 of its IPv6 address, the one network a host may take any of
+/// its addresses from. An IPv4-mapped IPv6 address is its IPv4 address.
+#[derive(Clone, Copy, PartialEq, Eq, Hash, Debug)]
+enum Source {
+    V4(std::net::Ipv4Addr),
+    V6(u64),
+}
+
+impl Source {
+    fn of(ip: IpAddr) -> Self {
+        match ip {
+            IpAddr::V4(a) => Self::V4(a),
+            IpAddr::V6(a) => match a.to_ipv4_mapped() {
+                Some(a) => Self::V4(a),
+                None => Self::V6((a.to_bits() >> 64) as u64),
+            },
+        }
+    }
+}
+
 /// A connection that holds a place.
 struct Holder {
     activity: Arc<Activity>,
+    source: Source,
+    /// How many places its source holds: one count for all the source's
+    /// holders, changed only under the holders' lock, so a newcomer reads
+    /// it without looking the source up.
+    places: Arc<AtomicUsize>,
     /// Its place, until the connection ends or a newcomer takes it.
     place: Mutex<Option<OwnedSemaphorePermit>>,
 }
 
-/// The connections that hold a place, oldest first.
-type Holders = Arc<Mutex<VecDeque<Arc<Holder>>>>;
+/// The connections that hold a place, oldest first, and the count of
+/// places of each source; a source that holds none has no entry. The two
+/// change together, under the one lock.
+#[derive(Default)]
+struct Held {
+    list: VecDeque<Arc<Holder>>,
+    per_source: HashMap<Source, Arc<AtomicUsize>>,
+}
+
+type Holders = Arc<Mutex<Held>>;
+
+/// How a connection whose place a newcomer takes ends.
+#[derive(Debug, PartialEq, Eq)]
+enum Taking {
+    /// It waits for a request ([`Activity::idle`]): it is closed.
+    Idle,
+    /// Its client has taken nothing for [`EVICTABLE_STALL`] (or half of
+    /// `write_timeout`, when shorter) while the server has bytes for it
+    /// ([`Activity::stalled_since`]): it is reset, and what it was sent is
+    /// cut.
+    Stalled,
+}
+
+impl Held {
+    /// A connection from `source` takes `place`: its holder, last in the
+    /// list and counted for its source.
+    fn join(
+        &mut self,
+        activity: Arc<Activity>,
+        source: Source,
+        place: Option<OwnedSemaphorePermit>,
+    ) -> Arc<Holder> {
+        let places = Arc::clone(self.per_source.entry(source).or_default());
+        places.fetch_add(1, Ordering::Relaxed);
+        let holder = Arc::new(Holder {
+            activity,
+            source,
+            places,
+            place: Mutex::new(place),
+        });
+        self.list.push_back(Arc::clone(&holder));
+        holder
+    }
+
+    /// Takes the holder at `at` out of the list and out of its source's
+    /// count.
+    fn remove(&mut self, at: usize) -> Option<Arc<Holder>> {
+        let holder = self.list.remove(at)?;
+        // Every holder in the list counts one: the count is at least one.
+        if holder.places.fetch_sub(1, Ordering::Relaxed) == 1 {
+            self.per_source.remove(&holder.source);
+        }
+        Some(holder)
+    }
+
+    #[cfg(test)]
+    fn places_of(&self, source: Source) -> usize {
+        self.per_source
+            .get(&source)
+            .map_or(0, |n| n.load(Ordering::Relaxed))
+    }
+
+    /// The most places one source holds.
+    fn most(&self) -> Option<usize> {
+        self.per_source
+            .values()
+            .map(|n| n.load(Ordering::Relaxed))
+            .max()
+    }
+
+    /// Notes what each client has taken ([`Activity::note_taken`]).
+    fn look(&self, now: Instant) {
+        for holder in &self.list {
+            if let Some(bytes) = holder.activity.taken() {
+                holder.activity.note_taken(bytes, now);
+            }
+        }
+    }
+
+    /// At the cap, the connection a newcomer takes the place of: the oldest
+    /// idle connection of the source that holds the most places among the
+    /// sources with one, ties going to the source of the oldest; failing
+    /// that, the connection stalled longest among those of the source that
+    /// holds the most places (of sources that tie, the one stalled longest).
+    /// A response is cut only in the source that holds the most places. A
+    /// connection whose source cannot win is not asked.
+    fn to_take(&self, now: Instant, floor: Duration) -> Option<(usize, Taking)> {
+        self.oldest_idle().map(|at| (at, Taking::Idle)).or_else(|| {
+            self.longest_stalled(now, floor)
+                .map(|at| (at, Taking::Stalled))
+        })
+    }
+
+    fn oldest_idle(&self) -> Option<usize> {
+        let most = self.most()?;
+        // (places of its source, position)
+        let mut best: Option<(usize, usize)> = None;
+        for (at, holder) in self.list.iter().enumerate() {
+            let places = holder.places.load(Ordering::Relaxed);
+            if best.is_some_and(|(more, _)| places <= more) {
+                continue;
+            }
+            if holder.activity.idle() {
+                best = Some((places, at));
+                if places == most {
+                    // No later one can come before it.
+                    break;
+                }
+            }
+        }
+        best.map(|(_, at)| at)
+    }
+
+    fn longest_stalled(&self, now: Instant, floor: Duration) -> Option<usize> {
+        let most = self.most()?;
+        // (stalled since, position)
+        let mut best: Option<(Instant, usize)> = None;
+        for (at, holder) in self.list.iter().enumerate() {
+            if holder.places.load(Ordering::Relaxed) < most {
+                continue;
+            }
+            let Some(since) = holder.activity.stalled_since(now, floor) else {
+                continue;
+            };
+            if best.is_none_or(|(longest, _)| since < longest) {
+                best = Some((since, at));
+            }
+        }
+        best.map(|(_, at)| at)
+    }
+}
 
 /// Takes a holder out of the list when its task ends, and frees its place.
 struct Leave(Holders, Arc<Holder>);
 
 impl Drop for Leave {
     fn drop(&mut self) {
-        let mut holders = unpoisoned(&self.0);
-        if let Some(at) = holders.iter().position(|h| Arc::ptr_eq(h, &self.1)) {
-            holders.remove(at);
+        let mut held = unpoisoned(&self.0);
+        if let Some(at) = held.list.iter().position(|h| Arc::ptr_eq(h, &self.1)) {
+            held.remove(at);
         }
     }
 }
@@ -366,15 +534,18 @@ fn unpoisoned<T>(m: &Mutex<T>) -> MutexGuard<'_, T> {
     m.lock().unwrap_or_else(PoisonError::into_inner)
 }
 
-/// At the cap, the oldest connection with no request in progress and
-/// nothing in the kernel ([`Activity::idle`]) is ended with a close, and
-/// its place goes to the newcomer; `None` when there is none.
-fn evict_oldest_idle(holders: &Holders) -> Option<OwnedSemaphorePermit> {
-    let mut holders = unpoisoned(holders);
-    let at = holders.iter().position(|h| h.activity.idle())?;
-    let evicted = holders.remove(at)?;
-    evicted.activity.evict.cancel();
-    unpoisoned(&evicted.place).take()
+/// At the cap, the place of the connection [`Held::to_take`] names goes to
+/// the newcomer: an idle one is closed, a stalled one reset. `None` when
+/// there is none.
+fn take_place(holders: &Holders, floor: Duration) -> Option<OwnedSemaphorePermit> {
+    let mut held = unpoisoned(holders);
+    let (at, taking) = held.to_take(Instant::now(), floor)?;
+    let taken = held.remove(at)?;
+    match taking {
+        Taking::Idle => taken.activity.evict.cancel(),
+        Taking::Stalled => taken.activity.cut.cancel(),
+    }
+    unpoisoned(&taken.place).take()
 }
 
 /// Whether a failed `accept` failed for the one connection it was taking (a
@@ -446,8 +617,14 @@ struct Activity {
     /// child of the connection's own cancel, so the server's stop ends it
     /// too.
     evict: CancellationToken,
-    /// The server has written to the connection.
-    wrote: AtomicBool,
+    /// Ends the connection with a reset: its place went to a newcomer while
+    /// its client took nothing. The connection's own cancel, which the
+    /// server's stop fires too.
+    cut: CancellationToken,
+    /// The bytes the server has handed the kernel.
+    written: AtomicU64,
+    /// What the client had taken when last seen ([`Activity::stalled_since`]).
+    took: Mutex<Option<Took>>,
     /// hyper, or TLS under it, may hold bytes not yet handed to the
     /// kernel: set by every write, cleared by a flush, which each layer
     /// passes down only once it has handed on every byte it held. hyper
@@ -457,10 +634,35 @@ struct Activity {
     /// The server has ended the connection: it lingers, or its socket is
     /// closed.
     ended: AtomicBool,
-    /// The connection's socket, open until `ended`.
+    /// The connection's socket is closed, or about to be.
+    closed: AtomicBool,
+    /// The connection's socket, open until `closed`.
     #[cfg(any(target_os = "linux", target_os = "macos"))]
     fd: std::os::fd::RawFd,
 }
+
+/// What a client had taken of its connection, and since when it has taken
+/// no more.
+#[derive(Clone, Copy)]
+struct Took {
+    bytes: u64,
+    since: Instant,
+}
+
+/// How long a client must have taken nothing while the server has bytes for
+/// it before a newcomer at the cap may take its connection's place, or half
+/// of `write_timeout` when that is shorter: a write stalled for
+/// `write_timeout` resets the connection anyway, and the place it frees
+/// goes to whoever connects first, so a newcomer must find the stall
+/// before then. A client's kernel acknowledges in steps: measured between
+/// Linux hosts, an application that reads 32 KiB a second
+/// (`min_send_rate`'s default) left up to 1.9 s between two
+/// acknowledgments, one behind a 285 kbit/s link 0.16 s.
+const EVICTABLE_STALL: Duration = Duration::from_secs(3);
+
+/// How often, while every place is held, what each client has taken is
+/// read: a stall counts from at most this long after it began.
+const LOOK_EVERY: Duration = Duration::from_millis(250);
 
 impl Activity {
     fn new(sock: &TcpStream, cancel: &CancellationToken) -> Self {
@@ -470,9 +672,12 @@ impl Activity {
             responding: AtomicUsize::new(0),
             runs: AtomicU64::new(0),
             evict: cancel.child_token(),
-            wrote: AtomicBool::new(false),
+            cut: cancel.clone(),
+            written: AtomicU64::new(0),
+            took: Mutex::new(None),
             unflushed: AtomicBool::new(false),
             ended: AtomicBool::new(false),
+            closed: AtomicBool::new(false),
             #[cfg(any(target_os = "linux", target_os = "macos"))]
             fd: std::os::fd::AsRawFd::as_raw_fd(sock),
         }
@@ -515,7 +720,7 @@ impl Activity {
     }
 
     fn may_hold_bytes(&self) -> bool {
-        if !self.wrote.load(Ordering::Relaxed) {
+        if self.written.load(Ordering::Relaxed) == 0 {
             return false;
         }
         // The socket is open: the connection has not ended.
@@ -523,6 +728,59 @@ impl Activity {
         return unacknowledged_fd(self.fd) != Some(0);
         #[cfg(not(any(target_os = "linux", target_os = "macos")))]
         true
+    }
+
+    /// The bytes the client has taken of the connection, while the server
+    /// has bytes for it; `None` when it has none. On Linux and macOS, the
+    /// bytes the client's kernel has acknowledged (those written less the
+    /// kernel's count of those it holds), while the kernel holds any;
+    /// elsewhere, the bytes written, while a write has not been flushed
+    /// through to the kernel.
+    fn taken(&self) -> Option<u64> {
+        if self.closed.load(Ordering::Relaxed) {
+            return None;
+        }
+        let written = self.written.load(Ordering::Relaxed);
+        #[cfg(any(target_os = "linux", target_os = "macos"))]
+        {
+            let held = unacknowledged_fd(self.fd)?;
+            let holds = if self.ended.load(Ordering::Relaxed) {
+                !all_taken(held)
+            } else {
+                held > 0
+            };
+            holds.then(|| written.saturating_sub(held as u64))
+        }
+        #[cfg(not(any(target_os = "linux", target_os = "macos")))]
+        {
+            let holds =
+                !self.ended.load(Ordering::Relaxed) && self.unflushed.load(Ordering::Relaxed);
+            holds.then_some(written)
+        }
+    }
+
+    /// Notes that the client has taken `bytes` by `now`; the time it has
+    /// taken nothing since moves only when it has taken more.
+    fn note_taken(&self, bytes: u64, now: Instant) -> Took {
+        let mut took = unpoisoned(&self.took);
+        match *took {
+            Some(was) if bytes <= was.bytes => was,
+            _ => {
+                let seen = Took { bytes, since: now };
+                *took = Some(seen);
+                seen
+            }
+        }
+    }
+
+    /// Since when the client has taken nothing, when that is at least
+    /// `floor` and the server has bytes for it. What it has
+    /// taken is read every [`LOOK_EVERY`] while every place is held, and
+    /// when a newcomer looks for a place: "nothing since" counts from the
+    /// last time the count was seen to grow, never from earlier.
+    fn stalled_since(&self, now: Instant, floor: Duration) -> Option<Instant> {
+        let took = self.note_taken(self.taken()?, now);
+        (now.saturating_duration_since(took.since) >= floor).then_some(took.since)
     }
 }
 
@@ -799,7 +1057,8 @@ enum LingerEnd {
     Stalled,
     /// The client sent more than [`LINGER_DISCARD_CAP`].
     Flooded,
-    /// The server stopped.
+    /// The server stopped, or a newcomer took the place of a connection
+    /// whose client took nothing ([`Activity::cut`]).
     Stopped,
 }
 
@@ -1208,11 +1467,13 @@ impl AsyncRead for StallGuard {
 }
 
 impl StallGuard {
-    /// What a write handed the kernel; marks the connection written to.
+    /// What a write handed the kernel, counted in the connection's total.
     fn written(&self, polled: &Poll<io::Result<usize>>) -> usize {
         match polled {
             Poll::Ready(Ok(n)) if *n > 0 => {
-                self.activity.wrote.store(true, Ordering::Relaxed);
+                self.activity
+                    .written
+                    .fetch_add(*n as u64, Ordering::Relaxed);
                 *n
             }
             _ => 0,
@@ -1282,9 +1543,13 @@ impl Drop for StallGuard {
             return;
         };
         // Before the socket is closed or goes to linger: from here on no
-        // newcomer takes this connection's place.
+        // newcomer takes this connection's place as an idle one.
         self.activity.ended.store(true, Ordering::Relaxed);
-        match self.ending() {
+        let ending = self.ending();
+        if !matches!(ending, Ending::Linger(_)) {
+            self.activity.closed.store(true, Ordering::Relaxed);
+        }
+        match ending {
             Ending::Reset => {
                 let _ = sock.set_zero_linger();
             }
@@ -1545,6 +1810,230 @@ mod tests {
             drop(guard);
             assert!(!activity.idle(), "ended");
         });
+    }
+
+    #[test]
+    fn a_source_is_an_ipv4_address_or_the_64_of_an_ipv6_one() {
+        let of = |a: &str| Source::of(a.parse().unwrap());
+        assert_eq!(of("192.0.2.1"), of("192.0.2.1"));
+        assert_ne!(of("192.0.2.1"), of("192.0.2.2"));
+        assert_eq!(
+            of("2001:db8:1:2::1"),
+            of("2001:db8:1:2:ffff:ffff:ffff:ffff")
+        );
+        assert_ne!(of("2001:db8:1:2::1"), of("2001:db8:1:3::1"));
+        assert_ne!(of("2001:db8:1:2::1"), of("2001:db9:1:2::1"));
+        // A dual-stack listener sees an IPv4 client so.
+        assert_eq!(of("::ffff:192.0.2.1"), of("192.0.2.1"));
+        assert_ne!(of("::ffff:192.0.2.1"), of("::ffff:192.0.2.2"));
+        assert_ne!(of("::1"), of("127.0.0.1"));
+    }
+
+    /// The server's side of a connection made here.
+    async fn accepted() -> TcpStream {
+        let listener = TcpListener::bind("127.0.0.1:0").await.unwrap();
+        let _client = std::net::TcpStream::connect(listener.local_addr().unwrap()).unwrap();
+        listener.accept().await.unwrap().0
+    }
+
+    /// Joins a connection from each of `sources`, all over `sock`: what is
+    /// asked of the socket does not matter to the count.
+    fn join_from(held: &mut Held, sources: &[Source], sock: &TcpStream) -> Vec<Arc<Holder>> {
+        sources
+            .iter()
+            .map(|&source| {
+                let activity = Arc::new(Activity::new(sock, &CancellationToken::new()));
+                held.join(activity, source, None)
+            })
+            .collect()
+    }
+
+    #[test]
+    fn each_source_counts_its_places_until_they_are_given_up() {
+        let a = Source::of("192.0.2.1".parse().unwrap());
+        let b = Source::of("2001:db8::1".parse().unwrap());
+        on_a_runtime(async {
+            let holders: Holders = Arc::default();
+            let sock = accepted().await;
+            let made = join_from(&mut unpoisoned(&holders), &[a, a, a, b, b], &sock);
+            let mut leaves: Vec<_> = made
+                .iter()
+                .map(|h| Leave(Arc::clone(&holders), Arc::clone(h)))
+                .collect();
+            let places = |s| unpoisoned(&holders).places_of(s);
+            assert_eq!((places(a), places(b)), (3, 2));
+            // A newcomer takes a place of b's.
+            let at = unpoisoned(&holders)
+                .list
+                .iter()
+                .position(|h| Arc::ptr_eq(h, &made[3]))
+                .unwrap();
+            assert!(unpoisoned(&holders).remove(at).is_some());
+            assert_eq!((places(a), places(b)), (3, 1));
+            // Its task ends later: nothing more is given up.
+            drop(leaves.remove(3));
+            assert_eq!((places(a), places(b)), (3, 1));
+            // A task that ends by a panic gives its place up too.
+            let leave = leaves.remove(0);
+            let unwound = std::panic::catch_unwind(std::panic::AssertUnwindSafe(move || {
+                let _leave = leave;
+                panic!("in a connection's task");
+            }));
+            assert!(unwound.is_err());
+            assert_eq!((places(a), places(b)), (2, 1));
+            drop(leaves);
+            let held = unpoisoned(&holders);
+            assert!(held.list.is_empty());
+            assert!(held.per_source.is_empty(), "{:?}", held.per_source);
+        });
+    }
+
+    #[test]
+    fn a_newcomer_takes_the_oldest_idle_place_of_the_source_holding_the_most() {
+        let a = Source::of("192.0.2.1".parse().unwrap());
+        let b = Source::of("192.0.2.2".parse().unwrap());
+        on_a_runtime(async {
+            let mut held = Held::default();
+            let sock = accepted().await;
+            let made = join_from(&mut held, &[b, a, b, a, a], &sock);
+            let busy = |h: &Holder| h.activity.responding.fetch_add(1, Ordering::Relaxed);
+            busy(&made[1]);
+            let now = Instant::now();
+            // a holds three places, b two: a's oldest idle one.
+            assert_eq!(held.to_take(now, EVICTABLE_STALL), Some((3, Taking::Idle)));
+            // Two each: the source of the oldest idle connection.
+            assert!(held.remove(4).is_some());
+            assert_eq!(held.to_take(now, EVICTABLE_STALL), Some((0, Taking::Idle)));
+            // A source with no idle connection is passed over.
+            busy(&made[3]);
+            assert!(held.remove(0).is_some());
+            assert_eq!(held.to_take(now, EVICTABLE_STALL), Some((1, Taking::Idle)));
+            // Nothing idle, nothing stalled: the newcomer is refused.
+            busy(&made[2]);
+            assert_eq!(held.to_take(now, EVICTABLE_STALL), None);
+        });
+    }
+
+    /// A publisher with a server under `query` and one segment of `bytes`.
+    fn serving(query: &str, bytes: usize) -> (crate::HlsPublisher, std::path::PathBuf) {
+        use tst_core::publisher::Publisher;
+        let dir = std::env::temp_dir().join(format!(
+            "hls-server-unit-{}-{}",
+            std::process::id(),
+            std::time::SystemTime::now()
+                .duration_since(std::time::UNIX_EPOCH)
+                .unwrap_or_default()
+                .as_nanos()
+        ));
+        let mut p =
+            crate::HlsPublisherBuilder::from_url(&format!("hls://127.0.0.1:0?mode=event&{query}"))
+                .unwrap()
+                .output_dir(&dir)
+                .build()
+                .unwrap();
+        let mut seg = vec![0u8; bytes];
+        for packet in seg.chunks_mut(188) {
+            packet[0] = 0x47;
+        }
+        p.push_ts(&seg).unwrap();
+        p.cut_segment().unwrap();
+        (p, dir)
+    }
+
+    /// Whether every place has been given up within 10 s.
+    fn all_given_up(holders: &Holders) -> bool {
+        let deadline = std::time::Instant::now() + Duration::from_secs(10);
+        loop {
+            {
+                let held = unpoisoned(holders);
+                if held.list.is_empty() && held.per_source.is_empty() {
+                    return true;
+                }
+            }
+            if std::time::Instant::now() >= deadline {
+                return false;
+            }
+            std::thread::sleep(Duration::from_millis(10));
+        }
+    }
+
+    #[test]
+    fn the_count_is_empty_once_ten_thousand_connections_have_ended() {
+        use std::io::{Read, Write};
+        use tst_core::publisher::Publisher;
+        let (p, dir) = serving("max_connections=8", 188 * 10);
+        let server = p.server.as_ref().unwrap();
+        let (addr, holders) = (server.local_addr(), Arc::clone(&server.holders));
+        // Clients that close at once, that take a response, that reset:
+        // some are admitted, some closed for a newcomer, some refused.
+        let connects = Arc::new(AtomicU64::new(0));
+        let threads: Vec<_> = (0..16)
+            .map(|t| {
+                let connects = Arc::clone(&connects);
+                std::thread::spawn(move || {
+                    for i in 0..625 {
+                        let Ok(mut s) = std::net::TcpStream::connect(addr) else {
+                            continue;
+                        };
+                        connects.fetch_add(1, Ordering::Relaxed);
+                        match (t + i) % 3 {
+                            0 => {}
+                            1 => {
+                                let _ = s.set_read_timeout(Some(Duration::from_secs(5)));
+                                let _ =
+                                    s.write_all(b"GET /playlist.m3u8 HTTP/1.1\r\nHost: t\r\n\r\n");
+                                let _ = s.read(&mut [0u8; 1024]);
+                            }
+                            _ => {
+                                let _ = socket2::SockRef::from(&s).set_linger(Some(Duration::ZERO));
+                            }
+                        }
+                    }
+                })
+            })
+            .collect();
+        for t in threads {
+            t.join().unwrap();
+        }
+        assert!(all_given_up(&holders));
+        let st = server.stats();
+        let connects = connects.load(Ordering::Relaxed);
+        assert!(connects >= 9_000, "{connects} connects");
+        // A connection reset while it waited to be accepted may fail its
+        // accept.
+        assert_eq!(
+            st.connections_accepted + st.connections_refused_cap + st.accept_errors,
+            connects,
+            "{st:?}"
+        );
+        p.finish().unwrap();
+        let _ = std::fs::remove_dir_all(dir);
+    }
+
+    #[test]
+    fn stopping_the_server_gives_up_every_place() {
+        use std::io::Write;
+        use tst_core::publisher::Publisher;
+        let (p, dir) = serving("max_connections=4", 188 * 178_000);
+        let server = p.server.as_ref().unwrap();
+        let (addr, holders) = (server.local_addr(), Arc::clone(&server.holders));
+        let readers: Vec<_> = (0..4)
+            .map(|_| {
+                let mut s = std::net::TcpStream::connect(addr).unwrap();
+                s.write_all(b"GET /segment_00000.ts HTTP/1.1\r\nHost: t\r\n\r\n")
+                    .unwrap();
+                s
+            })
+            .collect();
+        let deadline = std::time::Instant::now() + Duration::from_secs(5);
+        while unpoisoned(&holders).list.len() < 4 && std::time::Instant::now() < deadline {
+            std::thread::sleep(Duration::from_millis(10));
+        }
+        assert_eq!(unpoisoned(&holders).list.len(), 4);
+        p.finish().unwrap();
+        assert!(all_given_up(&holders));
+        drop(readers);
+        let _ = std::fs::remove_dir_all(dir);
     }
 
     fn on_a_runtime<T>(f: impl Future<Output = T>) -> T {

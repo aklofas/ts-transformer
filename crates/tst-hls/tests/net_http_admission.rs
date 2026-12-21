@@ -11,7 +11,7 @@
 #![cfg(feature = "serve")]
 
 use std::io::{ErrorKind, Read, Write};
-use std::net::{SocketAddr, TcpStream};
+use std::net::{IpAddr, SocketAddr, TcpStream};
 use std::time::{Duration, Instant};
 
 use tst_core::publisher::Publisher;
@@ -803,6 +803,378 @@ fn a_response_in_progress_is_never_cut_for_a_newcomer() {
     let cut: Vec<_> = taken.iter().filter(|(got, len)| got < len).collect();
     assert_eq!(taken.len(), 10, "{tries} tries; {st:?}");
     assert!(cut.is_empty(), "cut (bytes, of): {cut:?}; {st:?}");
+    p.finish().unwrap();
+}
+
+/// A TCP connection to `addr` from the source address `src`.
+fn connect_from(addr: SocketAddr, src: IpAddr) -> TcpStream {
+    let sock = socket2::Socket::new(socket2::Domain::IPV4, socket2::Type::STREAM, None).unwrap();
+    sock.bind(&SocketAddr::new(src, 0).into()).unwrap();
+    sock.connect(&addr.into()).unwrap();
+    let s: TcpStream = sock.into();
+    s.set_read_timeout(Some(SLACK)).unwrap();
+    s
+}
+
+/// A second loopback source address, 127.0.0.2. All of 127/8 is the
+/// loopback on Linux and Windows; macOS has only 127.0.0.1, and the tests
+/// that need a second address are skipped there.
+fn second_source(test: &str) -> Option<IpAddr> {
+    let second = IpAddr::from([127, 0, 0, 2]);
+    match std::net::TcpListener::bind((second, 0)) {
+        Ok(_) => Some(second),
+        Err(e) if cfg!(target_os = "linux") => panic!("127.0.0.2: {e}"),
+        Err(e) => {
+            eprintln!("{test}: skipped, no second loopback address here ({e})");
+            None
+        }
+    }
+}
+
+/// Threads that each open a connection, send a request for the segment,
+/// read nothing, and open another once the server has ended it.
+struct StalledClients {
+    stop: std::sync::Arc<std::sync::atomic::AtomicBool>,
+    /// Connections that ended with a reset.
+    resets: std::sync::Arc<std::sync::atomic::AtomicU64>,
+    threads: Vec<std::thread::JoinHandle<()>>,
+}
+
+impl StalledClients {
+    /// `open` gives a connection to write the request on, and its socket
+    /// to watch for the server's end.
+    fn start<S: Write + 'static>(
+        n: usize,
+        open: impl Fn() -> Option<(S, TcpStream)> + Send + Sync + 'static,
+    ) -> Self {
+        use std::sync::Arc;
+        use std::sync::atomic::{AtomicBool, AtomicU64, Ordering::Relaxed};
+        let stop = Arc::new(AtomicBool::new(false));
+        let resets = Arc::new(AtomicU64::new(0));
+        let open = Arc::new(open);
+        let threads = (0..n)
+            .map(|_| {
+                let (stop, resets, open) = (stop.clone(), resets.clone(), open.clone());
+                std::thread::spawn(move || {
+                    while !stop.load(Relaxed) {
+                        let Some((mut s, sock)) = open() else {
+                            std::thread::sleep(Duration::from_millis(1));
+                            continue;
+                        };
+                        if s.write_all(get("/segment_00000.ts").as_bytes()).is_err()
+                            || s.flush().is_err()
+                        {
+                            continue;
+                        }
+                        if Self::ended_with_a_reset(&sock, &stop) {
+                            resets.fetch_add(1, Relaxed);
+                        }
+                    }
+                })
+            })
+            .collect();
+        Self {
+            stop,
+            resets,
+            threads,
+        }
+    }
+
+    /// Waits, reading nothing, until the server ends `sock` or `stop` is
+    /// set; whether the server reset it.
+    fn ended_with_a_reset(sock: &TcpStream, stop: &std::sync::atomic::AtomicBool) -> bool {
+        let mut b = [0u8; 1];
+        sock.set_read_timeout(Some(Duration::from_millis(20)))
+            .unwrap();
+        while !stop.load(std::sync::atomic::Ordering::Relaxed) {
+            // A reset is pending on the socket while the bytes before it
+            // wait unread.
+            match sock.take_error() {
+                Ok(Some(e)) => return end_of(&e) == End::Reset,
+                Ok(None) => {}
+                Err(_) => return false,
+            }
+            match sock.peek(&mut b) {
+                Ok(0) => return false,
+                Ok(_) => std::thread::sleep(Duration::from_millis(20)),
+                Err(e) if end_of(&e) == End::Open => {}
+                Err(e) => return end_of(&e) == End::Reset,
+            }
+        }
+        false
+    }
+
+    /// Stops the threads; the number of connections the server reset.
+    fn stop(self) -> u64 {
+        self.stop.store(true, std::sync::atomic::Ordering::Relaxed);
+        for t in self.threads {
+            t.join().unwrap();
+        }
+        self.resets.load(std::sync::atomic::Ordering::Relaxed)
+    }
+}
+
+/// Plain connections from `src` for [`StalledClients`].
+fn plain_from(addr: SocketAddr, src: IpAddr) -> impl Fn() -> Option<(TcpStream, TcpStream)> {
+    move || {
+        let s = connect_from(addr, src);
+        let watch = s.try_clone().ok()?;
+        Some((s, watch))
+    }
+}
+
+/// Playlist requests every 50 ms for `run`: how many were served, of how
+/// many.
+fn served_over(addr: SocketAddr, src: IpAddr, run: Duration) -> (usize, usize) {
+    let t0 = Instant::now();
+    let (mut served, mut tries) = (0, 0);
+    while t0.elapsed() < run {
+        tries += 1;
+        if status_from(addr, src, Duration::ZERO) == Some(200) {
+            served += 1;
+        }
+        std::thread::sleep(Duration::from_millis(50));
+    }
+    (served, tries)
+}
+
+/// The status of a playlist request from `src` written `wait` after the
+/// connect; `None` when the server ended the connection before its head.
+fn status_from(addr: SocketAddr, src: IpAddr, wait: Duration) -> Option<u16> {
+    let mut s = connect_from(addr, src);
+    std::thread::sleep(wait);
+    s.write_all(get("/playlist.m3u8").as_bytes()).ok()?;
+    let mut buf = Vec::new();
+    let mut b = [0u8; 4096];
+    while !buf.windows(4).any(|w| w == b"\r\n\r\n") {
+        match s.read(&mut b) {
+            Ok(0) => return None,
+            Ok(n) => buf.extend_from_slice(&b[..n]),
+            Err(e) if end_of(&e) == End::Reset => return None,
+            Err(e) => panic!("{e}"),
+        }
+    }
+    String::from_utf8_lossy(&buf[9..12]).parse().ok()
+}
+
+const LOOPBACK: IpAddr = IpAddr::V4(std::net::Ipv4Addr::LOCALHOST);
+
+/// Clients that request a segment, read nothing, and connect again once
+/// the server ends the connection would hold every place for
+/// `write_timeout` (30 s); a newcomer takes the place of one whose client
+/// has taken nothing for three seconds.
+#[test]
+fn clients_that_read_nothing_and_connect_again_do_not_keep_others_out() {
+    allow_open_files(1024);
+    let (p, addr, _dir) = start("cap-stalled", "max_connections=8", STALLING_SEGMENT);
+    let stalled = StalledClients::start(8, plain_from(addr, LOOPBACK));
+    let st = server_stats_when(&p, |s| s.connections_accepted >= 8);
+    assert!(st.connections_accepted >= 8, "{st:?}");
+    let (served, tries) = served_over(addr, LOOPBACK, Duration::from_secs(5));
+    let resets = stalled.stop();
+    let st = p.server_stats().unwrap();
+    assert!(served >= 4, "{served} of {tries} requests; {st:?}");
+    assert!(st.connections_evicted >= served as u64, "{st:?}");
+    assert!(resets >= 1, "no client whose place was taken saw a reset");
+    assert_eq!(st.write_timeouts, 0, "{st:?}");
+    p.finish().unwrap();
+}
+
+/// Silent clients from one address that connect again at once do not keep
+/// out a client from another address that waits before its request: the
+/// place a newcomer takes is one of the source that holds the most.
+#[test]
+fn silent_clients_from_one_address_do_not_keep_out_a_client_from_another() {
+    let Some(second) = second_source("silent_clients_from_one_address") else {
+        return;
+    };
+    let (p, addr, _dir) = start("cap-source", "max_connections=8", 376);
+    let silent = SilentClients::start(addr, 8);
+    let st = server_stats_when(&p, |s| s.connections_accepted >= 8);
+    assert!(st.connections_accepted >= 8, "{st:?}");
+    let served = (0..40)
+        .filter(|_| status_from(addr, second, Duration::from_millis(10)) == Some(200))
+        .count();
+    silent.stop();
+    let st = p.server_stats().unwrap();
+    assert_eq!(served, 40, "of 40 requests; {st:?}");
+    p.finish().unwrap();
+}
+
+/// Reads a response to its end, pausing `pause` after every `every` bytes
+/// of its body, at most `pauses` times; the body bytes read and its
+/// `Content-Length`.
+fn read_pausing(
+    s: &mut TcpStream,
+    every: usize,
+    pause: Duration,
+    mut pauses: usize,
+) -> (usize, usize) {
+    let (status, len, mut got) = read_head(s);
+    assert_eq!(status, 200);
+    let mut b = vec![0u8; 16 * 1024];
+    let mut next = every;
+    while got < len {
+        match s.read(&mut b[..(len - got).min(16 * 1024)]) {
+            Ok(0) => break,
+            Ok(n) => got += n,
+            Err(e) => {
+                end_of(&e);
+                break;
+            }
+        }
+        if got >= next && pauses > 0 {
+            std::thread::sleep(pause);
+            next += every;
+            pauses -= 1;
+        }
+    }
+    (got, len)
+}
+
+/// Clients from one address that read nothing take no place from readers
+/// from another, even readers that pause longer than three seconds, while
+/// newcomers take theirs.
+#[test]
+fn stalled_clients_from_one_address_take_no_place_from_slow_readers_from_another() {
+    let Some(second) = second_source("stalled_clients_from_one_address") else {
+        return;
+    };
+    allow_open_files(1024);
+    let (p, addr, _dir) = start("cap-mix", "max_connections=8", STALLING_SEGMENT);
+    let readers: Vec<_> = (0..2)
+        .map(|_| {
+            let mut s = connect_from(addr, second);
+            s.write_all(get("/segment_00000.ts").as_bytes()).unwrap();
+            std::thread::spawn(move || read_pausing(&mut s, 512 * 1024, Duration::from_secs(4), 1))
+        })
+        .collect();
+    let _ = server_stats_when(&p, |s| s.connections_accepted >= 2);
+    let stalled = StalledClients::start(6, plain_from(addr, LOOPBACK));
+    let _ = server_stats_when(&p, |s| s.connections_accepted >= 8);
+    let mut served = 0;
+    while readers.iter().any(|r| !r.is_finished()) {
+        if status_from(addr, second, Duration::ZERO) == Some(200) {
+            served += 1;
+        }
+        std::thread::sleep(Duration::from_millis(50));
+    }
+    let taken: Vec<_> = readers.into_iter().map(|r| r.join().unwrap()).collect();
+    stalled.stop();
+    let st = p.server_stats().unwrap();
+    assert!(
+        taken.iter().all(|&(got, len)| got == len),
+        "{taken:?}; {st:?}"
+    );
+    assert!(served >= 3, "{served} newcomers served; {st:?}");
+    assert_eq!(st.write_timeouts, 0, "{st:?}");
+    p.finish().unwrap();
+}
+
+/// From one address, the connection whose client has taken nothing for
+/// longest gives its place, reset; one whose client took some of its
+/// response since keeps its place and its response.
+#[test]
+fn at_the_cap_the_connection_stalled_longest_gives_its_place_reset() {
+    let (p, addr, _dir) = start("cap-longest", "max_connections=2", STALLING_SEGMENT);
+    let mut older = connect(addr);
+    older
+        .write_all(get("/segment_00000.ts").as_bytes())
+        .unwrap();
+    let _ = server_stats_when(&p, |s| s.connections_accepted >= 1);
+    std::thread::sleep(Duration::from_millis(300));
+    let mut newer = connect(addr);
+    newer
+        .write_all(get("/segment_00000.ts").as_bytes())
+        .unwrap();
+    let _ = server_stats_when(&p, |s| s.connections_accepted >= 2);
+    std::thread::sleep(Duration::from_millis(500));
+    // The newer client takes some of its response, more than its kernel
+    // needs to open its window again, then nothing.
+    let (status, len, mut have) = read_head(&mut newer);
+    assert_eq!((status, len), (200, STALLING_SEGMENT));
+    let mut some = vec![0u8; 256 * 1024];
+    newer.read_exact(&mut some).unwrap();
+    have += some.len();
+    // Both have taken nothing for more than three seconds since.
+    std::thread::sleep(Duration::from_millis(3600));
+    assert_eq!(playlist_status(addr), Some(200), "the newcomer is served");
+    let (end, took, got) = wait_end_tcp(&mut older, Instant::now(), SLACK);
+    assert_eq!(
+        (end, got < STALLING_SEGMENT),
+        (End::Reset, true),
+        "the older: {got} bytes read, its end after {took:?}"
+    );
+    read_body(&mut newer, len, have);
+    let st = p.server_stats().unwrap();
+    assert_eq!(
+        (
+            st.connections_accepted,
+            st.connections_refused_cap,
+            st.connections_evicted,
+            st.write_timeouts
+        ),
+        (3, 0, 1, 0),
+        "{st:?}"
+    );
+    p.finish().unwrap();
+}
+
+/// A connection whose client has taken nothing for less than three seconds
+/// keeps its place, and its response arrives whole once the client reads.
+#[test]
+fn a_connection_whose_client_takes_nothing_keeps_its_place_for_three_seconds() {
+    let (p, addr, _dir) = start("cap-floor", "max_connections=1", STALLING_SEGMENT);
+    let mut s = connect(addr);
+    s.write_all(get("/segment_00000.ts").as_bytes()).unwrap();
+    let t0 = Instant::now();
+    let _ = server_stats_when(&p, |s| s.connections_accepted >= 1);
+    let mut refused = 0;
+    while t0.elapsed() < Duration::from_millis(2500) {
+        assert_eq!(playlist_status(addr), None, "a newcomer took the place");
+        refused += 1;
+        std::thread::sleep(Duration::from_millis(50));
+    }
+    let (status, len, have) = read_head(&mut s);
+    assert_eq!((status, len), (200, STALLING_SEGMENT));
+    read_body(&mut s, len, have);
+    let st = p.server_stats().unwrap();
+    assert_eq!(
+        (st.connections_refused_cap, st.connections_evicted),
+        (refused, 0),
+        "{st:?}"
+    );
+    p.finish().unwrap();
+}
+
+/// A client that takes its response slowly, but takes some of it every
+/// quarter of a second, is never cut, while clients from its own address
+/// that read nothing give their places to newcomers.
+#[test]
+fn a_client_taking_its_response_slowly_is_never_cut_for_a_newcomer() {
+    const SEGMENT: usize = 188 * 8_000;
+    allow_open_files(1024);
+    let (p, addr, _dir) = start("cap-slow", "max_connections=4", SEGMENT);
+    let mut slow = connect(addr);
+    slow.write_all(get("/segment_00000.ts").as_bytes()).unwrap();
+    let reader = std::thread::spawn(move || {
+        read_pausing(&mut slow, 64 * 1024, Duration::from_millis(250), usize::MAX)
+    });
+    let _ = server_stats_when(&p, |s| s.connections_accepted >= 1);
+    let stalled = StalledClients::start(3, plain_from(addr, LOOPBACK));
+    let _ = server_stats_when(&p, |s| s.connections_accepted >= 4);
+    let mut served = 0;
+    while !reader.is_finished() {
+        if playlist_status(addr) == Some(200) {
+            served += 1;
+        }
+        std::thread::sleep(Duration::from_millis(50));
+    }
+    let (got, len) = reader.join().unwrap();
+    stalled.stop();
+    let st = p.server_stats().unwrap();
+    assert_eq!(got, len, "{st:?}");
+    assert!(served >= 1, "{st:?}");
     p.finish().unwrap();
 }
 
@@ -1944,6 +2316,14 @@ mod tls {
         addr: SocketAddr,
         c: &Cert,
     ) -> rustls::StreamOwned<rustls::ClientConnection, TcpStream> {
+        client_on(connect(addr), c)
+    }
+
+    /// A TLS stream over `sock` that trusts `c`, its handshake done.
+    fn client_on(
+        sock: TcpStream,
+        c: &Cert,
+    ) -> rustls::StreamOwned<rustls::ClientConnection, TcpStream> {
         let mut roots = rustls::RootCertStore::empty();
         roots.add(c.der.clone()).unwrap();
         let config = rustls::ClientConfig::builder_with_provider(Arc::new(
@@ -1955,7 +2335,7 @@ mod tls {
         .with_no_client_auth();
         let name = rustls::pki_types::ServerName::try_from("localhost").unwrap();
         let conn = rustls::ClientConnection::new(Arc::new(config), name).unwrap();
-        let mut s = rustls::StreamOwned::new(conn, connect(addr));
+        let mut s = rustls::StreamOwned::new(conn, sock);
         while s.conn.is_handshaking() {
             s.conn.complete_io(&mut s.sock).expect("handshake");
         }
@@ -2032,5 +2412,81 @@ mod tls {
         );
         assert_eq!((st.write_timeouts, st.request_timeouts), (1, 0), "{st:?}");
         p.finish().unwrap();
+    }
+
+    /// A TLS newcomer at the cap takes the place of a connection whose
+    /// client has taken nothing for three seconds; that one is reset.
+    #[test]
+    fn a_tls_newcomer_takes_the_place_of_a_client_that_takes_nothing() {
+        let (p, addr, c, _dir, _cert_dir) =
+            start_tls("tls-take", "max_connections=1", STALLING_SEGMENT);
+        let mut stalled = client(addr, &c);
+        stalled
+            .write_all(get("/segment_00000.ts").as_bytes())
+            .unwrap();
+        stalled.flush().unwrap();
+        let _ = server_stats_when(&p, |s| s.connections_accepted >= 1);
+        std::thread::sleep(Duration::from_millis(3600));
+        let mut newcomer = client(addr, &c);
+        newcomer
+            .write_all(get("/playlist.m3u8").as_bytes())
+            .unwrap();
+        assert_eq!(read_response(&mut newcomer), 200);
+        let timed = stalled.sock.try_clone().unwrap();
+        let (end, took, got) = wait_end(
+            &mut stalled,
+            |d| timed.set_read_timeout(Some(d)).unwrap(),
+            Instant::now(),
+            SLACK,
+        );
+        assert_eq!(
+            (end, got < STALLING_SEGMENT),
+            (End::Reset, true),
+            "{got} bytes read in {took:?}"
+        );
+        let st = p.server_stats().unwrap();
+        assert_eq!(
+            (
+                st.connections_accepted,
+                st.connections_evicted,
+                st.connections_refused_cap,
+                st.write_timeouts
+            ),
+            (2, 1, 0, 0),
+            "{st:?}"
+        );
+        p.finish().unwrap();
+    }
+
+    /// Silent clients from one address that connect again at once do not
+    /// keep out TLS clients from another, whose handshake leaves their
+    /// connection waiting longer than any plain request.
+    #[test]
+    fn silent_clients_from_one_address_do_not_keep_out_tls_clients_from_another() {
+        let Some(second) = second_source("silent_clients_from_one_address_tls") else {
+            return;
+        };
+        allow_open_files(2048);
+        for (cap, silent) in [(8, 8), (64, 256)] {
+            let (p, addr, c, _dir, _cert_dir) =
+                start_tls("tls-source", &format!("max_connections={cap}"), 376);
+            let loops = SilentClients::start(addr, silent);
+            let st = server_stats_when(&p, |s| s.connections_accepted >= cap);
+            assert!(st.connections_accepted >= cap, "{st:?}");
+            let served = (0..10)
+                .filter(|_| {
+                    // Apart enough that this client's own ended connections
+                    // are gone before its next.
+                    std::thread::sleep(Duration::from_millis(100));
+                    let mut s = client_on(connect_from(addr, second), &c);
+                    s.write_all(get("/playlist.m3u8").as_bytes()).is_ok()
+                        && read_response(&mut s) == 200
+                })
+                .count();
+            loops.stop();
+            let st = p.server_stats().unwrap();
+            assert_eq!(served, 10, "cap {cap}, {silent} silent clients; {st:?}");
+            p.finish().unwrap();
+        }
     }
 }
