@@ -59,6 +59,7 @@ MuxPublisher = _hls.MuxPublisher
 MuxPublisherStats = _hls.MuxPublisherStats
 HlsMode = _hls.HlsMode
 HlsStats = _hls.HlsStats
+HlsServerStats = _hls.HlsServerStats
 
 
 class Publisher(abc.ABC):
@@ -126,6 +127,7 @@ __all__ = [
     "MuxPublisherStats",
     "HlsMode",
     "HlsStats",
+    "HlsServerStats",
     "HlsError",
     "HlsErrorKind",
 ]

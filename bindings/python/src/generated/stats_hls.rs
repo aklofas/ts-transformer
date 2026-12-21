@@ -110,9 +110,95 @@ impl From<&tst_hls::HlsStats> for HlsStats {
     }
 }
 
+/// What the built-in HTTP server has done since it started: the connections
+/// it took and refused, and how many each limit of
+/// `HttpLimits`(crate::HttpLimits) ended. Counted by the server as it goes
+/// and read without the publisher's lock.
+#[pyclass(
+    frozen,
+    from_py_object,
+    get_all,
+    name = "HlsServerStats",
+    module = "tstrans.hls"
+)]
+#[derive(Debug, Clone, Copy)]
+pub struct HlsServerStats {
+    /// Connections taken under the cap.
+    pub connections_accepted: u64,
+    /// Connections closed at once, nothing sent, because `max_connections`
+    /// were open, none of them idle.
+    pub connections_refused_cap: u64,
+    /// Connections closed to give their place to a newcomer at the cap:
+    /// each the oldest with no request in progress and nothing in the
+    /// kernel, waiting for its first request or for the next. Where the
+    /// server cannot count what its kernel holds (neither Linux nor macOS),
+    /// only a connection never written to is closed for a newcomer.
+    pub connections_evicted: u64,
+    /// Connections ended by `request_timeout`: the TLS handshake, a request
+    /// head, or the idle time before the next request ran out. On Linux and
+    /// macOS a keep-alive connection whose client is still taking the last
+    /// response when the deadline comes is not counted; elsewhere it is.
+    pub request_timeouts: u64,
+    /// Request heads over `max_header_bytes` or `max_headers`, answered
+    /// 431.
+    pub heads_too_large: u64,
+    /// Connections reset because the client took nothing for
+    /// `write_timeout`, or less than `min_send_rate` over one, while the
+    /// server wrote or after it had ended the connection. Where the server
+    /// cannot count what its kernel still holds (neither Linux nor macOS),
+    /// a client that took the whole response but kept its socket open is
+    /// reset and counted here too, one `write_timeout` after the server
+    /// ended the connection.
+    pub write_timeouts: u64,
+    /// `accept` calls that failed: a connection reset while it waited to be
+    /// taken, or the process out of file descriptors.
+    pub accept_errors: u64,
+    /// TLS handshakes that failed, a connection closed before it sent a
+    /// byte (a port scan, a TCP health check) among them; one that ran out
+    /// of time counts in `request_timeouts`.
+    pub tls_handshake_failures: u64,
+    /// Requests answered 401.
+    pub auth_rejected: u64,
+}
+
+#[pymethods]
+impl HlsServerStats {
+    fn __repr__(&self) -> String {
+        format!(
+            "HlsServerStats(connections_accepted={}, connections_refused_cap={}, connections_evicted={}, request_timeouts={}, heads_too_large={}, write_timeouts={}, accept_errors={}, tls_handshake_failures={}, auth_rejected={})",
+            self.connections_accepted,
+            self.connections_refused_cap,
+            self.connections_evicted,
+            self.request_timeouts,
+            self.heads_too_large,
+            self.write_timeouts,
+            self.accept_errors,
+            self.tls_handshake_failures,
+            self.auth_rejected
+        )
+    }
+}
+
+impl From<&tst_hls::HlsServerStats> for HlsServerStats {
+    fn from(r: &tst_hls::HlsServerStats) -> Self {
+        Self {
+            connections_accepted: r.connections_accepted,
+            connections_refused_cap: r.connections_refused_cap,
+            connections_evicted: r.connections_evicted,
+            request_timeouts: r.request_timeouts,
+            heads_too_large: r.heads_too_large,
+            write_timeouts: r.write_timeouts,
+            accept_errors: r.accept_errors,
+            tls_handshake_failures: r.tls_handshake_failures,
+            auth_rejected: r.auth_rejected,
+        }
+    }
+}
+
 /// Adds every generated class to `m`.
 pub(crate) fn register(m: &Bound<'_, PyModule>) -> PyResult<()> {
     m.add_class::<MuxPublisherStats>()?;
     m.add_class::<HlsStats>()?;
+    m.add_class::<HlsServerStats>()?;
     Ok(())
 }

@@ -40,3 +40,78 @@ pub(crate) fn build_hls_stats<'l>(
     )?;
     Ok(obj)
 }
+
+pub(crate) fn build_hls_server_stats<'l>(
+    env: &mut Env<'l>,
+    r: &tst_hls::HlsServerStats,
+) -> jni::errors::Result<JObject<'l>> {
+    env.ensure_local_capacity(50)?;
+    let b = env.new_object(
+        crate::jutil::FindClass(jni_str!("org/tstrans/hls/HlsServerStats$Builder")),
+        jni_sig!("()V"),
+        &[],
+    )?;
+    env.call_method(
+        &b,
+        jni_str!("connectionsAccepted"),
+        jni_sig!("(J)Lorg/tstrans/hls/HlsServerStats$Builder;"),
+        &[JValue::Long(r.connections_accepted as i64)],
+    )?;
+    env.call_method(
+        &b,
+        jni_str!("connectionsRefusedCap"),
+        jni_sig!("(J)Lorg/tstrans/hls/HlsServerStats$Builder;"),
+        &[JValue::Long(r.connections_refused_cap as i64)],
+    )?;
+    env.call_method(
+        &b,
+        jni_str!("connectionsEvicted"),
+        jni_sig!("(J)Lorg/tstrans/hls/HlsServerStats$Builder;"),
+        &[JValue::Long(r.connections_evicted as i64)],
+    )?;
+    env.call_method(
+        &b,
+        jni_str!("requestTimeouts"),
+        jni_sig!("(J)Lorg/tstrans/hls/HlsServerStats$Builder;"),
+        &[JValue::Long(r.request_timeouts as i64)],
+    )?;
+    env.call_method(
+        &b,
+        jni_str!("headsTooLarge"),
+        jni_sig!("(J)Lorg/tstrans/hls/HlsServerStats$Builder;"),
+        &[JValue::Long(r.heads_too_large as i64)],
+    )?;
+    env.call_method(
+        &b,
+        jni_str!("writeTimeouts"),
+        jni_sig!("(J)Lorg/tstrans/hls/HlsServerStats$Builder;"),
+        &[JValue::Long(r.write_timeouts as i64)],
+    )?;
+    env.call_method(
+        &b,
+        jni_str!("acceptErrors"),
+        jni_sig!("(J)Lorg/tstrans/hls/HlsServerStats$Builder;"),
+        &[JValue::Long(r.accept_errors as i64)],
+    )?;
+    env.call_method(
+        &b,
+        jni_str!("tlsHandshakeFailures"),
+        jni_sig!("(J)Lorg/tstrans/hls/HlsServerStats$Builder;"),
+        &[JValue::Long(r.tls_handshake_failures as i64)],
+    )?;
+    env.call_method(
+        &b,
+        jni_str!("authRejected"),
+        jni_sig!("(J)Lorg/tstrans/hls/HlsServerStats$Builder;"),
+        &[JValue::Long(r.auth_rejected as i64)],
+    )?;
+    let obj = env
+        .call_method(
+            &b,
+            jni_str!("build"),
+            jni_sig!("()Lorg/tstrans/hls/HlsServerStats;"),
+            &[],
+        )?
+        .l()?;
+    Ok(obj)
+}

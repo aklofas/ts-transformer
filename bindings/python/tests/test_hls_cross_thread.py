@@ -113,6 +113,7 @@ CASES = {
     "HlsPublisher.repr": _HLS_PUSH_TS.format(call="repr(pub)"),
     "HlsPublisher.stats": _HLS_PUSH_TS.format(call="pub.stats()"),
     "HlsPublisher.hls_stats": _HLS_PUSH_TS.format(call="pub.hls_stats()"),
+    "HlsPublisher.server_stats": _HLS_PUSH_TS.format(call="pub.server_stats()"),
     "HlsPublisher.render_playlist": _HLS_PUSH_TS.format(call="pub.render_playlist()"),
     "HlsPublisher.cut_segment": _HLS_PUSH_TS.format(call="pub.cut_segment()"),
     "HlsPublisher.push_ts": _HLS_PUSH_TS.format(call="pub.push_ts(TS)"),

@@ -784,11 +784,11 @@ const HLS_PARSE: &[Row] = &[
     ),
     (
         "hls://192.0.2.10:8080?auth_user=alice",
-        A(&[("auth_user", "alice")]),
+        R("`auth_user` needs `auth_pass`: name both or neither"),
     ),
     (
         "hls://192.0.2.10:8080?auth_pass=s3cret",
-        A(&[("auth_pass", "s3cret")]),
+        R("`auth_pass` needs `auth_user`: name both or neither"),
     ),
     (
         "hlss://192.0.2.10:8443?cert=/tmp/s.crt&key=/tmp/s.key",

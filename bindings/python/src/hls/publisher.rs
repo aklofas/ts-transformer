@@ -34,9 +34,9 @@ use pyo3::prelude::*;
 
 use tst_core::publisher::Publisher;
 use tst_core::url::redact_url;
-use tst_hls::{HlsError, HlsMode, HlsPublisher, HlsPublisherBuilder, HlsServerHandle};
+use tst_hls::{HlsError, HlsMode, HlsPublisher, HlsPublisherBuilder, HlsServerHandle, HttpLimits};
 
-use crate::generated::stats_hls::HlsStats;
+use crate::generated::stats_hls::{HlsServerStats, HlsStats};
 use crate::hls::Locked;
 use crate::hls::config::PyHlsMode;
 use crate::hls::publisher_abc::PyPublisherStats;
@@ -211,6 +211,14 @@ impl PyHlsPublisher {
     fn hls_stats(&self, py: Python<'_>) -> PyResult<HlsStats> {
         let stats = self.with_inner(py, |inner| Ok(inner.hls_stats()))?;
         Ok(HlsStats::from(&stats))
+    }
+
+    /// What the built-in HTTP server has done since it started
+    /// (`HlsServerStats`); `None` if the publisher was built without a
+    /// server. Raises `HlsError(FINISHED)` if consumed.
+    fn server_stats(&self, py: Python<'_>) -> PyResult<Option<HlsServerStats>> {
+        let stats = self.with_inner(py, |inner| Ok(inner.server_stats()))?;
+        Ok(stats.as_ref().map(HlsServerStats::from))
     }
 
     /// Local socket address the HTTP server bound to, as `(host, port)`
@@ -391,6 +399,61 @@ impl PyHlsPublisherBuilder {
         Ok(slf)
     }
 
+    /// The bounds the built-in HTTP server holds every client to. Replaces
+    /// all of them at once, as `tst_hls::HlsPublisherBuilder::http_limits`
+    /// does, and so any the URL named: a limit left `None` takes its
+    /// default. Times are in milliseconds. A value the server cannot run
+    /// with (a zero cap or timeout, a head limit or send buffer over its
+    /// most) raises `HlsError(INVALID_CONFIG)` at `build()`.
+    #[pyo3(signature = (
+        *,
+        max_connections = None,
+        request_timeout_ms = None,
+        write_timeout_ms = None,
+        min_send_rate = None,
+        send_buffer = None,
+        max_header_bytes = None,
+        max_headers = None,
+    ))]
+    #[allow(clippy::too_many_arguments)]
+    fn http_limits(
+        mut slf: PyRefMut<'_, Self>,
+        max_connections: Option<usize>,
+        request_timeout_ms: Option<u64>,
+        write_timeout_ms: Option<u64>,
+        min_send_rate: Option<usize>,
+        send_buffer: Option<usize>,
+        max_header_bytes: Option<usize>,
+        max_headers: Option<usize>,
+    ) -> PyResult<PyRefMut<'_, Self>> {
+        let mut limits = HttpLimits::default();
+        if let Some(v) = max_connections {
+            limits = limits.with_max_connections(v);
+        }
+        if let Some(v) = request_timeout_ms {
+            limits = limits.with_request_timeout(Duration::from_millis(v));
+        }
+        if let Some(v) = write_timeout_ms {
+            limits = limits.with_write_timeout(Duration::from_millis(v));
+        }
+        if let Some(v) = min_send_rate {
+            limits = limits.with_min_send_rate(v);
+        }
+        if let Some(v) = send_buffer {
+            limits = limits.with_send_buffer(v);
+        }
+        if let Some(v) = max_header_bytes {
+            limits = limits.with_max_header_bytes(v);
+        }
+        if let Some(v) = max_headers {
+            limits = limits.with_max_headers(v);
+        }
+        slf.apply(|b| {
+            b.http_limits(limits);
+        })?;
+        Ok(slf)
+    }
+
     /// Enable HTTPS by supplying PEM cert + key file paths. Compiled in
     /// by default (tst-py `tls` feature; wheels ship it); a source build
     /// without `tls` raises `HlsError(TLS_DISABLED)` at `build()`, unless
@@ -505,6 +568,25 @@ impl PyHlsServerHandle {
             .map_err(|_| PyRuntimeError::new_err("HlsServerHandle mutex poisoned"))?
             .as_ref()
             .map(|handle| handle.local_addr().port());
+        value.ok_or_else(|| {
+            raise(
+                py,
+                &HLS,
+                BindingError::new(BindingErrorKind::HlsFinished, "HlsServerHandle shut down"),
+            )
+        })
+    }
+
+    /// What the HTTP server has done since it started
+    /// (`HlsServerStats`). Raises `HlsError(FINISHED)` if the server has
+    /// already been shut down.
+    fn server_stats(&self, py: Python<'_>) -> PyResult<HlsServerStats> {
+        let value = self
+            .inner
+            .lock()
+            .map_err(|_| PyRuntimeError::new_err("HlsServerHandle mutex poisoned"))?
+            .as_ref()
+            .map(|handle| HlsServerStats::from(&handle.server_stats()));
         value.ok_or_else(|| {
             raise(
                 py,

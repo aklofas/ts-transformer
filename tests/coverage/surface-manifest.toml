@@ -1906,8 +1906,8 @@ tier = "A"
 kind = "rust"
 crate = "tst-hls"
 item = "tst_hls::publisher::HlsPublisher::server_stats"
-owning_tests = ["crates/tst-hls/tests/net_http_admission.rs"]
-bindings = ["java:deferred(not in the bindings yet)", "c:deferred(not in the bindings yet)", "python:deferred(not in the bindings yet)", "swift:deferred", "kotlin:deferred"]
+owning_tests = ["crates/tst-hls/tests/net_http_admission.rs", "bindings/c/tests/transports/hls_server_limits.rs", "bindings/python/tests/test_hls_server_limits.py", "bindings/jvm/src/test/java/org/tstrans/hls/HlsServerLimitsTest.java"]
+bindings = ["java:org.tstrans.hls.HlsPublisher.serverStats", "c:tst_hls_publisher_get_server_stats", "python:tstrans.hls.HlsPublisher.server_stats", "swift:deferred", "kotlin:deferred"]
 scenario_ids = []
 tier = "A"
 
@@ -1915,8 +1915,8 @@ tier = "A"
 kind = "rust"
 crate = "tst-hls"
 item = "tst_hls::publisher::HlsServerHandle::server_stats"
-owning_tests = ["crates/tst-hls/tests/net_http_admission.rs"]
-bindings = ["java:deferred(not in the bindings yet)", "c:deferred(not in the bindings yet)", "python:deferred(not in the bindings yet)", "swift:deferred", "kotlin:deferred"]
+owning_tests = ["crates/tst-hls/tests/net_http_admission.rs", "bindings/c/tests/transports/hls_server_limits.rs", "bindings/python/tests/test_hls_server_limits.py", "bindings/jvm/src/test/java/org/tstrans/hls/HlsServerLimitsTest.java"]
+bindings = ["java:org.tstrans.hls.HlsServerHandle.serverStats", "c:tst_hls_server_handle_get_server_stats", "python:tstrans.hls.HlsServerHandle.server_stats", "swift:deferred", "kotlin:deferred"]
 scenario_ids = []
 tier = "A"
 
@@ -1924,8 +1924,8 @@ tier = "A"
 kind = "rust"
 crate = "tst-hls"
 item = "tst_hls::builder::HlsPublisherBuilder::http_limits"
-owning_tests = ["crates/tst-hls/src/builder.rs", "crates/tst-hls/tests/net_http_admission.rs"]
-bindings = ["java:deferred(not in the bindings yet)", "c:deferred(not in the bindings yet)", "python:deferred(not in the bindings yet)", "swift:deferred", "kotlin:deferred"]
+owning_tests = ["crates/tst-hls/src/builder.rs", "crates/tst-hls/tests/net_http_admission.rs", "bindings/c/tests/transports/hls_server_limits.rs", "bindings/python/tests/test_hls_server_limits.py", "bindings/jvm/src/test/java/org/tstrans/hls/HlsServerLimitsTest.java"]
+bindings = ["java:org.tstrans.hls.HlsPublisherBuilder.httpLimits", "c:tst_hls_publisher_builder_http_limits", "python:tstrans.hls.HlsPublisherBuilder.http_limits", "swift:deferred", "kotlin:deferred"]
 scenario_ids = []
 tier = "A"
 
@@ -1933,8 +1933,8 @@ tier = "A"
 kind = "rust"
 crate = "tst-hls"
 item = "tst_hls::HttpLimits"
-owning_tests = ["crates/tst-hls/src/url.rs", "crates/tst-hls/tests/net_http_admission.rs"]
-bindings = ["java:deferred(not in the bindings yet)", "c:deferred(not in the bindings yet)", "python:deferred(not in the bindings yet)", "swift:deferred", "kotlin:deferred"]
+owning_tests = ["crates/tst-hls/src/url.rs", "crates/tst-hls/tests/net_http_admission.rs", "bindings/c/tests/transports/hls_server_limits.rs", "bindings/python/tests/test_hls_server_limits.py", "bindings/jvm/src/test/java/org/tstrans/hls/HlsServerLimitsTest.java"]
+bindings = ["java:org.tstrans.hls.HttpLimits", "c:TstHlsHttpLimits", "python:tstrans.hls.HlsPublisherBuilder.http_limits", "swift:deferred", "kotlin:deferred"]
 scenario_ids = []
 tier = "A"
 
@@ -1942,8 +1942,8 @@ tier = "A"
 kind = "rust"
 crate = "tst-hls"
 item = "tst_hls::HlsServerStats"
-owning_tests = ["crates/tst-hls/tests/net_http_admission.rs"]
-bindings = ["java:deferred(not in the bindings yet)", "c:deferred(not in the bindings yet)", "python:deferred(not in the bindings yet)", "swift:deferred", "kotlin:deferred"]
+owning_tests = ["crates/tst-hls/tests/net_http_admission.rs", "bindings/c/tests/transports/hls_server_limits.rs", "bindings/python/tests/test_hls_server_limits.py", "bindings/jvm/src/test/java/org/tstrans/hls/HlsServerLimitsTest.java"]
+bindings = ["java:org.tstrans.hls.HlsServerStats", "c:TstHlsServerStats", "python:tstrans.hls.HlsServerStats", "swift:deferred", "kotlin:deferred"]
 scenario_ids = []
 tier = "A"
 

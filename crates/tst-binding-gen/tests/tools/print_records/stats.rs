@@ -43,7 +43,7 @@ pub fn stats_records() -> Vec<Entry> {
     use tst_core::mpegts::demux::DemuxerStats;
     use tst_core::mpegts::mux::MuxerStats;
     use tst_core::transport::SocketStats;
-    use tst_hls::HlsStats;
+    use tst_hls::{HlsServerStats, HlsStats};
     use tst_pipeline::ext::pairing::PairerStats;
     use tst_pipeline::{
         DemuxReceiverStats, ManagedTransportStats, MuxPublisherStats, ReceiverStats,
@@ -208,6 +208,28 @@ pub fn stats_records() -> Vec<Entry> {
             "self.bytes_pushed_total",
             "self.open_segment_bytes",
             "self.forced_cuts",
+        ],
+    ));
+
+    let mut hls_server = stats(
+        "stats_hls",
+        "tstrans.hls",
+        "org/tstrans/hls",
+        "tst_hls::HlsServerStats",
+        HlsServerStats::BINDING_SCHEMA,
+    );
+    hls_server.py_repr = Some((
+        "HlsServerStats(connections_accepted={}, connections_refused_cap={}, connections_evicted={}, request_timeouts={}, heads_too_large={}, write_timeouts={}, accept_errors={}, tls_handshake_failures={}, auth_rejected={})",
+        &[
+            "self.connections_accepted",
+            "self.connections_refused_cap",
+            "self.connections_evicted",
+            "self.request_timeouts",
+            "self.heads_too_large",
+            "self.write_timeouts",
+            "self.accept_errors",
+            "self.tls_handshake_failures",
+            "self.auth_rejected",
         ],
     ));
 
@@ -452,6 +474,7 @@ pub fn stats_records() -> Vec<Entry> {
         pairer,
         mux_publisher,
         hls,
+        hls_server,
         tcp,
         udp,
         rist,
