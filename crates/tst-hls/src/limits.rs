@@ -61,7 +61,7 @@ pub struct HttpLimits {
     /// `hlss://` clients were served, 36 of 100 plain clients that waited
     /// 1 ms, 1 of 100 that waited 10 ms, and 300 of 300 that sent their
     /// request with their connect.
-    pub max_connections: usize,
+    pub max_connections: u64,
     /// How long the TLS handshake may take, and then each request head,
     /// each on its own (default 10 s). It also ends a keep-alive connection
     /// that sends no next request within it, counted from when the last
@@ -89,14 +89,14 @@ pub struct HttpLimits {
     /// is left. A client that takes less is reset and counted in
     /// `write_timeouts`, at most one more `write_timeout` after the window
     /// ends.
-    pub min_send_rate: usize,
+    pub min_send_rate: u64,
     /// The largest request head, start line included, in bytes (default
     /// 16 KiB, at most 64 KiB). A larger one is answered 431 and the
     /// connection closed.
-    pub max_header_bytes: usize,
+    pub max_header_bytes: u64,
     /// The most header lines in one request (default 64, at most 1 024).
     /// More are answered 431 and the connection closed.
-    pub max_headers: usize,
+    pub max_headers: u64,
     /// Each connection's send buffer in the kernel, in bytes (default
     /// 256 KiB, at most 256 MiB); 0 leaves it to the kernel's own
     /// sizing, which grows a loopback connection's buffer to about 2.6 MB
@@ -105,25 +105,25 @@ pub struct HttpLimits {
     /// multiplies. Linux doubles the value set for its own bookkeeping and
     /// holds about 416 KiB at the default, which carries about 34 Mbit/s to
     /// a client 100 ms away; where it is not doubled, about 21 Mbit/s.
-    pub send_buffer: usize,
+    pub send_buffer: u64,
 }
 
 /// The most `max_header_bytes` may be. Below it every head too large is
 /// answered 431; above it hyper would answer a request target over 65 534
 /// bytes 414 instead.
-pub(crate) const MAX_HEADER_BYTES: usize = 64 * 1024;
+pub(crate) const MAX_HEADER_BYTES: u64 = 64 * 1024;
 
 /// The most `max_headers` may be. hyper parses up to 100 header lines into
 /// arrays on the stack; above that it allocates two arrays of `max_headers`
 /// 32-byte slots for every parse of a head, and parses again each time more
 /// of a head arrives: 64 KiB a parse at this bound, which is ten times
 /// hyper's own default.
-pub(crate) const MAX_HEADERS: usize = 1024;
+pub(crate) const MAX_HEADERS: u64 = 1024;
 
 /// The most `send_buffer` may be: the most a byte size in a URL may be
 /// (`tst_core`'s `MAX_BYTE_SIZE`), far above what a kernel grants (Linux
 /// caps it at `wmem_max`).
-pub(crate) const MAX_SEND_BUFFER: usize = 256 * 1024 * 1024;
+pub(crate) const MAX_SEND_BUFFER: u64 = 256 * 1024 * 1024;
 
 impl Default for HttpLimits {
     fn default() -> Self {
@@ -142,7 +142,7 @@ impl Default for HttpLimits {
 impl HttpLimits {
     /// Sets `max_connections`; see the field's documentation.
     #[must_use]
-    pub fn with_max_connections(mut self, max_connections: usize) -> Self {
+    pub fn with_max_connections(mut self, max_connections: u64) -> Self {
         self.max_connections = max_connections;
         self
     }
@@ -163,28 +163,28 @@ impl HttpLimits {
 
     /// Sets `min_send_rate`; see the field's documentation.
     #[must_use]
-    pub fn with_min_send_rate(mut self, min_send_rate: usize) -> Self {
+    pub fn with_min_send_rate(mut self, min_send_rate: u64) -> Self {
         self.min_send_rate = min_send_rate;
         self
     }
 
     /// Sets `max_header_bytes`; see the field's documentation.
     #[must_use]
-    pub fn with_max_header_bytes(mut self, max_header_bytes: usize) -> Self {
+    pub fn with_max_header_bytes(mut self, max_header_bytes: u64) -> Self {
         self.max_header_bytes = max_header_bytes;
         self
     }
 
     /// Sets `max_headers`; see the field's documentation.
     #[must_use]
-    pub fn with_max_headers(mut self, max_headers: usize) -> Self {
+    pub fn with_max_headers(mut self, max_headers: u64) -> Self {
         self.max_headers = max_headers;
         self
     }
 
     /// Sets `send_buffer`; see the field's documentation.
     #[must_use]
-    pub fn with_send_buffer(mut self, send_buffer: usize) -> Self {
+    pub fn with_send_buffer(mut self, send_buffer: u64) -> Self {
         self.send_buffer = send_buffer;
         self
     }
@@ -192,6 +192,12 @@ impl HttpLimits {
     /// The first field that is zero where zero is not allowed, or over its
     /// most, named.
     pub(crate) fn validate(&self) -> Option<String> {
+        self.validate_on(u64::try_from(usize::MAX).unwrap_or(u64::MAX))
+    }
+
+    /// [`validate`](Self::validate) on a platform whose `usize` holds at
+    /// most `usize_max`: `max_connections` sizes the server's semaphore.
+    fn validate_on(&self, usize_max: u64) -> Option<String> {
         let zero = [
             ("max_connections", self.max_connections == 0),
             ("request_timeout", self.request_timeout.is_zero()),
@@ -203,6 +209,7 @@ impl HttpLimits {
             return Some(format!("http_limits.{name} must be > 0"));
         }
         let most = [
+            ("max_connections", self.max_connections, usize_max),
             ("max_header_bytes", self.max_header_bytes, MAX_HEADER_BYTES),
             ("max_headers", self.max_headers, MAX_HEADERS),
             ("send_buffer", self.send_buffer, MAX_SEND_BUFFER),
@@ -232,6 +239,27 @@ mod tests {
         assert_eq!(
             lines.as_deref(),
             Some("http_limits.max_headers must be at most 1024")
+        );
+    }
+
+    #[test]
+    fn a_cap_the_platforms_usize_cannot_hold_is_refused() {
+        // A 32-bit platform's `usize`, reachable here on any platform.
+        let usize_max = u64::from(u32::MAX);
+        let ok = HttpLimits::default().with_max_connections(usize_max);
+        assert_eq!(ok.validate_on(usize_max), None);
+        let over = ok
+            .with_max_connections(usize_max + 1)
+            .validate_on(usize_max);
+        assert_eq!(
+            over.as_deref(),
+            Some("http_limits.max_connections must be at most 4294967295")
+        );
+        assert_eq!(
+            HttpLimits::default()
+                .with_max_connections(u64::MAX)
+                .validate_on(u64::MAX),
+            None
         );
     }
 

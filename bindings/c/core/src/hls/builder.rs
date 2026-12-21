@@ -392,10 +392,6 @@ fn change_limit(b: &mut TstHlsPublisherBuilder, change: impl FnOnce(HttpLimits) 
     });
 }
 
-fn limit_usize(v: u64) -> usize {
-    usize::try_from(v).unwrap_or(usize::MAX)
-}
-
 /// Set how many connections the built-in HTTP server serves at once, one
 /// it has ended and that still holds its place included (default 256). At
 /// the cap a newcomer takes the place of the oldest connection with no
@@ -419,7 +415,7 @@ pub unsafe extern "C" fn tst_hls_publisher_builder_max_connections(
             set_last_error(TstError::InvalidConfig, "null hls builder pointer");
             return TstError::InvalidConfig as i32;
         };
-        change_limit(builder, |l| l.with_max_connections(limit_usize(n)));
+        change_limit(builder, |l| l.with_max_connections(n));
         0
     })
 }
@@ -497,9 +493,7 @@ pub unsafe extern "C" fn tst_hls_publisher_builder_min_send_rate(
             set_last_error(TstError::InvalidConfig, "null hls builder pointer");
             return TstError::InvalidConfig as i32;
         };
-        change_limit(builder, |l| {
-            l.with_min_send_rate(limit_usize(bytes_per_second))
-        });
+        change_limit(builder, |l| l.with_min_send_rate(bytes_per_second));
         0
     })
 }
@@ -525,7 +519,7 @@ pub unsafe extern "C" fn tst_hls_publisher_builder_send_buffer(
             set_last_error(TstError::InvalidConfig, "null hls builder pointer");
             return TstError::InvalidConfig as i32;
         };
-        change_limit(builder, |l| l.with_send_buffer(limit_usize(bytes)));
+        change_limit(builder, |l| l.with_send_buffer(bytes));
         0
     })
 }
@@ -551,7 +545,7 @@ pub unsafe extern "C" fn tst_hls_publisher_builder_max_header_bytes(
             set_last_error(TstError::InvalidConfig, "null hls builder pointer");
             return TstError::InvalidConfig as i32;
         };
-        change_limit(builder, |l| l.with_max_header_bytes(limit_usize(bytes)));
+        change_limit(builder, |l| l.with_max_header_bytes(bytes));
         0
     })
 }
@@ -577,7 +571,7 @@ pub unsafe extern "C" fn tst_hls_publisher_builder_max_headers(
             set_last_error(TstError::InvalidConfig, "null hls builder pointer");
             return TstError::InvalidConfig as i32;
         };
-        change_limit(builder, |l| l.with_max_headers(limit_usize(n)));
+        change_limit(builder, |l| l.with_max_headers(n));
         0
     })
 }
@@ -723,13 +717,13 @@ mod tests {
         let read = |b: *mut TstHlsPublisherBuilder| {
             let l = unsafe { &*b }.inner.as_ref().unwrap().config().http_limits;
             [
-                l.max_connections as u64,
+                l.max_connections,
                 l.request_timeout.as_millis() as u64,
                 l.write_timeout.as_millis() as u64,
-                l.min_send_rate as u64,
-                l.send_buffer as u64,
-                l.max_header_bytes as u64,
-                l.max_headers as u64,
+                l.min_send_rate,
+                l.send_buffer,
+                l.max_header_bytes,
+                l.max_headers,
             ]
         };
         let setters: [Setter; 7] = [

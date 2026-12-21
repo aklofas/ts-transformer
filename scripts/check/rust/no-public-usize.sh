@@ -22,6 +22,7 @@ SRC_DIRS=(
     "crates/tst-pipeline/src"
     "crates/tst-srt/src"
     "crates/tst-webrtc/src"
+    "crates/tst-hls/src"
 )
 
 # Allow patterns (these are OK to use usize in public surface).
@@ -51,6 +52,7 @@ ALLOWLIST_PATTERNS=(
     'pub length: usize'                                     # ImapbParams (1/2/4/8-byte mapping length)
     'pub (prefix_start|data_start): usize'                  # codec/annexb.rs StartCode: byte offsets into a slice, Rust-only (never crosses FFI)
     'pub content_length: usize'                             # tst-webrtc server::http Request: a #[doc(hidden)] module, bounded by MAX_BODY, Rust-only (never crosses FFI)
+    'pub playlist_window: usize'                            # tst-hls HlsConfig: a count of playlist entries, released as usize in 0.10.0; the C setter takes uint32_t, the bindings convert at their boundary
 
     # Public fields inside pub(crate) / pub(super) parent structs — the
     # field uses `pub` so the strip-by-line filter can't see them, but the

@@ -456,13 +456,13 @@ impl PyHlsPublisherBuilder {
     #[allow(clippy::too_many_arguments)]
     fn http_limits(
         mut slf: PyRefMut<'_, Self>,
-        max_connections: Option<usize>,
+        max_connections: Option<u64>,
         request_timeout_ms: Option<u64>,
         write_timeout_ms: Option<u64>,
-        min_send_rate: Option<usize>,
-        send_buffer: Option<usize>,
-        max_header_bytes: Option<usize>,
-        max_headers: Option<usize>,
+        min_send_rate: Option<u64>,
+        send_buffer: Option<u64>,
+        max_header_bytes: Option<u64>,
+        max_headers: Option<u64>,
     ) -> PyResult<PyRefMut<'_, Self>> {
         slf.apply(|b| {
             let mut limits = b.config().http_limits;
@@ -568,7 +568,7 @@ impl PyHlsPublisherBuilder {
 pub(crate) struct PyHttpLimits {
     /// Connections served at once.
     #[pyo3(get)]
-    max_connections: usize,
+    max_connections: u64,
     /// The TLS handshake's, each request head's and the idle time's bound.
     #[pyo3(get)]
     request_timeout_ms: u64,
@@ -577,16 +577,16 @@ pub(crate) struct PyHttpLimits {
     write_timeout_ms: u64,
     /// The slowest a client may take a response, in bytes a second.
     #[pyo3(get)]
-    min_send_rate: usize,
+    min_send_rate: u64,
     /// Each connection's send buffer in the kernel (0: the kernel's own).
     #[pyo3(get)]
-    send_buffer: usize,
+    send_buffer: u64,
     /// The largest request head.
     #[pyo3(get)]
-    max_header_bytes: usize,
+    max_header_bytes: u64,
     /// The most header lines in one request.
     #[pyo3(get)]
-    max_headers: usize,
+    max_headers: u64,
 }
 
 impl From<&HttpLimits> for PyHttpLimits {

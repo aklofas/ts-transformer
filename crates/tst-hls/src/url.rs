@@ -107,14 +107,14 @@ fn set_write_timeout(c: &mut HlsConfig, key: &str, value: &str) -> Applied {
 
 // 0 turns the rule off.
 fn set_min_send_rate(c: &mut HlsConfig, key: &str, value: &str) -> Applied {
-    c.http_limits.min_send_rate = parse_size(key, value)?;
+    c.http_limits.min_send_rate = parse_bytes(key, value)?;
     Ok(())
 }
 
 // A value over its most is refused here too, so the URL itself is the
 // error; `HttpLimits::validate` refuses it from the builder.
 fn set_max_header_bytes(c: &mut HlsConfig, key: &str, value: &str) -> Applied {
-    let n = parse_size(key, value)?;
+    let n = parse_bytes(key, value)?;
     c.http_limits.max_header_bytes = at_most(key, value, n, MAX_HEADER_BYTES)?;
     Ok(())
 }
@@ -127,11 +127,16 @@ fn set_max_headers(c: &mut HlsConfig, key: &str, value: &str) -> Applied {
 
 // A byte size in a URL is at most the field's most.
 fn set_send_buffer(c: &mut HlsConfig, key: &str, value: &str) -> Applied {
-    c.http_limits.send_buffer = parse_size(key, value)?;
+    c.http_limits.send_buffer = parse_bytes(key, value)?;
     Ok(())
 }
 
-fn at_most(key: &str, value: &str, n: usize, most: usize) -> Result<usize, UrlError> {
+/// A byte size (`64K`, `1M`, …) as the `u64` of an `HttpLimits` field.
+fn parse_bytes(key: &str, value: &str) -> Result<u64, UrlError> {
+    parse_size(key, value).map(|n| n as u64)
+}
+
+fn at_most(key: &str, value: &str, n: u64, most: u64) -> Result<u64, UrlError> {
     if n > most {
         return Err(UrlError::BadQueryValue {
             key: key.to_string(),

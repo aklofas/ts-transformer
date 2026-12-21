@@ -276,7 +276,7 @@ struct Server {
 async fn accept_loop(listener: TcpListener, server: Arc<Server>) {
     // A value past tokio's limit is as good as no cap.
     let places = Arc::new(Semaphore::new(
-        server.limits.max_connections.min(Semaphore::MAX_PERMITS),
+        size(server.limits.max_connections).min(Semaphore::MAX_PERMITS),
     ));
     let holders: Holders = Arc::default();
     let mut backoff = None;
@@ -585,10 +585,17 @@ fn setup(sock: TcpStream, server: &Arc<Server>) -> Conn {
 
 /// Sets the socket's send buffer to `bytes`; 0 leaves the kernel's own
 /// sizing. The call fails only on a descriptor that is not a socket.
-fn set_send_buffer(sock: &TcpStream, bytes: usize) {
+fn set_send_buffer(sock: &TcpStream, bytes: u64) {
     if bytes > 0 {
-        let _ = socket2::SockRef::from(sock).set_send_buffer_size(bytes);
+        let _ = socket2::SockRef::from(sock).set_send_buffer_size(size(bytes));
     }
+}
+
+/// A limit as the `usize` an allocation or a socket call takes. Every such
+/// limit is bounded by `HttpLimits::validate` to what the platform's `usize`
+/// holds.
+fn size(limit: u64) -> usize {
+    usize::try_from(limit).unwrap_or(usize::MAX)
 }
 
 /// One connection: the TLS handshake when the server has a certificate,
@@ -694,8 +701,8 @@ where
         .half_close(true)
         .timer(TokioTimer::new())
         .header_read_timeout(limits.request_timeout.min(FAR_FUTURE))
-        .max_header_size(limits.max_header_bytes)
-        .max_headers(limits.max_headers)
+        .max_header_size(size(limits.max_header_bytes))
+        .max_headers(size(limits.max_headers))
         .serve_connection(TokioIo::new(io), svc);
     // hyper's own timer is the only timeout it reports; a write stall is
     // counted where it is seen. An eviction is seen before hyper is polled
@@ -727,7 +734,7 @@ struct StallGuard {
     /// Taken only when the guard is dropped.
     sock: Option<TcpStream>,
     write_timeout: Duration,
-    min_send_rate: usize,
+    min_send_rate: u64,
     /// Armed while the client takes nothing.
     stall: Option<Pin<Box<Sleep>>>,
     /// Open while the client takes a response ([`StallGuard::keeps_pace`]).
@@ -759,7 +766,7 @@ struct Pace {
 }
 
 /// Whether `taken` bytes in `elapsed` is less than `rate` bytes a second.
-fn below_rate(taken: usize, elapsed: Duration, rate: usize) -> bool {
+fn below_rate(taken: usize, elapsed: Duration, rate: u64) -> bool {
     (taken as u128) * 1_000_000_000 < (rate as u128) * elapsed.as_nanos()
 }
 
@@ -970,7 +977,7 @@ impl StallGuard {
 #[derive(Clone, Copy)]
 struct Rule {
     write_timeout: Duration,
-    min_send_rate: usize,
+    min_send_rate: u64,
 }
 
 /// The linger's wait (see [`StallGuard::linger`]) on a socket whose write

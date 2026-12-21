@@ -96,7 +96,7 @@ pub(crate) fn hold(handle: jlong, hold: Duration) -> bool {
 /// The seven limits as the `long[]` `HttpLimits` is built from, in its
 /// field order; times in milliseconds.
 fn limits_array(l: &HttpLimits) -> [i64; 7] {
-    let n = |v: usize| i64::try_from(v).unwrap_or(i64::MAX);
+    let n = |v: u64| i64::try_from(v).unwrap_or(i64::MAX);
     let ms = |d: Duration| i64::try_from(d.as_millis()).unwrap_or(i64::MAX);
     [
         n(l.max_connections),
@@ -303,8 +303,8 @@ jni_native! {
             ];
             let Some(v) = all
                 .iter()
-                .map(|&x| usize::try_from(x).ok())
-                .collect::<Option<Vec<usize>>>()
+                .map(|&x| u64::try_from(x).ok())
+                .collect::<Option<Vec<u64>>>()
             else {
                 let _ = env.throw_new(
                     FindClass(jni_str!("java/lang/IllegalArgumentException")),
@@ -312,7 +312,7 @@ jni_native! {
                 );
                 return 0;
             };
-            let ms = |x: usize| Duration::from_millis(x as u64);
+            let ms = Duration::from_millis;
             b.http_limits(
                 HttpLimits::default()
                     .with_max_connections(v[0])
