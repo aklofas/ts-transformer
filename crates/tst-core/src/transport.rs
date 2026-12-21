@@ -596,9 +596,10 @@ pub trait TransportCancel: Send + Sync {
     ///
     /// Who calls it in this workspace: the bindings' `Owned` (its close, its
     /// implicit drop, the retire after a panic) and `ParkingSlot`'s close,
-    /// `MuxSender::close`, and the reconnecting sender's own close, drop and
-    /// terminal latch. Every cancel an application fires is `cancel`, and
-    /// so is the cancel Python's exit hook fires at interpreter exit.
+    /// `MuxSender::close`, the reconnecting sender's own close, drop and
+    /// terminal latch, and `tst_rtp::RtspPush`'s `abandon`. Every cancel an
+    /// application fires is `cancel`, and so is the cancel Python's exit hook
+    /// fires at interpreter exit.
     ///
     /// **Stability: Provisional** — see the
     /// [API stability reference](https://github.com/aklofas/ts-transformer/blob/main/docs/reference/api-stability.md).
