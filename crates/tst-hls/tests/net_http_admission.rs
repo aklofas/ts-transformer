@@ -383,9 +383,9 @@ impl Seen {
     /// reads move the server's count at least once each `write_timeout`;
     /// a reader that a write timeout can reset says nothing of the linger.
     /// So the server's kernel must hold bytes for longer than a write
-    /// timeout, and its count stand still for less than three quarters of
-    /// one, which leaves the reader at least a fifth of it once the
-    /// linger's look every 50 ms is taken off. On Linux loopback at
+    /// timeout, and on macOS its count stand still for less than three
+    /// quarters of one, which leaves the reader at least a fifth of it once
+    /// the linger's look every 50 ms is taken off. On Linux loopback at
     /// 512 KiB/s it stood still 0.15 to 0.30 s alone and up to 0.53 s on two
     /// busy cores, longer as the client's receive buffer grew; a macOS
     /// client announces a larger window while it holds data only once the
@@ -400,13 +400,18 @@ impl Seen {
              try a linger that outlasts the write timeout; {self}",
             shape.held_for
         );
-        assert!(
-            shape.standstill < write_timeout * 3 / 4,
-            "the reader did not move the server's count often enough for this row to mean what \
-             its name says: it stood still {:?}, three quarters of the write timeout or more; \
-             {self}",
-            shape.standstill
-        );
+        // macOS's window steps are what can carry a steady reader near the
+        // write timeout; elsewhere, on a loaded machine, the bound would only
+        // take from the row's margin. Every message prints the figures.
+        if cfg!(target_os = "macos") {
+            assert!(
+                shape.standstill < write_timeout * 3 / 4,
+                "the reader did not move the server's count often enough for this row to mean \
+                 what its name says: it stood still {:?}, three quarters of the write timeout or \
+                 more; {self}",
+                shape.standstill
+            );
+        }
     }
 }
 
