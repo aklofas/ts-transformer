@@ -383,108 +383,201 @@ pub unsafe extern "C" fn tst_hls_publisher_builder_enable_tls(
     })
 }
 
-/// The bounds the built-in HTTP server holds every client to, for
-/// [`tst_hls_publisher_builder_http_limits`]. Fill it with
-/// [`tst_hls_http_limits_default`] and change the fields you need: a struct
-/// that was not filled that way carries zeros, which the server refuses
-/// where a zero is not allowed.
-///
-/// Times are in milliseconds, sizes in bytes. A field of `0` is meaningful
-/// for `min_send_rate` (the rate rule off) and `send_buffer` (the kernel's
-/// own sizing), and refused for the others. `max_header_bytes` is at most
-/// 65 536 and `max_headers` at most 1 024.
-#[repr(C)]
-#[derive(Clone, Copy, Default)]
-pub struct TstHlsHttpLimits {
-    /// Connections served at once, one the server has ended and that still
-    /// holds its place included.
-    pub max_connections: u64,
-    /// How long the TLS handshake may take, and then each request head; it
-    /// also ends a keep-alive connection that sends no next request.
-    pub request_timeout_ms: u64,
-    /// How long a write may make no progress before the connection is
-    /// reset.
-    pub write_timeout_ms: u64,
-    /// The slowest a client may take a response, in bytes a second; 0 turns
-    /// the rule off.
-    pub min_send_rate: u64,
-    /// Each connection's send buffer in the kernel; 0 leaves it to the
-    /// kernel.
-    pub send_buffer: u64,
-    /// The largest request head, start line included.
-    pub max_header_bytes: u64,
-    /// The most header lines in one request.
-    pub max_headers: u64,
+/// Change one HTTP limit on the builder, keeping the others in effect (the
+/// defaults, with what `from_url` or an earlier setter set).
+fn change_limit(b: &mut TstHlsPublisherBuilder, change: impl FnOnce(HttpLimits) -> HttpLimits) {
+    map_inner(b, |inner| {
+        let limits = change(inner.config().http_limits);
+        inner.http_limits(limits);
+    });
 }
 
-/// Write the default HTTP limits into `*out`.
-///
-/// Returns 0 on success or `TST_E_INVALID_CONFIG` if `out` is null.
-///
-/// # Safety
-///
-/// `out` must point to a writable `TstHlsHttpLimits`.
-#[unsafe(no_mangle)]
-pub unsafe extern "C" fn tst_hls_http_limits_default(out: *mut TstHlsHttpLimits) -> libc::c_int {
-    crate::panic::ffi_catch(TstError::Internal as i32, || {
-        if out.is_null() {
-            set_last_error(TstError::InvalidConfig, "null out pointer");
-            return TstError::InvalidConfig as i32;
-        }
-        let d = HttpLimits::default();
-        unsafe {
-            *out = TstHlsHttpLimits {
-                max_connections: d.max_connections as u64,
-                request_timeout_ms: d.request_timeout.as_millis() as u64,
-                write_timeout_ms: d.write_timeout.as_millis() as u64,
-                min_send_rate: d.min_send_rate as u64,
-                send_buffer: d.send_buffer as u64,
-                max_header_bytes: d.max_header_bytes as u64,
-                max_headers: d.max_headers as u64,
-            }
-        };
-        0
-    })
+fn limit_usize(v: u64) -> usize {
+    usize::try_from(v).unwrap_or(usize::MAX)
 }
 
-/// Set the bounds the built-in HTTP server holds every client to. Replaces
-/// all of them at once, those a URL named included: start from
-/// [`tst_hls_http_limits_default`]. A value the server cannot run with is
+/// Set how many connections the built-in HTTP server serves at once, one
+/// it has ended and that still holds its place included (default 256). At
+/// the cap a newcomer takes the place of the oldest connection with no
+/// request in progress and nothing in the kernel; with none such it is
+/// closed at once, with nothing sent. The other limits keep their values;
+/// a later `tst_hls_publisher_builder_from_url` replaces them all.
+///
+/// Returns 0 on success, `TST_E_INVALID_CONFIG` if `b` is null. A `0` is
 /// refused by `tst_hls_publisher_builder_build` with `TST_E_HLS_CONFIG`.
 ///
-/// Returns 0 on success, or `TST_E_INVALID_CONFIG` if `b` or `limits` is
-/// null.
-///
 /// # Safety
 ///
-/// `b` must be a valid non-freed builder. `limits` must point to a readable
-/// `TstHlsHttpLimits`.
+/// `b` must be a valid non-freed builder.
 #[unsafe(no_mangle)]
-pub unsafe extern "C" fn tst_hls_publisher_builder_http_limits(
+pub unsafe extern "C" fn tst_hls_publisher_builder_max_connections(
     b: *mut TstHlsPublisherBuilder,
-    limits: *const TstHlsHttpLimits,
+    n: u64,
 ) -> libc::c_int {
     crate::panic::ffi_catch(TstError::Internal as i32, || {
         let Some(builder) = (unsafe { b.as_mut() }) else {
             set_last_error(TstError::InvalidConfig, "null hls builder pointer");
             return TstError::InvalidConfig as i32;
         };
-        let Some(l) = (unsafe { limits.as_ref() }) else {
-            set_last_error(TstError::InvalidConfig, "null limits pointer");
+        change_limit(builder, |l| l.with_max_connections(limit_usize(n)));
+        0
+    })
+}
+
+/// Set how long the TLS handshake may take, and then each request head,
+/// each on its own, in milliseconds (default 10 000). It also ends a
+/// keep-alive connection that sends no next request within it. The other
+/// limits keep their values.
+///
+/// Returns 0 on success, `TST_E_INVALID_CONFIG` if `b` is null. A `0` is
+/// refused by `tst_hls_publisher_builder_build` with `TST_E_HLS_CONFIG`.
+///
+/// # Safety
+///
+/// `b` must be a valid non-freed builder.
+#[unsafe(no_mangle)]
+pub unsafe extern "C" fn tst_hls_publisher_builder_request_timeout_ms(
+    b: *mut TstHlsPublisherBuilder,
+    ms: u64,
+) -> libc::c_int {
+    crate::panic::ffi_catch(TstError::Internal as i32, || {
+        let Some(builder) = (unsafe { b.as_mut() }) else {
+            set_last_error(TstError::InvalidConfig, "null hls builder pointer");
             return TstError::InvalidConfig as i32;
         };
-        let to_usize = |v: u64| usize::try_from(v).unwrap_or(usize::MAX);
-        let limits = HttpLimits::default()
-            .with_max_connections(to_usize(l.max_connections))
-            .with_request_timeout(Duration::from_millis(l.request_timeout_ms))
-            .with_write_timeout(Duration::from_millis(l.write_timeout_ms))
-            .with_min_send_rate(to_usize(l.min_send_rate))
-            .with_send_buffer(to_usize(l.send_buffer))
-            .with_max_header_bytes(to_usize(l.max_header_bytes))
-            .with_max_headers(to_usize(l.max_headers));
-        map_inner(builder, |inner| {
-            inner.http_limits(limits);
+        change_limit(builder, |l| {
+            l.with_request_timeout(Duration::from_millis(ms))
         });
+        0
+    })
+}
+
+/// Set how long a write may make no progress before the connection is
+/// reset, in milliseconds (default 30 000). The other limits keep their
+/// values.
+///
+/// Returns 0 on success, `TST_E_INVALID_CONFIG` if `b` is null. A `0` is
+/// refused by `tst_hls_publisher_builder_build` with `TST_E_HLS_CONFIG`.
+///
+/// # Safety
+///
+/// `b` must be a valid non-freed builder.
+#[unsafe(no_mangle)]
+pub unsafe extern "C" fn tst_hls_publisher_builder_write_timeout_ms(
+    b: *mut TstHlsPublisherBuilder,
+    ms: u64,
+) -> libc::c_int {
+    crate::panic::ffi_catch(TstError::Internal as i32, || {
+        let Some(builder) = (unsafe { b.as_mut() }) else {
+            set_last_error(TstError::InvalidConfig, "null hls builder pointer");
+            return TstError::InvalidConfig as i32;
+        };
+        change_limit(builder, |l| l.with_write_timeout(Duration::from_millis(ms)));
+        0
+    })
+}
+
+/// Set the slowest a client may take a response, in bytes a second
+/// (default 32 768); `0` turns the rule off. A client that takes less over
+/// a write timeout while a response is sent is reset. The other limits
+/// keep their values.
+///
+/// Returns 0 on success, `TST_E_INVALID_CONFIG` if `b` is null.
+///
+/// # Safety
+///
+/// `b` must be a valid non-freed builder.
+#[unsafe(no_mangle)]
+pub unsafe extern "C" fn tst_hls_publisher_builder_min_send_rate(
+    b: *mut TstHlsPublisherBuilder,
+    bytes_per_second: u64,
+) -> libc::c_int {
+    crate::panic::ffi_catch(TstError::Internal as i32, || {
+        let Some(builder) = (unsafe { b.as_mut() }) else {
+            set_last_error(TstError::InvalidConfig, "null hls builder pointer");
+            return TstError::InvalidConfig as i32;
+        };
+        change_limit(builder, |l| {
+            l.with_min_send_rate(limit_usize(bytes_per_second))
+        });
+        0
+    })
+}
+
+/// Set each connection's send buffer in the kernel, in bytes (default
+/// 262 144); `0` leaves it to the kernel's own sizing. The other limits
+/// keep their values.
+///
+/// Returns 0 on success, `TST_E_INVALID_CONFIG` if `b` is null. A value
+/// over the server's most is refused by `tst_hls_publisher_builder_build`
+/// with `TST_E_HLS_CONFIG`.
+///
+/// # Safety
+///
+/// `b` must be a valid non-freed builder.
+#[unsafe(no_mangle)]
+pub unsafe extern "C" fn tst_hls_publisher_builder_send_buffer(
+    b: *mut TstHlsPublisherBuilder,
+    bytes: u64,
+) -> libc::c_int {
+    crate::panic::ffi_catch(TstError::Internal as i32, || {
+        let Some(builder) = (unsafe { b.as_mut() }) else {
+            set_last_error(TstError::InvalidConfig, "null hls builder pointer");
+            return TstError::InvalidConfig as i32;
+        };
+        change_limit(builder, |l| l.with_send_buffer(limit_usize(bytes)));
+        0
+    })
+}
+
+/// Set the largest request head, start line included, in bytes (default
+/// 16 384, at most 65 536). A larger one is answered 431 and the
+/// connection closed. The other limits keep their values.
+///
+/// Returns 0 on success, `TST_E_INVALID_CONFIG` if `b` is null. A `0` or a
+/// value over 65 536 is refused by `tst_hls_publisher_builder_build` with
+/// `TST_E_HLS_CONFIG`.
+///
+/// # Safety
+///
+/// `b` must be a valid non-freed builder.
+#[unsafe(no_mangle)]
+pub unsafe extern "C" fn tst_hls_publisher_builder_max_header_bytes(
+    b: *mut TstHlsPublisherBuilder,
+    bytes: u64,
+) -> libc::c_int {
+    crate::panic::ffi_catch(TstError::Internal as i32, || {
+        let Some(builder) = (unsafe { b.as_mut() }) else {
+            set_last_error(TstError::InvalidConfig, "null hls builder pointer");
+            return TstError::InvalidConfig as i32;
+        };
+        change_limit(builder, |l| l.with_max_header_bytes(limit_usize(bytes)));
+        0
+    })
+}
+
+/// Set the most header lines in one request (default 64, at most 1 024).
+/// More are answered 431 and the connection closed. The other limits keep
+/// their values.
+///
+/// Returns 0 on success, `TST_E_INVALID_CONFIG` if `b` is null. A `0` or a
+/// value over 1 024 is refused by `tst_hls_publisher_builder_build` with
+/// `TST_E_HLS_CONFIG`.
+///
+/// # Safety
+///
+/// `b` must be a valid non-freed builder.
+#[unsafe(no_mangle)]
+pub unsafe extern "C" fn tst_hls_publisher_builder_max_headers(
+    b: *mut TstHlsPublisherBuilder,
+    n: u64,
+) -> libc::c_int {
+    crate::panic::ffi_catch(TstError::Internal as i32, || {
+        let Some(builder) = (unsafe { b.as_mut() }) else {
+            set_last_error(TstError::InvalidConfig, "null hls builder pointer");
+            return TstError::InvalidConfig as i32;
+        };
+        change_limit(builder, |l| l.with_max_headers(limit_usize(n)));
         0
     })
 }

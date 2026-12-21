@@ -2101,56 +2101,6 @@ typedef struct tst_event_t {
   union TstEventBody u;
 } tst_event_t;
 
-#if defined(TST_HAS_HLS)
-/**
- * The bounds the built-in HTTP server holds every client to, for
- * [`tst_hls_publisher_builder_http_limits`]. Fill it with
- * [`tst_hls_http_limits_default`] and change the fields you need: a struct
- * that was not filled that way carries zeros, which the server refuses
- * where a zero is not allowed.
- *
- * Times are in milliseconds, sizes in bytes. A field of `0` is meaningful
- * for `min_send_rate` (the rate rule off) and `send_buffer` (the kernel's
- * own sizing), and refused for the others. `max_header_bytes` is at most
- * 65 536 and `max_headers` at most 1 024.
- */
-typedef struct TstHlsHttpLimits {
-  /**
-   * Connections served at once, one the server has ended and that still
-   * holds its place included.
-   */
-  uint64_t max_connections;
-  /**
-   * How long the TLS handshake may take, and then each request head; it
-   * also ends a keep-alive connection that sends no next request.
-   */
-  uint64_t request_timeout_ms;
-  /**
-   * How long a write may make no progress before the connection is
-   * reset.
-   */
-  uint64_t write_timeout_ms;
-  /**
-   * The slowest a client may take a response, in bytes a second; 0 turns
-   * the rule off.
-   */
-  uint64_t min_send_rate;
-  /**
-   * Each connection's send buffer in the kernel; 0 leaves it to the
-   * kernel.
-   */
-  uint64_t send_buffer;
-  /**
-   * The largest request head, start line included.
-   */
-  uint64_t max_header_bytes;
-  /**
-   * The most header lines in one request.
-   */
-  uint64_t max_headers;
-} TstHlsHttpLimits;
-#endif
-
 /**
  * `repr(C)` mirror of `tst_hls::HlsStats` — HLS-specific richer
  * stats. Returned by `tst_hls_publisher_get_hls_stats`. Size 24 B.
@@ -2173,7 +2123,8 @@ typedef struct TstHlsStats {
 /**
  * `repr(C)` mirror of `tst_hls::HlsServerStats`: what the built-in HTTP
  * server has done since it started. Returned by
- * `tst_hls_publisher_get_server_stats` and
+ * `tst_hls_publisher_get_server_stats`,
+ * `tst_mux_publisher_get_server_stats` and
  * `tst_hls_server_handle_get_server_stats`. Size 72 B.
  */
 typedef struct TstHlsServerStats {
@@ -3472,19 +3423,6 @@ struct tst_demux_receiver_t *tst_demux_receiver_open_with_config(const char *srt
 
 #if defined(TST_HAS_HLS)
 /**
- * Write the default HTTP limits into `*out`.
- *
- * Returns 0 on success or `TST_E_INVALID_CONFIG` if `out` is null.
- *
- * # Safety
- *
- * `out` must point to a writable `TstHlsHttpLimits`.
- */
- int tst_hls_http_limits_default(struct TstHlsHttpLimits *out);
-#endif
-
-#if defined(TST_HAS_HLS)
-/**
  * Enable HTTP Basic auth on the playlist + segment endpoints.
  *
  * Returns 0 on success, `TST_E_INVALID_CONFIG` if `b` is null, or
@@ -3598,22 +3536,55 @@ int tst_hls_publisher_builder_enable_tls(struct TstHlsPublisherBuilder *b,
 
 #if defined(TST_HAS_HLS)
 /**
- * Set the bounds the built-in HTTP server holds every client to. Replaces
- * all of them at once, those a URL named included: start from
- * [`tst_hls_http_limits_default`]. A value the server cannot run with is
- * refused by `tst_hls_publisher_builder_build` with `TST_E_HLS_CONFIG`.
+ * Set how many connections the built-in HTTP server serves at once, one
+ * it has ended and that still holds its place included (default 256). At
+ * the cap a newcomer takes the place of the oldest connection with no
+ * request in progress and nothing in the kernel; with none such it is
+ * closed at once, with nothing sent. The other limits keep their values;
+ * a later `tst_hls_publisher_builder_from_url` replaces them all.
  *
- * Returns 0 on success, or `TST_E_INVALID_CONFIG` if `b` or `limits` is
- * null.
+ * Returns 0 on success, `TST_E_INVALID_CONFIG` if `b` is null. A `0` is
+ * refused by `tst_hls_publisher_builder_build` with `TST_E_HLS_CONFIG`.
  *
  * # Safety
  *
- * `b` must be a valid non-freed builder. `limits` must point to a readable
- * `TstHlsHttpLimits`.
+ * `b` must be a valid non-freed builder.
  */
+ int tst_hls_publisher_builder_max_connections(struct TstHlsPublisherBuilder *b, uint64_t n);
+#endif
 
-int tst_hls_publisher_builder_http_limits(struct TstHlsPublisherBuilder *b,
-                                          const struct TstHlsHttpLimits *limits);
+#if defined(TST_HAS_HLS)
+/**
+ * Set the largest request head, start line included, in bytes (default
+ * 16 384, at most 65 536). A larger one is answered 431 and the
+ * connection closed. The other limits keep their values.
+ *
+ * Returns 0 on success, `TST_E_INVALID_CONFIG` if `b` is null. A `0` or a
+ * value over 65 536 is refused by `tst_hls_publisher_builder_build` with
+ * `TST_E_HLS_CONFIG`.
+ *
+ * # Safety
+ *
+ * `b` must be a valid non-freed builder.
+ */
+ int tst_hls_publisher_builder_max_header_bytes(struct TstHlsPublisherBuilder *b, uint64_t bytes);
+#endif
+
+#if defined(TST_HAS_HLS)
+/**
+ * Set the most header lines in one request (default 64, at most 1 024).
+ * More are answered 431 and the connection closed. The other limits keep
+ * their values.
+ *
+ * Returns 0 on success, `TST_E_INVALID_CONFIG` if `b` is null. A `0` or a
+ * value over 1 024 is refused by `tst_hls_publisher_builder_build` with
+ * `TST_E_HLS_CONFIG`.
+ *
+ * # Safety
+ *
+ * `b` must be a valid non-freed builder.
+ */
+ int tst_hls_publisher_builder_max_headers(struct TstHlsPublisherBuilder *b, uint64_t n);
 #endif
 
 #if defined(TST_HAS_HLS)
@@ -3644,6 +3615,24 @@ int tst_hls_publisher_builder_http_limits(struct TstHlsPublisherBuilder *b,
 
 int tst_hls_publisher_builder_max_segment_duration_ms(struct TstHlsPublisherBuilder *b,
                                                       uint64_t ms);
+#endif
+
+#if defined(TST_HAS_HLS)
+/**
+ * Set the slowest a client may take a response, in bytes a second
+ * (default 32 768); `0` turns the rule off. A client that takes less over
+ * a write timeout while a response is sent is reset. The other limits
+ * keep their values.
+ *
+ * Returns 0 on success, `TST_E_INVALID_CONFIG` if `b` is null.
+ *
+ * # Safety
+ *
+ * `b` must be a valid non-freed builder.
+ */
+
+int tst_hls_publisher_builder_min_send_rate(struct TstHlsPublisherBuilder *b,
+                                            uint64_t bytes_per_second);
 #endif
 
 #if defined(TST_HAS_HLS)
@@ -3711,6 +3700,23 @@ int tst_hls_publisher_builder_max_segment_duration_ms(struct TstHlsPublisherBuil
 
 #if defined(TST_HAS_HLS)
 /**
+ * Set how long the TLS handshake may take, and then each request head,
+ * each on its own, in milliseconds (default 10 000). It also ends a
+ * keep-alive connection that sends no next request within it. The other
+ * limits keep their values.
+ *
+ * Returns 0 on success, `TST_E_INVALID_CONFIG` if `b` is null. A `0` is
+ * refused by `tst_hls_publisher_builder_build` with `TST_E_HLS_CONFIG`.
+ *
+ * # Safety
+ *
+ * `b` must be a valid non-freed builder.
+ */
+ int tst_hls_publisher_builder_request_timeout_ms(struct TstHlsPublisherBuilder *b, uint64_t ms);
+#endif
+
+#if defined(TST_HAS_HLS)
+/**
  * Set the segment duration in milliseconds: the maximum a segment may
  * reach (the playlist advertises `ceil` of it as `#EXT-X-TARGETDURATION`).
  * Through the mux publisher, a keyframe begins a new segment once the open
@@ -3723,6 +3729,39 @@ int tst_hls_publisher_builder_max_segment_duration_ms(struct TstHlsPublisherBuil
  * `b` must be a valid non-freed builder.
  */
  int tst_hls_publisher_builder_segment_duration_ms(struct TstHlsPublisherBuilder *b, uint32_t ms);
+#endif
+
+#if defined(TST_HAS_HLS)
+/**
+ * Set each connection's send buffer in the kernel, in bytes (default
+ * 262 144); `0` leaves it to the kernel's own sizing. The other limits
+ * keep their values.
+ *
+ * Returns 0 on success, `TST_E_INVALID_CONFIG` if `b` is null. A value
+ * over the server's most is refused by `tst_hls_publisher_builder_build`
+ * with `TST_E_HLS_CONFIG`.
+ *
+ * # Safety
+ *
+ * `b` must be a valid non-freed builder.
+ */
+ int tst_hls_publisher_builder_send_buffer(struct TstHlsPublisherBuilder *b, uint64_t bytes);
+#endif
+
+#if defined(TST_HAS_HLS)
+/**
+ * Set how long a write may make no progress before the connection is
+ * reset, in milliseconds (default 30 000). The other limits keep their
+ * values.
+ *
+ * Returns 0 on success, `TST_E_INVALID_CONFIG` if `b` is null. A `0` is
+ * refused by `tst_hls_publisher_builder_build` with `TST_E_HLS_CONFIG`.
+ *
+ * # Safety
+ *
+ * `b` must be a valid non-freed builder.
+ */
+ int tst_hls_publisher_builder_write_timeout_ms(struct TstHlsPublisherBuilder *b, uint64_t ms);
 #endif
 
 #if defined(TST_HAS_HLS)
@@ -3801,7 +3840,10 @@ int tst_hls_publisher_builder_max_segment_duration_ms(struct TstHlsPublisherBuil
  *
  * Returns 0 on success, `TST_E_INVALID_CONFIG` if either pointer is null,
  * or `TST_E_HLS_CONFIG` if the publisher is finished, not an HLS
- * publisher, or was built without a server.
+ * publisher, or was built without a server. It never waits for a push or
+ * cut in progress on another thread: the counters are the server's, read
+ * one by one, and none ever decreases. Once the publisher has gone into a
+ * mux publisher, read `tst_mux_publisher_get_server_stats`.
  *
  * # Safety
  *
@@ -5896,6 +5938,27 @@ int tst_mux_config_set_stream_descriptors_for_video(struct tst_mux_config_t *cfg
 
 int tst_mux_publisher_get_publisher_stats(struct TstMuxPublisher *p,
                                           struct TstPublisherStats *out);
+#endif
+
+#if defined(TST_HAS_HLS)
+/**
+ * Snapshot what the publisher's built-in HTTP server has done since it
+ * started into `*out`.
+ *
+ * Returns 0 on success, `TST_E_INVALID_CONFIG` if either pointer is null,
+ * `TST_E_HLS_CONFIG` if the publisher was built without a server, or
+ * `TST_E_HLS_FINISHED` if a panic in an earlier call retired the mux
+ * publisher. It never waits for a send in progress on another thread: the
+ * counters are the server's, read one by one, and none ever decreases.
+ * After `tst_mux_publisher_finish_into_publisher`, the returned publisher's
+ * `tst_hls_publisher_get_server_stats` reads the same counters.
+ *
+ * # Safety
+ *
+ * `p` must be a valid `*mut TstMuxPublisher`. `out` must point to a
+ * writable `TstHlsServerStats`.
+ */
+ int tst_mux_publisher_get_server_stats(struct TstMuxPublisher *p, struct TstHlsServerStats *out);
 #endif
 
 #if defined(TST_HAS_HLS)
@@ -14383,6 +14446,7 @@ _TST_ABI_ASSERT(sizeof(tst_receiver_stats_t)       == 32, "tst_receiver_stats_t 
 _TST_ABI_ASSERT(sizeof(tst_sender_stats_t)         == 32, "tst_sender_stats_t size drift: expected 32 bytes");
 _TST_ABI_ASSERT(sizeof(tst_muxer_stats_t)          == 6176, "tst_muxer_stats_t size drift: expected 6176 bytes");
 _TST_ABI_ASSERT(sizeof(tst_mux_sender_stats_t)     == 6192, "tst_mux_sender_stats_t size drift: expected 6192 bytes");
+_TST_ABI_ASSERT(sizeof(TstHlsServerStats)          == 72, "TstHlsServerStats size drift: expected 72 bytes");
 /* Pointer-bearing layouts — expected sizes differ by pointer width. */
 #if UINTPTR_MAX == 0xFFFFFFFFFFFFFFFF
 _TST_ABI_ASSERT(sizeof(tst_nal_t)                  == 24, "tst_nal_t size drift");

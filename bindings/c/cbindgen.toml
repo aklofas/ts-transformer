@@ -101,6 +101,7 @@ _TST_ABI_ASSERT(sizeof(tst_receiver_stats_t)       == 32, "tst_receiver_stats_t 
 _TST_ABI_ASSERT(sizeof(tst_sender_stats_t)         == 32, "tst_sender_stats_t size drift: expected 32 bytes");
 _TST_ABI_ASSERT(sizeof(tst_muxer_stats_t)          == 6176, "tst_muxer_stats_t size drift: expected 6176 bytes");
 _TST_ABI_ASSERT(sizeof(tst_mux_sender_stats_t)     == 6192, "tst_mux_sender_stats_t size drift: expected 6192 bytes");
+_TST_ABI_ASSERT(sizeof(TstHlsServerStats)          == 72, "TstHlsServerStats size drift: expected 72 bytes");
 /* Pointer-bearing layouts — expected sizes differ by pointer width. */
 #if UINTPTR_MAX == 0xFFFFFFFFFFFFFFFF
 _TST_ABI_ASSERT(sizeof(tst_nal_t)                  == 24, "tst_nal_t size drift");

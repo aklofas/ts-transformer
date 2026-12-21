@@ -25,20 +25,23 @@ pub mod publisher;
 pub mod mux_publisher;
 
 pub use builder::{
-    TstHlsHttpLimits, TstHlsPublisherBuilder, tst_hls_http_limits_default,
-    tst_hls_publisher_builder_basic_auth, tst_hls_publisher_builder_bind,
+    TstHlsPublisherBuilder, tst_hls_publisher_builder_basic_auth, tst_hls_publisher_builder_bind,
     tst_hls_publisher_builder_build, tst_hls_publisher_builder_enable_tls,
     tst_hls_publisher_builder_free, tst_hls_publisher_builder_from_url,
-    tst_hls_publisher_builder_http_limits, tst_hls_publisher_builder_max_segment_duration_ms,
-    tst_hls_publisher_builder_mode, tst_hls_publisher_builder_new,
-    tst_hls_publisher_builder_output_dir, tst_hls_publisher_builder_playlist_window,
-    tst_hls_publisher_builder_segment_duration_ms,
+    tst_hls_publisher_builder_max_connections, tst_hls_publisher_builder_max_header_bytes,
+    tst_hls_publisher_builder_max_headers, tst_hls_publisher_builder_max_segment_duration_ms,
+    tst_hls_publisher_builder_min_send_rate, tst_hls_publisher_builder_mode,
+    tst_hls_publisher_builder_new, tst_hls_publisher_builder_output_dir,
+    tst_hls_publisher_builder_playlist_window, tst_hls_publisher_builder_request_timeout_ms,
+    tst_hls_publisher_builder_segment_duration_ms, tst_hls_publisher_builder_send_buffer,
+    tst_hls_publisher_builder_write_timeout_ms,
 };
 pub use mux_publisher::{
     TstMuxPublisher, tst_mux_publisher_cut_segment, tst_mux_publisher_finish_into_publisher,
-    tst_mux_publisher_free, tst_mux_publisher_get_publisher_stats, tst_mux_publisher_get_stats,
-    tst_mux_publisher_send_audio, tst_mux_publisher_send_klv, tst_mux_publisher_send_subtitle,
-    tst_mux_publisher_send_video, tst_mux_publisher_with_config_hls,
+    tst_mux_publisher_free, tst_mux_publisher_get_publisher_stats,
+    tst_mux_publisher_get_server_stats, tst_mux_publisher_get_stats, tst_mux_publisher_send_audio,
+    tst_mux_publisher_send_klv, tst_mux_publisher_send_subtitle, tst_mux_publisher_send_video,
+    tst_mux_publisher_with_config_hls,
 };
 pub use publisher::{
     TstHlsServerHandle, TstPublisher, TstPublisherKind, tst_hls_publisher_finish_serving,

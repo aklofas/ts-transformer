@@ -33,7 +33,7 @@ use crate::config::TstMuxConfig;
 use crate::error::{TstError, record_binding_error, record_mux_error, set_last_error};
 use crate::handle::CHandle;
 use crate::hls::publisher::{PublisherImpl, TstPublisher};
-use crate::stats::{TstMuxPublisherStats, TstPublisherStats};
+use crate::stats::{TstHlsServerStats, TstMuxPublisherStats, TstPublisherStats};
 
 // ---------------------------------------------------------------------------
 // Handle type
@@ -47,9 +47,17 @@ use crate::stats::{TstMuxPublisherStats, TstPublisherStats};
 /// [`tst_mux_publisher_finish_into_publisher`] runs, which then frees the
 /// handle.
 pub struct TstMuxPublisher {
-    // The snapshot is the counters' reader: `tst_mux_publisher_get_stats` uses
-    // it without taking the slot.
-    inner: CHandle<MuxPublisher<HlsPublisher>, MuxPublisherStatsHandle>,
+    inner: CHandle<MuxPublisher<HlsPublisher>, MuxPublisherSnapshot>,
+}
+
+/// The counters' readers, which `tst_mux_publisher_get_stats` and
+/// `tst_mux_publisher_get_server_stats` use without taking the slot.
+struct MuxPublisherSnapshot {
+    /// The shell's own counters.
+    stats: MuxPublisherStatsHandle,
+    /// The publisher's HTTP server counters (`None` without a server),
+    /// taken before the publisher moved into the shell.
+    server_stats: Option<tst_hls::HlsServerStatsHandle>,
 }
 
 /// A closed slot keeps the documented `TST_E_HLS_FINISHED` instead of the
@@ -138,11 +146,15 @@ pub unsafe extern "C" fn tst_mux_publisher_with_config_hls(
             }
         };
         // `boxed` (inner now None) drops when the closure ends: no double close.
+        let server_stats = hls_pub.server_stats_handle();
         match MuxPublisher::with_config(hls_pub, muxer_cfg) {
             Ok(mp) => {
-                let stats = mp.stats_handle();
+                let snapshot = MuxPublisherSnapshot {
+                    stats: mp.stats_handle(),
+                    server_stats,
+                };
                 Box::into_raw(Box::new(TstMuxPublisher {
-                    inner: CHandle::new(mp, Arc::new(FlagCancel::new()), stats),
+                    inner: CHandle::new(mp, Arc::new(FlagCancel::new()), snapshot),
                 }))
             }
             Err(e) => {
@@ -455,10 +467,55 @@ pub unsafe extern "C" fn tst_mux_publisher_get_stats(
         // `open_snapshot` never takes the slot a send holds; it is `None`
         // once the slot is empty, which only a retired publisher leaves here.
         match handle.inner.open_snapshot() {
-            Some(stats) => {
-                unsafe { *out = TstMuxPublisherStats::from(&stats.stats()) };
+            Some(snap) => {
+                unsafe { *out = TstMuxPublisherStats::from(&snap.stats.stats()) };
                 0
             }
+            None => finished(TstError::Closed as i32),
+        }
+    })
+}
+
+/// Snapshot what the publisher's built-in HTTP server has done since it
+/// started into `*out`.
+///
+/// Returns 0 on success, `TST_E_INVALID_CONFIG` if either pointer is null,
+/// `TST_E_HLS_CONFIG` if the publisher was built without a server, or
+/// `TST_E_HLS_FINISHED` if a panic in an earlier call retired the mux
+/// publisher. It never waits for a send in progress on another thread: the
+/// counters are the server's, read one by one, and none ever decreases.
+/// After `tst_mux_publisher_finish_into_publisher`, the returned publisher's
+/// `tst_hls_publisher_get_server_stats` reads the same counters.
+///
+/// # Safety
+///
+/// `p` must be a valid `*mut TstMuxPublisher`. `out` must point to a
+/// writable `TstHlsServerStats`.
+#[unsafe(no_mangle)]
+pub unsafe extern "C" fn tst_mux_publisher_get_server_stats(
+    p: *mut TstMuxPublisher,
+    out: *mut TstHlsServerStats,
+) -> libc::c_int {
+    crate::panic::ffi_catch(TstError::Internal as i32, || {
+        let Some(handle) = (unsafe { p.as_ref() }) else {
+            set_last_error(TstError::InvalidConfig, "null mux publisher pointer");
+            return TstError::InvalidConfig as i32;
+        };
+        if out.is_null() {
+            set_last_error(TstError::InvalidConfig, "null out pointer");
+            return TstError::InvalidConfig as i32;
+        }
+        match handle.inner.open_snapshot() {
+            Some(snap) => match &snap.server_stats {
+                Some(h) => {
+                    unsafe { *out = TstHlsServerStats::from(&h.stats()) };
+                    0
+                }
+                None => {
+                    set_last_error(TstError::HlsConfig, "publisher was built without a server");
+                    TstError::HlsConfig as i32
+                }
+            },
             None => finished(TstError::Closed as i32),
         }
     })
@@ -518,6 +575,10 @@ mod tests {
             let mut stats = TstMuxPublisherStats::default();
             tst_mux_publisher_get_stats(std::ptr::null_mut(), &mut stats)
         };
+        null_get_server_stats_returns_invalid_config => invalid_config {
+            let mut stats = TstHlsServerStats::default();
+            tst_mux_publisher_get_server_stats(std::ptr::null_mut(), &mut stats)
+        };
     }
 
     /// A one-video HLS mux publisher on a loopback port, writing into a
@@ -563,6 +624,11 @@ mod tests {
             unsafe { tst_mux_publisher_get_publisher_stats(mp, &mut pstats) },
             TstError::HlsFinished as i32
         );
+        let mut sstats = TstHlsServerStats::default();
+        assert_eq!(
+            unsafe { tst_mux_publisher_get_server_stats(mp, &mut sstats) },
+            TstError::HlsFinished as i32
+        );
         unsafe { tst_mux_publisher_free(mp) };
         let _ = std::fs::remove_dir_all(&dir);
     }
@@ -596,7 +662,10 @@ mod tests {
         let reader = std::thread::spawn(move || {
             let mp = addr as *mut TstMuxPublisher;
             let mut stats = TstMuxPublisherStats::default();
-            unsafe { tst_mux_publisher_get_stats(mp, &mut stats) }
+            let mut server = TstHlsServerStats::default();
+            let rc = unsafe { tst_mux_publisher_get_stats(mp, &mut stats) };
+            let server_rc = unsafe { tst_mux_publisher_get_server_stats(mp, &mut server) };
+            if rc != 0 { rc } else { server_rc }
         });
         let deadline = std::time::Instant::now() + Duration::from_secs(5);
         while !reader.is_finished() && std::time::Instant::now() < deadline {

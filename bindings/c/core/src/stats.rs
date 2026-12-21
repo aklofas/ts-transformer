@@ -806,7 +806,8 @@ impl From<&tst_hls::HlsStats> for TstHlsStats {
 
 /// `repr(C)` mirror of `tst_hls::HlsServerStats`: what the built-in HTTP
 /// server has done since it started. Returned by
-/// `tst_hls_publisher_get_server_stats` and
+/// `tst_hls_publisher_get_server_stats`,
+/// `tst_mux_publisher_get_server_stats` and
 /// `tst_hls_server_handle_get_server_stats`. Size 72 B.
 #[repr(C)]
 #[derive(Default, Clone, Copy)]

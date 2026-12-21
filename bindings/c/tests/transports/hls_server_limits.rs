@@ -1,6 +1,6 @@
-//! The HLS server's limits and statistics through the C ABI: the limits
-//! struct and its builder setter, the URL keys, and the two statistics
-//! getters, driven over real sockets on loopback.
+//! The HLS server's limits and statistics through the C ABI: one setter per
+//! limit, the URL keys, and the three statistics getters, driven over real
+//! sockets on loopback.
 //!
 //! A client that connects and sends nothing is an idle connection: at the
 //! cap a newcomer takes its place, which the server counts.
@@ -14,14 +14,19 @@ use std::time::{Duration, Instant};
 use crate::common::scaled;
 use tstrans::error::{TstError, tst_get_last_error};
 use tstrans::hls::{
-    TstHlsHttpLimits, TstHlsPublisherBuilder, TstPublisher, tst_hls_http_limits_default,
+    TstHlsPublisherBuilder, TstMuxPublisher, TstPublisher, tst_hls_publisher_builder_basic_auth,
     tst_hls_publisher_builder_bind, tst_hls_publisher_builder_build,
-    tst_hls_publisher_builder_from_url, tst_hls_publisher_builder_http_limits,
-    tst_hls_publisher_builder_new, tst_hls_publisher_builder_output_dir,
+    tst_hls_publisher_builder_from_url, tst_hls_publisher_builder_max_connections,
+    tst_hls_publisher_builder_max_header_bytes, tst_hls_publisher_builder_max_headers,
+    tst_hls_publisher_builder_min_send_rate, tst_hls_publisher_builder_new,
+    tst_hls_publisher_builder_output_dir, tst_hls_publisher_builder_request_timeout_ms,
+    tst_hls_publisher_builder_send_buffer, tst_hls_publisher_builder_write_timeout_ms,
     tst_hls_publisher_finish_serving, tst_hls_publisher_get_server_stats,
     tst_hls_publisher_local_addr, tst_hls_server_handle_free,
     tst_hls_server_handle_get_server_stats, tst_hls_server_handle_local_addr,
-    tst_hls_server_handle_shutdown, tst_publisher_cut_segment, tst_publisher_finish,
+    tst_hls_server_handle_shutdown, tst_mux_publisher_finish_into_publisher,
+    tst_mux_publisher_get_server_stats, tst_mux_publisher_send_video,
+    tst_mux_publisher_with_config_hls, tst_publisher_cut_segment, tst_publisher_finish,
     tst_publisher_free, tst_publisher_push_ts,
 };
 use tstrans::stats::TstHlsServerStats;
@@ -102,47 +107,48 @@ fn evict_one_idle_client(p: *mut TstPublisher, addr: SocketAddr) {
     wait_until("the eviction", || stats(p).connections_evicted == 1);
 }
 
-#[test]
-fn the_default_limits_are_the_servers() {
-    let mut l = TstHlsHttpLimits::default();
-    assert_eq!(unsafe { tst_hls_http_limits_default(&mut l) }, 0);
-    assert_eq!(
-        (
-            l.max_connections,
-            l.request_timeout_ms,
-            l.write_timeout_ms,
-            l.min_send_rate,
-            l.send_buffer,
-            l.max_header_bytes,
-            l.max_headers
-        ),
-        (256, 10_000, 30_000, 32 * 1024, 256 * 1024, 16 * 1024, 64)
-    );
-}
+/// One per-limit setter, as a function pointer, so a test can walk all seven.
+type LimitSetter = unsafe extern "C" fn(*mut TstHlsPublisherBuilder, u64) -> std::ffi::c_int;
+
+const LIMIT_SETTERS: [(&str, LimitSetter); 7] = [
+    ("max_connections", tst_hls_publisher_builder_max_connections),
+    (
+        "request_timeout_ms",
+        tst_hls_publisher_builder_request_timeout_ms,
+    ),
+    (
+        "write_timeout_ms",
+        tst_hls_publisher_builder_write_timeout_ms,
+    ),
+    ("min_send_rate", tst_hls_publisher_builder_min_send_rate),
+    ("send_buffer", tst_hls_publisher_builder_send_buffer),
+    (
+        "max_header_bytes",
+        tst_hls_publisher_builder_max_header_bytes,
+    ),
+    ("max_headers", tst_hls_publisher_builder_max_headers),
+];
 
 #[test]
 fn null_arguments_are_refused_inside_the_boundary() {
     let invalid = TstError::InvalidConfig as i32;
     let dir = tempfile::tempdir().unwrap();
     let builder = builder_on_loopback(dir.path());
-    let l = TstHlsHttpLimits::default();
     let mut s = TstHlsServerStats::default();
     unsafe {
-        assert_eq!(tst_hls_http_limits_default(std::ptr::null_mut()), invalid);
-        assert_eq!(
-            tst_hls_publisher_builder_http_limits(std::ptr::null_mut(), &l),
-            invalid
-        );
-        assert_eq!(
-            tst_hls_publisher_builder_http_limits(builder, std::ptr::null()),
-            invalid
-        );
+        for (name, set) in LIMIT_SETTERS {
+            assert_eq!(set(std::ptr::null_mut(), 1), invalid, "{name}");
+        }
         assert_eq!(
             tst_hls_publisher_get_server_stats(std::ptr::null_mut(), &mut s),
             invalid
         );
         assert_eq!(
             tst_hls_server_handle_get_server_stats(std::ptr::null_mut(), &mut s),
+            invalid
+        );
+        assert_eq!(
+            tst_mux_publisher_get_server_stats(std::ptr::null_mut(), &mut s),
             invalid
         );
     }
@@ -192,14 +198,11 @@ fn server_stats_count_a_request_and_an_eviction_with_the_cap_from_a_url() {
 }
 
 #[test]
-fn the_limits_setter_sets_the_same_cap_as_the_url_key() {
+fn the_cap_setter_sets_the_same_cap_as_the_url_key() {
     let dir = tempfile::tempdir().unwrap();
     let builder = builder_on_loopback(dir.path());
-    let mut l = TstHlsHttpLimits::default();
-    assert_eq!(unsafe { tst_hls_http_limits_default(&mut l) }, 0);
-    l.max_connections = 1;
     assert_eq!(
-        unsafe { tst_hls_publisher_builder_http_limits(builder, &l) },
+        unsafe { tst_hls_publisher_builder_max_connections(builder, 1) },
         0
     );
     let (publisher, addr) = serving(builder);
@@ -210,7 +213,7 @@ fn the_limits_setter_sets_the_same_cap_as_the_url_key() {
 }
 
 #[test]
-fn the_limits_setter_replaces_what_the_url_named() {
+fn the_cap_setter_changes_the_cap_the_url_named() {
     let dir = tempfile::tempdir().unwrap();
     let builder = unsafe { tst_hls_publisher_builder_new() };
     let url = CString::new(format!(
@@ -222,11 +225,8 @@ fn the_limits_setter_replaces_what_the_url_named() {
         unsafe { tst_hls_publisher_builder_from_url(builder, url.as_ptr()) },
         0
     );
-    let mut l = TstHlsHttpLimits::default();
-    assert_eq!(unsafe { tst_hls_http_limits_default(&mut l) }, 0);
-    l.max_connections = 8;
     assert_eq!(
-        unsafe { tst_hls_publisher_builder_http_limits(builder, &l) },
+        unsafe { tst_hls_publisher_builder_max_connections(builder, 8) },
         0
     );
     let (publisher, addr) = serving(builder);
@@ -241,11 +241,8 @@ fn the_limits_setter_replaces_what_the_url_named() {
 fn a_head_over_the_limit_is_counted() {
     let dir = tempfile::tempdir().unwrap();
     let builder = builder_on_loopback(dir.path());
-    let mut l = TstHlsHttpLimits::default();
-    assert_eq!(unsafe { tst_hls_http_limits_default(&mut l) }, 0);
-    l.max_header_bytes = 256;
     assert_eq!(
-        unsafe { tst_hls_publisher_builder_http_limits(builder, &l) },
+        unsafe { tst_hls_publisher_builder_max_header_bytes(builder, 256) },
         0
     );
     let (publisher, addr) = serving(builder);
@@ -267,55 +264,98 @@ fn a_head_over_the_limit_is_counted() {
 #[test]
 fn a_limit_the_server_cannot_run_with_is_refused_at_build() {
     let dir = tempfile::tempdir().unwrap();
-    let mut base = TstHlsHttpLimits::default();
-    assert_eq!(unsafe { tst_hls_http_limits_default(&mut base) }, 0);
-    let bad = [
-        TstHlsHttpLimits {
-            max_connections: 0,
-            ..base
-        },
-        TstHlsHttpLimits {
-            request_timeout_ms: 0,
-            ..base
-        },
-        TstHlsHttpLimits {
-            write_timeout_ms: 0,
-            ..base
-        },
-        TstHlsHttpLimits {
-            max_header_bytes: 0,
-            ..base
-        },
-        TstHlsHttpLimits {
-            max_headers: 0,
-            ..base
-        },
-        TstHlsHttpLimits {
-            max_header_bytes: 64 * 1024 + 1,
-            ..base
-        },
-        TstHlsHttpLimits {
-            max_headers: 1025,
-            ..base
-        },
+    let bad: [(LimitSetter, u64); 7] = [
+        (tst_hls_publisher_builder_max_connections, 0),
+        (tst_hls_publisher_builder_request_timeout_ms, 0),
+        (tst_hls_publisher_builder_write_timeout_ms, 0),
+        (tst_hls_publisher_builder_max_header_bytes, 0),
+        (tst_hls_publisher_builder_max_headers, 0),
+        (tst_hls_publisher_builder_max_header_bytes, 64 * 1024 + 1),
+        (tst_hls_publisher_builder_max_headers, 1025),
     ];
-    for l in &bad {
+    for (i, (set, v)) in bad.into_iter().enumerate() {
         let builder = builder_on_loopback(dir.path());
-        assert_eq!(
-            unsafe { tst_hls_publisher_builder_http_limits(builder, l) },
-            0
-        );
+        assert_eq!(unsafe { set(builder, v) }, 0);
         let publisher = unsafe { tst_hls_publisher_builder_build(builder) };
-        assert!(publisher.is_null());
+        assert!(publisher.is_null(), "case {i} built");
         assert_eq!(unsafe { tst_get_last_error() }, TstError::HlsConfig as i32);
     }
+}
+
+/// Connect, send nothing, and time how long the server takes to close.
+fn time_until_closed(addr: SocketAddr) -> Duration {
+    let start = Instant::now();
+    let mut c = TcpStream::connect(addr).expect("connect");
+    c.set_read_timeout(Some(Duration::from_secs(30))).unwrap();
+    let mut buf = [0u8; 64];
+    while matches!(c.read(&mut buf), Ok(n) if n > 0) {}
+    start.elapsed()
+}
+
+#[test]
+fn one_limit_changed_keeps_the_others_the_url_named() {
+    let dir = tempfile::tempdir().unwrap();
+    let builder = unsafe { tst_hls_publisher_builder_new() };
+    let url = CString::new(format!(
+        "hls://127.0.0.1:0?request_timeout=1500&max_connections=4&output_dir={}",
+        dir.path().to_str().unwrap()
+    ))
+    .unwrap();
+    assert_eq!(
+        unsafe { tst_hls_publisher_builder_from_url(builder, url.as_ptr()) },
+        0
+    );
+    assert_eq!(
+        unsafe { tst_hls_publisher_builder_max_connections(builder, 8) },
+        0
+    );
+    let (publisher, addr) = serving(builder);
+    let took = time_until_closed(addr);
+    assert!(
+        took >= Duration::from_millis(1400) && took < scaled(Duration::from_secs(6)),
+        "the idle connection was closed after {took:?}"
+    );
+    unsafe { tst_publisher_free(publisher) };
+}
+
+#[test]
+fn each_limit_setter_keeps_the_limits_it_does_not_name() {
+    // A builder whose request timeout comes from the URL keeps it through a
+    // call of every other setter, each with a value the server takes.
+    let dir = tempfile::tempdir().unwrap();
+    let builder = unsafe { tst_hls_publisher_builder_new() };
+    let url = CString::new(format!(
+        "hls://127.0.0.1:0?request_timeout=1500&output_dir={}",
+        dir.path().to_str().unwrap()
+    ))
+    .unwrap();
+    assert_eq!(
+        unsafe { tst_hls_publisher_builder_from_url(builder, url.as_ptr()) },
+        0
+    );
+    let values = [8, 0, 20_000, 0, 0, 8 * 1024, 32];
+    for ((name, set), v) in LIMIT_SETTERS.into_iter().zip(values) {
+        if name == "request_timeout_ms" {
+            continue;
+        }
+        assert_eq!(unsafe { set(builder, v) }, 0, "{name}");
+    }
+    let (publisher, addr) = serving(builder);
+    let took = time_until_closed(addr);
+    assert!(
+        took >= Duration::from_millis(1400) && took < scaled(Duration::from_secs(6)),
+        "the idle connection was closed after {took:?}"
+    );
+    unsafe { tst_publisher_free(publisher) };
 }
 
 #[test]
 fn the_handle_of_finish_serving_reads_the_same_counters() {
     let dir = tempfile::tempdir().unwrap();
     let builder = builder_on_loopback(dir.path());
-    let (publisher, _) = serving(builder);
+    let (publisher, addr) = serving(builder);
+    assert!(get_playlist(addr).starts_with("HTTP/1.1 200"));
+    assert_eq!(stats(publisher).connections_accepted, 1);
     let mut handle = std::ptr::null_mut();
     assert_eq!(
         unsafe { tst_hls_publisher_finish_serving(publisher, &mut handle) },
@@ -338,12 +378,17 @@ fn the_handle_of_finish_serving_reads_the_same_counters() {
         .unwrap()
         .parse()
         .unwrap();
+    assert_eq!(
+        unsafe { tst_hls_server_handle_get_server_stats(handle, &mut s) },
+        0
+    );
+    assert_eq!(s.connections_accepted, 1);
     assert!(get_playlist(addr).starts_with("HTTP/1.1 200"));
     assert_eq!(
         unsafe { tst_hls_server_handle_get_server_stats(handle, &mut s) },
         0
     );
-    assert!(s.connections_accepted >= 1);
+    assert_eq!(s.connections_accepted, 2);
 
     assert_eq!(unsafe { tst_hls_server_handle_shutdown(handle) }, 0);
     assert_eq!(
@@ -364,5 +409,142 @@ fn a_finished_publisher_reads_no_server_stats() {
         unsafe { tst_hls_publisher_get_server_stats(publisher, &mut s) },
         TstError::HlsConfig as i32
     );
+    unsafe { tst_publisher_free(publisher) };
+}
+
+/// A one-video mux publisher over `builder`'s publisher, and the server's
+/// address (read before the shell takes the publisher).
+fn mux_over(builder: *mut TstHlsPublisherBuilder) -> (*mut TstMuxPublisher, SocketAddr) {
+    use tstrans::config::streams::{TstVideoCodec, tst_mux_config_add_video_stream};
+    use tstrans::config::{tst_mux_config_add_program, tst_mux_config_free, tst_mux_config_new};
+
+    let publisher = unsafe { tst_hls_publisher_builder_build(builder) };
+    assert!(!publisher.is_null(), "build failed: {}", unsafe {
+        tst_get_last_error()
+    });
+    let mut buf = [0 as std::ffi::c_char; 64];
+    assert!(unsafe { tst_hls_publisher_local_addr(publisher, buf.as_mut_ptr(), buf.len()) } > 0);
+    let addr = unsafe { std::ffi::CStr::from_ptr(buf.as_ptr()) }
+        .to_str()
+        .unwrap()
+        .parse()
+        .unwrap();
+    let cfg = unsafe { tst_mux_config_new() };
+    let prog = unsafe { tst_mux_config_add_program(cfg, 1, 0x1000) };
+    assert_eq!(
+        unsafe { tst_mux_config_add_video_stream(cfg, prog, 0x100, TstVideoCodec::H264 as i32) },
+        0
+    );
+    let mp = unsafe { tst_mux_publisher_with_config_hls(publisher, cfg) };
+    unsafe { tst_mux_config_free(cfg) };
+    assert!(!mp.is_null(), "with_config_hls: {}", unsafe {
+        tst_get_last_error()
+    });
+    (mp, addr)
+}
+
+fn mux_stats(mp: *mut TstMuxPublisher) -> TstHlsServerStats {
+    let mut s = TstHlsServerStats::default();
+    assert_eq!(
+        unsafe { tst_mux_publisher_get_server_stats(mp, &mut s) },
+        0,
+        "mux get_server_stats: {}",
+        unsafe { tst_get_last_error() }
+    );
+    s
+}
+
+#[test]
+fn a_mux_publisher_counts_requests_while_the_stream_is_live() {
+    let dir = tempfile::tempdir().unwrap();
+    let builder = unsafe { tst_hls_publisher_builder_new() };
+    let url = CString::new(format!(
+        "hls://127.0.0.1:0?max_connections=1&output_dir={}",
+        dir.path().to_str().unwrap()
+    ))
+    .unwrap();
+    assert_eq!(
+        unsafe { tst_hls_publisher_builder_from_url(builder, url.as_ptr()) },
+        0
+    );
+    let (mp, addr) = mux_over(builder);
+    let idr: &[u8] = &[0, 0, 0, 1, 0x65, 0x88, 0x84, 0x00, 0x33];
+    for i in 0..3i64 {
+        assert_eq!(
+            unsafe { tst_mux_publisher_send_video(mp, idr.as_ptr(), idr.len(), i * 3000, i == 0) },
+            0,
+            "send_video: {}",
+            unsafe { tst_get_last_error() }
+        );
+    }
+    assert_eq!(mux_stats(mp).connections_accepted, 0);
+    {
+        let _idle = TcpStream::connect(addr).expect("connect");
+        wait_until("the first accept", || {
+            mux_stats(mp).connections_accepted == 1
+        });
+        assert!(get_playlist(addr).starts_with("HTTP/1.1 "));
+        wait_until("the eviction", || mux_stats(mp).connections_evicted == 1);
+    }
+    let publisher = unsafe { tst_mux_publisher_finish_into_publisher(mp) };
+    assert!(!publisher.is_null());
+    let after = stats(publisher);
+    assert_eq!(
+        (after.connections_accepted, after.connections_evicted),
+        (2, 1)
+    );
+    unsafe { tst_publisher_free(publisher) };
+}
+
+/// Basic credentials the server cannot check are refused at build.
+#[test]
+fn basic_auth_refuses_an_empty_or_colon_credential_at_build() {
+    let dir = tempfile::tempdir().unwrap();
+    for (user, pass) in [("", "hunter2"), ("viewer", ""), ("vie:wer", "hunter2")] {
+        let builder = builder_on_loopback(dir.path());
+        let (u, p) = (CString::new(user).unwrap(), CString::new(pass).unwrap());
+        assert_eq!(
+            unsafe { tst_hls_publisher_builder_basic_auth(builder, u.as_ptr(), p.as_ptr()) },
+            0
+        );
+        let publisher = unsafe { tst_hls_publisher_builder_build(builder) };
+        assert!(publisher.is_null(), "{user:?} / {pass:?} built");
+        assert_eq!(unsafe { tst_get_last_error() }, TstError::HlsConfig as i32);
+    }
+}
+
+#[test]
+fn basic_auth_takes_a_colon_in_the_password() {
+    let dir = tempfile::tempdir().unwrap();
+    let builder = builder_on_loopback(dir.path());
+    let (u, p) = (
+        CString::new("viewer").unwrap(),
+        CString::new("a:b").unwrap(),
+    );
+    assert_eq!(
+        unsafe { tst_hls_publisher_builder_basic_auth(builder, u.as_ptr(), p.as_ptr()) },
+        0
+    );
+    let (publisher, addr) = serving(builder);
+    let get = |auth: Option<&str>| {
+        let mut c = TcpStream::connect(addr).expect("connect");
+        c.set_read_timeout(Some(scaled(Duration::from_secs(10))))
+            .unwrap();
+        let header = auth
+            .map(|a| format!("Authorization: Basic {a}\r\n"))
+            .unwrap_or_default();
+        c.write_all(
+            format!("GET /playlist.m3u8 HTTP/1.1\r\nHost: x\r\n{header}Connection: close\r\n\r\n")
+                .as_bytes(),
+        )
+        .unwrap();
+        let mut reply = String::new();
+        c.read_to_string(&mut reply).unwrap();
+        reply
+    };
+    // base64("viewer:a:b") and base64("viewer:a").
+    assert!(get(None).starts_with("HTTP/1.1 401"));
+    assert!(get(Some("dmlld2VyOmE6Yg==")).starts_with("HTTP/1.1 200"));
+    assert!(get(Some("dmlld2VyOmE=")).starts_with("HTTP/1.1 401"));
     unsafe { tst_publisher_free(publisher) };
 }

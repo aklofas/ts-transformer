@@ -864,17 +864,20 @@ baseline (by design)" for the full rationale.
       RTSP client's UDP sessions take media only from the server's address
       and bind an even port pair the operating system picks in the same
       release (listed in the CHANGELOG).
-    - `35` — new symbols `tst_hls_publisher_get_server_stats` and
-      `tst_hls_server_handle_get_server_stats` (what the built-in HTTP
-      server has done since it started, into the new struct
-      `TstHlsServerStats`: connections taken, refused at the cap and
-      evicted, request and write timeouts, oversized heads, accept errors,
-      failed TLS handshakes, requests answered 401), and
-      `tst_hls_http_limits_default` and
-      `tst_hls_publisher_builder_http_limits` (the server's bounds, in the
-      new struct `TstHlsHttpLimits`). No existing symbol, layout, enum
-      value or error code changed. The server holds every client to its
-      bounds in the same release (listed in the CHANGELOG).
+    - `35` — new symbols `tst_hls_publisher_get_server_stats`,
+      `tst_hls_server_handle_get_server_stats` and
+      `tst_mux_publisher_get_server_stats` (what the built-in HTTP server
+      has done since it started, into the new struct `TstHlsServerStats`:
+      connections taken, refused at the cap and evicted, request and write
+      timeouts, oversized heads, accept errors, failed TLS handshakes,
+      requests answered 401; the publisher's and the mux publisher's read
+      never waits for a push), and one setter per server bound, each
+      keeping the others: `tst_hls_publisher_builder_max_connections`,
+      `_request_timeout_ms`, `_write_timeout_ms`, `_min_send_rate`,
+      `_send_buffer`, `_max_header_bytes` and `_max_headers`. No existing
+      symbol, layout, enum value or error code changed. The server holds
+      every client to its bounds in the same release (listed in the
+      CHANGELOG).
 - `TST_ABI_VERSION_PATCH` — incremented on internal fixes that
   preserve both shape and behaviour.
 

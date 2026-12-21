@@ -29,6 +29,11 @@
 //! `CHandle::take`. After them the slot is empty (terminal) — subsequent
 //! push/cut/stats calls return `HlsFinished` (the accessors that already
 //! answered `HlsConfig` for a finished handle keep doing so).
+//!
+//! The bound address and the HTTP server's statistics handle are read at
+//! construction into the handle's snapshot: `tst_hls_publisher_local_addr`
+//! and `tst_hls_publisher_get_server_stats` answer from it without the slot
+//! a push or cut holds.
 
 use std::os::raw::c_char;
 
@@ -70,16 +75,26 @@ pub enum TstPublisherKind {
 /// publisher (terminal state); push/cut/stats on a finished handle return
 /// `TST_E_HLS_FINISHED`.
 pub struct TstPublisher {
-    /// The snapshot is the bound server address, fixed at construction.
-    pub(crate) inner: CHandle<PublisherImpl, Option<std::net::SocketAddr>>,
+    pub(crate) inner: CHandle<PublisherImpl, PublisherSnapshot>,
+}
+
+/// What a `TstPublisher` reads without its slot, fixed at construction.
+pub(crate) struct PublisherSnapshot {
+    /// The bound server address (`None` without a server).
+    addr: Option<std::net::SocketAddr>,
+    /// The HTTP server's counters (`None` without a server).
+    server_stats: Option<tst_hls::HlsServerStatsHandle>,
 }
 
 impl TstPublisher {
     pub(crate) fn new(inner: PublisherImpl) -> Self {
         let PublisherImpl::Hls(h) = &inner;
-        let addr = h.local_addr();
+        let snapshot = PublisherSnapshot {
+            addr: h.local_addr(),
+            server_stats: h.server_stats_handle(),
+        };
         Self {
-            inner: CHandle::new(inner, std::sync::Arc::new(FlagCancel::new()), addr),
+            inner: CHandle::new(inner, std::sync::Arc::new(FlagCancel::new()), snapshot),
         }
     }
 }
@@ -332,7 +347,10 @@ pub unsafe extern "C" fn tst_hls_publisher_get_hls_stats(
 ///
 /// Returns 0 on success, `TST_E_INVALID_CONFIG` if either pointer is null,
 /// or `TST_E_HLS_CONFIG` if the publisher is finished, not an HLS
-/// publisher, or was built without a server.
+/// publisher, or was built without a server. It never waits for a push or
+/// cut in progress on another thread: the counters are the server's, read
+/// one by one, and none ever decreases. Once the publisher has gone into a
+/// mux publisher, read `tst_mux_publisher_get_server_stats`.
 ///
 /// # Safety
 ///
@@ -352,10 +370,12 @@ pub unsafe extern "C" fn tst_hls_publisher_get_server_stats(
             set_last_error(TstError::InvalidConfig, "null out pointer");
             return TstError::InvalidConfig as i32;
         }
-        not_hls(handle.inner.with_inner_ref(|imp| match imp {
-            PublisherImpl::Hls(h) => match h.server_stats() {
-                Some(stats) => {
-                    unsafe { *out = TstHlsServerStats::from(&stats) };
+        // The snapshot never takes the slot a push or cut holds; it is
+        // `None` once the publisher is finished.
+        match handle.inner.open_snapshot() {
+            Some(snap) => match &snap.server_stats {
+                Some(h) => {
+                    unsafe { *out = TstHlsServerStats::from(&h.stats()) };
                     0
                 }
                 None => {
@@ -363,7 +383,8 @@ pub unsafe extern "C" fn tst_hls_publisher_get_server_stats(
                     TstError::HlsConfig as i32
                 }
             },
-        }))
+            None => not_hls(TstError::Closed as i32),
+        }
     })
 }
 
@@ -401,7 +422,7 @@ pub unsafe extern "C" fn tst_hls_publisher_local_addr(
         }
         // The address is a construction-time snapshot; open/finished is
         // observed without the slot a push or cut may hold.
-        let addr = handle.inner.open_snapshot().copied().flatten();
+        let addr = handle.inner.open_snapshot().and_then(|s| s.addr);
         match addr {
             Some(a) => unsafe { write_cstr_to_buf(&a.to_string(), buf, buf_len) },
             None => {
@@ -836,6 +857,57 @@ mod tests {
         assert_eq!(buf[0], b'h' as c_char);
         assert_eq!(buf[1], b'i' as c_char);
         assert_eq!(buf[2], 0);
+    }
+
+    #[test]
+    fn server_stats_answer_while_the_slot_is_held() {
+        use std::io::{Read, Write};
+        use std::sync::{Arc, Barrier, mpsc};
+
+        let dir = std::env::temp_dir().join(format!("tst-c-hls-sstats-{}", std::process::id()));
+        let _ = std::fs::remove_dir_all(&dir);
+        let mut b = tst_hls::HlsPublisherBuilder::new();
+        b.bind("127.0.0.1:0".parse().unwrap()).output_dir(&dir);
+        let publisher = b.build().unwrap();
+        let addr = publisher.local_addr().unwrap();
+        let handle = Arc::new(TstPublisher::new(PublisherImpl::Hls(publisher)));
+        // One request, so the read below has a count to report.
+        let mut c = std::net::TcpStream::connect(addr).unwrap();
+        c.write_all(b"GET /playlist.m3u8 HTTP/1.1\r\nHost: x\r\nConnection: close\r\n\r\n")
+            .unwrap();
+        let mut reply = Vec::new();
+        c.read_to_end(&mut reply).unwrap();
+
+        let held = Arc::new(Barrier::new(2));
+        let release = Arc::new(Barrier::new(2));
+        let holder = {
+            let (handle, held, release) = (handle.clone(), held.clone(), release.clone());
+            std::thread::spawn(move || {
+                handle.inner.with_inner_mut(|_| {
+                    held.wait();
+                    release.wait();
+                    0
+                })
+            })
+        };
+        held.wait();
+
+        let (tx, rx) = mpsc::channel();
+        let getter = {
+            let handle = handle.clone();
+            std::thread::spawn(move || {
+                let mut s = TstHlsServerStats::default();
+                let p = Arc::as_ptr(&handle) as *mut TstPublisher;
+                let rc = unsafe { tst_hls_publisher_get_server_stats(p, &mut s) };
+                let _ = tx.send((rc, s.connections_accepted));
+            })
+        };
+        let got = rx.recv_timeout(std::time::Duration::from_secs(5));
+        release.wait();
+        holder.join().unwrap();
+        getter.join().unwrap();
+        assert!(matches!(got, Ok((0, 1))), "getter result: {got:?}");
+        let _ = std::fs::remove_dir_all(&dir);
     }
 
     #[test]
