@@ -20,7 +20,7 @@
 # 2. Python: FAIL on any function that calls `.lock()`, `.read()`,
 #    `.write()`, `.try_lock()`, the UFCS `Mutex::lock(` / `RwLock::read(`
 #    / `RwLock::write(` forms, or a waiting `ParkingSlot` call (its mutex is
-#    taken inside tst-pipeline: `.run_parking(`, `.run(`,
+#    taken inside tst-pipeline: `.run_parking(`, `.run(`, `.end(`,
 #    `.take_for_close(`, `.take_for_conversion(`) while it holds the GIL, on
 #    a lock its row in scripts/ratchets/gil-held-locks.tsv does not name.
 #    A row names one lock of one function: the identifier the lock call is
@@ -104,7 +104,7 @@
 #    GIL: any `.lock()` / `.read()` / `.write()` / `.try_lock()`, any
 #    `Owned` or `ParkingSlot` call that takes the slot (`with_mut`,
 #    `with_ref*`, `try_with_ref`, `with_inner`, `.run(`, `.run_parking(`,
-#    `.take_for_*`), or a GIL release (`detach(`, `allow_threads_parking`:
+#    `.end(`, `.take_for_*`), or a GIL release (`detach(`, `allow_threads_parking`:
 #    a getter that releases the GIL is waiting for something). Such a
 #    getter reads a snapshot, a cell of atomics or a statistics handle
 #    instead. The getter's own body is scanned, and the bodies of the
@@ -228,7 +228,7 @@ LIST
             }
         ' "$1"
     }
-    WAITS='\.(lock|read|write|try_lock)\(\)|with_(mut|ref|inner)|try_with_ref|\.run(_parking)?\(|\.take_for_|allow_threads_parking|(^|[^A-Za-z0-9_])detach\('
+    WAITS='\.(lock|read|write|try_lock)\(\)|with_(mut|ref|inner)|try_with_ref|\.run(_parking)?\(|\.end\(|\.take_for_|allow_threads_parking|(^|[^A-Za-z0-9_])detach\('
     never_wait_failed=0
     while IFS="$(printf '\t')" read -r path type fn; do
         f="$NEVER_WAIT_ROOT/$path"
@@ -288,7 +288,7 @@ find $LOCK_ROOTS -type f -name '*.rs' | LC_ALL=C sort | while IFS= read -r f; do
             nlk = split(".lock() .read() .write() .try_lock() Mutex::lock( RwLock::read( RwLock::write(", sp, " ")
             # The waiting ParkingSlot calls: the slot locks its mutex inside
             # tst-pipeline, so the binding shows only these.
-            nsl = split(".run_parking( .run( .take_for_close( .take_for_conversion(", sl, " ")
+            nsl = split(".run_parking( .run( .end( .take_for_close( .take_for_conversion(", sl, " ")
             for (k = 1; k <= nsl; k++) sp[nlk + k] = sl[k]
             nsp = nlk + nsl
         }

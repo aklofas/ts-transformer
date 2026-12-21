@@ -148,6 +148,14 @@ impl Session {
     fn close(&self) {
         let _ = self.slot.take_for_close();
     }
+    fn drop(&mut self) {
+        self.slot
+            .end(|live| drop(live));
+    }
+    fn teardown(&self, py: Python<'_>) {
+        // The type's own method of that name.
+        let _ = self.end(py);
+    }
     fn into_sender(&self) -> Live {
         self.slot.take_for_conversion().unwrap()
     }
@@ -159,10 +167,11 @@ impl Session {
 EOF
 GLS="$tmp/gl/slot/shell.rs"
 printf '%s\t%s\t%s\t%s\n' "$GLS" Session::data slot "fixture" "$GLS" Session::count slot "fixture" \
-                      "$GLS" Session::close slot "fixture" "$GLS" Session::into_sender slot "fixture" > "$tmp/gl/slot.tsv"
+                      "$GLS" Session::close slot "fixture" "$GLS" Session::drop slot "fixture" \
+                      "$GLS" Session::into_sender slot "fixture" > "$tmp/gl/slot.tsv"
 { cat "$tmp/gl/slot.tsv"; printf '%s\t%s\t%s\t%s\n' "$GLS" Session::pause slot "fixture"; } > "$tmp/gl/slot_stale.tsv"
 expect "gil locks: a ParkingSlot wait with the GIL held is caught" 1 env SG_ONLY_LOCKS=1 SG_LOCK_ROOTS="$tmp/gl/slot" SG_LOCK_ALLOWLIST="$tmp/gl/empty.tsv" bash "$SG"
-for w in Session::data Session::count Session::close Session::into_sender; do
+for w in Session::data Session::count Session::close Session::drop Session::into_sender; do
     expect_out "gil locks: the slot wait in $w" "$w"
 done
 expect "gil locks: the slot waits, allowlisted, pass" 0 env SG_ONLY_LOCKS=1 SG_LOCK_ROOTS="$tmp/gl/slot" SG_LOCK_ALLOWLIST="$tmp/gl/slot.tsv" bash "$SG"
