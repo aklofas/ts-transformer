@@ -2680,15 +2680,20 @@ try (RtspSession session = RtspClient.connect(cfg);
   push's frames, read back by `sndbuf()` (`OptionalInt`, empty by default:
   the system's buffer stays). A server that stops reading leaves about the
   granted buffer unsent in the kernel (on Linux the request capped at
-  `net.core.wmem_max`, then doubled). The client resets the connection only
+  `net.core.wmem_max`, then doubled). The client resets the connection
   when its own 5 s write stall ends it (the kernel took no byte for 5 s: a
   server that stopped reading, or one that reads so slowly its window opens
-  less often; measured on loopback at 8 and 16 KB/s). A drop, or a cancel
-  followed by a `close()`, ends it at once and in order and leaves what the
-  kernel holds queued (on Linux about 340 s, measured, unless the server
-  reads it); a push's `close()` without a cancel first sends its queued
-  media, so to a server that has stopped reading the write stall ends it,
-  with a reset. `build()` throws `IllegalArgumentException` below 1 or above 256 MiB.
+  less often; measured on loopback at 8 and 16 KB/s), and, on Linux, when a
+  push session whose `cancelHandle()` fired before its end began is closed
+  (`close()`, `teardown()`) while the kernel still holds bytes it has not
+  sent: the server reads what had reached it, then the reset, and no
+  TEARDOWN (a server that reads normally sees the same when the cancel
+  comes right after a burst of media). Any other end, and a cancel followed
+  by a `close()` on macOS and Windows, ends it at once and in order and
+  leaves what the kernel holds queued (on Linux about 340 s, measured,
+  unless the server reads it); a push's `close()` without a cancel first
+  sends its queued media, so to a server that has stopped reading the write
+  stall ends it, with a reset. `build()` throws `IllegalArgumentException` below 1 or above 256 MiB.
 - **URL credentials.** Without `auth` the URL's userinfo answers a challenge;
   a user name without a password (`rtsp://admin@cam/…`) answers with an empty
   password, as `rtsp://admin:@cam/…` does. `auth` overrides it. An empty user

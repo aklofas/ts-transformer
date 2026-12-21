@@ -530,6 +530,8 @@ impl core::panic::unwind_safe::RefUnwindSafe for tst_pipeline::binding::parking:
 impl core::panic::unwind_safe::UnwindSafe for tst_pipeline::binding::parking::SlotRefused
 pub struct tst_pipeline::binding::parking::ParkingSlot<T>
 impl<T> tst_pipeline::binding::parking::ParkingSlot<T>
+pub fn tst_pipeline::binding::parking::ParkingSlot<T>::caller_cancel(&self) -> alloc::sync::Arc<(dyn tst_core::transport::TransportCancel + core::marker::Send + core::marker::Sync)>
+pub fn tst_pipeline::binding::parking::ParkingSlot<T>::end<R>(&self, impl core::ops::function::FnOnce(T) -> R) -> core::option::Option<R>
 pub fn tst_pipeline::binding::parking::ParkingSlot<T>::is_closed(&self) -> bool
 pub fn tst_pipeline::binding::parking::ParkingSlot<T>::new(T, alloc::sync::Arc<dyn tst_core::transport::TransportCancel>) -> Self
 pub fn tst_pipeline::binding::parking::ParkingSlot<T>::run<R>(&self, impl core::ops::function::FnOnce(&mut T) -> R) -> core::result::Result<R, tst_pipeline::binding::parking::SlotRefused>

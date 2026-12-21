@@ -1019,15 +1019,19 @@ send buffer, which Linux sizes by itself (measured on loopback: about
 2.6 MB). The client resets the connection, which frees them, only when its
 own 5 s write stall ends it (a server that stopped reading, or one that
 reads so slowly that the kernel takes no byte for 5 s; measured on loopback
-at 8 and 16 KB/s). A drop, or a cancel followed by a close, ends the
-connection at once and in order and leaves them queued: on Linux for about
-340 s (measured), unless the server reads them. A push's `close()` without a
-cancel first sends its queued media, so it meets the write stall and
-resets. Without `sndbuf` the kernel's buffer took about 5 s
+at 8 and 16 KB/s), and, on Linux, when the caller cancelled the push before
+closing it (the push's cancel handle, then `close()`; in Python and on the
+JVM the session's cancel handle, then its close). A drop, and on macOS and
+Windows a cancel followed by a close, ends the connection at once and in
+order and leaves them queued: on Linux for about 340 s (measured), unless
+the server reads them. A push's `close()` without a cancel first sends its
+queued media, so it meets the write stall and resets. Without `sndbuf` the kernel's buffer took about 5 s
 of a 4 Mbit/s stream to fill on loopback, so a silent server shows as
 stalled only after that.
 
-**Fix:** size the buffer: `RtspClientBuilder::sndbuf(131072)` in Rust,
+**Fix:** to stop a push to a server that reads nothing at once and free
+the kernel's buffer, fire its cancel handle, then close it. To bound what
+any other end leaves queued, size the buffer: `RtspClientBuilder::sndbuf(131072)` in Rust,
 `RtspClientConfig(url, sndbuf=131072)` in Python,
 `RtspClientConfig.builder(url).sndbuf(131072)` on the JVM. Linux caps the
 request at `net.core.wmem_max` and then doubles it, so 131072 holds 256 KiB

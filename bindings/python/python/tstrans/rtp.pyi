@@ -730,13 +730,25 @@ class RtspPushSession:
         Idempotent: a later call, or one made while another `close()` runs,
         returns at once. It first sends the media still queued, so to a
         server that has stopped reading it ends at the client's 5 s write
-        stall, which resets the connection; after a cancel it closes in
-        order."""
+        stall, which resets the connection. After a cancel fired through a
+        `cancel_handle()` it does not wait, and on Linux it resets the
+        connection when the kernel still holds bytes of it that it has not
+        sent: the server reads what had reached it, then the reset, and no
+        TEARDOWN. A server that reads normally sees the same when the cancel
+        comes right after a burst of media (measured on loopback: 0 to 3.4 %
+        of such ends, depending on the machine's load). The cancel a close
+        fires itself, to end a waiting send, the one interpreter exit fires,
+        and a cancel that lands after the close began do not count. Every
+        other close is in order, as on macOS and Windows. `teardown()`, the
+        `with` exit and collection end the connection the same way."""
         ...
     def cancel_handle(self) -> RtspCancelHandle:
         """A handle on the push's cancel: `cancel()` ends a waiting data
         call, `pause` or `close` from any thread, and the push sends nothing
-        more. Raises `RtspError(CLOSED)` once the session is closed."""
+        more. A cancel fired before the session's end begins makes that end
+        reset the connection, on Linux, when the kernel still holds bytes of
+        it that it has not sent (see `close()`). Raises `RtspError(CLOSED)`
+        once the session is closed."""
         ...
     def stats(self) -> RtspPushStats:
         """The push's counters now. Never waits (a send parked on another

@@ -314,8 +314,10 @@ impl RtspClientBuilder {
     /// [`RtspError::Io`]. A UDP session's media sockets are not affected.
     ///
     /// What the kernel holds for a server that stops reading is freed only
-    /// when the client resets the connection, which it does when its own 5 s
-    /// write stall ends it. A drop, or a cancel followed by a close, ends the
+    /// when the client resets the connection: when its own 5 s write stall
+    /// ends it, and, on Linux and Android, when a push the caller cancelled
+    /// is closed (see [`RtspPush`](crate::RtspPush)'s "How it ends"). A drop,
+    /// and on macOS and Windows a cancel followed by a close, end the
     /// connection at once and in order, and the kernel keeps what it holds
     /// queued (on Linux about 340 s, measured, unless the server reads it):
     /// this setting bounds that amount. A push's `close()` without a cancel

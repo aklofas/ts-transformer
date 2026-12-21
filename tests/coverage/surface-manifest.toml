@@ -6900,6 +6900,15 @@ tier = "A"
 [[surface]]
 kind = "rust"
 crate = "tst-rtp"
+item = "tst_rtp::RtspPush::abandon"
+owning_tests = ["crates/tst-rtp/src/rtsp/client/push/tests.rs"]
+bindings = ["c:deferred(the RTSP push client in the C API: docs/project/deferred-features.md)", "python:n/a(Rust transport method; the bindings reach the reset through RtspPushSession.close after its cancel handle fired)", "java:n/a(Rust transport method; the bindings reach the reset through RtspPushSession.close after its cancel handle fired)", "swift:deferred", "kotlin:deferred"]
+scenario_ids = []
+tier = "A"
+
+[[surface]]
+kind = "rust"
+crate = "tst-rtp"
 item = "tst_rtp::RtspPush::as_any"
 owning_tests = ["crates/tst-rtp/src/rtsp/client/push/tests.rs"]
 bindings = ["c:deferred(the RTSP push client in the C API: docs/project/deferred-features.md)", "python:n/a(a Rust downcast seam of the Transport impl)", "java:n/a(a Rust downcast seam of the Transport impl)", "swift:deferred", "kotlin:deferred"]
@@ -6930,6 +6939,15 @@ crate = "tst-rtp"
 item = "tst_rtp::RtspPush::connect"
 owning_tests = ["crates/tst-rtp/src/rtsp/client/push/tests.rs", "crates/tst-rtp/tests/rtsp_push/auth.rs", "crates/tst-rtp/tests/rtsp_push/tls.rs", "crates/tst-rtp/tests/rtsp_push/refusals.rs", "bindings/python/tests/test_rtsp_push.py", "bindings/jvm/src/test/java/org/tstrans/rtp/RtspPushTest.java"]
 bindings = ["c:deferred(the RTSP push client in the C API: docs/project/deferred-features.md)", "python:tstrans.rtp.RtspClient.push", "java:org.tstrans.rtp.RtspClient.push", "swift:deferred", "kotlin:deferred"]
+scenario_ids = []
+tier = "A"
+
+[[surface]]
+kind = "rust"
+crate = "tst-rtp"
+item = "tst_rtp::RtspPush::drop"
+owning_tests = ["crates/tst-rtp/src/rtsp/client/push/tests.rs"]
+bindings = ["c:deferred(the RTSP push client in the C API: docs/project/deferred-features.md)", "python:n/a(the Rust drop of a push; a collected RtspPushSession ends its push through the session's close rule)", "java:n/a(the Rust drop of a push; RtspPushSession ends its push through its close rule)", "swift:deferred", "kotlin:deferred"]
 scenario_ids = []
 tier = "A"
 

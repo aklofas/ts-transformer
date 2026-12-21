@@ -409,14 +409,20 @@ kernel is about the buffer the system grants (on Linux the request, capped at
 `net.core.wmem_max` and then doubled),
 not the request: without the setting Linux sizes it to a few megabytes
 (about 2.6 MB, measured on loopback). `connect()` refuses 0 and a size
-above 256 MiB. The client resets the connection only when its own 5 s write
+above 256 MiB. The client resets the connection when its own 5 s write
 stall ends it (this machine's kernel took no byte for 5 s: a server that
 stopped reading, or one that reads so slowly its window opens less often,
-measured on loopback at 8 and 16 KB/s). A drop, or a cancel followed by a
-`close()`, ends the connection at once and in order, and what the kernel
-still holds for a server that has stopped reading stays queued (on Linux
-about 340 s, measured, unless the server reads it); `sndbuf` bounds that
-amount. A push's `close()` without a cancel first sends its queued media, so
+measured on loopback at 8 and 16 KB/s), and, on Linux and Android, when an
+`RtspPush` whose caller fired its cancel before its end began is closed
+(`close()`, `Transport::abandon`, a shell's end after that cancel) while
+the kernel still holds bytes it has not sent: the server reads what had
+reached it, then the reset, and no TEARDOWN (a server that reads normally
+sees the same when the cancel comes right after a burst of media). A drop,
+after a cancel too, `Transport::close`, and a cancel followed by a
+`close()` on macOS and Windows end the connection at once and in order, and
+what the kernel still holds for a server that has stopped reading stays
+queued (on Linux about 340 s, measured, unless the server reads it);
+`sndbuf` bounds that amount. A push's `close()` without a cancel first sends its queued media, so
 to a server that has stopped reading the write stall ends it, with a reset.
 
 ### Key types

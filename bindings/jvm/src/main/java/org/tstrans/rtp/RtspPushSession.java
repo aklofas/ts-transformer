@@ -256,7 +256,10 @@ public final class RtspPushSession extends NativeHandle {
      * thread; the call then throws {@code CLOSED}. Never waits: it answers at once,
      * also while a send is waiting, and is the way to end that send. A cancelled
      * session sends nothing more; closing it still writes TEARDOWN. Every handle of one
-     * session shares one flag, which every close sets.
+     * session shares one flag, which every close sets. A cancel fired through a handle
+     * before the session's end begins makes {@link #close()} and {@link #teardown()}
+     * reset the control connection, on Linux, when the kernel still holds bytes of it
+     * that it has not sent (see {@link #close()}).
      *
      * @return a new cancel handle; close it when done
      * @throws IllegalStateException if the session is closed
@@ -483,7 +486,17 @@ public final class RtspPushSession extends NativeHandle {
      * {@link #endReason()} keep the values the session ended with; on a session already
      * converted into a sender, this call only fixes those values. It first sends
      * the media still queued, so to a server that has stopped reading it ends at the client's 5 s
-     * write stall, which resets the connection; after a cancel it closes in order.
+     * write stall, which resets the connection.
+     *
+     * <p>After a cancel fired through a {@link #cancelHandle()} it does not wait, and on
+     * Linux it resets the connection when the kernel still holds bytes of it that it has
+     * not sent: the server reads what had reached it, then the reset, and no TEARDOWN.
+     * A server that reads normally sees the same when the cancel comes right after a
+     * burst of media (measured on loopback: 0 to 3.4&nbsp;% of such ends, depending on
+     * the machine's load). The cancel this call fires itself, to end a waiting send, and
+     * a cancel that lands after the close began do not count. Every other close is in
+     * order, as on macOS and Windows, where the kernel gives no count of unsent bytes.
+     * {@link #teardown()} ends the connection the same way.
      */
     @Override public void close() {
         super.close();

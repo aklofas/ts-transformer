@@ -501,15 +501,29 @@ stops reading; a server that keeps taking a few bytes within every 5 s
 holds the wait for as long as it does so, and the cancel is the way out.
 When the 5 s write stall ends the connection, the client resets it instead
 of closing it in order: closing in order would leave the kernel retrying
-what it holds for minutes. That is the only end that resets. The stall is
-the kernel taking no byte for 5 s, so it also ends a connection to a server
-that reads so slowly that its window opens less often than that (measured
-on loopback at 8 and 16 KB/s; the connection ended in order before). A
-cancel followed by a close, or a drop, closes in order, to a server that
-reads and to one that has stopped alike; what the kernel still holds for a
-server that has stopped reading stays queued until that server reads it or
-the kernel gives up (about 340 s, measured on Linux), at most the send
-buffer the system grants. `sndbuf` on the client's builder sets that
+what it holds for minutes. The stall is the kernel taking no byte for 5 s,
+so it also ends a connection to a server that reads so slowly that its
+window opens less often than that (measured on loopback at 8 and 16 KB/s;
+the connection ended in order before). The client also resets the
+connection, on Linux and Android, when the caller cancelled the push before
+its end began and the kernel still holds bytes of the connection that it
+has not sent: `RtspPush::close()` after the caller's cancel, a binding's
+`close()`, `teardown()`, `with` exit or collection after it,
+`Transport::abandon`, or a shell's end after it. The server reads what had
+reached it, then the reset, and no TEARDOWN. A server that reads normally
+sees the same when the cancel comes right after a burst of media (measured
+on loopback: 0 to 3.4 % of such ends, depending on the machine's load; 40 %
+on a path of 50 ms and 20 Mbit/s). Only the caller's cancel counts, fired
+through a handle the caller holds before the end begins: the cancel a
+binding's close fires to wake a waiting send, the one Python fires at
+interpreter exit, a shell's own and a drop's do not, and neither does a
+cancel that lands after the end began. Every other end closes in order, to
+a server that reads and to one that has stopped alike: a drop (in Rust after
+a cancel too), `Transport::close`, and on macOS and Windows, which give no
+count of unsent bytes, a cancel followed by a close. What the kernel still
+holds for a server that has stopped reading then stays queued until that
+server reads it or the kernel gives up (about 340 s, measured on Linux), at
+most the send buffer the system grants. `sndbuf` on the client's builder sets that
 buffer. A `close()` without a cancel first waits for the queued media, so to
 a server that has stopped reading the write stall ends it, with a reset. No
 call waits longer for it.
@@ -525,14 +539,16 @@ the push queues no more media: every data call from then on returns
 the JVM). It does not end the session. Requests are still written: a
 `resume()`, and the TEARDOWN of closing or dropping the push. A `close()`
 on a cancelled push writes its TEARDOWN, drops what was queued and returns
-`RtspError::LocalCancel`.
+`RtspError::LocalCancel`; on Linux it resets the connection when the kernel
+still holds bytes of it that it has not sent (above).
 
-**The three ends.**
+**The four ends.**
 
 | Call | Waits for | Then | Reports |
 |---|---|---|---|
 | `RtspPush::close()` | the queue to be written (a last sender report per track queued first) | TEARDOWN, one 500 ms bound over writing it and its reply; up to 2 s for the client's thread | `Ok(())` when the queued media was written and the server accepted the TEARDOWN; otherwise the first of: `LocalCancel` once the cancel has fired; `Protocol { code: 454 }` when the server had forgotten the session and queued media was dropped, whatever the TEARDOWN is answered; the TEARDOWN's result |
 | `Transport::close` | the same | TEARDOWN under the same bound; tells the thread to stop without waiting | nothing; the case of what `RtspPush::close()` would have returned is kept as `PushStatsHandle::close_outcome()` (beside `stats().frames_dropped_at_close` and `end_reason()`) |
+| `Transport::abandon` | nothing: it fires the cancel first | as `Transport::close`; on Linux the connection is reset when the kernel holds bytes of it that it has not sent | nothing, as `Transport::close` |
 | `Drop` | nothing | sets the cancel, discards the queue, writes TEARDOWN without waiting for its reply | nothing |
 
 **The shells over a push.** `MuxSender::close()` cancels first, by this
@@ -542,7 +558,9 @@ queued a moment before can be dropped, and the TEARDOWN is written.
 closes the push, which, while the session is up, writes its queue before the
 TEARDOWN. `Sender::finish()` (Python's and the JVM's `Sender.finish()`) does the same
 for a plain `Sender`. In Rust, `Sender::close()` and the `Drop` of a
-`MuxSender` or a `Sender` close the push without a cancel too. A binding's
+`MuxSender` or a `Sender` close the push without a cancel too. After the
+caller fired the push's cancel, a shell's end abandons the push
+(`Transport::abandon`), which resets as above. A binding's
 `close()` of either shell cancels first: end a binding's shell over a push
 with `finish()`. A shell's own result does not say whether the push's queue
 was written: `Transport::close` returns nothing, so a session that ended

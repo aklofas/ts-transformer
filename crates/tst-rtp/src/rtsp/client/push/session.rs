@@ -136,18 +136,34 @@ const TS_SYNC_BYTE: u8 = 0x47;
 /// The `errno_code` of a `Broken` from a push is always `None`: a failed
 /// connection is named in the error's text only.
 ///
-/// The client resets the connection only when its own 5 s write stall ends
-/// it: this machine's kernel took no byte of the connection for 5 s, which a
-/// server that has stopped reading causes, and so does one that reads so
-/// slowly that its window opens less often than that (measured on loopback
-/// at 8 and 16 KB/s). A cancel followed by a close, or a drop, closes the
-/// connection in order, even to a server that has stopped reading: what the
-/// kernel holds for that server stays queued (on Linux about 340 s,
-/// measured, unless the server reads it), at most the send buffer the system
-/// grants ([`RtspClientBuilder::sndbuf`](crate::RtspClientBuilder::sndbuf)).
-/// A [`close`](Self::close) without a cancel first sends what is queued, so
-/// to a server that has stopped reading it is ended by the write stall, with
-/// a reset.
+/// The client resets the connection in two cases. Its own 5 s write stall
+/// ends it: this machine's kernel took no byte of the connection for 5 s,
+/// which a server that has stopped reading causes, and so does one that
+/// reads so slowly that its window opens less often than that (measured on
+/// loopback at 8 and 16 KB/s). And on Linux and Android, the caller cancelled
+/// the push before its end began, and the kernel still holds bytes of the
+/// connection that it has not sent at all when the client's thread drops it:
+/// [`close`](Self::close) after a cancel fired through
+/// [`cancel_handle`](Self::cancel_handle) or the push's
+/// [`Transport::cancel_handle`], [`Transport::abandon`], or a sending shell's
+/// end after that cancel. The server then reads what had reached it, then
+/// the reset, and no TEARDOWN. A server that reads normally sees the same
+/// when the cancel comes right after a burst of media (measured on loopback:
+/// 0 to 3.4 % of such ends, depending on the machine's load; 40 % on a path
+/// of 50 ms and 20 Mbit/s). A cancel that lands after the end began does not
+/// count, nor one the library fires itself, inside a drop or a shell's own
+/// close.
+///
+/// Every other end closes the connection in order, even to a server that
+/// has stopped reading: a drop, after a cancel too; [`Transport::close`]; a
+/// cancel followed by a close on macOS and Windows, which give no count of
+/// unsent bytes. What the kernel holds for that server then stays queued (on
+/// Linux about 340 s, measured, unless the server reads it), at most the send
+/// buffer the system grants
+/// ([`RtspClientBuilder::sndbuf`](crate::RtspClientBuilder::sndbuf)). A
+/// [`close`](Self::close) without a cancel first sends what is queued, so to
+/// a server that has stopped reading it is ended by the write stall, with a
+/// reset.
 ///
 /// # Send
 ///
@@ -545,7 +561,9 @@ impl RtspPush {
     /// The client's thread is stopped on every outcome. The call first waits
     /// for the media still queued, so to a server that has stopped reading it
     /// ends at the client's 5 s write stall, which resets the connection (see
-    /// "How it ends"); after a cancel it does not wait and closes in order.
+    /// "How it ends"). After a cancel it does not wait, and on Linux and
+    /// Android it resets the connection when the kernel still holds bytes of
+    /// it that it has not sent.
     ///
     /// The case of the result is kept as the push's close outcome
     /// ([`PushStatsHandle::close_outcome`]), unless an earlier
@@ -600,7 +618,9 @@ impl RtspPush {
     /// A handle that ends a waiting data call, `pause` or `close` from
     /// any thread. A cancelled push queues no more media. Its requests
     /// are still written: a `resume`, and the TEARDOWN of closing or
-    /// dropping it.
+    /// dropping it. A cancel fired before the push's end begins makes
+    /// [`Self::close`] reset the connection when the kernel still holds
+    /// bytes of it that it has not sent (see the type's "How it ends").
     pub fn cancel_handle(&self) -> RtspCancelHandle {
         self.client.cancel_handle()
     }
@@ -899,6 +919,12 @@ impl Transport for RtspPush {
     /// cancel or on the session's end) is also in
     /// [`PushStats::frames_dropped_at_close`], and why the session ended
     /// in [`RtspPush::end_reason`].
+    ///
+    /// It closes the connection in order, also after a cancel: a shell
+    /// that fires the push's cancel itself before it closes the push is not
+    /// the caller ending it. Only the client's 5 s write stall resets it
+    /// then. A shell whose caller fired the cancel calls
+    /// [`Transport::abandon`].
     fn close(&mut self) {
         // A shell fires the push's cancel itself before it closes the push:
         // that is not the caller's.

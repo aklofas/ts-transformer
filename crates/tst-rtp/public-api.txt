@@ -860,7 +860,10 @@ pub fn tst_rtp::RtspPush::stats(&self) -> tst_rtp::rtsp::client::push::PushStats
 pub fn tst_rtp::RtspPush::stats_handle(&self) -> tst_rtp::rtsp::client::push::PushStatsHandle
 impl core::fmt::Debug for tst_rtp::RtspPush
 pub fn tst_rtp::RtspPush::fmt(&self, &mut core::fmt::Formatter<'_>) -> core::fmt::Result
+impl core::ops::drop::Drop for tst_rtp::RtspPush
+pub fn tst_rtp::RtspPush::drop(&mut self)
 impl tst_core::transport::Transport for tst_rtp::RtspPush
+pub fn tst_rtp::RtspPush::abandon(&mut self)
 pub fn tst_rtp::RtspPush::as_any(&self) -> core::option::Option<&dyn core::any::Any>
 pub fn tst_rtp::RtspPush::cancel_handle(&self) -> core::option::Option<alloc::sync::Arc<(dyn tst_core::transport::TransportCancel + core::marker::Send + core::marker::Sync)>>
 pub fn tst_rtp::RtspPush::close(&mut self)
@@ -3017,7 +3020,10 @@ pub fn tst_rtp::RtspPush::stats(&self) -> tst_rtp::rtsp::client::push::PushStats
 pub fn tst_rtp::RtspPush::stats_handle(&self) -> tst_rtp::rtsp::client::push::PushStatsHandle
 impl core::fmt::Debug for tst_rtp::RtspPush
 pub fn tst_rtp::RtspPush::fmt(&self, &mut core::fmt::Formatter<'_>) -> core::fmt::Result
+impl core::ops::drop::Drop for tst_rtp::RtspPush
+pub fn tst_rtp::RtspPush::drop(&mut self)
 impl tst_core::transport::Transport for tst_rtp::RtspPush
+pub fn tst_rtp::RtspPush::abandon(&mut self)
 pub fn tst_rtp::RtspPush::as_any(&self) -> core::option::Option<&dyn core::any::Any>
 pub fn tst_rtp::RtspPush::cancel_handle(&self) -> core::option::Option<alloc::sync::Arc<(dyn tst_core::transport::TransportCancel + core::marker::Send + core::marker::Sync)>>
 pub fn tst_rtp::RtspPush::close(&mut self)
