@@ -463,9 +463,11 @@ kernel for about one round trip after the last send, so a caller who
 cancels a healthy sender there will usually lose what the kernel had not
 yet sent: the receiver reads a connection reset, not the end of the
 stream. To deliver everything, end without a cancel: `finish()`, or
-`flush()` then `close()`. The end then waits for the receiver to take it:
-up to twice the round trip (250 ms to 5 s), counted over `tcps://` from the
-last bytes the kernel took, and 5 s at most in all. A receiver that takes
+`flush()` then `close()`. The close then waits for the receiver to take
+it: up to twice the round trip (250 ms to 5 s), counted over `tcps://` from
+the last bytes the kernel took, and 5 s at most in all. Those 5 s do not
+count the sends `finish()` or `flush()` makes before the close, which a
+slow receiver holds longer. A receiver that takes
 nothing for that bound, or has not taken everything 5 s into the close,
 still loses what TLS had not written, and `finish()` says so.
 
