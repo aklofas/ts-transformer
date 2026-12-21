@@ -977,12 +977,11 @@ mod tls {
     }
 
     /// The URL of a sender to `port` whose send buffer is 4 KiB (set, so
-    /// macOS does not grow it either). Whatever the receiver's kernel holds,
-    /// what waits in the sender's kernel ahead of the records rustls holds
-    /// is then a few KiB, which a receiver that resumes takes in a few
-    /// round trips. A larger backlog drains through the receiver's small
-    /// window one round trip at a time, and on a slow host that outlasts
-    /// what is left of the close's bound after a late resume.
+    /// macOS does not grow it either): what waits in the sender's kernel
+    /// ahead of the records rustls holds is then a few KiB. With hundreds
+    /// of KiB there, a Linux receiver on a small window can drop a segment
+    /// it advertised room for, and the sender waits for its retransmission
+    /// timer.
     fn small_send_buffer_url(certs: &Certs, port: u16) -> String {
         format!("{}&sndbuf=4096", certs.url(port))
     }
@@ -997,6 +996,17 @@ mod tls {
     /// How a stream to a receiver ended: whole and with `close_notify`, or
     /// what went wrong, for the failure messages.
     fn assert_clean_and_whole(what: &str, got: &[u8], end: &TransportError, sent: &[u8]) {
+        assert_clean_and_whole_in(what, got, end, sent, "");
+    }
+
+    /// As [`assert_clean_and_whole`], with `timeline` in the messages.
+    fn assert_clean_and_whole_in(
+        what: &str,
+        got: &[u8],
+        end: &TransportError,
+        sent: &[u8],
+        timeline: &str,
+    ) {
         assert!(
             matches!(
                 end,
@@ -1005,11 +1015,12 @@ mod tls {
                     ..
                 }
             ),
-            "{what}: the stream did not end with close_notify after {} of {} bytes: {end:?}",
+            "{what}: the stream did not end with close_notify after {} of {} bytes: {end:?}; \
+             {timeline}",
             got.len(),
             sent.len()
         );
-        assert!(got == sent, "{what}: {}", departure(got, sent));
+        assert!(got == sent, "{what}: {}; {timeline}", departure(got, sent));
     }
 
     /// A `tcps://` receiver on a small window: it reads `stop_after` times,
@@ -1019,7 +1030,7 @@ mod tls {
     struct StallingReceiver {
         port: u16,
         closing: mpsc::Sender<Instant>,
-        done: mpsc::Receiver<(Vec<u8>, TransportError)>,
+        done: mpsc::Receiver<(Vec<u8>, TransportError, Timeline)>,
     }
 
     /// Write `len` bytes, retrying `Backpressure`, for at most 10 s or
@@ -1075,22 +1086,26 @@ mod tls {
                     .expect("accept_tls");
                 let mut buf = vec![0u8; 64 * 1024];
                 let mut got = Vec::new();
+                let mut timeline = Timeline::of("bytes of the stream");
                 let mut reads = 0;
                 let end = loop {
                     match t.recv_bytes(&mut buf) {
                         Ok(n) => {
+                            timeline.reads.push((Instant::now(), n));
                             got.extend_from_slice(&buf[..n]);
                             reads += 1;
                             if reads == stop_after {
                                 let at = closing_rx.recv().expect("the close began");
+                                timeline.began = Some(at);
                                 sleep_until(at, resume);
+                                timeline.resumed = Some(Instant::now());
                                 write_back(&mut t, writes);
                             }
                         }
                         Err(e) => break e,
                     }
                 };
-                let _ = tx.send((got, end));
+                let _ = tx.send((got, end, timeline));
             });
             Self {
                 port,
@@ -1100,33 +1115,42 @@ mod tls {
         }
 
         fn end(self) -> (Vec<u8>, TransportError) {
+            let (got, end, _) = self.end_timed();
+            (got, end)
+        }
+
+        /// As [`Self::end`], with when its reads returned.
+        fn end_timed(self) -> (Vec<u8>, TransportError, Timeline) {
             self.done
                 .recv_timeout(scaled(Duration::from_secs(60)))
                 .expect("the receiver's reads ended")
         }
     }
 
+    /// When a receiver that stalled resumes in the close: early, so the
+    /// kernel's first take of the records rustls holds (which on macOS can
+    /// wait for a delayed acknowledgment, 100 ms) comes well inside the
+    /// bound; each take moves the bound on.
+    const RESUME: Duration = Duration::from_millis(20);
+
     /// The sender, on a small send buffer, sends to a receiver that stopped
     /// after its second read until three sends report `Backpressure`
     /// (rustls then holds records the send buffer had no room for), then
-    /// `end` ends it; the receiver resumes 150 ms after the end began and
-    /// reads every accepted byte, then `close_notify`.
+    /// `end` ends it; the receiver resumes [`RESUME`] after the end began
+    /// and reads every accepted byte, then `close_notify`.
     fn records_held_reach_a_receiver_that_resumes(what: &str, end: impl FnOnce(TcpTransport)) {
         let certs = Certs::new();
-        let rx = StallingReceiver::spawn(&certs, 2, ms(150));
+        let rx = StallingReceiver::spawn(&certs, 2, RESUME);
         let mut t =
             TcpTransport::connect(&small_send_buffer_url(&certs, rx.port)).expect("connect");
         let data = numbered(BUNDLE * 8000);
         let accepted = send_until_refused(&mut t, &data, 3);
         let closing = rx.closing.clone();
         let took = timed_end(&closing, || end(t));
-        let (got, stream_end) = rx.end();
-        eprintln!(
-            "{what}: the sends accepted {accepted} bytes; the end took {took:?}; \
-             the receiver read {} bytes, then {stream_end:?}",
-            got.len()
-        );
-        assert_clean_and_whole(what, &got, &stream_end, &data[..accepted]);
+        let (got, stream_end, timeline) = rx.end_timed();
+        let timeline = timeline.describe(took);
+        eprintln!("{what}: the sends accepted {accepted} bytes; {timeline}; then {stream_end:?}");
+        assert_clean_and_whole_in(what, &got, &stream_end, &data[..accepted], &timeline);
     }
 
     /// A receiver that writes 256 KiB when the close begins, more than its
@@ -1230,7 +1254,7 @@ mod tls {
 
     /// The receiver stops after its first read; the sender, on a small send
     /// buffer, sends until a send takes 80 ms (the buffer is full), then
-    /// closes. The receiver resumes 150 ms into the close and writes a
+    /// closes. The receiver resumes [`RESUME`] into the close and writes a
     /// record of application data before it reads on: the close reads and
     /// discards it, and the receiver gets every byte, then `close_notify`.
     /// (The receiver's session tickets usually leave during its first read,
@@ -1239,7 +1263,7 @@ mod tls {
     #[test]
     fn a_record_the_receiver_writes_during_the_close_loses_nothing_loopback() {
         let certs = Certs::new();
-        let rx = StallingReceiver::spawn_writing(&certs, 1, ms(150), 64);
+        let rx = StallingReceiver::spawn_writing(&certs, 1, RESUME, 64);
         let mut t =
             TcpTransport::connect(&small_send_buffer_url(&certs, rx.port)).expect("connect");
         let data = numbered(BUNDLE * 8000);
@@ -1268,13 +1292,16 @@ mod tls {
         let closing = rx.closing.clone();
         let took = timed_end(&closing, || Transport::close(&mut t));
         drop(t);
-        let (got, end) = rx.end();
-        eprintln!(
-            "the sends accepted {accepted} bytes; the close took {took:?}; \
-             the receiver read {} bytes, then {end:?}",
-            got.len()
+        let (got, end, timeline) = rx.end_timed();
+        let timeline = timeline.describe(took);
+        eprintln!("the sends accepted {accepted} bytes; {timeline}; then {end:?}");
+        assert_clean_and_whole_in(
+            "a record during the close",
+            &got,
+            &end,
+            &data[..accepted],
+            &timeline,
         );
-        assert_clean_and_whole("a record during the close", &got, &end, &data[..accepted]);
     }
 
     /// A cancel fired while the close writes out the records a stalled
