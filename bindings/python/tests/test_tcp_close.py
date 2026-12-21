@@ -1,7 +1,8 @@
 """An ordinary close of a `tcp://` sender waits for its receiver, at most
 twice the round trip (250 ms on loopback), with the GIL released; `finish()`
 raises when the close could not deliver what the sends accepted. A sender
-left open at interpreter exit closes in order without that wait.
+left open at interpreter exit closes in order without that wait, over
+`tcps://` with its `close_notify`.
 """
 
 from __future__ import annotations
@@ -237,3 +238,71 @@ def test_an_exit_with_senders_left_open_does_not_wait_for_their_receivers() -> N
     finally:
         srv.close()
 
+
+_EXIT_WITH_A_TLS_SENDER_OPEN = """
+    import sys
+    from tstrans import shells
+
+    port, ca = int(sys.argv[1]), sys.argv[2]
+    payload = bytearray()
+    for k in range(10 * 1316 // 188):
+        payload += bytes([0x47, 0x1F, 0xFF, 0x10]) + k.to_bytes(4, "big") + bytes(180)
+    tx = shells.Sender.open(f"tcps://127.0.0.1:{port}?ca={ca}")
+    for off in range(0, len(payload), 1316):
+        tx.send_bytes(bytes(payload[off : off + 1316]))
+    tx.flush()
+    print("OPEN", flush=True)
+"""
+
+
+def test_a_tls_sender_left_open_at_exit_ends_its_stream_with_close_notify() -> None:
+    """A `tcps://` sender left open at exit, to a receiver that reads
+    everything: the exit writes what the send buffer takes at once, so the
+    receiver gets every byte, then the `close_notify`, not a truncated
+    stream."""
+    tls = Path(__file__).parent / "fixtures" / "tls"
+    cert, key = str(tls / "cert.pem"), str(tls / "key.pem")
+    listener = tcp.Listener.builder().bind("127.0.0.1:0").tls(cert, key).build()
+    ends: list[tuple[bytes, TcpError | None]] = []
+
+    def read_all() -> None:
+        peer = listener.accept_blocking()
+        got = bytearray()
+        buf = bytearray(64 * 1024)
+        end = None
+        try:
+            while n := peer.recv(buf):
+                got += buf[:n]
+        except TcpError as e:
+            end = e
+        ends.append((bytes(got), end))
+        peer.close()
+
+    reader = threading.Thread(target=read_all, daemon=True)
+    reader.start()
+    try:
+        pkg_parent = str(Path(tstrans.__file__).resolve().parent.parent)
+        child = subprocess.run(
+            [
+                sys.executable,
+                "-c",
+                textwrap.dedent(_EXIT_WITH_A_TLS_SENDER_OPEN),
+                str(listener.local_port()),
+                cert,
+            ],
+            capture_output=True,
+            text=True,
+            timeout=WAIT_S,
+            env={**os.environ, "PYTHONPATH": pkg_parent},
+        )
+        assert child.returncode == 0 and child.stdout == "OPEN\n", child.stdout + child.stderr
+        reader.join(WAIT_S)
+        assert ends, "the receiver's reads did not end"
+        got, end = ends[0]
+        print(f"the receiver read {len(got)} bytes, then {end!r}")
+        assert got == numbered(10), f"the receiver read {len(got)} of {len(numbered(10))} bytes"
+        assert end is not None and "peer closed connection" in str(end), (
+            f"the stream did not end with close_notify: {end!r}"
+        )
+    finally:
+        listener.close()

@@ -1039,6 +1039,45 @@ mod tls {
         assert_clean_and_whole("a writing receiver", &got, &stream_end, &data[..accepted]);
     }
 
+    /// After the caller's cancel the close does not wait, but it still
+    /// writes what the send buffer takes at once: the `close_notify` reaches
+    /// a receiver that has read every byte, after `Transport::finish`,
+    /// `Sender::close` (nothing is unsent, so it does not reset) and
+    /// `Sender::finish`.
+    #[test]
+    fn the_close_notify_follows_every_byte_after_the_callers_cancel_loopback() {
+        for via in ["Transport::finish", "Sender::close", "Sender::finish"] {
+            let certs = Certs::new();
+            let rx = StallingReceiver::spawn(&certs, usize::MAX, Duration::ZERO);
+            let mut t = TcpTransport::connect(&certs.url(rx.port)).expect("connect");
+            let data = numbered(BUNDLE * 10);
+            for c in data.chunks(BUNDLE) {
+                t.send_bytes(c).expect("send");
+            }
+            // The receiver reads them all meanwhile.
+            thread::sleep(ms(300));
+            t.cancel_handle().cancel();
+            let r = match via {
+                "Transport::finish" => Transport::finish(&mut t).map_err(|e| format!("{e:?}")),
+                "Sender::close" => {
+                    Sender::new(t, SenderConfig::default()).close();
+                    Ok(())
+                }
+                _ => Sender::new(t, SenderConfig::default())
+                    .finish()
+                    .map_err(|e| format!("{e:?}")),
+            };
+            let (got, end) = rx.end();
+            eprintln!(
+                "{via} after the caller's cancel: {r:?}; the receiver read {} of {}, then {end:?}",
+                got.len(),
+                data.len()
+            );
+            assert!(r.is_ok(), "{via} after the caller's cancel: {r:?}");
+            assert_clean_and_whole(via, &got, &end, &data);
+        }
+    }
+
     /// The records rustls held after refused sends, and the `close_notify`,
     /// reach a receiver that resumes during the close.
     #[test]
