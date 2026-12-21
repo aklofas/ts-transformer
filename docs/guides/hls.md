@@ -241,7 +241,8 @@ has one setter per limit (`tst_hls_publisher_builder_max_connections`, …),
 each keeping the others. A zero cap or timeout is refused when the publisher
 is built. A head limit or send buffer over its most is refused where it is
 given: in a URL when the URL is parsed (kind `URL`), through a setter when
-the publisher is built (kind `INVALID_CONFIG`, C `TST_E_HLS_CONFIG`).
+the publisher is built (kind `INVALID_CONFIG`); C reports `TST_E_HLS_CONFIG`
+on both paths.
 
 | Limit | Default | What it bounds |
 |---|---|---|
@@ -338,7 +339,7 @@ in the password is fine). In a URL the refusal comes when the URL is parsed,
 with kind `URL` (Rust `from_url`, Python `from_url`, C
 `tst_hls_publisher_builder_from_url`; the JVM parses the URL in `build()`);
 through `basic_auth` it comes when the publisher is built, with kind
-`INVALID_CONFIG` (C `TST_E_HLS_CONFIG`). Without a server `basic_auth` is
+`INVALID_CONFIG`. C reports `TST_E_HLS_CONFIG` on both paths. Without a server `basic_auth` is
 ignored, so `no_server()` builds with a pair the URL path refuses. The `Basic` scheme in an `Authorization` header is matched
 in any letter case. A `HEAD` is served as a `GET` without a body; a `POST`
 is answered `404`.
