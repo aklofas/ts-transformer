@@ -321,6 +321,28 @@ class HlsServerLimitsTest {
     }
 
     @Test
+    void aLaterUrlReplacesTheLimitsSetBeforeIt(@TempDir Path dir) throws Exception {
+        HlsPublisherBuilder b = HlsPublisher.builder()
+            .httpLimits(HttpLimits.defaults().withRequestTimeoutMs(8_000).withMaxConnections(9))
+            .fromUrl("hls://127.0.0.1:0?request_timeout=1500&output_dir=" + dir);
+        assertEquals(HttpLimits.defaults().withRequestTimeoutMs(1500), b.httpLimits());
+        HlsPublisher pub = serving(b);
+        try {
+            long took = msUntilClosed(pub.localPort().getAsInt());
+            assertTrue(took >= 1400 && took < 6000, "the idle connection was closed after " + took + " ms");
+        } finally {
+            pub.close();
+        }
+    }
+
+    @Test
+    void aLimitsCallAfterTheUrlChangesWhatTheUrlSet() throws Exception {
+        HlsPublisherBuilder b = HlsPublisher.builder().fromUrl("hls://127.0.0.1:0?request_timeout=1500");
+        b.httpLimits(b.httpLimits().withMaxConnections(9));
+        assertEquals(HttpLimits.defaults().withRequestTimeoutMs(1500).withMaxConnections(9), b.httpLimits());
+    }
+
+    @Test
     void theLimitsInEffectReadTheDefaultsAndWhatWasSet() throws Exception {
         HttpLimits d = HlsPublisher.builder().httpLimits();
         assertEquals(HttpLimits.defaults(), d);

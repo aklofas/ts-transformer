@@ -6,9 +6,10 @@ import org.tstrans.HlsException;
 /**
  * Builder for {@link HlsPublisher}. Pure Java: setters accumulate, {@link #build()}
  * makes one native call. {@link #fromUrl(String)} seeds the native builder from
- * an {@code hls://} / {@code hlss://} URL first; every setter called on this
- * builder then overlays it (tst-py's "replace, then overlay" order), whatever
- * the call order on the Java side.
+ * an {@code hls://} / {@code hlss://} URL first. For the HTTP limits the later call
+ * wins, as in Rust, Python and C: a later {@code fromUrl} replaces limits set with
+ * {@link #httpLimits(HttpLimits)} before it. Every other setter overlays the URL
+ * whatever the call order on the Java side.
  */
 public final class HlsPublisherBuilder {
     private String url;
@@ -103,8 +104,9 @@ public final class HlsPublisherBuilder {
     /**
      * The bounds the built-in HTTP server holds every client to. Replaces all seven, as
      * {@code tst_hls::HlsPublisherBuilder::http_limits} does, those the
-     * {@link #fromUrl(String) URL} named included. To change one and keep the others,
-     * start from the limits in effect: {@code b.httpLimits(b.httpLimits().withMaxConnections(8))}.
+     * {@link #fromUrl(String) URL} named included; a later {@code fromUrl} replaces them
+     * in turn. To change one and keep the others, start from the limits in effect:
+     * {@code b.httpLimits(b.httpLimits().withMaxConnections(8))}.
      */
     public HlsPublisherBuilder httpLimits(HttpLimits limits) {
         this.httpLimits = Objects.requireNonNull(limits, "limits");
@@ -125,8 +127,16 @@ public final class HlsPublisherBuilder {
         return HttpLimits.fromNative(HlsPublisher.nHttpLimits(url));
     }
 
-    /** Seed from an {@code hls://} / {@code hlss://} URL; a bad URL throws {@code HlsException(URL)} from {@link #build()}. */
-    public HlsPublisherBuilder fromUrl(String url) { this.url = Objects.requireNonNull(url, "url"); return this; }
+    /**
+     * Seed from an {@code hls://} / {@code hlss://} URL; a bad URL throws
+     * {@code HlsException(URL)} from {@link #build()}. Replaces the HTTP limits set
+     * before it with the URL's (its limit keys over the defaults).
+     */
+    public HlsPublisherBuilder fromUrl(String url) {
+        this.url = Objects.requireNonNull(url, "url");
+        this.httpLimits = null;
+        return this;
+    }
 
     /**
      * Build the publisher (binds the HTTP server immediately, unless

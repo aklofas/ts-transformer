@@ -352,6 +352,16 @@ def test_one_limit_changed_keeps_the_others_the_url_named(tmp_path: Path) -> Non
         pub.close()
 
 
+def test_the_later_of_a_url_and_the_limits_call_wins() -> None:
+    url = "hls://127.0.0.1:0?request_timeout=1500"
+    before = HlsPublisher.builder().http_limits(max_connections=9, request_timeout_ms=8000)
+    got = before.from_url(url).http_limits_in_effect()
+    assert (got.max_connections, got.request_timeout_ms) == (256, 1500)
+    after = HlsPublisher.builder().from_url(url).http_limits(max_connections=9)
+    got = after.http_limits_in_effect()
+    assert (got.max_connections, got.request_timeout_ms) == (9, 1500)
+
+
 def test_the_limits_in_effect_read_the_defaults_and_what_was_set() -> None:
     d = HlsPublisher.builder().http_limits_in_effect()
     assert isinstance(d, HttpLimits)
