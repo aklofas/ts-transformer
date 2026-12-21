@@ -476,13 +476,29 @@ impl Activity {
     }
 
     /// Whether the connection waits for its first request, or between two,
-    /// with nothing of it in the kernel: no response in progress, not
-    /// ended, and, once the server has written to it, a count of zero
-    /// bytes the client has not acknowledged. Where that count is not read
+    /// with nothing of it in the kernel either way: no response in
+    /// progress, not ended, no bytes from the client the server has not
+    /// read, and, once the server has written to it, a count of zero bytes
+    /// the client has not acknowledged. Where the kernel is not asked
     /// (neither Linux nor macOS), only a connection never written to is
-    /// idle.
+    /// idle, and one whose request waits unread in the kernel is idle too.
     fn idle(&self) -> bool {
-        !self.responding() && !self.ended.load(Ordering::Relaxed) && !self.may_hold_bytes()
+        !self.responding()
+            && !self.ended.load(Ordering::Relaxed)
+            && !self.has_unread()
+            && !self.may_hold_bytes()
+    }
+
+    /// Whether bytes from the client wait in the kernel, not yet read: a
+    /// request that came while the connection's task had not run since.
+    /// hyper reads them at its next poll, so an attacker gains nothing by
+    /// sending a few.
+    fn has_unread(&self) -> bool {
+        // The socket is open: the connection has not ended.
+        #[cfg(any(target_os = "linux", target_os = "macos"))]
+        return unread_fd(self.fd).is_some_and(|n| n > 0);
+        #[cfg(not(any(target_os = "linux", target_os = "macos")))]
+        false
     }
 
     fn may_hold_bytes(&self) -> bool {
@@ -1082,6 +1098,23 @@ fn unacknowledged_fd(fd: std::os::fd::RawFd) -> Option<usize> {
     // a descriptor that is not a socket it fails. `TIOCOUTQ` is
     // `SIOCOUTQ`'s other name; its type differs between C libraries.
     let rc = unsafe { libc::ioctl(fd, libc::TIOCOUTQ as _, &mut n) };
+    if rc == 0 {
+        usize::try_from(n).ok()
+    } else {
+        None
+    }
+}
+
+/// The bytes from the client in the kernel's receive queue the server has
+/// not read: `FIONREAD`, `SIOCINQ`'s other name on Linux (tcp(7)), the
+/// socket's receive buffer on macOS. `None` when the call fails.
+#[cfg(any(target_os = "linux", target_os = "macos"))]
+fn unread_fd(fd: std::os::fd::RawFd) -> Option<usize> {
+    let mut n: libc::c_int = 0;
+    // SAFETY: the request writes one `c_int` through the valid pointer; on
+    // a descriptor that is not a socket it fails. Its type differs between
+    // C libraries.
+    let rc = unsafe { libc::ioctl(fd, libc::FIONREAD as _, &mut n) };
     if rc == 0 {
         usize::try_from(n).ok()
     } else {

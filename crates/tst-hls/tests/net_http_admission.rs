@@ -623,50 +623,86 @@ fn assert_nothing_held_but_on(port: u16, n: usize) {
     }
 }
 
+/// Threads that each connect, send nothing, and connect again as soon as
+/// the server ends the connection.
+struct SilentClients {
+    stop: std::sync::Arc<std::sync::atomic::AtomicBool>,
+    threads: Vec<std::thread::JoinHandle<()>>,
+}
+
+impl SilentClients {
+    fn start(addr: SocketAddr, n: usize) -> Self {
+        let stop = std::sync::Arc::new(std::sync::atomic::AtomicBool::new(false));
+        let threads = (0..n)
+            .map(|_| {
+                let stop = std::sync::Arc::clone(&stop);
+                std::thread::spawn(move || {
+                    let mut buf = [0u8; 64];
+                    while !stop.load(std::sync::atomic::Ordering::Relaxed) {
+                        let Ok(mut s) = TcpStream::connect(addr) else {
+                            std::thread::sleep(Duration::from_millis(1));
+                            continue;
+                        };
+                        let _ = s.set_read_timeout(Some(Duration::from_millis(500)));
+                        loop {
+                            match s.read(&mut buf) {
+                                Err(e)
+                                    if e.kind() == ErrorKind::WouldBlock
+                                        || e.kind() == ErrorKind::TimedOut =>
+                                {
+                                    if stop.load(std::sync::atomic::Ordering::Relaxed) {
+                                        break;
+                                    }
+                                }
+                                _ => break,
+                            }
+                        }
+                    }
+                })
+            })
+            .collect();
+        Self { stop, threads }
+    }
+
+    fn stop(self) {
+        self.stop.store(true, std::sync::atomic::Ordering::Relaxed);
+        for t in self.threads {
+            t.join().unwrap();
+        }
+    }
+}
+
+/// Lets this process open at least `n` descriptors where the hard limit
+/// allows: the soft limit may be as low as 256, macOS's default.
+#[cfg(unix)]
+fn allow_open_files(n: libc::rlim_t) {
+    let mut l = libc::rlimit {
+        rlim_cur: 0,
+        rlim_max: 0,
+    };
+    // SAFETY: both calls read or write one `rlimit` through a valid pointer.
+    unsafe {
+        if libc::getrlimit(libc::RLIMIT_NOFILE, &mut l) == 0 && l.rlim_cur < n {
+            l.rlim_cur = n.min(l.rlim_max);
+            libc::setrlimit(libc::RLIMIT_NOFILE, &l);
+        }
+    }
+}
+
 /// Clients that connect, send nothing, and connect again as soon as the
 /// server ends the connection hold every place unless the server gives a
 /// newcomer the place of the oldest of them.
 #[test]
 fn silent_clients_that_reconnect_at_once_do_not_keep_others_out() {
     let (p, addr, _dir) = start("cap-reconnect", "max_connections=8", 376);
-    let stop = std::sync::Arc::new(std::sync::atomic::AtomicBool::new(false));
-    let silent: Vec<_> = (0..8)
-        .map(|_| {
-            let stop = std::sync::Arc::clone(&stop);
-            std::thread::spawn(move || {
-                let mut buf = [0u8; 64];
-                while !stop.load(std::sync::atomic::Ordering::Relaxed) {
-                    let Ok(mut s) = TcpStream::connect(addr) else {
-                        continue;
-                    };
-                    let _ = s.set_read_timeout(Some(Duration::from_millis(500)));
-                    loop {
-                        match s.read(&mut buf) {
-                            Err(e)
-                                if e.kind() == ErrorKind::WouldBlock
-                                    || e.kind() == ErrorKind::TimedOut =>
-                            {
-                                if stop.load(std::sync::atomic::Ordering::Relaxed) {
-                                    break;
-                                }
-                            }
-                            _ => break,
-                        }
-                    }
-                }
-            })
-        })
-        .collect();
+    let silent = SilentClients::start(addr, 8);
     // Every place is held by a silent client before the others come.
     let st = server_stats_when(&p, |s| s.connections_accepted >= 8);
     assert!(st.connections_accepted >= 8, "{st:?}");
     let served = (0..40)
         .filter(|_| playlist_status(addr) == Some(200))
         .count();
-    stop.store(true, std::sync::atomic::Ordering::Relaxed);
-    for t in silent {
-        t.join().unwrap();
-    }
+    silent.stop();
     let st = p.server_stats().unwrap();
     // Not all 40: a newcomer that has sent nothing yet while every silent
     // client connects again becomes the oldest idle connection and is
@@ -678,6 +714,28 @@ fn silent_clients_that_reconnect_at_once_do_not_keep_others_out() {
     // one request may not have connected again before the next, which then
     // takes a free place.
     assert!(st.connections_evicted >= 1, "{st:?}");
+    p.finish().unwrap();
+}
+
+/// More silent clients than the cap keep the server accepting and closing
+/// connections back to back. A client whose request already waits in the
+/// kernel when the server looks for a connection to close keeps its place,
+/// though its task has not read the request yet.
+#[cfg(any(target_os = "linux", target_os = "macos"))]
+#[test]
+fn a_client_whose_request_waits_in_the_kernel_keeps_its_place_at_the_cap() {
+    allow_open_files(1024);
+    let (p, addr, _dir) = start("cap-flood", "max_connections=64", 376);
+    let silent = SilentClients::start(addr, 256);
+    let st = server_stats_when(&p, |s| s.connections_accepted >= 64);
+    assert!(st.connections_accepted >= 64, "{st:?}");
+    // Each request is written as soon as the connect returns.
+    let served = (0..100)
+        .filter(|_| playlist_status(addr) == Some(200))
+        .count();
+    silent.stop();
+    let st = p.server_stats().unwrap();
+    assert_eq!(served, 100, "of 100 requests; {st:?}");
     p.finish().unwrap();
 }
 
