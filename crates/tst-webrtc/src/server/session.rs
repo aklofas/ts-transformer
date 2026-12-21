@@ -526,6 +526,23 @@ mod tests {
     }
 
     #[test]
+    fn a_klv_message_before_the_channel_opens_is_counted_while_the_viewer_waits_for_a_keyframe() {
+        let clock = ManualClock::new();
+        let now = clock.now();
+        let msg = Arc::new(KlvMessage {
+            rtp_ts: 9000,
+            klv_pts_90k: 0,
+            klv: vec![1, 2, 3],
+        });
+        let mut v = viewer(&clock, 8);
+        connect(&mut v, now);
+        assert!(v.waiting_keyframe && v.dc.is_none());
+        assert_eq!(v.enqueue_klv(&msg, now), Enqueued::SkippedUnopened);
+        assert_eq!(v.stats.klv_dc_skipped_unopened, 1);
+        assert_eq!(v.snapshot(now).klv_dc_skipped_unopened, 1);
+    }
+
+    #[test]
     fn a_healthy_session_is_kept_after_an_hour() {
         let clock = ManualClock::new();
         let mut v = viewer(&clock, 8);
