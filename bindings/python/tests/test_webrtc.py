@@ -571,7 +571,14 @@ def test_a_viewer_with_a_data_channel_counts_no_klv_record_skipped_once_it_is_op
         # It returns once its viewer got a record on the data channel, which
         # the server sends only on an open channel.
         assert probe(server, "/cam", data_channel=True) > 0
+        # The open channel is published at the end of the media thread's
+        # pass that sent the record, so the listing can trail the viewer.
+        deadline = time.monotonic() + 2
         (st,) = m.sessions()
+        while not st.data_channel_open and time.monotonic() < deadline:
+            time.sleep(0.01)
+            (st,) = m.sessions()
+        assert st.data_channel_open is True, st
         skipped = st.klv_dc_skipped_unopened
         mount_skipped = m.stats().klv_dc_skipped_unopened
         time.sleep(0.3)
@@ -579,7 +586,6 @@ def test_a_viewer_with_a_data_channel_counts_no_klv_record_skipped_once_it_is_op
         done.set()
         pusher.join(5)
     assert failures == []
-    assert st.data_channel_open is True, st
     time.sleep(0.15)  # past one refresh of the session's counters
     (st,) = m.sessions()
     assert st.data_channel_open is True, st

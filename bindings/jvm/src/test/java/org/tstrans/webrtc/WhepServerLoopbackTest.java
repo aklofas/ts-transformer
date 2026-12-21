@@ -212,7 +212,14 @@ class WhepServerLoopbackTest {
                 // server sends only on an open channel.
                 assertTrue(WebrtcProbe.nLoopbackViewerProbe(s.nativeHandleForTest(), "/cam",
                     true) > 0, "the viewer received no frame");
+                // The open channel is published at the end of the media thread's pass
+                // that sent the record, so the listing can trail the viewer.
+                long deadline = System.nanoTime() + 2_000_000_000L;
                 SessionStats st = onlySession(m);
+                while (!st.dataChannelOpen() && System.nanoTime() < deadline) {
+                    Thread.sleep(10);
+                    st = onlySession(m);
+                }
                 assertTrue(st.dataChannelOpen(), st.toString());
                 skipped = st.klvDcSkippedUnopened();
                 mountSkipped = m.stats().klvDcSkippedUnopened();
