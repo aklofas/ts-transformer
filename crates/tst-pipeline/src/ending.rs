@@ -17,6 +17,11 @@
 //! [`scoped`].**
 //!
 //! Without `std` there is no scope, and the readers read the latch.
+//!
+//! Public, hidden, for one more reader outside this crate: an RTSP push
+//! reads the ending at the start of its own end, and the bindings' push
+//! sessions end it inside [`crate::binding::parking::ParkingSlot::end`]'s
+//! scope.
 
 use alloc::sync::Arc;
 
@@ -24,8 +29,10 @@ use tst_core::transport::{Transport, TransportCancel};
 
 /// How a shell ends its transport.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
-pub(crate) enum Ending {
+pub enum Ending {
+    /// [`Transport::close`].
     Close,
+    /// [`Transport::abandon`].
     Abandon,
 }
 
@@ -45,13 +52,13 @@ std::thread_local! {
 
 /// The ending for `t`: the scope's, if one is set, else `Abandon` when its
 /// cancel is latched, else `Close`.
-pub(crate) fn at_end<T: Transport + ?Sized>(t: &T) -> Ending {
+pub fn at_end<T: Transport + ?Sized>(t: &T) -> Ending {
     at_end_of(t.cancel_handle().as_ref())
 }
 
 /// [`at_end`] over a stored cancel handle, for a shell that cannot reach its
 /// transport without a lock a parked send holds.
-pub(crate) fn at_end_of(cancel: Option<&Arc<dyn TransportCancel + Send + Sync>>) -> Ending {
+pub fn at_end_of(cancel: Option<&Arc<dyn TransportCancel + Send + Sync>>) -> Ending {
     #[cfg(feature = "std")]
     if let Some(e) = SCOPE.try_with(core::cell::Cell::get).ok().flatten() {
         return e;
@@ -66,7 +73,7 @@ pub(crate) fn at_end_of(cancel: Option<&Arc<dyn TransportCancel + Send + Sync>>)
 /// Run `f` with every reader on this thread answering `e`. The previous
 /// answer comes back when `f` returns or unwinds.
 #[cfg(feature = "std")]
-pub(crate) fn scoped<R>(e: Ending, f: impl FnOnce() -> R) -> R {
+pub fn scoped<R>(e: Ending, f: impl FnOnce() -> R) -> R {
     struct Restore(Option<Ending>);
     impl Drop for Restore {
         fn drop(&mut self) {
@@ -79,7 +86,7 @@ pub(crate) fn scoped<R>(e: Ending, f: impl FnOnce() -> R) -> R {
 
 /// Without `std` there is no scope: the readers read the latch.
 #[cfg(not(feature = "std"))]
-pub(crate) fn scoped<R>(_e: Ending, f: impl FnOnce() -> R) -> R {
+pub fn scoped<R>(_e: Ending, f: impl FnOnce() -> R) -> R {
     f()
 }
 

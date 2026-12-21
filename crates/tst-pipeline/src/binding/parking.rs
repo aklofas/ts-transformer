@@ -30,12 +30,21 @@
 //! 1 ms rounds, re-reading the parking marker each round, so a parking call
 //! that starts while it waits is still cancelled (or refuses the
 //! conversion).
+//!
+//! The cancel a close fires to wake a parked call is the slot's own, not
+//! the caller's. The binding hands its caller [`ParkingSlot::caller_cancel`]
+//! instead of the session's cancel, which marks the cancel as the caller's
+//! before it fires it, and ends the session through [`ParkingSlot::end`],
+//! which reads that mark before it wakes anything: the session's end then
+//! knows whether the caller cancelled it (see `tst_pipeline::ending`).
 
 use std::sync::atomic::{AtomicBool, Ordering};
 use std::sync::{Arc, Mutex, PoisonError, TryLockError};
 use std::time::Duration;
 
 use tst_core::transport::TransportCancel;
+
+use crate::ending::{self, Ending};
 
 /// How long a close or a conversion waits before it looks at a held slot
 /// again.
@@ -109,7 +118,27 @@ pub struct ParkingSlot<T> {
     /// has the slot and has found `closed` clear, lowered before it lets
     /// go. Queries and calls only waiting never set it.
     parking_holder: AtomicBool,
+    /// Set by a handle from [`Self::caller_cancel`] before it fires
+    /// `cancel`; never by the slot's own wake.
+    mark: Arc<AtomicBool>,
     observer: Option<fn(ParkingEvent)>,
+}
+
+/// [`ParkingSlot::caller_cancel`]'s handle.
+struct CallerCancel {
+    mark: Arc<AtomicBool>,
+    cancel: Arc<dyn TransportCancel>,
+}
+
+impl TransportCancel for CallerCancel {
+    fn cancel(&self) {
+        self.mark.store(true, Ordering::SeqCst);
+        self.cancel.cancel();
+    }
+
+    fn is_cancelled(&self) -> bool {
+        self.cancel.is_cancelled()
+    }
 }
 
 impl<T> ParkingSlot<T> {
@@ -120,6 +149,7 @@ impl<T> ParkingSlot<T> {
             cancel,
             closed: AtomicBool::new(false),
             parking_holder: AtomicBool::new(false),
+            mark: Arc::new(AtomicBool::new(false)),
             observer: None,
         }
     }
@@ -227,6 +257,32 @@ impl<T> ParkingSlot<T> {
                 }
             }
         }
+    }
+
+    /// The cancel to hand the binding's caller: it marks the cancel as the
+    /// caller's, then fires the slot's cancel. [`Self::end`] reads the mark.
+    pub fn caller_cancel(&self) -> Arc<dyn TransportCancel + Send + Sync> {
+        Arc::new(CallerCancel {
+            mark: Arc::clone(&self.mark),
+            cancel: Arc::clone(&self.cancel),
+        })
+    }
+
+    /// Take the value as [`Self::take_for_close`] does and end it with `f`.
+    /// `f`, and the drop of what it leaves, run with every ending reader on
+    /// this thread answering `Abandon` when a [`Self::caller_cancel`] handle
+    /// fired before this call began, else `Close`. The mark is read before
+    /// the wake of a parked call, so the slot's own wake, and a caller's
+    /// cancel that lands after the read, do not count. `None`, with `f` not
+    /// run, when [`Self::take_for_close`] gives nothing.
+    pub fn end<R>(&self, f: impl FnOnce(T) -> R) -> Option<R> {
+        let e = if self.mark.load(Ordering::SeqCst) {
+            Ending::Abandon
+        } else {
+            Ending::Close
+        };
+        let value = self.take_for_close()?;
+        Some(ending::scoped(e, move || f(value)))
     }
 
     /// Take the value for a conversion into another object. Waits behind a
@@ -684,5 +740,203 @@ mod tests {
             rounds,
             "a close reports close rounds only"
         );
+    }
+
+    // ---- the caller's cancel and the end ---------------------------------
+
+    use crate::ending::{Ending, at_end_of};
+    use std::sync::OnceLock;
+
+    /// What the readers on this thread answer when no cancel is set.
+    fn ending_here() -> Ending {
+        at_end_of(None)
+    }
+
+    /// A slot cancel that records whether the caller's mark was already set
+    /// when it fired.
+    #[derive(Default)]
+    struct MarkAtFire {
+        mark: OnceLock<Arc<AtomicBool>>,
+        seen: Mutex<Vec<bool>>,
+    }
+
+    impl TransportCancel for MarkAtFire {
+        fn cancel(&self) {
+            let marked = self
+                .mark
+                .get()
+                .expect("the test sets the mark")
+                .load(Ordering::SeqCst);
+            self.seen.lock().unwrap().push(marked);
+        }
+        fn is_cancelled(&self) -> bool {
+            !self.seen.lock().unwrap().is_empty()
+        }
+    }
+
+    #[test]
+    fn the_callers_handle_marks_and_then_fires_the_slots_cancel() {
+        let cancel = Arc::new(MarkAtFire::default());
+        let slot = ParkingSlot::new(7, cancel.clone() as Arc<dyn TransportCancel>);
+        cancel.mark.set(slot.mark.clone()).unwrap();
+        let handle = slot.caller_cancel();
+        assert!(!handle.is_cancelled());
+        handle.cancel();
+        assert_eq!(
+            *cancel.seen.lock().unwrap(),
+            [true],
+            "marked before it fired, once"
+        );
+        assert!(handle.is_cancelled(), "it reads the slot's cancel");
+        assert_eq!(slot.end(|_| ending_here()), Some(Ending::Abandon));
+    }
+
+    /// A slot cancel that parks a holder as [`TestCancel`] does and, when it
+    /// fires, sets the caller's mark as a caller's cancel landing at that
+    /// moment would.
+    struct MarkingWake {
+        wake: Arc<TestCancel>,
+        mark: OnceLock<Arc<AtomicBool>>,
+    }
+
+    impl TransportCancel for MarkingWake {
+        fn cancel(&self) {
+            self.mark
+                .get()
+                .expect("the test sets the mark")
+                .store(true, Ordering::SeqCst);
+            self.wake.cancel();
+        }
+        fn is_cancelled(&self) -> bool {
+            self.wake.is_cancelled()
+        }
+    }
+
+    #[test]
+    fn end_reads_the_mark_before_it_wakes_a_parked_holder() {
+        let wake = Arc::new(TestCancel::default());
+        let cancel = Arc::new(MarkingWake {
+            wake: wake.clone(),
+            mark: OnceLock::new(),
+        });
+        let slot = Arc::new(ParkingSlot::new(
+            7,
+            cancel.clone() as Arc<dyn TransportCancel>,
+        ));
+        cancel.mark.set(slot.mark.clone()).unwrap();
+        let parked = park_holder(&slot, &wake);
+        // The wake fires the slot's cancel and sets the mark: a caller's
+        // cancel that lands while the close wakes the holder does not count.
+        let ran_in = slot.end(|v| (v, ending_here()));
+        assert_eq!(ran_in, Some((7, Ending::Close)));
+        assert_eq!(wake.calls(), 1, "the parked holder was woken");
+        assert!(slot.cancel.is_cancelled(), "the slot's cancel has fired");
+        assert_eq!(parked.join().unwrap(), Ok(7));
+        assert_eq!(ending_here(), Ending::Close);
+    }
+
+    /// Records what the readers answer where it is dropped.
+    struct DropsIn(Arc<Mutex<Vec<Ending>>>);
+
+    impl Drop for DropsIn {
+        fn drop(&mut self) {
+            self.0.lock().unwrap().push(ending_here());
+        }
+    }
+
+    #[test]
+    fn after_the_callers_cancel_end_runs_and_drops_in_an_abandon_scope() {
+        let seen = Arc::new(Mutex::new(Vec::new()));
+        let slot = ParkingSlot::new(
+            DropsIn(seen.clone()),
+            Arc::new(TestCancel::default()) as Arc<dyn TransportCancel>,
+        );
+        slot.caller_cancel().cancel();
+        let s = seen.clone();
+        let unwound = std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| {
+            slot.end(move |value| {
+                s.lock().unwrap().push(ending_here());
+                let _held = value;
+                panic!("f panics holding the value");
+            })
+        }));
+        assert!(unwound.is_err());
+        assert_eq!(
+            *seen.lock().unwrap(),
+            [Ending::Abandon, Ending::Abandon],
+            "f and the drop of what it held both ran in the scope"
+        );
+        assert_eq!(
+            ending_here(),
+            Ending::Close,
+            "the scope ended with the unwind"
+        );
+
+        let seen = Arc::new(Mutex::new(Vec::new()));
+        let slot = ParkingSlot::new(
+            DropsIn(seen.clone()),
+            Arc::new(TestCancel::default()) as Arc<dyn TransportCancel>,
+        );
+        slot.caller_cancel().cancel();
+        assert_eq!(slot.end(drop), Some(()));
+        assert_eq!(*seen.lock().unwrap(), [Ending::Abandon]);
+        assert_eq!(ending_here(), Ending::Close);
+    }
+
+    #[test]
+    fn the_slots_own_wake_leaves_the_mark_unset() {
+        let (taken, cancel) = slot();
+        let parked = park_holder(&taken, &cancel);
+        assert_eq!(taken.take_for_close(), Some(7));
+        assert_eq!(cancel.calls(), 1);
+        parked.join().unwrap().unwrap();
+        assert!(!taken.mark.load(Ordering::SeqCst), "take_for_close's wake");
+
+        let (ended, cancel) = slot();
+        let parked = park_holder(&ended, &cancel);
+        assert_eq!(ended.end(|v| (v, ending_here())), Some((7, Ending::Close)));
+        assert_eq!(cancel.calls(), 1);
+        parked.join().unwrap().unwrap();
+        assert!(!ended.mark.load(Ordering::SeqCst), "end's wake");
+    }
+
+    #[test]
+    fn end_on_a_closed_slot_runs_nothing() {
+        let (ended, _) = slot();
+        let ran = AtomicUsize::new(0);
+        assert_eq!(
+            ended.end(|v| {
+                ran.fetch_add(1, Ordering::SeqCst);
+                v
+            }),
+            Some(7)
+        );
+        assert_eq!(
+            ended.end(|v| ran.fetch_add(1, Ordering::SeqCst) + v as usize),
+            None
+        );
+        assert_eq!(ended.take_for_close(), None);
+        assert_eq!(ran.load(Ordering::SeqCst), 1);
+
+        let (converted, _) = slot();
+        assert_eq!(converted.take_for_conversion(), Ok(7));
+        assert_eq!(converted.end(|_| ran.fetch_add(1, Ordering::SeqCst)), None);
+        assert_eq!(ran.load(Ordering::SeqCst), 1);
+
+        // A second end while the first runs, and the caller's cancel fired
+        // then, change nothing for the first.
+        let (racing, _) = slot();
+        let handle = racing.caller_cancel();
+        let s = racing.clone();
+        let first = racing.end(move |v| {
+            let second = thread::spawn(move || {
+                let r = s.end(|_| ());
+                handle.cancel();
+                r
+            });
+            assert_eq!(second.join().unwrap(), None);
+            (v, ending_here())
+        });
+        assert_eq!(first, Some((7, Ending::Close)));
     }
 }

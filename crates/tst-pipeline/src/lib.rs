@@ -73,7 +73,8 @@ extern crate alloc;
 #[cfg(test)]
 extern crate std;
 
-mod ending;
+#[doc(hidden)]
+pub mod ending;
 mod mutex;
 
 pub mod binding;
