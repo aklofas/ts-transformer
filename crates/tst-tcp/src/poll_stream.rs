@@ -265,3 +265,152 @@ mod tests {
         assert_eq!(r.unwrap_err().kind(), io::ErrorKind::ConnectionReset);
     }
 }
+
+/// On a real socket, `WSAPoll` waits out the tick: a write to a peer that
+/// reads nothing, also after it has half-closed, and a read from a silent
+/// peer each make a few calls in a whole tick (a wait that returned at once
+/// would show as many calls, or as a tick that ends early); a reset ends the
+/// tick at once with its error.
+#[cfg(all(test, windows))]
+mod on_a_socket {
+    use super::*;
+    use std::cell::Cell;
+    use std::net::TcpListener;
+
+    const WSAETIMEDOUT: i32 = windows_sys::Win32::Networking::WinSock::WSAETIMEDOUT;
+    const ENOUGH: Duration = Duration::from_millis(80);
+
+    struct Row {
+        result: io::Result<usize>,
+        calls: u32,
+        took: Duration,
+    }
+
+    impl Row {
+        fn show(&self, what: &str) {
+            eprintln!(
+                "{what}: {:?} after {} calls in {:?}",
+                self.result, self.calls, self.took
+            );
+        }
+
+        fn is_tick(&self) -> bool {
+            matches!(&self.result, Err(e) if e.raw_os_error() == Some(WSAETIMEDOUT))
+        }
+    }
+
+    /// A connected pair whose accepted end advertises a 4 KiB window.
+    fn pair() -> (PollStream, TcpStream) {
+        use socket2::{Domain, Socket, Type};
+        let s = Socket::new(Domain::IPV4, Type::STREAM, None).unwrap();
+        s.set_recv_buffer_size(4096).unwrap();
+        let addr: std::net::SocketAddr = "127.0.0.1:0".parse().unwrap();
+        s.bind(&addr.into()).unwrap();
+        s.listen(1).unwrap();
+        let listener: TcpListener = s.into();
+        let client = TcpStream::connect(listener.local_addr().unwrap()).unwrap();
+        let (peer, _) = listener.accept().unwrap();
+        (PollStream::new(client).unwrap(), peer)
+    }
+
+    /// One tick of `op`, its calls counted.
+    fn tick(
+        s: &PollStream,
+        write: bool,
+        mut op: impl FnMut(&TcpStream) -> io::Result<usize>,
+    ) -> Row {
+        let calls = Cell::new(0);
+        let started = Instant::now();
+        let result = within_tick(
+            CANCEL_POLL_INTERVAL,
+            Instant::now,
+            || {
+                calls.set(calls.get() + 1);
+                op(&s.sock)
+            },
+            |left| wait_ready(&s.sock, write, left),
+        );
+        Row {
+            result,
+            calls: calls.get(),
+            took: started.elapsed(),
+        }
+    }
+
+    fn send_tick(s: &PollStream, len: usize) -> Row {
+        let buf = vec![0u8; len];
+        tick(s, true, |mut sock| sock.write(&buf))
+    }
+
+    /// Write until a write runs out its tick, then one more tick: the row.
+    /// Filled again if the stack took more in between.
+    fn refused_send(s: &PollStream) -> Row {
+        let started = Instant::now();
+        loop {
+            assert!(
+                started.elapsed() < Duration::from_secs(20),
+                "the send buffer never filled"
+            );
+            let fill = send_tick(s, 64 * 1024);
+            match &fill.result {
+                Ok(_) => continue,
+                Err(_) if fill.is_tick() => {}
+                Err(e) => panic!("filling: {e:?}"),
+            }
+            let row = send_tick(s, 1316);
+            if row.result.is_err() {
+                return row;
+            }
+        }
+    }
+
+    #[test]
+    fn a_tick_that_runs_out_makes_few_calls() {
+        let (s, peer) = pair();
+        let reads_nothing = refused_send(&s);
+        reads_nothing.show("a peer that reads nothing");
+
+        peer.shutdown(Shutdown::Write).unwrap();
+        std::thread::sleep(Duration::from_millis(50));
+        let half_closed = refused_send(&s);
+        half_closed.show("a peer that half-closed and reads nothing");
+
+        socket2::SockRef::from(&peer)
+            .set_linger(Some(Duration::ZERO))
+            .unwrap();
+        drop(peer);
+        std::thread::sleep(Duration::from_millis(50));
+        let reset = send_tick(&s, 1316);
+        reset.show("a peer that reset");
+
+        let (r, _silent) = pair();
+        let mut buf = [0u8; 1024];
+        let silent = tick(&r, false, |mut sock| sock.read(&mut buf));
+        silent.show("a read from a silent peer");
+
+        for (what, row) in [
+            ("reads nothing", &reads_nothing),
+            ("half-closed", &half_closed),
+            ("silent read", &silent),
+        ] {
+            assert!(row.is_tick(), "{what}: {:?}", row.result);
+            assert!(
+                row.took >= ENOUGH,
+                "{what}: the tick ended after {:?}",
+                row.took
+            );
+            assert!(row.calls <= 3, "{what}: {} calls in one tick", row.calls);
+        }
+        let kind = reset.result.as_ref().map_err(io::Error::kind);
+        assert!(
+            matches!(
+                kind,
+                Err(io::ErrorKind::ConnectionReset | io::ErrorKind::ConnectionAborted)
+            ),
+            "reset: {:?}",
+            reset.result
+        );
+        assert!(reset.calls <= 2, "reset: {} calls", reset.calls);
+        assert!(reset.took < ENOUGH, "reset: took {:?}", reset.took);
+    }
+}
