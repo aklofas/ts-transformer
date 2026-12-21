@@ -2014,8 +2014,8 @@ fn a_client_that_takes_a_long_closed_response_frees_its_place_within_a_second() 
 /// client's receive buffer does not bound its window (Winsock's
 /// `SO_RCVBUF` "does not necessarily correspond to the size of the TCP
 /// receive window"), and one there took [`KERNEL_SIZED_SEGMENT`] whole:
-/// there the segment is 8.4 MB, which the server's kernel takes whole into
-/// a 16 MiB send buffer while the client takes nothing.
+/// there the segment is 8.4 MB and the send buffer 16 MiB, room for all of
+/// it in the server's kernel while the client takes nothing.
 #[cfg(not(windows))]
 const STOP_CUTS: (&str, usize) = ("", KERNEL_SIZED_SEGMENT);
 #[cfg(windows)]
