@@ -104,6 +104,92 @@ impl TlsStream {
             }
         }
     }
+
+    /// The first half of an ordinary close: read what the peer has already
+    /// sent, queue the `close_notify` behind the records rustls holds, then
+    /// write them while the send buffer takes bytes, until all are written,
+    /// `deadline`, `stop()` or a socket error. A wait in which the send
+    /// buffer took nothing reads and discards what the peer has sent since,
+    /// so a peer blocked on its own write does not stop reading.
+    ///
+    /// Returns the TLS bytes left unwritten, which are dropped (the receiver
+    /// reads a truncated stream), and the error that stopped the writes.
+    pub(crate) fn write_out(
+        &mut self,
+        deadline: Instant,
+        stop: &dyn Fn() -> bool,
+    ) -> (usize, Option<io::Error>) {
+        match self {
+            Self::Client(s) => write_out(&mut s.conn, &mut s.sock, deadline, stop),
+            Self::Server(s) => write_out(&mut s.conn, &mut s.sock, deadline, stop),
+        }
+    }
+
+    /// The TCP socket under the TLS session, for the close's reading.
+    pub(crate) fn sock_mut(&mut self) -> &mut PollStream {
+        match self {
+            Self::Client(s) => &mut s.sock,
+            Self::Server(s) => &mut s.sock,
+        }
+    }
+}
+
+/// See [`TlsStream::write_out`].
+fn write_out<C, D>(
+    conn: &mut C,
+    sock: &mut PollStream,
+    deadline: Instant,
+    stop: &dyn Fn() -> bool,
+) -> (usize, Option<io::Error>)
+where
+    C: std::ops::DerefMut<Target = rustls::ConnectionCommon<D>>,
+{
+    drain_unread(conn, sock);
+    conn.send_close_notify();
+    let mut err = None;
+    while conn.wants_write() {
+        let left = deadline.saturating_duration_since(Instant::now());
+        if left.is_zero() || stop() {
+            break;
+        }
+        if let Err(e) = sock.set_wait(left.min(tst_core::cancel::CANCEL_POLL_INTERVAL)) {
+            err = Some(e);
+            break;
+        }
+        match conn.write_tls(sock) {
+            Ok(_) => {}
+            Err(e) if e.kind() == io::ErrorKind::Interrupted => {}
+            Err(e) if is_poll_timeout(&e) => discard_arrived(sock),
+            Err(e) => {
+                err = Some(e);
+                break;
+            }
+        }
+    }
+    // What is left is lost: count it, then drop it.
+    let mut rest = Vec::new();
+    while conn.wants_write() {
+        if conn.write_tls(&mut rest).is_err() {
+            break;
+        }
+    }
+    (rest.len(), err)
+}
+
+/// Read and discard what the peer has sent, without waiting (at most
+/// 64 reads of 16 KiB).
+fn discard_arrived(sock: &mut PollStream) {
+    let Ok(raw) = sock.begin_no_wait() else {
+        return;
+    };
+    let mut chunk = [0u8; 16 * 1024];
+    for _ in 0..64 {
+        match raw.read(&mut chunk) {
+            Ok(0) | Err(_) => break,
+            Ok(_) => {}
+        }
+    }
+    sock.end_no_wait();
 }
 
 /// One step of the lazy server handshake, driven by the first send.

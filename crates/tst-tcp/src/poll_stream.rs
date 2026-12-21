@@ -17,14 +17,19 @@
 
 use std::io::{self, Read, Write};
 use std::net::{Shutdown, TcpStream};
+use std::time::Duration;
 #[cfg(any(windows, test))]
-use std::time::{Duration, Instant};
+use std::time::Instant;
 
 #[cfg(windows)]
 use tst_core::cancel::CANCEL_POLL_INTERVAL;
 
 pub(crate) struct PollStream {
     sock: TcpStream,
+    /// How long one call waits on Windows: the tick, or less during an
+    /// ordinary close ([`Self::set_wait`]).
+    #[cfg(windows)]
+    wait: Duration,
 }
 
 impl PollStream {
@@ -33,7 +38,27 @@ impl PollStream {
     pub(crate) fn new(sock: TcpStream) -> io::Result<Self> {
         #[cfg(windows)]
         sock.set_nonblocking(true)?;
-        Ok(Self { sock })
+        Ok(Self {
+            sock,
+            #[cfg(windows)]
+            wait: CANCEL_POLL_INTERVAL,
+        })
+    }
+
+    /// How long each later call may wait (`wait` is not zero): an ordinary
+    /// close cuts the tick to the time it has left. Linux and macOS: the
+    /// socket's own timeouts; Windows: the `WSAPoll` wait.
+    pub(crate) fn set_wait(&mut self, wait: Duration) -> io::Result<()> {
+        #[cfg(windows)]
+        {
+            self.wait = wait;
+            Ok(())
+        }
+        #[cfg(not(windows))]
+        {
+            self.sock.set_read_timeout(Some(wait))?;
+            self.sock.set_write_timeout(Some(wait))
+        }
     }
 
     pub(crate) fn get_ref(&self) -> &TcpStream {
@@ -60,8 +85,8 @@ impl PollStream {
     }
 
     /// One call on the socket. On Windows it is retried while `WSAPoll`
-    /// reports the socket ready for it, for at most one tick; elsewhere it is
-    /// the blocking call itself.
+    /// reports the socket ready for it, for at most one tick (or the wait
+    /// [`Self::set_wait`] set); elsewhere it is the blocking call itself.
     fn call<T>(
         &self,
         write: bool,
@@ -70,7 +95,7 @@ impl PollStream {
         #[cfg(windows)]
         {
             within_tick(
-                CANCEL_POLL_INTERVAL,
+                self.wait,
                 Instant::now,
                 || op(&self.sock),
                 |left| wait_ready(&self.sock, write, left),

@@ -223,7 +223,7 @@ impl TcpListener {
     /// another thread. Obtain it BEFORE moving the listener into the accept
     /// thread. See [`TcpCancelHandle`] for the cooperative-cancel contract.
     pub fn cancel_handle(&self) -> TcpCancelHandle {
-        TcpCancelHandle::from_flags(self.alive.clone(), self.cancel.clone())
+        TcpCancelHandle::from_flags(self.alive.clone(), self.cancel.clone(), Arc::default())
     }
 
     /// Close the listener from any thread: a parked `accept_blocking` returns

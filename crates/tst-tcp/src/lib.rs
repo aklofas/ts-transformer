@@ -34,6 +34,7 @@ pub mod url;
 pub mod tls;
 
 mod binding_kind;
+mod close;
 
 mod poll_stream;
 mod recv_knobs;

@@ -1,0 +1,746 @@
+//! An ordinary close of a `tcp://` or `tcps://` sender delivers what its
+//! sends accepted. Over `tcps://` it writes out the TLS records rustls still
+//! holds and the `close_notify`; then it shuts down only its write side and
+//! reads on, discarding what the receiver sends, until the receiver's end of
+//! file, a cancel fired after the close began, 1 MiB, or its bound: twice the
+//! connection's smoothed round trip, at least 250 ms and at most 5 s (250 ms
+//! on loopback). `finish()` reports what a close could not deliver.
+//!
+//! Before, the close shut the connection down in both directions at once:
+//! data the receiver sent afterwards (a TLS 1.3 receiver's session tickets,
+//! any byte over `tcp://`) made the sender's kernel reset the connection and
+//! drop what it had not sent, and over `tcps://` the records rustls held
+//! were lost when one write found no room.
+//!
+//! Every peer that reads late or slowly sets a 4 KiB receive buffer on its
+//! LISTENING socket, so each accepted connection advertises a small window
+//! from the handshake on. Every failure message names what the receiver read
+//! and how its stream ended, the facts a run on another system is read by.
+//!
+//! Every test carries `loopback` in its name, so nextest runs it in the
+//! serialised `network` group.
+
+#[path = "support/small_window.rs"]
+mod small_window;
+use small_window::small_window_listener;
+
+use std::io::{ErrorKind, Read, Write};
+use std::net::TcpListener as StdTcpListener;
+use std::sync::mpsc;
+use std::thread;
+use std::time::{Duration, Instant};
+
+use tst_core::transport::{Transport, TransportError};
+use tst_tcp::TcpTransport;
+use tst_test_helpers::timing::scaled;
+
+const BUNDLE: usize = 1316;
+/// The transport's tick (`CANCEL_POLL_INTERVAL`).
+const TICK: Duration = Duration::from_millis(100);
+/// The close's bound on loopback: the floor, as twice loopback's round trip
+/// is far below it.
+const BOUND: Duration = Duration::from_millis(250);
+
+fn ms(n: u64) -> Duration {
+    Duration::from_millis(n)
+}
+
+/// A close that waited for its bound took at least this long.
+fn at_least_the_bound() -> Duration {
+    BOUND - ms(10)
+}
+
+/// A close that waited for its bound took at most this long.
+fn at_most_the_bound() -> Duration {
+    scaled(BOUND + TICK)
+}
+
+/// `len` bytes of numbered TS packets: packet `k` is `0x47`, the null PID,
+/// then `k` big-endian, so a duplicated or lost stretch shows at its place.
+fn numbered(len: usize) -> Vec<u8> {
+    let mut out = Vec::with_capacity(len + 188);
+    let mut k = 0u32;
+    while out.len() < len {
+        let mut p = [0xA5u8; 188];
+        p[..4].copy_from_slice(&[0x47, 0x1F, 0xFF, 0x10]);
+        p[4..8].copy_from_slice(&k.to_be_bytes());
+        out.extend_from_slice(&p);
+        k += 1;
+    }
+    out.truncate(len);
+    out
+}
+
+/// Where `got` first leaves `want`, for a failed comparison.
+fn departure(got: &[u8], want: &[u8]) -> String {
+    let at = got.iter().zip(want).position(|(a, b)| a != b);
+    format!(
+        "the receiver read {} bytes, {} accepted; first difference at {:?}",
+        got.len(),
+        want.len(),
+        at.or_else(|| (got.len() != want.len()).then(|| got.len().min(want.len())))
+    )
+}
+
+/// The time an ordinary end took, the instant it began sent to `closing`
+/// first.
+fn timed_end(closing: &mpsc::Sender<Instant>, end: impl FnOnce()) -> Duration {
+    let t0 = Instant::now();
+    closing.send(t0).expect("the receiver waits for the close");
+    end();
+    t0.elapsed()
+}
+
+/// A plain peer that reads every byte, keeps its socket open for 3 s, then
+/// closes it.
+fn peer_that_stays_open() -> u16 {
+    let l = StdTcpListener::bind("127.0.0.1:0").expect("bind");
+    let port = l.local_addr().unwrap().port();
+    thread::spawn(move || {
+        let (mut s, _) = l.accept().expect("peer accept");
+        s.set_read_timeout(Some(ms(20))).unwrap();
+        let t0 = Instant::now();
+        let mut buf = vec![0u8; 64 * 1024];
+        while t0.elapsed() < Duration::from_secs(3) {
+            if let Ok(0) = s.read(&mut buf) {
+                thread::sleep(ms(10));
+            }
+        }
+    });
+    port
+}
+
+/// 80 bundles over `tcp://` to a peer that reads them all and stays open.
+fn sent_to_a_peer_that_stays_open() -> TcpTransport {
+    let port = peer_that_stays_open();
+    let mut t = TcpTransport::connect(&format!("tcp://127.0.0.1:{port}")).expect("connect");
+    for c in numbered(BUNDLE * 80).chunks(BUNDLE) {
+        t.send_bytes(c).expect("send");
+    }
+    t
+}
+
+/// When a plain peer writes one byte back to the sender.
+#[derive(Clone, Copy, Debug)]
+enum Poke {
+    Never,
+    AtAccept,
+    /// This long after the close began.
+    IntoClose(Duration),
+}
+
+/// A plain peer: its port, the channel the test sends the close's start
+/// on, and what the peer read with how its reads ended.
+struct PokingPeer {
+    port: u16,
+    closing: mpsc::Sender<Instant>,
+    done: mpsc::Receiver<(Vec<u8>, Result<(), ErrorKind>)>,
+}
+
+/// A plain peer on a small window that reads 4 KiB every 10 ms to the end
+/// of the stream and writes one byte when `poke` says.
+fn poking_peer(poke: Poke) -> PokingPeer {
+    let l = small_window_listener();
+    let port = l.local_addr().unwrap().port();
+    let (closing, closing_rx) = mpsc::channel::<Instant>();
+    let (tx, done) = mpsc::channel();
+    thread::spawn(move || {
+        let (mut s, _) = l.accept().expect("peer accept");
+        s.set_read_timeout(Some(Duration::from_secs(30))).unwrap();
+        if let Poke::AtAccept = poke {
+            s.write_all(b"x").expect("poke");
+        }
+        let mut due = None;
+        let mut buf = vec![0u8; 4096];
+        let mut got = Vec::new();
+        let end = loop {
+            if due.is_none()
+                && let Poke::IntoClose(after) = poke
+                && let Ok(at) = closing_rx.try_recv()
+            {
+                due = Some(at + after);
+            }
+            if due.is_some_and(|d| Instant::now() >= d) {
+                due = Some(Instant::now() + Duration::from_secs(3600));
+                let _ = s.write_all(b"x");
+            }
+            match s.read(&mut buf) {
+                Ok(0) => break Ok(()),
+                Ok(n) => {
+                    got.extend_from_slice(&buf[..n]);
+                    thread::sleep(ms(10));
+                }
+                Err(e) if e.kind() == ErrorKind::Interrupted => {}
+                Err(e) => break Err(e.kind()),
+            }
+        };
+        let _ = tx.send((got, end));
+    });
+    PokingPeer {
+        port,
+        closing,
+        done,
+    }
+}
+
+/// Over `tcp://`, a sender sends for 1 s or until a send reports
+/// `Backpressure`, then closes; the peer that reads slowly gets every byte
+/// the sends accepted and then the end of the stream, whenever `poke` makes
+/// it write.
+fn plain_close_delivers_with(poke: Poke) {
+    let peer = poking_peer(poke);
+    let mut t = TcpTransport::connect(&format!("tcp://127.0.0.1:{}", peer.port)).expect("connect");
+    let data = numbered(16 << 20);
+    let t0 = Instant::now();
+    let mut accepted = 0usize;
+    for chunk in data.chunks(BUNDLE) {
+        if t0.elapsed() >= Duration::from_secs(1) {
+            break;
+        }
+        match t.send_bytes(chunk) {
+            Ok(()) => accepted += chunk.len(),
+            Err(TransportError::Backpressure { .. }) => break,
+            Err(e) => panic!("send after {accepted} bytes: {e:?}"),
+        }
+    }
+    let took = timed_end(&peer.closing, || Transport::close(&mut t));
+    drop(t);
+    let (got, end) = peer
+        .done
+        .recv_timeout(scaled(Duration::from_secs(60)))
+        .expect("the peer's reads ended");
+    eprintln!(
+        "poke {poke:?}: the sends accepted {accepted} bytes; the close took {took:?}; \
+         the receiver read {} bytes, then {end:?}",
+        got.len()
+    );
+    assert_eq!(
+        end,
+        Ok(()),
+        "poke {poke:?}: the receiver's reads failed after {} of {accepted} bytes",
+        got.len()
+    );
+    assert!(
+        got == data[..accepted],
+        "poke {poke:?}: {}",
+        departure(&got, &data[..accepted])
+    );
+}
+
+/// Over `tcp://`, a byte the receiver wrote before the close does not make
+/// the sender's end reset the connection: the close reads it.
+#[test]
+fn a_byte_from_the_receiver_before_the_close_loses_nothing_loopback() {
+    plain_close_delivers_with(Poke::AtAccept);
+}
+
+/// Over `tcp://`, a byte the receiver writes while the close reads on is
+/// read and discarded; the receiver gets every byte.
+#[test]
+fn a_byte_from_the_receiver_during_the_close_loses_nothing_loopback() {
+    plain_close_delivers_with(Poke::IntoClose(ms(100)));
+}
+
+/// Over `tcp://`, a receiver that never writes gets every byte.
+#[test]
+fn a_receiver_that_never_writes_gets_every_byte_loopback() {
+    plain_close_delivers_with(Poke::Never);
+}
+
+/// A close to a peer that read everything and keeps its socket open waits
+/// for its bound, no shorter and not much longer.
+#[test]
+fn a_close_to_a_peer_that_stays_open_waits_for_its_bound_loopback() {
+    let mut t = sent_to_a_peer_that_stays_open();
+    let t0 = Instant::now();
+    Transport::close(&mut t);
+    let took = t0.elapsed();
+    assert!(
+        took >= at_least_the_bound() && took <= at_most_the_bound(),
+        "the close took {took:?}; its bound on loopback is {BOUND:?}"
+    );
+}
+
+/// A cancel fired while the close waits ends the wait within one tick, also
+/// when a cancel was already fired before the close (as a binding's close
+/// and `MuxSender::close` do to wake a parked send).
+#[test]
+fn a_cancel_during_the_close_ends_its_wait_within_a_tick_loopback() {
+    for fired_before in [false, true] {
+        let mut t = sent_to_a_peer_that_stays_open();
+        let h = t.cancel_handle();
+        if fired_before {
+            h.cancel();
+        }
+        let canceller = thread::spawn(move || {
+            thread::sleep(ms(50));
+            h.cancel();
+            Instant::now()
+        });
+        let t0 = Instant::now();
+        Transport::close(&mut t);
+        let returned = Instant::now();
+        let fired = canceller.join().expect("the canceller");
+        let after = returned.saturating_duration_since(fired);
+        eprintln!(
+            "cancel fired before the close: {fired_before}; the close took {:?}, \
+             returning {after:?} after the cancel during it",
+            returned - t0
+        );
+        assert!(
+            returned >= fired,
+            "cancel fired before the close: {fired_before}: the close returned {:?} \
+             before the cancel during it (took {:?})",
+            fired - returned,
+            returned - t0
+        );
+        assert!(
+            after <= scaled(TICK + ms(50)),
+            "cancel fired before the close: {fired_before}: the close returned {after:?} \
+             after the cancel during it"
+        );
+    }
+}
+
+/// A close to a receiver that reads everything at once and closes on our
+/// end of file ends at that end of file, well inside its bound.
+#[test]
+fn a_close_to_a_fast_receiver_ends_at_its_end_of_file_loopback() {
+    let l = StdTcpListener::bind("127.0.0.1:0").expect("bind");
+    let port = l.local_addr().unwrap().port();
+    let peer = thread::spawn(move || {
+        let (mut s, _) = l.accept().expect("peer accept");
+        let mut got = Vec::new();
+        s.read_to_end(&mut got).map(|_| got)
+    });
+    let mut t = TcpTransport::connect(&format!("tcp://127.0.0.1:{port}")).expect("connect");
+    let data = numbered(BUNDLE * 800);
+    for c in data.chunks(BUNDLE) {
+        t.send_bytes(c).expect("send");
+    }
+    let t0 = Instant::now();
+    Transport::close(&mut t);
+    let took = t0.elapsed();
+    let got = peer.join().expect("the peer").expect("the peer's reads");
+    assert!(got == data, "{}", departure(&got, &data));
+    assert!(
+        took <= scaled(ms(100)),
+        "the close to a receiver that closes at once took {took:?}"
+    );
+}
+
+/// A peer that floods the closing sender ends the close's reading at 1 MiB,
+/// long before its bound.
+#[test]
+fn a_peer_that_floods_the_close_ends_it_at_the_discard_cap_loopback() {
+    let l = StdTcpListener::bind("127.0.0.1:0").expect("bind");
+    let port = l.local_addr().unwrap().port();
+    let (flooding_tx, flooding) = mpsc::channel();
+    thread::spawn(move || {
+        let (mut s, _) = l.accept().expect("peer accept");
+        let mut r = s.try_clone().expect("clone");
+        thread::spawn(move || {
+            let mut buf = vec![0u8; 64 * 1024];
+            while !matches!(r.read(&mut buf), Ok(0) | Err(_)) {}
+        });
+        let junk = vec![0u8; 64 * 1024];
+        let t0 = Instant::now();
+        let mut flooded = 0usize;
+        while t0.elapsed() < Duration::from_secs(3) {
+            match s.write(&junk) {
+                Ok(n) => {
+                    flooded += n;
+                    if flooded >= (2 << 20) {
+                        let _ = flooding_tx.send(());
+                    }
+                }
+                Err(_) => break,
+            }
+        }
+    });
+    let mut t = TcpTransport::connect(&format!("tcp://127.0.0.1:{port}")).expect("connect");
+    for c in numbered(BUNDLE * 80).chunks(BUNDLE) {
+        t.send_bytes(c).expect("send");
+    }
+    // The flood fills both socket buffers before the close begins.
+    flooding
+        .recv_timeout(scaled(Duration::from_secs(10)))
+        .expect("the peer flooded");
+    let t0 = Instant::now();
+    Transport::close(&mut t);
+    let took = t0.elapsed();
+    assert!(
+        took <= scaled(ms(50)),
+        "the close to a flooding peer took {took:?}"
+    );
+}
+
+/// A sender that sent nothing closes at once, whatever its peer does.
+#[test]
+fn a_sender_that_sent_nothing_closes_at_once_loopback() {
+    let port = peer_that_stays_open();
+    let mut t = TcpTransport::connect(&format!("tcp://127.0.0.1:{port}")).expect("connect");
+    let t0 = Instant::now();
+    Transport::close(&mut t);
+    let took = t0.elapsed();
+    assert!(
+        took <= scaled(ms(20)),
+        "the close of a sender that sent nothing took {took:?}"
+    );
+}
+
+/// Sixteen closes on sixteen threads to peers that stay open each wait their
+/// own bound, side by side: they end together.
+#[test]
+fn sixteen_closes_at_once_end_together_loopback() {
+    let ts: Vec<_> = (0..16).map(|_| sent_to_a_peer_that_stays_open()).collect();
+    let t0 = Instant::now();
+    let closes: Vec<_> = ts
+        .into_iter()
+        .map(|mut t| thread::spawn(move || Transport::close(&mut t)))
+        .collect();
+    for c in closes {
+        c.join().expect("a close");
+    }
+    let took = t0.elapsed();
+    assert!(
+        took >= at_least_the_bound() && took <= scaled(BOUND * 2),
+        "sixteen closes at once took {took:?}; one bound is {BOUND:?}"
+    );
+}
+
+#[cfg(feature = "tls")]
+mod tls {
+    use super::*;
+    use std::sync::Arc;
+    use tst_core::mpegts::mux::MuxerConfig;
+    use tst_core::transport::{BrokenCause, RecvTransport};
+    use tst_pipeline::{MuxSender, Sender, SenderConfig, SenderErrorSource};
+    use tst_tcp::TcpConfig;
+
+    /// Send `data` in bundles until `refusals` sends have reported
+    /// `Backpressure` after the first accepted one (an accepted `tcps://`
+    /// transport's handshake ticks come before it and do not count). Returns
+    /// the bytes the sends accepted.
+    fn send_until_refused<T: Transport + ?Sized>(t: &mut T, data: &[u8], refusals: usize) -> usize {
+        let until = Instant::now() + scaled(Duration::from_secs(20));
+        let (mut accepted, mut refused) = (0usize, 0usize);
+        for chunk in data.chunks(BUNDLE) {
+            loop {
+                assert!(
+                    Instant::now() < until,
+                    "{refused} of {refusals} refusals after {accepted} bytes"
+                );
+                match t.send_bytes(chunk) {
+                    Ok(()) => {
+                        accepted += chunk.len();
+                        break;
+                    }
+                    Err(TransportError::Backpressure { .. }) => {
+                        if accepted > 0 {
+                            refused += 1;
+                            if refused >= refusals {
+                                return accepted;
+                            }
+                        }
+                    }
+                    Err(e) => panic!("send after {accepted} bytes: {e:?}"),
+                }
+            }
+        }
+        panic!("{refused} of {refusals} refusals: the whole stream was accepted");
+    }
+
+    /// Sleep until `at + after`.
+    fn sleep_until(at: Instant, after: Duration) {
+        if let Some(w) = (at + after).checked_duration_since(Instant::now()) {
+            thread::sleep(w);
+        }
+    }
+
+    /// A self-signed `localhost` certificate: the server's config and the
+    /// client's `ca=` file (kept while the directory lives).
+    struct Certs {
+        dir: tempfile::TempDir,
+        server: Arc<rustls::ServerConfig>,
+    }
+
+    impl Certs {
+        fn new() -> Self {
+            let cert = rcgen::generate_simple_self_signed(vec!["localhost".to_string()])
+                .expect("self-signed cert");
+            let dir = tempfile::tempdir().expect("tempdir");
+            std::fs::write(dir.path().join("cert.pem"), cert.cert.pem()).expect("write cert.pem");
+            let server = tst_core::net::tls::server_config_from_pem(
+                cert.cert.pem().as_bytes(),
+                cert.signing_key.serialize_pem().as_bytes(),
+            )
+            .expect("server config");
+            Self {
+                dir,
+                server: Arc::new(server),
+            }
+        }
+
+        fn url(&self, port: u16) -> String {
+            format!(
+                "tcps://localhost:{port}?ca={}",
+                self.dir.path().join("cert.pem").display()
+            )
+        }
+    }
+
+    /// How a stream to a receiver ended: whole and with `close_notify`, or
+    /// what went wrong, for the failure messages.
+    fn assert_clean_and_whole(what: &str, got: &[u8], end: &TransportError, sent: &[u8]) {
+        assert!(
+            matches!(
+                end,
+                TransportError::Broken {
+                    cause: BrokenCause::CleanEof,
+                    ..
+                }
+            ),
+            "{what}: the stream did not end with close_notify after {} of {} bytes: {end:?}",
+            got.len(),
+            sent.len()
+        );
+        assert!(got == sent, "{what}: {}", departure(got, sent));
+    }
+
+    /// A `tcps://` receiver on a small window: it reads `stop_after` times,
+    /// then waits until `resume` after the sender's close began, then reads
+    /// to the end of the stream. Its session tickets go out at its second
+    /// read, the first that reaches the socket.
+    struct StallingReceiver {
+        port: u16,
+        closing: mpsc::Sender<Instant>,
+        done: mpsc::Receiver<(Vec<u8>, TransportError)>,
+    }
+
+    impl StallingReceiver {
+        fn spawn(certs: &Certs, stop_after: usize, resume: Duration) -> Self {
+            let l = small_window_listener();
+            let port = l.local_addr().unwrap().port();
+            let server = Arc::clone(&certs.server);
+            let (closing, closing_rx) = mpsc::channel::<Instant>();
+            let (tx, done) = mpsc::channel();
+            thread::spawn(move || {
+                let (s, addr) = l.accept().expect("peer accept");
+                let mut t = tst_tcp::tls::accept_tls(s, addr, &TcpConfig::default(), server)
+                    .expect("accept_tls");
+                let mut buf = vec![0u8; 64 * 1024];
+                let mut got = Vec::new();
+                let mut reads = 0;
+                let end = loop {
+                    match t.recv_bytes(&mut buf) {
+                        Ok(n) => {
+                            got.extend_from_slice(&buf[..n]);
+                            reads += 1;
+                            if reads == stop_after {
+                                let at = closing_rx.recv().expect("the close began");
+                                sleep_until(at, resume);
+                            }
+                        }
+                        Err(e) => break e,
+                    }
+                };
+                let _ = tx.send((got, end));
+            });
+            Self {
+                port,
+                closing,
+                done,
+            }
+        }
+
+        fn end(self) -> (Vec<u8>, TransportError) {
+            self.done
+                .recv_timeout(scaled(Duration::from_secs(60)))
+                .expect("the receiver's reads ended")
+        }
+    }
+
+    /// The sender sends to a receiver that stopped after its second read
+    /// until three sends report `Backpressure` (rustls then holds records
+    /// the send buffer had no room for), then `end` ends it; the receiver
+    /// resumes 150 ms after the end began and reads every accepted byte,
+    /// then `close_notify`.
+    fn records_held_reach_a_receiver_that_resumes(what: &str, end: impl FnOnce(TcpTransport)) {
+        let certs = Certs::new();
+        let rx = StallingReceiver::spawn(&certs, 2, ms(150));
+        let mut t = TcpTransport::connect(&certs.url(rx.port)).expect("connect");
+        let data = numbered(BUNDLE * 8000);
+        let accepted = send_until_refused(&mut t, &data, 3);
+        let closing = rx.closing.clone();
+        let took = timed_end(&closing, || end(t));
+        let (got, stream_end) = rx.end();
+        eprintln!(
+            "{what}: the sends accepted {accepted} bytes; the end took {took:?}; \
+             the receiver read {} bytes, then {stream_end:?}",
+            got.len()
+        );
+        assert_clean_and_whole(what, &got, &stream_end, &data[..accepted]);
+    }
+
+    /// The records rustls held after refused sends, and the `close_notify`,
+    /// reach a receiver that resumes during the close.
+    #[test]
+    fn a_close_delivers_the_records_tls_held_to_a_receiver_that_resumes_loopback() {
+        records_held_reach_a_receiver_that_resumes("Transport::close", |mut t| {
+            Transport::close(&mut t);
+        });
+    }
+
+    /// A `Sender` dropped without a close ends as its close does.
+    #[test]
+    fn a_dropped_sender_delivers_the_records_tls_held_loopback() {
+        records_held_reach_a_receiver_that_resumes("Sender dropped", |t| {
+            drop(Sender::new(t, SenderConfig::default()));
+        });
+    }
+
+    /// A `MuxSender` dropped without a close ends as its close does.
+    #[test]
+    fn a_dropped_mux_sender_delivers_the_records_tls_held_loopback() {
+        records_held_reach_a_receiver_that_resumes("MuxSender dropped", |t| {
+            drop(MuxSender::new(t, MuxerConfig::default()).expect("MuxSender"));
+        });
+    }
+
+    /// `MuxSender::close` fires the transport's cancel before it closes, to
+    /// wake a parked send; that cancel does not cut the close's wait short.
+    #[test]
+    fn a_mux_sender_close_delivers_the_records_tls_held_loopback() {
+        records_held_reach_a_receiver_that_resumes("MuxSender::close", |t| {
+            MuxSender::new(t, MuxerConfig::default())
+                .expect("MuxSender")
+                .close();
+        });
+    }
+
+    /// The receiver stops after its first read, before it has written its
+    /// session tickets; the sender sends until a send takes 80 ms (the send
+    /// buffer is full), then closes. The receiver resumes 150 ms into the
+    /// close and writes its tickets at its next read: the close reads and
+    /// discards them, and the receiver gets every byte, then `close_notify`.
+    #[test]
+    fn session_tickets_written_during_the_close_lose_nothing_loopback() {
+        let certs = Certs::new();
+        let rx = StallingReceiver::spawn(&certs, 1, ms(150));
+        let mut t = TcpTransport::connect(&certs.url(rx.port)).expect("connect");
+        let data = numbered(BUNDLE * 8000);
+        let until = Instant::now() + scaled(Duration::from_secs(20));
+        let mut accepted = 0usize;
+        'all: for chunk in data.chunks(BUNDLE) {
+            loop {
+                assert!(
+                    Instant::now() < until,
+                    "no send took 80 ms after {accepted} bytes"
+                );
+                let t0 = Instant::now();
+                match t.send_bytes(chunk) {
+                    Ok(()) => {
+                        accepted += chunk.len();
+                        if t0.elapsed() >= ms(80) {
+                            break 'all;
+                        }
+                        break;
+                    }
+                    Err(TransportError::Backpressure { .. }) => {}
+                    Err(e) => panic!("send after {accepted} bytes: {e:?}"),
+                }
+            }
+        }
+        let closing = rx.closing.clone();
+        let took = timed_end(&closing, || Transport::close(&mut t));
+        drop(t);
+        let (got, end) = rx.end();
+        eprintln!(
+            "the sends accepted {accepted} bytes; the close took {took:?}; \
+             the receiver read {} bytes, then {end:?}",
+            got.len()
+        );
+        assert_clean_and_whole("tickets during the close", &got, &end, &data[..accepted]);
+    }
+
+    /// An accepted `tcps://` sender sends to a client that has read one byte
+    /// since its handshake until three sends report `Backpressure`, then
+    /// `Sender::finish` closes it. The client stays stalled past the bound,
+    /// so the records rustls held are dropped: the close returns at its
+    /// bound, `finish` reports them, and the client reads a prefix of the
+    /// accepted bytes, then a truncated stream.
+    #[test]
+    fn finish_reports_the_records_a_receiver_stalled_past_the_bound_lost_loopback() {
+        let certs = Certs::new();
+        let listener = StdTcpListener::bind("127.0.0.1:0").expect("bind");
+        let port = listener.local_addr().unwrap().port();
+        let url = certs.url(port);
+        let (closing, closing_rx) = mpsc::channel::<Instant>();
+        let client = thread::spawn(move || {
+            let mut t = TcpTransport::connect(&url).expect("connect");
+            // `connect` returns with the client's last handshake flight still
+            // queued; the first read writes it, and the server's handshake,
+            // driven by its sends, waits for it.
+            let mut got = vec![0u8; 1];
+            let n = t.recv_bytes(&mut got).expect("the first byte");
+            got.truncate(n);
+            let at = closing_rx.recv().expect("the close began");
+            sleep_until(at, Duration::from_secs(1));
+            let mut buf = vec![0u8; 64 * 1024];
+            let end = loop {
+                match t.recv_bytes(&mut buf) {
+                    Ok(n) => got.extend_from_slice(&buf[..n]),
+                    Err(e) => break e,
+                }
+            };
+            (got, end)
+        });
+        let (s, addr) = listener.accept().expect("accept");
+        let mut t =
+            tst_tcp::tls::accept_tls(s, addr, &TcpConfig::default(), Arc::clone(&certs.server))
+                .expect("accept_tls");
+        let data = numbered(BUNDLE * 16000);
+        let accepted = send_until_refused(&mut t, &data, 3);
+        let mut sender = Sender::new(t, SenderConfig::default());
+        let mut report = None;
+        let took = timed_end(&closing, || report = Some(sender.finish()));
+        drop(sender);
+        let (got, end) = client.join().expect("the client's reads ended");
+        let report = report.expect("finish ran");
+        eprintln!(
+            "the sends accepted {accepted} bytes; finish took {took:?} and returned {report:?}; \
+             the client read {} bytes, then {end:?}",
+            got.len()
+        );
+        assert!(
+            took >= at_least_the_bound() && took <= at_most_the_bound(),
+            "finish took {took:?}; its bound on loopback is {BOUND:?}"
+        );
+        match &report {
+            Err(e) => match &e.source {
+                SenderErrorSource::Transport(TransportError::Broken {
+                    msg,
+                    cause: BrokenCause::Unspecified,
+                    ..
+                }) if msg.contains("undelivered") && msg.chars().any(|c| c.is_ascii_digit()) => {}
+                other => panic!("finish reported {other:?}, not the records it dropped"),
+            },
+            Ok(()) => panic!("finish returned Ok although the close dropped records"),
+        }
+        assert!(got.len() < accepted, "the client read every byte");
+        assert!(
+            got == data[..got.len()],
+            "{}",
+            departure(&got, &data[..accepted])
+        );
+        match &end {
+            TransportError::Broken {
+                msg,
+                cause: BrokenCause::Unspecified,
+                ..
+            } if msg.contains("unexpected end of file") => {}
+            other => panic!("the client's stream did not end truncated: {other:?}"),
+        }
+    }
+}

@@ -1,0 +1,331 @@
+//! The ordinary close of a sender: write out what TLS still holds, shut the
+//! write side, read on and discard until the peer's end, a bound, a cancel
+//! fired after the close began, or a cap (see `Transport::close` for
+//! `TcpTransport`).
+
+use std::fmt;
+use std::io::Read;
+use std::net::{Shutdown, TcpStream};
+use std::time::{Duration, Instant};
+
+use tst_core::cancel::CANCEL_POLL_INTERVAL;
+
+use crate::poll_stream::PollStream;
+use crate::transport::InnerStream;
+
+/// The shortest bound of an ordinary close: the RTSP server's linger.
+const CLOSE_BOUND_FLOOR: Duration = Duration::from_millis(250);
+
+/// The longest bound, whatever the round trip reads: the house's other
+/// "the peer took nothing" bound (the RTSP client's write stall).
+const CLOSE_BOUND_CAP: Duration = Duration::from_secs(5);
+
+/// The most an ordinary close reads and discards after it shut its write
+/// side: a peer that keeps sending ends the reading here.
+const CLOSE_DISCARD_CAP: usize = 1024 * 1024;
+
+/// How long an ordinary close may wait for its peer: twice the connection's
+/// smoothed round trip, at least [`CLOSE_BOUND_FLOOR`], at most
+/// [`CLOSE_BOUND_CAP`]; the floor when the system gives no round trip.
+///
+/// A TLS 1.3 receiver's session tickets reach the sender about one round
+/// trip after the handshake, behind its data on a shared path, so a bound
+/// shorter than that resets a short push to a remote receiver.
+pub(crate) fn close_bound(rtt: Option<Duration>) -> Duration {
+    rtt.map_or(CLOSE_BOUND_FLOOR, |r| {
+        r.saturating_mul(2)
+            .clamp(CLOSE_BOUND_FLOOR, CLOSE_BOUND_CAP)
+    })
+}
+
+/// The kernel's smoothed round trip of a connected socket, where the system
+/// gives one: Linux and Android `TCP_INFO` (`tcpi_rtt`, microseconds), macOS
+/// and the other Apple systems `TCP_CONNECTION_INFO` (`tcpi_srtt`,
+/// milliseconds: XNU's `tcp_connection_fill_info` shifts the scaled
+/// `t_srtt`, whose samples have millisecond precision), Windows
+/// `SIO_TCP_INFO` (`TCP_INFO_v0.RttUs`, microseconds; Windows 10 1703 and
+/// later). `None` where the read fails or the system has none.
+pub(crate) fn smoothed_rtt(sock: &TcpStream) -> Option<Duration> {
+    #[cfg(any(target_os = "linux", target_os = "android"))]
+    {
+        use std::os::fd::AsRawFd;
+        // SAFETY: an all-zero `tcp_info` is a valid value of the plain C
+        // struct.
+        let mut info: libc::tcp_info = unsafe { std::mem::zeroed() };
+        let mut len = std::mem::size_of::<libc::tcp_info>() as libc::socklen_t;
+        // SAFETY: an open socket for the call; `info` is a writable buffer
+        // of `len` bytes and `len` a valid in/out length.
+        let rc = unsafe {
+            libc::getsockopt(
+                sock.as_raw_fd(),
+                libc::IPPROTO_TCP,
+                libc::TCP_INFO,
+                (&raw mut info).cast(),
+                &mut len,
+            )
+        };
+        (rc == 0).then(|| Duration::from_micros(u64::from(info.tcpi_rtt)))
+    }
+    #[cfg(target_vendor = "apple")]
+    {
+        use std::os::fd::AsRawFd;
+        // SAFETY: an all-zero `tcp_connection_info` is a valid value of the
+        // plain C struct.
+        let mut info: libc::tcp_connection_info = unsafe { std::mem::zeroed() };
+        let mut len = std::mem::size_of::<libc::tcp_connection_info>() as libc::socklen_t;
+        // SAFETY: an open socket for the call; `info` is a writable buffer
+        // of `len` bytes and `len` a valid in/out length.
+        let rc = unsafe {
+            libc::getsockopt(
+                sock.as_raw_fd(),
+                libc::IPPROTO_TCP,
+                libc::TCP_CONNECTION_INFO,
+                (&raw mut info).cast(),
+                &mut len,
+            )
+        };
+        (rc == 0).then(|| Duration::from_millis(u64::from(info.tcpi_srtt)))
+    }
+    #[cfg(windows)]
+    {
+        use std::os::windows::io::AsRawSocket;
+        use windows_sys::Win32::Networking::WinSock::{SIO_TCP_INFO, TCP_INFO_v0, WSAIoctl};
+        // Version 0 of the structure.
+        let version: u32 = 0;
+        let mut info = TCP_INFO_v0::default();
+        let mut returned: u32 = 0;
+        // SAFETY: an open socket for the call; the input is one u32 and the
+        // output a writable `TCP_INFO_v0`, each with its size; no overlapped
+        // I/O, so the call completes before it returns.
+        let rc = unsafe {
+            WSAIoctl(
+                sock.as_raw_socket() as usize,
+                SIO_TCP_INFO,
+                (&raw const version).cast(),
+                std::mem::size_of::<u32>() as u32,
+                (&raw mut info).cast(),
+                std::mem::size_of::<TCP_INFO_v0>() as u32,
+                &mut returned,
+                std::ptr::null_mut(),
+                None,
+            )
+        };
+        (rc == 0).then(|| Duration::from_micros(u64::from(info.RttUs)))
+    }
+    #[cfg(not(any(
+        target_os = "linux",
+        target_os = "android",
+        target_vendor = "apple",
+        windows
+    )))]
+    {
+        let _ = sock;
+        None
+    }
+}
+
+/// The kernel's count of bytes written to `sock` and not yet sent, where
+/// the system gives one (Linux and Android).
+fn unsent(sock: &TcpStream) -> Option<usize> {
+    #[cfg(unix)]
+    {
+        tst_core::net::unsent_bytes(std::os::fd::AsFd::as_fd(sock))
+    }
+    #[cfg(windows)]
+    {
+        tst_core::net::unsent_bytes(std::os::windows::io::AsSocket::as_socket(sock))
+    }
+}
+
+/// What an ordinary close knows it could not deliver.
+#[derive(Debug)]
+pub(crate) struct Undelivered {
+    /// How many bytes, when the system can count them.
+    bytes: Option<usize>,
+    /// What the bytes are.
+    what: &'static str,
+    why: String,
+    pub(crate) errno_code: Option<i32>,
+}
+
+impl fmt::Display for Undelivered {
+    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+        match self.bytes {
+            Some(n) => write!(
+                f,
+                "the close ended with {n} {} undelivered: {}",
+                self.what, self.why
+            ),
+            None => write!(
+                f,
+                "the close ended with {} undelivered: {}",
+                self.what, self.why
+            ),
+        }
+    }
+}
+
+/// The ordinary close of `inner` within `bound`: over `tcps://` the records
+/// rustls holds and the `close_notify` are written while the send buffer
+/// takes them; then the write side is shut and, when nothing was left
+/// unwritten, the socket is read and discarded until the peer's end of
+/// file, the bound, `stop()`, [`CLOSE_DISCARD_CAP`] or an error. The
+/// descriptor itself stays open (it closes with the transport); the kernel
+/// keeps sending what it holds.
+///
+/// `stalled` stands in for the kernel's count of unsent bytes where the
+/// system gives none: the last send met a full send buffer.
+pub(crate) fn close_in_order(
+    inner: &mut InnerStream,
+    bound: Duration,
+    stop: &dyn Fn() -> bool,
+    stalled: bool,
+) -> Option<Undelivered> {
+    let deadline = Instant::now() + bound;
+    let sock = match inner {
+        InnerStream::Plain(s) => s,
+        #[cfg(feature = "tls")]
+        InnerStream::Tls(t) => {
+            let (left, err) = t.write_out(deadline, stop);
+            if left > 0 {
+                let _ = t.sock_mut().shutdown(Shutdown::Write);
+                let (why, errno_code) = match err {
+                    Some(e) => (format!("write error: {e}"), e.raw_os_error()),
+                    None if stop() => ("a cancel ended the close".to_string(), None),
+                    None => (
+                        format!(
+                            "the receiver did not take them within {} ms; it reads a \
+                             truncated stream",
+                            bound.as_millis()
+                        ),
+                        None,
+                    ),
+                };
+                return Some(Undelivered {
+                    bytes: Some(left),
+                    what: "bytes of TLS records",
+                    why,
+                    errno_code,
+                });
+            }
+            t.sock_mut()
+        }
+        InnerStream::Closed => return None,
+    };
+    let _ = sock.shutdown(Shutdown::Write);
+    read_on(sock, deadline, stop, stalled)
+}
+
+/// Read and discard until the peer's end of file, `deadline`, `stop()`,
+/// [`CLOSE_DISCARD_CAP`] or an error. A read error or the cap loses what
+/// the kernel has not sent (the peer reset the connection, or this end
+/// closes with unread data, which resets it), so either reports it when
+/// there was any.
+fn read_on(
+    sock: &mut PollStream,
+    deadline: Instant,
+    stop: &dyn Fn() -> bool,
+    stalled: bool,
+) -> Option<Undelivered> {
+    let lost = |count: Option<usize>, why: String, errno_code: Option<i32>| {
+        let bytes = match count {
+            Some(0) => return None,
+            Some(n) => Some(n),
+            None if stalled => None,
+            None => return None,
+        };
+        Some(Undelivered {
+            bytes,
+            what: "accepted bytes",
+            why,
+            errno_code,
+        })
+    };
+    let mut discarded = 0usize;
+    let mut chunk = [0u8; 16 * 1024];
+    loop {
+        let left = deadline.saturating_duration_since(Instant::now());
+        if left.is_zero() || stop() {
+            return None;
+        }
+        if discarded >= CLOSE_DISCARD_CAP {
+            return lost(
+                unsent(sock.get_ref()),
+                "the receiver sent more than 1 MiB after the close began".to_string(),
+                None,
+            );
+        }
+        if sock.set_wait(left.min(CANCEL_POLL_INTERVAL)).is_err() {
+            return None;
+        }
+        // Read before the call: a reset empties the kernel's queue.
+        let before = unsent(sock.get_ref());
+        match sock.read(&mut chunk) {
+            Ok(0) => return None,
+            Ok(n) => discarded += n,
+            Err(e)
+                if matches!(
+                    e.kind(),
+                    std::io::ErrorKind::WouldBlock
+                        | std::io::ErrorKind::TimedOut
+                        | std::io::ErrorKind::Interrupted
+                ) => {}
+            Err(e) => return lost(before, format!("read error: {e}"), e.raw_os_error()),
+        }
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn the_bound_is_twice_the_round_trip_between_250_ms_and_5_s() {
+        let ms = Duration::from_millis;
+        assert_eq!(close_bound(None), ms(250), "no round trip: the floor");
+        assert_eq!(close_bound(Some(Duration::ZERO)), ms(250));
+        assert_eq!(close_bound(Some(ms(10))), ms(250), "a LAN: the floor");
+        assert_eq!(close_bound(Some(ms(125))), ms(250));
+        assert_eq!(close_bound(Some(ms(126))), ms(252), "twice the round trip");
+        assert_eq!(close_bound(Some(ms(300))), ms(600));
+        assert_eq!(close_bound(Some(ms(2500))), ms(5000));
+        assert_eq!(close_bound(Some(ms(2501))), ms(5000), "the cap");
+        assert_eq!(close_bound(Some(Duration::MAX)), ms(5000), "no overflow");
+    }
+
+    /// The round trip of a loopback connection reads, on every system that
+    /// gives one, as a plausible value.
+    #[test]
+    fn the_round_trip_of_a_loopback_connection_reads_loopback() {
+        let l = std::net::TcpListener::bind("127.0.0.1:0").expect("bind");
+        let mut c = TcpStream::connect(l.local_addr().unwrap()).expect("connect");
+        let (mut a, _) = l.accept().expect("accept");
+        // One exchange gives the kernel a round-trip sample.
+        std::io::Write::write_all(&mut c, b"x").unwrap();
+        let mut b = [0u8; 1];
+        a.read_exact(&mut b).unwrap();
+        std::io::Write::write_all(&mut a, b"y").unwrap();
+        c.read_exact(&mut b).unwrap();
+        let rtt = smoothed_rtt(&c);
+        eprintln!("the smoothed round trip of a loopback connection read {rtt:?}");
+        if cfg!(any(
+            target_os = "linux",
+            target_os = "android",
+            target_vendor = "apple",
+            windows
+        )) {
+            let rtt = rtt.unwrap_or_else(|| {
+                panic!(
+                    "the round-trip read failed on this system: {}",
+                    std::io::Error::last_os_error()
+                )
+            });
+            assert!(
+                rtt < Duration::from_secs(1),
+                "a loopback round trip read {rtt:?}"
+            );
+        } else {
+            assert_eq!(rtt, None);
+        }
+    }
+}

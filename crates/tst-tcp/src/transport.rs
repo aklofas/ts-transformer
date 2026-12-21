@@ -3,7 +3,7 @@
 use std::io::{Read, Write};
 use std::net::{SocketAddr, TcpStream};
 use std::sync::Arc;
-use std::sync::atomic::{AtomicBool, Ordering};
+use std::sync::atomic::{AtomicBool, AtomicUsize, Ordering};
 
 use tst_core::cancel::FlagCancel;
 use tst_core::net::{RecvAction, SendClass, classify_recv_error, classify_send_error};
@@ -143,14 +143,27 @@ pub struct TcpCancelHandle {
     /// `TST_E_END_OF_STREAM`. Shared through the same `Arc` chain as
     /// `alive` so a handle minted after the cancel still reads `true`.
     cancel: FlagCancel,
+    /// How many times a cancel has fired. An ordinary close waits for its
+    /// peer until a cancel fires AFTER it began; the latch cannot tell,
+    /// because `MuxSender::close` and every binding's close fire the cancel
+    /// just before they close, to wake a parked send.
+    fires: Arc<AtomicUsize>,
 }
 
 impl TcpCancelHandle {
-    /// Build a handle over the shared liveness + cancel flags — used by
-    /// [`TcpTransport::cancel_handle`] and
+    /// Build a handle over the shared liveness + cancel flags and fire
+    /// count — used by [`TcpTransport::cancel_handle`] and
     /// [`crate::listener::TcpListener::cancel_handle`].
-    pub(crate) fn from_flags(alive: Arc<AtomicBool>, cancel: FlagCancel) -> Self {
-        Self { alive, cancel }
+    pub(crate) fn from_flags(
+        alive: Arc<AtomicBool>,
+        cancel: FlagCancel,
+        fires: Arc<AtomicUsize>,
+    ) -> Self {
+        Self {
+            alive,
+            cancel,
+            fires,
+        }
     }
 }
 
@@ -165,6 +178,7 @@ impl TcpCancelHandle {
         // act is to ask `is_cancelled()` whether the failure it just saw was
         // caller-initiated, and it must not read `false` there.
         self.cancel.cancel();
+        self.fires.fetch_add(1, Ordering::AcqRel);
         self.alive.store(false, Ordering::Release);
     }
 
@@ -203,6 +217,9 @@ pub struct TcpTransport {
     /// Set only by [`TcpCancelHandle::cancel`] — see that field's doc for
     /// why it is not `!alive`.
     pub(crate) cancel: FlagCancel,
+    /// How many times [`TcpCancelHandle::cancel`] has fired (see that
+    /// field's doc).
+    fires: Arc<AtomicUsize>,
     /// Why the receive side ended, shared with every handle from
     /// [`RecvTransport::end_reason_handle`]; written first-writer-wins
     /// through [`record_tcp_end`]. A send-only user never reads it.
@@ -211,9 +228,13 @@ pub struct TcpTransport {
     /// (a write timed out or took a short count). [`Transport::abandon`]
     /// reads it where the kernel gives no count of unsent bytes.
     stalled: bool,
-    /// An end ran (`close` from either trait, or `abandon`): the first end
-    /// wins, so an `abandon` after it does nothing.
+    /// An end ran (`close` from either trait, `finish`, or `abandon`): the
+    /// first end wins, so an end after it does nothing.
     ended: bool,
+    /// A send handed bytes to the connection (to the kernel, or over
+    /// `tcps://` to rustls): only then does an ordinary close wait for the
+    /// peer.
+    wrote: bool,
 }
 
 /// The reasons a TCP receive stream can end with: a cancel or close, the
@@ -310,9 +331,11 @@ impl TcpTransport {
             stats: TcpStats::default(),
             alive: Arc::new(AtomicBool::new(true)),
             cancel: FlagCancel::new(),
+            fires: Arc::default(),
             end_reason: EndReasonHandle::default(),
             stalled: false,
             ended: false,
+            wrote: false,
         })
     }
 
@@ -330,9 +353,11 @@ impl TcpTransport {
             stats: TcpStats::default(),
             alive: Arc::new(AtomicBool::new(true)),
             cancel: FlagCancel::new(),
+            fires: Arc::default(),
             end_reason: EndReasonHandle::default(),
             stalled: false,
             ended: false,
+            wrote: false,
         })
     }
 
@@ -346,9 +371,11 @@ impl TcpTransport {
             stats: TcpStats::default(),
             alive: Arc::new(AtomicBool::new(true)),
             cancel: FlagCancel::new(),
+            fires: Arc::default(),
             end_reason: EndReasonHandle::default(),
             stalled: false,
             ended: false,
+            wrote: false,
         }
     }
 
@@ -365,7 +392,11 @@ impl TcpTransport {
     /// Return a cloneable handle that can cancel a `recv_bytes` parked in
     /// another thread. See [`TcpCancelHandle`] for the full contract.
     pub fn cancel_handle(&self) -> TcpCancelHandle {
-        TcpCancelHandle::from_flags(self.alive.clone(), self.cancel.clone())
+        TcpCancelHandle::from_flags(
+            self.alive.clone(),
+            self.cancel.clone(),
+            Arc::clone(&self.fires),
+        )
     }
 
     /// What a dead transport reports: the cancel if one fired, else the
@@ -599,14 +630,20 @@ impl Transport for TcpTransport {
         #[cfg(feature = "tls")]
         self.drive_tls_handshake()?;
         let mut stalled = false;
+        let mut wrote = false;
         let inner = &mut self.inner;
         let r = write_loop(
             msg,
             &self.alive,
             &self.cancel,
-            noting_stalls(&mut stalled, |b| inner.write(b)),
+            noting_stalls(&mut stalled, |b| {
+                let r = inner.write(b);
+                wrote |= matches!(r, Ok(n) if n > 0);
+                r
+            }),
         );
         self.stalled = stalled;
+        self.wrote |= wrote;
         match r {
             Ok(()) => {
                 self.stats.send_calls = self.stats.send_calls.saturating_add(1);
@@ -631,37 +668,55 @@ impl Transport for TcpTransport {
         reports_alive(&self.alive, &self.cancel)
     }
 
-    /// An ordinary close: over `tcps://` it first reads and discards what the
-    /// peer has already sent (at most 32 socket reads, never waiting for
-    /// more), then writes the TLS records rustls still holds and the
-    /// `close_notify`, with one write that waits at most one tick for room in
-    /// the send buffer; then it shuts the socket down in both directions. It
-    /// never waits longer.
+    /// An ordinary close: over `tcps://` it writes the TLS records rustls
+    /// still holds and the `close_notify` while the send buffer takes them.
+    /// It then shuts down the write side and reads on, discarding what the
+    /// peer sends, until the peer's end of file, at most 1 MiB, a cancel
+    /// fired after the close began, or its bound: twice the connection's
+    /// smoothed round trip, at least 250 ms and at most 5 s. A healthy
+    /// receiver ends it at once on a local network and after about one round
+    /// trip on a remote one. A slow, stalled or silent receiver holds it for
+    /// the bound, and the kernel then keeps sending what it still holds.
     ///
-    /// When that write finds no room (a `tcps://` receiver that is not
-    /// reading, behind a full buffer), the records not yet written are lost:
-    /// the receiver reads everything before them, then a truncated stream
-    /// (an end of file without `close_notify`), never a decrypt error. A send
-    /// that returned `Backpressure` leaves records there, and so can one that
-    /// returned `Ok` (rustls took its bytes; writing their records found the
-    /// buffer full). Over `tcps://`, the records rustls still holds and the
-    /// `close_notify` arrive only if that one write finds room in the send
-    /// buffer. A `tcp://` send that returned `Ok` has handed every byte to
-    /// the kernel, which sends them before the end of the stream.
+    /// What is lost: TLS records the send buffer still had no room for at
+    /// the bound (a receiver stalled past it), and everything the kernel had
+    /// not sent when the receiver sends data after the bound (it is answered
+    /// with a reset). [`Transport::finish`] reports the first, and a reset
+    /// seen during the close; this close logs them as a warning. A close
+    /// that finds the caller's cancel already fired is
+    /// [`Transport::abandon`]'s case (the shells call it).
     ///
-    /// Data the receiver sends after the close (a rustls receiver, ours
-    /// included, writes its session tickets at its first read past the
-    /// handshake) is answered with a reset. Data it sent before the close
-    /// and the sender never read (`tcp://`; over `tcps://` the drain reads
-    /// what has already arrived) also ends in a reset, when the transport is
-    /// dropped (on Windows already at the close). Either way the bytes the
-    /// kernel had not yet sent are lost.
+    /// A connection no send has written to closes at once: over `tcps://`
+    /// it reads what has already arrived (at most 32 socket reads), writes
+    /// the `close_notify` once, and shuts the socket down in both
+    /// directions.
     fn close(&mut self) {
-        // No end reason is recorded here: the shells call the RecvTransport
-        // close, and the send side has no end reason to report.
-        self.ended = true;
-        self.alive.store(false, Ordering::Release);
-        self.inner.shutdown();
+        if let Some(lost) = self.end_in_order() {
+            tracing::warn!(peer = %self.peer, "{lost}");
+        }
+    }
+
+    /// The ordinary close ([`Transport::close`]), reporting what it could not
+    /// deliver: `Broken` (cause `Unspecified`) naming the TLS bytes it
+    /// dropped at its bound, or the bytes the kernel had not sent when the
+    /// peer reset the connection or sent more than 1 MiB during the close (a
+    /// count only where the system gives one: Linux and Android). When the
+    /// cancel was fired by then, the report is `ExplicitClose`, as for every
+    /// call that fails after a cancel. `Ok(())` otherwise, and after any
+    /// earlier end.
+    fn finish(&mut self) -> Result<(), TransportError> {
+        let Some(lost) = self.end_in_order() else {
+            return Ok(());
+        };
+        if self.cancel.is_cancelled() {
+            tracing::warn!(peer = %self.peer, "{lost}");
+            return Err(TransportError::ExplicitClose);
+        }
+        Err(TransportError::Broken {
+            msg: lost.to_string(),
+            errno_code: lost.errno_code,
+            cause: BrokenCause::Unspecified,
+        })
     }
 
     /// Reset the connection when bytes written to it have not left the
@@ -714,6 +769,28 @@ impl Transport for TcpTransport {
 }
 
 impl TcpTransport {
+    /// The body of the ordinary close: what it knows it could not deliver.
+    /// Only a cancel fired after it began ends its wait (the fire count);
+    /// one fired before is the wake of a shell or a binding that then
+    /// closes.
+    fn end_in_order(&mut self) -> Option<crate::close::Undelivered> {
+        if self.ended {
+            return None;
+        }
+        self.ended = true;
+        self.alive.store(false, Ordering::Release);
+        if !self.wrote {
+            self.inner.shutdown();
+            return None;
+        }
+        let fires = Arc::clone(&self.fires);
+        let at_start = fires.load(Ordering::Acquire);
+        let stop = move || fires.load(Ordering::Acquire) != at_start;
+        let bound =
+            crate::close::close_bound(self.inner.socket().and_then(crate::close::smoothed_rtt));
+        crate::close::close_in_order(&mut self.inner, bound, &stop, self.stalled)
+    }
+
     /// Whether bytes written to this connection have not left the machine,
     /// as [`Transport::abandon`] reads it.
     fn holds_unsent(&self) -> bool {

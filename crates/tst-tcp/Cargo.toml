@@ -22,10 +22,15 @@ socket2      = { workspace = true }
 thiserror    = { workspace = true }
 tracing      = { workspace = true, features = ["std"] }
 
-# WSAPoll for the Windows socket path (src/poll_stream.rs); socket2 already
-# pulls this version and feature.
+# The smoothed round trip that bounds an ordinary close (src/close.rs).
+[target.'cfg(unix)'.dependencies]
+libc = { workspace = true }
+
+# WSAPoll for the Windows socket path (src/poll_stream.rs) and SIO_TCP_INFO
+# for the close's round trip (src/close.rs, WSAIoctl needs Win32_System_IO);
+# socket2 already pulls this version and both features.
 [target.'cfg(windows)'.dependencies]
-windows-sys = { version = "0.61", features = ["Win32_Networking_WinSock"] }
+windows-sys = { version = "0.61", features = ["Win32_Networking_WinSock", "Win32_System_IO"] }
 
 [dependencies.rustls]
 workspace = true
