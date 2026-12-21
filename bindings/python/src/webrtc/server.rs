@@ -275,17 +275,21 @@ fn mount_config(obj: &Bound<'_, PyAny>) -> PyResult<MountConfig> {
 // reaches a real WebRTC peer. Never compiled into the wheels.
 // ---------------------------------------------------------------------------
 
-/// `_loopback_viewer_probe(server, mount)` → the frames one viewer received:
-/// it joins `mount`, waits up to 5 s to connect and up to 5 s for a first
-/// frame, then returns. A viewer that does not connect, or a refused join,
-/// raises `RuntimeError` with the viewer's trace.
+/// `_loopback_viewer_probe(server, mount, data_channel=False)` → the frames
+/// one viewer received: it joins `mount`, with a data-channel section in its
+/// offer when `data_channel`, waits up to 5 s to connect and up to 5 s for a
+/// first frame and, with a data channel, a first message on it (which the
+/// server sends only once its side of the channel is open), then returns. A
+/// viewer that does not connect, or a refused join, raises `RuntimeError`
+/// with the viewer's trace.
 #[cfg(feature = "py-test-hooks")]
 #[pyfunction]
-#[pyo3(name = "_loopback_viewer_probe")]
+#[pyo3(name = "_loopback_viewer_probe", signature = (server, mount, data_channel = false))]
 pub(super) fn loopback_viewer_probe(
     py: Python<'_>,
     server: PyRef<'_, PyWhepServer>,
     mount: &str,
+    data_channel: bool,
 ) -> PyResult<usize> {
     use std::time::Duration;
     use tst_test_helpers::whep_viewer;
@@ -294,11 +298,14 @@ pub(super) fn loopback_viewer_probe(
     let joined = crate::util::allow_threads_parking(py, || {
         tst_pipeline::binding::panic::catch(|| {
             let mut v = whep_viewer::TestViewer::new();
-            whep_viewer::join(addr, mount, &mut v, false);
+            whep_viewer::join(addr, mount, &mut v, data_channel);
             if !v.pump(|v| v.connected, Duration::from_secs(5)) {
                 return Err(format!("the viewer did not connect: {}", v.trace()));
             }
-            v.pump(|v| !v.frames.is_empty(), Duration::from_secs(5));
+            v.pump(
+                |v| !v.frames.is_empty() && (!data_channel || !v.dc_msgs.is_empty()),
+                Duration::from_secs(5),
+            );
             Ok(v.frames.len())
         })
     });

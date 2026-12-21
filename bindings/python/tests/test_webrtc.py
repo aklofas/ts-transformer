@@ -507,3 +507,80 @@ def test_session_stats_remote_addr_is_a_tuple_or_none(server):
     # Ending the mount's sessions returns how many were open and leaves the mount.
     assert server.end_sessions("/cam") == len(sessions)
     assert m.mount_path() == "/cam"
+
+
+def _start_pushing_video_and_klv(m, done, failures):
+    """Loops the GOP on `m` with one KLV record per frame until `done`."""
+    aus = _gop_access_units()
+
+    def push() -> None:
+        pts = 0
+        try:
+            while not done.is_set():
+                for i, au in enumerate(aus):
+                    if done.is_set():
+                        break
+                    m.push_klv(_klv_record(1.0), pts=Pts90khz(pts))
+                    m.push_video(au, pts=Pts90khz(pts), key_frame=i == 0)
+                    pts += 3000
+                    time.sleep(0.033)
+        except BaseException as e:  # noqa: BLE001 - reported by the test
+            failures.append(e)
+
+    pusher = threading.Thread(target=push, name="whep-pusher", daemon=True)
+    pusher.start()
+    return pusher
+
+
+def test_a_viewer_without_a_data_channel_counts_every_klv_record_skipped(server):
+    probe = _probe()
+    m = server.add_mount("/cam")
+    done = threading.Event()
+    failures: list[BaseException] = []
+    pusher = _start_pushing_video_and_klv(m, done, failures)
+    try:
+        assert probe(server, "/cam") > 0
+        # The session stays connected after the probe's viewer is gone, and
+        # every record pushed meanwhile is skipped for it.
+        time.sleep(0.3)
+    finally:
+        done.set()
+        pusher.join(5)
+    assert failures == []
+    # A session's own counters are published at most 100 ms apart.
+    deadline = time.monotonic() + 2
+    while True:
+        (st,) = m.sessions()
+        mount_skipped = m.stats().klv_dc_skipped_unopened
+        if st.klv_dc_skipped_unopened == mount_skipped or time.monotonic() > deadline:
+            break
+        time.sleep(0.02)
+    assert st.data_channel_open is False
+    assert st.klv_dc_skipped_unopened > 0, st
+    assert st.klv_dc_skipped_unopened == mount_skipped, (st, m.stats())
+
+
+def test_a_viewer_with_a_data_channel_counts_no_klv_record_skipped_once_it_is_open(server):
+    probe = _probe()
+    m = server.add_mount("/cam")
+    done = threading.Event()
+    failures: list[BaseException] = []
+    pusher = _start_pushing_video_and_klv(m, done, failures)
+    try:
+        # It returns once its viewer got a record on the data channel, which
+        # the server sends only on an open channel.
+        assert probe(server, "/cam", data_channel=True) > 0
+        (st,) = m.sessions()
+        skipped = st.klv_dc_skipped_unopened
+        mount_skipped = m.stats().klv_dc_skipped_unopened
+        time.sleep(0.3)
+    finally:
+        done.set()
+        pusher.join(5)
+    assert failures == []
+    assert st.data_channel_open is True, st
+    time.sleep(0.15)  # past one refresh of the session's counters
+    (st,) = m.sessions()
+    assert st.data_channel_open is True, st
+    assert st.klv_dc_skipped_unopened == skipped, (skipped, st)
+    assert m.stats().klv_dc_skipped_unopened == mount_skipped, (mount_skipped, m.stats())
