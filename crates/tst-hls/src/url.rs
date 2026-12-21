@@ -252,7 +252,7 @@ pub const URL_KEYS: &[QueryKey<HlsConfig>] = &[
     QueryKey::new(
         "send_buffer",
         &[],
-        "Each connection's send buffer in the kernel; 0 leaves it to the kernel",
+        "Each connection's send buffer in the kernel; 0 leaves it to the kernel, 1 to 4 095 count as 4 096",
         "bytes with the `K`/`M` forms",
         set_send_buffer,
     ),
