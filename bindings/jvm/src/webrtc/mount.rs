@@ -188,7 +188,7 @@ fn build_session<'l>(env: &mut Env<'l>, s: &SessionStats) -> jni::errors::Result
         FindClass(jni_str!("org/tstrans/webrtc/SessionStats")),
         jni_str!("fromNative"),
         jni_sig!(
-            "(Ljava/lang/String;Ljava/lang/String;[BLjava/lang/String;JJJJJJJJ)Lorg/tstrans/webrtc/SessionStats;"
+            "(Ljava/lang/String;Ljava/lang/String;[BLjava/lang/String;JJJJJJJJJZ)Lorg/tstrans/webrtc/SessionStats;"
         ),
         &[
             JValue::Object(&id),
@@ -203,6 +203,8 @@ fn build_session<'l>(env: &mut Env<'l>, s: &SessionStats) -> jni::errors::Result
             JValue::Long(s.dc_messages as i64),
             JValue::Long(s.packets_dropped_queue_full as i64),
             JValue::Long(s.dc_messages_dropped as i64),
+            JValue::Long(s.klv_dc_skipped_unopened as i64),
+            JValue::Bool(s.data_channel_open),
         ],
     )?
     .l()
@@ -212,12 +214,11 @@ jni_native! {
     /// `MountHandle.nSessions(handle)` → `java.util.ArrayList<SessionStats>`, or
     /// null on a JNI failure.
     ///
-    /// `sessions()` asks the media thread and can wait up to 2 s for its reply,
-    /// so it runs on a clone taken under a short lease (the handle is one
-    /// `Arc`), never under the lease itself: holding the entry's lock that
-    /// long would make pushes and `close()` on this handle wait behind it.
-    /// The other natives here do not wait (`stats` reads atomics, pushes
-    /// only `try_send`), so they keep the lease.
+    /// `sessions()` never waits; it still runs on a clone taken under a short
+    /// lease (the handle is one `Arc`), so building the list does not hold the
+    /// entry's lock against pushes and `close()` on this handle. The other
+    /// natives here keep the lease (`stats` reads atomics, pushes only
+    /// `try_send`).
     fn Java_org_tstrans_webrtc_MountHandle_nSessions<'local>(
         env,
         _class,

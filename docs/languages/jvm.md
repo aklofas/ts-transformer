@@ -3481,10 +3481,22 @@ try (WhepServer server = WhepServer.bind("whep://0.0.0.0:8889?advertise=192.0.2.
   every counter is the bit pattern of an unsigned 64-bit value. A session's
   `remoteAddr()` (`Optional<InetSocketAddress>`) and `connectedFor()`
   (`Optional<Duration>`) are empty until ICE has connected the viewer.
-  `WhepServer.stats()` and `MountHandle.sessions()` ask the media thread and
-  can wait up to 2 s for its reply when it is busy, so call them from a
-  monitoring thread, not the thread that paces pushes; `MountHandle.stats()`
-  never waits.
+  None of the three waits: they read what the media thread last published
+  (a session appears before its offer's reply reaches the viewer, and a
+  session's own counters can be up to 100 ms old). `SessionStats` also
+  carries `dataChannelOpen()` and `klvDcSkippedUnopened()`, the KLV records
+  skipped for that viewer before its data channel opened.
+- **Operating a running server.** `WhepServer.setMaxViewers(n)` changes how
+  many viewers may be connected at once, 0 to 64: 0 refuses every new viewer
+  and keeps the connected ones, a lower number ends no session. Above 64
+  throws `WebrtcException(SERVER)` ("invalid server config: max_viewers must
+  be 0 to 64; got 65"), a negative number `IllegalArgumentException`.
+  `WhepServer.endSessions(path)` closes every viewer session of one mount
+  and returns how many were open; the mount stays and admits new viewers. It
+  waits up to 2 s for the media thread, holding no lock another call needs,
+  and throws `WebrtcException(MOUNT)` for an unknown path and
+  `WebrtcException(SERVER)` when the media thread does not answer in time.
+  After `stop()` both throw `WebrtcException(CLOSED)`.
 
 ### Example: serve a `.ts` file to browsers
 
@@ -3737,11 +3749,8 @@ public final class ServeWhep {
             | ((long) (buf[t + 4] & 0xFF) >> 1);
     }
 
-    // One line per second. server.stats() asks the media thread and can wait
-    // up to 2 s for its reply; calling it inline from the pushing loop is
-    // acceptable here because it runs once a second and the wait is bounded.
-    // mount.stats() never waits. The counters are unsigned 64-bit values
-    // carried in a long.
+    // One line per second. server.stats() and mount.stats() never wait. The
+    // counters are unsigned 64-bit values carried in a long.
     private static void printStats(WhepServer server, MountHandle mount) {
         ServerStats s = server.stats();
         MountStats m = mount.stats();

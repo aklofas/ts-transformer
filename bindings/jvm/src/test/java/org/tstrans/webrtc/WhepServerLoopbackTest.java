@@ -103,6 +103,7 @@ class WhepServerLoopbackTest {
             synchronized (seen) {
                 for (SessionStats st : seen) {
                     assertEquals("/cam", st.mountPath());
+                    assertTrue(st.klvDcSkippedUnopened() >= 0, st.toString());
                     // A connected session has a selected pair: its viewer's address.
                     if (st.connectedFor().isPresent()) {
                         assertTrue(st.remoteAddr().isPresent(), st.toString());
@@ -111,10 +112,29 @@ class WhepServerLoopbackTest {
                         assertEquals("127.0.0.1", a.getAddress().getHostAddress(), st.toString()));
                 }
             }
+            // Ending the mount's sessions returns how many were open; the mount stays.
+            int open = m.sessions().size();
+            assertTrue(open > 0, "the session was gone before it could be ended");
+            assertEquals(open, s.endSessions("/cam"));
+            assertEquals("/cam", m.mountPath());
             assertTrue(frames > 0, "the viewer received no frame");
             assertTrue(m.stats().framesPushed() > 0);
             assertTrue(s.stats().rtpPacketsSent() > 0);
             assertEquals(1L, s.stats().sessionsTotal());
+        }
+    }
+
+    @Test @Timeout(60)
+    @EnabledIfSystemProperty(named = "tst.jniTestHooks", matches = "true")
+    void aServerAtZeroViewersRefusesANewViewer() throws Exception {
+        assumeTrue(isLinux(), "live WebRTC loopback gated to Linux");
+        try (WhepServer s = WhepServer.bind("whep://127.0.0.1:0");
+             MountHandle m = s.addMount("/cam", MountConfig.defaults())) {
+            s.setMaxViewers(0);
+            assertThrows(RuntimeException.class,
+                () -> WebrtcProbe.nLoopbackViewerProbe(s.nativeHandleForTest(), "/cam"));
+            assertEquals(1L, s.stats().sessionsRejectedCap());
+            assertTrue(m.sessions().isEmpty());
         }
     }
 }

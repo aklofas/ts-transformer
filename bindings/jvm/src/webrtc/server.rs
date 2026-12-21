@@ -3,7 +3,7 @@
 //! The server is held behind an `Arc` in a leased [`HandleRegistry`]; every
 //! native clones it out under a short lease and runs with no registry lock
 //! held. `tst_webrtc::WhepServer` takes `&self` everywhere and guards its own
-//! state, and a call can wait (a statistics read waits up to 2 s for the media
+//! state, and a call can wait (`end_sessions` waits up to 2 s for the media
 //! thread, `stop` up to 2 s per thread), so holding the lease would make a
 //! concurrent `close()` wait behind it. `close()` takes the registry's `Arc`
 //! and stops the server; a clone still in flight keeps the stopped server
@@ -185,6 +185,54 @@ jni_native! {
         };
         if let Err(e) = srv.remove_mount(&path) {
             server_error(env, e);
+        }
+    }
+}
+
+jni_native! {
+    /// `WhepServer.nSetMaxViewers(handle, n)`; `SERVER` above 64, `CLOSED` after
+    /// stop. A negative `n` never arrives: the Java method refuses it first.
+    fn Java_org_tstrans_webrtc_WhepServer_nSetMaxViewers<'local>(
+        env,
+        _class,
+        handle: jlong,
+        n: jint,
+    ) = () => {
+        let Some(srv) = server(env, handle) else {
+            return;
+        };
+        if let Err(e) = srv.set_max_viewers(usize::try_from(n).unwrap_or(usize::MAX)) {
+            server_error(env, e);
+        }
+    }
+}
+
+jni_native! {
+    /// `WhepServer.nEndSessions(handle, path)` → how many sessions were open, or
+    /// 0 with a pending `WebrtcException` (`MOUNT`, `SERVER` on a timeout,
+    /// `CLOSED` after stop).
+    ///
+    /// The call waits up to 2 s for the media thread; like `nRemoveMount` it
+    /// runs on the `Arc` cloned out under a short lease, so a concurrent
+    /// `close()` does not wait behind it.
+    fn Java_org_tstrans_webrtc_WhepServer_nEndSessions<'local>(
+        env,
+        _class,
+        handle: jlong,
+        path: JString<'local>,
+    ) -> jint = 0 => {
+        let Some(srv) = server(env, handle) else {
+            return 0;
+        };
+        let Some(path) = read_string(env, &path) else {
+            return 0;
+        };
+        match srv.end_sessions(&path) {
+            Ok(n) => i32::try_from(n).unwrap_or(i32::MAX),
+            Err(e) => {
+                server_error(env, e);
+                0
+            }
         }
     }
 }

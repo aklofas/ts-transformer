@@ -146,7 +146,7 @@ to the shared frame, not copies.
 
 | Bound | Default | Where |
 |---|---|---|
-| Viewers per server, across all mounts | 10 (1 to 64) | `max_viewers` URL key |
+| Viewers per server, across all mounts | 10 (1 to 64) | `max_viewers` URL key; `WhepServer::set_max_viewers` changes it while the server runs |
 | Viewer queue | 2 048 RTP payloads (at least 16) | `MountConfig::viewer_queue_packets` |
 | KLV record | 256 KiB | `KLV_DC_LIMIT` |
 | KLV records waiting for a frame, per mount | 1 024 records (at most 256 MiB at the record limit) | fixed |

@@ -91,9 +91,42 @@ public final class WhepServer extends NativeHandle {
     }
 
     /**
-     * Server-wide counters. The counters live on the media thread, so this call
-     * asks it and can wait up to 2 seconds for the reply when that thread is busy;
-     * keep it off a thread that paces pushes. @throws IllegalStateException if closed.
+     * Change how many viewers may be connected at once while the server runs, 0 to 64.
+     * 0 refuses every new viewer and keeps the connected ones; a lower number ends no
+     * session; an offer already being admitted is admitted.
+     *
+     * @throws IllegalArgumentException when {@code n} is negative
+     * @throws WebrtcException {@code SERVER} above 64 ("invalid server config:
+     *     max_viewers must be 0 to 64; got 65"); {@code CLOSED} after {@link #stop()}
+     * @throws IllegalStateException if closed
+     */
+    public void setMaxViewers(int n) throws WebrtcException {
+        if (n < 0) {
+            throw new IllegalArgumentException("max_viewers must be 0 to 64; got " + n);
+        }
+        ensureOpen();
+        nSetMaxViewers(peekHandle(), n);
+    }
+
+    /**
+     * Close every viewer session of the mount at {@code path} and return how many were
+     * open. The mount stays and admits new viewers. Waits up to 2 seconds for the media
+     * thread; no lock of this object is held meanwhile, so {@link #close()} from another
+     * thread does not wait behind it.
+     *
+     * @throws WebrtcException {@code MOUNT} when nothing is mounted at {@code path};
+     *     {@code SERVER} when the media thread does not answer in time (the sessions may
+     *     still be closed once it does); {@code CLOSED} after {@link #stop()}
+     * @throws IllegalStateException if closed
+     */
+    public int endSessions(String path) throws WebrtcException {
+        Objects.requireNonNull(path, "path");
+        ensureOpen();
+        return nEndSessions(peekHandle(), path);
+    }
+
+    /**
+     * Server-wide counters; never waits. @throws IllegalStateException if closed.
      */
     public ServerStats stats() { ensureOpen(); return nStats(peekHandle()); }
 
@@ -139,6 +172,8 @@ public final class WhepServer extends NativeHandle {
     private static native long nAddMount(long handle, String path, int kind, int video,
         int audio, int klv, int seiBudgetBytes, int viewerQueuePackets) throws WebrtcException;
     private static native void nRemoveMount(long handle, String path) throws WebrtcException;
+    private static native void nSetMaxViewers(long handle, int n) throws WebrtcException;
+    private static native int nEndSessions(long handle, String path) throws WebrtcException;
     private static native ServerStats nStats(long handle);
     private static native byte[] nLocalAddr(long handle);
     private static native byte[] nMediaAddr(long handle);

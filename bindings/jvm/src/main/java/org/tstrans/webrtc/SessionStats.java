@@ -27,11 +27,14 @@ import org.tstrans.internal.NativeAddr;
  * @param packetsDroppedQueueFull RTP payloads dropped because the viewer's queue was full
  * @param dcMessagesDropped KLV messages dropped for the viewer: its queue was full, or its
  *     data channel refused or failed the write
+ * @param klvDcSkippedUnopened KLV records skipped for this viewer because its data channel was
+ *     not open yet
+ * @param dataChannelOpen whether the viewer's data channel is open
  */
 public record SessionStats(String id, String mountPath, Optional<InetSocketAddress> remoteAddr,
         String iceState, Optional<Duration> connectedFor, long rtpPackets, long rtpBytes,
         long nacks, long plis, long dcMessages, long packetsDroppedQueueFull,
-        long dcMessagesDropped) {
+        long dcMessagesDropped, long klvDcSkippedUnopened, boolean dataChannelOpen) {
 
     /**
      * Built by the native {@code sessions()}: the address as bytes ({@code null} for none),
@@ -39,11 +42,12 @@ public record SessionStats(String id, String mountPath, Optional<InetSocketAddre
      */
     static SessionStats fromNative(String id, String mountPath, byte[] remoteAddr,
             String iceState, long connectedForNanos, long rtpPackets, long rtpBytes, long nacks,
-            long plis, long dcMessages, long packetsDroppedQueueFull, long dcMessagesDropped) {
+            long plis, long dcMessages, long packetsDroppedQueueFull, long dcMessagesDropped,
+            long klvDcSkippedUnopened, boolean dataChannelOpen) {
         return new SessionStats(id, mountPath, Optional.ofNullable(NativeAddr.decode(remoteAddr)),
             iceState,
             connectedForNanos < 0 ? Optional.empty() : Optional.of(Duration.ofNanos(connectedForNanos)),
             rtpPackets, rtpBytes, nacks, plis, dcMessages, packetsDroppedQueueFull,
-            dcMessagesDropped);
+            dcMessagesDropped, klvDcSkippedUnopened, dataChannelOpen);
     }
 }

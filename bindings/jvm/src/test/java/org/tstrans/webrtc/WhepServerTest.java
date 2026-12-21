@@ -13,6 +13,7 @@ import java.net.http.HttpRequest;
 import java.net.http.HttpResponse;
 import org.junit.jupiter.api.Test;
 import org.junit.jupiter.api.Timeout;
+import org.tstrans.WebrtcException;
 
 class WhepServerTest {
     /** A minimal Annex-B access unit: SPS, PPS and an IDR slice header. */
@@ -59,16 +60,59 @@ class WhepServerTest {
     @Test
     void sessionStatsAreEmptyBeforeConnect() {
         SessionStats before = SessionStats.fromNative("s1", "/cam", null, "new", -1L,
-            0, 0, 0, 0, 0, 0, 0);
+            0, 0, 0, 0, 0, 0, 0, 0, false);
         assertEquals(Optional.empty(), before.remoteAddr());
         assertEquals(Optional.empty(), before.connectedFor());
         assertEquals("new", before.iceState());
         SessionStats after = SessionStats.fromNative("s1", "/cam",
             new byte[] {(byte) 192, 0, 2, 7, 0x13, (byte) 0x88}, "connected", 1_500_000_000L,
-            1, 2, 3, 4, 5, 6, 7);
+            1, 2, 3, 4, 5, 6, 7, 8, true);
         assertEquals(Optional.of(new InetSocketAddress("192.0.2.7", 5000)), after.remoteAddr());
         assertEquals(Optional.of(Duration.ofMillis(1500)), after.connectedFor());
         assertEquals(7L, after.dcMessagesDropped());
+        assertEquals(8L, after.klvDcSkippedUnopened());
+        assertTrue(after.dataChannelOpen());
+        assertFalse(before.dataChannelOpen());
+    }
+
+    @Test @Timeout(15)
+    void setMaxViewersTakesZeroTo64AndRefusesAbove() throws Exception {
+        try (WhepServer s = WhepServer.bind("whep://127.0.0.1:0")) {
+            s.setMaxViewers(0);
+            s.setMaxViewers(64);
+            WebrtcException e = assertThrows(WebrtcException.class, () -> s.setMaxViewers(65));
+            assertEquals(WebrtcException.Kind.SERVER, e.kind());
+            assertTrue(e.getMessage().contains(
+                "invalid server config: max_viewers must be 0 to 64; got 65"), e.getMessage());
+            assertEquals(WebrtcException.Kind.SERVER, assertThrows(WebrtcException.class,
+                () -> s.setMaxViewers(Integer.MAX_VALUE)).kind());
+            assertThrows(IllegalArgumentException.class, () -> s.setMaxViewers(-1));
+        }
+    }
+
+    @Test @Timeout(15)
+    void endSessionsCountsZeroOnAnEmptyMountAndRefusesAnUnknownPath() throws Exception {
+        try (WhepServer s = WhepServer.bind("whep://127.0.0.1:0");
+             MountHandle m = s.addMount("/cam", MountConfig.defaults())) {
+            assertEquals(0, s.endSessions("/cam"));
+            assertEquals(WebrtcException.Kind.MOUNT, assertThrows(WebrtcException.class,
+                () -> s.endSessions("/nope")).kind());
+            assertThrows(NullPointerException.class, () -> s.endSessions(null));
+        }
+    }
+
+    @Test @Timeout(15)
+    void theViewerCallsAfterStopAreClosedAndAfterCloseIllegalState() throws Exception {
+        WhepServer s = WhepServer.bind("whep://127.0.0.1:0");
+        s.addMount("/cam", MountConfig.defaults()).close();
+        s.stop();
+        assertEquals(WebrtcException.Kind.CLOSED, assertThrows(WebrtcException.class,
+            () -> s.setMaxViewers(4)).kind());
+        assertEquals(WebrtcException.Kind.CLOSED, assertThrows(WebrtcException.class,
+            () -> s.endSessions("/cam")).kind());
+        s.close();
+        assertThrows(IllegalStateException.class, () -> s.setMaxViewers(4));
+        assertThrows(IllegalStateException.class, () -> s.endSessions("/cam"));
     }
 
     @Test @Timeout(15)

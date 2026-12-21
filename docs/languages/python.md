@@ -2495,10 +2495,22 @@ with WhepServer.bind("whep://0.0.0.0:8889?advertise=192.0.2.10") as server:
   `connected_for_ms` `None` until the session connects and `remote_addr` a
   `(host, port)` tuple once ICE has selected the viewer's address) are
   snapshots.
-  `WhepServer.stats()` and `MountHandle.sessions()` ask the media thread and
-  can wait up to 2 s for its reply when it is busy, so call them from a
-  monitoring thread, not the thread that paces pushes; they release the GIL
-  while they wait. `MountHandle.stats()` never waits.
+  None of the three waits: they read what the media thread last published
+  (a session appears before its offer's reply reaches the viewer, and a
+  session's own counters can be up to 100 ms old). `SessionStats` also
+  carries `data_channel_open` and `klv_dc_skipped_unopened`, the KLV records
+  skipped for that viewer before its data channel opened.
+- **Operating a running server.** `WhepServer.set_max_viewers(n)` changes
+  how many viewers may be connected at once, 0 to 64: 0 refuses every new
+  viewer and keeps the connected ones, a lower number ends no session. Above
+  64 raises `WebrtcError(SERVER)` ("invalid server config: max_viewers must
+  be 0 to 64; got 65"), a negative number raises `ValueError`.
+  `WhepServer.end_sessions(path)` closes every viewer session of one mount
+  and returns how many were open; the mount stays and admits new viewers.
+  It waits up to 2 s for the media thread (the GIL released) and raises
+  `WebrtcError(MOUNT)` for an unknown path and `WebrtcError(SERVER)` when the
+  media thread does not answer in time. After `stop()` both raise
+  `WebrtcError(CLOSED)`.
 
 ## Pipeline pairing (`tstrans.pipeline.Pairer`)
 
