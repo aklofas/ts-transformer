@@ -6,6 +6,7 @@ import java.net.Inet4Address;
 import java.net.InetSocketAddress;
 import java.time.Duration;
 import java.util.Optional;
+import java.util.concurrent.CountDownLatch;
 import static org.junit.jupiter.api.Assertions.*;
 import static org.tstrans.TestSupport.hostPort;
 
@@ -167,6 +168,61 @@ class WhepServerTest {
             }
             assertEquals(0L, s.stats().activeSessions());
             assertTheCallsThatNeedTheMediaThreadAreClosed(s);
+        }
+    }
+
+    /** Sends a datagram to the server's media socket. */
+    private static void sendToMedia(WhepServer s, String data) throws Exception {
+        byte[] b = data.getBytes(java.nio.charset.StandardCharsets.ISO_8859_1);
+        try (DatagramSocket d = new DatagramSocket()) {
+            d.send(new DatagramPacket(b, b.length, s.mediaAddr()));
+        }
+    }
+
+    @Test @Timeout(30)
+    @EnabledIfSystemProperty(named = "tst.jniTestHooks", matches = "true")
+    void endSessionsWaitsForTheMediaThreadWithoutHoldingTheServer() throws Exception {
+        try (WhepServer s = WhepServer.bind("whep://127.0.0.1:0");
+             MountHandle m = s.addMount("/cam", MountConfig.defaults())) {
+            for (int round = 0; ; round++) {
+                // In a jni-test-hooks build the media thread sleeps 3 s on this
+                // datagram, past the 2 s an endSessions waits for it.
+                sendToMedia(s, "\u0080tsthookstall");
+                Thread.sleep(200);
+                CountDownLatch calling = new CountDownLatch(1);
+                long[] times = new long[2];
+                Object[] got = new Object[1];
+                Thread t = new Thread(() -> {
+                    calling.countDown();
+                    times[0] = System.nanoTime();
+                    try {
+                        got[0] = s.endSessions("/cam");
+                    } catch (WebrtcException e) {
+                        got[0] = e;
+                    }
+                    times[1] = System.nanoTime();
+                });
+                t.start();
+                calling.await();
+                Thread.sleep(300);
+                ServerStats stats = s.stats();
+                var sessions = m.sessions();
+                long answered = System.nanoTime();
+                t.join();
+                if (got[0] instanceof WebrtcException e && e.kind() == WebrtcException.Kind.SERVER) {
+                    assertEquals(0L, stats.activeSessions());
+                    assertTrue(sessions.isEmpty());
+                    assertTrue(answered < times[1], "the getters waited for endSessions");
+                    assertTrue(answered - times[0] < 1_500_000_000L,
+                        "the getters waited for endSessions");
+                    return;
+                }
+                // The stall began after the call, which was answered: that
+                // says nothing here. Wait out the stall and go again.
+                assertTrue(round < 2,
+                    "endSessions never waited for the stalled media thread: " + got[0]);
+                Thread.sleep(3500);
+            }
         }
     }
 
