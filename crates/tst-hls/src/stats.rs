@@ -28,8 +28,10 @@ tst_core::binding_record! {
 tst_core::binding_record! {
     /// What the built-in HTTP server has done since it started: the
     /// connections it took and refused, and how many each limit of
-    /// [`HttpLimits`](crate::HttpLimits) ended. Counted by the server as it
-    /// goes and read without the publisher's lock.
+    /// [`HttpLimits`] ended. Counted by the server as it goes and read
+    /// without the publisher's lock.
+    ///
+    /// [`HttpLimits`]: crate::HttpLimits
     #[derive(Debug, Clone, Copy, Default)]
     #[non_exhaustive]
     pub struct HlsServerStats {
