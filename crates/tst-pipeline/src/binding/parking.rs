@@ -926,6 +926,7 @@ mod tests {
         let parked = park_holder(&taken, &cancel);
         assert_eq!(taken.take_for_close(), Some(7));
         assert_eq!(cancel.calls(), 1);
+        assert_eq!(cancel.wakes(), 1, "take_for_close fires the wake");
         parked.join().unwrap().unwrap();
         assert!(!taken.mark.load(Ordering::SeqCst), "take_for_close's wake");
 
@@ -933,6 +934,7 @@ mod tests {
         let parked = park_holder(&ended, &cancel);
         assert_eq!(ended.end(|v| (v, ending_here())), Some((7, Ending::Close)));
         assert_eq!(cancel.calls(), 1);
+        assert_eq!(cancel.wakes(), 1, "end fires the wake");
         parked.join().unwrap().unwrap();
         assert!(!ended.mark.load(Ordering::SeqCst), "end's wake");
 
