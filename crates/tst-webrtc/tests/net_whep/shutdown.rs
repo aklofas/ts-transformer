@@ -622,7 +622,11 @@ fn a_refusal_through_the_death_comes_only_once_the_readers_show_no_session() {
         }
         thread::sleep(Duration::from_millis(1));
     };
-    assert_eq!(at_first_refusal, (0, 0, 0), "the readers at the first Shutdown");
+    assert_eq!(
+        at_first_refusal,
+        (0, 0, 0),
+        "the readers at the first Shutdown"
+    );
     assert!(answered_while_held > 0, "no answer while the thread held");
     srv.stop();
 }
