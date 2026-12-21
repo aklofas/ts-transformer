@@ -5,8 +5,8 @@ import org.tstrans.HlsException;
 import org.tstrans.NativeHandle;
 
 /**
- * jni-test-hooks probe: raise an HlsException of the named kind from Rust, and hold the
- * slot of an {@code HlsPublisher} or a {@code MuxPublisher} as a push holds it.
+ * jni-test-hooks: raise an HlsException of the named kind from Rust, and hold the slot of an
+ * {@code HlsPublisher} or a {@code MuxPublisher} as a push holds it.
  */
 public final class HlsProbe {
     private HlsProbe() {}

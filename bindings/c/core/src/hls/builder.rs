@@ -709,4 +709,48 @@ mod tests {
         assert_eq!(rc, TstError::HlsConfig as i32);
         unsafe { tst_hls_publisher_builder_free(b) };
     }
+
+    /// Each limit setter sets its own limit and keeps the six others, those
+    /// a URL named included.
+    #[test]
+    fn each_limit_setter_sets_its_limit_and_keeps_the_others() {
+        type Setter = unsafe extern "C" fn(*mut TstHlsPublisherBuilder, u64) -> libc::c_int;
+        let url = std::ffi::CString::new(
+            "hls://127.0.0.1:0?max_connections=5&request_timeout=1500&write_timeout=2500\
+             &min_send_rate=1000&send_buffer=4096&max_header_bytes=2048&max_headers=10",
+        )
+        .unwrap();
+        let read = |b: *mut TstHlsPublisherBuilder| {
+            let l = unsafe { &*b }.inner.as_ref().unwrap().config().http_limits;
+            [
+                l.max_connections as u64,
+                l.request_timeout.as_millis() as u64,
+                l.write_timeout.as_millis() as u64,
+                l.min_send_rate as u64,
+                l.send_buffer as u64,
+                l.max_header_bytes as u64,
+                l.max_headers as u64,
+            ]
+        };
+        let setters: [Setter; 7] = [
+            tst_hls_publisher_builder_max_connections,
+            tst_hls_publisher_builder_request_timeout_ms,
+            tst_hls_publisher_builder_write_timeout_ms,
+            tst_hls_publisher_builder_min_send_rate,
+            tst_hls_publisher_builder_send_buffer,
+            tst_hls_publisher_builder_max_header_bytes,
+            tst_hls_publisher_builder_max_headers,
+        ];
+        let from_url = [5, 1500, 2500, 1000, 4096, 2048, 10];
+        for (i, set) in setters.into_iter().enumerate() {
+            let b = unsafe { tst_hls_publisher_builder_new() };
+            assert_eq!(unsafe { tst_hls_publisher_builder_from_url(b, url.as_ptr()) }, 0);
+            assert_eq!(read(b), from_url);
+            assert_eq!(unsafe { set(b, 777) }, 0);
+            let mut want = from_url;
+            want[i] = 777;
+            assert_eq!(read(b), want, "setter {i}");
+            unsafe { tst_hls_publisher_builder_free(b) };
+        }
+    }
 }
