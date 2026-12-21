@@ -236,6 +236,20 @@ fn read_at_rate_hitting(
     within: Duration,
     mut between: impl FnMut(&TcpStream),
 ) -> (End, Duration, usize) {
+    read_at_rate_while(s, rate, within, |s| {
+        between(s);
+        true
+    })
+}
+
+/// [`read_at_rate`] while `go_on`, asked with the stream after each read,
+/// holds; `Open` once it does not.
+fn read_at_rate_while(
+    s: &mut TcpStream,
+    rate: usize,
+    within: Duration,
+    mut go_on: impl FnMut(&TcpStream) -> bool,
+) -> (End, Duration, usize) {
     let t0 = Instant::now();
     let mut buf = vec![0u8; 64 * 1024];
     let step = (rate / 10).clamp(1, buf.len());
@@ -251,7 +265,9 @@ fn read_at_rate_hitting(
             Ok(n) => got += n,
             Err(e) => return (end_of(&e), t0.elapsed(), got),
         }
-        between(s);
+        if !go_on(s) {
+            return (End::Open, t0.elapsed(), got);
+        }
         let due = Duration::from_secs_f64(got as f64 / rate as f64);
         if let Some(wait) = due.checked_sub(t0.elapsed()) {
             std::thread::sleep(wait);
@@ -2429,6 +2445,42 @@ fn connect_small_window(addr: SocketAddr) -> TcpStream {
     s
 }
 
+/// Reads `s`, whose request was written at `asked` and whose body has
+/// `left` bytes still to come, at 8 KiB a second, below the default
+/// `min_send_rate`, until the server counts it in `write_timeouts`, then at
+/// once until the connection ends: the count came no sooner than one
+/// `write_timeout` after the request, and the reset cut the body. macOS
+/// hands out what its kernel holds before it reports a reset
+/// (`soreceive` in its `uipc_socket.c`), and the window there holds more
+/// than such a reader takes in the wait ([`connect_small_window`]).
+fn assert_slow_reader_reset(
+    p: &HlsPublisher,
+    s: &mut TcpStream,
+    asked: Instant,
+    write_timeout: Duration,
+    left: usize,
+) {
+    let counted = || p.server_stats().unwrap().write_timeouts >= 1;
+    let (end, took, got) = read_at_rate_while(s, 8 * 1024, SLACK * 2, |_| !counted());
+    let seen = asked.elapsed();
+    let st = server_stats_when(p, |s| s.write_timeouts >= 1);
+    assert_eq!(st.write_timeouts, 1, "{got} bytes read in {took:?}; {st:?}");
+    assert!(seen >= write_timeout, "counted within {seen:?}");
+    // A reset already read is not read again.
+    let (end, got) = match end {
+        End::Open => {
+            let (end, _, rest) = wait_end_tcp(s, Instant::now(), SLACK);
+            (end, got + rest)
+        }
+        end => (end, got),
+    };
+    assert_eq!(
+        (end, got < left),
+        (End::Reset, true),
+        "{got} of {left} bytes read"
+    );
+}
+
 /// With small buffers on both sides a reader moves bytes every fraction of
 /// a second, so the write timeout alone keeps any of them. Below 32 KiB a
 /// second, the default `min_send_rate`, one is reset once a write timeout
@@ -2444,13 +2496,9 @@ fn a_reader_below_the_minimum_send_rate_is_reset_and_one_above_it_reads_on() {
     let mut slow = connect_small_window(addr);
     let asked = Instant::now();
     slow.write_all(get("/segment_00000.ts").as_bytes()).unwrap();
-    let (status, _, _) = read_head(&mut slow);
+    let (status, len, have) = read_head(&mut slow);
     assert_eq!(status, 200);
-    let (end, took, got) = read_at_rate(&mut slow, 8 * 1024, SLACK * 2);
-    assert_eq!(end, End::Reset, "{got} bytes read in {took:?}");
-    assert!(asked.elapsed() >= write_timeout, "reset after {took:?}");
-    let st = server_stats_when(&p, |s| s.write_timeouts >= 1);
-    assert_eq!(st.write_timeouts, 1, "{st:?}");
+    assert_slow_reader_reset(&p, &mut slow, asked, write_timeout, len - have);
 
     let mut fast = connect_small_window(addr);
     fast.write_all(get("/segment_00000.ts").as_bytes()).unwrap();
@@ -2478,16 +2526,10 @@ fn a_lingering_reader_below_the_minimum_send_rate_is_reset_and_one_above_it_is_l
     let asked = Instant::now();
     slow.write_all(get_closing("/segment_00000.ts").as_bytes())
         .unwrap();
-    let (status, _, _) = read_head(&mut slow);
+    let (status, len, have) = read_head(&mut slow);
     assert_eq!(status, 200);
-    let (end, took, got) = read_at_rate(&mut slow, 8 * 1024, SLACK * 2);
-    assert_eq!(end, End::Reset, "{got} bytes read in {took:?}");
-    assert!(
-        asked.elapsed() >= Duration::from_millis(1000),
-        "reset after {took:?}"
-    );
-    let st = server_stats_when(&p, |s| s.write_timeouts >= 1);
-    assert_eq!(st.write_timeouts, 1, "{st:?}");
+    let write_timeout = Duration::from_millis(1000);
+    assert_slow_reader_reset(&p, &mut slow, asked, write_timeout, len - have);
 
     let mut fast = connect_small_window(addr);
     fast.write_all(get_closing("/segment_00000.ts").as_bytes())
