@@ -153,9 +153,10 @@ pub(crate) struct Viewer {
     /// records from another source are dropped, and the pin is this address:
     /// the handshake proves who holds the keys, not where it was sent from.
     pub(crate) dtls_source: Option<SocketAddr>,
-    /// The address the session connected from. Once set, only datagrams
-    /// from it reach the session and only it is sent to: a NAT rebinding
-    /// or an interface change needs a new session.
+    /// The address the session connected from. Once set, every datagram
+    /// from it goes to the session without str0m being asked, no other
+    /// reaches the session, and only it is sent to: a NAT rebinding or an
+    /// interface change needs a new session.
     pub(crate) pinned: Option<SocketAddr>,
     /// str0m's next deadline for this session.
     pub(crate) timeout: Instant,

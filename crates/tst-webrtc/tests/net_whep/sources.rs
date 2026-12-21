@@ -1,8 +1,9 @@
 //! The addresses a session takes datagrams from: the address that
 //! carried the handshake is pinned, and before that at most 16
 //! distinct sources are admitted. The extra sources send STUN binding
-//! requests built with the session's own ICE credentials, so they pass
-//! str0m's routing and only the source rules stop them.
+//! requests built with the session's own ICE credentials, so only the
+//! source rules stop them: before the pin str0m takes them for the
+//! session, and once it is set the session takes only its pinned address.
 
 use std::net::{SocketAddr, UdpSocket};
 use std::time::{Duration, Instant};

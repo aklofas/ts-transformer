@@ -1233,6 +1233,11 @@ fn a_session_whose_every_step_panics_is_counted_once() {
     assert_eq!(status, 404);
 }
 
+/// A test hook sent from a viewer's own socket: from then on, asking that
+/// viewer's session whether it accepts a datagram panics.
+#[cfg(feature = "test-hooks")]
+const ACCEPTS_PANIC_MARKER: &[u8] = b"\x80tsthookacceptspanic";
+
 /// Posts an offer whose ICE ufrag carries a test hook: asking the session
 /// it creates whether it accepts a datagram panics, for every datagram.
 /// That session never connects, so until the ICE timeout (10 s) reaps it,
@@ -1368,6 +1373,58 @@ fn a_second_session_whose_matching_panics_drops_the_datagram() {
         "{s:?}"
     );
     assert_eq!(m.sessions().len(), 3);
+}
+
+/// A connected session is matched by its viewer's address without asking
+/// str0m: its datagrams reach it even when asking it would panic, and a
+/// stranger's datagram costs no panic either.
+#[cfg(feature = "test-hooks")]
+#[test]
+fn a_connected_session_takes_its_datagrams_without_being_asked() {
+    let srv = WhepServer::bind("whep://127.0.0.1:0").unwrap();
+    let m = srv.add_mount("/cam", MountConfig::default()).unwrap();
+    let mut viewers = [TestViewer::new(), TestViewer::new()];
+    let sdp: Vec<(String, String)> = viewers.iter_mut().map(|v| post(&srv, v)).collect();
+    connect_all(&m, &mut viewers);
+    // From here asking the first viewer's session panics. The trigger and
+    // the check after it leave the same socket, and the server reads its
+    // socket in order, so the trigger is in effect for the check.
+    viewers[0]
+        .sock
+        .send_to(ACCEPTS_PANIC_MARKER, srv.media_addr())
+        .unwrap();
+    let (panicked, unrouted) = quiet_counts(&srv);
+    for (v, (offer, answer)) in viewers.iter().zip(&sdp) {
+        let check = binding_request(offer, answer);
+        assert!(
+            answered(srv.media_addr(), &v.sock, &check),
+            "{:?}",
+            srv.stats()
+        );
+    }
+    let stranger = std::net::UdpSocket::bind("127.0.0.1:0").unwrap();
+    stranger
+        .send_to(b"\x80\x60\x00\x01not-for-anyone", srv.media_addr())
+        .unwrap();
+    assert!(eventually(
+        || srv.stats().datagrams_unrouted > unrouted,
+        CONNECT
+    ));
+    assert_eq!(
+        quiet_counts(&srv),
+        (panicked, unrouted + 1),
+        "{:?}",
+        srv.stats()
+    );
+
+    for (i, (au, key)) in h264_gop().iter().take(5).enumerate() {
+        m.push_video(au, pts(i), *key).unwrap();
+    }
+    for v in &mut viewers {
+        assert!(v.pump(|v| v.frames.len() >= 5, DELIVER), "{}", v.trace());
+    }
+    let s = srv.stats();
+    assert_eq!((s.active_sessions, s.sessions_ended_panic), (2, 0), "{s:?}");
 }
 
 /// A `recvonly` offer whose `m=` line lists only 120 and that maps 121,

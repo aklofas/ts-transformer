@@ -850,12 +850,15 @@ impl Media {
         let buf = &self.buf[..n];
         let viewers = &self.viewers;
         // Every datagram, from any address, is classified and offered to the
-        // sessions before one owns it. A str0m panic here closes nothing, so
-        // a sender cannot end a chosen viewer this way. A panic while one
-        // session is asked skips that session for this datagram only, so it
-        // cuts no other session off; the sessions after it are asked without
-        // a guard of their own, and a second panic drops the datagram: one
-        // datagram costs at most two panics.
+        // sessions before one owns it. A session fixed to its viewer's
+        // address takes that address's datagrams, and no other, without
+        // asking str0m; str0m is asked only by sessions still connecting,
+        // which connect or are reaped within the ICE timeout. A str0m panic
+        // here closes nothing, so a sender cannot end a chosen viewer this
+        // way. A panic while one session is asked skips that session for
+        // this datagram only, so it cuts no other session off; the sessions
+        // after it are asked without a guard of their own, and a second
+        // panic drops the datagram: one datagram costs at most two panics.
         let mut skipped = None;
         let classified = contain_panic(
             || {
@@ -883,8 +886,12 @@ impl Media {
                     if let Input::Receive(_, r) = &mut input {
                         r.destination = destination_for(&v.candidates, local, source);
                     }
-                    // `accepts` takes the session by shared reference, so a
-                    // panic in it leaves nothing half-updated.
+                    if let Some(pinned) = v.pinned {
+                        return pinned == source;
+                    }
+                    // `accepts` takes the session by shared reference and, in
+                    // str0m 0.24.1, touches no interior state, so a panic in
+                    // it leaves nothing half-updated.
                     let ask = || {
                         #[cfg(feature = "test-hooks")]
                         if v.hook_accepts_panics {
@@ -1694,7 +1701,7 @@ fn count_datagram_panic(
     *logged_at = Some(now);
     let total = counters.datagrams_panicked;
     if dropped {
-        warn!(panic = ?message, %source, total, "str0m panicked while classifying a datagram; the datagram is dropped");
+        warn!(panic = ?message, %source, total, "str0m panicked while matching a datagram to its session; the datagram is dropped");
     } else {
         warn!(panic = ?message, %source, total, "str0m panicked while a session was asked about a datagram; that session is skipped for it");
     }

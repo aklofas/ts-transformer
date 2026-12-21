@@ -367,7 +367,10 @@ A panic inside the WebRTC stack ends only the session it belongs to
 (`sessions_ended_panic`), and a panic while a datagram is matched to its
 session closes nothing (`datagrams_panicked`): a session whose answer panics
 is skipped for that datagram only, and a second panic for the same datagram
-drops it. The default panic hook still prints one line to stderr per panic, so an
+drops it. Only sessions still connecting are asked; a connected session
+takes the datagrams from its viewer's address without being asked, so such
+a panic lasts at most until the session connects or is closed at its 10 s
+connect deadline. The default panic hook still prints one line to stderr per panic, so an
 application whose peers could trigger one with every datagram may want its
 own hook, and a build with `panic = "abort"` gets no containment: the first
 panic ends the process.

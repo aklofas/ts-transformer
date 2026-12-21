@@ -11,7 +11,9 @@ use tst_core::mpegts::common::Pts90khz;
 use tst_test_helpers::capability::skip_unless_required;
 use tst_webrtc::{MountConfig, MountHandle, WhepServer};
 
-use crate::fixtures::{TestViewer, connect_all, h264_gop, pump_all, whep_post};
+use crate::fixtures::{
+    TestViewer, answered, binding_request, connect_all, h264_gop, pump_all, whep_post,
+};
 
 const DELIVER: Duration = Duration::from_secs(10);
 
@@ -79,9 +81,22 @@ fn a_wildcard_bind_still_serves_a_loopback_viewer_on_loopback() {
     let m = srv.add_mount("/cam", MountConfig::default()).unwrap();
     let mut v = [TestViewer::new()];
     let loopback = IpAddr::V4(Ipv4Addr::LOCALHOST);
-    assert_eq!(join_on(&srv, loopback, &mut v[0]), [loopback]);
+    let offer = v[0].offer(false);
+    let to = SocketAddr::new(loopback, srv.local_addr().port());
+    let (status, _, answer) = whep_post(to, "/cam", &offer, None);
+    assert_eq!(status, 201, "offer refused: {answer}");
+    v[0].accept_answer(&answer);
+    assert_eq!(candidate_ips(&answer), [loopback]);
     connect_all(&m, &mut v);
     play(&m, 0, &mut v);
+    // A binding request reaches the connected session addressed to its own
+    // candidate, not to the wildcard address, so the session answers it.
+    let media = SocketAddr::new(loopback, srv.media_addr().port());
+    assert!(answered(
+        media,
+        &v[0].sock,
+        &binding_request(&offer, &answer)
+    ));
 }
 
 #[test]
