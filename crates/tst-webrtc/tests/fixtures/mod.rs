@@ -3,8 +3,11 @@
 //! (re-exported here); this module adds the media fixtures (a 30-frame
 //! H.264 GOP, ST 0601 records) and the tests' own bounds.
 
-use std::time::Duration;
+use std::net::{SocketAddr, UdpSocket};
+use std::time::{Duration, Instant};
 
+use str0m::crypto::from_feature_flags;
+use str0m::ice::{StunMessage, TransId};
 use tst_core::klv::st0601::{UasDatalinkLs, encode_to_vec};
 pub use tst_test_helpers::whep_viewer::*;
 use tst_webrtc::MountHandle;
@@ -40,6 +43,60 @@ pub fn connect_all(m: &MountHandle, viewers: &mut [TestViewer]) {
     );
     let traces: Vec<String> = viewers.iter().map(TestViewer::trace).collect();
     assert!(ok, "viewers did not connect: {traces:?}");
+}
+
+/// The value of the first `a=<attr>:` line of `sdp`.
+pub fn sdp_attr<'a>(sdp: &'a str, attr: &str) -> &'a str {
+    let prefix = format!("a={attr}:");
+    sdp.lines()
+        .find_map(|l| l.trim_end().strip_prefix(prefix.as_str()))
+        .unwrap_or_else(|| panic!("no a={attr} in the SDP"))
+}
+
+/// A binding request with `USE-CANDIDATE`, as a controlling viewer sends
+/// it, authenticated with the server's password from `answer`.
+pub fn binding_request(offer: &str, answer: &str) -> Vec<u8> {
+    let username = format!(
+        "{}:{}",
+        sdp_attr(answer, "ice-ufrag"),
+        sdp_attr(offer, "ice-ufrag")
+    );
+    let password = sdp_attr(answer, "ice-pwd");
+    let msg = StunMessage::binding_request(&username, TransId::new(), true, 1, 0x6e00_01ff, true);
+    let provider = from_feature_flags();
+    let mut buf = vec![0; 1500];
+    let n = msg
+        .to_bytes(Some(password.as_bytes()), &mut buf, |k, p| {
+            provider.sha1_hmac_provider.sha1_hmac(k, p)
+        })
+        .expect("the request encodes");
+    buf.truncate(n);
+    buf
+}
+
+/// Sends `request`, a binding request, from `sock` to `media` and reports
+/// whether a binding success with its transaction id came back within
+/// 500 ms: only the session the request reached answers it. Drains what
+/// waits on `sock` first.
+pub fn answered(media: SocketAddr, sock: &UdpSocket, request: &[u8]) -> bool {
+    let mut buf = [0u8; 2048];
+    sock.set_read_timeout(Some(Duration::from_millis(1)))
+        .unwrap();
+    while sock.recv_from(&mut buf).is_ok() {}
+    sock.send_to(request, media).unwrap();
+    sock.set_read_timeout(Some(Duration::from_millis(20)))
+        .unwrap();
+    let end = Instant::now() + Duration::from_millis(500);
+    while Instant::now() < end {
+        if let Ok((n, from)) = sock.recv_from(&mut buf) {
+            // A binding success response: type 0x0101.
+            if from == media && n >= 20 && buf[..2] == [0x01, 0x01] && buf[8..20] == request[8..20]
+            {
+                return true;
+            }
+        }
+    }
+    false
 }
 
 /// The 30-frame GOP: IDR first, then 29 P frames, each opened by an AUD.
