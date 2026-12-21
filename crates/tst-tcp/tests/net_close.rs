@@ -20,8 +20,14 @@
 //! Every test carries `loopback` in its name, so nextest runs it in the
 //! serialised `network` group.
 
+#[cfg(feature = "tls")]
+#[path = "support/certs.rs"]
+mod certs;
+#[path = "support/numbered.rs"]
+mod numbered;
 #[path = "support/small_window.rs"]
 mod small_window;
+use numbered::numbered;
 use small_window::small_window_listener;
 
 use std::io::{ErrorKind, Read, Write};
@@ -53,22 +59,6 @@ fn at_least_the_bound() -> Duration {
 /// A close that waited for its bound took at most this long.
 fn at_most_the_bound() -> Duration {
     scaled(BOUND + TICK)
-}
-
-/// `len` bytes of numbered TS packets: packet `k` is `0x47`, the null PID,
-/// then `k` big-endian, so a duplicated or lost stretch shows at its place.
-fn numbered(len: usize) -> Vec<u8> {
-    let mut out = Vec::with_capacity(len + 188);
-    let mut k = 0u32;
-    while out.len() < len {
-        let mut p = [0xA5u8; 188];
-        p[..4].copy_from_slice(&[0x47, 0x1F, 0xFF, 0x10]);
-        p[4..8].copy_from_slice(&k.to_be_bytes());
-        out.extend_from_slice(&p);
-        k += 1;
-    }
-    out.truncate(len);
-    out
 }
 
 /// Where `got` first leaves `want`, for a failed comparison.
@@ -466,6 +456,7 @@ fn finish_reports_what_a_reset_during_the_close_dropped_loopback() {
 #[cfg(feature = "tls")]
 mod tls {
     use super::*;
+    use crate::certs::Certs;
     use std::sync::Arc;
     use tst_core::mpegts::mux::MuxerConfig;
     use tst_core::transport::{BrokenCause, RecvTransport};
@@ -509,38 +500,6 @@ mod tls {
     fn sleep_until(at: Instant, after: Duration) {
         if let Some(w) = (at + after).checked_duration_since(Instant::now()) {
             thread::sleep(w);
-        }
-    }
-
-    /// A self-signed `localhost` certificate: the server's config and the
-    /// client's `ca=` file (kept while the directory lives).
-    struct Certs {
-        dir: tempfile::TempDir,
-        server: Arc<rustls::ServerConfig>,
-    }
-
-    impl Certs {
-        fn new() -> Self {
-            let cert = rcgen::generate_simple_self_signed(vec!["localhost".to_string()])
-                .expect("self-signed cert");
-            let dir = tempfile::tempdir().expect("tempdir");
-            std::fs::write(dir.path().join("cert.pem"), cert.cert.pem()).expect("write cert.pem");
-            let server = tst_core::net::tls::server_config_from_pem(
-                cert.cert.pem().as_bytes(),
-                cert.signing_key.serialize_pem().as_bytes(),
-            )
-            .expect("server config");
-            Self {
-                dir,
-                server: Arc::new(server),
-            }
-        }
-
-        fn url(&self, port: u16) -> String {
-            format!(
-                "tcps://localhost:{port}?ca={}",
-                self.dir.path().join("cert.pem").display()
-            )
         }
     }
 

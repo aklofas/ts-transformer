@@ -29,6 +29,8 @@ import tstrans
 from tstrans import shells, tcp
 from tstrans.exceptions import TstError
 
+from _builders.numbered import numbered
+
 BUNDLE = 1316
 WAIT_S = 20.0
 IS_LINUX = sys.platform.startswith("linux")
@@ -39,14 +41,6 @@ IS_LINUX = sys.platform.startswith("linux")
 # macOS and Windows in the tst-tcp crate.
 pytestmark = pytest.mark.skipif(not IS_LINUX, reason="needs Linux's count of unsent bytes")
 PKG_PARENT = str(Path(tstrans.__file__).resolve().parent.parent)
-
-
-def _numbered(bundles: int) -> bytes:
-    """`bundles` bundles of TS packets, each packet carrying its number."""
-    out = bytearray()
-    for k in range(bundles * BUNDLE // 188):
-        out += bytes([0x47, 0x1F, 0xFF, 0x10]) + k.to_bytes(4, "big") + bytes(180)
-    return bytes(out)
 
 
 def _queued(conn: socket.socket) -> int | None:
@@ -133,7 +127,7 @@ def _send_until_parked(send: Callable[[bytes], None], cancel: Callable[[], None]
     """Send bundles until a send has not returned for 300 ms, then fire
     `cancel` from another thread; the parked send then raises. Returns the
     bytes the sends took."""
-    bundle = _numbered(1)
+    bundle = numbered(1)
     last = [time.monotonic()]
     stop = threading.Event()
 
@@ -193,7 +187,7 @@ def test_a_parked_sender_cancelled_then_closed_resets() -> None:
 def test_a_sender_left_by_its_with_block_delivers_every_byte() -> None:
     """The `with` exit is the ordinary close, although it cancels first."""
     peer = _Peer(slow=True)
-    payload = _numbered(399)
+    payload = numbered(399)
     try:
         with shells.Sender.open(peer.url()) as tx:
             _send_all(tx.send_bytes, payload)
@@ -219,7 +213,7 @@ def test_a_parked_tcp_transport_cancelled_then_closed_resets() -> None:
 def test_a_finished_sender_cancelled_then_closed_delivers_every_byte() -> None:
     """The first end wins."""
     peer = _Peer(slow=True)
-    payload = _numbered(399)
+    payload = numbered(399)
     try:
         tx = shells.Sender.open(peer.url())
         _send_all(tx.send_bytes, payload)
@@ -235,7 +229,7 @@ def test_a_finished_sender_cancelled_then_closed_delivers_every_byte() -> None:
 def test_a_sender_collected_without_close_delivers_every_byte() -> None:
     """The implicit drop's own cancel is not the caller's."""
     peer = _Peer(slow=True)
-    payload = _numbered(100)
+    payload = numbered(100)
     try:
         tx = shells.Sender.open(peer.url("?sndbuf=256K"))
         _send_all(tx.send_bytes, payload)
@@ -306,7 +300,7 @@ def _run_to_exit(peer: _Peer, how: str) -> subprocess.CompletedProcess[str]:
 def test_a_sender_open_at_interpreter_exit_delivers_every_byte() -> None:
     """The exit hook's cancel is not the caller's."""
     peer = _Peer(slow=True)
-    payload = _numbered(100)
+    payload = numbered(100)
     try:
         r = _run_to_exit(peer, "handler")
         assert "Sender closed" in r.stderr, "the handler did not drop the sender: " + r.stderr
@@ -320,7 +314,7 @@ def test_a_sender_left_in_a_module_global_at_exit_delivers_every_byte() -> None:
     """Without a handler, CPython drops the module-global shell while
     it finalises, after the exit hook: that end is the ordinary close too."""
     peer = _Peer(slow=True)
-    payload = _numbered(100)
+    payload = numbered(100)
     try:
         r = _run_to_exit(peer, "none")
         assert "Sender closed" in r.stderr, "the interpreter did not drop the sender: " + r.stderr

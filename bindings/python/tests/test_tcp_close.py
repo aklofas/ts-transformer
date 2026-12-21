@@ -16,17 +16,11 @@ import pytest
 from tstrans import shells
 from tstrans.exceptions import TcpError, TcpErrorKind
 
+from _builders.numbered import numbered
+
 BUNDLE = 1316
 WAIT_S = 20.0
 IS_LINUX = sys.platform.startswith("linux")
-
-
-def _numbered(bundles: int) -> bytes:
-    """`bundles` bundles of TS packets, each packet carrying its number."""
-    out = bytearray()
-    for k in range(bundles * BUNDLE // 188):
-        out += bytes([0x47, 0x1F, 0xFF, 0x10]) + k.to_bytes(4, "big") + bytes(180)
-    return bytes(out)
 
 
 def _listener(small_window: bool) -> socket.socket:
@@ -66,7 +60,7 @@ def test_finish_raises_when_the_receiver_resets_during_the_close() -> None:
         port = srv.getsockname()[1]
         # 48 bundles fit the send buffer asked for, so no send waits.
         tx = shells.Sender.open(f"tcp://127.0.0.1:{port}?sndbuf=256K")
-        _send_all(tx, _numbered(48))
+        _send_all(tx, numbered(48))
         closing.set()
         t0 = time.monotonic()
         with pytest.raises(TcpError) as ei:
@@ -108,7 +102,7 @@ def test_a_close_to_a_receiver_that_stays_open_lets_other_threads_run() -> None:
     try:
         port = srv.getsockname()[1]
         tx = shells.Sender.open(f"tcp://127.0.0.1:{port}")
-        _send_all(tx, _numbered(10))
+        _send_all(tx, numbered(10))
         counting.set()
         counter = threading.Thread(target=count, daemon=True)
         counter.start()
