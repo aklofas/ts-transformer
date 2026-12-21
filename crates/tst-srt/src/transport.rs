@@ -378,6 +378,8 @@ impl Transport for SrtTransport {
                 // this side only. A read that fails holds nothing. The
                 // state can still read `Connected` here: libsrt reports
                 // the break to a call a moment before its state shows it.
+                // A socket that reads `Closed` also reads `None` from
+                // `held_in_order()` today; the state check holds if that ends.
                 let state = socket.state();
                 #[cfg(test)]
                 let state = drain_hooks::state(state);
@@ -637,6 +639,8 @@ impl SrtTransport {
         let state = socket.state();
         #[cfg(test)]
         let state = drain_hooks::state(state);
+        // A socket that reads `Closed` also reads `None` from
+        // `held_in_order()` today; the `Closed` check holds if that ends.
         if now >= drain.until
             || state == SrtSocketState::Closed
             || socket.held_in_order().is_none_or(|held| held <= 0)
