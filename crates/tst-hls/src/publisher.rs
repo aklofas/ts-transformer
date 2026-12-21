@@ -12,6 +12,13 @@ use crate::segmenter::Segmenter;
 use crate::stats::HlsStats;
 
 /// HLS publisher.
+///
+/// # Panics
+///
+/// A thread that panicked while holding the publisher's lock leaves the
+/// publisher in a state nothing can trust, so every later call on it panics
+/// too: that failure is terminal, not recoverable. The built-in HTTP server
+/// answers 500 instead of panicking.
 pub struct HlsPublisher {
     pub(crate) state: Arc<Mutex<State>>,
     pub(crate) finished: bool,
@@ -595,5 +602,37 @@ mod tests {
         let mut resp = String::new();
         sock.read_to_string(&mut resp).unwrap();
         assert!(resp.contains("401 Unauthorized"));
+    }
+
+    /// One keep-alive connection: each request on it is answered 500 while the
+    /// publisher's lock is poisoned, for the playlist and a segment alike.
+    #[cfg(feature = "serve")]
+    #[test]
+    fn a_poisoned_publisher_answers_500() {
+        use std::io::{Read, Write};
+        let cfg = HlsConfig {
+            output_dir: tmpdir("poisoned"),
+            bind: "127.0.0.1:0".parse().unwrap(),
+            ..HlsConfig::default()
+        };
+        let p = HlsPublisher::with_config(cfg).unwrap();
+        let state = p.state.clone();
+        let _ = std::thread::spawn(move || {
+            let _held = state.lock().unwrap();
+            panic!("poison the publisher's lock");
+        })
+        .join();
+        assert!(p.state.is_poisoned());
+
+        let mut sock = std::net::TcpStream::connect(p.local_addr().unwrap()).unwrap();
+        sock.set_read_timeout(Some(Duration::from_secs(5))).unwrap();
+        for path in ["/playlist.m3u8", "/seg-0.ts", "/playlist.m3u8"] {
+            let req = format!("GET {path} HTTP/1.1\r\nHost: t\r\n\r\n");
+            sock.write_all(req.as_bytes()).unwrap();
+            let mut buf = [0u8; 512];
+            let n = sock.read(&mut buf).unwrap_or(0);
+            let head = String::from_utf8_lossy(&buf[..n]);
+            assert!(head.starts_with("HTTP/1.1 500 "), "{path}: {head:?}");
+        }
     }
 }

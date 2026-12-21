@@ -1256,6 +1256,17 @@ impl Drop for StallGuard {
     }
 }
 
+/// The answer when the publisher's lock is poisoned: a thread panicked while
+/// holding it, so its state cannot be trusted.
+fn internal_error() -> Response<ResponseBody> {
+    Response::builder()
+        .status(StatusCode::INTERNAL_SERVER_ERROR)
+        .body(ResponseBody::whole(Bytes::from_static(
+            b"Internal Server Error",
+        )))
+        .unwrap()
+}
+
 /// Per-request handler.
 async fn serve(req: Request<Incoming>, server: &Server) -> Response<ResponseBody> {
     let state = &server.state;
@@ -1279,7 +1290,9 @@ async fn serve(req: Request<Incoming>, server: &Server) -> Response<ResponseBody
     match route(req.method(), req.uri().path()) {
         Route::Playlist => {
             let pl = {
-                let s = state.lock().expect("HlsPublisher poisoned");
+                let Ok(s) = state.lock() else {
+                    return internal_error();
+                };
                 // A VOD playlist must not change once served (RFC 8216
                 // section 4.3.3.5), so none exists until finish.
                 if s.segmenter.mode() == HlsMode::Vod && !s.finished {
@@ -1303,7 +1316,9 @@ async fn serve(req: Request<Incoming>, server: &Server) -> Response<ResponseBody
         Route::Segment(name) => {
             // Resolve under the lock, then release it before doing I/O.
             let dir = {
-                let s = state.lock().expect("HlsPublisher poisoned");
+                let Ok(s) = state.lock() else {
+                    return internal_error();
+                };
                 s.segmenter.serve_lookup(&name)
             };
             let opened = match dir {
