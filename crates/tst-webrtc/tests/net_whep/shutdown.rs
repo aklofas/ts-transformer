@@ -595,6 +595,38 @@ fn a_request_a_running_media_thread_drops_unanswered_is_a_timeout() {
     srv.stop();
 }
 
+/// A refusal through the media thread's death comes only once the readers
+/// show no session: while the dying thread holds before it publishes that,
+/// `set_max_viewers` still answers `Ok` with the sessions showing, and the
+/// first `Shutdown` finds the readers at zero.
+#[cfg(feature = "test-hooks")]
+#[test]
+fn a_refusal_through_the_death_comes_only_once_the_readers_show_no_session() {
+    let (srv, m, _viewers) = serving(2);
+    let mut marker = END_SESSIONS_HOOK_MARKER.to_vec();
+    marker.push(5);
+    let poke = std::net::UdpSocket::bind("127.0.0.1:0").unwrap();
+    poke.send_to(&marker, srv.media_addr()).unwrap();
+    let deadline = Instant::now() + Duration::from_secs(5);
+    let mut answered_while_held = 0;
+    let at_first_refusal = loop {
+        assert!(Instant::now() < deadline, "never refused");
+        let held = srv.stall_for_test().0.is_some();
+        let answer = srv.set_max_viewers(3);
+        let now = readers(&srv, &m);
+        match answer {
+            Ok(()) if held && now != (0, 0, 0) => answered_while_held += 1,
+            Ok(()) => {}
+            Err(WhepServerError::Shutdown) => break now,
+            Err(e) => panic!("{e:?}"),
+        }
+        thread::sleep(Duration::from_millis(1));
+    };
+    assert_eq!(at_first_refusal, (0, 0, 0), "the readers at the first Shutdown");
+    assert!(answered_while_held > 0, "no answer while the thread held");
+    srv.stop();
+}
+
 /// Sends `srv`'s media thread the datagram that ends it and waits until it
 /// holds: the next request or push queued ends it.
 #[cfg(feature = "test-hooks")]

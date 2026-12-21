@@ -466,7 +466,10 @@ const ACCEPTS_PANIC_MARKER: &[u8] = b"\x80tsthookacceptspanic";
 /// the counters, each outside every guard; `4` its reply dropped
 /// unanswered, the thread going on. After such a panic the thread holds
 /// once more, unwinding, before it publishes that no session is open,
-/// until the next request is queued (at most `HOLD_LIMIT`).
+/// until the next request is queued (at most `HOLD_LIMIT`). With `5` no
+/// request is involved: the thread panics at once and holds, unwinding,
+/// for the whole `HOLD_LIMIT`. Each unwinding hold is recorded in the
+/// stall slot.
 #[cfg(feature = "test-hooks")]
 const END_SESSIONS_HOOK_MARKER: &[u8] = b"\x80tsthookendsessions";
 
@@ -783,9 +786,19 @@ impl Drop for NoSessionsOnUnwind {
         #[cfg(feature = "test-hooks")]
         if let Some(pending) = &self.hold_on {
             let began = Instant::now();
+            *self
+                .published
+                .stall
+                .lock()
+                .unwrap_or_else(PoisonError::into_inner) = (Some(began), None);
             while !pending.load(Ordering::Acquire) && began.elapsed() < HOLD_LIMIT {
                 thread::sleep(Duration::from_millis(1));
             }
+            self.published
+                .stall
+                .lock()
+                .unwrap_or_else(PoisonError::into_inner)
+                .1 = Some(Instant::now());
         }
         self.published.store_no_sessions();
         let mounts = self.mounts.lock().unwrap_or_else(PoisonError::into_inner);
@@ -946,6 +959,11 @@ impl Media {
             .strip_prefix(END_SESSIONS_HOOK_MARKER)
             .and_then(<[u8]>::first)
         {
+            if hook == 5 {
+                // A flag nothing sets: the guard holds its whole limit.
+                self._on_unwind.hold_on = Some(Arc::new(AtomicBool::new(false)));
+                panic!("test hook: a panic with no request in hand");
+            }
             self.end_sessions_hook = hook;
             hold_until_a_request_is_queued(&self.pending, &self.published);
             return;
