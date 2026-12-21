@@ -10,7 +10,7 @@ pub(crate) fn build_server_stats<'l>(
     env: &mut Env<'l>,
     r: &tst_webrtc::ServerStats,
 ) -> jni::errors::Result<JObject<'l>> {
-    env.ensure_local_capacity(54)?;
+    env.ensure_local_capacity(58)?;
     let b = env.new_object(
         crate::jutil::FindClass(jni_str!("org/tstrans/webrtc/ServerStats$Builder")),
         jni_sig!("()V"),
@@ -66,6 +66,12 @@ pub(crate) fn build_server_stats<'l>(
     )?;
     env.call_method(
         &b,
+        jni_str!("sessionsEndedPanic"),
+        jni_sig!("(J)Lorg/tstrans/webrtc/ServerStats$Builder;"),
+        &[JValue::Long(r.sessions_ended_panic as i64)],
+    )?;
+    env.call_method(
+        &b,
         jni_str!("rtpPacketsSent"),
         jni_sig!("(J)Lorg/tstrans/webrtc/ServerStats$Builder;"),
         &[JValue::Long(r.rtp_packets_sent as i64)],
@@ -82,6 +88,12 @@ pub(crate) fn build_server_stats<'l>(
         jni_sig!("(J)Lorg/tstrans/webrtc/ServerStats$Builder;"),
         &[JValue::Long(r.datagrams_unrouted as i64)],
     )?;
+    env.call_method(
+        &b,
+        jni_str!("datagramsPanicked"),
+        jni_sig!("(J)Lorg/tstrans/webrtc/ServerStats$Builder;"),
+        &[JValue::Long(r.datagrams_panicked as i64)],
+    )?;
     let obj = env
         .call_method(
             &b,
@@ -97,7 +109,7 @@ pub(crate) fn build_mount_stats<'l>(
     env: &mut Env<'l>,
     r: &tst_webrtc::MountStats,
 ) -> jni::errors::Result<JObject<'l>> {
-    env.ensure_local_capacity(72)?;
+    env.ensure_local_capacity(74)?;
     let b = env.new_object(
         crate::jutil::FindClass(jni_str!("org/tstrans/webrtc/MountStats$Builder")),
         jni_sig!("()V"),
@@ -174,6 +186,12 @@ pub(crate) fn build_mount_stats<'l>(
         jni_str!("klvDcDroppedViewer"),
         jni_sig!("(J)Lorg/tstrans/webrtc/MountStats$Builder;"),
         &[JValue::Long(r.klv_dc_dropped_viewer as i64)],
+    )?;
+    env.call_method(
+        &b,
+        jni_str!("klvDcSkippedUnopened"),
+        jni_sig!("(J)Lorg/tstrans/webrtc/MountStats$Builder;"),
+        &[JValue::Long(r.klv_dc_skipped_unopened as i64)],
     )?;
     env.call_method(
         &b,

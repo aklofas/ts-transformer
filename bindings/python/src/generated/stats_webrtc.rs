@@ -32,6 +32,9 @@ pub struct ServerStats {
     pub sessions_reaped_ice_timeout: u64,
     /// Sessions closed after the viewer disconnected.
     pub sessions_reaped_disconnected: u64,
+    /// Sessions closed because the WebRTC stack panicked in one of their
+    /// own steps. The panic ends only that session.
+    pub sessions_ended_panic: u64,
     /// RTP packets sent to all viewers.
     pub rtp_packets_sent: u64,
     /// RTP bytes sent to all viewers.
@@ -40,13 +43,20 @@ pub struct ServerStats {
     /// the one a session connected from, or came from a source beyond a
     /// session's pre-connect limit.
     pub datagrams_unrouted: u64,
+    /// Datagrams that met a panic of the WebRTC stack while they were
+    /// matched to their session, one count per datagram. A session whose
+    /// answer panics is skipped for that datagram, which can still reach
+    /// another session; any other panic, or a second one, drops the
+    /// datagram. No session is closed for it; these are not also counted in
+    /// `datagrams_unrouted`.
+    pub datagrams_panicked: u64,
 }
 
 #[pymethods]
 impl ServerStats {
     fn __repr__(&self) -> String {
         format!(
-            "ServerStats(mounts={}, active_sessions={}, sessions_total={}, sessions_rejected_cap={}, sessions_rejected_codec={}, sessions_rejected_auth={}, sessions_reaped_ice_timeout={}, sessions_reaped_disconnected={}, rtp_packets_sent={}, rtp_bytes_sent={}, datagrams_unrouted={})",
+            "ServerStats(mounts={}, active_sessions={}, sessions_total={}, sessions_rejected_cap={}, sessions_rejected_codec={}, sessions_rejected_auth={}, sessions_reaped_ice_timeout={}, sessions_reaped_disconnected={}, sessions_ended_panic={}, rtp_packets_sent={}, rtp_bytes_sent={}, datagrams_unrouted={}, datagrams_panicked={})",
             self.mounts,
             self.active_sessions,
             self.sessions_total,
@@ -55,9 +65,11 @@ impl ServerStats {
             self.sessions_rejected_auth,
             self.sessions_reaped_ice_timeout,
             self.sessions_reaped_disconnected,
+            self.sessions_ended_panic,
             self.rtp_packets_sent,
             self.rtp_bytes_sent,
-            self.datagrams_unrouted
+            self.datagrams_unrouted,
+            self.datagrams_panicked
         )
     }
 }
@@ -73,9 +85,11 @@ impl From<&tst_webrtc::ServerStats> for ServerStats {
             sessions_rejected_auth: r.sessions_rejected_auth,
             sessions_reaped_ice_timeout: r.sessions_reaped_ice_timeout,
             sessions_reaped_disconnected: r.sessions_reaped_disconnected,
+            sessions_ended_panic: r.sessions_ended_panic,
             rtp_packets_sent: r.rtp_packets_sent,
             rtp_bytes_sent: r.rtp_bytes_sent,
             datagrams_unrouted: r.datagrams_unrouted,
+            datagrams_panicked: r.datagrams_panicked,
         }
     }
 }
@@ -135,6 +149,14 @@ pub struct MountStats {
     /// browser's `max-message-size`, a closed channel). The video behind
     /// such a message is sent regardless.
     pub klv_dc_dropped_viewer: u64,
+    /// KLV records not sent on a data channel that was not open yet: one
+    /// count per record for each connected viewer whose channel was not
+    /// open. The server's channel opens one round trip after the viewer
+    /// first sees it, and a viewer whose offer has no data-channel section
+    /// never opens one; a record pushed while a viewer is still connecting
+    /// is not sent to it and counted nowhere. Such a record still rides its
+    /// frame's SEI when the mount carries KLV in SEI.
+    pub klv_dc_skipped_unopened: u64,
     /// Audio packets accepted by `push_audio` for the viewers.
     pub audio_frames_pushed: u64,
     /// Audio pushes discarded: `push_audio` calls under `Drop` and demuxed
@@ -172,7 +194,7 @@ pub struct MountStats {
 impl MountStats {
     fn __repr__(&self) -> String {
         format!(
-            "MountStats(frames_pushed={}, keyframes_pushed={}, keyframe_flag_mismatch={}, viewers={}, viewers_waiting_keyframe={}, klv_records_pushed={}, klv_records_dropped_unbound={}, klv_sei_inserted={}, klv_sei_dropped_oversize={}, klv_dc_messages_sent={}, klv_dc_dropped_oversize={}, klv_dc_dropped_viewer={}, audio_frames_pushed={}, audio_frames_dropped={}, plis_received={}, nacks_received={}, viewer_packets_dropped_queue_full={}, rtp_clock_rebases={}, frames_pts_reordered={}, demux_nonconformant={})",
+            "MountStats(frames_pushed={}, keyframes_pushed={}, keyframe_flag_mismatch={}, viewers={}, viewers_waiting_keyframe={}, klv_records_pushed={}, klv_records_dropped_unbound={}, klv_sei_inserted={}, klv_sei_dropped_oversize={}, klv_dc_messages_sent={}, klv_dc_dropped_oversize={}, klv_dc_dropped_viewer={}, klv_dc_skipped_unopened={}, audio_frames_pushed={}, audio_frames_dropped={}, plis_received={}, nacks_received={}, viewer_packets_dropped_queue_full={}, rtp_clock_rebases={}, frames_pts_reordered={}, demux_nonconformant={})",
             self.frames_pushed,
             self.keyframes_pushed,
             self.keyframe_flag_mismatch,
@@ -185,6 +207,7 @@ impl MountStats {
             self.klv_dc_messages_sent,
             self.klv_dc_dropped_oversize,
             self.klv_dc_dropped_viewer,
+            self.klv_dc_skipped_unopened,
             self.audio_frames_pushed,
             self.audio_frames_dropped,
             self.plis_received,
@@ -212,6 +235,7 @@ impl From<&tst_webrtc::MountStats> for MountStats {
             klv_dc_messages_sent: r.klv_dc_messages_sent,
             klv_dc_dropped_oversize: r.klv_dc_dropped_oversize,
             klv_dc_dropped_viewer: r.klv_dc_dropped_viewer,
+            klv_dc_skipped_unopened: r.klv_dc_skipped_unopened,
             audio_frames_pushed: r.audio_frames_pushed,
             audio_frames_dropped: r.audio_frames_dropped,
             plis_received: r.plis_received,
