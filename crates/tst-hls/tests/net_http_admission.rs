@@ -212,7 +212,7 @@ fn connect(addr: SocketAddr) -> TcpStream {
 /// so only the kernel holds what the client has not taken: more than that
 /// window, and within it and the default send buffer (256 KiB). 244 KB; on
 /// macOS, whose window there is about 327 KB and whose send buffer about
-/// 278 KB, 470 KB.
+/// 278 KB, 470 KB. A Windows client takes it whole ([`STOP_CUTS`]).
 #[cfg(not(target_os = "macos"))]
 const KERNEL_SIZED_SEGMENT: usize = 188 * 1_300;
 #[cfg(target_os = "macos")]
@@ -2009,10 +2009,27 @@ fn a_client_that_takes_a_long_closed_response_frees_its_place_within_a_second() 
     p.finish().unwrap();
 }
 
+/// The send buffer and the segment of a lingering connection whose client
+/// has taken only part of its response when the server stops. A Windows
+/// client's receive buffer does not bound its window (Winsock's
+/// `SO_RCVBUF` "does not necessarily correspond to the size of the TCP
+/// receive window"), and one there took [`KERNEL_SIZED_SEGMENT`] whole:
+/// there the segment is 8.4 MB, which the server's kernel takes whole into
+/// a 16 MiB send buffer while the client takes nothing.
+#[cfg(not(windows))]
+const STOP_CUTS: (&str, usize) = ("", KERNEL_SIZED_SEGMENT);
+#[cfg(windows)]
+const STOP_CUTS: (&str, usize) = ("&send_buffer=16M", 188 * 44_600);
+
 #[test]
 fn a_lingering_connection_is_reset_when_the_server_stops() {
+    let (send_buffer, segment) = STOP_CUTS;
     // The write deadline is far off: only the stop ends this connection.
-    let (p, addr, _dir) = start("linger-stop", "write_timeout=600000", KERNEL_SIZED_SEGMENT);
+    let (p, addr, _dir) = start(
+        "linger-stop",
+        &format!("write_timeout=600000{send_buffer}"),
+        segment,
+    );
     let mut s = connect_small_window(addr);
     s.write_all(get_closing("/segment_00000.ts").as_bytes())
         .unwrap();
@@ -2020,7 +2037,7 @@ fn a_lingering_connection_is_reset_when_the_server_stops() {
     p.finish().unwrap();
     let (end, took, got) = wait_end_tcp(&mut s, Instant::now(), SLACK);
     assert_eq!(
-        (end, got < KERNEL_SIZED_SEGMENT),
+        (end, got < segment),
         (End::Reset, true),
         "{got} bytes read in {took:?} after the stop"
     );
@@ -2438,12 +2455,13 @@ fn a_steady_reader_outlasts_the_write_timeout() {
 /// A connection whose receive buffer is a few KiB: a client reading it
 /// slowly lets bytes through often, a few at a time, and one reading
 /// nothing takes no more of a response than that. It is asked before the
-/// connection opens, and a buffer asked for is not sized by the kernel's
-/// own tuning. macOS still enlarges it to whole segments, at least the
-/// loopback route's 48 KiB, and grows it by sixteen segments whenever less
-/// than that is free (`tcp_mss` in its `tcp_input.c`, `tcp_sbrcv_grow_rwin`
-/// in `tcp_subr.c`): on loopback, with 16 KiB segments, to about 327 KB,
-/// once.
+/// connection opens, and on Linux a buffer asked for is not sized by the
+/// kernel's own tuning. macOS still enlarges it to whole segments, at least
+/// the loopback route's 48 KiB, and grows it by sixteen segments whenever
+/// less than that is free (`tcp_mss` in its `tcp_input.c`,
+/// `tcp_sbrcv_grow_rwin` in `tcp_subr.c`): on loopback, with 16 KiB
+/// segments, to about 327 KB, once. On Windows it does not bound the window
+/// ([`STOP_CUTS`]).
 fn connect_small_window(addr: SocketAddr) -> TcpStream {
     let sock = socket2::Socket::new(socket2::Domain::IPV4, socket2::Type::STREAM, None).unwrap();
     sock.set_recv_buffer_size(4096).unwrap();
