@@ -13,10 +13,11 @@
 //! take `&self` (the shell serialises internally), so they lease with the
 //! non-poisoning `with`.
 //!
-//! `nStats` reads the shell's statistics handle, kept beside the registry
-//! under the shell's key, so it never takes the entry's lock, which a push
-//! in progress holds. `nPublisherStats` still takes it (the publisher's own
-//! record lives behind that lock).
+//! `nStats` and `nServerStats` read the shell's statistics handle and the
+//! publisher's HTTP server's, kept beside the registry under the shell's
+//! key, so they never take the entry's lock, which a push in progress holds.
+//! `nPublisherStats` still takes it (the publisher's own record lives behind
+//! that lock).
 
 use crate::panic::jni_native;
 use std::collections::HashMap;
@@ -27,7 +28,7 @@ use jni::objects::{JBooleanArray, JByteArray, JIntArray};
 use jni::sys::{jboolean, jint, jlong, jobject};
 
 use tst_core::mpegts::common::Pts90khz;
-use tst_hls::{HlsError, HlsPublisher};
+use tst_hls::{HlsError, HlsPublisher, HlsServerStatsHandle};
 use tst_pipeline::{MuxPublisher as RustMuxPublisher, MuxPublisherError, MuxPublisherStatsHandle};
 
 use crate::error::throw_closed;
@@ -36,20 +37,44 @@ use crate::jutil::{checked_u8, read_bytes};
 use crate::mpegts::muxer::{build_misp, build_muxer_config_from_arrays};
 
 use super::errors::mux_publisher_error;
-use super::publisher::{REGISTRY as REGISTRY_HLS, build_publisher_stats, register as register_hls};
+use super::publisher::{build_publisher_stats, register as register_hls, take as take_hls};
 
 type Inner = RustMuxPublisher<HlsPublisher>;
 
 static REGISTRY: LazyLock<HandleRegistry<Inner>> = LazyLock::new(HandleRegistry::new);
 
-/// The statistics handle of each live shell, under the shell's `REGISTRY` key:
-/// inserted with the shell, removed before the shell is taken by a close or a
-/// `finishIntoPublisher`. Held only for a lookup, never across a push.
-static STATS: LazyLock<Mutex<HashMap<u64, MuxPublisherStatsHandle>>> =
-    LazyLock::new(|| Mutex::new(HashMap::new()));
+/// A live shell's statistics handles: its own, and its publisher's HTTP
+/// server's (`None` without a server), taken before the publisher moved in.
+struct Stats {
+    shell: MuxPublisherStatsHandle,
+    server: Option<HlsServerStatsHandle>,
+}
 
-fn stats_table() -> std::sync::MutexGuard<'static, HashMap<u64, MuxPublisherStatsHandle>> {
+/// The statistics handles of each live shell, under the shell's `REGISTRY`
+/// key: inserted with the shell, removed before the shell is taken by a close
+/// or a `finishIntoPublisher`. Held only for a lookup, never across a push.
+static STATS: LazyLock<Mutex<HashMap<u64, Stats>>> = LazyLock::new(|| Mutex::new(HashMap::new()));
+
+fn stats_table() -> std::sync::MutexGuard<'static, HashMap<u64, Stats>> {
     STATS.lock().unwrap_or_else(|e| e.into_inner())
+}
+
+/// Test hook: whether a call holds the shell's slot. Never waits.
+#[cfg(feature = "jni-test-hooks")]
+pub(crate) fn held(handle: jlong) -> bool {
+    matches!(
+        REGISTRY.try_with(handle as u64, |_| ()),
+        crate::handle::TryWith::Locked
+    )
+}
+
+/// Test hook: hold the shell's slot for `hold`, as a push holds it. `false`
+/// for a closed handle.
+#[cfg(feature = "jni-test-hooks")]
+pub(crate) fn hold(handle: jlong, hold: std::time::Duration) -> bool {
+    REGISTRY
+        .with(handle as u64, |_| std::thread::sleep(hold))
+        .is_some()
 }
 
 fn with_shell(
@@ -121,13 +146,14 @@ jni_native! {
             Ok(c) => c,
             Err(()) => return 0,
         };
-        let Some(publisher) = REGISTRY_HLS.close(publisher_handle as u64) else {
+        let Some(publisher) = take_hls(publisher_handle) else {
             throw_closed(env, "HlsPublisher");
             return 0;
         };
+        let server = publisher.server_stats_handle();
         match RustMuxPublisher::with_config(publisher, cfg) {
             Ok(shell) => {
-                let stats = shell.stats_handle();
+                let stats = Stats { shell: shell.stats_handle(), server };
                 let id = REGISTRY.insert(shell);
                 stats_table().insert(id, stats);
                 id as jlong
@@ -311,11 +337,36 @@ jni_native! {
         _class,
         handle: jlong,
     ) -> jobject = std::ptr::null_mut() => {
-        let stats = stats_table().get(&(handle as u64)).map(MuxPublisherStatsHandle::stats);
+        let stats = stats_table().get(&(handle as u64)).map(|s| s.shell.stats());
         match stats {
             Some(st) => crate::generated::stats_hls::build_mux_publisher_stats(env, &st)
                 .map(|o| o.into_raw())
                 .unwrap_or(std::ptr::null_mut()),
+            None => {
+                throw_closed(env, "MuxPublisher");
+                std::ptr::null_mut()
+            }
+        }
+    }
+}
+
+jni_native! {
+    /// `nServerStats(handle)` — the publisher's HTTP server counters, or
+    /// `null` when it was built without a server; read through the server's
+    /// statistics handle: never waits for a push in progress.
+    fn Java_org_tstrans_hls_MuxPublisher_nServerStats<'local>(
+        env,
+        _class,
+        handle: jlong,
+    ) -> jobject = std::ptr::null_mut() => {
+        let stats = stats_table()
+            .get(&(handle as u64))
+            .map(|s| s.server.as_ref().map(HlsServerStatsHandle::stats));
+        match stats {
+            Some(Some(st)) => crate::generated::stats_hls::build_hls_server_stats(env, &st)
+                .map(|o| o.into_raw())
+                .unwrap_or(std::ptr::null_mut()),
+            Some(None) => std::ptr::null_mut(),
             None => {
                 throw_closed(env, "MuxPublisher");
                 std::ptr::null_mut()

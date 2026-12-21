@@ -1,5 +1,6 @@
 package org.tstrans.hls;
 
+import java.util.Optional;
 import org.tstrans.HlsException;
 import org.tstrans.MuxException;
 import org.tstrans.NativeHandle;
@@ -181,6 +182,17 @@ public final class MuxPublisher extends NativeHandle {
     }
 
     /**
+     * What the publisher's built-in HTTP server has done since it started; empty when
+     * it was built with {@link HlsPublisherBuilder#noServer()}. Never waits: the
+     * counters are the server's, read one by one, and none ever decreases. After
+     * {@link #finishIntoPublisher()} the returned publisher answers.
+     */
+    public Optional<HlsServerStats> serverStats() {
+        ensureOpen("MuxPublisher is closed");
+        return Optional.ofNullable(nServerStats(peekHandle()));
+    }
+
+    /**
      * Publisher-side universal stats. Unlike {@link #stats()} this waits for a push in
      * progress on another thread: the publisher's own record lives behind the shell.
      *
@@ -227,6 +239,7 @@ public final class MuxPublisher extends NativeHandle {
     // here), so mux_publisher_error can only route an HLS-side failure.
     private static native long nFinishIntoPublisher(long handle) throws HlsException;
     private static native MuxPublisherStats nStats(long handle);
+    private static native HlsServerStats nServerStats(long handle);
     private static native PublisherStats nPublisherStats(long handle);
     private static native void nClose(long handle);
 }

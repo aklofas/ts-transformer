@@ -12,23 +12,29 @@
 //! `nLocalAddr` is called ONCE by the Java constructor and cached: the bound
 //! address cannot change, and a cached value answers while another thread is
 //! inside a push (the snapshot-read rule, without an `OwnedRegistry`).
+//! `nServerStats` reads the server's statistics handle, kept beside the
+//! registry under the publisher's key, so it never takes the entry's lock
+//! either.
 
 use crate::jutil::FindClass;
 use crate::panic::jni_native;
+use std::collections::HashMap;
 use std::net::SocketAddr;
-use std::sync::LazyLock;
+use std::sync::{LazyLock, Mutex};
 use std::time::Duration;
 
 use jni::Env;
 use jni::jni_sig;
 use jni::jni_str;
-use jni::objects::{JByteArray, JObject, JString, JValue};
+use jni::objects::{JByteArray, JLongArray, JObject, JString, JValue};
 use jni::strings::JNIString;
 use jni::sys::{jboolean, jbyteArray, jint, jlong, jobject, jstring};
 
 use tst_core::publisher::{Publisher, PublisherStats};
 use tst_core::url::redact_url;
-use tst_hls::{HlsError, HlsMode, HlsPublisher, HlsPublisherBuilder, HttpLimits};
+use tst_hls::{
+    HlsError, HlsMode, HlsPublisher, HlsPublisherBuilder, HlsServerStatsHandle, HttpLimits,
+};
 use tst_pipeline::binding::{BindingError, BindingErrorKind};
 
 use crate::error::throw_closed;
@@ -40,10 +46,67 @@ use super::errors::hls_error;
 pub(crate) static REGISTRY: LazyLock<HandleRegistry<HlsPublisher>> =
     LazyLock::new(HandleRegistry::new);
 
+/// The HTTP server's statistics handle of each live publisher (`None`
+/// without a server), under the publisher's `REGISTRY` key: inserted with
+/// the publisher, removed before the publisher is taken. Held only for a
+/// lookup, never across a push.
+static SERVER_STATS: LazyLock<Mutex<HashMap<u64, Option<HlsServerStatsHandle>>>> =
+    LazyLock::new(|| Mutex::new(HashMap::new()));
+
+fn server_stats_table()
+-> std::sync::MutexGuard<'static, HashMap<u64, Option<HlsServerStatsHandle>>> {
+    SERVER_STATS.lock().unwrap_or_else(|e| e.into_inner())
+}
+
 /// Register an owned publisher; returns its opaque handle. Shared with
 /// `MuxPublisher.nFinishIntoPublisher`.
 pub(crate) fn register(p: HlsPublisher) -> jlong {
-    REGISTRY.insert(p) as jlong
+    let server_stats = p.server_stats_handle();
+    let id = REGISTRY.insert(p);
+    server_stats_table().insert(id, server_stats);
+    id as jlong
+}
+
+/// Take the publisher out of the registry (and its statistics handle out of
+/// the table beside it). Every path that consumes a publisher goes through
+/// here. `None` if the handle is closed or absent.
+pub(crate) fn take(handle: jlong) -> Option<HlsPublisher> {
+    server_stats_table().remove(&(handle as u64));
+    REGISTRY.close(handle as u64)
+}
+
+/// Test hook: whether a call holds the publisher's slot. Never waits.
+#[cfg(feature = "jni-test-hooks")]
+pub(crate) fn held(handle: jlong) -> bool {
+    matches!(
+        REGISTRY.try_with(handle as u64, |_| ()),
+        crate::handle::TryWith::Locked
+    )
+}
+
+/// Test hook: hold the publisher's slot for `hold`, as a push holds it.
+/// `false` for a closed handle.
+#[cfg(feature = "jni-test-hooks")]
+pub(crate) fn hold(handle: jlong, hold: Duration) -> bool {
+    REGISTRY
+        .with(handle as u64, |_| std::thread::sleep(hold))
+        .is_some()
+}
+
+/// The seven limits as the `long[]` `HttpLimits` is built from, in its
+/// field order; times in milliseconds.
+fn limits_array(l: &HttpLimits) -> [i64; 7] {
+    let n = |v: usize| i64::try_from(v).unwrap_or(i64::MAX);
+    let ms = |d: Duration| i64::try_from(d.as_millis()).unwrap_or(i64::MAX);
+    [
+        n(l.max_connections),
+        ms(l.request_timeout),
+        ms(l.write_timeout),
+        n(l.min_send_rate),
+        n(l.send_buffer),
+        n(l.max_header_bytes),
+        n(l.max_headers),
+    ]
 }
 
 /// Lease + run a fallible op. Closed/absent → `IllegalStateException`;
@@ -109,7 +172,8 @@ jni_native! {
     /// httpLimitsSet, maxConnections, requestTimeoutMs, writeTimeoutMs,
     /// minSendRate, sendBuffer, maxHeaderBytes, maxHeaders)`.
     /// Sentinels: `null` string = unset; `0` ms = unset; `-1` window/mode = unset;
-    /// the seven limits are read only when `httpLimitsSet`, each `-1` = the default.
+    /// the seven limits are read only when `httpLimitsSet`, and then replace
+    /// every limit (Java's `HttpLimits` holds all seven, never a sentinel).
     /// Order = tst-py: `from_url` seeds, every set field overlays.
     #[allow(clippy::too_many_arguments)]
     fn Java_org_tstrans_hls_HlsPublisher_nBuild<'local>(
@@ -225,31 +289,40 @@ jni_native! {
             b.no_server();
         }
         if http_limits_set {
-            // Every field is set or left at its default: the limits replace
-            // whatever the URL named, as `http_limits` does in Rust.
-            let mut limits = HttpLimits::default();
-            if max_connections >= 0 {
-                limits = limits.with_max_connections(max_connections as usize);
-            }
-            if request_timeout_ms >= 0 {
-                limits = limits.with_request_timeout(Duration::from_millis(request_timeout_ms as u64));
-            }
-            if write_timeout_ms >= 0 {
-                limits = limits.with_write_timeout(Duration::from_millis(write_timeout_ms as u64));
-            }
-            if min_send_rate >= 0 {
-                limits = limits.with_min_send_rate(min_send_rate as usize);
-            }
-            if send_buffer >= 0 {
-                limits = limits.with_send_buffer(send_buffer as usize);
-            }
-            if max_header_bytes >= 0 {
-                limits = limits.with_max_header_bytes(max_header_bytes as usize);
-            }
-            if max_headers >= 0 {
-                limits = limits.with_max_headers(max_headers as usize);
-            }
-            b.http_limits(limits);
+            // All seven replace the limits, those the URL named included, as
+            // `http_limits` does in Rust; the Java builder reads the limits in
+            // effect first when the caller changes one.
+            let all = [
+                max_connections,
+                request_timeout_ms,
+                write_timeout_ms,
+                min_send_rate,
+                send_buffer,
+                max_header_bytes,
+                max_headers,
+            ];
+            let Some(v) = all
+                .iter()
+                .map(|&x| usize::try_from(x).ok())
+                .collect::<Option<Vec<usize>>>()
+            else {
+                let _ = env.throw_new(
+                    FindClass(jni_str!("java/lang/IllegalArgumentException")),
+                    jni_str!("an HTTP limit must be >= 0"),
+                );
+                return 0;
+            };
+            let ms = |x: usize| Duration::from_millis(x as u64);
+            b.http_limits(
+                HttpLimits::default()
+                    .with_max_connections(v[0])
+                    .with_request_timeout(ms(v[1]))
+                    .with_write_timeout(ms(v[2]))
+                    .with_min_send_rate(v[3])
+                    .with_send_buffer(v[4])
+                    .with_max_header_bytes(v[5])
+                    .with_max_headers(v[6]),
+            );
         }
         match b.build() {
             Ok(p) => register(p),
@@ -258,6 +331,51 @@ jni_native! {
                 0
             }
         }
+    }
+}
+
+jni_native! {
+    /// `nHttpLimits(url)` — the HTTP limits a builder seeded from `url` holds
+    /// (the defaults for `null`), as `long[7]` in `HttpLimits`' field order.
+    /// A URL that does not parse throws `HlsException(URL)`, as `nBuild` does.
+    fn Java_org_tstrans_hls_HlsPublisher_nHttpLimits<'local>(
+        env,
+        _class,
+        url: JString<'local>,
+    ) -> JLongArray<'local> = JLongArray::null() => {
+        let Some(url) = opt_string(env, &url) else {
+            return JLongArray::null();
+        };
+        let limits = match url {
+            Some(u) => match HlsPublisherBuilder::from_url(&u) {
+                Ok(b) => b.config().http_limits,
+                Err(e) => {
+                    let message = redact_url(&e.to_string());
+                    hls_error(env, BindingError::new(BindingErrorKind::HlsUrl, message));
+                    return JLongArray::null();
+                }
+            },
+            None => HttpLimits::default(),
+        };
+        let values = limits_array(&limits);
+        let arr = match env.new_long_array(values.len()) {
+            Ok(a) => a,
+            Err(_) => {
+                let _ = env.throw_new(
+                    FindClass(jni_str!("java/lang/RuntimeException")),
+                    jni_str!("failed to allocate long[] result"),
+                );
+                return JLongArray::null();
+            }
+        };
+        if arr.set_region(env, 0, &values).is_err() {
+            let _ = env.throw_new(
+                FindClass(jni_str!("java/lang/RuntimeException")),
+                jni_str!("failed to write long[] result"),
+            );
+            return JLongArray::null();
+        }
+        arr
     }
 }
 
@@ -325,7 +443,7 @@ jni_native! {
     /// `nFinish(handle)` — take + consume. The Java side has zeroed its handle
     /// already; a miss here is the "already consumed" case.
     fn Java_org_tstrans_hls_HlsPublisher_nFinish<'local>(env, _class, handle: jlong) = () => {
-        match REGISTRY.close(handle as u64) {
+        match take(handle) {
             Some(p) => {
                 if let Err(e) = Publisher::finish(p) {
                     hls_error(env, e);
@@ -374,13 +492,23 @@ jni_native! {
 
 jni_native! {
     /// `nServerStats(handle)` — the HTTP server's counters, or `null` when
-    /// built without a server.
+    /// built without a server. Reads the statistics handle beside the
+    /// registry: never waits for a push in progress. The registry lookup
+    /// (no entry lock) makes a publisher a panic tore down read closed, as
+    /// every other getter does.
     fn Java_org_tstrans_hls_HlsPublisher_nServerStats<'local>(
         env,
         _class,
         handle: jlong,
     ) -> jobject = std::ptr::null_mut() => {
-        match REGISTRY.with(handle as u64, |p| p.server_stats()) {
+        let stats = if REGISTRY.lease(handle as u64).is_some() {
+            server_stats_table()
+                .get(&(handle as u64))
+                .map(|h| h.as_ref().map(HlsServerStatsHandle::stats))
+        } else {
+            None
+        };
+        match stats {
             Some(Some(s)) => crate::generated::stats_hls::build_hls_server_stats(env, &s)
                 .map(|o| o.into_raw())
                 .unwrap_or(std::ptr::null_mut()),
@@ -416,7 +544,7 @@ jni_native! {
 jni_native! {
     /// `nClose(handle)` — quiet: take + finish, errors dropped, idempotent.
     fn Java_org_tstrans_hls_HlsPublisher_nClose<'local>(_env, _class, handle: jlong) = () => {
-        if let Some(p) = REGISTRY.close(handle as u64) {
+        if let Some(p) = take(handle) {
             let _ = Publisher::finish(p);
         }
     }
@@ -430,7 +558,7 @@ jni_native! {
         _class,
         handle: jlong,
     ) -> jlong = 0 => {
-        match REGISTRY.close(handle as u64) {
+        match take(handle) {
             Some(p) => match p.finish_serving() {
                 Ok(h) => super::server_handle::register(h),
                 Err(e) => {

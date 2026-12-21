@@ -21,8 +21,9 @@ import org.tstrans.internal.NativeAddr;
  *
  * <p><b>Threads.</b> Pushes serialise on the handle. {@link #localAddr()},
  * {@link #localPort()} and {@link #toString()} answer from a construction-time
- * snapshot and never wait behind a push on another thread. A {@code close()}
- * racing a push completes after that push's segment write.
+ * snapshot, and {@link #serverStats()} from the server's own counters: none of
+ * them waits behind a push on another thread. A {@code close()} racing a push
+ * completes after that push's segment write.
  */
 public final class HlsPublisher extends NativeHandle implements Publisher {
     static { NativeLoader.load(); }
@@ -105,7 +106,9 @@ public final class HlsPublisher extends NativeHandle implements Publisher {
 
     /**
      * What the built-in HTTP server has done since it started; empty after
-     * {@link HlsPublisherBuilder#noServer()}.
+     * {@link HlsPublisherBuilder#noServer()}. Never waits for a push on another
+     * thread: it reads the server's counters, not the publisher. Once a
+     * {@link MuxPublisher} holds the publisher, read {@link MuxPublisher#serverStats()}.
      */
     public Optional<HlsServerStats> serverStats() {
         ensureOpen("HlsPublisher is closed");
@@ -152,6 +155,7 @@ public final class HlsPublisher extends NativeHandle implements Publisher {
         String tlsCert, String tlsKey, boolean noServer, boolean httpLimitsSet, long maxConnections,
         long requestTimeoutMs, long writeTimeoutMs, long minSendRate, long sendBuffer,
         long maxHeaderBytes, long maxHeaders) throws HlsException;
+    static native long[] nHttpLimits(String url) throws HlsException;
     private static native byte[] nLocalAddr(long handle);
     private static native void nPushTs(long handle, byte[] tsBytes) throws HlsException;
     private static native void nCutSegment(long handle) throws HlsException;

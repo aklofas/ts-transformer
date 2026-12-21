@@ -134,6 +134,40 @@ jni_native! {
     }
 }
 
+jni_native! {
+    /// `org.tstrans.internal.HlsProbe.nHoldSlot(type, handle, ms)` — hold
+    /// the slot of the `HlsPublisher` or `MuxPublisher` registered as
+    /// `handle` for `ms`, as a push holds it; returns when it lets go.
+    /// `false` for a closed handle.
+    fn Java_org_tstrans_internal_HlsProbe_nHoldSlot<'local>(
+        env,
+        _class,
+        type_name: jni::objects::JString<'local>,
+        handle: jlong,
+        ms: jlong,
+    ) -> jni::sys::jboolean = false => {
+        let name: String = match type_name.try_to_string(env) {
+            Ok(s) => s,
+            Err(e) => {
+                let _ = env.throw_new(FindClass(jni_str!("java/lang/RuntimeException")), JNIString::from(e.to_string()));
+                return false;
+            }
+        };
+        let hold = std::time::Duration::from_millis(u64::try_from(ms).unwrap_or(0));
+        match name.as_str() {
+            "org.tstrans.hls.HlsPublisher" => crate::hls::publisher::hold(handle, hold),
+            "org.tstrans.hls.MuxPublisher" => crate::hls::mux_publisher::hold(handle, hold),
+            other => {
+                let _ = env.throw_new(
+                    FindClass(jni_str!("java/lang/IllegalArgumentException")),
+                    JNIString::from(format!("no slot to hold in {other}")),
+                );
+                false
+            }
+        }
+    }
+}
+
 // ---------------------------------------------------------------------------
 // KLV error-model probes: force a KlvDecodeException / KlvEncodeException of a
 // named Kind so the error-mapping path can be tested end to end.
@@ -347,6 +381,8 @@ jni_native! {
             "org.tstrans.shells.MuxSender" => crate::shells::mux_sender::held(handle),
             "org.tstrans.shells.DemuxReceiver" => crate::shells::demux_receiver::held(handle),
             "org.tstrans.tcp.Listener" => crate::tcp::held(handle),
+            "org.tstrans.hls.HlsPublisher" => crate::hls::publisher::held(handle),
+            "org.tstrans.hls.MuxPublisher" => crate::hls::mux_publisher::held(handle),
             other => {
                 let _ = env.throw_new(
                     FindClass(jni_str!("java/lang/IllegalArgumentException")),

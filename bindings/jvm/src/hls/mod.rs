@@ -11,6 +11,6 @@
 //! segment write, then takes the resource — documented on the Java classes.
 
 pub(crate) mod errors;
-mod mux_publisher;
-mod publisher;
+pub(crate) mod mux_publisher;
+pub(crate) mod publisher;
 mod server_handle;

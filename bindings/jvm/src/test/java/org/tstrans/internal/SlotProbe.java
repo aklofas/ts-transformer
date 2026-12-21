@@ -29,7 +29,8 @@ public final class SlotProbe {
     /** The classes {@link #nHeld} has a registry for. */
     private static final Set<String> PROBED = Set.of("org.tstrans.shells.Sender",
         "org.tstrans.shells.Receiver", "org.tstrans.shells.MuxSender",
-        "org.tstrans.shells.DemuxReceiver", "org.tstrans.tcp.Listener");
+        "org.tstrans.shells.DemuxReceiver", "org.tstrans.tcp.Listener",
+        "org.tstrans.hls.HlsPublisher", "org.tstrans.hls.MuxPublisher");
 
     /**
      * {@link #nHeld} for {@code shell}: whether a call holds its slot right now. A subclass (a

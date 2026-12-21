@@ -1,20 +1,27 @@
 package org.tstrans.hls;
 
+import org.tstrans.HlsException;
+
 /**
  * The bounds the built-in HTTP server holds every client to; pass it to
- * {@link HlsPublisherBuilder#httpLimits(HttpLimits)}. Immutable: start from
- * {@link #defaults()} and change a limit with its {@code with} method, which
- * returns a new value. A limit not changed keeps its default.
+ * {@link HlsPublisherBuilder#httpLimits(HttpLimits)}, which replaces all seven.
+ * Immutable: start from {@link #defaults()}, or from the limits a builder holds
+ * ({@link HlsPublisherBuilder#httpLimits()}, the URL's included), and change a
+ * limit with its {@code with} method, which returns a new value:
+ *
+ * <pre>{@code
+ * HlsPublisherBuilder b = HlsPublisher.builder().fromUrl(url);
+ * b.httpLimits(b.httpLimits().withMaxConnections(8)); // the URL's other limits kept
+ * }</pre>
  *
  * <p>A value the server cannot run with (a zero cap or timeout, a head limit
  * or send buffer over its most) is refused by {@link HlsPublisherBuilder#build()}
- * as {@code HlsException(INVALID_CONFIG)}.
+ * as {@code HlsException(INVALID_CONFIG)}. Two values with the same limits are
+ * {@code equals}.
  */
 public final class HttpLimits {
-    private static final HttpLimits DEFAULTS =
-        new HttpLimits(-1, -1, -1, -1, -1, -1, -1);
+    private static final HttpLimits DEFAULTS = defaultsFromNative();
 
-    // -1 = the library default.
     private final long maxConnections;
     private final long requestTimeoutMs;
     private final long writeTimeoutMs;
@@ -32,6 +39,19 @@ public final class HttpLimits {
         this.sendBuffer = sendBuffer;
         this.maxHeaderBytes = maxHeaderBytes;
         this.maxHeaders = maxHeaders;
+    }
+
+    /** The seven values in field order, as {@code HlsPublisher.nHttpLimits} returns them. */
+    static HttpLimits fromNative(long[] v) {
+        return new HttpLimits(v[0], v[1], v[2], v[3], v[4], v[5], v[6]);
+    }
+
+    private static HttpLimits defaultsFromNative() {
+        try {
+            return fromNative(HlsPublisher.nHttpLimits(null));
+        } catch (HlsException e) {
+            throw new IllegalStateException("the library's default HTTP limits", e);
+        }
     }
 
     /** Every limit at its default. */
@@ -123,13 +143,46 @@ public final class HttpLimits {
         return v;
     }
 
-    long maxConnections() { return maxConnections; }
-    long requestTimeoutMs() { return requestTimeoutMs; }
-    long writeTimeoutMs() { return writeTimeoutMs; }
-    long minSendRate() { return minSendRate; }
-    long sendBuffer() { return sendBuffer; }
-    long maxHeaderBytes() { return maxHeaderBytes; }
-    long maxHeaders() { return maxHeaders; }
+    /** Connections served at once; see {@link #withMaxConnections}. */
+    public long maxConnections() { return maxConnections; }
 
-    @Override public String toString() { return "HttpLimits(...)"; }
+    /** The TLS handshake's, each request head's and the idle time's bound, in ms; see {@link #withRequestTimeoutMs}. */
+    public long requestTimeoutMs() { return requestTimeoutMs; }
+
+    /** How long a write may make no progress, in ms; see {@link #withWriteTimeoutMs}. */
+    public long writeTimeoutMs() { return writeTimeoutMs; }
+
+    /** The slowest a client may take a response, in bytes a second; see {@link #withMinSendRate}. */
+    public long minSendRate() { return minSendRate; }
+
+    /** Each connection's send buffer in the kernel, in bytes; see {@link #withSendBuffer}. */
+    public long sendBuffer() { return sendBuffer; }
+
+    /** The largest request head, in bytes; see {@link #withMaxHeaderBytes}. */
+    public long maxHeaderBytes() { return maxHeaderBytes; }
+
+    /** The most header lines in one request; see {@link #withMaxHeaders}. */
+    public long maxHeaders() { return maxHeaders; }
+
+    @Override public boolean equals(Object o) {
+        if (this == o) return true;
+        if (!(o instanceof HttpLimits)) return false;
+        HttpLimits l = (HttpLimits) o;
+        return maxConnections == l.maxConnections && requestTimeoutMs == l.requestTimeoutMs
+            && writeTimeoutMs == l.writeTimeoutMs && minSendRate == l.minSendRate
+            && sendBuffer == l.sendBuffer && maxHeaderBytes == l.maxHeaderBytes
+            && maxHeaders == l.maxHeaders;
+    }
+
+    @Override public int hashCode() {
+        return java.util.Objects.hash(maxConnections, requestTimeoutMs, writeTimeoutMs, minSendRate,
+            sendBuffer, maxHeaderBytes, maxHeaders);
+    }
+
+    @Override public String toString() {
+        return "HttpLimits(maxConnections=" + maxConnections + ", requestTimeoutMs=" + requestTimeoutMs
+            + ", writeTimeoutMs=" + writeTimeoutMs + ", minSendRate=" + minSendRate
+            + ", sendBuffer=" + sendBuffer + ", maxHeaderBytes=" + maxHeaderBytes
+            + ", maxHeaders=" + maxHeaders + ")";
+    }
 }

@@ -101,14 +101,28 @@ public final class HlsPublisherBuilder {
     }
 
     /**
-     * The bounds the built-in HTTP server holds every client to. Replaces all of them
-     * at once, as {@code tst_hls::HlsPublisherBuilder::http_limits} does, and so any
-     * the {@link #fromUrl(String) URL} named: a limit not changed on {@code limits}
-     * takes its default.
+     * The bounds the built-in HTTP server holds every client to. Replaces all seven, as
+     * {@code tst_hls::HlsPublisherBuilder::http_limits} does, those the
+     * {@link #fromUrl(String) URL} named included. To change one and keep the others,
+     * start from the limits in effect: {@code b.httpLimits(b.httpLimits().withMaxConnections(8))}.
      */
     public HlsPublisherBuilder httpLimits(HttpLimits limits) {
         this.httpLimits = Objects.requireNonNull(limits, "limits");
         return this;
+    }
+
+    /**
+     * The HTTP limits this builder holds now: those last set with
+     * {@link #httpLimits(HttpLimits)}, else the {@link #fromUrl(String) URL}'s (its
+     * limit keys over the defaults), else {@link HttpLimits#defaults()}.
+     *
+     * @throws HlsException {@code URL} when the URL set with {@link #fromUrl(String)}
+     *     does not parse, as {@link #build()} would
+     */
+    public HttpLimits httpLimits() throws HlsException {
+        if (httpLimits != null) return httpLimits;
+        if (url == null) return HttpLimits.defaults();
+        return HttpLimits.fromNative(HlsPublisher.nHttpLimits(url));
     }
 
     /** Seed from an {@code hls://} / {@code hlss://} URL; a bad URL throws {@code HlsException(URL)} from {@link #build()}. */
