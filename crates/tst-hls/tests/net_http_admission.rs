@@ -359,6 +359,63 @@ fn server_state(_s: &TcpStream) -> String {
     "unread".into()
 }
 
+/// What a [`timeline::Watch`] saw: its text for a failure message and, where
+/// there is a timeline, the figures of [`Seen::assert_shape`].
+struct Seen {
+    shape: Option<Shape>,
+    text: String,
+}
+
+/// How the server's kernel gave a response up to the client's.
+struct Shape {
+    /// The server's socket of the connection was found.
+    found: bool,
+    /// How long the server's kernel held bytes the client had not
+    /// acknowledged, from the first look.
+    held_for: Duration,
+    /// The longest time, while it held them, in which neither did the
+    /// client's kernel receive a byte nor did the server's count move.
+    standstill: Duration,
+}
+
+impl Seen {
+    /// A slow reader of a lingering connection keeps it only while its
+    /// reads move the server's count at least once each `write_timeout`;
+    /// a reader that a write timeout can reset says nothing of the linger.
+    /// So the server's kernel must hold bytes for longer than a write
+    /// timeout, and its count stand still for less than three quarters of
+    /// one, which leaves the reader at least a fifth of it once the
+    /// linger's look every 50 ms is taken off. On Linux loopback at
+    /// 512 KiB/s it stood still 0.15 to 0.30 s alone and up to 0.53 s on two
+    /// busy cores, longer as the client's receive buffer grew; a macOS
+    /// client announces a larger window while it holds data only once the
+    /// window opens by a quarter of its buffer, which at that rate is
+    /// 0.75 s of reading with a 1.5 MiB buffer and 1 s with 2 MiB.
+    fn assert_shape(&self, write_timeout: Duration) {
+        let Some(shape) = &self.shape else { return };
+        assert!(shape.found, "the server's socket was not found; {self}");
+        assert!(
+            shape.held_for > write_timeout,
+            "the server's kernel held bytes for the client for only {:?}, so this row does not \
+             try a linger that outlasts the write timeout; {self}",
+            shape.held_for
+        );
+        assert!(
+            shape.standstill < write_timeout * 3 / 4,
+            "the reader did not move the server's count often enough for this row to mean what \
+             its name says: it stood still {:?}, three quarters of the write timeout or more; \
+             {self}",
+            shape.standstill
+        );
+    }
+}
+
+impl std::fmt::Display for Seen {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        f.write_str(&self.text)
+    }
+}
+
 /// Each end's view of the connection a test reads, for a failure message:
 /// looked at every 10 ms on a thread of its own, the TCP state of the
 /// client's socket, the bytes its kernel has received and its receive
@@ -373,6 +430,8 @@ mod timeline {
     use std::sync::Arc;
     use std::sync::atomic::{AtomicBool, Ordering::Relaxed};
     use std::time::{Duration, Instant};
+
+    use super::{Seen, Shape};
 
     pub struct Watch {
         stop: Arc<AtomicBool>,
@@ -420,11 +479,13 @@ mod timeline {
             Self { stop, looks }
         }
 
-        /// The looks since `start`: for the client's arrivals and for the
-        /// falls of the server's count, the longest time between two and
-        /// the last; when the server's socket closed and how it was last
-        /// seen; and a line for each look at which something changed.
-        pub fn stop(self) -> String {
+        /// The looks since `start`: how long the server's kernel held bytes
+        /// for the client, the longest standstill in that time and how the
+        /// client was then; for the client's arrivals and for the falls of
+        /// the server's count, the longest time between two and the last;
+        /// when the server's socket closed and how it was last seen; and a
+        /// line for each look at which something changed.
+        pub fn stop(self) -> Seen {
             self.stop.store(true, Relaxed);
             let looks = self.looks.join().unwrap();
             let received = |l: &Look| l.client.map(|c| c.1);
@@ -456,19 +517,55 @@ mod timeline {
             if lines.len() > 60 {
                 lines.splice(10..lines.len() - 50, ["…".to_string()]);
             }
+            // The server holds bytes until its count is down to what the
+            // server reads as every byte taken (Linux counts its FIN as one)
+            // or its socket closes. Each look at which the client received
+            // more or the count moved ends a standstill; so does the end of
+            // that time.
+            let fin = usize::from(cfg!(target_os = "linux"));
+            let holding = looks
+                .iter()
+                .position(|l| l.server.is_none_or(|(_, n)| n <= fin))
+                .unwrap_or(looks.len())
+                .min(looks.len().saturating_sub(1));
+            let mut marks = vec![0];
+            marks.extend((1..holding).filter(|&i| {
+                received(&looks[i]) > received(&looks[i - 1])
+                    || held(&looks[i]) != held(&looks[i - 1])
+            }));
+            marks.push(holding);
+            let still = marks
+                .windows(2)
+                .map(|w| (looks[w[1]].at - looks[w[0]].at, w[0], w[1]))
+                .max_by_key(|m| m.0);
+            let shape = still.map(|(standstill, _, _)| Shape {
+                found: looks[0].server.is_some(),
+                held_for: looks[holding].at,
+                standstill,
+            });
+            let then = still.map_or_else(String::new, |(d, a, b)| {
+                format!(
+                    "the longest standstill {d:?}, from {} to {} ms, the client then {}; ",
+                    looks[a].at.as_millis(),
+                    looks[b].at.as_millis(),
+                    line(&looks[b - 1]),
+                )
+            });
             let longest = |at: &[Duration]| at.windows(2).map(|w| (w[1] - w[0], w[1])).max();
-            format!(
-                "looks every 10 ms; the client's arrivals: longest time between two {:?} (its \
-                 length, its end), the last {:?}; the server's count fell: longest time between \
-                 two {:?}, the last {:?}; the server's socket closed {closed:?}, last seen at {}; \
-                 {}",
+            let text = format!(
+                "looks every 10 ms; the server held bytes for {:?}; {then}the client's arrivals: \
+                 longest time between two {:?} (its length, its end), the last {:?}; the server's \
+                 count fell: longest time between two {:?}, the last {:?}; the server's socket \
+                 closed {closed:?}, last seen at {}; {}",
+                shape.as_ref().map(|s| s.held_for),
                 longest(&arrivals),
                 arrivals.last(),
                 longest(&falls),
                 falls.last(),
                 last.unwrap_or_default(),
                 lines.join("; ")
-            )
+            );
+            Seen { shape, text }
         }
     }
 
@@ -646,8 +743,11 @@ mod timeline {
             Watch
         }
 
-        pub fn stop(self) -> String {
-            "no timeline here".into()
+        pub fn stop(self) -> super::Seen {
+            super::Seen {
+                shape: None,
+                text: "no timeline here".into(),
+            }
         }
     }
 }
@@ -2313,6 +2413,10 @@ fn a_slow_reader_of_a_closed_connection_gets_every_byte() {
     let (end, took, got) = read_at_rate(&mut s, 512 * 1024, SLACK * 2);
     let seen = watch.stop();
     let st = p.server_stats().unwrap();
+    // A reset prints the timeline's figures in its own message.
+    if end == End::Eof {
+        seen.assert_shape(write_timeout);
+    }
     assert_eq!(
         (end, have + got),
         (End::Eof, segment),
