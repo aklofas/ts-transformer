@@ -1534,42 +1534,46 @@ fn dial(
     if n < 0 || ended() {
         return Err(closed_during_dial());
     }
+    // Whether the socket connected is the statistics call's answer, not the
+    // reject reason's: a socket that connected and then broke reads reason
+    // 0, and libsrt also stores a reason on a connected socket after the
+    // fact (`Close` when any packet from the peer reaches it once broken,
+    // srtcore/queue.cpp; a handshake error that reaches it while still
+    // connected). NOCONN: the socket never connected. CONNLOST: connected,
+    // then broken. EINVSOCK: the socket is gone from libsrt's table, and
+    // with our own close ruled out above (and again below), libsrt dropped
+    // it on its own, which it does only to a socket that has broken
+    // (`checkBrokenSockets`, srtcore/api.cpp), and only a connected socket
+    // breaks (a rejected or timed-out dial never does). Any close in the
+    // process wakes the collector that drops it, so whether it is still
+    // there is timing: one input, one outcome. It held no unread data (the
+    // collector keeps such a socket), and every call on it reads broken.
+    if n > 0
+        && matches!(
+            stats_error(handle),
+            srt_sys::SRT_ERRNO_SRT_ECONNLOST | srt_sys::SRT_ERRNO_SRT_EINVSOCK
+        )
+    {
+        #[cfg(test)]
+        dial_hooks::run(&dial_hooks::AFTER_STATS, handle);
+        if ended() {
+            return Err(closed_during_dial());
+        }
+        // Refused on a broken socket; the first call on it reports the
+        // break in either mode.
+        let _ = set_bool(handle, srt_sys::SRT_SOCKOPT_SRTO_RCVSYN, true);
+        return Ok(());
+    }
     // Read on the live handle, before any close.
     let reason = last_reject(handle);
+    #[cfg(test)]
+    let reason = dial_hooks::reason(reason);
     match reason {
-        RejectReason::Unknown if n > 0 => {
-            // Reason 0 is what a connection the peer closed at once reads,
-            // and also any rejection code this libsrt does not know (NOCONN:
-            // the socket never connected). libsrt tells them apart by the
-            // statistics call. CONNLOST: connected, then broken. EINVSOCK:
-            // the socket is gone from libsrt's table, and with our own
-            // close ruled out above (and again below), libsrt dropped it on
-            // its own, which it does only to a socket that has broken
-            // (`checkBrokenSockets`, srtcore/api.cpp), and only a connected
-            // socket breaks (a rejected or timed-out dial never does, and
-            // its reason reads nonzero). Any close in the process wakes the
-            // collector that drops it, so whether it is still there is
-            // timing: one input, one outcome. It held no unread data (the
-            // collector keeps such a socket), and every call on it reads
-            // broken.
-            match stats_error(handle) {
-                srt_sys::SRT_ERRNO_SRT_ECONNLOST | srt_sys::SRT_ERRNO_SRT_EINVSOCK => {
-                    #[cfg(test)]
-                    dial_hooks::run(&dial_hooks::AFTER_STATS, handle);
-                    if ended() {
-                        return Err(closed_during_dial());
-                    }
-                    // Refused on a broken socket; the first call on it
-                    // reports the break in either mode.
-                    let _ = set_bool(handle, srt_sys::SRT_SOCKOPT_SRTO_RCVSYN, true);
-                    Ok(())
-                }
-                _ => Err(classify_connect_error(
-                    raw_error_of(srt_sys::SRT_ERRNO_SRT_ECONNREJ as c_int),
-                    reason,
-                )),
-            }
-        }
+        // A rejection code this libsrt does not know.
+        RejectReason::Unknown if n > 0 => Err(classify_connect_error(
+            raw_error_of(srt_sys::SRT_ERRNO_SRT_ECONNREJ as c_int),
+            reason,
+        )),
         // libsrt's own connect timeout, or the wait's bound with no reason.
         RejectReason::Timeout | RejectReason::Unknown => Err(SrtConnectError::TimedOut),
         _ => Err(classify_connect_error(
@@ -1608,7 +1612,10 @@ fn stats_error(handle: srt_sys::SRTSOCKET) -> c_int {
 /// re-arms itself.
 #[cfg(test)]
 pub(crate) mod dial_hooks {
+    use crate::error::RejectReason;
+
     pub(crate) type Hook = std::cell::Cell<Option<fn(srt_sys::SRTSOCKET)>>;
+    type ReasonHook = std::cell::Cell<Option<fn(RejectReason) -> RejectReason>>;
 
     std::thread_local! {
         /// Before the address is resolved.
@@ -1631,9 +1638,19 @@ pub(crate) mod dial_hooks {
         pub(crate) static AFTER_CONNECTED_READ: Hook = const { std::cell::Cell::new(None) };
         /// After the switch to blocking succeeded.
         pub(crate) static AFTER_SWITCH: Hook = const { std::cell::Cell::new(None) };
-        /// After the statistics call found a ready socket with no reject
-        /// reason broken or gone, before the latch is read again.
+        /// After the statistics call found a ready socket broken or gone,
+        /// before the latch is read again.
         pub(crate) static AFTER_STATS: Hook = const { std::cell::Cell::new(None) };
+        /// At the reject reason's read after the wait: gets the reason read
+        /// and returns the one used.
+        pub(crate) static REASON: ReasonHook = const { std::cell::Cell::new(None) };
+    }
+
+    pub(crate) fn reason(read: RejectReason) -> RejectReason {
+        match REASON.with(std::cell::Cell::take) {
+            Some(hook) => hook(read),
+            None => read,
+        }
     }
 
     pub(crate) fn run(hook: &'static std::thread::LocalKey<Hook>, handle: srt_sys::SRTSOCKET) {
@@ -2630,6 +2647,62 @@ mod dial_tests {
             return;
         }
         handed_out_broken_with_its_message(&dial_hooks::AFTER_CONNECTED_READ);
+    }
+
+    fn close(_: RejectReason) -> RejectReason {
+        RejectReason::Close
+    }
+
+    fn rogue(_: RejectReason) -> RejectReason {
+        RejectReason::Rogue
+    }
+
+    /// libsrt stores `Close` as the reason of a socket that connected and
+    /// broke when any packet from the peer reaches it afterwards. The
+    /// connection is still handed out, with the message the peer sent.
+    #[test]
+    fn a_close_reason_stored_after_the_break_is_handed_out() {
+        if !loopback() {
+            return;
+        }
+        dial_hooks::REASON.with(|h| h.set(Some(close)));
+        handed_out_broken_with_its_message(&dial_hooks::AFTER_CONNECTED_READ);
+    }
+
+    /// Any reason libsrt holds for a connection it has already dropped
+    /// (here one a handshake error can leave on a connected socket) still
+    /// hands the connection out.
+    #[test]
+    fn a_reason_on_a_connection_libsrt_already_dropped_is_handed_out() {
+        if !loopback() {
+            return;
+        }
+        dial_hooks::REASON.with(|h| h.set(Some(rogue)));
+        let (socket, peer) = removed_hand_out(&config(Duration::from_secs(3)));
+        drop(socket);
+        assert!(peer.join().expect("peer"), "the peer accepted");
+    }
+
+    /// A dial that never connected stays a rejection whatever its reason,
+    /// `Close` included (what a closing listener answers).
+    #[test]
+    fn a_close_reason_on_a_dial_that_never_connected_is_a_rejection() {
+        if !loopback() {
+            return;
+        }
+        let (listener, addr, cfg) = refusing_listener();
+        dial_hooks::REASON.with(|h| h.set(Some(close)));
+        let r = SrtSocket::connect_with(&cfg, addr);
+        let read = dial_hooks::REASON.with(Cell::take).is_none();
+        assert!(read, "the reason was never read");
+        match r {
+            Err(SrtConnectError::Rejected {
+                reason: RejectReason::Close,
+                ..
+            }) => {}
+            other => panic!("expected Rejected(Close), got {other:?}"),
+        }
+        drop(listener);
     }
 
     /// The peer closes with nothing sent, and libsrt drops the dialling
