@@ -6,7 +6,7 @@
 use std::collections::VecDeque;
 use std::io;
 use std::net::SocketAddr;
-use std::sync::atomic::{AtomicBool, AtomicU64, Ordering};
+use std::sync::atomic::{AtomicBool, AtomicU8, AtomicU64, Ordering};
 use std::sync::mpsc;
 use std::sync::{Arc, Mutex};
 use std::thread::JoinHandle;
@@ -16,6 +16,7 @@ use bytes::Bytes;
 use mio::{Events, Interest, Poll, Token, Waker};
 use tst_core::cancel::FlagCancel;
 use tst_core::transport::EndReason;
+use tst_pipeline::ending::Ending;
 
 use super::CONTROL_WRITE_TIMEOUT;
 use super::engine::{
@@ -191,9 +192,17 @@ pub(crate) struct DriverHandle {
     waker: Arc<Waker>,
     stop: Arc<AtomicBool>,
     media: Arc<MediaQueue>,
+    /// The ending a push's end fixed, read by the thread when it drops
+    /// the stream (see [`Self::decide_ending`]).
+    ending: Arc<AtomicU8>,
     done: mpsc::Receiver<()>,
     thread: Option<JoinHandle<()>>,
 }
+
+/// No end of a push has begun: a pull client's for good.
+const ENDING_UNSET: u8 = 0;
+const ENDING_CLOSE: u8 = 1;
+const ENDING_ABANDON: u8 = 2;
 
 impl DriverHandle {
     /// Queue `cmd` for the thread. A full queue or an ended thread is
@@ -260,6 +269,20 @@ impl DriverHandle {
     /// on (a push's stats handle, a test that watches the queue).
     pub(crate) fn media_queue(&self) -> Arc<MediaQueue> {
         self.media.clone()
+    }
+
+    /// Fix how the connection ends, at the start of a push's end: with
+    /// `Abandon` the thread resets it at the drop when the kernel still
+    /// holds bytes it has not sent. The first end to begin decides; a
+    /// later call changes nothing.
+    pub(crate) fn decide_ending(&self, ending: Ending) {
+        let code = match ending {
+            Ending::Close => ENDING_CLOSE,
+            Ending::Abandon => ENDING_ABANDON,
+        };
+        let _ =
+            self.ending
+                .compare_exchange(ENDING_UNSET, code, Ordering::AcqRel, Ordering::Acquire);
     }
 
     /// Ask the thread to end the stream and return. Never blocks: the
@@ -338,6 +361,7 @@ pub(crate) fn spawn_with(
     let (done_tx, done) = mpsc::channel();
     let stop = Arc::new(AtomicBool::new(false));
     let media = Arc::new(MediaQueue::default());
+    let ending = Arc::new(AtomicU8::new(ENDING_UNSET));
     let driver = Driver {
         poll,
         events: Events::with_capacity(8),
@@ -347,6 +371,7 @@ pub(crate) fn spawn_with(
         commands: command_rx,
         stop: stop.clone(),
         media: media.clone(),
+        ending: ending.clone(),
         _waker: waker.clone(),
         write_stall,
         caller: None,
@@ -374,9 +399,20 @@ pub(crate) fn spawn_with(
         waker,
         stop,
         media,
+        ending,
         done,
         thread: Some(thread),
     })
+}
+
+/// Whether the kernel holds bytes of `socket` it has not sent at all;
+/// `false` where it gives no such count.
+fn kernel_holds_unsent(socket: &mio::net::TcpStream) -> bool {
+    #[cfg(unix)]
+    let unsent = tst_core::net::unsent_bytes(std::os::fd::AsFd::as_fd(socket));
+    #[cfg(windows)]
+    let unsent = tst_core::net::unsent_bytes(std::os::windows::io::AsSocket::as_socket(socket));
+    unsent.is_some_and(|n| n > 0)
 }
 
 struct Caller {
@@ -567,6 +603,8 @@ struct Driver {
     /// Whole `$` frames a publishing caller queued, written behind the
     /// engine's own requests.
     media: Arc<MediaQueue>,
+    /// [`DriverHandle::decide_ending`]'s.
+    ending: Arc<AtomicU8>,
     /// Keeps the wake's eventfd open while the thread runs. Closing it
     /// discards a wake the thread has not read yet, such as the one
     /// `stop()` sends just before a dropped handle releases its copy.
@@ -1142,14 +1180,20 @@ impl Driver {
         self.drop_stream(stalled);
     }
 
-    /// Drop the stream. With `reset` the close is a reset, which discards
-    /// what the kernel still holds for the peer instead of retrying it.
+    /// Drop the stream. With `reset`, or when a push's end fixed
+    /// `Abandon` and the kernel still holds bytes it has not sent, the close
+    /// is a reset, which discards what the kernel still holds for the peer
+    /// instead of retrying it.
     fn drop_stream(&mut self, reset: bool) {
         if let Some(mut stream) = self.stream.take() {
             let _ = self.poll.registry().deregister(stream.source());
-            // This machine's kernel took no byte for the write-stall bound:
-            // closing in order would leave what the kernel holds queued and
-            // retried for minutes, so the connection is reset.
+            // This machine's kernel took no byte for the write-stall bound,
+            // or the caller cancelled the push: closing in order would leave
+            // what the kernel holds queued and retried for minutes, so the
+            // connection is reset.
+            let reset = reset
+                || (self.ending.load(Ordering::Acquire) == ENDING_ABANDON
+                    && kernel_holds_unsent(stream.source()));
             if reset
                 && let Err(e) =
                     socket2::SockRef::from(&*stream.source()).set_linger(Some(Duration::ZERO))

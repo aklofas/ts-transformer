@@ -166,6 +166,57 @@ impl Peer {
     fn until_hangup(&mut self) -> Vec<Unit> {
         std::iter::from_fn(|| self.read_unit()).collect()
     }
+
+    /// Read to the end of the connection, answering nothing: at most
+    /// `chunk` bytes a read, with `period` before each.
+    fn read_through(&mut self, chunk: usize, period: Duration) -> Ended {
+        let mut buf = vec![0u8; chunk];
+        let mut teardown = false;
+        loop {
+            while let Some((unit, used)) = split_unit(&self.pending[self.at..]) {
+                self.at += used;
+                teardown |= matches!(&unit, Unit::Request(r) if r.method == RtspMethod::Teardown);
+            }
+            self.pending.drain(..self.at);
+            self.at = 0;
+            if !period.is_zero() {
+                std::thread::sleep(period);
+            }
+            match self.sock.read(&mut buf) {
+                Ok(0) => {
+                    return Ended {
+                        teardown,
+                        end: None,
+                    };
+                }
+                Ok(n) => self.pending.extend_from_slice(&buf[..n]),
+                Err(e) => {
+                    return Ended {
+                        teardown,
+                        end: Some(e.kind()),
+                    };
+                }
+            }
+        }
+    }
+}
+
+/// How a scripted server's reads ended: whether a TEARDOWN came, and the
+/// error that ended them (`None` for the clean end of an in-order close).
+#[derive(Debug)]
+struct Ended {
+    teardown: bool,
+    end: Option<ErrorKind>,
+}
+
+impl Ended {
+    /// A reset, as each platform reports one.
+    fn is_reset(&self) -> bool {
+        matches!(
+            self.end,
+            Some(ErrorKind::ConnectionReset | ErrorKind::ConnectionAborted)
+        )
+    }
 }
 
 /// A reply to `request`: `status`, its `CSeq` and `headers`.
@@ -180,7 +231,14 @@ fn reply(request: &RtspRequest, status: &str, headers: &str) -> Vec<u8> {
 fn serve<T: Send + 'static>(
     script: impl FnOnce(&mut Peer) -> T + Send + 'static,
 ) -> (u16, JoinHandle<T>) {
-    let listener = TcpListener::bind("127.0.0.1:0").unwrap();
+    serve_on(TcpListener::bind("127.0.0.1:0").unwrap(), script)
+}
+
+/// [`serve`] on `listener`.
+fn serve_on<T: Send + 'static>(
+    listener: TcpListener,
+    script: impl FnOnce(&mut Peer) -> T + Send + 'static,
+) -> (u16, JoinHandle<T>) {
     let port = listener.local_addr().unwrap().port();
     let thread = std::thread::Builder::new()
         .name("scripted-rtsp-server".into())
@@ -3214,16 +3272,17 @@ fn serve_slowly() -> (u16, JoinHandle<SlowSeen>) {
     (port, server)
 }
 
-/// A client that ends a connection to a server that reads at 80 KB/s
-/// closes it in order, though it still holds bytes the kernel has not
-/// taken: the server reads what the kernel took and then the clean end of
-/// the stream, not a reset. The client's send buffer is 4 KiB and 100
-/// frames are queued, 132 KB at 80 KB/s: the 64 KiB the stream holds take
-/// 0.8 s to drain, 0.3 s more than the 500 ms the end waits for its
-/// TEARDOWN's bytes, so the end finds the stream holding bytes.
+/// A client that ends a connection to a server that reads at 80 KB/s,
+/// by a drop or a `close()` without its caller's cancel, closes it in
+/// order, though it still holds bytes the kernel has not taken: the server
+/// reads what the kernel took and then the clean end of the stream, not a
+/// reset. The client's send buffer is 4 KiB and 100 frames are queued,
+/// 132 KB at 80 KB/s: the 64 KiB the stream holds take 0.8 s to drain,
+/// 0.3 s more than the 500 ms the end waits for its TEARDOWN's bytes, so
+/// the end finds the stream holding bytes.
 #[test]
 fn a_slow_server_that_reads_steadily_is_closed_in_order() {
-    for how in [End::Drop, End::CancelThenClose, End::Close] {
+    for how in [End::Drop, End::Close] {
         let (port, server) = serve_slowly();
         let mut push =
             RtspPush::connect(builder(port, "/live").sndbuf(4096), &PushDescription::Mp2t).unwrap();
@@ -3295,121 +3354,128 @@ fn kernel_unsent(socket: &TcpStream) -> libc::c_int {
     unsent
 }
 
-/// A client that ends a connection while its kernel has taken no byte for
-/// over a second, to a server that reads again before the write stall,
-/// leaves the server a clean end of the stream, not a reset. The server
-/// reads at full speed for 0.5 s, pauses for 3.5 s and then reads to the
-/// end; the push is sent to at 4 Mbit/s until the kernel holds a full,
-/// unchanging queue, and the end begins 1.2 s after that, so the stall is
-/// over a second old whatever steps the kernel takes bytes in.
+/// How the server's read ended for a push ended by `how` while its kernel
+/// has taken no byte for over a second, to a server that reads again
+/// later. The server reads at full speed for 0.5 s, pauses for 3.5 s and
+/// then reads to the end; the push is sent to at 4 Mbit/s until the kernel
+/// holds a full, unchanging queue, and the end begins 1.2 s after that, so
+/// the stall is over a second old whatever steps the kernel takes bytes
+/// in. The write stall is 60 s: only the end itself can reset.
+#[cfg(target_os = "linux")]
+fn ended_a_second_into_a_pause(how: End) -> Option<ErrorKind> {
+    let (paused_tx, paused) = mpsc::channel::<()>();
+    let (port, server) = serve(move |peer| {
+        peer.accept_push();
+        peer.sock
+            .set_read_timeout(Some(Duration::from_millis(50)))
+            .unwrap();
+        let mut buf = vec![0u8; 64 * 1024];
+        let start = Instant::now();
+        while start.elapsed() < Duration::from_millis(500) {
+            let _ = peer.sock.read(&mut buf);
+        }
+        paused_tx.send(()).unwrap();
+        std::thread::sleep(Duration::from_millis(3500));
+        peer.sock
+            .set_read_timeout(Some(scaled(Duration::from_secs(60))))
+            .unwrap();
+        read_to_the_end(&mut peer.sock, 64 * 1024, Duration::ZERO)
+    });
+    let (probe, socket) = mpsc::channel();
+    let mut push = RtspPush::connect(
+        builder(port, "/live")
+            .sndbuf(256 * 1024)
+            .write_stall(Duration::from_secs(60))
+            .socket_probe(probe),
+        &PushDescription::Mp2t,
+    )
+    .unwrap();
+    let socket = socket.recv().unwrap();
+    let mut next = Instant::now();
+    let (mut last, mut steady) = (-1, 0);
+    let mut sampled = Instant::now();
+    let mut paused_seen = false;
+    let begun = Instant::now();
+    while steady < 3 {
+        assert!(
+            begun.elapsed() < Duration::from_secs(10),
+            "the kernel never filled"
+        );
+        push.send_ts(&ts(7, 0)).unwrap();
+        next += FRAME_PACE;
+        let now = Instant::now();
+        if next > now {
+            std::thread::sleep(next - now);
+        }
+        let pause_begun = paused_seen || paused.try_recv().is_ok();
+        paused_seen = pause_begun;
+        if pause_begun && sampled.elapsed() >= Duration::from_millis(20) {
+            sampled = Instant::now();
+            let unsent = kernel_unsent(&socket);
+            steady = if unsent > 0 && unsent == last {
+                steady + 1
+            } else {
+                0
+            };
+            last = unsent;
+        }
+    }
+    std::thread::sleep(Duration::from_millis(1200));
+    drop(socket);
+    end(push, how);
+    joined(server)
+}
+
+/// A drop a second into a pause of a server that reads again leaves the
+/// server a clean end of the stream, not a reset.
 #[cfg(target_os = "linux")]
 #[test]
 fn an_end_a_second_into_a_pause_of_a_reading_server_closes_in_order() {
-    for how in [End::Drop, End::CancelThenClose] {
-        let (paused_tx, paused) = mpsc::channel::<()>();
-        let (port, server) = serve(move |peer| {
-            peer.accept_push();
-            peer.sock
-                .set_read_timeout(Some(Duration::from_millis(50)))
-                .unwrap();
-            let mut buf = vec![0u8; 64 * 1024];
-            let start = Instant::now();
-            while start.elapsed() < Duration::from_millis(500) {
-                let _ = peer.sock.read(&mut buf);
-            }
-            paused_tx.send(()).unwrap();
-            std::thread::sleep(Duration::from_millis(3500));
-            peer.sock
-                .set_read_timeout(Some(scaled(Duration::from_secs(60))))
-                .unwrap();
-            read_to_the_end(&mut peer.sock, 64 * 1024, Duration::ZERO)
-        });
-        let (probe, socket) = mpsc::channel();
-        let mut push = RtspPush::connect(
-            builder(port, "/live")
-                .sndbuf(256 * 1024)
-                .socket_probe(probe),
-            &PushDescription::Mp2t,
-        )
-        .unwrap();
-        let socket = socket.recv().unwrap();
-        let mut next = Instant::now();
-        let (mut last, mut steady) = (-1, 0);
-        let mut sampled = Instant::now();
-        let mut paused_seen = false;
-        let begun = Instant::now();
-        while steady < 3 {
-            assert!(
-                begun.elapsed() < Duration::from_secs(10),
-                "the kernel never filled"
-            );
-            push.send_ts(&ts(7, 0)).unwrap();
-            next += FRAME_PACE;
-            let now = Instant::now();
-            if next > now {
-                std::thread::sleep(next - now);
-            }
-            let pause_begun = paused_seen || paused.try_recv().is_ok();
-            paused_seen = pause_begun;
-            if pause_begun && sampled.elapsed() >= Duration::from_millis(20) {
-                sampled = Instant::now();
-                let unsent = kernel_unsent(&socket);
-                steady = if unsent > 0 && unsent == last {
-                    steady + 1
-                } else {
-                    0
-                };
-                last = unsent;
-            }
-        }
-        std::thread::sleep(Duration::from_millis(1200));
-        end(push, how);
-        drop(socket);
-        let ended = joined(server);
-        assert_eq!(
-            ended, None,
-            "{how:?}: the server's read ended with {ended:?}"
-        );
-    }
+    let ended = ended_a_second_into_a_pause(End::Drop);
+    assert_eq!(ended, None, "the server's read ended with {ended:?}");
 }
 
-/// A client that ends a connection to a server that has stopped reading,
-/// before its own write stall does, closes it in order: the server reads
-/// what the kernel held and then the clean end, not a reset. It pins a drop
-/// and a cancel followed by a close; a `close()` without a cancel waits for
-/// the media to drain and so meets the write stall first.
+/// The caller's cancel and a close a second into the same pause reset the
+/// connection: the kernel holds a full queue it has not sent.
+#[cfg(target_os = "linux")]
+#[test]
+fn a_cancel_a_second_into_a_pause_of_a_reading_server_resets() {
+    let ended = ended_a_second_into_a_pause(End::CancelThenClose);
+    assert_eq!(
+        ended,
+        Some(ErrorKind::ConnectionReset),
+        "the server's read ended with {ended:?}"
+    );
+}
+
+/// A drop of a push to a server that has stopped reading, before the
+/// client's own write stall, closes the connection in order: the server
+/// reads what the kernel held and then the clean end, not a reset. A
+/// `close()` without a cancel waits for the media to drain and so meets
+/// the write stall first; the caller's cancel and a close reset it (the
+/// tests of the caller's cancel below).
 #[cfg(target_os = "linux")]
 #[test]
 fn an_end_before_the_write_stall_closes_a_stopped_server_in_order() {
-    for how in [End::Drop, End::CancelThenClose] {
-        let (open, gate) = mpsc::channel::<()>();
-        let (port, server) = serve(move |peer| {
-            peer.accept_push();
-            gate.recv_timeout(scaled(Duration::from_secs(20)))
-                .expect("the test opens the gate");
-            read_to_the_end(&mut peer.sock, 64 * 1024, Duration::ZERO)
-        });
-        let push = pushed_for(port, Duration::from_secs(2));
-        end(push, how);
-        open.send(()).unwrap();
-        let ended = joined(server);
-        assert_eq!(
-            ended, None,
-            "{how:?}: the server's read ended with {ended:?}"
-        );
-    }
+    let (open, gate) = mpsc::channel::<()>();
+    let (port, server) = serve(move |peer| {
+        peer.accept_push();
+        gate.recv_timeout(scaled(Duration::from_secs(20)))
+            .expect("the test opens the gate");
+        read_to_the_end(&mut peer.sock, 64 * 1024, Duration::ZERO)
+    });
+    let push = pushed_for(port, Duration::from_secs(2));
+    end(push, End::Drop);
+    open.send(()).unwrap();
+    let ended = joined(server);
+    assert_eq!(ended, None, "the server's read ended with {ended:?}");
 }
 
-/// A server that reads normally sees the end of a push ended by a drop or
-/// a cancel-then-close after a burst, and the connection is not reset.
+/// A server that reads normally sees the TEARDOWN of a push dropped after
+/// a burst, and the connection is not reset.
 #[test]
-fn a_reading_server_sees_the_teardown_of_every_end_after_a_burst() {
-    for round in 0..200 {
-        let how = if round % 2 == 0 {
-            End::Drop
-        } else {
-            End::CancelThenClose
-        };
+fn a_reading_server_sees_the_teardown_of_every_drop_after_a_burst() {
+    for _ in 0..100 {
         let (port, server) = serve(|peer| {
             peer.accept_push();
             peer.until_teardown();
@@ -3418,7 +3484,759 @@ fn a_reading_server_sees_the_teardown_of_every_end_after_a_burst() {
         for _ in 0..300 {
             push.send_ts(&ts(7, 0)).unwrap();
         }
-        end(push, how);
+        end(push, End::Drop);
         joined(server);
     }
+}
+
+/// A push its caller cancels right after a burst, to a server that reads
+/// normally, either closes in order (the server reads the TEARDOWN, then
+/// the clean end) or, when the kernel still held bytes it had not sent, is
+/// reset before the TEARDOWN. How many reset depends on the machine's load:
+/// the count is printed, not bounded. The server answers nothing: a reply
+/// written after the client has gone would be answered with a reset of the
+/// server's own making.
+#[test]
+fn a_cancel_after_a_burst_closes_in_order_or_resets() {
+    let mut resets = 0;
+    for round in 0..100 {
+        let (port, server) = serve(|peer| {
+            peer.accept_push();
+            peer.read_through(64 * 1024, Duration::ZERO)
+        });
+        let mut push = RtspPush::connect(builder(port, "/live"), &PushDescription::Mp2t).unwrap();
+        for _ in 0..300 {
+            push.send_ts(&ts(7, 0)).unwrap();
+        }
+        end(push, End::CancelThenClose);
+        let ended = joined(server);
+        if ended.is_reset() {
+            assert!(!ended.teardown, "round {round}: a TEARDOWN, then {ended:?}");
+            resets += 1;
+        } else {
+            assert!(
+                ended.teardown && ended.end.is_none(),
+                "round {round}: {ended:?}"
+            );
+        }
+    }
+    eprintln!("a cancel after a burst: {resets} of 100 ends reset");
+}
+
+// ---- the caller's cancel resets what the kernel has not sent -----------
+
+/// [`serve`] on a listener whose accepted connection has a 4 KiB receive
+/// buffer: once the server stops reading, its window shuts after a few KiB
+/// and the rest stays in the client's kernel.
+fn serve_small<T: Send + 'static>(
+    script: impl FnOnce(&mut Peer) -> T + Send + 'static,
+) -> (u16, JoinHandle<T>) {
+    use socket2::{Domain, Socket, Type};
+    let sock = Socket::new(Domain::IPV4, Type::STREAM, None).unwrap();
+    // Before `listen`, so the accepted socket inherits it.
+    sock.set_recv_buffer_size(4096).unwrap();
+    sock.bind(
+        &"127.0.0.1:0"
+            .parse::<std::net::SocketAddr>()
+            .unwrap()
+            .into(),
+    )
+    .unwrap();
+    sock.listen(1).unwrap();
+    serve_on(sock.into(), script)
+}
+
+/// A server that takes the handshake, reads nothing until `open` is sent,
+/// then reads to the end of the connection.
+fn stopped_server() -> (u16, mpsc::Sender<()>, JoinHandle<Ended>) {
+    let (open, gate) = mpsc::channel::<()>();
+    let (port, server) = serve_small(move |peer| {
+        peer.accept_push();
+        gate.recv_timeout(scaled(Duration::from_secs(20)))
+            .expect("the test opens the gate");
+        peer.read_through(64 * 1024, Duration::ZERO)
+    });
+    (port, open, server)
+}
+
+/// The bytes the client's kernel holds on `socket` and has not sent at all
+/// (`SIOCOUTQNSD`), read here rather than through the function under test.
+#[cfg(target_os = "linux")]
+fn unsent_now(socket: &TcpStream) -> usize {
+    use std::os::fd::AsRawFd;
+    let mut unsent: libc::c_int = -1;
+    // SAFETY: `socket` is a live descriptor and SIOCOUTQNSD writes one c_int.
+    let rc = unsafe { libc::ioctl(socket.as_raw_fd(), libc::SIOCOUTQNSD as _, &mut unsent) };
+    assert_eq!(rc, 0, "{}", std::io::Error::last_os_error());
+    usize::try_from(unsent).unwrap()
+}
+
+/// Wait until the bytes the client's kernel has not sent are above 0 and
+/// steady (three reads 20 ms apart); returns them.
+#[cfg(target_os = "linux")]
+fn steady_unsent(socket: &TcpStream) -> usize {
+    let mut last = unsent_now(socket);
+    let mut same = 0;
+    eventually("the kernel's unsent bytes above 0 and steady", || {
+        std::thread::sleep(Duration::from_millis(20));
+        let now = unsent_now(socket);
+        same = if now > 0 && now == last { same + 1 } else { 0 };
+        last = now;
+        same >= 3
+    });
+    last
+}
+
+/// `FIN_WAIT1` in `/proc/net/tcp`: closed in order with bytes unsent.
+#[cfg(target_os = "linux")]
+const FIN_WAIT1: u8 = 0x04;
+
+/// `LAST_ACK` in `/proc/net/tcp`: closed in order after the server's end.
+#[cfg(target_os = "linux")]
+const LAST_ACK: u8 = 0x09;
+
+/// The client's end of a control connection, by its two ports.
+#[cfg(target_os = "linux")]
+#[derive(Clone, Copy, Debug)]
+struct Ports {
+    local: u16,
+    server: u16,
+}
+
+#[cfg(target_os = "linux")]
+impl Ports {
+    fn of(socket: &TcpStream) -> Self {
+        Self {
+            local: socket.local_addr().unwrap().port(),
+            server: socket.peer_addr().unwrap().port(),
+        }
+    }
+
+    /// The state of the client's row in `/proc/self/net/tcp`, `None` once
+    /// the socket is gone. Matched by both ports: a row of an earlier
+    /// connection may still be in `TIME_WAIT`.
+    fn row(self) -> Option<u8> {
+        let port = |addr: &str| u16::from_str_radix(addr.rsplit(':').next()?, 16).ok();
+        let table = std::fs::read_to_string("/proc/self/net/tcp").unwrap();
+        table.lines().skip(1).find_map(|line| {
+            let mut fields = line.split_whitespace().skip(1);
+            let (local, remote, state) = (fields.next()?, fields.next()?, fields.next()?);
+            if port(local) == Some(self.local) && port(remote) == Some(self.server) {
+                u8::from_str_radix(state, 16).ok()
+            } else {
+                None
+            }
+        })
+    }
+
+    /// Wait until the client's socket is gone, as a reset leaves it. A row
+    /// in `FIN_WAIT1`, an in-order close, fails at once.
+    fn wait_gone(self) {
+        eventually("the client's socket gone", || match self.row() {
+            None => true,
+            Some(FIN_WAIT1) => panic!("{self:?} was closed in order (FIN_WAIT1)"),
+            Some(_) => false,
+        });
+    }
+
+    /// Wait until the client's socket is closed in order with bytes unsent.
+    fn wait_fin_wait1(self) {
+        eventually("the client's socket in FIN_WAIT1", || {
+            self.row() == Some(FIN_WAIT1)
+        });
+    }
+}
+
+/// A push of MPEG-TS built from `client` with a 256 KiB send buffer and a
+/// 60 s write stall, so that only the test's own end can reset the
+/// connection, and a clone of its control socket.
+#[cfg(target_os = "linux")]
+fn probed_push_with(client: RtspClientBuilder) -> (RtspPush, TcpStream) {
+    let (probe, socket) = mpsc::channel();
+    let push = RtspPush::connect(
+        client
+            .sndbuf(256 * 1024)
+            .write_stall(Duration::from_secs(60))
+            .socket_probe(probe),
+        &PushDescription::Mp2t,
+    )
+    .unwrap();
+    (push, socket.recv().unwrap())
+}
+
+#[cfg(target_os = "linux")]
+fn probed_push(port: u16) -> (RtspPush, TcpStream) {
+    probed_push_with(builder(port, "/live"))
+}
+
+/// Send on a thread, one frame per `pace`, until a send is refused; the
+/// thread returns the refusal and the push.
+#[cfg(target_os = "linux")]
+fn sending_until_refused(
+    mut push: RtspPush,
+    pace: Duration,
+) -> (
+    Arc<crate::rtsp::client::media_queue::MediaQueue>,
+    JoinHandle<(TransportError, RtspPush)>,
+) {
+    let queue = push.client().driver.media_queue();
+    let sender = std::thread::spawn(move || {
+        let mut next = Instant::now();
+        let refused = loop {
+            if let Err(e) = push.send_ts(&ts(7, 0)) {
+                break e;
+            }
+            next += pace;
+            let now = Instant::now();
+            if next > now {
+                std::thread::sleep(next - now);
+            }
+        };
+        (refused, push)
+    });
+    (queue, sender)
+}
+
+/// Wait until a send has parked on the full media queue.
+#[cfg(target_os = "linux")]
+fn wait_parked(queue: &crate::rtsp::client::media_queue::MediaQueue) {
+    let give_up = Instant::now() + scaled(Duration::from_secs(30));
+    while queue.parked() != 1 {
+        assert!(Instant::now() < give_up, "no send parked");
+        std::thread::sleep(Duration::from_millis(5));
+    }
+}
+
+/// Send `frames` frames, wait until the stream has handed them all to the
+/// kernel, and return what the kernel then holds unsent, above 0 and
+/// steady: no send is parked.
+#[cfg(target_os = "linux")]
+fn held_in_the_kernel(push: &mut RtspPush, socket: &TcpStream, frames: usize) -> usize {
+    for _ in 0..frames {
+        push.send_ts(&ts(7, 0)).unwrap();
+    }
+    push.client()
+        .driver
+        .drain_media(&push.cancel_handle())
+        .unwrap();
+    steady_unsent(socket)
+}
+
+/// The caller's cancel of a push to a server that reads nothing, once a
+/// send has parked on the full queue, then `close()`: the connection is
+/// reset, so the client's socket is gone at once, never left in
+/// `FIN_WAIT1`, and the server reads what had reached it, then the reset,
+/// and no TEARDOWN.
+#[cfg(target_os = "linux")]
+#[test]
+fn a_cancelled_push_to_a_server_that_reads_nothing_is_reset() {
+    let (port, open, server) = stopped_server();
+    let (push, socket) = probed_push(port);
+    let ports = Ports::of(&socket);
+    let cancel = push.cancel_handle();
+    let (queue, sender) = sending_until_refused(push, Duration::ZERO);
+    wait_parked(&queue);
+    steady_unsent(&socket);
+    // Its descriptor would keep the socket open past the close.
+    drop(socket);
+    cancel.cancel();
+    let (refused, push) = sender.join().unwrap();
+    assert!(
+        matches!(refused, TransportError::ExplicitClose),
+        "{refused:?}"
+    );
+    let closed = push.close();
+    assert!(matches!(closed, Err(RtspError::LocalCancel)), "{closed:?}");
+    ports.wait_gone();
+    open.send(()).unwrap();
+    let ended = joined(server);
+    assert_eq!(ended.end, Some(ErrorKind::ConnectionReset), "{ended:?}");
+    assert!(!ended.teardown, "{ended:?}");
+}
+
+/// The same before the send buffer has filled: the server's window has
+/// shut on a few frames, which the kernel holds unsent, and no send waits.
+#[cfg(target_os = "linux")]
+#[test]
+fn a_push_cancelled_before_its_send_buffer_fills_is_reset() {
+    let (port, open, server) = stopped_server();
+    let (mut push, socket) = probed_push(port);
+    let ports = Ports::of(&socket);
+    let queue = push.client().driver.media_queue();
+    let cancel = push.cancel_handle();
+    let mut sent = 0;
+    while unsent_now(&socket) <= 8 * 1024 {
+        assert!(sent < 100, "the server's window never shut");
+        push.send_ts(&ts(7, 0)).unwrap();
+        push.client().driver.drain_media(&cancel).unwrap();
+        sent += 1;
+    }
+    // What the server's kernel still takes after the window seemed shut
+    // is taken by now: the count is read again right before the cancel.
+    std::thread::sleep(Duration::from_millis(50));
+    let unsent = unsent_now(&socket);
+    assert!(
+        0 < unsent && unsent < 64 * 1024,
+        "{unsent} bytes unsent after {sent} frames"
+    );
+    assert_eq!(queue.parked(), 0, "a send is parked");
+    drop(socket);
+    cancel.cancel();
+    let closed = push.close();
+    assert!(matches!(closed, Err(RtspError::LocalCancel)), "{closed:?}");
+    ports.wait_gone();
+    open.send(()).unwrap();
+    let ended = joined(server);
+    assert_eq!(ended.end, Some(ErrorKind::ConnectionReset), "{ended:?}");
+    assert!(!ended.teardown, "{ended:?}");
+}
+
+/// A server that reads a trickle (4 KiB every 500 ms) behind a push sent at
+/// 4 Mbit/s: the caller's cancel while a send is parked, then `close()`,
+/// resets the connection.
+#[cfg(target_os = "linux")]
+#[test]
+fn a_cancelled_push_to_a_trickle_reader_with_a_send_parked_is_reset() {
+    let (port, server) = serve_small(|peer| {
+        peer.accept_push();
+        peer.read_through(4096, Duration::from_millis(500))
+    });
+    let (push, socket) = probed_push(port);
+    let ports = Ports::of(&socket);
+    let cancel = push.cancel_handle();
+    let (queue, sender) = sending_until_refused(push, FRAME_PACE);
+    wait_parked(&queue);
+    steady_unsent(&socket);
+    drop(socket);
+    cancel.cancel();
+    let (refused, push) = sender.join().unwrap();
+    assert!(
+        matches!(refused, TransportError::ExplicitClose),
+        "{refused:?}"
+    );
+    let closed = push.close();
+    assert!(matches!(closed, Err(RtspError::LocalCancel)), "{closed:?}");
+    ports.wait_gone();
+    let ended = joined(server);
+    assert_eq!(ended.end, Some(ErrorKind::ConnectionReset), "{ended:?}");
+}
+
+/// The caller's cancel when the kernel has sent everything closes in order:
+/// the server reads the TEARDOWN, then the clean end.
+#[cfg(target_os = "linux")]
+#[test]
+fn a_cancel_with_nothing_unsent_closes_in_order_with_its_teardown() {
+    for round in 0..50 {
+        let (port, server) = serve(|peer| {
+            peer.accept_push();
+            peer.read_through(64 * 1024, Duration::ZERO)
+        });
+        let (mut push, socket) = probed_push(port);
+        for _ in 0..10 {
+            push.send_ts(&ts(7, 0)).unwrap();
+        }
+        let cancel = push.cancel_handle();
+        push.client().driver.drain_media(&cancel).unwrap();
+        eventually("the kernel sent everything", || unsent_now(&socket) == 0);
+        drop(socket);
+        cancel.cancel();
+        let closed = push.close();
+        assert!(
+            matches!(closed, Err(RtspError::LocalCancel)),
+            "round {round}: {closed:?}"
+        );
+        let ended = joined(server);
+        assert!(
+            ended.teardown && ended.end.is_none(),
+            "round {round}: {ended:?}"
+        );
+    }
+}
+
+/// A cancel once the session is over changes nothing. (i) The server ended
+/// the connection after RECORD: the caller's cancel and `close()` find no
+/// connection and report as before. (ii) A handle kept past an answered
+/// `close()`: its cancel finds nothing, and the server read the TEARDOWN
+/// and the clean end.
+#[test]
+fn a_cancel_after_the_session_ended_changes_nothing() {
+    let (port, server) = serve(|peer| {
+        peer.accept_push();
+    });
+    let push = RtspPush::connect(builder(port, "/live"), &PushDescription::Mp2t).unwrap();
+    joined(server);
+    eventually("the session known dead", || !push.is_session_alive());
+    let stats = push.stats_handle();
+    assert_eq!(stats.end_reason(), Some(EndReason::CleanTeardown));
+    push.cancel_handle().cancel();
+    let closed = push.close();
+    assert!(matches!(closed, Err(RtspError::LocalCancel)), "{closed:?}");
+    assert_eq!(stats.end_reason(), Some(EndReason::CleanTeardown));
+
+    let (port, server) = serve(|peer| {
+        peer.accept_push();
+        loop {
+            match peer.read_unit() {
+                Some(Unit::Request(r)) if r.method == RtspMethod::Teardown => {
+                    peer.answer(&r, "200 OK", "");
+                    break;
+                }
+                Some(_) => {}
+                None => panic!("the client hung up before its TEARDOWN"),
+            }
+        }
+        peer.read_through(64 * 1024, Duration::ZERO)
+    });
+    let mut push = RtspPush::connect(builder(port, "/live"), &PushDescription::Mp2t).unwrap();
+    let kept = push.cancel_handle();
+    for _ in 0..8 {
+        push.send_ts(&ts(7, 0)).unwrap();
+    }
+    let closed = push.close();
+    assert!(closed.is_ok(), "{closed:?}");
+    kept.cancel();
+    let ended = joined(server);
+    assert!(ended.end.is_none(), "{ended:?}");
+}
+
+/// A shell's own close of a push, which fires the push's cancel itself
+/// before it closes the push, is not the caller's cancel: a push whose
+/// kernel holds unsent bytes closes in order.
+#[cfg(target_os = "linux")]
+#[test]
+fn a_shell_ending_a_push_without_the_callers_cancel_closes_in_order() {
+    let (port, open, server) = stopped_server();
+    let (mut push, socket) = probed_push(port);
+    let ports = Ports::of(&socket);
+    held_in_the_kernel(&mut push, &socket, 200);
+    drop(socket);
+    let sender = shell(push);
+    sender.close();
+    drop(sender);
+    ports.wait_fin_wait1();
+    open.send(()).unwrap();
+    let ended = joined(server);
+    assert!(ended.teardown && ended.end.is_none(), "{ended:?}");
+}
+
+/// `Transport::abandon`, what a sending shell calls after its caller's
+/// cancel, resets a push whose kernel holds unsent bytes, with no cancel
+/// fired before it, and fires the push's cancel; `Transport::close` closes
+/// the same push in order.
+#[cfg(target_os = "linux")]
+#[test]
+fn abandon_resets_a_push_whose_kernel_holds_unsent_bytes() {
+    let (port, open, server) = stopped_server();
+    let (mut push, socket) = probed_push(port);
+    let ports = Ports::of(&socket);
+    held_in_the_kernel(&mut push, &socket, 200);
+    drop(socket);
+    let handle = push.cancel_handle();
+    Transport::abandon(&mut push);
+    ports.wait_gone();
+    assert!(handle.is_cancelled(), "abandon fired the push's cancel");
+    drop(push);
+    open.send(()).unwrap();
+    let ended = joined(server);
+    assert_eq!(ended.end, Some(ErrorKind::ConnectionReset), "{ended:?}");
+
+    let (port, open, server) = stopped_server();
+    let (mut push, socket) = probed_push(port);
+    let ports = Ports::of(&socket);
+    held_in_the_kernel(&mut push, &socket, 200);
+    drop(socket);
+    Transport::close(&mut push);
+    drop(push);
+    ports.wait_fin_wait1();
+    open.send(()).unwrap();
+    let ended = joined(server);
+    assert!(ended.teardown && ended.end.is_none(), "{ended:?}");
+}
+
+/// A sending shell over a push, closed after its caller fired the push's
+/// cancel, abandons the push, which resets it.
+#[cfg(target_os = "linux")]
+#[test]
+fn a_shell_closed_after_the_callers_cancel_resets_the_push() {
+    let (port, open, server) = stopped_server();
+    let (mut push, socket) = probed_push(port);
+    let ports = Ports::of(&socket);
+    held_in_the_kernel(&mut push, &socket, 200);
+    drop(socket);
+    let cancel = push.cancel_handle();
+    let mut sender = tst_pipeline::Sender::new(push, tst_pipeline::SenderConfig::default());
+    cancel.cancel();
+    sender.close();
+    ports.wait_gone();
+    drop(sender);
+    open.send(()).unwrap();
+    let ended = joined(server);
+    assert_eq!(ended.end, Some(ErrorKind::ConnectionReset), "{ended:?}");
+}
+
+/// A Rust drop of a push closes in order, after its caller's cancel too:
+/// only an end the caller asks for resets.
+#[cfg(target_os = "linux")]
+#[test]
+fn a_drop_after_the_callers_cancel_closes_in_order() {
+    let (port, open, server) = stopped_server();
+    let (mut push, socket) = probed_push(port);
+    let ports = Ports::of(&socket);
+    held_in_the_kernel(&mut push, &socket, 200);
+    drop(socket);
+    push.cancel_handle().cancel();
+    drop(push);
+    ports.wait_fin_wait1();
+    open.send(()).unwrap();
+    let ended = joined(server);
+    assert!(ended.teardown && ended.end.is_none(), "{ended:?}");
+}
+
+/// A binding's ending scope decides over the push's cancel: inside a
+/// `Close` scope a cancelled push's `close()` is in order, inside an
+/// `Abandon` scope an uncancelled one's resets.
+#[cfg(target_os = "linux")]
+#[test]
+fn the_ending_scope_decides_over_the_flag() {
+    use tst_pipeline::ending::{Ending, scoped};
+
+    let (port, open, server) = stopped_server();
+    let (mut push, socket) = probed_push(port);
+    let ports = Ports::of(&socket);
+    held_in_the_kernel(&mut push, &socket, 200);
+    drop(socket);
+    push.cancel_handle().cancel();
+    let closed = scoped(Ending::Close, || push.close());
+    assert!(matches!(closed, Err(RtspError::LocalCancel)), "{closed:?}");
+    ports.wait_fin_wait1();
+    open.send(()).unwrap();
+    let ended = joined(server);
+    assert!(ended.teardown && ended.end.is_none(), "{ended:?}");
+
+    let (port, open, server) = stopped_server();
+    let (mut push, socket) = probed_push(port);
+    let ports = Ports::of(&socket);
+    held_in_the_kernel(&mut push, &socket, 200);
+    drop(socket);
+    // The server reads nothing, so the TEARDOWN goes unanswered.
+    let closed = scoped(Ending::Abandon, || push.close());
+    assert!(matches!(closed, Err(RtspError::Timeout)), "{closed:?}");
+    ports.wait_gone();
+    open.send(()).unwrap();
+    let ended = joined(server);
+    assert_eq!(ended.end, Some(ErrorKind::ConnectionReset), "{ended:?}");
+}
+
+/// Off Linux the kernel gives no count of unsent bytes: the caller's cancel
+/// and a close of a push to a server that has stopped reading close in
+/// order, as before.
+#[cfg(not(target_os = "linux"))]
+#[test]
+fn a_cancelled_push_to_a_stopped_server_closes_in_order_off_linux() {
+    let (port, open, server) = stopped_server();
+    let mut push = RtspPush::connect(
+        builder(port, "/live")
+            .sndbuf(256 * 1024)
+            .write_stall(Duration::from_secs(60)),
+        &PushDescription::Mp2t,
+    )
+    .unwrap();
+    for _ in 0..100 {
+        push.send_ts(&ts(7, 0)).unwrap();
+    }
+    push.cancel_handle().cancel();
+    let closed = push.close();
+    assert!(matches!(closed, Err(RtspError::LocalCancel)), "{closed:?}");
+    open.send(()).unwrap();
+    let ended = joined(server);
+    assert!(ended.end.is_none(), "{ended:?}");
+}
+
+/// A managed transport over a push, dropped without `close()`, fires the
+/// push's cancel itself and drops the push: no caller's cancel, so a push
+/// whose kernel holds unsent bytes closes in order.
+#[cfg(target_os = "linux")]
+#[test]
+fn a_managed_transport_over_a_push_dropped_closes_in_order() {
+    use tst_pipeline::{ManagedTransport, ReconnectPolicy};
+
+    let (port, open, server) = stopped_server();
+    let (mut push, socket) = probed_push(port);
+    let ports = Ports::of(&socket);
+    held_in_the_kernel(&mut push, &socket, 200);
+    drop(socket);
+    let managed = ManagedTransport::new(
+        push,
+        || Err(TransportError::Closed),
+        ReconnectPolicy::default(),
+    )
+    .unwrap();
+    drop(managed);
+    ports.wait_fin_wait1();
+    open.send(()).unwrap();
+    let ended = joined(server);
+    assert!(ended.teardown && ended.end.is_none(), "{ended:?}");
+}
+
+/// After the caller's cancel, the server's half-close and the caller's
+/// `close()` race, from 1.5 ms before the close to 1.35 ms after it: each
+/// round is reset (the socket gone, the server reads a reset) or closed in
+/// order (the socket in `LAST_ACK` or gone, the server reads the clean
+/// end), and `close()` reports the cancel within its bounds.
+#[cfg(target_os = "linux")]
+#[test]
+fn the_servers_end_racing_the_callers_close_gives_one_of_two_ends() {
+    use std::net::Shutdown;
+    let (mut resets, mut in_order) = (0, 0);
+    for round in 0..20u64 {
+        let (before, micros) = if round < 10 {
+            (true, 1500 - round * 150)
+        } else {
+            (false, (round - 10) * 150)
+        };
+        let offset = Duration::from_micros(micros);
+        let (at_tx, at) = mpsc::channel::<Instant>();
+        let (port, server) = serve_small(move |peer| {
+            peer.accept_push();
+            let close_at = at
+                .recv_timeout(scaled(Duration::from_secs(20)))
+                .expect("the test names the moment of its close");
+            let end_at = if before {
+                close_at - offset
+            } else {
+                close_at + offset
+            };
+            let now = Instant::now();
+            if end_at > now {
+                std::thread::sleep(end_at - now);
+            }
+            // It fails on a connection the client has already reset.
+            let _ = peer.sock.shutdown(Shutdown::Write);
+            peer.read_through(64 * 1024, Duration::ZERO)
+        });
+        let (mut push, socket) = probed_push(port);
+        let ports = Ports::of(&socket);
+        held_in_the_kernel(&mut push, &socket, 200);
+        drop(socket);
+        push.cancel_handle().cancel();
+        let close_at = Instant::now() + Duration::from_millis(20);
+        at_tx.send(close_at).unwrap();
+        std::thread::sleep(close_at.saturating_duration_since(Instant::now()));
+        let began = Instant::now();
+        let closed = push.close();
+        let took = began.elapsed();
+        assert!(
+            matches!(closed, Err(RtspError::LocalCancel)),
+            "round {round}: {closed:?}"
+        );
+        // The TEARDOWN's 500 ms and the 2 s wait for the client's thread.
+        assert!(
+            took < scaled(Duration::from_millis(2500)),
+            "round {round}: close took {took:?}"
+        );
+        let row = ports.row();
+        let ended = joined(server);
+        if ended.end.is_some() {
+            assert_eq!(
+                ended.end,
+                Some(ErrorKind::ConnectionReset),
+                "round {round}: {ended:?}"
+            );
+            assert_eq!(row, None, "round {round}: reset, yet the socket is {row:?}");
+            resets += 1;
+        } else {
+            assert!(
+                matches!(row, None | Some(LAST_ACK)),
+                "round {round}: closed in order, the socket is {row:?}"
+            );
+            in_order += 1;
+        }
+    }
+    eprintln!("the server's end racing the close: {resets} reset, {in_order} in order");
+}
+
+/// Accept an `rtsps://` push's handshake on the server's TLS stream, each
+/// request answered `200`, up to and with its RECORD.
+#[cfg(all(target_os = "linux", feature = "tls"))]
+fn accept_push_over_tls(s: &mut rustls::StreamOwned<rustls::ServerConnection, TcpStream>) {
+    let mut buf = Vec::new();
+    let mut chunk = vec![0u8; 64 * 1024];
+    loop {
+        while let Some((unit, used)) = split_unit(&buf) {
+            buf.drain(..used);
+            let Unit::Request(r) = unit else {
+                panic!("a frame in the handshake");
+            };
+            let headers = if r.method == RtspMethod::Setup {
+                let transport = r.headers["transport"].replace(";mode=record", "");
+                format!("Session: {SESSION};timeout=55\r\nTransport: {transport}\r\n")
+            } else {
+                String::new()
+            };
+            s.write_all(&reply(&r, "200 OK", &headers)).unwrap();
+            s.flush().unwrap();
+            if r.method == RtspMethod::Record {
+                return;
+            }
+        }
+        let n = s.read(&mut chunk).unwrap();
+        assert!(n > 0, "the client hung up in the handshake");
+        buf.extend_from_slice(&chunk[..n]);
+    }
+}
+
+/// The same reset on `rtsps://`: the kernel's count alone decides, whatever
+/// rustls still holds.
+#[cfg(all(target_os = "linux", feature = "tls"))]
+#[test]
+fn a_cancelled_rtsps_push_to_a_server_that_reads_nothing_is_reset() {
+    use crate::rtsp::client::tls::test_peer::tls_test_peer;
+
+    let (open, gate) = mpsc::channel::<()>();
+    let (ended_tx, ended) = mpsc::channel();
+    let (port, roots, peer) = tls_test_peer(
+        move |mut s| {
+            accept_push_over_tls(&mut s);
+            gate.recv_timeout(scaled(Duration::from_secs(20)))
+                .expect("the test opens the gate");
+            s.sock
+                .set_read_timeout(Some(scaled(Duration::from_secs(20))))
+                .unwrap();
+            let mut chunk = vec![0u8; 64 * 1024];
+            let end = loop {
+                match s.read(&mut chunk) {
+                    Ok(0) => break None,
+                    Ok(_) => {}
+                    Err(e) => break Some(e.kind()),
+                }
+            };
+            ended_tx.send(end).unwrap();
+        },
+        |_| {},
+    );
+    let client = RtspClientBuilder::new(&format!("rtsps://127.0.0.1:{port}/live"))
+        .unwrap()
+        .tls_root_certs(roots);
+    let (push, socket) = probed_push_with(client);
+    let ports = Ports::of(&socket);
+    let cancel = push.cancel_handle();
+    let (queue, sender) = sending_until_refused(push, Duration::ZERO);
+    wait_parked(&queue);
+    steady_unsent(&socket);
+    drop(socket);
+    cancel.cancel();
+    let (refused, push) = sender.join().unwrap();
+    assert!(
+        matches!(refused, TransportError::ExplicitClose),
+        "{refused:?}"
+    );
+    let closed = push.close();
+    assert!(matches!(closed, Err(RtspError::LocalCancel)), "{closed:?}");
+    ports.wait_gone();
+    open.send(()).unwrap();
+    let end = ended
+        .recv_timeout(scaled(Duration::from_secs(60)))
+        .expect("the server's read ended");
+    peer.join().unwrap();
+    assert_eq!(end, Some(ErrorKind::ConnectionReset));
 }

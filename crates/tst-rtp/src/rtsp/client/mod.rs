@@ -636,6 +636,9 @@ pub(crate) struct ConnectParams {
     /// Handed to the client's thread: see `driver::Shared::exit_gate`.
     #[cfg(test)]
     pub(crate) exit_gate: Option<(std::sync::mpsc::Sender<()>, std::sync::mpsc::Receiver<()>)>,
+    /// The thread's write-stall bound in place of [`CONTROL_WRITE_TIMEOUT`].
+    #[cfg(test)]
+    pub(crate) write_stall: Option<Duration>,
 }
 
 impl Default for ConnectParams {
@@ -653,6 +656,8 @@ impl Default for ConnectParams {
             socket_probe: None,
             #[cfg(test)]
             exit_gate: None,
+            #[cfg(test)]
+            write_stall: None,
         }
     }
 }
@@ -834,25 +839,28 @@ impl RtspClient {
         let later_life = life::LaterLife::default();
         let frames_dropped_inbound = Arc::new(AtomicU64::new(0));
         let play_generation = Arc::<AtomicU64>::default();
-        let driver = driver::spawn(
-            stream,
-            engine,
-            driver::Shared {
-                cancel: cancel.clone(),
-                life: life.clone(),
-                later: later_life.clone(),
-                media_dropped: Arc::new(AtomicU64::new(0)),
-                frames_dropped_inbound: frames_dropped_inbound.clone(),
-                play_generation: play_generation.clone(),
-                #[cfg(test)]
-                exit_gate: params.exit_gate,
-                #[cfg(test)]
-                pass_gate: Default::default(),
-                #[cfg(test)]
-                cnonces_drawn: Default::default(),
-            },
-        )
-        .map_err(|e| RtspError::Io(e.kind()))?;
+        let shared = driver::Shared {
+            cancel: cancel.clone(),
+            life: life.clone(),
+            later: later_life.clone(),
+            media_dropped: Arc::new(AtomicU64::new(0)),
+            frames_dropped_inbound: frames_dropped_inbound.clone(),
+            play_generation: play_generation.clone(),
+            #[cfg(test)]
+            exit_gate: params.exit_gate,
+            #[cfg(test)]
+            pass_gate: Default::default(),
+            #[cfg(test)]
+            cnonces_drawn: Default::default(),
+        };
+        #[cfg(test)]
+        let driver = match params.write_stall {
+            Some(stall) => driver::spawn_with(stream, engine, shared, stall),
+            None => driver::spawn(stream, engine, shared),
+        };
+        #[cfg(not(test))]
+        let driver = driver::spawn(stream, engine, shared);
+        let driver = driver.map_err(|e| RtspError::Io(e.kind()))?;
 
         Ok(Self {
             url: url.clone(),

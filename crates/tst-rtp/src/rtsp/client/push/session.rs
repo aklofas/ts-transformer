@@ -11,6 +11,7 @@ use tst_core::mpegts::common::Pts90khz;
 use tst_core::transport::{
     BrokenCause, EndReason, SocketStats, Transport, TransportCancel, TransportError,
 };
+use tst_pipeline::ending::{self, Ending};
 
 use super::{
     PUSH_MP2T_MAX_PAYLOAD, PushCloseOutcome, PushCounters, PushDescription, PushError, PushStats,
@@ -189,6 +190,15 @@ impl std::fmt::Debug for RtspPush {
             .field("paused", &self.paused)
             .field("closed", &self.closed)
             .finish_non_exhaustive()
+    }
+}
+
+// Before the client's own drop, which fires the push's cancel: a drop ends
+// in order after the caller's cancel too, unless a binding's ending scope
+// says otherwise.
+impl Drop for RtspPush {
+    fn drop(&mut self) {
+        self.client.driver.decide_ending(ending::at_end_of(None));
     }
 }
 
@@ -541,6 +551,7 @@ impl RtspPush {
     /// ([`PushStatsHandle::close_outcome`]), unless an earlier
     /// [`Transport::close`] left one.
     pub fn close(mut self) -> Result<(), RtspError> {
+        self.client.driver.decide_ending(ending::at_end(&self));
         self.close_with(|client| client.end_within(CLOSE_JOIN_BOUND))
     }
 
@@ -889,6 +900,9 @@ impl Transport for RtspPush {
     /// [`PushStats::frames_dropped_at_close`], and why the session ended
     /// in [`RtspPush::end_reason`].
     fn close(&mut self) {
+        // A shell fires the push's cancel itself before it closes the push:
+        // that is not the caller's.
+        self.client.driver.decide_ending(Ending::Close);
         // A second close would queue its reports for a thread that has
         // been told to stop, and wait for it to stop.
         if self.closed {
@@ -906,6 +920,18 @@ impl Transport for RtspPush {
             torn_down
         });
         self.closed = true;
+    }
+
+    /// End the session after the caller's cancel: as [`Self::close`], with
+    /// the push's cancel fired first so that the TEARDOWN's reply is not
+    /// awaited, and the connection is reset when the kernel still holds
+    /// bytes of it that it has not sent (Linux and Android; elsewhere it
+    /// closes in order). A sending shell calls it when its caller fired
+    /// the push's cancel.
+    fn abandon(&mut self) {
+        self.client.driver.decide_ending(Ending::Abandon);
+        self.client.cancel.cancel();
+        Transport::close(self);
     }
 
     fn cancel_handle(&self) -> Option<Arc<dyn TransportCancel + Send + Sync>> {

@@ -414,6 +414,43 @@ fn small_buffer_pair() -> (TcpStream, TcpStream) {
     (client, peer)
 }
 
+/// A client whose ending nothing decided (a pull client, or a push that
+/// has not begun to end) closes in order at `stop()`, though its kernel
+/// holds bytes the peer has not taken: the peer reads them and then the
+/// clean end.
+#[cfg(target_os = "linux")]
+#[test]
+fn a_client_without_an_ending_never_resets_at_stop() {
+    use std::os::fd::AsRawFd;
+    let (client, mut peer) = small_buffer_pair();
+    let watched = client.try_clone().unwrap();
+    let h = drive(Stream::from_plain(client).unwrap());
+    let _unhang = unhang(&h.cancel);
+    recording(&h, &mut peer, &mut Vec::new());
+    // More than the peer's window takes, less than both buffers hold.
+    for seq in 0..6 {
+        send(&h, media_frame(seq, SMALL)).unwrap();
+    }
+    h.handle.drain_media(&h.cancel).unwrap();
+    let mut unsent: libc::c_int = 0;
+    wait_until("bytes the kernel has not sent", || {
+        // SAFETY: a live descriptor; SIOCOUTQNSD writes one c_int.
+        let rc = unsafe { libc::ioctl(watched.as_raw_fd(), libc::SIOCOUTQNSD as _, &mut unsent) };
+        rc == 0 && unsent > 0
+    });
+    drop(watched);
+    h.stop_and_join();
+    let mut chunk = vec![0; 64 * 1024];
+    let end = loop {
+        match peer.read(&mut chunk) {
+            Ok(0) => break None,
+            Ok(_) => {}
+            Err(e) => break Some(e.kind()),
+        }
+    };
+    assert_eq!(end, None, "the peer's read ended with {end:?}");
+}
+
 #[cfg(target_os = "linux")]
 #[test]
 fn a_slow_reader_bounds_the_queue_and_requests_still_complete() {

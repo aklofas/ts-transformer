@@ -123,6 +123,8 @@ pub struct RtspClientBuilder {
     tls_root_certs: Option<rustls::RootCertStore>,
     #[cfg(test)]
     socket_probe: Option<std::sync::mpsc::Sender<std::net::TcpStream>>,
+    #[cfg(test)]
+    write_stall: Option<Duration>,
 }
 
 impl RtspClientBuilder {
@@ -167,6 +169,8 @@ impl RtspClientBuilder {
             tls_root_certs: None,
             #[cfg(test)]
             socket_probe: None,
+            #[cfg(test)]
+            write_stall: None,
         }
     }
 
@@ -330,6 +334,14 @@ impl RtspClientBuilder {
         self
     }
 
+    /// The client thread's write-stall bound in place of the 5 s one, so a
+    /// unit test's own end is what ends the connection.
+    #[cfg(test)]
+    pub(crate) fn write_stall(mut self, bound: Duration) -> Self {
+        self.write_stall = Some(bound);
+        self
+    }
+
     /// Override the `User-Agent` header. Default: `tst-rtp/0.1`.
     pub fn user_agent(mut self, ua: impl Into<String>) -> Self {
         self.user_agent = ua.into();
@@ -484,6 +496,8 @@ impl RtspClientBuilder {
             socket_probe: self.socket_probe,
             #[cfg(test)]
             exit_gate: None,
+            #[cfg(test)]
+            write_stall: self.write_stall,
         };
         #[cfg(feature = "tls")]
         let mut client =
