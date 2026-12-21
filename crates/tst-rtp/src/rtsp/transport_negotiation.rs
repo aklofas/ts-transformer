@@ -9,6 +9,8 @@
 
 use std::net::{IpAddr, SocketAddr, UdpSocket};
 
+use tst_core::net::dial::names_one_host;
+
 use crate::error::RtspError;
 use crate::url::RtspTransportPref;
 
@@ -307,7 +309,7 @@ fn reply_source(value: &str) -> Option<ReplySource> {
         return (!value.is_empty()).then(|| ReplySource::Host(value.to_string()));
     };
     let ip = ip.to_canonical();
-    names_a_sender(ip).then_some(ReplySource::Ip(ip))
+    names_one_host(ip).then_some(ReplySource::Ip(ip))
 }
 
 /// `value` without the brackets of an IPv6 literal (`[::1]`, `[::1]:554`)
@@ -324,13 +326,6 @@ fn address_of(value: &str) -> &str {
         Some((host, port)) if !host.contains(':') && is_port(port) => host,
         _ => value,
     }
-}
-
-/// Whether `ip` can be the address a unicast datagram comes from: not
-/// unspecified, multicast or the IPv4 broadcast address.
-pub(crate) fn names_a_sender(ip: IpAddr) -> bool {
-    let broadcast = matches!(ip, IpAddr::V4(v4) if v4.is_broadcast());
-    !ip.is_unspecified() && !ip.is_multicast() && !broadcast
 }
 
 /// The parts of `value` between `sep` bytes that lie outside double

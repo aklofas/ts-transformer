@@ -319,6 +319,8 @@ pub(crate) mod test_peer {
 mod tests {
     use super::test_peer::tls_test_peer;
     use super::*;
+    use crate::rtsp::client::builder::RtspClientBuilder;
+    use std::net::{IpAddr, TcpListener};
     use std::sync::atomic::{AtomicBool, Ordering};
     #[cfg(target_os = "linux")]
     use tst_test_helpers::timing::scaled;
@@ -537,5 +539,83 @@ mod tests {
     fn tls_stream_is_send() {
         fn assert_send<T: Send>() {}
         assert_send::<TlsStream>();
+    }
+
+    /// What a [`serve_certificate`] server saw: the server name the client
+    /// asked for, and whether the handshake ended well.
+    type Seen = std::thread::JoinHandle<(Option<String>, bool)>;
+
+    /// A TLS server for one connection to `listener`, with a fresh
+    /// self-signed certificate for `name`, and a root store that trusts it.
+    fn serve_certificate(listener: TcpListener, name: &str) -> (rustls::RootCertStore, Seen) {
+        let cert = rcgen::generate_simple_self_signed(vec![name.to_string()]).unwrap();
+        let mut roots = rustls::RootCertStore::empty();
+        roots.add(cert.cert.der().clone()).unwrap();
+        let key = rustls::pki_types::PrivateKeyDer::Pkcs8(cert.signing_key.serialize_der().into());
+        let config = rustls::ServerConfig::builder()
+            .with_no_client_auth()
+            .with_single_cert(vec![cert.cert.der().clone()], key)
+            .unwrap();
+        let seen = std::thread::spawn(move || {
+            let (mut sock, _) = listener.accept().unwrap();
+            sock.set_read_timeout(Some(Duration::from_secs(10)))
+                .unwrap();
+            let mut conn = rustls::ServerConnection::new(Arc::new(config)).unwrap();
+            let mut ok = true;
+            while ok && conn.is_handshaking() {
+                ok = conn.complete_io(&mut sock).is_ok();
+            }
+            (conn.server_name().map(str::to_string), ok)
+        });
+        (roots, seen)
+    }
+
+    fn given_builder(port: u16, roots: rustls::RootCertStore, addrs: &[&str]) -> RtspClientBuilder {
+        let addrs: Vec<IpAddr> = addrs.iter().map(|a| a.parse().unwrap()).collect();
+        RtspClientBuilder::new(&format!("rtsps://camera.invalid:{port}/live"))
+            .unwrap()
+            .no_auto_keepalive(true)
+            .tls_root_certs(roots)
+            .connect_timeout(Duration::from_secs(6))
+            .connect_to(&addrs)
+    }
+
+    /// The TLS server name and the certificate check keep the URL's host
+    /// when the caller gives the address to dial.
+    #[test]
+    fn a_given_address_is_dialled_under_the_urls_server_name() {
+        let listener = TcpListener::bind("127.0.0.1:0").unwrap();
+        let port = listener.local_addr().unwrap().port();
+        let (roots, seen) = serve_certificate(listener, "camera.invalid");
+        let client = given_builder(port, roots, &["127.0.0.1"]).connect();
+        assert!(client.is_ok(), "{:?}", client.err());
+        let (name, ok) = seen.join().unwrap();
+        assert_eq!((name.as_deref(), ok), (Some("camera.invalid"), true));
+    }
+
+    /// A handshake that fails on the first address that connects ends the
+    /// connect: the next address is not dialled.
+    #[test]
+    fn a_failed_handshake_tries_no_other_address() {
+        // One port on both loopback addresses.
+        let (v4, v6, port) = (0..50)
+            .find_map(|_| {
+                let v4 = TcpListener::bind("127.0.0.1:0").unwrap();
+                let port = v4.local_addr().unwrap().port();
+                let v6 = TcpListener::bind(("::1", port)).ok()?;
+                Some((v4, v6, port))
+            })
+            .expect("one free port on both 127.0.0.1 and ::1");
+        let (_, seen) = serve_certificate(v6, "camera.invalid");
+        // The client trusts another certificate than the one it is shown.
+        let r = given_builder(port, one_cert_store(), &["::1", "127.0.0.1"]).connect();
+        assert!(matches!(r, Err(RtspError::Tls(_))), "{:?}", r.err());
+        v4.set_nonblocking(true).unwrap();
+        let next = v4.accept();
+        assert!(
+            matches!(&next, Err(e) if e.kind() == io::ErrorKind::WouldBlock),
+            "{next:?}"
+        );
+        assert_eq!(seen.join().unwrap().0.as_deref(), Some("camera.invalid"));
     }
 }

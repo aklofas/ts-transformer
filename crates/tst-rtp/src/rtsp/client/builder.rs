@@ -1,20 +1,22 @@
 //! Fluent builder for [`RtspClient`]: auth credentials, keepalive and
 //! timeout overrides, TLS roots.
 //!
-//! **Stability: Stable**, except [`RtspMediaSource`] and
-//! [`RtspClientBuilder::media_source`], which are Provisional — see the
+//! **Stability: Stable**, except [`RtspMediaSource`],
+//! [`RtspClientBuilder::media_source`] and
+//! [`RtspClientBuilder::connect_to`], which are Provisional — see the
 //! [API stability reference](https://github.com/aklofas/ts-transformer/blob/main/docs/reference/api-stability.md).
 
-use std::net::IpAddr;
+use std::net::{IpAddr, SocketAddr};
 use std::time::Duration;
 
 use secrecy::{ExposeSecret, SecretString};
+use tst_core::net::dial::{checked_dial_addrs, names_one_host};
 
 use crate::error::RtspError;
 use crate::rtsp::auth::AuthSchemes;
 use crate::rtsp::client::{ConnectParams, RtspClient};
 use crate::rtsp::message::validate_header_field;
-use crate::rtsp::transport_negotiation::{even_rtp_ports, names_a_sender};
+use crate::rtsp::transport_negotiation::even_rtp_ports;
 use crate::url::{RtspTransportPref, RtspUrl, RtspVersion};
 
 /// Which senders an RTSP session over UDP takes its media from, set with
@@ -89,7 +91,7 @@ impl RtspMediaSource {
     #[doc(hidden)]
     pub fn is_usable(&self) -> bool {
         match self {
-            Self::Ip(ip) => names_a_sender(ip.to_canonical()),
+            Self::Ip(ip) => names_one_host(*ip),
             Self::SetupReply | Self::Any => true,
         }
     }
@@ -119,6 +121,7 @@ pub struct RtspClientBuilder {
     media_source: RtspMediaSource,
     udp_port_range: Option<(u16, u16)>,
     sndbuf: Option<usize>,
+    connect_to: Option<Vec<IpAddr>>,
     #[cfg(feature = "tls")]
     tls_root_certs: Option<rustls::RootCertStore>,
     #[cfg(test)]
@@ -167,6 +170,7 @@ impl RtspClientBuilder {
             media_source: RtspMediaSource::default(),
             udp_port_range: None,
             sndbuf: None,
+            connect_to: None,
             #[cfg(feature = "tls")]
             tls_root_certs: None,
             #[cfg(test)]
@@ -356,7 +360,13 @@ impl RtspClientBuilder {
 
     /// Connect budget, default 10 s: bounds the TCP connect and, for
     /// `rtsps://`, the TLS handshake together, each socket read and write
-    /// of the handshake included. Name resolution runs before the budget
+    /// of the handshake included. Every address the host resolves to, or
+    /// that [`Self::connect_to`] gives, is dialled in turn within the one
+    /// budget: each gets what is left of it divided by the addresses left,
+    /// so of N addresses that do not answer each takes about 1/N. The walk
+    /// ends when a later address's part is under 1 ms. The TLS handshake
+    /// runs on the first connection made, and its failure tries no other
+    /// address. Name resolution runs before the budget
     /// starts, and so does loading the OS trust store (only for `rtsps://`
     /// without `tls_root_certs`; the first load that yields a certificate
     /// is kept for the process, so later connects skip it).
@@ -424,6 +434,52 @@ impl RtspClientBuilder {
         self
     }
 
+    /// Dial these addresses, and only these, in place of resolving the
+    /// URL's host.
+    ///
+    /// For a service that dials addresses its users name: it resolves the
+    /// host, checks every address, and gives the checked ones here, so the
+    /// address checked is the address dialled. They are dialled in this
+    /// order at the URL's port (or the scheme's default), each in canonical
+    /// form (an IPv4-mapped IPv6 address goes out over IPv4), and share the
+    /// one [`Self::connect_timeout`] budget. When all of them fail the last
+    /// connect error is returned; the host is never resolved.
+    ///
+    /// The URL's host stays the name: in the request URI and, for
+    /// `rtsps://`, as the TLS server name and the name the certificate is
+    /// checked against. A URL whose host is itself an IP literal may be
+    /// given other addresses: they are dialled, and the certificate is
+    /// checked against the URL's literal.
+    ///
+    /// A client given addresses also goes nowhere a server's reply names. A
+    /// host name in a SETUP reply's `source=` is not resolved (the media is
+    /// taken from the address dialled), and a SETUP reply that moves the
+    /// media to a multicast group fails with
+    /// [`RtspError::UnsupportedTransport`], its session torn down. A
+    /// redirect is never followed, with or without this setting: a service
+    /// that follows one resolves, checks and gives the new host's addresses
+    /// itself.
+    ///
+    /// [`Self::connect`] refuses an empty list, and an address that is
+    /// unspecified, multicast or broadcast. Default: the host is resolved.
+    /// A URL cannot set it.
+    ///
+    /// **Stability: Provisional.**
+    pub fn connect_to(mut self, addrs: &[IpAddr]) -> Self {
+        self.connect_to = Some(addrs.to_vec());
+        self
+    }
+
+    /// Where [`Self::connect_to`] dials, checked; `None` when the URL's
+    /// host is to be resolved.
+    fn dial_addrs(&self) -> Result<Option<Vec<SocketAddr>>, RtspError> {
+        self.connect_to
+            .as_deref()
+            .map(|addrs| checked_dial_addrs(addrs, self.url.port))
+            .transpose()
+            .map_err(|_| RtspError::Io(std::io::ErrorKind::InvalidInput))
+    }
+
     /// Connect, returning the live client.
     ///
     /// Unless [`Self::no_auto_keepalive`] was set, the keepalive
@@ -442,7 +498,8 @@ impl RtspClientBuilder {
     ///   for a [`Self::udp_port_range`] that holds no pair, and for a
     ///   [`RtspMediaSource::Ip`] no datagram can come from (an unspecified,
     ///   multicast or broadcast address), and for a [`Self::sndbuf`] of 0 or
-    ///   above 256 MiB.
+    ///   above 256 MiB, and for a [`Self::connect_to`] list that is empty or
+    ///   holds an address that names no single host.
     /// - The errors of [`RtspClient::connect_with`].
     pub fn connect(self) -> Result<RtspClient, RtspError> {
         // Fail fast on header injection: a User-Agent or credential
@@ -475,6 +532,7 @@ impl RtspClientBuilder {
         if !self.media_source.is_usable() {
             return Err(RtspError::Io(std::io::ErrorKind::InvalidInput));
         }
+        let connect_to = self.dial_addrs()?;
 
         // Bake builder-supplied credentials into the URL so the connect
         // path hands them to the client's engine from
@@ -498,6 +556,7 @@ impl RtspClientBuilder {
             media_source: self.media_source,
             udp_port_range: self.udp_port_range,
             sndbuf: self.sndbuf,
+            connect_to,
             #[cfg(test)]
             socket_probe: self.socket_probe,
             #[cfg(test)]

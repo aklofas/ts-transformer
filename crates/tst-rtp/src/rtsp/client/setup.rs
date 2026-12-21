@@ -10,6 +10,7 @@ use std::sync::{Arc, Mutex, mpsc};
 use std::time::{Duration, Instant};
 
 use tst_core::cancel::FlagCancel;
+use tst_core::net::dial::names_one_host;
 use tst_core::net::udp_socket::bind_udp_socket_multicast_group;
 use tst_core::transport::EndReason;
 
@@ -24,8 +25,7 @@ use crate::rtsp::client::session::{RtspSession, UdpSourcePin};
 use crate::rtsp::client::{CLOSE_TEARDOWN_BOUND, RtspClient};
 use crate::rtsp::message::{RtspMethod, RtspResponse};
 use crate::rtsp::transport_negotiation::{
-    PortChoice, ReplySource, bind_rtp_rtcp_pair, build_transport_request, names_a_sender,
-    parse_setup_reply,
+    PortChoice, ReplySource, bind_rtp_rtcp_pair, build_transport_request, parse_setup_reply,
 };
 use crate::sdp::pick::{pick_h264, pick_mp2t};
 use crate::sdp::{Sdp, SdpMedia};
@@ -339,7 +339,8 @@ impl RtspClient {
     /// reply's transport, `request_deadline` the SETUP's. A host name
     /// `source=` that gives no address of the control connection's family
     /// by the request's deadline, or 5 s after the reply, adds nothing (see
-    /// [`host_source_or_none`]).
+    /// [`host_source_or_none`]). On a client given the addresses to dial it
+    /// is not looked up and adds nothing.
     ///
     /// # Errors
     ///
@@ -350,6 +351,18 @@ impl RtspClient {
         &self,
         reply_transport: &str,
         request_deadline: Option<Instant>,
+    ) -> Result<Option<UdpSourcePin>, RtspError> {
+        self.media_pin_with(reply_transport, request_deadline, |h| {
+            Ok((h.as_str(), 0).to_socket_addrs()?.map(|a| a.ip()).collect())
+        })
+    }
+
+    /// [`Self::media_pin`] with `lookup` as the name resolver.
+    fn media_pin_with(
+        &self,
+        reply_transport: &str,
+        request_deadline: Option<Instant>,
+        lookup: impl FnOnce(String) -> std::io::Result<Vec<IpAddr>> + Send + 'static,
     ) -> Result<Option<UdpSourcePin>, RtspError> {
         let peer = self.peer_ip;
         let reply = match self.media_source {
@@ -384,12 +397,20 @@ impl RtspClient {
                 None
             }
             Some(ReplySource::Ip(ip)) => Some(ip),
+            // The caller checked the address it gave; one the server's text
+            // leads to would be unchecked.
+            Some(ReplySource::Host(host)) if self.dials_given_addrs => {
+                tracing::debug!(
+                    target: "tst_rtp::rtsp::client",
+                    host = ?shown_host(&host),
+                    "SETUP reply source= is a host name, not resolved by a client given its addresses; taking media from the server's address"
+                );
+                None
+            }
             Some(ReplySource::Host(host)) => {
                 let bound = Instant::now() + SOURCE_RESOLVE_BOUND;
                 let until = request_deadline.map_or(bound, |d| d.min(bound));
-                let resolved = resolve_source(host.clone(), peer, until, &self.cancel, |h| {
-                    Ok((h.as_str(), 0).to_socket_addrs()?.map(|a| a.ip()).collect())
-                });
+                let resolved = resolve_source(host.clone(), peer, until, &self.cancel, lookup);
                 host_source_or_none(&host, resolved)?
             }
         };
@@ -446,13 +467,14 @@ impl RtspClient {
     /// unicast UDP session takes. A reply that names no group this side can
     /// join is refused, and the session it made torn down. The session
     /// keeps the RTCP socket bound for its request, to which nothing is
-    /// sent: it reads no report of the group's and sends none.
+    /// sent: it reads no report of the group's and sends none. A client
+    /// given the addresses to dial joins no group a server names.
     ///
     /// # Errors
     ///
-    /// [`RtspError::UnsupportedTransport`] for a `destination=` that is not
-    /// a multicast address of the control connection's family, or no
-    /// `port=`; [`RtspError::Io`] when the group cannot be joined; those of
+    /// [`RtspError::UnsupportedTransport`] on a client given the addresses
+    /// to dial, and for a `destination=` that is not a multicast address of
+    /// the control connection's family, or no `port=`; [`RtspError::Io`] when the group cannot be joined; those of
     /// [`Self::media_pin`].
     fn multicast_session(
         &mut self,
@@ -463,6 +485,10 @@ impl RtspClient {
         rtcp: UdpSocket,
         deadline: Option<Instant>,
     ) -> Result<RtspSession, RtspError> {
+        if self.dials_given_addrs {
+            self.abandon_setup(uri, held);
+            return Err(RtspError::UnsupportedTransport);
+        }
         let reply_transport = resp.headers.get("transport").map_or("", String::as_str);
         let session = self
             .join_reply_group(reply_transport)
@@ -668,7 +694,7 @@ where
                 return addrs
                     .into_iter()
                     .map(|ip| ip.to_canonical())
-                    .find(|ip| ip.is_ipv4() == peer.is_ipv4() && names_a_sender(*ip))
+                    .find(|ip| ip.is_ipv4() == peer.is_ipv4() && names_one_host(*ip))
                     .ok_or(unresolved);
             }
             Ok(Err(_)) | Err(RecvTimeoutError::Disconnected) => return Err(unresolved),
@@ -723,9 +749,9 @@ mod tests {
 
     const SDP: &[u8] = b"v=0\r\no=- 0 0 IN IP4 127.0.0.1\r\ns=x\r\nt=0 0\r\nm=video 0 RTP/AVP 33\r\na=control:trackID=0\r\n";
 
-    /// Reads one request head from `sock`; its `CSeq`, or `None` when the
-    /// client hung up first.
-    fn request_cseq(sock: &mut TcpStream) -> Option<String> {
+    /// Reads one request head from `sock`, or `None` when the client hung
+    /// up first.
+    fn request_head(sock: &mut TcpStream) -> Option<String> {
         let mut head = Vec::new();
         let mut chunk = [0u8; 1024];
         while !head.windows(4).any(|w| w == b"\r\n\r\n") {
@@ -734,14 +760,22 @@ mod tests {
                 Ok(n) => head.extend_from_slice(&chunk[..n]),
             }
         }
-        let head = String::from_utf8_lossy(&head).to_ascii_lowercase();
-        let cseq = head
+        Some(String::from_utf8_lossy(&head).into_owned())
+    }
+
+    /// Reads one request head from `sock`; its `CSeq`, or `None` when the
+    /// client hung up first.
+    fn request_cseq(sock: &mut TcpStream) -> Option<String> {
+        request_head(sock).map(|head| cseq_of(&head))
+    }
+
+    fn cseq_of(head: &str) -> String {
+        head.to_ascii_lowercase()
             .lines()
             .find_map(|l| l.strip_prefix("cseq:"))
             .map(str::trim)
             .unwrap_or("1")
-            .to_owned();
-        Some(cseq)
+            .to_owned()
     }
 
     /// A long session that sets one media up again and again holds no
@@ -922,6 +956,7 @@ mod tests {
 
     use super::{host_source_or_none, resolve_source, shown_host};
     use crate::error::RtspError;
+    use crate::rtsp::client::builder::RtspClientBuilder;
     use crate::transport::SourcePins;
 
     const V4_PEER: IpAddr = IpAddr::V4(Ipv4Addr::LOCALHOST);
@@ -1076,6 +1111,116 @@ mod tests {
         let mut buf = vec![0u8; transport.max_payload()];
         assert_eq!(transport.recv_bytes(&mut buf).unwrap(), 188);
         assert_eq!(transport.rtp_stats().source_rejected, 0);
+    }
+
+    // --- a client given the addresses to dial ---
+
+    /// A client of a server at `127.0.0.1:port` under a name that never
+    /// resolves, given the server's address to dial.
+    fn client_given_the_address(port: u16) -> RtspClient {
+        RtspClientBuilder::new(&format!("rtsp://camera.invalid:{port}/x?transport=udp"))
+            .unwrap()
+            .no_auto_keepalive(true)
+            .connect_to(&[V4_PEER])
+            .connect()
+            .unwrap()
+    }
+
+    /// A host name `source=` is looked up by a client that resolved its
+    /// server's name, never by one given the addresses to dial: that one
+    /// takes media from the address it dialled. An address in `source=`
+    /// adds that address to both.
+    #[test]
+    fn a_source_host_is_not_looked_up_by_a_client_given_its_addresses() {
+        let named: IpAddr = "127.0.0.9".parse().unwrap();
+        let listener = TcpListener::bind("127.0.0.1:0").unwrap();
+        let port = listener.local_addr().unwrap().port();
+        let resolving = RtspClient::connect(&format!("rtsp://127.0.0.1:{port}/x")).unwrap();
+        let given = client_given_the_address(port);
+        for (client, lookups, pins) in [
+            (&resolving, 1, SourcePins::two(V4_PEER, named)),
+            (&given, 0, SourcePins::one(V4_PEER)),
+        ] {
+            let (looked_up, lookup) = mpsc::channel();
+            let pin = client
+                .media_pin_with(
+                    "RTP/AVP;unicast;client_port=5000-5001;source=camera.invalid",
+                    Some(far()),
+                    move |host| {
+                        looked_up.send(host).unwrap();
+                        Ok(vec![named])
+                    },
+                )
+                .unwrap()
+                .unwrap();
+            assert_eq!(lookup.try_iter().count(), lookups);
+            assert_eq!(pin.pins, pins);
+
+            let pin = client
+                .media_pin(
+                    "RTP/AVP;unicast;client_port=5000-5001;source=127.0.0.9",
+                    Some(far()),
+                )
+                .unwrap()
+                .unwrap();
+            assert_eq!(pin.pins, SourcePins::two(V4_PEER, named));
+        }
+    }
+
+    /// A SETUP reply that moves the media to a multicast group is refused
+    /// by a client given the addresses to dial: it joins nothing, and tears
+    /// down the session the reply made.
+    #[test]
+    fn a_multicast_reply_is_refused_by_a_client_given_its_addresses() {
+        let listener = TcpListener::bind("127.0.0.1:0").unwrap();
+        let port = listener.local_addr().unwrap().port();
+        let (seen, requests) = mpsc::channel();
+        let peer = std::thread::spawn(move || {
+            let (mut sock, _) = listener.accept().unwrap();
+            sock.set_read_timeout(Some(Duration::from_secs(10))).ok();
+            let Some(setup) = request_head(&mut sock) else {
+                return;
+            };
+            let cseq = cseq_of(&setup);
+            seen.send(setup).unwrap();
+            sock.write_all(
+                format!(
+                    "RTSP/1.0 200 OK\r\nCSeq: {cseq}\r\nSession: MC1;timeout=60\r\n\
+                     Transport: RTP/AVP;multicast;destination=239.55.99.1;\
+                     port=55990-55991;ttl=1\r\n\r\n"
+                )
+                .as_bytes(),
+            )
+            .unwrap();
+            // The TEARDOWN is read, never answered.
+            if let Some(teardown) = request_head(&mut sock) {
+                seen.send(teardown).unwrap();
+            }
+        });
+        let mut client = client_given_the_address(port);
+        let sdp = Sdp::parse(SDP).unwrap();
+        let r = client.setup(&sdp.media[0]);
+        assert!(
+            matches!(r, Err(RtspError::UnsupportedTransport)),
+            "{:?}",
+            r.err()
+        );
+        assert!(client.multicast_groups.0.is_empty());
+        let next = || {
+            requests
+                .recv_timeout(scaled(Duration::from_secs(2)))
+                .unwrap()
+        };
+        let setup = next();
+        assert!(setup.starts_with("SETUP "), "{setup}");
+        // The SETUP waited for the TEARDOWN's write, not for this read.
+        let teardown = next();
+        assert!(
+            teardown.starts_with("TEARDOWN ") && teardown.contains("MC1"),
+            "{teardown}"
+        );
+        drop(client);
+        peer.join().unwrap();
     }
 
     // --- one SSRC at a time on a pinned UDP session ---

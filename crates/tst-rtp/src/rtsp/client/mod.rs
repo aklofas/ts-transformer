@@ -24,10 +24,10 @@ pub(crate) mod teardown;
 mod test_sockets;
 pub(crate) mod tls;
 
-use std::net::{IpAddr, TcpStream, ToSocketAddrs};
+use std::net::{IpAddr, SocketAddr, TcpStream, ToSocketAddrs};
 use std::sync::Arc;
 use std::sync::atomic::AtomicU64;
-use std::time::Duration;
+use std::time::{Duration, Instant};
 
 use crate::error::RtspError;
 use crate::url::{RtspScheme, RtspUrl};
@@ -165,6 +165,10 @@ pub struct RtspClient {
     pub(crate) local_ip: Option<IpAddr>,
     /// The address the control socket is connected to.
     pub(crate) peer_ip: IpAddr,
+    /// Whether the caller gave the addresses to dial
+    /// ([`crate::RtspClientBuilder::connect_to`]): the client then resolves
+    /// no name and joins no group a SETUP reply names.
+    pub(crate) dials_given_addrs: bool,
     /// Which senders a UDP session takes media from
     /// ([`crate::RtspClientBuilder::media_source`]).
     pub(crate) media_source: builder::RtspMediaSource,
@@ -629,6 +633,9 @@ pub(crate) struct ConnectParams {
     /// `SO_SNDBUF` of the control connection (`RtspClientBuilder::sndbuf`);
     /// `None` leaves the system's buffer alone.
     pub(crate) sndbuf: Option<usize>,
+    /// The checked addresses dialled in place of resolving the URL's host
+    /// (`RtspClientBuilder::connect_to`).
+    pub(crate) connect_to: Option<Vec<SocketAddr>>,
     /// Gets a clone of the control socket before the client's thread
     /// takes it, so a test can read or set its options.
     #[cfg(test)]
@@ -655,6 +662,7 @@ impl Default for ConnectParams {
             media_source: builder::RtspMediaSource::default(),
             udp_port_range: None,
             sndbuf: None,
+            connect_to: None,
             #[cfg(test)]
             socket_probe: None,
             #[cfg(test)]
@@ -665,6 +673,40 @@ impl Default for ConnectParams {
             write_stall: None,
         }
     }
+}
+
+/// The least part of the connect budget a later address is dialled with:
+/// `TcpStream::connect_timeout` waits in whole milliseconds on Unix, so a
+/// smaller one would overrun.
+const MIN_DIAL_SHARE: Duration = Duration::from_millis(1);
+
+/// Dial `addrs` in turn until one connects, within one `budget` that ends
+/// at `deadline` (`None`: past what an `Instant` holds). Each address gets
+/// what is left divided by the addresses left; the first is always dialled,
+/// and a later one whose part is under [`MIN_DIAL_SHARE`] ends the walk.
+/// The error is the last dial's.
+fn dial_in_turn<T>(
+    addrs: &[SocketAddr],
+    budget: Duration,
+    deadline: Option<Instant>,
+    mut dial: impl FnMut(&SocketAddr, Duration) -> std::io::Result<T>,
+) -> std::io::Result<(T, SocketAddr)> {
+    let mut last = std::io::Error::from(std::io::ErrorKind::AddrNotAvailable);
+    for (index, addr) in addrs.iter().enumerate() {
+        let left = match deadline {
+            Some(deadline) if index > 0 => deadline.saturating_duration_since(Instant::now()),
+            _ => budget,
+        };
+        let share = left / u32::try_from(addrs.len() - index).unwrap_or(u32::MAX);
+        if index > 0 && share < MIN_DIAL_SHARE {
+            break;
+        }
+        match dial(addr, share) {
+            Ok(connected) => return Ok((connected, *addr)),
+            Err(e) => last = e,
+        }
+    }
+    Err(last)
 }
 
 impl RtspClient {
@@ -748,13 +790,14 @@ impl RtspClient {
             ));
         }
 
-        let host_port = (url.host.as_str(), url.port);
-        let mut addrs = host_port
-            .to_socket_addrs()
-            .map_err(|e| RtspError::Io(e.kind()))?;
-        let peer = addrs
-            .next()
-            .ok_or(RtspError::Io(std::io::ErrorKind::AddrNotAvailable))?;
+        let dials_given_addrs = params.connect_to.is_some();
+        let addrs = match params.connect_to {
+            Some(addrs) => addrs,
+            None => (url.host.as_str(), url.port)
+                .to_socket_addrs()
+                .map_err(|e| RtspError::Io(e.kind()))?
+                .collect(),
+        };
         // The OS trust store is read before the budget starts (kept for the
         // process once a load yields a certificate), so a slow read cannot
         // use up the handshake's time.
@@ -762,14 +805,18 @@ impl RtspClient {
         if is_tls && roots.is_none() {
             let _ = tls::native_roots();
         }
-        // One budget for the TCP connect and the TLS handshake together,
-        // starting after name resolution: the connect gets all of it (the
-        // deadline was just taken) and the handshake what is left.
+        // One budget for the TCP connects and the TLS handshake together,
+        // starting after name resolution: the addresses share it and the
+        // handshake gets what is left.
         // `None` (the budget overflowed `Instant`) means unbounded.
-        #[cfg(feature = "tls")]
-        let deadline = std::time::Instant::now().checked_add(params.connect_timeout);
-        let tcp = TcpStream::connect_timeout(&peer, params.connect_timeout)
-            .map_err(|e| RtspError::Io(e.kind()))?;
+        let deadline = Instant::now().checked_add(params.connect_timeout);
+        let (tcp, peer) = dial_in_turn(
+            &addrs,
+            params.connect_timeout,
+            deadline,
+            TcpStream::connect_timeout,
+        )
+        .map_err(|e| RtspError::Io(e.kind()))?;
         tcp.set_read_timeout(Some(params.read_timeout))
             .map_err(|e| RtspError::Io(e.kind()))?;
         tcp.set_write_timeout(Some(CONTROL_WRITE_TIMEOUT))
@@ -880,6 +927,7 @@ impl RtspClient {
             driver,
             local_ip,
             peer_ip: peer.ip().to_canonical(),
+            dials_given_addrs,
             media_source: params.media_source,
             udp_port_range: params.udp_port_range,
             play_seqs: PlaySeqs::default(),
@@ -1030,9 +1078,84 @@ mod tests {
     use super::builder::RtspClientBuilder;
     use super::*;
     use std::net::TcpListener;
-    use std::time::Instant;
 
     use tst_test_helpers::timing::scaled;
+
+    /// Three addresses for a walk whose dials are scripted.
+    fn walk_addrs() -> [SocketAddr; 3] {
+        ["192.0.2.1:554", "192.0.2.2:554", "192.0.2.3:554"].map(|a| a.parse().unwrap())
+    }
+
+    /// The part of `budget` each dial was handed, when every dial fails at
+    /// once.
+    fn shares_of_failing_dials(addrs: &[SocketAddr], budget: Duration) -> Vec<Duration> {
+        let mut shares = Vec::new();
+        let r = dial_in_turn(
+            addrs,
+            budget,
+            Instant::now().checked_add(budget),
+            |_, share| -> std::io::Result<()> {
+                shares.push(share);
+                Err(std::io::ErrorKind::ConnectionRefused.into())
+            },
+        );
+        assert_eq!(r.unwrap_err().kind(), std::io::ErrorKind::ConnectionRefused);
+        shares
+    }
+
+    /// Each address is handed what is left of the one budget over the
+    /// addresses left: a first that fails at once leaves the second the
+    /// rest, not the half it was handed itself.
+    #[test]
+    fn addresses_dialled_in_turn_share_one_budget() {
+        let budget = Duration::from_secs(1000);
+        let shares = shares_of_failing_dials(&walk_addrs()[..2], budget);
+        assert_eq!(shares.len(), 2);
+        assert_eq!(shares[0], budget / 2);
+        assert!(
+            shares[1] > budget * 9 / 10 && shares[1] < budget,
+            "{:?}",
+            shares[1]
+        );
+    }
+
+    /// One address is handed the whole budget, as before there was a walk.
+    #[test]
+    fn a_single_address_is_handed_the_whole_budget() {
+        let budget = Duration::from_secs(10);
+        assert_eq!(
+            shares_of_failing_dials(&walk_addrs()[..1], budget),
+            [budget]
+        );
+    }
+
+    /// The first address is dialled whatever its part is; a later one whose
+    /// part is under a millisecond is not, and the first's error is the
+    /// walk's.
+    #[test]
+    fn a_later_address_with_under_a_millisecond_is_not_dialled() {
+        let shares = shares_of_failing_dials(&walk_addrs(), Duration::from_micros(900));
+        assert_eq!(shares, [Duration::from_micros(300)]);
+    }
+
+    /// The walk stops at the first address that connects and names it.
+    #[test]
+    fn the_first_address_that_connects_ends_the_walk() {
+        let addrs = walk_addrs();
+        let budget = Duration::from_secs(1000);
+        let mut dialled = Vec::new();
+        let (at, peer) = dial_in_turn(&addrs, budget, None, |addr, _| {
+            dialled.push(*addr);
+            if *addr == addrs[1] {
+                Ok(dialled.len())
+            } else {
+                Err(std::io::ErrorKind::ConnectionRefused.into())
+            }
+        })
+        .unwrap();
+        assert_eq!((at, peer), (2, addrs[1]));
+        assert_eq!(dialled, addrs[..2]);
+    }
 
     #[test]
     fn connect_to_loopback_listener_succeeds() {

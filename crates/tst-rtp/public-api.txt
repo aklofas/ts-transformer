@@ -665,6 +665,7 @@ pub fn tst_rtp::rtsp::client::builder::RtspClientBuilder::auth(self, impl core::
 pub fn tst_rtp::rtsp::client::builder::RtspClientBuilder::auth_schemes(self, tst_rtp::AuthSchemes) -> Self
 pub fn tst_rtp::rtsp::client::builder::RtspClientBuilder::connect(self) -> core::result::Result<tst_rtp::rtsp::client::RtspClient, tst_rtp::error::RtspError>
 pub fn tst_rtp::rtsp::client::builder::RtspClientBuilder::connect_timeout(self, core::time::Duration) -> Self
+pub fn tst_rtp::rtsp::client::builder::RtspClientBuilder::connect_to(self, &[core::net::ip_addr::IpAddr]) -> Self
 pub fn tst_rtp::rtsp::client::builder::RtspClientBuilder::from_url(tst_rtp::url::RtspUrl) -> Self
 pub fn tst_rtp::rtsp::client::builder::RtspClientBuilder::keepalive_interval(self, core::time::Duration) -> Self
 pub fn tst_rtp::rtsp::client::builder::RtspClientBuilder::media_source(self, tst_rtp::rtsp::client::builder::RtspMediaSource) -> Self
@@ -2982,6 +2983,7 @@ pub fn tst_rtp::rtsp::client::builder::RtspClientBuilder::auth(self, impl core::
 pub fn tst_rtp::rtsp::client::builder::RtspClientBuilder::auth_schemes(self, tst_rtp::AuthSchemes) -> Self
 pub fn tst_rtp::rtsp::client::builder::RtspClientBuilder::connect(self) -> core::result::Result<tst_rtp::rtsp::client::RtspClient, tst_rtp::error::RtspError>
 pub fn tst_rtp::rtsp::client::builder::RtspClientBuilder::connect_timeout(self, core::time::Duration) -> Self
+pub fn tst_rtp::rtsp::client::builder::RtspClientBuilder::connect_to(self, &[core::net::ip_addr::IpAddr]) -> Self
 pub fn tst_rtp::rtsp::client::builder::RtspClientBuilder::from_url(tst_rtp::url::RtspUrl) -> Self
 pub fn tst_rtp::rtsp::client::builder::RtspClientBuilder::keepalive_interval(self, core::time::Duration) -> Self
 pub fn tst_rtp::rtsp::client::builder::RtspClientBuilder::media_source(self, tst_rtp::rtsp::client::builder::RtspMediaSource) -> Self

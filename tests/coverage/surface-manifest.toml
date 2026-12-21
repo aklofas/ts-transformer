@@ -7467,3 +7467,12 @@ owning_tests = ["crates/tst-tcp/tests/net_connect_to.rs"]
 bindings = ["c:deferred(C has no TCP builder; its TCP opens take a URL alone)", "python:deferred", "java:deferred", "swift:deferred", "kotlin:deferred"]
 scenario_ids = []
 tier = "A"
+
+[[surface]]
+kind = "rust"
+crate = "tst-rtp"
+item = "tst_rtp::rtsp::client::builder::RtspClientBuilder::connect_to"
+owning_tests = ["crates/tst-rtp/tests/rtsp_client/connect_to.rs", "crates/tst-rtp/src/rtsp/client/setup.rs", "crates/tst-rtp/src/rtsp/client/tls.rs"]
+bindings = ["c:deferred", "python:deferred", "java:deferred", "swift:deferred", "kotlin:deferred"]
+scenario_ids = []
+tier = "A"
