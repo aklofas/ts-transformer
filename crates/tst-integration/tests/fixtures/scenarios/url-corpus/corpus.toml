@@ -1893,10 +1893,38 @@ expect = { error_kind = "URL" }
 [[url]]
 scheme = "hls"
 role = "publisher"
-case = "conflict"
+case = "invalid"
 key = "auth_user"
+hides = "viewer"
 url = "hls://127.0.0.1:31701?auth_user=viewer"
-expect = { scheme = "hls", host = "127.0.0.1", port = 31701, keys = { segment_duration = "4", playlist_window = "6", mode = "live", max_connections = "256", request_timeout = "10000", write_timeout = "30000", min_send_rate = "32768", max_header_bytes = "16384", max_headers = "64", send_buffer = "262144" } }
+expect = { error_kind = "URL" }
+
+[[url]]
+scheme = "hls"
+role = "publisher"
+case = "invalid"
+key = "auth_pass"
+hides = "hunter2"
+url = "hls://127.0.0.1:31701?auth_pass=hunter2"
+expect = { error_kind = "URL" }
+
+[[url]]
+scheme = "hls"
+role = "publisher"
+case = "invalid"
+key = "auth_pass"
+hides = "hunter2"
+url = "hls://127.0.0.1:31701?auth_user=&auth_pass=hunter2"
+expect = { error_kind = "URL" }
+
+[[url]]
+scheme = "hls"
+role = "publisher"
+case = "invalid"
+key = "auth_user"
+hides = "hunter2"
+url = "hls://127.0.0.1:31701?auth_user=a%3Ab&auth_pass=hunter2"
+expect = { error_kind = "URL" }
 
 [[url]]
 scheme = "hls"

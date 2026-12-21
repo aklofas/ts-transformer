@@ -3161,28 +3161,48 @@
           "url": "hls://user:secret@127.0.0.1:31701"
         },
         {
-          "case": "conflict",
+          "case": "invalid",
           "expect": {
-            "host": "127.0.0.1",
-            "keys": {
-              "max_connections": "256",
-              "max_header_bytes": "16384",
-              "max_headers": "64",
-              "min_send_rate": "32768",
-              "mode": "live",
-              "playlist_window": "6",
-              "request_timeout": "10000",
-              "segment_duration": "4",
-              "send_buffer": "262144",
-              "write_timeout": "30000"
-            },
-            "port": 31701,
-            "scheme": "hls"
+            "error_kind": "URL"
           },
+          "hides": "viewer",
           "key": "auth_user",
           "role": "publisher",
           "scheme": "hls",
           "url": "hls://127.0.0.1:31701?auth_user=viewer"
+        },
+        {
+          "case": "invalid",
+          "expect": {
+            "error_kind": "URL"
+          },
+          "hides": "hunter2",
+          "key": "auth_pass",
+          "role": "publisher",
+          "scheme": "hls",
+          "url": "hls://127.0.0.1:31701?auth_pass=hunter2"
+        },
+        {
+          "case": "invalid",
+          "expect": {
+            "error_kind": "URL"
+          },
+          "hides": "hunter2",
+          "key": "auth_pass",
+          "role": "publisher",
+          "scheme": "hls",
+          "url": "hls://127.0.0.1:31701?auth_user=&auth_pass=hunter2"
+        },
+        {
+          "case": "invalid",
+          "expect": {
+            "error_kind": "URL"
+          },
+          "hides": "hunter2",
+          "key": "auth_user",
+          "role": "publisher",
+          "scheme": "hls",
+          "url": "hls://127.0.0.1:31701?auth_user=a%3Ab&auth_pass=hunter2"
         },
         {
           "case": "conflict",

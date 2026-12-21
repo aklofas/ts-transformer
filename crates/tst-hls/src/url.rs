@@ -64,8 +64,8 @@ fn set_mode(c: &mut HlsConfig, key: &str, value: &str) -> Applied {
     Ok(())
 }
 
-// The two credentials arrive as separate keys; `parse` keeps the pair only
-// when the URL named both.
+// The two credentials arrive as separate keys; `parse` refuses a URL that
+// names only one.
 fn set_auth_user(c: &mut HlsConfig, _key: &str, value: &str) -> Applied {
     let pass = c.basic_auth.take().map(|(_, p)| p).unwrap_or_default();
     c.basic_auth = Some((value.to_string(), pass));
@@ -294,10 +294,24 @@ impl HlsUrl {
         };
         apply_query(URL_KEYS, &mut config, &parsed.query, UnknownKeys::Ignore)?;
 
-        // A lone `auth_user` or `auth_pass` configures nothing.
         let named = |key: &str| parsed.query.iter().any(|(k, _)| k == key);
-        if !(named("auth_user") && named("auth_pass")) {
-            config.basic_auth = None;
+        match (named("auth_user"), named("auth_pass")) {
+            (true, false) => {
+                return Err(UrlError::Rejected(
+                    "`auth_user` needs `auth_pass`: name both or neither".into(),
+                ));
+            }
+            (false, true) => {
+                return Err(UrlError::Rejected(
+                    "`auth_pass` needs `auth_user`: name both or neither".into(),
+                ));
+            }
+            _ => {}
+        }
+        if let Some((user, pass)) = &config.basic_auth
+            && let Some(why) = crate::config::basic_auth_refusal(user, pass)
+        {
+            return Err(UrlError::Rejected(why.into()));
         }
         Ok(Self { config })
     }
@@ -510,10 +524,40 @@ mod tests {
     }
 
     #[test]
-    fn a_lone_credential_configures_no_auth() {
-        let u = HlsUrl::parse("hls://0.0.0.0:8080?auth_user=alice").unwrap();
-        assert_eq!(u.config.basic_auth, None);
+    fn a_lone_auth_user_is_refused() {
+        let msg = HlsUrl::parse("hls://0.0.0.0:8080?auth_user=viewer")
+            .unwrap_err()
+            .to_string();
+        assert!(msg.contains("auth_pass"), "{msg}");
+        assert!(!msg.contains("viewer"), "{msg}");
+    }
+
+    #[test]
+    fn a_lone_auth_pass_is_refused() {
+        let msg = HlsUrl::parse("hls://0.0.0.0:8080?auth_pass=hunter2")
+            .unwrap_err()
+            .to_string();
+        assert!(msg.contains("auth_user"), "{msg}");
+        assert!(!msg.contains("hunter2"), "{msg}");
+    }
+
+    #[test]
+    fn a_pair_of_credentials_configures_auth() {
         let u = HlsUrl::parse("hls://0.0.0.0:8080?auth_user=alice&auth_pass=pw").unwrap();
         assert_eq!(u.config.basic_auth, Some(("alice".into(), "pw".into())));
+    }
+
+    #[test]
+    fn an_empty_or_colon_credential_is_refused() {
+        for url in [
+            "hls://0.0.0.0:8080?auth_user=&auth_pass=hunter2",
+            "hls://0.0.0.0:8080?auth_user=viewer&auth_pass=",
+            "hls://0.0.0.0:8080?auth_user=vie%3Awer&auth_pass=hunter2",
+        ] {
+            let msg = HlsUrl::parse(url).unwrap_err().to_string();
+            assert!(!msg.contains("hunter2") && !msg.contains("viewer"), "{msg}");
+        }
+        // A colon in the password is allowed (RFC 7617 splits at the first one).
+        assert!(HlsUrl::parse("hls://0.0.0.0:8080?auth_user=viewer&auth_pass=a%3Ab").is_ok());
     }
 }

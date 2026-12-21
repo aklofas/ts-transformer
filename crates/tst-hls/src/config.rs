@@ -205,6 +205,19 @@ impl Default for HlsConfig {
     }
 }
 
+/// Why a Basic credential pair cannot be used, naming the setting and never
+/// its value. RFC 7617 §2: the user name holds no colon; an empty one of
+/// either would serve a request that sends no credential worth the name.
+pub(crate) fn basic_auth_refusal(user: &str, pass: &str) -> Option<&'static str> {
+    if user.is_empty() || pass.is_empty() {
+        Some("basic_auth user and password must not be empty")
+    } else if user.contains(':') {
+        Some("basic_auth user must not contain a colon")
+    } else {
+        None
+    }
+}
+
 impl HlsConfig {
     /// Validate the config.  Returns an error message describing the first
     /// problem found (or `None` if valid).
@@ -253,6 +266,11 @@ impl HlsConfig {
             // of them can be inconsistent.
             return None;
         }
+        if let Some((user, pass)) = &self.basic_auth
+            && let Some(why) = basic_auth_refusal(user, pass)
+        {
+            return Some(why.into());
+        }
         if let Some(msg) = self.http_limits.validate() {
             return Some(msg);
         }
@@ -288,6 +306,23 @@ mod tests {
             "{shown}"
         );
         assert!(shown.contains("127.0.0.1:8080"), "{shown}");
+    }
+
+    #[test]
+    fn validate_refuses_an_empty_or_colon_credential() {
+        for (user, pass) in [("", "hunter2"), ("viewer", ""), ("vie:wer", "hunter2")] {
+            let cfg = HlsConfig {
+                basic_auth: Some((user.into(), pass.into())),
+                ..HlsConfig::default()
+            };
+            let msg = cfg.validate().expect("refused");
+            assert!(!msg.contains("hunter2") && !msg.contains("viewer"), "{msg}");
+        }
+        let ok = HlsConfig {
+            basic_auth: Some(("viewer".into(), "a:b".into())),
+            ..HlsConfig::default()
+        };
+        assert_eq!(ok.validate(), None);
     }
 
     #[test]
