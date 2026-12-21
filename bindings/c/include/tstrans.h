@@ -12383,7 +12383,12 @@ struct TstTcpDemuxReceiver *tst_tcp_demux_receiver_open(const char *url,
  * `tst_tcp_mux_sender_close` does) could not deliver what was sent: TLS
  * records a receiver stalled past its bound never took, or what the
  * kernel still held when the receiver reset the connection during the
- * close; the last-error string names the bytes. A second call returns 0,
+ * close; the last-error string names the bytes. On Linux that is the
+ * kernel's count of bytes it had not sent: bytes the receiver had
+ * acknowledged but not read are not counted, and a reset that loses only
+ * those returns 0. macOS and Windows give no count: there a reset during
+ * the close returns `TST_E_TRANSPORT` whenever the last send met a full
+ * send buffer, also when the receiver had read everything. A second call returns 0,
  * unless the sender has been cancelled: after `_cancel` every `_finish`
  * returns `TST_E_CLOSED`, a repeated one included.
  * Unlike `tst_tcp_mux_sender_close`, this does NOT cancel first: a `push_*`
