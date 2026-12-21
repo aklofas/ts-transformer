@@ -355,8 +355,8 @@ struct Shape {
     /// The server's socket of the connection was found.
     found: bool,
     /// How long the server's kernel held bytes the client had not
-    /// acknowledged, from the first look.
-    held_for: Duration,
+    /// acknowledged once the server had shut its side.
+    lingered: Duration,
     /// The longest time, while it held them, in which neither did the
     /// client's kernel receive a byte nor did the server's count move.
     standstill: Duration,
@@ -366,24 +366,24 @@ impl Seen {
     /// A slow reader of a lingering connection keeps it only while its
     /// reads move the server's count at least once each `write_timeout`;
     /// a reader that a write timeout can reset says nothing of the linger.
-    /// So the server's kernel must hold bytes for longer than a write
-    /// timeout, and on macOS its count stand still for less than three
-    /// quarters of one, which leaves the reader at least a fifth of it once
-    /// the linger's look every 50 ms is taken off. On Linux loopback at
-    /// 512 KiB/s it stood still 0.15 to 0.30 s alone and up to 0.53 s on two
-    /// busy cores, longer as the client's receive buffer grew; a macOS
-    /// client announces a larger window while it holds data only once the
-    /// window opens by a quarter of its buffer, which at that rate is
-    /// 0.75 s of reading with a 1.5 MiB buffer and 1 s with 2 MiB. Where
-    /// there is no timeline (Windows, musl) it checks nothing.
+    /// So the connection must linger for longer than a write timeout, and on
+    /// macOS the server's count stand still for less than three quarters of
+    /// one, which leaves the reader at least a fifth of it once the linger's
+    /// look every 50 ms is taken off. On Linux loopback at 512 KiB/s it stood
+    /// still 0.15 to 0.30 s alone and up to 0.53 s on two busy cores, longer
+    /// as the client's receive buffer grew. A macOS client that holds data
+    /// opens its window by sixteen segments, 261 KB, at a time, seen 0.45 to
+    /// 0.63 s apart at that rate. Where there is no timeline (Windows, musl)
+    /// it checks nothing.
     fn assert_shape(&self, write_timeout: Duration) {
         let Some(shape) = &self.shape else { return };
         assert!(shape.found, "the server's socket was not found; {self}");
         assert!(
-            shape.held_for > write_timeout,
-            "the server's kernel held bytes for the client for only {:?}, so this row does not \
-             try a linger that outlasts the write timeout; {self}",
-            shape.held_for
+            shape.lingered > write_timeout,
+            "the server's kernel held bytes for the client for only {:?} after the server had \
+             shut its side, so this row does not try a linger that outlasts the write timeout; \
+             {self}",
+            shape.lingered
         );
         // macOS's window steps are what can carry a steady reader near the
         // write timeout; elsewhere, on a loaded machine, the bound would only
@@ -409,29 +409,35 @@ impl std::fmt::Display for Seen {
 
 /// Each end's view of the connection a test reads, for a failure message:
 /// looked at every 10 ms on a thread of its own, the TCP state of the
-/// client's socket, the bytes its kernel has received and its receive
-/// buffer, and the TCP state of the server's socket (in this process) with
+/// client's socket, the bytes its kernel has received (those the test has
+/// read, as it tells [`timeline::Watch::read`], and those still unread: the
+/// kernel's own count reads 0 on macOS unless its network statistics are on)
+/// and its receive buffer, and the TCP state of the server's socket (in this process) with
 /// what its kernel holds that the client has not acknowledged, the count
 /// the server's linger reads. Between two arrivals at the client's kernel
-/// that count does not move.
+/// that count does not fall; while the server still writes, it can fill
+/// again between two looks and seem not to have moved.
 #[cfg(any(target_os = "macos", all(target_os = "linux", target_env = "gnu")))]
 mod timeline {
     use std::net::TcpStream;
     use std::os::fd::{AsRawFd, RawFd};
     use std::sync::Arc;
-    use std::sync::atomic::{AtomicBool, Ordering::Relaxed};
+    use std::sync::atomic::{AtomicBool, AtomicU64, Ordering::Relaxed};
     use std::time::{Duration, Instant};
 
     use super::{Seen, Shape};
 
     pub struct Watch {
         stop: Arc<AtomicBool>,
+        read: Arc<AtomicU64>,
         looks: std::thread::JoinHandle<Vec<Look>>,
     }
 
     #[derive(Clone, Copy)]
     struct Look {
         at: Duration,
+        /// The bytes the test has read.
+        read: u64,
         /// State, bytes received, receive buffer, the window it announces
         /// (macOS); `None` once the kernel no longer answers for the socket
         /// (macOS, once it is reset).
@@ -443,37 +449,52 @@ mod timeline {
     impl Watch {
         pub fn start(s: &TcpStream) -> Self {
             let client = s.try_clone().unwrap();
-            let (port, peer) = (
-                s.local_addr().unwrap().port(),
-                s.peer_addr().unwrap().port(),
-            );
+            // A connection that has ended already has no server's socket.
+            let port = s.local_addr().ok().map(|a| a.port());
+            let peer = s.peer_addr().ok().map(|a| a.port());
             let mut server = (0..4096)
-                .find(|&fd| port_of(fd, false) == Some(peer) && port_of(fd, true) == Some(port));
+                .filter(|_| port.is_some() && peer.is_some())
+                .find(|&fd| port_of(fd, false) == peer && port_of(fd, true) == port);
             let stop = Arc::new(AtomicBool::new(false));
             let stopped = stop.clone();
+            let read = Arc::new(AtomicU64::new(0));
+            let total = read.clone();
             let looks = std::thread::spawn(move || {
                 let t0 = Instant::now();
                 let mut looks = Vec::new();
+                let mut received = 0;
                 while !stopped.load(Relaxed) {
                     // The number of a closed descriptor may be given again.
-                    server = server.filter(|&fd| port_of(fd, true) == Some(port));
+                    server = server.filter(|&fd| port_of(fd, true) == port);
                     let fd = client.as_raw_fd();
+                    // A read between the two is told after the next look:
+                    // the sum is then short, never too high.
+                    let read = total.load(Relaxed);
+                    received = received.max(read + unread(fd));
                     looks.push(Look {
                         at: t0.elapsed(),
-                        client: tcp_look(fd).map(|(st, rx, w)| (st, rx, receive_buffer(fd), w)),
+                        read,
+                        client: tcp_look(fd).map(|(st, w)| (st, received, receive_buffer(fd), w)),
                         server: server.and_then(|fd| Some((tcp_look(fd)?.0, held(fd)?))),
                     });
                     std::thread::sleep(Duration::from_millis(10));
                 }
                 looks
             });
-            Self { stop, looks }
+            Self { stop, read, looks }
+        }
+
+        /// The test has read `total` bytes from the client's socket.
+        pub fn read(&self, total: usize) {
+            self.read.store(total as u64, Relaxed);
         }
 
         /// The looks since `start`: how long the server's kernel held bytes
-        /// for the client, the longest standstill in that time and how the
-        /// client was then; for the client's arrivals and for the falls of
-        /// the server's count, the longest time between two and the last;
+        /// for the client, and how long of it the server had shut its side;
+        /// the longest standstill in that time and how the client was then;
+        /// for the client's arrivals, the falls of the server's count and
+        /// the test's reads, the longest time between two and the last; the
+        /// longest time between two looks (a stalled machine shows there);
         /// when the server's socket closed and how it was last seen; and a
         /// line for each look at which something changed.
         pub fn stop(self) -> Seen {
@@ -482,7 +503,8 @@ mod timeline {
             let received = |l: &Look| l.client.map(|c| c.1);
             let held = |l: &Look| l.server.map(|v| v.1);
             let states = |l: &Look| (l.client.map(|c| c.0), l.server.map(|v| v.0));
-            let (mut arrivals, mut falls, mut lines) = (Vec::new(), Vec::new(), Vec::new());
+            let (mut arrivals, mut falls, mut reads) = (Vec::new(), Vec::new(), Vec::new());
+            let mut lines = Vec::new();
             let (mut closed, mut last) = (None, None);
             for (i, l) in looks.iter().enumerate() {
                 let Some(p) = i.checked_sub(1).map(|i| &looks[i]) else {
@@ -494,6 +516,9 @@ mod timeline {
                 }
                 if matches!((held(p), held(l)), (Some(a), Some(b)) if b < a) {
                     falls.push(l.at);
+                }
+                if l.read > p.read {
+                    reads.push(l.at);
                 }
                 if closed.is_none() && l.server.is_none() {
                     closed = Some(l.at);
@@ -529,9 +554,14 @@ mod timeline {
                 .windows(2)
                 .map(|w| (looks[w[1]].at - looks[w[0]].at, w[0], w[1]))
                 .max_by_key(|m| m.0);
+            let shut = looks.iter().take(holding).find(|l| {
+                l.server
+                    .is_some_and(|(st, _)| !matches!(name(st), "ESTABLISHED" | "CLOSE_WAIT"))
+            });
+            let lingered = shut.map_or(Duration::ZERO, |l| looks[holding].at - l.at);
             let shape = still.map(|(standstill, _, _)| Shape {
                 found: looks[0].server.is_some(),
-                held_for: looks[holding].at,
+                lingered,
                 standstill,
             });
             let then = still.map_or_else(String::new, |(d, a, b)| {
@@ -543,16 +573,22 @@ mod timeline {
                 )
             });
             let longest = |at: &[Duration]| at.windows(2).map(|w| (w[1] - w[0], w[1])).max();
+            let every: Vec<_> = looks.iter().map(|l| l.at).collect();
             let text = format!(
-                "looks every 10 ms; the server held bytes for {:?}; {then}the client's arrivals: \
-                 longest time between two {:?} (its length, its end), the last {:?}; the server's \
-                 count fell: longest time between two {:?}, the last {:?}; the server's socket \
-                 closed {closed:?}, last seen at {}; {}",
-                shape.as_ref().map(|s| s.held_for),
+                "looks every 10 ms, longest time between two {:?} (its length, its end); the \
+                 server held bytes for {:?}, {lingered:?} of it with its side shut; {then}the \
+                 client's arrivals: longest time between two {:?}, the last {:?}; the server's \
+                 count fell: longest time between two {:?}, the last {:?}; the test's reads: \
+                 longest time between two {:?}, the last {:?}; the server's socket closed \
+                 {closed:?}, last seen at {}; {}",
+                longest(&every),
+                looks.get(holding).map(|l| l.at),
                 longest(&arrivals),
                 arrivals.last(),
                 longest(&falls),
                 falls.last(),
+                longest(&reads),
+                reads.last(),
                 last.unwrap_or_default(),
                 lines.join("; ")
             );
@@ -653,9 +689,18 @@ mod timeline {
         if rc == 0 { n as usize } else { 0 }
     }
 
-    /// The TCP state, the bytes received and the window announced.
+    /// The bytes the kernel has received that the test has not read; 0 where
+    /// it does not answer.
+    fn unread(fd: RawFd) -> u64 {
+        let mut n: libc::c_int = 0;
+        // SAFETY: the request writes one `c_int` through the valid pointer.
+        let rc = unsafe { libc::ioctl(fd, libc::FIONREAD as _, &mut n) };
+        if rc == 0 { n as u64 } else { 0 }
+    }
+
+    /// The TCP state and the window announced.
     #[cfg(target_os = "macos")]
-    fn tcp_look(fd: RawFd) -> Option<(u8, u64, Option<u32>)> {
+    fn tcp_look(fd: RawFd) -> Option<(u8, Option<u32>)> {
         // SAFETY: plain integers, for which zero is valid.
         let mut info: libc::tcp_connection_info = unsafe { std::mem::zeroed() };
         let mut len = std::mem::size_of::<libc::tcp_connection_info>() as libc::socklen_t;
@@ -670,12 +715,12 @@ mod timeline {
                 &mut len,
             )
         };
-        (rc == 0).then_some((info.tcpi_state, info.tcpi_rxbytes, Some(info.tcpi_rcv_wnd)))
+        (rc == 0).then_some((info.tcpi_state, Some(info.tcpi_rcv_wnd)))
     }
 
-    /// The TCP state and the bytes received.
+    /// The TCP state.
     #[cfg(target_os = "linux")]
-    fn tcp_look(fd: RawFd) -> Option<(u8, u64, Option<u32>)> {
+    fn tcp_look(fd: RawFd) -> Option<(u8, Option<u32>)> {
         // SAFETY: plain integers, for which zero is valid.
         let mut info: libc::tcp_info = unsafe { std::mem::zeroed() };
         let mut len = std::mem::size_of::<libc::tcp_info>() as libc::socklen_t;
@@ -690,7 +735,7 @@ mod timeline {
                 &mut len,
             )
         };
-        (rc == 0).then_some((info.tcpi_state, info.tcpi_bytes_received, None))
+        (rc == 0).then_some((info.tcpi_state, None))
     }
 
     /// What the kernel holds that the peer has not acknowledged, read as
@@ -734,6 +779,8 @@ mod timeline {
             Watch
         }
 
+        pub fn read(&self, _total: usize) {}
+
         pub fn stop(self) -> super::Seen {
             super::Seen {
                 shape: None,
@@ -751,29 +798,30 @@ fn get_closing(path: &str) -> String {
 /// Reads `s` at about `rate` bytes a second until the connection ends or
 /// `within` runs out; returns how it ended, when, and the bytes read.
 fn read_at_rate(s: &mut TcpStream, rate: usize, within: Duration) -> (End, Duration, usize) {
-    read_at_rate_hitting(s, rate, within, |_| {})
+    read_at_rate_hitting(s, rate, within, |_, _| {})
 }
 
-/// [`read_at_rate`], calling `between` with the stream after each read.
+/// [`read_at_rate`], calling `between` after each read with the stream and
+/// the bytes read so far.
 fn read_at_rate_hitting(
     s: &mut TcpStream,
     rate: usize,
     within: Duration,
-    mut between: impl FnMut(&TcpStream),
+    mut between: impl FnMut(&TcpStream, usize),
 ) -> (End, Duration, usize) {
-    read_at_rate_while(s, rate, within, |s| {
-        between(s);
+    read_at_rate_while(s, rate, within, |s, got| {
+        between(s, got);
         true
     })
 }
 
-/// [`read_at_rate`] while `go_on`, asked with the stream after each read,
-/// holds; `Open` once it does not.
+/// [`read_at_rate`] while `go_on`, asked after each read with the stream and
+/// the bytes read so far, holds; `Open` once it does not.
 fn read_at_rate_while(
     s: &mut TcpStream,
     rate: usize,
     within: Duration,
-    mut go_on: impl FnMut(&TcpStream) -> bool,
+    mut go_on: impl FnMut(&TcpStream, usize) -> bool,
 ) -> (End, Duration, usize) {
     let t0 = Instant::now();
     let mut buf = vec![0u8; 64 * 1024];
@@ -790,7 +838,7 @@ fn read_at_rate_while(
             Ok(n) => got += n,
             Err(e) => return (end_of(&e), t0.elapsed(), got),
         }
-        if !go_on(s) {
+        if !go_on(s, got) {
             return (End::Open, t0.elapsed(), got);
         }
         let due = Duration::from_secs_f64(got as f64 / rate as f64);
@@ -2420,19 +2468,33 @@ fn a_client_that_shuts_its_side_and_takes_nothing_of_a_short_response_keeps_its_
 #[test]
 fn a_slow_reader_of_a_closed_connection_gets_every_byte() {
     let write_timeout = Duration::from_millis(1000);
-    // With the kernel's own sizing its buffer takes this 2.1 MB response
-    // whole. A loopback client lets more in only a 64 KiB segment at a
-    // time, so it reads fast enough to move one each write timeout.
-    let segment = 188 * 11_200;
-    let (p, addr, _dir) = start("slow-close", "write_timeout=1000&send_buffer=0", segment);
-    let mut s = connect(addr);
+    // The server's kernel takes the response whole, so that the connection
+    // lingers for as long as the client reads: 2.1 MB with the kernel's own
+    // sizing of its buffer. A loopback client lets more in only a 64 KiB
+    // segment at a time, so it reads fast enough to move one each write
+    // timeout.
+    #[cfg(not(target_os = "macos"))]
+    let (send_buffer, segment, rate) = ("0", 188 * 11_200, 512 * 1024);
+    // macOS's own sizing takes about 340 KB, so the buffer is asked for, and
+    // its client's window opens by 261 KB at a time: at this rate about every
+    // quarter of a second. A small buffer asked for keeps the kernel from
+    // tuning it, which could make the steps longer.
+    #[cfg(target_os = "macos")]
+    let (send_buffer, segment, rate) = ("4M", 188 * 16_800, WELL_ABOVE_THE_RATE);
+    let query = format!("write_timeout=1000&send_buffer={send_buffer}");
+    let (p, addr, _dir) = start("slow-close", &query, segment);
+    let mut s = if cfg!(target_os = "macos") {
+        connect_small_window(addr)
+    } else {
+        connect(addr)
+    };
     s.write_all(get_closing("/segment_00000.ts").as_bytes())
         .unwrap();
     let (status, len, have) = read_head(&mut s);
     assert_eq!((status, len), (200, segment));
     let watch = timeline::Watch::start(&s);
-    // About four seconds for the whole body.
-    let (end, took, got) = read_at_rate(&mut s, 512 * 1024, SLACK * 2);
+    // About four seconds for the whole body, three on macOS.
+    let (end, took, got) = read_at_rate_hitting(&mut s, rate, SLACK * 2, |_, got| watch.read(got));
     let seen = watch.stop();
     let st = p.server_stats().unwrap();
     // A reset prints the timeline's figures in its own message.
@@ -2906,7 +2968,7 @@ fn icmp_unreachables_during_a_linger_cost_its_reader_nothing() {
             assert_eq!((status, len), (200, KERNEL_SIZED_SEGMENT));
             // About four seconds for the whole body, one error a read.
             let mut sent = 0;
-            let (end, took, got) = read_at_rate_hitting(&mut s, 64 * 1024, SLACK * 2, |s| {
+            let (end, took, got) = read_at_rate_hitting(&mut s, 64 * 1024, SLACK * 2, |s, _| {
                 hit(addr, s);
                 sent += 1;
             });
@@ -3068,7 +3130,7 @@ fn assert_slow_reader_reset(
     left: usize,
 ) {
     let mut counted = None;
-    let (end, took, got) = read_at_rate_while(s, 8 * 1024, SLACK * 2, |_| {
+    let (end, took, got) = read_at_rate_while(s, 8 * 1024, SLACK * 2, |_, _| {
         if p.server_stats().unwrap().write_timeouts >= 1 {
             counted = Some(asked.elapsed());
         }
@@ -3137,7 +3199,7 @@ fn a_reader_below_the_minimum_send_rate_is_reset_and_one_above_it_reads_on() {
     let began = Instant::now();
     let mut counted = None;
     let (end, took, got) =
-        read_at_rate_hitting(&mut fast, WELL_ABOVE_THE_RATE, 3 * write_timeout, |_| {
+        read_at_rate_hitting(&mut fast, WELL_ABOVE_THE_RATE, 3 * write_timeout, |_, _| {
             if counted.is_none() && p.server_stats().unwrap().write_timeouts >= 2 {
                 counted = Some(began.elapsed());
             }
