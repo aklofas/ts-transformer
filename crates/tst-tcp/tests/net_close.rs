@@ -963,6 +963,17 @@ mod tls {
         panic!("{refused} of {refusals} refusals: the whole stream was accepted");
     }
 
+    /// The URL of a sender to `port` whose send buffer is 4 KiB (set, so
+    /// macOS does not grow it either). Whatever the receiver's kernel holds,
+    /// what waits in the sender's kernel ahead of the records rustls holds
+    /// is then a few KiB, which a receiver that resumes takes in a few
+    /// round trips. A larger backlog drains through the receiver's small
+    /// window one round trip at a time, and on a slow host that outlasts
+    /// what is left of the close's bound after a late resume.
+    fn small_send_buffer_url(certs: &Certs, port: u16) -> String {
+        format!("{}&sndbuf=4096", certs.url(port))
+    }
+
     /// Sleep until `at + after`.
     fn sleep_until(at: Instant, after: Duration) {
         if let Some(w) = (at + after).checked_duration_since(Instant::now()) {
@@ -1082,15 +1093,16 @@ mod tls {
         }
     }
 
-    /// The sender sends to a receiver that stopped after its second read
-    /// until three sends report `Backpressure` (rustls then holds records
-    /// the send buffer had no room for), then `end` ends it; the receiver
-    /// resumes 150 ms after the end began and reads every accepted byte,
-    /// then `close_notify`.
+    /// The sender, on a small send buffer, sends to a receiver that stopped
+    /// after its second read until three sends report `Backpressure`
+    /// (rustls then holds records the send buffer had no room for), then
+    /// `end` ends it; the receiver resumes 150 ms after the end began and
+    /// reads every accepted byte, then `close_notify`.
     fn records_held_reach_a_receiver_that_resumes(what: &str, end: impl FnOnce(TcpTransport)) {
         let certs = Certs::new();
         let rx = StallingReceiver::spawn(&certs, 2, ms(150));
-        let mut t = TcpTransport::connect(&certs.url(rx.port)).expect("connect");
+        let mut t =
+            TcpTransport::connect(&small_send_buffer_url(&certs, rx.port)).expect("connect");
         let data = numbered(BUNDLE * 8000);
         let accepted = send_until_refused(&mut t, &data, 3);
         let closing = rx.closing.clone();
@@ -1203,18 +1215,20 @@ mod tls {
         });
     }
 
-    /// The receiver stops after its first read; the sender sends until a
-    /// send takes 80 ms (the send buffer is full), then closes. The receiver
-    /// resumes 150 ms into the close and writes a record of application
-    /// data before it reads on: the close reads and discards it, and the
-    /// receiver gets every byte, then `close_notify`. (The receiver's session
-    /// tickets usually leave during its first read, before the close: the
-    /// record is what reaches the sender while the close reads on.)
+    /// The receiver stops after its first read; the sender, on a small send
+    /// buffer, sends until a send takes 80 ms (the buffer is full), then
+    /// closes. The receiver resumes 150 ms into the close and writes a
+    /// record of application data before it reads on: the close reads and
+    /// discards it, and the receiver gets every byte, then `close_notify`.
+    /// (The receiver's session tickets usually leave during its first read,
+    /// before the close: the record is what reaches the sender while the
+    /// close reads on.)
     #[test]
     fn a_record_the_receiver_writes_during_the_close_loses_nothing_loopback() {
         let certs = Certs::new();
         let rx = StallingReceiver::spawn_writing(&certs, 1, ms(150), 64);
-        let mut t = TcpTransport::connect(&certs.url(rx.port)).expect("connect");
+        let mut t =
+            TcpTransport::connect(&small_send_buffer_url(&certs, rx.port)).expect("connect");
         let data = numbered(BUNDLE * 8000);
         let until = Instant::now() + scaled(Duration::from_secs(20));
         let mut accepted = 0usize;
