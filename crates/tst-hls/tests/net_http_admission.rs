@@ -443,6 +443,7 @@ fn connect_nth(p: &HlsPublisher, addr: SocketAddr, n: u64) -> TcpStream {
 }
 
 /// Whether the server has ended `s`, which it was sent nothing on.
+#[cfg(target_os = "linux")]
 fn ended_with_nothing_sent(s: &mut TcpStream) -> bool {
     let (end, _, got) = wait_end_tcp(s, Instant::now(), SLACK);
     end != End::Open && got == 0
