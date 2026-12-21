@@ -161,7 +161,8 @@ fn take_request(leftover: &mut Vec<u8>) -> Option<String> {
 /// server did): after DESCRIBE and SETUP it sends one RTP packet of one TS
 /// packet every 5 ms while playing, interleaved on the control connection
 /// or by UDP to the client's port, and answers PLAY, PAUSE and every other
-/// request with `200`; it ends at TEARDOWN or the connection's end. The TS
+/// request with `200`; it ends at TEARDOWN or the connection's end, and
+/// says on standard error which write or read ended it otherwise. The TS
 /// packet's fifth byte is the SSRC's low byte. A PLAY that arrives while
 /// it plays gets one more packet of the old SSRC before its reply (the old
 /// source's last packet, sent after the client wrote its PLAY). Over UDP a
@@ -229,21 +230,28 @@ fn spawn_ssrc_per_play_peer(udp: bool) -> (u16, JoinHandle<()>) {
                         let mut frame = vec![b'$', 0];
                         frame.extend_from_slice(&(pkt.len() as u16).to_be_bytes());
                         frame.extend_from_slice(&pkt);
-                        if sock.write_all(&frame).is_err() {
+                        if let Err(e) = sock.write_all(&frame) {
+                            eprintln!("the scripted server ends: a media write failed: {e}");
                             return;
                         }
                     }
                 }
             }
             match sock.read(&mut chunk) {
-                Ok(0) => return,
+                Ok(0) => {
+                    eprintln!("the scripted server ends: the client closed");
+                    return;
+                }
                 Ok(n) => leftover.extend_from_slice(&chunk[..n]),
                 Err(e)
                     if matches!(
                         e.kind(),
                         std::io::ErrorKind::WouldBlock | std::io::ErrorKind::TimedOut
                     ) => {}
-                Err(_) => return,
+                Err(e) => {
+                    eprintln!("the scripted server ends: a read failed: {e}");
+                    return;
+                }
             }
             while let Some(req) = take_request(&mut leftover) {
                 let method = method_of(&req).to_owned();
@@ -254,7 +262,8 @@ fn spawn_ssrc_per_play_peer(udp: bool) -> (u16, JoinHandle<()>) {
                     let mut frame = vec![b'$', 0];
                     frame.extend_from_slice(&(pkt.len() as u16).to_be_bytes());
                     frame.extend_from_slice(&pkt);
-                    if sock.write_all(&frame).is_err() {
+                    if let Err(e) = sock.write_all(&frame) {
+                        eprintln!("the scripted server ends: a media write failed: {e}");
                         return;
                     }
                 }
@@ -268,16 +277,14 @@ fn spawn_ssrc_per_play_peer(udp: bool) -> (u16, JoinHandle<()>) {
                 } else {
                     String::new()
                 };
-                if sock
-                    .write_all(
-                        format!(
-                            "RTSP/1.0 200 OK\r\nCSeq: {}\r\nSession: DEADBEEF\r\n{rtp_info}\r\n",
-                            cseq_of(&req)
-                        )
-                        .as_bytes(),
+                if let Err(e) = sock.write_all(
+                    format!(
+                        "RTSP/1.0 200 OK\r\nCSeq: {}\r\nSession: DEADBEEF\r\n{rtp_info}\r\n",
+                        cseq_of(&req)
                     )
-                    .is_err()
-                {
+                    .as_bytes(),
+                ) {
+                    eprintln!("the scripted server ends: the reply to {method} failed: {e}");
                     return;
                 }
                 match method.as_str() {
