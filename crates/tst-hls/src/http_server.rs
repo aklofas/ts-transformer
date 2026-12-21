@@ -846,6 +846,8 @@ impl Body for Tracked {
 /// Every admitted socket passes through here before its task is spawned.
 fn setup(sock: TcpStream, server: &Arc<Server>) -> Conn {
     set_send_buffer(&sock, server.limits.send_buffer);
+    #[cfg(target_os = "macos")]
+    allow_options_after_shutdown(&sock);
     let cancel = server.cancel.child_token();
     Conn {
         activity: Arc::new(Activity::new(&sock, &cancel)),
@@ -861,6 +863,39 @@ fn set_send_buffer(sock: &TcpStream, bytes: u64) {
     if bytes > 0 {
         let _ = socket2::SockRef::from(sock).set_send_buffer_size(size(bytes));
     }
+}
+
+/// Lets the socket take options once both its directions are shut, which
+/// macOS otherwise refuses (`EINVAL`, `sosetoptlock` in its
+/// `uipc_socket.c`): the reset that ends a lingering connection whose client
+/// has ended its side is such an option. The call fails only on a
+/// descriptor that is not a socket.
+#[cfg(target_os = "macos")]
+fn allow_options_after_shutdown(sock: &TcpStream) {
+    use std::os::fd::AsRawFd;
+    /// `struct so_np_extensions` in macOS's `<sys/socket.h>`.
+    #[repr(C)]
+    struct NpExtensions {
+        flags: u32,
+        mask: u32,
+    }
+    /// `SONPX_SETOPTSHUT` there.
+    const SETOPTSHUT: u32 = 1;
+    let on = NpExtensions {
+        flags: SETOPTSHUT,
+        mask: SETOPTSHUT,
+    };
+    // SAFETY: `sock` keeps the descriptor open for the call, which reads
+    // `len` bytes through the valid pointer.
+    let _ = unsafe {
+        libc::setsockopt(
+            sock.as_raw_fd(),
+            libc::SOL_SOCKET,
+            libc::SO_NP_EXTENSIONS,
+            (&on as *const NpExtensions).cast(),
+            std::mem::size_of::<NpExtensions>() as libc::socklen_t,
+        )
+    };
 }
 
 /// A limit as the `usize` an allocation or a socket call takes. Every such
@@ -2116,6 +2151,25 @@ mod tests {
         );
         guard.write_all(&[0; 16 * 1024]).await.unwrap();
         (guard, lingering, client)
+    }
+
+    /// The option that resets a connection is still taken once both its
+    /// directions are shut, as when a lingering connection's client has
+    /// ended its side.
+    #[cfg(target_os = "macos")]
+    #[test]
+    fn a_socket_shut_both_ways_still_takes_the_reset() {
+        use tokio::io::{AsyncReadExt, AsyncWriteExt};
+        on_a_runtime(async {
+            let listener = TcpListener::bind("127.0.0.1:0").await.unwrap();
+            let client = std::net::TcpStream::connect(listener.local_addr().unwrap()).unwrap();
+            let (mut sock, _) = listener.accept().await.unwrap();
+            allow_options_after_shutdown(&sock);
+            client.shutdown(std::net::Shutdown::Write).unwrap();
+            sock.shutdown().await.unwrap();
+            assert_eq!(sock.read(&mut [0u8; 1]).await.unwrap(), 0);
+            sock.set_zero_linger().unwrap();
+        });
     }
 
     /// Whether the client, reading everything, sees its connection reset
