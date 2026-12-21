@@ -631,7 +631,10 @@ impl PyMuxSender {
     /// so a push in flight on another thread ends promptly with
     /// the transport's `CLOSED` kind; then drops the underlying
     /// transport (the pipeline `MuxSender::close` is itself cancel-first —
-    /// `finish()` is the lossless alternative on the Rust side). Idempotent.
+    /// `finish()` is the lossless alternative on the Rust side). Over
+    /// `tcp://` and `tcps://` the close waits, with the GIL released, for
+    /// the receiver to take what was sent, at most twice the round trip
+    /// (250 ms to 5 s). Idempotent.
     fn close(&self, py: Python<'_>) -> PyResult<()> {
         close_owned(py, &self.owned.snapshot().domain, &self.owned)
     }
@@ -647,7 +650,8 @@ impl PyMuxSender {
     /// another thread keeps the slot and `finish()` waits behind it;
     /// `close()` instead if that is not wanted. After
     /// `cancel_handle().cancel()`, `finish()` raises `CLOSED`, buffered data
-    /// included.
+    /// included. Over `tcp://` and `tcps://` it raises `BROKEN` when the
+    /// close could not deliver what was sent.
     fn finish(&self, py: Python<'_>) -> PyResult<()> {
         // lossless shutdown: drains the muxer through the transport, documented to wait behind a send in flight
         match crate::util::allow_threads_parking(py, || {

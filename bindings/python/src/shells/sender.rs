@@ -216,8 +216,10 @@ impl PySender {
     /// Close: cancel first (a parked `send_bytes` on another thread ends
     /// promptly), then take the slot and close the transport. A partial
     /// bundle in the framing buffer is not delivered: `flush()` first, or
-    /// `finish()`, when the tail matters. Idempotent; later calls raise
-    /// `CLOSED`.
+    /// `finish()`, when the tail matters. Over `tcp://` and `tcps://` the
+    /// close waits, with the GIL released, for the receiver to take what
+    /// was sent, at most twice the round trip (250 ms to 5 s). Idempotent;
+    /// later calls raise `CLOSED`.
     fn close(&self, py: Python<'_>) -> PyResult<()> {
         close_owned(py, &self.owned.snapshot().domain, &self.owned)
     }
@@ -240,7 +242,9 @@ impl PySender {
     /// sync bytes confirm (two whole packets and a first byte reading
     /// `0x47` do confirm), bytes that are not TS. Bytes the sender skipped on the way to finding its
     /// alignment, a good packet in front of early damage among them, are
-    /// not part of that report.
+    /// not part of that report. Over `tcp://` and `tcps://` it raises
+    /// `BROKEN` (before `INPUT_MALFORMED`) when the close could not deliver
+    /// what the sends accepted.
     ///
     /// It does not cancel: a `send_bytes` parked on another thread keeps
     /// the shell and `finish()` waits behind it; `close()` instead if that

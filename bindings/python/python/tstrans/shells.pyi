@@ -261,10 +261,12 @@ class Sender:
         """Raises TypeError unless the shell was opened from an srt:// URL."""
     def close(self) -> None:
         """Cancel a ``send_bytes()`` parked on another thread, then close
-        the transport in order, sending nothing still buffered. After your
-        own ``cancel_handle().cancel()`` a ``tcp://`` or ``tcps://``
-        connection is reset instead when bytes the sender wrote have not
-        left the machine. Idempotent."""
+        the transport in order, sending nothing still buffered. Over
+        ``tcp://`` and ``tcps://`` the close waits, with the GIL released,
+        for the receiver to take what was sent, at most twice the round trip
+        (250 ms to 5 s). After your own ``cancel_handle().cancel()`` a
+        ``tcp://`` or ``tcps://`` connection is reset instead when bytes the
+        sender wrote have not left the machine. Idempotent."""
     def finish(self) -> None:
         """Flush the partial and retained bundles, close the transport
         without cancelling first, and raise the flush's error (the
@@ -285,7 +287,13 @@ class Sender:
         skipped bytes that fewer than three sync bytes confirm, bytes that
         are not TS), after sending
         everything it could. Bytes skipped on the way to the alignment are
-        not part of that report."""
+        not part of that report.
+
+        Over ``tcp://`` and ``tcps://`` the close waits as ``close()`` does
+        and raises ``BROKEN`` (before ``INPUT_MALFORMED``) when it could not
+        deliver what the sends accepted: TLS records a receiver stalled past
+        that bound never took, or what the kernel still held when the
+        receiver reset the connection during the close."""
     def is_alive(self) -> bool: ...
     def __enter__(self) -> Sender: ...
     def __exit__(
@@ -492,10 +500,12 @@ class MuxSender:
     def cancel_handle(self) -> CancelHandle: ...
     def close(self) -> None:
         """Cancel a send parked on another thread, then close the transport
-        in order, discarding pending bytes. After your own
-        ``cancel_handle().cancel()`` a ``tcp://`` or ``tcps://`` connection
-        is reset instead when bytes the sender wrote have not left the
-        machine. Idempotent."""
+        in order, discarding pending bytes. Over ``tcp://`` and ``tcps://``
+        the close waits, with the GIL released, for the receiver to take
+        what was sent, at most twice the round trip (250 ms to 5 s). After
+        your own ``cancel_handle().cancel()`` a ``tcp://`` or ``tcps://``
+        connection is reset instead when bytes the sender wrote have not
+        left the machine. Idempotent."""
     def finish(self) -> None:
         """Drain pending bytes to the transport, raise the first drain error
         (the transport's error class), then close.
@@ -506,7 +516,9 @@ class MuxSender:
         handle — call ``close()`` (or use the ``with`` block) to release it.
         Unlike ``close()`` this does not cancel a parked send first.
         After ``cancel_handle().cancel()`` this raises ``CLOSED``, buffered
-        data included."""
+        data included. Over ``tcp://`` and ``tcps://`` it raises ``BROKEN``
+        when the close could not deliver what was sent (as
+        ``Sender.finish()``)."""
     def is_alive(self) -> bool: ...
     def __enter__(self) -> MuxSender: ...
     def __exit__(
