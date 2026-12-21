@@ -55,21 +55,23 @@ The connection model mirrors `std::net::TcpStream` / `TcpListener`:
   close is handed out when it is due, and until then `recv` fails at once
   with `ConnectionBroken`: the first error is not the end of the data. So
   keep calling `recv`, pausing a few milliseconds after each
-  `ConnectionBroken`, while `state()` reads `Broken`; it reads `Closed` once
+  `ConnectionBroken`, until `state()` reads `Closed`, which it does once
   everything has been read (about a second after the peer's close on a local
-  link), and then drop the socket. `SrtTransport` and every shell over it do
-  this for you: they read the broken connection on for at most one latency
-  plus 50 ms and then report the break once. On a `SrtTransport` used both
-  ways, a `send_bytes` that meets the break returns `Broken` and every later
-  send `Closed`. When libsrt still holds data for the receive side, or a
-  receive is already reading the broken connection on, the receive side
-  reads what is held and then reports the break once; otherwise the next
-  receive reads `Closed` at once. A `recv` already waiting
-  when the close arrives returns `ConnectionBroken`; with the vendored libsrt
-  (the Python wheels and the JVM JAR bundle it; a build from source uses it
-  unless pkg-config finds a suitable system libsrt, 1.5.7 or later and built
-  against mbedTLS when the default `mbedtls` feature is on;
-  `SRT_FORCE_VENDORED=1` always uses it) the message
+  link), and then drop the socket. Right after the first `ConnectionBroken`
+  the state can still read `Connected` for a moment (libsrt tells the
+  receive before it updates the state): read on then too. `SrtTransport`
+  and every shell over it do this for you: they read the broken connection
+  on for at most one latency plus 50 ms and then report the break once. On
+  a `SrtTransport` used both ways, a `send_bytes` that meets the break
+  returns `Broken` and every later send `Closed`. When libsrt still holds
+  data for the receive side, or a receive is already reading the broken
+  connection on, the receive side reads what is held and then reports the
+  break once; otherwise the next receive reads `Closed` at once. A `recv`
+  already waiting when the close arrives returns `ConnectionBroken`; with
+  the vendored libsrt (the Python wheels and the JVM JAR bundle it; a build
+  from source uses it unless pkg-config finds a suitable system libsrt,
+  1.5.7 or later and built against mbedTLS when the default `mbedtls`
+  feature is on; `SRT_FORCE_VENDORED=1` always uses it) the message
   it was about to hand out is kept for the next call, so nothing that arrived
   is lost on a link without loss, while a system libsrt found by pkg-config
   drops it, at most one message per close.
@@ -131,7 +133,7 @@ fn main() -> Result<(), Box<dyn std::error::Error>> {
             Ok(_n) => { /* handle buf[..n] */ }
             // The peer has closed: what it sent within the latency before
             // its close is still handed out, each message when it is due.
-            Err(RecvError::ConnectionBroken) if socket.state() == SrtSocketState::Broken => {
+            Err(RecvError::ConnectionBroken) if socket.state() != SrtSocketState::Closed => {
                 std::thread::sleep(Duration::from_millis(5));
             }
             Err(RecvError::ConnectionBroken) => break,
@@ -759,7 +761,7 @@ Recovery summary:
 | Error variant | Recoverable? | Action |
 | --- | --- | --- |
 | `RecvError::TimedOut` | Yes | Continue / retry |
-| `RecvError::ConnectionBroken` | No, once `state()` reads `Closed` | While `state()` reads `Broken`, keep calling `recv`: data may still be waiting. Then close, re-bind / re-connect |
+| `RecvError::ConnectionBroken` | No, once `state()` reads `Closed` | Until `state()` reads `Closed`, keep calling `recv`: data may still be waiting. Then close, re-bind / re-connect |
 | `SendError::Other { kind: SrtErrno::Async, .. }` | Yes | Send buffer full (libsrt `EASYNCSND`) — backoff / retry. `SrtTransport` maps it to `TransportError::Backpressure`. (`SendError::QueueFull` exists but is never produced.) |
 | `SendError::ConnectionBroken` | No | Reconnect (consider `ManagedTransport`) |
 | `SrtConnectError::TimedOut` | Yes | Retry with longer timeout |
