@@ -308,7 +308,8 @@ impl ServerCounters {
 /// address); when a `Sync` is answered; otherwise at most every
 /// [`SESSIONS_REFRESH`], so a session's counters can be that much older
 /// than the media thread's. The thread publishes once more when it ends,
-/// after every session is dropped.
+/// after every session is dropped; when it ends by a panic,
+/// [`NoSessionsOnUnwind`] publishes that no session is open.
 #[derive(Default)]
 pub(crate) struct Published {
     active_sessions: AtomicU64,
@@ -376,6 +377,13 @@ impl Published {
         w(&self.datagrams_panicked, c.datagrams_panicked);
     }
 
+    /// No session open and none listed; the other counters keep the values
+    /// last stored.
+    fn store_no_sessions(&self) {
+        self.active_sessions.store(0, Ordering::Release);
+        self.store_sessions(Vec::new());
+    }
+
     fn store_sessions(&self, list: Vec<(MountId, SessionStats)>) {
         let old = std::mem::replace(
             &mut *self.sessions.lock().unwrap_or_else(PoisonError::into_inner),
@@ -390,6 +398,11 @@ impl Published {
 /// media thread sleep for 3 s before it reads anything else.
 #[cfg(feature = "test-hooks")]
 const STALL_MARKER: &[u8] = b"\x80tsthookstall";
+
+/// Test-only: a datagram starting with this, from any source, panics the
+/// media thread outside every guard, so the thread ends.
+#[cfg(feature = "test-hooks")]
+const THREAD_PANIC_MARKER: &[u8] = b"\x80tsthookthreadpanic";
 
 /// Test-only: a datagram starting with this, from any source, panics while
 /// it is classified.
@@ -470,6 +483,10 @@ impl MediaThread {
         let shutdown = Arc::new(AtomicBool::new(false));
         let candidates = candidate_addrs(local, cfg.advertise);
         let media = Media {
+            _on_unwind: NoSessionsOnUnwind {
+                published: Arc::clone(&published),
+                mounts: Arc::clone(&mounts),
+            },
             cfg,
             clock,
             socket,
@@ -707,7 +724,37 @@ enum Flow {
 }
 
 /// The thread's state.
+/// Leaves what the readers show true when the media thread ends by a
+/// panic: no session open or listed and no viewer on any mount, every
+/// session having gone with the thread; the counters keep the values last
+/// published. A normal end publishes the same in [`Media::finish`].
+struct NoSessionsOnUnwind {
+    published: Arc<Published>,
+    mounts: Arc<Mutex<HashMap<MountId, Arc<MountState>>>>,
+}
+
+impl Drop for NoSessionsOnUnwind {
+    fn drop(&mut self) {
+        if !thread::panicking() {
+            return;
+        }
+        self.published.store_no_sessions();
+        let mounts = self.mounts.lock().unwrap_or_else(PoisonError::into_inner);
+        for state in mounts.values() {
+            state.stats.viewers.store(0, Ordering::Relaxed);
+            state
+                .stats
+                .viewers_waiting_keyframe
+                .store(0, Ordering::Relaxed);
+        }
+    }
+}
+
 struct Media {
+    /// The first field, so it is dropped before the queues below
+    /// disconnect: a push refused as closed, or a request refused because
+    /// the thread is gone, finds the readers already showing no session.
+    _on_unwind: NoSessionsOnUnwind,
     cfg: MediaConfig,
     clock: Arc<dyn Clock>,
     socket: UdpSocket,
@@ -828,6 +875,10 @@ impl Media {
         };
         if source == self.wake_addr {
             return;
+        }
+        #[cfg(feature = "test-hooks")]
+        if self.buf[..n].starts_with(THREAD_PANIC_MARKER) {
+            panic!("test hook: a panic outside every guard of the media thread");
         }
         #[cfg(feature = "test-hooks")]
         if self.buf[..n].starts_with(STALL_MARKER) {
@@ -1958,7 +2009,13 @@ mod tests {
             .viewers_waiting_keyframe
             .store(2, Ordering::Relaxed);
         let rtc = accept(server_rtc(now, AudioPolicy::Drop), SAFARI);
+        let mounts = Arc::new(Mutex::new(HashMap::new()));
+        let published = Arc::<Published>::default();
         let media = Media {
+            _on_unwind: NoSessionsOnUnwind {
+                published: Arc::clone(&published),
+                mounts: Arc::clone(&mounts),
+            },
             cfg,
             clock,
             socket,
@@ -1968,8 +2025,8 @@ mod tests {
             shutdown: Arc::new(AtomicBool::new(false)),
             media_rx,
             ctrl_rx,
-            mounts: Arc::new(Mutex::new(HashMap::new())),
-            published: Arc::default(),
+            mounts,
+            published,
             candidates: Vec::new(),
             viewers: vec![Viewer::new("0".repeat(32), Arc::clone(&state), rtc, 0, now)],
             counters: ServerCounters::default(),

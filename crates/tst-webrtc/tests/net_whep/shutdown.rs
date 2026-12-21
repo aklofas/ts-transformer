@@ -14,7 +14,11 @@ use tst_core::mpegts::common::Pts90khz;
 use tst_webrtc::url::WhepUrl;
 use tst_webrtc::{Clock, MountConfig, MountHandle, PushError, WhepServer, WhepServerError};
 
-use crate::fixtures::{STOP_REPORT, TestViewer, eventually, h264_gop, join, parse_response};
+#[cfg(feature = "test-hooks")]
+use crate::fixtures::whep_post;
+use crate::fixtures::{
+    STOP_REPORT, TestViewer, connect_all, eventually, h264_gop, join, parse_response,
+};
 
 #[test]
 fn stop_returns_within_bound_with_a_connected_viewer_and_a_parked_poster() {
@@ -317,4 +321,116 @@ fn a_mount_added_while_stop_runs_is_refused_or_closed() {
             );
         }
     }
+}
+
+/// Connects `n` viewers to a fresh server's `/cam`.
+fn serving(n: usize) -> (WhepServer, MountHandle, Vec<TestViewer>) {
+    let srv = WhepServer::bind("whep://127.0.0.1:0").unwrap();
+    let m = srv.add_mount("/cam", MountConfig::default()).unwrap();
+    let mut viewers: Vec<TestViewer> = (0..n).map(|_| TestViewer::new()).collect();
+    for v in &mut viewers {
+        join(srv.local_addr(), "/cam", v, false);
+    }
+    connect_all(&m, &mut viewers);
+    assert_eq!(srv.stats().active_sessions, n as u64);
+    (srv, m, viewers)
+}
+
+/// `stats()`'s open sessions, the mount's listed sessions and its viewer
+/// gauge.
+fn readers(srv: &WhepServer, m: &MountHandle) -> (u64, usize, u64) {
+    (
+        srv.stats().active_sessions,
+        m.sessions().len(),
+        m.stats().viewers,
+    )
+}
+
+/// Once `stop()` has joined the media thread, the readers show no session
+/// at once, and the counters keep their values.
+#[test]
+fn after_a_stop_that_joined_the_readers_show_no_session() {
+    let (srv, m, _viewers) = serving(2);
+    srv.stop();
+    assert!(srv.threads_joined_for_test());
+    assert_eq!(readers(&srv, &m), (0, 0, 0));
+    assert_eq!(srv.stats().sessions_total, 2);
+}
+
+/// A media thread held past `stop()`'s 2 s bound: until it ends, `stats()`
+/// shows the sessions it last published as open, the closed mount lists
+/// none, and its viewer gauge keeps its value; once the thread ends, none.
+#[cfg(feature = "test-hooks")]
+#[test]
+fn after_a_stop_that_timed_out_the_readers_show_no_session_once_the_thread_ends() {
+    use crate::loopback::STALL_MARKER;
+    let (srv, m, _viewers) = serving(1);
+    let poke = std::net::UdpSocket::bind("127.0.0.1:0").unwrap();
+    poke.send_to(STALL_MARKER, srv.media_addr()).unwrap();
+    assert!(
+        eventually(|| srv.stall_for_test().0.is_some(), Duration::from_secs(5)),
+        "the media thread never stalled"
+    );
+    srv.stop();
+    let right_after = readers(&srv, &m);
+    let woke = srv.stall_for_test().1;
+    assert!(
+        woke.is_none() && !srv.threads_joined_for_test(),
+        "the 3 s stall ended inside stop()'s 2 s bound"
+    );
+    assert_eq!(right_after, (1, 0, 1));
+    assert!(
+        eventually(|| readers(&srv, &m) == (0, 0, 0), Duration::from_secs(5)),
+        "the readers after the media thread ended: {:?}",
+        readers(&srv, &m)
+    );
+    assert!(srv.stall_for_test().1.is_some());
+}
+
+/// A datagram starting with this ends the media thread by a panic outside
+/// every guard.
+#[cfg(feature = "test-hooks")]
+const THREAD_PANIC_MARKER: &[u8] = b"\x80tsthookthreadpanic";
+
+/// A media thread that ends by a panic leaves no session listed or counted
+/// open, from the moment it is gone and for good; `stop()` then joins it at
+/// once and changes nothing the readers show.
+#[cfg(feature = "test-hooks")]
+#[test]
+fn a_media_thread_that_dies_leaves_the_readers_showing_no_session() {
+    let (srv, m, _viewers) = serving(2);
+    let poke = std::net::UdpSocket::bind("127.0.0.1:0").unwrap();
+    poke.send_to(THREAD_PANIC_MARKER, srv.media_addr()).unwrap();
+    // A push is refused as closed once the media thread is gone.
+    let aus = h264_gop();
+    let next = std::cell::Cell::new(0);
+    assert!(
+        eventually(
+            || {
+                let i = next.replace(next.get() + 1);
+                let (au, key) = &aus[i % aus.len()];
+                matches!(
+                    m.push_video(au, Pts90khz::new(i as i64 * 3000), *key),
+                    Err(PushError::Closed)
+                )
+            },
+            Duration::from_secs(5)
+        ),
+        "the media thread did not end"
+    );
+    assert_eq!(readers(&srv, &m), (0, 0, 0));
+    assert_eq!(srv.stats().sessions_total, 2);
+    let (status, _, _) = whep_post(
+        srv.local_addr(),
+        "/cam",
+        &TestViewer::new().offer(false),
+        None,
+    );
+    assert_eq!(status, 503);
+    thread::sleep(Duration::from_millis(500));
+    assert_eq!(readers(&srv, &m), (0, 0, 0));
+    let t = Instant::now();
+    srv.stop();
+    assert!(t.elapsed() < Duration::from_secs(1) && srv.threads_joined_for_test());
+    assert_eq!(readers(&srv, &m), (0, 0, 0));
 }

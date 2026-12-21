@@ -1077,8 +1077,10 @@ impl MountHandle {
     /// its state (connected, ICE state, data channel, address) shows once
     /// the media thread has acted on it. Its counters are refreshed at most
     /// every 100 ms, so they can be that much older than the media thread's.
-    /// Empty once the mount is closed, and for a mount driven without a
-    /// server.
+    /// Empty once the mount is closed
+    /// ([`WhepServer::stop`](crate::WhepServer::stop) closes it at once,
+    /// before its media thread has ended), once the server's media thread
+    /// has ended, and for a mount driven without a server.
     pub fn sessions(&self) -> Vec<SessionStats> {
         let s = &*self.state;
         if s.closed.load(Ordering::Acquire) {

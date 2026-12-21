@@ -496,7 +496,7 @@ fn after_stop_the_readers_show_no_session() {
 /// The media thread's test hook: a datagram starting with these bytes makes
 /// it sleep for 3 s.
 #[cfg(feature = "test-hooks")]
-const STALL_MARKER: &[u8] = b"\x80tsthookstall";
+pub(crate) const STALL_MARKER: &[u8] = b"\x80tsthookstall";
 
 /// A stalled media thread does not hold up a statistics read, and the read
 /// still shows the connected viewer.

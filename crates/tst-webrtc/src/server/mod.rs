@@ -176,6 +176,11 @@ struct Threads {
 /// most two panics, and only while a session whose answer panics is
 /// connecting: it is closed when it has not connected 10 s after its
 /// answer. A panic while an offer is applied refuses that offer with 500.
+/// A panic in this crate's own code on the media thread, outside these
+/// guards, ends the thread and every session with it: from then on the
+/// readers show no session open or listed and no viewer on any mount (the
+/// counters keep their last values), a new offer is answered 503 and a
+/// push returns [`PushError::Closed`](crate::PushError::Closed).
 /// The default panic hook still
 /// prints a line to stderr for each panic, so an application whose peers
 /// could trigger one with every datagram may want its own hook. A build
@@ -494,8 +499,12 @@ impl WhepServer {
     /// call never waits for that thread. A change of the set of sessions (an
     /// offer answered, a DELETE answered, a session closed) is published
     /// before anything is answered, so a read after a `201` or a DELETE's
-    /// `200` counts it. After [`stop`](Self::stop), the media thread's final
-    /// values once it has exited (`active_sessions` 0).
+    /// `200` counts it. Once the media thread has ended, `active_sessions` is
+    /// 0 and the other counters keep their last values: after
+    /// [`stop`](Self::stop), which waits up to 2 s for the thread (a thread
+    /// still busy then ends on its own, and until it has, this shows what it
+    /// last published), and from the moment a panic outside the containment
+    /// ended it (see the type's `# A panic in the WebRTC stack`).
     pub fn stats(&self) -> ServerStats {
         let counters = self.shared.published.counters();
         let mounts = self
