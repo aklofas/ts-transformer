@@ -752,7 +752,6 @@ enum Flow {
     Stop,
 }
 
-/// The thread's state.
 /// Leaves what the readers show true when the media thread ends by a
 /// panic: no session open or listed and no viewer on any mount, every
 /// session having gone with the thread; the counters keep the values last
@@ -793,6 +792,7 @@ impl Drop for NoSessionsOnUnwind {
     }
 }
 
+/// The thread's state.
 struct Media {
     /// The first field, so it is dropped before the queues below
     /// disconnect: a push refused as closed, a request refused because the
