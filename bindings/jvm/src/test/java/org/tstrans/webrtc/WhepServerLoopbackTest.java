@@ -90,7 +90,7 @@ class WhepServerLoopbackTest {
             sampler.start();
             int frames;
             try {
-                frames = WebrtcProbe.nLoopbackViewerProbe(s.nativeHandleForTest(), "/cam");
+                frames = WebrtcProbe.nLoopbackViewerProbe(s.nativeHandleForTest(), "/cam", false);
                 seen.addAll(m.sessions());
             } finally {
                 done.set(true);
@@ -124,6 +124,112 @@ class WhepServerLoopbackTest {
         }
     }
 
+    /** A UAS Datalink local set with no items: its 16-byte key and a zero length. */
+    private static final byte[] KLV = {
+        0x06, 0x0e, 0x2b, 0x34, 0x02, 0x0b, 0x01, 0x01,
+        0x0e, 0x01, 0x03, 0x01, 0x01, 0x00, 0x00, 0x00, 0x00};
+
+    /** Loops the GOP on {@code m} with one KLV record per frame until {@code done}. */
+    private static Thread pushVideoAndKlv(MountHandle m, AtomicBoolean done,
+            AtomicReference<Throwable> failure) throws Exception {
+        List<byte[]> aus = gop();
+        Thread pusher = new Thread(() -> {
+            long pts = 0;
+            try {
+                while (!done.get()) {
+                    for (int i = 0; i < aus.size() && !done.get(); i++) {
+                        m.pushKlv(KLV, pts, 0);
+                        m.pushVideo(aus.get(i), pts, i == 0);
+                        pts += 3000;
+                        Thread.sleep(33);
+                    }
+                }
+            } catch (InterruptedException e) {
+                Thread.currentThread().interrupt();
+            } catch (Throwable t) {
+                failure.set(t);
+            }
+        }, "whep-pusher");
+        pusher.setDaemon(true);
+        pusher.start();
+        return pusher;
+    }
+
+    private static SessionStats onlySession(MountHandle m) {
+        List<SessionStats> sessions = m.sessions();
+        assertEquals(1, sessions.size(), sessions::toString);
+        return sessions.get(0);
+    }
+
+    @Test @Timeout(60)
+    @EnabledIfSystemProperty(named = "tst.jniTestHooks", matches = "true")
+    void aViewerWithoutADataChannelCountsEveryKlvRecordSkipped() throws Exception {
+        assumeTrue(isLinux(), "live WebRTC loopback gated to Linux");
+        try (WhepServer s = WhepServer.bind("whep://127.0.0.1:0");
+             MountHandle m = s.addMount("/cam", MountConfig.defaults())) {
+            AtomicBoolean done = new AtomicBoolean();
+            AtomicReference<Throwable> failure = new AtomicReference<>();
+            Thread pusher = pushVideoAndKlv(m, done, failure);
+            try {
+                assertTrue(WebrtcProbe.nLoopbackViewerProbe(s.nativeHandleForTest(), "/cam",
+                    false) > 0, "the viewer received no frame");
+                // The session stays connected after the probe's viewer is gone, and every
+                // record pushed meanwhile is skipped for it.
+                Thread.sleep(300);
+            } finally {
+                done.set(true);
+                pusher.join(5_000);
+            }
+            assertNull(failure.get(), () -> "push failed: " + failure.get());
+            // A session's own counters are published at most 100 ms apart.
+            long deadline = System.nanoTime() + 2_000_000_000L;
+            SessionStats st = onlySession(m);
+            long mountSkipped = m.stats().klvDcSkippedUnopened();
+            while (st.klvDcSkippedUnopened() != mountSkipped && System.nanoTime() < deadline) {
+                Thread.sleep(20);
+                st = onlySession(m);
+                mountSkipped = m.stats().klvDcSkippedUnopened();
+            }
+            assertFalse(st.dataChannelOpen(), st.toString());
+            assertTrue(st.klvDcSkippedUnopened() > 0, st.toString());
+            assertEquals(mountSkipped, st.klvDcSkippedUnopened(), st.toString());
+        }
+    }
+
+    @Test @Timeout(60)
+    @EnabledIfSystemProperty(named = "tst.jniTestHooks", matches = "true")
+    void aViewerWithADataChannelCountsNoKlvRecordSkippedOnceItIsOpen() throws Exception {
+        assumeTrue(isLinux(), "live WebRTC loopback gated to Linux");
+        try (WhepServer s = WhepServer.bind("whep://127.0.0.1:0");
+             MountHandle m = s.addMount("/cam", MountConfig.defaults())) {
+            AtomicBoolean done = new AtomicBoolean();
+            AtomicReference<Throwable> failure = new AtomicReference<>();
+            Thread pusher = pushVideoAndKlv(m, done, failure);
+            long skipped;
+            long mountSkipped;
+            try {
+                // It returns once its viewer got a record on the data channel, which the
+                // server sends only on an open channel.
+                assertTrue(WebrtcProbe.nLoopbackViewerProbe(s.nativeHandleForTest(), "/cam",
+                    true) > 0, "the viewer received no frame");
+                SessionStats st = onlySession(m);
+                assertTrue(st.dataChannelOpen(), st.toString());
+                skipped = st.klvDcSkippedUnopened();
+                mountSkipped = m.stats().klvDcSkippedUnopened();
+                Thread.sleep(300);
+            } finally {
+                done.set(true);
+                pusher.join(5_000);
+            }
+            assertNull(failure.get(), () -> "push failed: " + failure.get());
+            Thread.sleep(150); // past one refresh of the session's counters
+            SessionStats st = onlySession(m);
+            assertTrue(st.dataChannelOpen(), st.toString());
+            assertEquals(skipped, st.klvDcSkippedUnopened(), st.toString());
+            assertEquals(mountSkipped, m.stats().klvDcSkippedUnopened());
+        }
+    }
+
     @Test @Timeout(60)
     @EnabledIfSystemProperty(named = "tst.jniTestHooks", matches = "true")
     void aServerAtZeroViewersRefusesANewViewer() throws Exception {
@@ -132,7 +238,7 @@ class WhepServerLoopbackTest {
              MountHandle m = s.addMount("/cam", MountConfig.defaults())) {
             s.setMaxViewers(0);
             assertThrows(RuntimeException.class,
-                () -> WebrtcProbe.nLoopbackViewerProbe(s.nativeHandleForTest(), "/cam"));
+                () -> WebrtcProbe.nLoopbackViewerProbe(s.nativeHandleForTest(), "/cam", false));
             assertEquals(1L, s.stats().sessionsRejectedCap());
             assertTrue(m.sessions().isEmpty());
         }

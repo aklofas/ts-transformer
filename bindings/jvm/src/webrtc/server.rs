@@ -13,6 +13,8 @@ use std::sync::{Arc, LazyLock};
 
 use jni::Env;
 use jni::objects::{JObject, JString};
+#[cfg(feature = "jni-test-hooks")]
+use jni::sys::jboolean;
 use jni::sys::{jbyteArray, jint, jlong};
 use tst_pipeline::binding::BindingErrorKind;
 use tst_webrtc::{AudioPolicy, KlvCarriage, MountConfig, MountKind, VideoCodec, WhepServer};
@@ -310,16 +312,20 @@ jni_native! {
 use tst_test_helpers::whep_viewer;
 
 jni_native! {
-    /// `org.tstrans.internal.WebrtcProbe.nLoopbackViewerProbe(serverHandle, mount)`
-    /// → the frames one viewer received: it joins `mount`, waits up to 5 s to
-    /// connect and up to 5 s for a first frame, then returns. A failed join
-    /// panics, which reaches Java as a `RuntimeException`.
+    /// `org.tstrans.internal.WebrtcProbe.nLoopbackViewerProbe(serverHandle, mount,
+    /// dataChannel)` → the frames one viewer received: it joins `mount`, with a
+    /// data-channel section in its offer when `dataChannel`, waits up to 5 s to
+    /// connect and up to 5 s for a first frame and, with a data channel, a first
+    /// message on it (which the server sends only once its side of the channel
+    /// is open), then returns. A failed join panics, which reaches Java as a
+    /// `RuntimeException`.
     #[cfg(feature = "jni-test-hooks")]
     fn Java_org_tstrans_internal_WebrtcProbe_nLoopbackViewerProbe<'local>(
         env,
         _class,
         server_handle: jlong,
         mount: JString<'local>,
+        data_channel: jboolean,
     ) -> jint = 0 => {
         use std::time::Duration;
         let Some(srv) = server(env, server_handle) else {
@@ -329,10 +335,13 @@ jni_native! {
             return 0;
         };
         let mut v = whep_viewer::TestViewer::new();
-        whep_viewer::join(srv.local_addr(), &mount, &mut v, false);
+        whep_viewer::join(srv.local_addr(), &mount, &mut v, data_channel);
         let connected = v.pump(|v| v.connected, Duration::from_secs(5));
         assert!(connected, "the viewer did not connect: {}", v.trace());
-        v.pump(|v| !v.frames.is_empty(), Duration::from_secs(5));
+        v.pump(
+            |v| !v.frames.is_empty() && (!data_channel || !v.dc_msgs.is_empty()),
+            Duration::from_secs(5),
+        );
         i32::try_from(v.frames.len()).unwrap_or(i32::MAX)
     }
 }
