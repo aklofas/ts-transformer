@@ -15,12 +15,13 @@ pub(crate) fn check_basic_auth(
         Some(h) => h,
         None => return false,
     };
-    let Some(b64) = header
-        .strip_prefix("Basic ")
-        .or_else(|| header.strip_prefix("basic "))
-    else {
+    // RFC 9110 section 11.1: the scheme name is case-insensitive.
+    let Some((scheme, b64)) = header.split_once(' ') else {
         return false;
     };
+    if !scheme.eq_ignore_ascii_case("Basic") {
+        return false;
+    }
     let Ok(decoded) = STANDARD.decode(b64.trim()) else {
         return false;
     };
@@ -71,6 +72,14 @@ mod tests {
     #[test]
     fn malformed_b64_rejected() {
         assert!(!check_basic_auth("alice", "s3cret", Some("Basic !@#$")));
+    }
+
+    #[test]
+    fn the_basic_scheme_is_matched_in_any_case() {
+        for scheme in ["Basic", "BASIC", "bAsIc", "basic"] {
+            let h = format!("{scheme} {}", b64("alice:s3cret"));
+            assert!(check_basic_auth("alice", "s3cret", Some(&h)), "{scheme}");
+        }
     }
 
     #[test]
