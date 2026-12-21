@@ -3381,12 +3381,12 @@ fn ended_a_second_into_a_pause(how: End) -> Option<ErrorKind> {
             .unwrap();
         read_to_the_end(&mut peer.sock, 64 * 1024, Duration::ZERO)
     });
-    let (probe, socket) = mpsc::channel();
+    let (tx, socket) = mpsc::channel();
     let mut push = RtspPush::connect(
         builder(port, "/live")
             .sndbuf(256 * 1024)
             .write_stall(Duration::from_secs(60))
-            .socket_probe(probe),
+            .socket_probe(tx),
         &PushDescription::Mp2t,
     )
     .unwrap();
@@ -3651,13 +3651,13 @@ impl Ports {
 /// 60 s write stall, so that only the test's own end can reset the
 /// connection, and a clone of its control socket.
 #[cfg(target_os = "linux")]
-fn probed_push_with(client: RtspClientBuilder) -> (RtspPush, TcpStream) {
-    let (probe, socket) = mpsc::channel();
+fn push_with_socket_from(client: RtspClientBuilder) -> (RtspPush, TcpStream) {
+    let (tx, socket) = mpsc::channel();
     let push = RtspPush::connect(
         client
             .sndbuf(256 * 1024)
             .write_stall(Duration::from_secs(60))
-            .socket_probe(probe),
+            .socket_probe(tx),
         &PushDescription::Mp2t,
     )
     .unwrap();
@@ -3665,8 +3665,8 @@ fn probed_push_with(client: RtspClientBuilder) -> (RtspPush, TcpStream) {
 }
 
 #[cfg(target_os = "linux")]
-fn probed_push(port: u16) -> (RtspPush, TcpStream) {
-    probed_push_with(builder(port, "/live"))
+fn push_with_socket(port: u16) -> (RtspPush, TcpStream) {
+    push_with_socket_from(builder(port, "/live"))
 }
 
 /// Send on a thread, one frame per `pace`, until a send is refused; the
@@ -3731,7 +3731,7 @@ fn held_in_the_kernel(push: &mut RtspPush, socket: &TcpStream, frames: usize) ->
 #[test]
 fn a_cancelled_push_to_a_server_that_reads_nothing_is_reset() {
     let (port, open, server) = stopped_server();
-    let (push, socket) = probed_push(port);
+    let (push, socket) = push_with_socket(port);
     let ports = Ports::of(&socket);
     let cancel = push.cancel_handle();
     let (queue, sender) = sending_until_refused(push, Duration::ZERO);
@@ -3760,7 +3760,7 @@ fn a_cancelled_push_to_a_server_that_reads_nothing_is_reset() {
 #[test]
 fn a_push_cancelled_before_its_send_buffer_fills_is_reset() {
     let (port, open, server) = stopped_server();
-    let (mut push, socket) = probed_push(port);
+    let (mut push, socket) = push_with_socket(port);
     let ports = Ports::of(&socket);
     let queue = push.client().driver.media_queue();
     let cancel = push.cancel_handle();
@@ -3801,7 +3801,7 @@ fn a_cancelled_push_to_a_trickle_reader_with_a_send_parked_is_reset() {
         peer.accept_push();
         peer.read_through(4096, Duration::from_millis(500))
     });
-    let (push, socket) = probed_push(port);
+    let (push, socket) = push_with_socket(port);
     let ports = Ports::of(&socket);
     let cancel = push.cancel_handle();
     let (queue, sender) = sending_until_refused(push, FRAME_PACE);
@@ -3831,7 +3831,7 @@ fn a_cancel_with_nothing_unsent_closes_in_order_with_its_teardown() {
             peer.accept_push();
             peer.read_through(64 * 1024, Duration::ZERO)
         });
-        let (mut push, socket) = probed_push(port);
+        let (mut push, socket) = push_with_socket(port);
         for _ in 0..10 {
             push.send_ts(&ts(7, 0)).unwrap();
         }
@@ -3906,7 +3906,7 @@ fn a_cancel_after_the_session_ended_changes_nothing() {
 #[test]
 fn a_shell_ending_a_push_without_the_callers_cancel_closes_in_order() {
     let (port, open, server) = stopped_server();
-    let (mut push, socket) = probed_push(port);
+    let (mut push, socket) = push_with_socket(port);
     let ports = Ports::of(&socket);
     held_in_the_kernel(&mut push, &socket, 200);
     drop(socket);
@@ -3927,7 +3927,7 @@ fn a_shell_ending_a_push_without_the_callers_cancel_closes_in_order() {
 #[test]
 fn abandon_resets_a_push_whose_kernel_holds_unsent_bytes() {
     let (port, open, server) = stopped_server();
-    let (mut push, socket) = probed_push(port);
+    let (mut push, socket) = push_with_socket(port);
     let ports = Ports::of(&socket);
     held_in_the_kernel(&mut push, &socket, 200);
     drop(socket);
@@ -3941,7 +3941,7 @@ fn abandon_resets_a_push_whose_kernel_holds_unsent_bytes() {
     assert_eq!(ended.end, Some(ErrorKind::ConnectionReset), "{ended:?}");
 
     let (port, open, server) = stopped_server();
-    let (mut push, socket) = probed_push(port);
+    let (mut push, socket) = push_with_socket(port);
     let ports = Ports::of(&socket);
     held_in_the_kernel(&mut push, &socket, 200);
     drop(socket);
@@ -3959,7 +3959,7 @@ fn abandon_resets_a_push_whose_kernel_holds_unsent_bytes() {
 #[test]
 fn a_shell_closed_after_the_callers_cancel_resets_the_push() {
     let (port, open, server) = stopped_server();
-    let (mut push, socket) = probed_push(port);
+    let (mut push, socket) = push_with_socket(port);
     let ports = Ports::of(&socket);
     held_in_the_kernel(&mut push, &socket, 200);
     drop(socket);
@@ -3980,7 +3980,7 @@ fn a_shell_closed_after_the_callers_cancel_resets_the_push() {
 #[test]
 fn a_drop_after_the_callers_cancel_closes_in_order() {
     let (port, open, server) = stopped_server();
-    let (mut push, socket) = probed_push(port);
+    let (mut push, socket) = push_with_socket(port);
     let ports = Ports::of(&socket);
     held_in_the_kernel(&mut push, &socket, 200);
     drop(socket);
@@ -4002,7 +4002,7 @@ fn the_ending_scope_decides_over_the_flag() {
     use tst_pipeline::ending::{Ending, scoped};
 
     let (port, open, server) = stopped_server();
-    let (mut push, socket) = probed_push(port);
+    let (mut push, socket) = push_with_socket(port);
     let ports = Ports::of(&socket);
     held_in_the_kernel(&mut push, &socket, 200);
     drop(socket);
@@ -4015,7 +4015,7 @@ fn the_ending_scope_decides_over_the_flag() {
     assert!(ended.teardown && ended.end.is_none(), "{ended:?}");
 
     let (port, open, server) = stopped_server();
-    let (mut push, socket) = probed_push(port);
+    let (mut push, socket) = push_with_socket(port);
     let ports = Ports::of(&socket);
     held_in_the_kernel(&mut push, &socket, 200);
     drop(socket);
@@ -4028,7 +4028,7 @@ fn the_ending_scope_decides_over_the_flag() {
     assert_eq!(ended.end, Some(ErrorKind::ConnectionReset), "{ended:?}");
 
     let (port, open, server) = stopped_server();
-    let (mut push, socket) = probed_push(port);
+    let (mut push, socket) = push_with_socket(port);
     let ports = Ports::of(&socket);
     held_in_the_kernel(&mut push, &socket, 200);
     drop(socket);
@@ -4073,7 +4073,7 @@ fn a_managed_transport_over_a_push_dropped_closes_in_order() {
     use tst_pipeline::{ManagedTransport, ReconnectPolicy};
 
     let (port, open, server) = stopped_server();
-    let (mut push, socket) = probed_push(port);
+    let (mut push, socket) = push_with_socket(port);
     let ports = Ports::of(&socket);
     held_in_the_kernel(&mut push, &socket, 200);
     drop(socket);
@@ -4126,7 +4126,7 @@ fn the_servers_end_racing_the_callers_close_gives_one_of_two_ends() {
             let _ = peer.sock.shutdown(Shutdown::Write);
             peer.read_through(64 * 1024, Duration::ZERO)
         });
-        let (mut push, socket) = probed_push(port);
+        let (mut push, socket) = push_with_socket(port);
         let ports = Ports::of(&socket);
         held_in_the_kernel(&mut push, &socket, 200);
         drop(socket);
@@ -4229,7 +4229,7 @@ fn a_cancelled_rtsps_push_to_a_server_that_reads_nothing_is_reset() {
     let client = RtspClientBuilder::new(&format!("rtsps://127.0.0.1:{port}/live"))
         .unwrap()
         .tls_root_certs(roots);
-    let (push, socket) = probed_push_with(client);
+    let (push, socket) = push_with_socket_from(client);
     let ports = Ports::of(&socket);
     let cancel = push.cancel_handle();
     let (queue, sender) = sending_until_refused(push, Duration::ZERO);

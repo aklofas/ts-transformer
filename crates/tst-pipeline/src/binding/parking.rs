@@ -898,6 +898,12 @@ mod tests {
         assert_eq!(cancel.calls(), 1);
         parked.join().unwrap().unwrap();
         assert!(!ended.mark.load(Ordering::SeqCst), "end's wake");
+
+        // A cancel fired on the session's own handle before the end (as
+        // interpreter exit does) is not the caller's either.
+        let (exited, cancel) = slot();
+        cancel.cancel();
+        assert_eq!(exited.end(|v| (v, ending_here())), Some((7, Ending::Close)));
     }
 
     #[test]
