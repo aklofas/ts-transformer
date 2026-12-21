@@ -227,6 +227,28 @@ class WhepServerTest {
     }
 
     @Test @Timeout(15)
+    @EnabledIfSystemProperty(named = "tst.jniTestHooks", matches = "true")
+    void thePanicCountersCountApart() throws Exception {
+        try (WhepServer s = WhepServer.bind("whep://127.0.0.1:0")) {
+            // In a jni-test-hooks build this datagram panics while it is
+            // matched to a session, which closes nothing.
+            sendToMedia(s, "\u0080tsthookclassify");
+            long deadline = System.nanoTime() + 5_000_000_000L;
+            ServerStats st;
+            while (true) {
+                st = s.stats();
+                if (st.datagramsPanicked() + st.sessionsEndedPanic() > 0) {
+                    break;
+                }
+                assertTrue(System.nanoTime() < deadline, "the datagram was never counted");
+                Thread.sleep(1);
+            }
+            assertEquals(1L, st.datagramsPanicked());
+            assertEquals(0L, st.sessionsEndedPanic());
+        }
+    }
+
+    @Test @Timeout(15)
     void bindMountPushStatsRemove() throws Exception {
         try (WhepServer s = WhepServer.bind(new WhepServerConfig("whep://127.0.0.1:0"))) {
             assertNotEquals(0, s.localAddr().getPort(), "the kernel-picked port is reported");
