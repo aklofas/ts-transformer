@@ -147,12 +147,14 @@ const TS_SYNC_BYTE: u8 = 0x47;
 /// [`cancel_handle`](Self::cancel_handle) or the push's
 /// [`Transport::cancel_handle`], [`Transport::abandon`], or a sending shell's
 /// end after that cancel. The server then reads what had reached it, then
-/// the reset, and no TEARDOWN. A server that reads normally sees the same
-/// when the cancel comes right after a burst of media (measured on loopback:
-/// 0 to 3.4 % of such ends, depending on the machine's load; 40 % on a path
-/// of 50 ms and 20 Mbit/s). A cancel that lands after the end began does not
-/// count, nor one the library fires itself, inside a drop or a shell's own
-/// close.
+/// the reset. What the kernel had not sent is lost, the TEARDOWN with it when
+/// it was among that; the kernel goes on sending until the connection closes,
+/// so a server can also read the TEARDOWN and then meet the reset. A server
+/// that reads normally sees the same when the cancel comes right after a
+/// burst of media (measured on loopback: 0 to 3.4 % of such ends, depending
+/// on the machine's load; 40 % on a path of 50 ms and 20 Mbit/s). A cancel
+/// that lands after the end began does not count, nor one the library fires
+/// itself, inside a drop or a shell's own close.
 ///
 /// Every other end closes the connection in order, even to a server that
 /// has stopped reading: a drop, after a cancel too; [`Transport::close`]; a

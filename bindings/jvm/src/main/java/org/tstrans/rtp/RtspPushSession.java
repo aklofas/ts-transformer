@@ -500,7 +500,9 @@ public final class RtspPushSession extends NativeHandle {
      *
      * <p>After a cancel fired through a {@link #cancelHandle()} it does not wait, and on
      * Linux it resets the connection when the kernel still holds bytes of it that it has
-     * not sent: the server reads what had reached it, then the reset, and no TEARDOWN.
+     * not sent: the server reads what had reached it, then the reset. What the kernel had
+     * not sent is lost, the TEARDOWN with it when it was among that, and a server can also
+     * read the TEARDOWN and then meet the reset.
      * A server that reads normally sees the same when the cancel comes right after a
      * burst of media (measured on loopback: 0 to 3.4&nbsp;% of such ends, depending on
      * the machine's load). The cancel this call fires itself, to end a waiting send, and

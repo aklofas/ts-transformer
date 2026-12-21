@@ -422,8 +422,10 @@ measured on loopback at 8 and 16 KB/s), and, on Linux and Android, when an
 `RtspPush` whose caller fired its cancel before its end began is closed
 (`close()`, `Transport::abandon`, a shell's end after that cancel) while
 the kernel still holds bytes it has not sent: the server reads what had
-reached it, then the reset, and no TEARDOWN (a server that reads normally
-sees the same when the cancel comes right after a burst of media). A drop,
+reached it, then the reset. What the kernel had not sent is lost, the
+TEARDOWN with it when it was among that, and a server can also read the
+TEARDOWN and then meet the reset (a server that reads normally sees the same
+when the cancel comes right after a burst of media). A drop,
 after a cancel too, `Transport::close`, and a cancel followed by a
 `close()` on macOS and Windows end the connection at once and in order, and
 what the kernel still holds for a server that has stopped reading stays

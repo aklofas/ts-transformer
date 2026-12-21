@@ -1441,8 +1441,10 @@ with RtspClient.connect(cfg) as session:
   (`close()`, `teardown()`, the `with` exit, collection), or a `Sender` or
   `MuxSender` the push moved into ends after that cancel or its own, while
   the kernel still holds bytes it has not sent: the server reads what had reached it,
-  then the reset, and no TEARDOWN (a server that reads normally sees the
-  same when the cancel comes right after a burst of media). Any other end,
+  then the reset. What the kernel had not sent is lost, the TEARDOWN with it
+  when it was among that, and a server can also read the TEARDOWN and then
+  meet the reset (a server that reads normally sees the same when the cancel
+  comes right after a burst of media). Any other end,
   a session left open at interpreter exit included, and a cancel followed
   by a `close()` on macOS and Windows, ends it at once and in order and
   leaves what the kernel holds queued (on Linux about 340 s, measured,

@@ -518,10 +518,13 @@ its end began and the kernel still holds bytes of the connection that it
 has not sent: `RtspPush::close()` after the caller's cancel, a binding's
 `close()`, `teardown()`, `with` exit or collection after it,
 `Transport::abandon`, or a shell's end after it. The server reads what had
-reached it, then the reset, and no TEARDOWN. A server that reads normally
-sees the same when the cancel comes right after a burst of media (measured
-on loopback: 0 to 3.4 % of such ends, depending on the machine's load; 40 %
-on a path of 50 ms and 20 Mbit/s). Only the caller's cancel counts, fired
+reached it, then the reset. What the kernel had not sent is lost, the
+TEARDOWN with it when it was among that; the kernel goes on sending until the
+connection closes, so a server can also read the TEARDOWN and then meet the
+reset. A server that reads normally sees the same when the cancel comes
+right after a burst of media (measured on loopback: 0 to 3.4 % of such ends,
+depending on the machine's load; 40 % on a path of 50 ms and 20 Mbit/s).
+Only the caller's cancel counts, fired
 through a handle the caller holds before the end begins: the cancel a
 binding's close fires to wake a waiting send, the one Python fires at
 interpreter exit, a shell's own and a drop's do not, and neither does a
