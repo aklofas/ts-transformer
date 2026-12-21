@@ -53,7 +53,8 @@ bytes or fewer while the ring holds every frame of that packet, and the
 whole payload, at most 65 424 bytes, once that packet's other frames
 have left. At the default 256 frames a mount's ring keeps at most
 339 968 bytes (256 × 1 328) for an elementary publisher and 401 004
-bytes (255 × 1 316 + 65 424) for an MPEG-TS publisher.
+bytes (255 × 1 316 + 65 424) for an MPEG-TS publisher. These figures
+count bytes of payload; allocator overhead comes on top.
 
 ## Reservations
 

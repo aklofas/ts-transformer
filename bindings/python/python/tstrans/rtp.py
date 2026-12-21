@@ -185,7 +185,8 @@ class RtspServerConfig:
 
     fanout_capacity: int = 256
     """Per-mount broadcast channel capacity (frames). Slow peers drop
-    oldest beyond this; the muxer is never back-pressured."""
+    oldest beyond this; the muxer is never back-pressured. The channel holds
+    this many frames rounded up to a power of two."""
 
     graceful_shutdown_drain_ms: int = 2000
     """Drain window (ms) after `stop()` to let in-flight RTP finish."""

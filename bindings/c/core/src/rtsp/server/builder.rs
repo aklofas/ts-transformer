@@ -578,7 +578,8 @@ pub unsafe extern "C" fn tst_rtsp_server_builder_session_timeout(
 /// between the `MountHandle` push path and per-client fanout tasks. When a
 /// client's task cannot keep up, the oldest enqueued frames are dropped for
 /// that client; the per-peer dropped-frame counter increments but the muxer
-/// is never back-pressured.
+/// is never back-pressured. The channel holds `cap` rounded up to a
+/// power of two.
 ///
 /// `cap` is floored to 1. Default: 256 frames. Must be called before
 /// `tst_rtsp_server_builder_start`.
