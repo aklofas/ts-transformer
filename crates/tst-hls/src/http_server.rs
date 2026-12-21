@@ -1932,6 +1932,26 @@ mod tests {
         });
     }
 
+    #[test]
+    fn of_sources_below_the_top_that_tie_the_oldest_idle_place_is_taken() {
+        let a = Source::of("192.0.2.1".parse().unwrap());
+        let b = Source::of("192.0.2.2".parse().unwrap());
+        let c = Source::of("192.0.2.3".parse().unwrap());
+        on_a_runtime(async {
+            let mut held = Held::default();
+            let sock = accepted().await;
+            let made = join_from(&mut held, &[a, c, b, a, b, c, a], &sock);
+            // a holds three places, none idle; b and c two each, all idle.
+            for at in [0, 3, 6] {
+                made[at].activity.responding.fetch_add(1, Ordering::Relaxed);
+            }
+            assert_eq!(
+                held.to_take(Instant::now(), EVICTABLE_STALL, a),
+                Some((1, Taking::Idle))
+            );
+        });
+    }
+
     /// A publisher with a server under `query` and one segment of `bytes`.
     fn serving(query: &str, bytes: usize) -> (crate::HlsPublisher, std::path::PathBuf) {
         use tst_core::publisher::Publisher;

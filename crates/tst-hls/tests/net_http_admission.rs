@@ -457,7 +457,12 @@ fn at_the_cap_a_newcomer_takes_the_place_of_the_oldest_connection_with_no_reques
     let mut c = connect(addr);
     c.write_all(get("/playlist.m3u8").as_bytes()).unwrap();
     assert_eq!(read_response(&mut c), 200, "the newcomer is served");
-    assert!(ended_with_nothing_sent(&mut a), "the oldest is closed");
+    let (end, took, got) = wait_end_tcp(&mut a, Instant::now(), SLACK);
+    assert_eq!(
+        (end, got),
+        (End::Eof, 0),
+        "the oldest is closed, not reset, after {took:?}"
+    );
     b.write_all(get("/playlist.m3u8").as_bytes()).unwrap();
     assert_eq!(read_response(&mut b), 200, "the other is still served");
     let st = p.server_stats().unwrap();
@@ -1321,6 +1326,71 @@ fn a_connection_whose_client_takes_nothing_keeps_its_place_for_three_seconds() {
     assert_eq!(
         (st.connections_refused_cap, st.connections_evicted),
         (refused, 0),
+        "{st:?}"
+    );
+    p.finish().unwrap();
+}
+
+/// Under a write timeout shorter than six seconds, a newcomer takes the
+/// place of a connection whose client has taken nothing for half of it,
+/// before the write timeout resets that connection.
+#[cfg(any(target_os = "linux", target_os = "macos"))]
+#[test]
+fn under_a_short_write_timeout_a_place_is_taken_after_half_of_it() {
+    let (p, addr, _dir) = start_both(
+        "cap-half",
+        "max_connections=1&write_timeout=2000",
+        STALLING_SEGMENT,
+    );
+    let mut stalled = connect_small_window(addr);
+    stalled
+        .write_all(get("/segment_00000.ts").as_bytes())
+        .unwrap();
+    let t0 = Instant::now();
+    let _ = server_stats_when(&p, |s| s.connections_accepted >= 1);
+    while status_from(addr, SECOND, Duration::ZERO) != Some(200) {
+        assert!(t0.elapsed() < SLACK, "no newcomer was served");
+        std::thread::sleep(Duration::from_millis(50));
+    }
+    let st = p.server_stats().unwrap();
+    assert_eq!(
+        (st.connections_evicted, st.write_timeouts),
+        (1, 0),
+        "served {:?} after the request; {st:?}",
+        t0.elapsed()
+    );
+    p.finish().unwrap();
+}
+
+/// A connection the server has ended, whose client takes nothing of the
+/// response its kernel holds, gives its place to a newcomer once its client
+/// has taken nothing for three seconds; it is reset.
+#[cfg(any(target_os = "linux", target_os = "macos"))]
+#[test]
+fn a_closed_connection_whose_client_takes_nothing_gives_its_place_after_three_seconds() {
+    let (p, addr, _dir) = start_both("cap-closed", "max_connections=1", KERNEL_SIZED_SEGMENT);
+    let mut ended = connect_small_window(addr);
+    ended
+        .write_all(get_closing("/segment_00000.ts").as_bytes())
+        .unwrap();
+    let _ = server_stats_when(&p, |s| s.connections_accepted >= 1);
+    std::thread::sleep(Duration::from_millis(3600));
+    assert_eq!(status_from(addr, SECOND, Duration::ZERO), Some(200));
+    let (end, took, got) = wait_end_tcp(&mut ended, Instant::now(), SLACK);
+    assert_eq!(
+        (end, got < KERNEL_SIZED_SEGMENT),
+        (End::Reset, true),
+        "{got} bytes read, the end after {took:?}"
+    );
+    let st = p.server_stats().unwrap();
+    assert_eq!(
+        (
+            st.connections_accepted,
+            st.connections_refused_cap,
+            st.connections_evicted,
+            st.write_timeouts
+        ),
+        (2, 0, 1, 0),
         "{st:?}"
     );
     p.finish().unwrap();
