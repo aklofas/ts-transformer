@@ -834,8 +834,10 @@ unsent data takes up to its linger time (`?linger=` on the URL) to close.
 The exit hook's cancel is not yours: a `tcp://` or `tcps://` sender left
 open at exit (dropped by an `atexit` handler, or by the interpreter as it
 finalises) closes in order, as one collected earlier without `close()`
-does: it writes out what it holds and shuts its write side, and the
-connection is not reset. It does not wait for its receiver: the kernel
+does: it writes out what it holds and shuts its write side; it does not
+reset the connection itself, but anything the receiver sends after the
+exit is answered with a reset by the kernel, which drops what it had not
+yet sent. It does not wait for its receiver: the kernel
 still sends what it held, but nothing waits for the receiver to read it,
 so senders left open do not hold the exit one close bound each (over
 `tcps://`, TLS records the send buffer has no room for at that moment are
