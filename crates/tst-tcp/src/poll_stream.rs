@@ -10,7 +10,10 @@
 //! socket "indeterminate" after such a timeout), so a retry would send them
 //! twice. There the socket is non-blocking and each read or write waits for
 //! readiness with `WSAPoll` for at most the tick: a call that runs it out has
-//! taken nothing, and reports the same `WSAETIMEDOUT` as before.
+//! taken nothing, and reports the same `WSAETIMEDOUT` as before. Once the peer
+//! has half-closed, `WSAPoll` reports `POLLHUP` at once on every wait, so a
+//! write that still cannot go retries in short steps for the rest of the tick
+//! instead of polling again.
 
 use std::io::{self, Read, Write};
 use std::net::{Shutdown, TcpStream};
@@ -71,6 +74,7 @@ impl PollStream {
                 Instant::now,
                 || op(&self.sock),
                 |left| wait_ready(&self.sock, write, left),
+                std::thread::sleep,
             )
         }
         #[cfg(not(windows))]
@@ -104,26 +108,56 @@ impl Write for PollStream {
     }
 }
 
+/// What a wait for the socket saw.
+#[cfg(any(windows, test))]
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+enum Readiness {
+    /// Ready for the call, or an error on the socket that the call returns.
+    Ready,
+    /// The time given ran out.
+    TimedOut,
+    /// Only the peer's hang-up: after a half-close it is reported at once on
+    /// every wait, whether the call can go or not.
+    HungUp,
+}
+
+/// How long a call waits between tries once the socket reports only a
+/// hang-up.
+#[cfg(any(windows, test))]
+const HUNG_UP_STEP: Duration = Duration::from_millis(5);
+
 /// One non-blocking `op`, retried while the socket reports ready, for at
-/// most `tick`: `wait(left)` blocks until the socket is ready (`true`) or
-/// `left` has passed (`false`). Running out the tick is [`tick_expired`]:
-/// `op` took nothing.
+/// most `tick`: `wait(left)` blocks until the socket is ready or `left` has
+/// passed. After a wait that saw only a hang-up, `op` is retried every
+/// [`HUNG_UP_STEP`] (`pause`) instead, for the rest of the tick. Running out
+/// the tick is [`tick_expired`]: `op` took nothing.
 #[cfg(any(windows, test))]
 fn within_tick<T>(
     tick: Duration,
     now: impl Fn() -> Instant,
     mut op: impl FnMut() -> io::Result<T>,
-    mut wait: impl FnMut(Duration) -> io::Result<bool>,
+    mut wait: impl FnMut(Duration) -> io::Result<Readiness>,
+    mut pause: impl FnMut(Duration),
 ) -> io::Result<T> {
     let deadline = now() + tick;
+    let mut hung_up = false;
     loop {
         match op() {
             Err(e) if e.kind() == io::ErrorKind::WouldBlock => {}
             other => return other,
         }
         let left = deadline.saturating_duration_since(now());
-        if left.is_zero() || !wait(left)? {
+        if left.is_zero() {
             return Err(tick_expired());
+        }
+        if hung_up {
+            pause(left.min(HUNG_UP_STEP));
+            continue;
+        }
+        match wait(left)? {
+            Readiness::Ready => {}
+            Readiness::TimedOut => return Err(tick_expired()),
+            Readiness::HungUp => hung_up = true,
         }
     }
 }
@@ -143,17 +177,20 @@ fn tick_expired() -> io::Error {
 }
 
 /// Wait up to `left` for the socket to be readable (`write == false`) or
-/// writable. An error or hang-up on the socket reports ready, so the retried
-/// call returns the socket's own error.
+/// writable. An error on the socket reports ready, so the retried call
+/// returns the socket's own error; a hang-up with neither reports
+/// [`Readiness::HungUp`].
 #[cfg(windows)]
-fn wait_ready(sock: &TcpStream, write: bool, left: Duration) -> io::Result<bool> {
+fn wait_ready(sock: &TcpStream, write: bool, left: Duration) -> io::Result<Readiness> {
     use std::os::windows::io::AsRawSocket;
     use windows_sys::Win32::Networking::WinSock::{
-        POLLRDNORM, POLLWRNORM, SOCKET_ERROR, WSAGetLastError, WSAPOLLFD, WSAPoll,
+        POLLERR, POLLHUP, POLLNVAL, POLLRDNORM, POLLWRNORM, SOCKET_ERROR, WSAGetLastError,
+        WSAPOLLFD, WSAPoll,
     };
+    let want = if write { POLLWRNORM } else { POLLRDNORM };
     let mut fd = WSAPOLLFD {
         fd: sock.as_raw_socket() as usize,
-        events: if write { POLLWRNORM } else { POLLRDNORM },
+        events: want,
         revents: 0,
     };
     // Round up: a remainder under a millisecond still waits.
@@ -164,7 +201,13 @@ fn wait_ready(sock: &TcpStream, write: bool, left: Duration) -> io::Result<bool>
         // SAFETY: no preconditions.
         return Err(io::Error::from_raw_os_error(unsafe { WSAGetLastError() }));
     }
-    Ok(r > 0)
+    Ok(if r == 0 {
+        Readiness::TimedOut
+    } else if fd.revents & (want | POLLERR | POLLNVAL) == 0 && fd.revents & POLLHUP != 0 {
+        Readiness::HungUp
+    } else {
+        Readiness::Ready
+    })
 }
 
 #[cfg(test)]
@@ -178,9 +221,19 @@ mod tests {
         Err(io::ErrorKind::WouldBlock.into())
     }
 
+    fn no_pause(_: Duration) {
+        panic!("paused without a hang-up");
+    }
+
     #[test]
     fn a_ready_call_does_not_wait() {
-        let r = within_tick(TICK, Instant::now, || Ok(5), |_| panic!("no wait"));
+        let r = within_tick(
+            TICK,
+            Instant::now,
+            || Ok(5),
+            |_| panic!("no wait"),
+            no_pause,
+        );
         assert_eq!(r.unwrap(), 5);
     }
 
@@ -198,7 +251,8 @@ mod tests {
                     Ok(7)
                 }
             },
-            |_| Ok(true),
+            |_| Ok(Readiness::Ready),
+            no_pause,
         );
         assert_eq!(r.unwrap(), 7);
         assert_eq!(calls.get(), 2);
@@ -218,8 +272,9 @@ mod tests {
             |_| {
                 waits.set(waits.get() + 1);
                 assert_eq!(waits.get(), 1, "waited again after a wait ran out");
-                Ok(false)
+                Ok(Readiness::TimedOut)
             },
+            no_pause,
         );
         assert_eq!(r.unwrap_err().kind(), tick_expired().kind());
         assert_eq!(calls.get(), 1);
@@ -241,8 +296,9 @@ mod tests {
                 lefts.borrow_mut().push(left);
                 assert!(lefts.borrow().len() <= 4, "waited past the deadline");
                 clock.set(clock.get() + Duration::from_millis(30));
-                Ok(true)
+                Ok(Readiness::Ready)
             },
+            no_pause,
         );
         assert_eq!(r.unwrap_err().kind(), tick_expired().kind());
         let ms = Duration::from_millis;
@@ -252,25 +308,92 @@ mod tests {
 
     #[test]
     fn a_failed_wait_and_a_failed_call_pass_through() {
-        let r: io::Result<usize> = within_tick(TICK, Instant::now, would_block, |_| {
-            Err(io::ErrorKind::InvalidInput.into())
-        });
+        let r: io::Result<usize> = within_tick(
+            TICK,
+            Instant::now,
+            would_block,
+            |_| Err(io::ErrorKind::InvalidInput.into()),
+            no_pause,
+        );
         assert_eq!(r.unwrap_err().kind(), io::ErrorKind::InvalidInput);
         let r: io::Result<usize> = within_tick(
             TICK,
             Instant::now,
             || Err(io::ErrorKind::ConnectionReset.into()),
             |_| panic!("no wait"),
+            no_pause,
         );
         assert_eq!(r.unwrap_err().kind(), io::ErrorKind::ConnectionReset);
+    }
+
+    /// A wait that sees only a hang-up is not asked again in that tick: the
+    /// call is retried every step until the deadline taken at the start.
+    #[test]
+    fn a_hang_up_retries_the_call_in_steps_to_the_deadline() {
+        let t0 = Instant::now();
+        let clock = Cell::new(t0);
+        let calls = Cell::new(0);
+        let waits = Cell::new(0);
+        let pauses = std::cell::RefCell::new(Vec::new());
+        let r: io::Result<usize> = within_tick(
+            TICK,
+            || clock.get(),
+            || {
+                calls.set(calls.get() + 1);
+                assert!(calls.get() <= 30, "retried without a pause");
+                would_block()
+            },
+            |_| {
+                waits.set(waits.get() + 1);
+                assert_eq!(waits.get(), 1, "waited again after a hang-up");
+                clock.set(clock.get() + Duration::from_millis(1));
+                Ok(Readiness::HungUp)
+            },
+            |d| {
+                pauses.borrow_mut().push(d);
+                assert!(pauses.borrow().len() <= 20, "paused past the deadline");
+                clock.set(clock.get() + d);
+            },
+        );
+        assert_eq!(r.unwrap_err().kind(), tick_expired().kind());
+        let pauses = pauses.into_inner();
+        assert_eq!(pauses.len(), 20);
+        assert!(pauses[..19].iter().all(|&d| d == HUNG_UP_STEP));
+        assert_eq!(pauses[19], Duration::from_millis(4));
+        assert_eq!(calls.get(), 22);
+        assert_eq!(clock.get() - t0, TICK);
+    }
+
+    /// After a hang-up, a call that goes (the peer took some bytes) returns
+    /// its count.
+    #[test]
+    fn a_call_that_goes_after_a_hang_up_returns_its_count() {
+        let calls = Cell::new(0);
+        let r = within_tick(
+            TICK,
+            Instant::now,
+            || {
+                calls.set(calls.get() + 1);
+                if calls.get() < 4 {
+                    would_block()
+                } else {
+                    Ok(9)
+                }
+            },
+            |_| Ok(Readiness::HungUp),
+            |_| {},
+        );
+        assert_eq!(r.unwrap(), 9);
+        assert_eq!(calls.get(), 4);
     }
 }
 
 /// On a real socket, `WSAPoll` waits out the tick: a write to a peer that
-/// reads nothing, also after it has half-closed, and a read from a silent
-/// peer each make a few calls in a whole tick (a wait that returned at once
-/// would show as many calls, or as a tick that ends early); a reset ends the
-/// tick at once with its error.
+/// reads nothing and a read from a silent peer each make a few calls in a
+/// whole tick (a wait that returned at once would show as many calls, or as
+/// a tick that ends early); after the peer's half-close, which `WSAPoll`
+/// reports at once on every wait, the write is retried once a step; a reset
+/// ends the tick at once with its error.
 #[cfg(all(test, windows))]
 mod on_a_socket {
     use super::*;
@@ -329,6 +452,7 @@ mod on_a_socket {
                 op(&s.sock)
             },
             |left| wait_ready(&s.sock, write, left),
+            std::thread::sleep,
         );
         Row {
             result,
@@ -388,10 +512,11 @@ mod on_a_socket {
         let silent = tick(&r, false, |mut sock| sock.read(&mut buf));
         silent.show("a read from a silent peer");
 
-        for (what, row) in [
-            ("reads nothing", &reads_nothing),
-            ("half-closed", &half_closed),
-            ("silent read", &silent),
+        let stepped = (CANCEL_POLL_INTERVAL.as_millis() / HUNG_UP_STEP.as_millis()) as u32 + 5;
+        for (what, row, most) in [
+            ("reads nothing", &reads_nothing, 3),
+            ("half-closed", &half_closed, stepped),
+            ("silent read", &silent, 3),
         ] {
             assert!(row.is_tick(), "{what}: {:?}", row.result);
             assert!(
@@ -399,7 +524,7 @@ mod on_a_socket {
                 "{what}: the tick ended after {:?}",
                 row.took
             );
-            assert!(row.calls <= 3, "{what}: {} calls in one tick", row.calls);
+            assert!(row.calls <= most, "{what}: {} calls in one tick", row.calls);
         }
         let kind = reset.result.as_ref().map_err(io::Error::kind);
         assert!(
