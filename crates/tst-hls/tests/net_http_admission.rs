@@ -2474,11 +2474,12 @@ fn connect_small_window(addr: SocketAddr) -> TcpStream {
 /// Reads `s`, whose request was written at `asked` and whose body has
 /// `left` bytes still to come, at 8 KiB a second, below the default
 /// `min_send_rate`, until the server counts it in `write_timeouts`, then at
-/// once until the connection ends: the count came no sooner than one
-/// `write_timeout` after the request, and the reset cut the body. macOS
-/// hands out what its kernel holds before it reports a reset
-/// (`soreceive` in its `uipc_socket.c`), and the window there holds more
-/// than such a reader takes in the wait ([`connect_small_window`]).
+/// once until the connection ends: the count came while it read, no sooner
+/// than one `write_timeout` after the request, and the reset cut the body.
+/// A reader that stopped would meet the write timeout instead. macOS hands
+/// out what its kernel holds before it reports a reset (`soreceive` in its
+/// `uipc_socket.c`), and the window there holds more than such a reader
+/// takes in the wait ([`connect_small_window`]).
 fn assert_slow_reader_reset(
     p: &HlsPublisher,
     s: &mut TcpStream,
@@ -2486,11 +2487,23 @@ fn assert_slow_reader_reset(
     write_timeout: Duration,
     left: usize,
 ) {
-    let counted = || p.server_stats().unwrap().write_timeouts >= 1;
-    let (end, took, got) = read_at_rate_while(s, 8 * 1024, SLACK * 2, |_| !counted());
-    let seen = asked.elapsed();
-    let st = server_stats_when(p, |s| s.write_timeouts >= 1);
-    assert_eq!(st.write_timeouts, 1, "{got} bytes read in {took:?}; {st:?}");
+    let mut counted = None;
+    let (end, took, got) = read_at_rate_while(s, 8 * 1024, SLACK * 2, |_| {
+        if p.server_stats().unwrap().write_timeouts >= 1 {
+            counted = Some(asked.elapsed());
+        }
+        counted.is_none()
+    });
+    // Unless the reset was read, the count was seen as the reading stopped.
+    let st = match end {
+        End::Open => p.server_stats().unwrap(),
+        _ => server_stats_when(p, |s| s.write_timeouts >= 1),
+    };
+    assert_eq!(
+        st.write_timeouts, 1,
+        "{got} bytes read in {took:?}, the connection {end:?}; {st:?}"
+    );
+    let seen = counted.unwrap_or_else(|| asked.elapsed());
     assert!(seen >= write_timeout, "counted within {seen:?}");
     // A reset already read is not read again.
     let (end, got) = match end {
