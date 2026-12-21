@@ -242,8 +242,8 @@ and C has one setter per limit (`tst_hls_publisher_builder_max_connections`,
 …), each keeping the others, and one getter per limit
 (`tst_hls_publisher_builder_get_max_connections`, …). In every binding the
 later call wins: a `from_url` (JVM `fromUrl`) replaces the limits set before
-it, and a limits call after a `from_url` changes what the URL set. A zero cap or timeout is refused when the publisher
-is built. A head limit or send buffer over its most is refused where it is
+it, and a limits call after a `from_url` changes what the URL set. A zero
+cap or timeout is refused when the publisher is built. A head limit or send buffer over its most is refused where it is
 given: in a URL when the URL is parsed (kind `URL`), through a setter when
 the publisher is built (kind `INVALID_CONFIG`); C reports `TST_E_HLS_CONFIG`
 on both paths.

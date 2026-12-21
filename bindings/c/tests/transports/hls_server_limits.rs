@@ -601,6 +601,28 @@ fn a_publisher_built_without_a_server_reads_no_server_stats() {
     unsafe { tst_publisher_free(publisher) };
 }
 
+/// A URL after `no_server` replaces it, as it replaces every setting: the
+/// publisher built serves and reads its counters.
+#[test]
+fn a_later_url_brings_the_server_back() {
+    let dir = tempfile::tempdir().unwrap();
+    let builder = unsafe { tst_hls_publisher_builder_new() };
+    assert_eq!(unsafe { tst_hls_publisher_builder_no_server(builder) }, 0);
+    let url = CString::new(format!(
+        "hls://127.0.0.1:0?output_dir={}",
+        dir.path().to_str().expect("utf8 path")
+    ))
+    .unwrap();
+    assert_eq!(
+        unsafe { tst_hls_publisher_builder_from_url(builder, url.as_ptr()) },
+        0
+    );
+    let (publisher, addr) = serving(builder);
+    assert!(get_playlist(addr).contains("#EXTM3U"));
+    assert_eq!(stats(publisher).connections_accepted, 1);
+    unsafe { tst_publisher_free(publisher) };
+}
+
 /// The later call wins, in both orders: a URL replaces the limits set
 /// before it; a setter after the URL changes its one limit.
 #[test]
