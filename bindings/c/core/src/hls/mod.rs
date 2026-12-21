@@ -25,12 +25,14 @@ pub mod publisher;
 pub mod mux_publisher;
 
 pub use builder::{
-    TstHlsPublisherBuilder, tst_hls_publisher_builder_basic_auth, tst_hls_publisher_builder_bind,
+    TstHlsHttpLimits, TstHlsPublisherBuilder, tst_hls_http_limits_default,
+    tst_hls_publisher_builder_basic_auth, tst_hls_publisher_builder_bind,
     tst_hls_publisher_builder_build, tst_hls_publisher_builder_enable_tls,
     tst_hls_publisher_builder_free, tst_hls_publisher_builder_from_url,
-    tst_hls_publisher_builder_max_segment_duration_ms, tst_hls_publisher_builder_mode,
-    tst_hls_publisher_builder_new, tst_hls_publisher_builder_output_dir,
-    tst_hls_publisher_builder_playlist_window, tst_hls_publisher_builder_segment_duration_ms,
+    tst_hls_publisher_builder_http_limits, tst_hls_publisher_builder_max_segment_duration_ms,
+    tst_hls_publisher_builder_mode, tst_hls_publisher_builder_new,
+    tst_hls_publisher_builder_output_dir, tst_hls_publisher_builder_playlist_window,
+    tst_hls_publisher_builder_segment_duration_ms,
 };
 pub use mux_publisher::{
     TstMuxPublisher, tst_mux_publisher_cut_segment, tst_mux_publisher_finish_into_publisher,
@@ -41,8 +43,9 @@ pub use mux_publisher::{
 pub use publisher::{
     TstHlsServerHandle, TstPublisher, TstPublisherKind, tst_hls_publisher_finish_serving,
     tst_hls_publisher_get_forced_cuts, tst_hls_publisher_get_hls_stats,
-    tst_hls_publisher_local_addr, tst_hls_publisher_render_playlist, tst_hls_server_handle_free,
-    tst_hls_server_handle_local_addr, tst_hls_server_handle_shutdown, tst_publisher_cut_segment,
-    tst_publisher_finish, tst_publisher_free, tst_publisher_get_kind, tst_publisher_get_stats,
-    tst_publisher_push_ts,
+    tst_hls_publisher_get_server_stats, tst_hls_publisher_local_addr,
+    tst_hls_publisher_render_playlist, tst_hls_server_handle_free,
+    tst_hls_server_handle_get_server_stats, tst_hls_server_handle_local_addr,
+    tst_hls_server_handle_shutdown, tst_publisher_cut_segment, tst_publisher_finish,
+    tst_publisher_free, tst_publisher_get_kind, tst_publisher_get_stats, tst_publisher_push_ts,
 };

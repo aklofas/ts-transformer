@@ -37,7 +37,7 @@ use tst_core::publisher::Publisher;
 
 use crate::error::{TstError, set_last_error};
 use crate::handle::CHandle;
-use crate::stats::{TstHlsStats, TstPublisherStats};
+use crate::stats::{TstHlsServerStats, TstHlsStats, TstPublisherStats};
 
 // ---------------------------------------------------------------------------
 // Handle type + concrete-publisher enum
@@ -327,6 +327,46 @@ pub unsafe extern "C" fn tst_hls_publisher_get_hls_stats(
     })
 }
 
+/// Snapshot what the built-in HTTP server has done since it started into
+/// `*out`.
+///
+/// Returns 0 on success, `TST_E_INVALID_CONFIG` if either pointer is null,
+/// or `TST_E_HLS_CONFIG` if the publisher is finished, not an HLS
+/// publisher, or was built without a server.
+///
+/// # Safety
+///
+/// `p` must be a valid `*mut TstPublisher`. `out` must point to a writable
+/// `TstHlsServerStats`.
+#[unsafe(no_mangle)]
+pub unsafe extern "C" fn tst_hls_publisher_get_server_stats(
+    p: *mut TstPublisher,
+    out: *mut TstHlsServerStats,
+) -> libc::c_int {
+    crate::panic::ffi_catch(TstError::Internal as i32, || {
+        let Some(handle) = (unsafe { p.as_ref() }) else {
+            set_last_error(TstError::InvalidConfig, "null publisher pointer");
+            return TstError::InvalidConfig as i32;
+        };
+        if out.is_null() {
+            set_last_error(TstError::InvalidConfig, "null out pointer");
+            return TstError::InvalidConfig as i32;
+        }
+        not_hls(handle.inner.with_inner_ref(|imp| match imp {
+            PublisherImpl::Hls(h) => match h.server_stats() {
+                Some(stats) => {
+                    unsafe { *out = TstHlsServerStats::from(&stats) };
+                    0
+                }
+                None => {
+                    set_last_error(TstError::HlsConfig, "publisher was built without a server");
+                    TstError::HlsConfig as i32
+                }
+            },
+        }))
+    })
+}
+
 /// Write the bound HTTP server socket address (`"ip:port"`) as a
 /// NUL-terminated string into `buf` (capacity `buf_len`).
 ///
@@ -588,6 +628,45 @@ pub unsafe extern "C" fn tst_hls_server_handle_local_addr(
             Some(server) => unsafe {
                 write_cstr_to_buf(&server.local_addr().to_string(), buf, buf_len)
             },
+            None => {
+                set_last_error(TstError::HlsConfig, "server handle already shut down");
+                TstError::HlsConfig as i32
+            }
+        }
+    })
+}
+
+/// Snapshot what the HTTP server of a live [`TstHlsServerHandle`] has done
+/// since it started into `*out`.
+///
+/// Returns 0 on success, `TST_E_INVALID_CONFIG` if `h` or `out` is null, or
+/// `TST_E_HLS_CONFIG` if the handle has already been shut down.
+///
+/// Not synchronised with the other calls on `h`: see [`TstHlsServerHandle`].
+///
+/// # Safety
+///
+/// `h` must be a valid non-freed `*mut TstHlsServerHandle`. `out` must point
+/// to a writable `TstHlsServerStats`.
+#[unsafe(no_mangle)]
+pub unsafe extern "C" fn tst_hls_server_handle_get_server_stats(
+    h: *mut TstHlsServerHandle,
+    out: *mut TstHlsServerStats,
+) -> libc::c_int {
+    crate::panic::ffi_catch(TstError::Internal as i32, || {
+        let Some(handle) = (unsafe { h.as_ref() }) else {
+            set_last_error(TstError::InvalidConfig, "null server handle pointer");
+            return TstError::InvalidConfig as i32;
+        };
+        if out.is_null() {
+            set_last_error(TstError::InvalidConfig, "null out pointer");
+            return TstError::InvalidConfig as i32;
+        }
+        match &handle.inner {
+            Some(server) => {
+                unsafe { *out = TstHlsServerStats::from(&server.server_stats()) };
+                0
+            }
             None => {
                 set_last_error(TstError::HlsConfig, "server handle already shut down");
                 TstError::HlsConfig as i32

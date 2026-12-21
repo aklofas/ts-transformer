@@ -33,7 +33,7 @@ use tstrans::hls::{
 const TS_PACKET_SIZE: usize = 188;
 
 /// One MPEG-TS null packet (PID 0x1FFF, payload-only). Aligned to 188.
-fn null_ts_packet() -> [u8; TS_PACKET_SIZE] {
+pub(crate) fn null_ts_packet() -> [u8; TS_PACKET_SIZE] {
     let mut p = [0xFFu8; TS_PACKET_SIZE];
     p[0] = 0x47; // sync byte
     p[1] = 0x1F; // null PID high 5 bits

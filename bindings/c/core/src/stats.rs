@@ -804,6 +804,58 @@ impl From<&tst_hls::HlsStats> for TstHlsStats {
     }
 }
 
+/// `repr(C)` mirror of `tst_hls::HlsServerStats`: what the built-in HTTP
+/// server has done since it started. Returned by
+/// `tst_hls_publisher_get_server_stats` and
+/// `tst_hls_server_handle_get_server_stats`. Size 72 B.
+#[repr(C)]
+#[derive(Default, Clone, Copy)]
+pub struct TstHlsServerStats {
+    /// Connections taken under the cap.
+    pub connections_accepted: u64,
+    /// Connections closed at once, nothing sent, because `max_connections`
+    /// were open, none of them idle.
+    pub connections_refused_cap: u64,
+    /// Connections closed to give their place to a newcomer at the cap.
+    pub connections_evicted: u64,
+    /// Connections ended by the request timeout: the TLS handshake, a
+    /// request head, or the idle time before the next request ran out.
+    pub request_timeouts: u64,
+    /// Request heads over the header limits, answered 431.
+    pub heads_too_large: u64,
+    /// Connections reset because the client took nothing for the write
+    /// timeout, or less than the minimum send rate over one.
+    pub write_timeouts: u64,
+    /// `accept` calls that failed.
+    pub accept_errors: u64,
+    /// TLS handshakes that failed.
+    pub tls_handshake_failures: u64,
+    /// Requests answered 401.
+    pub auth_rejected: u64,
+}
+
+const _TST_HLS_SERVER_STATS_SIZE: () = assert!(
+    core::mem::size_of::<TstHlsServerStats>() == 72,
+    "TstHlsServerStats must be 72 bytes (9 × u64)"
+);
+
+#[cfg(feature = "hls")]
+impl From<&tst_hls::HlsServerStats> for TstHlsServerStats {
+    fn from(s: &tst_hls::HlsServerStats) -> Self {
+        Self {
+            connections_accepted: s.connections_accepted,
+            connections_refused_cap: s.connections_refused_cap,
+            connections_evicted: s.connections_evicted,
+            request_timeouts: s.request_timeouts,
+            heads_too_large: s.heads_too_large,
+            write_timeouts: s.write_timeouts,
+            accept_errors: s.accept_errors,
+            tls_handshake_failures: s.tls_handshake_failures,
+            auth_rejected: s.auth_rejected,
+        }
+    }
+}
+
 /// `repr(C)` mirror of `tst_pipeline::MuxPublisherStats` — cumulative
 /// counters for a `MuxPublisher` shell. Returned by
 /// `tst_mux_publisher_get_stats`. Size 24 B.

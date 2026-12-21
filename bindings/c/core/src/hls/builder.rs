@@ -21,7 +21,7 @@ use std::os::raw::c_char;
 use std::time::Duration;
 
 use tst_core::url::redact_url;
-use tst_hls::{HlsMode, HlsPublisherBuilder};
+use tst_hls::{HlsMode, HlsPublisherBuilder, HttpLimits};
 
 use crate::error::{TstError, set_last_error};
 use crate::hls::publisher::{PublisherImpl, TstPublisher};
@@ -378,6 +378,112 @@ pub unsafe extern "C" fn tst_hls_publisher_builder_enable_tls(
         let (cert, key) = (cert.to_string(), key.to_string());
         map_inner(builder, |inner| {
             inner.enable_tls(cert, key);
+        });
+        0
+    })
+}
+
+/// The bounds the built-in HTTP server holds every client to, for
+/// [`tst_hls_publisher_builder_http_limits`]. Fill it with
+/// [`tst_hls_http_limits_default`] and change the fields you need: a struct
+/// that was not filled that way carries zeros, which the server refuses
+/// where a zero is not allowed.
+///
+/// Times are in milliseconds, sizes in bytes. A field of `0` is meaningful
+/// for `min_send_rate` (the rate rule off) and `send_buffer` (the kernel's
+/// own sizing), and refused for the others. `max_header_bytes` is at most
+/// 65 536 and `max_headers` at most 1 024.
+#[repr(C)]
+#[derive(Clone, Copy, Default)]
+pub struct TstHlsHttpLimits {
+    /// Connections served at once, one the server has ended and that still
+    /// holds its place included.
+    pub max_connections: u64,
+    /// How long the TLS handshake may take, and then each request head; it
+    /// also ends a keep-alive connection that sends no next request.
+    pub request_timeout_ms: u64,
+    /// How long a write may make no progress before the connection is
+    /// reset.
+    pub write_timeout_ms: u64,
+    /// The slowest a client may take a response, in bytes a second; 0 turns
+    /// the rule off.
+    pub min_send_rate: u64,
+    /// Each connection's send buffer in the kernel; 0 leaves it to the
+    /// kernel.
+    pub send_buffer: u64,
+    /// The largest request head, start line included.
+    pub max_header_bytes: u64,
+    /// The most header lines in one request.
+    pub max_headers: u64,
+}
+
+/// Write the default HTTP limits into `*out`.
+///
+/// Returns 0 on success or `TST_E_INVALID_CONFIG` if `out` is null.
+///
+/// # Safety
+///
+/// `out` must point to a writable `TstHlsHttpLimits`.
+#[unsafe(no_mangle)]
+pub unsafe extern "C" fn tst_hls_http_limits_default(out: *mut TstHlsHttpLimits) -> libc::c_int {
+    crate::panic::ffi_catch(TstError::Internal as i32, || {
+        if out.is_null() {
+            set_last_error(TstError::InvalidConfig, "null out pointer");
+            return TstError::InvalidConfig as i32;
+        }
+        let d = HttpLimits::default();
+        unsafe {
+            *out = TstHlsHttpLimits {
+                max_connections: d.max_connections as u64,
+                request_timeout_ms: d.request_timeout.as_millis() as u64,
+                write_timeout_ms: d.write_timeout.as_millis() as u64,
+                min_send_rate: d.min_send_rate as u64,
+                send_buffer: d.send_buffer as u64,
+                max_header_bytes: d.max_header_bytes as u64,
+                max_headers: d.max_headers as u64,
+            }
+        };
+        0
+    })
+}
+
+/// Set the bounds the built-in HTTP server holds every client to. Replaces
+/// all of them at once, those a URL named included: start from
+/// [`tst_hls_http_limits_default`]. A value the server cannot run with is
+/// refused by `tst_hls_publisher_builder_build` with `TST_E_HLS_CONFIG`.
+///
+/// Returns 0 on success, or `TST_E_INVALID_CONFIG` if `b` or `limits` is
+/// null.
+///
+/// # Safety
+///
+/// `b` must be a valid non-freed builder. `limits` must point to a readable
+/// `TstHlsHttpLimits`.
+#[unsafe(no_mangle)]
+pub unsafe extern "C" fn tst_hls_publisher_builder_http_limits(
+    b: *mut TstHlsPublisherBuilder,
+    limits: *const TstHlsHttpLimits,
+) -> libc::c_int {
+    crate::panic::ffi_catch(TstError::Internal as i32, || {
+        let Some(builder) = (unsafe { b.as_mut() }) else {
+            set_last_error(TstError::InvalidConfig, "null hls builder pointer");
+            return TstError::InvalidConfig as i32;
+        };
+        let Some(l) = (unsafe { limits.as_ref() }) else {
+            set_last_error(TstError::InvalidConfig, "null limits pointer");
+            return TstError::InvalidConfig as i32;
+        };
+        let to_usize = |v: u64| usize::try_from(v).unwrap_or(usize::MAX);
+        let limits = HttpLimits::default()
+            .with_max_connections(to_usize(l.max_connections))
+            .with_request_timeout(Duration::from_millis(l.request_timeout_ms))
+            .with_write_timeout(Duration::from_millis(l.write_timeout_ms))
+            .with_min_send_rate(to_usize(l.min_send_rate))
+            .with_send_buffer(to_usize(l.send_buffer))
+            .with_max_header_bytes(to_usize(l.max_header_bytes))
+            .with_max_headers(to_usize(l.max_headers));
+        map_inner(builder, |inner| {
+            inner.http_limits(limits);
         });
         0
     })

@@ -64,13 +64,13 @@
  * Minor version of the C ABI contract. See [`TST_ABI_VERSION_MAJOR`]
  * for the bump policy.
  *
- * Cbindgen emits this as `#define TST_ABI_VERSION_MINOR 34` in the
+ * Cbindgen emits this as `#define TST_ABI_VERSION_MINOR 35` in the
  * generated header. Runtime accessor: [`tst_get_abi_version_minor`].
  *
  * What each minor added is recorded once, in the repository's
  * `docs/reference/binding-authors.md` § "Versioning".
  */
-#define TST_ABI_VERSION_MINOR 34
+#define TST_ABI_VERSION_MINOR 35
 
 #define TST_CODEC_KIND_AUDIO 3
 
@@ -2101,6 +2101,56 @@ typedef struct tst_event_t {
   union TstEventBody u;
 } tst_event_t;
 
+#if defined(TST_HAS_HLS)
+/**
+ * The bounds the built-in HTTP server holds every client to, for
+ * [`tst_hls_publisher_builder_http_limits`]. Fill it with
+ * [`tst_hls_http_limits_default`] and change the fields you need: a struct
+ * that was not filled that way carries zeros, which the server refuses
+ * where a zero is not allowed.
+ *
+ * Times are in milliseconds, sizes in bytes. A field of `0` is meaningful
+ * for `min_send_rate` (the rate rule off) and `send_buffer` (the kernel's
+ * own sizing), and refused for the others. `max_header_bytes` is at most
+ * 65 536 and `max_headers` at most 1 024.
+ */
+typedef struct TstHlsHttpLimits {
+  /**
+   * Connections served at once, one the server has ended and that still
+   * holds its place included.
+   */
+  uint64_t max_connections;
+  /**
+   * How long the TLS handshake may take, and then each request head; it
+   * also ends a keep-alive connection that sends no next request.
+   */
+  uint64_t request_timeout_ms;
+  /**
+   * How long a write may make no progress before the connection is
+   * reset.
+   */
+  uint64_t write_timeout_ms;
+  /**
+   * The slowest a client may take a response, in bytes a second; 0 turns
+   * the rule off.
+   */
+  uint64_t min_send_rate;
+  /**
+   * Each connection's send buffer in the kernel; 0 leaves it to the
+   * kernel.
+   */
+  uint64_t send_buffer;
+  /**
+   * The largest request head, start line included.
+   */
+  uint64_t max_header_bytes;
+  /**
+   * The most header lines in one request.
+   */
+  uint64_t max_headers;
+} TstHlsHttpLimits;
+#endif
+
 /**
  * `repr(C)` mirror of `tst_hls::HlsStats` — HLS-specific richer
  * stats. Returned by `tst_hls_publisher_get_hls_stats`. Size 24 B.
@@ -2119,6 +2169,54 @@ typedef struct TstHlsStats {
    */
   uint64_t segments_written;
 } TstHlsStats;
+
+/**
+ * `repr(C)` mirror of `tst_hls::HlsServerStats`: what the built-in HTTP
+ * server has done since it started. Returned by
+ * `tst_hls_publisher_get_server_stats` and
+ * `tst_hls_server_handle_get_server_stats`. Size 72 B.
+ */
+typedef struct TstHlsServerStats {
+  /**
+   * Connections taken under the cap.
+   */
+  uint64_t connections_accepted;
+  /**
+   * Connections closed at once, nothing sent, because `max_connections`
+   * were open, none of them idle.
+   */
+  uint64_t connections_refused_cap;
+  /**
+   * Connections closed to give their place to a newcomer at the cap.
+   */
+  uint64_t connections_evicted;
+  /**
+   * Connections ended by the request timeout: the TLS handshake, a
+   * request head, or the idle time before the next request ran out.
+   */
+  uint64_t request_timeouts;
+  /**
+   * Request heads over the header limits, answered 431.
+   */
+  uint64_t heads_too_large;
+  /**
+   * Connections reset because the client took nothing for the write
+   * timeout, or less than the minimum send rate over one.
+   */
+  uint64_t write_timeouts;
+  /**
+   * `accept` calls that failed.
+   */
+  uint64_t accept_errors;
+  /**
+   * TLS handshakes that failed.
+   */
+  uint64_t tls_handshake_failures;
+  /**
+   * Requests answered 401.
+   */
+  uint64_t auth_rejected;
+} TstHlsServerStats;
 
 /**
  * `repr(C)` mirror of `tst_pipeline::ManagedTransportStats` — reconnect
@@ -3374,6 +3472,19 @@ struct tst_demux_receiver_t *tst_demux_receiver_open_with_config(const char *srt
 
 #if defined(TST_HAS_HLS)
 /**
+ * Write the default HTTP limits into `*out`.
+ *
+ * Returns 0 on success or `TST_E_INVALID_CONFIG` if `out` is null.
+ *
+ * # Safety
+ *
+ * `out` must point to a writable `TstHlsHttpLimits`.
+ */
+ int tst_hls_http_limits_default(struct TstHlsHttpLimits *out);
+#endif
+
+#if defined(TST_HAS_HLS)
+/**
  * Enable HTTP Basic auth on the playlist + segment endpoints.
  *
  * Returns 0 on success, `TST_E_INVALID_CONFIG` if `b` is null, or
@@ -3483,6 +3594,26 @@ int tst_hls_publisher_builder_enable_tls(struct TstHlsPublisherBuilder *b,
  * string valid for this call.
  */
  int tst_hls_publisher_builder_from_url(struct TstHlsPublisherBuilder *b, const char *url);
+#endif
+
+#if defined(TST_HAS_HLS)
+/**
+ * Set the bounds the built-in HTTP server holds every client to. Replaces
+ * all of them at once, those a URL named included: start from
+ * [`tst_hls_http_limits_default`]. A value the server cannot run with is
+ * refused by `tst_hls_publisher_builder_build` with `TST_E_HLS_CONFIG`.
+ *
+ * Returns 0 on success, or `TST_E_INVALID_CONFIG` if `b` or `limits` is
+ * null.
+ *
+ * # Safety
+ *
+ * `b` must be a valid non-freed builder. `limits` must point to a readable
+ * `TstHlsHttpLimits`.
+ */
+
+int tst_hls_publisher_builder_http_limits(struct TstHlsPublisherBuilder *b,
+                                          const struct TstHlsHttpLimits *limits);
 #endif
 
 #if defined(TST_HAS_HLS)
@@ -3665,6 +3796,23 @@ int tst_hls_publisher_builder_max_segment_duration_ms(struct TstHlsPublisherBuil
 
 #if defined(TST_HAS_HLS)
 /**
+ * Snapshot what the built-in HTTP server has done since it started into
+ * `*out`.
+ *
+ * Returns 0 on success, `TST_E_INVALID_CONFIG` if either pointer is null,
+ * or `TST_E_HLS_CONFIG` if the publisher is finished, not an HLS
+ * publisher, or was built without a server.
+ *
+ * # Safety
+ *
+ * `p` must be a valid `*mut TstPublisher`. `out` must point to a writable
+ * `TstHlsServerStats`.
+ */
+ int tst_hls_publisher_get_server_stats(struct TstPublisher *p, struct TstHlsServerStats *out);
+#endif
+
+#if defined(TST_HAS_HLS)
+/**
  * Write the bound HTTP server socket address (`"ip:port"`) as a
  * NUL-terminated string into `buf` (capacity `buf_len`).
  *
@@ -3733,6 +3881,26 @@ int tst_hls_publisher_render_playlist(struct TstPublisher *p,
  * by [`tst_hls_publisher_finish_serving`].
  */
  void tst_hls_server_handle_free(struct TstHlsServerHandle *h);
+#endif
+
+#if defined(TST_HAS_HLS)
+/**
+ * Snapshot what the HTTP server of a live [`TstHlsServerHandle`] has done
+ * since it started into `*out`.
+ *
+ * Returns 0 on success, `TST_E_INVALID_CONFIG` if `h` or `out` is null, or
+ * `TST_E_HLS_CONFIG` if the handle has already been shut down.
+ *
+ * Not synchronised with the other calls on `h`: see [`TstHlsServerHandle`].
+ *
+ * # Safety
+ *
+ * `h` must be a valid non-freed `*mut TstHlsServerHandle`. `out` must point
+ * to a writable `TstHlsServerStats`.
+ */
+
+int tst_hls_server_handle_get_server_stats(struct TstHlsServerHandle *h,
+                                           struct TstHlsServerStats *out);
 #endif
 
 #if defined(TST_HAS_HLS)

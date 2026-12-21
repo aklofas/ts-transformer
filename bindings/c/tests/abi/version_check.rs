@@ -97,6 +97,6 @@ fn abi_minor_matches_compile_time_const() {
 }
 
 #[test]
-fn abi_minor_is_34() {
-    assert_eq!(TST_ABI_VERSION_MINOR, 34);
+fn abi_minor_is_35() {
+    assert_eq!(TST_ABI_VERSION_MINOR, 35);
 }
