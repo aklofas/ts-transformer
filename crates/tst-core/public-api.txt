@@ -7709,6 +7709,7 @@ pub fn tst_core::transport::Transport::abandon(&mut self)
 pub fn tst_core::transport::Transport::as_any(&self) -> core::option::Option<&dyn core::any::Any>
 pub fn tst_core::transport::Transport::cancel_handle(&self) -> core::option::Option<alloc::sync::Arc<(dyn tst_core::transport::TransportCancel + core::marker::Send + core::marker::Sync)>>
 pub fn tst_core::transport::Transport::close(&mut self)
+pub fn tst_core::transport::Transport::finish(&mut self) -> core::result::Result<(), tst_core::transport::TransportError>
 pub fn tst_core::transport::Transport::is_alive(&self) -> bool
 pub fn tst_core::transport::Transport::max_payload(&self) -> usize
 pub fn tst_core::transport::Transport::on_video_au(&mut self, tst_core::mpegts::common::Pts90khz, bool) -> core::result::Result<bool, tst_core::transport::TransportError>
@@ -7720,6 +7721,7 @@ pub fn alloc::boxed::Box<T>::abandon(&mut self)
 pub fn alloc::boxed::Box<T>::as_any(&self) -> core::option::Option<&dyn core::any::Any>
 pub fn alloc::boxed::Box<T>::cancel_handle(&self) -> core::option::Option<alloc::sync::Arc<(dyn tst_core::transport::TransportCancel + core::marker::Send + core::marker::Sync)>>
 pub fn alloc::boxed::Box<T>::close(&mut self)
+pub fn alloc::boxed::Box<T>::finish(&mut self) -> core::result::Result<(), tst_core::transport::TransportError>
 pub fn alloc::boxed::Box<T>::is_alive(&self) -> bool
 pub fn alloc::boxed::Box<T>::max_payload(&self) -> usize
 pub fn alloc::boxed::Box<T>::on_video_au(&mut self, tst_core::mpegts::common::Pts90khz, bool) -> core::result::Result<bool, tst_core::transport::TransportError>
@@ -8673,6 +8675,7 @@ pub fn tst_core::Transport::abandon(&mut self)
 pub fn tst_core::Transport::as_any(&self) -> core::option::Option<&dyn core::any::Any>
 pub fn tst_core::Transport::cancel_handle(&self) -> core::option::Option<alloc::sync::Arc<(dyn tst_core::transport::TransportCancel + core::marker::Send + core::marker::Sync)>>
 pub fn tst_core::Transport::close(&mut self)
+pub fn tst_core::Transport::finish(&mut self) -> core::result::Result<(), tst_core::transport::TransportError>
 pub fn tst_core::Transport::is_alive(&self) -> bool
 pub fn tst_core::Transport::max_payload(&self) -> usize
 pub fn tst_core::Transport::on_video_au(&mut self, tst_core::mpegts::common::Pts90khz, bool) -> core::result::Result<bool, tst_core::transport::TransportError>
@@ -8684,6 +8687,7 @@ pub fn alloc::boxed::Box<T>::abandon(&mut self)
 pub fn alloc::boxed::Box<T>::as_any(&self) -> core::option::Option<&dyn core::any::Any>
 pub fn alloc::boxed::Box<T>::cancel_handle(&self) -> core::option::Option<alloc::sync::Arc<(dyn tst_core::transport::TransportCancel + core::marker::Send + core::marker::Sync)>>
 pub fn alloc::boxed::Box<T>::close(&mut self)
+pub fn alloc::boxed::Box<T>::finish(&mut self) -> core::result::Result<(), tst_core::transport::TransportError>
 pub fn alloc::boxed::Box<T>::is_alive(&self) -> bool
 pub fn alloc::boxed::Box<T>::max_payload(&self) -> usize
 pub fn alloc::boxed::Box<T>::on_video_au(&mut self, tst_core::mpegts::common::Pts90khz, bool) -> core::result::Result<bool, tst_core::transport::TransportError>

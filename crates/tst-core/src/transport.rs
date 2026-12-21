@@ -390,6 +390,29 @@ pub trait Transport: Send {
     /// case.
     fn close(&mut self);
 
+    /// Close the transport as [`Self::close`] does, and report what that
+    /// close could not deliver.
+    ///
+    /// **Stability: Provisional** — see the
+    /// [API stability reference](https://github.com/aklofas/ts-transformer/blob/main/docs/reference/api-stability.md).
+    ///
+    /// The default calls `close` and returns `Ok(())`. A transport whose
+    /// close can know that it lost bytes its sends had accepted returns an
+    /// error naming them (`tst-tcp`'s `TcpTransport`: TLS records a stalled
+    /// receiver never took, or what the kernel had not sent when the peer
+    /// reset the connection during the close). Like `close` it is
+    /// idempotent: after any end it does nothing and returns `Ok(())`.
+    ///
+    /// The pipeline's sending shells call this from their `finish()`; their
+    /// `close()` and drop call `close`. A wrapper that may carry such a
+    /// transport must forward this to its inner transport (the `Box<T>` impl
+    /// does); a wrapper that keeps the default closes its inner transport
+    /// without the report.
+    fn finish(&mut self) -> Result<(), TransportError> {
+        self.close();
+        Ok(())
+    }
+
     /// Optional cancellation accessor. Implementors that own a wakeable
     /// blocking primitive (a real socket, an MPSC channel sender, etc.)
     /// return `Some(handle)`; pure in-memory test mocks return `None`.
@@ -846,6 +869,9 @@ impl<T: Transport + ?Sized> Transport for Box<T> {
     fn close(&mut self) {
         (**self).close()
     }
+    fn finish(&mut self) -> Result<(), TransportError> {
+        (**self).finish()
+    }
     fn cancel_handle(&self) -> Option<Arc<dyn TransportCancel + Send + Sync>> {
         (**self).cancel_handle()
     }
@@ -1052,6 +1078,44 @@ mod blanket_impl_tests {
         t.abandon();
         assert_eq!(abandons.load(Ordering::Relaxed), 1);
         assert_eq!(closes.load(Ordering::Relaxed), 0);
+    }
+
+    #[test]
+    fn the_default_finish_closes_and_reports_nothing() {
+        let mut t = Plain { closes: 0 };
+        assert_eq!(t.finish(), Ok(()));
+        assert_eq!(t.closes, 1);
+    }
+
+    /// A transport whose close reports what it could not deliver.
+    struct Reporting;
+    impl Transport for Reporting {
+        fn send_bytes(&mut self, _: &[u8]) -> Result<(), TransportError> {
+            Ok(())
+        }
+        fn max_payload(&self) -> usize {
+            1316
+        }
+        fn is_alive(&self) -> bool {
+            true
+        }
+        fn close(&mut self) {}
+        fn finish(&mut self) -> Result<(), TransportError> {
+            Err(TransportError::Broken {
+                msg: "the close ended with 3 accepted bytes undelivered".into(),
+                errno_code: None,
+                cause: BrokenCause::Unspecified,
+            })
+        }
+    }
+
+    #[test]
+    fn a_boxed_transport_forwards_finish() {
+        let mut t: Box<dyn Transport> = Box::new(Reporting);
+        assert!(
+            matches!(t.finish(), Err(TransportError::Broken { msg, .. }) if msg.contains("undelivered")),
+            "the box kept the default finish"
+        );
     }
 }
 
