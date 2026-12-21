@@ -213,11 +213,39 @@ fn connect(addr: SocketAddr) -> TcpStream {
 /// so only the kernel holds what the client has not taken: more than that
 /// window, and within it and the default send buffer (256 KiB). 244 KB; on
 /// macOS, whose window there is about 327 KB and whose send buffer about
-/// 278 KB, 470 KB. A Windows client takes it whole ([`STOP_CUTS`]).
+/// 278 KB, 470 KB. A Windows client takes it whole ([`KERNEL_SIZED`]).
 #[cfg(not(target_os = "macos"))]
 const KERNEL_SIZED_SEGMENT: usize = 188 * 1_300;
 #[cfg(target_os = "macos")]
 const KERNEL_SIZED_SEGMENT: usize = 188 * 2_500;
+
+/// The send buffer asked and the segment for a lingering connection whose
+/// client takes nothing, so that the server's kernel holds what the client
+/// has not taken: [`KERNEL_SIZED_SEGMENT`] at the default send buffer. A
+/// Windows client's receive buffer does not bound its window (Winsock's
+/// `SO_RCVBUF` "does not necessarily correspond to the size of the TCP
+/// receive window"), and one there took [`KERNEL_SIZED_SEGMENT`] whole:
+/// there the segment is 8.4 MB and the send buffer 16 MiB, room for all of
+/// it in the server's kernel.
+#[cfg(not(windows))]
+const KERNEL_SIZED: (&str, usize) = ("", KERNEL_SIZED_SEGMENT);
+#[cfg(windows)]
+const KERNEL_SIZED: (&str, usize) = ("&send_buffer=16M", 188 * 44_600);
+
+/// The bytes `s`'s kernel holds that its reader has not taken, as one peek
+/// sees them (at most what one read would return): a few KiB for a client
+/// that takes nothing through a small window.
+fn unread_in_kernel(s: &TcpStream) -> usize {
+    s.set_nonblocking(true).unwrap();
+    let mut buf = vec![0u8; 16 * 1024 * 1024];
+    let seen = match s.peek(&mut buf) {
+        Ok(n) => n,
+        Err(e) if e.kind() == ErrorKind::WouldBlock => 0,
+        Err(e) => panic!("peek: {e}"),
+    };
+    s.set_nonblocking(false).unwrap();
+    seen
+}
 
 /// A GET after which the server closes the connection.
 fn get_closing(path: &str) -> String {
@@ -1720,10 +1748,11 @@ fn a_client_that_shuts_its_side_and_then_reads_gets_the_segment_whole() {
 
 #[test]
 fn a_closed_connection_whose_client_takes_nothing_keeps_its_place_until_the_reset() {
+    let (send_buffer, segment) = KERNEL_SIZED;
     let (p, addr, _dir) = start(
         "close-held",
-        "write_timeout=2000&max_connections=2",
-        KERNEL_SIZED_SEGMENT,
+        &format!("write_timeout=2000&max_connections=2{send_buffer}"),
+        segment,
     );
     let t0 = Instant::now();
     let mut held = Vec::new();
@@ -1739,6 +1768,7 @@ fn a_closed_connection_whose_client_takes_nothing_keeps_its_place_until_the_rese
     server_stats_when(&p, |s| s.connections_accepted >= 2);
     // Well inside the write timeout.
     std::thread::sleep(Duration::from_millis(300));
+    let unread: Vec<usize> = held.iter().map(unread_in_kernel).collect();
     assert_refused_at_the_cap(addr);
     let st = server_stats_when(&p, |s| s.write_timeouts >= 2);
     assert_eq!(
@@ -1750,12 +1780,12 @@ fn a_closed_connection_whose_client_takes_nothing_keeps_its_place_until_the_rese
         (2, 1, 2),
         "{st:?}"
     );
-    for s in &mut held {
+    for (s, unread) in held.iter_mut().zip(unread) {
         let (end, took, got) = wait_end_tcp(s, t0, SLACK);
         assert_eq!(
-            (end, got < KERNEL_SIZED_SEGMENT),
+            (end, got < segment),
             (End::Reset, true),
-            "{got} bytes read, the end after {took:?}"
+            "{got} bytes read, the end after {took:?}; {unread} unread in the client's kernel inside the write timeout"
         );
     }
     #[cfg(target_os = "linux")]
@@ -1765,16 +1795,18 @@ fn a_closed_connection_whose_client_takes_nothing_keeps_its_place_until_the_rese
 
 #[test]
 fn a_connection_ended_at_the_head_deadline_keeps_its_place_while_its_client_takes_nothing() {
+    let (send_buffer, segment) = KERNEL_SIZED;
     let (p, addr, _dir) = start(
         "head-deadline-held",
-        "request_timeout=500&write_timeout=2000&max_connections=1",
-        KERNEL_SIZED_SEGMENT,
+        &format!("request_timeout=500&write_timeout=2000&max_connections=1{send_buffer}"),
+        segment,
     );
     let t0 = Instant::now();
     let mut s = connect_small_window(addr);
     s.write_all(get("/segment_00000.ts").as_bytes()).unwrap();
     // Past the head deadline, inside the write timeout.
     std::thread::sleep(Duration::from_millis(1000));
+    let unread = unread_in_kernel(&s);
     assert_refused_at_the_cap(addr);
     let st = server_stats_when(&p, |s| s.write_timeouts >= 1);
     // Only where the server reads its kernel's count (Linux, macOS) does it
@@ -1797,9 +1829,9 @@ fn a_connection_ended_at_the_head_deadline_keeps_its_place_while_its_client_take
     );
     let (end, took, got) = wait_end_tcp(&mut s, t0, SLACK);
     assert_eq!(
-        (end, got < KERNEL_SIZED_SEGMENT),
+        (end, got < segment),
         (End::Reset, true),
-        "{got} bytes read, the end after {took:?}"
+        "{got} bytes read, the end after {took:?}; {unread} unread in the client's kernel inside the write timeout"
     );
     #[cfg(target_os = "linux")]
     assert_nothing_held(addr.port());
@@ -2010,21 +2042,9 @@ fn a_client_that_takes_a_long_closed_response_frees_its_place_within_a_second() 
     p.finish().unwrap();
 }
 
-/// The send buffer and the segment of a lingering connection whose client
-/// has taken only part of its response when the server stops. A Windows
-/// client's receive buffer does not bound its window (Winsock's
-/// `SO_RCVBUF` "does not necessarily correspond to the size of the TCP
-/// receive window"), and one there took [`KERNEL_SIZED_SEGMENT`] whole:
-/// there the segment is 8.4 MB and the send buffer 16 MiB, room for all of
-/// it in the server's kernel while the client takes nothing.
-#[cfg(not(windows))]
-const STOP_CUTS: (&str, usize) = ("", KERNEL_SIZED_SEGMENT);
-#[cfg(windows)]
-const STOP_CUTS: (&str, usize) = ("&send_buffer=16M", 188 * 44_600);
-
 #[test]
 fn a_lingering_connection_is_reset_when_the_server_stops() {
-    let (send_buffer, segment) = STOP_CUTS;
+    let (send_buffer, segment) = KERNEL_SIZED;
     // The write deadline is far off: only the stop ends this connection.
     let (p, addr, _dir) = start(
         "linger-stop",
@@ -2035,12 +2055,13 @@ fn a_lingering_connection_is_reset_when_the_server_stops() {
     s.write_all(get_closing("/segment_00000.ts").as_bytes())
         .unwrap();
     wait_lingering(addr.port());
+    let unread = unread_in_kernel(&s);
     p.finish().unwrap();
     let (end, took, got) = wait_end_tcp(&mut s, Instant::now(), SLACK);
     assert_eq!(
         (end, got < segment),
         (End::Reset, true),
-        "{got} bytes read in {took:?} after the stop"
+        "{got} bytes read in {took:?} after the stop; {unread} unread in the client's kernel before it"
     );
 }
 
@@ -2398,22 +2419,25 @@ fn icmp_unreachables_during_a_linger_leave_a_non_reader_inside_the_cap() {
 #[test]
 fn a_lingering_client_that_never_ends_its_side_is_reset_and_its_place_freed() {
     let write_timeout = Duration::from_millis(1000);
+    let (send_buffer, segment) = KERNEL_SIZED;
     let (p, addr, _dir) = start(
         "linger-reset",
-        "write_timeout=1000&max_connections=1",
-        KERNEL_SIZED_SEGMENT,
+        &format!("write_timeout=1000&max_connections=1{send_buffer}"),
+        segment,
     );
     let t0 = Instant::now();
     let mut s = connect_small_window(addr);
     s.write_all(get_closing("/segment_00000.ts").as_bytes())
         .unwrap();
     // Reads nothing until the server has given up on the client.
+    wait_lingering(addr.port());
+    let unread = unread_in_kernel(&s);
     let st = server_stats_when(&p, |s| s.write_timeouts >= 1);
     let (end, took, got) = wait_end_tcp(&mut s, t0, SLACK);
     assert_eq!(
-        (end, got < KERNEL_SIZED_SEGMENT),
+        (end, got < segment),
         (End::Reset, true),
-        "{got} bytes read, the end after {took:?}"
+        "{got} bytes read, the end after {took:?}; {unread} unread in the client's kernel inside the write timeout"
     );
     assert!(took >= write_timeout, "reset after {took:?}");
     assert_eq!((st.write_timeouts, st.request_timeouts), (1, 0), "{st:?}");
@@ -2462,7 +2486,7 @@ fn a_steady_reader_outlasts_the_write_timeout() {
 /// less than that is free (`tcp_mss` in its `tcp_input.c`,
 /// `tcp_sbrcv_grow_rwin` in `tcp_subr.c`): on loopback, with 16 KiB
 /// segments, to about 327 KB, once. On Windows it does not bound the window
-/// ([`STOP_CUTS`]).
+/// ([`KERNEL_SIZED`]).
 fn connect_small_window(addr: SocketAddr) -> TcpStream {
     let sock = socket2::Socket::new(socket2::Domain::IPV4, socket2::Type::STREAM, None).unwrap();
     sock.set_recv_buffer_size(4096).unwrap();
