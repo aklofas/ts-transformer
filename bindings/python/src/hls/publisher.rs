@@ -20,7 +20,9 @@
 //! the mutex inside `py.detach`, never while holding the GIL — a
 //! `push_ts` on another thread holds that mutex with the GIL released and
 //! needs the GIL back to let go of it. `local_addr` / `local_port` /
-//! `__repr__` read construction-time state and take no lock.
+//! `__repr__` read construction-time state and take no lock, and so does
+//! `server_stats`: it reads the server's statistics handle, taken at
+//! construction.
 
 #![allow(unsafe_op_in_unsafe_fn, clippy::useless_conversion)]
 
@@ -34,7 +36,10 @@ use pyo3::prelude::*;
 
 use tst_core::publisher::Publisher;
 use tst_core::url::redact_url;
-use tst_hls::{HlsError, HlsMode, HlsPublisher, HlsPublisherBuilder, HlsServerHandle, HttpLimits};
+use tst_hls::{
+    HlsError, HlsMode, HlsPublisher, HlsPublisherBuilder, HlsServerHandle, HlsServerStatsHandle,
+    HttpLimits,
+};
 
 use crate::generated::stats_hls::{HlsServerStats, HlsStats};
 use crate::hls::Locked;
@@ -80,6 +85,10 @@ pub(crate) struct PyHlsPublisher {
     /// Latched when `inner` is moved out, so `__repr__` and the address
     /// getters know the handle is finished without taking `inner`.
     finished: AtomicBool,
+    /// The HTTP server's counters, read once at construction (`None`
+    /// without a server): `server_stats` reads them without `inner`, so it
+    /// never waits for a push.
+    server_stats: Option<HlsServerStatsHandle>,
 }
 
 impl PyHlsPublisher {
@@ -89,8 +98,27 @@ impl PyHlsPublisher {
         Self {
             local_addr: inner.local_addr(),
             finished: AtomicBool::new(false),
+            server_stats: inner.server_stats_handle(),
             inner: Mutex::new(Some(inner)),
         }
+    }
+
+    /// Hold `inner` for `hold`, with the GIL released, as a push holds it.
+    #[cfg(feature = "py-test-hooks")]
+    pub(crate) fn hold_slot(&self, py: Python<'_>, hold: Duration) {
+        crate::util::allow_threads_parking(py, || {
+            let _guard = self.inner.lock().unwrap_or_else(|e| e.into_inner());
+            std::thread::sleep(hold);
+        });
+    }
+
+    /// Whether a call on another thread holds `inner`. Never waits.
+    #[cfg(feature = "py-test-hooks")]
+    pub(crate) fn slot_held(&self) -> bool {
+        matches!(
+            self.inner.try_lock(),
+            Err(std::sync::TryLockError::WouldBlock)
+        )
     }
 
     fn finished_error(py: Python<'_>, detail: &'static str) -> PyErr {
@@ -215,10 +243,17 @@ impl PyHlsPublisher {
 
     /// What the built-in HTTP server has done since it started
     /// (`HlsServerStats`); `None` if the publisher was built without a
-    /// server. Raises `HlsError(FINISHED)` if consumed.
+    /// server. Raises `HlsError(FINISHED)` if consumed. Never waits for a
+    /// push on another thread: it reads the server's counters, not the
+    /// publisher.
     fn server_stats(&self, py: Python<'_>) -> PyResult<Option<HlsServerStats>> {
-        let stats = self.with_inner(py, |inner| Ok(inner.server_stats()))?;
-        Ok(stats.as_ref().map(HlsServerStats::from))
+        if self.finished.load(Ordering::Acquire) {
+            return Err(Self::finished_error(py, "HlsPublisher finished"));
+        }
+        Ok(self
+            .server_stats
+            .as_ref()
+            .map(|h| HlsServerStats::from(&h.stats())))
     }
 
     /// Local socket address the HTTP server bound to, as `(host, port)`
@@ -399,12 +434,12 @@ impl PyHlsPublisherBuilder {
         Ok(slf)
     }
 
-    /// The bounds the built-in HTTP server holds every client to. Replaces
-    /// all of them at once, as `tst_hls::HlsPublisherBuilder::http_limits`
-    /// does, and so any the URL named: a limit left `None` takes its
-    /// default. Times are in milliseconds. A value the server cannot run
-    /// with (a zero cap or timeout, a head limit or send buffer over its
-    /// most) raises `HlsError(INVALID_CONFIG)` at `build()`.
+    /// The bounds the built-in HTTP server holds every client to. A
+    /// keyword left out keeps its value: what `from_url` or an earlier call
+    /// set, else its default (`http_limits_in_effect()` reads them). Times
+    /// are in milliseconds. A value the server cannot run with (a zero cap
+    /// or timeout, a head limit or send buffer over its most) raises
+    /// `HlsError(INVALID_CONFIG)` at `build()`.
     #[pyo3(signature = (
         *,
         max_connections = None,
@@ -426,32 +461,43 @@ impl PyHlsPublisherBuilder {
         max_header_bytes: Option<usize>,
         max_headers: Option<usize>,
     ) -> PyResult<PyRefMut<'_, Self>> {
-        let mut limits = HttpLimits::default();
-        if let Some(v) = max_connections {
-            limits = limits.with_max_connections(v);
-        }
-        if let Some(v) = request_timeout_ms {
-            limits = limits.with_request_timeout(Duration::from_millis(v));
-        }
-        if let Some(v) = write_timeout_ms {
-            limits = limits.with_write_timeout(Duration::from_millis(v));
-        }
-        if let Some(v) = min_send_rate {
-            limits = limits.with_min_send_rate(v);
-        }
-        if let Some(v) = send_buffer {
-            limits = limits.with_send_buffer(v);
-        }
-        if let Some(v) = max_header_bytes {
-            limits = limits.with_max_header_bytes(v);
-        }
-        if let Some(v) = max_headers {
-            limits = limits.with_max_headers(v);
-        }
         slf.apply(|b| {
+            let mut limits = b.config().http_limits;
+            if let Some(v) = max_connections {
+                limits = limits.with_max_connections(v);
+            }
+            if let Some(v) = request_timeout_ms {
+                limits = limits.with_request_timeout(Duration::from_millis(v));
+            }
+            if let Some(v) = write_timeout_ms {
+                limits = limits.with_write_timeout(Duration::from_millis(v));
+            }
+            if let Some(v) = min_send_rate {
+                limits = limits.with_min_send_rate(v);
+            }
+            if let Some(v) = send_buffer {
+                limits = limits.with_send_buffer(v);
+            }
+            if let Some(v) = max_header_bytes {
+                limits = limits.with_max_header_bytes(v);
+            }
+            if let Some(v) = max_headers {
+                limits = limits.with_max_headers(v);
+            }
             b.http_limits(limits);
         })?;
         Ok(slf)
+    }
+
+    /// The HTTP limits the builder holds now (`HttpLimits`): the defaults,
+    /// with what `from_url` and `http_limits` set.
+    fn http_limits_in_effect(&self) -> PyHttpLimits {
+        let limits = self
+            .inner
+            .as_ref()
+            .map(|b| b.config().http_limits)
+            .unwrap_or_default();
+        PyHttpLimits::from(&limits)
     }
 
     /// Enable HTTPS by supplying PEM cert + key file paths. Compiled in
@@ -502,6 +548,79 @@ impl PyHlsPublisherBuilder {
 
     fn __repr__(&self) -> &'static str {
         "HlsPublisherBuilder(...)"
+    }
+}
+
+// ---------------------------------------------------------------------------
+// PyHttpLimits — the limits a builder holds, read-only
+// ---------------------------------------------------------------------------
+
+/// The bounds the built-in HTTP server holds every client to, as a builder
+/// holds them (`tstrans.hls.HttpLimits`, from
+/// `HlsPublisherBuilder.http_limits_in_effect()`). Read-only; the attribute
+/// names are `HlsPublisherBuilder.http_limits`'s keywords, times in
+/// milliseconds, sizes in bytes.
+#[pyclass(name = "HttpLimits", module = "tstrans.hls", frozen)]
+#[derive(Clone, PartialEq, Eq)]
+pub(crate) struct PyHttpLimits {
+    /// Connections served at once.
+    #[pyo3(get)]
+    max_connections: usize,
+    /// The TLS handshake's, each request head's and the idle time's bound.
+    #[pyo3(get)]
+    request_timeout_ms: u64,
+    /// How long a write may make no progress.
+    #[pyo3(get)]
+    write_timeout_ms: u64,
+    /// The slowest a client may take a response, in bytes a second.
+    #[pyo3(get)]
+    min_send_rate: usize,
+    /// Each connection's send buffer in the kernel (0: the kernel's own).
+    #[pyo3(get)]
+    send_buffer: usize,
+    /// The largest request head.
+    #[pyo3(get)]
+    max_header_bytes: usize,
+    /// The most header lines in one request.
+    #[pyo3(get)]
+    max_headers: usize,
+}
+
+impl From<&HttpLimits> for PyHttpLimits {
+    fn from(l: &HttpLimits) -> Self {
+        let ms = |d: Duration| u64::try_from(d.as_millis()).unwrap_or(u64::MAX);
+        Self {
+            max_connections: l.max_connections,
+            request_timeout_ms: ms(l.request_timeout),
+            write_timeout_ms: ms(l.write_timeout),
+            min_send_rate: l.min_send_rate,
+            send_buffer: l.send_buffer,
+            max_header_bytes: l.max_header_bytes,
+            max_headers: l.max_headers,
+        }
+    }
+}
+
+#[pymethods]
+impl PyHttpLimits {
+    fn __eq__(&self, other: &Bound<'_, PyAny>) -> bool {
+        other
+            .cast::<PyHttpLimits>()
+            .is_ok_and(|o| *o.get() == *self)
+    }
+
+    fn __repr__(&self) -> String {
+        format!(
+            "HttpLimits(max_connections={}, request_timeout_ms={}, write_timeout_ms={}, \
+             min_send_rate={}, send_buffer={}, max_header_bytes={}, max_headers={})",
+            self.max_connections,
+            self.request_timeout_ms,
+            self.write_timeout_ms,
+            self.min_send_rate,
+            self.send_buffer,
+            self.max_header_bytes,
+            self.max_headers
+        )
     }
 }
 

@@ -120,6 +120,7 @@ CASES = {
     "MuxPublisher.repr": _MUX_SEND_VIDEO.format(call="repr(mp)"),
     "MuxPublisher.stats": _MUX_SEND_VIDEO.format(call="mp.stats()"),
     "MuxPublisher.publisher_stats": _MUX_SEND_VIDEO.format(call="mp.publisher_stats()"),
+    "MuxPublisher.server_stats": _MUX_SEND_VIDEO.format(call="mp.server_stats()"),
     "MuxPublisher.cut_segment": _MUX_SEND_VIDEO.format(call="mp.cut_segment()"),
 }
 

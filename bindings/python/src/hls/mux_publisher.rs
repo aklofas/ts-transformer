@@ -23,9 +23,9 @@
 //! GIL: every method that needs the shell takes the mutex inside
 //! `py.detach` (`with_inner`), never while holding the GIL — a
 //! `push_*` on another thread holds that mutex with the GIL released and
-//! needs the GIL back to let go of it. `__repr__` and `stats()` take no
-//! lock: `stats()` reads the shell's statistics handle, kept beside the
-//! mutex.
+//! needs the GIL back to let go of it. `__repr__`, `stats()` and
+//! `server_stats()` take no lock: they read the shell's statistics handle
+//! and the HTTP server's, kept beside the mutex.
 
 #![allow(unsafe_op_in_unsafe_fn, clippy::useless_conversion)]
 
@@ -35,10 +35,10 @@ use std::sync::atomic::{AtomicBool, Ordering};
 use pyo3::exceptions::PyRuntimeError;
 use pyo3::prelude::*;
 
-use tst_hls::HlsPublisher;
+use tst_hls::{HlsPublisher, HlsServerStatsHandle};
 use tst_pipeline::{MuxPublisher as RustMuxPublisher, MuxPublisherError, MuxPublisherStatsHandle};
 
-use crate::generated::stats_hls::MuxPublisherStats;
+use crate::generated::stats_hls::{HlsServerStats, MuxPublisherStats};
 use crate::hls::publisher::PyHlsPublisher;
 use crate::hls::publisher_abc::PyPublisherStats;
 use crate::hls::{Locked, map_mux_publisher_error};
@@ -88,6 +88,10 @@ pub(crate) struct PyMuxPublisher {
     /// The shell's counters, taken before it moved into `inner`: read
     /// without the mutex, so `stats()` never waits for a push.
     stats: MuxPublisherStatsHandle,
+    /// The publisher's HTTP server counters (`None` without a server),
+    /// taken before the publisher moved into the shell: `server_stats()`
+    /// reads them without the mutex.
+    server_stats: Option<HlsServerStatsHandle>,
 }
 
 /// A `MuxPublisher` collected without `finish_into_publisher()` is
@@ -108,6 +112,24 @@ impl Drop for PyMuxPublisher {
 }
 
 impl PyMuxPublisher {
+    /// Hold `inner` for `hold`, with the GIL released, as a push holds it.
+    #[cfg(feature = "py-test-hooks")]
+    pub(crate) fn hold_slot(&self, py: Python<'_>, hold: std::time::Duration) {
+        crate::util::allow_threads_parking(py, || {
+            let _guard = self.inner.lock().unwrap_or_else(|e| e.into_inner());
+            std::thread::sleep(hold);
+        });
+    }
+
+    /// Whether a call on another thread holds `inner`. Never waits.
+    #[cfg(feature = "py-test-hooks")]
+    pub(crate) fn slot_held(&self) -> bool {
+        matches!(
+            self.inner.try_lock(),
+            Err(std::sync::TryLockError::WouldBlock)
+        )
+    }
+
     /// Run `f` on the shell. The mutex is taken, used and released with
     /// the GIL released; the exception is built afterwards.
     fn with_inner<F, R>(&self, py: Python<'_>, f: F) -> PyResult<R>
@@ -185,7 +207,9 @@ impl PyMuxPublisher {
             })?
         };
 
-        // 3. Hand publisher + config to the pipeline shell.
+        // 3. Hand publisher + config to the pipeline shell, keeping the
+        //    server's counters, which the shell does not reach.
+        let server_stats = hls.server_stats_handle();
         let mp = RustMuxPublisher::with_config(hls, muxer_cfg)
             .map_err(|e| map_mux_publisher_error(py, e))?;
         let stats = mp.stats_handle();
@@ -193,6 +217,7 @@ impl PyMuxPublisher {
             inner: Mutex::new(Some(mp)),
             finished: AtomicBool::new(false),
             stats,
+            server_stats,
         })
     }
 
@@ -340,6 +365,22 @@ impl PyMuxPublisher {
             return Err(Self::raise_locked(py, Locked::Gone));
         }
         Ok(MuxPublisherStats::from(&self.stats.stats()))
+    }
+
+    /// What the publisher's built-in HTTP server has done since it started
+    /// (`HlsServerStats`), or `None` when it was built without a server.
+    /// Never waits for a push in progress on another thread: the counters
+    /// are the server's, read one by one; none ever decreases. Raises
+    /// `HlsError(CLOSED)` after `finish_into_publisher()`, whose publisher
+    /// answers from then on.
+    fn server_stats(&self, py: Python<'_>) -> PyResult<Option<HlsServerStats>> {
+        if self.finished.load(Ordering::Acquire) {
+            return Err(Self::raise_locked(py, Locked::Gone));
+        }
+        Ok(self
+            .server_stats
+            .as_ref()
+            .map(|h| HlsServerStats::from(&h.stats())))
     }
 
     /// Publisher-side universal stats (`PublisherStats`). Waits (GIL

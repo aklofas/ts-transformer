@@ -46,6 +46,29 @@ pub(crate) mod mux_publisher;
 pub(crate) mod publisher;
 pub(crate) mod publisher_abc;
 
+/// `_hls_hold_slot_for_test(obj, hold_ms)`: hold the slot of an
+/// `HlsPublisher` or a `MuxPublisher` for `hold_ms`, with the GIL released,
+/// as a push holds it; returns when it lets go.
+#[cfg(feature = "py-test-hooks")]
+#[pyfunction]
+#[pyo3(name = "_hls_hold_slot_for_test")]
+pub(crate) fn hold_slot_for_test(obj: &Bound<'_, PyAny>, hold_ms: u64) -> PyResult<()> {
+    let py = obj.py();
+    let hold = std::time::Duration::from_millis(hold_ms);
+    if let Ok(p) = obj.cast::<publisher::PyHlsPublisher>() {
+        p.borrow().hold_slot(py, hold);
+        return Ok(());
+    }
+    if let Ok(m) = obj.cast::<mux_publisher::PyMuxPublisher>() {
+        m.borrow().hold_slot(py, hold);
+        return Ok(());
+    }
+    Err(pyo3::exceptions::PyTypeError::new_err(format!(
+        "no slot to hold in {}",
+        obj.get_type().name()?
+    )))
+}
+
 // ---------------------------------------------------------------------------
 // Error mapping
 // ---------------------------------------------------------------------------
@@ -92,6 +115,7 @@ pub(crate) fn register(parent: &Bound<'_, PyModule>) -> PyResult<()> {
     m.add_class::<publisher::PyHlsPublisher>()?;
     m.add_class::<publisher::PyHlsPublisherBuilder>()?;
     m.add_class::<publisher::PyHlsServerHandle>()?;
+    m.add_class::<publisher::PyHttpLimits>()?;
     // MuxPublisher.
     m.add_class::<mux_publisher::PyMuxPublisher>()?;
     // HlsStats + MuxPublisherStats (generated).

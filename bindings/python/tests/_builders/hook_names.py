@@ -31,6 +31,7 @@ MARKER = b"\x80tsthook"
 
 EXPECTED = (
     "_native._addr_tuple_for_test",
+    "_native._hls_hold_slot_for_test",
     "_native._raise_hls_error_for_test",
     "_native._raise_mux_error_for_test",
     "_native._raise_rist_error_for_test",
