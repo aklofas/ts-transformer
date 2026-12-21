@@ -63,7 +63,7 @@ pub struct HttpLimits {
     /// bind, a stalled connection is displaced by no newcomer and holds its
     /// place until `write_timeout` (measured: an honest client from the address
     /// of eight or nine clients that read nothing and connect again, at a cap
-    /// of 8 and `write_timeout` 2 s, was served 1 to 5 times of 100, one from
+    /// of 8 and `write_timeout` 2 s, was served 0 to 5 times of 100, one from
     /// another address 67 to 68).
     ///
     /// On Linux and macOS a client has taken what it has acknowledged.
@@ -104,10 +104,10 @@ pub struct HttpLimits {
     /// address in each run, at a cap of 8 unless named. Against as many clients
     /// as the cap, or one more, that request a segment, read nothing and
     /// connect again after each reset: with `write_timeout` 2 s, 67 to 68
-    /// served (1 to 5 before this rule) and 54 to 59 `hlss://` requests; with
+    /// served (1 to 5 before this rule) and 42 to 59 `hlss://` requests; with
     /// the default `write_timeout`, 24 served in 10 s (none before) and 16 to
-    /// 21 `hlss://` requests; 257 such clients at the default cap of 256: 99
-    /// served. Against 9 readers of one address taking their segments and 7
+    /// 22 `hlss://` requests; 257 such clients at the default cap of 256: 98 to
+    /// 99 served. Against 9 readers of one address taking their segments and 7
     /// clients of another that read nothing, at a cap of 16: 21 served. Against
     /// clients that connect, send nothing and connect again as soon as they are
     /// closed (8 at a cap of 8, 256 at a cap of 64): a client of another
@@ -133,7 +133,7 @@ pub struct HttpLimits {
     /// requests, newcomers got 99 of 100). A client with many addresses is as
     /// many sources, an IPv6 /56 or /48 or a block of IPv4 addresses as many
     /// strangers (nine clients that read nothing and connect again, each from
-    /// its own IPv4 address, at a cap of 8 with `write_timeout` 2 s: 2 to 3 of
+    /// its own IPv4 address, at a cap of 8 with `write_timeout` 2 s: 1 to 3 of
     /// 100 served; holding every place so takes about `max_connections` new
     /// connections in each stall bound, about 85 a second at the defaults). A
     /// NAT or a reverse proxy is one source, whose keep-alive connections
