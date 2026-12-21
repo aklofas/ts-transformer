@@ -398,6 +398,8 @@ fn a_head_over_the_default_limits_is_answered_431_and_closed() {
     );
     // 64 header lines (Host and 63 more) are within the default; 65 are not.
     let mut seen = Vec::new();
+    // How each connection ended, when, and the bytes read after the response.
+    let mut ends = Vec::new();
     for (what, req) in [
         ("a 17 KiB head", big),
         ("65 header lines", request_with_headers(64)),
@@ -406,8 +408,9 @@ fn a_head_over_the_default_limits_is_answered_431_and_closed() {
         let mut s = connect(addr);
         s.write_all(req.as_bytes()).unwrap();
         let status = read_response(&mut s);
-        let (end, _, _) = wait_end_tcp(&mut s, Instant::now(), Duration::from_secs(1));
+        let (end, took, got) = wait_end_tcp(&mut s, Instant::now(), Duration::from_secs(1));
         seen.push((what, status, end != End::Open));
+        ends.push((end, took, got));
     }
     // A 431 closes the connection; a 200 keeps it.
     assert_eq!(
@@ -416,7 +419,9 @@ fn a_head_over_the_default_limits_is_answered_431_and_closed() {
             ("a 17 KiB head", 431, true),
             ("65 header lines", 431, true),
             ("64 header lines", 200, false),
-        ]
+        ],
+        "{ends:?}; {:?}",
+        p.server_stats().unwrap()
     );
     let st = server_stats_when(&p, |s| s.heads_too_large >= 2);
     assert_eq!(
@@ -1040,7 +1045,10 @@ fn clients_that_read_nothing_and_connect_again_do_not_keep_others_out() {
     let resets = stalled.stop();
     let st = p.server_stats().unwrap();
     assert!(served >= 4, "{served} of {tries} requests; {st:?}");
-    assert!(st.connections_evicted >= served as u64, "{st:?}");
+    assert!(
+        st.connections_evicted >= served as u64,
+        "{served} of {tries} requests, {resets} resets seen; {st:?}"
+    );
     assert!(resets >= 1, "no client whose place was taken saw a reset");
     assert_eq!(st.write_timeouts, 0, "{st:?}");
     p.finish().unwrap();
@@ -2726,6 +2734,19 @@ mod tls {
         (p, on_127_0_0_1(addr), c, dir, cert_dir)
     }
 
+    /// The status of the response head read from `s`.
+    fn status_of(s: &mut impl Read) -> std::io::Result<u16> {
+        let mut head = Vec::new();
+        let mut b = [0u8; 4096];
+        while !head.windows(4).any(|w| w == b"\r\n\r\n") {
+            match s.read(&mut b)? {
+                0 => return Err(ErrorKind::UnexpectedEof.into()),
+                n => head.extend_from_slice(&b[..n]),
+            }
+        }
+        Ok(String::from_utf8_lossy(&head[9..12]).parse().unwrap_or(0))
+    }
+
     /// A TLS stream to `addr` that trusts `c`, its handshake done.
     pub(super) fn client(
         addr: SocketAddr,
@@ -2883,19 +2904,29 @@ mod tls {
             let loops = SilentClients::start(addr, silent);
             let st = server_stats_when(&p, |s| s.connections_accepted >= cap);
             assert!(st.connections_accepted >= cap, "{st:?}");
-            let served = (0..10)
-                .filter(|_| {
-                    // Apart enough that this client's own ended connections
-                    // are gone before its next.
-                    std::thread::sleep(Duration::from_millis(100));
-                    let mut s = client_on(connect_from(addr, SECOND), &c);
-                    s.write_all(get("/playlist.m3u8").as_bytes()).is_ok()
-                        && read_response(&mut s) == 200
-                })
-                .count();
+            // Each client not served: which, what ended it, after how long,
+            // and the server's counts then.
+            let mut failed = Vec::new();
+            for i in 0..10 {
+                // Apart enough that this client's own ended connections are
+                // gone before its next.
+                std::thread::sleep(Duration::from_millis(100));
+                let mut s = client_on(connect_from(addr, SECOND), &c);
+                let t0 = Instant::now();
+                match s
+                    .write_all(get("/playlist.m3u8").as_bytes())
+                    .and_then(|()| status_of(&mut s))
+                {
+                    Ok(200) => {}
+                    other => failed.push((i, other, t0.elapsed(), p.server_stats().unwrap())),
+                }
+            }
             loops.stop();
             let st = p.server_stats().unwrap();
-            assert_eq!(served, 10, "cap {cap}, {silent} silent clients; {st:?}");
+            assert!(
+                failed.is_empty(),
+                "cap {cap}, {silent} silent clients: {failed:?}; {st:?}"
+            );
             p.finish().unwrap();
         }
     }
