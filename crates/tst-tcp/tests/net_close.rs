@@ -1483,6 +1483,8 @@ mod tls {
         began: Option<Instant>,
         /// When the receiver read again after the close began.
         resumed: Option<Instant>,
+        /// When the receiver wrote a record to the sender, if it did.
+        wrote: Option<Instant>,
         /// Each read that returned bytes: when, and how many.
         reads: Vec<(Instant, usize)>,
     }
@@ -1493,8 +1495,19 @@ mod tls {
                 of,
                 began: None,
                 resumed: None,
+                wrote: None,
                 reads: Vec::new(),
             }
+        }
+
+        /// The bytes read since the close began.
+        fn read_since_began(&self) -> usize {
+            let Some(began) = self.began else { return 0 };
+            self.reads
+                .iter()
+                .filter(|(t, _)| *t >= began)
+                .map(|(_, n)| n)
+                .sum()
         }
 
         /// How long the end took, when the receiver resumed, and its reads
@@ -1514,6 +1527,9 @@ mod tls {
             };
             if let Some(r) = self.resumed {
                 out += &format!("; the receiver resumed at {} ms", at(r));
+            }
+            if let Some(w) = self.wrote {
+                out += &format!("; it wrote a record at {} ms", at(w));
             }
             let mut stretches: Vec<(Instant, Instant, usize, usize)> = Vec::new();
             for &(t, n) in &self.reads {
@@ -1547,6 +1563,8 @@ mod tls {
     /// `resume` after the close began, then reads at most `chunk` bytes
     /// every `period` (on a schedule that never catches up in a burst;
     /// zero reads as fast as it can) until the stream ends or [`Self::stop`].
+    /// Once it has read `writes_after` TLS bytes since the close began, it
+    /// writes one record of 64 bytes to the sender before it reads on.
     /// After `close_notify` it keeps its socket open for `stay_open`.
     struct PacedReceiver {
         port: u16,
@@ -1573,6 +1591,7 @@ mod tls {
         chunk: usize,
         period: Duration,
         stay_open: Duration,
+        writes_after: Option<usize>,
     }
 
     /// Move the session's plaintext to `got`; `Some` once the stream has
@@ -1685,6 +1704,16 @@ mod tls {
                         thread::sleep(wait);
                     }
                     next = (next + pace.period).max(Instant::now());
+                    let write_now = pace
+                        .writes_after
+                        .is_some_and(|after| timeline.read_since_began() >= after);
+                    if write_now && timeline.wrote.is_none() {
+                        conn.writer()
+                            .write_all(&[0x5A; 64])
+                            .expect("a record of plaintext");
+                        while conn.wants_write() && conn.write_tls(&mut s).is_ok() {}
+                        timeline.wrote = Some(Instant::now());
+                    }
                     if let Some(end) = take(&mut conn, &mut s, &mut buf, &mut got, &mut timeline) {
                         break end;
                     }
@@ -1737,6 +1766,7 @@ mod tls {
         chunk: 4096,
         period: Duration::from_millis(40),
         stay_open: Duration::ZERO,
+        writes_after: None,
     };
 
     /// The sender holds tens of KiB of records when `end` ends it and the
@@ -1814,6 +1844,7 @@ mod tls {
         chunk: 960,
         period: Duration::from_millis(150),
         stay_open: Duration::ZERO,
+        writes_after: None,
     };
 
     /// The sender holds tens of KiB of records and the receiver takes them
@@ -1915,6 +1946,7 @@ mod tls {
                 chunk: 64 * 1024,
                 period: Duration::ZERO,
                 stay_open: Duration::from_secs(1),
+                writes_after: None,
             },
         );
         let mut t = TcpTransport::connect(&certs.url(rx.port)).expect("connect");
@@ -1937,5 +1969,61 @@ mod tls {
         assert_eq!(ended, Some(Ok(())), "{timeline}");
         assert!(paced.end.is_ok(), "{:?}: {timeline}", paced.end);
         assert!(paced.got == data, "{}", departure(&paced.got, &data));
+    }
+
+    /// A receiver at [`SLOW`]'s pace writes a record to the sender once it
+    /// has read 47 KiB. The sender's send buffer of 8 KiB (Linux keeps
+    /// 16 KiB) and the receiver's window hold the last 20 KiB or so, so by
+    /// then the write-out has handed the kernel every record, and the
+    /// record reaches the read-on. The read-on waits the bound after the
+    /// write-out's last take: it reads and discards the record, `finish`
+    /// returns `Ok` and the receiver gets every byte, then `close_notify`.
+    /// A read-on that ended at the bound after the close's start would have
+    /// ended before the write-out did; the transport dropped right after
+    /// `finish` would then answer the record with a reset. Linux only, as
+    /// the trickle rows: the pace rests on Linux's buffers.
+    #[cfg(target_os = "linux")]
+    #[test]
+    fn a_slow_receiver_that_writes_after_the_write_out_gets_every_byte_loopback() {
+        let certs = Certs::new();
+        let rx = PacedReceiver::spawn(
+            &certs,
+            Pace {
+                writes_after: Some(47 * 1024),
+                ..SLOW
+            },
+        );
+        let mut t =
+            TcpTransport::connect(&format!("{}&sndbuf=8192", certs.url(rx.port))).expect("connect");
+        let data = send_records_rustls_holds(&mut t);
+        let mut ended = None;
+        let took = timed_end(&rx.closing, || ended = Some(Transport::finish(&mut t)));
+        // The descriptor closes now, as a caller's drop right after
+        // `finish` closes it.
+        drop(t);
+        let paced = rx.end();
+        let timeline = paced.timeline.describe(took);
+        eprintln!(
+            "finish returned {ended:?}; {timeline}; then {:?}",
+            paced.end
+        );
+        assert!(
+            paced.timeline.wrote.is_some(),
+            "the receiver never wrote: {timeline}"
+        );
+        assert_eq!(ended, Some(Ok(())), "{timeline}");
+        assert!(
+            paced.end.is_ok(),
+            "the stream did not end with close_notify after {} of {} bytes: {:?}; \
+             {timeline}",
+            paced.got.len(),
+            data.len(),
+            paced.end
+        );
+        assert!(
+            paced.got == data,
+            "{}; {timeline}",
+            departure(&paced.got, &data)
+        );
     }
 }
