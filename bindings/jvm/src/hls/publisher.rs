@@ -53,8 +53,8 @@ pub(crate) static REGISTRY: LazyLock<HandleRegistry<HlsPublisher>> =
 static SERVER_STATS: LazyLock<Mutex<HashMap<u64, Option<HlsServerStatsHandle>>>> =
     LazyLock::new(|| Mutex::new(HashMap::new()));
 
-fn server_stats_table()
--> std::sync::MutexGuard<'static, HashMap<u64, Option<HlsServerStatsHandle>>> {
+fn server_stats_table() -> std::sync::MutexGuard<'static, HashMap<u64, Option<HlsServerStatsHandle>>>
+{
     SERVER_STATS.lock().unwrap_or_else(|e| e.into_inner())
 }
 

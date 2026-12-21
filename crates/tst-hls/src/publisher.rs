@@ -678,7 +678,9 @@ mod tests {
     #[test]
     fn the_server_stats_handle_answers_while_the_publishers_lock_is_held() {
         let p = serving("stats-handle-held");
-        let handle = p.server_stats_handle().expect("a serving publisher has a handle");
+        let handle = p
+            .server_stats_handle()
+            .expect("a serving publisher has a handle");
         assert_eq!(get_playlist(p.local_addr().unwrap()), "HTTP/1.1 200 OK");
 
         let held = p.state.lock().unwrap();
@@ -728,7 +730,10 @@ mod tests {
         reader.join().unwrap();
         assert_eq!(cutter.join().unwrap(), Ok(()));
         let stats = stats.expect("the handle waited for the held cut");
-        assert!(cut_was_held, "the cut was not held when the handle answered");
+        assert!(
+            cut_was_held,
+            "the cut was not held when the handle answered"
+        );
         assert_eq!(stats.connections_accepted, 1);
         drop(mp);
     }
