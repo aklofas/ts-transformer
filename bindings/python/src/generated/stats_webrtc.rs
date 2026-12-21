@@ -44,11 +44,14 @@ pub struct ServerStats {
     /// session's pre-connect limit.
     pub datagrams_unrouted: u64,
     /// Datagrams that met a panic of the WebRTC stack while they were
-    /// matched to their session, one count per datagram. A session whose
-    /// answer panics is skipped for that datagram, which can still reach
-    /// another session; any other panic, or a second one, drops the
-    /// datagram. No session is closed for it; these are not also counted in
-    /// `datagrams_unrouted`.
+    /// matched to their session, one count per datagram. Only sessions
+    /// still connecting are asked; a connected one takes its viewer's
+    /// address without being asked. A session whose answer panics is
+    /// skipped for that datagram, which can still reach another session;
+    /// any other panic, or a second one, drops the datagram. No session is
+    /// closed for it. A datagram the panic dropped is not also counted in
+    /// `datagrams_unrouted`; one that went on to a session that refused its
+    /// source is counted there too.
     pub datagrams_panicked: u64,
 }
 

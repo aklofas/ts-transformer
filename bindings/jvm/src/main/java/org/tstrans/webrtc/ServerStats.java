@@ -23,10 +23,12 @@ package org.tstrans.webrtc;
  * @param datagramsUnrouted Datagrams that matched no session, came from an address other than the
  *     one a session connected from, or came from a source beyond a session's pre-connect limit.
  * @param datagramsPanicked Datagrams that met a panic of the WebRTC stack while they were matched
- *     to their session, one count per datagram. A session whose answer panics is skipped for that
- *     datagram, which can still reach another session; any other panic, or a second one, drops the
- *     datagram. No session is closed for it; these are not also counted in {@code
- *     datagramsUnrouted}.
+ *     to their session, one count per datagram. Only sessions still connecting are asked; a
+ *     connected one takes its viewer's address without being asked. A session whose answer panics
+ *     is skipped for that datagram, which can still reach another session; any other panic, or a
+ *     second one, drops the datagram. No session is closed for it. A datagram the panic dropped is
+ *     not also counted in {@code datagramsUnrouted}; one that went on to a session that refused its
+ *     source is counted there too.
  */
 public record ServerStats(
         long mounts,
