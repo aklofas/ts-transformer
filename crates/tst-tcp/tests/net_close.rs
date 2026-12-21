@@ -678,9 +678,11 @@ fn finish_after_a_stalled_send_and_the_receivers_end_of_file_returns_ok_loopback
 }
 
 /// A peer that floods the closing sender ends the close's reading at 1 MiB,
-/// long before its bound. Both ends fix their socket buffers, so neither
-/// grows during the test: the flood first fills both until the peer's
-/// writes stop being accepted, and goes on writing while the close reads.
+/// long before its bound. Both ends set their socket buffers, so neither
+/// grows once the flood has filled them (macOS grows even a set receive
+/// buffer, but only while it is nearly full, so during the fill): the flood
+/// first fills both until the peer's writes stop being accepted, and goes
+/// on writing while the close reads.
 /// What the peer wrote in all is then the close's 1 MiB plus at most what
 /// the two buffers held, which also pins the cap from above.
 #[test]
