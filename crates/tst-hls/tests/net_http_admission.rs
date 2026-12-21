@@ -739,6 +739,73 @@ fn a_client_whose_request_waits_in_the_kernel_keeps_its_place_at_the_cap() {
     p.finish().unwrap();
 }
 
+/// What a GET of the segment on a fresh connection got: `None` when the
+/// server ended the connection before its response head, else the body
+/// bytes read before the connection ended and the `Content-Length`.
+fn segment_taken(addr: SocketAddr) -> Option<(usize, usize)> {
+    let mut s = connect(addr);
+    s.write_all(get("/segment_00000.ts").as_bytes()).ok()?;
+    let mut buf = Vec::new();
+    let mut b = vec![0u8; 64 * 1024];
+    let head_end = loop {
+        if let Some(p) = buf.windows(4).position(|w| w == b"\r\n\r\n") {
+            break p + 4;
+        }
+        match s.read(&mut b) {
+            Ok(0) => return None,
+            Ok(n) => buf.extend_from_slice(&b[..n]),
+            Err(e) if end_of(&e) == End::Reset => return None,
+            Err(e) => panic!("{e}"),
+        }
+    };
+    let head = String::from_utf8_lossy(&buf[..head_end]).to_ascii_lowercase();
+    let len: usize = head
+        .lines()
+        .find_map(|l| l.strip_prefix("content-length:"))
+        .map(|v| v.trim().parse().unwrap())
+        .expect("content-length");
+    let mut got = buf.len() - head_end;
+    while got < len {
+        match s.read(&mut b) {
+            Ok(0) => break,
+            Ok(n) => got += n,
+            Err(e) => {
+                end_of(&e);
+                break;
+            }
+        }
+    }
+    Some((got, len))
+}
+
+/// A response is never cut for a newcomer: not even while its client has
+/// taken every byte the kernel held and the connection's task, behind the
+/// accept loop, has not yet written more, nor once hyper has dropped the
+/// body with the response's last few hundred kilobytes still in its
+/// buffer. A small send buffer drains often.
+#[test]
+fn a_response_in_progress_is_never_cut_for_a_newcomer() {
+    const SEGMENT: usize = 188 * 4_000;
+    let (p, addr, _dir) = start("cap-big", "max_connections=8&send_buffer=8K", SEGMENT);
+    let silent = SilentClients::start(addr, 32);
+    let st = server_stats_when(&p, |s| s.connections_accepted >= 8);
+    assert!(st.connections_accepted >= 8, "{st:?}");
+    let mut taken = Vec::new();
+    let mut tries = 0;
+    while taken.len() < 10 && tries < 1_000 {
+        tries += 1;
+        if let Some(t) = segment_taken(addr) {
+            taken.push(t);
+        }
+    }
+    silent.stop();
+    let st = p.server_stats().unwrap();
+    let cut: Vec<_> = taken.iter().filter(|(got, len)| got < len).collect();
+    assert_eq!(taken.len(), 10, "{tries} tries; {st:?}");
+    assert!(cut.is_empty(), "cut (bytes, of): {cut:?}; {st:?}");
+    p.finish().unwrap();
+}
+
 #[test]
 fn a_client_that_reads_nothing_is_reset_at_the_write_timeout() {
     let (p, addr, _dir) = start("stall", "write_timeout=1000", STALLING_SEGMENT);

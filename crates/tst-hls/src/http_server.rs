@@ -444,6 +444,12 @@ struct Activity {
     evict: CancellationToken,
     /// The server has written to the connection.
     wrote: AtomicBool,
+    /// hyper, or TLS under it, may hold bytes not yet handed to the
+    /// kernel: set by every write, cleared by a flush, which each layer
+    /// passes down only once it has handed on every byte it held. hyper
+    /// drops a response's body with up to its write buffer of the response
+    /// still to write.
+    unflushed: AtomicBool,
     /// The server has ended the connection: it lingers, or its socket is
     /// closed.
     ended: AtomicBool,
@@ -461,6 +467,7 @@ impl Activity {
             runs: AtomicU64::new(0),
             evict: cancel.child_token(),
             wrote: AtomicBool::new(false),
+            unflushed: AtomicBool::new(false),
             ended: AtomicBool::new(false),
             #[cfg(any(target_os = "linux", target_os = "macos"))]
             fd: std::os::fd::AsRawFd::as_raw_fd(sock),
@@ -477,14 +484,16 @@ impl Activity {
 
     /// Whether the connection waits for its first request, or between two,
     /// with nothing of it in the kernel either way: no response in
-    /// progress, not ended, no bytes from the client the server has not
-    /// read, and, once the server has written to it, a count of zero bytes
-    /// the client has not acknowledged. Where the kernel is not asked
+    /// progress, not ended, no bytes of a response left above the kernel,
+    /// no bytes from the client the server has not read, and, once the
+    /// server has written to it, a count of zero bytes the client has not
+    /// acknowledged. Where the kernel is not asked
     /// (neither Linux nor macOS), only a connection never written to is
     /// idle, and one whose request waits unread in the kernel is idle too.
     fn idle(&self) -> bool {
         !self.responding()
             && !self.ended.load(Ordering::Relaxed)
+            && !self.unflushed.load(Ordering::Relaxed)
             && !self.has_unread()
             && !self.may_hold_bytes()
     }
@@ -1209,6 +1218,7 @@ impl AsyncWrite for StallGuard {
         if self.reset {
             return Poll::Ready(Err(write_stalled()));
         }
+        self.activity.unflushed.store(true, Ordering::Relaxed);
         let polled = Pin::new(self.sock()).poll_write(cx, buf);
         let wrote = self.written(&polled);
         self.progress(cx, polled, wrote)
@@ -1222,6 +1232,7 @@ impl AsyncWrite for StallGuard {
         if self.reset {
             return Poll::Ready(Err(write_stalled()));
         }
+        self.activity.unflushed.store(true, Ordering::Relaxed);
         let polled = Pin::new(self.sock()).poll_write_vectored(cx, bufs);
         let wrote = self.written(&polled);
         self.progress(cx, polled, wrote)
@@ -1236,7 +1247,11 @@ impl AsyncWrite for StallGuard {
             return Poll::Ready(Err(write_stalled()));
         }
         let polled = Pin::new(self.sock()).poll_flush(cx);
-        self.progress(cx, polled, 0)
+        let polled = self.progress(cx, polled, 0);
+        if matches!(polled, Poll::Ready(Ok(()))) {
+            self.activity.unflushed.store(false, Ordering::Relaxed);
+        }
+        polled
     }
 
     fn poll_shutdown(mut self: Pin<&mut Self>, cx: &mut Context<'_>) -> Poll<io::Result<()>> {
@@ -1457,6 +1472,66 @@ mod tests {
             assert_eq!(set, 2 * 64 * 1024);
             #[cfg(not(target_os = "linux"))]
             assert!(set >= 64 * 1024, "{set}");
+        });
+    }
+
+    /// Waits up to 5 s for `done`, looking every millisecond.
+    async fn soon(done: impl Fn() -> bool) -> bool {
+        let deadline = Instant::now() + Duration::from_secs(5);
+        while !done() && Instant::now() < deadline {
+            tokio::time::sleep(Duration::from_millis(1)).await;
+        }
+        done()
+    }
+
+    #[test]
+    fn a_connection_is_idle_only_with_nothing_of_it_in_progress() {
+        use std::io::Write;
+        use tokio::io::AsyncReadExt;
+        on_a_runtime(async {
+            let listener = TcpListener::bind("127.0.0.1:0").await.unwrap();
+            let mut client = std::net::TcpStream::connect(listener.local_addr().unwrap()).unwrap();
+            let (sock, _) = listener.accept().await.unwrap();
+            let (back, _lingering) = oneshot::channel();
+            let cancel = CancellationToken::new();
+            let activity = Arc::new(Activity::new(&sock, &cancel));
+            let mut guard = StallGuard::new(
+                sock,
+                &HttpLimits::default(),
+                cancel,
+                Arc::new(Counters::default()),
+                Arc::clone(&activity),
+                back,
+            );
+            assert!(activity.idle(), "a new connection");
+            let responding = Responding::new(&activity);
+            assert!(!activity.idle(), "a response in progress");
+            drop(responding);
+            assert!(activity.idle(), "the response done");
+
+            client.write_all(b"GET").unwrap();
+            #[cfg(any(target_os = "linux", target_os = "macos"))]
+            {
+                assert!(soon(|| activity.has_unread()).await, "the bytes arrive");
+                assert!(!activity.idle(), "a request not yet read");
+            }
+            let mut got = [0u8; 3];
+            guard.read_exact(&mut got).await.unwrap();
+            assert!(activity.idle(), "the request read");
+
+            guard.write_all(b"HTTP").await.unwrap();
+            assert!(!activity.idle(), "a write not yet flushed");
+            guard.flush().await.unwrap();
+            #[cfg(any(target_os = "linux", target_os = "macos"))]
+            assert!(
+                soon(|| activity.idle()).await,
+                "flushed, and acknowledged by the client"
+            );
+            #[cfg(not(any(target_os = "linux", target_os = "macos")))]
+            assert!(!activity.idle(), "written to, where the count is not read");
+
+            drop(guard);
+            assert!(!activity.idle(), "ended");
         });
     }
 
