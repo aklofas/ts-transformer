@@ -1137,10 +1137,11 @@ enum LingerEnd {
     /// The client has taken every byte: the connection is closed.
     Taken,
     /// The kernel reports the connection gone: an error is pending on a
-    /// socket it has closed (the client's reset, its own time-out). On
-    /// Linux an error that leaves the connection open, such as the one an
-    /// ICMP unreachable leaves, does not end the linger; elsewhere every
-    /// pending error does (macOS never leaves such an error pending).
+    /// socket it has closed (the client's reset, its own time-out), or, on
+    /// macOS, the socket is closed with bytes the client never
+    /// acknowledged. On Linux and macOS an error that leaves the connection
+    /// open, such as the one an ICMP unreachable leaves on Linux, does not
+    /// end the linger; elsewhere every pending error does.
     Gone,
     /// The client took nothing for `write_timeout`, or less than
     /// `min_send_rate` over one.
@@ -1394,6 +1395,13 @@ async fn linger_until(
             return LingerEnd::Gone;
         }
         let now_held = unacknowledged(sock);
+        // macOS sets no error for a reset that comes once the client has
+        // ended its side (in `CLOSING` or `LAST_ACK`, `tcp_input.c`), and
+        // its count keeps the bytes never acknowledged: closed with any is
+        // gone. Closed with none, the client took every byte (above).
+        if cfg!(target_os = "macos") && now_held != Some(0) && connection_ended(sock) {
+            return LingerEnd::Gone;
+        }
         let now = tokio::time::Instant::now();
         if let (Some(before), Some(after)) = (held, now_held)
             && after < before
@@ -1526,10 +1534,34 @@ fn connection_ended(sock: &TcpStream) -> bool {
     rc != 0 || info.tcpi_state == TCP_CLOSE
 }
 
-/// The state is not read here: every pending error counts as an end. On
-/// macOS an ICMP error never reaches the socket's pending error: TCP keeps
-/// it apart, or ignores it on an established connection.
-#[cfg(not(target_os = "linux"))]
+/// Whether the kernel has ended the connection: its state is `TCPS_CLOSED`
+/// (`TCP_CONNECTION_INFO`), as after the client's reset or the kernel's own
+/// time-out. A failed read of the state counts as an end.
+#[cfg(target_os = "macos")]
+fn connection_ended(sock: &TcpStream) -> bool {
+    use std::os::fd::AsRawFd;
+    /// `TCPS_CLOSED` in the kernel's `bsd/netinet/tcp_fsm.h`.
+    const TCPS_CLOSED: u8 = 0;
+    // SAFETY: `tcp_connection_info` is plain integers, for which zero is
+    // valid.
+    let mut info: libc::tcp_connection_info = unsafe { std::mem::zeroed() };
+    let mut len = std::mem::size_of::<libc::tcp_connection_info>() as libc::socklen_t;
+    // SAFETY: `sock` keeps the descriptor open for the call, and the
+    // option writes at most `len` bytes through the valid pointer.
+    let rc = unsafe {
+        libc::getsockopt(
+            sock.as_raw_fd(),
+            libc::IPPROTO_TCP,
+            libc::TCP_CONNECTION_INFO,
+            (&mut info as *mut libc::tcp_connection_info).cast(),
+            &mut len,
+        )
+    };
+    rc != 0 || info.tcpi_state == TCPS_CLOSED
+}
+
+/// The state is not read here: every pending error counts as an end.
+#[cfg(not(any(target_os = "linux", target_os = "macos")))]
 fn connection_ended(_sock: &TcpStream) -> bool {
     true
 }
