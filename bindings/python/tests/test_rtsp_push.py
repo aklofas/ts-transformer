@@ -109,7 +109,8 @@ class ScriptedRecordServer:
     answered `200`, TEARDOWN with `teardown_status`, anything else `200`.
     Interleaved frames are read and dropped; `rtp_frames` counts those on
     an even (RTP) channel. With `stop_reading`, nothing more is read after
-    the RECORD reply, so the client's writes back up. With `answer_pause`
+    the RECORD reply, so the client's writes back up, until
+    `read_to_the_end()`. With `answer_pause`
     false a PAUSE is read and never answered. `after_record(conn)`, when
     given, runs on the server's thread right after the RECORD reply."""
 
@@ -130,6 +131,9 @@ class ScriptedRecordServer:
         # The client's address, as the accepted connection names it.
         self.client_addr: Optional[tuple] = None
         self.done = threading.Event()
+        self.drain = threading.Event()
+        # How the server's reading ended: "a clean end", "a reset", or None.
+        self.ended: Optional[str] = None
         self.lsock = socket.socket(socket.AF_INET, socket.SOCK_STREAM)
         if stop_reading:
             # A small window, inherited by the accepted socket: the client's
@@ -153,6 +157,9 @@ class ScriptedRecordServer:
         try:
             while not self.done.is_set():
                 if self.stop_reading and "RECORD" in self.methods:
+                    if self.drain.is_set():
+                        self.ended = self._read_to_the_end(conn)
+                        return
                     self.done.wait(0.05)
                     continue
                 try:
@@ -160,9 +167,12 @@ class ScriptedRecordServer:
                 except socket.timeout:
                     continue
                 if not chunk:
+                    self.ended = "a clean end"
                     return
                 buf += chunk
                 buf = self._answer(conn, buf)
+        except ConnectionResetError:
+            self.ended = "a reset"
         except OSError:
             return
         finally:
@@ -207,10 +217,83 @@ class ScriptedRecordServer:
                 self.after_record(conn)
         return buf
 
+    def _read_to_the_end(self, conn: socket.socket) -> Optional[str]:
+        """Read and answer nothing until the connection ends."""
+        deadline = time.monotonic() + 2 * WAIT_S
+        while time.monotonic() < deadline:
+            try:
+                if not conn.recv(65536):
+                    return "a clean end"
+            except socket.timeout:
+                continue
+            except ConnectionResetError:
+                return "a reset"
+        return None
+
+    def read_to_the_end(self) -> Optional[str]:
+        """How the server's reading ended; a server that stopped reading
+        after RECORD first reads to the end of the connection."""
+        self.drain.set()
+        self.thread.join(3 * WAIT_S)
+        return self.ended
+
     def close(self) -> None:
         self.done.set()
         self.thread.join(WAIT_S)
         self.lsock.close()
+
+
+def _tcp_row_state(local: tuple, remote: tuple) -> Optional[int]:
+    """The state of this process's IPv4 connection from `local` to `remote`
+    in `/proc/self/net/tcp`, None once it is gone."""
+    def hexport(addr: tuple) -> str:
+        return ":%04X" % addr[1]
+
+    with open("/proc/self/net/tcp") as f:
+        for line in f.readlines()[1:]:
+            fields = line.split()
+            if fields[1].endswith(hexport(local)) and fields[2].endswith(hexport(remote)):
+                return int(fields[3], 16)
+    return None
+
+
+FIN_WAIT1 = 0x04
+
+
+def _wait_row_gone(local: tuple, remote: tuple) -> None:
+    """Wait until the client's socket is gone, as a reset leaves it; a row
+    in FIN_WAIT1 (closed in order with bytes unsent) fails at once."""
+    deadline = time.monotonic() + WAIT_S
+    while True:
+        state = _tcp_row_state(local, remote)
+        if state is None:
+            return
+        assert state != FIN_WAIT1, "closed in order (FIN_WAIT1)"
+        assert time.monotonic() < deadline, f"the client's socket stayed: {state:#04x}"
+        time.sleep(0.005)
+
+
+def _steady_unsent(local: tuple, remote: tuple) -> None:
+    """Wait until the client's tx_queue is above 0 and steady (three reads
+    20 ms apart)."""
+    def tx_queue() -> int:
+        with open("/proc/self/net/tcp") as f:
+            for line in f.readlines()[1:]:
+                fields = line.split()
+                if fields[1].endswith(":%04X" % local[1]) and fields[2].endswith(
+                    ":%04X" % remote[1]
+                ):
+                    return int(fields[4].split(":")[0], 16)
+        raise AssertionError("no row for the client's socket")
+
+    deadline = time.monotonic() + WAIT_S
+    last, steady = tx_queue(), 0
+    while steady < 3:
+        assert time.monotonic() < deadline, f"tx_queue never above 0 and steady: {last}"
+        time.sleep(0.02)
+        now = tx_queue()
+        steady = steady + 1 if now > 0 and now == last else 0
+        last = now
 
 
 class _Side:
@@ -744,6 +827,102 @@ def test_cancel_from_a_second_thread_releases_a_parked_send_as_closed() -> None:
     finally:
         server.close()
         push.close()
+
+
+@pytest.mark.skipif(sys.platform != "linux", reason="reads /proc/self/net/tcp")
+def test_cancel_then_close_resets_a_push_the_server_does_not_read() -> None:
+    """The caller's cancel with a send parked, then close(): the kernel
+    holds bytes it has not sent, so the connection is reset."""
+    server = ScriptedRecordServer(stop_reading=True)
+    push = RtspClient.push(RtspClientConfig(server.url, sndbuf=262144), PushDescription.mp2t())
+    try:
+        state = _push_until_parked(push)
+        client, ours = server.client_addr, server.lsock.getsockname()
+        assert client is not None
+        _steady_unsent(client, ours)
+        push.cancel_handle().cancel()
+        assert state["ended"].wait(WAIT_S), "the parked send did not end"
+        push.close()
+        _wait_row_gone(client, ours)
+        assert server.read_to_the_end() == "a reset"
+    finally:
+        server.close()
+        push.close()
+
+
+@pytest.mark.skipif(sys.platform != "linux", reason="reads /proc/self/net/tcp")
+def test_a_collected_push_after_the_callers_cancel_is_reset() -> None:
+    """A session collected after its caller's cancel ends as its close
+    would: the connection is reset."""
+    server = ScriptedRecordServer(stop_reading=True)
+    push: Optional[RtspPushSession] = RtspClient.push(
+        RtspClientConfig(server.url, sndbuf=262144), PushDescription.mp2t()
+    )
+    try:
+        assert push is not None
+        state = _push_until_parked(push)
+        client, ours = server.client_addr, server.lsock.getsockname()
+        assert client is not None
+        _steady_unsent(client, ours)
+        push.cancel_handle().cancel()
+        assert state["ended"].wait(WAIT_S), "the parked send did not end"
+        state["thread"].join(WAIT_S)
+        assert not state["thread"].is_alive()
+        # The send's exception holds the push through its traceback.
+        state.clear()
+        push = None
+        gc.collect()
+        _wait_row_gone(client, ours)
+        assert server.read_to_the_end() == "a reset"
+    finally:
+        server.close()
+
+
+def test_interpreter_exit_closes_a_parked_push_in_order() -> None:
+    """A child interpreter that exits with a send parked and the session
+    open: the exit hook fires the push's cancel, which is not the caller's,
+    so the server reads what the kernel held and then a clean end."""
+    server = ScriptedRecordServer(stop_reading=True)
+    script = textwrap.dedent(
+        """
+        import sys, threading, time
+        from tstrans.rtp import PushDescription, RtspClient, RtspClientConfig
+
+        bundle = (bytes([0x47, 0x1F, 0xFF, 0x10]) + b"\\xff" * 184) * 7
+        push = RtspClient.push(RtspClientConfig(sys.argv[1]), PushDescription.mp2t())
+        sent = [0]
+
+        def run():
+            try:
+                while True:
+                    push.send_ts(bundle)
+                    sent[0] += 1
+            except Exception:
+                pass
+
+        threading.Thread(target=run, daemon=True).start()
+        last, since = -1, time.monotonic()
+        while time.monotonic() - since < 0.3:
+            if sent[0] != last:
+                last, since = sent[0], time.monotonic()
+            time.sleep(0.01)
+        print("PARKED", flush=True)
+        """
+    )
+    pkg_parent = os.path.dirname(os.path.dirname(os.path.abspath(tstrans.__file__)))
+    try:
+        r = subprocess.run(
+            [sys.executable, "-c", script, server.url],
+            capture_output=True,
+            text=True,
+            timeout=30.0,
+            env={**os.environ, "PYTHONPATH": pkg_parent},
+        )
+        assert "PARKED" in r.stdout, f"{r.stdout}\n{r.stderr}"
+        assert r.returncode == 0, f"exit={r.returncode}\n{r.stdout}\n{r.stderr}"
+        assert server.read_to_the_end() == "a clean end"
+    finally:
+        server.close()
 
 
 def test_close_during_a_parked_send_cancels_first() -> None:

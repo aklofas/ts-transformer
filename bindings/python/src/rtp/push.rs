@@ -233,8 +233,8 @@ pub struct PyRtspPushSession {
     /// conversion moved it into a sender shell. A data call holds the slot
     /// while it waits for room in the push's queue.
     slot: ParkingSlot<Live>,
-    /// A clone of the push's cancel, outside the slot, so `cancel_handle()`
-    /// never waits.
+    /// A clone of the push's cancel, outside the slot, so a data call reads
+    /// it without waiting.
     cancel: RustRtspCancelHandle,
     /// The push's counters and end, readable without the slot and after
     /// the push is gone.
@@ -256,12 +256,13 @@ impl PyRtspPushSession {
 /// A session collected without `close()`: the push's own drop, with the GIL
 /// released, sets its cancel, discards what is queued and writes TEARDOWN
 /// without waiting for the reply. Collection must not wait for the queue,
-/// so it does not call `RtspPush::close`.
+/// so it does not call `RtspPush::close`. After the caller's cancel it
+/// resets the connection, as `close()` would, when the kernel still holds
+/// bytes it has not sent.
 impl Drop for PyRtspPushSession {
     fn drop(&mut self) {
-        if let Some(live) = self.slot.take_for_close() {
-            crate::util::drop_blocking(move || drop(live));
-        }
+        self.slot
+            .end(|live| crate::util::drop_blocking(move || drop(live)));
     }
 }
 
@@ -354,18 +355,17 @@ impl PyRtspPushSession {
 
     /// End the session: `RtspPush::close` (a last sender report per track,
     /// the queued media written, TEARDOWN under 500 ms, the client's thread
-    /// stopped). `None` when the session was already closed, ended or
-    /// converted. The slot cancels a call that holds the session and can
-    /// park, waits for a query without a cancel, and lets a call only
-    /// waiting for the session run nothing afterwards; a poisoned session
-    /// still gives its push up.
+    /// stopped; after the caller's cancel, a reset when the kernel still
+    /// holds bytes it has not sent). `None` when the session was already
+    /// closed, ended or converted. The slot cancels a call that holds the
+    /// session and can park, waits for a query without a cancel, and lets a
+    /// call only waiting for the session run nothing afterwards; a poisoned
+    /// session still gives its push up.
     fn end(&self, py: Python<'_>) -> Option<Result<(), RustRtspError>> {
         allow_threads_parking(py, || {
             // The exit registration stays alive across the close, which can
             // wait for a slow server.
-            self.slot
-                .take_for_close()
-                .map(|Live { push, _exit }| push.close())
+            self.slot.end(|Live { push, _exit }| push.close())
         })
     }
 
@@ -496,12 +496,12 @@ impl PyRtspPushSession {
         let _ = self.end(py);
     }
 
-    /// A handle on the push's cancel; answers at once, also while a send
-    /// is parked on another thread.
+    /// The caller's handle on the push's cancel; answers at once, also
+    /// while a send is parked on another thread.
     fn cancel_handle(&self, py: Python<'_>) -> PyResult<PyRtspCancelHandle> {
         match self.slot.try_peek(|_| ()) {
             Peek::Value(()) | Peek::Held => Ok(PyRtspCancelHandle {
-                inner: self.cancel.clone(),
+                inner: self.slot.caller_cancel(),
             }),
             // A peek reads a poisoned session as closed; the slot's own
             // flag tells the two apart.

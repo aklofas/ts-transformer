@@ -41,6 +41,7 @@ use pyo3::intern;
 use pyo3::prelude::*;
 
 use secrecy::SecretString;
+use tst_core::transport::TransportCancel;
 use tst_core::url::common::MAX_BYTE_SIZE;
 use tst_rtp::error::RtspError as RustRtspError;
 use tst_rtp::rtsp::client::session::RtspSession as RustRtspSession;
@@ -675,7 +676,10 @@ impl PyRtspStats {
 
 /// RTSP control-plane cancel handle. Forwards `cancel()` through the
 /// underlying `tst_rtp::rtsp::client::RtspCancelHandle`, which flips
-/// the same `AtomicBool` the client polls on its blocking I/O loops.
+/// the same `AtomicBool` the client polls on its blocking I/O loops. A
+/// push session's handle first marks the cancel as the caller's in the
+/// session's slot, so the session's end resets a connection whose kernel
+/// still holds bytes it has not sent.
 ///
 /// Note: this is the *RTSP* cancel — the transport-side data-plane
 /// cancel (post-PLAY RTP data) is exposed by `tstrans.shells.CancelHandle`
@@ -684,7 +688,7 @@ impl PyRtspStats {
 /// names to keep the contracts honest.
 #[pyclass(name = "RtspCancelHandle", module = "tstrans.rtp", frozen)]
 pub struct PyRtspCancelHandle {
-    pub(crate) inner: RustRtspCancelHandle,
+    pub(crate) inner: Arc<dyn TransportCancel + Send + Sync>,
 }
 
 #[pymethods]
@@ -1168,7 +1172,7 @@ impl PyRtspSession {
             ));
         }
         Ok(PyRtspCancelHandle {
-            inner: self.rtsp_cancel.clone(),
+            inner: Arc::new(self.rtsp_cancel.clone()),
         })
     }
 
