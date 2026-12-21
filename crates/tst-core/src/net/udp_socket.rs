@@ -187,17 +187,31 @@ fn apply_buffers(
 /// clamp); Windows stores the value as given. There the check is
 /// `< requested`.
 fn warn_if_clamped(opt: &str, sysctl: &str, requested: usize, effective: usize) {
-    let expected = if cfg!(any(target_os = "linux", target_os = "android")) {
+    let doubles = cfg!(any(target_os = "linux", target_os = "android"));
+    let expected = if doubles {
         requested.saturating_mul(2)
     } else {
         requested
     };
-    if effective < expected {
+    if effective >= expected {
+        return;
+    }
+    if doubles {
+        let granted = effective / 2;
         tracing::warn!(
             requested,
+            expected,
             effective,
-            "{opt} clamped by the kernel: requested {requested} bytes, got {effective}; \
-             on Linux raise {sysctl} (e.g. `sysctl -w {sysctl}=16777216`)"
+            "{opt} clamped by the kernel: requested {requested} bytes, granted {granted} \
+             (Linux holds twice what it grants: {effective}, not {expected}); \
+             raise {sysctl} (e.g. `sysctl -w {sysctl}=16777216`)"
+        );
+    } else {
+        tracing::warn!(
+            requested,
+            expected,
+            effective,
+            "{opt} clamped by the kernel: requested {requested} bytes, it holds {effective}"
         );
     }
 }
@@ -441,6 +455,48 @@ mod buffer_clamp_tests {
         set_socket_buffers(&s, Some(rmem_max() * 4), None).unwrap();
         assert!(logs_contain("SO_RCVBUF"));
         assert!(logs_contain("net.core.rmem_max"));
+    }
+
+    /// A request for twice the cap reads back as the very number asked for,
+    /// because Linux stores twice what it grants. It was clamped, and the
+    /// warning says so in numbers that differ: for either buffer, what was
+    /// asked, what was granted and what the kernel holds.
+    #[test]
+    #[tracing_test::traced_test]
+    fn a_clamp_that_reads_back_as_the_request_names_what_was_granted() {
+        let wmem_max: usize = std::fs::read_to_string("/proc/sys/net/core/wmem_max")
+            .expect("read net.core.wmem_max")
+            .trim()
+            .parse()
+            .expect("numeric wmem_max");
+        for (opt, sysctl, max) in [
+            ("SO_RCVBUF", "net.core.rmem_max", rmem_max()),
+            ("SO_SNDBUF", "net.core.wmem_max", wmem_max),
+        ] {
+            let s = UdpSocket::bind("127.0.0.1:0").unwrap();
+            let asked = 2 * max;
+            let (rcv, snd) = if opt == "SO_RCVBUF" {
+                (Some(asked), None)
+            } else {
+                (None, Some(asked))
+            };
+            set_socket_buffers(&s, rcv, snd).unwrap();
+            assert!(
+                logs_contain(&format!(
+                    "{opt} clamped by the kernel: requested {asked} bytes, granted {max} \
+                     (Linux holds twice what it grants: {asked}, not {}); raise {sysctl}",
+                    2 * asked
+                )),
+                "{opt}"
+            );
+            assert!(
+                logs_contain(&format!(
+                    "requested={asked} expected={} effective={asked}",
+                    2 * asked
+                )),
+                "{opt}: the fields"
+            );
+        }
     }
 
     /// A request the kernel honours logs nothing.
