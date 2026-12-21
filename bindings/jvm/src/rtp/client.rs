@@ -18,6 +18,7 @@ use jni::sys::{jboolean, jint, jlong};
 
 use secrecy::SecretString;
 use tst_core::mpegts::demux::DemuxerConfig;
+use tst_core::transport::TransportCancel;
 use tst_pipeline::binding::BindingErrorKind;
 use tst_rtp::AuthSchemes;
 use tst_rtp::H264DepayConfig;
@@ -314,10 +315,11 @@ pub(super) fn client_builder(
     apply_tls_roots(env, builder, tls_root_certs_pem)
 }
 
-/// Boxed behind `org.tstrans.rtp.RtspCancelHandle.handle`. Wraps tst-rtp's
-/// self-contained `RtspCancelHandle` (owns its own `Arc<AtomicBool>` flag).
+/// Boxed behind `org.tstrans.rtp.RtspCancelHandle.handle`. A pull session's
+/// handle wraps tst-rtp's `RtspCancelHandle`; a push session's also marks the
+/// caller's cancel in the session's slot before it fires the push's.
 pub(super) struct JniRtspCancel {
-    pub(super) inner: RustRtspCancel,
+    pub(super) inner: Arc<dyn TransportCancel + Send + Sync>,
 }
 
 /// Per-type leased-handle registry for `org.tstrans.rtp.RtspCancelHandle`. A
@@ -654,7 +656,10 @@ jni_native! {
     /// `PyRtspSession::cancel_handle`.
     fn Java_org_tstrans_rtp_RtspSession_nCancelHandle(_env, _class, handle: jlong) -> jlong = 0 => {
         match REGISTRY_SESSION.with(handle as u64, |s| s.rtsp_cancel.clone()) {
-            Some(inner) => JniRtspCancel { inner }.into_handle(),
+            Some(inner) => JniRtspCancel {
+                inner: Arc::new(inner),
+            }
+            .into_handle(),
             None => 0,
         }
     }

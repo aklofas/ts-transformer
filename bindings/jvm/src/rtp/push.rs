@@ -28,7 +28,6 @@ use tst_core::mpegts::common::Pts90khz;
 use tst_core::transport::{Transport, TransportCancel, TransportError};
 use tst_pipeline::binding::parking::{ParkingSlot, Peek, SlotRefused};
 use tst_pipeline::binding::{BindingErrorKind, Domain, Opened};
-use tst_rtp::rtsp::client::RtspCancelHandle as RustRtspCancel;
 use tst_rtp::{
     PushCloseOutcome, PushDescription, PushError, PushStatsHandle, RtspPush, VideoTrack,
 };
@@ -68,9 +67,6 @@ struct JniRtspPush {
     slot: Arc<ParkingSlot<RtspPush>>,
     /// Read at RECORD; a clone goes to each `nStatsKey`.
     stats: PushStatsHandle,
-    /// The push's cancel, read at RECORD and kept outside the slot, which a parked
-    /// send holds.
-    cancel: RustRtspCancel,
     /// The session id, read at RECORD: it never changes.
     session_id: String,
     /// Announced as MPEG-TS: the only shape `sendTs` and the conversions take.
@@ -341,14 +337,13 @@ jni_native! {
         let cancel = push.cancel_handle();
         let session_id = push.session_id().to_string();
         let stats = push.stats_handle();
-        let slot_cancel: Arc<dyn TransportCancel> = Arc::new(cancel.clone());
+        let slot_cancel: Arc<dyn TransportCancel> = Arc::new(cancel);
         let slot = ParkingSlot::new(push, slot_cancel);
         #[cfg(feature = "jni-test-hooks")]
         let slot = slot.with_observer(probe_observe);
         REGISTRY_PUSH.insert(JniRtspPush {
             slot: Arc::new(slot),
             stats,
-            cancel,
             session_id,
             mp2t: matches!(desc, PushDescription::Mp2t),
         }) as jlong
@@ -483,17 +478,22 @@ jni_native! {
     }
 }
 
-/// Take the push out of a session the registry has handed over, for its close
-/// ([`ParkingSlot::take_for_close`]: a call that can park is cancelled first, a query
-/// is waited for, a poisoned slot still gives the push up). `None` when a conversion
-/// took it first.
-fn take_for_close(entry: &JniRtspPush, _handle: jlong) -> Option<RtspPush> {
-    let push = entry.slot.take_for_close();
+/// End the push of a session the registry has handed over with `f`
+/// ([`ParkingSlot::end`]: a call that can park is cancelled first, a query is waited
+/// for, a poisoned slot still gives the push up, and `f` runs in the ending the
+/// caller's cancel fixed: a reset when it fired first and the kernel holds bytes it
+/// has not sent). `None` when a conversion took the push first.
+fn end_push<R>(entry: &JniRtspPush, _handle: jlong, f: impl FnOnce(RtspPush) -> R) -> Option<R> {
+    let mut f = Some(f);
+    let ended = entry.slot.end(|push| f.take().map(|f| f(push))).flatten();
     #[cfg(feature = "jni-test-hooks")]
-    if push.is_none() {
-        return probe_take_marked(_handle);
+    if ended.is_none()
+        && let Some(f) = f
+    {
+        let (push, ending) = probe_take_marked(_handle)?;
+        return Some(tst_pipeline::ending::scoped(ending, move || f(push)));
     }
-    push
+    ended
 }
 
 jni_native! {
@@ -506,10 +506,10 @@ jni_native! {
         let Some(entry) = REGISTRY_PUSH.close(handle as u64) else {
             return false;
         };
-        let Some(push) = take_for_close(&entry, handle) else {
+        let Some(closed) = end_push(&entry, handle, RtspPush::close) else {
             return false;
         };
-        if let Err(e) = push.close() {
+        if let Err(e) = closed {
             rtsp_error_to_jvm(env, e);
         }
         true
@@ -522,22 +522,20 @@ jni_native! {
     /// the close that wins the registry entry runs it. `true` when this call ended the
     /// push, `false` when a conversion had taken it.
     fn Java_org_tstrans_rtp_RtspPushSession_nClose(_env, _class, handle: jlong) -> jboolean = false => {
-        if let Some(entry) = REGISTRY_PUSH.close(handle as u64)
-            && let Some(push) = take_for_close(&entry, handle)
-        {
-            let _ = push.close();
-            return true;
-        }
-        false
+        REGISTRY_PUSH
+            .close(handle as u64)
+            .and_then(|entry| end_push(&entry, handle, RtspPush::close))
+            .is_some()
     }
 }
 
 jni_native! {
-    /// `RtspPushSession.nCancelHandle(handle)`: a handle on the stored cancel, read
-    /// under the lease only, so it answers while a call holds the push. 0 (the Java
-    /// side throws `IllegalStateException`) for a closed session.
+    /// `RtspPushSession.nCancelHandle(handle)`: the caller's handle on the push's
+    /// cancel (it marks the slot, then fires the cancel), taken under the lease only,
+    /// so it answers while a call holds the push. 0 (the Java side throws
+    /// `IllegalStateException`) for a closed session.
     fn Java_org_tstrans_rtp_RtspPushSession_nCancelHandle(_env, _class, handle: jlong) -> jlong = 0 => {
-        match REGISTRY_PUSH.with(handle as u64, |s| s.cancel.clone()) {
+        match REGISTRY_PUSH.with(handle as u64, |s| s.slot.caller_cancel()) {
             Some(inner) => JniRtspCancel { inner }.into_handle(),
             None => 0,
         }
@@ -866,11 +864,15 @@ static PROBE_RELEASE: std::sync::atomic::AtomicBool = std::sync::atomic::AtomicB
 #[cfg(feature = "jni-test-hooks")]
 static PROBE_WAIT_ROUNDS: std::sync::atomic::AtomicU64 = std::sync::atomic::AtomicU64::new(0);
 
+/// A push a close took, with the ending that close fixed.
+#[cfg(feature = "jni-test-hooks")]
+type Ended = (RtspPush, tst_pipeline::ending::Ending);
+
 /// The closes `nMarkClosing` began, by session key: each takes the push once the
 /// slot is free, and the session's own close finishes it.
 #[cfg(feature = "jni-test-hooks")]
 static PROBE_MARKED: LazyLock<
-    std::sync::Mutex<std::collections::HashMap<jlong, std::thread::JoinHandle<Option<RtspPush>>>>,
+    std::sync::Mutex<std::collections::HashMap<jlong, std::thread::JoinHandle<Option<Ended>>>>,
 > = LazyLock::new(Default::default);
 
 /// The longest a probe holds the slot unreleased: a test that never releases ends
@@ -891,7 +893,7 @@ fn probe_observe(event: tst_pipeline::binding::parking::ParkingEvent) {
 
 /// The push a close `nMarkClosing` began on `handle` took, once it has.
 #[cfg(feature = "jni-test-hooks")]
-fn probe_take_marked(handle: jlong) -> Option<RtspPush> {
+fn probe_take_marked(handle: jlong) -> Option<Ended> {
     let marked = PROBE_MARKED
         .lock()
         .unwrap_or_else(std::sync::PoisonError::into_inner)
@@ -957,7 +959,9 @@ jni_native! {
     fn Java_org_tstrans_internal_PushProbe_nMarkClosing(env, _class, handle: jlong) = () => {
         let Some((slot, _)) = lease(env, handle) else { return };
         let closing = Arc::clone(&slot);
-        let taker = std::thread::spawn(move || closing.take_for_close());
+        let taker = std::thread::spawn(move || {
+            closing.end(|push| (push, tst_pipeline::ending::at_end_of(None)))
+        });
         PROBE_MARKED
             .lock()
             .unwrap_or_else(std::sync::PoisonError::into_inner)

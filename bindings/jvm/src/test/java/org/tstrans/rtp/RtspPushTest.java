@@ -31,6 +31,7 @@ import java.nio.charset.StandardCharsets;
 import java.util.Base64;
 import java.util.List;
 import java.util.Optional;
+import java.util.concurrent.CompletableFuture;
 import java.util.concurrent.CopyOnWriteArrayList;
 import java.util.concurrent.CountDownLatch;
 import java.util.concurrent.TimeUnit;
@@ -1333,6 +1334,109 @@ class RtspPushTest {
     }
 
     /**
+     * The caller's cancel of a push to a server that reads nothing, with a send parked,
+     * then {@code close()}: the kernel still holds bytes it has not sent, so the connection
+     * is reset. The client's socket is gone at once, never left closing in order
+     * ({@code FIN_WAIT1}), and the server, once it reads again, reads a reset.
+     */
+    @Test
+    @Timeout(30)
+    void aCancelledPushToAServerThatReadsNothingIsReset() throws Exception {
+        assumeTrue(isLinux(), "reads the client's socket in /proc/self/net/tcp");
+        try (ScriptedRecordServer peer = new ScriptedRecordServer(200, true)) {
+            RtspPushSession push = RtspClient.push(
+                RtspClientConfig.builder(peer.url()).keepalive(false).sndbuf(256 * 1024).build(),
+                PushDescription.mp2t());
+            Sending sending = Sending.start(push);
+            sending.awaitParked();
+            int local = peer.clientPort();
+            int remote = peer.serverPort();
+            steadyTxQueue(local, remote);
+            try (RtspCancelHandle h = push.cancelHandle()) {
+                h.cancel();
+            }
+            assertTrue(sending.join(scaledMs(5_000)), "the parked send did not end");
+            push.close();
+            awaitRowGone(local, remote);
+            assertTrue(peer.readToTheEnd().contains("Connection reset"), peer.readToTheEnd());
+        }
+    }
+
+    /**
+     * {@code close()} with a send parked and no cancel from the caller wakes the send
+     * itself and closes in order: the server reads what the kernel held and then a clean
+     * end.
+     */
+    @Test
+    @Timeout(30)
+    void closeWhileASendIsParkedClosesInOrder() throws Exception {
+        assumeTrue(isLinux(), "the kernel holds the unsent bytes long enough on Linux");
+        try (ScriptedRecordServer peer = new ScriptedRecordServer(200, true)) {
+            RtspPushSession push = RtspClient.push(
+                RtspClientConfig.builder(peer.url()).keepalive(false).sndbuf(256 * 1024).build(),
+                PushDescription.mp2t());
+            Sending sending = Sending.start(push);
+            sending.awaitParked();
+            steadyTxQueue(peer.clientPort(), peer.serverPort());
+            push.close();
+            assertTrue(sending.join(scaledMs(5_000)), "the parked send did not end");
+            assertEquals(ScriptedRecordServer.CLEAN_END, peer.readToTheEnd());
+        }
+    }
+
+    /**
+     * A handle kept past an answered {@code teardown()}: its cancel finds the session over
+     * and changes nothing. {@code close()} throws nothing, and the server read the TEARDOWN
+     * and then a clean end.
+     */
+    @Test
+    @Timeout(30)
+    void aCancelAfterAnAnsweredTeardownChangesNothing() throws Exception {
+        try (ScriptedRecordServer peer = new ScriptedRecordServer(200, false)) {
+            RtspPushSession push = RtspClient.push(peer.config(), PushDescription.mp2t());
+            try (RtspCancelHandle h = push.cancelHandle()) {
+                for (int i = 0; i < 8; i++) {
+                    push.sendTs(NULL_BUNDLE);
+                }
+                push.teardown();
+                h.cancel();
+                push.close();
+            }
+            assertEquals(ScriptedRecordServer.CLEAN_END, peer.readToTheEnd());
+            assertTrue(peer.methods.contains("TEARDOWN"), peer.methods.toString());
+        }
+    }
+
+    /**
+     * Wait until the client's row of the connection from {@code local} to {@code remote} is
+     * gone from {@code /proc/self/net/tcp}, as a reset leaves it; a row in {@code FIN_WAIT1}
+     * (closed in order with bytes unsent) fails at once.
+     */
+    private static void awaitRowGone(int local, int remote) throws Exception {
+        long deadline = System.nanoTime() + scaledMs(5_000) * 1_000_000L;
+        while (true) {
+            Optional<String> state = rowState(local, remote);
+            if (state.isEmpty()) return;
+            assertFalse(state.get().equals("04"), "closed in order (FIN_WAIT1)");
+            assertTrue(System.nanoTime() < deadline, "the client's socket stayed: " + state.get());
+            Thread.sleep(5);
+        }
+    }
+
+    /** The state of the IPv4 connection from {@code local} to {@code remote}, if any. */
+    private static Optional<String> rowState(int local, int remote) throws IOException {
+        String localHex = String.format(":%04X", local);
+        String remoteHex = String.format(":%04X", remote);
+        for (String line : java.nio.file.Files.readAllLines(java.nio.file.Path.of("/proc/self/net/tcp"))) {
+            String[] f = line.trim().split("\\s+");
+            if (f.length > 3 && f[1].endsWith(localHex) && f[2].endsWith(remoteHex)) {
+                return Optional.of(f[3]);
+            }
+        }
+        return Optional.empty();
+    }
+
+    /**
      * The {@code tx_queue} once it is not zero and has stopped growing (three reads 20 ms
      * apart). A starved client thread can have the send parked before the kernel has taken
      * a byte, and what the kernel took early the server has acknowledged.
@@ -1506,6 +1610,8 @@ class RtspPushTest {
      */
     static final class ScriptedRecordServer implements AutoCloseable {
         static final String SESSION = "5EC0DE01";
+        /** What {@link #readToTheEnd()} reports for the clean end of an in-order close. */
+        static final String CLEAN_END = "a clean end";
 
         private final ServerSocket listener;
         private final Thread thread;
@@ -1515,6 +1621,10 @@ class RtspPushTest {
         private final CountDownLatch release = new CountDownLatch(1);
         /** Set by {@link #resumeReading()}: the server reads on once released. */
         private volatile boolean resume;
+        /** Set by {@link #readToTheEnd()}: once released, the server reads and answers nothing. */
+        private volatile boolean drain;
+        /** How the server's reading ended: {@link #CLEAN_END}, or what ended it. */
+        private final CompletableFuture<String> ended = new CompletableFuture<>();
         private volatile Socket conn;
         /** The methods of the requests read, in order. */
         final List<String> methods = new CopyOnWriteArrayList<>();
@@ -1577,6 +1687,17 @@ class RtspPushTest {
             release.countDown();
         }
 
+        /**
+         * How the server's reading ended: {@link #CLEAN_END}, or the exception that ended
+         * it. A server that stopped reading after RECORD first reads to the end of the
+         * connection, answering nothing. Waits up to 10 s (scaled).
+         */
+        String readToTheEnd() throws Exception {
+            drain = true;
+            release.countDown();
+            return ended.get(scaledMs(10_000), TimeUnit.MILLISECONDS);
+        }
+
         @Override public void close() throws Exception {
             release.countDown();
             listener.close();
@@ -1594,7 +1715,10 @@ class RtspPushTest {
                 OutputStream out = sock.getOutputStream();
                 while (true) {
                     int first = in.read();
-                    if (first == -1) return;
+                    if (first == -1) {
+                        ended.complete(CLEAN_END);
+                        return;
+                    }
                     if (first == '$') {
                         int channel = in.readUnsignedByte();
                         in.skipNBytes(in.readUnsignedShort());
@@ -1624,11 +1748,18 @@ class RtspPushTest {
                     out.flush();
                     if (method.equals("RECORD") && stopReadingAfterRecord) {
                         release.await();
+                        if (drain) {
+                            byte[] chunk = new byte[64 * 1024];
+                            while (in.read(chunk) != -1) { }
+                            ended.complete(CLEAN_END);
+                            return;
+                        }
                         if (!resume) return;
                     }
                 }
-            } catch (Exception ignored) {
+            } catch (Exception e) {
                 // The client closed the connection, or close() closed the sockets.
+                ended.complete(e.toString());
             }
         }
 
