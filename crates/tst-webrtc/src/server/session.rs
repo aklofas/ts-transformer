@@ -165,6 +165,10 @@ pub(crate) struct Viewer {
     /// str0m panicked in one of the session's own steps: nothing asks it
     /// anything again, and `reap` removes it at the end of the pass.
     pub(crate) panicked: bool,
+    /// Test-only: every later guarded step of this session panics, as a
+    /// panic that leaves the session's state broken would.
+    #[cfg(feature = "test-hooks")]
+    pub(crate) hook_steps_panic: bool,
 }
 
 impl Viewer {
@@ -207,6 +211,8 @@ impl Viewer {
             timeout: now,
             state_changed: true,
             panicked: false,
+            #[cfg(feature = "test-hooks")]
+            hook_steps_panic: false,
         }
     }
 

@@ -401,6 +401,25 @@ const CLASSIFY_PANIC_MARKER: &[u8] = b"\x80tsthookclassify";
 #[cfg(feature = "test-hooks")]
 const SESSION_PANIC_MARKER: &[u8] = b"\x80tsthooksession";
 
+/// Test-only: a datagram starting with this holds the step of the session
+/// that accepted it until a control request or a mount message is queued
+/// (at most [`HOLD_LIMIT`]), then panics there, so that request is read in
+/// the same pass as the panic. The pass then holds again before `reap`,
+/// until the next request, so what was published in reply stays readable.
+#[cfg(feature = "test-hooks")]
+const HOLD_THEN_PANIC_MARKER: &[u8] = b"\x80tsthookholdpanic";
+
+/// Test-only: how long [`HOLD_THEN_PANIC_MARKER`] waits for a request.
+/// Below the 2 s a control request waits for its reply.
+#[cfg(feature = "test-hooks")]
+const HOLD_LIMIT: Duration = Duration::from_millis(1500);
+
+/// Test-only: a datagram starting with this panics in the step of the
+/// session that accepted it, and so does every later guarded step of that
+/// session.
+#[cfg(feature = "test-hooks")]
+const BROKEN_SESSION_MARKER: &[u8] = b"\x80tsthookbroken";
+
 /// The running media thread.
 pub(crate) struct MediaThread {
     handle: JoinHandle<()>,
@@ -466,6 +485,8 @@ impl MediaThread {
             classify_panic_logged_at: None,
             busy: false,
             syncs: Vec::new(),
+            #[cfg(feature = "test-hooks")]
+            hold_before_reap: false,
             buf: vec![0; DATAGRAM_MAX],
         };
         let (done_tx, done) = mpsc::sync_channel::<()>(0);
@@ -712,6 +733,10 @@ struct Media {
     busy: bool,
     /// `Sync` requests read this pass, answered at its end.
     syncs: Vec<SyncSender<()>>,
+    /// Test-only: a [`HOLD_THEN_PANIC_MARKER`] panic was seen this pass;
+    /// the pass holds again before `reap`.
+    #[cfg(feature = "test-hooks")]
+    hold_before_reap: bool,
     buf: Vec<u8>,
 }
 
@@ -750,6 +775,12 @@ impl Media {
                         drain_rtc(v, socket, now);
                     });
                 }
+            }
+            // Test-only: what was published before the panicked session is
+            // removed stays in place until the next request is queued.
+            #[cfg(feature = "test-hooks")]
+            if std::mem::take(&mut self.hold_before_reap) {
+                hold_until_a_request_is_queued(&self.pending, None);
             }
             self.reap(now);
             // A `Sync` answer means everything is published.
@@ -894,18 +925,32 @@ impl Media {
         }
         v.last_source = Some(source);
         #[cfg(feature = "test-hooks")]
-        let hook_panic = buf.starts_with(SESSION_PANIC_MARKER);
+        let (pending, published) = (Arc::clone(&self.pending), Arc::clone(&self.published));
         let socket = &self.socket;
         guard_session(v, &mut self.counters, |v, _| {
             #[cfg(feature = "test-hooks")]
-            if hook_panic {
+            if buf.starts_with(SESSION_PANIC_MARKER) {
                 panic!("test hook: panic in a session's datagram step");
+            }
+            #[cfg(feature = "test-hooks")]
+            if buf.starts_with(BROKEN_SESSION_MARKER) {
+                v.hook_steps_panic = true;
+                panic!("test hook: panic that leaves the session broken");
+            }
+            #[cfg(feature = "test-hooks")]
+            if buf.starts_with(HOLD_THEN_PANIC_MARKER) {
+                hold_until_a_request_is_queued(&pending, Some(&published));
+                panic!("test hook: panic after a request was queued");
             }
             if let Err(e) = v.rtc.handle_input(input) {
                 debug!(session = %v.id, error = %e, "datagram input failed");
             }
             drain_rtc(v, socket, now);
         });
+        #[cfg(feature = "test-hooks")]
+        if buf.starts_with(HOLD_THEN_PANIC_MARKER) {
+            self.hold_before_reap = true;
+        }
     }
 
     fn drain_control(&mut self) {
@@ -1609,11 +1654,39 @@ fn guard_session(
     if v.panicked {
         return;
     }
+    let step = |v: &mut Viewer, counters: &mut ServerCounters| {
+        #[cfg(feature = "test-hooks")]
+        if v.hook_steps_panic {
+            panic!("test hook: a later step of a broken session");
+        }
+        step(v, counters);
+    };
     if let Err(message) = contain_panic(|| step(v, counters), str::to_owned) {
         log_session_panic(&v.id, &message);
         v.panicked = true;
         v.state_changed = true;
         counters.sessions_ended_panic += 1;
+    }
+}
+
+/// Test-only: clears the wake flag and waits until a sender sets it again
+/// (a request or a mount message was queued before the flag was set) or
+/// [`HOLD_LIMIT`] has passed. With `record`, when the hold began and ended
+/// go to [`Published::stall`].
+#[cfg(feature = "test-hooks")]
+fn hold_until_a_request_is_queued(pending: &AtomicBool, record: Option<&Published>) {
+    // A request queued before this point is still read by this pass's
+    // `drain_control`; only the wait needs a fresh flag.
+    pending.store(false, Ordering::Release);
+    let began = Instant::now();
+    if let Some(p) = record {
+        *p.stall.lock().unwrap_or_else(PoisonError::into_inner) = (Some(began), None);
+    }
+    while !pending.load(Ordering::Acquire) && began.elapsed() < HOLD_LIMIT {
+        thread::sleep(Duration::from_millis(1));
+    }
+    if let Some(p) = record {
+        p.stall.lock().unwrap_or_else(PoisonError::into_inner).1 = Some(Instant::now());
     }
 }
 
@@ -1837,6 +1910,8 @@ mod tests {
             classify_panic_logged_at: None,
             busy: false,
             syncs: Vec::new(),
+            #[cfg(feature = "test-hooks")]
+            hold_before_reap: false,
             buf: Vec::new(),
         };
         (media, state, now)

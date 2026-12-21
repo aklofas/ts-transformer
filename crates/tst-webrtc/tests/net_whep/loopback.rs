@@ -1063,6 +1063,162 @@ fn a_panic_classifying_a_datagram_closes_no_session() {
     );
 }
 
+/// More of the media thread's test hooks, each sent from a viewer's own
+/// socket so its session accepts the datagram. The first holds that
+/// session's step until the next control request is queued (at most
+/// [`HOLD_LIMIT`]), then panics there, so the request is read in the same
+/// pass, while the panicked session is still in the table; the pass then
+/// holds again before that session is removed, until the next request.
+/// The second panics, and so does every later step of that session.
+#[cfg(feature = "test-hooks")]
+const HOLD_THEN_PANIC_MARKER: &[u8] = b"\x80tsthookholdpanic";
+#[cfg(feature = "test-hooks")]
+const HOLD_LIMIT: Duration = Duration::from_millis(1500);
+#[cfg(feature = "test-hooks")]
+const BROKEN_SESSION_MARKER: &[u8] = b"\x80tsthookbroken";
+
+/// A server with one mount and two connected viewers; the first one's
+/// session is first in the media thread's table.
+#[cfg(feature = "test-hooks")]
+fn two_viewers(url: &str) -> (WhepServer, MountHandle, [TestViewer; 2], String) {
+    let srv = WhepServer::bind(url).unwrap();
+    let m = srv.add_mount("/cam", MountConfig::default()).unwrap();
+    let mut viewers = [TestViewer::new(), TestViewer::new()];
+    let first = join(srv.local_addr(), "/cam", &mut viewers[0], false);
+    join(srv.local_addr(), "/cam", &mut viewers[1], false);
+    connect_all(&m, &mut viewers);
+    (srv, m, viewers, first)
+}
+
+/// Sends the hold-then-panic trigger from `v`'s socket and returns when
+/// the hold began.
+#[cfg(feature = "test-hooks")]
+fn hold_then_panic(srv: &WhepServer, v: &TestViewer) -> Instant {
+    let before = srv.stall_for_test().0;
+    v.sock
+        .send_to(HOLD_THEN_PANIC_MARKER, srv.media_addr())
+        .unwrap();
+    assert!(
+        eventually(|| srv.stall_for_test().0 != before, CONNECT),
+        "the session's step was never held"
+    );
+    srv.stall_for_test().0.expect("the hold began")
+}
+
+/// An offer read in the pass of a session panic: the panicked session
+/// counts neither against the cap nor in what is published in reply.
+#[cfg(feature = "test-hooks")]
+#[test]
+fn an_offer_in_the_pass_of_a_session_panic_does_not_count_that_session() {
+    // A round whose reads end after both holds could have run out says
+    // nothing (the session may be gone by then); it is run again.
+    for round in 0..3 {
+        let (srv, m, mut viewers, ended) = two_viewers("whep://127.0.0.1:0?max_viewers=2");
+        let began = hold_then_panic(&srv, &viewers[0]);
+        let offer = TestViewer::new().offer(true);
+        let (status, headers, answer) = whep_post(srv.local_addr(), "/cam", &offer, None);
+        let (stats, listed, gauge) = (srv.stats(), m.sessions(), m.stats().viewers);
+        let read_in_time = began.elapsed() < HOLD_LIMIT;
+        // Ends the second hold.
+        assert!(srv.wake_for_test());
+        if !read_in_time {
+            continue;
+        }
+        assert_eq!(status, 201, "round {round}: {answer} {stats:?}");
+        assert_eq!(
+            (stats.active_sessions, stats.sessions_ended_panic),
+            (2, 1),
+            "round {round}: {stats:?}"
+        );
+        assert_eq!(listed.len(), 2, "round {round}: {listed:?}");
+        assert!(
+            !listed.iter().any(|s| ended.ends_with(&s.id)),
+            "round {round}: the panicked session is listed: {ended} {listed:?}"
+        );
+        assert!(
+            listed.iter().any(|s| headers["location"].ends_with(&s.id)),
+            "round {round}: {listed:?}"
+        );
+        assert_eq!(gauge, 2, "round {round}");
+
+        let (status, _, _) = http(srv.local_addr(), "DELETE", &ended, &[], b"");
+        assert_eq!(status, 404);
+        for (i, (au, key)) in h264_gop().iter().take(5).enumerate() {
+            m.push_video(au, pts(i), *key).unwrap();
+        }
+        assert!(
+            viewers[1].pump(|v| v.frames.len() >= 5, DELIVER),
+            "{}",
+            viewers[1].trace()
+        );
+        assert_eq!(srv.stats().sessions_ended_panic, 1);
+        return;
+    }
+    panic!("no round read the replies before the holds ran out");
+}
+
+/// `end_sessions` read in the pass of a session panic counts only the
+/// sessions that were still open.
+#[cfg(feature = "test-hooks")]
+#[test]
+fn end_sessions_in_the_pass_of_a_session_panic_counts_only_open_sessions() {
+    for round in 0..3 {
+        let (srv, m, viewers, _) = two_viewers("whep://127.0.0.1:0");
+        let began = hold_then_panic(&srv, &viewers[0]);
+        let ended = srv.end_sessions("/cam");
+        let (stats, listed, gauge) = (srv.stats(), m.sessions(), m.stats().viewers);
+        let read_in_time = began.elapsed() < HOLD_LIMIT;
+        assert!(srv.wake_for_test());
+        if !read_in_time {
+            continue;
+        }
+        assert_eq!(
+            ended.unwrap(),
+            1,
+            "round {round}: only one session was open"
+        );
+        assert_eq!(
+            (stats.active_sessions, stats.sessions_ended_panic),
+            (0, 1),
+            "round {round}: {stats:?}"
+        );
+        assert!(listed.is_empty(), "round {round}: {listed:?}");
+        assert_eq!(gauge, 0, "round {round}");
+        return;
+    }
+    panic!("no round read the replies before the holds ran out");
+}
+
+/// A panic that leaves a session's state broken, so its every later step
+/// would panic too, ends the session once and is counted once.
+#[cfg(feature = "test-hooks")]
+#[test]
+fn a_session_whose_every_step_panics_is_counted_once() {
+    let (srv, m, mut viewers, ended) = two_viewers("whep://127.0.0.1:0");
+    viewers[0]
+        .sock
+        .send_to(BROKEN_SESSION_MARKER, srv.media_addr())
+        .unwrap();
+    assert!(
+        eventually(|| srv.stats().sessions_ended_panic >= 1, CONNECT),
+        "{:?}",
+        srv.stats()
+    );
+    for (i, (au, key)) in h264_gop().iter().take(5).enumerate() {
+        m.push_video(au, pts(i), *key).unwrap();
+    }
+    assert!(
+        viewers[1].pump(|v| v.frames.len() >= 5, DELIVER),
+        "{}",
+        viewers[1].trace()
+    );
+    assert!(srv.wake_for_test());
+    let s = srv.stats();
+    assert_eq!((s.sessions_ended_panic, s.active_sessions), (1, 1), "{s:?}");
+    let (status, _, _) = http(srv.local_addr(), "DELETE", &ended, &[], b"");
+    assert_eq!(status, 404);
+}
+
 /// A `recvonly` offer whose `m=` line lists only 120 and that maps 121,
 /// a number outside it, twice: str0m claims every `a=rtpmap`, so the
 /// second claim of 121 would panic it.
