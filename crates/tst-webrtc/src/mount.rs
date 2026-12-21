@@ -17,7 +17,7 @@
 //! message is dropped and counted.
 
 use std::collections::VecDeque;
-use std::sync::atomic::{AtomicBool, Ordering};
+use std::sync::atomic::{AtomicBool, Ordering, fence};
 use std::sync::mpsc::{Receiver, SyncSender, TrySendError};
 use std::sync::{Arc, Mutex, MutexGuard, PoisonError};
 
@@ -440,7 +440,16 @@ impl MountState {
                     }
                     dropping = !sent;
                 }
-                Err(TrySendError::Disconnected(_)) => return Err(PushError::Closed),
+                Err(TrySendError::Disconnected(_)) => {
+                    // std's sender reads the disconnection with a Relaxed
+                    // load; the receiver's drop sets it with a SeqCst
+                    // `fetch_or`. An acquire fence after the load that saw it
+                    // makes what the media thread stored before that drop
+                    // (the readers, the flag) visible to what this thread
+                    // reads next.
+                    fence(Ordering::Acquire);
+                    return Err(PushError::Closed);
+                }
             }
         }
         if sent {

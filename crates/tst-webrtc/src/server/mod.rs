@@ -19,7 +19,7 @@ use std::collections::HashMap;
 use std::net::{IpAddr, Ipv4Addr, Ipv6Addr, SocketAddr, TcpListener, TcpStream};
 #[cfg(feature = "tls")]
 use std::path::Path;
-use std::sync::atomic::{AtomicBool, AtomicU32, AtomicU64, AtomicUsize, Ordering};
+use std::sync::atomic::{AtomicBool, AtomicU32, AtomicU64, AtomicUsize, Ordering, fence};
 use std::sync::mpsc::{self, RecvTimeoutError, SyncSender, TrySendError};
 use std::sync::{Arc, Mutex, PoisonError};
 use std::time::{Duration, Instant};
@@ -100,7 +100,15 @@ impl ControlLink {
         match self.tx.try_send(make(reply)) {
             Ok(()) => {}
             Err(TrySendError::Full(_)) => return Err(Unanswered::Late),
-            Err(TrySendError::Disconnected(_)) => return Err(Unanswered::Gone),
+            Err(TrySendError::Disconnected(_)) => {
+                // std's sender reads the disconnection with a Relaxed load;
+                // the receiver's drop sets it with a SeqCst `fetch_or`. An
+                // acquire fence after the load that saw it makes what the
+                // media thread stored before that drop (the readers, the
+                // flag) visible to what this thread reads next.
+                fence(Ordering::Acquire);
+                return Err(Unanswered::Gone);
+            }
         }
         self.waker.wake();
         rx.recv_timeout(CONTROL_REPLY_TIMEOUT).map_err(|e| match e {
@@ -124,7 +132,11 @@ impl ControlLink {
         loop {
             match self.tx.try_send(msg) {
                 Ok(()) => break,
-                Err(TrySendError::Disconnected(_)) => return Unanswered::Gone,
+                Err(TrySendError::Disconnected(_)) => {
+                    // As in `request`: the disconnection was read Relaxed.
+                    fence(Ordering::Acquire);
+                    return Unanswered::Gone;
+                }
                 Err(TrySendError::Full(back)) if Instant::now() < deadline => {
                     msg = back;
                     std::thread::sleep(Duration::from_millis(1));
