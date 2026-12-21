@@ -449,7 +449,8 @@ impl PyHlsPublisherBuilder {
     /// connection: of the client sources (an IPv4 address or an IPv6 /64)
     /// with one, the one that holds the most places gives its oldest.
     /// Failing that it takes the place of a connection whose client has
-    /// taken nothing for 3 s: of the sources other than the newcomer's with
+    /// taken nothing for 3 s while every place is held (or half of the write
+    /// timeout, when shorter): of the sources other than the newcomer's with
     /// one, the one that holds the most gives the one stalled longest.
     /// Behind one NAT or proxy every client is one source (the HLS guide,
     /// "The cap and eviction").
