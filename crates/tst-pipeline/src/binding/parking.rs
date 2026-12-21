@@ -36,7 +36,9 @@
 //! instead of the session's cancel, which marks the cancel as the caller's
 //! before it fires it, and ends the session through [`ParkingSlot::end`],
 //! which reads that mark before it wakes anything: the session's end then
-//! knows whether the caller cancelled it (see `tst_pipeline::ending`).
+//! knows whether the caller cancelled it (see `tst_pipeline::ending`). A
+//! conversion hands the mark on (`ParkingSlot::caller_mark`) to the object
+//! the value moves into, whose end reads it too.
 
 use std::sync::atomic::{AtomicBool, Ordering};
 use std::sync::{Arc, Mutex, PoisonError, TryLockError};
@@ -266,6 +268,16 @@ impl<T> ParkingSlot<T> {
             mark: Arc::clone(&self.mark),
             cancel: Arc::clone(&self.cancel),
         })
+    }
+
+    /// The mark [`Self::caller_cancel`]'s handles set, shared, for the
+    /// object a conversion moves the value into: its end reads the mark
+    /// beside its own, so a handle taken from this slot before the
+    /// conversion still counts as the caller's cancel.
+    #[doc(hidden)]
+    #[must_use]
+    pub fn caller_mark(&self) -> Arc<AtomicBool> {
+        Arc::clone(&self.mark)
     }
 
     /// Take the value as [`Self::take_for_close`] does and end it with `f`.

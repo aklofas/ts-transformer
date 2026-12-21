@@ -66,7 +66,11 @@
 //!   through its method for a `T: Close`. A caller's cancel racing
 //!   `close()` on another thread is decided by which reads the mark first:
 //!   a cancel that lands after `Owned::close` has read it gives the
-//!   ordinary close.
+//!   ordinary close. A value converted from a session that marks its
+//!   caller's cancels itself (an RTSP push) carries that session's mark
+//!   (`Owned::with_caller_mark`), and every end reads it beside its own, so
+//!   a cancel handle taken from the session before the conversion counts
+//!   too. `Owned` never sets a carried mark.
 //! - **Snapshot getters never take the slot**; **`cancel()` never takes the
 //!   slot** — the cancel handle is an `Arc` read lock-free, so a cancel
 //!   never waits behind the parked call it must wake.
@@ -166,6 +170,9 @@ pub struct Owned<T, S = ()> {
     /// cancel fired through a handed-out handle is visible to
     /// [`Self::is_cancelled`] exactly like [`Self::cancel`].
     cancel: Arc<OwnedCancel>,
+    /// The caller's mark of the session the value was converted from, read
+    /// beside `cancel`'s own; `None` for every other value.
+    carried_mark: Option<Arc<AtomicBool>>,
     #[cfg(feature = "std")]
     end_reason: Option<EndReasonHandle>,
     snapshot: S,
@@ -223,10 +230,24 @@ impl<T, S> Owned<T, S> {
                 cancelled: AtomicBool::new(false),
                 by_caller: AtomicBool::new(false),
             }),
+            carried_mark: None,
             #[cfg(feature = "std")]
             end_reason: None,
             snapshot,
         }
+    }
+
+    /// Read `mark` as the caller's cancel too: once it is set, the value's
+    /// end abandons its transport as after [`Self::cancel`]. For a value
+    /// converted from a session whose caller's cancel handles set `mark`,
+    /// shared, not copied, so a handle taken from the session before the
+    /// conversion and fired before the end still counts. `Owned` only reads
+    /// it. `None` changes nothing.
+    #[doc(hidden)]
+    #[must_use]
+    pub fn with_caller_mark(mut self, mark: Option<Arc<AtomicBool>>) -> Self {
+        self.carried_mark = mark;
+        self
     }
 
     /// The cancel handle as a shareable `Arc<dyn TransportCancel>` — for
@@ -273,9 +294,13 @@ impl<T, S> Owned<T, S> {
     }
 
     /// How the value's end ends its transport: `Abandon` once the caller's
-    /// cancel ran, else `Close`.
+    /// cancel ran (on this handle or through a carried mark), else `Close`.
     fn ending(&self) -> Ending {
-        if self.cancel.by_caller.load(Ordering::SeqCst) {
+        let carried = self
+            .carried_mark
+            .as_ref()
+            .is_some_and(|m| m.load(Ordering::SeqCst));
+        if carried || self.cancel.by_caller.load(Ordering::SeqCst) {
             Ending::Abandon
         } else {
             Ending::Close
@@ -2123,6 +2148,101 @@ mod ending_tests {
         owned.close().expect("the second close");
         gate.open();
         first.join().expect("the first close");
+        assert_eq!(
+            read(&r),
+            [("close", Ending::Close), ("drop", Ending::Close)]
+        );
+    }
+
+    /// An `Owned` over a [`Probe`] that reads `mark` beside its own, as a
+    /// shell converted from a push session reads the session's mark.
+    fn probe_with_mark(mark: &Arc<AtomicBool>) -> (Owned<Probe>, FlagCancel, Readings) {
+        let (owned, latch, r) = probe(false);
+        (owned.with_caller_mark(Some(Arc::clone(mark))), latch, r)
+    }
+
+    /// A carried mark set before the end is the caller's cancel at every
+    /// end: `close`, the implicit drop and a panic retire.
+    #[test]
+    fn a_carried_mark_counts_at_every_end() {
+        for set in [false, true] {
+            let want = if set { Ending::Abandon } else { Ending::Close };
+            let mark = Arc::new(AtomicBool::new(set));
+            let (owned, _, r) = probe_with_mark(&mark);
+            owned.close().expect("close");
+            assert_eq!(
+                read(&r),
+                [("close", want), ("drop", want)],
+                "close, set {set}"
+            );
+
+            let (owned, _, r) = probe_with_mark(&mark);
+            drop(owned);
+            assert_eq!(read(&r), [("drop", want)], "drop, set {set}");
+
+            let (owned, _, r) = probe_with_mark(&mark);
+            let got: Result<(), HandleState> = owned.with_mut(|_| panic!("retire"));
+            assert!(matches!(got, Err(HandleState::Panicked { .. })), "{got:?}");
+            assert_eq!(read(&r), [("drop", want)], "retire, set {set}");
+        }
+    }
+
+    /// The mark is shared: set after the `Owned` was built, it counts. The
+    /// `Owned`'s own wake and its own caller's cancel leave it as it was.
+    #[test]
+    fn a_carried_mark_is_shared_and_only_read() {
+        let mark = Arc::new(AtomicBool::new(false));
+        let (owned, _, r) = probe_with_mark(&mark);
+        mark.store(true, Ordering::SeqCst);
+        owned.close().expect("close");
+        assert_eq!(read(&r)[0], ("close", Ending::Abandon));
+
+        let mark = Arc::new(AtomicBool::new(false));
+        let (owned, latch, r) = probe_with_mark(&mark);
+        owned.close().expect("close");
+        assert!(latch.is_cancelled(), "close wakes first");
+        assert!(
+            !mark.load(Ordering::SeqCst),
+            "the wake set the carried mark"
+        );
+        assert_eq!(
+            read(&r),
+            [("close", Ending::Close), ("drop", Ending::Close)]
+        );
+
+        let (owned, _, _) = probe_with_mark(&mark);
+        owned.cancel();
+        assert!(
+            !mark.load(Ordering::SeqCst),
+            "the cancel set the carried mark"
+        );
+    }
+
+    /// A carried mark set after `close` has read it (the close held inside
+    /// its wake, before its take) does not count: the ordinary close.
+    #[test]
+    fn a_carried_mark_set_after_the_close_read_it_does_not_count() {
+        let (t, _) = EndLog::new();
+        let gate = Gate::new(t.latch.clone(), true);
+        let r = Readings::default();
+        let value = Probe {
+            t,
+            readings: Arc::clone(&r),
+            close_panics: false,
+        };
+        let mark = Arc::new(AtomicBool::new(false));
+        let owned = Arc::new(
+            Owned::new(value, Arc::clone(&gate) as Arc<dyn TransportCancel>, ())
+                .with_caller_mark(Some(Arc::clone(&mark))),
+        );
+        let closing = {
+            let owned = Arc::clone(&owned);
+            std::thread::spawn(move || owned.close().expect("close"))
+        };
+        wait_for("the close's wake", || gate.is_holding());
+        mark.store(true, Ordering::SeqCst);
+        gate.open();
+        closing.join().expect("the close");
         assert_eq!(
             read(&r),
             [("close", Ending::Close), ("drop", Ending::Close)]

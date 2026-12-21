@@ -7,6 +7,7 @@
 //! [API stability reference](https://github.com/aklofas/ts-transformer/blob/main/docs/reference/api-stability.md).
 
 use alloc::sync::Arc;
+use core::sync::atomic::AtomicBool;
 use tst_core::cancel::FlagCancel;
 use tst_core::transport::{RecvTransport, Transport, TransportCancel};
 
@@ -26,6 +27,11 @@ pub struct Opened<T> {
     /// The local address the opener bound, when it binds one; `None` for a
     /// transport that connects out or does not report it.
     pub local_addr: Option<core::net::SocketAddr>,
+    /// The caller's mark of the session the transport was converted from,
+    /// for the shell's `Owned` to read (`Owned::with_caller_mark`); `None`
+    /// for a transport an opener made.
+    #[doc(hidden)]
+    pub caller_mark: Option<Arc<AtomicBool>>,
 }
 
 impl<T> Opened<T> {
@@ -36,6 +42,7 @@ impl<T> Opened<T> {
             cancel,
             domain,
             local_addr: None,
+            caller_mark: None,
         }
     }
 
@@ -43,6 +50,16 @@ impl<T> Opened<T> {
     #[must_use]
     pub fn with_local_addr(mut self, addr: core::net::SocketAddr) -> Self {
         self.local_addr = Some(addr);
+        self
+    }
+
+    /// Carry the caller's mark of the session the transport was converted
+    /// from: the shell over it reads a cancel handle taken from that session
+    /// as the caller's.
+    #[doc(hidden)]
+    #[must_use]
+    pub fn with_caller_mark(mut self, mark: Arc<AtomicBool>) -> Self {
+        self.caller_mark = Some(mark);
         self
     }
 }
