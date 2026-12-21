@@ -1139,10 +1139,10 @@ enum LingerEnd {
     /// The kernel reports the connection gone: an error is pending on a
     /// socket it has closed (the client's reset, its own time-out); on
     /// macOS, the socket is closed with bytes the client never
-    /// acknowledged; on Windows, a read after the client's end of its side
-    /// fails. On Linux and macOS an error that leaves the connection
-    /// open, such as the one an ICMP unreachable leaves on Linux, does not
-    /// end the linger; elsewhere every pending error does.
+    /// acknowledged; on Windows, a read fails. On Linux and macOS an error
+    /// that leaves the connection open, such as the one an ICMP unreachable
+    /// leaves on Linux, does not end the linger; elsewhere every pending
+    /// error does.
     Gone,
     /// The client took nothing for `write_timeout`, or less than
     /// `min_send_rate` over one.
@@ -1377,12 +1377,15 @@ async fn linger_until(
     let mut discarded = 0usize;
     let mut buf = [0u8; 4096];
     loop {
-        match held {
-            // Once at most the server's FIN is left, the client has taken
-            // every byte.
-            Some(n) if all_taken(n) => return LingerEnd::Taken,
-            None if client_ended => return LingerEnd::Taken,
-            _ => {}
+        // Once at most the server's FIN is left, the client has taken every
+        // byte. A reset that came since the last look for one can make the
+        // count on Windows fail, or read 0 (nothing is in flight any more).
+        if held.map_or(client_ended, all_taken) {
+            return if reset_pending(sock, windows) {
+                LingerEnd::Gone
+            } else {
+                LingerEnd::Taken
+            };
         }
         let now = tokio::time::Instant::now();
         if now >= deadline {
@@ -1414,21 +1417,7 @@ async fn linger_until(
             }
             _ = tokio::time::sleep_until(wake) => {}
         }
-        // Windows sets no pending error for a reset that comes while no call
-        // is in progress, as after the client has ended its side; a read
-        // finds it ("If the connection has been reset, a recv will fail with
-        // the error WSAECONNRESET", Winsock's `recv`).
-        if windows
-            && client_ended
-            && matches!(sock.try_read(&mut buf), Err(e) if e.kind() != io::ErrorKind::WouldBlock)
-        {
-            return LingerEnd::Gone;
-        }
-        // A pending error, also once the client has ended its side and
-        // nothing more is read. One that leaves the connection open (on
-        // Linux, the soft error an ICMP unreachable leaves) is cleared by
-        // this read, and the wait goes on.
-        if !matches!(sock.take_error(), Ok(None)) && connection_ended(sock) {
+        if reset_pending(sock, windows) {
             return LingerEnd::Gone;
         }
         let now_held = count(sock);
@@ -1458,6 +1447,24 @@ async fn linger_until(
             window = (now, now_held);
         }
     }
+}
+
+/// Whether the kernel reports `sock`'s connection gone. A pending error that
+/// leaves the connection open (on Linux, the soft error an ICMP unreachable
+/// leaves) is cleared by this look, and the linger goes on.
+///
+/// Windows sets no pending error for a reset that comes while no call is in
+/// progress; a read finds it ("If the connection has been reset, a recv will
+/// fail with the error WSAECONNRESET", Winsock's `recv`), here a peek, which
+/// leaves what the client sent for the linger to count.
+fn reset_pending(sock: &TcpStream, windows: bool) -> bool {
+    if windows {
+        let peeked = socket2::SockRef::from(sock).peek(&mut [std::mem::MaybeUninit::uninit(); 1]);
+        if matches!(peeked, Err(e) if e.kind() != io::ErrorKind::WouldBlock) {
+            return true;
+        }
+    }
+    !matches!(sock.take_error(), Ok(None)) && connection_ended(sock)
 }
 
 /// Whether a count from [`unacknowledged`] on a lingering socket means the
@@ -2425,6 +2432,20 @@ mod tests {
     ) {
         let listener = TcpListener::bind("127.0.0.1:0").await.unwrap();
         let client = std::net::TcpStream::connect(listener.local_addr().unwrap()).unwrap();
+        guard_holding(16 * 1024, listener, client).await
+    }
+
+    /// [`guard_holding_bytes`] with `bytes` for a client that connected to
+    /// `listener`.
+    async fn guard_holding(
+        bytes: usize,
+        listener: TcpListener,
+        client: std::net::TcpStream,
+    ) -> (
+        StallGuard,
+        oneshot::Receiver<StallGuard>,
+        std::net::TcpStream,
+    ) {
         let (sock, _) = listener.accept().await.unwrap();
         let (back, lingering) = oneshot::channel();
         let cancel = CancellationToken::new();
@@ -2437,7 +2458,7 @@ mod tests {
             activity,
             back,
         );
-        guard.write_all(&[0; 16 * 1024]).await.unwrap();
+        guard.write_all(&vec![0; bytes]).await.unwrap();
         (guard, lingering, client)
     }
 
@@ -2608,28 +2629,102 @@ mod tests {
         });
     }
 
-    /// The client's reset is seen before a count that fails because of it,
-    /// which would read as the end of a client that has ended its side.
+    /// What the kernel says of the server's socket `sock`, and whether the
+    /// client's reset is in: on Windows by a peek, elsewhere by the socket's
+    /// state, which leaves the pending error for the linger to find.
+    fn look_for_a_reset(sock: &TcpStream, written: u64) -> (String, bool) {
+        let count = unacknowledged(sock, written);
+        if cfg!(windows) {
+            let peeked =
+                socket2::SockRef::from(sock).peek(&mut [std::mem::MaybeUninit::uninit(); 1]);
+            let reset = matches!(&peeked, Err(e) if e.kind() != io::ErrorKind::WouldBlock);
+            (format!("peek {peeked:?}, count {count:?}"), reset)
+        } else {
+            let ended = connection_ended(sock);
+            (format!("closed {ended}, count {count:?}"), ended)
+        }
+    }
+
+    /// The client's reset can come after the linger has looked for one and
+    /// before it asks for the count, which may then fail or read 0: as from
+    /// a client that has ended its side, or has taken every byte.
     #[test]
-    fn a_count_that_fails_after_the_clients_reset_does_not_read_as_taken() {
-        on_a_runtime(async {
-            let (mut guard, client) = lingering_guard().await;
-            client.shutdown(std::net::Shutdown::Write).unwrap();
-            let reset = std::cell::Cell::new(false);
-            tokio::join!(
-                guard.linger_on(true, |_| (!reset.get()).then_some(16 * 1024)),
-                async {
-                    // Long enough for the linger to read the client's end.
-                    tokio::time::sleep(Duration::from_millis(200)).await;
-                    // Closed with the bytes unread: the client's kernel resets.
-                    drop(client);
-                    // Holds up the linger's next look until the reset is in.
-                    std::thread::sleep(Duration::from_millis(50));
-                    reset.set(true);
+    fn a_reset_that_comes_as_the_count_is_asked_does_not_read_as_taken() {
+        for (client_ends, after) in [
+            (true, None),
+            (true, Some(0)),
+            (false, None),
+            (false, Some(0)),
+        ] {
+            on_a_runtime(async {
+                // Through a small window most of the bytes stay with the
+                // server, whose kernel goes on sending them to a client that
+                // has closed: Windows may answer only those with a reset.
+                const BYTES: usize = 64 * 1024;
+                let listener = TcpListener::bind("127.0.0.1:0").await.unwrap();
+                let client =
+                    socket2::Socket::new(socket2::Domain::IPV4, socket2::Type::STREAM, None)
+                        .unwrap();
+                client.set_recv_buffer_size(4096).unwrap();
+                client
+                    .connect(&listener.local_addr().unwrap().into())
+                    .unwrap();
+                let (guard, lingering, client) =
+                    guard_holding(BYTES, listener, client.into()).await;
+                drop(guard);
+                let mut guard = lingering.await.unwrap();
+                if client_ends {
+                    client.shutdown(std::net::Shutdown::Write).unwrap();
                 }
-            );
-            assert!(guard.reset && !guard.taken);
-            assert_eq!(guard.counters.write_timeouts.load(Ordering::Relaxed), 0);
-        });
+                let client = std::cell::Cell::new(Some(client));
+                let (asked, reset) = (std::cell::Cell::new(0), std::cell::Cell::new(false));
+                let looks = std::cell::RefCell::new(Vec::new());
+                let began = Instant::now();
+                let count = |sock: &TcpStream| {
+                    let look = || {
+                        let (seen, reset) = look_for_a_reset(sock, BYTES as u64);
+                        let at = began.elapsed().as_millis();
+                        looks.borrow_mut().push(format!("{at} ms {seen}"));
+                        reset
+                    };
+                    asked.set(asked.get() + 1);
+                    // By the fourth the linger has read the client's end.
+                    if asked.get() < 4 {
+                        look();
+                        return Some(BYTES);
+                    }
+                    // Closed with bytes unread: the client's kernel resets.
+                    drop(client.take());
+                    let deadline = Instant::now() + Duration::from_secs(5);
+                    while !reset.get() && Instant::now() < deadline {
+                        reset.set(look());
+                        std::thread::sleep(Duration::from_millis(10));
+                    }
+                    after
+                };
+                let linger =
+                    tokio::time::timeout(Duration::from_secs(8), guard.linger_on(true, count));
+                let ended = linger.await.is_ok();
+                let read = guard.sock().try_read(&mut [0u8; 1]);
+                let pending = guard.sock().take_error();
+                let seen = format!(
+                    "the client ended its side first: {client_ends}, the count after its reset \
+                     {after:?}; the linger ended: {ended}, reset {}, taken {}; a read then \
+                     {read:?}, the pending error then {pending:?}; at each count {:?}",
+                    guard.reset,
+                    guard.taken,
+                    looks.borrow()
+                );
+                assert!(reset.get(), "no reset reached the server's socket; {seen}");
+                assert!(ended, "the linger went on after the reset; {seen}");
+                assert!(!guard.taken, "the reset read as every byte taken; {seen}");
+                assert!(guard.reset, "the linger did not see the reset; {seen}");
+                assert_eq!(
+                    guard.counters.write_timeouts.load(Ordering::Relaxed),
+                    0,
+                    "{seen}"
+                );
+            });
+        }
     }
 }
