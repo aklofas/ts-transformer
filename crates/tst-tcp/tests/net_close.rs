@@ -34,7 +34,7 @@ use small_window::small_window_listener;
 
 use std::io::{ErrorKind, Read, Write};
 use std::net::TcpListener as StdTcpListener;
-use std::sync::atomic::{AtomicBool, Ordering};
+use std::sync::atomic::{AtomicBool, AtomicUsize, Ordering};
 use std::sync::{Arc, mpsc};
 use std::thread;
 use std::time::{Duration, Instant};
@@ -522,6 +522,125 @@ fn a_close_to_a_fast_receiver_ends_at_its_end_of_file_loopback() {
     assert!(
         took <= scaled(ms(100)),
         "the close to a receiver that closes at once took {took:?}"
+    );
+}
+
+/// The last send met a full send buffer; the receiver then reads every
+/// byte the sends accepted and closes before the sender's end: `finish`
+/// returns `Ok`, at once. On macOS the kernel refuses every socket option
+/// once both directions have ended (XNU's `sosetoptlock`), so the close's
+/// first wait is refused with no error pending, and only the read without
+/// a wait that follows tells the receiver's end of file from a loss.
+#[test]
+fn finish_after_a_stalled_send_and_the_receivers_end_of_file_returns_ok_loopback() {
+    let l = small_window_listener();
+    let port = l.local_addr().unwrap().port();
+    let (go, go_rx) = mpsc::channel::<()>();
+    let (count, count_rx) = mpsc::channel::<usize>();
+    // Reads nothing until the go, then every byte the sends accepted, then
+    // closes.
+    let peer = thread::spawn(move || {
+        let (mut s, _) = l.accept().expect("peer accept");
+        go_rx
+            .recv_timeout(scaled(Duration::from_secs(30)))
+            .expect("the go");
+        s.set_read_timeout(Some(ms(20))).unwrap();
+        let (mut got, mut want) = (Vec::new(), None);
+        let mut buf = vec![0u8; 64 * 1024];
+        while want.is_none_or(|w| got.len() < w) {
+            want = want.or_else(|| count_rx.try_recv().ok());
+            match s.read(&mut buf) {
+                Ok(0) => break,
+                Ok(n) => got.extend_from_slice(&buf[..n]),
+                Err(e) if matches!(e.kind(), ErrorKind::WouldBlock | ErrorKind::TimedOut) => {}
+                Err(e) => panic!("the peer's read after {} bytes: {e}", got.len()),
+            }
+        }
+        got
+    });
+    let mut t = TcpTransport::connect(&format!("tcp://127.0.0.1:{port}")).expect("connect");
+    let data = Arc::new(numbered(BUNDLE * 16000));
+    let returns = Arc::new(AtomicUsize::new(0));
+    let refused = Arc::new(AtomicBool::new(false));
+    let stop = Arc::new(AtomicBool::new(false));
+    let sending = {
+        let (data, returns, refused, stop) = (
+            Arc::clone(&data),
+            Arc::clone(&returns),
+            Arc::clone(&refused),
+            Arc::clone(&stop),
+        );
+        thread::spawn(move || {
+            let mut accepted = 0usize;
+            for chunk in data.chunks(BUNDLE) {
+                loop {
+                    if stop.load(Ordering::Acquire) {
+                        return (t, accepted);
+                    }
+                    let r = t.send_bytes(chunk);
+                    returns.fetch_add(1, Ordering::AcqRel);
+                    match r {
+                        Ok(()) => {
+                            accepted += chunk.len();
+                            break;
+                        }
+                        Err(TransportError::Backpressure { .. }) => {
+                            refused.store(true, Ordering::Release);
+                        }
+                        Err(e) => panic!("send after {accepted} bytes: {e:?}"),
+                    }
+                }
+            }
+            panic!("the whole stream was accepted: no send met a full buffer");
+        })
+    };
+    // A send met a full buffer: one was refused, or one has not returned
+    // for 300 ms (it took part of its bundle and waits for the rest).
+    let until = Instant::now() + scaled(Duration::from_secs(10));
+    let mut seen = (returns.load(Ordering::Acquire), Instant::now());
+    while !refused.load(Ordering::Acquire) {
+        assert!(Instant::now() < until, "no send met a full buffer");
+        thread::sleep(ms(10));
+        let n = returns.load(Ordering::Acquire);
+        if n != seen.0 {
+            seen = (n, Instant::now());
+        } else if seen.1.elapsed() >= ms(300) {
+            break;
+        }
+    }
+    // The receiver reads only once the sends have stopped or one waits, so
+    // the last send met the full buffer too.
+    stop.store(true, Ordering::Release);
+    let waiting_until = Instant::now() + ms(300);
+    while !sending.is_finished() && Instant::now() < waiting_until {
+        thread::sleep(ms(5));
+    }
+    go.send(()).expect("the receiver waits");
+    let (mut t, accepted) = sending.join().expect("the sends");
+    count.send(accepted).expect("the receiver reads");
+    let got = peer.join().expect("the peer");
+    // The receiver's end of file reaches the sender before its end begins.
+    thread::sleep(ms(50));
+    let t0 = Instant::now();
+    let ended = Transport::finish(&mut t);
+    let took = t0.elapsed();
+    eprintln!(
+        "the sends accepted {accepted} bytes; the receiver read {} and closed; finish took \
+         {took:?} and returned {ended:?}",
+        got.len()
+    );
+    assert!(
+        got == data[..accepted],
+        "{}",
+        departure(&got, &data[..accepted])
+    );
+    assert!(
+        ended.is_ok(),
+        "finish returned {ended:?} although the receiver read every byte"
+    );
+    assert!(
+        took <= scaled(ms(100)),
+        "finish after the receiver's end of file took {took:?}"
     );
 }
 

@@ -10,7 +10,7 @@ use rustls::{ClientConfig, ClientConnection, ServerConfig, ServerConnection, Str
 
 use crate::config::TcpConfig;
 use crate::error::TcpError;
-use crate::poll_stream::PollStream;
+use crate::poll_stream::{PollStream, WaitRefused};
 use crate::recv_knobs::apply_knobs;
 use crate::transport::TcpTransport;
 use crate::url::TcpUrl;
@@ -110,9 +110,13 @@ impl TlsStream {
     /// write them while the send buffer takes bytes, until all are written,
     /// `deadline`, `stop()` or a socket error; at the deadline or the stop,
     /// what the send buffer takes without a wait is still written. A wait
-    /// (at most [`WRITE_OUT_STEP`]) in which the send buffer took nothing
-    /// reads and discards what the peer has sent since, so a peer blocked
-    /// on its own write does not stop reading.
+    /// the socket refuses stands for the error it has pending; with none
+    /// pending, what the send buffer takes without a wait is written and
+    /// the write-out ends there (it runs before the write side is shut, so
+    /// on macOS only a reset connection refuses it, its error pending
+    /// unless a read took it). A wait (at most [`WRITE_OUT_STEP`]) in which
+    /// the send buffer took nothing reads and discards what the peer has
+    /// sent since, so a peer blocked on its own write does not stop reading.
     ///
     /// Returns the TLS bytes left unwritten, which are dropped (the receiver
     /// reads a truncated stream), and the error that stopped the writes.
@@ -189,9 +193,18 @@ where
             err = write_what_fits(conn, sock);
             break;
         }
-        if let Err(e) = sock.set_wait(left.min(WRITE_OUT_STEP)) {
-            err = Some(e);
-            break;
+        match sock.set_wait(left.min(WRITE_OUT_STEP)) {
+            Ok(()) => {}
+            Err(WaitRefused::Pending(e)) => {
+                err = Some(e);
+                break;
+            }
+            // One write without a wait decides: its error, or the refusal
+            // when records are left that no wait can be set for.
+            Err(WaitRefused::Alone(e)) => {
+                err = write_what_fits(conn, sock).or_else(|| conn.wants_write().then_some(e));
+                break;
+            }
         }
         match conn.write_tls(sock) {
             Ok(_) => {}

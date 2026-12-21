@@ -9,7 +9,7 @@ use std::time::{Duration, Instant};
 
 use tst_core::cancel::CANCEL_POLL_INTERVAL;
 
-use crate::poll_stream::PollStream;
+use crate::poll_stream::{PollStream, WaitRefused};
 use crate::transport::InnerStream;
 
 /// The shortest bound of an ordinary close: the RTSP server's linger.
@@ -219,8 +219,10 @@ pub(crate) fn close_in_order(
 /// The calls the read-on makes on its socket.
 trait ReadOnSocket {
     /// How long the next read may wait.
-    fn set_wait(&mut self, wait: Duration) -> io::Result<()>;
+    fn set_wait(&mut self, wait: Duration) -> Result<(), WaitRefused>;
     fn read(&mut self, buf: &mut [u8]) -> io::Result<usize>;
+    /// One read without a wait.
+    fn read_now(&mut self, buf: &mut [u8]) -> io::Result<usize>;
     /// Read and discard what has arrived, without waiting.
     fn discard_arrived(&mut self);
     /// The kernel's count of unsent bytes, where the system gives one.
@@ -228,12 +230,16 @@ trait ReadOnSocket {
 }
 
 impl ReadOnSocket for PollStream {
-    fn set_wait(&mut self, wait: Duration) -> io::Result<()> {
+    fn set_wait(&mut self, wait: Duration) -> Result<(), WaitRefused> {
         PollStream::set_wait(self, wait)
     }
 
     fn read(&mut self, buf: &mut [u8]) -> io::Result<usize> {
         Read::read(self, buf)
+    }
+
+    fn read_now(&mut self, buf: &mut [u8]) -> io::Result<usize> {
+        PollStream::read_now(self, buf)
     }
 
     fn discard_arrived(&mut self) {
@@ -258,10 +264,15 @@ fn read_error(e: &io::Error) -> String {
 /// [`CLOSE_DISCARD_CAP`] or an error. A read error or the cap loses what
 /// the kernel has not sent (the peer reset the connection, or this end
 /// closes with unread data, which resets it), so either reports it when
-/// there was any. A refused wait stands for the read it was set for
-/// (macOS refuses a socket option on a reset connection). A stop still
-/// reads what has already arrived, without waiting, so the descriptor's
-/// close that follows does not reset the connection over it.
+/// there was any. A refused wait that carries the socket's pending error
+/// stands for the read it was set for, failed with that error (macOS
+/// refuses a socket option on a reset connection). A refusal with no error
+/// pending (macOS refuses every option once both directions have ended,
+/// in order too) is followed by one read without a wait, and that read
+/// decides: the end of file, data (read on), an error, or nothing yet,
+/// which ends the read-on as the bound does. A stop still reads what has
+/// already arrived, without waiting, so the descriptor's close that
+/// follows does not reset the connection over it.
 fn read_on(
     sock: &mut impl ReadOnSocket,
     deadline: Instant,
@@ -300,19 +311,29 @@ fn read_on(
                 None,
             );
         }
-        if let Err(e) = sock.set_wait(left.min(CANCEL_POLL_INTERVAL)) {
-            return lost(sock.unsent(), read_error(&e), e.raw_os_error());
-        }
-        match sock.read(&mut chunk) {
+        let (read, waited) = match sock.set_wait(left.min(CANCEL_POLL_INTERVAL)) {
+            Ok(()) => (sock.read(&mut chunk), true),
+            Err(WaitRefused::Pending(e)) => {
+                return lost(sock.unsent(), read_error(&e), e.raw_os_error());
+            }
+            Err(WaitRefused::Alone(_)) => (sock.read_now(&mut chunk), false),
+        };
+        match read {
             Ok(0) => return None,
             Ok(n) => discarded += n,
+            Err(e) if e.kind() == std::io::ErrorKind::Interrupted => {}
             Err(e)
                 if matches!(
                     e.kind(),
-                    std::io::ErrorKind::WouldBlock
-                        | std::io::ErrorKind::TimedOut
-                        | std::io::ErrorKind::Interrupted
-                ) => {}
+                    std::io::ErrorKind::WouldBlock | std::io::ErrorKind::TimedOut
+                ) =>
+            {
+                // After a read without a wait: nothing has arrived, and no
+                // wait can be set to wait for more.
+                if !waited {
+                    return None;
+                }
+            }
             // The kernel's count (sequence numbers) outlives the reset
             // that emptied its queue.
             Err(e) => return lost(sock.unsent(), read_error(&e), e.raw_os_error()),
@@ -325,17 +346,19 @@ mod tests {
     use super::*;
     use std::collections::VecDeque;
 
-    /// A socket for the read-on that answers from a script: each read takes
-    /// the next answer (`WouldBlock` once they run out), and the kernel's
-    /// count reads `before` until a read or a wait has failed, `after`
-    /// then.
+    /// A socket for the read-on that answers from a script: each wait is
+    /// refused with `refuse_wait()` when it is set, each read (with or
+    /// without a wait) takes the next answer (`WouldBlock` once they run
+    /// out), and the kernel's count reads `before` until a read or a wait
+    /// has failed, `after` then.
     struct Scripted {
-        refuse_wait: Option<io::ErrorKind>,
+        refuse_wait: Option<fn() -> WaitRefused>,
         reads: VecDeque<io::Result<usize>>,
         before: Option<usize>,
         after: Option<usize>,
         failed: bool,
         discarded: bool,
+        reads_without_a_wait: usize,
     }
 
     impl Scripted {
@@ -347,16 +370,17 @@ mod tests {
                 after,
                 failed: false,
                 discarded: false,
+                reads_without_a_wait: 0,
             }
         }
     }
 
     impl ReadOnSocket for Scripted {
-        fn set_wait(&mut self, _: Duration) -> io::Result<()> {
+        fn set_wait(&mut self, _: Duration) -> Result<(), WaitRefused> {
             match self.refuse_wait {
-                Some(kind) => {
+                Some(refusal) => {
                     self.failed = true;
-                    Err(io::Error::from(kind))
+                    Err(refusal())
                 }
                 None => Ok(()),
             }
@@ -373,6 +397,11 @@ mod tests {
                 self.failed = true;
             }
             r
+        }
+
+        fn read_now(&mut self, buf: &mut [u8]) -> io::Result<usize> {
+            self.reads_without_a_wait += 1;
+            self.read(buf)
         }
 
         fn discard_arrived(&mut self) {
@@ -393,37 +422,97 @@ mod tests {
         )
     }
 
-    /// A refused wait stands for the read it was set for: the reset it
-    /// reports (macOS refuses a socket option on a reset connection) loses
-    /// what the kernel had not sent, and nothing when it had sent all.
+    fn reset_pending() -> WaitRefused {
+        WaitRefused::Pending(io::ErrorKind::ConnectionReset.into())
+    }
+
+    /// What macOS answers once both directions have ended: `EINVAL`, no
+    /// error pending.
+    fn refused_alone() -> WaitRefused {
+        WaitRefused::Alone(io::Error::from_raw_os_error(22))
+    }
+
+    /// A refused wait that carries the socket's pending error stands for
+    /// the read it was set for: the reset it reports (macOS refuses a
+    /// socket option on a reset connection) loses what the kernel had not
+    /// sent, and nothing when it had sent all; without a count, the last
+    /// send's full buffer decides.
     #[test]
-    fn a_refused_wait_is_reported_as_the_read_error_it_stands_for() {
+    fn a_refused_wait_with_an_error_pending_is_reported_as_that_error() {
+        let reset = io::Error::from(io::ErrorKind::ConnectionReset);
         let mut sock = Scripted::new(Some(5), Some(5));
-        sock.refuse_wait = Some(io::ErrorKind::ConnectionReset);
+        sock.refuse_wait = Some(reset_pending);
         let lost = read_on_for(&mut sock, false).expect("the reset is reported");
         assert_eq!(
             lost.to_string(),
             format!(
                 "5 bytes the sender had not yet sent were lost: the receiver reset the \
-                 connection ({})",
-                io::Error::from(io::ErrorKind::ConnectionReset)
+                 connection ({reset})"
             )
         );
         let mut sock = Scripted::new(Some(0), Some(0));
-        sock.refuse_wait = Some(io::ErrorKind::ConnectionReset);
-        assert!(read_on_for(&mut sock, false).is_none());
-        // Without a count, the last send's full buffer decides.
-        let mut sock = Scripted::new(None, None);
-        sock.refuse_wait = Some(io::ErrorKind::InvalidInput);
+        sock.refuse_wait = Some(reset_pending);
         assert!(read_on_for(&mut sock, false).is_none());
         let mut sock = Scripted::new(None, None);
-        sock.refuse_wait = Some(io::ErrorKind::InvalidInput);
+        sock.refuse_wait = Some(reset_pending);
+        assert!(read_on_for(&mut sock, false).is_none());
+        let mut sock = Scripted::new(None, None);
+        sock.refuse_wait = Some(reset_pending);
         let lost = read_on_for(&mut sock, true).expect("reported after a stalled send");
+        assert_eq!(
+            lost.to_string(),
+            format!(
+                "bytes the sender had not yet sent may have been lost: the receiver reset \
+                 the connection ({reset})"
+            )
+        );
+        assert_eq!(sock.reads_without_a_wait, 0);
+    }
+
+    /// The receiver's end of file after the last send met a full buffer:
+    /// macOS refuses the wait with no error pending, and the read without
+    /// a wait finds the end, so nothing is reported.
+    #[test]
+    fn an_in_order_end_after_a_stalled_send_is_not_a_loss() {
+        let mut sock = Scripted::new(None, None);
+        sock.refuse_wait = Some(refused_alone);
+        sock.reads.push_back(Ok(0));
+        let lost = read_on_for(&mut sock, true);
+        assert!(lost.is_none(), "reported {}", lost.unwrap());
+        assert_eq!(sock.reads_without_a_wait, 1);
+    }
+
+    /// A refused wait with no error pending is followed by one read without
+    /// a wait, and that read decides: data is discarded and the read-on
+    /// goes on, a read error is reported as the loss, and nothing yet ends
+    /// the read-on without a report.
+    #[test]
+    fn a_refused_wait_with_no_error_pending_reads_once_without_waiting() {
+        let mut sock = Scripted::new(None, None);
+        sock.refuse_wait = Some(refused_alone);
+        sock.reads.push_back(Ok(100));
+        sock.reads.push_back(Ok(0));
+        assert!(read_on_for(&mut sock, true).is_none());
+        assert_eq!(
+            sock.reads_without_a_wait, 2,
+            "it did not read on after data"
+        );
+
+        let mut sock = Scripted::new(Some(5), Some(4));
+        sock.refuse_wait = Some(refused_alone);
+        sock.reads
+            .push_back(Err(io::ErrorKind::ConnectionReset.into()));
+        let lost = read_on_for(&mut sock, false).expect("the read's reset is reported");
         assert!(
             lost.to_string()
-                .starts_with("bytes the sender had not yet sent may have been lost: read error"),
+                .starts_with("4 bytes the sender had not yet sent were lost: the receiver reset"),
             "{lost}"
         );
+
+        let mut sock = Scripted::new(None, None);
+        sock.refuse_wait = Some(|| WaitRefused::Alone(io::ErrorKind::InvalidInput.into()));
+        assert!(read_on_for(&mut sock, true).is_none());
+        assert_eq!(sock.reads_without_a_wait, 1);
     }
 
     /// The kernel's count is read when the read fails, not before it: a

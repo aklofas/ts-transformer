@@ -24,6 +24,20 @@ use std::time::Instant;
 #[cfg(windows)]
 use tst_core::cancel::CANCEL_POLL_INTERVAL;
 
+/// A wait [`PollStream::set_wait`] could not set. Linux never refuses one
+/// and Windows sets no option; macOS refuses every socket option on a
+/// connection the peer reset, and on one whose both directions have ended,
+/// in order too.
+// Windows never refuses, and only the TLS write-out reads the error of a
+// refusal alone.
+#[cfg_attr(any(windows, not(feature = "tls")), allow(dead_code))]
+pub(crate) enum WaitRefused {
+    /// The socket's pending error, which the refusal stands for.
+    Pending(io::Error),
+    /// The refusal, with no error pending.
+    Alone(io::Error),
+}
+
 pub(crate) struct PollStream {
     sock: TcpStream,
     /// How long one call waits on Windows: the tick, or less during an
@@ -48,10 +62,7 @@ impl PollStream {
     /// How long each later call may wait (`wait` is not zero): an ordinary
     /// close cuts the tick to the time it has left. Linux and macOS: the
     /// socket's own timeouts; Windows: the `WSAPoll` wait.
-    ///
-    /// A refused timeout reports the socket's pending error when there is
-    /// one: macOS refuses a socket option on a connection the peer reset.
-    pub(crate) fn set_wait(&mut self, wait: Duration) -> io::Result<()> {
+    pub(crate) fn set_wait(&mut self, wait: Duration) -> Result<(), WaitRefused> {
         #[cfg(windows)]
         {
             self.wait = wait;
@@ -62,7 +73,10 @@ impl PollStream {
             self.sock
                 .set_read_timeout(Some(wait))
                 .and_then(|()| self.sock.set_write_timeout(Some(wait)))
-                .map_err(|e| self.sock.take_error().ok().flatten().unwrap_or(e))
+                .map_err(|e| match self.sock.take_error() {
+                    Ok(Some(pending)) => WaitRefused::Pending(pending),
+                    _ => WaitRefused::Alone(e),
+                })
         }
     }
 
@@ -85,6 +99,13 @@ impl PollStream {
     pub(crate) fn end_no_wait(&mut self) {
         #[cfg(not(windows))]
         let _ = self.sock.set_nonblocking(false);
+    }
+
+    /// One read without a wait.
+    pub(crate) fn read_now(&mut self, buf: &mut [u8]) -> io::Result<usize> {
+        let r = self.begin_no_wait().and_then(|raw| raw.read(buf));
+        self.end_no_wait();
+        r
     }
 
     /// Read and discard what the peer has sent, without waiting (at most
