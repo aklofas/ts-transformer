@@ -67,7 +67,9 @@ class SenderTcpCloseTest {
                 long tookMs = TimeUnit.NANOSECONDS.toMillis(System.nanoTime() - t0);
                 System.out.println("finish took " + tookMs + " ms and threw " + e);
                 assertEquals(TcpException.Kind.BROKEN, e.kind());
-                assertTrue(e.getMessage().contains("undelivered"), e.getMessage());
+                assertTrue(
+                        e.getMessage().contains("bytes the sender had not yet sent were lost"),
+                        e.getMessage());
             }
             peer.join(WAIT_MS);
         }

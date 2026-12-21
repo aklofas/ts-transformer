@@ -68,7 +68,7 @@ def test_finish_raises_when_the_receiver_resets_during_the_close() -> None:
         took = time.monotonic() - t0
         print(f"finish took {took * 1000:.1f} ms and raised {ei.value!r}")
         assert ei.value.kind == TcpErrorKind.BROKEN, ei.value
-        assert "undelivered" in str(ei.value), ei.value
+        assert "bytes the sender had not yet sent were lost" in str(ei.value), ei.value
         t.join(WAIT_S)
     finally:
         srv.close()

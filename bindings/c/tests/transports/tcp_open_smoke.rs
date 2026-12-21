@@ -870,7 +870,10 @@ fn tcp_mux_sender_finish_reports_what_the_close_could_not_deliver() {
         .into_owned();
     eprintln!("finish rc={rc}: {msg}");
     assert_eq!(rc, TstError::Transport as i32, "{msg}");
-    assert!(msg.contains("undelivered"), "{msg}");
+    assert!(
+        msg.contains("bytes the sender had not yet sent were lost"),
+        "{msg}"
+    );
     peer.join().expect("peer thread panicked");
     unsafe { tst_tcp_mux_sender_close(h) };
 }

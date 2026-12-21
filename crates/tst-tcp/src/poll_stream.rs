@@ -48,6 +48,9 @@ impl PollStream {
     /// How long each later call may wait (`wait` is not zero): an ordinary
     /// close cuts the tick to the time it has left. Linux and macOS: the
     /// socket's own timeouts; Windows: the `WSAPoll` wait.
+    ///
+    /// A refused timeout reports the socket's pending error when there is
+    /// one: macOS refuses a socket option on a connection the peer reset.
     pub(crate) fn set_wait(&mut self, wait: Duration) -> io::Result<()> {
         #[cfg(windows)]
         {
@@ -56,8 +59,10 @@ impl PollStream {
         }
         #[cfg(not(windows))]
         {
-            self.sock.set_read_timeout(Some(wait))?;
-            self.sock.set_write_timeout(Some(wait))
+            self.sock
+                .set_read_timeout(Some(wait))
+                .and_then(|()| self.sock.set_write_timeout(Some(wait)))
+                .map_err(|e| self.sock.take_error().ok().flatten().unwrap_or(e))
         }
     }
 

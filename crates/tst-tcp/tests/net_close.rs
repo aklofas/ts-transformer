@@ -637,9 +637,8 @@ fn assert_reported_the_reset(what: &str, ended: Result<(), TransportError>, took
             cause: tst_core::transport::BrokenCause::Unspecified,
             ..
         }) => assert!(
-            msg.contains("accepted bytes undelivered")
-                && msg.contains("read error")
-                && msg.contains(char::is_numeric),
+            msg.contains("bytes the sender had not yet sent were lost: the receiver reset")
+                && msg.starts_with(char::is_numeric),
             "{what}: {msg}"
         ),
         other => panic!("{what}: finish returned {other:?} after the receiver's reset"),
@@ -1071,7 +1070,7 @@ mod tls {
             } else {
                 assert!(
                     matches!(&ended, Err(TransportError::Broken { msg, .. })
-                        if msg.contains("bytes of TLS records undelivered")),
+                        if msg.contains("bytes of TLS records were lost")),
                     "finish returned {ended:?}"
                 );
                 assert!(
@@ -1141,7 +1140,8 @@ mod tls {
                     msg,
                     cause: BrokenCause::Unspecified,
                     ..
-                }) if msg.contains("undelivered") && msg.chars().any(|c| c.is_ascii_digit()) => {}
+                }) if msg.contains("bytes of TLS records were lost")
+                    && msg.starts_with(char::is_numeric) => {}
                 other => panic!("finish reported {other:?}, not the records it dropped"),
             },
             Ok(()) => panic!("finish returned Ok although the close dropped records"),
