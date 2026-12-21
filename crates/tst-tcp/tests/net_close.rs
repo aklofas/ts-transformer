@@ -516,8 +516,11 @@ fn the_callers_cancel_racing_the_start_of_a_close_ends_it_within_a_tick_loopback
                 data.len()
             ),
         }
+        // A round whose cancel lands just after the read-on's check waits
+        // one whole tick, and on Windows' default 15.6 ms timer a 100 ms
+        // wait can end one timer tick late.
         assert!(
-            after <= scaled(TICK + ms(20)),
+            after <= scaled(TICK + ms(50)),
             "round {round}: the close took {:?}, returning {after:?} after the caller's cancel",
             returned - t0
         );
