@@ -457,8 +457,8 @@ for a sender-side reason.
    after its last data packet and has no linger setting, so a close that
    overtakes its last queued packets loses them (shape-matched: no failing
    run was traced on the sender's side). A GStreamer `srtsrc` receiver
-   cannot judge it, because it stops at the break and loses about one
-   latency every time. Its row is therefore `known_flaky`, keyed on the
+   cannot judge it, because it stops at the break and loses the stream's
+   last 0.2 s (250 TS packets) every time. Its row is therefore `known_flaky`, keyed on the
    same `stream_sha256 mismatch` text.
 
 3. **`ffmpeg` hangs against a live RIST or UDP listener with nothing ever
