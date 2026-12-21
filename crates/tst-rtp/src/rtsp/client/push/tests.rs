@@ -3994,7 +3994,8 @@ fn a_drop_after_the_callers_cancel_closes_in_order() {
 
 /// A binding's ending scope decides over the push's cancel: inside a
 /// `Close` scope a cancelled push's `close()` is in order, inside an
-/// `Abandon` scope an uncancelled one's resets.
+/// `Abandon` scope an uncancelled one's resets, and so does its drop (a
+/// binding's session collected after its caller's cancel).
 #[cfg(target_os = "linux")]
 #[test]
 fn the_ending_scope_decides_over_the_flag() {
@@ -4021,6 +4022,17 @@ fn the_ending_scope_decides_over_the_flag() {
     // The server reads nothing, so the TEARDOWN goes unanswered.
     let closed = scoped(Ending::Abandon, || push.close());
     assert!(matches!(closed, Err(RtspError::Timeout)), "{closed:?}");
+    ports.wait_gone();
+    open.send(()).unwrap();
+    let ended = joined(server);
+    assert_eq!(ended.end, Some(ErrorKind::ConnectionReset), "{ended:?}");
+
+    let (port, open, server) = stopped_server();
+    let (mut push, socket) = probed_push(port);
+    let ports = Ports::of(&socket);
+    held_in_the_kernel(&mut push, &socket, 200);
+    drop(socket);
+    scoped(Ending::Abandon, || drop(push));
     ports.wait_gone();
     open.send(()).unwrap();
     let ended = joined(server);
