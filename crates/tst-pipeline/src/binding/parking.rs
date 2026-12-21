@@ -141,6 +141,12 @@ impl TransportCancel for CallerCancel {
     fn is_cancelled(&self) -> bool {
         self.cancel.is_cancelled()
     }
+
+    /// The library's wake: the slot's cancel gets its `wake`, and no mark is
+    /// set, so it is not the caller's cancel.
+    fn wake(&self) {
+        self.cancel.wake();
+    }
 }
 
 impl<T> ParkingSlot<T> {
@@ -353,11 +359,13 @@ mod tests {
     const DEADLINE: Duration = Duration::from_secs(10);
 
     /// A cancel that counts its calls and wakes [`TestCancel::park`].
+    /// A wake counts as a call too, and apart in `wakes`.
     #[derive(Default)]
     struct TestCancel {
         fired: Mutex<bool>,
         wake: Condvar,
         calls: AtomicUsize,
+        wakes: AtomicUsize,
     }
 
     impl TestCancel {
@@ -376,6 +384,9 @@ mod tests {
         fn calls(&self) -> usize {
             self.calls.load(Ordering::SeqCst)
         }
+        fn wakes(&self) -> usize {
+            self.wakes.load(Ordering::SeqCst)
+        }
     }
 
     impl TransportCancel for TestCancel {
@@ -386,6 +397,10 @@ mod tests {
         }
         fn is_cancelled(&self) -> bool {
             *self.fired.lock().unwrap()
+        }
+        fn wake(&self) {
+            self.wakes.fetch_add(1, Ordering::SeqCst);
+            TransportCancel::cancel(self);
         }
     }
 
@@ -801,6 +816,16 @@ mod tests {
         );
         assert!(handle.is_cancelled(), "it reads the slot's cancel");
         assert_eq!(slot.end(|_| ending_here()), Some(Ending::Abandon));
+    }
+
+    #[test]
+    fn a_wake_through_the_callers_handle_is_not_the_callers_cancel() {
+        let (slot, cancel) = slot();
+        let handle = slot.caller_cancel();
+        handle.wake();
+        assert!(handle.is_cancelled(), "it reads the slot's cancel");
+        assert_eq!(slot.end(|_| ending_here()), Some(Ending::Close));
+        assert_eq!(cancel.wakes(), 1, "the slot's cancel got the wake");
     }
 
     /// A slot cancel that parks a holder as [`TestCancel`] does and, when it
