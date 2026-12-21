@@ -2606,10 +2606,15 @@ fn a_steady_reader_outlasts_the_write_timeout() {
 /// connection opens, and on Linux a buffer asked for is not sized by the
 /// kernel's own tuning. macOS still enlarges it to whole segments, at least
 /// the loopback route's 48 KiB, and grows it by sixteen segments whenever
-/// less than that is free (`tcp_mss` in its `tcp_input.c`,
-/// `tcp_sbrcv_grow_rwin` in `tcp_subr.c`): on loopback, with 16 KiB
-/// segments, to about 327 KB, once. On Windows it does not bound the window
-/// ([`KERNEL_SIZED`]).
+/// less than that is free, while it is no larger than the size asked plus
+/// sixteen segments (`tcp_mss` in its `tcp_input.c`, `tcp_sbrcv_grow_rwin`
+/// in `tcp_subr.c`): on loopback, with 16 KiB segments, to about 327 KB at
+/// first. Each read then trims it to what it holds (`tcp_sbrcv_trim` in
+/// `tcp_input.c`), and a window too small to announce is announced as none
+/// (`tcp_output.c`), so its window next opens only once the client has read
+/// down to that size, by sixteen segments, about 261 KB, at once: a reader
+/// of 128 KiB a second lets the server's kernel take nothing for about 2 s
+/// at a time. On Windows it does not bound the window ([`KERNEL_SIZED`]).
 fn connect_small_window(addr: SocketAddr) -> TcpStream {
     let sock = socket2::Socket::new(socket2::Domain::IPV4, socket2::Type::STREAM, None).unwrap();
     sock.set_recv_buffer_size(4096).unwrap();
@@ -2668,10 +2673,21 @@ fn assert_slow_reader_reset(
     );
 }
 
+/// A rate well above the default `min_send_rate` at which a reader through
+/// a small window ([`connect_small_window`]) lets the server's kernel take
+/// bytes several times within a one-second `write_timeout`: 128 KiB a
+/// second, and 1 MiB on macOS, whose window opens about 261 KB at a time.
+#[cfg(not(target_os = "macos"))]
+const WELL_ABOVE_THE_RATE: usize = 128 * 1024;
+#[cfg(target_os = "macos")]
+const WELL_ABOVE_THE_RATE: usize = 1024 * 1024;
+
 /// With small buffers on both sides a reader moves bytes every fraction of
 /// a second, so the write timeout alone keeps any of them. Below 32 KiB a
 /// second, the default `min_send_rate`, one is reset once a write timeout
-/// has passed; well above it one reads on.
+/// has passed; well above it one reads on. On macOS the window of the
+/// reader below the rate opens only every half minute or so, so there the
+/// write timeout resets it.
 #[test]
 fn a_reader_below_the_minimum_send_rate_is_reset_and_one_above_it_reads_on() {
     let write_timeout = Duration::from_millis(1000);
@@ -2691,10 +2707,20 @@ fn a_reader_below_the_minimum_send_rate_is_reset_and_one_above_it_reads_on() {
     fast.write_all(get("/segment_00000.ts").as_bytes()).unwrap();
     let (status, _, _) = read_head(&mut fast);
     assert_eq!(status, 200);
-    let (end, took, got) = read_at_rate(&mut fast, 128 * 1024, 3 * write_timeout);
+    let began = Instant::now();
+    let mut counted = None;
+    let (end, took, got) =
+        read_at_rate_hitting(&mut fast, WELL_ABOVE_THE_RATE, 3 * write_timeout, |_| {
+            if counted.is_none() && p.server_stats().unwrap().write_timeouts >= 2 {
+                counted = Some(began.elapsed());
+            }
+        });
     let st = p.server_stats().unwrap();
     assert_eq!(end, End::Open, "{got} bytes read in {took:?}; {st:?}");
-    assert_eq!(st.write_timeouts, 1, "{st:?}");
+    assert_eq!(
+        st.write_timeouts, 1,
+        "{got} bytes read in {took:?}, a second count seen {counted:?} into it; {st:?}"
+    );
     p.finish().unwrap();
 }
 
