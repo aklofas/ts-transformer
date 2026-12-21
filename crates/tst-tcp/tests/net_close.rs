@@ -1,11 +1,14 @@
 //! An ordinary close of a `tcp://` or `tcps://` sender delivers what its
 //! sends accepted. Over `tcps://` it writes out the TLS records rustls still
-//! holds and the `close_notify`; then it shuts down only its write side and
-//! reads on, discarding what the receiver sends, until the receiver's end of
-//! file, the caller's cancel (fired before the close or during it), 1 MiB,
-//! or its bound: twice the connection's smoothed round trip, at least 250 ms
-//! and at most 5 s (250 ms on loopback). A wake the library fires itself (a
-//! shell or a binding ending a value it owns) does not end the wait.
+//! holds and the `close_notify`, until the kernel has taken none of them
+//! for its bound (twice the connection's smoothed round trip, at least
+//! 250 ms and at most 5 s: 250 ms on loopback) or 5 s after the close
+//! began; then it shuts down only its write side and reads on, discarding
+//! what the receiver sends, until the receiver's end of file, the caller's
+//! cancel (fired before the close or during it), 1 MiB, or the bound
+//! (counted over `tcps://` from the last bytes the kernel took, never past
+//! those 5 s). A wake the library fires itself (a shell or a binding ending
+//! a value it owns) does not end the wait.
 //! `finish()` reports what a close could not deliver.
 //!
 //! Before, the close shut the connection down in both directions at once:
@@ -935,9 +938,19 @@ mod tls {
     /// transport's handshake ticks come before it and do not count). Returns
     /// the bytes the sends accepted.
     fn send_until_refused<T: Transport + ?Sized>(t: &mut T, data: &[u8], refusals: usize) -> usize {
+        send_until_refused_in(t, data, BUNDLE, refusals)
+    }
+
+    /// As [`send_until_refused`], in sends of `size` bytes.
+    fn send_until_refused_in<T: Transport + ?Sized>(
+        t: &mut T,
+        data: &[u8],
+        size: usize,
+        refusals: usize,
+    ) -> usize {
         let until = Instant::now() + scaled(Duration::from_secs(20));
         let (mut accepted, mut refused) = (0usize, 0usize);
-        for chunk in data.chunks(BUNDLE) {
+        for chunk in data.chunks(size) {
             loop {
                 assert!(
                     Instant::now() < until,
@@ -1432,5 +1445,467 @@ mod tls {
             } if msg.contains("unexpected end of file") => {}
             other => panic!("the client's stream did not end truncated: {other:?}"),
         }
+    }
+
+    /// When a receiver's reads returned, for the failure messages.
+    struct Timeline {
+        /// What the reads count: TLS bytes off the socket or bytes of the
+        /// stream.
+        of: &'static str,
+        /// When the close began, once the receiver was told.
+        began: Option<Instant>,
+        /// When the receiver read again after the close began.
+        resumed: Option<Instant>,
+        /// Each read that returned bytes: when, and how many.
+        reads: Vec<(Instant, usize)>,
+    }
+
+    impl Timeline {
+        fn of(of: &'static str) -> Self {
+            Self {
+                of,
+                began: None,
+                resumed: None,
+                reads: Vec::new(),
+            }
+        }
+
+        /// How long the end took, when the receiver resumed, and its reads
+        /// as stretches (a gap over 20 ms starts a new one), in milliseconds
+        /// from the close's start.
+        fn describe(&self, took: Duration) -> String {
+            let mut out = format!("the end took {:.1} ms", took.as_secs_f64() * 1e3);
+            let Some(began) = self.began else {
+                return out + "; the receiver never heard that it began";
+            };
+            let at = |t: Instant| {
+                if t >= began {
+                    format!("{:.1}", (t - began).as_secs_f64() * 1e3)
+                } else {
+                    format!("-{:.1}", (began - t).as_secs_f64() * 1e3)
+                }
+            };
+            if let Some(r) = self.resumed {
+                out += &format!("; the receiver resumed at {} ms", at(r));
+            }
+            let mut stretches: Vec<(Instant, Instant, usize, usize)> = Vec::new();
+            for &(t, n) in &self.reads {
+                match stretches.last_mut() {
+                    Some(last) if t.saturating_duration_since(last.1) <= ms(20) => {
+                        last.1 = t;
+                        last.2 += n;
+                        last.3 += 1;
+                    }
+                    _ => stretches.push((t, t, n, 1)),
+                }
+            }
+            out += "; it read";
+            for (i, (from, to, bytes, reads)) in stretches.iter().enumerate() {
+                let sep = if i == 0 { "" } else { "," };
+                out += &format!(
+                    "{sep} {bytes} {} in {reads} reads at {} to {} ms",
+                    self.of,
+                    at(*from),
+                    at(*to)
+                );
+            }
+            out
+        }
+    }
+
+    /// A `tcps://` receiver that drives its TLS session by hand, so it
+    /// decides how many bytes it takes from the socket and when. Its
+    /// listening socket sets a receive buffer of `rcvbuf` bytes. It
+    /// completes the handshake and writes its session tickets, waits until
+    /// `resume` after the close began, then reads at most `chunk` bytes
+    /// every `period` (on a schedule that never catches up in a burst;
+    /// zero reads as fast as it can) until the stream ends or [`Self::stop`].
+    /// After `close_notify` it keeps its socket open for `stay_open`.
+    struct PacedReceiver {
+        port: u16,
+        closing: mpsc::Sender<Instant>,
+        stop: Arc<AtomicBool>,
+        done: mpsc::Receiver<Paced>,
+    }
+
+    /// What a paced receiver read, and how its stream ended: `Ok` after
+    /// `close_notify`, else what went wrong.
+    struct Paced {
+        got: Vec<u8>,
+        end: Result<(), String>,
+        timeline: Timeline,
+    }
+
+    /// The pace of a [`PacedReceiver`].
+    #[derive(Clone, Copy)]
+    struct Pace {
+        rcvbuf: usize,
+        resume: Duration,
+        chunk: usize,
+        period: Duration,
+        stay_open: Duration,
+    }
+
+    /// Move the session's plaintext to `got`; `Some` once the stream has
+    /// ended (`Ok` after `close_notify`).
+    fn move_plaintext(
+        conn: &mut rustls::ServerConnection,
+        got: &mut Vec<u8>,
+    ) -> Option<Result<(), String>> {
+        let mut plain = [0u8; 16 * 1024];
+        loop {
+            match conn.reader().read(&mut plain) {
+                Ok(0) => return Some(Ok(())),
+                Ok(n) => got.extend_from_slice(&plain[..n]),
+                Err(e) if e.kind() == ErrorKind::WouldBlock => return None,
+                Err(e) => return Some(Err(e.to_string())),
+            }
+        }
+    }
+
+    /// One socket read of at most `buf.len()` bytes into the session, its
+    /// plaintext moved to `got` record by record (rustls holds at most
+    /// 16 KiB of it). `Some` once the stream has ended.
+    fn take(
+        conn: &mut rustls::ServerConnection,
+        s: &mut std::net::TcpStream,
+        buf: &mut [u8],
+        got: &mut Vec<u8>,
+        timeline: &mut Timeline,
+    ) -> Option<Result<(), String>> {
+        match s.read(buf) {
+            Ok(0) => {
+                let _ = conn.read_tls(&mut &[][..]);
+                move_plaintext(conn, got)
+            }
+            Ok(n) => {
+                timeline.reads.push((Instant::now(), n));
+                let mut rest = &buf[..n];
+                while !rest.is_empty() {
+                    if let Err(e) = conn.read_tls(&mut rest) {
+                        return Some(Err(format!("read_tls: {e}")));
+                    }
+                    if let Err(e) = conn.process_new_packets() {
+                        return Some(Err(format!("TLS: {e}")));
+                    }
+                    if let Some(end) = move_plaintext(conn, got) {
+                        return Some(end);
+                    }
+                }
+                None
+            }
+            Err(e)
+                if matches!(
+                    e.kind(),
+                    ErrorKind::WouldBlock | ErrorKind::TimedOut | ErrorKind::Interrupted
+                ) =>
+            {
+                None
+            }
+            Err(e) => Some(Err(format!("read error: {e}"))),
+        }
+    }
+
+    impl PacedReceiver {
+        fn spawn(certs: &Certs, pace: Pace) -> Self {
+            let l = {
+                use socket2::{Domain, Socket, Type};
+                let so = Socket::new(Domain::IPV4, Type::STREAM, None).expect("socket");
+                so.set_recv_buffer_size(pace.rcvbuf)
+                    .expect("SO_RCVBUF before listen");
+                let addr: std::net::SocketAddr = "127.0.0.1:0".parse().unwrap();
+                so.bind(&addr.into()).expect("bind");
+                so.listen(1).expect("listen");
+                StdTcpListener::from(so)
+            };
+            let port = l.local_addr().unwrap().port();
+            let server = Arc::clone(&certs.server);
+            let (closing, closing_rx) = mpsc::channel::<Instant>();
+            let stop = Arc::new(AtomicBool::new(false));
+            let stopped = Arc::clone(&stop);
+            let (tx, done) = mpsc::channel();
+            thread::spawn(move || {
+                let (mut s, _) = l.accept().expect("peer accept");
+                s.set_read_timeout(Some(ms(20))).expect("read timeout");
+                let mut conn = rustls::ServerConnection::new(server).expect("ServerConnection");
+                let (mut got, mut timeline) = (Vec::new(), Timeline::of("TLS bytes"));
+                let mut buf = vec![0u8; pace.chunk];
+                let until = Instant::now() + scaled(Duration::from_secs(10));
+                while conn.is_handshaking() || conn.wants_write() {
+                    assert!(Instant::now() < until, "the handshake did not end");
+                    if conn.wants_write() {
+                        conn.write_tls(&mut s).expect("write_tls");
+                    } else if let Some(end) =
+                        take(&mut conn, &mut s, &mut buf, &mut got, &mut timeline)
+                    {
+                        panic!("the stream ended in the handshake: {end:?}");
+                    }
+                }
+                let began = closing_rx
+                    .recv_timeout(scaled(Duration::from_secs(60)))
+                    .expect("the close began");
+                timeline.began = Some(began);
+                sleep_until(began, pace.resume);
+                timeline.resumed = Some(Instant::now());
+                let mut next = Instant::now();
+                let end = loop {
+                    if stopped.load(Ordering::Acquire) {
+                        break Err("stopped".to_string());
+                    }
+                    if let Some(wait) = next.checked_duration_since(Instant::now()) {
+                        thread::sleep(wait);
+                    }
+                    next = (next + pace.period).max(Instant::now());
+                    if let Some(end) = take(&mut conn, &mut s, &mut buf, &mut got, &mut timeline) {
+                        break end;
+                    }
+                };
+                if end.is_ok() {
+                    thread::sleep(pace.stay_open);
+                }
+                drop(s);
+                let _ = tx.send(Paced { got, end, timeline });
+            });
+            Self {
+                port,
+                closing,
+                stop,
+                done,
+            }
+        }
+
+        /// Stop reading and close the socket.
+        fn stop(&self) {
+            self.stop.store(true, Ordering::Release);
+        }
+
+        fn end(self) -> Paced {
+            self.done
+                .recv_timeout(scaled(Duration::from_secs(60)))
+                .expect("the receiver's reads ended")
+        }
+    }
+
+    /// One send of 60 KiB: rustls takes it whole (it holds up to 64 KiB of
+    /// records it has not written) and the kernel what fits, so on a 4 KiB
+    /// send buffer and a receiver that is not reading, tens of KiB of
+    /// records stay in rustls. Returns the bytes sent.
+    fn send_records_rustls_holds(t: &mut TcpTransport) -> Vec<u8> {
+        let data = numbered(60 * 1024);
+        t.send_bytes(&data).expect("one send of 60 KiB");
+        data
+    }
+
+    /// A receiver that takes 4 KiB every 40 ms from 20 ms into the close:
+    /// the records rustls holds and the few KiB ahead of them reach it in
+    /// about twice the bound, the kernel taking some of them at every read.
+    /// (macOS grows a receive buffer it was given, so there its kernel
+    /// takes the records before the close.)
+    const SLOW: Pace = Pace {
+        rcvbuf: 4096,
+        resume: Duration::from_millis(20),
+        chunk: 4096,
+        period: Duration::from_millis(40),
+        stay_open: Duration::ZERO,
+    };
+
+    /// The sender holds tens of KiB of records when `end` ends it and the
+    /// receiver takes them at [`SLOW`]'s pace: the write-out goes on for as
+    /// long as the kernel keeps taking them, so the receiver reads every
+    /// accepted byte, then `close_notify`, and `end` reports no loss.
+    fn a_slow_receiver_gets_every_record(
+        what: &str,
+        end: impl FnOnce(TcpTransport) -> Result<(), TransportError>,
+    ) {
+        let certs = Certs::new();
+        let rx = PacedReceiver::spawn(&certs, SLOW);
+        let mut t =
+            TcpTransport::connect(&small_send_buffer_url(&certs, rx.port)).expect("connect");
+        let data = send_records_rustls_holds(&mut t);
+        let accepted = data.len();
+        let mut ended = None;
+        let took = timed_end(&rx.closing, || ended = Some(end(t)));
+        let paced = rx.end();
+        let timeline = paced.timeline.describe(took);
+        eprintln!(
+            "{what}: the sends accepted {accepted} bytes; {timeline}; then {:?}; the end \
+             returned {ended:?}",
+            paced.end
+        );
+        assert_eq!(ended, Some(Ok(())), "{what}: {timeline}");
+        assert!(
+            paced.end.is_ok(),
+            "{what}: the stream did not end with close_notify after {} of {accepted} bytes: \
+             {:?}; {timeline}",
+            paced.got.len(),
+            paced.end
+        );
+        assert!(
+            paced.got == data[..accepted],
+            "{what}: {}",
+            departure(&paced.got, &data[..accepted])
+        );
+        // The buffers the pace is sized for are Linux's; elsewhere the row
+        // still asserts that every byte arrives.
+        if cfg!(target_os = "linux") {
+            assert!(
+                took >= BOUND + TICK,
+                "{what}: the write-out did not outlast the bound by a tick, so the row does \
+                 not show it going on: {timeline}"
+            );
+        }
+    }
+
+    #[test]
+    fn finish_goes_on_while_a_slow_receiver_takes_records_loopback() {
+        a_slow_receiver_gets_every_record("finish", |mut t| Transport::finish(&mut t));
+    }
+
+    /// `MuxSender::close`'s wake does not end the write-out either.
+    #[test]
+    fn a_mux_sender_close_goes_on_while_a_slow_receiver_takes_records_loopback() {
+        a_slow_receiver_gets_every_record("MuxSender::close", |t| {
+            MuxSender::new(t, MuxerConfig::default())
+                .expect("MuxSender")
+                .close();
+            Ok(())
+        });
+    }
+
+    /// A receiver whose kernel takes under 1 KiB every 150 ms: more often
+    /// than the bound, and too little for the records rustls holds to reach
+    /// it within 5 s. Linux only: the pace rests on the receive buffer
+    /// staying the size it was set to (macOS grows it) and on a window
+    /// update after every read.
+    #[cfg(target_os = "linux")]
+    const TRICKLE: Pace = Pace {
+        rcvbuf: 1024,
+        resume: Duration::from_millis(20),
+        chunk: 960,
+        period: Duration::from_millis(150),
+        stay_open: Duration::ZERO,
+    };
+
+    /// The sender holds tens of KiB of records and the receiver takes them
+    /// at [`TRICKLE`]'s pace: the kernel takes bytes more often than the
+    /// bound, so only the close's limit of 5 s in all ends the write-out,
+    /// and `finish` reports the records left.
+    #[cfg(target_os = "linux")]
+    #[test]
+    fn the_write_out_ends_five_seconds_in_however_often_the_kernel_takes_bytes_loopback() {
+        let certs = Certs::new();
+        let rx = PacedReceiver::spawn(&certs, TRICKLE);
+        let mut t =
+            TcpTransport::connect(&small_send_buffer_url(&certs, rx.port)).expect("connect");
+        let data = send_records_rustls_holds(&mut t);
+        let accepted = data.len();
+        let mut ended = None;
+        let took = timed_end(&rx.closing, || ended = Some(Transport::finish(&mut t)));
+        rx.stop();
+        let paced = rx.end();
+        let timeline = paced.timeline.describe(took);
+        eprintln!("the sends accepted {accepted} bytes; {timeline}; finish returned {ended:?}");
+        assert!(
+            took >= ms(4990) && took <= scaled(ms(5000) + TICK),
+            "finish took {took:?}; the close's limit is 5 s in all: {timeline}"
+        );
+        assert!(
+            matches!(&ended, Some(Err(TransportError::Broken { msg, .. }))
+                if msg.contains("bytes of TLS records were lost") && msg.contains("5 s")),
+            "finish returned {ended:?}: {timeline}"
+        );
+        assert!(
+            paced.got == data[..paced.got.len()],
+            "{}",
+            departure(&paced.got, &data[..accepted])
+        );
+    }
+
+    /// The caller's cancel 400 ms into a write-out the kernel keeps taking
+    /// bytes of ends it within about one tick, and `finish` reports the
+    /// cancel.
+    #[cfg(target_os = "linux")]
+    #[test]
+    fn a_cancel_ends_a_write_out_that_goes_on_within_a_tick_loopback() {
+        let certs = Certs::new();
+        let rx = PacedReceiver::spawn(&certs, TRICKLE);
+        let mut t =
+            TcpTransport::connect(&small_send_buffer_url(&certs, rx.port)).expect("connect");
+        let accepted = send_records_rustls_holds(&mut t).len();
+        let h = t.cancel_handle();
+        let (go, gone) = mpsc::channel::<()>();
+        let canceller = thread::spawn(move || {
+            gone.recv().expect("the close began");
+            thread::sleep(ms(400));
+            h.cancel();
+            Instant::now()
+        });
+        let mut ended = None;
+        let took = timed_end(&rx.closing, || {
+            go.send(()).expect("the canceller waits");
+            ended = Some(Transport::finish(&mut t));
+        });
+        let returned = Instant::now();
+        rx.stop();
+        let paced = rx.end();
+        let fired = canceller.join().expect("the canceller");
+        let after = returned.saturating_duration_since(fired);
+        let timeline = paced.timeline.describe(took);
+        eprintln!(
+            "the sends accepted {accepted} bytes; {timeline}; finish returned {ended:?}, \
+             {after:?} after the cancel"
+        );
+        assert!(
+            returned >= fired,
+            "finish returned {:?} before the cancel with {ended:?}: {timeline}",
+            fired - returned
+        );
+        assert!(
+            after <= scaled(TICK + ms(50)),
+            "finish returned {after:?} after the cancel: {timeline}"
+        );
+        assert_eq!(
+            ended,
+            Some(Err(TransportError::ExplicitClose)),
+            "{timeline}"
+        );
+    }
+
+    /// A receiver that takes everything at once and keeps its socket open:
+    /// the write-out ends at once, and the read-on after it still ends at
+    /// the bound.
+    #[test]
+    fn the_read_on_after_a_quick_write_out_ends_at_the_bound_loopback() {
+        let certs = Certs::new();
+        let rx = PacedReceiver::spawn(
+            &certs,
+            Pace {
+                rcvbuf: 256 * 1024,
+                resume: Duration::ZERO,
+                chunk: 64 * 1024,
+                period: Duration::ZERO,
+                stay_open: Duration::from_secs(1),
+            },
+        );
+        let mut t = TcpTransport::connect(&certs.url(rx.port)).expect("connect");
+        let data = numbered(BUNDLE * 16);
+        for chunk in data.chunks(BUNDLE) {
+            t.send_bytes(chunk).expect("send");
+        }
+        let mut ended = None;
+        let took = timed_end(&rx.closing, || ended = Some(Transport::finish(&mut t)));
+        let paced = rx.end();
+        let timeline = paced.timeline.describe(took);
+        eprintln!(
+            "{timeline}; finish returned {ended:?}; the stream ended {:?}",
+            paced.end
+        );
+        assert!(
+            took >= at_least_the_bound() && took <= at_most_the_bound(),
+            "finish took {took:?}; its bound on loopback is {BOUND:?}: {timeline}"
+        );
+        assert_eq!(ended, Some(Ok(())), "{timeline}");
+        assert!(paced.end.is_ok(), "{:?}: {timeline}", paced.end);
+        assert!(paced.got == data, "{}", departure(&paced.got, &data));
     }
 }

@@ -402,6 +402,23 @@ parking. Every other test in the file runs on
 every platform.
 """
 
+[[platform_skip]]
+file = "crates/tst-tcp/tests/net_close.rs"
+platform = "macos-arm64,windows-msvc"
+capability = "so_rcvbuf_accounting"
+class = "portability"
+note = """
+Two more tests are `#[cfg(target_os = "linux")]`: a `tcps://` close whose
+receiver's kernel takes under 1 KiB every 150 ms ends 5 s after it began
+and reports what is left, and the caller's cancel ends that write-out
+within a tick. The pace rests on the receive buffer staying the size it was
+set to and on a window update after each read: macOS grows a set receive
+buffer, so its kernel takes the records before the close, and Windows was
+not measured. The rule they pin (the bound counted from the last write the
+kernel took, 5 s at most) has a unit test that runs everywhere, and the
+slow-receiver and records-held rows run on every platform.
+"""
+
 # ─── declarative platform capability + CI-promotion state (I4) ──────────────
 
 [[capability]]
