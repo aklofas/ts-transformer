@@ -2674,6 +2674,8 @@ fn a_lingering_client_that_resets_after_ending_its_side_frees_its_place_at_once(
     (&s).write_all(get("/segment_00000.ts").as_bytes()).unwrap();
     s.shutdown(std::net::Shutdown::Write).unwrap();
     wait_lingering(addr.port());
+    // The place is held: only the reset can free it.
+    assert_refused_at_the_cap(addr);
     // Closed with the response unread: the client's kernel resets.
     drop(s);
     wait_for_the_place(addr, "the client's reset freed no place");
