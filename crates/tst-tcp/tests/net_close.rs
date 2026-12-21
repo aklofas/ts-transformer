@@ -325,14 +325,17 @@ fn finish_after_the_callers_cancel_returns_within_a_tick_loopback() {
     }
 }
 
-/// A peer on a small window that stops reading for `stall`, then reads
-/// 4 KiB every 30 ms for 6 s.
-fn slow_reader_after(stall: Duration) -> u16 {
+/// A peer on a small window that reads nothing until the returned sender
+/// says go, then reads 4 KiB every 30 ms for 6 s.
+fn slow_reader_on_go() -> (u16, mpsc::Sender<()>) {
     let l = small_window_listener();
     let port = l.local_addr().unwrap().port();
+    let (go, go_rx) = mpsc::channel::<()>();
     thread::spawn(move || {
         let (mut s, _) = l.accept().expect("peer accept");
-        thread::sleep(stall);
+        go_rx
+            .recv_timeout(scaled(Duration::from_secs(60)))
+            .expect("the go");
         s.set_read_timeout(Some(ms(20))).unwrap();
         let t0 = Instant::now();
         let mut buf = vec![0u8; 4096];
@@ -341,7 +344,7 @@ fn slow_reader_after(stall: Duration) -> u16 {
             thread::sleep(ms(30));
         }
     });
-    port
+    (port, go)
 }
 
 /// A watchdog's cancel ends a drain send parked in `Sender::finish` or
@@ -354,13 +357,19 @@ fn a_watchdogs_cancel_ends_a_parked_drain_and_the_close_within_a_tick_loopback()
         } else {
             "Sender::finish"
         };
-        let port = slow_reader_after(ms(150));
+        let (port, go) = slow_reader_on_go();
         let t =
             TcpTransport::connect(&format!("tcp://127.0.0.1:{port}?sndbuf=4096")).expect("connect");
         let mut s = Sender::new(t, SenderConfig::default());
-        // `send_ts` keeps what `Backpressure` refused as pending bundles,
-        // which the end drains at the reader's pace (about 20 s of them).
-        let _ = s.send_ts(&numbered(188 * 7 * 2000));
+        // The peer reads nothing yet, so a send meets `Backpressure`, and
+        // `send_ts` keeps the rest as pending bundles, which the end drains
+        // at the reader's pace (about 20 s of them).
+        let sent = s.send_ts(&numbered(188 * 7 * 2000));
+        assert!(
+            matches!(&sent, Err(e) if e.input_consumed == Some(true)),
+            "send_ts to a peer that reads nothing returned {sent:?}"
+        );
+        go.send(()).expect("the peer waits");
         let h = s.cancel_handle().expect("a cancel handle");
         let watchdog = thread::spawn(move || {
             thread::sleep(ms(500));
