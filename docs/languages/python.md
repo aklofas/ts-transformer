@@ -2511,9 +2511,9 @@ with WhepServer.bind("whep://0.0.0.0:8889?advertise=192.0.2.10") as server:
   and returns how many were open; the mount stays and admits new viewers.
   It waits up to 2 s for the media thread (the GIL released) and raises
   `WebrtcError(MOUNT)` for an unknown path and `WebrtcError(SERVER)` when the
-  media thread does not answer in time. After `stop()` both raise
-  `WebrtcError(CLOSED)`, and so does `end_sessions` once the media thread is
-  gone.
+  media thread does not answer in time. After `stop()`, and once a panic has
+  ended the media thread, both raise `WebrtcError(CLOSED)` whatever their
+  argument, and so does `add_mount`; `remove_mount` still removes the mount.
 
 ## Pipeline pairing (`tstrans.pipeline.Pairer`)
 

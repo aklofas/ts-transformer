@@ -573,8 +573,9 @@ impl WhepServer {
     /// `200` counts it. Once the media thread has ended, `active_sessions` is
     /// 0 and the other counters keep their last values: after
     /// [`stop`](Self::stop), which waits up to 2 s for the thread (a thread
-    /// still busy then ends on its own, and until it has, this shows what it
-    /// last published), and from the moment a panic outside the containment
+    /// still busy then ends on its own, and until it has, this and the mount
+    /// gauges `viewers` and `viewers_waiting_keyframe` show what it last
+    /// published), and from the moment a panic outside the containment
     /// ended it (see the type's `# A panic in the WebRTC stack`).
     pub fn stats(&self) -> ServerStats {
         let counters = self.shared.published.counters();
