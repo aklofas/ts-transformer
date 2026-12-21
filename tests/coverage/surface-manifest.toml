@@ -2104,6 +2104,17 @@ tier = "A"
 [[surface]]
 kind = "rust"
 crate = "tst-core"
+item = "tst_core::cancel::CancelSlot::wake"
+owning_tests = ["crates/tst-core/src/cancel.rs", "crates/tst-tcp/tests/net_close.rs"]
+# The managed sender's own fire through its slot: the target's wake, kept
+# installed for a later cancel.
+bindings = ["c:n/a(the library's own fire; never a binding symbol)", "python:n/a(the library's own fire; never a binding symbol)", "java:n/a(the library's own fire; never a binding symbol)", "swift:deferred", "kotlin:deferred"]
+scenario_ids = []
+tier = "A"
+
+[[surface]]
+kind = "rust"
+crate = "tst-core"
 item = "tst_core::cancel::CancelSlot::is_cancelled"
 owning_tests = ["crates/tst-core/src/cancel.rs", "crates/tst-pipeline/tests/managed/managed_receive_cancel_factory.rs", "crates/tst-pipeline/tests/reconnect/reconnect_cancel_parked_send.rs"]
 # The latched, replaceable cancel target the managed wrappers publish their
@@ -3598,6 +3609,15 @@ reason = "added 2026-07-02; cancel handle for cooperative TCP shutdown"
 item = "tst_tcp::transport::TcpCancelHandle::is_cancelled"
 reason = "added 2026-07-02; cancel handle for cooperative TCP shutdown"
 
+[[surface]]
+kind = "rust"
+crate = "tst-tcp"
+item = "tst_tcp::transport::TcpCancelHandle::wake"
+owning_tests = ["crates/tst-tcp/tests/net_close.rs"]
+bindings = ["c:n/a(the library's own fire: a binding's close calls it; an application's cancel is tst_tcp_mux_sender_cancel)", "python:n/a(the library's own fire: a binding's close calls it; an application's cancel is CancelHandle.cancel)", "java:n/a(the library's own fire: a binding's close calls it; an application's cancel is CancelHandle.cancel)", "swift:deferred", "kotlin:deferred"]
+scenario_ids = []
+tier = "A"
+
 [[exempt]]
 item = "tst_core::klv::st0601::st0601_sentinel_meaning"
 reason = "Sentinel meaning lookup; exercised by mapping::tests::sentinel_meaning_table"
@@ -3984,6 +4004,15 @@ reason = "top-level re-export of tst_core::klv::st0805::spi_uid; see that entry 
 
 # --- tst_pipeline::binding (2026-09) — Owned handle state machine + panic helpers. ---
 # Owning tests are the modules' own #[cfg(test)] blocks (same convention as tst_core::cancel).
+
+[[surface]]
+kind = "rust"
+crate = "tst-pipeline"
+item = "tst_pipeline::binding::view::CancelLatch::wake"
+owning_tests = ["crates/tst-pipeline/src/binding/view.rs"]
+bindings = ["c:n/a(binding plumbing: the wrapper's latch, reached through a binding's close)", "python:n/a(binding plumbing: the wrapper's latch, reached through a binding's close)", "java:n/a(binding plumbing: the wrapper's latch, reached through a binding's close)", "swift:deferred", "kotlin:deferred"]
+scenario_ids = []
+tier = "A"
 
 [[surface]]
 kind = "rust"
@@ -4885,6 +4914,14 @@ tier = "A"
 # --- TransportCancel::is_cancelled ------------------------------------------
 # The cancel-handle rows sit alongside their already-exempt siblings.
 [[exempt]]
+item = "tst_core::cancel::FlagCancel::wake"
+reason = "The provided TransportCancel::wake, which calls cancel; the trait method has its own row"
+
+[[exempt]]
+item = "tst_core::cancel::ResourceCancel::wake"
+reason = "The provided TransportCancel::wake, which calls cancel; the trait method has its own row"
+
+[[exempt]]
 item = "tst_core::cancel::ResourceCancel::close_without_cancel"
 reason = "Cancel-handle API, catalogued the same way as its siblings (SrtCancelHandle::cancel/::is_cancelled, TransportCancel::cancel) which are all exempt"
 
@@ -5308,6 +5345,26 @@ crate = "tst-core"
 item = "tst_core::transport::Transport::finish"
 owning_tests = ["crates/tst-core/src/transport.rs", "crates/tst-pipeline/src/sender/mod.rs", "crates/tst-tcp/tests/net_close.rs"]
 bindings = ["c:n/a(Rust transport hook; the bindings reach it through a shell's finish, e.g. tst_tcp_mux_sender_finish)", "python:n/a(Rust transport hook; the bindings reach it through tstrans.shells.Sender.finish and MuxSender.finish)", "java:n/a(Rust transport hook; the bindings reach it through org.tstrans.shells.Sender.finish and MuxSender.finish)", "swift:deferred", "kotlin:deferred"]
+scenario_ids = []
+tier = "A"
+
+# The library's own cancel (a shell or wrapper ending itself), apart from
+# the caller's: a TCP sender's close does not stop waiting for it.
+[[surface]]
+kind = "rust"
+crate = "tst-core"
+item = "tst_core::transport::TransportCancel::wake"
+owning_tests = ["crates/tst-core/src/cancel.rs", "crates/tst-pipeline/src/binding/owned.rs", "crates/tst-tcp/tests/net_close.rs"]
+bindings = ["c:n/a(the library's own fire: a binding's close, drop and retire call it; an application's cancel is cancel)", "python:n/a(the library's own fire: a binding's close, drop and retire call it; an application's cancel is cancel)", "java:n/a(the library's own fire: a binding's close, drop and retire call it; an application's cancel is cancel)", "swift:deferred", "kotlin:deferred"]
+scenario_ids = []
+tier = "A"
+
+[[surface]]
+kind = "rust"
+crate = "tst-core"
+item = "tst_core::TransportCancel::wake"
+owning_tests = ["crates/tst-core/src/cancel.rs", "crates/tst-pipeline/src/binding/owned.rs", "crates/tst-tcp/tests/net_close.rs"]
+bindings = ["c:n/a(the library's own fire: a binding's close, drop and retire call it; an application's cancel is cancel)", "python:n/a(the library's own fire: a binding's close, drop and retire call it; an application's cancel is cancel)", "java:n/a(the library's own fire: a binding's close, drop and retire call it; an application's cancel is cancel)", "swift:deferred", "kotlin:deferred"]
 scenario_ids = []
 tier = "A"
 

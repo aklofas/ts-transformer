@@ -242,11 +242,15 @@ impl core::fmt::Debug for ResourceCancel {
 /// from one blocking call to the next. A producer publishes the current one
 /// with [`install`](Self::install) before it blocks and drops it with
 /// [`clear`](Self::clear) after; a canceller calls [`cancel`](Self::cancel),
-/// which latches and fires whatever is installed.
+/// which latches and fires whatever is installed. The library's own fire
+/// (a wrapper ending itself) is [`wake`](Self::wake), which fires the
+/// target's [`TransportCancel::wake`](crate::transport::TransportCancel::wake)
+/// and keeps the target, so a caller's cancel after it still reaches it.
 ///
 /// The latch is what closes the publish/cancel race: an `install` that lands
 /// *after* the cancel fires its target immediately rather than parking a
-/// worker nobody can reach any more. [`is_cancelled`](Self::is_cancelled)
+/// worker nobody can reach any more (its `cancel` after a `cancel`, its
+/// `wake` after only a `wake`). [`is_cancelled`](Self::is_cancelled)
 /// lets a worker that came back from a blocking call tell "cancelled by us"
 /// from "the transport faulted".
 ///
@@ -264,6 +268,8 @@ pub struct CancelSlot {
 #[derive(Default)]
 struct CancelSlotState {
     cancelled: bool,
+    /// [`CancelSlot::cancel`] ran (not only [`CancelSlot::wake`]).
+    by_caller: bool,
     handle: Option<Arc<dyn crate::transport::TransportCancel + Send + Sync>>,
 }
 
@@ -275,20 +281,24 @@ impl CancelSlot {
     }
 
     /// Publish the target that can wake the producer's current blocking
-    /// call. Fires it at once if [`cancel`](Self::cancel) already ran.
+    /// call. Fires its `cancel` at once if [`cancel`](Self::cancel) already
+    /// ran; after only a [`wake`](Self::wake), keeps it and fires its
+    /// `wake`.
     pub fn install(&self, handle: Arc<dyn crate::transport::TransportCancel + Send + Sync>) {
-        let fire_now = {
+        let (cancel_now, wake_now) = {
             let mut s = self.lock();
-            if s.cancelled {
-                true
+            if s.by_caller {
+                (true, false)
             } else {
                 s.handle = Some(Arc::clone(&handle));
-                false
+                (false, s.cancelled)
             }
         };
         // Outside the lock: the handle may close a socket.
-        if fire_now {
+        if cancel_now {
             handle.cancel();
+        } else if wake_now {
+            handle.wake();
         }
     }
 
@@ -297,11 +307,13 @@ impl CancelSlot {
         self.lock().handle = None;
     }
 
-    /// Latch cancelled and fire the installed target, if any.
+    /// Latch cancelled and fire the installed target's `cancel`, if any:
+    /// the caller's cancel.
     pub fn cancel(&self) {
         let handle = {
             let mut s = self.lock();
             s.cancelled = true;
+            s.by_caller = true;
             s.handle.take()
         };
         if let Some(h) = handle {
@@ -309,10 +321,25 @@ impl CancelSlot {
         }
     }
 
-    /// `true` once [`cancel`](Self::cancel) has run. A producer checks this
-    /// before it starts work (skip the whole attempt) and after its blocking
-    /// call returns with an error (report a caller-initiated close, not a
-    /// transport fault).
+    /// Latch cancelled and fire the installed target's
+    /// [`TransportCancel::wake`](crate::transport::TransportCancel::wake),
+    /// if any: the library's own fire. The target stays installed, so a
+    /// later [`cancel`](Self::cancel) still reaches it.
+    pub fn wake(&self) {
+        let handle = {
+            let mut s = self.lock();
+            s.cancelled = true;
+            s.handle.clone()
+        };
+        if let Some(h) = handle {
+            h.wake();
+        }
+    }
+
+    /// `true` once [`cancel`](Self::cancel) or [`wake`](Self::wake) has run.
+    /// A producer checks this before it starts work (skip the whole attempt)
+    /// and after its blocking call returns with an error (report a close,
+    /// not a transport fault).
     #[must_use]
     pub fn is_cancelled(&self) -> bool {
         self.lock().cancelled
@@ -519,6 +546,74 @@ mod cancel_slot_tests {
             target.fired(),
             1,
             "the target is taken on the first cancel, so extra cancels fire nothing"
+        );
+    }
+
+    /// Cancel target that counts its cancels and its wakes apart.
+    #[derive(Default)]
+    struct Fires {
+        cancels: AtomicU32,
+        wakes: AtomicU32,
+    }
+
+    impl Fires {
+        fn counts(&self) -> (u32, u32) {
+            (
+                self.cancels.load(Ordering::SeqCst),
+                self.wakes.load(Ordering::SeqCst),
+            )
+        }
+    }
+
+    impl TransportCancel for Fires {
+        fn cancel(&self) {
+            self.cancels.fetch_add(1, Ordering::SeqCst);
+        }
+        fn wake(&self) {
+            self.wakes.fetch_add(1, Ordering::SeqCst);
+        }
+        fn is_cancelled(&self) -> bool {
+            self.counts() != (0, 0)
+        }
+    }
+
+    /// `wake` latches and fires the target's `wake`, not its `cancel`, and
+    /// keeps the target: the caller's cancel after it still reaches it.
+    #[test]
+    fn wake_fires_the_targets_wake_and_keeps_it_for_a_later_cancel() {
+        let slot = CancelSlot::new();
+        let target = Arc::new(Fires::default());
+        slot.install(target.clone());
+
+        slot.wake();
+        assert_eq!(target.counts(), (0, 1), "(cancels, wakes) after wake()");
+        assert!(slot.is_cancelled(), "wake() must latch");
+
+        slot.cancel();
+        assert_eq!(target.counts(), (1, 1), "(cancels, wakes) after cancel()");
+    }
+
+    /// An install after only a `wake` fires the target's `wake` and keeps
+    /// it; an install after a `cancel` fires its `cancel`, also when a
+    /// `wake` came first.
+    #[test]
+    fn install_after_a_wake_fires_wake_and_after_a_cancel_fires_cancel() {
+        let slot = CancelSlot::new();
+        slot.wake();
+        let woken = Arc::new(Fires::default());
+        slot.install(woken.clone());
+        assert_eq!(woken.counts(), (0, 1), "install after wake()");
+        slot.cancel();
+        assert_eq!(woken.counts(), (1, 1), "the woken target is kept");
+
+        let late = Arc::new(Fires::default());
+        slot.install(late.clone());
+        assert_eq!(late.counts(), (1, 0), "install after wake() then cancel()");
+        slot.cancel();
+        assert_eq!(
+            late.counts(),
+            (1, 0),
+            "a target fired by install() is not kept"
         );
     }
 

@@ -156,6 +156,7 @@ pub fn tst_tcp::transport::TcpCancelHandle::fmt(&self, &mut core::fmt::Formatter
 impl tst_core::transport::TransportCancel for tst_tcp::transport::TcpCancelHandle
 pub fn tst_tcp::transport::TcpCancelHandle::cancel(&self)
 pub fn tst_tcp::transport::TcpCancelHandle::is_cancelled(&self) -> bool
+pub fn tst_tcp::transport::TcpCancelHandle::wake(&self)
 impl core::marker::Freeze for tst_tcp::transport::TcpCancelHandle
 impl core::marker::Send for tst_tcp::transport::TcpCancelHandle
 impl core::marker::Sync for tst_tcp::transport::TcpCancelHandle
@@ -225,6 +226,7 @@ pub fn tst_tcp::transport::TcpCancelHandle::fmt(&self, &mut core::fmt::Formatter
 impl tst_core::transport::TransportCancel for tst_tcp::transport::TcpCancelHandle
 pub fn tst_tcp::transport::TcpCancelHandle::cancel(&self)
 pub fn tst_tcp::transport::TcpCancelHandle::is_cancelled(&self) -> bool
+pub fn tst_tcp::transport::TcpCancelHandle::wake(&self)
 impl core::marker::Freeze for tst_tcp::transport::TcpCancelHandle
 impl core::marker::Send for tst_tcp::transport::TcpCancelHandle
 impl core::marker::Sync for tst_tcp::transport::TcpCancelHandle

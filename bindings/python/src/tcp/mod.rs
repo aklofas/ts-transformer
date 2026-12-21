@@ -165,6 +165,13 @@ impl TransportCancel for ConnCancel {
         }
     }
 
+    fn wake(&self) {
+        self.fired.store(true, Ordering::SeqCst);
+        if !self.detached.load(Ordering::SeqCst) {
+            TransportCancel::wake(&self.handle);
+        }
+    }
+
     fn is_cancelled(&self) -> bool {
         self.fired.load(Ordering::SeqCst)
     }

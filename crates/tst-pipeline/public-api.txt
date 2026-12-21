@@ -597,6 +597,7 @@ pub fn tst_pipeline::binding::view::CancelLatch::new(alloc::sync::Arc<dyn tst_co
 impl tst_core::transport::TransportCancel for tst_pipeline::binding::view::CancelLatch
 pub fn tst_pipeline::binding::view::CancelLatch::cancel(&self)
 pub fn tst_pipeline::binding::view::CancelLatch::is_cancelled(&self) -> bool
+pub fn tst_pipeline::binding::view::CancelLatch::wake(&self)
 impl !core::marker::Freeze for tst_pipeline::binding::view::CancelLatch
 impl core::marker::Send for tst_pipeline::binding::view::CancelLatch
 impl core::marker::Sync for tst_pipeline::binding::view::CancelLatch

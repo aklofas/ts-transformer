@@ -1633,11 +1633,10 @@ impl<T: Transport + 'static> ManagedTransport<T> {
         // AND retires its inner, so the slot would outlive what it wakes. Here
         // the inner stays in the guard (only `close()`d), and the slot's
         // invariant is that it mirrors `inner` — the only clear sites are the
-        // ones that set `*guard = None`. Don't "fix" this to match. (There is
-        // no stale handle to worry about either way: `CancelSlot::cancel`,
-        // fired just above by `Latch::terminal`, already `take()`s —
-        // consumes — whatever target was installed, so the slot carries
-        // nothing left to clear here; the asymmetry is only about `inner`.)
+        // ones that set `*guard = None`. Don't "fix" this to match. (The
+        // target `Latch::terminal` woke just above stays installed on
+        // purpose: it is the live inner's, and a caller's cancel during the
+        // inner's close below must still reach it.)
         //
         // Mutex-poisoning policy (silent no-op on poison): close on a poisoned
         // state is naturally a no-op — the inner transport is already in an
@@ -1733,6 +1732,12 @@ impl TransportCancel for ManagedCancel {
         // latch), so a send woken by step 3 already reads the cancel.
         self.latch
             .cancel(&self.shutdown, &self.active, &self.factory_cancel);
+    }
+    /// The library's wake (a shell or a binding ending this wrapper):
+    /// reported as the cancel, but the inner gets its `wake`.
+    fn wake(&self) {
+        self.latch
+            .wake(&self.shutdown, &self.active, &self.factory_cancel);
     }
     fn is_cancelled(&self) -> bool {
         // The slot latches in `Latch::terminal`, i.e. on cancel() AND on the
@@ -2901,8 +2906,9 @@ mod ending_tests {
         assert_eq!(seen(&ends), ["abandon"]);
     }
 
-    /// `finish` returns the live inner transport's report; `close` closes
-    /// it without asking.
+    /// `finish` returns the live inner transport's report (the wrapper's
+    /// own fire before it is the library's wake, not the caller's cancel);
+    /// `close` closes it without asking.
     #[test]
     fn finish_forwards_the_inner_report() {
         use crate::ending::testing::Reporting;
@@ -2924,6 +2930,39 @@ mod ending_tests {
         .expect("the policy validates");
         m.close();
         assert_eq!(seen(&ends), ["close"]);
+    }
+
+    /// After the caller's cancel of the wrapper, the inner's `finish`
+    /// reports its loss as the cancel.
+    #[test]
+    fn finish_after_the_callers_cancel_reports_the_cancel() {
+        use crate::ending::testing::Reporting;
+        let (t, ends) = Reporting::new();
+        let mut m = ManagedTransport::new(
+            t,
+            || Err(TransportError::Closed),
+            ReconnectPolicy::default(),
+        )
+        .expect("the policy validates");
+        m.cancel_handle().expect("a cancel handle").cancel();
+        assert_eq!(m.finish(), Err(TransportError::ExplicitClose));
+        assert_eq!(seen(&ends), ["finish"]);
+    }
+
+    /// A shell's wake of the wrapper (`MuxSender::close` fires it) is not
+    /// the caller's cancel: the inner's `finish` keeps its own report.
+    #[test]
+    fn finish_after_a_wake_keeps_the_inner_report() {
+        use crate::ending::testing::Reporting;
+        let (t, _) = Reporting::new();
+        let mut m = ManagedTransport::new(
+            t,
+            || Err(TransportError::Closed),
+            ReconnectPolicy::default(),
+        )
+        .expect("the policy validates");
+        m.cancel_handle().expect("a cancel handle").wake();
+        assert_eq!(m.finish(), Err(Reporting::report()));
     }
 
     #[test]

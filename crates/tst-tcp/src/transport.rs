@@ -123,9 +123,16 @@ impl InnerStream {
 /// instead of `close`: the connection is reset when bytes written to it
 /// have not left the machine, and closed in order otherwise (see
 /// `TcpTransport`'s `abandon`). A cancel the library fires itself to wake a
-/// parked call, as `MuxSender::close` does, ends with the ordinary close,
-/// and so does every later end of that shell, on any thread: its first end
+/// parked call, as `MuxSender::close` does, is a
+/// [`TransportCancel::wake`]: the shell ends with the ordinary close, and so
+/// does every later end of that shell, on any thread: its first end
 /// decides.
+///
+/// The caller's cancel ([`Self::cancel`], or [`TransportCancel::cancel`])
+/// also ends an ordinary close's wait for its peer, whenever it fired, and
+/// makes [`Transport::finish`] report a loss as the cancel. A
+/// [`TransportCancel::wake`] latches and interrupts as the cancel does, but
+/// does neither.
 ///
 /// `TcpCancelHandle` is `Clone + Send + Sync`; multiple holders can race
 /// `cancel()` safely (the flag is an `Arc<AtomicBool>`, idempotent).
@@ -143,10 +150,11 @@ pub struct TcpCancelHandle {
     /// `TST_E_END_OF_STREAM`. Shared through the same `Arc` chain as
     /// `alive` so a handle minted after the cancel still reads `true`.
     cancel: FlagCancel,
-    /// How many times a cancel has fired. An ordinary close waits for its
-    /// peer until a cancel fires AFTER it began; the latch cannot tell,
-    /// because `MuxSender::close` and every binding's close fire the cancel
-    /// just before they close, to wake a parked send.
+    /// How many times the caller's cancel has fired (`cancel`, not
+    /// `wake`). An ordinary close waits for its peer until it is non-zero;
+    /// the latch cannot tell, because `MuxSender::close` and every
+    /// binding's close wake the transport just before they close it, to
+    /// end a parked send.
     fires: Arc<AtomicUsize>,
 }
 
@@ -202,6 +210,15 @@ impl TransportCancel for TcpCancelHandle {
     fn is_cancelled(&self) -> bool {
         TcpCancelHandle::is_cancelled(self)
     }
+    /// The library's wake: latches and drops liveness as
+    /// [`TcpCancelHandle::cancel`] does, so a parked call returns
+    /// `ExplicitClose` at its next poll, but it is not counted as the
+    /// caller's cancel: an ordinary close still waits for its peer, and
+    /// [`Transport::finish`] still reports a loss as `Broken`.
+    fn wake(&self) {
+        self.cancel.cancel();
+        self.alive.store(false, Ordering::Release);
+    }
 }
 
 /// TCP transport. Implements both Transport (sender) and RecvTransport (receiver).
@@ -217,8 +234,8 @@ pub struct TcpTransport {
     /// Set only by [`TcpCancelHandle::cancel`] — see that field's doc for
     /// why it is not `!alive`.
     pub(crate) cancel: FlagCancel,
-    /// How many times [`TcpCancelHandle::cancel`] has fired (see that
-    /// field's doc).
+    /// How many times the caller's [`TcpCancelHandle::cancel`] has fired
+    /// (see that field's doc).
     fires: Arc<AtomicUsize>,
     /// Why the receive side ended, shared with every handle from
     /// [`RecvTransport::end_reason_handle`]; written first-writer-wins
@@ -671,9 +688,10 @@ impl Transport for TcpTransport {
     /// An ordinary close: over `tcps://` it writes the TLS records rustls
     /// still holds and the `close_notify` while the send buffer takes them.
     /// It then shuts down the write side and reads on, discarding what the
-    /// peer sends, until the peer's end of file, at most 1 MiB, a cancel
-    /// fired after the close began, or its bound: twice the connection's
-    /// smoothed round trip, at least 250 ms and at most 5 s. A healthy
+    /// peer sends, until the peer's end of file, at most 1 MiB, the caller's
+    /// cancel (fired before the close or during it, seen within about one
+    /// tick), or its bound: twice the connection's smoothed round trip, at
+    /// least 250 ms and at most 5 s. A healthy
     /// receiver ends it at once on a local network and after about one round
     /// trip on a remote one. A slow, stalled or silent receiver holds it for
     /// the bound, and the kernel then keeps sending what it still holds.
@@ -701,14 +719,15 @@ impl Transport for TcpTransport {
     /// dropped at its bound, or the bytes the kernel had not sent when the
     /// peer reset the connection or sent more than 1 MiB during the close (a
     /// count only where the system gives one: Linux and Android). When the
-    /// cancel was fired by then, the report is `ExplicitClose`, as for every
-    /// call that fails after a cancel. `Ok(())` otherwise, and after any
-    /// earlier end.
+    /// caller's cancel was fired by then ([`TcpCancelHandle::cancel`], not
+    /// only a [`TransportCancel::wake`]), the report is `ExplicitClose`, as
+    /// for every call that fails after a cancel. `Ok(())` otherwise, and
+    /// after any earlier end.
     fn finish(&mut self) -> Result<(), TransportError> {
         let Some(lost) = self.end_in_order() else {
             return Ok(());
         };
-        if self.cancel.is_cancelled() {
+        if self.cancelled_by_caller() {
             tracing::warn!(peer = %self.peer, "{lost}");
             return Err(TransportError::ExplicitClose);
         }
@@ -770,9 +789,8 @@ impl Transport for TcpTransport {
 
 impl TcpTransport {
     /// The body of the ordinary close: what it knows it could not deliver.
-    /// Only a cancel fired after it began ends its wait (the fire count);
-    /// one fired before is the wake of a shell or a binding that then
-    /// closes.
+    /// The caller's cancel ends its wait whenever it fired (the fire
+    /// count); a [`TransportCancel::wake`] does not.
     fn end_in_order(&mut self) -> Option<crate::close::Undelivered> {
         if self.ended {
             return None;
@@ -784,11 +802,16 @@ impl TcpTransport {
             return None;
         }
         let fires = Arc::clone(&self.fires);
-        let at_start = fires.load(Ordering::Acquire);
-        let stop = move || fires.load(Ordering::Acquire) != at_start;
+        let stop = move || fires.load(Ordering::Acquire) > 0;
         let bound =
             crate::close::close_bound(self.inner.socket().and_then(crate::close::smoothed_rtt));
         crate::close::close_in_order(&mut self.inner, bound, &stop, self.stalled)
+    }
+
+    /// Whether the caller's cancel has fired (not only a
+    /// [`TransportCancel::wake`]).
+    fn cancelled_by_caller(&self) -> bool {
+        self.fires.load(Ordering::Acquire) > 0
     }
 
     /// Whether bytes written to this connection have not left the machine,

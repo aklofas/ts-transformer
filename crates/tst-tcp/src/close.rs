@@ -1,7 +1,6 @@
 //! The ordinary close of a sender: write out what TLS still holds, shut the
-//! write side, read on and discard until the peer's end, a bound, a cancel
-//! fired after the close began, or a cap (see `Transport::close` for
-//! `TcpTransport`).
+//! write side, read on and discard until the peer's end, a bound, the
+//! caller's cancel, or a cap (see `Transport::close` for `TcpTransport`).
 
 use std::fmt;
 use std::io::Read;

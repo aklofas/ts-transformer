@@ -127,6 +127,8 @@ impl Latch {
     /// 3. fire the live inner's wake handle out of the `active` slot — the
     ///    ONLY thing that returns a worker parked inside an inner
     ///    `send_bytes` (the shutdown signal never reaches a transport call).
+    ///    It is the library's fire ([`CancelSlot::wake`]); only
+    ///    [`Self::cancel`] fires the inner's `cancel`.
     ///    The handle comes from the slot, never from the `inner` mutex:
     ///    every send path holds `inner` across the inner `send_bytes`, so a
     ///    cancel that read the inner out of that mutex would queue behind
@@ -134,7 +136,7 @@ impl Latch {
     ///    The slot latches, so an inner installed after this point (a
     ///    reconnect was mid-flight) is cancelled on arrival instead of
     ///    being parked on.
-    /// 4. cancel the `factory` slot the factory dials through — the only
+    /// 4. wake the `factory` slot the factory dials through — the only
     ///    thing that ends a rebuild in progress (a dial), on a worker that
     ///    `close()` is about to join or on a Blocking caller's own thread.
     ///    It latches too, so a factory called after this point dials
@@ -144,18 +146,43 @@ impl Latch {
     /// lock, so it is safe from `Drop` provided the targets honour the
     /// `TransportCancel` contract (an interrupt, not a wait).
     pub(crate) fn terminal(&self, shutdown: &Shutdown, active: &CancelSlot, factory: &CancelSlot) {
-        self.closed.store(true, Ordering::Release);
-        shutdown.signal();
-        active.cancel();
-        factory.cancel();
+        self.fire(shutdown, active, factory, false);
     }
 
-    /// A caller's cancel: latch the cancel FIRST, then the shared terminal
-    /// transition, so a send woken by step 3 already reads the reason as
-    /// the cancel.
+    /// A caller's cancel: latch the cancel FIRST, then the terminal
+    /// transition with the targets' `cancel`, so a send woken by step 3
+    /// already reads the reason as the cancel.
     pub(crate) fn cancel(&self, shutdown: &Shutdown, active: &CancelSlot, factory: &CancelSlot) {
         self.set_cancelled();
-        self.terminal(shutdown, active, factory);
+        self.fire(shutdown, active, factory, true);
+    }
+
+    /// The library's wake of a wrapper it owns (through
+    /// `TransportCancel::wake` on the cancel handle): reported as
+    /// [`Self::cancel`] is, but the targets get their `wake`.
+    pub(crate) fn wake(&self, shutdown: &Shutdown, active: &CancelSlot, factory: &CancelSlot) {
+        self.set_cancelled();
+        self.fire(shutdown, active, factory, false);
+    }
+
+    /// The terminal transition (see [`Self::terminal`]): the targets get
+    /// their `cancel` when `by_caller`, else their `wake`.
+    fn fire(
+        &self,
+        shutdown: &Shutdown,
+        active: &CancelSlot,
+        factory: &CancelSlot,
+        by_caller: bool,
+    ) {
+        self.closed.store(true, Ordering::Release);
+        shutdown.signal();
+        if by_caller {
+            active.cancel();
+            factory.cancel();
+        } else {
+            active.wake();
+            factory.wake();
+        }
     }
 
     /// The terminal transition for an inner transport (or the factory) that

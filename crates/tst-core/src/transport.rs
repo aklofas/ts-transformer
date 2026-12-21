@@ -571,11 +571,39 @@ pub trait Transport: Send {
 /// `Arc<dyn TransportCancel>` and share it across worker threads.
 pub trait TransportCancel: Send + Sync {
     /// Interrupt the transport's current blocking call. Idempotent.
+    ///
+    /// This is the caller's cancel: an application's cancel handle, a
+    /// watchdog, a binding's `cancel` entry. The library's own cancels go
+    /// through [`wake`](Self::wake).
     fn cancel(&self);
     /// `true` once [`cancel`](Self::cancel) has run on this handle or on
     /// any alias of it (see the trait docs). Required — every handle has a
     /// latch to read.
     fn is_cancelled(&self) -> bool;
+    /// The library's own cancel: what a shell, a reconnecting wrapper or a
+    /// binding fires to wake a call parked on another thread before it ends
+    /// a value it owns, or as part of ending it. It latches and interrupts
+    /// as [`cancel`](Self::cancel) does; the default calls `cancel`.
+    ///
+    /// A transport whose end behaves differently after the caller's cancel
+    /// tells the two apart here: `tst_tcp::TcpCancelHandle`'s `wake` does
+    /// not end an ordinary close's wait for its peer, and does not make
+    /// `finish` report a lost close as the caller's cancel. A wrapper whose
+    /// inner handle may be a sending transport's forwards `wake` to the
+    /// inner handle's `wake`, and `CancelSlot::wake` (with `std`) fires its
+    /// target's `wake`.
+    ///
+    /// Who calls it in this workspace: the bindings' `Owned` (its close, its
+    /// implicit drop, the retire after a panic) and `ParkingSlot`'s close,
+    /// `MuxSender::close`, and the reconnecting sender's own close, drop and
+    /// terminal latch. Every cancel an application fires is `cancel`, and
+    /// so is the cancel Python's exit hook fires at interpreter exit.
+    ///
+    /// **Stability: Provisional** — see the
+    /// [API stability reference](https://github.com/aklofas/ts-transformer/blob/main/docs/reference/api-stability.md).
+    fn wake(&self) {
+        self.cancel();
+    }
 }
 
 /// Why a receive stream ended, recorded once by the site that saw it end.

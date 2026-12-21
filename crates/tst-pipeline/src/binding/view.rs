@@ -193,6 +193,12 @@ impl TransportCancel for CancelLatch {
     fn is_cancelled(&self) -> bool {
         CancelLatch::is_cancelled(self)
     }
+
+    /// Sets the latch, then forwards the wake to the inner handle's `wake`.
+    fn wake(&self) {
+        self.cancelled.store(true, Ordering::Release);
+        self.inner.wake();
+    }
 }
 
 /// Why a reader takes the shell slot and may wait behind a call parked in
@@ -267,6 +273,41 @@ mod tests {
         assert!(
             saw.load(Ordering::Acquire),
             "a poll loop woken by the inner cancel must already see the latch"
+        );
+    }
+
+    /// An inner handle that records which of its calls the latch forwarded.
+    #[derive(Default)]
+    struct Calls {
+        cancels: AtomicBool,
+        wakes: AtomicBool,
+    }
+
+    impl TransportCancel for Calls {
+        fn cancel(&self) {
+            self.cancels.store(true, Ordering::Release);
+        }
+        fn wake(&self) {
+            self.wakes.store(true, Ordering::Release);
+        }
+        fn is_cancelled(&self) -> bool {
+            false
+        }
+    }
+
+    #[test]
+    fn cancel_latch_forwards_a_wake_as_the_inner_handles_wake() {
+        let inner = Arc::new(Calls::default());
+        let latch = CancelLatch::new(inner.clone());
+        TransportCancel::wake(&latch);
+        assert!(latch.is_cancelled(), "a wake sets the latch");
+        assert!(
+            inner.wakes.load(Ordering::Acquire),
+            "the inner handle's wake ran"
+        );
+        assert!(
+            !inner.cancels.load(Ordering::Acquire),
+            "a wake must not reach the inner handle as its cancel"
         );
     }
 

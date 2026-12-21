@@ -148,9 +148,33 @@ pub(crate) mod testing {
     }
 
     /// A transport whose close reports what it could not deliver through
-    /// `Transport::finish`, and records `finish` apart from `close`.
+    /// `Transport::finish`, and records `finish` apart from `close`. As
+    /// `TcpTransport`'s does, its `finish` reports the loss as the cancel
+    /// once the caller's cancel fired, and not after only a wake.
     pub(crate) struct Reporting {
         pub(crate) ends: Ends,
+        cancel: Arc<ReportingCancel>,
+    }
+
+    /// [`Reporting`]'s cancel handle: `cancel` latches and marks the
+    /// caller's cancel, `wake` only latches.
+    #[derive(Default)]
+    pub(crate) struct ReportingCancel {
+        latch: FlagCancel,
+        by_caller: AtomicBool,
+    }
+
+    impl TransportCancel for ReportingCancel {
+        fn cancel(&self) {
+            self.by_caller.store(true, Ordering::SeqCst);
+            self.latch.cancel();
+        }
+        fn is_cancelled(&self) -> bool {
+            self.latch.is_cancelled()
+        }
+        fn wake(&self) {
+            self.latch.cancel();
+        }
     }
 
     impl Reporting {
@@ -158,14 +182,15 @@ pub(crate) mod testing {
             let ends = Ends::default();
             let t = Self {
                 ends: Arc::clone(&ends),
+                cancel: Arc::default(),
             };
             (t, ends)
         }
 
-        /// What its `finish` returns.
+        /// What its `finish` returns without the caller's cancel.
         pub(crate) fn report() -> TransportError {
             TransportError::Broken {
-                msg: "the close ended with 7 accepted bytes undelivered".into(),
+                msg: "7 bytes the sender had not yet sent were lost".into(),
                 errno_code: None,
                 cause: tst_core::transport::BrokenCause::Unspecified,
             }
@@ -184,10 +209,17 @@ pub(crate) mod testing {
         }
         fn finish(&mut self) -> Result<(), TransportError> {
             self.ends.lock().unwrap().push("finish");
-            Err(Self::report())
+            if self.cancel.by_caller.load(Ordering::SeqCst) {
+                Err(TransportError::ExplicitClose)
+            } else {
+                Err(Self::report())
+            }
         }
         fn is_alive(&self) -> bool {
             true
+        }
+        fn cancel_handle(&self) -> Option<Arc<dyn TransportCancel + Send + Sync>> {
+            Some(Arc::clone(&self.cancel) as Arc<dyn TransportCancel + Send + Sync>)
         }
     }
 

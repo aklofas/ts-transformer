@@ -56,9 +56,13 @@
 //!   drop, a panic retire) carry no mark, and the value's end runs inside
 //!   the ending scope that mark sets: a sending shell abandons its
 //!   transport ([`tst_core::transport::Transport::abandon`]) after the
-//!   caller's cancel and closes it otherwise, whatever the latch says. That
-//!   holds with `std`; without it there is no scope, the shells read the
-//!   latch, and a binding's close ends the shell's transport with `abandon`.
+//!   caller's cancel and closes it otherwise, whatever the latch says. The
+//!   cancels `Owned` fires itself reach the transport as
+//!   [`TransportCancel::wake`], the caller's as `cancel`, so a transport
+//!   can tell them apart too (a TCP sender's ordinary close stops waiting
+//!   for its peer only on the caller's). That holds with `std`; without it
+//!   there is no scope, the shells read the latch, and a binding's close
+//!   ends the shell's transport with `abandon`.
 //!   Any binding path that fires a shell's cancel itself and then ends the
 //!   shell must go through [`Owned::close`] or that scope. The JVM
 //!   registry's `close` and `close_with_end_reason` fire the PUBLIC cancel,
@@ -66,8 +70,9 @@
 //!   through its method for a `T: Close`. A caller's cancel racing
 //!   `close()` on another thread is decided by which reads the mark first:
 //!   a cancel that lands after `Owned::close` has read it gives the
-//!   ordinary close. A value converted from a session that marks its
-//!   caller's cancels itself (an RTSP push) carries that session's mark
+//!   ordinary close, which that cancel then ends without waiting for the
+//!   peer. A value converted from a session that marks its caller's
+//!   cancels itself (an RTSP push) carries that session's mark
 //!   (`Owned::with_caller_mark`), and every end reads it beside its own, so
 //!   a cancel handle taken from the session before the conversion counts
 //!   too. `Owned` never sets a carried mark.
@@ -192,7 +197,8 @@ struct OwnedCancel {
 }
 
 impl OwnedCancel {
-    /// The cancel without the caller's mark: what `Owned` fires itself.
+    /// The cancel without the caller's mark: what `Owned` fires itself. It
+    /// reaches the transport as its [`TransportCancel::wake`].
     fn wake(&self) {
         // LATCH FIRST, then wake. Firing the transport handle unblocks a
         // parked operation on ANOTHER thread immediately, and that thread's
@@ -203,14 +209,19 @@ impl OwnedCancel {
         // `TST_E_CLOSED`). Pinned by
         // `owned_cancel_latches_before_it_fires_the_transport_handle`.
         self.cancelled.store(true, Ordering::SeqCst);
-        self.transport.cancel();
+        self.transport.wake();
     }
 }
 
 impl TransportCancel for OwnedCancel {
     fn cancel(&self) {
         self.by_caller.store(true, Ordering::SeqCst);
-        self.wake();
+        // Latch first, as in `wake`.
+        self.cancelled.store(true, Ordering::SeqCst);
+        self.transport.cancel();
+    }
+    fn wake(&self) {
+        OwnedCancel::wake(self);
     }
     fn is_cancelled(&self) -> bool {
         self.cancelled.load(Ordering::SeqCst) || self.transport.is_cancelled()
@@ -1039,16 +1050,6 @@ mod tests {
     fn close_fires_cancel_before_close_close() {
         // Order pin: Mock::close pushes "close"; a cancel wrapper that logs
         // "cancel" sits in front of the mock handle.
-        struct LoggingCancel(Arc<std::sync::Mutex<Vec<&'static str>>>, Arc<MockCancel>);
-        impl TransportCancel for LoggingCancel {
-            fn cancel(&self) {
-                self.0.lock().unwrap().push("cancel");
-                self.1.cancel();
-            }
-            fn is_cancelled(&self) -> bool {
-                self.1.is_cancelled()
-            }
-        }
         let f = fixture();
         let log = Arc::clone(&f.log);
         let mock = Mock {
@@ -1064,7 +1065,66 @@ mod tests {
             (),
         );
         assert!(owned.close().is_ok());
-        assert_eq!(*log.lock().unwrap(), vec!["cancel", "close"]);
+        assert_eq!(*log.lock().unwrap(), vec!["wake", "close"]);
+    }
+
+    /// Logs which of its calls the transport got, in front of the mock
+    /// handle.
+    struct LoggingCancel(Arc<std::sync::Mutex<Vec<&'static str>>>, Arc<MockCancel>);
+    impl TransportCancel for LoggingCancel {
+        fn cancel(&self) {
+            self.0.lock().unwrap().push("cancel");
+            self.1.cancel();
+        }
+        fn is_cancelled(&self) -> bool {
+            self.1.is_cancelled()
+        }
+        fn wake(&self) {
+            self.0.lock().unwrap().push("wake");
+            self.1.cancel();
+        }
+    }
+
+    /// The cancels `Owned` fires itself (its close, its drop, the retire
+    /// after a panic) reach the transport as `wake`; the caller's, through
+    /// `cancel` or a handle from `cancel_arc`, as `cancel`.
+    #[test]
+    fn only_the_callers_cancel_reaches_the_transport_as_cancel() {
+        let logged = |end: &dyn Fn(&Owned<Mock>)| {
+            let f = fixture();
+            let log = Arc::new(std::sync::Mutex::new(Vec::new()));
+            let mock = Mock {
+                n: 0,
+                flag: Arc::clone(&f.flag),
+                closes: Arc::clone(&f.closes),
+                log: Arc::new(std::sync::Mutex::new(Vec::new())),
+            };
+            let owned = Owned::new(
+                mock,
+                Arc::new(LoggingCancel(Arc::clone(&log), Arc::clone(&f.cancel)))
+                    as Arc<dyn TransportCancel>,
+                (),
+            );
+            end(&owned);
+            drop(owned);
+            log.lock().unwrap().clone()
+        };
+        assert_eq!(logged(&|o| drop(o.close())), ["wake"], "close");
+        assert_eq!(logged(&|_| {}), ["wake"], "the implicit drop");
+        assert_eq!(
+            logged(&|o| {
+                let _ = o.with_mut(|_| -> u32 { panic!("mutator boom") });
+            }),
+            ["wake"],
+            "the retire after a panic"
+        );
+        // Then the drop's own wake.
+        assert_eq!(logged(&|o| o.cancel()), ["cancel", "wake"], "Owned::cancel");
+        assert_eq!(
+            logged(&|o| o.cancel_arc().cancel()),
+            ["cancel", "wake"],
+            "a handle from cancel_arc"
+        );
     }
 
     #[test]

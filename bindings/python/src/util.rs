@@ -277,9 +277,12 @@ impl TransportCancel for CancelSource {
     fn is_cancelled(&self) -> bool {
         CancelSource::is_cancelled(self)
     }
+    fn wake(&self) {
+        self.latch.wake();
+    }
 }
 
-/// `close()` for every class holding an `Owned`: `Owned::close` = cancel → lock
+/// `close()` for every class holding an `Owned`: `Owned::close` = wake → lock
 /// (recover) → take → `T::close`, outside the GIL. A transport whose own
 /// close fails (`Listener::close` → `IoError`) is logged, not raised —
 /// `close()` is documented infallible and idempotent; a panic inside the

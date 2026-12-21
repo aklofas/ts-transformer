@@ -73,6 +73,7 @@ pub fn tst_core::cancel::CancelSlot::clear(&self)
 pub fn tst_core::cancel::CancelSlot::install(&self, alloc::sync::Arc<(dyn tst_core::transport::TransportCancel + core::marker::Send + core::marker::Sync)>)
 pub fn tst_core::cancel::CancelSlot::is_cancelled(&self) -> bool
 pub fn tst_core::cancel::CancelSlot::new() -> Self
+pub fn tst_core::cancel::CancelSlot::wake(&self)
 impl core::default::Default for tst_core::cancel::CancelSlot
 pub fn tst_core::cancel::CancelSlot::default() -> tst_core::cancel::CancelSlot
 impl !core::marker::Freeze for tst_core::cancel::CancelSlot
@@ -96,6 +97,7 @@ pub fn tst_core::cancel::FlagCancel::fmt(&self, &mut core::fmt::Formatter<'_>) -
 impl tst_core::transport::TransportCancel for tst_core::cancel::FlagCancel
 pub fn tst_core::cancel::FlagCancel::cancel(&self)
 pub fn tst_core::cancel::FlagCancel::is_cancelled(&self) -> bool
+pub fn tst_core::cancel::FlagCancel::wake(&self)
 impl core::marker::Freeze for tst_core::cancel::FlagCancel
 impl core::marker::Send for tst_core::cancel::FlagCancel
 impl core::marker::Sync for tst_core::cancel::FlagCancel
@@ -116,6 +118,7 @@ pub fn tst_core::cancel::ResourceCancel::fmt(&self, &mut core::fmt::Formatter<'_
 impl tst_core::transport::TransportCancel for tst_core::cancel::ResourceCancel
 pub fn tst_core::cancel::ResourceCancel::cancel(&self)
 pub fn tst_core::cancel::ResourceCancel::is_cancelled(&self) -> bool
+pub fn tst_core::cancel::ResourceCancel::wake(&self)
 impl core::marker::Freeze for tst_core::cancel::ResourceCancel
 impl core::marker::Send for tst_core::cancel::ResourceCancel
 impl core::marker::Sync for tst_core::cancel::ResourceCancel
@@ -7731,12 +7734,15 @@ pub fn alloc::boxed::Box<T>::socket_stats(&self) -> core::option::Option<tst_cor
 pub trait tst_core::transport::TransportCancel: core::marker::Send + core::marker::Sync
 pub fn tst_core::transport::TransportCancel::cancel(&self)
 pub fn tst_core::transport::TransportCancel::is_cancelled(&self) -> bool
+pub fn tst_core::transport::TransportCancel::wake(&self)
 impl tst_core::transport::TransportCancel for tst_core::cancel::FlagCancel
 pub fn tst_core::cancel::FlagCancel::cancel(&self)
 pub fn tst_core::cancel::FlagCancel::is_cancelled(&self) -> bool
+pub fn tst_core::cancel::FlagCancel::wake(&self)
 impl tst_core::transport::TransportCancel for tst_core::cancel::ResourceCancel
 pub fn tst_core::cancel::ResourceCancel::cancel(&self)
 pub fn tst_core::cancel::ResourceCancel::is_cancelled(&self) -> bool
+pub fn tst_core::cancel::ResourceCancel::wake(&self)
 pub mod tst_core::url
 pub mod tst_core::url::common
 #[non_exhaustive] pub enum tst_core::url::common::UrlError
@@ -8389,6 +8395,7 @@ pub fn tst_core::cancel::CancelSlot::clear(&self)
 pub fn tst_core::cancel::CancelSlot::install(&self, alloc::sync::Arc<(dyn tst_core::transport::TransportCancel + core::marker::Send + core::marker::Sync)>)
 pub fn tst_core::cancel::CancelSlot::is_cancelled(&self) -> bool
 pub fn tst_core::cancel::CancelSlot::new() -> Self
+pub fn tst_core::cancel::CancelSlot::wake(&self)
 impl core::default::Default for tst_core::cancel::CancelSlot
 pub fn tst_core::cancel::CancelSlot::default() -> tst_core::cancel::CancelSlot
 impl !core::marker::Freeze for tst_core::cancel::CancelSlot
@@ -8434,6 +8441,7 @@ pub fn tst_core::cancel::ResourceCancel::fmt(&self, &mut core::fmt::Formatter<'_
 impl tst_core::transport::TransportCancel for tst_core::cancel::ResourceCancel
 pub fn tst_core::cancel::ResourceCancel::cancel(&self)
 pub fn tst_core::cancel::ResourceCancel::is_cancelled(&self) -> bool
+pub fn tst_core::cancel::ResourceCancel::wake(&self)
 impl core::marker::Freeze for tst_core::cancel::ResourceCancel
 impl core::marker::Send for tst_core::cancel::ResourceCancel
 impl core::marker::Sync for tst_core::cancel::ResourceCancel
@@ -8697,9 +8705,12 @@ pub fn alloc::boxed::Box<T>::socket_stats(&self) -> core::option::Option<tst_cor
 pub trait tst_core::TransportCancel: core::marker::Send + core::marker::Sync
 pub fn tst_core::TransportCancel::cancel(&self)
 pub fn tst_core::TransportCancel::is_cancelled(&self) -> bool
+pub fn tst_core::TransportCancel::wake(&self)
 impl tst_core::transport::TransportCancel for tst_core::cancel::FlagCancel
 pub fn tst_core::cancel::FlagCancel::cancel(&self)
 pub fn tst_core::cancel::FlagCancel::is_cancelled(&self) -> bool
+pub fn tst_core::cancel::FlagCancel::wake(&self)
 impl tst_core::transport::TransportCancel for tst_core::cancel::ResourceCancel
 pub fn tst_core::cancel::ResourceCancel::cancel(&self)
 pub fn tst_core::cancel::ResourceCancel::is_cancelled(&self) -> bool
+pub fn tst_core::cancel::ResourceCancel::wake(&self)

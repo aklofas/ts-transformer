@@ -247,7 +247,7 @@ impl<T> ParkingSlot<T> {
                 Err(TryLockError::Poisoned(p)) => return p.into_inner().take(),
                 Err(TryLockError::WouldBlock) => {
                     if self.parking_holder.load(Ordering::SeqCst) {
-                        self.cancel.cancel();
+                        self.cancel.wake();
                         return self
                             .value
                             .lock()

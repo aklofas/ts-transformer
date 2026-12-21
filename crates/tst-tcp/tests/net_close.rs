@@ -2,9 +2,11 @@
 //! sends accepted. Over `tcps://` it writes out the TLS records rustls still
 //! holds and the `close_notify`; then it shuts down only its write side and
 //! reads on, discarding what the receiver sends, until the receiver's end of
-//! file, a cancel fired after the close began, 1 MiB, or its bound: twice the
-//! connection's smoothed round trip, at least 250 ms and at most 5 s (250 ms
-//! on loopback). `finish()` reports what a close could not deliver.
+//! file, the caller's cancel (fired before the close or during it), 1 MiB,
+//! or its bound: twice the connection's smoothed round trip, at least 250 ms
+//! and at most 5 s (250 ms on loopback). A wake the library fires itself (a
+//! shell or a binding ending a value it owns) does not end the wait.
+//! `finish()` reports what a close could not deliver.
 //!
 //! Before, the close shut the connection down in both directions at once:
 //! data the receiver sent afterwards (a TLS 1.3 receiver's session tickets,
@@ -32,11 +34,14 @@ use small_window::small_window_listener;
 
 use std::io::{ErrorKind, Read, Write};
 use std::net::TcpListener as StdTcpListener;
-use std::sync::mpsc;
+use std::sync::atomic::{AtomicBool, Ordering};
+use std::sync::{Arc, mpsc};
 use std::thread;
 use std::time::{Duration, Instant};
 
-use tst_core::transport::{Transport, TransportError};
+use tst_core::mpegts::mux::MuxerConfig;
+use tst_core::transport::{Transport, TransportCancel, TransportError};
+use tst_pipeline::{MuxSender, Sender, SenderConfig};
 use tst_tcp::TcpTransport;
 use tst_test_helpers::timing::scaled;
 
@@ -252,15 +257,15 @@ fn a_close_to_a_peer_that_stays_open_waits_for_its_bound_loopback() {
 }
 
 /// A cancel fired while the close waits ends the wait within one tick, also
-/// when a cancel was already fired before the close (as a binding's close
-/// and `MuxSender::close` do to wake a parked send).
+/// after a wake fired before the close (as a binding's close and
+/// `MuxSender::close` fire one to end a parked send).
 #[test]
 fn a_cancel_during_the_close_ends_its_wait_within_a_tick_loopback() {
-    for fired_before in [false, true] {
+    for woken_before in [false, true] {
         let mut t = sent_to_a_peer_that_stays_open();
         let h = t.cancel_handle();
-        if fired_before {
-            h.cancel();
+        if woken_before {
+            TransportCancel::wake(&h);
         }
         let canceller = thread::spawn(move || {
             thread::sleep(ms(50));
@@ -273,23 +278,215 @@ fn a_cancel_during_the_close_ends_its_wait_within_a_tick_loopback() {
         let fired = canceller.join().expect("the canceller");
         let after = returned.saturating_duration_since(fired);
         eprintln!(
-            "cancel fired before the close: {fired_before}; the close took {:?}, \
+            "woken before the close: {woken_before}; the close took {:?}, \
              returning {after:?} after the cancel during it",
             returned - t0
         );
         assert!(
             returned >= fired,
-            "cancel fired before the close: {fired_before}: the close returned {:?} \
+            "woken before the close: {woken_before}: the close returned {:?} \
              before the cancel during it (took {:?})",
             fired - returned,
             returned - t0
         );
         assert!(
             after <= scaled(TICK + ms(50)),
-            "cancel fired before the close: {fired_before}: the close returned {after:?} \
+            "woken before the close: {woken_before}: the close returned {after:?} \
              after the cancel during it"
         );
     }
+}
+
+/// The caller's cancel fired before `finish` ends the close without a wait
+/// for the peer: on the transport, through `Sender` and through
+/// `MuxSender`.
+#[test]
+fn finish_after_the_callers_cancel_returns_within_a_tick_loopback() {
+    for via in ["the transport", "Sender", "MuxSender"] {
+        let mut t = sent_to_a_peer_that_stays_open();
+        t.cancel_handle().cancel();
+        let t0 = Instant::now();
+        let ended = match via {
+            "Sender" => Sender::new(t, SenderConfig::default())
+                .finish()
+                .map_err(|e| format!("{:?}", e.source)),
+            "MuxSender" => MuxSender::new(t, MuxerConfig::default())
+                .expect("MuxSender")
+                .finish()
+                .map_err(|e| format!("{e:?}")),
+            _ => Transport::finish(&mut t).map_err(|e| format!("{e:?}")),
+        };
+        let took = t0.elapsed();
+        eprintln!("finish through {via} after the caller's cancel took {took:?}: {ended:?}");
+        assert!(
+            took <= scaled(TICK),
+            "finish through {via} took {took:?} after the caller's cancel"
+        );
+    }
+}
+
+/// A peer on a small window that stops reading for `stall`, then reads
+/// 4 KiB every 30 ms for 6 s.
+fn slow_reader_after(stall: Duration) -> u16 {
+    let l = small_window_listener();
+    let port = l.local_addr().unwrap().port();
+    thread::spawn(move || {
+        let (mut s, _) = l.accept().expect("peer accept");
+        thread::sleep(stall);
+        s.set_read_timeout(Some(ms(20))).unwrap();
+        let t0 = Instant::now();
+        let mut buf = vec![0u8; 4096];
+        while t0.elapsed() < Duration::from_secs(6) {
+            let _ = s.read(&mut buf);
+            thread::sleep(ms(30));
+        }
+    });
+    port
+}
+
+/// A watchdog's cancel ends a drain send parked in `Sender::finish` or
+/// `Sender::close`, and then the close, within a tick of the cancel.
+#[test]
+fn a_watchdogs_cancel_ends_a_parked_drain_and_the_close_within_a_tick_loopback() {
+    for by_close in [false, true] {
+        let what = if by_close {
+            "Sender::close"
+        } else {
+            "Sender::finish"
+        };
+        let port = slow_reader_after(ms(150));
+        let t =
+            TcpTransport::connect(&format!("tcp://127.0.0.1:{port}?sndbuf=4096")).expect("connect");
+        let mut s = Sender::new(t, SenderConfig::default());
+        // `send_ts` keeps what `Backpressure` refused as pending bundles,
+        // which the end drains at the reader's pace (about 20 s of them).
+        let _ = s.send_ts(&numbered(188 * 7 * 2000));
+        let h = s.cancel_handle().expect("a cancel handle");
+        let watchdog = thread::spawn(move || {
+            thread::sleep(ms(500));
+            h.cancel();
+            Instant::now()
+        });
+        let t0 = Instant::now();
+        let ended = if by_close {
+            s.close();
+            None
+        } else {
+            Some(s.finish().map_err(|e| e.source))
+        };
+        let returned = Instant::now();
+        let fired = watchdog.join().expect("the watchdog");
+        let after = returned.saturating_duration_since(fired);
+        eprintln!(
+            "{what}: the end took {:?}, returning {after:?} after the watchdog's cancel; \
+             {ended:?}",
+            returned - t0
+        );
+        assert!(
+            returned >= fired,
+            "{what} returned {:?} before the watchdog's cancel: its drain did not park",
+            fired - returned
+        );
+        assert!(
+            after <= scaled(TICK + ms(50)),
+            "{what} returned {after:?} after the watchdog's cancel"
+        );
+    }
+}
+
+/// What a peer read, and how its reads ended.
+type PeerEnd = (Vec<u8>, Result<(), ErrorKind>);
+
+/// A peer that accepts any number of connections; for each it reads to the
+/// end of the stream, reports what it read and how its reads ended, and
+/// keeps the socket open for 1 s more.
+fn peers_that_stay_open() -> (u16, mpsc::Receiver<PeerEnd>) {
+    let l = StdTcpListener::bind("127.0.0.1:0").expect("bind");
+    let port = l.local_addr().unwrap().port();
+    let (tx, rx) = mpsc::channel();
+    thread::spawn(move || {
+        for s in l.incoming() {
+            let Ok(mut s) = s else { return };
+            let tx = tx.clone();
+            thread::spawn(move || {
+                let mut got = Vec::new();
+                let end = match s.read_to_end(&mut got) {
+                    Ok(_) => Ok(()),
+                    Err(e) => Err(e.kind()),
+                };
+                let _ = tx.send((got, end));
+                thread::sleep(Duration::from_secs(1));
+            });
+        }
+    });
+    (port, rx)
+}
+
+/// The caller's cancel racing the start of `Sender::close` on another
+/// thread: every round ends within a tick of the cancel, never after the
+/// close's bound, and the receiver reads one whole outcome: every byte and
+/// then the end of the stream, or a reset. `TST_CLOSE_RACE_ROUNDS` sets the
+/// number of rounds (50).
+#[test]
+fn the_callers_cancel_racing_the_start_of_a_close_ends_it_within_a_tick_loopback() {
+    let rounds: usize = std::env::var("TST_CLOSE_RACE_ROUNDS")
+        .ok()
+        .and_then(|v| v.parse().ok())
+        .unwrap_or(50);
+    let (port, outcomes) = peers_that_stay_open();
+    let data = numbered(BUNDLE * 3);
+    let (mut whole, mut reset) = (0, 0);
+    let mut worst = Duration::ZERO;
+    for round in 0..rounds {
+        let t = TcpTransport::connect(&format!("tcp://127.0.0.1:{port}")).expect("connect");
+        let mut s = Sender::new(t, SenderConfig::default());
+        s.send_ts(&data).expect("send");
+        let h = s.cancel_handle().expect("a cancel handle");
+        let go = Arc::new(AtomicBool::new(false));
+        // From at once to about 10 µs after the close began.
+        let spin = (round % 40) * 250;
+        let canceller = {
+            let go = Arc::clone(&go);
+            thread::spawn(move || {
+                while !go.load(Ordering::Acquire) {
+                    std::hint::spin_loop();
+                }
+                for _ in 0..spin {
+                    std::hint::spin_loop();
+                }
+                h.cancel();
+                Instant::now()
+            })
+        };
+        let t0 = Instant::now();
+        go.store(true, Ordering::Release);
+        s.close();
+        let returned = Instant::now();
+        let fired = canceller.join().expect("the canceller");
+        let after = returned.saturating_duration_since(fired);
+        worst = worst.max(after);
+        let (got, end) = outcomes
+            .recv_timeout(scaled(Duration::from_secs(10)))
+            .expect("the peer's reads ended");
+        match end {
+            Ok(()) if got == data => whole += 1,
+            Err(ErrorKind::ConnectionReset) if data.starts_with(&got) => reset += 1,
+            other => panic!(
+                "round {round}: the receiver read {} of {} bytes, then {other:?}",
+                got.len(),
+                data.len()
+            ),
+        }
+        assert!(
+            after <= scaled(TICK + ms(20)),
+            "round {round}: the close took {:?}, returning {after:?} after the caller's cancel",
+            returned - t0
+        );
+    }
+    eprintln!(
+        "{rounds} rounds: {whole} whole, {reset} reset; the latest return after the cancel \
+         {worst:?}"
+    );
 }
 
 /// A close to a receiver that reads everything at once and closes on our
@@ -399,14 +596,12 @@ fn sixteen_closes_at_once_end_together_loopback() {
     );
 }
 
-/// Over `tcp://`, a receiver that reset the connection while the close
-/// read on dropped what the sender's kernel still held: `finish` reports
-/// it, with the count. Linux only: elsewhere the system gives no count,
-/// and the close knows of the loss only when the last send met a full
-/// buffer, which a plain send there never reports without parking.
+/// A peer on a small window that resets the connection 50 ms after the
+/// close began (the instant sent on the channel), and a transport that has
+/// sent it 48 bundles, most of them still in the sender's kernel.
 #[cfg(target_os = "linux")]
-#[test]
-fn finish_reports_what_a_reset_during_the_close_dropped_loopback() {
+fn sent_to_a_peer_that_resets_during_the_close()
+-> (TcpTransport, mpsc::Sender<Instant>, thread::JoinHandle<()>) {
     let l = small_window_listener();
     let port = l.local_addr().unwrap().port();
     let (closing, closing_rx) = mpsc::channel::<Instant>();
@@ -425,15 +620,17 @@ fn finish_reports_what_a_reset_during_the_close_dropped_loopback() {
     // peer's 4 KiB window leaves most of them in the sender's kernel.
     let mut t =
         TcpTransport::connect(&format!("tcp://127.0.0.1:{port}?sndbuf=262144")).expect("connect");
-    let data = numbered(BUNDLE * 48);
-    for chunk in data.chunks(BUNDLE) {
+    for chunk in numbered(BUNDLE * 48).chunks(BUNDLE) {
         t.send_bytes(chunk).expect("send");
     }
-    let mut ended = None;
-    let took = timed_end(&closing, || ended = Some(Transport::finish(&mut t)));
-    peer.join().expect("peer");
-    let ended = ended.expect("finish ran");
-    eprintln!("finish took {took:?} and returned {ended:?}");
+    (t, closing, peer)
+}
+
+/// `finish` reported the receiver's reset, with the count, and the close
+/// ended at the reset.
+#[cfg(target_os = "linux")]
+fn assert_reported_the_reset(what: &str, ended: Result<(), TransportError>, took: Duration) {
+    eprintln!("{what}: finish took {took:?} and returned {ended:?}");
     match ended {
         Err(TransportError::Broken {
             msg,
@@ -443,14 +640,68 @@ fn finish_reports_what_a_reset_during_the_close_dropped_loopback() {
             msg.contains("accepted bytes undelivered")
                 && msg.contains("read error")
                 && msg.contains(char::is_numeric),
-            "{msg}"
+            "{what}: {msg}"
         ),
-        other => panic!("finish returned {other:?} after the receiver's reset"),
+        other => panic!("{what}: finish returned {other:?} after the receiver's reset"),
     }
     assert!(
         took < at_least_the_bound(),
-        "the close took {took:?}: it did not end at the reset"
+        "{what}: the close took {took:?}: it did not end at the reset"
     );
+}
+
+/// Over `tcp://`, a receiver that reset the connection while the close
+/// read on dropped what the sender's kernel still held: `finish` reports
+/// it, with the count. Linux only: elsewhere the system gives no count,
+/// and the close knows of the loss only when the last send met a full
+/// buffer, which a plain send there never reports without parking.
+#[cfg(target_os = "linux")]
+#[test]
+fn finish_reports_what_a_reset_during_the_close_dropped_loopback() {
+    let (mut t, closing, peer) = sent_to_a_peer_that_resets_during_the_close();
+    let mut ended = None;
+    let took = timed_end(&closing, || ended = Some(Transport::finish(&mut t)));
+    peer.join().expect("peer");
+    assert_reported_the_reset("the transport", ended.expect("finish ran"), took);
+}
+
+/// The same through `ManagedTransport`, alone and under a `Sender`: the
+/// wrapper wakes its inner before it ends it, and that wake is not the
+/// caller's cancel, so the loss is reported as it happened.
+#[cfg(target_os = "linux")]
+#[test]
+fn a_managed_finish_reports_what_a_reset_during_the_close_dropped_loopback() {
+    use tst_pipeline::SenderErrorSource;
+    use tst_pipeline::reconnect::{ManagedTransport, ReconnectPolicy};
+    for via_sender in [false, true] {
+        let (t, closing, peer) = sent_to_a_peer_that_resets_during_the_close();
+        let mut m = ManagedTransport::new(
+            t,
+            || Err(TransportError::Closed),
+            ReconnectPolicy::default(),
+        )
+        .expect("the policy validates");
+        let mut ended = None;
+        let took = timed_end(&closing, || {
+            ended = Some(if via_sender {
+                Sender::new(m, SenderConfig::default())
+                    .finish()
+                    .map_err(|e| match e.source {
+                        SenderErrorSource::Transport(e) => e,
+                        other => panic!("Sender::finish failed outside the transport: {other:?}"),
+                    })
+            } else {
+                m.finish()
+            });
+        });
+        peer.join().expect("peer");
+        let what = if via_sender {
+            "Sender<ManagedTransport>"
+        } else {
+            "ManagedTransport"
+        };
+        assert_reported_the_reset(what, ended.expect("finish ran"), took);
+    }
 }
 
 #[cfg(feature = "tls")]
@@ -779,6 +1030,56 @@ mod tls {
             "finish returned {after:?} after the cancel"
         );
         assert_eq!(ended, Err(TransportError::ExplicitClose));
+    }
+
+    /// Through `ManagedTransport`, over a receiver stalled past the bound:
+    /// after the caller's cancel of the wrapper, `finish` reports the records
+    /// the receiver never took as the cancel, without waiting for it;
+    /// without that cancel (the wrapper's own wake is not one), as `Broken`
+    /// at the bound.
+    #[test]
+    fn a_managed_finish_reports_the_cancel_only_after_the_callers_loopback() {
+        use tst_pipeline::reconnect::{ManagedTransport, ReconnectPolicy};
+        for cancelled in [true, false] {
+            let certs = Certs::new();
+            let rx = StallingReceiver::spawn(&certs, 2, Duration::from_secs(1));
+            let mut t = TcpTransport::connect(&certs.url(rx.port)).expect("connect");
+            let accepted = send_until_refused(&mut t, &numbered(BUNDLE * 16000), 3);
+            let mut m = ManagedTransport::new(
+                t,
+                || Err(TransportError::Closed),
+                ReconnectPolicy::default(),
+            )
+            .expect("the policy validates");
+            if cancelled {
+                m.cancel_handle().expect("a cancel handle").cancel();
+            }
+            rx.closing.send(Instant::now()).expect("the receiver waits");
+            let t0 = Instant::now();
+            let ended = m.finish();
+            let took = t0.elapsed();
+            eprintln!(
+                "cancelled: {cancelled}; the sends accepted {accepted} bytes; finish took \
+                 {took:?} and returned {ended:?}"
+            );
+            if cancelled {
+                assert_eq!(ended, Err(TransportError::ExplicitClose));
+                assert!(
+                    took <= scaled(TICK),
+                    "finish took {took:?} after the cancel"
+                );
+            } else {
+                assert!(
+                    matches!(&ended, Err(TransportError::Broken { msg, .. })
+                        if msg.contains("bytes of TLS records undelivered")),
+                    "finish returned {ended:?}"
+                );
+                assert!(
+                    took >= at_least_the_bound(),
+                    "finish took {took:?}; its bound on loopback is {BOUND:?}"
+                );
+            }
+        }
     }
 
     /// An accepted `tcps://` sender sends to a client that has read one byte

@@ -1062,7 +1062,9 @@ impl<T: Transport> MuxSender<T> {
 
     /// Close the sender promptly. Idempotent.
     ///
-    /// Cancels the underlying transport BEFORE acquiring the inner lock,
+    /// Wakes the underlying transport
+    /// ([`TransportCancel::wake`](tst_core::transport::TransportCancel::wake), the
+    /// library's cancel) BEFORE acquiring the inner lock,
     /// so a peer thread parked inside `send_video` / `send_klv` /
     /// `send_*_to` (e.g. libsrt's `srt_sendmsg` blocked on a full send
     /// buffer) returns [`TransportError::ExplicitClose`] once the transport
@@ -1081,20 +1083,21 @@ impl<T: Transport> MuxSender<T> {
     /// sender's first `close` or its drop began: a `tcp://` or `tcps://`
     /// connection whose written bytes have not left the machine is then
     /// reset. That first end decides for every later one, on any thread: the
-    /// cancel a `close` fires itself, and a caller's cancel fired after the
-    /// first `close` began, abandon nothing. After [`Self::finish`] the
-    /// transport is closed.
+    /// wake a `close` fires itself, and a caller's cancel fired after the
+    /// first `close` began, abandon nothing (that cancel ends a TCP close's
+    /// wait for its peer instead). After [`Self::finish`] the transport is
+    /// closed.
     ///
     /// Poisoned-lock handling: if a prior panic poisoned the inner
     /// mutex, `close` still cancels (waking any parked peer) and skips
     /// the drain/close bookkeeping rather than panicking — parity with
     /// `Drop`.
     pub fn close(&self) {
-        // Before this call's own cancel and before the lock a parked send
+        // Before this call's own wake and before the lock a parked send
         // holds.
         let mut ending = self.decide_ending();
         if let Some(c) = &self.cancel {
-            c.cancel();
+            c.wake();
         }
         if let Ok(mut inner) = self.inner.lock() {
             if inner.closed {
