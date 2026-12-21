@@ -234,6 +234,7 @@ pub(crate) const MAX_HEADERS: u64 = 1024;
 pub(crate) const MAX_SEND_BUFFER: u64 = 256 * 1024 * 1024;
 
 /// The least a `send_buffer` other than 0 counts as.
+#[cfg(feature = "serve")]
 const MIN_SEND_BUFFER: u64 = 4096;
 
 impl Default for HttpLimits {
@@ -302,6 +303,7 @@ impl HttpLimits {
 
     /// `send_buffer` as the server uses it: 0 for the kernel's own sizing,
     /// else at least [`MIN_SEND_BUFFER`].
+    #[cfg(feature = "serve")]
     pub(crate) fn server_send_buffer(&self) -> u64 {
         match self.send_buffer {
             0 => 0,
