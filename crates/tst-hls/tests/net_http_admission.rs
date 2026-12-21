@@ -2449,8 +2449,8 @@ fn a_reader_below_the_minimum_send_rate_is_reset_and_one_above_it_reads_on() {
     let (status, _, _) = read_head(&mut fast);
     assert_eq!(status, 200);
     let (end, took, got) = read_at_rate(&mut fast, 128 * 1024, 3 * write_timeout);
-    assert_eq!(end, End::Open, "{got} bytes read in {took:?}");
     let st = p.server_stats().unwrap();
+    assert_eq!(end, End::Open, "{got} bytes read in {took:?}; {st:?}");
     assert_eq!(st.write_timeouts, 1, "{st:?}");
     p.finish().unwrap();
 }

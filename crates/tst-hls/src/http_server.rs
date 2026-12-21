@@ -1076,6 +1076,13 @@ struct StallGuard {
     sock: Option<TcpStream>,
     write_timeout: Duration,
     min_send_rate: u64,
+    /// The most one write hands the kernel: `send_buffer`, unbounded when
+    /// that is 0. A kernel that takes a whole write while it holds less than
+    /// its buffer, as Windows does, then holds at most about twice the
+    /// buffer, and takes a response in steps the rate rule can count: one
+    /// large write it took at once would leave the next waiting while the
+    /// client reads all of it, however fast.
+    write_cap: usize,
     /// Armed while the client takes nothing.
     stall: Option<Pin<Box<Sleep>>>,
     /// Open while the client takes a response ([`StallGuard::keeps_pace`]).
@@ -1158,6 +1165,10 @@ impl StallGuard {
             sock: Some(sock),
             write_timeout: limits.write_timeout,
             min_send_rate: limits.min_send_rate,
+            write_cap: match limits.send_buffer {
+                0 => usize::MAX,
+                bytes => size(bytes),
+            },
             stall: None,
             pace: None,
             activity,
@@ -1574,6 +1585,7 @@ impl AsyncWrite for StallGuard {
             return Poll::Ready(Err(write_stalled()));
         }
         self.activity.unflushed.store(true, Ordering::Relaxed);
+        let buf = &buf[..buf.len().min(self.write_cap)];
         let polled = Pin::new(self.sock()).poll_write(cx, buf);
         let wrote = self.written(&polled);
         self.progress(cx, polled, wrote)
@@ -1586,6 +1598,14 @@ impl AsyncWrite for StallGuard {
     ) -> Poll<io::Result<usize>> {
         if self.reset {
             return Poll::Ready(Err(write_stalled()));
+        }
+        // Over the cap, the first buffer alone, cut to it.
+        if bufs.iter().map(|b| b.len()).sum::<usize>() > self.write_cap {
+            let first = bufs
+                .iter()
+                .find(|b| !b.is_empty())
+                .map_or(&[][..], |b| &b[..]);
+            return self.poll_write(cx, first);
         }
         self.activity.unflushed.store(true, Ordering::Relaxed);
         let polled = Pin::new(self.sock()).poll_write_vectored(cx, bufs);
@@ -1642,6 +1662,7 @@ impl Drop for StallGuard {
                     sock: Some(sock),
                     write_timeout: self.write_timeout,
                     min_send_rate: self.min_send_rate,
+                    write_cap: self.write_cap,
                     stall: None,
                     pace: None,
                     activity: Arc::clone(&self.activity),
@@ -2207,6 +2228,36 @@ mod tests {
             .build()
             .unwrap()
             .block_on(f)
+    }
+
+    /// No write hands the kernel more than `send_buffer`, one buffer or
+    /// several.
+    #[test]
+    fn no_write_hands_the_kernel_more_than_the_send_buffer() {
+        use tokio::io::AsyncWriteExt;
+        on_a_runtime(async {
+            let listener = TcpListener::bind("127.0.0.1:0").await.unwrap();
+            let _client = std::net::TcpStream::connect(listener.local_addr().unwrap()).unwrap();
+            let (sock, _) = listener.accept().await.unwrap();
+            let cancel = CancellationToken::new();
+            let activity = Arc::new(Activity::new(&sock, &cancel));
+            let mut guard = StallGuard::new(
+                sock,
+                &HttpLimits::default().with_send_buffer(4096),
+                cancel,
+                Arc::new(Counters::default()),
+                activity,
+                oneshot::channel().0,
+            );
+            let chunk = [0u8; 64 * 1024];
+            let one = guard.write(&chunk).await.unwrap();
+            let slices = [io::IoSlice::new(&chunk), io::IoSlice::new(&chunk)];
+            let several = guard.write_vectored(&slices).await.unwrap();
+            assert!(
+                one <= 4096 && several <= 4096,
+                "{one} and {several} bytes in one write"
+            );
+        });
     }
 
     /// A guard whose kernel holds 16 KiB its client has not read, where it
