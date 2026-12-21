@@ -801,6 +801,11 @@ mod url_corpus_leg {
                 let b = BindingError::from(tst_rtp::RtspError::Url(e.clone()));
                 format!("{e} | {e:?} | {} | {b:?}", b.detail)
             }
+            "hls" => {
+                let e = tst_hls::HlsUrl::parse(&row.url)
+                    .expect_err("a row with `hides` is a refused URL");
+                format!("{e} | {e:?}")
+            }
             other => panic!("{}: no error text for {other} rows", row.label()),
         }
     }
