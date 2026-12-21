@@ -1061,8 +1061,11 @@ fn clients_that_read_nothing_and_connect_again_do_not_keep_others_out() {
     let resets = stalled.stop();
     let st = p.server_stats().unwrap();
     assert!(served >= 4, "{served} of {tries} requests; {st:?}");
+    // Not one place taken per request served: a newcomer may find the
+    // place an earlier one left before the client whose place that one
+    // took has connected again.
     assert!(
-        st.connections_evicted >= served as u64,
+        st.connections_evicted >= 1,
         "{served} of {tries} requests, {resets} resets seen; {st:?}"
     );
     assert!(resets >= 1, "no client whose place was taken saw a reset");
