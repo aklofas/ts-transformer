@@ -104,6 +104,15 @@ public final class HlsPublisher extends NativeHandle implements Publisher {
     }
 
     /**
+     * What the built-in HTTP server has done since it started; empty after
+     * {@link HlsPublisherBuilder#noServer()}.
+     */
+    public Optional<HlsServerStats> serverStats() {
+        ensureOpen("HlsPublisher is closed");
+        return Optional.ofNullable(nServerStats(peekHandle()));
+    }
+
+    /**
      * Bound server address, with the kernel's port when the bind asked for port 0; the
      * library default is {@code 127.0.0.1:8080} when {@link HlsPublisherBuilder#bind} was
      * not called; empty after {@link HlsPublisherBuilder#noServer()}.
@@ -140,7 +149,9 @@ public final class HlsPublisher extends NativeHandle implements Publisher {
     // --- Natives ---
     static native long nBuild(String url, String bind, String outputDir, long segmentDurationMs,
         long maxSegmentDurationMs, int playlistWindow, int mode, String authUser, String authPass,
-        String tlsCert, String tlsKey, boolean noServer) throws HlsException;
+        String tlsCert, String tlsKey, boolean noServer, boolean httpLimitsSet, long maxConnections,
+        long requestTimeoutMs, long writeTimeoutMs, long minSendRate, long sendBuffer,
+        long maxHeaderBytes, long maxHeaders) throws HlsException;
     private static native byte[] nLocalAddr(long handle);
     private static native void nPushTs(long handle, byte[] tsBytes) throws HlsException;
     private static native void nCutSegment(long handle) throws HlsException;
@@ -149,6 +160,7 @@ public final class HlsPublisher extends NativeHandle implements Publisher {
     private static native long nFinishServing(long handle) throws HlsException;
     private static native PublisherStats nStats(long handle);
     private static native HlsStats nHlsStats(long handle);
+    private static native HlsServerStats nServerStats(long handle);
     private static native String nRenderPlaylist(long handle, boolean isEvent);
     private static native void nClose(long handle);
 }

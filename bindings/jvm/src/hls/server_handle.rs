@@ -6,7 +6,7 @@
 use crate::panic::jni_native;
 use std::sync::LazyLock;
 
-use jni::sys::{jbyteArray, jlong};
+use jni::sys::{jbyteArray, jlong, jobject};
 
 use tst_hls::HlsServerHandle;
 
@@ -28,6 +28,25 @@ jni_native! {
     ) -> jbyteArray = std::ptr::null_mut() => {
         match REGISTRY.with(handle as u64, |h| h.local_addr()) {
             Some(addr) => socket_addr_array(env, addr),
+            None => {
+                throw_closed(env, "HlsServerHandle");
+                std::ptr::null_mut()
+            }
+        }
+    }
+}
+
+jni_native! {
+    /// `nServerStats(handle)` — the HTTP server's counters.
+    fn Java_org_tstrans_hls_HlsServerHandle_nServerStats<'local>(
+        env,
+        _class,
+        handle: jlong,
+    ) -> jobject = std::ptr::null_mut() => {
+        match REGISTRY.with(handle as u64, |h| h.server_stats()) {
+            Some(s) => crate::generated::stats_hls::build_hls_server_stats(env, &s)
+                .map(|o| o.into_raw())
+                .unwrap_or(std::ptr::null_mut()),
             None => {
                 throw_closed(env, "HlsServerHandle");
                 std::ptr::null_mut()

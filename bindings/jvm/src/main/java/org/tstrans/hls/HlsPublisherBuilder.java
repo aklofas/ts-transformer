@@ -23,6 +23,7 @@ public final class HlsPublisherBuilder {
     private String tlsCert;
     private String tlsKey;
     private boolean noServer;
+    private HttpLimits httpLimits; // null = unset
 
     HlsPublisherBuilder() {}
 
@@ -99,6 +100,17 @@ public final class HlsPublisherBuilder {
         return this;
     }
 
+    /**
+     * The bounds the built-in HTTP server holds every client to. Replaces all of them
+     * at once, as {@code tst_hls::HlsPublisherBuilder::http_limits} does, and so any
+     * the {@link #fromUrl(String) URL} named: a limit not changed on {@code limits}
+     * takes its default.
+     */
+    public HlsPublisherBuilder httpLimits(HttpLimits limits) {
+        this.httpLimits = Objects.requireNonNull(limits, "limits");
+        return this;
+    }
+
     /** Seed from an {@code hls://} / {@code hlss://} URL; a bad URL throws {@code HlsException(URL)} from {@link #build()}. */
     public HlsPublisherBuilder fromUrl(String url) { this.url = Objects.requireNonNull(url, "url"); return this; }
 
@@ -112,7 +124,15 @@ public final class HlsPublisherBuilder {
      */
     public HlsPublisher build() throws HlsException {
         long h = HlsPublisher.nBuild(url, bind, outputDir, segmentDurationMs, maxSegmentDurationMs,
-            playlistWindow, mode == null ? -1 : mode.code(), authUser, authPass, tlsCert, tlsKey, noServer);
+            playlistWindow, mode == null ? -1 : mode.code(), authUser, authPass, tlsCert, tlsKey, noServer,
+            httpLimits != null,
+            httpLimits == null ? -1 : httpLimits.maxConnections(),
+            httpLimits == null ? -1 : httpLimits.requestTimeoutMs(),
+            httpLimits == null ? -1 : httpLimits.writeTimeoutMs(),
+            httpLimits == null ? -1 : httpLimits.minSendRate(),
+            httpLimits == null ? -1 : httpLimits.sendBuffer(),
+            httpLimits == null ? -1 : httpLimits.maxHeaderBytes(),
+            httpLimits == null ? -1 : httpLimits.maxHeaders());
         if (h == 0) {
             throw new HlsException(HlsException.Kind.INTERNAL, "nBuild returned 0 without throwing");
         }

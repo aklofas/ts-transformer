@@ -33,6 +33,12 @@ public final class HlsServerHandle extends NativeHandle {
         return localAddr.getPort();
     }
 
+    /** What the HTTP server has done since it started. */
+    public HlsServerStats serverStats() {
+        ensureOpen("HlsServerHandle is closed");
+        return nServerStats(peekHandle());
+    }
+
     /** Stop serving and wait up to 2 s for the {@code tst-hls} thread. Idempotent. */
     public void shutdown() { super.close(); }
 
@@ -45,5 +51,6 @@ public final class HlsServerHandle extends NativeHandle {
     }
 
     private static native byte[] nLocalAddr(long handle);
+    private static native HlsServerStats nServerStats(long handle);
     private static native void nShutdown(long handle);
 }

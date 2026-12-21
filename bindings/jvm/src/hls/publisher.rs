@@ -28,7 +28,7 @@ use jni::sys::{jboolean, jbyteArray, jint, jlong, jobject, jstring};
 
 use tst_core::publisher::{Publisher, PublisherStats};
 use tst_core::url::redact_url;
-use tst_hls::{HlsError, HlsMode, HlsPublisher, HlsPublisherBuilder};
+use tst_hls::{HlsError, HlsMode, HlsPublisher, HlsPublisherBuilder, HttpLimits};
 use tst_pipeline::binding::{BindingError, BindingErrorKind};
 
 use crate::error::throw_closed;
@@ -105,8 +105,11 @@ pub(crate) fn build_publisher_stats<'local>(
 
 jni_native! {
     /// `nBuild(url, bind, outputDir, segmentDurationMs, maxSegmentDurationMs,
-    /// playlistWindow, mode, authUser, authPass, tlsCert, tlsKey, noServer)`.
-    /// Sentinels: `null` string = unset; `0` ms = unset; `-1` window/mode = unset.
+    /// playlistWindow, mode, authUser, authPass, tlsCert, tlsKey, noServer,
+    /// httpLimitsSet, maxConnections, requestTimeoutMs, writeTimeoutMs,
+    /// minSendRate, sendBuffer, maxHeaderBytes, maxHeaders)`.
+    /// Sentinels: `null` string = unset; `0` ms = unset; `-1` window/mode = unset;
+    /// the seven limits are read only when `httpLimitsSet`, each `-1` = the default.
     /// Order = tst-py: `from_url` seeds, every set field overlays.
     #[allow(clippy::too_many_arguments)]
     fn Java_org_tstrans_hls_HlsPublisher_nBuild<'local>(
@@ -124,6 +127,14 @@ jni_native! {
         tls_cert: JString<'local>,
         tls_key: JString<'local>,
         no_server: jboolean,
+        http_limits_set: jboolean,
+        max_connections: jlong,
+        request_timeout_ms: jlong,
+        write_timeout_ms: jlong,
+        min_send_rate: jlong,
+        send_buffer: jlong,
+        max_header_bytes: jlong,
+        max_headers: jlong,
     ) -> jlong = 0 => {
         let Some(url) = opt_string(env, &url) else {
             return 0;
@@ -212,6 +223,33 @@ jni_native! {
         }
         if no_server {
             b.no_server();
+        }
+        if http_limits_set {
+            // Every field is set or left at its default: the limits replace
+            // whatever the URL named, as `http_limits` does in Rust.
+            let mut limits = HttpLimits::default();
+            if max_connections >= 0 {
+                limits = limits.with_max_connections(max_connections as usize);
+            }
+            if request_timeout_ms >= 0 {
+                limits = limits.with_request_timeout(Duration::from_millis(request_timeout_ms as u64));
+            }
+            if write_timeout_ms >= 0 {
+                limits = limits.with_write_timeout(Duration::from_millis(write_timeout_ms as u64));
+            }
+            if min_send_rate >= 0 {
+                limits = limits.with_min_send_rate(min_send_rate as usize);
+            }
+            if send_buffer >= 0 {
+                limits = limits.with_send_buffer(send_buffer as usize);
+            }
+            if max_header_bytes >= 0 {
+                limits = limits.with_max_header_bytes(max_header_bytes as usize);
+            }
+            if max_headers >= 0 {
+                limits = limits.with_max_headers(max_headers as usize);
+            }
+            b.http_limits(limits);
         }
         match b.build() {
             Ok(p) => register(p),
@@ -326,6 +364,27 @@ jni_native! {
             Some(s) => crate::generated::stats_hls::build_hls_stats(env, &s)
                 .map(|o| o.into_raw())
                 .unwrap_or(std::ptr::null_mut()),
+            None => {
+                throw_closed(env, "HlsPublisher");
+                std::ptr::null_mut()
+            }
+        }
+    }
+}
+
+jni_native! {
+    /// `nServerStats(handle)` — the HTTP server's counters, or `null` when
+    /// built without a server.
+    fn Java_org_tstrans_hls_HlsPublisher_nServerStats<'local>(
+        env,
+        _class,
+        handle: jlong,
+    ) -> jobject = std::ptr::null_mut() => {
+        match REGISTRY.with(handle as u64, |p| p.server_stats()) {
+            Some(Some(s)) => crate::generated::stats_hls::build_hls_server_stats(env, &s)
+                .map(|o| o.into_raw())
+                .unwrap_or(std::ptr::null_mut()),
+            Some(None) => std::ptr::null_mut(),
             None => {
                 throw_closed(env, "HlsPublisher");
                 std::ptr::null_mut()
