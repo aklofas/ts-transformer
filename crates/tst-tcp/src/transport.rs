@@ -734,7 +734,8 @@ impl Transport for TcpTransport {
     /// When the caller's cancel has fired ([`TcpCancelHandle::cancel`], not
     /// only a [`TransportCancel::wake`]), the close does not wait for its
     /// peer and the report of a loss is `ExplicitClose`, as for every call
-    /// that fails after a cancel.
+    /// that fails after a cancel. It then reports only what it already
+    /// knows: its `Ok(())` does not say the receiver took everything.
     fn finish(&mut self) -> Result<(), TransportError> {
         let Some(lost) = self.end_in_order() else {
             return Ok(());
