@@ -31,6 +31,7 @@ pub(crate) struct CloseDeadline {
     at: Instant,
     bound: Duration,
     began: Instant,
+    capped: bool,
 }
 
 impl CloseDeadline {
@@ -43,6 +44,7 @@ impl CloseDeadline {
             at: now + bound,
             bound,
             began: now,
+            capped: false,
         }
     }
 
@@ -59,14 +61,17 @@ impl CloseDeadline {
 
     #[cfg_attr(not(feature = "tls"), allow(dead_code))]
     fn progressed_at(&mut self, now: Instant) {
-        self.at = (now + self.bound).min(self.began + CLOSE_BOUND_CAP);
+        let idle = now + self.bound;
+        let cap = self.began + CLOSE_BOUND_CAP;
+        self.capped = idle > cap;
+        self.at = idle.min(cap);
     }
 
     /// Whether [`CLOSE_BOUND_CAP`] ends the close, not its bound after the
     /// last progress.
     #[cfg_attr(not(feature = "tls"), allow(dead_code))]
     fn capped(&self) -> bool {
-        self.at == self.began + CLOSE_BOUND_CAP && self.at > self.began + self.bound
+        self.capped
     }
 }
 
@@ -619,9 +624,15 @@ mod tests {
         d.progressed_at(t0 + ms(4_900));
         assert_eq!(d.at(), t0 + ms(5_000), "never past 5 s in all");
         assert!(d.capped());
-        let d = CloseDeadline::starting(t0, ms(5_000));
+        let mut d = CloseDeadline::starting(t0, ms(5_000));
         assert_eq!(d.at(), t0 + ms(5_000));
         assert!(!d.capped(), "a bound of 5 s with no progress is the bound");
+        d.progressed_at(t0 + ms(100));
+        assert_eq!(d.at(), t0 + ms(5_000));
+        assert!(
+            d.capped(),
+            "progress inside a bound of 5 s: the limit ends it"
+        );
     }
 
     #[test]
