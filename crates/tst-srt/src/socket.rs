@@ -1548,6 +1548,8 @@ fn dial(
     // process wakes the collector that drops it, so whether it is still
     // there is timing: one input, one outcome. It held no unread data (the
     // collector keeps such a socket), and every call on it reads broken.
+    // A connection that completed and broke after a wait with no event
+    // (n == 0) still reads as a timeout, as before.
     if n > 0
         && matches!(
             stats_error(handle),
@@ -2667,11 +2669,13 @@ mod dial_tests {
         }
         dial_hooks::REASON.with(|h| h.set(Some(close)));
         handed_out_broken_with_its_message(&dial_hooks::AFTER_CONNECTED_READ);
+        let armed = dial_hooks::REASON.with(Cell::take).is_some();
+        assert!(armed, "the reason was read for a connection");
     }
 
-    /// Any reason libsrt holds for a connection it has already dropped
-    /// (here one a handshake error can leave on a connected socket) still
-    /// hands the connection out.
+    /// The statistics call decides before any reason is read, also for a
+    /// connection libsrt has already dropped: whatever the reason would
+    /// read, the connection is handed out.
     #[test]
     fn a_reason_on_a_connection_libsrt_already_dropped_is_handed_out() {
         if !loopback() {
@@ -2679,8 +2683,10 @@ mod dial_tests {
         }
         dial_hooks::REASON.with(|h| h.set(Some(rogue)));
         let (socket, peer) = removed_hand_out(&config(Duration::from_secs(3)));
+        let armed = dial_hooks::REASON.with(Cell::take).is_some();
         drop(socket);
         assert!(peer.join().expect("peer"), "the peer accepted");
+        assert!(armed, "the reason was read for a connection");
     }
 
     /// A dial that never connected stays a rejection whatever its reason,
