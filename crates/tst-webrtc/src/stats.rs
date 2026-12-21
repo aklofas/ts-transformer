@@ -61,11 +61,13 @@ tst_core::binding_record! {
         /// browser's `max-message-size`, a closed channel). The video behind
         /// such a message is sent regardless.
         pub klv_dc_dropped_viewer: u64,
-        /// KLV records not sent on a viewer's data channel because it was not
-        /// open yet, counted once per viewer: the server's channel opens one
-        /// round trip after the viewer first sees it, and a viewer whose offer
-        /// has no data-channel section never opens one. Such a record still
-        /// rides its frame's SEI when the mount carries KLV in SEI.
+        /// KLV records not sent on a data channel that was not open yet: one
+        /// count per record for each connected viewer whose channel was not
+        /// open. The server's channel opens one round trip after the viewer
+        /// first sees it, and a viewer whose offer has no data-channel
+        /// section never opens one; a record pushed while a viewer is still
+        /// connecting is not sent to it and counted nowhere. Such a record
+        /// still rides its frame's SEI when the mount carries KLV in SEI.
         pub klv_dc_skipped_unopened: u64,
         /// Audio packets accepted by `push_audio` for the viewers.
         pub audio_frames_pushed: u64,
@@ -174,10 +176,11 @@ pub struct SessionStats {
     /// channel refused or failed the write.
     pub dc_messages_dropped: u64,
     /// KLV records not sent on the viewer's data channel because it was not
-    /// open yet: the server's channel opens one round trip after the viewer
-    /// first sees it, and a viewer whose offer has no data-channel section
-    /// never opens one. Such a record still rides its frame's SEI when the
-    /// mount carries KLV in SEI.
+    /// open yet, counted from the moment the viewer is connected (a record
+    /// pushed while it is still connecting is counted nowhere): the server's
+    /// channel opens one round trip after the viewer first sees it, and a
+    /// viewer whose offer has no data-channel section never opens one. Such
+    /// a record still rides its frame's SEI when the mount carries KLV in SEI.
     pub klv_dc_skipped_unopened: u64,
     /// The server's data channel to the viewer is open: KLV records are sent
     /// on it from here on.

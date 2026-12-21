@@ -219,6 +219,7 @@ fn klv_goes_to_the_server_opened_channel_whatever_the_viewer_calls_its_own() {
     assert_eq!(v.dc_msgs.len(), 5);
     assert_eq!(v.own_channel_msgs, 0, "{}", v.trace());
     assert_eq!(m.stats().klv_dc_dropped_viewer, 0);
+    assert_eq!(m.stats().klv_dc_skipped_unopened, 0);
     // A session's counters are published at most every 100 ms.
     assert!(
         eventually(|| srv_sessions().dc_messages == 5, DELIVER),
@@ -341,6 +342,7 @@ fn a_full_data_channel_drops_klv_and_keeps_the_video() {
     let ms = m.stats();
     assert!(dropped, "{ms:?}");
     assert!(ms.klv_dc_dropped_viewer >= 3, "{ms:?}");
+    assert_eq!(ms.klv_dc_skipped_unopened, 0, "{ms:?}");
     // A session's counters are published at most every 100 ms.
     let session = || m.sessions().pop().expect("the session");
     assert!(
@@ -1562,7 +1564,14 @@ fn records_above_64_kib_arrive_whole_on_the_data_channel() {
         assert_eq!(&dc[13..], &record[..], "message {i}");
     }
     let ms = m.stats();
-    assert_eq!((ms.klv_dc_messages_sent, ms.klv_dc_dropped_viewer), (2, 0));
+    assert_eq!(
+        (
+            ms.klv_dc_messages_sent,
+            ms.klv_dc_dropped_viewer,
+            ms.klv_dc_skipped_unopened
+        ),
+        (2, 0, 0)
+    );
 }
 
 #[test]
