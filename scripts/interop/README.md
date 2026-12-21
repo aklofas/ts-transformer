@@ -314,7 +314,8 @@ and running this script — not a bug in the orchestrator — falling into
 five root causes below. This is exactly what `expectations.toml`'s rows
 exist to document with a reason + reference, not something to paper over.
 Item 2 turned out to be mostly this library's own defect: since its fix
-two of its three cells pass, and `srt/gst-to-us` passes most runs.
+two of its three cells pass, and the third, `srt/gst-to-us`, is known-flaky
+for a sender-side reason.
 
 1. **ffmpeg `-c copy` corrupts our KLV PID's elementary-stream payload
    (10 of 17 transport-axis FAILs: 9 cells whose only cited mechanism is
@@ -433,7 +434,7 @@ two of its three cells pass, and `srt/gst-to-us` passes most runs.
 2. **SRT lost a small tail from a paced `tsp` / `gst` sender (3 of the 17
    transport-axis FAILs, and `srt-live/tsp-to-us` on every profile): for
    `tsp` a defect of this library's receive side, fixed; `srt/gst-to-us`
-   still loses a short tail in some runs.** `tsp -P regulate -O srt
+   is known-flaky for a sender-side reason.** `tsp -P regulate -O srt
    --caller ... --linger 5` and a paced `gst filesrc ! tsparse
    set-timestamps=true ! srtsink` arrived a few trailing access units short
    (about 3 % for `tsp`, 18 % for `gst`), so the received `stream_sha256`
@@ -447,10 +448,18 @@ two of its three cells pass, and `srt/gst-to-us` passes most runs.
    byte for byte and their `expectations.toml` rows are gone. The rows and
    this item had blamed the senders' SRT output paths for never queuing the
    tail; for `tsp` that diagnosis was wrong. `srt/gst-to-us` passes most
-   runs but still arrived 14 or 21 TS packets short in 3 of 25 local runs
-   on 2026-12-21, with every access unit and KLV record counted and no
-   continuity gap (the shape of a loss at the stream's very end, not
-   proven), so its row stays until that is explained.
+   runs, but 9 of 82 local runs on 2026-12-21 (about 1 in 9; none of 24
+   more traced on both sides) arrived 1 to 4 SRT data packets (7 to 28 TS
+   packets) short at the very end; it passed in both CI runs. With our receiver's UDP calls traced, the missing
+   packets never reached our socket, and the receiver handed out every
+   byte that did (proven); no UDP receive-buffer drop was counted during
+   any failing send (proven). `srtsink` sends its shutdown 0.1 to 0.2 ms
+   after its last data packet and has no linger setting, so a close that
+   overtakes its last queued packets loses them (shape-matched: no failing
+   run was traced on the sender's side). A GStreamer `srtsrc` receiver
+   cannot judge it, because it stops at the break and loses about one
+   latency every time. Its row is therefore `known_flaky`, keyed on the
+   same `stream_sha256 mismatch` text.
 
 3. **`ffmpeg` hangs against a live RIST or UDP listener with nothing ever
    received (2 of 17 FAILs).** `rist/us-to-ffmpeg`: ffmpeg's librist

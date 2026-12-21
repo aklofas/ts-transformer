@@ -253,8 +253,9 @@ already-evidenced gaps" section and/or the corresponding
 each with the mechanism and a peer-tool version stamp — not papered over
 with a looser assertion. In the census cited above, five clusters
 accounted for 64 of the 65 `EXPECTED-UNSUPPORTED` + `KNOWN-FLAKY` cells;
-the second, SRT's tail, was mostly this library's own defect, and 14 of
-its 15 cells pass since the fix:
+the second, SRT's tail, was mostly this library's own defect: 14 of its
+15 cells pass since the fix, and the 15th is known-flaky for a sender-side
+reason:
 
 - **FFmpeg strips the leading 5 bytes of every KLV record on `-c copy`
   remux (the largest cluster).** Verified byte-for-byte with `tsp -P pes
@@ -282,8 +283,10 @@ its 15 cells pass since the fix:
   ([50698421751](https://github.com/aklofas/ts-transformer/actions/runs/50698421751),
   [50761382962](https://github.com/aklofas/ts-transformer/actions/runs/50761382962))
   read 167 / 116 / 0 / 51 / 0 with all 15 of the cluster's rows stale and
-  nothing else, but `srt/gst-to-us` still arrived a few TS packets short in
-  3 of 25 local runs, so its row stays until that is explained. README.md
+  nothing else. `srt/gst-to-us` still arrived 1 to 4 SRT packets short at
+  the very end in 9 of 82 local runs: the missing packets never reached
+  this library's socket (traced), so its row is now `known_flaky`, for
+  GStreamer's sender closing without a linger (shape-matched). README.md
   item 2.
 - **FFmpeg's librist/UDP input path hangs against a live listener with
   nothing ever received**, while the identical send calls against a TSDuck
@@ -310,8 +313,9 @@ its 15 cells pass since the fix:
   a wire-protocol one, corroborated by the identical message appearing on a
   bare local file with no transport involved at all.
 
-The 65th cell, `rtsp-consume/vlc-serve-ffmpeg-pull`, is the one `KNOWN-FLAKY`
-entry rather than an `EXPECTED-UNSUPPORTED` one: VLC's own `--sout` RTSP
+The 65th cell, `rtsp-consume/vlc-serve-ffmpeg-pull`, was then the one
+`KNOWN-FLAKY` entry rather than an `EXPECTED-UNSUPPORTED` one (`srt/gst-to-us`
+is the second since 2026-12-21, above): VLC's own `--sout` RTSP
 serving intermittently returns a 5XX Server Error to ffmpeg's DESCRIBE. It
 has no `tst-interop` transport leg at all (VLC serves, ffmpeg pulls
 peer-to-peer), so it doesn't exercise this codebase's own RTSP code either
