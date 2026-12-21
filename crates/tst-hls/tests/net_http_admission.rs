@@ -359,6 +359,299 @@ fn server_state(_s: &TcpStream) -> String {
     "unread".into()
 }
 
+/// Each end's view of the connection a test reads, for a failure message:
+/// looked at every 10 ms on a thread of its own, the TCP state of the
+/// client's socket, the bytes its kernel has received and its receive
+/// buffer, and the TCP state of the server's socket (in this process) with
+/// what its kernel holds that the client has not acknowledged, the count
+/// the server's linger reads. Between two arrivals at the client's kernel
+/// that count does not move.
+#[cfg(any(target_os = "macos", all(target_os = "linux", target_env = "gnu")))]
+mod timeline {
+    use std::net::TcpStream;
+    use std::os::fd::{AsRawFd, RawFd};
+    use std::sync::Arc;
+    use std::sync::atomic::{AtomicBool, Ordering::Relaxed};
+    use std::time::{Duration, Instant};
+
+    pub struct Watch {
+        stop: Arc<AtomicBool>,
+        looks: std::thread::JoinHandle<Vec<Look>>,
+    }
+
+    #[derive(Clone, Copy)]
+    struct Look {
+        at: Duration,
+        /// State, bytes received, receive buffer, the window it announces
+        /// (macOS); `None` once the kernel no longer answers for the socket
+        /// (macOS, once it is reset).
+        client: Option<(u8, u64, usize, Option<u32>)>,
+        /// State, bytes held; `None` once the socket is closed.
+        server: Option<(u8, usize)>,
+    }
+
+    impl Watch {
+        pub fn start(s: &TcpStream) -> Self {
+            let client = s.try_clone().unwrap();
+            let (port, peer) = (
+                s.local_addr().unwrap().port(),
+                s.peer_addr().unwrap().port(),
+            );
+            let mut server = (0..4096)
+                .find(|&fd| port_of(fd, false) == Some(peer) && port_of(fd, true) == Some(port));
+            let stop = Arc::new(AtomicBool::new(false));
+            let stopped = stop.clone();
+            let looks = std::thread::spawn(move || {
+                let t0 = Instant::now();
+                let mut looks = Vec::new();
+                while !stopped.load(Relaxed) {
+                    // The number of a closed descriptor may be given again.
+                    server = server.filter(|&fd| port_of(fd, true) == Some(port));
+                    let fd = client.as_raw_fd();
+                    looks.push(Look {
+                        at: t0.elapsed(),
+                        client: tcp_look(fd).map(|(st, rx, w)| (st, rx, receive_buffer(fd), w)),
+                        server: server.and_then(|fd| Some((tcp_look(fd)?.0, held(fd)?))),
+                    });
+                    std::thread::sleep(Duration::from_millis(10));
+                }
+                looks
+            });
+            Self { stop, looks }
+        }
+
+        /// The looks since `start`: for the client's arrivals and for the
+        /// falls of the server's count, the longest time between two and
+        /// the last; when the server's socket closed and how it was last
+        /// seen; and a line for each look at which something changed.
+        pub fn stop(self) -> String {
+            self.stop.store(true, Relaxed);
+            let looks = self.looks.join().unwrap();
+            let received = |l: &Look| l.client.map(|c| c.1);
+            let held = |l: &Look| l.server.map(|v| v.1);
+            let states = |l: &Look| (l.client.map(|c| c.0), l.server.map(|v| v.0));
+            let (mut arrivals, mut falls, mut lines) = (Vec::new(), Vec::new(), Vec::new());
+            let (mut closed, mut last) = (None, None);
+            for (i, l) in looks.iter().enumerate() {
+                let Some(p) = i.checked_sub(1).map(|i| &looks[i]) else {
+                    lines.push(line(l));
+                    continue;
+                };
+                if received(l) > received(p) {
+                    arrivals.push(l.at);
+                }
+                if matches!((held(p), held(l)), (Some(a), Some(b)) if b < a) {
+                    falls.push(l.at);
+                }
+                if closed.is_none() && l.server.is_none() {
+                    closed = Some(l.at);
+                }
+                if closed.is_none() {
+                    last = Some(line(l));
+                }
+                if (received(l), held(l), states(l)) != (received(p), held(p), states(p)) {
+                    lines.push(line(l));
+                }
+            }
+            if lines.len() > 60 {
+                lines.splice(10..lines.len() - 50, ["…".to_string()]);
+            }
+            let longest = |at: &[Duration]| at.windows(2).map(|w| (w[1] - w[0], w[1])).max();
+            format!(
+                "looks every 10 ms; the client's arrivals: longest time between two {:?} (its \
+                 length, its end), the last {:?}; the server's count fell: longest time between \
+                 two {:?}, the last {:?}; the server's socket closed {closed:?}, last seen at {}; \
+                 {}",
+                longest(&arrivals),
+                arrivals.last(),
+                longest(&falls),
+                falls.last(),
+                last.unwrap_or_default(),
+                lines.join("; ")
+            )
+        }
+    }
+
+    fn line(l: &Look) -> String {
+        let client = l.client.map_or_else(
+            || "no answer".into(),
+            |(st, rx, buf, window)| {
+                let window = window.map_or_else(String::new, |w| format!(" window {w}"));
+                format!("{} received {rx} buffer {buf}{window}", name(st))
+            },
+        );
+        let server = l.server.map_or_else(
+            || "closed".into(),
+            |(st, n)| format!("{} holding {n}", name(st)),
+        );
+        format!("{} ms client {client}, server {server}", l.at.as_millis())
+    }
+
+    fn name(st: u8) -> &'static str {
+        // `bsd/netinet/tcp_fsm.h`; `include/net/tcp_states.h`.
+        #[cfg(target_os = "macos")]
+        const NAMES: &[&str] = &[
+            "CLOSED",
+            "LISTEN",
+            "SYN_SENT",
+            "SYN_RECEIVED",
+            "ESTABLISHED",
+            "CLOSE_WAIT",
+            "FIN_WAIT_1",
+            "CLOSING",
+            "LAST_ACK",
+            "FIN_WAIT_2",
+            "TIME_WAIT",
+        ];
+        #[cfg(target_os = "linux")]
+        const NAMES: &[&str] = &[
+            "?",
+            "ESTABLISHED",
+            "SYN_SENT",
+            "SYN_RECV",
+            "FIN_WAIT1",
+            "FIN_WAIT2",
+            "TIME_WAIT",
+            "CLOSE",
+            "CLOSE_WAIT",
+            "LAST_ACK",
+            "LISTEN",
+            "CLOSING",
+        ];
+        NAMES.get(usize::from(st)).copied().unwrap_or("?")
+    }
+
+    /// The port of `fd`'s own address, or of its peer's.
+    fn port_of(fd: RawFd, peer: bool) -> Option<u16> {
+        // SAFETY: zero is a valid `sockaddr_storage`.
+        let mut ss: libc::sockaddr_storage = unsafe { std::mem::zeroed() };
+        let mut len = std::mem::size_of::<libc::sockaddr_storage>() as libc::socklen_t;
+        let at = (&mut ss as *mut libc::sockaddr_storage).cast::<libc::sockaddr>();
+        // SAFETY: the call writes at most `len` bytes through the valid
+        // pointer; on a descriptor that is not an open socket it fails.
+        let rc = unsafe {
+            if peer {
+                libc::getpeername(fd, at, &mut len)
+            } else {
+                libc::getsockname(fd, at, &mut len)
+            }
+        };
+        // SAFETY: the family says which address the call wrote.
+        match (rc, i32::from(ss.ss_family)) {
+            (0, libc::AF_INET) => Some(u16::from_be(unsafe {
+                (*at.cast::<libc::sockaddr_in>()).sin_port
+            })),
+            (0, libc::AF_INET6) => Some(u16::from_be(unsafe {
+                (*at.cast::<libc::sockaddr_in6>()).sin6_port
+            })),
+            _ => None,
+        }
+    }
+
+    fn receive_buffer(fd: RawFd) -> usize {
+        let mut n: libc::c_int = 0;
+        let mut len = std::mem::size_of::<libc::c_int>() as libc::socklen_t;
+        // SAFETY: the option writes at most `len` bytes through the valid
+        // pointer.
+        let rc = unsafe {
+            libc::getsockopt(
+                fd,
+                libc::SOL_SOCKET,
+                libc::SO_RCVBUF,
+                (&mut n as *mut libc::c_int).cast(),
+                &mut len,
+            )
+        };
+        if rc == 0 { n as usize } else { 0 }
+    }
+
+    /// The TCP state, the bytes received and the window announced.
+    #[cfg(target_os = "macos")]
+    fn tcp_look(fd: RawFd) -> Option<(u8, u64, Option<u32>)> {
+        // SAFETY: plain integers, for which zero is valid.
+        let mut info: libc::tcp_connection_info = unsafe { std::mem::zeroed() };
+        let mut len = std::mem::size_of::<libc::tcp_connection_info>() as libc::socklen_t;
+        // SAFETY: the option writes at most `len` bytes through the valid
+        // pointer.
+        let rc = unsafe {
+            libc::getsockopt(
+                fd,
+                libc::IPPROTO_TCP,
+                libc::TCP_CONNECTION_INFO,
+                (&mut info as *mut libc::tcp_connection_info).cast(),
+                &mut len,
+            )
+        };
+        (rc == 0).then_some((info.tcpi_state, info.tcpi_rxbytes, Some(info.tcpi_rcv_wnd)))
+    }
+
+    /// The TCP state and the bytes received.
+    #[cfg(target_os = "linux")]
+    fn tcp_look(fd: RawFd) -> Option<(u8, u64, Option<u32>)> {
+        // SAFETY: plain integers, for which zero is valid.
+        let mut info: libc::tcp_info = unsafe { std::mem::zeroed() };
+        let mut len = std::mem::size_of::<libc::tcp_info>() as libc::socklen_t;
+        // SAFETY: the option writes at most `len` bytes through the valid
+        // pointer.
+        let rc = unsafe {
+            libc::getsockopt(
+                fd,
+                libc::IPPROTO_TCP,
+                libc::TCP_INFO,
+                (&mut info as *mut libc::tcp_info).cast(),
+                &mut len,
+            )
+        };
+        (rc == 0).then_some((info.tcpi_state, info.tcpi_bytes_received, None))
+    }
+
+    /// What the kernel holds that the peer has not acknowledged, read as
+    /// the server reads it (Linux counts a FIN as one).
+    #[cfg(target_os = "macos")]
+    fn held(fd: RawFd) -> Option<usize> {
+        let mut n: libc::c_int = 0;
+        let mut len = std::mem::size_of::<libc::c_int>() as libc::socklen_t;
+        // SAFETY: the option writes at most `len` bytes through the valid
+        // pointer.
+        let rc = unsafe {
+            libc::getsockopt(
+                fd,
+                libc::SOL_SOCKET,
+                libc::SO_NWRITE,
+                (&mut n as *mut libc::c_int).cast(),
+                &mut len,
+            )
+        };
+        (rc == 0).then_some(n as usize)
+    }
+
+    /// What the kernel holds that the peer has not acknowledged, read as
+    /// the server reads it (Linux counts a FIN as one).
+    #[cfg(target_os = "linux")]
+    fn held(fd: RawFd) -> Option<usize> {
+        let mut n: libc::c_int = 0;
+        // SAFETY: the request writes one `c_int` through the valid pointer.
+        let rc = unsafe { libc::ioctl(fd, libc::TIOCOUTQ as _, &mut n) };
+        (rc == 0).then_some(n as usize)
+    }
+}
+
+/// Elsewhere there is no timeline.
+#[cfg(not(any(target_os = "macos", all(target_os = "linux", target_env = "gnu"))))]
+mod timeline {
+    pub struct Watch;
+
+    impl Watch {
+        pub fn start(_s: &std::net::TcpStream) -> Self {
+            Watch
+        }
+
+        pub fn stop(self) -> String {
+            "no timeline here".into()
+        }
+    }
+}
+
 /// A GET after which the server closes the connection.
 fn get_closing(path: &str) -> String {
     format!("GET {path} HTTP/1.1\r\nHost: t\r\nConnection: close\r\n\r\n")
@@ -2015,18 +2308,20 @@ fn a_slow_reader_of_a_closed_connection_gets_every_byte() {
         .unwrap();
     let (status, len, have) = read_head(&mut s);
     assert_eq!((status, len), (200, segment));
+    let watch = timeline::Watch::start(&s);
     // About four seconds for the whole body.
     let (end, took, got) = read_at_rate(&mut s, 512 * 1024, SLACK * 2);
+    let seen = watch.stop();
+    let st = p.server_stats().unwrap();
     assert_eq!(
         (end, have + got),
         (End::Eof, segment),
-        "the end after {took:?}"
+        "the end after {took:?}; {st:?}; {seen}"
     );
     assert!(
         took > 2 * write_timeout,
         "read in {took:?}: too fast to outlast the write timeout"
     );
-    let st = p.server_stats().unwrap();
     assert_eq!((st.write_timeouts, st.request_timeouts), (0, 0), "{st:?}");
     p.finish().unwrap();
 }
