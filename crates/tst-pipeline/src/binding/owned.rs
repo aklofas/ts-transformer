@@ -2156,7 +2156,7 @@ mod ending_tests {
 
     /// An `Owned` over a [`Probe`] that reads `mark` beside its own, as a
     /// shell converted from a push session reads the session's mark.
-    fn probe_with_mark(mark: &Arc<AtomicBool>) -> (Owned<Probe>, FlagCancel, Readings) {
+    fn owned_reading_mark(mark: &Arc<AtomicBool>) -> (Owned<Probe>, FlagCancel, Readings) {
         let (owned, latch, r) = probe(false);
         (owned.with_caller_mark(Some(Arc::clone(mark))), latch, r)
     }
@@ -2168,7 +2168,7 @@ mod ending_tests {
         for set in [false, true] {
             let want = if set { Ending::Abandon } else { Ending::Close };
             let mark = Arc::new(AtomicBool::new(set));
-            let (owned, _, r) = probe_with_mark(&mark);
+            let (owned, _, r) = owned_reading_mark(&mark);
             owned.close().expect("close");
             assert_eq!(
                 read(&r),
@@ -2176,11 +2176,11 @@ mod ending_tests {
                 "close, set {set}"
             );
 
-            let (owned, _, r) = probe_with_mark(&mark);
+            let (owned, _, r) = owned_reading_mark(&mark);
             drop(owned);
             assert_eq!(read(&r), [("drop", want)], "drop, set {set}");
 
-            let (owned, _, r) = probe_with_mark(&mark);
+            let (owned, _, r) = owned_reading_mark(&mark);
             let got: Result<(), HandleState> = owned.with_mut(|_| panic!("retire"));
             assert!(matches!(got, Err(HandleState::Panicked { .. })), "{got:?}");
             assert_eq!(read(&r), [("drop", want)], "retire, set {set}");
@@ -2192,13 +2192,13 @@ mod ending_tests {
     #[test]
     fn a_carried_mark_is_shared_and_only_read() {
         let mark = Arc::new(AtomicBool::new(false));
-        let (owned, _, r) = probe_with_mark(&mark);
+        let (owned, _, r) = owned_reading_mark(&mark);
         mark.store(true, Ordering::SeqCst);
         owned.close().expect("close");
         assert_eq!(read(&r)[0], ("close", Ending::Abandon));
 
         let mark = Arc::new(AtomicBool::new(false));
-        let (owned, latch, r) = probe_with_mark(&mark);
+        let (owned, latch, r) = owned_reading_mark(&mark);
         owned.close().expect("close");
         assert!(latch.is_cancelled(), "close wakes first");
         assert!(
@@ -2210,7 +2210,7 @@ mod ending_tests {
             [("close", Ending::Close), ("drop", Ending::Close)]
         );
 
-        let (owned, _, _) = probe_with_mark(&mark);
+        let (owned, _, _) = owned_reading_mark(&mark);
         owned.cancel();
         assert!(
             !mark.load(Ordering::SeqCst),
