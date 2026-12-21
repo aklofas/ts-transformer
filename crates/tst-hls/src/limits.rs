@@ -40,14 +40,27 @@ use std::time::Duration;
 pub struct HttpLimits {
     /// Connections served at once, one the server has ended and that still
     /// holds its place included (default 256). At the cap a newcomer takes
-    /// the place of the oldest connection with no request in progress and
-    /// nothing in the kernel, waiting for its first request or for the next
-    /// (where that count is not read, neither Linux nor macOS, only one
-    /// never written to), which is closed and counted in
-    /// `connections_evicted`. With none
+    /// the place of the oldest connection waiting for its first request or
+    /// for the next with nothing of it in progress: no response being sent
+    /// or left to write, no bytes from its client waiting unread in the
+    /// kernel, none its client has not acknowledged. That connection is
+    /// closed and counted in `connections_evicted`. Where the kernel is not
+    /// asked (neither Linux nor macOS), only a connection never written to
+    /// is closed so, and one whose request waits unread can be. With none
     /// such, the newcomer is closed at once, with nothing sent. A
     /// connection that is sent a response, or that the server has ended,
     /// is never closed for a newcomer.
+    ///
+    /// This keeps a place for clients that speak at once. While silent
+    /// clients connect again faster than a client speaks, a client that has
+    /// not yet sent its request is closed in its turn: every `hlss://`
+    /// client during its TLS handshake, and a plain client that waits a
+    /// millisecond or more after its connect. Measured on loopback against
+    /// clients that connect and send nothing, connecting again as soon as
+    /// they are closed: at a cap of 64 against 256 of them, 2 of 100
+    /// `hlss://` clients were served, 36 of 100 plain clients that waited
+    /// 1 ms, 1 of 100 that waited 10 ms, and 300 of 300 that sent their
+    /// request with their connect.
     pub max_connections: usize,
     /// How long the TLS handshake may take, and then each request head,
     /// each on its own (default 10 s). It also ends a keep-alive connection
@@ -59,18 +72,23 @@ pub struct HttpLimits {
     /// long the client may take none of the bytes the kernel still holds.
     pub write_timeout: Duration,
     /// The slowest a client may take a response, in bytes a second
-    /// (default 32 KiB, 256 kbit/s, below any video rendition); 0 turns the
-    /// rule off. While the server sends a response's body, over each
-    /// `write_timeout` the kernel must take at least this from it; the time
-    /// between requests counts for nothing. Where the kernel's count of the
-    /// bytes it holds is read (Linux, macOS), a connection the server has
-    /// ended is
-    /// held to it too: over each `write_timeout` of its linger the client
-    /// must take that much of what is left. A client that takes less is
-    /// reset and counted in `write_timeouts`, at most one more
-    /// `write_timeout` after the window ends. The kernel's send buffer
-    /// (`send_buffer`) is filled at a response's start, so a client's first
-    /// window may pass on that alone.
+    /// (default 32 KiB, about 262 kbit/s); 0 turns the rule off. While the
+    /// server sends a response's body, over each `write_timeout` the kernel
+    /// must take at least this from it; the time between requests counts
+    /// for nothing, and the bytes that fill the kernel's buffer at a
+    /// response's start do not count. Only a response that outlasts the
+    /// kernel's buffer and hyper's by a `write_timeout` is judged: hyper
+    /// lets go of a body once the rest of it fits in its write buffer (up
+    /// to seven 64 KiB chunks, about 450 KB), and the kernel holds about
+    /// 420 KB more at the default `send_buffer` on Linux, so a response
+    /// under about 0.9 MB is never judged, nor the last 0.9 MB of a larger
+    /// one. Where
+    /// the kernel's count of the bytes it holds is read (Linux, macOS), a
+    /// connection the server has ended is held to it too: over each
+    /// `write_timeout` of its linger the client must take that much of what
+    /// is left. A client that takes less is reset and counted in
+    /// `write_timeouts`, at most one more `write_timeout` after the window
+    /// ends.
     pub min_send_rate: usize,
     /// The largest request head, start line included, in bytes (default
     /// 16 KiB, at most 64 KiB). A larger one is answered 431 and the
