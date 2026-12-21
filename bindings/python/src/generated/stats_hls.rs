@@ -111,9 +111,8 @@ impl From<&tst_hls::HlsStats> for HlsStats {
 }
 
 /// What the built-in HTTP server has done since it started: the connections
-/// it took and refused, and how many each limit of
-/// `HttpLimits`(crate::HttpLimits) ended. Counted by the server as it goes
-/// and read without the publisher's lock.
+/// it took and refused, and how many each limit of `HttpLimits` ended.
+/// Counted by the server as it goes and read without the publisher's lock.
 #[pyclass(
     frozen,
     from_py_object,
