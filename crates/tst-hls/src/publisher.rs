@@ -21,7 +21,6 @@ use crate::stats::HlsStats;
 /// answers 500 instead of panicking.
 pub struct HlsPublisher {
     pub(crate) state: Arc<Mutex<State>>,
-    pub(crate) finished: bool,
     #[cfg(feature = "serve")]
     pub(crate) server: Option<crate::http_server::ServerHandle>,
 }
@@ -84,7 +83,6 @@ impl HlsPublisher {
 
         Ok(Self {
             state,
-            finished: false,
             #[cfg(feature = "serve")]
             server,
         })
@@ -133,9 +131,6 @@ impl Publisher for HlsPublisher {
     type Error = HlsError;
 
     fn push_ts(&mut self, ts_bytes: &[u8]) -> Result<(), HlsError> {
-        if self.finished {
-            return Err(HlsError::Finished);
-        }
         if !ts_bytes.len().is_multiple_of(188) {
             return Err(HlsError::UnalignedPushTs {
                 len: ts_bytes.len(),
@@ -149,18 +144,12 @@ impl Publisher for HlsPublisher {
     }
 
     fn cut_segment(&mut self) -> Result<(), HlsError> {
-        if self.finished {
-            return Err(HlsError::Finished);
-        }
         let mut s = self.state.lock().expect("HlsPublisher poisoned");
         s.segmenter.note_explicit_cut();
         s.segmenter.cut()
     }
 
     fn cut_segment_with_duration(&mut self, media_duration: Duration) -> Result<(), HlsError> {
-        if self.finished {
-            return Err(HlsError::Finished);
-        }
         let mut s = self.state.lock().expect("HlsPublisher poisoned");
         s.segmenter.note_explicit_cut();
         s.segmenter.cut_with_duration(Some(media_duration))
@@ -183,9 +172,6 @@ impl Publisher for HlsPublisher {
     }
 
     fn finish(mut self) -> Result<(), HlsError> {
-        if self.finished {
-            return Err(HlsError::Finished);
-        }
         self.finalize_and_write()?;
         #[cfg(feature = "serve")]
         if let Some(server) = self.server.take() {
@@ -213,7 +199,6 @@ impl HlsPublisher {
     /// finished, and writes the terminal playlist (with `#EXT-X-ENDLIST` in EVENT and VOD
     /// mode) to disk. Callers still own taking/shutting down the HTTP server.
     fn finalize_and_write(&mut self) -> Result<(), HlsError> {
-        self.finished = true;
         let mut s = self.state.lock().expect("HlsPublisher poisoned");
         s.segmenter.finalize()?;
         s.finished = true;
@@ -229,14 +214,10 @@ impl HlsPublisher {
     /// ends: the server stays up so clients can request the full playlist and
     /// all segment files.
     ///
-    /// Returns [`HlsError::Finished`] if the publisher has already been
-    /// finished, and [`HlsError::InvalidConfig`] (after writing the terminal
+    /// Returns [`HlsError::InvalidConfig`] (after writing the terminal
     /// playlist) if it was built without a server.
     #[cfg(feature = "serve")]
     pub fn finish_serving(mut self) -> Result<HlsServerHandle, HlsError> {
-        if self.finished {
-            return Err(HlsError::Finished);
-        }
         self.finalize_and_write()?;
         let server = self.server.take().ok_or_else(|| {
             HlsError::InvalidConfig("no server: built with no_server(); use finish()".into())
