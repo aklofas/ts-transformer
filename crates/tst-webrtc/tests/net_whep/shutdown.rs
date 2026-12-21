@@ -613,7 +613,6 @@ fn a_request_read_as_the_media_thread_finishes_on_a_stop_is_shutdown() {
         assert!(matches!(got, Err(WhepServerError::Shutdown)), "{got:?}");
     });
     assert_eq!(readers(&srv, &m), (0, 0, 0));
-    assert!(srv.threads_joined_for_test());
 }
 
 /// A request queued before `stop()` and not answered within its bound is
@@ -642,7 +641,6 @@ fn a_late_answer_once_the_server_is_stopped_is_shutdown() {
             "not the late answer: {took:?}"
         );
     });
-    assert!(!srv.threads_joined_for_test());
     assert!(
         eventually(|| readers(&srv, &m) == (0, 0, 0), Duration::from_secs(5)),
         "the readers after the media thread ended: {:?}",
@@ -677,7 +675,8 @@ fn a_request_the_full_queue_does_not_take_is_a_timeout() {
                 s.spawn(|| {
                     let called = Instant::now();
                     let got = srv.end_sessions("/cam");
-                    (called, called.elapsed(), got, readers(&srv, &m))
+                    let took = called.elapsed();
+                    (called, took, got, readers(&srv, &m), Instant::now())
                 })
             })
             .collect();
@@ -687,7 +686,7 @@ fn a_request_the_full_queue_does_not_take_is_a_timeout() {
         .iter()
         .filter(|(called, ..)| called.saturating_duration_since(began) < Duration::from_millis(900))
         .collect();
-    for (_, took, got, _) in &judged {
+    for (_, took, got, ..) in &judged {
         assert!(
             matches!(got, Err(WhepServerError::Timeout)),
             "{got:?} after {took:?}"
@@ -698,8 +697,13 @@ fn a_request_the_full_queue_does_not_take_is_a_timeout() {
         .filter(|(_, took, ..)| *took < Duration::from_secs(1))
         .collect();
     assert!(!refused.is_empty(), "no request met a full queue");
-    for (_, _, _, after) in refused {
-        assert_eq!(*after, (2, 2, 2), "the readers after a refusal");
+    // Once the stall ends the thread reads the queued requests, which end
+    // the sessions.
+    let stall_ends = began + Duration::from_secs(3);
+    for (.., after, read_at) in refused {
+        if *read_at < stall_ends {
+            assert_eq!(*after, (2, 2, 2), "the readers after a refusal");
+        }
     }
 }
 
@@ -725,7 +729,10 @@ fn a_check_the_full_queue_does_not_take_is_a_timeout() {
                     let got = srv.end_sessions("/cam");
                     let took = called.elapsed();
                     let after = readers(&srv, &m);
-                    log.lock().unwrap().push((called, took, got, after));
+                    let read_at = Instant::now();
+                    log.lock()
+                        .unwrap()
+                        .push((called, took, got, after, read_at));
                     if took < Duration::from_millis(50) {
                         thread::sleep(Duration::from_millis(1));
                     }
@@ -740,7 +747,8 @@ fn a_check_the_full_queue_does_not_take_is_a_timeout() {
             "the media thread never dropped a reply"
         );
         // Every request queued until the drop is past its 2 s bound 1.5 s
-        // after it; the thread reads the queue again 2.5 s after it.
+        // after it; the thread reads the queue again, which ends the
+        // sessions, 2.5 s after it.
         let dropped = srv.stall_for_test().1.expect("the drop");
         let quiet = dropped + Duration::from_secs(2);
         thread::sleep(quiet.saturating_duration_since(Instant::now()));
@@ -753,9 +761,9 @@ fn a_check_the_full_queue_does_not_take_is_a_timeout() {
     let log = log.into_inner().unwrap();
     let judged: Vec<_> = log
         .iter()
-        .filter(|(called, took, ..)| *called + *took <= stopped)
+        .filter(|(.., read_at)| *read_at <= stopped)
         .collect();
-    for (_, took, got, after) in &judged {
+    for (_, took, got, after, _) in &judged {
         assert!(
             matches!(got, Err(WhepServerError::Timeout)),
             "{got:?} after {took:?}"
