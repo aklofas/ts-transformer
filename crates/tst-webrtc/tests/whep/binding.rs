@@ -427,7 +427,9 @@ fn tag(f: &tst_webrtc::mount::FramePacket) -> (usize, u64) {
 /// reordered, and each producer's frames arrive complete and in push
 /// order. A frame's producer is read from its content, never from its RTP
 /// time: a rebase moves the clock forward by the PTS gap, so after enough
-/// rebases the stamps no longer tell the producers apart.
+/// rebases the stamps no longer tell the producers apart. A failure prints
+/// the mount's counters and the frames around the first one out of place,
+/// each with its RTP time relative to the keyframe's.
 fn assert_queued_in_clock_order(
     m: &MountHandle,
     rx: &std::sync::mpsc::Receiver<MediaMsg>,
@@ -441,24 +443,46 @@ fn assert_queued_in_clock_order(
         }
     }
     assert_eq!(frames.len() as u64, 1 + 2 * per_lane);
-    let backwards = frames
-        .windows(2)
-        .filter(|w| (w[1].rtp_ts.wrapping_sub(w[0].rtp_ts) as i32) < 0)
-        .count() as u64;
-    assert_eq!(backwards, m.stats().frames_pts_reordered);
+    let origin = frames[0].rtp_ts;
+    let around = |at: usize| {
+        let mut out = format!("{:?}", m.stats());
+        for i in at.saturating_sub(3)..(at + 4).min(frames.len()) {
+            let who = match i {
+                0 => "keyframe".to_string(),
+                _ => format!("{:?}", tag(&frames[i])),
+            };
+            let rtp = frames[i].rtp_ts.wrapping_sub(origin);
+            out += &format!("\n  #{i} {who} rtp {rtp}");
+        }
+        out
+    };
+    let steps_back: Vec<usize> = (1..frames.len())
+        .filter(|&i| (frames[i].rtp_ts.wrapping_sub(frames[i - 1].rtp_ts) as i32) < 0)
+        .collect();
+    assert_eq!(
+        steps_back.len() as u64,
+        m.stats().frames_pts_reordered,
+        "steps back in RTP time against the reordered count, the first:\n{}",
+        around(steps_back.first().copied().unwrap_or(0))
+    );
     assert!(frames[0].keyframe);
-    let mut lanes: [Vec<u64>; 2] = [Vec::new(), Vec::new()];
-    for f in &frames[1..] {
+    let mut next = [0u64; 2];
+    for (i, f) in frames.iter().enumerate().skip(1) {
         let (lane, k) = tag(f);
-        lanes[lane].push(k);
-    }
-    let want: Vec<u64> = (0..per_lane).collect();
-    for (lane, own) in lanes.iter().enumerate() {
         assert_eq!(
-            own, &want,
-            "lane {lane}: its frames complete and in push order"
+            k,
+            next[lane],
+            "lane {lane} out of push order:\n{}",
+            around(i)
         );
+        next[lane] += 1;
     }
+    assert_eq!(
+        next,
+        [per_lane; 2],
+        "frames queued per producer:\n{}",
+        around(frames.len() - 1)
+    );
 }
 
 /// Two threads pushing through clones of one handle: frames reach the media
