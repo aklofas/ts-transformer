@@ -718,6 +718,45 @@ mod tls {
         assert_clean_and_whole("tickets during the close", &got, &end, &data[..accepted]);
     }
 
+    /// A cancel fired while the close writes out the records a stalled
+    /// receiver has no room for ends the close within about one tick, and
+    /// `finish` reports the cancel (`ExplicitClose`), as every call that
+    /// fails after a cancel does.
+    #[test]
+    fn a_cancel_during_the_write_out_ends_it_and_finish_reports_the_cancel_loopback() {
+        let certs = Certs::new();
+        let rx = StallingReceiver::spawn(&certs, 2, Duration::from_secs(1));
+        let mut t = TcpTransport::connect(&certs.url(rx.port)).expect("connect");
+        let accepted = send_until_refused(&mut t, &numbered(BUNDLE * 16000), 3);
+        let h = t.cancel_handle();
+        let canceller = thread::spawn(move || {
+            thread::sleep(ms(50));
+            h.cancel();
+            Instant::now()
+        });
+        rx.closing.send(Instant::now()).expect("the receiver waits");
+        let t0 = Instant::now();
+        let ended = Transport::finish(&mut t);
+        let returned = Instant::now();
+        let fired = canceller.join().expect("the canceller");
+        let after = returned.saturating_duration_since(fired);
+        eprintln!(
+            "the sends accepted {accepted} bytes; finish took {:?}, returning {after:?} after \
+             the cancel, and returned {ended:?}",
+            returned - t0
+        );
+        assert!(
+            returned >= fired,
+            "finish returned {:?} before the cancel: {ended:?}",
+            fired - returned
+        );
+        assert!(
+            after <= scaled(TICK + ms(50)),
+            "finish returned {after:?} after the cancel"
+        );
+        assert_eq!(ended, Err(TransportError::ExplicitClose));
+    }
+
     /// An accepted `tcps://` sender sends to a client that has read one byte
     /// since its handshake until three sends report `Backpressure`, then
     /// `Sender::finish` closes it. The client stays stalled past the bound,
