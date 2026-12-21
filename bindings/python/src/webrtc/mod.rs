@@ -10,8 +10,8 @@
 //!
 //! Neither class holds a lock. `tst_webrtc::WhepServer` and `MountHandle`
 //! take `&self` everywhere and guard their own state, so each wrapper keeps
-//! the value and an atomic closed latch: a call that waits (a statistics
-//! read waits up to 2 s for the media thread, `stop` up to 2 s per thread)
+//! the value and an atomic closed latch: a call that waits (`end_sessions`
+//! waits up to 2 s for the media thread, `stop` up to 2 s per thread)
 //! never makes another thread's `close()` wait behind it.
 
 #![allow(unsafe_op_in_unsafe_fn, clippy::useless_conversion)]

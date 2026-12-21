@@ -8,10 +8,11 @@
 //! for the threads; the Rust server's own `Drop` would not), as
 //! `tstrans.rtp.RtspServer` is; a `MountHandle` does not keep it alive.
 //!
-//! GIL release: `bind`, `add_mount`, `remove_mount`, `stats` and `stop`
-//! run with the GIL released through `allow_threads_parking` (`stats` asks
-//! the media thread and can wait up to 2 s, `stop` waits up to 2 s per
-//! thread). The address getters read fields fixed at bind and keep it.
+//! GIL release: `bind`, `add_mount`, `remove_mount`, `set_max_viewers`,
+//! `end_sessions`, `stats` and `stop` run with the GIL released through
+//! `allow_threads_parking` (`end_sessions` waits up to 2 s for the media
+//! thread, `stop` up to 2 s per thread; `stats` never waits). The address
+//! getters read fields fixed at bind and keep it.
 
 use std::sync::Arc;
 use std::sync::atomic::{AtomicBool, Ordering};
@@ -112,8 +113,45 @@ impl PyWhepServer {
             .map_err(|e| webrtc_err(py, e))
     }
 
-    /// The server's counters. Asks the media thread and can wait up to 2 s
-    /// for its reply when it is busy.
+    /// Changes how many viewers may be connected at once while the server
+    /// runs, 0 to 64: 0 refuses every new viewer and keeps the connected
+    /// ones, a lower number ends no session.
+    ///
+    /// Raises `WebrtcError(SERVER)` above 64 ("invalid server config:
+    /// max_viewers must be 0 to 64; got 65") and `WebrtcError(CLOSED)` once
+    /// the server is stopped; a negative number is a `ValueError`.
+    pub fn set_max_viewers(&self, py: Python<'_>, n: &Bound<'_, PyAny>) -> PyResult<()> {
+        let server = self.server(py)?;
+        // An int too large for `usize` is above 64 all the same: the
+        // server refuses it with the documented error.
+        let n = match int_in_range(n, |v| v.extract::<usize>())? {
+            Some(n) => n,
+            None if n.lt(0)? => {
+                return Err(pyo3::exceptions::PyValueError::new_err(format!(
+                    "max_viewers must be 0 to 64; got {n}"
+                )));
+            }
+            None => usize::MAX,
+        };
+        crate::util::allow_threads_parking(py, || server.set_max_viewers(n))
+            .map_err(|e| webrtc_err(py, e))
+    }
+
+    /// Closes every viewer session of the mount at `path` and returns how
+    /// many were open. The mount stays and admits new viewers. Waits up to
+    /// 2 s for the media thread (the GIL released).
+    ///
+    /// Raises `WebrtcError(MOUNT)` when nothing is mounted there,
+    /// `WebrtcError(SERVER)` when the media thread does not answer in time
+    /// (the sessions may still be closed once it does) and
+    /// `WebrtcError(CLOSED)` once the server is stopped.
+    pub fn end_sessions(&self, py: Python<'_>, path: &str) -> PyResult<usize> {
+        let server = self.server(py)?;
+        crate::util::allow_threads_parking(py, || server.end_sessions(path))
+            .map_err(|e| webrtc_err(py, e))
+    }
+
+    /// The server's counters; never waits.
     pub fn stats(&self, py: Python<'_>) -> PyResult<ServerStats> {
         let server = self.server(py)?;
         let s = crate::util::allow_threads_parking(py, || server.stats());

@@ -188,6 +188,15 @@ class SessionStats:
     def packets_dropped_queue_full(self) -> int: ...
     @property
     def dc_messages_dropped(self) -> int: ...
+    @property
+    def klv_dc_skipped_unopened(self) -> int:
+        """KLV records skipped for this viewer because its data channel was
+        not open yet."""
+        ...
+    @property
+    def data_channel_open(self) -> bool:
+        """Whether the viewer's data channel is open."""
+        ...
 
 # ---------------------------------------------------------------------------
 # Server and mounts
@@ -240,6 +249,22 @@ class WhepServer:
     def bind(url: str) -> WhepServer: ...
     def add_mount(self, path: str, config: Optional[MountConfig] = None) -> MountHandle: ...
     def remove_mount(self, path: str) -> None: ...
+    def set_max_viewers(self, n: int) -> None:
+        """Change how many viewers may be connected at once, 0 to 64: 0
+        refuses every new viewer and keeps the connected ones, a lower number
+        ends no session. Raises ``WebrtcError(SERVER)`` above 64, a
+        ``ValueError`` for a negative number and ``WebrtcError(CLOSED)``
+        after ``stop()``."""
+        ...
+    def end_sessions(self, path: str) -> int:
+        """Close every viewer session of the mount at ``path`` and return how
+        many were open; the mount stays and admits new viewers. Waits up to
+        2 s for the media thread (the GIL released). Raises
+        ``WebrtcError(MOUNT)`` for an unknown path, ``WebrtcError(SERVER)``
+        when the media thread does not answer in time (the sessions may still
+        be closed once it does) and ``WebrtcError(CLOSED)`` after
+        ``stop()``."""
+        ...
     def stats(self) -> ServerStats: ...
     def local_addr(self) -> Tuple[str, int]:
         """The signalling (HTTP) address as `(host, port)`, with the kernel's

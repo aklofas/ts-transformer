@@ -169,8 +169,8 @@ def test_mount_config_defaults_mirror_rust():
 
 def test_stats_records_carry_every_counter(server):
     m = server.add_mount("/cam")
-    assert len(_fields(m.stats())) == 20
-    assert len(_fields(server.stats())) == 11
+    assert len(_fields(m.stats())) == 21
+    assert len(_fields(server.stats())) == 13
     assert "MountStats(" in repr(m.stats())
     assert "ServerStats(" in repr(server.stats())
 
@@ -283,6 +283,53 @@ def test_hostname_bind_is_url():
 def test_refused_bind_is_io(server):
     host, port = server.local_addr()
     assert _kind_of(lambda: WhepServer.bind(f"whep://{host}:{port}")) == WebrtcErrorKind.IO
+
+
+def test_set_max_viewers_takes_zero_to_64_and_refuses_above(server):
+    server.set_max_viewers(0)
+    server.set_max_viewers(64)
+    with pytest.raises(WebrtcError) as exc:
+        server.set_max_viewers(65)
+    assert exc.value.kind == WebrtcErrorKind.SERVER
+    assert "invalid server config: max_viewers must be 0 to 64; got 65" in str(exc.value)
+    with pytest.raises(WebrtcError) as exc:
+        server.set_max_viewers(2**70)
+    assert exc.value.kind == WebrtcErrorKind.SERVER
+    with pytest.raises(ValueError):
+        server.set_max_viewers(-1)
+    with pytest.raises(TypeError):
+        server.set_max_viewers("8")
+
+
+def test_set_max_viewers_zero_refuses_a_new_viewer(server):
+    probe = _probe()
+    m = server.add_mount("/cam")
+    server.set_max_viewers(0)
+    with pytest.raises(RuntimeError):
+        probe(server, "/cam")
+    assert server.stats().sessions_rejected_cap == 1
+    assert m.sessions() == []
+
+
+def test_end_sessions_counts_zero_on_an_empty_mount_and_refuses_an_unknown_path(server):
+    server.add_mount("/cam")
+    assert server.end_sessions("/cam") == 0
+    assert _kind_of(lambda: server.end_sessions("/nope")) == WebrtcErrorKind.MOUNT
+
+
+def test_the_viewer_calls_after_stop_are_closed(server):
+    server.add_mount("/cam")
+    server.stop()
+    # stop() leaves the object open: the stopped server answers CLOSED.
+    assert _kind_of(lambda: server.set_max_viewers(4)) == WebrtcErrorKind.CLOSED
+    assert _kind_of(lambda: server.end_sessions("/cam")) == WebrtcErrorKind.CLOSED
+
+
+def test_the_viewer_calls_after_close_raise_closed():
+    s = WhepServer.bind("whep://127.0.0.1:0")
+    s.close()
+    assert _kind_of(lambda: s.set_max_viewers(4)) == WebrtcErrorKind.CLOSED
+    assert _kind_of(lambda: s.end_sessions("/cam")) == WebrtcErrorKind.CLOSED
 
 
 def test_mount_errors(server):
@@ -450,3 +497,13 @@ def test_session_stats_remote_addr_is_a_tuple_or_none(server):
     host, port = addr
     assert host == "127.0.0.1"
     assert isinstance(port, int) and port > 0
+    sessions = m.sessions()
+    assert sessions
+    for st in sessions:
+        assert isinstance(st.klv_dc_skipped_unopened, int)
+        assert isinstance(st.data_channel_open, bool)
+    assert "klv_dc_skipped_unopened=" in repr(sessions[0])
+    assert "data_channel_open=" in repr(sessions[0])
+    # Ending the mount's sessions returns how many were open and leaves the mount.
+    assert server.end_sessions("/cam") == len(sessions)
+    assert m.mount_path() == "/cam"

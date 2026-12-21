@@ -9,9 +9,9 @@
 //! state may be torn.
 //!
 //! GIL release: the pushes and `sessions` run through
-//! `allow_threads_parking` (`sessions` asks the media thread and can wait
-//! up to 2 s; the pushes never block, but share the exit-park contract);
-//! `stats` reads atomics and `mount_path` a field, so they keep the GIL.
+//! `allow_threads_parking` (none of them blocks, but they share the
+//! exit-park contract); `stats` reads atomics and `mount_path` a field, so
+//! they keep the GIL.
 
 use std::sync::atomic::{AtomicBool, Ordering};
 
@@ -134,8 +134,7 @@ impl PyMountHandle {
         Ok(MountStats::from(&self.mount(py)?.stats()))
     }
 
-    /// One `SessionStats` per viewer session. Asks the media thread and can
-    /// wait up to 2 s for its reply when it is busy.
+    /// One `SessionStats` per viewer session; never waits.
     pub fn sessions(&self, py: Python<'_>) -> PyResult<Vec<PySessionStats>> {
         let mount = self.mount(py)?;
         let sessions = crate::util::allow_threads_parking(py, || mount.sessions());
@@ -214,6 +213,11 @@ pub struct PySessionStats {
     /// KLV messages dropped for the viewer: its queue was full, or its data
     /// channel refused or failed the write.
     dc_messages_dropped: u64,
+    /// KLV records skipped for this viewer because its data channel was not
+    /// open yet.
+    klv_dc_skipped_unopened: u64,
+    /// Whether the viewer's data channel is open.
+    data_channel_open: bool,
 }
 
 /// The ICE state as the lower-case word `SessionStats.ice_state` documents.
@@ -246,6 +250,8 @@ impl From<&SessionStats> for PySessionStats {
             dc_messages: s.dc_messages,
             packets_dropped_queue_full: s.packets_dropped_queue_full,
             dc_messages_dropped: s.dc_messages_dropped,
+            klv_dc_skipped_unopened: s.klv_dc_skipped_unopened,
+            data_channel_open: s.data_channel_open,
         }
     }
 }
@@ -256,7 +262,8 @@ impl PySessionStats {
         format!(
             "SessionStats(id={:?}, mount_path={:?}, remote_addr={:?}, ice_state={:?}, \
              connected_for_ms={:?}, rtp_packets={}, rtp_bytes={}, nacks={}, plis={}, \
-             dc_messages={}, packets_dropped_queue_full={}, dc_messages_dropped={})",
+             dc_messages={}, packets_dropped_queue_full={}, dc_messages_dropped={}, \
+             klv_dc_skipped_unopened={}, data_channel_open={})",
             self.id,
             self.mount_path,
             self.remote_addr,
@@ -269,6 +276,8 @@ impl PySessionStats {
             self.dc_messages,
             self.packets_dropped_queue_full,
             self.dc_messages_dropped,
+            self.klv_dc_skipped_unopened,
+            self.data_channel_open,
         )
     }
 }
