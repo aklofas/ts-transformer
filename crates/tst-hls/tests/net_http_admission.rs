@@ -735,6 +735,90 @@ fn a_client_that_takes_a_closed_response_frees_its_place_at_once() {
     p.finish().unwrap();
 }
 
+/// A GET after which the server closes the connection, sent on a new
+/// connection: the stream and the response head's status, `Content-Length`
+/// and body bytes read with it, or `None` when the connection is refused
+/// at the cap.
+#[cfg(target_os = "linux")]
+fn served_closing(addr: SocketAddr, path: &str) -> Option<(TcpStream, u16, usize, usize)> {
+    let mut s = connect(addr);
+    let _ = s.write_all(get_closing(path).as_bytes());
+    let mut buf = Vec::new();
+    let mut b = [0u8; 4096];
+    let head_end = loop {
+        if let Some(p) = buf.windows(4).position(|w| w == b"\r\n\r\n") {
+            break p + 4;
+        }
+        match s.read(&mut b) {
+            Ok(0) => return None,
+            Ok(n) => buf.extend_from_slice(&b[..n]),
+            Err(e) if end_of(&e) == End::Reset => return None,
+            Err(e) => panic!("{e}"),
+        }
+    };
+    let head = String::from_utf8_lossy(&buf[..head_end]).to_string();
+    let status = head[9..12].parse().unwrap();
+    let len = head
+        .lines()
+        .find_map(|l| {
+            l.to_ascii_lowercase()
+                .strip_prefix("content-length:")
+                .map(|v| v.trim().parse().unwrap())
+        })
+        .unwrap_or(0);
+    Some((s, status, len, buf.len() - head_end))
+}
+
+/// A client that takes a response too large for one look and keeps its
+/// socket open: the server sees within a fraction of a second that it has
+/// taken every byte. Elsewhere such a client holds its place until the
+/// write timeout.
+#[cfg(target_os = "linux")]
+#[test]
+fn a_client_that_takes_a_long_closed_response_frees_its_place_within_a_second() {
+    let (p, addr, _dir) = start(
+        "client-takes-long",
+        "max_connections=1",
+        KERNEL_SIZED_SEGMENT,
+    );
+    let bound = Duration::from_secs(1);
+    let mut kept = Vec::new();
+    let mut since = Instant::now();
+    for round in 0..10 {
+        let (mut s, status, len, have) = loop {
+            if let Some(served) = served_closing(addr, "/segment_00000.ts") {
+                break served;
+            }
+            assert!(
+                since.elapsed() < bound,
+                "round {round}: no place {:?} after the last client took its response",
+                since.elapsed()
+            );
+            std::thread::sleep(Duration::from_millis(10));
+        };
+        assert_eq!((status, len), (200, KERNEL_SIZED_SEGMENT), "round {round}");
+        let (end, took, got) = wait_end_tcp(&mut s, Instant::now(), SLACK);
+        assert_eq!(
+            (end, have + got),
+            (End::Eof, KERNEL_SIZED_SEGMENT),
+            "round {round}, the end after {took:?}"
+        );
+        since = Instant::now();
+        kept.push(s);
+    }
+    let st = p.server_stats().unwrap();
+    assert_eq!(
+        (
+            st.connections_accepted,
+            st.write_timeouts,
+            st.request_timeouts
+        ),
+        (10, 0, 0),
+        "{st:?}"
+    );
+    p.finish().unwrap();
+}
+
 #[test]
 fn a_lingering_connection_is_reset_when_the_server_stops() {
     // The write deadline is far off: only the stop ends this connection.
@@ -774,6 +858,34 @@ fn a_lingering_client_that_sends_more_than_it_may_is_reset() {
         (end, got < KERNEL_SIZED_SEGMENT),
         (End::Reset, true),
         "{got} bytes read, the end after {took:?}"
+    );
+    let st = p.server_stats().unwrap();
+    assert_eq!(st.write_timeouts, 0, "{st:?}");
+    p.finish().unwrap();
+}
+
+#[test]
+fn a_lingering_client_that_sends_exactly_what_it_may_gets_its_response_whole() {
+    // The write deadline is far off: only the client ends this.
+    let (p, addr, _dir) = start(
+        "linger-discard-cap",
+        "write_timeout=600000&max_connections=1",
+        KERNEL_SIZED_SEGMENT,
+    );
+    let mut s = connect(addr);
+    s.write_all(get_closing("/segment_00000.ts").as_bytes())
+        .unwrap();
+    wait_lingering(addr.port());
+    // Exactly what a lingering connection reads and discards.
+    s.write_all(&vec![b'x'; 64 * 1024]).unwrap();
+    s.shutdown(std::net::Shutdown::Write).unwrap();
+    let (status, len, have) = read_head(&mut s);
+    assert_eq!((status, len), (200, KERNEL_SIZED_SEGMENT));
+    let (end, took, got) = wait_end_tcp(&mut s, Instant::now(), SLACK);
+    assert_eq!(
+        (end, have + got),
+        (End::Eof, KERNEL_SIZED_SEGMENT),
+        "the end after {took:?}"
     );
     let st = p.server_stats().unwrap();
     assert_eq!(st.write_timeouts, 0, "{st:?}");
