@@ -797,9 +797,10 @@ class RtspPushSession:
         `is_session_alive()` peeking at it is waited for. The sender's
         `close()` cancels first; `finish()` cancels nothing and ends without
         loss. A `cancel_handle()` taken from this session before the
-        conversion stays the caller's: fired before the sender's end, that
-        end resets as after the sender's own `cancel_handle()` (on Linux,
-        while the kernel holds unsent bytes). `stats()`, `end_reason()` and
+        conversion stays the caller's: fired before the sender's `close()`,
+        its `with` exit or its collection, that end resets as after the
+        sender's own `cancel_handle()` (on Linux, while the kernel holds
+        unsent bytes). `stats()`, `end_reason()` and
         `close_outcome()` keep answering for the push the sender owns;
         after the sender's `finish()`, `close_outcome()` says how the
         TEARDOWN went."""
@@ -813,9 +814,10 @@ class RtspPushSession:
         `close()` cancels first; its `finish()` cancels nothing, writes what
         the sender and the push hold, then sends TEARDOWN: the end without
         loss. A `cancel_handle()` taken from this session before the
-        conversion stays the caller's: fired before the sender's end, that
-        end resets as after the sender's own `cancel_handle()` (on Linux,
-        while the kernel holds unsent bytes). `stats()`, `end_reason()` and
+        conversion stays the caller's: fired before the sender's `close()`,
+        its `with` exit or its collection, that end resets as after the
+        sender's own `cancel_handle()` (on Linux, while the kernel holds
+        unsent bytes). `stats()`, `end_reason()` and
         `close_outcome()` keep answering for the push the sender owns;
         after the sender's `finish()`, `close_outcome()` says how the
         TEARDOWN went."""
