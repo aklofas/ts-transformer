@@ -251,8 +251,10 @@ Every `FAIL` this matrix produces is investigated and recorded — in
 already-evidenced gaps" section and/or the corresponding
 [`expectations.toml`](/scripts/interop/expectations.toml) reason field,
 each with the mechanism and a peer-tool version stamp — not papered over
-with a looser assertion. Five clusters account for 64 of the 65
-`EXPECTED-UNSUPPORTED` + `KNOWN-FLAKY` cells:
+with a looser assertion. In the census cited above, five clusters
+accounted for 64 of the 65 `EXPECTED-UNSUPPORTED` + `KNOWN-FLAKY` cells;
+the second, SRT's tail, was mostly this library's own defect, and 14 of
+its 15 cells pass since the fix:
 
 - **FFmpeg strips the leading 5 bytes of every KLV record on `-c copy`
   remux (the largest cluster).** Verified byte-for-byte with `tsp -P pes
@@ -266,20 +268,23 @@ with a looser assertion. Five clusters account for 64 of the 65
   5 bytes (this time the genuine `Metadata_AU_cell` header) *and*
   downgrades the PMT's stream_type from `0x15` to `0x06` on write-back. Full
   byte-level evidence in README.md item 1.
-- **SRT (only) loses a small trailing fraction of a paced live send, with
-  the disproven hypotheses recorded.** A `tsp -P regulate`
-  or `gst` paced sender lands well inside this project's nominal-count
-  tolerance but the received `stream_sha256` doesn't exactly match — the
-  same pacing over RIST and UDP is byte-perfect in the same run, so this is
-  SRT-specific. Giving the receiver 2.5x the sender's real content
-  duration reproduced the identical byte shortfall, which rules out the
-  receive-side deadline — the
-  connection closes from the sender's side the moment it decides it's done,
-  regardless of how much slack the receiver is given. The residual
-  mechanism narrows to the peer tool's own SRT output-plugin closing
-  behavior, not confirmed against its source, and not something a
-  `tst-interop`-side change can fix. Full investigation trail in
-  README.md item 2.
+- **SRT lost a small trailing fraction of a paced live send: for `tsp` a
+  defect of this library's receive side, fixed.** A `tsp -P regulate` or
+  `gst` paced sender landed inside the nominal-count tolerance, but the
+  received `stream_sha256` missed the source's, while the same pacing over
+  RIST and UDP was byte-perfect. The rows blamed the peer tools' SRT output
+  plugins; for `tsp` that diagnosis was wrong. `SrtTransport` dropped its
+  socket at the connection's break and with it what libsrt still held, the
+  last receive latency of the stream. Since it reads a broken connection to
+  its end, the 14 `tsp` cells (`srt/tsp-to-us[-encrypted]`,
+  `srt-live/tsp-to-us/*`) receive the source byte for byte and their rows
+  are removed. Two full-shape CI runs on 2026-12-21
+  ([50698421751](https://github.com/aklofas/ts-transformer/actions/runs/50698421751),
+  [50761382962](https://github.com/aklofas/ts-transformer/actions/runs/50761382962))
+  read 167 / 116 / 0 / 51 / 0 with all 15 of the cluster's rows stale and
+  nothing else, but `srt/gst-to-us` still arrived a few TS packets short in
+  3 of 25 local runs, so its row stays until that is explained. README.md
+  item 2.
 - **FFmpeg's librist/UDP input path hangs against a live listener with
   nothing ever received**, while the identical send calls against a TSDuck
   listener on the same two transports pass byte-perfect in the same run —
@@ -312,11 +317,11 @@ has no `tst-interop` transport leg at all (VLC serves, ffmpeg pulls
 peer-to-peer), so it doesn't exercise this codebase's own RTSP code either
 way — wired `known_flaky` from day one, not a finding about this project.
 
-None of these are library bugs on this codebase's own PMT signaling, PES
-framing, or wire conformance — each is independently confirmed by
-byte-level or log-level evidence, recorded in README.md's gaps list for
-the transport-axis and multi-mechanism findings, or in the relevant
-`expectations.toml` row's `reason` field for the single-mechanism
+Apart from the SRT tail, none of these are library bugs on this
+codebase's own PMT signaling, PES framing, or wire conformance — each is
+independently confirmed by byte-level or log-level evidence, recorded in
+README.md's gaps list for the transport-axis and multi-mechanism findings,
+or in the relevant `expectations.toml` row's `reason` field for the single-mechanism
 format-axis decode findings (the 12 `decode/mpv/*` and `decode/vlc/*`
 rows). Read either source for the exact reproduction command, tool
 version, and root-cause argument behind each one.
