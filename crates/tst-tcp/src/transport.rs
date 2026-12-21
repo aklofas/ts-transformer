@@ -631,6 +631,25 @@ impl Transport for TcpTransport {
         reports_alive(&self.alive, &self.cancel)
     }
 
+    /// An ordinary close: over `tcps://` it first writes the TLS records
+    /// rustls still holds and the `close_notify`, with one write that waits
+    /// at most one tick for room in the send buffer; then it shuts the
+    /// socket down in both directions. It never waits longer.
+    ///
+    /// When that write finds no room (a `tcps://` receiver that is not
+    /// reading, behind a full buffer), the records not yet written are lost:
+    /// the receiver reads everything before them, then a truncated stream
+    /// (an end of file without `close_notify`), never a decrypt error. A send
+    /// that returned `Backpressure` leaves records there, and so can one that
+    /// returned `Ok` (rustls took its bytes; writing their records found the
+    /// buffer full). Over `tcps://` every byte arrives only when the receiver
+    /// takes bytes during the close. A `tcp://` send that returned `Ok` has
+    /// handed every byte to the kernel, which sends them before the end of
+    /// the stream.
+    ///
+    /// Data the receiver sends after the close (a TLS receiver writes its
+    /// session tickets at its first read past the handshake) is answered with
+    /// a reset, and the bytes the kernel had not yet sent are lost.
     fn close(&mut self) {
         // No end reason is recorded here: the shells call the RecvTransport
         // close, and the send side has no end reason to report.
@@ -1088,9 +1107,10 @@ mod write_loop_tests {
         );
     }
 
-    /// `TimedOut` is what Windows reports when `SO_SNDTIMEO` expires
-    /// (`WSAETIMEDOUT`); Linux/macOS report `WouldBlock` (`EAGAIN`) for the
-    /// same event. Both are the deadline ticking over: zero progress is
+    /// `TimedOut` (`WSAETIMEDOUT`) is what a Windows write that runs out its
+    /// tick reports (the wrapper's `tick_expired`, as the socket timeout did
+    /// before); Linux/macOS report `WouldBlock` (`EAGAIN`) for the same
+    /// event. Both are the deadline ticking over: zero progress is
     /// `Backpressure`, progress keeps writing — never `Broken`.
     #[test]
     fn timed_out_is_the_deadline_tick_like_wouldblock() {

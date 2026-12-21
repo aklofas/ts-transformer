@@ -47,7 +47,8 @@ impl TcpListener {
         // Non-blocking so `accept_blocking` can poll the `alive` flag between
         // `WouldBlock`s (std has no accept timeout and no way to wake a
         // parked accept(2) from another thread). Accepted streams are put
-        // back into blocking mode before they are handed out.
+        // back into blocking mode before they are handed out (on Windows the
+        // transport then makes them non-blocking again, for its own waits).
         inner.set_nonblocking(true).map_err(TcpError::Io)?;
         Ok(Self {
             inner,
@@ -142,13 +143,14 @@ impl TcpListener {
     /// told apart.
     ///
     /// **Accept latency ceiling:** unlike `recv_bytes`/`send_bytes`, whose
-    /// `SO_RCVTIMEO`/`SO_SNDTIMEO` wake the thread the instant data or
-    /// buffer space is available (the timeout only bounds the *cancel*
-    /// check, not the I/O itself), a non-blocking `accept()` loop has no
-    /// such wakeup — every pending connection waits out the current sleep
-    /// before the next attempt notices it. So a connection can sit for up
-    /// to one [`ACCEPT_POLL_INTERVAL`] tick (~5 ms worst case) before this
-    /// call returns it, even though the peer's SYN completed instantly.
+    /// `SO_RCVTIMEO`/`SO_SNDTIMEO` (on Windows a `WSAPoll` wait) wake the
+    /// thread the instant data or buffer space is available (the timeout
+    /// only bounds the *cancel* check, not the I/O itself), a non-blocking
+    /// `accept()` loop has no such wakeup — every pending connection waits
+    /// out the current sleep before the next attempt notices it. So a
+    /// connection can sit for up to one [`ACCEPT_POLL_INTERVAL`] tick (~5 ms
+    /// worst case) before this call returns it, even though the peer's SYN
+    /// completed instantly.
     pub fn accept_blocking(&self) -> Result<TcpTransport, TcpError> {
         // A closed listener reports `Closed` before anything about its config.
         if !self.alive.load(Ordering::Acquire) {
@@ -166,8 +168,9 @@ impl TcpListener {
                     // Nothing pending: sleep one short poll tick, then
                     // re-check the flag. ACCEPT_POLL_INTERVAL (5 ms), not
                     // CANCEL_POLL_INTERVAL (100 ms): a parked recv/send
-                    // wakes on its own via SO_RCVTIMEO/SO_SNDTIMEO the
-                    // instant something arrives, but this loop's own sleep
+                    // wakes on its own via SO_RCVTIMEO/SO_SNDTIMEO (on
+                    // Windows `WSAPoll`) the instant something arrives, but
+                    // this loop's own sleep
                     // IS the only thing standing between an already-landed
                     // connection and this call noticing it, so it has to be
                     // short enough that the added latency doesn't eat into

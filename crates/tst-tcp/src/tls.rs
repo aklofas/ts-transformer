@@ -324,8 +324,9 @@ fn native_roots(
 /// the TCP connect.
 ///
 /// rustls otherwise completes the handshake lazily, inside the first
-/// `read`/`write` on the stream. Under the 100 ms cancel-poll socket
-/// timeouts `apply_knobs` sets, that first I/O returned a zero-progress
+/// `read`/`write` on the stream. Under the 100 ms cancel-poll tick (the
+/// socket timeouts `apply_knobs` sets, on Windows the wrapper's `WSAPoll`
+/// wait), that first I/O returned a zero-progress
 /// `Backpressure` whenever the server's reply took longer than one tick —
 /// and did so forever against a peer that accepted TCP but never spoke TLS,
 /// so a managed sender believed it was connected and never reconnected,
@@ -391,7 +392,8 @@ fn complete_client_handshake(
         if !flushed || !conn.wants_read() {
             continue;
         }
-        // One read, bounded by the socket's 100 ms receive timeout.
+        // One read, bounded by the 100 ms tick (the socket's receive
+        // timeout, on Windows the wrapper's wait).
         match conn.read_tls(sock) {
             Ok(0) => {
                 return Err(TcpError::Io(io::Error::new(
