@@ -309,9 +309,12 @@ impl ServerCounters {
 /// [`SESSIONS_REFRESH`], so a session's counters can be that much older
 /// than the media thread's. The thread publishes once more when it ends,
 /// after every session is dropped; when it ends by a panic,
-/// [`NoSessionsOnUnwind`] publishes that no session is open.
+/// [`NoSessionsOnUnwind`] publishes that no session is open, then that the
+/// thread died.
 #[derive(Default)]
 pub(crate) struct Published {
+    /// The media thread ended by a panic.
+    died: AtomicBool,
     active_sessions: AtomicU64,
     sessions_total: AtomicU64,
     sessions_rejected_cap: AtomicU64,
@@ -349,6 +352,12 @@ impl Published {
             datagrams_unrouted: r(&self.datagrams_unrouted),
             datagrams_panicked: r(&self.datagrams_panicked),
         }
+    }
+
+    /// The media thread ended by a panic. Once this reads `true`, the
+    /// readers show no session.
+    pub(crate) fn media_thread_died(&self) -> bool {
+        self.died.load(Ordering::Acquire)
     }
 
     /// The open sessions as last published.
@@ -778,13 +787,17 @@ impl Drop for NoSessionsOnUnwind {
                 .viewers_waiting_keyframe
                 .store(0, Ordering::Relaxed);
         }
+        // Under the lock `add_mount` reads it with, so no mount is added
+        // after the sweep above, and before the queues disconnect.
+        self.published.died.store(true, Ordering::Release);
     }
 }
 
 struct Media {
     /// The first field, so it is dropped before the queues below
-    /// disconnect: a push refused as closed, or a request refused because
-    /// the thread is gone, finds the readers already showing no session. A
+    /// disconnect: a push refused as closed, a request refused because the
+    /// thread is gone, or a call refused because it died, finds the readers
+    /// already showing no session. A
     /// request the thread held when it panicked is dropped before this
     /// runs; `ControlLink::request` then waits for the control queue to go
     /// too.

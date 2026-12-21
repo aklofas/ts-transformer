@@ -233,9 +233,14 @@ struct Threads {
 /// guards, ends the thread and every session with it: from then on the
 /// readers show no session open or listed and no viewer on any mount (the
 /// counters keep their last values), a new offer is answered 503, a push
-/// returns [`PushError::Closed`](crate::PushError::Closed) and
-/// [`end_sessions`](Self::end_sessions) returns
-/// [`WhepServerError::Shutdown`].
+/// returns [`PushError::Closed`](crate::PushError::Closed), and
+/// [`add_mount`](Self::add_mount), [`set_max_viewers`](Self::set_max_viewers)
+/// and [`end_sessions`](Self::end_sessions) return
+/// [`WhepServerError::Shutdown`], as after [`stop`](Self::stop); a call
+/// refused that way, or an `end_sessions` the thread was carrying out when
+/// it panicked, returns only once the readers show no session.
+/// [`remove_mount`](Self::remove_mount) still takes a mount out, as after
+/// `stop`, and `stop` still frees the ports.
 /// The default panic hook still
 /// prints a line to stderr for each panic, so an application whose peers
 /// could trigger one with every datagram may want its own hook. A build
@@ -409,17 +414,20 @@ impl WhepServer {
     /// - [`WhepServerError::InvalidConfig`] when [`MountConfig::validate`]
     ///   refuses `cfg`.
     /// - [`WhepServerError::MountExists`] when `path` is already mounted.
-    /// - [`WhepServerError::Shutdown`] after [`stop`](Self::stop).
+    /// - [`WhepServerError::Shutdown`] after [`stop`](Self::stop), and once
+    ///   the media thread has died (see the type's `# A panic in the WebRTC
+    ///   stack`), whatever the arguments.
     pub fn add_mount(&self, path: &str, cfg: MountConfig) -> Result<MountHandle, WhepServerError> {
         let mut mounts = self
             .shared
             .mounts
             .lock()
             .unwrap_or_else(PoisonError::into_inner);
-        // Read under the lock `stop` sweeps with: `stop` sets the flag before
-        // it takes the lock, so a mount inserted here is either refused or
-        // already in the map when the sweep marks every mount closed.
-        if self.shared.shutdown.load(Ordering::Acquire) {
+        // Read under the lock both sweeps hold: `stop` sets its flag before
+        // it takes the lock, a dying media thread sets its own while it holds
+        // it. A mount inserted here is either refused or already in the map
+        // when the sweep runs.
+        if self.ended() {
             return Err(WhepServerError::Shutdown);
         }
         validate_mount_path(path)?;
@@ -446,7 +454,9 @@ impl WhepServer {
     /// sessions are closed. It does not wait for the media thread: the
     /// mount's [`sessions`](crate::MountHandle::sessions) is empty at once,
     /// and the server's [`stats`](Self::stats) stops counting its sessions
-    /// once the media thread has removed them.
+    /// once the media thread has removed them. After [`stop`](Self::stop),
+    /// and once the media thread has died, it still takes the mount out of
+    /// the server: nothing is left to close.
     ///
     /// # Errors
     ///
@@ -498,10 +508,11 @@ impl WhepServer {
     ///
     /// # Errors
     ///
-    /// [`WhepServerError::InvalidServerConfig`] above 64;
-    /// [`WhepServerError::Shutdown`] after [`stop`](Self::stop).
+    /// [`WhepServerError::Shutdown`] after [`stop`](Self::stop), and once
+    /// the media thread has died, whatever `n`;
+    /// [`WhepServerError::InvalidServerConfig`] above 64.
     pub fn set_max_viewers(&self, n: usize) -> Result<(), WhepServerError> {
-        if self.shared.shutdown.load(Ordering::Acquire) {
+        if self.ended() {
             return Err(WhepServerError::Shutdown);
         }
         check_max_viewers(n)?;
@@ -522,15 +533,15 @@ impl WhepServer {
     ///
     /// # Errors
     ///
-    /// [`WhepServerError::MountNotFound`] when no mount is at `path`;
     /// [`WhepServerError::Shutdown`] after [`stop`](Self::stop), and once
-    /// the media thread is gone (see the type's `# A panic in the WebRTC
-    /// stack`); [`WhepServerError::Timeout`] when the media thread did not
-    /// answer in time: busy (the sessions may still close once it gets to
-    /// the request), or its request queue full (the request was not
-    /// queued).
+    /// the media thread has died (see the type's `# A panic in the WebRTC
+    /// stack`), whatever `path`; [`WhepServerError::MountNotFound`] when no
+    /// mount is at `path`; [`WhepServerError::Timeout`] when the media
+    /// thread did not answer in time: busy (the sessions may still close
+    /// once it gets to the request), or its request queue full (the request
+    /// was not queued).
     pub fn end_sessions(&self, path: &str) -> Result<usize, WhepServerError> {
-        if self.shared.shutdown.load(Ordering::Acquire) {
+        if self.ended() {
             return Err(WhepServerError::Shutdown);
         }
         let mount =
@@ -550,9 +561,7 @@ impl WhepServer {
             Ok(Some(n)) => Ok(n),
             // The thread was ending when it read the request, or is gone.
             Ok(None) | Err(Unanswered::Gone) => Err(WhepServerError::Shutdown),
-            Err(Unanswered::Late) if self.shared.shutdown.load(Ordering::Acquire) => {
-                Err(WhepServerError::Shutdown)
-            }
+            Err(Unanswered::Late) if self.ended() => Err(WhepServerError::Shutdown),
             Err(Unanswered::Late) => Err(WhepServerError::Timeout),
         }
     }
@@ -619,6 +628,12 @@ impl WhepServer {
             self.threads_joined
                 .store(media_joined && accept_joined, Ordering::Release);
         }
+    }
+
+    /// `stop` has begun, or the media thread has died: the calls that need
+    /// that thread are refused as after `stop`.
+    fn ended(&self) -> bool {
+        self.shared.shutdown.load(Ordering::Acquire) || self.shared.published.media_thread_died()
     }
 
     /// The cancel half of [`stop`](Self::stop), and all of `Drop`: closes

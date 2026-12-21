@@ -440,6 +440,84 @@ fn ending_sessions_once_the_media_thread_is_gone_is_shutdown() {
     wait_until_the_media_thread_is_gone(&m);
 }
 
+/// The calls that need the media thread, on a server whose thread `end`
+/// ended: each is refused as `Shutdown`, before it looks at its arguments;
+/// `remove_mount` still takes a mount out of the server.
+fn assert_refused_as_after_stop(srv: &WhepServer, end: &str) {
+    let added = srv.add_mount("/new", MountConfig::default()).map(|_| ());
+    assert!(
+        matches!(added, Err(WhepServerError::Shutdown)),
+        "{end}: add_mount {added:?}"
+    );
+    for n in [3, 65] {
+        let got = srv.set_max_viewers(n);
+        assert!(
+            matches!(got, Err(WhepServerError::Shutdown)),
+            "{end}: set_max_viewers({n}) {got:?}"
+        );
+    }
+    for path in ["/cam", "/nowhere"] {
+        let got = srv.end_sessions(path);
+        assert!(
+            matches!(got, Err(WhepServerError::Shutdown)),
+            "{end}: end_sessions({path}) {got:?}"
+        );
+    }
+    srv.remove_mount("/cam")
+        .unwrap_or_else(|e| panic!("{end}: remove_mount {e:?}"));
+    assert_eq!(srv.stats().mounts, 0, "{end}");
+}
+
+#[test]
+fn after_a_stop_the_calls_that_need_the_media_thread_are_refused() {
+    let (srv, _m, _viewers) = serving(1);
+    srv.stop();
+    assert_refused_as_after_stop(&srv, "after stop()");
+}
+
+#[cfg(feature = "test-hooks")]
+#[test]
+fn after_the_media_thread_dies_the_calls_that_need_it_are_refused_as_after_a_stop() {
+    let (srv, m, _viewers) = serving(1);
+    hold_the_media_thread_before_it_dies(&srv);
+    wait_until_the_media_thread_is_gone(&m);
+    assert_refused_as_after_stop(&srv, "after the media thread died");
+    srv.stop();
+}
+
+/// At the first push a dead media thread refuses, the readers already show
+/// no session and a call that needs the thread is already refused: the
+/// thread publishes both before its queues disconnect. Ten rounds, each
+/// pushing as fast as it can.
+#[cfg(feature = "test-hooks")]
+#[test]
+fn at_the_first_push_refused_the_readers_and_the_calls_already_show_the_death() {
+    let aus = h264_gop();
+    for round in 0..10 {
+        let (srv, m, _viewers) = serving(4);
+        hold_the_media_thread_before_it_dies(&srv);
+        let deadline = Instant::now() + Duration::from_secs(5);
+        let mut i = 0;
+        let at_first_refusal = loop {
+            assert!(Instant::now() < deadline, "round {round}: still running");
+            i += 1;
+            let (au, key) = &aus[i % aus.len()];
+            let pts = Pts90khz::new(i as i64 * 3000);
+            if matches!(m.push_video(au, pts, *key), Err(PushError::Closed)) {
+                break (readers(&srv, &m), srv.set_max_viewers(3));
+            }
+        };
+        assert!(
+            matches!(
+                at_first_refusal,
+                ((0, 0, 0), Err(WhepServerError::Shutdown))
+            ),
+            "round {round}: {at_first_refusal:?}"
+        );
+        srv.stop();
+    }
+}
+
 /// A datagram starting with this and a mode byte holds the media thread
 /// until a request is queued; the next `end_sessions` request then meets a
 /// panic (`1` before the sessions close, `2` after, `3` inside the publish)
