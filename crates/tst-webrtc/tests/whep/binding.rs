@@ -446,12 +446,13 @@ fn assert_queued_in_clock_order(
     let origin = frames[0].rtp_ts;
     let around = |at: usize| {
         let mut out = format!("{:?}", m.stats());
-        for i in at.saturating_sub(3)..(at + 4).min(frames.len()) {
+        let from = at.saturating_sub(3);
+        for (i, f) in frames.iter().enumerate().skip(from).take(at + 4 - from) {
             let who = match i {
                 0 => "keyframe".to_string(),
-                _ => format!("{:?}", tag(&frames[i])),
+                _ => format!("{:?}", tag(f)),
             };
-            let rtp = frames[i].rtp_ts.wrapping_sub(origin);
+            let rtp = f.rtp_ts.wrapping_sub(origin);
             out += &format!("\n  #{i} {who} rtp {rtp}");
         }
         out
