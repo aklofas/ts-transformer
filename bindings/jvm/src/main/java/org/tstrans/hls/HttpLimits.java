@@ -91,7 +91,10 @@ public final class HttpLimits {
 
     /**
      * How long a write may make no progress before the connection is reset
-     * (default 30 000 ms).
+     * (default 30 000 ms). A client that reads slowly can take nothing for a
+     * second or more at a time, since its kernel may announce new room only in
+     * large steps: a value of a second or two can reset a client that is
+     * reading. The default is far above that.
      *
      * @throws IllegalArgumentException if {@code ms < 0}
      */

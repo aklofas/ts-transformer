@@ -389,6 +389,13 @@ segments are under 0.9 MB and never judged. Set
 client that takes nothing at all. A client that is reset is counted in
 `write_timeouts`.
 
+**A short `write_timeout`.** A value of a second or two can reset a client that
+is reading. The kernel of a client that reads slowly may announce new room only
+in large steps, and between two steps the server sees nothing taken: a macOS
+client on loopback that read 512 KiB a second took 261 KB at a time, 0.45 to
+0.63 s apart (measured), and one that reads more slowly takes them further
+apart. The default, 30 s, is far above that.
+
 **The send buffer.** Each accepted connection's kernel send buffer is set
 to `send_buffer`, which bounds what the kernel holds for a client that
 stops reading, and the cap multiplies it: 256 stalled readers at the

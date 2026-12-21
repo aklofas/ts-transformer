@@ -173,6 +173,10 @@ pub struct HttpLimits {
     /// How long a write may make no progress before the connection is
     /// reset (default 30 s); once the server has ended the connection, how
     /// long the client may take none of the bytes the kernel still holds.
+    /// A client that reads slowly can take nothing for a second or more at a
+    /// time, since its kernel may announce new room only in large steps (as
+    /// macOS's does): a value of a second or two can reset a client that is
+    /// reading. The default is far above that.
     pub write_timeout: Duration,
     /// The slowest a client may take a response, in bytes a second
     /// (default 32 KiB, 262 kbit/s of payload: a link must carry about

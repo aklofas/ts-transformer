@@ -3913,6 +3913,11 @@ int tst_hls_publisher_builder_min_send_rate(struct TstHlsPublisherBuilder *b,
  * reset, in milliseconds (default 30 000). The other limits keep their
  * values.
  *
+ * A client that reads slowly can take nothing for a second or more at a
+ * time, since its kernel may announce new room only in large steps: a value
+ * of a second or two can reset a client that is reading. The default is far
+ * above that.
+ *
  * Returns 0 on success, `TST_E_INVALID_CONFIG` if `b` is null. A `0` is
  * refused by `tst_hls_publisher_builder_build` with `TST_E_HLS_CONFIG`.
  *
