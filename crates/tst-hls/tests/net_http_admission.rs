@@ -234,15 +234,14 @@ const KERNEL_SIZED: (&str, usize) = ("&send_buffer=16M", 188 * 44_600);
 /// The bytes `s`'s kernel holds that its reader has not taken, as one peek
 /// sees them (at most what one read would return): a few KiB for a client
 /// that takes nothing through a small window.
-fn unread_in_kernel(s: &TcpStream) -> usize {
-    s.set_nonblocking(true).unwrap();
+fn unread_in_kernel(s: &TcpStream) -> std::io::Result<usize> {
+    s.set_nonblocking(true)?;
     let mut buf = vec![0u8; 16 * 1024 * 1024];
     let seen = match s.peek(&mut buf) {
-        Ok(n) => n,
-        Err(e) if e.kind() == ErrorKind::WouldBlock => 0,
-        Err(e) => panic!("peek: {e}"),
+        Err(e) if e.kind() == ErrorKind::WouldBlock => Ok(0),
+        seen => seen,
     };
-    s.set_nonblocking(false).unwrap();
+    s.set_nonblocking(false)?;
     seen
 }
 
@@ -251,13 +250,13 @@ fn unread_in_kernel(s: &TcpStream) -> usize {
 /// server has shut its side its socket is in `FIN_WAIT1` or later (on
 /// Windows its close is then one in order), before that `ESTABLISHED` or
 /// `CLOSE_WAIT`. The client's own state does not tell: the server's FIN
-/// waits behind the bytes its kernel holds.
+/// waits behind the bytes its kernel holds. The connection may have ended
+/// by the time this looks, which a look that fails then says.
 fn kernels(s: &TcpStream) -> String {
-    format!(
-        "{} unread in the client's kernel, the server's socket {}",
-        unread_in_kernel(s),
-        server_state(s)
-    )
+    let unread =
+        unread_in_kernel(s).map_or_else(|e| format!("not known ({e})"), |n| format!("{n}"));
+    let server = server_state(s).unwrap_or_else(|e| format!("not known ({e})"));
+    format!("{unread} unread in the client's kernel, the server's socket {server}")
 }
 
 /// The name of a TCP state among those a failure message here can meet,
@@ -282,41 +281,26 @@ fn state_name(state: u32, numbers: [u32; 6]) -> String {
 /// The TCP state of the server's socket of the connection `s` is the
 /// client of (`st` in /proc/net/tcp; `include/net/tcp_states.h`).
 #[cfg(target_os = "linux")]
-fn server_state(s: &TcpStream) -> String {
-    fn port(field: &str) -> Option<u16> {
-        u16::from_str_radix(field.rsplit_once(':')?.1, 16).ok()
-    }
-    let (server, client) = (
-        s.peer_addr().unwrap().port(),
-        s.local_addr().unwrap().port(),
-    );
-    std::fs::read_to_string("/proc/self/net/tcp")
-        .unwrap()
-        .lines()
-        .skip(1)
-        .find_map(|line| {
-            let c: Vec<&str> = line.split_whitespace().collect();
-            let ours = port(c.get(1)?)? == server && port(c.get(2)?)? == client;
-            ours.then(|| u32::from_str_radix(c.get(3)?, 16).ok())?
-        })
+fn server_state(s: &TcpStream) -> std::io::Result<String> {
+    let (server, client) = (s.peer_addr()?.port(), s.local_addr()?.port());
+    Ok(tcp_rows(server)?
+        .iter()
+        .find(|row| row.peer == client)
         .map_or_else(
             || "not found".into(),
-            |st| state_name(st, [0x01, 0x04, 0x05, 0x08, 0x0B, 0x09]),
-        )
+            |row| state_name(row.state.into(), [0x01, 0x04, 0x05, 0x08, 0x0B, 0x09]),
+        ))
 }
 
 /// The TCP state of the server's socket of the connection `s` is the
 /// client of (`GetTcpTable`).
 #[cfg(windows)]
-fn server_state(s: &TcpStream) -> String {
+fn server_state(s: &TcpStream) -> std::io::Result<String> {
     use windows_sys::Win32::NetworkManagement::IpHelper::{
         GetTcpTable, MIB_TCP_STATE_CLOSE_WAIT, MIB_TCP_STATE_CLOSING, MIB_TCP_STATE_ESTAB,
         MIB_TCP_STATE_FIN_WAIT1, MIB_TCP_STATE_FIN_WAIT2, MIB_TCP_STATE_LAST_ACK, MIB_TCPTABLE,
     };
-    let (server, client) = (
-        s.peer_addr().unwrap().port(),
-        s.local_addr().unwrap().port(),
-    );
+    let (server, client) = (s.peer_addr()?.port(), s.local_addr()?.port());
     let mut size: u32 = 0;
     // SAFETY: with no table and a size of zero the call only writes the
     // size it needs.
@@ -327,7 +311,7 @@ fn server_state(s: &TcpStream) -> String {
     let table = buf.as_mut_ptr().cast::<MIB_TCPTABLE>();
     // SAFETY: `buf` is valid for `size` bytes and aligned for the table.
     if unsafe { GetTcpTable(table, &mut size, 0) } != 0 {
-        return "unread".into();
+        return Ok("unread".into());
     }
     // SAFETY: the call wrote `dwNumEntries` rows, inside `buf`.
     let rows = unsafe {
@@ -344,18 +328,19 @@ fn server_state(s: &TcpStream) -> String {
         MIB_TCP_STATE_LAST_ACK,
     ]
     .map(|n| n as u32);
-    rows.iter()
+    Ok(rows
+        .iter()
         .find(|r| port(r.dwLocalPort) == server && port(r.dwRemotePort) == client)
         // SAFETY: both fields of the union are the state as a 32-bit integer.
         .map_or_else(
             || "not found".into(),
             |r| state_name(unsafe { r.Anonymous.dwState }, numbers),
-        )
+        ))
 }
 
 #[cfg(not(any(target_os = "linux", windows)))]
-fn server_state(_s: &TcpStream) -> String {
-    "unread".into()
+fn server_state(_s: &TcpStream) -> std::io::Result<String> {
+    Ok("unread".into())
 }
 
 /// What a [`timeline::Watch`] saw: its text for a failure message and, where
@@ -815,24 +800,53 @@ fn read_at_rate_while(
     }
 }
 
+/// A row of /proc/net/tcp.
+#[cfg(target_os = "linux")]
+struct TcpRow {
+    /// The peer's port.
+    peer: u16,
+    /// `st`.
+    state: u8,
+    /// `tx_queue`: the bytes held that the peer has not acknowledged.
+    held: u64,
+}
+
+/// The rows of /proc/net/tcp whose own port is `port`. The table can hold
+/// tens of thousands of closed connections in `TIME_WAIT`, left by tests
+/// that ran before: under a sanitizer, splitting each of its rows into
+/// fields took longer than the write timeout of the connection looked for,
+/// so only the rows of `port` are read, found by the place of the port in a
+/// row of fixed length (`TMPSZ` in the kernel's `net/ipv4/tcp_ipv4.c`).
+#[cfg(target_os = "linux")]
+fn tcp_rows(port: u16) -> std::io::Result<Vec<TcpRow>> {
+    const ROW: usize = 150;
+    let table = std::fs::read("/proc/self/net/tcp")?;
+    let port = format!("{port:04X}");
+    let row = |row: &[u8]| -> Option<TcpRow> {
+        // "   0: 0100007F:1F90 0100007F:C350 01 00000000:00000000 …"
+        let at = row.iter().position(|&b| b == b':')? + 11;
+        if row.get(at..at + 4)? != port.as_bytes() {
+            return None;
+        }
+        let c: Vec<&str> = std::str::from_utf8(row).ok()?.split_whitespace().collect();
+        Some(TcpRow {
+            peer: u16::from_str_radix(c.get(2)?.rsplit_once(':')?.1, 16).ok()?,
+            state: u8::from_str_radix(c.get(3)?, 16).ok()?,
+            held: u64::from_str_radix(c.get(4)?.split_once(':')?.0, 16).ok()?,
+        })
+    };
+    Ok(table.chunks(ROW).skip(1).filter_map(row).collect())
+}
+
 /// The server's connections on `port`, its listener left out: each one's
 /// TCP state and the bytes its kernel holds that the client has not
-/// acknowledged (`st` and `tx_queue` in /proc/net/tcp).
+/// acknowledged.
 #[cfg(target_os = "linux")]
 fn server_sockets(port: u16) -> Vec<(u8, u64)> {
     const LISTEN: u8 = 0x0A;
-    std::fs::read_to_string("/proc/self/net/tcp")
-        .unwrap()
-        .lines()
-        .skip(1)
-        .filter_map(|line| {
-            let c: Vec<&str> = line.split_whitespace().collect();
-            let local = u16::from_str_radix(c.get(1)?.rsplit_once(':')?.1, 16).ok()?;
-            let state = u8::from_str_radix(c.get(3)?, 16).ok()?;
-            let held = u64::from_str_radix(c.get(4)?.split_once(':')?.0, 16).ok()?;
-            (local == port && state != LISTEN).then_some((state, held))
-        })
-        .collect()
+    let mut rows = tcp_rows(port).unwrap();
+    rows.retain(|row| row.state != LISTEN);
+    rows.iter().map(|row| (row.state, row.held)).collect()
 }
 
 /// Waits until no connection of the server on `port` holds a byte its
