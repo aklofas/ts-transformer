@@ -375,9 +375,14 @@ impl Transport for SrtTransport {
             Err(SendError::ConnectionBroken) => {
                 // What libsrt still holds in order is the receive side's to
                 // read (see the type's docs): leave it the socket and fail
-                // this side only. A read that fails holds nothing.
+                // this side only. A read that fails holds nothing. The
+                // state can still read `Connected` here: libsrt reports
+                // the break to a call a moment before its state shows it.
+                let state = socket.state();
+                #[cfg(test)]
+                let state = drain_hooks::state(state);
                 if draining
-                    || (socket.state() == SrtSocketState::Broken
+                    || (state != SrtSocketState::Closed
                         && socket.held_in_order().is_some_and(|held| held > 0))
                 {
                     self.send_failed = true;
@@ -621,14 +626,19 @@ impl SrtTransport {
     }
 
     /// The drain's next step after a "connection broken" answer, for a
-    /// receive that entered the drain at `entered`.
+    /// receive that entered the drain at `entered`. Only `Closed` ends it
+    /// on the state: libsrt reports the break to a receive a moment before
+    /// its state reads `Broken`, so a step in that moment reads `Connected`.
     fn drain_step(&self, entered: Instant) -> DrainStep {
         let (Some(drain), Some(socket)) = (self.drain, self.socket.as_ref()) else {
             return DrainStep::End;
         };
         let now = Instant::now();
+        let state = socket.state();
+        #[cfg(test)]
+        let state = drain_hooks::state(state);
         if now >= drain.until
-            || socket.state() != SrtSocketState::Broken
+            || state == SrtSocketState::Closed
             || socket.held_in_order().is_none_or(|held| held <= 0)
         {
             return DrainStep::End;
@@ -704,10 +714,12 @@ impl Drop for SrtTransport {
 /// it runs).
 #[cfg(test)]
 pub(crate) mod drain_hooks {
+    use crate::SrtSocketState;
     use std::cell::Cell;
     use std::time::Duration;
 
     type LatencyHook = fn(Duration) -> Duration;
+    type StateHook = fn(SrtSocketState) -> SrtSocketState;
 
     std::thread_local! {
         /// At the drain's start: gets the latency read and returns the one
@@ -715,10 +727,21 @@ pub(crate) mod drain_hooks {
         pub(crate) static LATENCY: Cell<Option<LatencyHook>> = const { Cell::new(None) };
         /// Right before a pause.
         pub(crate) static PAUSE: Cell<Option<fn()>> = const { Cell::new(None) };
+        /// At a state read after libsrt reported the break (a drain step,
+        /// or a send that met the break): gets the state read and returns
+        /// the one used.
+        pub(crate) static STATE: Cell<Option<StateHook>> = const { Cell::new(None) };
     }
 
     pub(crate) fn latency(read: Duration) -> Duration {
         match LATENCY.with(Cell::take) {
+            Some(hook) => hook(read),
+            None => read,
+        }
+    }
+
+    pub(crate) fn state(read: SrtSocketState) -> SrtSocketState {
+        match STATE.with(Cell::take) {
             Some(hook) => hook(read),
             None => read,
         }
@@ -1046,6 +1069,35 @@ mod tests {
             );
         }
 
+        /// The state libsrt reports in the moment after it has told a call
+        /// that the peer closed and before it marks the connection broken.
+        fn connected(_read: SrtSocketState) -> SrtSocketState {
+            SrtSocketState::Connected
+        }
+
+        /// libsrt reports the peer's close to a receive a moment before its
+        /// state reads `Broken`. A drain step in that moment reads
+        /// `Connected` and reads on: all ten messages come out at their
+        /// play time, then `Broken`.
+        #[test]
+        fn a_drain_step_that_reads_connected_reads_on_on_loopback() {
+            if !loopback() {
+                return;
+            }
+            let mut transport = a_closed_link_holding_ten_messages();
+            drain_hooks::STATE.with(|h| h.set(Some(connected)));
+            let (delivered, end, _) = read_to_the_end(&mut transport);
+            assert!(
+                drain_hooks::STATE.with(Cell::get).is_none(),
+                "no drain step read the state"
+            );
+            assert_eq!(delivered, 10, "messages read after a step read Connected");
+            assert!(
+                matches!(end, TransportError::Broken { .. }),
+                "the end: {end:?}"
+            );
+        }
+
         /// One small message, for a transport that also sends.
         const PROBE: [u8; 4] = [0x47, 0x1f, 0xff, 0x10];
 
@@ -1104,6 +1156,33 @@ mod tests {
             assert!(
                 matches!(last, Err(TransportError::Closed)),
                 "the send after the end: {last:?}"
+            );
+        }
+
+        /// A send that meets the break in the moment before libsrt's state
+        /// reads `Broken` reads `Connected`, and still leaves the socket to
+        /// the receive side, which hands out all ten messages.
+        #[test]
+        fn a_send_break_that_reads_connected_leaves_the_tail_to_the_receive_side_on_loopback() {
+            if !loopback() {
+                return;
+            }
+            let mut transport = a_closed_link_holding_ten_messages();
+            drain_hooks::STATE.with(|h| h.set(Some(connected)));
+            let at_the_break = send_until_the_break(&mut transport);
+            assert!(
+                drain_hooks::STATE.with(Cell::get).is_none(),
+                "the send that met the break did not read the state"
+            );
+            assert!(
+                matches!(at_the_break, TransportError::Broken { .. }),
+                "the send that met the break: {at_the_break:?}"
+            );
+            let (delivered, end, _) = read_to_the_end(&mut transport);
+            assert_eq!(delivered, 10, "messages read after the send's break");
+            assert!(
+                matches!(end, TransportError::Broken { .. }),
+                "the receive's end: {end:?}"
             );
         }
 

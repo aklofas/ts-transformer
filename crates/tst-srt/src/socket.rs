@@ -120,9 +120,11 @@ pub enum SrtSocketState {
     /// before the close is handed out when it is due, and until then `recv`
     /// fails at once with `ConnectionBroken`, so the first error is not the
     /// end of the data. So keep calling `recv`, pausing a few milliseconds
-    /// after each `ConnectionBroken`, while the socket reads `Broken`; it
-    /// reads `Closed` once everything has been read (about a second after the
-    /// peer's close on a local link), and then drop it. An
+    /// after each `ConnectionBroken`, until the socket reads `Closed`, which
+    /// it does once everything has been read (about a second after the
+    /// peer's close on a local link), and then drop it. Right after the
+    /// first `ConnectionBroken` the socket can still read `Connected` for a
+    /// moment: libsrt tells the receive before it updates the state. An
     /// [`SrtTransport`](crate::SrtTransport) and every pipeline shell do this
     /// for the caller. A `recv` already waiting when the close arrives
     /// returns `ConnectionBroken`: with the vendored libsrt the message it

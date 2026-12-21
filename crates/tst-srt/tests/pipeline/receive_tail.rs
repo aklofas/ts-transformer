@@ -395,15 +395,15 @@ fn a_receive_timeout_inside_the_drain_answers_backpressure_and_resumes() {
 }
 
 /// Read a raw socket the documented way: `recv` until an error, and after
-/// a `ConnectionBroken` read on while `state()` reads `Broken`, pausing
+/// a `ConnectionBroken` read on until `state()` reads `Closed`, pausing
 /// 5 ms after each. Returns the message numbers read.
-fn read_on_while_broken(socket: &mut SrtSocket, latch: &crate::common::ParkLatch) -> Vec<u32> {
+fn read_on_until_closed(socket: &mut SrtSocket, latch: &crate::common::ParkLatch) -> Vec<u32> {
     let mut buf = [0u8; 1500];
     let mut got = Vec::new();
     loop {
         match socket.recv(&mut buf) {
             Ok(n) => got.push(number_of(&buf[..n])),
-            Err(RecvError::ConnectionBroken) if socket.state() == SrtSocketState::Broken => {
+            Err(RecvError::ConnectionBroken) if socket.state() != SrtSocketState::Closed => {
                 std::thread::sleep(Duration::from_millis(5));
             }
             Err(RecvError::TimedOut) => {}
@@ -449,7 +449,7 @@ fn a_receive_waiting_at_the_close_keeps_its_message() {
         let latch = latch.clone();
         latch
             .clone()
-            .park(move || read_on_while_broken(&mut socket, &latch))
+            .park(move || read_on_until_closed(&mut socket, &latch))
     };
     latch.assert_parked();
     sender.send(&numbered(7)).expect("send");
