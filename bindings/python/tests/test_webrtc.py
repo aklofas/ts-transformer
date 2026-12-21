@@ -404,6 +404,22 @@ def test_end_sessions_waits_for_the_media_thread_without_holding_the_gil(server)
     assert answered - ended["called"] < 1.5, "the readers waited for end_sessions"
 
 
+def test_the_panic_counters_count_apart(server):
+    _probe()  # the datagram below panics only in a py-test-hooks build
+    # It panics while it is matched to a session, which closes nothing.
+    with socket.socket(socket.AF_INET, socket.SOCK_DGRAM) as s:
+        s.sendto(b"\x80tsthookclassify", server.media_addr())
+    deadline = time.monotonic() + 5
+    while True:
+        st = server.stats()
+        if st.datagrams_panicked + st.sessions_ended_panic:
+            break
+        assert time.monotonic() < deadline, "the datagram was never counted"
+        time.sleep(0.001)
+    assert st.datagrams_panicked == 1
+    assert st.sessions_ended_panic == 0
+
+
 def test_the_viewer_calls_after_close_raise_closed():
     s = WhepServer.bind("whep://127.0.0.1:0")
     s.close()
