@@ -144,6 +144,7 @@ fn a_stalled_reader_of_an_mp2t_mount_keeps_payload_bytes_only() {
             send(&mut p, ch, &mut ordinary, &mut seq);
         }
     });
+    let parked = server.interleaved_write_probe();
     // The fan-out is parked: every later frame stays in its ring, which
     // ends up holding the newest FANOUT of them.
     let mut emitted = mount.stats().frames_emitted;
@@ -162,6 +163,14 @@ fn a_stalled_reader_of_an_mp2t_mount_keeps_payload_bytes_only() {
     wait_for_frames(&mount, emitted);
     let ring_of_large = LIVE.load(SeqCst);
 
+    // A fan-out that ended would free its ring, and both samples would
+    // read low whatever the frames keep allocated.
+    assert_eq!(
+        server.interleaved_write_probe(),
+        parked,
+        "the reader's fan-out did not stay parked, so the samples do not \
+         measure its ring"
+    );
     let growth = ring_of_large.saturating_sub(ring_of_ordinary);
     assert!(
         growth < 1024 * 1024,
