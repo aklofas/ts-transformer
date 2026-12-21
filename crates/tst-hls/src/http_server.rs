@@ -1137,9 +1137,10 @@ enum LingerEnd {
     /// The client has taken every byte: the connection is closed.
     Taken,
     /// The kernel reports the connection gone: an error is pending on a
-    /// socket it has closed (the client's reset, its own time-out), or, on
+    /// socket it has closed (the client's reset, its own time-out); on
     /// macOS, the socket is closed with bytes the client never
-    /// acknowledged. On Linux and macOS an error that leaves the connection
+    /// acknowledged; on Windows, a read after the client's end of its side
+    /// fails. On Linux and macOS an error that leaves the connection
     /// open, such as the one an ICMP unreachable leaves on Linux, does not
     /// end the linger; elsewhere every pending error does.
     Gone,
@@ -1207,7 +1208,10 @@ impl StallGuard {
 
     /// The bytes the kernel holds that the client has not acknowledged.
     fn unacknowledged(&self) -> Option<usize> {
-        self.sock.as_ref().and_then(unacknowledged)
+        let written = self.activity.written.load(Ordering::Relaxed);
+        self.sock
+            .as_ref()
+            .and_then(|sock| unacknowledged(sock, written))
     }
 
     /// A connection the server has ended keeps its place until the client
@@ -1220,8 +1224,20 @@ impl StallGuard {
     /// ends only the reading. Where the system gives no count of the bytes
     /// held, the client's end of its side ends it with a close, and it is
     /// reset one `write_timeout` after it began.
+    ///
+    /// On Windows the write side stays open until the close: there the zero
+    /// linger chooses only how the shutdown that `closesocket` starts itself
+    /// goes ("the closesocket function implicitly causes a shutdown sequence
+    /// to occur if it has not already happened", Winsock's "Graceful
+    /// Shutdown, Linger Options, and Socket Closure"), so a connection shut
+    /// first is closed in order, never reset. Its FIN follows the close, once
+    /// the client has taken every byte. Where the kernel gives no count
+    /// (`SIO_TCP_INFO` came with Windows 10, version 1703) nothing would
+    /// tell the server when to send it, so there the write side is shut as
+    /// elsewhere, and the close after it is in order.
     async fn linger(&mut self) {
-        if !self.shut {
+        let shut_first = !cfg!(windows) || self.unacknowledged().is_none();
+        if !self.shut && shut_first {
             if self.sock().shutdown().await.is_err() {
                 self.failed = true;
                 return;
@@ -1235,7 +1251,8 @@ impl StallGuard {
             write_timeout: self.write_timeout,
             min_send_rate: self.min_send_rate,
         };
-        match linger_until(sock, self.client_ended, rule, &self.cancel).await {
+        let written = self.activity.written.load(Ordering::Relaxed);
+        match linger_until(sock, written, self.client_ended, rule, &self.cancel).await {
             LingerEnd::Taken => self.taken = true,
             LingerEnd::Stopped => {}
             LingerEnd::Gone => self.reset = true,
@@ -1335,16 +1352,17 @@ struct Rule {
 }
 
 /// The linger's wait (see [`StallGuard::linger`]) on a socket whose write
-/// side is shut.
+/// side is shut (open on Windows) and that took `written` bytes.
 async fn linger_until(
     sock: &TcpStream,
+    written: u64,
     mut client_ended: bool,
     rule: Rule,
     cancel: &CancellationToken,
 ) -> LingerEnd {
     let timeout = rule.write_timeout.min(FAR_FUTURE);
     let mut deadline = tokio::time::Instant::now() + timeout;
-    let mut held = unacknowledged(sock);
+    let mut held = unacknowledged(sock, written);
     // The rate rule's window: when it began and what the kernel held then.
     let mut window = (tokio::time::Instant::now(), held);
     let mut discarded = 0usize;
@@ -1387,6 +1405,16 @@ async fn linger_until(
             }
             _ = tokio::time::sleep_until(wake) => {}
         }
+        // Windows sets no pending error for a reset that comes while no call
+        // is in progress, as after the client has ended its side; a read
+        // finds it ("If the connection has been reset, a recv will fail with
+        // the error WSAECONNRESET", Winsock's `recv`).
+        if cfg!(windows)
+            && client_ended
+            && matches!(sock.try_read(&mut buf), Err(e) if e.kind() != io::ErrorKind::WouldBlock)
+        {
+            return LingerEnd::Gone;
+        }
         // A pending error, also once the client has ended its side and
         // nothing more is read. One that leaves the connection open (on
         // Linux, the soft error an ICMP unreachable leaves) is cleared by
@@ -1394,7 +1422,7 @@ async fn linger_until(
         if !matches!(sock.take_error(), Ok(None)) && connection_ended(sock) {
             return LingerEnd::Gone;
         }
-        let now_held = unacknowledged(sock);
+        let now_held = unacknowledged(sock, written);
         // macOS sets no error for a reset that comes once the client has
         // ended its side (in `CLOSING` or `LAST_ACK`, `tcp_input.c`), and
         // its count keeps the bytes never acknowledged: closed with any is
@@ -1423,15 +1451,14 @@ async fn linger_until(
     }
 }
 
-/// Whether a count from [`unacknowledged`] on a socket whose write side is
-/// shut means the client has taken every byte: Linux counts the server's
-/// FIN as one.
+/// Whether a count from [`unacknowledged`] on a lingering socket means the
+/// client has taken every byte: Linux counts the server's FIN as one.
 #[cfg(target_os = "linux")]
 fn all_taken(n: usize) -> bool {
     n <= 1
 }
 
-/// macOS counts data only; elsewhere there is no count.
+/// macOS and Windows count data only; elsewhere there is no count.
 #[cfg(not(target_os = "linux"))]
 fn all_taken(n: usize) -> bool {
     n == 0
@@ -1443,7 +1470,7 @@ fn all_taken(n: usize) -> bool {
 /// buffer, which TCP drops only once they are acknowledged, the FIN not
 /// included. `None` when the call fails.
 #[cfg(any(target_os = "linux", target_os = "macos"))]
-fn unacknowledged(sock: &TcpStream) -> Option<usize> {
+fn unacknowledged(sock: &TcpStream, _written: u64) -> Option<usize> {
     use std::os::fd::AsRawFd;
     unacknowledged_fd(sock.as_raw_fd())
 }
@@ -1503,9 +1530,51 @@ fn unread_fd(fd: std::os::fd::RawFd) -> Option<usize> {
     }
 }
 
+/// The bytes the kernel holds for `sock` that the client has not
+/// acknowledged, on Windows: of the `written` bytes the kernel took, those
+/// not acknowledged by its TCP statistics (`SIO_TCP_INFO`, `TCP_INFO_v0`):
+/// the bytes sent, less those in flight. Whether `BytesOut` counts a byte
+/// sent again twice is not documented; if it does, the count reads low by
+/// the bytes sent again, so a client may read as having taken everything
+/// a little early (its connection is then closed in order, its place
+/// freed), never as holding bytes it has taken. `None` when the call
+/// fails.
+#[cfg(windows)]
+fn unacknowledged(sock: &TcpStream, written: u64) -> Option<usize> {
+    use std::os::windows::io::AsRawSocket;
+    use windows_sys::Win32::Networking::WinSock::{SIO_TCP_INFO, SOCKET, TCP_INFO_v0, WSAIoctl};
+    if written == 0 {
+        return Some(0);
+    }
+    let version: u32 = 0;
+    let mut info = TCP_INFO_v0::default();
+    let mut returned: u32 = 0;
+    // SAFETY: `sock` keeps the socket open for the call; the input and
+    // output buffers are valid for the sizes given; with no overlapped
+    // structure the call completes before it returns.
+    let rc = unsafe {
+        WSAIoctl(
+            sock.as_raw_socket() as SOCKET,
+            SIO_TCP_INFO,
+            (&version as *const u32).cast(),
+            std::mem::size_of::<u32>() as u32,
+            (&mut info as *mut TCP_INFO_v0).cast(),
+            std::mem::size_of::<TCP_INFO_v0>() as u32,
+            &mut returned,
+            std::ptr::null_mut(),
+            None,
+        )
+    };
+    if rc != 0 || (returned as usize) < std::mem::size_of::<TCP_INFO_v0>() {
+        return None;
+    }
+    let acknowledged = info.BytesOut.saturating_sub(u64::from(info.BytesInFlight));
+    usize::try_from(written.saturating_sub(acknowledged)).ok()
+}
+
 /// No count of the bytes held is read here on this system.
-#[cfg(not(any(target_os = "linux", target_os = "macos")))]
-fn unacknowledged(_sock: &TcpStream) -> Option<usize> {
+#[cfg(not(any(target_os = "linux", target_os = "macos", windows)))]
+fn unacknowledged(_sock: &TcpStream, _written: u64) -> Option<usize> {
     None
 }
 
@@ -1662,6 +1731,11 @@ impl AsyncWrite for StallGuard {
     }
 
     fn poll_shutdown(mut self: Pin<&mut Self>, cx: &mut Context<'_>) -> Poll<io::Result<()>> {
+        // The end of a response waits for the linger on Windows, where a
+        // connection whose write side is shut is never reset (see `linger`).
+        if cfg!(windows) {
+            return Poll::Ready(Ok(()));
+        }
         let polled = Pin::new(self.sock()).poll_shutdown(cx);
         match &polled {
             Poll::Ready(Ok(())) => self.shut = true,

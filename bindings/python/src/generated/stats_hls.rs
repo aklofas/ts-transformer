@@ -140,9 +140,10 @@ pub struct HlsServerStats {
     /// macOS), only a connection never written to is idle.
     pub connections_evicted: u64,
     /// Connections ended by `request_timeout`: the TLS handshake, a request
-    /// head, or the idle time before the next request ran out. On Linux and
-    /// macOS a keep-alive connection whose client is still taking the last
-    /// response when the deadline comes is not counted; elsewhere it is.
+    /// head, or the idle time before the next request ran out. On Linux,
+    /// macOS and Windows a keep-alive connection whose client is still
+    /// taking the last response when the deadline comes is not counted;
+    /// elsewhere it is.
     pub request_timeouts: u64,
     /// Request heads over `max_header_bytes` or `max_headers`, answered
     /// 431.
@@ -150,10 +151,11 @@ pub struct HlsServerStats {
     /// Connections reset because the client took nothing for
     /// `write_timeout`, or less than `min_send_rate` over one, while the
     /// server wrote or after it had ended the connection. Where the server
-    /// cannot count what its kernel still holds (neither Linux nor macOS),
-    /// a client that took the whole response but kept its socket open is
-    /// reset and counted here too, one `write_timeout` after the server
-    /// ended the connection.
+    /// cannot count what its kernel still holds (other than Linux, macOS
+    /// and Windows 10, version 1703 or later), a client that took the whole
+    /// response but kept its socket open is counted here too, one
+    /// `write_timeout` after the server ended the connection, and reset (on
+    /// Windows closed in order).
     pub write_timeouts: u64,
     /// `accept` calls that failed: a connection reset while it waited to be
     /// taken, or the process out of file descriptors.

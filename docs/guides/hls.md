@@ -404,19 +404,22 @@ faster, longer link.
 
 **A connection the server ends.** After a `Connection: close` or HTTP/1.0
 response, at the head deadline, after a `431`, or once the client has ended
-its side, the server shuts its side and keeps the connection, with its
-place under the cap, while its kernel still holds bytes the client has not
-taken (a lingering close). The client gets every byte, in order, unless it is
-reset: when it takes nothing for `write_timeout`, takes less than
+its side, the server keeps the connection, with its place under the cap,
+while its kernel still holds bytes the client has not taken (a lingering
+close). It shuts its side first, except on Windows, where a connection shut
+first is never reset (`closesocket` resets only a shutdown it starts itself):
+there its FIN follows its close, once the client has taken every byte. The
+client gets every byte, in order, unless it is reset: when it takes nothing for `write_timeout`, takes less than
 `min_send_rate` over one, sends more than 64 KiB after the end, the network
 reports the connection gone, or the server stops, or, at the cap, once it has
 taken nothing for 3 s (half of `write_timeout` when shorter) and a newcomer of
 another source takes its place (see "The cap and eviction"). Where the server cannot
-count what its kernel holds (other than Linux and macOS), the client's end
-of its side ends the wait with a close, and the wait is reset one
-`write_timeout` after it began: a client that takes the whole response but
-keeps its socket open holds its place until then, and is counted in
-`write_timeouts`.
+count what its kernel holds (other than Linux, macOS and Windows 10, version
+1703 or later), it shuts its side, the client's end of its side ends the wait
+with a close, and the wait ends one `write_timeout` after it began with a
+reset (on Windows with a close in order, its side being shut): a client that
+takes the whole response but keeps its socket open holds its place until
+then, and is counted in `write_timeouts`.
 
 **Descriptors and a disk read.** A connection holds one descriptor, its
 socket; one that is being sent a segment holds a second, the open segment

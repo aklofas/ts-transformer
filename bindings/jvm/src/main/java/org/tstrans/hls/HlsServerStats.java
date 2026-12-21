@@ -22,16 +22,17 @@ package org.tstrans.hls;
  *     write_timeout}, when shorter) while the server had bytes for it, reset. Where the server does
  *     not ask the kernel (neither Linux nor macOS), only a connection never written to is idle.
  * @param requestTimeouts Connections ended by {@code request_timeout}: the TLS handshake, a request
- *     head, or the idle time before the next request ran out. On Linux and macOS a keep-alive
- *     connection whose client is still taking the last response when the deadline comes is not
- *     counted; elsewhere it is.
+ *     head, or the idle time before the next request ran out. On Linux, macOS and Windows a
+ *     keep-alive connection whose client is still taking the last response when the deadline comes
+ *     is not counted; elsewhere it is.
  * @param headsTooLarge Request heads over {@code max_header_bytes} or {@code max_headers}, answered
  *     431.
  * @param writeTimeouts Connections reset because the client took nothing for {@code write_timeout},
  *     or less than {@code min_send_rate} over one, while the server wrote or after it had ended the
- *     connection. Where the server cannot count what its kernel still holds (neither Linux nor
- *     macOS), a client that took the whole response but kept its socket open is reset and counted
- *     here too, one {@code write_timeout} after the server ended the connection.
+ *     connection. Where the server cannot count what its kernel still holds (other than Linux,
+ *     macOS and Windows 10, version 1703 or later), a client that took the whole response but kept
+ *     its socket open is counted here too, one {@code write_timeout} after the server ended the
+ *     connection, and reset (on Windows closed in order).
  * @param acceptErrors {@code accept} calls that failed: a connection reset while it waited to be
  *     taken, or the process out of file descriptors.
  * @param tlsHandshakeFailures TLS handshakes that failed, a connection closed before it sent a byte

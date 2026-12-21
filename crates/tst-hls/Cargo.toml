@@ -23,6 +23,7 @@ serve = [
     "dep:base64",
     "dep:subtle",
     "dep:socket2",
+    "dep:windows-sys",
 ]
 # tls: HTTPS (`hlss://`) for the built-in server. Implies serve.
 tls = ["serve", "dep:rustls", "dep:tokio-rustls", "tst-core/tls"]
@@ -34,6 +35,13 @@ thiserror = { workspace = true }
 
 [target.'cfg(unix)'.dependencies]
 libc = { workspace = true }
+
+[target.'cfg(windows)'.dependencies.windows-sys]
+# The kernel's TCP statistics (`SIO_TCP_INFO`) for what a lingering
+# connection's client has not acknowledged.
+version  = "0.61"
+features = ["Win32_Networking_WinSock", "Win32_System_IO"]
+optional = true
 
 [dependencies.tokio]
 # 1.50 for `TcpStream::set_zero_linger`.
