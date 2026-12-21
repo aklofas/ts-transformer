@@ -1130,7 +1130,7 @@ mod blanket_impl_tests {
         fn close(&mut self) {}
         fn finish(&mut self) -> Result<(), TransportError> {
             Err(TransportError::Broken {
-                msg: "the close ended with 3 accepted bytes undelivered".into(),
+                msg: "3 bytes the sender had not yet sent were lost".into(),
                 errno_code: None,
                 cause: BrokenCause::Unspecified,
             })
@@ -1141,7 +1141,7 @@ mod blanket_impl_tests {
     fn a_boxed_transport_forwards_finish() {
         let mut t: Box<dyn Transport> = Box::new(Reporting);
         assert!(
-            matches!(t.finish(), Err(TransportError::Broken { msg, .. }) if msg.contains("undelivered")),
+            matches!(t.finish(), Err(TransportError::Broken { msg, .. }) if msg.contains("were lost")),
             "the box kept the default finish"
         );
     }
