@@ -2038,7 +2038,7 @@ fn a_lingering_client_that_sends_exactly_what_it_may_gets_its_response_whole() {
         "write_timeout=600000&max_connections=1",
         KERNEL_SIZED_SEGMENT,
     );
-    let mut s = connect(addr);
+    let mut s = connect_small_window(addr);
     s.write_all(get_closing("/segment_00000.ts").as_bytes())
         .unwrap();
     wait_lingering(addr.port());
@@ -2077,7 +2077,7 @@ fn a_lingering_client_that_resets_after_ending_its_side_frees_its_place_at_once(
         "write_timeout=600000&max_connections=1",
         KERNEL_SIZED_SEGMENT,
     );
-    let s = connect(addr);
+    let s = connect_small_window(addr);
     (&s).write_all(get("/segment_00000.ts").as_bytes()).unwrap();
     s.shutdown(std::net::Shutdown::Write).unwrap();
     wait_lingering(addr.port());
