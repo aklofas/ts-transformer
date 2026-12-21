@@ -433,21 +433,60 @@ fn playlist_status(addr: SocketAddr) -> Option<u16> {
     String::from_utf8_lossy(&buf[9..12]).parse().ok()
 }
 
+/// Connects, and waits until the server has accepted `n` connections in
+/// all, so the connections it holds are in the order they were made.
+fn connect_nth(p: &HlsPublisher, addr: SocketAddr, n: u64) -> TcpStream {
+    let s = connect(addr);
+    let st = server_stats_when(p, |s| s.connections_accepted >= n);
+    assert_eq!(st.connections_accepted, n, "{st:?}");
+    s
+}
+
+/// Whether the server has ended `s`, which it was sent nothing on.
+fn ended_with_nothing_sent(s: &mut TcpStream) -> bool {
+    let (end, _, got) = wait_end_tcp(s, Instant::now(), SLACK);
+    end != End::Open && got == 0
+}
+
 #[test]
-fn the_connection_over_the_cap_is_closed_at_once_and_a_freed_place_serves_the_next() {
+fn at_the_cap_a_newcomer_takes_the_place_of_the_oldest_connection_with_no_request() {
     // The head deadline is long: no held connection ends by it here.
-    let (p, addr, _dir) = start("cap", "max_connections=2&request_timeout=60000", 376);
-    let mut a = connect(addr);
-    let mut b = connect(addr);
-    // Both are served first, so their tasks are running when the third
-    // arrives: the places are held by live connections.
-    for s in [&mut a, &mut b] {
-        s.write_all(get("/playlist.m3u8").as_bytes()).unwrap();
-        assert_eq!(
-            read_response(s),
-            200,
-            "a connection within the cap is served"
-        );
+    let (p, addr, _dir) = start("cap-evict", "max_connections=2&request_timeout=60000", 376);
+    let mut a = connect_nth(&p, addr, 1);
+    let mut b = connect_nth(&p, addr, 2);
+    let mut c = connect(addr);
+    c.write_all(get("/playlist.m3u8").as_bytes()).unwrap();
+    assert_eq!(read_response(&mut c), 200, "the newcomer is served");
+    assert!(ended_with_nothing_sent(&mut a), "the oldest is closed");
+    b.write_all(get("/playlist.m3u8").as_bytes()).unwrap();
+    assert_eq!(read_response(&mut b), 200, "the other is still served");
+    let st = p.server_stats().unwrap();
+    assert_eq!(
+        (
+            st.connections_accepted,
+            st.connections_refused_cap,
+            st.connections_evicted
+        ),
+        (3, 0, 1),
+        "{st:?}"
+    );
+    p.finish().unwrap();
+}
+
+#[test]
+fn at_the_cap_with_every_response_in_progress_a_newcomer_is_refused_and_a_freed_place_serves_the_next()
+ {
+    let (p, addr, _dir) = start(
+        "cap-busy",
+        "max_connections=2&write_timeout=600000",
+        STALLING_SEGMENT,
+    );
+    let mut held = Vec::new();
+    for _ in 0..2 {
+        let mut s = connect(addr);
+        s.write_all(get("/segment_00000.ts").as_bytes()).unwrap();
+        assert_eq!(read_head(&mut s).0, 200);
+        held.push(s);
     }
     let t0 = Instant::now();
     let mut over = connect(addr);
@@ -460,23 +499,176 @@ fn the_connection_over_the_cap_is_closed_at_once_and_a_freed_place_serves_the_ne
     assert_eq!(got, 0, "nothing is sent to a connection over the cap");
     let st = server_stats_when(&p, |s| s.connections_refused_cap >= 1);
     assert_eq!(
-        (st.connections_accepted, st.connections_refused_cap),
-        (2, 1),
+        (
+            st.connections_accepted,
+            st.connections_refused_cap,
+            st.connections_evicted
+        ),
+        (2, 1, 0),
         "{st:?}"
     );
-    drop(a);
-    // The place is free once the server has seen the close.
+    // The client's close resets the stalled response: its place is free
+    // once the server has seen it.
+    drop(held.remove(0));
     let deadline = Instant::now() + SLACK;
     while playlist_status(addr) != Some(200) {
         assert!(Instant::now() < deadline, "no place was freed by the close");
         std::thread::sleep(Duration::from_millis(20));
     }
-    b.write_all(get("/playlist.m3u8").as_bytes()).unwrap();
-    assert_eq!(
-        read_response(&mut b),
-        200,
-        "the other connection is still served"
+    p.finish().unwrap();
+}
+
+/// A connection the server has ended keeps its place while it lingers and
+/// no newcomer takes it. A silent client's head deadline ends it: on Linux
+/// its kernel holds nothing once the client has the server's end, so the
+/// linger ends at once and the place is free; elsewhere the linger waits
+/// for the client's end, and a newcomer is refused meanwhile.
+#[test]
+fn a_lingering_connection_gives_no_newcomer_its_place() {
+    let (p, addr, _dir) = start(
+        "cap-linger",
+        "max_connections=1&request_timeout=300&write_timeout=600000",
+        376,
     );
+    let mut silent = connect(addr);
+    let (end, _, got) = wait_end_tcp(&mut silent, Instant::now(), SLACK);
+    assert_eq!((end, got), (End::Eof, 0), "the head deadline ends it");
+    let st = server_stats_when(&p, |s| s.request_timeouts >= 1);
+    assert_eq!(st.request_timeouts, 1, "{st:?}");
+    #[cfg(target_os = "linux")]
+    {
+        let deadline = Instant::now() + SLACK;
+        while playlist_status(addr) != Some(200) {
+            assert!(Instant::now() < deadline, "the place was not freed");
+            std::thread::sleep(Duration::from_millis(20));
+        }
+    }
+    #[cfg(not(target_os = "linux"))]
+    assert_refused_at_the_cap(addr);
+    let st = p.server_stats().unwrap();
+    assert_eq!(st.connections_evicted, 0, "{st:?}");
+    drop(silent);
+    p.finish().unwrap();
+}
+
+/// A connection between requests gives its place only once its client has
+/// taken every byte: one whose kernel still holds a response keeps it, and
+/// the next oldest goes instead.
+#[cfg(target_os = "linux")]
+#[test]
+fn at_the_cap_a_connection_between_requests_gives_its_place_once_its_client_has_taken_every_byte() {
+    let (p, addr, _dir) = start(
+        "cap-evict-idle",
+        "max_connections=2&request_timeout=60000",
+        KERNEL_SIZED_SEGMENT,
+    );
+    // The whole response is in the kernel; the client has read none of it.
+    let mut holding = connect_small_window(addr);
+    holding
+        .write_all(get("/segment_00000.ts").as_bytes())
+        .unwrap();
+    let st = server_stats_when(&p, |s| s.connections_accepted >= 1);
+    assert_eq!(st.connections_accepted, 1, "{st:?}");
+    let mut idle = connect_nth(&p, addr, 2);
+    idle.write_all(get("/playlist.m3u8").as_bytes()).unwrap();
+    assert_eq!(read_response(&mut idle), 200);
+    assert_nothing_held_but_on(addr.port(), 1);
+    let mut c = connect(addr);
+    c.write_all(get("/playlist.m3u8").as_bytes()).unwrap();
+    assert_eq!(read_response(&mut c), 200, "the newcomer is served");
+    assert!(ended_with_nothing_sent(&mut idle), "the idle one is closed");
+    // Once its client has the response, the older one goes next.
+    let (status, len, have) = read_head(&mut holding);
+    assert_eq!((status, len), (200, KERNEL_SIZED_SEGMENT));
+    read_body(&mut holding, len, have);
+    assert_nothing_held_but_on(addr.port(), 0);
+    let mut d = connect(addr);
+    d.write_all(get("/playlist.m3u8").as_bytes()).unwrap();
+    assert_eq!(read_response(&mut d), 200, "the next newcomer is served");
+    assert!(
+        ended_with_nothing_sent(&mut holding),
+        "the older one is closed"
+    );
+    c.write_all(get("/playlist.m3u8").as_bytes()).unwrap();
+    assert_eq!(read_response(&mut c), 200, "the newer one is still served");
+    let st = p.server_stats().unwrap();
+    assert_eq!(
+        (
+            st.connections_accepted,
+            st.connections_refused_cap,
+            st.connections_evicted
+        ),
+        (4, 0, 2),
+        "{st:?}"
+    );
+    p.finish().unwrap();
+}
+
+/// Waits until at most `n` of the server's connections on `port` hold a
+/// byte their client has not acknowledged.
+#[cfg(target_os = "linux")]
+fn assert_nothing_held_but_on(port: u16, n: usize) {
+    let deadline = Instant::now() + SLACK;
+    loop {
+        let holding = server_sockets(port).iter().filter(|(_, h)| *h > 0).count();
+        if holding <= n {
+            return;
+        }
+        assert!(
+            Instant::now() < deadline,
+            "{holding} connections hold bytes"
+        );
+        std::thread::sleep(Duration::from_millis(10));
+    }
+}
+
+/// Clients that connect, send nothing, and connect again as soon as the
+/// server ends the connection hold every place unless the server gives a
+/// newcomer the place of the oldest of them.
+#[test]
+fn silent_clients_that_reconnect_at_once_do_not_keep_others_out() {
+    let (p, addr, _dir) = start("cap-reconnect", "max_connections=8", 376);
+    let stop = std::sync::Arc::new(std::sync::atomic::AtomicBool::new(false));
+    let silent: Vec<_> = (0..8)
+        .map(|_| {
+            let stop = std::sync::Arc::clone(&stop);
+            std::thread::spawn(move || {
+                let mut buf = [0u8; 64];
+                while !stop.load(std::sync::atomic::Ordering::Relaxed) {
+                    let Ok(mut s) = TcpStream::connect(addr) else {
+                        continue;
+                    };
+                    let _ = s.set_read_timeout(Some(Duration::from_millis(500)));
+                    loop {
+                        match s.read(&mut buf) {
+                            Err(e)
+                                if e.kind() == ErrorKind::WouldBlock
+                                    || e.kind() == ErrorKind::TimedOut =>
+                            {
+                                if stop.load(std::sync::atomic::Ordering::Relaxed) {
+                                    break;
+                                }
+                            }
+                            _ => break,
+                        }
+                    }
+                }
+            })
+        })
+        .collect();
+    // Every place is held by a silent client before the others come.
+    let st = server_stats_when(&p, |s| s.connections_accepted >= 8);
+    assert!(st.connections_accepted >= 8, "{st:?}");
+    let served = (0..40)
+        .filter(|_| playlist_status(addr) == Some(200))
+        .count();
+    stop.store(true, std::sync::atomic::Ordering::Relaxed);
+    for t in silent {
+        t.join().unwrap();
+    }
+    assert_eq!(served, 40, "of 40 requests");
+    let st = p.server_stats().unwrap();
+    assert!(st.connections_evicted >= 40, "{st:?}");
     p.finish().unwrap();
 }
 

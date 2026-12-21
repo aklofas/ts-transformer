@@ -13,7 +13,8 @@ use std::time::Duration;
 /// ignored.
 ///
 /// A connection holds one of the `max_connections` places from its accept
-/// to its end. When the server ends a connection (after a `Connection:
+/// to its end, or until a newcomer at the cap takes the place of an idle
+/// one (see `max_connections`). When the server ends a connection (after a `Connection:
 /// close` or HTTP/1.0 response, at the head deadline, after a 431, or once
 /// the client has ended its side), the connection keeps its place while the
 /// kernel still holds bytes the client has not taken: the server shuts its
@@ -39,8 +40,14 @@ use std::time::Duration;
 #[non_exhaustive]
 pub struct HttpLimits {
     /// Connections served at once, one the server has ended and that still
-    /// holds its place included (default 256). A connection over the cap is
-    /// closed at once, with nothing sent.
+    /// holds its place included (default 256). At the cap a newcomer takes
+    /// the place of the oldest connection with no request in progress and
+    /// nothing in the kernel, waiting for its first request or for the next
+    /// (off Linux, where that count is not read, only one never written
+    /// to), which is closed and counted in `connections_evicted`. With none
+    /// such, the newcomer is closed at once, with nothing sent. A
+    /// connection that is sent a response, or that the server has ended,
+    /// is never closed for a newcomer.
     pub max_connections: usize,
     /// How long the TLS handshake may take, and then each request head,
     /// each on its own (default 10 s). It also ends a keep-alive connection

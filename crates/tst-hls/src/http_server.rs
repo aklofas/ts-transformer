@@ -6,12 +6,13 @@
 //! duration.
 //! Callers see only the sync `Publisher` API.
 
+use std::collections::VecDeque;
 use std::convert::Infallible;
 use std::future::Future;
 use std::io;
 use std::pin::Pin;
-use std::sync::atomic::{AtomicU64, AtomicUsize, Ordering};
-use std::sync::{Arc, Mutex};
+use std::sync::atomic::{AtomicBool, AtomicU64, AtomicUsize, Ordering};
+use std::sync::{Arc, Mutex, MutexGuard, PoisonError};
 use std::task::{Context, Poll};
 use std::time::Duration;
 
@@ -226,6 +227,7 @@ impl Drop for ServerHandle {
 pub(crate) struct Counters {
     connections_accepted: AtomicU64,
     connections_refused_cap: AtomicU64,
+    connections_evicted: AtomicU64,
     request_timeouts: AtomicU64,
     heads_too_large: AtomicU64,
     write_timeouts: AtomicU64,
@@ -244,6 +246,7 @@ impl Counters {
         HlsServerStats {
             connections_accepted: read(&self.connections_accepted),
             connections_refused_cap: read(&self.connections_refused_cap),
+            connections_evicted: read(&self.connections_evicted),
             request_timeouts: read(&self.request_timeouts),
             heads_too_large: read(&self.heads_too_large),
             write_timeouts: read(&self.write_timeouts),
@@ -270,6 +273,7 @@ async fn accept_loop(listener: TcpListener, server: Arc<Server>) {
     let places = Arc::new(Semaphore::new(
         server.limits.max_connections.min(Semaphore::MAX_PERMITS),
     ));
+    let holders: Holders = Arc::default();
     let mut backoff = None;
     loop {
         let accepted = tokio::select! {
@@ -298,19 +302,74 @@ async fn accept_loop(listener: TcpListener, server: Arc<Server>) {
         };
         // The place is taken before the task exists, so a connection over
         // the cap holds nothing: it is closed at once, with nothing sent.
-        let Some(place) = admit(&places) else {
-            bump(&server.counters.connections_refused_cap);
-            drop(sock);
-            continue;
+        let place = match admit(&places) {
+            Some(place) => place,
+            None => match evict_oldest_idle(&holders) {
+                Some(place) => {
+                    bump(&server.counters.connections_evicted);
+                    place
+                }
+                None => {
+                    bump(&server.counters.connections_refused_cap);
+                    drop(sock);
+                    continue;
+                }
+            },
         };
         bump(&server.counters.connections_accepted);
         let conn = setup(sock, &server);
+        let holder = Arc::new(Holder {
+            activity: Arc::clone(&conn.activity),
+            place: Mutex::new(Some(place)),
+        });
+        unpoisoned(&holders).push_back(Arc::clone(&holder));
+        let leave = Leave(Arc::clone(&holders), holder);
         tokio::spawn(async move {
-            // Freed only once the connection's socket is closed.
-            let _place = place;
+            // The place is freed only once the connection's socket is
+            // closed, unless a newcomer has taken it.
+            let _leave = leave;
             connection(conn).await;
         });
     }
+}
+
+/// A connection that holds a place.
+struct Holder {
+    activity: Arc<Activity>,
+    /// Its place, until the connection ends or a newcomer takes it.
+    place: Mutex<Option<OwnedSemaphorePermit>>,
+}
+
+/// The connections that hold a place, oldest first.
+type Holders = Arc<Mutex<VecDeque<Arc<Holder>>>>;
+
+/// Takes a holder out of the list when its task ends, and frees its place.
+struct Leave(Holders, Arc<Holder>);
+
+impl Drop for Leave {
+    fn drop(&mut self) {
+        let mut holders = unpoisoned(&self.0);
+        if let Some(at) = holders.iter().position(|h| Arc::ptr_eq(h, &self.1)) {
+            holders.remove(at);
+        }
+    }
+}
+
+/// Nothing panics while these locks are held; a poisoned one is taken as
+/// it is, never by a panic in a drop.
+fn unpoisoned<T>(m: &Mutex<T>) -> MutexGuard<'_, T> {
+    m.lock().unwrap_or_else(PoisonError::into_inner)
+}
+
+/// At the cap, the oldest connection with no request in progress and
+/// nothing in the kernel ([`Activity::idle`]) is ended with a close, and
+/// its place goes to the newcomer; `None` when there is none.
+fn evict_oldest_idle(holders: &Holders) -> Option<OwnedSemaphorePermit> {
+    let mut holders = unpoisoned(holders);
+    let at = holders.iter().position(|h| h.activity.idle())?;
+    let evicted = holders.remove(at)?;
+    evicted.activity.evict.cancel();
+    unpoisoned(&evicted.place).take()
 }
 
 /// Whether a failed `accept` failed for the one connection it was taking (a
@@ -370,8 +429,7 @@ struct Conn {
     activity: Arc<Activity>,
 }
 
-/// What a connection's task and its HTTP service share.
-#[derive(Default)]
+/// What a connection's task, its HTTP service and the accept loop share.
 struct Activity {
     /// Responses in progress: from a request's arrival until hyper drops
     /// its response's body.
@@ -379,15 +437,61 @@ struct Activity {
     /// Counts the runs of responses: one begins at a request that finds
     /// none in progress.
     runs: AtomicU64,
+    /// Ends the connection with a close: its place went to a newcomer. A
+    /// child of the connection's own cancel, so the server's stop ends it
+    /// too.
+    evict: CancellationToken,
+    /// The server has written to the connection.
+    wrote: AtomicBool,
+    /// The server has ended the connection: it lingers, or its socket is
+    /// closed.
+    ended: AtomicBool,
+    /// The connection's socket, open until `ended`.
+    #[cfg(target_os = "linux")]
+    fd: std::os::fd::RawFd,
 }
 
 impl Activity {
+    fn new(sock: &TcpStream, cancel: &CancellationToken) -> Self {
+        #[cfg(not(target_os = "linux"))]
+        let _ = sock;
+        Self {
+            responding: AtomicUsize::new(0),
+            runs: AtomicU64::new(0),
+            evict: cancel.child_token(),
+            wrote: AtomicBool::new(false),
+            ended: AtomicBool::new(false),
+            #[cfg(target_os = "linux")]
+            fd: std::os::fd::AsRawFd::as_raw_fd(sock),
+        }
+    }
+
     fn responding(&self) -> bool {
         self.responding.load(Ordering::Relaxed) > 0
     }
 
     fn run(&self) -> u64 {
         self.runs.load(Ordering::Relaxed)
+    }
+
+    /// Whether the connection waits for its first request, or between two,
+    /// with nothing of it in the kernel: no response in progress, not
+    /// ended, and, once the server has written to it, a count of zero
+    /// bytes the client has not acknowledged. Off Linux, where that count
+    /// is not read, only a connection never written to is idle.
+    fn idle(&self) -> bool {
+        !self.responding() && !self.ended.load(Ordering::Relaxed) && !self.may_hold_bytes()
+    }
+
+    fn may_hold_bytes(&self) -> bool {
+        if !self.wrote.load(Ordering::Relaxed) {
+            return false;
+        }
+        // The socket is open: the connection has not ended.
+        #[cfg(target_os = "linux")]
+        return unacknowledged_fd(self.fd) != Some(0);
+        #[cfg(not(target_os = "linux"))]
+        true
     }
 }
 
@@ -439,11 +543,12 @@ impl Body for Tracked {
 /// Every admitted socket passes through here before its task is spawned.
 fn setup(sock: TcpStream, server: &Arc<Server>) -> Conn {
     set_send_buffer(&sock, server.limits.send_buffer);
+    let cancel = server.cancel.child_token();
     Conn {
+        activity: Arc::new(Activity::new(&sock, &cancel)),
         sock,
         server: Arc::clone(server),
-        cancel: server.cancel.child_token(),
-        activity: Arc::default(),
+        cancel,
     }
 }
 
@@ -475,7 +580,7 @@ async fn connection(conn: Conn) {
         Arc::clone(&activity),
         back,
     );
-    let ended = handshake_and_serve(sock, &server, &cancel, activity).await;
+    let ended = handshake_and_serve(sock, &server, activity).await;
     // The guard comes back here unless it was reset or its socket failed.
     let mut guard = lingering.await.ok();
     if let Some(e) = ended {
@@ -503,7 +608,6 @@ async fn connection(conn: Conn) {
 async fn handshake_and_serve(
     sock: StallGuard,
     server: &Arc<Server>,
-    cancel: &CancellationToken,
     activity: Arc<Activity>,
 ) -> Option<hyper::Error> {
     #[cfg(feature = "tls")]
@@ -512,18 +616,19 @@ async fn handshake_and_serve(
         // starts only once it is done.
         let handshake = tokio::time::timeout(server.limits.request_timeout, acceptor.accept(sock));
         let done = tokio::select! {
-            _ = cancel.cancelled() => return None,
+            biased;
+            _ = activity.evict.cancelled() => return None,
             r = handshake => r,
         };
         // A handshake that fails or runs out of time drops the connection.
         match done {
-            Ok(Ok(tls)) => return serve_conn(tls, Arc::clone(server), cancel, activity).await,
+            Ok(Ok(tls)) => return serve_conn(tls, Arc::clone(server), activity).await,
             Ok(Err(_)) => bump(&server.counters.tls_handshake_failures),
             Err(_) => bump(&server.counters.request_timeouts),
         }
         return None;
     }
-    serve_conn(sock, Arc::clone(server), cancel, activity).await
+    serve_conn(sock, Arc::clone(server), activity).await
 }
 
 /// hyper adds the head deadline to the clock, which panics past `Instant`'s
@@ -535,16 +640,12 @@ const FAR_FUTURE: Duration = Duration::from_secs(86_400 * 365 * 30);
 /// bounds each request head, and also the idle time before the next one on
 /// a keep-alive connection; a head over the limits gets hyper's 431. The
 /// connection's socket is dropped by the time this returns.
-async fn serve_conn<I>(
-    io: I,
-    server: Arc<Server>,
-    cancel: &CancellationToken,
-    activity: Arc<Activity>,
-) -> Option<hyper::Error>
+async fn serve_conn<I>(io: I, server: Arc<Server>, activity: Arc<Activity>) -> Option<hyper::Error>
 where
     I: AsyncRead + AsyncWrite + Unpin + Send + 'static,
 {
     let limits = server.limits;
+    let evict = activity.evict.clone();
     let svc = service_fn(move |req| {
         let server = Arc::clone(&server);
         let responding = Responding::new(&activity);
@@ -566,9 +667,11 @@ where
         .max_headers(limits.max_headers)
         .serve_connection(TokioIo::new(io), svc);
     // hyper's own timer is the only timeout it reports; a write stall is
-    // counted where it is seen.
+    // counted where it is seen. An eviction is seen before hyper is polled
+    // again: an evicted connection begins no response.
     tokio::select! {
-        _ = cancel.cancelled() => None,
+        biased;
+        _ = evict.cancelled() => None,
         r = served => r.err(),
     }
 }
@@ -580,6 +683,7 @@ where
 /// - a write or flush that makes no progress for `write_timeout` fails with
 ///   `TimedOut`, and the connection is reset;
 /// - a connection still open when the server stops is reset;
+/// - one a newcomer took the place of is closed: it held nothing;
 /// - one whose socket has failed (the client reset it) is closed;
 /// - every other end lingers ([`StallGuard::linger`]): the kernel may still
 ///   hold bytes the client has not taken, and a close would leave them
@@ -698,6 +802,9 @@ impl StallGuard {
     fn ending(&mut self) -> Ending {
         if self.reset || self.cancel.is_cancelled() {
             return Ending::Reset;
+        }
+        if self.activity.evict.is_cancelled() {
+            return Ending::Close;
         }
         match self.back.take() {
             Some(back) if !self.failed => Ending::Linger(back),
@@ -923,11 +1030,17 @@ async fn linger_until(
 #[cfg(target_os = "linux")]
 fn unacknowledged(sock: &TcpStream) -> Option<usize> {
     use std::os::fd::AsRawFd;
+    unacknowledged_fd(sock.as_raw_fd())
+}
+
+/// [`unacknowledged`] on a descriptor the caller keeps open for the call.
+#[cfg(target_os = "linux")]
+fn unacknowledged_fd(fd: std::os::fd::RawFd) -> Option<usize> {
     let mut n: libc::c_int = 0;
-    // SAFETY: `sock` keeps the descriptor open for the call, and the
-    // request writes one `c_int` through the valid pointer. `TIOCOUTQ` is
+    // SAFETY: the request writes one `c_int` through the valid pointer; on
+    // a descriptor that is not a socket it fails. `TIOCOUTQ` is
     // `SIOCOUTQ`'s other name; its type differs between C libraries.
-    let rc = unsafe { libc::ioctl(sock.as_raw_fd(), libc::TIOCOUTQ as _, &mut n) };
+    let rc = unsafe { libc::ioctl(fd, libc::TIOCOUTQ as _, &mut n) };
     if rc == 0 {
         usize::try_from(n).ok()
     } else {
@@ -998,10 +1111,16 @@ impl AsyncRead for StallGuard {
     }
 }
 
-fn written(polled: &Poll<io::Result<usize>>) -> usize {
-    match polled {
-        Poll::Ready(Ok(n)) => *n,
-        _ => 0,
+impl StallGuard {
+    /// What a write handed the kernel; marks the connection written to.
+    fn written(&self, polled: &Poll<io::Result<usize>>) -> usize {
+        match polled {
+            Poll::Ready(Ok(n)) if *n > 0 => {
+                self.activity.wrote.store(true, Ordering::Relaxed);
+                *n
+            }
+            _ => 0,
+        }
     }
 }
 
@@ -1015,7 +1134,7 @@ impl AsyncWrite for StallGuard {
             return Poll::Ready(Err(write_stalled()));
         }
         let polled = Pin::new(self.sock()).poll_write(cx, buf);
-        let wrote = written(&polled);
+        let wrote = self.written(&polled);
         self.progress(cx, polled, wrote)
     }
 
@@ -1028,7 +1147,7 @@ impl AsyncWrite for StallGuard {
             return Poll::Ready(Err(write_stalled()));
         }
         let polled = Pin::new(self.sock()).poll_write_vectored(cx, bufs);
-        let wrote = written(&polled);
+        let wrote = self.written(&polled);
         self.progress(cx, polled, wrote)
     }
 
@@ -1060,6 +1179,9 @@ impl Drop for StallGuard {
         let Some(sock) = self.sock.take() else {
             return;
         };
+        // Before the socket is closed or goes to linger: from here on no
+        // newcomer takes this connection's place.
+        self.activity.ended.store(true, Ordering::Relaxed);
         match self.ending() {
             Ending::Reset => {
                 let _ = sock.set_zero_linger();
@@ -1266,12 +1388,14 @@ mod tests {
         let client = std::net::TcpStream::connect(listener.local_addr().unwrap()).unwrap();
         let (sock, _) = listener.accept().await.unwrap();
         let (back, lingering) = oneshot::channel();
+        let cancel = CancellationToken::new();
+        let activity = Arc::new(Activity::new(&sock, &cancel));
         let mut guard = StallGuard::new(
             sock,
             &HttpLimits::default().with_write_timeout(Duration::from_secs(10)),
-            CancellationToken::new(),
+            cancel,
             Arc::new(Counters::default()),
-            Arc::default(),
+            activity,
             back,
         );
         guard.write_all(&[0; 16 * 1024]).await.unwrap();

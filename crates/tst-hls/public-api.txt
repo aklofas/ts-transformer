@@ -188,6 +188,7 @@ pub mod tst_hls::stats
 pub tst_hls::stats::HlsServerStats::accept_errors: u64
 pub tst_hls::stats::HlsServerStats::auth_rejected: u64
 pub tst_hls::stats::HlsServerStats::connections_accepted: u64
+pub tst_hls::stats::HlsServerStats::connections_evicted: u64
 pub tst_hls::stats::HlsServerStats::connections_refused_cap: u64
 pub tst_hls::stats::HlsServerStats::heads_too_large: u64
 pub tst_hls::stats::HlsServerStats::request_timeouts: u64
@@ -391,6 +392,7 @@ impl core::panic::unwind_safe::UnwindSafe for tst_hls::publisher::HlsServerHandl
 pub tst_hls::HlsServerStats::accept_errors: u64
 pub tst_hls::HlsServerStats::auth_rejected: u64
 pub tst_hls::HlsServerStats::connections_accepted: u64
+pub tst_hls::HlsServerStats::connections_evicted: u64
 pub tst_hls::HlsServerStats::connections_refused_cap: u64
 pub tst_hls::HlsServerStats::heads_too_large: u64
 pub tst_hls::HlsServerStats::request_timeouts: u64
