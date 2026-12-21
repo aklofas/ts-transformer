@@ -124,8 +124,10 @@ impl ControlLink {
 
     /// After a reply was dropped unanswered: waits, at most until
     /// `deadline`, for a `Sync` through the same queue. It is dropped
-    /// unanswered too only with the queue, so `Gone` holds once the readers
-    /// show no session; an answer means the thread still runs (`Late`).
+    /// unanswered too only with the queue or `syncs`, both dropped after the
+    /// unwinding thread's `NoSessionsOnUnwind` has published that no session
+    /// is open, so `Gone` holds once the readers show no session; an answer
+    /// means the thread still runs (`Late`).
     fn confirm_gone(&self, deadline: Instant) -> Unanswered {
         let (reply, rx) = mpsc::sync_channel(1);
         let mut msg = ControlMsg::Sync { reply };

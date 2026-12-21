@@ -99,10 +99,11 @@ public final class WhepServer extends NativeHandle {
      * 0 refuses every new viewer and keeps the connected ones; a lower number ends no
      * session; an offer already being admitted is admitted.
      *
-     * @throws IllegalArgumentException when {@code n} is negative
+     * @throws IllegalArgumentException when {@code n} is negative, also after
+     *     {@link #stop()}
      * @throws WebrtcException {@code SERVER} above 64 ("invalid server config:
      *     max_viewers must be 0 to 64; got 65"); {@code CLOSED} after {@link #stop()}
-     *     or once the media thread has died, whatever {@code n}
+     *     or once the media thread has died, for any {@code n} from 0 up
      * @throws IllegalStateException if closed
      */
     public void setMaxViewers(int n) throws WebrtcException {

@@ -809,8 +809,9 @@ impl Drop for NoSessionsOnUnwind {
                 .viewers_waiting_keyframe
                 .store(0, Ordering::Relaxed);
         }
-        // Under the lock `add_mount` reads it with, so no mount is added
-        // after the sweep above, and before the queues disconnect.
+        // Stored before the queues disconnect, under the lock `add_mount`
+        // reads it with. A mount added after the sweep above would have
+        // nothing to sweep: only this thread writes a mount's gauges.
         self.published.died.store(true, Ordering::Release);
     }
 }

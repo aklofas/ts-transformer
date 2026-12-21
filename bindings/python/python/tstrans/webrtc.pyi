@@ -255,10 +255,10 @@ class WhepServer:
     def set_max_viewers(self, n: int) -> None:
         """Change how many viewers may be connected at once, 0 to 64: 0
         refuses every new viewer and keeps the connected ones, a lower number
-        ends no session. Raises ``WebrtcError(SERVER)`` above 64, a
-        ``ValueError`` for a negative number and ``WebrtcError(CLOSED)``
-        after ``stop()`` or once the media thread has died, whatever the
-        number."""
+        ends no session. Raises a ``ValueError`` for a negative number (also
+        after ``stop()``), ``WebrtcError(SERVER)`` above 64 and
+        ``WebrtcError(CLOSED)`` after ``stop()`` or once the media thread has
+        died, for any number from 0 up."""
         ...
     def end_sessions(self, path: str) -> int:
         """Close every viewer session of the mount at ``path`` and return how

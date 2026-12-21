@@ -123,8 +123,8 @@ impl PyWhepServer {
     ///
     /// Raises `WebrtcError(SERVER)` above 64 ("invalid server config:
     /// max_viewers must be 0 to 64; got 65") and `WebrtcError(CLOSED)` once
-    /// the server is stopped or its media thread has died, whatever the
-    /// number; a negative number is a `ValueError`.
+    /// the server is stopped or its media thread has died, for any number
+    /// from 0 up; a negative number is a `ValueError`, also after a stop.
     pub fn set_max_viewers(&self, py: Python<'_>, n: &Bound<'_, PyAny>) -> PyResult<()> {
         let server = self.server(py)?;
         // An int too large for `usize` is above 64 all the same: the

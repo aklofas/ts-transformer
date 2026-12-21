@@ -3499,7 +3499,8 @@ try (WhepServer server = WhepServer.bind("whep://0.0.0.0:8889?advertise=192.0.2.
   and throws `WebrtcException(MOUNT)` for an unknown path and
   `WebrtcException(SERVER)` when the media thread does not answer in time.
   After `stop()`, and once a panic has ended the media thread, both throw
-  `WebrtcException(CLOSED)` whatever their argument, and so does `addMount`;
+  `WebrtcException(CLOSED)` for any path and any `n` from 0 up (a negative
+  `n` is an `IllegalArgumentException` first), and so does `addMount`;
   `removeMount` still removes the mount.
 
 ### Example: serve a `.ts` file to browsers
