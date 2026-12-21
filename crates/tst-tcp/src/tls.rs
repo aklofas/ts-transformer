@@ -108,9 +108,10 @@ impl TlsStream {
     /// The first half of an ordinary close: read what the peer has already
     /// sent, queue the `close_notify` behind the records rustls holds, then
     /// write them while the send buffer takes bytes, until all are written,
-    /// `deadline`, `stop()` or a socket error. A wait in which the send
-    /// buffer took nothing reads and discards what the peer has sent since,
-    /// so a peer blocked on its own write does not stop reading.
+    /// `deadline`, `stop()` or a socket error. A wait (at most
+    /// [`WRITE_OUT_STEP`]) in which the send buffer took nothing reads and
+    /// discards what the peer has sent since, so a peer blocked on its own
+    /// write does not stop reading.
     ///
     /// Returns the TLS bytes left unwritten, which are dropped (the receiver
     /// reads a truncated stream), and the error that stopped the writes.
@@ -134,6 +135,12 @@ impl TlsStream {
     }
 }
 
+/// The longest a write-out waits for room before it reads what the peer
+/// sent meanwhile: a peer that writes while it waits for us is drained a
+/// receive buffer per step, so its writes end within the close's bound and
+/// it reads again.
+const WRITE_OUT_STEP: std::time::Duration = std::time::Duration::from_millis(10);
+
 /// See [`TlsStream::write_out`].
 fn write_out<C, D>(
     conn: &mut C,
@@ -152,7 +159,7 @@ where
         if left.is_zero() || stop() {
             break;
         }
-        if let Err(e) = sock.set_wait(left.min(tst_core::cancel::CANCEL_POLL_INTERVAL)) {
+        if let Err(e) = sock.set_wait(left.min(WRITE_OUT_STEP)) {
             err = Some(e);
             break;
         }

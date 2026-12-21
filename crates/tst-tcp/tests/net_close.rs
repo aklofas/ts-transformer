@@ -572,8 +572,41 @@ mod tls {
         done: mpsc::Receiver<(Vec<u8>, TransportError)>,
     }
 
+    /// Write `len` bytes, retrying `Backpressure`, for at most 10 s or
+    /// until a write fails (the reads after it show what was lost).
+    fn write_back(t: &mut TcpTransport, len: usize) {
+        let until = Instant::now() + scaled(Duration::from_secs(10));
+        let chunk = [0x5Au8; 16 * 1024];
+        let mut left = len;
+        while left > 0 && Instant::now() < until {
+            let n = left.min(chunk.len());
+            match t.send_bytes(&chunk[..n]) {
+                Ok(()) => left -= n,
+                Err(TransportError::Backpressure { .. }) => {}
+                Err(e) => {
+                    eprintln!(
+                        "the receiver's write failed after {} bytes: {e:?}",
+                        len - left
+                    );
+                    return;
+                }
+            }
+        }
+    }
+
     impl StallingReceiver {
         fn spawn(certs: &Certs, stop_after: usize, resume: Duration) -> Self {
+            Self::spawn_writing(certs, stop_after, resume, 0)
+        }
+
+        /// As [`Self::spawn`]; when it resumes, the receiver first writes
+        /// `writes` bytes to the sender, then reads on.
+        fn spawn_writing(
+            certs: &Certs,
+            stop_after: usize,
+            resume: Duration,
+            writes: usize,
+        ) -> Self {
             let l = small_window_listener();
             let port = l.local_addr().unwrap().port();
             let server = Arc::clone(&certs.server);
@@ -581,6 +614,13 @@ mod tls {
             let (tx, done) = mpsc::channel();
             thread::spawn(move || {
                 let (s, addr) = l.accept().expect("peer accept");
+                if writes > 0 {
+                    // A small send buffer: its writes stop as soon as the
+                    // sender stops reading.
+                    socket2::SockRef::from(&s)
+                        .set_send_buffer_size(4096)
+                        .expect("SO_SNDBUF");
+                }
                 let mut t = tst_tcp::tls::accept_tls(s, addr, &TcpConfig::default(), server)
                     .expect("accept_tls");
                 let mut buf = vec![0u8; 64 * 1024];
@@ -594,6 +634,7 @@ mod tls {
                             if reads == stop_after {
                                 let at = closing_rx.recv().expect("the close began");
                                 sleep_until(at, resume);
+                                write_back(&mut t, writes);
                             }
                         }
                         Err(e) => break e,
@@ -635,6 +676,30 @@ mod tls {
             got.len()
         );
         assert_clean_and_whole(what, &got, &stream_end, &data[..accepted]);
+    }
+
+    /// A receiver that writes 256 KiB when the close begins, more than its
+    /// small send buffer and the sender's receive buffer hold, and only
+    /// then reads: the close reads and discards it while it writes out, so
+    /// the receiver's writes end and it reads every accepted byte, then
+    /// `close_notify`.
+    #[test]
+    fn a_receiver_that_writes_during_the_write_out_gets_every_byte_loopback() {
+        let certs = Certs::new();
+        let rx = StallingReceiver::spawn_writing(&certs, 2, Duration::ZERO, 256 << 10);
+        let mut t = TcpTransport::connect(&certs.url(rx.port)).expect("connect");
+        let data = numbered(BUNDLE * 8000);
+        let accepted = send_until_refused(&mut t, &data, 3);
+        let closing = rx.closing.clone();
+        let took = timed_end(&closing, || Transport::close(&mut t));
+        drop(t);
+        let (got, stream_end) = rx.end();
+        eprintln!(
+            "the sends accepted {accepted} bytes; the close took {took:?}; the receiver read \
+             {} bytes, then {stream_end:?}",
+            got.len()
+        );
+        assert_clean_and_whole("a writing receiver", &got, &stream_end, &data[..accepted]);
     }
 
     /// The records rustls held after refused sends, and the `close_notify`,

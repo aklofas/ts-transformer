@@ -258,8 +258,6 @@ fn read_on(
         if sock.set_wait(left.min(CANCEL_POLL_INTERVAL)).is_err() {
             return None;
         }
-        // Read before the call: a reset empties the kernel's queue.
-        let before = unsent(sock.get_ref());
         match sock.read(&mut chunk) {
             Ok(0) => return None,
             Ok(n) => discarded += n,
@@ -270,7 +268,15 @@ fn read_on(
                         | std::io::ErrorKind::TimedOut
                         | std::io::ErrorKind::Interrupted
                 ) => {}
-            Err(e) => return lost(before, format!("read error: {e}"), e.raw_os_error()),
+            // The kernel's count (sequence numbers) outlives the reset
+            // that emptied its queue.
+            Err(e) => {
+                return lost(
+                    unsent(sock.get_ref()),
+                    format!("read error: {e}"),
+                    e.raw_os_error(),
+                );
+            }
         }
     }
 }
