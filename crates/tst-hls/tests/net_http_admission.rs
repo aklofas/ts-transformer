@@ -833,6 +833,7 @@ fn second_source(test: &str) -> Option<IpAddr> {
 
 /// Threads that each open a connection, send a request for the segment,
 /// read nothing, and open another once the server has ended it.
+#[cfg(any(target_os = "linux", target_os = "macos"))]
 struct StalledClients {
     stop: std::sync::Arc<std::sync::atomic::AtomicBool>,
     /// Connections that ended with a reset.
@@ -840,6 +841,7 @@ struct StalledClients {
     threads: Vec<std::thread::JoinHandle<()>>,
 }
 
+#[cfg(any(target_os = "linux", target_os = "macos"))]
 impl StalledClients {
     /// `open` gives a connection to write the request on, and its socket
     /// to watch for the server's end.
@@ -915,6 +917,7 @@ impl StalledClients {
 }
 
 /// Plain connections from `src` for [`StalledClients`].
+#[cfg(any(target_os = "linux", target_os = "macos"))]
 fn plain_from(addr: SocketAddr, src: IpAddr) -> impl Fn() -> Option<(TcpStream, TcpStream)> {
     move || {
         let s = connect_from(addr, src);
@@ -925,6 +928,7 @@ fn plain_from(addr: SocketAddr, src: IpAddr) -> impl Fn() -> Option<(TcpStream, 
 
 /// Playlist requests every 50 ms for `run`: how many were served, of how
 /// many.
+#[cfg(any(target_os = "linux", target_os = "macos"))]
 fn served_over(addr: SocketAddr, src: IpAddr, run: Duration) -> (usize, usize) {
     let t0 = Instant::now();
     let (mut served, mut tries) = (0, 0);
@@ -957,12 +961,14 @@ fn status_from(addr: SocketAddr, src: IpAddr, wait: Duration) -> Option<u16> {
     String::from_utf8_lossy(&buf[9..12]).parse().ok()
 }
 
+#[cfg(any(target_os = "linux", target_os = "macos"))]
 const LOOPBACK: IpAddr = IpAddr::V4(std::net::Ipv4Addr::LOCALHOST);
 
 /// Clients that request a segment, read nothing, and connect again once
 /// the server ends the connection would hold every place for
 /// `write_timeout` (30 s); a newcomer takes the place of one whose client
 /// has taken nothing for three seconds.
+#[cfg(any(target_os = "linux", target_os = "macos"))]
 #[test]
 fn clients_that_read_nothing_and_connect_again_do_not_keep_others_out() {
     allow_open_files(1024);
@@ -1004,6 +1010,7 @@ fn silent_clients_from_one_address_do_not_keep_out_a_client_from_another() {
 /// Reads a response to its end, pausing `pause` after every `every` bytes
 /// of its body, at most `pauses` times; the body bytes read and its
 /// `Content-Length`.
+#[cfg(any(target_os = "linux", target_os = "macos"))]
 fn read_pausing(
     s: &mut TcpStream,
     every: usize,
@@ -1035,6 +1042,7 @@ fn read_pausing(
 /// Clients from one address that read nothing take no place from readers
 /// from another, even readers that pause longer than three seconds, while
 /// newcomers take theirs.
+#[cfg(any(target_os = "linux", target_os = "macos"))]
 #[test]
 fn stalled_clients_from_one_address_take_no_place_from_slow_readers_from_another() {
     let Some(second) = second_source("stalled_clients_from_one_address") else {
@@ -1074,6 +1082,7 @@ fn stalled_clients_from_one_address_take_no_place_from_slow_readers_from_another
 /// From one address, the connection whose client has taken nothing for
 /// longest gives its place, reset; one whose client took some of its
 /// response since keeps its place and its response.
+#[cfg(any(target_os = "linux", target_os = "macos"))]
 #[test]
 fn at_the_cap_the_connection_stalled_longest_gives_its_place_reset() {
     let (p, addr, _dir) = start("cap-longest", "max_connections=2", STALLING_SEGMENT);
@@ -1150,6 +1159,7 @@ fn a_connection_whose_client_takes_nothing_keeps_its_place_for_three_seconds() {
 /// A client that takes its response slowly, but takes some of it every
 /// quarter of a second, is never cut, while clients from its own address
 /// that read nothing give their places to newcomers.
+#[cfg(any(target_os = "linux", target_os = "macos"))]
 #[test]
 fn a_client_taking_its_response_slowly_is_never_cut_for_a_newcomer() {
     const SEGMENT: usize = 188 * 8_000;
@@ -2416,6 +2426,7 @@ mod tls {
 
     /// A TLS newcomer at the cap takes the place of a connection whose
     /// client has taken nothing for three seconds; that one is reset.
+    #[cfg(any(target_os = "linux", target_os = "macos"))]
     #[test]
     fn a_tls_newcomer_takes_the_place_of_a_client_that_takes_nothing() {
         let (p, addr, c, _dir, _cert_dir) =
@@ -2466,6 +2477,7 @@ mod tls {
         let Some(second) = second_source("silent_clients_from_one_address_tls") else {
             return;
         };
+        #[cfg(unix)]
         allow_open_files(2048);
         for (cap, silent) in [(8, 8), (64, 256)] {
             let (p, addr, c, _dir, _cert_dir) =

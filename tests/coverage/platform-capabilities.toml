@@ -325,7 +325,7 @@ platform = "macos-arm64,windows-msvc"
 capability = "tcp_unacknowledged_count"
 class = "gap"
 note = """
-Eleven tests are gated. Six free a place or keep it by the count of the
+Sixteen tests are gated. Six free a place or keep it by the count of the
 bytes the kernel holds that the client has not taken, which the server
 reads only on Linux (`SIOCOUTQ`, the server's FIN counted as one) and
 macOS (`SO_NWRITE`, the send buffer's bytes, the FIN not counted), and are
@@ -342,8 +342,15 @@ client that takes the whole response and keeps its socket holds its place
 until the write timeout, and the rate rule holds only while the server
 writes. One more keeps a client's place at the cap while its request
 waits unread in the kernel (`FIONREAD`, read on Linux and macOS only):
-elsewhere that client can be closed for a newcomer. Their first macOS
-runs are on CI. Four are
+elsewhere that client can be closed for a newcomer. Five more need a
+newcomer at the cap to find a client that has taken nothing, read from
+the acknowledged bytes on Linux and macOS; elsewhere it is read from the
+writes the kernel takes, which wait only once its buffers are full, and
+that was not measured: the stalled clients that connect again, stalled
+clients of one address against slow readers of another, the stalled
+connection a newcomer resets, a slow reader never cut, and a TLS
+newcomer taking a stalled place. Their first macOS runs are on CI. Four
+are
 `#[cfg(target_os = "linux")]`: the kernel's hold for a client that reads
 nothing at two send buffers, and a connection between requests giving its
 place to a newcomer only once its kernel holds nothing, read what each
