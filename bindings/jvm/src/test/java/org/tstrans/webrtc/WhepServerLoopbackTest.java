@@ -173,7 +173,7 @@ class WhepServerLoopbackTest {
             try {
                 assertTrue(WebrtcProbe.nLoopbackViewerProbe(s.nativeHandleForTest(), "/cam",
                     false) > 0, "the viewer received no frame");
-                // The session stays connected after the probe's viewer is gone, and every
+                // The session stays connected after the test viewer is gone, and every
                 // record pushed meanwhile is skipped for it.
                 Thread.sleep(300);
             } finally {

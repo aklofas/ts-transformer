@@ -541,7 +541,7 @@ def test_a_viewer_without_a_data_channel_counts_every_klv_record_skipped(server)
     pusher = _start_pushing_video_and_klv(m, done, failures)
     try:
         assert probe(server, "/cam") > 0
-        # The session stays connected after the probe's viewer is gone, and
+        # The session stays connected after the test viewer is gone, and
         # every record pushed meanwhile is skipped for it.
         time.sleep(0.3)
     finally:
