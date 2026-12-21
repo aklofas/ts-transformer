@@ -114,7 +114,8 @@ public final class HttpLimits {
 
     /**
      * Each connection's send buffer in the kernel, in bytes (default 262 144);
-     * {@code 0} leaves it to the kernel's own sizing.
+     * {@code 0} leaves it to the kernel's own sizing, and the server takes a
+     * value from 1 to 4 095 as 4 096.
      *
      * @throws IllegalArgumentException if {@code bytes < 0}
      */

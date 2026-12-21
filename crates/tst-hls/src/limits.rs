@@ -206,11 +206,13 @@ pub struct HttpLimits {
     /// sizing, which grows a loopback connection's buffer to about 2.6 MB
     /// on Linux and a distant one's up to the system's most. It bounds what
     /// the kernel holds for a client that stops reading, which the cap
-    /// multiplies; no write hands the kernel more than it. Linux doubles the value set for its own bookkeeping and
-    /// holds about 416 KiB at the default, which carries about 40 Mbit/s to
-    /// a client 100 ms away (measured on Linux: 37 to 42 Mbit/s); where it
-    /// is not doubled, about 21 Mbit/s by arithmetic (256 KiB a round trip;
-    /// not measured).
+    /// multiplies. It is also the most the server hands the kernel in one
+    /// write, so a value from 1 to 4 095 counts as 4 096: smaller writes
+    /// would keep the server's one thread busy. Linux doubles the value set
+    /// for its own bookkeeping and holds about 416 KiB at the default, which
+    /// carries about 40 Mbit/s to a client 100 ms away (measured on Linux:
+    /// 37 to 42 Mbit/s); where it is not doubled, about 21 Mbit/s by
+    /// arithmetic (256 KiB a round trip; not measured).
     pub send_buffer: u64,
 }
 
@@ -230,6 +232,9 @@ pub(crate) const MAX_HEADERS: u64 = 1024;
 /// (`tst_core`'s `MAX_BYTE_SIZE`), far above what a kernel grants (Linux
 /// caps it at `wmem_max`).
 pub(crate) const MAX_SEND_BUFFER: u64 = 256 * 1024 * 1024;
+
+/// The least a `send_buffer` other than 0 counts as.
+const MIN_SEND_BUFFER: u64 = 4096;
 
 impl Default for HttpLimits {
     fn default() -> Self {
@@ -293,6 +298,15 @@ impl HttpLimits {
     pub fn with_send_buffer(mut self, send_buffer: u64) -> Self {
         self.send_buffer = send_buffer;
         self
+    }
+
+    /// `send_buffer` as the server uses it: 0 for the kernel's own sizing,
+    /// else at least [`MIN_SEND_BUFFER`].
+    pub(crate) fn server_send_buffer(&self) -> u64 {
+        match self.send_buffer {
+            0 => 0,
+            bytes => bytes.max(MIN_SEND_BUFFER),
+        }
     }
 
     /// The first field that is zero where zero is not allowed, or over its

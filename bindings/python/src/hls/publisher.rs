@@ -443,7 +443,8 @@ impl PyHlsPublisherBuilder {
     /// `from_url` replaces them all. Times are in milliseconds. A value the server cannot run with (a zero cap
     /// or timeout, a head limit or send buffer over its most) raises
     /// `HlsError(INVALID_CONFIG)` at `build()`; a negative value, or one of
-    /// `2**64` or more, raises `OverflowError` at this call.
+    /// `2**64` or more, raises `OverflowError` at this call. The server takes
+    /// a `send_buffer` from 1 to 4095 bytes as 4096.
     ///
     /// At `max_connections` a newcomer takes the place of an idle
     /// connection: of the client sources (an IPv4 address or an IPv6 /64)
@@ -589,7 +590,8 @@ pub(crate) struct PyHttpLimits {
     /// The slowest a client may take a response, in bytes a second.
     #[pyo3(get)]
     min_send_rate: u64,
-    /// Each connection's send buffer in the kernel (0: the kernel's own).
+    /// Each connection's send buffer in the kernel (0: the kernel's own;
+    /// the server takes 1 to 4095 as 4096).
     #[pyo3(get)]
     send_buffer: u64,
     /// The largest request head.

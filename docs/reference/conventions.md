@@ -410,7 +410,7 @@ bind URL takes no query.
 | `playlist_window` | Segments kept in a live playlist | count | `hls(s)` |
 | `request_timeout` | Deadline for the TLS handshake, then for each request head; also the keep-alive idle bound | milliseconds | `hls(s)` |
 | `segment_duration` | Target segment length | seconds | `hls(s)` |
-| `send_buffer` | Each connection's send buffer in the kernel; 0 leaves it to the kernel | bytes with the `K`/`M` forms | `hls(s)` |
+| `send_buffer` | Each connection's send buffer in the kernel; 0 leaves it to the kernel, 1 to 4 095 count as 4 096 | bytes with the `K`/`M` forms | `hls(s)` |
 | `write_timeout` | A write that makes no progress this long resets the connection | milliseconds | `hls(s)` |
 | `aes-type` | Encryption key size | 128, 192 or 256; needs `secret` | `rist` |
 | `bandwidth` | Alias of `recovery_maxbitrate`; a different value is an error | kilobits per second | `rist` |

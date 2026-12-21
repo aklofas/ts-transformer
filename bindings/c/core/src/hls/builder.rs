@@ -507,8 +507,8 @@ pub unsafe extern "C" fn tst_hls_publisher_builder_min_send_rate(
 }
 
 /// Set each connection's send buffer in the kernel, in bytes (default
-/// 262 144); `0` leaves it to the kernel's own sizing. The other limits
-/// keep their values.
+/// 262 144); `0` leaves it to the kernel's own sizing, and the server takes
+/// a value from 1 to 4 095 as 4 096. The other limits keep their values.
 ///
 /// Returns 0 on success, `TST_E_INVALID_CONFIG` if `b` is null. A value
 /// over the server's most is refused by `tst_hls_publisher_builder_build`

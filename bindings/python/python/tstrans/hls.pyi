@@ -428,6 +428,7 @@ class HlsPublisherBuilder:
         milliseconds. A value the server cannot run with raises
         ``HlsError(kind=INVALID_CONFIG)`` at :meth:`build`; a negative value,
         or one of ``2**64`` or more, raises ``OverflowError`` at this call.
+        The server takes a ``send_buffer`` from 1 to 4095 bytes as 4096.
 
         At ``max_connections`` a newcomer takes the place of an idle
         connection: of the client sources (an IPv4 address or an IPv6 /64)

@@ -879,7 +879,7 @@ impl Body for Tracked {
 
 /// Every admitted socket passes through here before its task is spawned.
 fn setup(sock: TcpStream, server: &Arc<Server>) -> Conn {
-    set_send_buffer(&sock, server.limits.send_buffer);
+    set_send_buffer(&sock, server.limits.server_send_buffer());
     #[cfg(target_os = "macos")]
     allow_options_after_shutdown(&sock);
     let cancel = server.cancel.child_token();
@@ -1078,7 +1078,7 @@ struct StallGuard {
     min_send_rate: u64,
     /// The most one write hands the kernel: `send_buffer`, unbounded when
     /// that is 0. A kernel that takes a whole write while it holds less than
-    /// its buffer, as Windows does, then holds at most about twice the
+    /// its buffer, as Windows appears to, then holds at most about twice the
     /// buffer, and takes a response in steps the rate rule can count: one
     /// large write it took at once would leave the next waiting while the
     /// client reads all of it, however fast.
@@ -1167,7 +1167,7 @@ impl StallGuard {
             sock: Some(sock),
             write_timeout: limits.write_timeout,
             min_send_rate: limits.min_send_rate,
-            write_cap: match limits.send_buffer {
+            write_cap: match limits.server_send_buffer() {
                 0 => usize::MAX,
                 bytes => size(bytes),
             },
@@ -2387,6 +2387,32 @@ mod tests {
                 one <= 4096 && several <= 4096,
                 "{one} and {several} bytes in one write"
             );
+        });
+    }
+
+    /// The server writes from one thread: a send buffer of a few bytes would
+    /// have it write a segment a few bytes at a time.
+    #[test]
+    fn a_send_buffer_below_4096_bytes_counts_as_4096() {
+        use tokio::io::AsyncWriteExt;
+        on_a_runtime(async {
+            for (asked, one_write) in [(1, 4096), (4095, 4096), (4097, 4097)] {
+                let listener = TcpListener::bind("127.0.0.1:0").await.unwrap();
+                let _client = std::net::TcpStream::connect(listener.local_addr().unwrap()).unwrap();
+                let (sock, _) = listener.accept().await.unwrap();
+                let cancel = CancellationToken::new();
+                let activity = Arc::new(Activity::new(&sock, &cancel));
+                let mut guard = StallGuard::new(
+                    sock,
+                    &HttpLimits::default().with_send_buffer(asked),
+                    cancel,
+                    Arc::new(Counters::default()),
+                    activity,
+                    oneshot::channel().0,
+                );
+                let wrote = guard.write(&[0u8; 64 * 1024]).await.unwrap();
+                assert_eq!(wrote, one_write, "send_buffer={asked}");
+            }
         });
     }
 

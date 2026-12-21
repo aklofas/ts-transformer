@@ -243,8 +243,8 @@ and C has one setter per limit (`tst_hls_publisher_builder_max_connections`,
 (`tst_hls_publisher_builder_get_max_connections`, …). In every binding the
 later call wins: a `from_url` (JVM `fromUrl`) replaces the limits set before
 it, and a limits call after a `from_url` changes what the URL set. A zero
-cap or timeout is refused when the publisher is built. A head limit or send buffer over its most is refused where it is
-given: in a URL when the URL is parsed (kind `URL`), through a setter when
+cap or timeout is refused when the publisher is built. A head limit or send
+buffer over its most is refused where it is given: in a URL when the URL is parsed (kind `URL`), through a setter when
 the publisher is built (kind `INVALID_CONFIG`); C reports `TST_E_HLS_CONFIG`
 on both paths.
 
@@ -254,7 +254,7 @@ on both paths.
 | `request_timeout` | 10 s | The TLS handshake, then each request head, each on its own. It is also the keep-alive idle bound: a connection that sends no next request within it is closed, counted from when the last response was handed to the kernel, not from when the client had it. |
 | `write_timeout` | 30 s | A write that makes no progress this long resets the connection. |
 | `min_send_rate` | 32 KiB a second | The slowest a client may take a response (0 turns the rule off). |
-| `send_buffer` | 256 KiB | Each connection's send buffer in the kernel (0 leaves it to the kernel). |
+| `send_buffer` | 256 KiB | Each connection's send buffer in the kernel (0 leaves it to the kernel; 1 to 4 095 count as 4 096). |
 | `max_header_bytes` | 16 KiB (at most 64 KiB) | The largest request head; a larger one is answered `431`. |
 | `max_headers` | 64 (at most 1 024) | The most header lines in one request; more are answered `431`. |
 
