@@ -1520,7 +1520,7 @@ fn a_closed_connection_whose_client_takes_nothing_gives_its_place_after_three_se
 /// depends on the kernel.
 #[cfg(any(target_os = "linux", target_os = "macos"))]
 #[test]
-fn a_client_taking_its_response_slowly_is_never_cut_for_a_newcomer() {
+fn a_client_reading_256_kib_a_second_on_loopback_keeps_its_place() {
     const SEGMENT: usize = 188 * 8_000;
     allow_open_files(1024);
     let (p, addr, _dir) = start_both("cap-slow", "max_connections=4", SEGMENT);

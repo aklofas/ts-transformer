@@ -352,8 +352,8 @@ readers of another, readers of the largest source beside stalled clients
 of another, the stalled connection a newcomer resets, also when it
 joined last, a newcomer that takes no stalled place of its own source,
 the bound at half a short write timeout, a closed connection whose
-client takes nothing, a slow reader never cut, and a TLS newcomer taking
-a stalled place. On macOS
+client takes nothing, a client reading 256 KiB a second on loopback
+keeping its place, and a TLS newcomer taking a stalled place. On macOS
 their second client source is `::1` against `127.0.0.1` on a dual-stack
 bind. Their first macOS runs are on CI. Five are
 `#[cfg(target_os = "linux")]`: a stalled place taken from the source
