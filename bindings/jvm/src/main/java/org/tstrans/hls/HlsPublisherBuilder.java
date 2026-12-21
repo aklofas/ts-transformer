@@ -7,7 +7,7 @@ import org.tstrans.HlsException;
  * Builder for {@link HlsPublisher}. Pure Java: setters accumulate, {@link #build()}
  * makes one native call. {@link #fromUrl(String)} seeds the native builder from
  * an {@code hls://} / {@code hlss://} URL first. For the HTTP limits the later call
- * wins, as in Rust, Python and C: a later {@code fromUrl} replaces limits set with
+ * wins, as in Python and C: a later {@code fromUrl} replaces limits set with
  * {@link #httpLimits(HttpLimits)} before it. Every other setter overlays the URL
  * whatever the call order on the Java side.
  */
