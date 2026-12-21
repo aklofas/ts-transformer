@@ -1,6 +1,6 @@
 # tst-tcp integration-test map
 
-The tst-tcp test suite uses **nine standalone binaries** — one file per domain.
+The tst-tcp test suite uses **ten standalone binaries** — one file per domain.
 Unlike the crates that were reorganised into `#[path] mod` domain harnesses
 (tst-rtp, tst-srt, …), tst-tcp's tests were small enough to stay as individual
 top-level binaries; no test reorganisation has occurred. This file documents
@@ -19,6 +19,7 @@ what each binary covers.
 | `net_connect_timeout` | `tls`, Linux | A `tcps://` connect that runs out `connect_timeout` reports `ConnectTimeout`, like `tcp://`, against a listener with a full accept queue. |
 | `net_conformance` | (default) | The tst-core transport conformance kit over plain `tcp://` loopback pairs, including the cancel rows and the peer-EOF-is-not-a-cancel row. |
 | `net_cancelled_reset` | (default; its `tls` module with `tls`; three tests Linux only) | A sender whose caller cancelled it resets the connection at its end when written bytes have not left the machine (`TcpTransport::abandon`, plain and `tcps://`); every other end (close, finish, drop, a managed wrapper, a binding layer's own wake, an end after `finish`) delivers every byte and an end of file, checked only once bytes were still held in the sender's kernel. |
+| `net_send_deadline` | (default; its `tls` module with `tls`) | A send that reports `Backpressure` has taken nothing: through a slow or a stalled peer on a small window, plain and `tcps://`, and through `Sender` and `MuxSender`, the peer reads each byte once, in order (on Windows each test also requires that a send was refused); a cancel ends a send parked on a full buffer within about one tick; receives that run out their tick lose nothing. |
 
 ## Equivalence note
 

@@ -637,10 +637,7 @@ enum End {
 /// byte, in order, and the end of the stream.
 fn delivers_every_byte(end: End) {
     let mut peer = Peer::spawn(Start::After(ms(200)), Pace::Slow);
-    // On Windows the kernel has already taken a send that reports
-    // `Backpressure`, so the retry these helpers make arrives twice. A send
-    // buffer that holds the whole payload keeps every send from waiting.
-    let url = peer.url(if cfg!(windows) { "?sndbuf=1M" } else { "" });
+    let url = peer.url("");
     let data = payload(GUARD_BUNDLES);
     let fire = |c: Option<Arc<dyn TransportCancel + Send + Sync>>| {
         c.expect("tcp has a cancel handle").cancel()
