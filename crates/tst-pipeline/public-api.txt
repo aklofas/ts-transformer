@@ -2194,6 +2194,7 @@ impl<T: tst_core::transport::Transport + 'static> tst_core::transport::Transport
 pub fn tst_pipeline::reconnect::ManagedTransport<T>::abandon(&mut self)
 pub fn tst_pipeline::reconnect::ManagedTransport<T>::cancel_handle(&self) -> core::option::Option<alloc::sync::Arc<(dyn tst_core::transport::TransportCancel + core::marker::Send + core::marker::Sync)>>
 pub fn tst_pipeline::reconnect::ManagedTransport<T>::close(&mut self)
+pub fn tst_pipeline::reconnect::ManagedTransport<T>::finish(&mut self) -> core::result::Result<(), tst_core::transport::TransportError>
 pub fn tst_pipeline::reconnect::ManagedTransport<T>::is_alive(&self) -> bool
 pub fn tst_pipeline::reconnect::ManagedTransport<T>::max_payload(&self) -> usize
 pub fn tst_pipeline::reconnect::ManagedTransport<T>::send_bytes(&mut self, &[u8]) -> core::result::Result<(), tst_core::transport::TransportError>
@@ -2947,6 +2948,7 @@ impl<T: tst_core::transport::Transport + 'static> tst_core::transport::Transport
 pub fn tst_pipeline::reconnect::ManagedTransport<T>::abandon(&mut self)
 pub fn tst_pipeline::reconnect::ManagedTransport<T>::cancel_handle(&self) -> core::option::Option<alloc::sync::Arc<(dyn tst_core::transport::TransportCancel + core::marker::Send + core::marker::Sync)>>
 pub fn tst_pipeline::reconnect::ManagedTransport<T>::close(&mut self)
+pub fn tst_pipeline::reconnect::ManagedTransport<T>::finish(&mut self) -> core::result::Result<(), tst_core::transport::TransportError>
 pub fn tst_pipeline::reconnect::ManagedTransport<T>::is_alive(&self) -> bool
 pub fn tst_pipeline::reconnect::ManagedTransport<T>::max_payload(&self) -> usize
 pub fn tst_pipeline::reconnect::ManagedTransport<T>::send_bytes(&mut self, &[u8]) -> core::result::Result<(), tst_core::transport::TransportError>

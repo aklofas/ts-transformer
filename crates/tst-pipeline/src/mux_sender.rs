@@ -1144,7 +1144,11 @@ impl<T: Transport> MuxSender<T> {
     /// # Errors
     ///
     /// The first drain error, after which the remaining pending bytes
-    /// are abandoned; the sender is marked closed and the transport
+    /// are abandoned; without one, what the transport's close could not
+    /// deliver ([`Transport::finish`]: over `tcp://` / `tcps://`, TLS
+    /// records a receiver stalled past the close's bound never took, or
+    /// what the kernel had not sent when the receiver reset the connection
+    /// during the close). The sender is marked closed and the transport
     /// closed regardless of the drain outcome (`finish` never leaves
     /// the sender half-open), never abandoned, also after the caller's
     /// cancel. A poisoned inner lock surfaces as
@@ -1170,8 +1174,9 @@ impl<T: Transport> MuxSender<T> {
         }
         let drained = inner.drain_pending();
         inner.closed = true;
-        inner.transport.close();
-        drained
+        let ended = inner.transport.finish();
+        drained?;
+        ended.map_err(Into::into)
     }
 
     /// Drop the bytes a failed send retained, without offering them to the
@@ -3246,6 +3251,31 @@ mod ending_tests {
             let _ = m.finish();
             assert_eq!(seen(&ends), ["close"], "cancelled {cancelled}");
         }
+    }
+
+    /// `finish` returns what the transport's close could not deliver; a
+    /// close and a drop close without asking.
+    #[test]
+    fn finish_reports_what_the_close_could_not_deliver_and_close_does_not_ask() {
+        use crate::ending::testing::Reporting;
+        let (t, ends) = Reporting::new();
+        let m = MuxSender::new(t, MuxerConfig::default()).expect("mux sender");
+        match m.finish() {
+            Err(MuxSenderError {
+                source: MuxSenderErrorSource::Transport(e),
+                ..
+            }) => assert_eq!(e, Reporting::report()),
+            other => panic!("finish returned {other:?}"),
+        }
+        assert_eq!(seen(&ends), ["finish"]);
+        let (t, ends) = Reporting::new();
+        MuxSender::new(t, MuxerConfig::default())
+            .expect("mux sender")
+            .close();
+        assert_eq!(seen(&ends), ["close"]);
+        let (t, ends) = Reporting::new();
+        drop(MuxSender::new(t, MuxerConfig::default()).expect("mux sender"));
+        assert_eq!(seen(&ends), ["close"]);
     }
 
     /// A transport whose next send, once `park` is set, waits until its

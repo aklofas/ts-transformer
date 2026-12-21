@@ -5302,6 +5302,37 @@ bindings = ["c:n/a(Rust transport method; the bindings reach it through a shell'
 scenario_ids = []
 tier = "A"
 
+[[surface]]
+kind = "rust"
+crate = "tst-core"
+item = "tst_core::transport::Transport::finish"
+owning_tests = ["crates/tst-core/src/transport.rs", "crates/tst-pipeline/src/sender/mod.rs", "crates/tst-tcp/tests/net_close.rs"]
+bindings = ["c:n/a(Rust transport hook; the bindings reach it through a shell's finish, e.g. tst_tcp_mux_sender_finish)", "python:n/a(Rust transport hook; the bindings reach it through tstrans.shells.Sender.finish and MuxSender.finish)", "java:n/a(Rust transport hook; the bindings reach it through org.tstrans.shells.Sender.finish and MuxSender.finish)", "swift:deferred", "kotlin:deferred"]
+scenario_ids = []
+tier = "A"
+
+[[exempt]]
+item = "tst_core::Transport::finish"
+reason = "top-level re-export of tst_core::transport::Transport::finish; see that entry for coverage"
+
+[[surface]]
+kind = "rust"
+crate = "tst-tcp"
+item = "tst_tcp::transport::TcpTransport::finish"
+owning_tests = ["crates/tst-tcp/tests/net_close.rs"]
+bindings = ["c:n/a(Rust transport method; the bindings reach it through a shell's finish, e.g. tst_tcp_mux_sender_finish)", "python:n/a(Rust transport method; the bindings reach it through tstrans.shells.Sender.finish and MuxSender.finish)", "java:n/a(Rust transport method; the bindings reach it through org.tstrans.shells.Sender.finish and MuxSender.finish)", "swift:deferred", "kotlin:deferred"]
+scenario_ids = []
+tier = "A"
+
+[[surface]]
+kind = "rust"
+crate = "tst-pipeline"
+item = "tst_pipeline::reconnect::ManagedTransport::finish"
+owning_tests = ["crates/tst-pipeline/src/reconnect/mod.rs"]
+bindings = ["c:n/a(Rust transport method; the bindings reach it through a managed shell's finish)", "python:n/a(Rust transport method; the bindings reach it through a managed shell's finish)", "java:n/a(Rust transport method; the bindings reach it through a managed shell's finish)", "swift:deferred", "kotlin:deferred"]
+scenario_ids = []
+tier = "A"
+
 [[exempt]]
 item = "tst_pipeline::mux_publisher::Segmented"
 reason = "the transport in MuxPublisher's generic position (MuxSender<Segmented<P>>); public only because the newtype's inner type is, constructed by MuxPublisher alone — every binding holds MuxPublisher<HlsPublisher>, whose rows carry the coverage"

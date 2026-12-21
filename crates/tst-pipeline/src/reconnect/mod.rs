@@ -1560,7 +1560,14 @@ impl<T: Transport + 'static> Transport for ManagedTransport<T> {
     /// cancel and a shell's own wake both set it, so the shell above
     /// decides, and calls [`Transport::abandon`] after the caller's cancel.
     fn close(&mut self) {
-        self.end(Ending::Close);
+        self.end(|t| t.close());
+    }
+
+    /// As [`Transport::close`], with the live inner transport's own report
+    /// ([`Transport::finish`]); `Ok(())` when there is no live inner
+    /// transport.
+    fn finish(&mut self) -> Result<(), TransportError> {
+        self.end(|t| t.finish()).unwrap_or(Ok(()))
     }
 
     /// As [`Transport::close`], with the inner transport's `abandon` in
@@ -1573,7 +1580,7 @@ impl<T: Transport + 'static> Transport for ManagedTransport<T> {
         } else {
             Ending::Abandon
         };
-        self.end(e);
+        self.end(|t| e.apply(t));
     }
 
     fn cancel_handle(&self) -> Option<Arc<dyn TransportCancel + Send + Sync>> {
@@ -1599,9 +1606,10 @@ impl<T: Transport + 'static> Transport for ManagedTransport<T> {
 }
 
 impl<T: Transport + 'static> ManagedTransport<T> {
-    /// The body of `close` and `abandon`: `ending` says how the live
-    /// inner transport ends.
-    fn end(&mut self, ending: Ending) {
+    /// The body of `close`, `finish` and `abandon`: `end_inner` ends the
+    /// live inner transport, and its result is returned (`None` without
+    /// one).
+    fn end<R>(&mut self, end_inner: impl FnOnce(&mut T) -> R) -> Option<R> {
         self.ended = true;
         // Latch, wake the backoff wait, AND fire the live inner's wake
         // handle and the factory's slot BEFORE the join below: a worker
@@ -1639,8 +1647,9 @@ impl<T: Transport + 'static> ManagedTransport<T> {
         if let Ok(mut guard) = self.inner.lock()
             && let Some(t) = guard.as_mut()
         {
-            ending.apply(t);
+            return Some(end_inner(t));
         }
+        None
     }
 }
 
@@ -2890,6 +2899,31 @@ mod ending_tests {
         let (mut m, ends) = managed();
         m.abandon();
         assert_eq!(seen(&ends), ["abandon"]);
+    }
+
+    /// `finish` returns the live inner transport's report; `close` closes
+    /// it without asking.
+    #[test]
+    fn finish_forwards_the_inner_report() {
+        use crate::ending::testing::Reporting;
+        let (t, ends) = Reporting::new();
+        let mut m = ManagedTransport::new(
+            t,
+            || Err(TransportError::Closed),
+            ReconnectPolicy::default(),
+        )
+        .expect("the policy validates");
+        assert_eq!(m.finish(), Err(Reporting::report()));
+        assert_eq!(seen(&ends), ["finish"]);
+        let (t, ends) = Reporting::new();
+        let mut m = ManagedTransport::new(
+            t,
+            || Err(TransportError::Closed),
+            ReconnectPolicy::default(),
+        )
+        .expect("the policy validates");
+        m.close();
+        assert_eq!(seen(&ends), ["close"]);
     }
 
     #[test]

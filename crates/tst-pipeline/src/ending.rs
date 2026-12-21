@@ -147,6 +147,50 @@ pub(crate) mod testing {
         }
     }
 
+    /// A transport whose close reports what it could not deliver through
+    /// `Transport::finish`, and records `finish` apart from `close`.
+    pub(crate) struct Reporting {
+        pub(crate) ends: Ends,
+    }
+
+    impl Reporting {
+        pub(crate) fn new() -> (Self, Ends) {
+            let ends = Ends::default();
+            let t = Self {
+                ends: Arc::clone(&ends),
+            };
+            (t, ends)
+        }
+
+        /// What its `finish` returns.
+        pub(crate) fn report() -> TransportError {
+            TransportError::Broken {
+                msg: "the close ended with 7 accepted bytes undelivered".into(),
+                errno_code: None,
+                cause: tst_core::transport::BrokenCause::Unspecified,
+            }
+        }
+    }
+
+    impl Transport for Reporting {
+        fn send_bytes(&mut self, _: &[u8]) -> Result<(), TransportError> {
+            Ok(())
+        }
+        fn max_payload(&self) -> usize {
+            1316
+        }
+        fn close(&mut self) {
+            self.ends.lock().unwrap().push("close");
+        }
+        fn finish(&mut self) -> Result<(), TransportError> {
+            self.ends.lock().unwrap().push("finish");
+            Err(Self::report())
+        }
+        fn is_alive(&self) -> bool {
+            true
+        }
+    }
+
     /// What `ends` holds now.
     pub(crate) fn seen(ends: &Ends) -> Vec<&'static str> {
         ends.lock().unwrap().clone()

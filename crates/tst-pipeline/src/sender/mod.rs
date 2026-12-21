@@ -556,6 +556,11 @@ impl<T: Transport> Sender<T> {
     ///
     /// - The first send error (as [`Self::flush`]); the bundles not yet
     ///   sent are abandoned.
+    /// - Otherwise what the transport's close could not deliver
+    ///   ([`Transport::finish`]): over `tcp://` / `tcps://`, TLS records a
+    ///   receiver stalled past the close's bound never took, or what the
+    ///   kernel had not sent when the receiver reset the connection during
+    ///   the close (`Broken`).
     /// - Otherwise [`TsFramingError::UnsentTail`] (kind `InputMalformed`)
     ///   when bytes are left that could not be sent as whole aligned TS
     ///   packets: a partial last packet (in both framing modes), packets
@@ -576,7 +581,7 @@ impl<T: Transport> Sender<T> {
         if self.closed {
             return Ok(());
         }
-        self.end(Ending::Close)
+        self.end(|t| t.finish())
     }
 
     /// Ends the stream as [`Self::finish`] does, best-effort and without
@@ -600,18 +605,23 @@ impl<T: Transport> Sender<T> {
     /// The end of the stream, shared by `finish`, `close` and drop: one
     /// attempt at everything a flush sends and everything the framer's
     /// end-of-stream pass still verifies, then the sender is closed and
-    /// the transport with it (closed or abandoned, as `ending` says). A
-    /// send error is the result; without one, bytes the framer could not
-    /// verify are.
-    fn end(&mut self, ending: Ending) -> Result<(), SenderError> {
+    /// the transport with it (`end_transport`: `finish`'s report, or the
+    /// close or abandon an ending says). A send error is the result;
+    /// without one, the transport's report; without that, bytes the framer
+    /// could not verify.
+    fn end(
+        &mut self,
+        end_transport: impl FnOnce(&mut T) -> Result<(), TransportError>,
+    ) -> Result<(), SenderError> {
         let sent = self.drain_pending().and_then(|()| {
             let bundles = self.framing.finish();
             self.send_framed(bundles)
         });
         let left = self.framing.buffered_bytes();
         self.closed = true;
-        ending.apply(&mut self.transport);
+        let ended = end_transport(&mut self.transport);
         sent?;
+        ended?;
         if left > 0 {
             return Err(TsFramingError::UnsentTail { bytes: left as u64 }.into());
         }
@@ -622,8 +632,10 @@ impl<T: Transport> Sender<T> {
         if let Err(SenderError {
             source: SenderErrorSource::Framing(TsFramingError::UnsentTail { bytes }),
             ..
-        }) = self.end(ending)
-        {
+        }) = self.end(|t| {
+            ending.apply(t);
+            Ok(())
+        }) {
             tracing::warn!(
                 bytes,
                 "Sender closed with bytes it could not send as whole aligned TS packets"
@@ -1546,6 +1558,48 @@ mod ending_tests {
             let (mut s, ends) = sender(cancelled);
             let _ = s.finish();
             assert_eq!(seen(&ends), ["close"], "cancelled {cancelled}");
+        }
+    }
+
+    /// `finish` returns what the transport's close could not deliver; a
+    /// close and a drop close without asking.
+    #[test]
+    fn finish_reports_what_the_close_could_not_deliver_and_close_does_not_ask() {
+        use crate::ending::testing::Reporting;
+        let (t, ends) = Reporting::new();
+        let mut s = Sender::new(t, SenderConfig::default());
+        match s.finish() {
+            Err(SenderError {
+                source: SenderErrorSource::Transport(e),
+                ..
+            }) => assert_eq!(e, Reporting::report()),
+            other => panic!("finish returned {other:?}"),
+        }
+        assert_eq!(seen(&ends), ["finish"]);
+        let (t, ends) = Reporting::new();
+        Sender::new(t, SenderConfig::default()).close();
+        assert_eq!(seen(&ends), ["close"]);
+        let (t, ends) = Reporting::new();
+        drop(Sender::new(t, SenderConfig::default()));
+        assert_eq!(seen(&ends), ["close"]);
+    }
+
+    /// Bytes the framer could not send as TS come after the transport's
+    /// report: the bytes the transport accepted and lost are the larger
+    /// loss.
+    #[test]
+    fn the_close_report_comes_before_an_unsent_tail() {
+        use crate::ending::testing::Reporting;
+        let (t, _) = Reporting::new();
+        let mut s = Sender::new(t, SenderConfig::default());
+        s.send_ts(&[0x47, 0x1F, 0xFF])
+            .expect("a partial packet is held");
+        match s.finish() {
+            Err(SenderError {
+                source: SenderErrorSource::Transport(e),
+                ..
+            }) => assert_eq!(e, Reporting::report()),
+            other => panic!("finish returned {other:?}"),
         }
     }
 
