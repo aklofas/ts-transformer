@@ -447,13 +447,13 @@ struct Activity {
     /// closed.
     ended: AtomicBool,
     /// The connection's socket, open until `ended`.
-    #[cfg(target_os = "linux")]
+    #[cfg(any(target_os = "linux", target_os = "macos"))]
     fd: std::os::fd::RawFd,
 }
 
 impl Activity {
     fn new(sock: &TcpStream, cancel: &CancellationToken) -> Self {
-        #[cfg(not(target_os = "linux"))]
+        #[cfg(not(any(target_os = "linux", target_os = "macos")))]
         let _ = sock;
         Self {
             responding: AtomicUsize::new(0),
@@ -461,7 +461,7 @@ impl Activity {
             evict: cancel.child_token(),
             wrote: AtomicBool::new(false),
             ended: AtomicBool::new(false),
-            #[cfg(target_os = "linux")]
+            #[cfg(any(target_os = "linux", target_os = "macos"))]
             fd: std::os::fd::AsRawFd::as_raw_fd(sock),
         }
     }
@@ -477,8 +477,9 @@ impl Activity {
     /// Whether the connection waits for its first request, or between two,
     /// with nothing of it in the kernel: no response in progress, not
     /// ended, and, once the server has written to it, a count of zero
-    /// bytes the client has not acknowledged. Off Linux, where that count
-    /// is not read, only a connection never written to is idle.
+    /// bytes the client has not acknowledged. Where that count is not read
+    /// (neither Linux nor macOS), only a connection never written to is
+    /// idle.
     fn idle(&self) -> bool {
         !self.responding() && !self.ended.load(Ordering::Relaxed) && !self.may_hold_bytes()
     }
@@ -488,9 +489,9 @@ impl Activity {
             return false;
         }
         // The socket is open: the connection has not ended.
-        #[cfg(target_os = "linux")]
+        #[cfg(any(target_os = "linux", target_os = "macos"))]
         return unacknowledged_fd(self.fd) != Some(0);
-        #[cfg(not(target_os = "linux"))]
+        #[cfg(not(any(target_os = "linux", target_os = "macos")))]
         true
     }
 }
@@ -754,7 +755,7 @@ enum LingerEnd {
     /// socket it has closed (the client's reset, its own time-out). On
     /// Linux an error that leaves the connection open, such as the one an
     /// ICMP unreachable leaves, does not end the linger; elsewhere every
-    /// pending error does.
+    /// pending error does (macOS never leaves such an error pending).
     Gone,
     /// The client took nothing for `write_timeout`, or less than
     /// `min_send_rate` over one.
@@ -959,9 +960,9 @@ async fn linger_until(
     let mut buf = [0u8; 4096];
     loop {
         match held {
-            // The server's FIN counts one: once at most it is left, the
-            // client has taken every byte.
-            Some(0 | 1) => return LingerEnd::Taken,
+            // Once at most the server's FIN is left, the client has taken
+            // every byte.
+            Some(n) if all_taken(n) => return LingerEnd::Taken,
             None if client_ended => return LingerEnd::Taken,
             _ => {}
         }
@@ -1024,13 +1025,52 @@ async fn linger_until(
     }
 }
 
-/// The bytes the kernel holds for `sock` that the client has not
-/// acknowledged, sent or not, the server's FIN included: `SIOCOUTQ`
-/// (tcp(7)). `None` when the call fails.
+/// Whether a count from [`unacknowledged`] on a socket whose write side is
+/// shut means the client has taken every byte: Linux counts the server's
+/// FIN as one.
 #[cfg(target_os = "linux")]
+fn all_taken(n: usize) -> bool {
+    n <= 1
+}
+
+/// macOS counts data only; elsewhere there is no count.
+#[cfg(not(target_os = "linux"))]
+fn all_taken(n: usize) -> bool {
+    n == 0
+}
+
+/// The bytes the kernel holds for `sock` that the client has not
+/// acknowledged, sent or not: `SIOCOUTQ` on Linux (tcp(7)), the server's
+/// FIN included; `SO_NWRITE` on macOS, the bytes in the socket's send
+/// buffer, which TCP drops only once they are acknowledged, the FIN not
+/// included. `None` when the call fails.
+#[cfg(any(target_os = "linux", target_os = "macos"))]
 fn unacknowledged(sock: &TcpStream) -> Option<usize> {
     use std::os::fd::AsRawFd;
     unacknowledged_fd(sock.as_raw_fd())
+}
+
+/// [`unacknowledged`] on a descriptor the caller keeps open for the call.
+#[cfg(target_os = "macos")]
+fn unacknowledged_fd(fd: std::os::fd::RawFd) -> Option<usize> {
+    let mut n: libc::c_int = 0;
+    let mut len = std::mem::size_of::<libc::c_int>() as libc::socklen_t;
+    // SAFETY: the option writes at most `len` bytes through the valid
+    // pointer; on a descriptor that is not a socket it fails.
+    let rc = unsafe {
+        libc::getsockopt(
+            fd,
+            libc::SOL_SOCKET,
+            libc::SO_NWRITE,
+            (&mut n as *mut libc::c_int).cast(),
+            &mut len,
+        )
+    };
+    if rc == 0 {
+        usize::try_from(n).ok()
+    } else {
+        None
+    }
 }
 
 /// [`unacknowledged`] on a descriptor the caller keeps open for the call.
@@ -1049,7 +1089,7 @@ fn unacknowledged_fd(fd: std::os::fd::RawFd) -> Option<usize> {
 }
 
 /// No count of the bytes held is read here on this system.
-#[cfg(not(target_os = "linux"))]
+#[cfg(not(any(target_os = "linux", target_os = "macos")))]
 fn unacknowledged(_sock: &TcpStream) -> Option<usize> {
     None
 }
@@ -1079,7 +1119,9 @@ fn connection_ended(sock: &TcpStream) -> bool {
     rc != 0 || info.tcpi_state == TCP_CLOSE
 }
 
-/// The state is not read here: every pending error counts as an end.
+/// The state is not read here: every pending error counts as an end. On
+/// macOS an ICMP error never reaches the socket's pending error: TCP keeps
+/// it apart, or ignores it on an established connection.
 #[cfg(not(target_os = "linux"))]
 fn connection_ended(_sock: &TcpStream) -> bool {
     true

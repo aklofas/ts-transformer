@@ -40,25 +40,27 @@ tst_core::binding_record! {
         pub connections_refused_cap: u64,
         /// Connections closed to give their place to a newcomer at the cap:
         /// each the oldest with no request in progress and nothing in the
-        /// kernel, waiting for its first request or for the next. Off
-        /// Linux, where the server cannot count what its kernel holds, only
-        /// a connection never written to is closed for a newcomer.
+        /// kernel, waiting for its first request or for the next. Where the
+        /// server cannot count what its kernel holds (neither Linux nor
+        /// macOS), only a connection never written to is closed for a
+        /// newcomer.
         pub connections_evicted: u64,
         /// Connections ended by `request_timeout`: the TLS handshake, a
         /// request head, or the idle time before the next request ran out.
-        /// On Linux a keep-alive connection whose client is still taking the
-        /// last response when the deadline comes is not counted; elsewhere
-        /// it is.
+        /// On Linux and macOS a keep-alive connection whose client is still
+        /// taking the last response when the deadline comes is not counted;
+        /// elsewhere it is.
         pub request_timeouts: u64,
         /// Request heads over `max_header_bytes` or `max_headers`, answered
         /// 431.
         pub heads_too_large: u64,
         /// Connections reset because the client took nothing for
         /// `write_timeout`, or less than `min_send_rate` over one, while the
-        /// server wrote or after it had ended the connection. Off Linux, where the server cannot count what its
-        /// kernel still holds, a client that took the whole response but kept
-        /// its socket open is reset and counted here too, one `write_timeout`
-        /// after the server ended the connection.
+        /// server wrote or after it had ended the connection. Where the
+        /// server cannot count what its kernel still holds (neither Linux nor
+        /// macOS), a client that took the whole response but kept its socket
+        /// open is reset and counted here too, one `write_timeout` after the
+        /// server ended the connection.
         pub write_timeouts: u64,
         /// `accept` calls that failed: a connection reset while it waited
         /// to be taken, or the process out of file descriptors.

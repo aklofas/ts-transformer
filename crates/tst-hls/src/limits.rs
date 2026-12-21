@@ -12,26 +12,25 @@ use std::time::Duration;
 /// `max_headers` or `send_buffer` over its most; without a server they are
 /// ignored.
 ///
-/// A connection holds one of the `max_connections` places from its accept
-/// to its end, or until a newcomer at the cap takes the place of an idle
-/// one (see `max_connections`). When the server ends a connection (after a `Connection:
-/// close` or HTTP/1.0 response, at the head deadline, after a 431, or once
-/// the client has ended its side), the connection keeps its place while the
-/// kernel still holds bytes the client has not taken: the server shuts its
-/// side, reads on and discards what the client still sends, and frees the
-/// place once the client has taken every byte, or resets the connection
-/// when the client takes nothing for `write_timeout` or less than
-/// `min_send_rate` over one, sends more than 64 KiB, the network reports
-/// the connection gone, or the server stops.
-/// A slow client still reading gets every byte, and the kernel never holds
-/// unsent bytes for more connections than the cap. The server reads that
-/// count only on Linux: elsewhere the client's end of its side ends the
-/// wait with a close, so a client that ends its side and reads nothing
-/// leaves its bytes in the kernel, and a client still reading one
-/// `write_timeout` after the server's end is reset. There a client that
-/// takes the whole response but keeps its socket open also holds its place
-/// until `write_timeout`, and is then reset and counted in
-/// `write_timeouts`.
+/// A connection holds one of the `max_connections` places from its accept to
+/// its end, or until a newcomer at the cap takes the place of an idle one
+/// (see `max_connections`). When the server ends a connection (after a
+/// `Connection: close` or HTTP/1.0 response, at the head deadline, after a
+/// 431, or once the client has ended its side), the connection keeps its
+/// place while the kernel still holds bytes the client has not taken: the
+/// server shuts its side, reads on and discards what the client still sends,
+/// and frees the place once the client has taken every byte, or resets the
+/// connection when the client takes nothing for `write_timeout` or less than
+/// `min_send_rate` over one, sends more than 64 KiB, the network reports the
+/// connection gone, or the server stops. A slow client still reading gets
+/// every byte, and the kernel never holds unsent bytes for more connections
+/// than the cap. The server reads that count only on Linux and macOS:
+/// elsewhere the client's end of its side ends the wait with a close, so a
+/// client that ends its side and reads nothing leaves its bytes in the
+/// kernel, and a client still reading one `write_timeout` after the server's
+/// end is reset. There a client that takes the whole response but keeps its
+/// socket open also holds its place until `write_timeout`, and is then reset
+/// and counted in `write_timeouts`.
 ///
 /// [`HlsPublisherBuilder::http_limits`]: crate::HlsPublisherBuilder::http_limits
 /// [`HlsConfig::serve`]: crate::HlsConfig::serve
@@ -43,8 +42,9 @@ pub struct HttpLimits {
     /// holds its place included (default 256). At the cap a newcomer takes
     /// the place of the oldest connection with no request in progress and
     /// nothing in the kernel, waiting for its first request or for the next
-    /// (off Linux, where that count is not read, only one never written
-    /// to), which is closed and counted in `connections_evicted`. With none
+    /// (where that count is not read, neither Linux nor macOS, only one
+    /// never written to), which is closed and counted in
+    /// `connections_evicted`. With none
     /// such, the newcomer is closed at once, with nothing sent. A
     /// connection that is sent a response, or that the server has ended,
     /// is never closed for a newcomer.
@@ -63,7 +63,8 @@ pub struct HttpLimits {
     /// rule off. While the server sends a response's body, over each
     /// `write_timeout` the kernel must take at least this from it; the time
     /// between requests counts for nothing. Where the kernel's count of the
-    /// bytes it holds is read (Linux), a connection the server has ended is
+    /// bytes it holds is read (Linux, macOS), a connection the server has
+    /// ended is
     /// held to it too: over each `write_timeout` of its linger the client
     /// must take that much of what is left. A client that takes less is
     /// reset and counted in `write_timeouts`, at most one more

@@ -519,10 +519,11 @@ fn at_the_cap_with_every_response_in_progress_a_newcomer_is_refused_and_a_freed_
 }
 
 /// A connection the server has ended keeps its place while it lingers and
-/// no newcomer takes it. A silent client's head deadline ends it: on Linux
-/// its kernel holds nothing once the client has the server's end, so the
-/// linger ends at once and the place is free; elsewhere the linger waits
-/// for the client's end, and a newcomer is refused meanwhile.
+/// no newcomer takes it. A silent client's head deadline ends it: where the
+/// server reads its kernel's count (Linux, macOS) the kernel holds nothing
+/// once the client has the server's end, so the linger ends at once and the
+/// place is free; elsewhere the linger waits for the client's end, and a
+/// newcomer is refused meanwhile.
 #[test]
 fn a_lingering_connection_gives_no_newcomer_its_place() {
     let (p, addr, _dir) = start(
@@ -535,7 +536,7 @@ fn a_lingering_connection_gives_no_newcomer_its_place() {
     assert_eq!((end, got), (End::Eof, 0), "the head deadline ends it");
     let st = server_stats_when(&p, |s| s.request_timeouts >= 1);
     assert_eq!(st.request_timeouts, 1, "{st:?}");
-    #[cfg(target_os = "linux")]
+    #[cfg(any(target_os = "linux", target_os = "macos"))]
     {
         let deadline = Instant::now() + SLACK;
         while playlist_status(addr) != Some(200) {
@@ -543,7 +544,7 @@ fn a_lingering_connection_gives_no_newcomer_its_place() {
             std::thread::sleep(Duration::from_millis(20));
         }
     }
-    #[cfg(not(target_os = "linux"))]
+    #[cfg(not(any(target_os = "linux", target_os = "macos")))]
     assert_refused_at_the_cap(addr);
     let st = p.server_stats().unwrap();
     assert_eq!(st.connections_evicted, 0, "{st:?}");
@@ -852,9 +853,14 @@ fn a_connection_ended_at_the_head_deadline_keeps_its_place_while_its_client_take
     std::thread::sleep(Duration::from_millis(1000));
     assert_refused_at_the_cap(addr);
     let st = server_stats_when(&p, |s| s.write_timeouts >= 1);
-    // Only on Linux does the server read that the client had not taken
-    // the response when the head deadline came.
-    let request_timeouts = if cfg!(target_os = "linux") { 0 } else { 1 };
+    // Only where the server reads its kernel's count (Linux, macOS) does it
+    // see that the client had not taken the response when the head
+    // deadline came.
+    let request_timeouts = if cfg!(any(target_os = "linux", target_os = "macos")) {
+        0
+    } else {
+        1
+    };
     assert_eq!(
         (
             st.connections_accepted,
@@ -878,7 +884,7 @@ fn a_connection_ended_at_the_head_deadline_keeps_its_place_while_its_client_take
 
 /// Elsewhere the server has no count of the bytes its kernel holds, and
 /// the client's end of its side ends the linger.
-#[cfg(target_os = "linux")]
+#[cfg(any(target_os = "linux", target_os = "macos"))]
 #[test]
 fn a_client_that_shuts_its_side_and_takes_nothing_of_a_short_response_keeps_its_place() {
     let (p, addr, _dir) = start(
@@ -910,13 +916,14 @@ fn a_client_that_shuts_its_side_and_takes_nothing_of_a_short_response_keeps_its_
         (End::Reset, true),
         "{got} bytes read, the end after {took:?}"
     );
+    #[cfg(target_os = "linux")]
     assert_nothing_held(addr.port());
     p.finish().unwrap();
 }
 
 /// Elsewhere the server has no count of the bytes its kernel holds, and a
 /// linger ends one write timeout after it began.
-#[cfg(target_os = "linux")]
+#[cfg(any(target_os = "linux", target_os = "macos"))]
 #[test]
 fn a_slow_reader_of_a_closed_connection_gets_every_byte() {
     let write_timeout = Duration::from_millis(1000);
@@ -970,7 +977,7 @@ fn a_client_that_ends_its_side_after_taking_its_response_frees_its_place_at_once
 /// A client that keeps its socket open holds back its acknowledgement of
 /// the server's FIN for tens of milliseconds: that FIN holds no place.
 /// Elsewhere such a client holds its place until the write timeout.
-#[cfg(target_os = "linux")]
+#[cfg(any(target_os = "linux", target_os = "macos"))]
 #[test]
 fn a_client_that_takes_a_closed_response_frees_its_place_at_once() {
     let (p, addr, _dir) = start("client-takes", "max_connections=1", 376);
@@ -997,7 +1004,7 @@ fn a_client_that_takes_a_closed_response_frees_its_place_at_once() {
 /// connection: the stream and the response head's status, `Content-Length`
 /// and body bytes read with it, or `None` when the connection is refused
 /// at the cap.
-#[cfg(target_os = "linux")]
+#[cfg(any(target_os = "linux", target_os = "macos"))]
 fn served_closing(addr: SocketAddr, path: &str) -> Option<(TcpStream, u16, usize, usize)> {
     let mut s = connect(addr);
     let _ = s.write_all(get_closing(path).as_bytes());
@@ -1031,7 +1038,7 @@ fn served_closing(addr: SocketAddr, path: &str) -> Option<(TcpStream, u16, usize
 /// socket open: the server sees within a fraction of a second that it has
 /// taken every byte. Elsewhere such a client holds its place until the
 /// write timeout.
-#[cfg(target_os = "linux")]
+#[cfg(any(target_os = "linux", target_os = "macos"))]
 #[test]
 fn a_client_that_takes_a_long_closed_response_frees_its_place_within_a_second() {
     let (p, addr, _dir) = start(
@@ -1160,7 +1167,7 @@ fn wait_for_the_place(addr: SocketAddr, what: &str) {
 }
 
 /// Elsewhere the client's end of its side ends the linger.
-#[cfg(target_os = "linux")]
+#[cfg(any(target_os = "linux", target_os = "macos"))]
 #[test]
 fn a_lingering_client_that_resets_after_ending_its_side_frees_its_place_at_once() {
     // The write deadline is far off: only the client's reset ends this.
@@ -1551,7 +1558,7 @@ fn a_reader_below_the_minimum_send_rate_is_reset_and_one_above_it_reads_on() {
 /// The rate rule holds while a connection the server has ended lingers:
 /// the kernel takes the whole response at once, and its count falls only
 /// as fast as a client with a small window reads.
-#[cfg(target_os = "linux")]
+#[cfg(any(target_os = "linux", target_os = "macos"))]
 #[test]
 fn a_lingering_reader_below_the_minimum_send_rate_is_reset_and_one_above_it_is_let_go() {
     let (p, addr, _dir) = start(
