@@ -19,7 +19,7 @@ from pathlib import Path
 import pytest
 
 import tstrans
-from tstrans import shells
+from tstrans import shells, tcp
 from tstrans.exceptions import TcpError, TcpErrorKind
 
 from _builders.numbered import numbered
@@ -80,23 +80,20 @@ def test_finish_raises_when_the_receiver_resets_during_the_close() -> None:
         srv.close()
 
 
-def test_a_close_to_a_receiver_that_stays_open_lets_other_threads_run() -> None:
-    """The receiver reads everything and keeps its socket open: `close()`
-    waits for its bound, and another Python thread runs meanwhile."""
-    srv = _listener(small_window=False)
-    stop = threading.Event()
+def _read_until(conn: socket.socket, stop: threading.Event) -> None:
+    """Read everything `conn` receives, keeping it open until `stop`."""
+    conn.settimeout(0.02)
+    with conn:
+        while not stop.is_set():
+            try:
+                conn.recv(64 * 1024)
+            except TimeoutError:
+                pass
 
-    def peer() -> None:
-        conn, _ = srv.accept()
-        conn.settimeout(0.02)
-        with conn:
-            while not stop.is_set():
-                try:
-                    conn.recv(64 * 1024)
-                except TimeoutError:
-                    pass
 
-    threading.Thread(target=peer, daemon=True).start()
+def _assert_the_close_waits_and_other_threads_run(close: object) -> None:
+    """`close()` to a receiver that read everything and stays open waits for
+    its bound, and another Python thread runs meanwhile."""
     ticks = [0]
     counting = threading.Event()
 
@@ -105,27 +102,59 @@ def test_a_close_to_a_receiver_that_stays_open_lets_other_threads_run() -> None:
             ticks[0] += 1
             time.sleep(0.002)
 
+    counting.set()
+    counter = threading.Thread(target=count, daemon=True)
+    counter.start()
+    time.sleep(0.02)
+    before = ticks[0]
+    t0 = time.monotonic()
+    close()  # type: ignore[operator]
+    took = time.monotonic() - t0
+    during = ticks[0] - before
+    counting.clear()
+    counter.join(WAIT_S)
+    print(f"the close took {took * 1000:.1f} ms; the other thread ran {during} times meanwhile")
+    assert took >= 0.2, f"the close took {took * 1000:.1f} ms; its bound on loopback is 250 ms"
+    assert during >= 10, f"the other thread ran {during} times during a {took * 1000:.1f} ms close"
+
+
+def test_a_close_to_a_receiver_that_stays_open_lets_other_threads_run() -> None:
+    """The receiver reads everything and keeps its socket open: `close()`
+    waits for its bound, and another Python thread runs meanwhile."""
+    srv = _listener(small_window=False)
+    stop = threading.Event()
+    threading.Thread(target=lambda: _read_until(srv.accept()[0], stop), daemon=True).start()
     try:
         port = srv.getsockname()[1]
         tx = shells.Sender.open(f"tcp://127.0.0.1:{port}")
         _send_all(tx, numbered(10))
-        counting.set()
-        counter = threading.Thread(target=count, daemon=True)
-        counter.start()
-        time.sleep(0.02)
-        before = ticks[0]
-        t0 = time.monotonic()
-        tx.close()
-        took = time.monotonic() - t0
-        during = ticks[0] - before
-        counting.clear()
-        counter.join(WAIT_S)
-        print(f"the close took {took * 1000:.1f} ms; the other thread ran {during} times meanwhile")
-        assert took >= 0.2, f"the close took {took * 1000:.1f} ms; its bound on loopback is 250 ms"
-        assert during >= 10, f"the other thread ran {during} times during a {took * 1000:.1f} ms close"
+        _assert_the_close_waits_and_other_threads_run(tx.close)
     finally:
         stop.set()
         srv.close()
+
+
+def test_a_close_of_a_transport_that_sent_directly_waits_for_its_receiver() -> None:
+    """An accepted `tcp.Transport` sends directly, then `close()`, to a
+    dialer that reads everything and keeps its socket open: the close waits
+    for its bound, as a shell's does, and another Python thread runs
+    meanwhile."""
+    listener = tcp.Listener.builder().bind("127.0.0.1:0").build()
+    stop = threading.Event()
+    port = listener.local_port()
+    threading.Thread(
+        target=lambda: _read_until(socket.create_connection(("127.0.0.1", port), WAIT_S), stop),
+        daemon=True,
+    ).start()
+    try:
+        tx = listener.accept_blocking()
+        payload = numbered(10)
+        for off in range(0, len(payload), BUNDLE):
+            tx.send(payload[off : off + BUNDLE])
+        _assert_the_close_waits_and_other_threads_run(tx.close)
+    finally:
+        stop.set()
+        listener.close()
 
 
 _EXIT_WITH_SENDERS_OPEN = """
@@ -207,3 +236,4 @@ def test_an_exit_with_senders_left_open_does_not_wait_for_their_receivers() -> N
             assert got == want, f"a receiver read {len(got)} of {len(want)} bytes"
     finally:
         srv.close()
+
