@@ -408,12 +408,18 @@ its side, the server keeps the connection, with its place under the cap,
 while its kernel still holds bytes the client has not taken (a lingering
 close). It shuts its side first, except on Windows, where a connection shut
 first is never reset (`closesocket` resets only a shutdown it starts itself):
-there its FIN follows its close, once the client has taken every byte. The
-client gets every byte, in order, unless it is reset: when it takes nothing for `write_timeout`, takes less than
-`min_send_rate` over one, sends more than 64 KiB after the end, the network
-reports the connection gone, or the server stops, or, at the cap, once it has
-taken nothing for 3 s (half of `write_timeout` when shorter) and a newcomer of
-another source takes its place (see "The cap and eviction"). Where the server cannot
+there its FIN follows its close, once the client has taken every byte, so a
+client that waits for the end of the connection sees it up to 50 ms after the
+last byte. The client gets every byte, in order, unless it is reset: when it
+takes nothing for `write_timeout`, takes less than `min_send_rate` over one,
+sends more than 64 KiB after the end, the network reports the connection gone,
+or the server stops, or, at the cap, once it has taken nothing for 3 s (half
+of `write_timeout` when shorter) and a newcomer of another source takes its
+place (see "The cap and eviction"). On Windows the count of the bytes the
+client has not taken comes from the system's TCP statistics and has not been
+verified on a path that loses packets: if those count a byte sent again twice,
+a connection that has had many sent again is closed, in order, and its place
+freed while the kernel still holds bytes for the client. Where the server cannot
 count what its kernel holds (other than Linux, macOS and Windows 10, version
 1703 or later), it shuts its side, the client's end of its side ends the wait
 with a close, and the wait ends one `write_timeout` after it began with a

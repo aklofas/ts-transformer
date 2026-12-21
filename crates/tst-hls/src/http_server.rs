@@ -1543,9 +1543,15 @@ fn unread_fd(fd: std::os::fd::RawFd) -> Option<usize> {
 /// acknowledged, on Windows: of the `written` bytes the kernel took, those
 /// not acknowledged by its TCP statistics (`SIO_TCP_INFO`, `TCP_INFO_v0`;
 /// [`held_by_statistics`]). `None` when the call fails.
-/// Whether `BytesOut` counts a byte sent again twice is not documented; if
-/// it does, the count reads low by the bytes sent again, so a client may
-/// read as having taken everything a little early.
+///
+/// Whether `BytesOut` counts a byte sent again a second time is not
+/// documented, and was not measured on a path that loses packets. If it
+/// does, the count reads low by every byte sent again since the connection
+/// began: once those are more than the kernel holds it reads 0, and a client
+/// that has not taken the last bytes is let go. Its connection is then
+/// closed in order (no byte is cut) and its place freed, while the kernel
+/// goes on holding the bytes, outside the cap, `write_timeout` and
+/// `min_send_rate`.
 #[cfg(windows)]
 fn unacknowledged(sock: &TcpStream, written: u64) -> Option<usize> {
     use std::os::windows::io::AsRawSocket;
