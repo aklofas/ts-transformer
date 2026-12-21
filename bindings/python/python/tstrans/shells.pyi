@@ -264,7 +264,8 @@ class Sender:
         the transport in order, sending nothing still buffered. Over
         ``tcp://`` and ``tcps://`` the close waits, with the GIL released,
         for the receiver to take what was sent, at most twice the round trip
-        (250 ms to 5 s). After your own ``cancel_handle().cancel()`` a
+        (250 ms to 5 s); your own cancel ends that wait within about 100 ms.
+        After your own ``cancel_handle().cancel()`` a
         ``tcp://`` or ``tcps://`` connection is reset instead when bytes the
         sender wrote have not left the machine. Idempotent."""
     def finish(self) -> None:
@@ -293,7 +294,13 @@ class Sender:
         and raises ``BROKEN`` (before ``INPUT_MALFORMED``) when it could not
         deliver what the sends accepted: TLS records a receiver stalled past
         that bound never took, or what the kernel still held when the
-        receiver reset the connection during the close."""
+        receiver reset the connection during the close. On Linux the message
+        counts the bytes the sender's kernel had not yet sent; bytes the
+        receiver had acknowledged but not read are not counted, and a reset
+        that loses only those raises nothing. macOS and Windows give no
+        count: there a reset during the close raises ``BROKEN`` whenever the
+        last send met a full send buffer, also when the receiver had read
+        everything."""
     def is_alive(self) -> bool: ...
     def __enter__(self) -> Sender: ...
     def __exit__(

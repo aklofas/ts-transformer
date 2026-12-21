@@ -719,13 +719,22 @@ impl Transport for TcpTransport {
 
     /// The ordinary close ([`Transport::close`]), reporting what it could not
     /// deliver: `Broken` (cause `Unspecified`) naming the TLS bytes it
-    /// dropped at its bound, or the bytes the kernel had not sent when the
-    /// peer reset the connection or sent more than 1 MiB during the close (a
-    /// count only where the system gives one: Linux and Android). When the
-    /// caller's cancel was fired by then ([`TcpCancelHandle::cancel`], not
-    /// only a [`TransportCancel::wake`]), the report is `ExplicitClose`, as
-    /// for every call that fails after a cancel. `Ok(())` otherwise, and
-    /// after any earlier end.
+    /// dropped at its bound, or the bytes the sender's kernel had not yet
+    /// sent when the peer reset the connection or sent more than 1 MiB during
+    /// the close. `Ok(())` otherwise, and after any earlier end. It never
+    /// resets the connection itself.
+    ///
+    /// On Linux and Android the number is the kernel's count of bytes it had
+    /// not sent. Bytes the receiver had acknowledged but not read are lost
+    /// to its reset too; they are not counted, and a reset that loses only
+    /// those is not reported. macOS and Windows give no count: there a reset
+    /// during the close is reported, without a number, whenever the last send
+    /// met a full send buffer, also when the receiver had read everything.
+    ///
+    /// When the caller's cancel has fired ([`TcpCancelHandle::cancel`], not
+    /// only a [`TransportCancel::wake`]), the close does not wait for its
+    /// peer and the report of a loss is `ExplicitClose`, as for every call
+    /// that fails after a cancel.
     fn finish(&mut self) -> Result<(), TransportError> {
         let Some(lost) = self.end_in_order() else {
             return Ok(());

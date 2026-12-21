@@ -834,9 +834,16 @@ unsent data takes up to its linger time (`?linger=` on the URL) to close.
 The exit hook's cancel is not yours: a `tcp://` or `tcps://` sender left
 open at exit (dropped by an `atexit` handler, or by the interpreter as it
 finalises) closes in order, as one collected earlier without `close()`
-does, and the receiver gets every byte it takes within the close's bound.
-That close, like every ordinary close of a TCP sender, waits for the
-receiver up to twice the round trip (250 ms to 5 s), with the GIL released. A sender you
+does: it writes out what it holds and shuts its write side, and the
+connection is not reset. It does not wait for its receiver: the kernel
+still sends what it held, but nothing waits for the receiver to read it,
+so senders left open do not hold the exit one close bound each (over
+`tcps://`, TLS records the send buffer has no room for at that moment are
+lost, and the receiver reads a truncated stream). An ordinary close you
+make (`close()`, a `with` exit, a collection before exit) waits for the
+receiver up to twice the round trip (250 ms to 5 s), with the GIL
+released; close your senders before exit when the receiver must have
+taken everything. A sender you
 cancelled yourself (`cancel_handle().cancel()`, on a shell or on a
 `tcp.Transport`) and then `close()` resets its connection instead when
 bytes it wrote have not left the machine; see

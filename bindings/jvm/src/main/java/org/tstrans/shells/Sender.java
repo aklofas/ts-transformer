@@ -173,7 +173,11 @@ public class Sender extends NativeHandle {
      * does, and throws {@code BROKEN} (before {@code INPUT_MALFORMED}) when it could not
      * deliver what the sends accepted: TLS records a receiver stalled past that bound
      * never took, or what the kernel still held when the receiver reset the connection
-     * during the close.
+     * during the close. On Linux the message counts the bytes the sender's kernel had
+     * not yet sent; bytes the receiver had acknowledged but not read are not counted,
+     * and a reset that loses only those throws nothing. macOS and Windows give no count:
+     * there a reset during the close throws {@code BROKEN} whenever the last send met a
+     * full send buffer, also when the receiver had read everything.
      *
      * <p>After {@code cancelHandle().cancel()} every call throws the transport's
      * {@code CLOSED}, a repeated one included.

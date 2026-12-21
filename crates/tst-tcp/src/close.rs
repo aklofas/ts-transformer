@@ -39,9 +39,11 @@ pub(crate) fn close_bound(rtt: Option<Duration>) -> Duration {
 
 /// The kernel's smoothed round trip of a connected socket, where the system
 /// gives one: Linux and Android `TCP_INFO` (`tcpi_rtt`, microseconds), macOS
-/// and the other Apple systems `TCP_CONNECTION_INFO` (`tcpi_srtt`,
-/// milliseconds: XNU's `tcp_connection_fill_info` shifts the scaled
-/// `t_srtt`, whose samples have millisecond precision), Windows
+/// and the other Apple systems `TCP_CONNECTION_INFO` (`tcpi_srtt`, read as
+/// milliseconds: XNU keeps `t_srtt` in 1 ms `tcp_now` ticks scaled by
+/// `TCP_RTT_SHIFT`, and its `tcp_log.c` logs `t_srtt >> TCP_RTT_SHIFT` as
+/// milliseconds; not confirmed against `tcp_connection_fill_info` itself,
+/// and a loopback round trip cannot tell the unit), Windows
 /// `SIO_TCP_INFO` (`TCP_INFO_v0.RttUs`, microseconds; Windows 10 1703 and
 /// later). `None` where the read fails or the system has none.
 pub(crate) fn smoothed_rtt(sock: &TcpStream) -> Option<Duration> {

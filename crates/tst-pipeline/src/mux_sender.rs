@@ -1088,6 +1088,12 @@ impl<T: Transport> MuxSender<T> {
     /// wait for its peer instead). After [`Self::finish`] the transport is
     /// closed.
     ///
+    /// The transport's close runs under the sender's lock, as in `finish`
+    /// and the drop: a `tcp://` / `tcps://` close that waits for its peer
+    /// (up to twice the round trip, 250 ms to 5 s) holds every other call
+    /// on this sender from another thread, a getter or a send, until it
+    /// returns.
+    ///
     /// Poisoned-lock handling: if a prior panic poisoned the inner
     /// mutex, `close` still cancels (waking any parked peer) and skips
     /// the drain/close bookkeeping rather than panicking — parity with
@@ -1157,6 +1163,9 @@ impl<T: Transport> MuxSender<T> {
     /// cancel. A poisoned inner lock surfaces as
     /// [`MuxSenderErrorSource::Transport`] with a `finish`-site message,
     /// matching the send-path poisoning policy.
+    ///
+    /// The transport's close runs under the sender's lock, as in `close`:
+    /// another thread's call on this sender waits behind it.
     ///
     /// # C ABI
     ///
