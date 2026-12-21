@@ -878,48 +878,81 @@ def test_a_collected_push_after_the_callers_cancel_is_reset() -> None:
         server.close()
 
 
+_PARKED_PUSH_CHILD = """
+import atexit, sys, threading, time
+
+def close_after_the_exit_hook():
+    worker.join(10)
+    push.close()
+    print("CLOSED", flush=True)
+
+# Registered before tstrans is imported, so it runs after tstrans's own
+# exit hook has fired every live cancel.
+if sys.argv[2] == "close":
+    atexit.register(close_after_the_exit_hook)
+
+from tstrans.rtp import PushDescription, RtspClient, RtspClientConfig
+
+bundle = (bytes([0x47, 0x1F, 0xFF, 0x10]) + b"\\xff" * 184) * 7
+push = RtspClient.push(RtspClientConfig(sys.argv[1]), PushDescription.mp2t())
+sent = [0]
+
+def run():
+    try:
+        while True:
+            push.send_ts(bundle)
+            sent[0] += 1
+    except Exception:
+        pass
+
+worker = threading.Thread(target=run, daemon=True)
+worker.start()
+last, since = -1, time.monotonic()
+while time.monotonic() - since < 0.3:
+    if sent[0] != last:
+        last, since = sent[0], time.monotonic()
+    time.sleep(0.01)
+print("PARKED", flush=True)
+"""
+
+
+def _exit_with_a_parked_push(server: ScriptedRecordServer, how: str) -> str:
+    """Run a child interpreter that parks a send to `server` and exits;
+    `how` is "close" for a child whose own exit handler closes the session
+    after tstrans's exit hook, "open" for one that leaves it open."""
+    pkg_parent = os.path.dirname(os.path.dirname(os.path.abspath(tstrans.__file__)))
+    r = subprocess.run(
+        [sys.executable, "-c", _PARKED_PUSH_CHILD, server.url, how],
+        capture_output=True,
+        text=True,
+        timeout=30.0,
+        env={**os.environ, "PYTHONPATH": pkg_parent},
+    )
+    assert "PARKED" in r.stdout, f"{r.stdout}\n{r.stderr}"
+    assert r.returncode == 0, f"exit={r.returncode}\n{r.stdout}\n{r.stderr}"
+    return r.stdout
+
+
 def test_interpreter_exit_closes_a_parked_push_in_order() -> None:
     """A child interpreter that exits with a send parked and the session
     open: the exit hook fires the push's cancel, which is not the caller's,
     so the server reads what the kernel held and then a clean end."""
     server = ScriptedRecordServer(stop_reading=True)
-    script = textwrap.dedent(
-        """
-        import sys, threading, time
-        from tstrans.rtp import PushDescription, RtspClient, RtspClientConfig
-
-        bundle = (bytes([0x47, 0x1F, 0xFF, 0x10]) + b"\\xff" * 184) * 7
-        push = RtspClient.push(RtspClientConfig(sys.argv[1]), PushDescription.mp2t())
-        sent = [0]
-
-        def run():
-            try:
-                while True:
-                    push.send_ts(bundle)
-                    sent[0] += 1
-            except Exception:
-                pass
-
-        threading.Thread(target=run, daemon=True).start()
-        last, since = -1, time.monotonic()
-        while time.monotonic() - since < 0.3:
-            if sent[0] != last:
-                last, since = sent[0], time.monotonic()
-            time.sleep(0.01)
-        print("PARKED", flush=True)
-        """
-    )
-    pkg_parent = os.path.dirname(os.path.dirname(os.path.abspath(tstrans.__file__)))
     try:
-        r = subprocess.run(
-            [sys.executable, "-c", script, server.url],
-            capture_output=True,
-            text=True,
-            timeout=30.0,
-            env={**os.environ, "PYTHONPATH": pkg_parent},
-        )
-        assert "PARKED" in r.stdout, f"{r.stdout}\n{r.stderr}"
-        assert r.returncode == 0, f"exit={r.returncode}\n{r.stdout}\n{r.stderr}"
+        _exit_with_a_parked_push(server, "open")
+        assert server.read_to_the_end() == "a clean end"
+    finally:
+        server.close()
+
+
+def test_a_push_closed_after_the_exit_hook_closes_in_order() -> None:
+    """The application's own exit handler closes the session after the exit
+    hook fired its cancel: that cancel is not the caller's, so the close is
+    in order although the kernel holds what the server did not read."""
+    server = ScriptedRecordServer(stop_reading=True)
+    try:
+        out = _exit_with_a_parked_push(server, "close")
+        assert "CLOSED" in out, out
         assert server.read_to_the_end() == "a clean end"
     finally:
         server.close()
