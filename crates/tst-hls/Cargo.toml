@@ -38,7 +38,7 @@ libc = { workspace = true }
 [dependencies.tokio]
 # 1.50 for `TcpStream::set_zero_linger`.
 version  = "1.50"
-features = ["rt-multi-thread", "net", "time", "io-util", "sync", "macros"]
+features = ["rt", "net", "time", "io-util", "sync", "macros"]
 optional = true
 
 [dependencies.tokio-util]
