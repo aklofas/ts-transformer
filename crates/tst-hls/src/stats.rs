@@ -1,5 +1,11 @@
 //! Per-publisher stats, and the built-in HTTP server's.
 
+#[cfg(feature = "serve")]
+use std::sync::Arc;
+
+#[cfg(feature = "serve")]
+use crate::http_server::Counters;
+
 tst_core::binding_record! {
     /// Richer HLS-specific stats snapshot. For cross-publisher metrics use the
     /// publisher's own stats, which carry the universal counters instead.
@@ -73,5 +79,46 @@ tst_core::binding_record! {
         pub tls_handshake_failures: u64,
         /// Requests answered 401.
         pub auth_rejected: u64,
+    }
+}
+
+/// A reader of the built-in HTTP server's [`HlsServerStats`] that does not
+/// borrow the publisher: it never waits for a push, a cut or any other call
+/// that holds the publisher, on any thread, and it keeps answering after the
+/// publisher is finished, handed to a `MuxPublisher` or dropped (the counts
+/// then stay where the server left them). Clones read the same counters.
+/// Obtain it with [`HlsPublisher::server_stats_handle`] (take it before the
+/// publisher moves into a `MuxPublisher`) or
+/// [`HlsServerHandle::server_stats_handle`].
+///
+/// What a record guarantees: no counter ever decreases from one read to the
+/// next. Each counter is read on its own, so a record read while the server
+/// counts on another thread may show one counter ahead of another.
+///
+/// [`HlsPublisher::server_stats_handle`]: crate::HlsPublisher::server_stats_handle
+/// [`HlsServerHandle::server_stats_handle`]: crate::HlsServerHandle::server_stats_handle
+#[cfg(feature = "serve")]
+#[derive(Clone)]
+pub struct HlsServerStatsHandle(Arc<Counters>);
+
+#[cfg(feature = "serve")]
+impl HlsServerStatsHandle {
+    pub(crate) fn new(counters: Arc<Counters>) -> Self {
+        Self(counters)
+    }
+
+    /// The counters now; the same values the publisher's and the server
+    /// handle's `server_stats` report.
+    pub fn stats(&self) -> HlsServerStats {
+        self.0.snapshot()
+    }
+}
+
+#[cfg(feature = "serve")]
+impl std::fmt::Debug for HlsServerStatsHandle {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        f.debug_tuple("HlsServerStatsHandle")
+            .field(&self.stats())
+            .finish()
     }
 }

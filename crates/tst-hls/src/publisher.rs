@@ -105,6 +105,18 @@ impl HlsPublisher {
         self.server.as_ref().map(|s| s.stats())
     }
 
+    /// A reader of [`Self::server_stats`] that outlives the publisher and
+    /// never waits for it; `None` when the publisher was built without a
+    /// server, as for [`Self::server_stats`]. Take it before the publisher
+    /// moves into a `MuxPublisher`: it then reads the counters while the
+    /// shell pushes, and after [`Self::finish_serving`] it reads the same
+    /// counters as the returned handle.
+    #[cfg(feature = "serve")]
+    #[must_use]
+    pub fn server_stats_handle(&self) -> Option<crate::stats::HlsServerStatsHandle> {
+        self.server.as_ref().map(|s| s.stats_handle())
+    }
+
     /// Snapshot of richer per-impl stats.
     pub fn hls_stats(&self) -> HlsStats {
         let s = self.state.lock().expect("HlsPublisher poisoned");
@@ -253,6 +265,13 @@ impl HlsServerHandle {
     /// The HTTP server's counters, from its start under the publisher on.
     pub fn server_stats(&self) -> crate::stats::HlsServerStats {
         self.server.stats()
+    }
+
+    /// A reader of [`Self::server_stats`] that outlives this handle: the
+    /// same counters [`HlsPublisher::server_stats_handle`] reads.
+    #[must_use]
+    pub fn server_stats_handle(&self) -> crate::stats::HlsServerStatsHandle {
+        self.server.stats_handle()
     }
 
     /// Stop serving: cancel, then wait up to 2 s for the `tst-hls` thread to
@@ -627,6 +646,124 @@ mod tests {
         });
         p.cut_segment().unwrap();
         assert!(p.stats().current_segment_age.is_none());
+    }
+
+    /// One request on its own connection, read to its end; the status line.
+    #[cfg(feature = "serve")]
+    fn get_playlist(addr: std::net::SocketAddr) -> String {
+        use std::io::{Read, Write};
+        let mut sock = std::net::TcpStream::connect(addr).unwrap();
+        sock.set_read_timeout(Some(Duration::from_secs(5))).unwrap();
+        sock.write_all(b"GET /playlist.m3u8 HTTP/1.1\r\nHost: t\r\nConnection: close\r\n\r\n")
+            .unwrap();
+        let mut resp = String::new();
+        let _ = sock.read_to_string(&mut resp);
+        resp.lines().next().unwrap_or_default().to_string()
+    }
+
+    #[cfg(feature = "serve")]
+    fn serving(label: &str) -> HlsPublisher {
+        let cfg = HlsConfig {
+            output_dir: tmpdir(label),
+            bind: "127.0.0.1:0".parse().unwrap(),
+            mode: HlsMode::Event,
+            ..HlsConfig::default()
+        };
+        HlsPublisher::with_config(cfg).unwrap()
+    }
+
+    /// The handle reads the server's counters while another thread holds
+    /// the publisher's lock, as a push or a cut does.
+    #[cfg(feature = "serve")]
+    #[test]
+    fn the_server_stats_handle_answers_while_the_publishers_lock_is_held() {
+        let p = serving("stats-handle-held");
+        let handle = p.server_stats_handle().expect("a serving publisher has a handle");
+        assert_eq!(get_playlist(p.local_addr().unwrap()), "HTTP/1.1 200 OK");
+
+        let held = p.state.lock().unwrap();
+        let (tx, rx) = std::sync::mpsc::channel();
+        let reader = {
+            let handle = handle.clone();
+            std::thread::spawn(move || tx.send(handle.stats()).unwrap())
+        };
+        let stats = rx.recv_timeout(Duration::from_secs(5));
+        drop(held);
+        reader.join().unwrap();
+        let stats = stats.expect("the handle waited for the publisher's lock");
+        assert_eq!(stats.connections_accepted, 1);
+        assert_eq!(p.server_stats().unwrap().connections_accepted, 1);
+    }
+
+    /// Through a `MuxPublisher`: a cut held inside the publisher (the shell's
+    /// own lock held with it) does not hold up the handle, which counts a
+    /// request made while the stream is live.
+    #[cfg(feature = "serve")]
+    #[test]
+    fn the_server_stats_handle_answers_while_a_mux_publisher_cut_is_held() {
+        use tst_core::mpegts::mux::{MuxerConfig, MuxerProgramConfigBuilder, VideoCodec};
+        let p = serving("stats-handle-mux");
+        let addr = p.local_addr().unwrap();
+        let handle = p.server_stats_handle().unwrap();
+        let state = p.state.clone();
+        let mut program = MuxerProgramConfigBuilder::new(1, 0x100);
+        program.add_video(0x101, VideoCodec::H264);
+        let mut cfg = MuxerConfig::builder();
+        cfg.add_program(program.build());
+        let mp = std::sync::Arc::new(
+            tst_pipeline::MuxPublisher::with_config(p, cfg.build().unwrap()).unwrap(),
+        );
+        assert_eq!(get_playlist(addr), "HTTP/1.1 200 OK");
+
+        let held = state.lock().unwrap();
+        let cutter = {
+            let mp = std::sync::Arc::clone(&mp);
+            std::thread::spawn(move || mp.cut_segment().map_err(|e| e.to_string()))
+        };
+        let (tx, rx) = std::sync::mpsc::channel();
+        let reader = std::thread::spawn(move || tx.send(handle.stats()).unwrap());
+        let stats = rx.recv_timeout(Duration::from_secs(5));
+        let cut_was_held = !cutter.is_finished();
+        drop(held);
+        reader.join().unwrap();
+        assert_eq!(cutter.join().unwrap(), Ok(()));
+        let stats = stats.expect("the handle waited for the held cut");
+        assert!(cut_was_held, "the cut was not held when the handle answered");
+        assert_eq!(stats.connections_accepted, 1);
+        drop(mp);
+    }
+
+    /// The handle taken from the publisher keeps the counts from before
+    /// `finish_serving`, counts on with the server after it, and still
+    /// answers once the server has shut down.
+    #[cfg(feature = "serve")]
+    #[test]
+    fn the_server_stats_handle_reads_the_same_counters_after_finish_serving() {
+        let p = serving("stats-handle-finish");
+        let addr = p.local_addr().unwrap();
+        let handle = p.server_stats_handle().unwrap();
+        assert_eq!(get_playlist(addr), "HTTP/1.1 200 OK");
+        let served = p.finish_serving().unwrap();
+        assert_eq!(handle.stats().connections_accepted, 1);
+        assert_eq!(get_playlist(addr), "HTTP/1.1 200 OK");
+        assert_eq!(handle.stats().connections_accepted, 2);
+        assert_eq!(served.server_stats().connections_accepted, 2);
+        assert_eq!(served.server_stats_handle().stats().connections_accepted, 2);
+        served.shutdown();
+        assert_eq!(handle.stats().connections_accepted, 2);
+    }
+
+    #[cfg(feature = "serve")]
+    #[test]
+    fn a_publisher_without_a_server_has_no_server_stats_handle() {
+        let cfg = HlsConfig {
+            output_dir: tmpdir("stats-handle-none"),
+            serve: false,
+            ..HlsConfig::default()
+        };
+        let p = HlsPublisher::with_config(cfg).unwrap();
+        assert!(p.server_stats_handle().is_none());
+        assert!(p.server_stats().is_none());
     }
 
     /// One keep-alive connection: each request on it is answered 500 while the

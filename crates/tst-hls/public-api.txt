@@ -5,6 +5,7 @@ impl tst_hls::builder::HlsPublisherBuilder
 pub fn tst_hls::builder::HlsPublisherBuilder::basic_auth<S: core::convert::Into<alloc::string::String>>(&mut self, S, S) -> &mut Self
 pub fn tst_hls::builder::HlsPublisherBuilder::bind(&mut self, core::net::socket_addr::SocketAddr) -> &mut Self
 pub fn tst_hls::builder::HlsPublisherBuilder::build(&self) -> core::result::Result<tst_hls::publisher::HlsPublisher, tst_hls::error::HlsError>
+pub fn tst_hls::builder::HlsPublisherBuilder::config(&self) -> &tst_hls::config::HlsConfig
 pub fn tst_hls::builder::HlsPublisherBuilder::enable_tls<P: core::convert::AsRef<std::path::Path>>(&mut self, P, P) -> &mut Self
 pub fn tst_hls::builder::HlsPublisherBuilder::from_url(&str) -> core::result::Result<Self, tst_core::url::common::UrlError>
 pub fn tst_hls::builder::HlsPublisherBuilder::http_limits(&mut self, tst_hls::limits::HttpLimits) -> &mut Self
@@ -154,6 +155,7 @@ pub fn tst_hls::publisher::HlsPublisher::hls_stats(&self) -> tst_hls::stats::Hls
 pub fn tst_hls::publisher::HlsPublisher::local_addr(&self) -> core::option::Option<core::net::socket_addr::SocketAddr>
 pub fn tst_hls::publisher::HlsPublisher::render_playlist(&self, bool) -> alloc::string::String
 pub fn tst_hls::publisher::HlsPublisher::server_stats(&self) -> core::option::Option<tst_hls::stats::HlsServerStats>
+pub fn tst_hls::publisher::HlsPublisher::server_stats_handle(&self) -> core::option::Option<tst_hls::stats::HlsServerStatsHandle>
 pub fn tst_hls::publisher::HlsPublisher::with_config(tst_hls::config::HlsConfig) -> core::result::Result<Self, tst_hls::error::HlsError>
 impl tst_core::publisher::Publisher for tst_hls::publisher::HlsPublisher
 pub type tst_hls::publisher::HlsPublisher::Error = tst_hls::error::HlsError
@@ -175,6 +177,7 @@ pub struct tst_hls::publisher::HlsServerHandle
 impl tst_hls::publisher::HlsServerHandle
 pub fn tst_hls::publisher::HlsServerHandle::local_addr(&self) -> core::net::socket_addr::SocketAddr
 pub fn tst_hls::publisher::HlsServerHandle::server_stats(&self) -> tst_hls::stats::HlsServerStats
+pub fn tst_hls::publisher::HlsServerHandle::server_stats_handle(&self) -> tst_hls::stats::HlsServerStatsHandle
 pub fn tst_hls::publisher::HlsServerHandle::shutdown(self)
 impl !core::marker::Freeze for tst_hls::publisher::HlsServerHandle
 impl core::marker::Send for tst_hls::publisher::HlsServerHandle
@@ -208,6 +211,20 @@ impl core::marker::Unpin for tst_hls::stats::HlsServerStats
 impl core::marker::UnsafeUnpin for tst_hls::stats::HlsServerStats
 impl core::panic::unwind_safe::RefUnwindSafe for tst_hls::stats::HlsServerStats
 impl core::panic::unwind_safe::UnwindSafe for tst_hls::stats::HlsServerStats
+pub struct tst_hls::stats::HlsServerStatsHandle(_)
+impl tst_hls::stats::HlsServerStatsHandle
+pub fn tst_hls::stats::HlsServerStatsHandle::stats(&self) -> tst_hls::stats::HlsServerStats
+impl core::clone::Clone for tst_hls::stats::HlsServerStatsHandle
+pub fn tst_hls::stats::HlsServerStatsHandle::clone(&self) -> tst_hls::stats::HlsServerStatsHandle
+impl core::fmt::Debug for tst_hls::stats::HlsServerStatsHandle
+pub fn tst_hls::stats::HlsServerStatsHandle::fmt(&self, &mut core::fmt::Formatter<'_>) -> core::fmt::Result
+impl core::marker::Freeze for tst_hls::stats::HlsServerStatsHandle
+impl core::marker::Send for tst_hls::stats::HlsServerStatsHandle
+impl core::marker::Sync for tst_hls::stats::HlsServerStatsHandle
+impl core::marker::Unpin for tst_hls::stats::HlsServerStatsHandle
+impl core::marker::UnsafeUnpin for tst_hls::stats::HlsServerStatsHandle
+impl core::panic::unwind_safe::RefUnwindSafe for tst_hls::stats::HlsServerStatsHandle
+impl core::panic::unwind_safe::UnwindSafe for tst_hls::stats::HlsServerStatsHandle
 #[non_exhaustive] pub struct tst_hls::stats::HlsStats
 pub tst_hls::stats::HlsStats::bytes_pushed_total: u64
 pub tst_hls::stats::HlsStats::forced_cuts: u64
@@ -331,6 +348,7 @@ pub fn tst_hls::publisher::HlsPublisher::hls_stats(&self) -> tst_hls::stats::Hls
 pub fn tst_hls::publisher::HlsPublisher::local_addr(&self) -> core::option::Option<core::net::socket_addr::SocketAddr>
 pub fn tst_hls::publisher::HlsPublisher::render_playlist(&self, bool) -> alloc::string::String
 pub fn tst_hls::publisher::HlsPublisher::server_stats(&self) -> core::option::Option<tst_hls::stats::HlsServerStats>
+pub fn tst_hls::publisher::HlsPublisher::server_stats_handle(&self) -> core::option::Option<tst_hls::stats::HlsServerStatsHandle>
 pub fn tst_hls::publisher::HlsPublisher::with_config(tst_hls::config::HlsConfig) -> core::result::Result<Self, tst_hls::error::HlsError>
 impl tst_core::publisher::Publisher for tst_hls::publisher::HlsPublisher
 pub type tst_hls::publisher::HlsPublisher::Error = tst_hls::error::HlsError
@@ -353,6 +371,7 @@ impl tst_hls::builder::HlsPublisherBuilder
 pub fn tst_hls::builder::HlsPublisherBuilder::basic_auth<S: core::convert::Into<alloc::string::String>>(&mut self, S, S) -> &mut Self
 pub fn tst_hls::builder::HlsPublisherBuilder::bind(&mut self, core::net::socket_addr::SocketAddr) -> &mut Self
 pub fn tst_hls::builder::HlsPublisherBuilder::build(&self) -> core::result::Result<tst_hls::publisher::HlsPublisher, tst_hls::error::HlsError>
+pub fn tst_hls::builder::HlsPublisherBuilder::config(&self) -> &tst_hls::config::HlsConfig
 pub fn tst_hls::builder::HlsPublisherBuilder::enable_tls<P: core::convert::AsRef<std::path::Path>>(&mut self, P, P) -> &mut Self
 pub fn tst_hls::builder::HlsPublisherBuilder::from_url(&str) -> core::result::Result<Self, tst_core::url::common::UrlError>
 pub fn tst_hls::builder::HlsPublisherBuilder::http_limits(&mut self, tst_hls::limits::HttpLimits) -> &mut Self
@@ -380,6 +399,7 @@ pub struct tst_hls::HlsServerHandle
 impl tst_hls::publisher::HlsServerHandle
 pub fn tst_hls::publisher::HlsServerHandle::local_addr(&self) -> core::net::socket_addr::SocketAddr
 pub fn tst_hls::publisher::HlsServerHandle::server_stats(&self) -> tst_hls::stats::HlsServerStats
+pub fn tst_hls::publisher::HlsServerHandle::server_stats_handle(&self) -> tst_hls::stats::HlsServerStatsHandle
 pub fn tst_hls::publisher::HlsServerHandle::shutdown(self)
 impl !core::marker::Freeze for tst_hls::publisher::HlsServerHandle
 impl core::marker::Send for tst_hls::publisher::HlsServerHandle
@@ -412,6 +432,20 @@ impl core::marker::Unpin for tst_hls::stats::HlsServerStats
 impl core::marker::UnsafeUnpin for tst_hls::stats::HlsServerStats
 impl core::panic::unwind_safe::RefUnwindSafe for tst_hls::stats::HlsServerStats
 impl core::panic::unwind_safe::UnwindSafe for tst_hls::stats::HlsServerStats
+pub struct tst_hls::HlsServerStatsHandle(_)
+impl tst_hls::stats::HlsServerStatsHandle
+pub fn tst_hls::stats::HlsServerStatsHandle::stats(&self) -> tst_hls::stats::HlsServerStats
+impl core::clone::Clone for tst_hls::stats::HlsServerStatsHandle
+pub fn tst_hls::stats::HlsServerStatsHandle::clone(&self) -> tst_hls::stats::HlsServerStatsHandle
+impl core::fmt::Debug for tst_hls::stats::HlsServerStatsHandle
+pub fn tst_hls::stats::HlsServerStatsHandle::fmt(&self, &mut core::fmt::Formatter<'_>) -> core::fmt::Result
+impl core::marker::Freeze for tst_hls::stats::HlsServerStatsHandle
+impl core::marker::Send for tst_hls::stats::HlsServerStatsHandle
+impl core::marker::Sync for tst_hls::stats::HlsServerStatsHandle
+impl core::marker::Unpin for tst_hls::stats::HlsServerStatsHandle
+impl core::marker::UnsafeUnpin for tst_hls::stats::HlsServerStatsHandle
+impl core::panic::unwind_safe::RefUnwindSafe for tst_hls::stats::HlsServerStatsHandle
+impl core::panic::unwind_safe::UnwindSafe for tst_hls::stats::HlsServerStatsHandle
 #[non_exhaustive] pub struct tst_hls::HlsStats
 pub tst_hls::HlsStats::bytes_pushed_total: u64
 pub tst_hls::HlsStats::forced_cuts: u64

@@ -96,11 +96,35 @@ impl HlsPublisherBuilder {
     }
 
     /// The bounds the built-in HTTP server holds every client to; see
-    /// [`HttpLimits`]. Start from [`HttpLimits::default`] and change a field
-    /// with its `with_*` setter.
+    /// [`HttpLimits`]. Replaces all of them, those a URL named included.
+    /// Start from [`HttpLimits::default`], or from the limits in effect
+    /// (`config().http_limits`) to change one and keep the others, and
+    /// change a field with its `with_*` setter.
     pub fn http_limits(&mut self, limits: HttpLimits) -> &mut Self {
         self.config.http_limits = limits;
         self
+    }
+
+    /// The configuration in effect: what [`from_url`](Self::from_url) seeded,
+    /// with every setter called since. Read a field to change one setting
+    /// and keep the rest:
+    ///
+    /// ```
+    /// # #[cfg(feature = "serve")]
+    /// # fn main() -> Result<(), Box<dyn std::error::Error>> {
+    /// use tst_hls::HlsPublisherBuilder;
+    ///
+    /// let mut b = HlsPublisherBuilder::from_url("hls://127.0.0.1:0?request_timeout=1500")?;
+    /// b.http_limits(b.config().http_limits.with_max_connections(8));
+    /// assert_eq!(b.config().http_limits.max_connections, 8);
+    /// assert_eq!(b.config().http_limits.request_timeout.as_millis(), 1500);
+    /// # Ok(())
+    /// # }
+    /// # #[cfg(not(feature = "serve"))]
+    /// # fn main() {}
+    /// ```
+    pub fn config(&self) -> &HlsConfig {
+        &self.config
     }
 
     /// Enable HTTPS by supplying cert + key paths (PEM).  Requires the `tls`
@@ -181,6 +205,28 @@ mod tests {
             Err(e) => panic!("refused with {e}"),
             Ok(_) => panic!("a zero max_headers was accepted"),
         }
+    }
+
+    /// One limit changed from the limits in effect keeps every other limit
+    /// the URL named.
+    #[cfg(feature = "serve")]
+    #[test]
+    fn one_limit_changed_from_the_config_keeps_the_others_a_url_named() {
+        let mut b = HlsPublisherBuilder::from_url(
+            "hls://127.0.0.1:0?request_timeout=1500&max_connections=4",
+        )
+        .unwrap();
+        assert_eq!(b.config().http_limits.max_connections, 4);
+        b.http_limits(b.config().http_limits.with_max_connections(8));
+        assert_eq!(b.config().http_limits.max_connections, 8);
+        assert_eq!(
+            b.config().http_limits.request_timeout,
+            Duration::from_millis(1500)
+        );
+        assert_eq!(
+            b.config().http_limits.write_timeout,
+            HttpLimits::default().write_timeout
+        );
     }
 
     #[cfg(feature = "serve")]

@@ -191,6 +191,10 @@ impl ServerHandle {
         self.counters.snapshot()
     }
 
+    pub(crate) fn stats_handle(&self) -> crate::stats::HlsServerStatsHandle {
+        crate::stats::HlsServerStatsHandle::new(Arc::clone(&self.counters))
+    }
+
     /// Cancel, then wait up to 2 s for the server thread to finish; a thread
     /// that has not finished by then is detached.
     pub(crate) fn shutdown(mut self) {
