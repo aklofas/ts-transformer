@@ -8,7 +8,7 @@ use tst_core::publisher::{Publisher, PublisherStats};
 use crate::config::HlsConfig;
 use crate::error::HlsError;
 use crate::playlist;
-use crate::segmenter::Segmenter;
+use crate::segmenter::{LiveStats, Segmenter};
 use crate::stats::HlsStats;
 
 /// HLS publisher.
@@ -21,13 +21,13 @@ use crate::stats::HlsStats;
 /// answers 500 instead of panicking.
 pub struct HlsPublisher {
     pub(crate) state: Arc<Mutex<State>>,
+    live: Arc<LiveStats>,
     #[cfg(feature = "serve")]
     pub(crate) server: Option<crate::http_server::ServerHandle>,
 }
 
 pub(crate) struct State {
     pub(crate) segmenter: Segmenter,
-    pub(crate) bytes_pushed_total: u64,
     /// Set to `true` once the publisher is finished so the HTTP server renders
     /// a terminal playlist (with `#EXT-X-ENDLIST` in EVENT and VOD mode; a
     /// LIVE playlist never carries one).
@@ -61,9 +61,9 @@ impl HlsPublisher {
         }
 
         let segmenter = Segmenter::new(config)?;
+        let live = segmenter.live_stats();
         let state = Arc::new(Mutex::new(State {
             segmenter,
-            bytes_pushed_total: 0,
             finished: false,
         }));
 
@@ -83,6 +83,7 @@ impl HlsPublisher {
 
         Ok(Self {
             state,
+            live,
             #[cfg(feature = "serve")]
             server,
         })
@@ -109,7 +110,7 @@ impl HlsPublisher {
         let s = self.state.lock().expect("HlsPublisher poisoned");
         HlsStats {
             segments_written: s.segmenter.segments_written(),
-            bytes_pushed_total: s.bytes_pushed_total,
+            bytes_pushed_total: self.live.bytes_pushed(),
             open_segment_bytes: s.segmenter.open_segment_bytes(),
             forced_cuts: s.segmenter.forced_cuts(),
         }
@@ -139,7 +140,7 @@ impl Publisher for HlsPublisher {
         let mut s = self.state.lock().expect("HlsPublisher poisoned");
         s.segmenter.tick()?;
         s.segmenter.push_ts(ts_bytes)?;
-        s.bytes_pushed_total = s.bytes_pushed_total.saturating_add(ts_bytes.len() as u64);
+        self.live.add_bytes(ts_bytes.len() as u64);
         Ok(())
     }
 
@@ -180,13 +181,14 @@ impl Publisher for HlsPublisher {
         Ok(())
     }
 
+    /// Read from counters the push and cut paths update, so it never waits
+    /// for a call that holds the publisher's lock.
     fn stats(&self) -> PublisherStats {
-        let s = self.state.lock().expect("HlsPublisher poisoned");
         let mut out = PublisherStats::default();
-        out.segments_written = s.segmenter.segments_written();
-        out.bytes_written = s.bytes_pushed_total;
-        out.current_segment_age = s.segmenter.current_segment_age();
-        out.last_segment_duration = s.segmenter.last_segment_duration();
+        out.segments_written = self.live.segments_written();
+        out.bytes_written = self.live.bytes_pushed();
+        out.current_segment_age = self.live.current_segment_age();
+        out.last_segment_duration = self.live.last_segment_duration();
         out
     }
 }
@@ -583,6 +585,48 @@ mod tests {
         let mut resp = String::new();
         sock.read_to_string(&mut resp).unwrap();
         assert!(resp.contains("401 Unauthorized"));
+    }
+
+    /// `stats()` is read from counters the push and cut paths keep: it does
+    /// not wait for a caller holding the publisher's lock, and it matches
+    /// what was pushed.
+    #[test]
+    fn stats_are_read_without_the_publishers_lock() {
+        let cfg = HlsConfig {
+            output_dir: tmpdir("stats"),
+            serve: false,
+            mode: HlsMode::Event,
+            ..HlsConfig::default()
+        };
+        let mut p = HlsPublisher::with_config(cfg).unwrap();
+        let before = p.stats();
+        assert_eq!(before.segments_written, 0);
+        assert!(before.current_segment_age.is_none());
+        assert!(before.last_segment_duration.is_none());
+
+        p.push_ts(&[0x47u8; 376]).unwrap();
+        p.cut_segment_with_duration(Duration::from_millis(3200))
+            .unwrap();
+        p.push_ts(&[0x47u8; 188]).unwrap();
+
+        let held = p.state.lock().unwrap();
+        let (tx, rx) = std::sync::mpsc::channel();
+        std::thread::scope(|scope| {
+            scope.spawn(|| tx.send(p.stats()).unwrap());
+            let stats = rx
+                .recv_timeout(Duration::from_secs(5))
+                .expect("stats() waited for the publisher's lock");
+            assert_eq!(stats.segments_written, 2);
+            assert_eq!(stats.bytes_written, 564);
+            assert_eq!(
+                stats.last_segment_duration,
+                Some(Duration::from_millis(3200))
+            );
+            assert!(stats.current_segment_age.is_some());
+            drop(held);
+        });
+        p.cut_segment().unwrap();
+        assert!(p.stats().current_segment_age.is_none());
     }
 
     /// One keep-alive connection: each request on it is answered 500 while the

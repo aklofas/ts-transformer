@@ -3,6 +3,8 @@
 use std::collections::VecDeque;
 use std::fs::File;
 use std::io::Write;
+use std::sync::Arc;
+use std::sync::atomic::{AtomicU64, Ordering};
 use std::time::{Duration, Instant};
 
 use crate::config::{HlsConfig, HlsMode};
@@ -13,6 +15,63 @@ pub(crate) const PLAYLIST_FILENAME: &str = "playlist.m3u8";
 /// Staging name for the atomic playlist rewrite (see
 /// [`Segmenter::write_playlist`]); never served, purged on construction.
 const PLAYLIST_TMP_FILENAME: &str = "playlist.m3u8.tmp";
+
+/// Reads of the publisher's counters that need no lock: the segmenter and the
+/// push path update them as they go, `stats()` only loads them.
+pub(crate) struct LiveStats {
+    segments_written: AtomicU64,
+    bytes_pushed: AtomicU64,
+    /// When the open segment was opened, in nanoseconds after `base`;
+    /// `NONE` while none is open.
+    open_since_nanos: AtomicU64,
+    /// The last cut segment's duration in nanoseconds; `NONE` before the first.
+    last_duration_nanos: AtomicU64,
+    base: Instant,
+}
+
+impl LiveStats {
+    const NONE: u64 = u64::MAX;
+
+    fn new() -> Self {
+        Self {
+            segments_written: AtomicU64::new(0),
+            bytes_pushed: AtomicU64::new(0),
+            open_since_nanos: AtomicU64::new(Self::NONE),
+            last_duration_nanos: AtomicU64::new(Self::NONE),
+            base: Instant::now(),
+        }
+    }
+
+    fn nanos(d: Duration) -> u64 {
+        u64::try_from(d.as_nanos()).map_or(Self::NONE - 1, |n| n.min(Self::NONE - 1))
+    }
+
+    pub(crate) fn add_bytes(&self, n: u64) {
+        self.bytes_pushed.fetch_add(n, Ordering::Relaxed);
+    }
+
+    pub(crate) fn bytes_pushed(&self) -> u64 {
+        self.bytes_pushed.load(Ordering::Relaxed)
+    }
+
+    pub(crate) fn segments_written(&self) -> u64 {
+        self.segments_written.load(Ordering::Relaxed)
+    }
+
+    pub(crate) fn current_segment_age(&self) -> Option<Duration> {
+        match self.open_since_nanos.load(Ordering::Relaxed) {
+            Self::NONE => None,
+            n => Some(self.base.elapsed().saturating_sub(Duration::from_nanos(n))),
+        }
+    }
+
+    pub(crate) fn last_segment_duration(&self) -> Option<Duration> {
+        match self.last_duration_nanos.load(Ordering::Relaxed) {
+            Self::NONE => None,
+            n => Some(Duration::from_nanos(n)),
+        }
+    }
+}
 
 /// One completed segment on disk.
 #[derive(Debug, Clone)]
@@ -48,12 +107,14 @@ pub(crate) struct Segmenter {
     /// floor it and never recompute it from observed history.
     target_duration_secs: u64,
     next_seq: u64,
+    live: Arc<LiveStats>,
     history: VecDeque<Segment>,
     grace: VecDeque<GraceEntry>,
     current: Option<OpenSegment>,
     /// True once keyframe-driven cutting is armed: by `keyframe_driven` before
     /// any cut, or by the first explicit cut. Switches `tick` from wall-clock
-    /// segmenting to keyframe-owned cutting where only the hard cap force-cuts (see [`Segmenter::tick_at`]).
+    /// segmenting to keyframe-owned cutting where only the hard cap force-cuts
+    /// (see [`Segmenter::tick_at`]).
     has_explicit_cuts: bool,
     /// Count of segments cut by the stall guard (no cut arrived in time).
     /// Surfaced via `HlsStats::forced_cuts`.
@@ -97,6 +158,7 @@ impl Segmenter {
             config,
             target_duration_secs,
             next_seq: 0,
+            live: Arc::new(LiveStats::new()),
             history: VecDeque::new(),
             grace: VecDeque::new(),
             longest_published: Duration::ZERO,
@@ -143,6 +205,9 @@ impl Segmenter {
         media_duration: Option<Duration>,
     ) -> Result<(), HlsError> {
         if let Some(open) = self.current.take() {
+            self.live
+                .open_since_nanos
+                .store(LiveStats::NONE, Ordering::Relaxed);
             self.close_segment(open, media_duration)?;
         }
         Ok(())
@@ -238,12 +303,9 @@ impl Segmenter {
         self.forced_cuts
     }
 
-    pub(crate) fn current_segment_age(&self) -> Option<Duration> {
-        self.current.as_ref().map(|o| o.opened_at.elapsed())
-    }
-
-    pub(crate) fn last_segment_duration(&self) -> Option<Duration> {
-        self.history.back().map(|s| s.duration)
+    /// The counters `stats()` reads without the publisher's lock.
+    pub(crate) fn live_stats(&self) -> Arc<LiveStats> {
+        Arc::clone(&self.live)
     }
 
     /// Cut any open segment (called on finish).
@@ -285,13 +347,21 @@ impl Segmenter {
     fn open_new(&mut self) -> Result<(), HlsError> {
         let seq = self.next_seq;
         self.next_seq += 1;
+        self.live
+            .segments_written
+            .store(self.next_seq, Ordering::Relaxed);
         let filename = format!("segment_{seq:05}.ts");
         let file = self.dir.create_new(&filename).map_err(HlsError::Io)?;
+        let opened_at = Instant::now();
+        self.live.open_since_nanos.store(
+            LiveStats::nanos(opened_at.saturating_duration_since(self.live.base)),
+            Ordering::Relaxed,
+        );
         self.current = Some(OpenSegment {
             seq,
             filename,
             file,
-            opened_at: Instant::now(),
+            opened_at,
             bytes_written: 0,
         });
         Ok(())
@@ -312,6 +382,9 @@ impl Segmenter {
             filename: open.filename.clone(),
             duration,
         };
+        self.live
+            .last_duration_nanos
+            .store(LiveStats::nanos(duration), Ordering::Relaxed);
         self.history.push_back(segment);
         self.evict_if_needed()?;
         // Every cut republishes the playlist on disk so an external static
