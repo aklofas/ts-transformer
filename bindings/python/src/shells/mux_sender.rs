@@ -633,8 +633,9 @@ impl PyMuxSender {
     /// transport (the pipeline `MuxSender::close` is itself cancel-first —
     /// `finish()` is the lossless alternative on the Rust side). Over
     /// `tcp://` and `tcps://` the close waits, with the GIL released, for
-    /// the receiver to take what was sent, at most twice the round trip
-    /// (250 ms to 5 s). Idempotent.
+    /// the receiver to take what was sent: up to twice the round trip
+    /// (250 ms to 5 s), counted over `tcps://` from the last bytes the
+    /// kernel took, and 5 s at most in all. Idempotent.
     fn close(&self, py: Python<'_>) -> PyResult<()> {
         close_owned(py, &self.owned.snapshot().domain, &self.owned)
     }

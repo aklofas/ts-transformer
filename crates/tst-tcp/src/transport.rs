@@ -686,22 +686,26 @@ impl Transport for TcpTransport {
     }
 
     /// An ordinary close: over `tcps://` it writes the TLS records rustls
-    /// still holds and the `close_notify` while the send buffer takes them.
-    /// It then shuts down the write side and reads on, discarding what the
-    /// peer sends, until the peer's end of file, at most 1 MiB, the caller's
-    /// cancel (fired before the close or during it, seen within about one
-    /// tick), or its bound: twice the connection's smoothed round trip, at
-    /// least 250 ms and at most 5 s. A healthy
-    /// receiver ends it at once on a local network and after about one round
-    /// trip on a remote one. A slow, stalled or silent receiver holds it for
-    /// the bound, and the kernel then keeps sending what it still holds.
-    /// After the caller's cancel the close reads what has already arrived
-    /// and does not wait; over `tcps://` it writes only what the send
-    /// buffer takes at once.
+    /// still holds and the `close_notify` while the send buffer takes them,
+    /// until the kernel has taken none of them for its bound (twice the
+    /// connection's smoothed round trip, at least 250 ms and at most 5 s)
+    /// or 5 s after the close began. It then shuts down the write side and
+    /// reads on, discarding what the peer sends, until the peer's end of
+    /// file, at most 1 MiB, the caller's cancel (fired before the close or
+    /// during it, seen within about one tick), or the bound (counted over
+    /// `tcps://` from the last bytes the kernel took, never past those
+    /// 5 s). A healthy receiver ends it at once on a local network and
+    /// after about one round trip on a remote one. A receiver that still
+    /// reads holds a `tcps://` close while its kernel takes the records, up
+    /// to 5 s; a stalled or silent receiver holds it for the bound, and the
+    /// kernel then keeps sending what it still holds. After the caller's
+    /// cancel the close reads what has already arrived and does not wait;
+    /// over `tcps://` it writes only what the send buffer takes at once.
     ///
-    /// What is lost: TLS records the send buffer still had no room for at
-    /// the bound (a receiver stalled past it), and everything the kernel had
-    /// not sent when the receiver sends data after the bound (it is answered
+    /// What is lost: TLS records the send buffer still had no room for when
+    /// the close gave up (a receiver that took none of them for the bound,
+    /// or had not taken them all 5 s in), and everything the kernel had not
+    /// sent when the receiver sends data after the close (it is answered
     /// with a reset). [`Transport::finish`] reports the first, and a reset
     /// seen during the close; this close logs them as a warning. A close
     /// that finds the caller's cancel already fired is

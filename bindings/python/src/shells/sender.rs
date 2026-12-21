@@ -218,8 +218,9 @@ impl PySender {
     /// bundle in the framing buffer is not delivered: `flush()` first, or
     /// `finish()`, when the tail matters. Over `tcp://` and `tcps://` the
     /// close waits, with the GIL released, for the receiver to take what
-    /// was sent, at most twice the round trip (250 ms to 5 s). Idempotent;
-    /// later calls raise `CLOSED`.
+    /// was sent: up to twice the round trip (250 ms to 5 s), counted over
+    /// `tcps://` from the last bytes the kernel took, and 5 s at most in
+    /// all. Idempotent; later calls raise `CLOSED`.
     fn close(&self, py: Python<'_>) -> PyResult<()> {
         close_owned(py, &self.owned.snapshot().domain, &self.owned)
     }

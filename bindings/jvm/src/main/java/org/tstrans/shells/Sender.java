@@ -171,8 +171,9 @@ public class Sender extends NativeHandle {
      *
      * <p>Over {@code tcp://} and {@code tcps://} the close waits as {@link #close()}
      * does, and throws {@code BROKEN} (before {@code INPUT_MALFORMED}) when it could not
-     * deliver what the sends accepted: TLS records a receiver stalled past that bound
-     * never took, or what the kernel still held when the receiver reset the connection
+     * deliver what the sends accepted: TLS records the receiver had not taken when the
+     * close gave up (it took none for that bound, or 5 s had passed), or what the
+     * kernel still held when the receiver reset the connection
      * during the close. On Linux the message counts the bytes the sender's kernel had
      * not yet sent; bytes the receiver had acknowledged but not read are not counted,
      * and a reset that loses only those throws nothing. macOS and Windows give no count:
@@ -268,7 +269,9 @@ public class Sender extends NativeHandle {
      * {@link #finish()} (or {@link #flush()}) first when the tail matters.
      * That cancel is not yours: the connection closes in order, and over
      * {@code tcp://} and {@code tcps://} the close waits for the receiver to take
-     * what was sent, at most twice the round trip (250 ms to 5 s). After your own
+     * what was sent: up to twice the round trip (250 ms to 5 s), counted over
+     * {@code tcps://} from the last bytes the kernel took, and 5 s at most in all.
+     * After your own
      * {@code cancelHandle().cancel()}, a {@code tcp://} or {@code tcps://}
      * connection is reset instead when bytes the sender wrote have not left the
      * machine. Idempotent. After close, further calls throw

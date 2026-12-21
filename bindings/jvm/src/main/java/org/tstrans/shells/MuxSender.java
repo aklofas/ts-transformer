@@ -503,8 +503,9 @@ public class MuxSender extends NativeHandle {
      * underlying transport. Idempotent — subsequent calls are no-ops. A {@code close()}
      * with nothing parked simply closes. That cancel is not yours: the connection
      * closes in order, and over {@code tcp://} and {@code tcps://} the close waits
-     * for the receiver to take what was sent, at most twice the round trip (250 ms
-     * to 5 s). After your own {@code cancelHandle().cancel()}, a
+     * for the receiver to take what was sent: up to twice the round trip (250 ms
+     * to 5 s), counted over {@code tcps://} from the last bytes the kernel took,
+     * and 5 s at most in all. After your own {@code cancelHandle().cancel()}, a
      * {@code tcp://} or {@code tcps://} connection is reset instead when bytes the
      * sender wrote have not left the machine; a {@link #finish()} before the cancel
      * keeps the in-order end.

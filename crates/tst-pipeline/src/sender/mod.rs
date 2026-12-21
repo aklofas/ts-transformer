@@ -557,8 +557,8 @@ impl<T: Transport> Sender<T> {
     /// - The first send error (as [`Self::flush`]); the bundles not yet
     ///   sent are abandoned.
     /// - Otherwise what the transport's close could not deliver
-    ///   ([`Transport::finish`]): over `tcp://` / `tcps://`, TLS records a
-    ///   receiver stalled past the close's bound never took, or what the
+    ///   ([`Transport::finish`]): over `tcp://` / `tcps://`, TLS records the
+    ///   receiver had not taken when the close gave up, or what the
     ///   kernel had not sent when the receiver reset the connection during
     ///   the close (`Broken`).
     /// - Otherwise [`TsFramingError::UnsentTail`] (kind `InputMalformed`)

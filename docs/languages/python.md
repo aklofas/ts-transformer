@@ -843,8 +843,9 @@ so senders left open do not hold the exit one close bound each (over
 `tcps://`, TLS records the send buffer has no room for at that moment are
 lost, and the receiver reads a truncated stream). An ordinary close you
 make (`close()`, a `with` exit, a collection before exit) waits for the
-receiver up to twice the round trip (250 ms to 5 s), with the GIL
-released; close your senders before exit when the receiver must have
+receiver up to twice the round trip (250 ms to 5 s), counted over
+`tcps://` from the last bytes the kernel took and 5 s at most in all, with
+the GIL released; close your senders before exit when the receiver must have
 taken everything. A sender you
 cancelled yourself (`cancel_handle().cancel()`, on a shell or on a
 `tcp.Transport`) and then `close()` resets its connection instead when

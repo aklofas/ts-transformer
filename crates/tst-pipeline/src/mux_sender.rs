@@ -1090,7 +1090,9 @@ impl<T: Transport> MuxSender<T> {
     ///
     /// The transport's close runs under the sender's lock, as in `finish`
     /// and the drop: a `tcp://` / `tcps://` close that waits for its peer
-    /// (up to twice the round trip, 250 ms to 5 s) holds every other call
+    /// (up to twice the round trip, 250 ms to 5 s, counted over `tcps://`
+    /// from the last bytes the kernel took, and 5 s at most in all) holds
+    /// every other call
     /// on this sender from another thread, a getter or a send, until it
     /// returns.
     ///
@@ -1155,7 +1157,7 @@ impl<T: Transport> MuxSender<T> {
     /// The first drain error, after which the remaining pending bytes
     /// are abandoned; without one, what the transport's close could not
     /// deliver ([`Transport::finish`]: over `tcp://` / `tcps://`, TLS
-    /// records a receiver stalled past the close's bound never took, or
+    /// records the receiver had not taken when the close gave up, or
     /// what the kernel had not sent when the receiver reset the connection
     /// during the close). The sender is marked closed and the transport
     /// closed regardless of the drain outcome (`finish` never leaves

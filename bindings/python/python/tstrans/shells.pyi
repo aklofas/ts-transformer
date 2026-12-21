@@ -263,8 +263,10 @@ class Sender:
         """Cancel a ``send_bytes()`` parked on another thread, then close
         the transport in order, sending nothing still buffered. Over
         ``tcp://`` and ``tcps://`` the close waits, with the GIL released,
-        for the receiver to take what was sent, at most twice the round trip
-        (250 ms to 5 s); your own cancel ends that wait within about 100 ms.
+        for the receiver to take what was sent: up to twice the round trip
+        (250 ms to 5 s), counted over ``tcps://`` from the last bytes the
+        kernel took, and 5 s at most in all; your own cancel ends that wait
+        within about 100 ms.
         After your own ``cancel_handle().cancel()`` a
         ``tcp://`` or ``tcps://`` connection is reset instead when bytes the
         sender wrote have not left the machine. Idempotent."""
@@ -292,8 +294,9 @@ class Sender:
 
         Over ``tcp://`` and ``tcps://`` the close waits as ``close()`` does
         and raises ``BROKEN`` (before ``INPUT_MALFORMED``) when it could not
-        deliver what the sends accepted: TLS records a receiver stalled past
-        that bound never took, or what the kernel still held when the
+        deliver what the sends accepted: TLS records the receiver had not
+        taken when the close gave up (it took none for that bound, or 5 s
+        had passed), or what the kernel still held when the
         receiver reset the connection during the close. On Linux the message
         counts the bytes the sender's kernel had not yet sent; bytes the
         receiver had acknowledged but not read are not counted, and a reset
@@ -509,7 +512,9 @@ class MuxSender:
         """Cancel a send parked on another thread, then close the transport
         in order, discarding pending bytes. Over ``tcp://`` and ``tcps://``
         the close waits, with the GIL released, for the receiver to take
-        what was sent, at most twice the round trip (250 ms to 5 s). After
+        what was sent: up to twice the round trip (250 ms to 5 s), counted
+        over ``tcps://`` from the last bytes the kernel took, and 5 s at
+        most in all. After
         your own ``cancel_handle().cancel()`` a ``tcp://`` or ``tcps://``
         connection is reset instead when bytes the sender wrote have not
         left the machine. Idempotent."""

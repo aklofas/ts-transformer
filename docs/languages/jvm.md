@@ -1065,9 +1065,10 @@ which the sender would otherwise have found; it takes a flush or the end
 inside the first 376 bytes, and about one random start in 256.
 `close()` cancels first and sends nothing the sender holds. That cancel is
 not yours: a `tcp://` or `tcps://` sender's `close()` closes the connection in
-order, and waits for the receiver up to twice the round trip (250 ms to 5 s)
-to take what the kernel holds; your own cancel ends that wait within about
-100 ms. After your own `cancelHandle().cancel()`, `close()` resets it instead
+order, and waits for the receiver to take what was sent: up to twice the
+round trip (250 ms to 5 s), counted over `tcps://` from the last bytes the
+kernel took, and 5 s at most in all; your own cancel ends that wait within
+about 100 ms. After your own `cancelHandle().cancel()`, `close()` resets it instead
 when bytes it wrote have not left the machine; see
 [A cancelled TCP sender resets](/docs/reference/srt-cancel-handle.md#a-cancelled-tcp-sender-resets).
 
@@ -1277,7 +1278,9 @@ On a `tcp://` or `tcps://` sender your cancel also makes its `close()` reset
 the connection when bytes it wrote have not left the machine. `close()` from
 the other thread wakes the parked call the same way and closes in order:
 what the kernel took is delivered (the close waits for the receiver up to
-twice the round trip, 250 ms to 5 s, unless your cancel ends the wait), and
+twice the round trip, 250 ms to 5 s, counted over `tcps://` from the last
+bytes the kernel took and 5 s at most in all, unless your cancel ends the
+wait), and
 what the sender still holds (the woken call's bytes, a partial bundle) is
 dropped. To send that too, stop
 the sending thread with a flag of your own instead: a send throws

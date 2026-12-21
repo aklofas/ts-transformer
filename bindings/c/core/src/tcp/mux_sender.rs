@@ -100,8 +100,9 @@ pub unsafe extern "C" fn tst_tcp_mux_sender_open(
 /// stream.
 ///
 /// The connection then closes in order: the close waits for the receiver
-/// to take what was sent, at most twice the round trip (250 ms to 5 s),
-/// and blocks that long at most. After `tst_tcp_mux_sender_cancel`,
+/// to take what was sent, up to twice the round trip (250 ms to 5 s),
+/// counted over `tcps://` from the last bytes the kernel took, and blocks
+/// 5 s at most. After `tst_tcp_mux_sender_cancel`,
 /// the close resets the connection instead when bytes the sender wrote
 /// have not left the machine (on Linux, the kernel holds bytes it has not
 /// sent; on macOS and Windows, the last send met a full send buffer; a
@@ -171,7 +172,8 @@ pub unsafe extern "C" fn tst_tcp_mux_sender_cancel(p: *mut TstTcpMuxSender) -> l
 /// abandoned; the sender is closed either way). Without a drain failure,
 /// `TST_E_TRANSPORT` when the close (which waits as
 /// `tst_tcp_mux_sender_close` does) could not deliver what was sent: TLS
-/// records a receiver stalled past its bound never took, or what the
+/// records the receiver had not taken when the close gave up (it took
+/// none for its bound, or 5 s had passed), or what the
 /// kernel still held when the receiver reset the connection during the
 /// close; the last-error string names the bytes. On Linux that is the
 /// kernel's count of bytes it had not sent: bytes the receiver had

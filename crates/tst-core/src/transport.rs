@@ -398,9 +398,10 @@ pub trait Transport: Send {
     ///
     /// The default calls `close` and returns `Ok(())`. A transport whose
     /// close can know that it lost bytes its sends had accepted returns an
-    /// error naming them (`tst-tcp`'s `TcpTransport`: TLS records a stalled
-    /// receiver never took, or what the kernel had not sent when the peer
-    /// reset the connection during the close). Like `close` it is
+    /// error naming them (`tst-tcp`'s `TcpTransport`: TLS records the
+    /// receiver had not taken when the close gave up, or what the kernel had
+    /// not sent when the peer reset the connection during the close). Like
+    /// `close` it is
     /// idempotent: after any end it does nothing and returns `Ok(())`.
     ///
     /// The pipeline's sending shells call this from their `finish()`; their

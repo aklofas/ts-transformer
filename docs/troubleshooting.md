@@ -217,9 +217,11 @@ Even a healthy connection on a slow path holds part of the stream in the
 kernel for about one round trip after the last send, so cancelling a healthy
 sender there will usually lose what the kernel had not yet sent. To deliver
 everything, end the sender without a cancel: `finish()`, or `flush()` then
-`close()`. The end then waits up to twice the round trip (250 ms to 5 s) for
-the receiver to take it; a receiver stalled past that bound still loses what
-TLS had not written, and `finish()` says so. A binding's own `close()`, a
+`close()`. The end then waits for the receiver to take it: up to twice the
+round trip (250 ms to 5 s), counted over `tcps://` from the last bytes the
+kernel took, and 5 s at most in all. A receiver that takes nothing for that
+bound, or has not taken everything 5 s into the close, still loses what TLS
+had not written, and `finish()` says so. A binding's own `close()`, a
 drop or collection without `close()` and (in Python) interpreter exit never
 reset.
 
@@ -232,12 +234,14 @@ of the stream before writing, or write nothing.
 
 The receiver is slow, stalled, or keeps its socket open after the sender's
 end. An ordinary close of a `tcp://` or `tcps://` sender waits for the
-receiver to take what was sent and to end its side, at most twice the
+receiver to take what was sent and to end its side, up to twice the
 connection's round trip (250 ms to 5 s), so that data the receiver sends
-meanwhile does not reset the connection. A receiver that reads the stream to
-its end and closes ends the wait at once on a local network. A cancel fired
-during the wait ends it within 100 ms (the connection still closes in
-order); a sender that sent nothing closes at once.
+meanwhile does not reset the connection. Over `tcps://` that bound counts
+from the last bytes the kernel took, so a receiver that still reads slowly
+holds the close longer, 5 s at most in all. A receiver that reads the
+stream to its end and closes ends the wait at once on a local network. A
+cancel fired during the wait ends it within 100 ms (the connection still
+closes in order); a sender that sent nothing closes at once.
 
 ## HLS publishing
 
