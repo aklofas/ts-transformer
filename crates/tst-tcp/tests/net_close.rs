@@ -41,7 +41,7 @@ use std::time::{Duration, Instant};
 
 use tst_core::mpegts::mux::MuxerConfig;
 use tst_core::transport::{Transport, TransportCancel, TransportError};
-use tst_pipeline::{MuxSender, Sender, SenderConfig};
+use tst_pipeline::{MuxSender, Sender, SenderConfig, SenderErrorSource};
 use tst_tcp::TcpTransport;
 use tst_test_helpers::timing::scaled;
 
@@ -326,8 +326,14 @@ fn finish_after_the_callers_cancel_returns_within_a_tick_loopback() {
 }
 
 /// A peer on a small window that reads nothing until the returned sender
-/// says go, then reads 4 KiB every 30 ms for 6 s.
-fn slow_reader_on_go() -> (u16, mpsc::Sender<()>) {
+/// says go, then reads up to 16 KiB about every 2 ms (about 8 MB/s at most)
+/// to the end of the stream, and keeps the connection open 6 s more.
+/// That frees the sender's kernel room well inside a send's 100 ms deadline
+/// on every system: a 1 316-byte send on macOS takes nothing until the whole
+/// of it fits, and macOS opens a receive window only once its buffer is
+/// empty or a quarter of it is free, a buffer it makes far larger than the
+/// 4 KiB asked.
+fn steady_reader_on_go() -> (u16, mpsc::Sender<()>) {
     let l = small_window_listener();
     let port = l.local_addr().unwrap().port();
     let (go, go_rx) = mpsc::channel::<()>();
@@ -338,17 +344,29 @@ fn slow_reader_on_go() -> (u16, mpsc::Sender<()>) {
             .expect("the go");
         s.set_read_timeout(Some(ms(20))).unwrap();
         let t0 = Instant::now();
-        let mut buf = vec![0u8; 4096];
-        while t0.elapsed() < Duration::from_secs(6) {
-            let _ = s.read(&mut buf);
-            thread::sleep(ms(30));
+        let mut buf = vec![0u8; 16 * 1024];
+        while t0.elapsed() < Duration::from_secs(30) {
+            match s.read(&mut buf) {
+                Ok(0) => break,
+                Ok(_) => thread::sleep(ms(2)),
+                Err(e)
+                    if matches!(
+                        e.kind(),
+                        ErrorKind::WouldBlock | ErrorKind::TimedOut | ErrorKind::Interrupted
+                    ) => {}
+                Err(_) => break,
+            }
         }
+        // Open longer than any close's bound: only the caller's cancel ends
+        // the close's wait for this peer's end of file.
+        thread::sleep(Duration::from_secs(6));
     });
     (port, go)
 }
 
-/// A watchdog's cancel ends a drain send parked in `Sender::finish` or
-/// `Sender::close`, and then the close, within a tick of the cancel.
+/// A watchdog's cancel that lands while `Sender::finish` or `Sender::close`
+/// drains its pending bundles ends the drain, and then the close, within a
+/// tick of the cancel.
 #[test]
 fn a_watchdogs_cancel_ends_a_parked_drain_and_the_close_within_a_tick_loopback() {
     for by_close in [false, true] {
@@ -357,14 +375,14 @@ fn a_watchdogs_cancel_ends_a_parked_drain_and_the_close_within_a_tick_loopback()
         } else {
             "Sender::finish"
         };
-        let (port, go) = slow_reader_on_go();
+        let (port, go) = steady_reader_on_go();
         let t =
             TcpTransport::connect(&format!("tcp://127.0.0.1:{port}?sndbuf=4096")).expect("connect");
         let mut s = Sender::new(t, SenderConfig::default());
         // The peer reads nothing yet, so a send meets `Backpressure`, and
-        // `send_ts` keeps the rest as pending bundles, which the end drains
-        // at the reader's pace (about 20 s of them).
-        let sent = s.send_ts(&numbered(188 * 7 * 2000));
+        // `send_ts` keeps the rest as pending bundles: 16 MiB, which the end
+        // drains at the reader's pace for more than 2 s.
+        let sent = s.send_ts(&numbered(188 * 7 * 12_800));
         assert!(
             matches!(&sent, Err(e) if e.input_consumed == Some(true)),
             "send_ts to a peer that reads nothing returned {sent:?}"
@@ -393,8 +411,20 @@ fn a_watchdogs_cancel_ends_a_parked_drain_and_the_close_within_a_tick_loopback()
         );
         assert!(
             returned >= fired,
-            "{what} returned {:?} before the watchdog's cancel: its drain did not park",
+            "{what} returned {:?} before the watchdog's cancel: its drain ended first ({ended:?})",
             fired - returned
+        );
+        // The drain's send reports the cancel; a send that met no room for
+        // its whole deadline would have ended the drain with `Backpressure`.
+        assert!(
+            by_close
+                || matches!(
+                    ended,
+                    Some(Err(SenderErrorSource::Transport(
+                        TransportError::ExplicitClose
+                    )))
+                ),
+            "{what} returned {ended:?}: the cancel did not end its drain"
         );
         assert!(
             after <= scaled(TICK + ms(50)),
@@ -853,7 +883,6 @@ fn finish_reports_what_a_reset_during_the_close_dropped_loopback() {
 #[cfg(target_os = "linux")]
 #[test]
 fn a_managed_finish_reports_what_a_reset_during_the_close_dropped_loopback() {
-    use tst_pipeline::SenderErrorSource;
     use tst_pipeline::reconnect::{ManagedTransport, ReconnectPolicy};
     for via_sender in [false, true] {
         let (t, closing, peer) = sent_to_a_peer_that_resets_during_the_close();
