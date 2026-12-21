@@ -703,6 +703,97 @@ fn a_request_the_full_queue_does_not_take_is_a_timeout() {
     }
 }
 
+/// A request whose reply a running media thread dropped, and whose check
+/// the full queue does not take until the bound, is `Timeout`, never
+/// `Shutdown`, and the readers still show the sessions.
+#[cfg(feature = "test-hooks")]
+#[test]
+fn a_check_the_full_queue_does_not_take_is_a_timeout() {
+    use std::sync::atomic::AtomicBool;
+    let (srv, m, _viewers) = serving(2);
+    arm_the_end_sessions_hook(&srv, 8);
+    let armed = srv.stall_for_test().0;
+    let stop = AtomicBool::new(false);
+    let log = Mutex::new(Vec::new());
+    let stopped = thread::scope(|s| {
+        // Callers that keep the queue full: one that met the full queue
+        // tries again 1 ms later.
+        for _ in 0..CONTROL_QUEUE + 8 {
+            s.spawn(|| {
+                while !stop.load(Ordering::Acquire) {
+                    let called = Instant::now();
+                    let got = srv.end_sessions("/cam");
+                    let took = called.elapsed();
+                    let after = readers(&srv, &m);
+                    log.lock().unwrap().push((called, took, got, after));
+                    if took < Duration::from_millis(50) {
+                        thread::sleep(Duration::from_millis(1));
+                    }
+                }
+            });
+        }
+        assert!(
+            eventually(
+                || srv.stall_for_test().0 != armed && srv.stall_for_test().1.is_some(),
+                Duration::from_secs(5)
+            ),
+            "the media thread never dropped a reply"
+        );
+        // Every request queued until the drop is past its 2 s bound 1.5 s
+        // after it; the thread reads the queue again 2.5 s after it.
+        let dropped = srv.stall_for_test().1.expect("the drop");
+        let quiet = dropped + Duration::from_secs(2);
+        thread::sleep(quiet.saturating_duration_since(Instant::now()));
+        let stopped = Instant::now();
+        stop.store(true, Ordering::Release);
+        stopped
+    });
+    let (read, dropped) = srv.stall_for_test();
+    let (read, dropped) = (read.unwrap(), dropped.unwrap());
+    let log = log.into_inner().unwrap();
+    let judged: Vec<_> = log
+        .iter()
+        .filter(|(called, took, ..)| *called + *took <= stopped)
+        .collect();
+    for (_, took, got, after) in &judged {
+        assert!(
+            matches!(got, Err(WhepServerError::Timeout)),
+            "{got:?} after {took:?}"
+        );
+        assert_eq!(*after, (2, 2, 2), "the readers after {got:?}");
+    }
+    assert!(
+        judged.iter().any(|(called, took, ..)| {
+            *called >= read && *called + *took <= dropped && *took < Duration::from_millis(50)
+        }),
+        "the queue was not full when the reply was dropped"
+    );
+}
+
+/// A request whose reply a running media thread dropped, and whose check
+/// that thread does not answer within the bound, is `Timeout`, never
+/// `Shutdown`; the readers still show the sessions, and the next request
+/// is carried out once the thread reads again.
+#[cfg(feature = "test-hooks")]
+#[test]
+fn a_check_a_running_media_thread_does_not_answer_in_time_is_a_timeout() {
+    let (srv, m, _viewers) = serving(2);
+    arm_the_end_sessions_hook(&srv, 9);
+    let t = Instant::now();
+    let got = srv.end_sessions("/cam");
+    let took = t.elapsed();
+    let after = readers(&srv, &m);
+    assert!(matches!(got, Err(WhepServerError::Timeout)), "{got:?}");
+    assert!(
+        took >= Duration::from_millis(1900),
+        "not the check's bound: {took:?}"
+    );
+    assert_eq!(after, (2, 2, 2));
+    assert_eq!(srv.end_sessions("/cam").unwrap(), 2);
+    assert_eq!(readers(&srv, &m), (0, 0, 0));
+    srv.stop();
+}
+
 /// A refusal through the media thread's death comes only once the readers
 /// show no session: while the dying thread holds before it publishes that,
 /// `set_max_viewers` still answers `Ok` with the sessions showing, and the

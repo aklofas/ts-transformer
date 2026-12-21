@@ -478,6 +478,13 @@ const ACCEPTS_PANIC_MARKER: &[u8] = b"\x80tsthookacceptspanic";
 /// the pass then goes on, so the thread first reads that request as it
 /// finishes; `7` holds on until the request's reply bound has passed, plus
 /// [`REPLY_BOUND_MARGIN`].
+///
+/// `8` and `9` act on the next `EndSessions` request without a panic: its
+/// reply is dropped unanswered, and the thread then reads nothing until
+/// the reply bound has passed since it read the request, plus
+/// `REPLY_BOUND_MARGIN`. `8` first holds the request for
+/// [`QUEUE_FILL_WAIT`], so the queue can fill behind it. The stall slot
+/// records when the request was read and when its reply was dropped.
 #[cfg(feature = "test-hooks")]
 const END_SESSIONS_HOOK_MARKER: &[u8] = b"\x80tsthookendsessions";
 
@@ -485,6 +492,12 @@ const END_SESSIONS_HOOK_MARKER: &[u8] = b"\x80tsthookendsessions";
 /// it hold, so the caller's wait has ended before the thread reads again.
 #[cfg(feature = "test-hooks")]
 const REPLY_BOUND_MARGIN: Duration = Duration::from_secs(1);
+
+/// Test-only: how long `END_SESSIONS_HOOK_MARKER`'s mode `8` holds a
+/// request before it drops the reply: time for other callers to fill the
+/// request queue behind it.
+#[cfg(feature = "test-hooks")]
+const QUEUE_FILL_WAIT: Duration = Duration::from_millis(500);
 
 /// The running media thread.
 pub(crate) struct MediaThread {
@@ -1189,6 +1202,22 @@ impl Media {
                         1 => self.die_holding_a_request(),
                         4 => {
                             drop(reply);
+                            continue;
+                        }
+                        8 | 9 => {
+                            let read = Instant::now();
+                            if hook == 8 {
+                                thread::sleep(QUEUE_FILL_WAIT);
+                            }
+                            *self
+                                .published
+                                .stall
+                                .lock()
+                                .unwrap_or_else(PoisonError::into_inner) =
+                                (Some(read), Some(Instant::now()));
+                            drop(reply);
+                            let until = read + super::CONTROL_REPLY_TIMEOUT + REPLY_BOUND_MARGIN;
+                            thread::sleep(until.saturating_duration_since(Instant::now()));
                             continue;
                         }
                         _ => {}
