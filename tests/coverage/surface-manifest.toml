@@ -56,7 +56,7 @@ item_regex = '^tst_pipeline::reconnect::ReconnectPolicy::with_(max_attempts|back
 reason = "consuming field setter; the policy is exercised through every managed-transport test"
 
 [[exempt_rule]]
-item_regex = '^tst_hls::limits::HttpLimits::with_(max_connections|request_timeout|write_timeout|max_header_bytes|max_headers|send_buffer)$'
+item_regex = '^tst_hls::limits::HttpLimits::with_(max_connections|request_timeout|write_timeout|min_send_rate|max_header_bytes|max_headers|send_buffer)$'
 reason = "consuming field setter; each limit is exercised through its URL key and the admission tests"
 
 [[exempt_rule]]

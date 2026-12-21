@@ -1311,6 +1311,138 @@ fn a_steady_reader_outlasts_the_write_timeout() {
     p.finish().unwrap();
 }
 
+/// A connection whose receive buffer is a few KiB: a client reading it
+/// slowly lets bytes through often, a few at a time.
+fn connect_small_window(addr: SocketAddr) -> TcpStream {
+    let sock = socket2::Socket::new(socket2::Domain::IPV4, socket2::Type::STREAM, None).unwrap();
+    sock.set_recv_buffer_size(4096).unwrap();
+    sock.connect(&addr.into()).unwrap();
+    let s = TcpStream::from(sock);
+    s.set_read_timeout(Some(Duration::from_secs(10))).unwrap();
+    s
+}
+
+/// With small buffers on both sides a reader moves bytes every fraction of
+/// a second, so the write timeout alone keeps any of them. Below 32 KiB a
+/// second, the default `min_send_rate`, one is reset once a write timeout
+/// has passed; well above it one reads on.
+#[test]
+fn a_reader_below_the_minimum_send_rate_is_reset_and_one_above_it_reads_on() {
+    let write_timeout = Duration::from_millis(1000);
+    let (p, addr, _dir) = start(
+        "send-rate",
+        "write_timeout=1000&send_buffer=4K",
+        STALLING_SEGMENT,
+    );
+    let mut slow = connect_small_window(addr);
+    let asked = Instant::now();
+    slow.write_all(get("/segment_00000.ts").as_bytes()).unwrap();
+    let (status, _, _) = read_head(&mut slow);
+    assert_eq!(status, 200);
+    let (end, took, got) = read_at_rate(&mut slow, 8 * 1024, SLACK * 2);
+    assert_eq!(end, End::Reset, "{got} bytes read in {took:?}");
+    assert!(asked.elapsed() >= write_timeout, "reset after {took:?}");
+    let st = server_stats_when(&p, |s| s.write_timeouts >= 1);
+    assert_eq!(st.write_timeouts, 1, "{st:?}");
+
+    let mut fast = connect_small_window(addr);
+    fast.write_all(get("/segment_00000.ts").as_bytes()).unwrap();
+    let (status, _, _) = read_head(&mut fast);
+    assert_eq!(status, 200);
+    let (end, took, got) = read_at_rate(&mut fast, 128 * 1024, 3 * write_timeout);
+    assert_eq!(end, End::Open, "{got} bytes read in {took:?}");
+    let st = p.server_stats().unwrap();
+    assert_eq!(st.write_timeouts, 1, "{st:?}");
+    p.finish().unwrap();
+}
+
+/// The rate rule holds while a connection the server has ended lingers:
+/// the kernel takes the whole response at once, and its count falls only
+/// as fast as a client with a small window reads.
+#[cfg(target_os = "linux")]
+#[test]
+fn a_lingering_reader_below_the_minimum_send_rate_is_reset_and_one_above_it_is_let_go() {
+    let (p, addr, _dir) = start(
+        "send-rate-linger",
+        "write_timeout=1000&max_connections=2",
+        KERNEL_SIZED_SEGMENT,
+    );
+    let mut slow = connect_small_window(addr);
+    let asked = Instant::now();
+    slow.write_all(get_closing("/segment_00000.ts").as_bytes())
+        .unwrap();
+    let (status, _, _) = read_head(&mut slow);
+    assert_eq!(status, 200);
+    let (end, took, got) = read_at_rate(&mut slow, 8 * 1024, SLACK * 2);
+    assert_eq!(end, End::Reset, "{got} bytes read in {took:?}");
+    assert!(
+        asked.elapsed() >= Duration::from_millis(1000),
+        "reset after {took:?}"
+    );
+    let st = server_stats_when(&p, |s| s.write_timeouts >= 1);
+    assert_eq!(st.write_timeouts, 1, "{st:?}");
+
+    let mut fast = connect_small_window(addr);
+    fast.write_all(get_closing("/segment_00000.ts").as_bytes())
+        .unwrap();
+    let (status, len, have) = read_head(&mut fast);
+    assert_eq!((status, len), (200, KERNEL_SIZED_SEGMENT));
+    let (end, took, got) = read_at_rate(&mut fast, 128 * 1024, SLACK * 2);
+    assert_eq!(
+        (end, have + got),
+        (End::Eof, KERNEL_SIZED_SEGMENT),
+        "the end after {took:?}"
+    );
+    let st = p.server_stats().unwrap();
+    assert_eq!(st.write_timeouts, 1, "{st:?}");
+    p.finish().unwrap();
+}
+
+/// Reads the rest of a response whose head `read_head` has read.
+fn read_body(s: &mut TcpStream, len: usize, have: usize) {
+    let mut body = vec![0u8; len - have];
+    s.read_exact(&mut body).unwrap();
+}
+
+/// The rate rule judges a client only while a response is sent: the time
+/// between its requests counts for nothing, nor does a reply hyper makes
+/// on its own (the 431 to a head over the limit). At 4 MiB a second, a
+/// window held open over the time between two 2.1 MB segments would see
+/// far less than that.
+#[test]
+fn a_keep_alive_client_is_not_judged_on_the_time_between_its_requests() {
+    let segment = 188 * 11_200;
+    let (p, addr, _dir) = start(
+        "send-rate-idle",
+        "write_timeout=1000&min_send_rate=4M",
+        segment,
+    );
+    let mut s = connect(addr);
+    for _ in 0..2 {
+        s.write_all(get("/segment_00000.ts").as_bytes()).unwrap();
+        let (status, len, have) = read_head(&mut s);
+        assert_eq!((status, len), (200, segment));
+        read_body(&mut s, len, have);
+        std::thread::sleep(Duration::from_millis(1500));
+        s.write_all(get("/playlist.m3u8").as_bytes()).unwrap();
+        let (status, len, have) = read_head(&mut s);
+        assert_eq!(status, 200);
+        read_body(&mut s, len, have);
+        std::thread::sleep(Duration::from_millis(1500));
+    }
+    let big = format!(
+        "GET /playlist.m3u8 HTTP/1.1\r\nHost: t\r\nX-Pad: {}\r\n\r\n",
+        "a".repeat(17 * 1024)
+    );
+    s.write_all(big.as_bytes()).unwrap();
+    assert_eq!(read_response(&mut s), 431);
+    let (end, _, _) = wait_end_tcp(&mut s, Instant::now(), SLACK);
+    assert_eq!(end, End::Eof);
+    let st = server_stats_when(&p, |s| s.heads_too_large >= 1);
+    assert_eq!(st.write_timeouts, 0, "{st:?}");
+    p.finish().unwrap();
+}
+
 #[test]
 fn a_client_that_reads_gets_a_segment_of_many_chunks_whole() {
     let (p, addr, dir) = start("whole", "write_timeout=1000", STALLING_SEGMENT);

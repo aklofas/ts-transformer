@@ -6,7 +6,8 @@
 //!   `mode` (live/event/vod), `auth_user`, `auth_pass`, `cert`, `key`, and
 //!   the server's limits (see [`crate::HttpLimits`]): `max_connections`,
 //!   `request_timeout` and `write_timeout` (milliseconds),
-//!   `max_header_bytes`, `max_headers`, `send_buffer` (bytes)
+//!   `min_send_rate` (bytes a second), `max_header_bytes`, `max_headers`,
+//!   `send_buffer` (bytes)
 //!
 //! `output_dir` is optional — see [`crate::config::HlsConfig::output_dir`]
 //! for the default when omitted.
@@ -101,6 +102,12 @@ fn set_request_timeout(c: &mut HlsConfig, key: &str, value: &str) -> Applied {
 
 fn set_write_timeout(c: &mut HlsConfig, key: &str, value: &str) -> Applied {
     c.http_limits.write_timeout = Duration::from_millis(parse_int(key, value)?);
+    Ok(())
+}
+
+// 0 turns the rule off.
+fn set_min_send_rate(c: &mut HlsConfig, key: &str, value: &str) -> Applied {
+    c.http_limits.min_send_rate = parse_size(key, value)?;
     Ok(())
 }
 
@@ -215,6 +222,13 @@ pub const URL_KEYS: &[QueryKey<HlsConfig>] = &[
         "A write that makes no progress this long resets the connection",
         "milliseconds",
         set_write_timeout,
+    ),
+    QueryKey::new(
+        "min_send_rate",
+        &[],
+        "A client that takes less over each write_timeout while a response is sent is reset; 0 turns it off",
+        "bytes a second with the `K`/`M` forms",
+        set_min_send_rate,
     ),
     QueryKey::new(
         "max_header_bytes",
@@ -371,7 +385,8 @@ mod tests {
     fn each_http_limit_key_sets_its_field_in_its_unit() {
         let l = HlsUrl::parse(
             "hls://127.0.0.1:8080?max_connections=7&request_timeout=1500\
-             &write_timeout=2500&max_header_bytes=4096&max_headers=12&send_buffer=64K",
+             &write_timeout=2500&max_header_bytes=4096&max_headers=12&send_buffer=64K\
+             &min_send_rate=8K",
         )
         .unwrap()
         .config
@@ -382,6 +397,7 @@ mod tests {
         assert_eq!(l.max_header_bytes, 4096);
         assert_eq!(l.max_headers, 12);
         assert_eq!(l.send_buffer, 64 * 1024);
+        assert_eq!(l.min_send_rate, 8 * 1024);
         let l = HlsUrl::parse("hls://127.0.0.1:8080?max_header_bytes=16K")
             .unwrap()
             .config
@@ -402,6 +418,7 @@ mod tests {
         assert_eq!(l.max_header_bytes, 16 * 1024);
         assert_eq!(l.max_headers, 64);
         assert_eq!(l.send_buffer, 256 * 1024);
+        assert_eq!(l.min_send_rate, 32 * 1024);
     }
 
     #[test]
@@ -413,6 +430,7 @@ mod tests {
             "max_header_bytes=16Q",
             "max_headers=",
             "send_buffer=big",
+            "min_send_rate=fast",
         ] {
             assert!(
                 matches!(
@@ -480,6 +498,15 @@ mod tests {
             HlsUrl::parse("hls://127.0.0.1:8080?send_buffer=268435457"),
             Err(UrlError::BadQueryValue { .. })
         ));
+    }
+
+    #[test]
+    fn a_min_send_rate_of_zero_turns_the_rule_off_and_is_valid() {
+        let c = HlsUrl::parse("hls://127.0.0.1:8080?min_send_rate=0")
+            .unwrap()
+            .config;
+        assert_eq!(c.http_limits.min_send_rate, 0);
+        assert_eq!(c.validate(), None);
     }
 
     #[test]

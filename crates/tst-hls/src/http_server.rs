@@ -10,13 +10,13 @@ use std::convert::Infallible;
 use std::future::Future;
 use std::io;
 use std::pin::Pin;
-use std::sync::atomic::{AtomicU64, Ordering};
+use std::sync::atomic::{AtomicU64, AtomicUsize, Ordering};
 use std::sync::{Arc, Mutex};
 use std::task::{Context, Poll};
 use std::time::Duration;
 
 use bytes::Bytes;
-use hyper::body::Incoming;
+use hyper::body::{Body, Frame, Incoming, SizeHint};
 use hyper::header::{AUTHORIZATION, CONTENT_TYPE, WWW_AUTHENTICATE};
 use hyper::server::conn::http1;
 use hyper::service::service_fn;
@@ -25,7 +25,7 @@ use hyper_util::rt::{TokioIo, TokioTimer};
 use tokio::io::{AsyncRead, AsyncWrite, AsyncWriteExt, ReadBuf};
 use tokio::net::{TcpListener, TcpStream};
 use tokio::sync::{OwnedSemaphorePermit, Semaphore, oneshot};
-use tokio::time::Sleep;
+use tokio::time::{Instant, Sleep};
 use tokio_util::sync::CancellationToken;
 
 use crate::auth::check_basic_auth;
@@ -367,6 +367,73 @@ struct Conn {
     /// Ends this connection alone; a child of the server's, so `stop()`
     /// ends every connection.
     cancel: CancellationToken,
+    activity: Arc<Activity>,
+}
+
+/// What a connection's task and its HTTP service share.
+#[derive(Default)]
+struct Activity {
+    /// Responses in progress: from a request's arrival until hyper drops
+    /// its response's body.
+    responding: AtomicUsize,
+    /// Counts the runs of responses: one begins at a request that finds
+    /// none in progress.
+    runs: AtomicU64,
+}
+
+impl Activity {
+    fn responding(&self) -> bool {
+        self.responding.load(Ordering::Relaxed) > 0
+    }
+
+    fn run(&self) -> u64 {
+        self.runs.load(Ordering::Relaxed)
+    }
+}
+
+/// Holds a response in progress until dropped.
+struct Responding(Arc<Activity>);
+
+impl Responding {
+    fn new(activity: &Arc<Activity>) -> Self {
+        if activity.responding.fetch_add(1, Ordering::Relaxed) == 0 {
+            activity.runs.fetch_add(1, Ordering::Relaxed);
+        }
+        Self(Arc::clone(activity))
+    }
+}
+
+impl Drop for Responding {
+    fn drop(&mut self) {
+        self.0.responding.fetch_sub(1, Ordering::Relaxed);
+    }
+}
+
+/// A response body that holds its response in progress until hyper drops
+/// it, its last byte handed to the connection or the connection ended.
+struct Tracked {
+    body: ResponseBody,
+    _responding: Responding,
+}
+
+impl Body for Tracked {
+    type Data = Bytes;
+    type Error = io::Error;
+
+    fn poll_frame(
+        self: Pin<&mut Self>,
+        cx: &mut Context<'_>,
+    ) -> Poll<Option<Result<Frame<Bytes>, io::Error>>> {
+        Pin::new(&mut self.get_mut().body).poll_frame(cx)
+    }
+
+    fn is_end_stream(&self) -> bool {
+        self.body.is_end_stream()
+    }
+
+    fn size_hint(&self) -> SizeHint {
+        self.body.size_hint()
+    }
 }
 
 /// Every admitted socket passes through here before its task is spawned.
@@ -376,6 +443,7 @@ fn setup(sock: TcpStream, server: &Arc<Server>) -> Conn {
         sock,
         server: Arc::clone(server),
         cancel: server.cancel.child_token(),
+        activity: Arc::default(),
     }
 }
 
@@ -396,16 +464,18 @@ async fn connection(conn: Conn) {
         sock,
         server,
         cancel,
+        activity,
     } = conn;
     let (back, lingering) = oneshot::channel();
     let sock = StallGuard::new(
         sock,
-        server.limits.write_timeout,
+        &server.limits,
         cancel.clone(),
         Arc::clone(&server.counters),
+        Arc::clone(&activity),
         back,
     );
-    let ended = handshake_and_serve(sock, &server, &cancel).await;
+    let ended = handshake_and_serve(sock, &server, &cancel, activity).await;
     // The guard comes back here unless it was reset or its socket failed.
     let mut guard = lingering.await.ok();
     if let Some(e) = ended {
@@ -434,6 +504,7 @@ async fn handshake_and_serve(
     sock: StallGuard,
     server: &Arc<Server>,
     cancel: &CancellationToken,
+    activity: Arc<Activity>,
 ) -> Option<hyper::Error> {
     #[cfg(feature = "tls")]
     if let Some(acceptor) = server.acceptor.clone() {
@@ -446,13 +517,13 @@ async fn handshake_and_serve(
         };
         // A handshake that fails or runs out of time drops the connection.
         match done {
-            Ok(Ok(tls)) => return serve_conn(tls, Arc::clone(server), cancel).await,
+            Ok(Ok(tls)) => return serve_conn(tls, Arc::clone(server), cancel, activity).await,
             Ok(Err(_)) => bump(&server.counters.tls_handshake_failures),
             Err(_) => bump(&server.counters.request_timeouts),
         }
         return None;
     }
-    serve_conn(sock, Arc::clone(server), cancel).await
+    serve_conn(sock, Arc::clone(server), cancel, activity).await
 }
 
 /// hyper adds the head deadline to the clock, which panics past `Instant`'s
@@ -468,6 +539,7 @@ async fn serve_conn<I>(
     io: I,
     server: Arc<Server>,
     cancel: &CancellationToken,
+    activity: Arc<Activity>,
 ) -> Option<hyper::Error>
 where
     I: AsyncRead + AsyncWrite + Unpin + Send + 'static,
@@ -475,7 +547,14 @@ where
     let limits = server.limits;
     let svc = service_fn(move |req| {
         let server = Arc::clone(&server);
-        async move { Ok::<_, Infallible>(serve(req, &server).await) }
+        let responding = Responding::new(&activity);
+        async move {
+            let response = serve(req, &server).await;
+            Ok::<_, Infallible>(response.map(|body| Tracked {
+                body,
+                _responding: responding,
+            }))
+        }
     });
     let served = http1::Builder::new()
         // A client's end of its side does not end a response: one that
@@ -513,8 +592,12 @@ struct StallGuard {
     /// Taken only when the guard is dropped.
     sock: Option<TcpStream>,
     write_timeout: Duration,
+    min_send_rate: usize,
     /// Armed while the client takes nothing.
     stall: Option<Pin<Box<Sleep>>>,
+    /// Open while the client takes a response ([`StallGuard::keeps_pace`]).
+    pace: Option<Pace>,
+    activity: Arc<Activity>,
     /// The connection ends with a reset; every write fails from now on.
     reset: bool,
     /// A read, write or shutdown of the socket failed.
@@ -529,6 +612,20 @@ struct StallGuard {
     counters: Arc<Counters>,
     /// Where the guard goes to linger; `None` once it lingers.
     back: Option<oneshot::Sender<StallGuard>>,
+}
+
+/// One window of the rate rule ([`StallGuard::keeps_pace`]).
+struct Pace {
+    /// The run of responses it belongs to.
+    run: u64,
+    began: Instant,
+    /// Bytes handed to the kernel since `began`.
+    written: usize,
+}
+
+/// Whether `taken` bytes in `elapsed` is less than `rate` bytes a second.
+fn below_rate(taken: usize, elapsed: Duration, rate: usize) -> bool {
+    (taken as u128) * 1_000_000_000 < (rate as u128) * elapsed.as_nanos()
 }
 
 /// How a connection ends, decided once, when its guard is dropped.
@@ -555,7 +652,8 @@ enum LingerEnd {
     /// ICMP unreachable leaves, does not end the linger; elsewhere every
     /// pending error does.
     Gone,
-    /// The client took nothing for `write_timeout`.
+    /// The client took nothing for `write_timeout`, or less than
+    /// `min_send_rate` over one.
     Stalled,
     /// The client sent more than [`LINGER_DISCARD_CAP`].
     Flooded,
@@ -566,15 +664,19 @@ enum LingerEnd {
 impl StallGuard {
     fn new(
         sock: TcpStream,
-        write_timeout: Duration,
+        limits: &HttpLimits,
         cancel: CancellationToken,
         counters: Arc<Counters>,
+        activity: Arc<Activity>,
         back: oneshot::Sender<StallGuard>,
     ) -> Self {
         Self {
             sock: Some(sock),
-            write_timeout,
+            write_timeout: limits.write_timeout,
+            min_send_rate: limits.min_send_rate,
             stall: None,
+            pace: None,
+            activity,
             reset: false,
             failed: false,
             client_ended: false,
@@ -613,12 +715,12 @@ impl StallGuard {
     /// has taken every byte the kernel holds for it. Its write side is shut;
     /// what the client still sends is read and discarded, never parsed or
     /// answered; it is reset when the client takes nothing for
-    /// `write_timeout` (counted in `write_timeouts`), sends more than
-    /// [`LINGER_DISCARD_CAP`], the server stops, or the kernel reports the
-    /// connection gone; its end of its side ends only the reading. Where the
-    /// system gives no count of the bytes held, the client's end of its
-    /// side ends it with a close, and it is reset one `write_timeout` after
-    /// it began.
+    /// `write_timeout` or less than `min_send_rate` over one (counted in
+    /// `write_timeouts`), sends more than [`LINGER_DISCARD_CAP`], the server
+    /// stops, or the kernel reports the connection gone; its end of its side
+    /// ends only the reading. Where the system gives no count of the bytes
+    /// held, the client's end of its side ends it with a close, and it is
+    /// reset one `write_timeout` after it began.
     async fn linger(&mut self) {
         if !self.shut {
             if self.sock().shutdown().await.is_err() {
@@ -630,7 +732,11 @@ impl StallGuard {
         let Some(sock) = self.sock.as_ref() else {
             return;
         };
-        match linger_until(sock, self.client_ended, self.write_timeout, &self.cancel).await {
+        let rule = Rule {
+            write_timeout: self.write_timeout,
+            min_send_rate: self.min_send_rate,
+        };
+        match linger_until(sock, self.client_ended, rule, &self.cancel).await {
             LingerEnd::Taken => self.taken = true,
             LingerEnd::Stopped => {}
             LingerEnd::Gone => self.reset = true,
@@ -642,18 +748,24 @@ impl StallGuard {
         }
     }
 
-    /// Every write and flush result passes through here: progress clears
-    /// the stall, `Pending` arms it, and once it has run out the write
-    /// fails.
+    /// Every write and flush result passes through here, with what the
+    /// write handed the kernel: progress clears the stall, `Pending` arms
+    /// it, and once it has run out the write fails; so does one that finds
+    /// the client below `min_send_rate`.
     fn progress<T>(
         &mut self,
         cx: &mut Context<'_>,
         polled: Poll<io::Result<T>>,
+        wrote: usize,
     ) -> Poll<io::Result<T>> {
         if polled.is_ready() {
             self.stall = None;
             if let Poll::Ready(Err(_)) = &polled {
                 self.failed = true;
+                return polled;
+            }
+            if !self.keeps_pace(wrote) {
+                return self.too_slow();
             }
             return polled;
         }
@@ -662,12 +774,65 @@ impl StallGuard {
             .stall
             .get_or_insert_with(|| Box::pin(tokio::time::sleep(timeout)));
         if stall.as_mut().poll(cx).is_pending() {
+            if !self.keeps_pace(0) {
+                return self.too_slow();
+            }
             return Poll::Pending;
         }
         self.reset = true;
         bump(&self.counters.write_timeouts);
         Poll::Ready(Err(write_stalled()))
     }
+
+    /// Whether the client takes its response at `min_send_rate`, asked at
+    /// each write and flush made while a response's body is held. A window
+    /// opens at the first such write of a run of responses (requests that
+    /// follow one another with a body always held); once it has lasted
+    /// `write_timeout` it is judged on the bytes the kernel took from the
+    /// server in it, and the next opens. The time between runs counts for
+    /// nothing, nor do the writes hyper makes after it has dropped a body.
+    fn keeps_pace(&mut self, wrote: usize) -> bool {
+        if self.min_send_rate == 0 || !self.activity.responding() {
+            return true;
+        }
+        let run = self.activity.run();
+        let now = Instant::now();
+        let Some(pace) = self.pace.as_mut().filter(|p| p.run == run) else {
+            self.pace = Some(Pace {
+                run,
+                began: now,
+                written: 0,
+            });
+            return true;
+        };
+        pace.written = pace.written.saturating_add(wrote);
+        let elapsed = now.saturating_duration_since(pace.began);
+        if elapsed < self.write_timeout {
+            return true;
+        }
+        if below_rate(pace.written, elapsed, self.min_send_rate) {
+            return false;
+        }
+        pace.began = now;
+        pace.written = 0;
+        true
+    }
+
+    fn too_slow<T>(&mut self) -> Poll<io::Result<T>> {
+        self.reset = true;
+        bump(&self.counters.write_timeouts);
+        Poll::Ready(Err(io::Error::new(
+            io::ErrorKind::TimedOut,
+            "the client took less than min_send_rate over write_timeout",
+        )))
+    }
+}
+
+/// The two rules a lingering client is held to.
+#[derive(Clone, Copy)]
+struct Rule {
+    write_timeout: Duration,
+    min_send_rate: usize,
 }
 
 /// The linger's wait (see [`StallGuard::linger`]) on a socket whose write
@@ -675,12 +840,14 @@ impl StallGuard {
 async fn linger_until(
     sock: &TcpStream,
     mut client_ended: bool,
-    write_timeout: Duration,
+    rule: Rule,
     cancel: &CancellationToken,
 ) -> LingerEnd {
-    let timeout = write_timeout.min(FAR_FUTURE);
+    let timeout = rule.write_timeout.min(FAR_FUTURE);
     let mut deadline = tokio::time::Instant::now() + timeout;
     let mut held = unacknowledged(sock);
+    // The rate rule's window: when it began and what the kernel held then.
+    let mut window = (tokio::time::Instant::now(), held);
     let mut discarded = 0usize;
     let mut buf = [0u8; 4096];
     loop {
@@ -729,12 +896,24 @@ async fn linger_until(
             return LingerEnd::Gone;
         }
         let now_held = unacknowledged(sock);
+        let now = tokio::time::Instant::now();
         if let (Some(before), Some(after)) = (held, now_held)
             && after < before
         {
-            deadline = tokio::time::Instant::now() + timeout;
+            deadline = now + timeout;
         }
         held = now_held;
+        // What the client took over a whole window, where the kernel
+        // counts it; a client that has taken every byte is let go above.
+        let elapsed = now.saturating_duration_since(window.0);
+        if rule.min_send_rate > 0 && elapsed >= timeout {
+            if let (Some(before), Some(after)) = (window.1, now_held)
+                && below_rate(before.saturating_sub(after), elapsed, rule.min_send_rate)
+            {
+                return LingerEnd::Stalled;
+            }
+            window = (now, now_held);
+        }
     }
 }
 
@@ -819,6 +998,13 @@ impl AsyncRead for StallGuard {
     }
 }
 
+fn written(polled: &Poll<io::Result<usize>>) -> usize {
+    match polled {
+        Poll::Ready(Ok(n)) => *n,
+        _ => 0,
+    }
+}
+
 impl AsyncWrite for StallGuard {
     fn poll_write(
         mut self: Pin<&mut Self>,
@@ -829,7 +1015,8 @@ impl AsyncWrite for StallGuard {
             return Poll::Ready(Err(write_stalled()));
         }
         let polled = Pin::new(self.sock()).poll_write(cx, buf);
-        self.progress(cx, polled)
+        let wrote = written(&polled);
+        self.progress(cx, polled, wrote)
     }
 
     fn poll_write_vectored(
@@ -841,7 +1028,8 @@ impl AsyncWrite for StallGuard {
             return Poll::Ready(Err(write_stalled()));
         }
         let polled = Pin::new(self.sock()).poll_write_vectored(cx, bufs);
-        self.progress(cx, polled)
+        let wrote = written(&polled);
+        self.progress(cx, polled, wrote)
     }
 
     fn is_write_vectored(&self) -> bool {
@@ -853,7 +1041,7 @@ impl AsyncWrite for StallGuard {
             return Poll::Ready(Err(write_stalled()));
         }
         let polled = Pin::new(self.sock()).poll_flush(cx);
-        self.progress(cx, polled)
+        self.progress(cx, polled, 0)
     }
 
     fn poll_shutdown(mut self: Pin<&mut Self>, cx: &mut Context<'_>) -> Poll<io::Result<()>> {
@@ -881,7 +1069,10 @@ impl Drop for StallGuard {
                 let guard = StallGuard {
                     sock: Some(sock),
                     write_timeout: self.write_timeout,
+                    min_send_rate: self.min_send_rate,
                     stall: None,
+                    pace: None,
+                    activity: Arc::clone(&self.activity),
                     reset: false,
                     failed: false,
                     client_ended: self.client_ended,
@@ -1077,9 +1268,10 @@ mod tests {
         let (back, lingering) = oneshot::channel();
         let mut guard = StallGuard::new(
             sock,
-            Duration::from_secs(10),
+            &HttpLimits::default().with_write_timeout(Duration::from_secs(10)),
             CancellationToken::new(),
             Arc::new(Counters::default()),
+            Arc::default(),
             back,
         );
         guard.write_all(&[0; 16 * 1024]).await.unwrap();

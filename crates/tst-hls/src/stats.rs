@@ -48,8 +48,8 @@ tst_core::binding_record! {
         /// 431.
         pub heads_too_large: u64,
         /// Connections reset because the client took nothing for
-        /// `write_timeout`, while the server wrote or after it had ended the
-        /// connection. Off Linux, where the server cannot count what its
+        /// `write_timeout`, or less than `min_send_rate` over one, while the
+        /// server wrote or after it had ended the connection. Off Linux, where the server cannot count what its
         /// kernel still holds, a client that took the whole response but kept
         /// its socket open is reset and counted here too, one `write_timeout`
         /// after the server ended the connection.

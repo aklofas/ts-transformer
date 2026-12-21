@@ -1067,6 +1067,7 @@ mod url_corpus_leg {
         put(&mut k, "max_connections", l.max_connections);
         put(&mut k, "request_timeout", l.request_timeout.as_millis());
         put(&mut k, "write_timeout", l.write_timeout.as_millis());
+        put(&mut k, "min_send_rate", l.min_send_rate);
         put(&mut k, "max_header_bytes", l.max_header_bytes);
         put(&mut k, "max_headers", l.max_headers);
         put(&mut k, "send_buffer", l.send_buffer);

@@ -8,8 +8,9 @@ use std::time::Duration;
 /// setters below, or the `hls://` URL keys of the same names
 /// (`request_timeout` and `write_timeout` in milliseconds). With
 /// [`HlsConfig::serve`] set, [`HlsConfig::validate`] refuses a zero in any
-/// field but `send_buffer`, and a `max_header_bytes`, `max_headers` or
-/// `send_buffer` over its most; without a server they are ignored.
+/// field but `min_send_rate` and `send_buffer`, and a `max_header_bytes`,
+/// `max_headers` or `send_buffer` over its most; without a server they are
+/// ignored.
 ///
 /// A connection holds one of the `max_connections` places from its accept
 /// to its end. When the server ends a connection (after a `Connection:
@@ -18,8 +19,9 @@ use std::time::Duration;
 /// kernel still holds bytes the client has not taken: the server shuts its
 /// side, reads on and discards what the client still sends, and frees the
 /// place once the client has taken every byte, or resets the connection
-/// when the client takes nothing for `write_timeout`, sends more than
-/// 64 KiB, the network reports the connection gone, or the server stops.
+/// when the client takes nothing for `write_timeout` or less than
+/// `min_send_rate` over one, sends more than 64 KiB, the network reports
+/// the connection gone, or the server stops.
 /// A slow client still reading gets every byte, and the kernel never holds
 /// unsent bytes for more connections than the cap. The server reads that
 /// count only on Linux: elsewhere the client's end of its side ends the
@@ -49,6 +51,19 @@ pub struct HttpLimits {
     /// reset (default 30 s); once the server has ended the connection, how
     /// long the client may take none of the bytes the kernel still holds.
     pub write_timeout: Duration,
+    /// The slowest a client may take a response, in bytes a second
+    /// (default 32 KiB, 256 kbit/s, below any video rendition); 0 turns the
+    /// rule off. While the server sends a response's body, over each
+    /// `write_timeout` the kernel must take at least this from it; the time
+    /// between requests counts for nothing. Where the kernel's count of the
+    /// bytes it holds is read (Linux), a connection the server has ended is
+    /// held to it too: over each `write_timeout` of its linger the client
+    /// must take that much of what is left. A client that takes less is
+    /// reset and counted in `write_timeouts`, at most one more
+    /// `write_timeout` after the window ends. The kernel's send buffer
+    /// (`send_buffer`) is filled at a response's start, so a client's first
+    /// window may pass on that alone.
+    pub min_send_rate: usize,
     /// The largest request head, start line included, in bytes (default
     /// 16 KiB, at most 64 KiB). A larger one is answered 431 and the
     /// connection closed.
@@ -89,6 +104,7 @@ impl Default for HttpLimits {
             max_connections: 256,
             request_timeout: Duration::from_secs(10),
             write_timeout: Duration::from_secs(30),
+            min_send_rate: 32 * 1024,
             max_header_bytes: 16 * 1024,
             max_headers: 64,
             send_buffer: 256 * 1024,
@@ -115,6 +131,13 @@ impl HttpLimits {
     #[must_use]
     pub fn with_write_timeout(mut self, write_timeout: Duration) -> Self {
         self.write_timeout = write_timeout;
+        self
+    }
+
+    /// Sets `min_send_rate`; see the field's documentation.
+    #[must_use]
+    pub fn with_min_send_rate(mut self, min_send_rate: usize) -> Self {
+        self.min_send_rate = min_send_rate;
         self
     }
 
