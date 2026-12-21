@@ -110,6 +110,7 @@ unchanged (310) and the test leaf-name multiset is byte-identical before/after
 | (new) | `rtsp_server/common_headers.rs` (the headers every request shares: `Require` answered `551` with `Unsupported`, `Proxy-Require` ignored, `Timestamp` echoed, `Connection: close`, a `Session` that names another session answered `454`; admission before both refusals) |
 | (new) | `rtsp_server/udp_media.rs` |
 | (new) | `rtsp_server/describe_sdp.rs` (the DESCRIBE body's `o=` and `c=` name the connection's address: wildcard, IPv6 and dual-stack binds) |
+| (new) | `rtsp_server/interleaved_channels.rs` (two connections of one server are each given the channel pair they ask for, one that names none gets `0-1`; the media rides on the pair the reply names, and a reader's RTCP on its second channel is taken) |
 | (new) | `rtsp_server/setup_ssrc.rs` (the SETUP reply names the reader session's `ssrc=`: a raw reader over UDP and over TCP-interleaved reads that SSRC in the RTP after PLAY and after PAUSE and PLAY; this library's client takes only that source beside a second stream from the server's address; a multicast mount's reply names none) |
 | (new) | `rtsp_server/lingering_close.rs` (after its last message on a connection the server reads on, discarding, until the client's end, 250 ms or 1 MiB: each exit that writes a last message ends without a reset for a client still sending; the bound, the cap, the hard cancel, nothing served behind a closing reply) |
 

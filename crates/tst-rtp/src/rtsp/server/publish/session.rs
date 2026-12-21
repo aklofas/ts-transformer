@@ -16,6 +16,7 @@ use tokio_util::sync::CancellationToken;
 use super::adapter::PublishAdapter;
 use super::mount::PublishMountState;
 use super::shape::{AnnounceShape, AnnouncedTrack};
+use crate::rtsp::server::handlers::interleaved_pair;
 
 /// The transport a publisher's SETUP allocated for one announced track.
 #[derive(Debug)]
@@ -214,16 +215,12 @@ impl PublishSession {
             })
     }
 
-    /// The interleaved channel pair for a track's `mode=record` SETUP:
-    /// the publisher's `requested` pair when it has one that no other
-    /// track of this session uses (and whose two channels differ),
-    /// otherwise the lowest free even/odd pair. Channels are scoped to
-    /// this connection (RFC 2326 §10.12), so honouring the request costs
-    /// nothing and serves publishers that send on the channels they asked
-    /// for without reading the SETUP answer. `None` only if every pair is
-    /// taken, which four tracks cannot reach.
+    /// The interleaved channel pair for a track's `mode=record` SETUP, by
+    /// the rule of [`interleaved_pair`] beside the pairs the session's other
+    /// tracks hold. `None` only if every pair is taken, which four tracks
+    /// cannot reach.
     pub(crate) fn interleaved_pair_for(&self, requested: Option<(u8, u8)>) -> Option<(u8, u8)> {
-        let used: Vec<u8> = self
+        let in_use: Vec<u8> = self
             .tracks
             .iter()
             .filter_map(|t| match t.transport {
@@ -232,13 +229,7 @@ impl PublishSession {
             })
             .flatten()
             .collect();
-        let free = |(a, b): (u8, u8)| a != b && !used.contains(&a) && !used.contains(&b);
-        requested.filter(|&p| free(p)).or_else(|| {
-            (0..=u8::MAX - 1)
-                .step_by(2)
-                .map(|a| (a, a + 1))
-                .find(|&p| free(p))
-        })
+        interleaved_pair(requested, &in_use)
     }
 
     /// Milliseconds since the process-wide media-liveness epoch. Shared

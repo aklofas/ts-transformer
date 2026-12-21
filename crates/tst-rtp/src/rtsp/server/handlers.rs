@@ -10,7 +10,6 @@
 use std::collections::HashMap;
 use std::net::SocketAddr;
 use std::sync::Arc;
-use std::sync::atomic::{AtomicU8, Ordering};
 
 use bytes::Bytes;
 
@@ -400,20 +399,22 @@ fn absolute_origin(uri: &str) -> Option<String> {
     (!host.is_empty()).then(|| format!("{}{host}", &uri[..scheme_len]))
 }
 
-/// Allocate a fresh even/odd TCP-interleaved channel pair for a reader
-/// SETUP from a process-global counter. Channels are scoped per RTSP
-/// connection on the wire, so a counter shared across sessions causes no
-/// collision. (A publisher SETUP instead honours the publisher's requested
-/// pair, per session: `PublishSession::interleaved_pair_for`.)
-///
-/// The base is always even (the counter steps by 2 from 0 and wraps
-/// modulo 256), so the companion never overflows and the `None` arm is
-/// unreachable today; callers keep mapping it to 500 so a future change
-/// to the stepping fails closed.
-pub(crate) fn next_interleaved_pair() -> Option<(u8, u8)> {
-    static NEXT_CHANNEL: AtomicU8 = AtomicU8::new(0);
-    let base = NEXT_CHANNEL.fetch_add(2, Ordering::Relaxed);
-    base.checked_add(1).map(|companion| (base, companion))
+/// The TCP-interleaved channel pair of a SETUP, reader or publisher: the
+/// `requested` one when its two channels differ and neither is `in_use`,
+/// otherwise the lowest free even/odd pair. Channels are scoped to one
+/// connection (RFC 2326 §10.12), so `in_use` is what that connection holds.
+/// RFC 2326 §12.39 lets the client name the channels and gives a server no
+/// leave to pick others (RFC 7826 §18.54 does), and some peers use the
+/// channels they asked for without reading the answer. A request need not be
+/// even/odd or adjacent. `None` only when every even/odd pair is taken.
+pub(crate) fn interleaved_pair(requested: Option<(u8, u8)>, in_use: &[u8]) -> Option<(u8, u8)> {
+    let free = |(a, b): (u8, u8)| a != b && !in_use.contains(&a) && !in_use.contains(&b);
+    requested.filter(|&p| free(p)).or_else(|| {
+        (0..=u8::MAX - 1)
+            .step_by(2)
+            .map(|a| (a, a + 1))
+            .find(|&p| free(p))
+    })
 }
 
 /// Why this server cannot serve the transport-spec `spec` of a SETUP for
@@ -490,8 +491,8 @@ fn transport_refusal(
 ///   above and before the transport is allocated, so a request refused by
 ///   any status above takes no slot and a reader over the cap binds no UDP
 ///   port pair.
-/// - 500 Internal Server Error — UDP socket bind failure, interleaved
-///   channel allocator exhaustion, or poisoned mutex. A slot taken for the
+/// - 500 Internal Server Error — UDP socket bind failure, no free
+///   interleaved channel pair, or poisoned mutex. A slot taken for the
 ///   request is freed again.
 ///
 /// On 200, mutates `session` with: `session_id`, `mount_path`,
@@ -720,11 +721,9 @@ pub(crate) fn handle_setup(
             }
         }
         RtspTransportKind::TcpInterleaved => {
-            // Allocate a fresh even/odd channel pair — see
-            // `next_interleaved_pair`'s doc for why one process-global
-            // counter is safe. 500 on exhaustion: a server-side allocator
-            // problem, not a client error.
-            let Some((base, companion)) = next_interleaved_pair() else {
+            // Nothing is in use: a connection holds one role and a reader
+            // one track, so what an earlier SETUP held ends with this one.
+            let Some((base, companion)) = interleaved_pair(parsed.interleaved, &[]) else {
                 return error_response(req, 500, "Internal Server Error");
             };
             reader_transport = ReaderTransport::Interleaved {
@@ -1137,7 +1136,7 @@ mod tests {
     use crate::rtsp::message::RtspMethod;
     use crate::url::RtspVersion;
     use std::collections::HashMap;
-    use std::sync::atomic::AtomicBool;
+    use std::sync::atomic::{AtomicBool, Ordering};
 
     fn make_req(method: RtspMethod, uri: &str) -> RtspRequest {
         let mut headers = HashMap::new();
@@ -2350,6 +2349,92 @@ mod tests {
             "RTP/AVP/TCP;unicast;interleaved=0-1".into(),
         );
         req
+    }
+
+    /// SETUP `/live` on `session` over TCP with `params` behind the profile:
+    /// the status, and on 200 the `interleaved=` value of the reply, which
+    /// is checked to be the pair the reader's session holds.
+    fn setup_channels(
+        state: &Arc<ServerState>,
+        session: &mut ServerSessionState,
+        params: &str,
+    ) -> (u16, Option<String>) {
+        let mut req = make_req(RtspMethod::Setup, "rtsp://127.0.0.1:8554/live");
+        req.headers
+            .insert("transport".into(), format!("RTP/AVP/TCP;unicast{params}"));
+        let resp = handle_setup(&req, state, session);
+        if resp.status != 200 {
+            return (resp.status, None);
+        }
+        let named = resp.headers["transport"]
+            .split(';')
+            .find_map(|p| p.strip_prefix("interleaved="))
+            .expect("the reply names the channels")
+            .to_owned();
+        let Role::Reader(ReaderSession {
+            transport: ReaderTransport::Interleaved { channels },
+            ..
+        }) = &session.role
+        else {
+            panic!("SETUP made an interleaved reader");
+        };
+        assert_eq!(named, format!("{}-{}", channels.0, channels.1));
+        (200, Some(named))
+    }
+
+    /// What each `interleaved=` of a reader's SETUP is answered with, each on
+    /// a connection of its own, so the row before never matters.
+    #[test]
+    fn a_reader_is_given_the_channel_pair_it_asks_for() {
+        let state = make_state_with_mount();
+        for (asked, status, given) in [
+            (";interleaved=0-1", 200, Some("0-1")),
+            (";interleaved=0-1", 200, Some("0-1")),
+            (";interleaved=6-7", 200, Some("6-7")),
+            (";interleaved=1-2", 200, Some("1-2")),
+            // RTCP on a channel of the client's choice (RFC 2326 §10.12).
+            (";interleaved=2-9", 200, Some("2-9")),
+            (";interleaved=254-255", 200, Some("254-255")),
+            // One channel: RTCP takes the next one.
+            (";interleaved=4", 200, Some("4-5")),
+            // No pair, or one channel for both: the lowest pair.
+            ("", 200, Some("0-1")),
+            (";interleaved=4-4", 200, Some("0-1")),
+            // Not a pair of channels.
+            (";interleaved=255", 400, None),
+            (";interleaved=255-256", 400, None),
+            (";interleaved=300-301", 400, None),
+            (";interleaved=5-4", 400, None),
+        ] {
+            let got = setup_channels(&state, &mut ServerSessionState::new(), asked);
+            assert_eq!(got, (status, given.map(str::to_owned)), "{asked:?}");
+        }
+    }
+
+    /// A reader set up again holds no pair twice: the setup it replaces gives
+    /// its pair back, a refused one takes none, and more SETUPs than there
+    /// are pairs never run out.
+    #[test]
+    fn a_reader_set_up_again_is_given_its_pair_again() {
+        let state = make_state_with_mount();
+        let mut session = ServerSessionState::new();
+        let six = (200, Some("6-7".to_owned()));
+        for round in 0..200 {
+            let got = setup_channels(&state, &mut session, ";interleaved=6-7");
+            assert_eq!(got, six, "round {round}");
+            let got = setup_channels(&state, &mut session, ";interleaved=7-6");
+            assert_eq!(got, (400, None), "round {round}");
+        }
+        assert_eq!(
+            setup_channels(&state, &mut session, ""),
+            (200, Some("0-1".to_owned()))
+        );
+        // A role that ended with the connection left open.
+        session.end_role_keeping_the_connection();
+        assert_eq!(
+            setup_channels(&state, &mut session, ";interleaved=6-7"),
+            six
+        );
     }
 
     /// A reader that is playing or paused cannot be set up again: the

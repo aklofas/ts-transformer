@@ -590,6 +590,10 @@ klv`); to push KLV, use GStreamer (`rtpmp2tpay`, or `rtph264pay` plus
   restarts its encoder inside one session stops the old source, then sends
   `RECORD`, then starts the new one, or stops the old source a second
   earlier; see the [recipe](/docs/cookbook/receiving/rtsp-publish-ingest.md).
+- **Interleaved channels.** A reader or publisher over TCP gets the
+  `interleaved=` pair its SETUP asks for. When it names none, one already in
+  use on its connection or one channel for both, it gets the connection's
+  lowest free pair (`0-1` first); the reply names the pair.
 - **What keeps a session.** A session ends after its timeout
   (`RtspServerBuilder::session_timeout`, 60 s) plus half of it (that half
   at least 2 s) without a request or an interleaved frame on its

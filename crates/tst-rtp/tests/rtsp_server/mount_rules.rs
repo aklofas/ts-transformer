@@ -1033,8 +1033,7 @@ fn a_playing_reader_keeps_its_stream_after_a_refused_setup_elsewhere() {
     let r = setup_reader(&mut tcp, port, "/open", 1, "");
     assert_eq!(status(&r), 200, "{r}");
     let sid = session_id(&r);
-    // The server picks the channel pair (from a counter shared by every
-    // reader in the process), whatever pair the SETUP asked for.
+    // The channel pair is the one the reply names.
     let rtp_channel: u8 = try_header(&r, "Transport")
         .and_then(|t| {
             t.split(';')

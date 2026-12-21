@@ -67,6 +67,8 @@ mod oom_guard;
 mod orphan_fanout;
 #[path = "rtsp_server/idle_timeout.rs"]
 mod idle_timeout;
+#[path = "rtsp_server/interleaved_channels.rs"]
+mod interleaved_channels;
 #[path = "rtsp_server/interleaved_frame_boundary.rs"]
 mod interleaved_frame_boundary;
 #[path = "rtsp_server/udp_media.rs"]
