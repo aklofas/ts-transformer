@@ -730,16 +730,6 @@ mod tls {
         (got, end)
     }
 
-    fn is_clean_end(e: &TransportError) -> bool {
-        matches!(
-            e,
-            TransportError::Broken {
-                cause: BrokenCause::CleanEof,
-                ..
-            }
-        )
-    }
-
     /// A `tcps://` receiver on a small window that reads with a stall, on
     /// its own thread.
     fn stalling_tls_receiver(certs: &Certs) -> (u16, mpsc::Receiver<(Vec<u8>, TransportError)>) {
@@ -773,7 +763,13 @@ mod tls {
             .expect("the peer's reads ended");
         sent.waits.check("tcps:// sends to a stalled peer");
         assert!(
-            is_clean_end(&end),
+            matches!(
+                end,
+                TransportError::Broken {
+                    cause: BrokenCause::CleanEof,
+                    ..
+                }
+            ),
             "the stream did not end with close_notify after {} bytes: {end:?}",
             got.len()
         );
@@ -805,7 +801,13 @@ mod tls {
         let (got, end) = client.join().expect("the client's reads ended");
         sent.waits.check("tcps:// server sends to a stalled client");
         assert!(
-            is_clean_end(&end),
+            matches!(
+                end,
+                TransportError::Broken {
+                    cause: BrokenCause::CleanEof,
+                    ..
+                }
+            ),
             "the stream did not end with close_notify after {} bytes: {end:?}",
             got.len()
         );
