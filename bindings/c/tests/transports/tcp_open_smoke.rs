@@ -819,6 +819,62 @@ fn tcp_mux_sender_finish_reports_the_drain_error() {
     unsafe { tst_tcp_mux_sender_close(h) };
 }
 
+/// `tst_tcp_mux_sender_finish` reports what the close could not deliver:
+/// the receiver reads nothing and resets the connection 50 ms into the
+/// close, so what the sender's kernel held is lost (`TST_E_TRANSPORT`, the
+/// count in the last-error string). Linux only: elsewhere the close knows
+/// of the loss only when the last send met a full buffer; the close itself
+/// is tested on every platform in the tst-tcp crate.
+#[cfg(target_os = "linux")]
+#[test]
+fn tcp_mux_sender_finish_reports_what_the_close_could_not_deliver() {
+    use socket2::{Domain, SockRef, Socket, Type};
+    let s = Socket::new(Domain::IPV4, Type::STREAM, None).expect("socket");
+    // Before listen, so the accepted connection advertises 4 KiB.
+    s.set_recv_buffer_size(4096).expect("SO_RCVBUF");
+    let addr: std::net::SocketAddr = "127.0.0.1:0".parse().unwrap();
+    s.bind(&addr.into()).expect("bind");
+    s.listen(1).expect("listen");
+    let listener: StdTcpListener = s.into();
+    let port = listener.local_addr().unwrap().port();
+    let (closing_tx, closing_rx) = mpsc::channel::<()>();
+    let peer = thread::spawn(move || {
+        let (conn, _) = listener.accept().expect("peer accept");
+        let _ = closing_rx.recv_timeout(Duration::from_secs(20));
+        thread::sleep(Duration::from_millis(50));
+        SockRef::from(&conn)
+            .set_linger(Some(Duration::ZERO))
+            .expect("SO_LINGER 0");
+    });
+
+    let url = CString::new(format!("tcp://127.0.0.1:{port}?sndbuf=256K")).unwrap();
+    let cfg = unsafe { tst_mux_config_new() };
+    let prog = unsafe { tst_mux_config_add_program(cfg, 1, 0x1000) };
+    unsafe { tst_mux_config_add_video_stream(cfg, prog, 0x1011, TstVideoCodec::H264 as i32) };
+    let h = unsafe { tst_tcp_mux_sender_open(url.as_ptr(), cfg as *const _) };
+    unsafe { tst_mux_config_free(cfg) };
+    assert!(!h.is_null(), "tst_tcp_mux_sender_open returned null");
+
+    // About 60 KiB: it fits the send buffer asked for, so no push waits.
+    let mut nal = vec![0x11u8; 4000];
+    nal[..5].copy_from_slice(&[0, 0, 0, 1, 0x65]);
+    for k in 0..15i64 {
+        let rc =
+            unsafe { tst_tcp_mux_sender_push_video(h, nal.as_ptr(), nal.len(), k * 3_000, true) };
+        assert_eq!(rc, 0, "push {k}");
+    }
+    closing_tx.send(()).expect("the peer waits for the close");
+    let rc = unsafe { tst_tcp_mux_sender_finish(h) };
+    let msg = unsafe { std::ffi::CStr::from_ptr(tstrans::error::tst_get_last_error_str()) }
+        .to_string_lossy()
+        .into_owned();
+    eprintln!("finish rc={rc}: {msg}");
+    assert_eq!(rc, TstError::Transport as i32, "{msg}");
+    assert!(msg.contains("undelivered"), "{msg}");
+    peer.join().expect("peer thread panicked");
+    unsafe { tst_tcp_mux_sender_close(h) };
+}
+
 // ---------------------------------------------------------------------------
 // Peer disconnect classification on the plain receivers
 // ---------------------------------------------------------------------------

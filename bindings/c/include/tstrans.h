@@ -12353,7 +12353,9 @@ struct TstTcpDemuxReceiver *tst_tcp_demux_receiver_open(const char *url,
  * discarded. Call `tst_tcp_mux_sender_finish` first for a lossless end of
  * stream.
  *
- * The connection then closes in order. After `tst_tcp_mux_sender_cancel`,
+ * The connection then closes in order: the close waits for the receiver
+ * to take what was sent, at most twice the round trip (250 ms to 5 s),
+ * and blocks that long at most. After `tst_tcp_mux_sender_cancel`,
  * the close resets the connection instead when bytes the sender wrote
  * have not left the machine (on Linux, the kernel holds bytes it has not
  * sent; on macOS and Windows, the last send met a full send buffer; a
@@ -12376,7 +12378,12 @@ struct TstTcpDemuxReceiver *tst_tcp_demux_receiver_open(const char *url,
  *
  * Returns 0 when everything reached the transport, or the negative
  * `TST_E_*` code of the first drain failure (the remaining bytes are
- * abandoned; the sender is closed either way). A second call returns 0,
+ * abandoned; the sender is closed either way). Without a drain failure,
+ * `TST_E_TRANSPORT` when the close (which waits as
+ * `tst_tcp_mux_sender_close` does) could not deliver what was sent: TLS
+ * records a receiver stalled past its bound never took, or what the
+ * kernel still held when the receiver reset the connection during the
+ * close; the last-error string names the bytes. A second call returns 0,
  * unless the sender has been cancelled: after `_cancel` every `_finish`
  * returns `TST_E_CLOSED`, a repeated one included.
  * Unlike `tst_tcp_mux_sender_close`, this does NOT cancel first: a `push_*`
@@ -12899,8 +12906,10 @@ int tst_tcp_receiver_recv_ts(struct TstTcpReceiver *p,
  * not yet formed a bundle, plus any bundles a failed send left queued
  * for the next call. Call `_flush` first to send what is buffered.
  *
- * The connection then closes in order: the receiver reads what it still
- * takes, then the end of the stream. After `tst_tcp_sender_cancel`, the
+ * The connection then closes in order: the receiver reads what it takes
+ * within the close's bound, then the end of the stream. The close waits
+ * for it, at most twice the round trip (250 ms to 5 s). After
+ * `tst_tcp_sender_cancel`, the
  * close resets the connection instead when bytes the sender wrote have
  * not left the machine (on Linux, the kernel holds bytes it has not
  * sent; on macOS and Windows, the last send met a full send buffer; a

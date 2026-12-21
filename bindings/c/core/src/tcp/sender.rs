@@ -92,8 +92,10 @@ pub unsafe extern "C" fn tst_tcp_sender_open(url: *const c_char) -> *mut TstTcpS
 /// not yet formed a bundle, plus any bundles a failed send left queued
 /// for the next call. Call `_flush` first to send what is buffered.
 ///
-/// The connection then closes in order: the receiver reads what it still
-/// takes, then the end of the stream. After `tst_tcp_sender_cancel`, the
+/// The connection then closes in order: the receiver reads what it takes
+/// within the close's bound, then the end of the stream. The close waits
+/// for it, at most twice the round trip (250 ms to 5 s). After
+/// `tst_tcp_sender_cancel`, the
 /// close resets the connection instead when bytes the sender wrote have
 /// not left the machine (on Linux, the kernel holds bytes it has not
 /// sent; on macOS and Windows, the last send met a full send buffer; a
