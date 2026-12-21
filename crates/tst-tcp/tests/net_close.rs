@@ -645,48 +645,103 @@ fn finish_after_a_stalled_send_and_the_receivers_end_of_file_returns_ok_loopback
 }
 
 /// A peer that floods the closing sender ends the close's reading at 1 MiB,
-/// long before its bound.
+/// long before its bound. Both ends fix their socket buffers, so neither
+/// grows during the test: the flood first fills both until the peer's
+/// writes stop being accepted, and goes on writing while the close reads.
+/// What the peer wrote in all is then the close's 1 MiB plus at most what
+/// the two buffers held, which also pins the cap from above.
 #[test]
 fn a_peer_that_floods_the_close_ends_it_at_the_discard_cap_loopback() {
+    const CAP: usize = 1024 * 1024;
+    const BUFFER: usize = 128 * 1024;
+    const WRITE: usize = 64 * 1024;
     let l = StdTcpListener::bind("127.0.0.1:0").expect("bind");
     let port = l.local_addr().unwrap().port();
-    let (flooding_tx, flooding) = mpsc::channel();
-    thread::spawn(move || {
+    let written = Arc::new(AtomicUsize::new(0));
+    let w = Arc::clone(&written);
+    let flood = thread::spawn(move || {
         let (mut s, _) = l.accept().expect("peer accept");
+        socket2::SockRef::from(&s)
+            .set_send_buffer_size(BUFFER)
+            .expect("SO_SNDBUF");
         let mut r = s.try_clone().expect("clone");
         thread::spawn(move || {
             let mut buf = vec![0u8; 64 * 1024];
             while !matches!(r.read(&mut buf), Ok(0) | Err(_)) {}
         });
-        let junk = vec![0u8; 64 * 1024];
-        let t0 = Instant::now();
-        let mut flooded = 0usize;
-        while t0.elapsed() < Duration::from_secs(3) {
+        // Until the sender's descriptor closes over unread data, which
+        // resets the connection.
+        let junk = vec![0u8; WRITE];
+        loop {
             match s.write(&junk) {
+                Ok(0) => break,
                 Ok(n) => {
-                    flooded += n;
-                    if flooded >= (2 << 20) {
-                        let _ = flooding_tx.send(());
-                    }
+                    w.fetch_add(n, Ordering::AcqRel);
                 }
+                Err(e) if e.kind() == ErrorKind::Interrupted => {}
                 Err(_) => break,
             }
         }
     });
-    let mut t = TcpTransport::connect(&format!("tcp://127.0.0.1:{port}")).expect("connect");
+    let mut t =
+        TcpTransport::connect(&format!("tcp://127.0.0.1:{port}?rcvbuf={BUFFER}")).expect("connect");
     for c in numbered(BUNDLE * 80).chunks(BUNDLE) {
         t.send_bytes(c).expect("send");
     }
-    // The flood fills both socket buffers before the close begins.
-    flooding
-        .recv_timeout(scaled(Duration::from_secs(10)))
-        .expect("the peer flooded");
+    // Both buffers are full once the peer's writes have not been accepted
+    // for 300 ms.
+    let until = Instant::now() + scaled(Duration::from_secs(5));
+    let mut seen = (0, Instant::now());
+    let filled = loop {
+        thread::sleep(ms(10));
+        let n = written.load(Ordering::Acquire);
+        assert!(
+            !flood.is_finished(),
+            "the peer's writes failed after {n} bytes"
+        );
+        if n != seen.0 {
+            seen = (n, Instant::now());
+        } else if n > 0 && seen.1.elapsed() >= scaled(ms(300)) {
+            break n;
+        }
+        assert!(
+            Instant::now() < until,
+            "the peer's writes were still accepted after {n} bytes"
+        );
+    };
     let t0 = Instant::now();
     Transport::close(&mut t);
     let took = t0.elapsed();
+    drop(t);
+    let until = Instant::now() + scaled(Duration::from_secs(5));
+    while !flood.is_finished() {
+        assert!(
+            Instant::now() < until,
+            "the peer's writes went on after the sender's descriptor closed"
+        );
+        thread::sleep(ms(5));
+    }
+    flood.join().expect("the peer");
+    let total = written.load(Ordering::Acquire);
+    let report = format!(
+        "the flood filled {filled} bytes before the close and the peer wrote {total} in all; \
+         the close took {took:?}"
+    );
+    eprintln!("{report}");
+    assert!(took <= scaled(ms(50)), "the close was slow: {report}");
+    // The close read at least the cap, all of it accepted by the peer's
+    // writes but the one a reset may have cut short.
     assert!(
-        took <= scaled(ms(50)),
-        "the close to a flooding peer took {took:?}"
+        total + WRITE >= CAP,
+        "the peer wrote less than the cap: {report}"
+    );
+    // Past the cap the close's last read takes at most 16 KiB, and the
+    // buffers hold what they held when the flood stalled plus the part of
+    // the stalled write already taken: under `CAP + filled + WRITE + 16 KiB`.
+    // The bound leaves room for buffers that pack a little more at the end.
+    assert!(
+        total <= CAP + filled + 4 * WRITE,
+        "the close read more than its cap: {report}"
     );
 }
 
