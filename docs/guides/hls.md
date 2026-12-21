@@ -262,17 +262,27 @@ on both paths.
 an idle connection: one waiting for its first request or for the next with
 nothing of it in progress (no response being sent or left to write, no bytes
 from its client waiting unread in the kernel, none its client has not
-acknowledged). Of the idle connections it takes the oldest of the client
-source that holds the most places; a source is an IPv4 address or an IPv6
-/64, and an IPv4-mapped address counts as its IPv4 address. That connection
-is closed. Failing an idle one, the newcomer takes the place of a stalled
-connection: its client has taken nothing for 3 s, or half of `write_timeout`
-when that is shorter, while the server has bytes for it. It is taken only
-from the source that holds the most places, the one stalled longest, and it
-is reset, cutting what it was sent. Either is counted in
-`connections_evicted`. With neither, the newcomer is closed at once, with
-nothing sent (counted in `connections_refused_cap`). There is no number of
-places per source to set.
+acknowledged). Of the client sources with an idle connection, the one that
+holds the most places gives its oldest idle connection, which is closed; a
+source is an IPv4 address or an IPv6 /64, and an IPv4-mapped address counts as
+its IPv4 address. Failing an idle one, the newcomer takes the place of a
+stalled connection: one whose client has taken nothing for 3 s while every
+place is held (or for half of `write_timeout`, when that is shorter) while the
+server has bytes for it. Of the sources with a stalled connection, the
+newcomer's own left out, the one that holds the most places gives its
+connection stalled longest, which is reset, cutting what it was sent. Either
+is counted in `connections_evicted`. With neither, the newcomer is closed at
+once, with nothing sent (counted in `connections_refused_cap`). There is no
+number of places per source to set.
+
+A newcomer never takes a stalled place of its own source, so clients that read
+nothing and connect again cannot take each other's places before others can.
+The cost falls on clients behind the same address as such clients: behind one
+NAT or reverse proxy, or on a loopback-only bind, a stalled connection is
+displaced by no newcomer and holds its place until `write_timeout` (measured:
+an honest client from the address of eight or nine clients that read nothing
+and connect again, at a cap of 8 and `write_timeout` 2 s, was served 1 to 5
+times of 100, one from another address 67 to 68).
 
 On Linux and macOS a client has taken what it has acknowledged. Elsewhere it
 has taken what the kernel took from the server, so a connection is stalled
@@ -282,49 +292,78 @@ keep-alive connection between two requests keeps its place until
 `request_timeout`. The kernel takes bytes in steps, which for a client that
 reads slowly can come further apart than the bound (on Linux, where this
 reading is not used: 6.5 to 7.7 s behind a 285 kbit/s link), so there such a
-client can lose its place, which was not measured. On Linux and macOS a
-client that takes bytes, however slowly, is not stalled:
-measured between Linux hosts 20 ms apart, an application that reads 32 KiB a
-second (`min_send_rate`'s default) left at most 1.9 s between two
-acknowledgments, one that reads 16 KiB a second 2.8 s, and a client behind a
-285 kbit/s link 0.15 s. Below a `write_timeout` of 6 s, a client whose
-acknowledgments come further apart than half of it can lose its place; at
-such a timeout, a client that reads 32 KiB a second is reset by
-`write_timeout` itself (measured: 5.6 to 7.0 s between two writes the kernel
-took). A client that pauses longer than the bound while every place is held
-loses its connection to the next newcomer (measured: reset 3.1 s into a
-pause; requested again from the start, the segment came whole).
+client can lose its place, which was not measured.
 
-Measured on loopback, 100 requests of an honest client in each run. Against
-as many clients as the cap that request a segment, read nothing and connect
-again after each reset: at a cap of 8 with `write_timeout` 2 s, 67 to 68
-served from the same address or another (1 to 5 before this rule), 21 to 28
-`hlss://` requests from the same address; with the default `write_timeout`,
-24 served in 10 s (none before) and 9 `hlss://` requests from another
-address. Against clients that connect, send nothing and connect again as
-soon as they are closed (8 at a cap of 8, 256 at a cap of 64): a client of
-another address was served 100 of 100 times whether it waited 1, 10 or 50 ms
-after its connect (1, 0 and 0 before, at a cap of 8), and so were 100 of 100
-`hlss://` clients of another address (18 and 1 before). A client of the same
-address that has not yet sent its request is closed in its turn: every
-`hlss://` client during its TLS handshake, and a plain client that waits a
-millisecond or more after its connect (at a cap of 64 against 256, in runs
-before and after this rule: 0 to 2 of 100 `hlss://` clients served, 36 to
-100 of 100 plain clients that waited 1 ms, 1 of 100 that waited 10 ms, and
-300 of 300 that sent their request with their connect).
+A client's kernel acknowledges in steps too, and how far apart they come
+depends on the round trip. Measured between two Linux network namespaces with
+a 1 500-byte MTU, the longest gap between two acknowledgments of an
+application that reads 32 KiB a second (`min_send_rate`'s default) was 4.0 s
+at a round trip of about 0 ms, 10.8 s at 2 ms, 3.9 s at 10 ms and 1.9 s at 40
+ms, and of one that reads 80 KiB every 2 s 7.9, 8.0, 3.9 and 2.0 s; behind a
+285 kbit/s link 0.15 s. So while every place is held, a client that reads
+below about 1 Mbit/s over a path under about 10 ms, such as a LAN, can be
+taken for a stalled one and reset for a newcomer from another source (measured
+with four readers of 32 or 64 KiB a second, or of 80 KiB every 2 s, at a cap
+of 4 and a newcomer of another source every 100 ms for 70 to 84 s: reset for
+newcomers 2 to 14 times at a round trip of about 0 ms, up to 4 times at 2 ms,
+up to 5 at 10 ms, never at 40 ms); a cap that the expected viewers never fill
+keeps the rule from acting. Under a `write_timeout` below 6 s, a client whose
+acknowledgments come further apart than half of it can lose its place; at such
+a timeout, a client that reads 32 KiB a second is reset by `write_timeout`
+itself (measured: 5.6 to 7.0 s between two writes the kernel took). A client
+that pauses longer than the bound while every place is held loses its
+connection to the next newcomer from another source (measured: reset 3.1 s
+into a pause; requested again from the start, the segment came whole).
 
-Still not bounded: one client more than the cap that connects again at once
-takes each place as it becomes stalled, before most newcomers (9 at a cap of
-8: 1 to 2 of 100 served, from the same address or another); holding every
-place so takes about `max_connections` new connections in each stall bound
-(about 85 a second at the defaults, against about nine before). A client
-that takes a few bytes within every bound is not stalled and holds its place
-until `min_send_rate` judges it (clients that read 1.5 to 2 KB every 0.5 to
-2 s over a 1 500-byte link: 8 to 11 of 100 served). An `hlss://` client is
-idle during its handshake, so clients that read nothing and connect again
-after each reset take its place, from any address. Keep the default loopback
-bind, or put a reverse proxy in front of the server, when clients are not
-trusted.
+Measured on loopback, 100 requests of an honest client from another address in
+each run, at a cap of 8 unless named. Against as many clients as the cap, or
+one more, that request a segment, read nothing and connect again after each
+reset: with `write_timeout` 2 s, 67 to 68 served (1 to 5 before this rule) and
+54 to 59 `hlss://` requests; with the default `write_timeout`, 24 served in 10
+s (none before) and 16 to 21 `hlss://` requests; 257 such clients at the
+default cap of 256: 99 served. Against 9 readers of one address taking their
+segments and 7 clients of another that read nothing, at a cap of 16: 21
+served. Against clients that connect, send nothing and connect again as soon
+as they are closed (8 at a cap of 8, 256 at a cap of 64): a client of another
+address was served 100 of 100 times whether it waited 1, 10 or 50 ms after its
+connect (1, 0 and 0 before, at a cap of 8), and so were 100 of 100 `hlss://`
+clients of another address (18 and 1 before). A client of the same address
+that has not yet sent its request is closed in its turn: every `hlss://`
+client during its TLS handshake, and a plain client that waits a millisecond
+or more after its connect (at a cap of 64 against 256, in runs before and
+after this rule: 0 to 2 of 100 `hlss://` clients served, 36 to 100 of 100
+plain clients that waited 1 ms, 1 of 100 that waited 10 ms, and 300 of 300
+that sent their request with their connect).
+
+Still not bounded. A client that sends its requests back to back holds every
+place: its connections are never idle (each request carries the acknowledgment
+of the answer before) and never stalled (eight connections of one address
+sending `HEAD` requests one after another held 8 places of 8 for 10 s on
+loopback and 20 s at a 50 ms round trip, and every honest request was refused,
+from another address or the same; that is about 20 small requests a second for
+each place at a 50 ms round trip, about 5 000 a second at the default cap;
+with 100 ms between requests, newcomers got 99 of 100). A client with many
+addresses is as many sources, an IPv6 /56 or /48 or a block of IPv4 addresses
+as many strangers (nine clients that read nothing and connect again, each from
+its own IPv4 address, at a cap of 8 with `write_timeout` 2 s: 2 to 3 of 100
+served; holding every place so takes about `max_connections` new connections
+in each stall bound, about 85 a second at the defaults). A NAT or a reverse
+proxy is one source, whose keep-alive connections waiting between two requests
+are the first a newcomer from elsewhere takes (16 viewers behind one address
+pausing 1 s between requests, at a cap of 16: 9 of 169 requests met a
+connection closed under them, every retry succeeded, and newcomers of another
+address got 100 of 100). A client that takes a few bytes within every bound is
+not stalled and holds its place until `min_send_rate` judges it (clients that
+read 1.5 to 2 KB every 0.5 to 2 s over a 1 500-byte link: 8 to 11 of 100
+served). An `hlss://` client is idle during its handshake, so clients that
+read nothing and connect again take its place, from any address. On Windows,
+where only a connection never written to is idle, one request on each
+connection holds its place until `request_timeout`, so about 26 new
+connections a second would hold the default 256 (read from the code, not
+measured). Keep the default loopback bind, or put a reverse proxy in front of
+the server, when clients are not trusted. Behind a proxy, as on a loopback
+bind, every client is one source: no newcomer takes a stalled place, and the
+proxy's own limits are what keep one client from every place.
 
 **A slow reader.** `min_send_rate` is judged over each `write_timeout`
 while a response body is being sent: the kernel must take at least that
@@ -410,8 +449,9 @@ in any letter case. A `HEAD` is served as a `GET` without a body; a `POST`
 is answered `404`.
 
 The server has no request-rate limit, and the clients of one address can still
-hold every place (see "The cap and eviction"), so keep the default loopback
-bind, or put a reverse proxy in front of it, when the clients are not trusted.
+hold every place (see "Still not bounded" under "The cap and eviction"), so
+keep the default loopback bind, or put a reverse proxy in front of it, when
+the clients are not trusted.
 
 On Unix the `output_dir` must be trusted: owned by the user running the
 publisher, not a symbolic link, and not writable by group or others. A

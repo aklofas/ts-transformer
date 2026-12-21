@@ -49,11 +49,12 @@ tst_core::binding_record! {
         /// Connections that gave their place to a newcomer at the cap (see
         /// `HttpLimits::max_connections`): an idle one, waiting for its
         /// first request or for the next with nothing of it in progress or
-        /// in the kernel, closed; or one whose client had taken nothing for
-        /// 3 s (or half of `write_timeout`, when shorter) while the server
-        /// had bytes for it, reset. Where the server does not ask the
-        /// kernel (neither Linux nor macOS), only a connection never
-        /// written to is idle.
+        /// in the kernel, closed; or one of another source than the
+        /// newcomer's whose client had taken nothing for 3 s while every
+        /// place was held (or half of `write_timeout`, when shorter) while
+        /// the server had bytes for it, reset. Where the server does not
+        /// ask the kernel (neither Linux nor macOS), only a connection
+        /// never written to is idle.
         pub connections_evicted: u64,
         /// Connections ended by `request_timeout`: the TLS handshake, a
         /// request head, or the idle time before the next request ran out.

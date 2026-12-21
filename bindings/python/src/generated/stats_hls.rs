@@ -130,7 +130,8 @@ pub struct HlsServerStats {
     /// Connections that gave their place to a newcomer at the cap (see
     /// `max_connections`): an idle one, waiting for its first request or
     /// for the next with nothing of it in progress or in the kernel,
-    /// closed; or one whose client had taken nothing for 3 s (or half of
+    /// closed; or one of another source than the newcomer's whose client
+    /// had taken nothing for 3 s while every place was held (or half of
     /// `write_timeout`, when shorter) while the server had bytes for it,
     /// reset. Where the server does not ask the kernel (neither Linux nor
     /// macOS), only a connection never written to is idle.

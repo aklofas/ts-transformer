@@ -192,20 +192,24 @@ process at the default `send_buffer` (hyper's write queue full), about
 
 At the defaults 256 stalled readers hold about 105 MB in the process plus
 104 MiB in the kernel, each until `write_timeout` or `min_send_rate` resets
-it, or until a newcomer at the cap takes the place of one whose client has
-taken nothing for 3 s (or half of `write_timeout`, when shorter). One client
-more than the cap that connects again at once still holds every place with
-about `max_connections` new connections in each 3 s (about 85 a second at the
-defaults); clients that take a few bytes within every 3 s hold theirs until
-`min_send_rate` judges them.
+it, or until a newcomer of another source at the cap takes the place of one
+whose client has taken nothing for 3 s while every place is held (or half of
+`write_timeout`, when shorter). Still holding every place: clients that read
+nothing and connect again from many addresses, with about `max_connections`
+new connections in each 3 s (about 85 a second at the defaults); a client
+that sends its requests back to back on every connection; clients that take
+a few bytes within every 3 s, until `min_send_rate` judges them; and, behind
+one NAT or proxy or on a loopback bind, where every client is one source,
+stalled clients until `write_timeout` (see "The cap and eviction" in the HLS
+guide).
 
 | Queue | Bound | When full | Counter |
 |---|---|---|---|
-| Connection places | `max_connections`, 256 | evict, from the client source (IPv4 address, IPv6 /64) that holds the most places: the oldest idle connection (no request in progress, nothing in its kernel buffer) is closed for the newcomer; failing one, the connection whose client has taken nothing longest, for at least 3 s or half of `write_timeout`, is reset; with neither, refuse: the newcomer is closed at once, nothing sent | `connections_evicted`, `connections_refused_cap` |
+| Connection places | `max_connections`, 256 | evict: of the client sources (IPv4 address, IPv6 /64) with an idle connection (no request in progress, nothing in its kernel buffer), the one that holds the most places closes its oldest for the newcomer; failing one, of the sources other than the newcomer's with a stalled connection (its client has taken nothing for at least 3 s while every place is held, or half of `write_timeout`), the one that holds the most places resets the one stalled longest; with neither, refuse: the newcomer is closed at once, nothing sent | `connections_evicted`, `connections_refused_cap` |
 | Kernel send buffer, per connection | `send_buffer`, 256 KiB | the write waits; a client that takes nothing for `write_timeout`, or less than `min_send_rate` over it, is reset | `write_timeouts` |
 | Request head | `max_header_bytes`, `max_headers` | refuse: answered `431` and the connection closed | `heads_too_large` |
 | Handshake, request head, idle keep-alive | `request_timeout`, 10 s | the connection is closed | `request_timeouts`, `tls_handshake_failures` for a failed handshake |
-| Connection ended by the server, bytes still in the kernel | the place under the cap, up to `write_timeout` | the connection is reset; at the cap, a newcomer takes its place once its client has taken nothing for 3 s (or half of `write_timeout`) | `write_timeouts`, `connections_evicted` |
+| Connection ended by the server, bytes still in the kernel | the place under the cap, up to `write_timeout` | the connection is reset; at the cap, a newcomer of another source takes its place once its client has taken nothing for 3 s (or half of `write_timeout`) | `write_timeouts`, `connections_evicted` |
 
 ## Send-path ladder
 

@@ -14,10 +14,10 @@ package org.tstrans.hls;
  *     max_connections} were open and none could give its place.
  * @param connectionsEvicted Connections that gave their place to a newcomer at the cap (see {@code
  *     max_connections}): an idle one, waiting for its first request or for the next with nothing of
- *     it in progress or in the kernel, closed; or one whose client had taken nothing for 3 s (or
- *     half of {@code write_timeout}, when shorter) while the server had bytes for it, reset. Where
- *     the server does not ask the kernel (neither Linux nor macOS), only a connection never written
- *     to is idle.
+ *     it in progress or in the kernel, closed; or one of another source than the newcomer's whose
+ *     client had taken nothing for 3 s while every place was held (or half of {@code
+ *     write_timeout}, when shorter) while the server had bytes for it, reset. Where the server does
+ *     not ask the kernel (neither Linux nor macOS), only a connection never written to is idle.
  * @param requestTimeouts Connections ended by {@code request_timeout}: the TLS handshake, a request
  *     head, or the idle time before the next request ran out. On Linux and macOS a keep-alive
  *     connection whose client is still taking the last response when the deadline comes is not

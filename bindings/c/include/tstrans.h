@@ -2139,7 +2139,8 @@ typedef struct TstHlsServerStats {
   uint64_t connections_refused_cap;
   /**
    * Connections that gave their place to a newcomer at the cap: an idle
-   * one, closed, or one whose client had taken nothing for 3 s (or half
+   * one, closed, or one of another source than the newcomer's whose
+   * client had taken nothing for 3 s while every place was held (or half
    * the write timeout, when shorter), reset.
    */
   uint64_t connections_evicted;
@@ -3667,12 +3668,17 @@ int tst_hls_publisher_builder_get_write_timeout_ms(const struct TstHlsPublisherB
  * Set how many connections the built-in HTTP server serves at once, one
  * it has ended and that still holds its place included (default 256). At
  * the cap a newcomer takes the place of an idle connection, which is
- * closed, or failing that of one whose client has taken nothing for 3 s
- * (or half the write timeout, when shorter) while the server has bytes for it,
- * which is reset; either is chosen among the connections of the client
- * address that holds the most places. With neither, the newcomer is
- * closed at once, with nothing sent. The other limits keep their values;
- * a later `tst_hls_publisher_builder_from_url` replaces them all.
+ * closed: of the client sources (an IPv4 address or an IPv6 /64) with an
+ * idle connection, the oldest of the one that holds the most places.
+ * Failing that it takes the place of a connection whose client has taken
+ * nothing for 3 s while every place is held (or half the write timeout,
+ * when shorter) while the server has bytes for it, which is reset: of the
+ * sources with one, the newcomer's own left out, the connection stalled
+ * longest of the one that holds the most places. With neither, the
+ * newcomer is closed at once, with nothing sent. Behind one NAT or proxy,
+ * or on a loopback bind, every client is one source and no newcomer takes
+ * a stalled place. The other limits keep their values; a later
+ * `tst_hls_publisher_builder_from_url` replaces them all.
  *
  * Returns 0 on success, `TST_E_INVALID_CONFIG` if `b` is null. A `0` is
  * refused by `tst_hls_publisher_builder_build` with `TST_E_HLS_CONFIG`.

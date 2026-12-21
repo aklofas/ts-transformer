@@ -426,7 +426,17 @@ class HlsPublisherBuilder:
         earlier call set, else its default (:meth:`http_limits_in_effect`
         reads them); a later :meth:`from_url` replaces them all. Times are in
         milliseconds. A value the server cannot run with raises
-        ``HlsError(kind=INVALID_CONFIG)`` at :meth:`build`.
+        ``HlsError(kind=INVALID_CONFIG)`` at :meth:`build`; a negative value,
+        or one of ``2**64`` or more, raises ``OverflowError`` at this call.
+
+        At ``max_connections`` a newcomer takes the place of an idle
+        connection: of the client sources (an IPv4 address or an IPv6 /64)
+        with one, the one that holds the most places gives its oldest.
+        Failing that it takes the place of a connection whose client has
+        taken nothing for 3 s: of the sources other than the newcomer's with
+        one, the one that holds the most gives the one stalled longest.
+        Behind one NAT or proxy every client is one source (the HLS guide,
+        "The cap and eviction").
         """
         ...
 
