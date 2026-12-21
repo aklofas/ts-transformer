@@ -124,9 +124,9 @@ fn end_of(e: &std::io::Error) -> End {
 
 /// Reads until the connection ends or `within` runs out; returns how it
 /// ended, when (since `t0`), and the bytes read.
-fn wait_end(
-    s: &mut impl Read,
-    set: impl Fn(Duration),
+fn wait_end<S: Read>(
+    s: &mut S,
+    set: impl Fn(&S, Duration),
     t0: Instant,
     within: Duration,
 ) -> (End, Duration, usize) {
@@ -138,7 +138,7 @@ fn wait_end(
         if left.is_zero() {
             return (End::Open, t0.elapsed(), got);
         }
-        set(left);
+        set(s, left);
         match s.read(&mut buf) {
             Ok(0) => return (End::Eof, t0.elapsed(), got),
             Ok(n) => got += n,
@@ -147,9 +147,10 @@ fn wait_end(
     }
 }
 
+/// [`wait_end`] on a plain connection. The timeout is set on `s` itself:
+/// on Windows one set through a clone did not bound a read of `s`.
 fn wait_end_tcp(s: &mut TcpStream, t0: Instant, within: Duration) -> (End, Duration, usize) {
-    let probe = s.try_clone().unwrap();
-    wait_end(s, |d| read_timeout(&probe, d), t0, within)
+    wait_end(s, read_timeout, t0, within)
 }
 
 /// Sets `s`'s read timeout to `d`. macOS refuses every socket option
@@ -2923,8 +2924,12 @@ mod tls {
         s.write_all(get("/segment_00000.ts").as_bytes()).unwrap();
         s.flush().unwrap();
         let st = server_stats_when(&p, |s| s.write_timeouts >= 1);
-        let probe = s.sock.try_clone().unwrap();
-        let (end, took, got) = wait_end(&mut s, |d| read_timeout(&probe, d), Instant::now(), SLACK);
+        let (end, took, got) = wait_end(
+            &mut s,
+            |s, d| read_timeout(&s.sock, d),
+            Instant::now(),
+            SLACK,
+        );
         assert_eq!(
             (end, got < STALLING_SEGMENT),
             (End::Reset, true),
@@ -2954,10 +2959,9 @@ mod tls {
             .write_all(get("/playlist.m3u8").as_bytes())
             .unwrap();
         assert_eq!(read_response(&mut newcomer), 200);
-        let timed = stalled.sock.try_clone().unwrap();
         let (end, took, got) = wait_end(
             &mut stalled,
-            |d| read_timeout(&timed, d),
+            |s, d| read_timeout(&s.sock, d),
             Instant::now(),
             SLACK,
         );
