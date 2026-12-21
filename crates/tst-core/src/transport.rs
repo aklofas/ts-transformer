@@ -599,7 +599,9 @@ pub trait TransportCancel: Send + Sync {
     /// `MuxSender::close`, the reconnecting sender's own close, drop and
     /// terminal latch, and `tst_rtp::RtspPush`'s `abandon`. Every cancel an
     /// application fires is `cancel`, and so is the cancel Python's exit hook
-    /// fires at interpreter exit.
+    /// fires at interpreter exit: it ends a close's wait for its peer as the
+    /// caller's cancel does, but it sets no caller's mark on the shell, so
+    /// nothing resets.
     ///
     /// **Stability: Provisional** — see the
     /// [API stability reference](https://github.com/aklofas/ts-transformer/blob/main/docs/reference/api-stability.md).

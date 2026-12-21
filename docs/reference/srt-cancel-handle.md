@@ -434,6 +434,8 @@ itself to wake a parked call (in a binding's `close()`,
 `MuxSender::close()`, a managed sender's close), and the ones fired when
 an object is dropped or collected without `close()`, when a call panics,
 or in Python at interpreter exit, end with the ordinary close, as before.
+Python's exit hook ends a close's wait for its peer as the caller's cancel
+does, but it is not the caller's cancel: nothing resets.
 A `MuxSender`'s first `close()` or drop decides for every later end, on
 any thread: a second `close()` after one that woke a parked send closes in
 order too, and so does an end after a caller's cancel that came once the
@@ -523,7 +525,9 @@ on a path of 50 ms and 20 Mbit/s). Only the caller's cancel counts, fired
 through a handle the caller holds before the end begins: the cancel a
 binding's close fires to wake a waiting send, the one Python fires at
 interpreter exit, a shell's own and a drop's do not, and neither does a
-cancel that lands after the end began. Every other end closes in order, to
+cancel that lands after the end began. Python's exit hook ends a close's
+wait for its peer as the caller's cancel does, but it is not the caller's
+cancel: nothing resets. Every other end closes in order, to
 a server that reads and to one that has stopped alike: a drop (in Rust after
 a cancel too), `Transport::close`, and on macOS and Windows, which give no
 count of unsent bytes, a cancel followed by a close. What the kernel still
