@@ -650,6 +650,59 @@ fn a_late_answer_once_the_server_is_stopped_is_shutdown() {
     );
 }
 
+/// The control queue holds 64 requests.
+#[cfg(feature = "test-hooks")]
+const CONTROL_QUEUE: usize = 64;
+
+/// A request the full queue does not take is `Timeout`, never `Shutdown`,
+/// and the readers still show the sessions: the server is not gone.
+#[cfg(feature = "test-hooks")]
+#[test]
+fn a_request_the_full_queue_does_not_take_is_a_timeout() {
+    use crate::loopback::STALL_MARKER;
+    let (srv, m, _viewers) = serving(2);
+    let poke = std::net::UdpSocket::bind("127.0.0.1:0").unwrap();
+    poke.send_to(STALL_MARKER, srv.media_addr()).unwrap();
+    assert!(
+        eventually(|| srv.stall_for_test().0.is_some(), Duration::from_secs(5)),
+        "the media thread never stalled"
+    );
+    let began = srv.stall_for_test().0.expect("the stall began");
+    // The stall lasts 3 s, the queue fills in a few milliseconds, and each
+    // queued request waits 2 s: a call that starts more than 900 ms into
+    // the stall may be answered, which says nothing about this rule.
+    let answers: Vec<_> = thread::scope(|s| {
+        let calls: Vec<_> = (0..CONTROL_QUEUE + 8)
+            .map(|_| {
+                s.spawn(|| {
+                    let called = Instant::now();
+                    let got = srv.end_sessions("/cam");
+                    (called, called.elapsed(), got, readers(&srv, &m))
+                })
+            })
+            .collect();
+        calls.into_iter().map(|c| c.join().unwrap()).collect()
+    });
+    let judged: Vec<_> = answers
+        .iter()
+        .filter(|(called, ..)| called.saturating_duration_since(began) < Duration::from_millis(900))
+        .collect();
+    for (_, took, got, _) in &judged {
+        assert!(
+            matches!(got, Err(WhepServerError::Timeout)),
+            "{got:?} after {took:?}"
+        );
+    }
+    let refused: Vec<_> = judged
+        .iter()
+        .filter(|(_, took, ..)| *took < Duration::from_secs(1))
+        .collect();
+    assert!(!refused.is_empty(), "no request met a full queue");
+    for (_, _, _, after) in refused {
+        assert_eq!(*after, (2, 2, 2), "the readers after a refusal");
+    }
+}
+
 /// A refusal through the media thread's death comes only once the readers
 /// show no session: while the dying thread holds before it publishes that,
 /// `set_max_viewers` still answers `Ok` with the sessions showing, and the
