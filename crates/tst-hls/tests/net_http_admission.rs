@@ -247,6 +247,122 @@ fn unread_in_kernel(s: &TcpStream) -> usize {
     seen
 }
 
+/// What the client's kernel holds for `s` and its TCP state, for a failure
+/// message: once the server has shut its side the client's state is
+/// `CLOSE_WAIT`, which on Windows makes the server's close one in order.
+fn client_side(s: &TcpStream) -> String {
+    format!(
+        "{} unread in the client's kernel, its state {}",
+        unread_in_kernel(s),
+        tcp_state(s)
+    )
+}
+
+/// The name of a TCP state from its number on this system, among those a
+/// failure message here can meet.
+fn state_name(state: i64, established: i64, close_wait: i64, closed: i64) -> String {
+    match state {
+        s if s == established => "ESTABLISHED".into(),
+        s if s == close_wait => "CLOSE_WAIT".into(),
+        s if s == closed => "CLOSED".into(),
+        s => format!("{s}"),
+    }
+}
+
+/// The TCP state of `s` (`TCP_INFO`, tcp(7)).
+#[cfg(target_os = "linux")]
+fn tcp_state(s: &TcpStream) -> String {
+    use std::os::fd::AsRawFd;
+    // SAFETY: `tcp_info` is plain integers, for which zero is valid.
+    let mut info: libc::tcp_info = unsafe { std::mem::zeroed() };
+    let mut len = std::mem::size_of::<libc::tcp_info>() as libc::socklen_t;
+    // SAFETY: `s` keeps the descriptor open for the call, and the option
+    // writes at most `len` bytes through the valid pointer.
+    let rc = unsafe {
+        libc::getsockopt(
+            s.as_raw_fd(),
+            libc::IPPROTO_TCP,
+            libc::TCP_INFO,
+            (&mut info as *mut libc::tcp_info).cast(),
+            &mut len,
+        )
+    };
+    if rc != 0 {
+        return "unread".into();
+    }
+    // `include/net/tcp_states.h`.
+    state_name(i64::from(info.tcpi_state), 1, 8, 7)
+}
+
+/// The TCP state of `s` (`TCP_CONNECTION_INFO`).
+#[cfg(target_os = "macos")]
+fn tcp_state(s: &TcpStream) -> String {
+    use std::os::fd::AsRawFd;
+    // SAFETY: `tcp_connection_info` is plain integers, for which zero is
+    // valid.
+    let mut info: libc::tcp_connection_info = unsafe { std::mem::zeroed() };
+    let mut len = std::mem::size_of::<libc::tcp_connection_info>() as libc::socklen_t;
+    // SAFETY: `s` keeps the descriptor open for the call, and the option
+    // writes at most `len` bytes through the valid pointer.
+    let rc = unsafe {
+        libc::getsockopt(
+            s.as_raw_fd(),
+            libc::IPPROTO_TCP,
+            libc::TCP_CONNECTION_INFO,
+            (&mut info as *mut libc::tcp_connection_info).cast(),
+            &mut len,
+        )
+    };
+    if rc != 0 {
+        return "unread".into();
+    }
+    // `bsd/netinet/tcp_fsm.h`.
+    state_name(i64::from(info.tcpi_state), 4, 5, 0)
+}
+
+/// The TCP state of `s` (`SIO_TCP_INFO`).
+#[cfg(windows)]
+fn tcp_state(s: &TcpStream) -> String {
+    use std::os::windows::io::AsRawSocket;
+    use windows_sys::Win32::Networking::WinSock::{
+        SIO_TCP_INFO, SOCKET, TCP_INFO_v0, TCPSTATE_CLOSE_WAIT, TCPSTATE_CLOSED,
+        TCPSTATE_ESTABLISHED, WSAIoctl,
+    };
+    let version: u32 = 0;
+    let mut info = TCP_INFO_v0::default();
+    let mut returned: u32 = 0;
+    // SAFETY: `s` keeps the socket open for the call; the buffers are valid
+    // for the sizes given; with no overlapped structure the call completes
+    // before it returns.
+    let rc = unsafe {
+        WSAIoctl(
+            s.as_raw_socket() as SOCKET,
+            SIO_TCP_INFO,
+            (&version as *const u32).cast(),
+            std::mem::size_of::<u32>() as u32,
+            (&mut info as *mut TCP_INFO_v0).cast(),
+            std::mem::size_of::<TCP_INFO_v0>() as u32,
+            &mut returned,
+            std::ptr::null_mut(),
+            None,
+        )
+    };
+    if rc != 0 {
+        return "unread".into();
+    }
+    state_name(
+        i64::from(info.State),
+        i64::from(TCPSTATE_ESTABLISHED),
+        i64::from(TCPSTATE_CLOSE_WAIT),
+        i64::from(TCPSTATE_CLOSED),
+    )
+}
+
+#[cfg(not(any(target_os = "linux", target_os = "macos", windows)))]
+fn tcp_state(_s: &TcpStream) -> String {
+    "unread".into()
+}
+
 /// A GET after which the server closes the connection.
 fn get_closing(path: &str) -> String {
     format!("GET {path} HTTP/1.1\r\nHost: t\r\nConnection: close\r\n\r\n")
@@ -592,10 +708,10 @@ fn at_the_cap_with_every_response_in_progress_a_newcomer_is_refused_and_a_freed_
 
 /// A connection the server has ended keeps its place while it lingers and
 /// no newcomer takes it. A silent client's head deadline ends it: where the
-/// server reads its kernel's count (Linux, macOS) the kernel holds nothing
-/// once the client has the server's end, so the linger ends at once and the
-/// place is free; elsewhere the linger waits for the client's end, and a
-/// newcomer is refused meanwhile.
+/// server reads its kernel's count (Linux, macOS, Windows) the kernel holds
+/// nothing once the client has the server's end, so the linger ends at once
+/// and the place is free; elsewhere the linger waits for the client's end,
+/// and a newcomer is refused meanwhile.
 #[test]
 fn a_lingering_connection_gives_no_newcomer_its_place() {
     let (p, addr, _dir) = start_both(
@@ -608,7 +724,7 @@ fn a_lingering_connection_gives_no_newcomer_its_place() {
     assert_eq!((end, got), (End::Eof, 0), "the head deadline ends it");
     let st = server_stats_when(&p, |s| s.request_timeouts >= 1);
     assert_eq!(st.request_timeouts, 1, "{st:?}");
-    #[cfg(any(target_os = "linux", target_os = "macos"))]
+    #[cfg(any(target_os = "linux", target_os = "macos", windows))]
     {
         let deadline = Instant::now() + SLACK;
         while status_from(addr, SECOND, Duration::ZERO) != Some(200) {
@@ -616,7 +732,7 @@ fn a_lingering_connection_gives_no_newcomer_its_place() {
             std::thread::sleep(Duration::from_millis(20));
         }
     }
-    #[cfg(not(any(target_os = "linux", target_os = "macos")))]
+    #[cfg(not(any(target_os = "linux", target_os = "macos", windows)))]
     assert_eq!(
         status_from(addr, SECOND, Duration::ZERO),
         None,
@@ -1768,7 +1884,7 @@ fn a_closed_connection_whose_client_takes_nothing_keeps_its_place_until_the_rese
     server_stats_when(&p, |s| s.connections_accepted >= 2);
     // Well inside the write timeout.
     std::thread::sleep(Duration::from_millis(300));
-    let unread: Vec<usize> = held.iter().map(unread_in_kernel).collect();
+    let client: Vec<String> = held.iter().map(client_side).collect();
     assert_refused_at_the_cap(addr);
     let st = server_stats_when(&p, |s| s.write_timeouts >= 2);
     assert_eq!(
@@ -1780,12 +1896,12 @@ fn a_closed_connection_whose_client_takes_nothing_keeps_its_place_until_the_rese
         (2, 1, 2),
         "{st:?}"
     );
-    for (s, unread) in held.iter_mut().zip(unread) {
+    for (s, client) in held.iter_mut().zip(client) {
         let (end, took, got) = wait_end_tcp(s, t0, SLACK);
         assert_eq!(
             (end, got < segment),
             (End::Reset, true),
-            "{got} bytes read, the end after {took:?}; {unread} unread in the client's kernel inside the write timeout"
+            "{got} bytes read, the end after {took:?}; inside the write timeout {client}"
         );
     }
     #[cfg(target_os = "linux")]
@@ -1806,13 +1922,13 @@ fn a_connection_ended_at_the_head_deadline_keeps_its_place_while_its_client_take
     s.write_all(get("/segment_00000.ts").as_bytes()).unwrap();
     // Past the head deadline, inside the write timeout.
     std::thread::sleep(Duration::from_millis(1000));
-    let unread = unread_in_kernel(&s);
+    let client = client_side(&s);
     assert_refused_at_the_cap(addr);
     let st = server_stats_when(&p, |s| s.write_timeouts >= 1);
-    // Only where the server reads its kernel's count (Linux, macOS) does it
-    // see that the client had not taken the response when the head
-    // deadline came.
-    let request_timeouts = if cfg!(any(target_os = "linux", target_os = "macos")) {
+    // Only where the server reads its kernel's count (Linux, macOS,
+    // Windows) does it see that the client had not taken the response when
+    // the head deadline came.
+    let request_timeouts = if cfg!(any(target_os = "linux", target_os = "macos", windows)) {
         0
     } else {
         1
@@ -1831,22 +1947,23 @@ fn a_connection_ended_at_the_head_deadline_keeps_its_place_while_its_client_take
     assert_eq!(
         (end, got < segment),
         (End::Reset, true),
-        "{got} bytes read, the end after {took:?}; {unread} unread in the client's kernel inside the write timeout"
+        "{got} bytes read, the end after {took:?}; inside the write timeout {client}"
     );
     #[cfg(target_os = "linux")]
     assert_nothing_held(addr.port());
     p.finish().unwrap();
 }
 
-/// Elsewhere the server has no count of the bytes its kernel holds, and
-/// the client's end of its side ends the linger.
-#[cfg(any(target_os = "linux", target_os = "macos"))]
+/// Where the server has no count of the bytes its kernel holds (other than
+/// Linux, macOS and Windows), the client's end of its side ends the linger.
+#[cfg(any(target_os = "linux", target_os = "macos", windows))]
 #[test]
 fn a_client_that_shuts_its_side_and_takes_nothing_of_a_short_response_keeps_its_place() {
+    let (send_buffer, segment) = KERNEL_SIZED;
     let (p, addr, _dir) = start(
         "half-close-short",
-        "write_timeout=2000&max_connections=1",
-        KERNEL_SIZED_SEGMENT,
+        &format!("write_timeout=2000&max_connections=1{send_buffer}"),
+        segment,
     );
     let t0 = Instant::now();
     let mut s = connect_small_window(addr);
@@ -1855,6 +1972,7 @@ fn a_client_that_shuts_its_side_and_takes_nothing_of_a_short_response_keeps_its_
     server_stats_when(&p, |s| s.connections_accepted >= 1);
     // Well inside the write timeout.
     std::thread::sleep(Duration::from_millis(300));
+    let client = client_side(&s);
     assert_refused_at_the_cap(addr);
     let st = server_stats_when(&p, |s| s.write_timeouts >= 1);
     assert_eq!(
@@ -1868,18 +1986,19 @@ fn a_client_that_shuts_its_side_and_takes_nothing_of_a_short_response_keeps_its_
     );
     let (end, took, got) = wait_end_tcp(&mut s, t0, SLACK);
     assert_eq!(
-        (end, got < KERNEL_SIZED_SEGMENT),
+        (end, got < segment),
         (End::Reset, true),
-        "{got} bytes read, the end after {took:?}"
+        "{got} bytes read, the end after {took:?}; inside the write timeout {client}"
     );
     #[cfg(target_os = "linux")]
     assert_nothing_held(addr.port());
     p.finish().unwrap();
 }
 
-/// Elsewhere the server has no count of the bytes its kernel holds, and a
-/// linger ends one write timeout after it began.
-#[cfg(any(target_os = "linux", target_os = "macos"))]
+/// Where the server has no count of the bytes its kernel holds (other than
+/// Linux, macOS and Windows), a linger ends one write timeout after it
+/// began.
+#[cfg(any(target_os = "linux", target_os = "macos", windows))]
 #[test]
 fn a_slow_reader_of_a_closed_connection_gets_every_byte() {
     let write_timeout = Duration::from_millis(1000);
@@ -1932,7 +2051,9 @@ fn a_client_that_ends_its_side_after_taking_its_response_frees_its_place_at_once
 
 /// A client that keeps its socket open holds back its acknowledgement of
 /// the server's FIN for tens of milliseconds: that FIN holds no place.
-/// Elsewhere such a client holds its place until the write timeout.
+/// Where a newcomer at the cap is not told from the kernel's count that the
+/// last client has taken everything (other than Linux and macOS), it is
+/// refused until the linger's next look at the count frees the place.
 #[cfg(any(target_os = "linux", target_os = "macos"))]
 #[test]
 fn a_client_that_takes_a_closed_response_frees_its_place_at_once() {
@@ -1994,8 +2115,8 @@ fn served_closing(addr: SocketAddr, path: &str) -> Option<(TcpStream, u16, usize
 
 /// A client that takes a response too large for one look and keeps its
 /// socket open: the server sees within a fraction of a second that it has
-/// taken every byte. Elsewhere such a client holds its place until the
-/// write timeout.
+/// taken every byte. Not run where a newcomer at the cap is not told so from
+/// the kernel's count (other than Linux and macOS).
 #[cfg(any(target_os = "linux", target_os = "macos"))]
 #[test]
 fn a_client_that_takes_a_long_closed_response_frees_its_place_within_a_second() {
@@ -2055,13 +2176,13 @@ fn a_lingering_connection_is_reset_when_the_server_stops() {
     s.write_all(get_closing("/segment_00000.ts").as_bytes())
         .unwrap();
     wait_lingering(addr.port());
-    let unread = unread_in_kernel(&s);
+    let client = client_side(&s);
     p.finish().unwrap();
     let (end, took, got) = wait_end_tcp(&mut s, Instant::now(), SLACK);
     assert_eq!(
         (end, got < segment),
         (End::Reset, true),
-        "{got} bytes read in {took:?} after the stop; {unread} unread in the client's kernel before it"
+        "{got} bytes read in {took:?} after the stop; before it {client}"
     );
 }
 
@@ -2130,15 +2251,17 @@ fn wait_for_the_place(addr: SocketAddr, what: &str) {
     }
 }
 
-/// Elsewhere the client's end of its side ends the linger.
-#[cfg(any(target_os = "linux", target_os = "macos"))]
+/// Where the server has no count of the bytes its kernel holds (other than
+/// Linux, macOS and Windows), the client's end of its side ends the linger.
+#[cfg(any(target_os = "linux", target_os = "macos", windows))]
 #[test]
 fn a_lingering_client_that_resets_after_ending_its_side_frees_its_place_at_once() {
+    let (send_buffer, segment) = KERNEL_SIZED;
     // The write deadline is far off: only the client's reset ends this.
     let (p, addr, _dir) = start(
         "linger-client-reset",
-        "write_timeout=600000&max_connections=1",
-        KERNEL_SIZED_SEGMENT,
+        &format!("write_timeout=600000&max_connections=1{send_buffer}"),
+        segment,
     );
     let s = connect_small_window(addr);
     (&s).write_all(get("/segment_00000.ts").as_bytes()).unwrap();
@@ -2431,13 +2554,13 @@ fn a_lingering_client_that_never_ends_its_side_is_reset_and_its_place_freed() {
         .unwrap();
     // Reads nothing until the server has given up on the client.
     wait_lingering(addr.port());
-    let unread = unread_in_kernel(&s);
+    let client = client_side(&s);
     let st = server_stats_when(&p, |s| s.write_timeouts >= 1);
     let (end, took, got) = wait_end_tcp(&mut s, t0, SLACK);
     assert_eq!(
         (end, got < segment),
         (End::Reset, true),
-        "{got} bytes read, the end after {took:?}; {unread} unread in the client's kernel inside the write timeout"
+        "{got} bytes read, the end after {took:?}; inside the write timeout {client}"
     );
     assert!(took >= write_timeout, "reset after {took:?}");
     assert_eq!((st.write_timeouts, st.request_timeouts), (1, 0), "{st:?}");
