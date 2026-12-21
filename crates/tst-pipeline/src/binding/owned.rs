@@ -1111,6 +1111,8 @@ mod tests {
         };
         assert_eq!(logged(&|o| drop(o.close())), ["wake"], "close");
         assert_eq!(logged(&|_| {}), ["wake"], "the implicit drop");
+        // Panics exist only where `std` can unwind.
+        #[cfg(feature = "std")]
         assert_eq!(
             logged(&|o| {
                 let _ = o.with_mut(|_| -> u32 { panic!("mutator boom") });
