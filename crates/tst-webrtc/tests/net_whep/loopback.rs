@@ -1219,6 +1219,103 @@ fn a_session_whose_every_step_panics_is_counted_once() {
     assert_eq!(status, 404);
 }
 
+/// A test hook sent from a viewer's own socket: from then on, asking that
+/// viewer's session whether it accepts a datagram panics.
+#[cfg(feature = "test-hooks")]
+const ACCEPTS_PANIC_MARKER: &[u8] = b"\x80tsthookacceptspanic";
+
+/// Sends the accepts-panic trigger from `v`'s socket, then datagrams from
+/// a stranger until one is counted in `datagrams_panicked` (each is asked
+/// of every session, so the triggered one panics).
+#[cfg(feature = "test-hooks")]
+fn make_accepts_panic(srv: &WhepServer, v: &TestViewer) {
+    v.sock
+        .send_to(ACCEPTS_PANIC_MARKER, srv.media_addr())
+        .unwrap();
+    let stranger = std::net::UdpSocket::bind("127.0.0.1:0").unwrap();
+    let before = srv.stats().datagrams_panicked;
+    assert!(
+        eventually(
+            || {
+                let _ = stranger.send_to(b"\x80\x60\x00\x01not-for-anyone", srv.media_addr());
+                std::thread::sleep(Duration::from_millis(20));
+                srv.stats().datagrams_panicked > before
+            },
+            CONNECT
+        ),
+        "no datagram met the panic: {:?}",
+        srv.stats()
+    );
+}
+
+/// A session whose answer to "do you accept this datagram" panics is
+/// skipped for that datagram only: a session after it in the table still
+/// gets its datagrams, a new viewer still connects, and nothing is closed.
+#[cfg(feature = "test-hooks")]
+#[test]
+fn a_session_whose_matching_panics_cuts_no_other_session_off() {
+    let (srv, m, mut viewers, _) = two_viewers("whep://127.0.0.1:0");
+    let unrouted = srv.stats().datagrams_unrouted;
+    make_accepts_panic(&srv, &viewers[0]);
+    // The stranger's datagrams met the panic and no session took them:
+    // they count as panicked, not also as unrouted.
+    assert!(srv.wake_for_test());
+    assert_eq!(
+        srv.stats().datagrams_unrouted,
+        unrouted,
+        "{:?}",
+        srv.stats()
+    );
+
+    let mut late = TestViewer::new();
+    join(srv.local_addr(), "/cam", &mut late, false);
+    assert!(
+        late.pump(|v| v.connected, CONNECT),
+        "a viewer joining after it could not connect: {:?} {}",
+        srv.stats(),
+        late.trace()
+    );
+    for (i, (au, key)) in h264_gop().iter().take(5).enumerate() {
+        m.push_video(au, pts(i), *key).unwrap();
+    }
+    assert!(
+        viewers[1].pump(|v| v.frames.len() >= 5, DELIVER),
+        "{}",
+        viewers[1].trace()
+    );
+    assert!(
+        late.pump(|v| v.frames.len() >= 5, DELIVER),
+        "{}",
+        late.trace()
+    );
+    let s = srv.stats();
+    assert_eq!((s.active_sessions, s.sessions_ended_panic), (3, 0), "{s:?}");
+    assert!(s.datagrams_panicked >= 1, "{s:?}");
+}
+
+/// After one skipped session, the rest are asked without their own guard:
+/// a second session that panics for the same datagram drops it, so one
+/// datagram costs at most two panics. A viewer after both cannot connect.
+#[cfg(feature = "test-hooks")]
+#[test]
+fn a_second_session_whose_matching_panics_drops_the_datagram() {
+    let (srv, m, viewers, _) = two_viewers("whep://127.0.0.1:0");
+    make_accepts_panic(&srv, &viewers[0]);
+    make_accepts_panic(&srv, &viewers[1]);
+
+    let mut late = TestViewer::new();
+    join(srv.local_addr(), "/cam", &mut late, false);
+    // Proving a negative: two seconds of the late viewer's checks.
+    assert!(
+        !late.pump(|v| v.connected, Duration::from_secs(2)),
+        "a datagram reached a session after two that panicked: {:?}",
+        srv.stats()
+    );
+    let s = srv.stats();
+    assert_eq!((s.active_sessions, s.sessions_ended_panic), (3, 0), "{s:?}");
+    assert_eq!(m.sessions().len(), 3);
+}
+
 /// A `recvonly` offer whose `m=` line lists only 120 and that maps 121,
 /// a number outside it, twice: str0m claims every `a=rtpmap`, so the
 /// second claim of 121 would panic it.

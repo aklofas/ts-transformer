@@ -169,6 +169,9 @@ pub(crate) struct Viewer {
     /// panic that leaves the session's state broken would.
     #[cfg(feature = "test-hooks")]
     pub(crate) hook_steps_panic: bool,
+    /// Test-only: asking this session whether it accepts a datagram panics.
+    #[cfg(feature = "test-hooks")]
+    pub(crate) hook_accepts_panics: bool,
 }
 
 impl Viewer {
@@ -213,6 +216,8 @@ impl Viewer {
             panicked: false,
             #[cfg(feature = "test-hooks")]
             hook_steps_panic: false,
+            #[cfg(feature = "test-hooks")]
+            hook_accepts_panics: false,
         }
     }
 

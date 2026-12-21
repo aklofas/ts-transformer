@@ -420,6 +420,12 @@ const HOLD_LIMIT: Duration = Duration::from_millis(1500);
 #[cfg(feature = "test-hooks")]
 const BROKEN_SESSION_MARKER: &[u8] = b"\x80tsthookbroken";
 
+/// Test-only: a datagram starting with this, accepted by a session, makes
+/// every later question to that session whether it accepts a datagram
+/// panic.
+#[cfg(feature = "test-hooks")]
+const ACCEPTS_PANIC_MARKER: &[u8] = b"\x80tsthookacceptspanic";
+
 /// The running media thread.
 pub(crate) struct MediaThread {
     handle: JoinHandle<()>,
@@ -726,8 +732,8 @@ struct Media {
     /// A pass ran since the session list was last published, so its
     /// sessions' counters may have moved: the thread wakes to refresh it.
     sessions_stale: bool,
-    /// When a panic while classifying a datagram was last logged, on the
-    /// server's clock.
+    /// When a panic while a datagram was matched to its session was last
+    /// logged, on the server's clock.
     classify_panic_logged_at: Option<Instant>,
     /// The last pass left mount messages queued; do not wait.
     busy: bool,
@@ -844,9 +850,13 @@ impl Media {
         let buf = &self.buf[..n];
         let viewers = &self.viewers;
         // Every datagram, from any address, is classified and offered to the
-        // sessions before one owns it. A str0m panic here is no session's
-        // doing: the datagram is dropped and nothing is closed, so a sender
-        // cannot end a chosen viewer this way.
+        // sessions before one owns it. A str0m panic here closes nothing, so
+        // a sender cannot end a chosen viewer this way. A panic while one
+        // session is asked skips that session for this datagram only, so it
+        // cuts no other session off; the sessions after it are asked without
+        // a guard of their own, and a second panic drops the datagram: one
+        // datagram costs at most two panics.
+        let mut skipped = None;
         let classified = contain_panic(
             || {
                 #[cfg(feature = "test-hooks")]
@@ -873,35 +883,49 @@ impl Media {
                     if let Input::Receive(_, r) = &mut input {
                         r.destination = destination_for(&v.candidates, local, source);
                     }
-                    v.rtc.accepts(&input)
+                    // `accepts` takes the session by shared reference, so a
+                    // panic in it leaves nothing half-updated.
+                    let ask = || {
+                        #[cfg(feature = "test-hooks")]
+                        if v.hook_accepts_panics {
+                            panic!("test hook: panic while a session is asked about a datagram");
+                        }
+                        v.rtc.accepts(&input)
+                    };
+                    if skipped.is_some() {
+                        return ask();
+                    }
+                    contain_panic(ask, str::to_owned).unwrap_or_else(|message| {
+                        skipped = Some(message);
+                        false
+                    })
                 })?;
                 Some((accepted, input))
             },
             str::to_owned,
         );
-        let (accepted, input) = match classified {
-            Ok(Some(found)) => found,
-            Ok(None) => {
+        // One count per datagram that met a panic, whether it was dropped
+        // or went on to another session.
+        let (found, panic) = match classified {
+            Ok(found) => (found, skipped.map(|m| (m, false))),
+            Err(message) => (None, Some((message, true))),
+        };
+        let met_panic = panic.is_some();
+        if let Some((message, dropped)) = panic {
+            count_datagram_panic(
+                &mut self.counters,
+                &mut self.classify_panic_logged_at,
+                now,
+                source,
+                &message,
+                dropped,
+            );
+        }
+        let Some((accepted, input)) = found else {
+            if !met_panic {
                 self.counters.datagrams_unrouted += 1;
-                return;
             }
-            Err(message) => {
-                self.counters.datagrams_panicked += 1;
-                // Anyone can send such a datagram: one line a second at most.
-                if self
-                    .classify_panic_logged_at
-                    .is_none_or(|t| now.saturating_duration_since(t) >= PANIC_LOG_INTERVAL)
-                {
-                    self.classify_panic_logged_at = Some(now);
-                    warn!(
-                        panic = ?message,
-                        %source,
-                        total = self.counters.datagrams_panicked,
-                        "str0m panicked while classifying a datagram; the datagram is dropped"
-                    );
-                }
-                return;
-            }
+            return;
         };
         let v = &mut self.viewers[accepted];
         if !admit_source(v, source) {
@@ -931,6 +955,11 @@ impl Media {
             #[cfg(feature = "test-hooks")]
             if buf.starts_with(SESSION_PANIC_MARKER) {
                 panic!("test hook: panic in a session's datagram step");
+            }
+            #[cfg(feature = "test-hooks")]
+            if buf.starts_with(ACCEPTS_PANIC_MARKER) {
+                v.hook_accepts_panics = true;
+                return;
             }
             #[cfg(feature = "test-hooks")]
             if buf.starts_with(BROKEN_SESSION_MARKER) {
@@ -1638,6 +1667,31 @@ fn refuse_offer(message: &str) -> RejectReason {
 
 fn log_session_panic(id: &str, message: &str) {
     warn!(session = %id, panic = ?message, "str0m panicked in a session; the session is closed");
+}
+
+/// Counts a datagram that met a panic while it was matched to its session
+/// and logs it, one line a second at most: anyone can send such a datagram.
+/// `dropped` is a panic outside every session's own guard; otherwise one
+/// session was skipped for the datagram.
+fn count_datagram_panic(
+    counters: &mut ServerCounters,
+    logged_at: &mut Option<Instant>,
+    now: Instant,
+    source: SocketAddr,
+    message: &str,
+    dropped: bool,
+) {
+    counters.datagrams_panicked += 1;
+    if logged_at.is_some_and(|t| now.saturating_duration_since(t) < PANIC_LOG_INTERVAL) {
+        return;
+    }
+    *logged_at = Some(now);
+    let total = counters.datagrams_panicked;
+    if dropped {
+        warn!(panic = ?message, %source, total, "str0m panicked while classifying a datagram; the datagram is dropped");
+    } else {
+        warn!(panic = ?message, %source, total, "str0m panicked while a session was asked about a datagram; that session is skipped for it");
+    }
 }
 
 /// Runs one of `v`'s own str0m steps, catching a panic. A panic flags the

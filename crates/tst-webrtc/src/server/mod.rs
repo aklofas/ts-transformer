@@ -167,9 +167,12 @@ struct Threads {
 /// stack ends only the session it belongs to: the session is closed in
 /// the same pass, counted in [`ServerStats::sessions_ended_panic`], and its
 /// resource answers 404 from then on. A panic while a datagram is matched
-/// to its session, before any session owns it, drops that datagram and
-/// closes nothing ([`ServerStats::datagrams_panicked`]); one while an offer
-/// is applied refuses that offer with 500. The default panic hook still
+/// to its session, before any session owns it, closes nothing and is
+/// counted in [`ServerStats::datagrams_panicked`]: a session whose answer
+/// panics is skipped for that datagram only, so it cuts no other session
+/// off, and a second panic for the same datagram drops it, so one datagram
+/// costs at most two panics. A panic while an offer is applied refuses
+/// that offer with 500. The default panic hook still
 /// prints a line to stderr for each panic, so an application whose peers
 /// could trigger one with every datagram may want its own hook. A build
 /// with `panic = "abort"` has no containment: the first panic ends the
