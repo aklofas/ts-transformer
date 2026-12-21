@@ -782,7 +782,12 @@ fn a_client_whose_request_waits_in_the_kernel_keeps_its_place_at_the_cap() {
         .count();
     silent.stop();
     let st = p.server_stats().unwrap();
-    assert_eq!(served, 100, "of 100 requests; {st:?}");
+    // Not all 100: a request that reaches the server's kernel only after
+    // the cap less one newer connections have come finds its connection the
+    // oldest idle one, closed. On macOS, with the server taking more than
+    // ten thousand places a second, a few in a hundred did; with the rule
+    // left out none is served.
+    assert!(served >= 90, "{served} of 100 requests; {st:?}");
     p.finish().unwrap();
 }
 
