@@ -22,9 +22,11 @@ use std::time::Duration;
 /// and frees the place once the client has taken every byte, or resets the
 /// connection when the client takes nothing for `write_timeout` or less than
 /// `min_send_rate` over one, sends more than 64 KiB, the network reports the
-/// connection gone, or the server stops. A slow client still reading gets
-/// every byte, and the kernel never holds unsent bytes for more connections
-/// than the cap. The server reads that count only on Linux and macOS:
+/// connection gone, or the server stops, or, at the cap, once the client has
+/// taken nothing for 3 s (half of `write_timeout` when shorter) and a newcomer
+/// of another source takes its place (see `max_connections`). A client still
+/// reading gets every byte unless one of these ends it, and the kernel never
+/// holds unsent bytes for more connections than the cap. The server reads that count only on Linux and macOS:
 /// elsewhere the client's end of its side ends the wait with a close, so a
 /// client that ends its side and reads nothing leaves its bytes in the
 /// kernel, and a client still reading one `write_timeout` after the server's

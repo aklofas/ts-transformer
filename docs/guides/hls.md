@@ -398,10 +398,12 @@ faster, longer link.
 response, at the head deadline, after a `431`, or once the client has ended
 its side, the server shuts its side and keeps the connection, with its
 place under the cap, while its kernel still holds bytes the client has not
-taken (a lingering close). The client gets every byte, in order. It is reset
-instead when it takes nothing for `write_timeout`, takes less than
+taken (a lingering close). The client gets every byte, in order, unless it is
+reset: when it takes nothing for `write_timeout`, takes less than
 `min_send_rate` over one, sends more than 64 KiB after the end, the network
-reports the connection gone, or the server stops. Where the server cannot
+reports the connection gone, or the server stops, or, at the cap, once it has
+taken nothing for 3 s (half of `write_timeout` when shorter) and a newcomer of
+another source takes its place (see "The cap and eviction"). Where the server cannot
 count what its kernel holds (other than Linux and macOS), the client's end
 of its side ends the wait with a close, and the wait is reset one
 `write_timeout` after it began: a client that takes the whole response but
