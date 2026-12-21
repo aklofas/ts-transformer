@@ -247,119 +247,115 @@ fn unread_in_kernel(s: &TcpStream) -> usize {
     seen
 }
 
-/// What the client's kernel holds for `s` and its TCP state, for a failure
-/// message: once the server has shut its side the client's state is
-/// `CLOSE_WAIT`, which on Windows makes the server's close one in order.
-fn client_side(s: &TcpStream) -> String {
+/// What the client's kernel holds for `s` and the TCP state of the
+/// server's socket of that connection, for a failure message: once the
+/// server has shut its side its socket is in `FIN_WAIT1` or later (on
+/// Windows its close is then one in order), before that `ESTABLISHED` or
+/// `CLOSE_WAIT`. The client's own state does not tell: the server's FIN
+/// waits behind the bytes its kernel holds.
+fn kernels(s: &TcpStream) -> String {
     format!(
-        "{} unread in the client's kernel, its state {}",
+        "{} unread in the client's kernel, the server's socket {}",
         unread_in_kernel(s),
-        tcp_state(s)
+        server_state(s)
     )
 }
 
-/// The name of a TCP state from its number on this system, among those a
-/// failure message here can meet.
-fn state_name(state: i64, established: i64, close_wait: i64, closed: i64) -> String {
-    match state {
-        s if s == established => "ESTABLISHED".into(),
-        s if s == close_wait => "CLOSE_WAIT".into(),
-        s if s == closed => "CLOSED".into(),
-        s => format!("{s}"),
-    }
+/// The name of a TCP state among those a failure message here can meet,
+/// from this system's numbers for `ESTABLISHED`, `FIN_WAIT1`, `FIN_WAIT2`,
+/// `CLOSE_WAIT`, `CLOSING` and `LAST_ACK`.
+#[cfg(any(target_os = "linux", windows))]
+fn state_name(state: u32, numbers: [u32; 6]) -> String {
+    const NAMES: [&str; 6] = [
+        "ESTABLISHED",
+        "FIN_WAIT1",
+        "FIN_WAIT2",
+        "CLOSE_WAIT",
+        "CLOSING",
+        "LAST_ACK",
+    ];
+    numbers
+        .iter()
+        .position(|&n| n == state)
+        .map_or_else(|| format!("in state {state}"), |at| NAMES[at].into())
 }
 
-/// The TCP state of `s` (`TCP_INFO`, tcp(7)).
+/// The TCP state of the server's socket of the connection `s` is the
+/// client of (`st` in /proc/net/tcp; `include/net/tcp_states.h`).
 #[cfg(target_os = "linux")]
-fn tcp_state(s: &TcpStream) -> String {
-    use std::os::fd::AsRawFd;
-    // SAFETY: `tcp_info` is plain integers, for which zero is valid.
-    let mut info: libc::tcp_info = unsafe { std::mem::zeroed() };
-    let mut len = std::mem::size_of::<libc::tcp_info>() as libc::socklen_t;
-    // SAFETY: `s` keeps the descriptor open for the call, and the option
-    // writes at most `len` bytes through the valid pointer.
-    let rc = unsafe {
-        libc::getsockopt(
-            s.as_raw_fd(),
-            libc::IPPROTO_TCP,
-            libc::TCP_INFO,
-            (&mut info as *mut libc::tcp_info).cast(),
-            &mut len,
-        )
-    };
-    if rc != 0 {
-        return "unread".into();
+fn server_state(s: &TcpStream) -> String {
+    fn port(field: &str) -> Option<u16> {
+        u16::from_str_radix(field.rsplit_once(':')?.1, 16).ok()
     }
-    // `include/net/tcp_states.h`.
-    state_name(i64::from(info.tcpi_state), 1, 8, 7)
+    let (server, client) = (
+        s.peer_addr().unwrap().port(),
+        s.local_addr().unwrap().port(),
+    );
+    std::fs::read_to_string("/proc/self/net/tcp")
+        .unwrap()
+        .lines()
+        .skip(1)
+        .find_map(|line| {
+            let c: Vec<&str> = line.split_whitespace().collect();
+            let ours = port(c.get(1)?)? == server && port(c.get(2)?)? == client;
+            ours.then(|| u32::from_str_radix(c.get(3)?, 16).ok())?
+        })
+        .map_or_else(
+            || "not found".into(),
+            |st| state_name(st, [0x01, 0x04, 0x05, 0x08, 0x0B, 0x09]),
+        )
 }
 
-/// The TCP state of `s` (`TCP_CONNECTION_INFO`).
-#[cfg(target_os = "macos")]
-fn tcp_state(s: &TcpStream) -> String {
-    use std::os::fd::AsRawFd;
-    // SAFETY: `tcp_connection_info` is plain integers, for which zero is
-    // valid.
-    let mut info: libc::tcp_connection_info = unsafe { std::mem::zeroed() };
-    let mut len = std::mem::size_of::<libc::tcp_connection_info>() as libc::socklen_t;
-    // SAFETY: `s` keeps the descriptor open for the call, and the option
-    // writes at most `len` bytes through the valid pointer.
-    let rc = unsafe {
-        libc::getsockopt(
-            s.as_raw_fd(),
-            libc::IPPROTO_TCP,
-            libc::TCP_CONNECTION_INFO,
-            (&mut info as *mut libc::tcp_connection_info).cast(),
-            &mut len,
-        )
-    };
-    if rc != 0 {
-        return "unread".into();
-    }
-    // `bsd/netinet/tcp_fsm.h`.
-    state_name(i64::from(info.tcpi_state), 4, 5, 0)
-}
-
-/// The TCP state of `s` (`SIO_TCP_INFO`).
+/// The TCP state of the server's socket of the connection `s` is the
+/// client of (`GetTcpTable`).
 #[cfg(windows)]
-fn tcp_state(s: &TcpStream) -> String {
-    use std::os::windows::io::AsRawSocket;
-    use windows_sys::Win32::Networking::WinSock::{
-        SIO_TCP_INFO, SOCKET, TCP_INFO_v0, TCPSTATE_CLOSE_WAIT, TCPSTATE_CLOSED,
-        TCPSTATE_ESTABLISHED, WSAIoctl,
+fn server_state(s: &TcpStream) -> String {
+    use windows_sys::Win32::NetworkManagement::IpHelper::{
+        GetTcpTable, MIB_TCP_STATE_CLOSE_WAIT, MIB_TCP_STATE_CLOSING, MIB_TCP_STATE_ESTAB,
+        MIB_TCP_STATE_FIN_WAIT1, MIB_TCP_STATE_FIN_WAIT2, MIB_TCP_STATE_LAST_ACK, MIB_TCPTABLE,
     };
-    let version: u32 = 0;
-    let mut info = TCP_INFO_v0::default();
-    let mut returned: u32 = 0;
-    // SAFETY: `s` keeps the socket open for the call; the buffers are valid
-    // for the sizes given; with no overlapped structure the call completes
-    // before it returns.
-    let rc = unsafe {
-        WSAIoctl(
-            s.as_raw_socket() as SOCKET,
-            SIO_TCP_INFO,
-            (&version as *const u32).cast(),
-            std::mem::size_of::<u32>() as u32,
-            (&mut info as *mut TCP_INFO_v0).cast(),
-            std::mem::size_of::<TCP_INFO_v0>() as u32,
-            &mut returned,
-            std::ptr::null_mut(),
-            None,
-        )
-    };
-    if rc != 0 {
+    let (server, client) = (
+        s.peer_addr().unwrap().port(),
+        s.local_addr().unwrap().port(),
+    );
+    let mut size: u32 = 0;
+    // SAFETY: with no table and a size of zero the call only writes the
+    // size it needs.
+    unsafe { GetTcpTable(std::ptr::null_mut(), &mut size, 0) };
+    // Room for connections that open between the two calls.
+    let mut buf = vec![0u64; (size as usize + 64 * 1024) / 8];
+    let mut size = (buf.len() * 8) as u32;
+    let table = buf.as_mut_ptr().cast::<MIB_TCPTABLE>();
+    // SAFETY: `buf` is valid for `size` bytes and aligned for the table.
+    if unsafe { GetTcpTable(table, &mut size, 0) } != 0 {
         return "unread".into();
     }
-    state_name(
-        i64::from(info.State),
-        i64::from(TCPSTATE_ESTABLISHED),
-        i64::from(TCPSTATE_CLOSE_WAIT),
-        i64::from(TCPSTATE_CLOSED),
-    )
+    // SAFETY: the call wrote `dwNumEntries` rows, inside `buf`.
+    let rows = unsafe {
+        std::slice::from_raw_parts((*table).table.as_ptr(), (*table).dwNumEntries as usize)
+    };
+    // The ports are in network byte order, in the low 16 bits.
+    let port = |p: u32| u16::from_be((p & 0xFFFF) as u16);
+    let numbers = [
+        MIB_TCP_STATE_ESTAB,
+        MIB_TCP_STATE_FIN_WAIT1,
+        MIB_TCP_STATE_FIN_WAIT2,
+        MIB_TCP_STATE_CLOSE_WAIT,
+        MIB_TCP_STATE_CLOSING,
+        MIB_TCP_STATE_LAST_ACK,
+    ]
+    .map(|n| n as u32);
+    rows.iter()
+        .find(|r| port(r.dwLocalPort) == server && port(r.dwRemotePort) == client)
+        // SAFETY: both fields of the union are the state as a 32-bit integer.
+        .map_or_else(
+            || "not found".into(),
+            |r| state_name(unsafe { r.Anonymous.dwState }, numbers),
+        )
 }
 
-#[cfg(not(any(target_os = "linux", target_os = "macos", windows)))]
-fn tcp_state(_s: &TcpStream) -> String {
+#[cfg(not(any(target_os = "linux", windows)))]
+fn server_state(_s: &TcpStream) -> String {
     "unread".into()
 }
 
@@ -1891,7 +1887,7 @@ fn a_closed_connection_whose_client_takes_nothing_keeps_its_place_until_the_rese
     server_stats_when(&p, |s| s.connections_accepted >= 2);
     // Well inside the write timeout.
     std::thread::sleep(Duration::from_millis(300));
-    let client: Vec<String> = held.iter().map(client_side).collect();
+    let seen: Vec<String> = held.iter().map(kernels).collect();
     assert_refused_at_the_cap(addr);
     let st = server_stats_when(&p, |s| s.write_timeouts >= 2);
     assert_eq!(
@@ -1903,12 +1899,12 @@ fn a_closed_connection_whose_client_takes_nothing_keeps_its_place_until_the_rese
         (2, 1, 2),
         "{st:?}"
     );
-    for (s, client) in held.iter_mut().zip(client) {
+    for (s, seen) in held.iter_mut().zip(seen) {
         let (end, took, got) = wait_end_tcp(s, t0, SLACK);
         assert_eq!(
             (end, got < segment),
             (End::Reset, true),
-            "{got} bytes read, the end after {took:?}; inside the write timeout {client}"
+            "{got} bytes read, the end after {took:?}; inside the write timeout {seen}"
         );
     }
     #[cfg(target_os = "linux")]
@@ -1929,7 +1925,7 @@ fn a_connection_ended_at_the_head_deadline_keeps_its_place_while_its_client_take
     s.write_all(get("/segment_00000.ts").as_bytes()).unwrap();
     // Past the head deadline, inside the write timeout.
     std::thread::sleep(Duration::from_millis(1000));
-    let client = client_side(&s);
+    let seen = kernels(&s);
     assert_refused_at_the_cap(addr);
     let st = server_stats_when(&p, |s| s.write_timeouts >= 1);
     // Only where the server reads its kernel's count (Linux, macOS,
@@ -1954,7 +1950,7 @@ fn a_connection_ended_at_the_head_deadline_keeps_its_place_while_its_client_take
     assert_eq!(
         (end, got < segment),
         (End::Reset, true),
-        "{got} bytes read, the end after {took:?}; inside the write timeout {client}"
+        "{got} bytes read, the end after {took:?}; inside the write timeout {seen}"
     );
     #[cfg(target_os = "linux")]
     assert_nothing_held(addr.port());
@@ -1979,7 +1975,7 @@ fn a_client_that_shuts_its_side_and_takes_nothing_of_a_short_response_keeps_its_
     server_stats_when(&p, |s| s.connections_accepted >= 1);
     // Well inside the write timeout.
     std::thread::sleep(Duration::from_millis(300));
-    let client = client_side(&s);
+    let seen = kernels(&s);
     assert_refused_at_the_cap(addr);
     let st = server_stats_when(&p, |s| s.write_timeouts >= 1);
     assert_eq!(
@@ -1995,7 +1991,7 @@ fn a_client_that_shuts_its_side_and_takes_nothing_of_a_short_response_keeps_its_
     assert_eq!(
         (end, got < segment),
         (End::Reset, true),
-        "{got} bytes read, the end after {took:?}; inside the write timeout {client}"
+        "{got} bytes read, the end after {took:?}; inside the write timeout {seen}"
     );
     #[cfg(target_os = "linux")]
     assert_nothing_held(addr.port());
@@ -2183,13 +2179,13 @@ fn a_lingering_connection_is_reset_when_the_server_stops() {
     s.write_all(get_closing("/segment_00000.ts").as_bytes())
         .unwrap();
     wait_lingering(addr.port());
-    let client = client_side(&s);
+    let seen = kernels(&s);
     p.finish().unwrap();
     let (end, took, got) = wait_end_tcp(&mut s, Instant::now(), SLACK);
     assert_eq!(
         (end, got < segment),
         (End::Reset, true),
-        "{got} bytes read in {took:?} after the stop; before it {client}"
+        "{got} bytes read in {took:?} after the stop; before it {seen}"
     );
 }
 
@@ -2561,13 +2557,13 @@ fn a_lingering_client_that_never_ends_its_side_is_reset_and_its_place_freed() {
         .unwrap();
     // Reads nothing until the server has given up on the client.
     wait_lingering(addr.port());
-    let client = client_side(&s);
+    let seen = kernels(&s);
     let st = server_stats_when(&p, |s| s.write_timeouts >= 1);
     let (end, took, got) = wait_end_tcp(&mut s, t0, SLACK);
     assert_eq!(
         (end, got < segment),
         (End::Reset, true),
-        "{got} bytes read, the end after {took:?}; inside the write timeout {client}"
+        "{got} bytes read, the end after {took:?}; inside the write timeout {seen}"
     );
     assert!(took >= write_timeout, "reset after {took:?}");
     assert_eq!((st.write_timeouts, st.request_timeouts), (1, 0), "{st:?}");
