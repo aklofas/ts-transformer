@@ -2084,6 +2084,7 @@ mod tests {
 
     /// An accepted connection and its client, whose receive buffer is
     /// `client_buffer` when given.
+    #[cfg(any(target_os = "linux", target_os = "macos"))]
     async fn accepted_pair(client_buffer: Option<usize>) -> (TcpStream, std::net::TcpStream) {
         let listener = TcpListener::bind("127.0.0.1:0").await.unwrap();
         let client =
