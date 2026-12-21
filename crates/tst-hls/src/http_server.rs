@@ -371,10 +371,19 @@ struct Conn {
 
 /// Every admitted socket passes through here before its task is spawned.
 fn setup(sock: TcpStream, server: &Arc<Server>) -> Conn {
+    set_send_buffer(&sock, server.limits.send_buffer);
     Conn {
         sock,
         server: Arc::clone(server),
         cancel: server.cancel.child_token(),
+    }
+}
+
+/// Sets the socket's send buffer to `bytes`; 0 leaves the kernel's own
+/// sizing. The call fails only on a descriptor that is not a socket.
+fn set_send_buffer(sock: &TcpStream, bytes: usize) {
+    if bytes > 0 {
+        let _ = socket2::SockRef::from(sock).set_send_buffer_size(bytes);
     }
 }
 
@@ -1022,6 +1031,29 @@ mod tests {
             backoff = Some(wait);
         }
         assert_eq!(waits, [50, 100, 200, 400, 800, 1000, 1000, 1000]);
+    }
+
+    #[test]
+    fn the_send_buffer_is_set_on_the_socket_and_zero_leaves_the_kernels() {
+        on_a_runtime(async {
+            let size = |s: &TcpStream| socket2::SockRef::from(s).send_buffer_size().unwrap();
+            let listener = TcpListener::bind("127.0.0.1:0").await.unwrap();
+            let addr = listener.local_addr().unwrap();
+            let _client = std::net::TcpStream::connect(addr).unwrap();
+            let (sock, _) = listener.accept().await.unwrap();
+            let own = size(&sock);
+            set_send_buffer(&sock, 0);
+            assert_eq!(size(&sock), own);
+            let _client = std::net::TcpStream::connect(addr).unwrap();
+            let (sock, _) = listener.accept().await.unwrap();
+            set_send_buffer(&sock, 64 * 1024);
+            let set = size(&sock);
+            // Linux doubles the value set for its own bookkeeping.
+            #[cfg(target_os = "linux")]
+            assert_eq!(set, 2 * 64 * 1024);
+            #[cfg(not(target_os = "linux"))]
+            assert!(set >= 64 * 1024, "{set}");
+        });
     }
 
     fn on_a_runtime<T>(f: impl Future<Output = T>) -> T {

@@ -116,12 +116,14 @@ pub tst_hls::limits::HttpLimits::max_connections: usize
 pub tst_hls::limits::HttpLimits::max_header_bytes: usize
 pub tst_hls::limits::HttpLimits::max_headers: usize
 pub tst_hls::limits::HttpLimits::request_timeout: core::time::Duration
+pub tst_hls::limits::HttpLimits::send_buffer: usize
 pub tst_hls::limits::HttpLimits::write_timeout: core::time::Duration
 impl tst_hls::limits::HttpLimits
 pub fn tst_hls::limits::HttpLimits::with_max_connections(self, usize) -> Self
 pub fn tst_hls::limits::HttpLimits::with_max_header_bytes(self, usize) -> Self
 pub fn tst_hls::limits::HttpLimits::with_max_headers(self, usize) -> Self
 pub fn tst_hls::limits::HttpLimits::with_request_timeout(self, core::time::Duration) -> Self
+pub fn tst_hls::limits::HttpLimits::with_send_buffer(self, usize) -> Self
 pub fn tst_hls::limits::HttpLimits::with_write_timeout(self, core::time::Duration) -> Self
 impl core::clone::Clone for tst_hls::limits::HttpLimits
 pub fn tst_hls::limits::HttpLimits::clone(&self) -> tst_hls::limits::HttpLimits
@@ -445,12 +447,14 @@ pub tst_hls::HttpLimits::max_connections: usize
 pub tst_hls::HttpLimits::max_header_bytes: usize
 pub tst_hls::HttpLimits::max_headers: usize
 pub tst_hls::HttpLimits::request_timeout: core::time::Duration
+pub tst_hls::HttpLimits::send_buffer: usize
 pub tst_hls::HttpLimits::write_timeout: core::time::Duration
 impl tst_hls::limits::HttpLimits
 pub fn tst_hls::limits::HttpLimits::with_max_connections(self, usize) -> Self
 pub fn tst_hls::limits::HttpLimits::with_max_header_bytes(self, usize) -> Self
 pub fn tst_hls::limits::HttpLimits::with_max_headers(self, usize) -> Self
 pub fn tst_hls::limits::HttpLimits::with_request_timeout(self, core::time::Duration) -> Self
+pub fn tst_hls::limits::HttpLimits::with_send_buffer(self, usize) -> Self
 pub fn tst_hls::limits::HttpLimits::with_write_timeout(self, core::time::Duration) -> Self
 impl core::clone::Clone for tst_hls::limits::HttpLimits
 pub fn tst_hls::limits::HttpLimits::clone(&self) -> tst_hls::limits::HttpLimits

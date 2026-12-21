@@ -2835,6 +2835,7 @@ dependencies = [
  "libc",
  "rcgen",
  "rustls",
+ "socket2",
  "subtle",
  "thiserror",
  "tokio",

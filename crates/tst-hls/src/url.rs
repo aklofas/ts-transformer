@@ -6,7 +6,7 @@
 //!   `mode` (live/event/vod), `auth_user`, `auth_pass`, `cert`, `key`, and
 //!   the server's limits (see [`crate::HttpLimits`]): `max_connections`,
 //!   `request_timeout` and `write_timeout` (milliseconds),
-//!   `max_header_bytes`, `max_headers`
+//!   `max_header_bytes`, `max_headers`, `send_buffer` (bytes)
 //!
 //! `output_dir` is optional — see [`crate::config::HlsConfig::output_dir`]
 //! for the default when omitted.
@@ -118,6 +118,12 @@ fn set_max_headers(c: &mut HlsConfig, key: &str, value: &str) -> Applied {
     Ok(())
 }
 
+// A byte size in a URL is at most the field's most.
+fn set_send_buffer(c: &mut HlsConfig, key: &str, value: &str) -> Applied {
+    c.http_limits.send_buffer = parse_size(key, value)?;
+    Ok(())
+}
+
 fn at_most(key: &str, value: &str, n: usize, most: usize) -> Result<usize, UrlError> {
     if n > most {
         return Err(UrlError::BadQueryValue {
@@ -223,6 +229,13 @@ pub const URL_KEYS: &[QueryKey<HlsConfig>] = &[
         "Most header lines in one request; more are answered 431",
         "count, at most 1024",
         set_max_headers,
+    ),
+    QueryKey::new(
+        "send_buffer",
+        &[],
+        "Each connection's send buffer in the kernel; 0 leaves it to the kernel",
+        "bytes with the `K`/`M` forms",
+        set_send_buffer,
     ),
 ];
 
@@ -358,7 +371,7 @@ mod tests {
     fn each_http_limit_key_sets_its_field_in_its_unit() {
         let l = HlsUrl::parse(
             "hls://127.0.0.1:8080?max_connections=7&request_timeout=1500\
-             &write_timeout=2500&max_header_bytes=4096&max_headers=12",
+             &write_timeout=2500&max_header_bytes=4096&max_headers=12&send_buffer=64K",
         )
         .unwrap()
         .config
@@ -368,6 +381,7 @@ mod tests {
         assert_eq!(l.write_timeout, Duration::from_millis(2500));
         assert_eq!(l.max_header_bytes, 4096);
         assert_eq!(l.max_headers, 12);
+        assert_eq!(l.send_buffer, 64 * 1024);
         let l = HlsUrl::parse("hls://127.0.0.1:8080?max_header_bytes=16K")
             .unwrap()
             .config
@@ -387,6 +401,7 @@ mod tests {
         assert_eq!(l.write_timeout, Duration::from_secs(30));
         assert_eq!(l.max_header_bytes, 16 * 1024);
         assert_eq!(l.max_headers, 64);
+        assert_eq!(l.send_buffer, 256 * 1024);
     }
 
     #[test]
@@ -397,6 +412,7 @@ mod tests {
             "write_timeout=1.5",
             "max_header_bytes=16Q",
             "max_headers=",
+            "send_buffer=big",
         ] {
             assert!(
                 matches!(
@@ -447,6 +463,23 @@ mod tests {
             c.serve = false;
             assert_eq!(c.validate(), None, "{key}=0 without a server");
         }
+    }
+
+    #[test]
+    fn a_send_buffer_of_zero_is_valid_and_one_over_256_mib_refused() {
+        let c = HlsUrl::parse("hls://127.0.0.1:8080?send_buffer=0")
+            .unwrap()
+            .config;
+        assert_eq!(c.http_limits.send_buffer, 0);
+        assert_eq!(c.validate(), None);
+        let most = HlsUrl::parse("hls://127.0.0.1:8080?send_buffer=256M")
+            .unwrap()
+            .config;
+        assert_eq!(most.validate(), None);
+        assert!(matches!(
+            HlsUrl::parse("hls://127.0.0.1:8080?send_buffer=268435457"),
+            Err(UrlError::BadQueryValue { .. })
+        ));
     }
 
     #[test]

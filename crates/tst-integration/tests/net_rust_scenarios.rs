@@ -1069,6 +1069,7 @@ mod url_corpus_leg {
         put(&mut k, "write_timeout", l.write_timeout.as_millis());
         put(&mut k, "max_header_bytes", l.max_header_bytes);
         put(&mut k, "max_headers", l.max_headers);
+        put(&mut k, "send_buffer", l.send_buffer);
         record(
             if c.tls { "hlss" } else { "hls" },
             &c.bind.ip().to_string(),

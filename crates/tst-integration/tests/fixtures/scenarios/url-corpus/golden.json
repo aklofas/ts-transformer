@@ -193,7 +193,7 @@
       "schemes": {
         "hls": {
           "aliases": 0,
-          "keys": 13,
+          "keys": 14,
           "no_invalid": [
             "output_dir",
             "auth_user",
@@ -2741,6 +2741,7 @@
               "playlist_window": "6",
               "request_timeout": "10000",
               "segment_duration": "4",
+              "send_buffer": "262144",
               "write_timeout": "30000"
             },
             "port": 31701,
@@ -2762,6 +2763,7 @@
               "playlist_window": "6",
               "request_timeout": "10000",
               "segment_duration": "4",
+              "send_buffer": "262144",
               "write_timeout": "30000"
             },
             "port": 31701,
@@ -2788,6 +2790,7 @@
               "playlist_window": "6",
               "request_timeout": "10000",
               "segment_duration": "4",
+              "send_buffer": "262144",
               "write_timeout": "30000"
             },
             "port": 31701,
@@ -2810,6 +2813,7 @@
               "playlist_window": "6",
               "request_timeout": "10000",
               "segment_duration": "2",
+              "send_buffer": "262144",
               "write_timeout": "30000"
             },
             "port": 31701,
@@ -2832,6 +2836,7 @@
               "playlist_window": "10",
               "request_timeout": "10000",
               "segment_duration": "4",
+              "send_buffer": "262144",
               "write_timeout": "30000"
             },
             "port": 31701,
@@ -2854,6 +2859,7 @@
               "playlist_window": "6",
               "request_timeout": "10000",
               "segment_duration": "4",
+              "send_buffer": "262144",
               "write_timeout": "30000"
             },
             "port": 31701,
@@ -2878,6 +2884,7 @@
               "playlist_window": "6",
               "request_timeout": "10000",
               "segment_duration": "4",
+              "send_buffer": "262144",
               "write_timeout": "30000"
             },
             "port": 31701,
@@ -2902,6 +2909,7 @@
               "playlist_window": "6",
               "request_timeout": "10000",
               "segment_duration": "4",
+              "send_buffer": "262144",
               "write_timeout": "30000"
             },
             "port": 31701,
@@ -2926,6 +2934,7 @@
               "playlist_window": "6",
               "request_timeout": "10000",
               "segment_duration": "4",
+              "send_buffer": "262144",
               "write_timeout": "30000"
             },
             "port": 31701,
@@ -2949,6 +2958,7 @@
               "playlist_window": "6",
               "request_timeout": "10000",
               "segment_duration": "4",
+              "send_buffer": "262144",
               "write_timeout": "30000"
             },
             "port": 31701,
@@ -2975,6 +2985,7 @@
               "playlist_window": "6",
               "request_timeout": "10000",
               "segment_duration": "4",
+              "send_buffer": "262144",
               "write_timeout": "30000"
             },
             "port": 31701,
@@ -2997,6 +3008,7 @@
               "playlist_window": "6",
               "request_timeout": "2500",
               "segment_duration": "4",
+              "send_buffer": "262144",
               "write_timeout": "30000"
             },
             "port": 31701,
@@ -3019,6 +3031,7 @@
               "playlist_window": "6",
               "request_timeout": "10000",
               "segment_duration": "4",
+              "send_buffer": "262144",
               "write_timeout": "5000"
             },
             "port": 31701,
@@ -3041,6 +3054,7 @@
               "playlist_window": "6",
               "request_timeout": "10000",
               "segment_duration": "4",
+              "send_buffer": "262144",
               "write_timeout": "30000"
             },
             "port": 31701,
@@ -3063,6 +3077,7 @@
               "playlist_window": "6",
               "request_timeout": "10000",
               "segment_duration": "4",
+              "send_buffer": "262144",
               "write_timeout": "30000"
             },
             "port": 31701,
@@ -3072,6 +3087,29 @@
           "role": "publisher",
           "scheme": "hls",
           "url": "hls://127.0.0.1:31701?max_headers=100"
+        },
+        {
+          "case": "explicit",
+          "expect": {
+            "host": "127.0.0.1",
+            "keys": {
+              "max_connections": "256",
+              "max_header_bytes": "16384",
+              "max_headers": "64",
+              "mode": "live",
+              "playlist_window": "6",
+              "request_timeout": "10000",
+              "segment_duration": "4",
+              "send_buffer": "65536",
+              "write_timeout": "30000"
+            },
+            "port": 31701,
+            "scheme": "hls"
+          },
+          "key": "send_buffer",
+          "role": "publisher",
+          "scheme": "hls",
+          "url": "hls://127.0.0.1:31701?send_buffer=64K"
         },
         {
           "case": "credentials",
@@ -3094,6 +3132,7 @@
               "playlist_window": "6",
               "request_timeout": "10000",
               "segment_duration": "4",
+              "send_buffer": "262144",
               "write_timeout": "30000"
             },
             "port": 31701,
@@ -3116,6 +3155,7 @@
               "playlist_window": "6",
               "request_timeout": "10000",
               "segment_duration": "4",
+              "send_buffer": "262144",
               "write_timeout": "30000"
             },
             "port": 31701,
@@ -3211,6 +3251,16 @@
           "expect": {
             "error_kind": "URL"
           },
+          "key": "send_buffer",
+          "role": "publisher",
+          "scheme": "hls",
+          "url": "hls://127.0.0.1:31701?send_buffer=big"
+        },
+        {
+          "case": "invalid",
+          "expect": {
+            "error_kind": "URL"
+          },
           "key": "max_header_bytes",
           "role": "publisher",
           "scheme": "hls",
@@ -3238,6 +3288,7 @@
               "playlist_window": "6",
               "request_timeout": "10000",
               "segment_duration": "4",
+              "send_buffer": "262144",
               "write_timeout": "30000"
             },
             "port": 31701,

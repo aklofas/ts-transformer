@@ -69,9 +69,10 @@ fn start(label: &str, query: &str, segment_bytes: usize) -> (HlsPublisher, Socke
     )
 }
 
-/// A 32 MB segment: far more than a loopback connection holds in flight
-/// (about 2.6 MB on Linux), so a client that reads nothing stalls the
-/// server's writer.
+/// A 32 MB segment: far more than a connection holds in flight (about
+/// 0.6 MB on Linux loopback at the default send buffer, 2.6 MB with the
+/// kernel's own sizing), so a client that reads nothing stalls the server's
+/// writer.
 const STALLING_SEGMENT: usize = 188 * 178_000;
 
 /// The counters `read` gives once `done` holds of them, or the last ones
@@ -196,10 +197,10 @@ fn connect(addr: SocketAddr) -> TcpStream {
     s
 }
 
-/// A segment of a usual live size, 2.1 MB: a loopback connection's kernel
-/// takes it whole, so the server's last write returns at once and only the
-/// kernel holds what the client has not taken.
-const KERNEL_SIZED_SEGMENT: usize = 188 * 11_200;
+/// A 244 KB segment: within the default send buffer (256 KiB) on every
+/// system, so the server's last write returns at once and only the kernel
+/// holds what the client has not taken.
+const KERNEL_SIZED_SEGMENT: usize = 188 * 1_300;
 
 /// A GET after which the server closes the connection.
 fn get_closing(path: &str) -> String {
@@ -496,6 +497,54 @@ fn a_client_that_reads_nothing_is_reset_at_the_write_timeout() {
     p.finish().unwrap();
 }
 
+/// The bytes the server's kernel holds for its one connection on `port`
+/// once the count has stayed the same for 150 ms.
+#[cfg(target_os = "linux")]
+fn held_once_steady(port: u16) -> u64 {
+    let deadline = Instant::now() + SLACK;
+    let mut last = (u64::MAX, 0);
+    loop {
+        let held: u64 = server_sockets(port).iter().map(|&(_, held)| held).sum();
+        last = if held == last.0 {
+            (held, last.1 + 1)
+        } else {
+            (held, 0)
+        };
+        if held > 0 && last.1 == 3 {
+            return held;
+        }
+        assert!(Instant::now() < deadline, "the count never settled: {held}");
+        std::thread::sleep(Duration::from_millis(50));
+    }
+}
+
+/// The server sets each connection's send buffer, 256 KiB by default:
+/// Linux doubles the value set, and holds about that for a client that
+/// reads nothing (it checks for room before each write of up to 64 KiB, so
+/// the last may pass it). Its own sizing would grow a loopback connection's
+/// buffer to about 2.6 MB.
+#[cfg(target_os = "linux")]
+#[test]
+fn the_kernel_holds_at_most_the_send_buffer_for_a_client_that_reads_nothing() {
+    let one_write = 64 * 1024;
+    for (query, most) in [
+        ("", 2 * 256 * 1024 + one_write),
+        ("send_buffer=64K", 2 * 64 * 1024 + one_write),
+    ] {
+        let (p, addr, _dir) = start(
+            "send-buffer",
+            &format!("write_timeout=600000&{query}"),
+            STALLING_SEGMENT,
+        );
+        let s = connect(addr);
+        (&s).write_all(get("/segment_00000.ts").as_bytes()).unwrap();
+        let held = held_once_steady(addr.port());
+        assert!(held <= most, "{query:?}: {held} bytes held, at most {most}");
+        drop(s);
+        p.finish().unwrap();
+    }
+}
+
 #[test]
 fn a_client_that_shuts_its_side_and_reads_nothing_keeps_its_place_until_the_reset() {
     let (p, addr, _dir) = start(
@@ -679,17 +728,21 @@ fn a_client_that_shuts_its_side_and_takes_nothing_of_a_short_response_keeps_its_
 #[test]
 fn a_slow_reader_of_a_closed_connection_gets_every_byte() {
     let write_timeout = Duration::from_millis(1000);
-    let (p, addr, _dir) = start("slow-close", "write_timeout=1000", KERNEL_SIZED_SEGMENT);
+    // With the kernel's own sizing its buffer takes this 2.1 MB response
+    // whole. A loopback client lets more in only a 64 KiB segment at a
+    // time, so it reads fast enough to move one each write timeout.
+    let segment = 188 * 11_200;
+    let (p, addr, _dir) = start("slow-close", "write_timeout=1000&send_buffer=0", segment);
     let mut s = connect(addr);
     s.write_all(get_closing("/segment_00000.ts").as_bytes())
         .unwrap();
     let (status, len, have) = read_head(&mut s);
-    assert_eq!((status, len), (200, KERNEL_SIZED_SEGMENT));
+    assert_eq!((status, len), (200, segment));
     // About four seconds for the whole body.
     let (end, took, got) = read_at_rate(&mut s, 512 * 1024, SLACK * 2);
     assert_eq!(
         (end, have + got),
-        (End::Eof, KERNEL_SIZED_SEGMENT),
+        (End::Eof, segment),
         "the end after {took:?}"
     );
     assert!(
@@ -1141,7 +1194,7 @@ fn icmp_unreachables_during_a_linger_cost_its_reader_nothing() {
             assert_eq!((status, len), (200, KERNEL_SIZED_SEGMENT));
             // About four seconds for the whole body, one error a read.
             let mut sent = 0;
-            let (end, took, got) = read_at_rate_hitting(&mut s, 512 * 1024, SLACK * 2, |s| {
+            let (end, took, got) = read_at_rate_hitting(&mut s, 64 * 1024, SLACK * 2, |s| {
                 hit(addr, s);
                 sent += 1;
             });

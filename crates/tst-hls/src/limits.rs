@@ -8,8 +8,8 @@ use std::time::Duration;
 /// setters below, or the `hls://` URL keys of the same names
 /// (`request_timeout` and `write_timeout` in milliseconds). With
 /// [`HlsConfig::serve`] set, [`HlsConfig::validate`] refuses a zero in any
-/// field and a `max_header_bytes` or `max_headers` over its most; without a
-/// server they are ignored.
+/// field but `send_buffer`, and a `max_header_bytes`, `max_headers` or
+/// `send_buffer` over its most; without a server they are ignored.
 ///
 /// A connection holds one of the `max_connections` places from its accept
 /// to its end. When the server ends a connection (after a `Connection:
@@ -56,6 +56,14 @@ pub struct HttpLimits {
     /// The most header lines in one request (default 64, at most 1 024).
     /// More are answered 431 and the connection closed.
     pub max_headers: usize,
+    /// Each connection's send buffer in the kernel, in bytes (default
+    /// 256 KiB, at most 256 MiB); 0 leaves it to the kernel's own
+    /// sizing, which grows a loopback connection's buffer to about 2.6 MB
+    /// on Linux and a distant one's up to the system's most. It bounds what
+    /// the kernel holds for a client that stops reading, which the cap
+    /// multiplies. Linux doubles the value set for its own bookkeeping; 256
+    /// KiB carries about 40 Mbit/s to a client 100 ms away.
+    pub send_buffer: usize,
 }
 
 /// The most `max_header_bytes` may be. Below it every head too large is
@@ -70,6 +78,11 @@ pub(crate) const MAX_HEADER_BYTES: usize = 64 * 1024;
 /// hyper's own default.
 pub(crate) const MAX_HEADERS: usize = 1024;
 
+/// The most `send_buffer` may be: the most a byte size in a URL may be
+/// (`tst_core`'s `MAX_BYTE_SIZE`), far above what a kernel grants (Linux
+/// caps it at `wmem_max`).
+pub(crate) const MAX_SEND_BUFFER: usize = 256 * 1024 * 1024;
+
 impl Default for HttpLimits {
     fn default() -> Self {
         Self {
@@ -78,6 +91,7 @@ impl Default for HttpLimits {
             write_timeout: Duration::from_secs(30),
             max_header_bytes: 16 * 1024,
             max_headers: 64,
+            send_buffer: 256 * 1024,
         }
     }
 }
@@ -118,7 +132,15 @@ impl HttpLimits {
         self
     }
 
-    /// The first field that is zero or over its most, named.
+    /// Sets `send_buffer`; see the field's documentation.
+    #[must_use]
+    pub fn with_send_buffer(mut self, send_buffer: usize) -> Self {
+        self.send_buffer = send_buffer;
+        self
+    }
+
+    /// The first field that is zero where zero is not allowed, or over its
+    /// most, named.
     pub(crate) fn validate(&self) -> Option<String> {
         let zero = [
             ("max_connections", self.max_connections == 0),
@@ -133,6 +155,7 @@ impl HttpLimits {
         let most = [
             ("max_header_bytes", self.max_header_bytes, MAX_HEADER_BYTES),
             ("max_headers", self.max_headers, MAX_HEADERS),
+            ("send_buffer", self.send_buffer, MAX_SEND_BUFFER),
         ];
         most.iter()
             .find(|(_, value, most)| value > most)
@@ -159,6 +182,18 @@ mod tests {
         assert_eq!(
             lines.as_deref(),
             Some("http_limits.max_headers must be at most 1024")
+        );
+    }
+
+    #[test]
+    fn a_send_buffer_of_zero_is_allowed_and_one_over_its_most_refused() {
+        let ok = HttpLimits::default().with_send_buffer(0);
+        assert_eq!(ok.validate(), None);
+        assert_eq!(ok.with_send_buffer(MAX_SEND_BUFFER).validate(), None);
+        let over = ok.with_send_buffer(MAX_SEND_BUFFER + 1).validate();
+        assert_eq!(
+            over.as_deref(),
+            Some("http_limits.send_buffer must be at most 268435456")
         );
     }
 }
