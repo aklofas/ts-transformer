@@ -1551,6 +1551,8 @@ mod tls {
     struct PacedReceiver {
         port: u16,
         closing: mpsc::Sender<Instant>,
+        // Only the Linux rows stop a receiver that would read on.
+        #[cfg_attr(not(target_os = "linux"), allow(dead_code))]
         stop: Arc<AtomicBool>,
         done: mpsc::Receiver<Paced>,
     }
@@ -1702,6 +1704,7 @@ mod tls {
         }
 
         /// Stop reading and close the socket.
+        #[cfg_attr(not(target_os = "linux"), allow(dead_code))]
         fn stop(&self) {
             self.stop.store(true, Ordering::Release);
         }
