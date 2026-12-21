@@ -660,10 +660,18 @@ struct Took {
 /// of `write_timeout` when that is shorter: a write stalled for
 /// `write_timeout` resets the connection anyway, and the place it frees
 /// goes to whoever connects first, so a newcomer must find the stall
-/// before then. A client's kernel acknowledges in steps: measured between
-/// Linux hosts, an application that reads 32 KiB a second
-/// (`min_send_rate`'s default) left up to 1.9 s between two
-/// acknowledgments, one behind a 285 kbit/s link 0.16 s.
+/// before then. A client's kernel acknowledges in steps whose spacing
+/// depends on the round trip: measured between two Linux network
+/// namespaces with a 1 500-byte MTU, an application that reads 32 KiB a
+/// second (`min_send_rate`'s default) left up to 4.0 s between two
+/// acknowledgments at a round trip of about 0 ms, 10.8 s at 2 ms, 3.9 s at
+/// 10 ms and 1.9 s at 40 ms, so at the cap such a reader on a short path
+/// can lose its place; one behind a 285 kbit/s link left 0.15 s. Counting a
+/// client as stalled only while its average since its response began is
+/// also below `min_send_rate` would spare those readers, but it kept the
+/// place of a client that took its opening buffer fill and then nothing
+/// for 0.4 to 0.8 s longer, and with an 8 MiB receive buffer until
+/// `write_timeout`.
 const EVICTABLE_STALL: Duration = Duration::from_secs(3);
 
 /// How often, while every place is held, what each client has taken is

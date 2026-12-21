@@ -1396,9 +1396,15 @@ fn a_closed_connection_whose_client_takes_nothing_gives_its_place_after_three_se
     p.finish().unwrap();
 }
 
-/// A client that takes its response slowly, but takes some of it every
-/// quarter of a second, is never cut, while clients from its own address
-/// that read nothing give their places to newcomers from another.
+/// A client that takes its response at 256 KiB a second on loopback (64 KiB
+/// every quarter of a second) is never cut, while clients from its own
+/// address that read nothing give their places to newcomers from another.
+/// Only that shape is pinned: over a 1 500-byte path of a few milliseconds
+/// a client's kernel acknowledges a slower reader in steps of up to about
+/// 11 s, so a client reading below about 1 Mbit/s there can lose its place
+/// at the cap (measured in network namespaces; see the server's stall
+/// bound). No test here runs that shape: how far apart the steps come
+/// depends on the kernel.
 #[cfg(any(target_os = "linux", target_os = "macos"))]
 #[test]
 fn a_client_taking_its_response_slowly_is_never_cut_for_a_newcomer() {
