@@ -406,6 +406,32 @@ mod tests {
         eventually("the report", || !cuts_of(peer).is_empty());
         assert_eq!(cuts_of(peer), [(CutCause::Bound, true)]);
     }
+    /// Both edges, asked at given times instead of waited for. The thread
+    /// looks every `LOOK_EVERY`, so a socket goes at most that long after
+    /// the bound.
+    #[test]
+    fn a_look_cuts_at_the_bound_and_not_before() {
+        let owners = blind();
+        let ended = EndedConnections::owned_by(owners, LONG, 8, record);
+        let (tx, _rx, _) = unread_connection();
+        let peer = tx.peer_addr().unwrap();
+        let before = Instant::now();
+        ended.hold(SockRef::from(&tx), peer);
+        let after = Instant::now();
+
+        let owner = lock(&owners.current).clone().unwrap();
+        let mut list = lock(&owner.held);
+        let held = &mut list.as_mut().unwrap()[0];
+        let mut look = |now| {
+            let mut cuts = Vec::new();
+            let kept = held.look(now, &mut [0; 64], &mut cuts);
+            (kept, cuts.len())
+        };
+        assert_eq!(look(before + LONG - Duration::from_millis(1)), (true, 0));
+        assert_eq!(look(after + LONG), (false, 1));
+        assert_eq!(ended.resets(), 1);
+    }
+
 
     /// Its thread ends with the last socket; the next one starts another.
     #[test]
