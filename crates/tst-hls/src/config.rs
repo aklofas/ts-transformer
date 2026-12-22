@@ -101,7 +101,7 @@ pub struct HlsConfig {
     /// Operations are pinned to the validated directory: a later rename of
     /// its pathname does not redirect them.
     pub output_dir: PathBuf,
-    /// Maximum segment duration (default 4 s; must be > 0); the playlist
+    /// Maximum segment duration (default 4 s; at least 500 ms); the playlist
     /// advertises its ceiling as `#EXT-X-TARGETDURATION`. Segments cut on
     /// `cut_segment()` calls; a `MuxPublisher` makes them on the first
     /// keyframe at or after this duration of media time, earlier when a
@@ -223,12 +223,19 @@ pub(crate) fn basic_auth_refusal(user: &str, pass: &str) -> Option<&'static str>
     }
 }
 
+const MIN_SEGMENT_DURATION: Duration = Duration::from_millis(500);
+
 impl HlsConfig {
     /// Validate the config.  Returns an error message describing the first
     /// problem found (or `None` if valid).
     pub fn validate(&self) -> Option<String> {
-        if self.segment_duration.is_zero() {
-            return Some("segment_duration must be > 0".into());
+        // The smallest target duration is 1 s, and a playlist must not change
+        // sooner than half the target after its last change (RFC 8216 §6.2.1).
+        if self.segment_duration < MIN_SEGMENT_DURATION {
+            return Some(format!(
+                "segment_duration ({:.3}s) must be at least 500 ms",
+                self.segment_duration.as_secs_f64()
+            ));
         }
         if let Some(cap) = self.max_segment_duration
             && cap < self.segment_duration
@@ -347,12 +354,25 @@ mod tests {
     }
 
     #[test]
-    fn zero_duration_invalid() {
-        let cfg = HlsConfig {
-            segment_duration: Duration::from_secs(0),
-            ..HlsConfig::default()
-        };
-        assert!(cfg.validate().is_some());
+    fn a_segment_duration_below_500_ms_is_invalid() {
+        for (duration, refused) in [
+            (Duration::ZERO, true),
+            (Duration::from_millis(499), true),
+            (Duration::from_nanos(499_999_999), true),
+            (Duration::from_millis(500), false),
+        ] {
+            let cfg = HlsConfig {
+                segment_duration: duration,
+                ..HlsConfig::default()
+            };
+            assert_eq!(
+                cfg.validate()
+                    .is_some_and(|e| e.contains("at least 500 ms")),
+                refused,
+                "{duration:?}: {:?}",
+                cfg.validate()
+            );
+        }
     }
 
     #[test]

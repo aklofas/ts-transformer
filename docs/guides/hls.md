@@ -549,6 +549,10 @@ the full producer + JavaScript client contract for both hls.js paths.
 
 ## Segment guarantees
 
+- **`segment_duration` is at least 500 ms.** Less is refused when the
+  publisher is built: the smallest target duration is 1 s, and RFC 8216
+  §6.2.1 forbids a new playlist version sooner than half the target after the
+  last one.
 - **`segment_duration` is the maximum.** `#EXT-X-TARGETDURATION` advertises
   `ceil(segment_duration)`, and RFC 8216 §4.3.3.1 requires every `#EXTINF`,
   rounded to the nearest integer, to be at most that. When you push through

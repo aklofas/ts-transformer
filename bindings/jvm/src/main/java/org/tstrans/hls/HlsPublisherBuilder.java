@@ -50,6 +50,7 @@ public final class HlsPublisherBuilder {
     /**
      * The maximum a segment may reach, in milliseconds; the playlist
      * advertises {@code ceil} of it as {@code #EXT-X-TARGETDURATION}.
+     * {@link #build()} refuses less than 500 ms.
      *
      * @throws IllegalArgumentException if {@code ms <= 0}
      */

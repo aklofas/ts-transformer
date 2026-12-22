@@ -374,7 +374,8 @@ impl PyHlsPublisherBuilder {
     }
 
     /// The maximum a segment may reach, in milliseconds; the playlist
-    /// advertises `ceil` of it as `#EXT-X-TARGETDURATION`.
+    /// advertises `ceil` of it as `#EXT-X-TARGETDURATION`. `build()` refuses
+    /// less than 500 ms.
     fn segment_duration_ms(mut slf: PyRefMut<'_, Self>, ms: u64) -> PyResult<PyRefMut<'_, Self>> {
         let d = Duration::from_millis(ms);
         slf.apply(|b| {

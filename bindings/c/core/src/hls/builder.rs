@@ -176,7 +176,8 @@ pub unsafe extern "C" fn tst_hls_publisher_builder_output_dir(
 /// Set the segment duration in milliseconds: the maximum a segment may
 /// reach (the playlist advertises `ceil` of it as `#EXT-X-TARGETDURATION`).
 /// Through the mux publisher, a keyframe begins a new segment once the open
-/// one has reached it.
+/// one has reached it. A duration below 500 ms makes the build fail with
+/// `TST_E_HLS_CONFIG`.
 ///
 /// Returns 0 on success, `TST_E_INVALID_CONFIG` if `b` is null.
 ///

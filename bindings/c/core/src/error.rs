@@ -143,7 +143,7 @@ pub enum TstError {
     /// (-34) HLS HTTP server bind/listen failure.
     /// Maps from `tst_hls::HlsError::{BindFailed, Io}`.
     HlsIo = -34,
-    /// (-35) HLS configuration invalid (bad output_dir, segment_duration < 1s, etc.).
+    /// (-35) HLS configuration invalid (bad output_dir, segment duration < 500 ms, etc.).
     /// Maps from `HlsUrlError` and `HlsError::{InvalidConfig, UnalignedPushTs}`.
     HlsConfig = -35,
     /// (-36) HLS publisher already finished (terminal state after
