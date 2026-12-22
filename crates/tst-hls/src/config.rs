@@ -180,7 +180,7 @@ pub struct HlsConfig {
     /// credentials itself, in an `Authorization` header.
     ///
     /// [`Self::validate`] takes what
-    /// [`check_cors_origin`](tst_core::url::common::check_cors_origin) takes:
+    /// [`check_cors_origin`] takes:
     /// `*`, or one origin written as the browser sends it,
     /// `https://ui.example` or `http://10.0.0.5:8080`. Ignored when
     /// [`Self::serve`] is `false` or the `serve` feature is disabled.
