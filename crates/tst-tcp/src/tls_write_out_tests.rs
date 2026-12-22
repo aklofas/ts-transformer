@@ -3,7 +3,7 @@
 //! room.
 
 #[path = "../tests/support/certs.rs"]
-mod certs;
+pub(super) mod certs;
 #[path = "../tests/support/small_window.rs"]
 mod small_window;
 

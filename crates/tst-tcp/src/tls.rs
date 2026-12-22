@@ -356,8 +356,9 @@ where
 }
 
 /// One step of a TLS read: buffered plaintext first; otherwise flush any
-/// pending handshake output, make one `read_tls`, process it and look for
-/// plaintext once more. `WouldBlock` means "no plaintext yet, call again".
+/// pending handshake output, make one `read_tls`, process it, write what
+/// that queued as far as the send buffer takes it, and look for plaintext
+/// once more. `WouldBlock` means "no plaintext yet, call again".
 fn read_stepwise<C, D>(conn: &mut C, sock: &mut PollStream, buf: &mut [u8]) -> io::Result<usize>
 where
     C: std::ops::DerefMut<Target = rustls::ConnectionCommon<D>>,
@@ -382,6 +383,14 @@ where
         // Best effort: let the peer see the alert rustls queued.
         let _ = conn.write_tls(sock);
         return Err(io::Error::new(io::ErrorKind::InvalidData, e));
+    }
+    if conn.wants_write() {
+        // A server's session tickets, queued by the client's `Finished`,
+        // when data came in the same read. Left for the next call they could
+        // reach a client that has closed, whose reset can cost this side what
+        // it has not yet read. Without a wait, and without its error: the
+        // plaintext below goes first, and the next call writes again.
+        let _ = write_what_fits(conn, sock);
     }
     buffered_plaintext(conn, buf).unwrap_or_else(|| Err(io::ErrorKind::WouldBlock.into()))
 }
@@ -634,6 +643,10 @@ pub fn accept_tls(
     let tls = TlsStream::Server(stream);
     Ok(TcpTransport::from_tls(tls, peer, cfg))
 }
+
+#[cfg(test)]
+#[path = "tls_read_tests.rs"]
+mod read_tests;
 
 #[cfg(test)]
 #[path = "tls_write_out_tests.rs"]
