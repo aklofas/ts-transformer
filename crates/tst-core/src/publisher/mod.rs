@@ -50,6 +50,10 @@ pub trait Publisher {
     /// here, and once it has been asked, not there. The call comes with every
     /// such unit, so it must be cheap when nothing is due.
     ///
+    /// After an error here or from a `cut_segment` method, the shell reads
+    /// [`PublisherStats::current_segment_age`]: with `None`, the cut closed
+    /// the segment before it failed, and the tables go ahead of the next unit.
+    ///
     /// The default, for a publisher that does not cut by its own clock, cuts
     /// nothing and answers `false`. A publisher that wraps another one
     /// forwards it together with `push_muxed_ts`; one that does not forward it

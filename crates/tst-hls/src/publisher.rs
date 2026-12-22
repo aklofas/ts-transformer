@@ -674,6 +674,52 @@ mod tests {
         }
     }
 
+    /// A cut whose playlist cannot be written fails after it closed the
+    /// segment: the one that follows begins with PAT and PMT all the same,
+    /// whichever cut it was and whether or not the refused unit comes again.
+    #[test]
+    fn the_segment_after_a_failed_playlist_write_begins_with_pat_and_pmt() {
+        use tst_core::mpegts::common::Pts90khz;
+        const AU: [u8; 8] = [0, 0, 0, 1, 0x65, 0x88, 0x84, 0];
+        for what in ["the clock's cut", "the caller's cut", "a keyframe's cut"] {
+            let dir = tmpdir("tables-after-failed-write");
+            let (p, clock) = scripted_in(dir.clone(), ms(2000));
+            let shell = mux_shell(p);
+            let t0 = *clock.lock().unwrap();
+            let klv = |at: u64| {
+                *clock.lock().unwrap() = t0 + ms(at);
+                shell.push_klv(&KLV, Pts90khz::from_millis(at as i64), 0)
+            };
+            let video = |at, key| shell.push_video(&AU, Pts90khz::from_millis(at), key);
+            let in_the_way = dir.join("playlist.m3u8.tmp");
+            let mut failed = 0;
+            // The muxer's own tables come every 105 ms, not with the unit after
+            // any of the three cuts.
+            for at in (0..3010).step_by(35) {
+                if at == 1015 {
+                    std::fs::create_dir(&in_the_way).unwrap();
+                }
+                let caller = match what {
+                    "the caller's cut" if at == 1085 => shell.cut_segment(),
+                    "a keyframe's cut" => video(at as i64, at % 2030 == 0),
+                    _ => Ok(()),
+                };
+                if caller.and_then(|()| klv(at)).is_err() {
+                    failed += 1;
+                    std::fs::remove_dir(&in_the_way).unwrap();
+                }
+            }
+            assert_eq!(failed, 1, "{what}");
+            shell.finish().unwrap().finish().unwrap();
+            for seq in 0..2 {
+                let ts = std::fs::read(dir.join(format!("segment_{seq:05}.ts"))).unwrap();
+                let pid = |p: &[u8]| u16::from_be_bytes([p[1] & 0x1F, p[2]]);
+                let pids: Vec<u16> = ts.chunks(188).take(2).map(pid).collect();
+                assert_eq!(pids, [0, 0x1000], "{what}: segment {seq}");
+            }
+        }
+    }
+
     /// While video drives the cuts, asking the clock before each KLV unit
     /// adds no table: the bytes of 20 s of video, alone and with KLV.
     #[test]

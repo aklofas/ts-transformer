@@ -166,6 +166,9 @@ pub struct Segmented<P: Publisher> {
     min_segment: Option<Duration>,
     /// [`Publisher::forced_cuts`] at the last video AU.
     forced_cuts_seen: u64,
+    /// A cut failed after it closed the segment: the next unit opens one, and
+    /// is reported as a cut so that the program tables come first.
+    tables_owed: bool,
     /// Whether a media-time forced cut has been logged at warn level yet.
     warned_forced_cut: bool,
     counters: Arc<Counters>,
@@ -199,6 +202,7 @@ impl<P: Publisher> Segmented<P> {
             last_gap_ticks: 0,
             min_segment,
             forced_cuts_seen: 0,
+            tables_owed: false,
             warned_forced_cut: false,
             counters: Arc::default(),
             last_error: Vec::new(),
@@ -286,14 +290,29 @@ impl<P: Publisher> Segmented<P> {
     /// Cut the open segment with its media duration and start a new one,
     /// marked as a new timeline when `discontinuous`.
     fn cut(&mut self, media_dur: Duration, discontinuous: bool) -> Result<(), P::Error> {
-        if discontinuous {
-            self.publisher.cut_segment_discontinuous(media_dur)?;
+        let cut = if discontinuous {
+            self.publisher.cut_segment_discontinuous(media_dur)
         } else {
-            self.publisher.cut_segment_with_duration(media_dur)?;
-        }
+            self.publisher.cut_segment_with_duration(media_dur)
+        };
+        cut.inspect_err(|_| self.note_failed_cut())?;
         count(&self.counters.cut_calls, 1);
         self.segment_start_pts = None;
         Ok(())
+    }
+
+    /// Ask the publisher's clock, before a unit that is not video: whether the
+    /// unit opens a segment that needs the program tables.
+    fn cut_if_due(&mut self) -> Result<bool, P::Error> {
+        let cut = self.publisher.cut_if_due();
+        let cut = cut.inspect_err(|_| self.note_failed_cut())?;
+        Ok(std::mem::take(&mut self.tables_owed) || cut)
+    }
+
+    /// After a failed cut: a publisher without an open segment has closed it
+    /// (HLS: the playlist could not be written).
+    fn note_failed_cut(&mut self) {
+        self.tables_owed |= self.publisher.stats().current_segment_age.is_none();
     }
 }
 
@@ -386,7 +405,7 @@ impl<P: Publisher + Send> Transport for Segmented<P> {
             .map_or(0, |p| media_delta(p, pts).max(0));
         self.last_video_pts = Some(pts);
         self.forced_cuts_seen = self.publisher.forced_cuts();
-        Ok(cut)
+        Ok(std::mem::take(&mut self.tables_owed) || cut)
     }
 }
 
@@ -580,7 +599,7 @@ impl<P: Publisher + Send> MuxPublisher<P> {
         push: impl FnOnce(&mut Muxer) -> Result<(), MuxError>,
     ) -> Result<(), MuxPublisherError<P::Error>> {
         let before = |seg: &mut Segmented<P>| {
-            let cut = seg.publisher.cut_if_due();
+            let cut = seg.cut_if_due();
             cut.map_err(|e| seg.fail(e))
         };
         self.done(self.0.push_after(site, before, push))
@@ -2304,19 +2323,32 @@ mod tests {
             .collect()
     }
 
-    /// Cuts by its own clock when asked, `due` times; `broken` fails the ask.
+    /// Cuts by its own clock when asked, `due` times; `broken` fails the ask
+    /// and the shell's cut, after it `closes` the segment or with it open.
     #[derive(Default)]
     struct Clocked {
         segments: Vec<Vec<u8>>,
         asked: u32,
         due: u32,
         broken: bool,
+        closes: bool,
+        closed: bool,
+    }
+
+    impl Clocked {
+        fn fail_if_broken(&mut self) -> Result<(), MemErr> {
+            if !self.broken {
+                return Ok(());
+            }
+            self.closed |= self.closes;
+            Err(MemErr)
+        }
     }
 
     impl Publisher for Clocked {
         type Error = MemErr;
         fn push_ts(&mut self, ts: &[u8]) -> Result<(), MemErr> {
-            if self.segments.is_empty() {
+            if self.segments.is_empty() || std::mem::take(&mut self.closed) {
                 self.segments.push(Vec::new());
             }
             self.segments.last_mut().unwrap().extend_from_slice(ts);
@@ -2324,9 +2356,7 @@ mod tests {
         }
         fn cut_if_due(&mut self) -> Result<bool, MemErr> {
             self.asked += 1;
-            if self.broken {
-                return Err(MemErr);
-            }
+            self.fail_if_broken()?;
             let cut = self.due > 0;
             if cut {
                 self.due -= 1;
@@ -2335,7 +2365,7 @@ mod tests {
             Ok(cut)
         }
         fn cut_segment(&mut self) -> Result<(), MemErr> {
-            Ok(())
+            self.fail_if_broken()
         }
         fn segment_duration(&self) -> Option<Duration> {
             TARGET
@@ -2344,7 +2374,10 @@ mod tests {
             Ok(())
         }
         fn stats(&self) -> PublisherStats {
-            PublisherStats::default()
+            let mut s = PublisherStats::default();
+            let open = !self.segments.is_empty() && !self.closed;
+            s.current_segment_age = open.then_some(Duration::ZERO);
+            s
         }
     }
 
@@ -2378,7 +2411,54 @@ mod tests {
         });
         let err = mp.push_klv(&[0x11; 40], Pts90khz::from_millis(10), 0);
         assert!(matches!(err, Err(MuxPublisherError::Publisher(MemErr))));
+        mp.0.with_transport(|t| t.publisher.broken = false);
         assert_eq!(mp.finish().unwrap().segments, before);
+    }
+
+    /// A cut that fails with its segment closed is followed by PAT and PMT,
+    /// once; one that leaves the segment open adds no table to it.
+    #[test]
+    fn a_failed_cut_is_followed_by_tables_only_if_it_closed_the_segment() {
+        for what in ["clock", "caller", "video", "caller, video next"] {
+            for closes in [true, false] {
+                let mp = MuxPublisher::with_config(Clocked::default(), all_kinds_config()).unwrap();
+                push_all_kinds(&mp, 0).unwrap();
+                let broken = |broken| {
+                    mp.0.with_transport(|t| {
+                        t.publisher.broken = broken;
+                        t.publisher.closes = closes;
+                    });
+                };
+                let klv = |at| mp.push_klv(&[0x11; 40], Pts90khz::from_millis(at), 0);
+                broken(true);
+                let failed = match what {
+                    "clock" => klv(10),
+                    "caller" | "caller, video next" => mp.cut_segment(),
+                    // Past the bound: a cut whatever the frame is.
+                    _ => mp.push_video(&h264_au(), Pts90khz::from_millis(60_000), true),
+                };
+                assert!(matches!(failed, Err(MuxPublisherError::Publisher(MemErr))));
+                broken(false);
+                let next = if what == "caller, video next" {
+                    mp.push_video(&h264_au(), Pts90khz::from_millis(11), false)
+                        .unwrap();
+                    0x100
+                } else {
+                    klv(11).unwrap();
+                    0x101
+                };
+                klv(12).unwrap();
+                let segments = mp.finish().unwrap().segments;
+                let got: Vec<Vec<u16>> = segments.iter().map(|s| pids(s)).collect();
+                let first = vec![0, 0x1000, 0x100, 0x101, 0x102, 0x103, 0x104];
+                let want = if closes {
+                    vec![first, vec![0, 0x1000, next, 0x101]]
+                } else {
+                    vec![[first, vec![next, 0x101]].concat()]
+                };
+                assert_eq!(got, want, "{what}, closes: {closes}");
+            }
+        }
     }
 
     /// A publisher that does not take part gets what the muxer makes, byte for
