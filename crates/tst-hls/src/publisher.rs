@@ -509,7 +509,7 @@ mod tests {
     #[test]
     fn a_relay_on_a_publisher_from_a_shell_is_cut_like_any_relay() {
         use tst_core::mpegts::common::Pts90khz;
-        for shell_with in [None, Some("metadata")] {
+        for shell_with in [None, Some("metadata"), Some("video")] {
             let (mut p, clock) = scripted("relay-after", ms(2000));
             if let Some(what) = shell_with {
                 let shell = mux_shell(p);

@@ -170,8 +170,14 @@ impl SegmentPolicy {
         }
     }
 
-    /// See the `muxed` field.
+    /// See the `muxed` field. A shell that hands its publisher back to a relay
+    /// takes its video and its cuts with it: the relay's stream has had
+    /// neither.
     pub(crate) fn set_muxed(&mut self, muxed: bool) {
+        if self.muxed && !muxed {
+            self.last_video_at = None;
+            self.has_explicit_cuts = false;
+        }
         self.muxed = muxed;
     }
 
