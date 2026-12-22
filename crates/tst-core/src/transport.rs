@@ -58,6 +58,7 @@
 use alloc::boxed::Box;
 use alloc::string::String;
 use alloc::sync::Arc;
+use core::time::Duration;
 use thiserror::Error;
 
 // Executable form of the contract table above (Provisional), behind the
@@ -335,6 +336,13 @@ pub enum BrokenCause {
     CleanEof,
 }
 
+/// How the text of a sender's end starts when time ran out with a
+/// connection in place. A transport's [`Transport::finish`] writes the whole
+/// sentence, `"{RECEIVER_BEHIND}: {what was left}"`; a shell that has
+/// something left itself puts its own count after the same beginning.
+#[doc(hidden)]
+pub const RECEIVER_BEHIND: &str = "the receiver did not keep up";
+
 /// One-shot byte transport. Each `send_bytes` call sends exactly one
 /// outbound message.
 ///
@@ -352,6 +360,9 @@ pub trait Transport: Send {
     /// other error the transport state is undefined and retrying the same
     /// bytes is not safe (rebuild the transport, or rely on a managed
     /// wrapper).
+    ///
+    /// After [`Self::begin_end`] answered `true` a `Backpressure` is final:
+    /// part of the message may be on the wire, and nobody may retry it.
     fn send_bytes(&mut self, msg: &[u8]) -> Result<(), TransportError>;
 
     /// Maximum payload size for this transport. For SRT live mode this is
@@ -412,6 +423,33 @@ pub trait Transport: Send {
     fn finish(&mut self) -> Result<(), TransportError> {
         self.close();
         Ok(())
+    }
+
+    /// The sender is ending: the sends that follow are its last, then
+    /// [`Self::finish`], [`Self::close`] or [`Self::abandon`].
+    ///
+    /// **Stability: Provisional** — see the
+    /// [API stability reference](https://github.com/aklofas/ts-transformer/blob/main/docs/reference/api-stability.md).
+    ///
+    /// A transport that can bound those sends answers `true`. From then on a
+    /// send waits for room until it has made no progress for the transport's
+    /// own idle time, or until its budget has passed since this call, and
+    /// then answers [`TransportError::Backpressure`] for good: every later
+    /// send does too, and takes nothing. `left` is what remains of a budget
+    /// a wrapper already runs; `None` leaves the budget to the transport.
+    /// Waiting must stop within one poll tick of the transport's cancel.
+    ///
+    /// The default answers `false`: sends behave as before.
+    ///
+    /// The pipeline's sending shells call this once at the start of their
+    /// `finish()`, `close()` and drop, but not after a latched cancel and not
+    /// while a panic unwinds. A wrapper that may carry a transport with a
+    /// bound must forward this to its inner transport (the `Box<T>` impl
+    /// does); a wrapper that keeps the default loses what its inner
+    /// transport refuses at the end.
+    fn begin_end(&mut self, left: Option<Duration>) -> bool {
+        let _ = left;
+        false
     }
 
     /// Optional cancellation accessor. Implementors that own a wakeable
@@ -904,6 +942,9 @@ impl<T: Transport + ?Sized> Transport for Box<T> {
     fn finish(&mut self) -> Result<(), TransportError> {
         (**self).finish()
     }
+    fn begin_end(&mut self, left: Option<Duration>) -> bool {
+        (**self).begin_end(left)
+    }
     fn cancel_handle(&self) -> Option<Arc<dyn TransportCancel + Send + Sync>> {
         (**self).cancel_handle()
     }
@@ -1138,6 +1179,39 @@ mod blanket_impl_tests {
                 errno_code: None,
                 cause: BrokenCause::Unspecified,
             })
+        }
+    }
+
+    /// A transport that bounds the sends of an end; it keeps what it was told.
+    struct Bounded(Option<Option<Duration>>);
+    impl Transport for Bounded {
+        fn send_bytes(&mut self, _: &[u8]) -> Result<(), TransportError> {
+            Ok(())
+        }
+        fn max_payload(&self) -> usize {
+            1316
+        }
+        fn is_alive(&self) -> bool {
+            true
+        }
+        fn close(&mut self) {}
+        fn begin_end(&mut self, left: Option<Duration>) -> bool {
+            self.0 = Some(left);
+            true
+        }
+    }
+
+    #[test]
+    fn the_default_begin_end_answers_false() {
+        assert!(!Plain { closes: 0 }.begin_end(None));
+    }
+
+    #[test]
+    fn a_boxed_transport_forwards_begin_end() {
+        for left in [None, Some(Duration::from_secs(2))] {
+            let mut t = Box::new(Bounded(None));
+            assert!(Transport::begin_end(&mut t, left), "the box kept the default");
+            assert_eq!(t.0, Some(left));
         }
     }
 

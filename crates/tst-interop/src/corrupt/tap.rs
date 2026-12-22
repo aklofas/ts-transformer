@@ -1,6 +1,7 @@
 use std::collections::BTreeMap;
 use std::io::Write;
 use std::sync::{Arc, Mutex};
+use std::time::Duration;
 
 use serde::{Deserialize, Serialize};
 use tst_core::transport::{SocketStats, Transport, TransportCancel, TransportError};
@@ -1036,6 +1037,10 @@ impl<T: Transport> Transport for Corrupter<T> {
         self.inner.is_alive()
     }
 
+    fn begin_end(&mut self, left: Option<Duration>) -> bool {
+        self.inner.begin_end(left)
+    }
+
     fn close(&mut self) {
         if let Err(e) = self.log.flush() {
             // Same latch as the per-line write arm: a
@@ -1086,6 +1091,48 @@ pub(super) mod tests {
             true
         }
         fn close(&mut self) {}
+    }
+
+    /// Both taps hand the start of an end to the transport they wrap: a tap
+    /// that kept the default would lose what its transport refuses there.
+    #[test]
+    fn the_taps_tell_their_transport_that_the_end_begins() {
+        struct Bounded(Arc<Mutex<Option<Duration>>>);
+        impl Transport for Bounded {
+            fn send_bytes(&mut self, _: &[u8]) -> Result<(), TransportError> {
+                Ok(())
+            }
+            fn max_payload(&self) -> usize {
+                1316
+            }
+            fn is_alive(&self) -> bool {
+                true
+            }
+            fn close(&mut self) {}
+            fn begin_end(&mut self, left: Option<Duration>) -> bool {
+                *self.0.lock().unwrap() = left;
+                true
+            }
+        }
+        let left = Some(Duration::from_secs(3));
+
+        let told = Arc::new(Mutex::new(None));
+        let log = Box::new(testing::VecWriter(Arc::default()));
+        let cfg = CorruptConfig {
+            rate_per_10k: 0,
+            min_gap: 1,
+            classes: vec![Class::Dup],
+            seed: 1,
+            geometry_scale: 1,
+        };
+        let mut tap = Corrupter::new(Bounded(Arc::clone(&told)), cfg, log).unwrap();
+        assert!(tap.begin_end(left));
+        assert_eq!(*told.lock().unwrap(), left);
+
+        let told = Arc::new(Mutex::new(None));
+        let (mut tee, _tap) = crate::transport::Teeing::new(Bounded(Arc::clone(&told)));
+        assert!(tee.begin_end(left));
+        assert_eq!(*told.lock().unwrap(), left);
     }
 
     pub(in crate::corrupt) fn baseline_bytes(seconds: f64, tag: &str) -> Vec<u8> {

@@ -321,6 +321,10 @@ impl Transport for RtspPushClose {
         self.inner.as_ref().is_some_and(Transport::is_alive)
     }
 
+    fn begin_end(&mut self, left: Option<Duration>) -> bool {
+        self.inner.as_mut().is_some_and(|push| push.begin_end(left))
+    }
+
     fn close(&mut self) {
         let Some(push) = self.inner.take() else {
             return;
@@ -987,6 +991,10 @@ impl Transport for GracefulSrtClose {
         Transport::is_alive(&self.inner)
     }
 
+    fn begin_end(&mut self, left: Option<Duration>) -> bool {
+        self.inner.begin_end(left)
+    }
+
     fn close(&mut self) {
         std::thread::sleep(CLOSE_DRAIN);
         Transport::close(&mut self.inner);
@@ -1027,6 +1035,10 @@ impl Transport for GracefulRistClose {
 
     fn is_alive(&self) -> bool {
         self.inner.is_alive()
+    }
+
+    fn begin_end(&mut self, left: Option<Duration>) -> bool {
+        self.inner.begin_end(left)
     }
 
     fn close(&mut self) {
@@ -1177,6 +1189,9 @@ impl<T: Transport> Transport for Teeing<T> {
     }
     fn is_alive(&self) -> bool {
         self.inner.is_alive()
+    }
+    fn begin_end(&mut self, left: Option<Duration>) -> bool {
+        self.inner.begin_end(left)
     }
     fn close(&mut self) {
         self.inner.close();
