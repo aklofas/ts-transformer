@@ -168,8 +168,8 @@ pub(crate) fn build_publisher_stats<'local>(
 
 jni_native! {
     /// `nBuild(url, bind, outputDir, segmentDurationMs, maxSegmentDurationMs,
-    /// playlistWindow, mode, authUser, authPass, tlsCert, tlsKey, noServer,
-    /// httpLimitsSet, maxConnections, requestTimeoutMs, writeTimeoutMs,
+    /// playlistWindow, mode, authUser, authPass, corsOrigin, tlsCert, tlsKey,
+    /// noServer, httpLimitsSet, maxConnections, requestTimeoutMs, writeTimeoutMs,
     /// minSendRate, sendBuffer, maxHeaderBytes, maxHeaders)`.
     /// Sentinels: `null` string = unset; `0` ms = unset; `-1` window/mode = unset;
     /// the seven limits are read only when `httpLimitsSet`, and then replace
@@ -188,6 +188,7 @@ jni_native! {
         mode: jint,
         auth_user: JString<'local>,
         auth_pass: JString<'local>,
+        cors_origin: JString<'local>,
         tls_cert: JString<'local>,
         tls_key: JString<'local>,
         no_server: jboolean,
@@ -213,6 +214,9 @@ jni_native! {
             return 0;
         };
         let Some(auth_pass) = opt_string(env, &auth_pass) else {
+            return 0;
+        };
+        let Some(cors_origin) = opt_string(env, &cors_origin) else {
             return 0;
         };
         let Some(tls_cert) = opt_string(env, &tls_cert) else {
@@ -281,6 +285,9 @@ jni_native! {
         }
         if let (Some(u), Some(p)) = (auth_user, auth_pass) {
             b.basic_auth(u, p);
+        }
+        if let Some(o) = cors_origin {
+            b.cors_origin(o);
         }
         if let (Some(c), Some(k)) = (tls_cert, tls_key) {
             b.enable_tls(c, k);

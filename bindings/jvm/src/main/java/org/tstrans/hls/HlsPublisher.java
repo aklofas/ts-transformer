@@ -152,7 +152,7 @@ public final class HlsPublisher extends NativeHandle implements Publisher {
     // --- Natives ---
     static native long nBuild(String url, String bind, String outputDir, long segmentDurationMs,
         long maxSegmentDurationMs, int playlistWindow, int mode, String authUser, String authPass,
-        String tlsCert, String tlsKey, boolean noServer, boolean httpLimitsSet, long maxConnections,
+        String corsOrigin, String tlsCert, String tlsKey, boolean noServer, boolean httpLimitsSet, long maxConnections,
         long requestTimeoutMs, long writeTimeoutMs, long minSendRate, long sendBuffer,
         long maxHeaderBytes, long maxHeaders) throws HlsException;
     static native long[] nHttpLimits(String url) throws HlsException;

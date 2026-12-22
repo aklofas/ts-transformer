@@ -2436,6 +2436,12 @@ the limits it set. `http_limits_in_effect()` reads the seven as an `HttpLimits`
 (read-only attributes named as the keywords). A value the server cannot run
 with raises `HlsError(INVALID_CONFIG)` at `build()`.
 
+`HlsPublisherBuilder.cors_origin("https://ui.example")` lets pages of that
+web origin (or of every one, with `"*"`) play the stream from another origin;
+see the [HLS guide](/docs/guides/hls.md#pages-on-another-origin-cors).
+Text that is no origin raises `HlsError(INVALID_CONFIG)` at `build()`, and
+`HlsError(URL)` from `from_url` under the URL key `cors_origin`.
+
 `HlsPublisher.server_stats()` returns an `HlsServerStats` (`None` when the
 publisher was built with `no_server()`), `MuxPublisher.server_stats()` the
 same counters while the shell runs the publisher, and

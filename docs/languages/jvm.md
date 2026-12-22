@@ -3445,7 +3445,10 @@ names them. A value the server cannot run with is refused by `build()` as
 publisher, and `HlsServerHandle.serverStats()` the same record after
 `finishServing()`, with the counts from before kept. None of them waits for a
 push on another thread. Basic auth
-(`basicAuth(user, pass)`) and HTTPS (`enableTls(certPath, keyPath)`) are on the
+(`basicAuth(user, pass)`), HTTPS (`enableTls(certPath, keyPath)`) and
+`corsOrigin("https://ui.example")`, which lets pages of that web origin (or of
+every one, with `"*"`) play the stream from another origin (see the
+[HLS guide](/docs/guides/hls.md#pages-on-another-origin-cors)), are on the
 builder. Errors are `HlsException` with `Kind` {`IO`, `INVALID_CONFIG`,
 `FINISHED`, `TLS`, `URL`, `BIND_FAILED`, `UNALIGNED_PUSH_TS`, `TLS_DISABLED`,
 `CLOSED`, `INTERNAL`}; a muxer rejection from `MuxPublisher` is a `MuxException`.

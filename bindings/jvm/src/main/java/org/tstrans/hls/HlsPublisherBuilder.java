@@ -21,6 +21,7 @@ public final class HlsPublisherBuilder {
     private HlsMode mode;                // null = unset
     private String authUser;
     private String authPass;
+    private String corsOrigin;           // null = unset
     private String tlsCert;
     private String tlsKey;
     private boolean noServer;
@@ -38,8 +39,8 @@ public final class HlsPublisherBuilder {
 
     /**
      * Files-only mode: write segments and the playlist, start no HTTP server.
-     * {@link #bind}, {@link #basicAuth} and {@link #enableTls} are then
-     * accepted and ignored, {@link HlsPublisher#localAddr()} is empty and
+     * {@link #bind}, {@link #basicAuth}, {@link #corsOrigin} and {@link #enableTls}
+     * are then accepted and ignored, {@link HlsPublisher#localAddr()} is empty and
      * {@link HlsPublisher#finishServing()} throws {@code INVALID_CONFIG}.
      */
     public HlsPublisherBuilder noServer() { this.noServer = true; return this; }
@@ -97,6 +98,21 @@ public final class HlsPublisherBuilder {
         return this;
     }
 
+    /**
+     * Let pages of another web origin read the playlist and the segments (CORS).
+     * Not called, the server sends no CORS header. A browser's preflight is
+     * answered before auth; every other request still needs the credentials of
+     * {@link #basicAuth}. Text that is no origin is refused by {@link #build()}
+     * with {@code INVALID_CONFIG}.
+     *
+     * @param origin {@code "*"}, or one origin such as {@code "https://ui.example"}
+     *     with no path and no trailing slash, written as the browser sends it
+     */
+    public HlsPublisherBuilder corsOrigin(String origin) {
+        this.corsOrigin = Objects.requireNonNull(origin, "origin");
+        return this;
+    }
+
     /** HTTPS with PEM cert + key file paths. */
     public HlsPublisherBuilder enableTls(String certPath, String keyPath) {
         this.tlsCert = Objects.requireNonNull(certPath, "certPath");
@@ -151,7 +167,8 @@ public final class HlsPublisherBuilder {
      */
     public HlsPublisher build() throws HlsException {
         long h = HlsPublisher.nBuild(url, bind, outputDir, segmentDurationMs, maxSegmentDurationMs,
-            playlistWindow, mode == null ? -1 : mode.code(), authUser, authPass, tlsCert, tlsKey, noServer,
+            playlistWindow, mode == null ? -1 : mode.code(), authUser, authPass, corsOrigin, tlsCert, tlsKey,
+            noServer,
             httpLimits != null,
             httpLimits == null ? -1 : httpLimits.maxConnections(),
             httpLimits == null ? -1 : httpLimits.requestTimeoutMs(),

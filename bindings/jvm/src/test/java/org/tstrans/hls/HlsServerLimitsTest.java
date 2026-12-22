@@ -398,4 +398,38 @@ class HlsServerLimitsTest {
             pub.close();
         }
     }
+
+    @Test
+    void corsOriginAnswersAPreflightBeforeAuthAndMarksEveryResponse(@TempDir Path dir) throws Exception {
+        HlsPublisher pub = serving(HlsPublisher.builder().bind("127.0.0.1:0").outputDir(dir.toString())
+            .basicAuth("viewer", "hunter2").corsOrigin("https://ui.example"));
+        try (Socket s = new Socket(InetAddress.getLoopbackAddress(), pub.localPort().getAsInt())) {
+            // java.net.http refuses to set the two headers a browser's preflight has.
+            s.setSoTimeout(10_000);
+            s.getOutputStream().write(("OPTIONS /playlist.m3u8 HTTP/1.1\r\nHost: t\r\n"
+                + "Origin: https://ui.example\r\nAccess-Control-Request-Method: GET\r\n\r\n"
+                + "GET /playlist.m3u8 HTTP/1.1\r\nHost: t\r\nConnection: close\r\n\r\n")
+                .getBytes(StandardCharsets.US_ASCII));
+            String both = new String(s.getInputStream().readAllBytes(), StandardCharsets.UTF_8);
+            assertTrue(both.startsWith("HTTP/1.1 204 "), both);
+            int second = both.indexOf("HTTP/1.1 401 ");
+            assertTrue(second > 0, both);
+            String allowed = "access-control-allow-origin: https://ui.example\r\n";
+            assertTrue(both.substring(0, second).contains(allowed), both);
+            assertTrue(both.substring(second).contains(allowed), both);
+        } finally {
+            pub.close();
+        }
+    }
+
+    @Test
+    void corsOriginRefusesTextThatIsNoOriginAtBuild(@TempDir Path dir) throws Exception {
+        for (String origin : new String[] {"", "ui.example", "https://ui.example/", "https://ui.example\r\nX-Injected: 1"}) {
+            Supplier<HlsPublisherBuilder> b = () -> HlsPublisher.builder()
+                .bind("127.0.0.1:0").outputDir(dir.toString()).corsOrigin(origin);
+            HlsException e = assertThrows(HlsException.class, () -> b.get().build(), origin);
+            assertEquals(HlsException.Kind.INVALID_CONFIG, e.kind(), origin);
+            b.get().noServer().build().close();
+        }
+    }
 }
