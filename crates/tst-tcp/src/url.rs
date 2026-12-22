@@ -40,6 +40,7 @@ use tst_core::url::common::{parse_bool, parse_int, parse_size, parse_url};
 use tst_core::url::query::{QueryKey, UnknownKeys, apply_query};
 
 use crate::config::TcpConfig;
+use crate::error::TcpError;
 
 /// Parsed TCP URL.
 #[derive(Debug, Clone)]
@@ -214,6 +215,18 @@ pub const URL_KEYS: &[QueryKey<TcpUrl>] = &[
 /// The refusal for a listener URL whose host is not an IP literal.
 pub(crate) fn listener_host_rejection() -> UrlError {
     UrlError::BadHost("listener host must be a literal IPv4/IPv6 address".to_string())
+}
+
+/// Refuse a `tcps://` URL with [`TcpError::TlsDisabled`] in a build without
+/// the `tls` feature. Every open that takes a URL calls it before the parse,
+/// so such a build gives one answer to every `tcps://` URL, also to one whose
+/// query the parser would refuse.
+#[doc(hidden)]
+pub fn check_tls_built(url: &str) -> Result<(), TcpError> {
+    if !cfg!(feature = "tls") && url.starts_with("tcps://") {
+        return Err(TcpError::TlsDisabled);
+    }
+    Ok(())
 }
 
 impl TcpUrl {
@@ -464,6 +477,43 @@ mod tests {
         }
         let err = TcpUrl::parse("tcp://127.0.0.1:9000?cert=/a&key=/b").unwrap_err();
         assert!(err.to_string().contains("'cert'"), "{err}");
+    }
+
+    /// Without `tls` every open refuses `tcps://` for that reason first,
+    /// whatever else is wrong with the URL.
+    #[cfg(not(feature = "tls"))]
+    #[test]
+    fn a_build_without_tls_says_so_before_it_reads_the_url() {
+        use tst_pipeline::binding::kind::BindingErrorKind;
+        for rest in [
+            "127.0.0.1:1",
+            "127.0.0.1:1?cafile=/x",
+            "127.0.0.1:1?rcvbuf=big",
+            "127.0.0.1:1?listen=1",
+            "relay.example.com:1?listen=1",
+            "127.0.0.1",
+            "",
+        ] {
+            let url = format!("tcps://{rest}");
+            let refusals = [
+                crate::TcpTransport::connect(&url).map(drop),
+                crate::TcpListener::from_url(&url).map(drop),
+            ];
+            for r in refusals {
+                assert!(matches!(r, Err(TcpError::TlsDisabled)), "{url}: {r:?}");
+            }
+            let opens = [
+                crate::opener::open_sender(&url).map(drop),
+                crate::opener::open_recv(&url).map(drop),
+            ];
+            for r in opens {
+                let kind = r.map_err(|e| e.kind);
+                assert_eq!(kind, Err(BindingErrorKind::TcpTlsDisabled), "{url}");
+            }
+        }
+        // A plain URL is still judged by what it says.
+        let r = crate::TcpTransport::connect("tcp://127.0.0.1:1?rcvbuf=big").map(drop);
+        assert!(matches!(r, Err(TcpError::Url(_))), "{r:?}");
     }
 
     #[test]

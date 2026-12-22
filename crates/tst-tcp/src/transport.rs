@@ -320,6 +320,7 @@ impl TcpTransport {
     /// Build a caller-side `TcpTransport` from a URL (TLS automatically
     /// applied for `tcps://`).
     pub fn connect(url: &str) -> Result<Self, TcpError> {
+        crate::url::check_tls_built(url)?;
         let url = TcpUrl::parse(url)?;
         if url.listen {
             return Err(TcpError::InvalidConfig(

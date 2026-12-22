@@ -13,6 +13,7 @@ use tst_pipeline::binding::{BindingError, Domain, Opened};
 
 use crate::TcpTransportBuilder;
 use crate::error::TcpError;
+use crate::url::check_tls_built;
 
 /// Open a `tcp://` or `tcps://` sender: connect as a caller (TLS for
 /// `tcps://`).
@@ -20,6 +21,7 @@ use crate::error::TcpError;
 /// # Errors
 /// The URL, connect and TLS errors' kinds.
 pub fn open_sender(url: &str) -> Result<Opened<Box<dyn Transport>>, BindingError> {
+    check_tls_built(url)?;
     let t = TcpTransportBuilder::from_url(url)
         .map_err(TcpError::Url)?
         .build()?;
@@ -33,6 +35,7 @@ pub fn open_sender(url: &str) -> Result<Opened<Box<dyn Transport>>, BindingError
 /// # Errors
 /// The URL, connect and TLS errors' kinds.
 pub fn open_recv(url: &str) -> Result<Opened<Box<dyn RecvTransport>>, BindingError> {
+    check_tls_built(url)?;
     let t = TcpTransportBuilder::from_url(url)
         .map_err(TcpError::Url)?
         .build()?;

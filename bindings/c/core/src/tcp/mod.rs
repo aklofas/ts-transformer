@@ -71,6 +71,10 @@ pub use sender::{
 /// `url` → a TCP transport (send or receive), recording `TST_E_TCP_CONFIG`
 /// or the connect error.
 pub(crate) fn connect(url: &str) -> Option<tst_tcp::TcpTransport> {
+    if let Err(e) = tst_tcp::url::check_tls_built(url) {
+        crate::error::record_with_context(e, "tcp connect");
+        return None;
+    }
     let builder = match tst_tcp::TcpTransportBuilder::from_url(url) {
         Ok(b) => b,
         Err(e) => {

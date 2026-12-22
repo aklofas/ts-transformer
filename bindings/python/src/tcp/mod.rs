@@ -641,6 +641,7 @@ impl PyTcpTransportBuilder {
         let connect_to = self.connect_to.as_deref();
 
         let t = crate::util::allow_threads_parking(py, || -> Result<TcpTransport, TcpError> {
+            tst_tcp::url::check_tls_built(&url_str)?;
             let mut b = tst_tcp::TcpTransportBuilder::from_url(&url_str).map_err(TcpError::Url)?;
             if let Some(v) = nodelay {
                 b.nodelay(v);
@@ -741,6 +742,7 @@ impl PyTcpListener {
     #[staticmethod]
     fn open(py: Python<'_>, url: &str) -> PyResult<PyTcpListener> {
         let built = crate::util::allow_threads_parking(py, || {
+            tst_tcp::url::check_tls_built(url)?;
             tst_tcp::TcpListenerBuilder::from_url(url)
                 .map_err(TcpError::Url)
                 .and_then(|b| b.build())
@@ -968,6 +970,7 @@ impl PyTcpListenerBuilder {
                     }
                     None => format!("tcp://{}?listen=1", addr_str),
                 };
+                tst_tcp::url::check_tls_built(&listen_url)?;
                 let mut b =
                     tst_tcp::TcpListenerBuilder::from_url(&listen_url).map_err(TcpError::Url)?;
                 if let Some(v) = nodelay {

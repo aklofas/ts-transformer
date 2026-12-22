@@ -62,6 +62,7 @@ impl TcpListener {
 
     /// Bind from a `tcp://0.0.0.0:port?listen=1` URL.
     pub fn from_url(url: &str) -> Result<Self, TcpError> {
+        crate::url::check_tls_built(url)?;
         let parsed = crate::url::TcpUrl::parse(url)?;
         Self::from_parsed(&parsed)
     }
