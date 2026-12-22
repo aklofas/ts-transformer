@@ -20,7 +20,7 @@ use super::open_cancel::{after_begin, begin, closed, finish, object_of, refuse_c
 use crate::error::throw_binding;
 
 /// The domain of `url`'s scheme, or `None` for a scheme no shell opens.
-fn domain_of(url: &str) -> Option<Domain> {
+pub(crate) fn domain_of(url: &str) -> Option<Domain> {
     Domain::of_scheme(url.split_once("://")?.0)
 }
 
@@ -38,10 +38,9 @@ pub(crate) fn read_url(env: &mut Env, url: &JString) -> Option<String> {
     }
 }
 
-/// `IllegalArgumentException` for a scheme no shell opens, naming every shell
-/// scheme (the JVM binding builds them all).
-fn unsupported(env: &mut Env, url: &str) {
-    let schemes: Vec<&str> = SHELL_SCHEMES.iter().map(|(s, _)| *s).collect();
+/// `IllegalArgumentException` for a scheme that is none of `schemes`, which it
+/// names.
+pub(crate) fn unsupported(env: &mut Env, url: &str, schemes: &[&str]) {
     let _ = env.throw_new(
         FindClass(jni_str!("java/lang/IllegalArgumentException")),
         JNIString::from(format!(
@@ -67,14 +66,16 @@ fn unreachable_scheme<T>() -> Result<T, BindingError> {
 /// `CLOSED`), then `config` (the shell's configuration; `Err` leaves its
 /// exception pending). The URL is parsed and the transport opened after.
 /// `None` with an exception pending when a check fails.
-fn check<'local, C>(
+pub(crate) fn check<'local, C>(
     env: &mut Env<'local>,
     url: &str,
     cancel: &JObject,
     config: impl FnOnce(&mut Env<'local>) -> Result<C, ()>,
 ) -> Option<(Domain, Option<OpenSlot>, C)> {
     let Some(domain) = domain_of(url) else {
-        unsupported(env, url);
+        // The JVM binding builds every shell scheme.
+        let schemes: Vec<&str> = SHELL_SCHEMES.iter().map(|(s, _)| *s).collect();
+        unsupported(env, url, &schemes);
         return None;
     };
     let oc = object_of(env, cancel).ok()?;

@@ -1,12 +1,13 @@
 //! JNI exports for `org.tstrans.tcp.Listener` and the connection it accepts,
-//! `org.tstrans.tcp.Transport`.
+//! `org.tstrans.tcp.Transport`, which can also be dialled to addresses the
+//! caller gives (`Transport.nOpen`).
 //!
 //! The listener is an [`OwnedRegistry`] entry: `nAccept` holds its slot while
 //! it is parked, so `nLocalPort` reads the port captured at open and
 //! `nCancelHandle` the listener's own cancel handle, neither of which waits
 //! for the slot. `nClose` cancels first, then takes the listener.
 //!
-//! An accepted connection has no parked call of its own, so it sits in a plain
+//! A connection has no parked call of its own, so it sits in a plain
 //! [`HandleRegistry`] with no cancel hook: a native that turns it into a shell
 //! takes it out with `REGISTRY_TRANSPORT.close` without cancelling it, and the
 //! shell's cancel handle is the connection's own, read before it is boxed.
@@ -15,22 +16,24 @@ use crate::panic::jni_native;
 use std::net::SocketAddr;
 use std::sync::{Arc, LazyLock};
 
-use jni::objects::{JBooleanArray, JByteArray, JIntArray, JString};
+use jni::objects::{JBooleanArray, JByteArray, JIntArray, JObject, JString};
 use jni::sys::{jboolean, jbyteArray, jint, jlong};
 use tst_core::transport::{RecvTransport, Transport, TransportCancel};
 use tst_pipeline::binding::opened::{cancel_of, recv_cancel_of};
 use tst_pipeline::binding::view::BlockingReason;
 use tst_pipeline::binding::{BindingError, BindingErrorKind, Domain, Opened, Owned};
 use tst_tcp::error::TcpError;
-use tst_tcp::{TcpListener, TcpListenerBuilder, TcpTransport};
+use tst_tcp::{TcpListener, TcpListenerBuilder, TcpTransport, TcpTransportBuilder};
 
+use crate::dial_addrs::read_list;
 use crate::error::{throw_binding, throw_closed};
 use crate::handle::{HandleRegistry, OwnedRegistry};
 use crate::jutil::socket_addr_array;
 use crate::mpegts::build_demux_config_from_args;
 use crate::mpegts::muxer::build_muxer_config_from_arrays;
 use crate::shells;
-use crate::shells::open::read_url;
+use crate::shells::open::{check, domain_of, read_url, unsupported};
+use crate::shells::open_cancel::{closed, finish};
 use crate::shells::throw_state;
 
 /// What `Listener` reads without the slot a parked accept holds: the bound
@@ -42,14 +45,14 @@ struct ListenerSnapshot {
 static REGISTRY_LISTENER: LazyLock<OwnedRegistry<TcpListener, ListenerSnapshot>> =
     LazyLock::new(OwnedRegistry::new);
 
-/// An accepted connection and its peer. The peer sits beside the connection so
+/// A connection, accepted or dialled, and its peer. The peer sits beside the connection so
 /// `peerAddr()` answers from it alone.
-pub(crate) struct Accepted {
+pub(crate) struct Connection {
     pub(crate) conn: TcpTransport,
     pub(crate) peer: SocketAddr,
 }
 
-pub(crate) static REGISTRY_TRANSPORT: LazyLock<HandleRegistry<Accepted>> =
+pub(crate) static REGISTRY_TRANSPORT: LazyLock<HandleRegistry<Connection>> =
     LazyLock::new(HandleRegistry::new);
 
 jni_native! {
@@ -95,7 +98,7 @@ jni_native! {
         match result {
             Ok(Ok(conn)) => {
                 let peer = conn.peer();
-                REGISTRY_TRANSPORT.insert(Accepted { conn, peer }) as jlong
+                REGISTRY_TRANSPORT.insert(Connection { conn, peer }) as jlong
             }
             Ok(Err(e)) => {
                 throw_binding(env, Domain::Tcp, &BindingError::from(e));
@@ -155,6 +158,46 @@ jni_native! {
 }
 
 jni_native! {
+    /// `Transport.nOpen(url, connectTo, cancel)`: dial `connectTo` in place of
+    /// resolving the URL's host. The order of the checks is the shells' opens'
+    /// ([`crate::shells::open::check`]); the dial takes no slot, so a cancel is
+    /// seen once it ends.
+    fn Java_org_tstrans_tcp_Transport_nOpen(
+        env,
+        _class,
+        url: JString<'_>,
+        connect_to: JObject<'_>,
+        cancel: JObject<'_>,
+    ) -> jlong = 0 => {
+        let Some(url) = read_url(env, &url) else {
+            return 0;
+        };
+        if domain_of(&url) != Some(Domain::Tcp) {
+            unsupported(env, &url, &["tcp", "tcps"]);
+            return 0;
+        }
+        let read = |env: &mut jni::Env| read_list(env, &connect_to).ok_or(());
+        let Some((_, slot, addrs)) = check(env, &url, &cancel, read) else {
+            return 0;
+        };
+        let dialled = TcpTransportBuilder::from_url(&url)
+            .map_err(TcpError::Url)
+            .and_then(|mut b| b.connect_to(&addrs).build())
+            .map_err(BindingError::from);
+        match finish(slot, dialled, closed()) {
+            Ok(conn) => {
+                let peer = conn.peer();
+                REGISTRY_TRANSPORT.insert(Connection { conn, peer }) as jlong
+            }
+            Err(e) => {
+                throw_binding(env, Domain::Tcp, &e);
+                0
+            }
+        }
+    }
+}
+
+jni_native! {
     fn Java_org_tstrans_tcp_Transport_nPeerAddr(
         env,
         _class,
@@ -175,7 +218,7 @@ jni_native! {
     }
 }
 
-/// Take an accepted connection out of the registry; `None` (and an
+/// Take a connection out of the registry; `None` (and an
 /// `IllegalStateException` pending) when it is closed or already consumed.
 fn take_conn(env: &mut jni::Env, handle: jlong) -> Option<TcpTransport> {
     let taken = REGISTRY_TRANSPORT.close(handle as u64).map(|a| a.conn);

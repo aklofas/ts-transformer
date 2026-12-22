@@ -18,6 +18,7 @@ import java.io.InputStream;
 import java.io.OutputStream;
 import java.net.DatagramPacket;
 import java.net.DatagramSocket;
+import java.net.Inet6Address;
 import java.net.InetAddress;
 import java.net.InetSocketAddress;
 import java.net.ServerSocket;
@@ -27,6 +28,7 @@ import java.util.ArrayList;
 import java.util.Arrays;
 import java.util.List;
 import java.util.Map;
+import java.util.Optional;
 import java.util.OptionalInt;
 import java.util.concurrent.CopyOnWriteArrayList;
 import java.util.concurrent.CountDownLatch;
@@ -42,12 +44,14 @@ import org.tstrans.shells.CancelHandle;
 import org.tstrans.shells.DemuxReceiver;
 
 /**
- * {@link RtspClientConfig#mediaSource()} and the UDP port range: the values read back, a range
+ * {@link RtspClientConfig#mediaSource()}, the UDP port range, the send buffer and the addresses
+ * to dial: the values read back, a range
  * that holds no pair is refused at {@code build()}, and both reach the client. A scripted RTSP
  * server on 127.0.0.1 sets up a UDP session and then sends its media from 127.0.0.2, which the
  * default setting turns away and {@link MediaSource#any()} takes; the SETUP's
  * {@code client_port=} lies in the range; a {@code source=} host name in the SETUP reply that
- * does not resolve is ignored.
+ * does not resolve is ignored; a client given its address reaches a server whose URL host does
+ * not resolve.
  *
  * <p>The tests that send from 127.0.0.2 run on Linux, which routes every 127.0.0.0/8 address to
  * the loopback; elsewhere they are skipped.
@@ -138,6 +142,59 @@ class RtspClientSettingsTest {
                 Integer.toString(bytes));
             assertTrue(e.getMessage().contains("sndbuf") && e.getMessage().contains(Integer.toString(bytes)),
                 e.getMessage());
+        }
+    }
+
+    @Test
+    void connectToRoundTrips() throws Exception {
+        assertEquals(Optional.empty(), RtspClientConfig.of(URL).connectTo());
+        assertTrue(RtspClientConfig.of(URL).toString().contains("connectTo=None"));
+        List<InetAddress> given = new ArrayList<>(
+            List.of(InetAddress.getByName("10.0.0.5"), InetAddress.getByName("::1")));
+        List<InetAddress> expected = List.copyOf(given);
+        String url = "rtsp://cam:hunter2@cam.example:554/live";
+        RtspClientConfig set = RtspClientConfig.builder(url).connectTo(given).build();
+        given.clear();
+        assertEquals(expected, set.connectTo().orElseThrow(), "the list is copied");
+        assertThrows(UnsupportedOperationException.class, () -> set.connectTo().orElseThrow().clear());
+        String text = set.toString();
+        assertTrue(text.contains("connectTo=[10.0.0.5, 0:0:0:0:0:0:0:1]"), text);
+        assertFalse(text.contains("hunter2"), text);
+    }
+
+    @Test
+    void addressesTheClientWouldNotDialAreRefused() throws Exception {
+        RtspClientConfig.Builder b = RtspClientConfig.builder(URL);
+        assertThrows(NullPointerException.class, () -> b.connectTo(null));
+        assertThrows(NullPointerException.class, () -> b.connectTo(Arrays.asList((InetAddress) null)));
+        assertThrows(IllegalArgumentException.class, () -> b.connectTo(List.of()));
+        for (String text : new String[] {"0.0.0.0", "::", "239.1.1.1", "ff15::1", "255.255.255.255"}) {
+            List<InetAddress> addrs = List.of(InetAddress.getByName("10.0.0.5"), InetAddress.getByName(text));
+            IllegalArgumentException e = assertThrows(IllegalArgumentException.class,
+                () -> b.connectTo(addrs), text);
+            assertTrue(e.getMessage().contains("names no single host"), e.getMessage());
+        }
+        byte[] linkLocal = InetAddress.getByName("fe80::1").getAddress();
+        List<InetAddress> scoped = List.of(Inet6Address.getByAddress(null, linkLocal, 2));
+        IllegalArgumentException e = assertThrows(IllegalArgumentException.class, () -> b.connectTo(scoped));
+        assertTrue(e.getMessage().contains("scope"), e.getMessage());
+        assertEquals(Optional.empty(), b.build().connectTo(), "a refused list is not kept");
+    }
+
+    /** {@code camera.invalid} resolves nowhere, so the session proves the name was not looked
+     * up. */
+    @Test
+    @Timeout(30)
+    void aGivenAddressIsDialledAndTheUrlsHostStaysInTheRequest() throws Exception {
+        List<InetAddress> loopback = List.of(InetAddress.getByName("127.0.0.1"));
+        try (UdpSessionServer server = new UdpSessionServer("", "127.0.0.1")) {
+            String url = server.udpConfig().build().url().replace("127.0.0.1", "camera.invalid");
+            RtspClientConfig config = RtspClientConfig.builder(url).transportPref(TransportPref.UDP)
+                .keepalive(false).connectTo(loopback).build();
+            try (RtspSession session = RtspClient.connect(config)) {
+                assertFalse(session.isTornDown());
+            }
+            assertTrue(server.requests.get(0).startsWith("OPTIONS " + url + " "), server.requests.get(0));
         }
     }
 

@@ -3,6 +3,7 @@
 //! Ports tst-py's `bindings/python/src/rtp/client.rs`, including
 //! `nConnectH264` (RtspClient) + `nIntoH264Receiver` (RtspSession).
 
+use crate::dial_addrs::{address_from_bytes, read_packed};
 use crate::jutil::FindClass;
 use crate::panic::jni_native;
 use std::sync::LazyLock;
@@ -96,7 +97,8 @@ fn apply_tls_roots(
 /// client's default (the media source) in charge. `media_source_ip` holds the
 /// 4 or 16 address bytes of an `ip()` source. A port range of `(0, 0)` is
 /// unset; the Java config has already refused one that holds no pair. A `sndbuf` of
-/// 0 is unset (the Java config refuses 0 and below).
+/// 0 is unset (the Java config refuses 0 and below). A null `connect_to` is
+/// unset; the Java config has already refused one the client would not dial.
 pub(crate) struct ClientSettings<'a, 'l> {
     pub(crate) keepalive_interval_ms: jlong,
     pub(crate) connect_timeout_ms: jlong,
@@ -109,15 +111,7 @@ pub(crate) struct ClientSettings<'a, 'l> {
     pub(crate) udp_port_low: jint,
     pub(crate) udp_port_high: jint,
     pub(crate) sndbuf: jint,
-}
-
-/// The address of `InetAddress.getAddress()`'s 4 or 16 bytes; `None` for any
-/// other length.
-fn address_from_bytes(bytes: &[u8]) -> Option<std::net::IpAddr> {
-    match <[u8; 4]>::try_from(bytes) {
-        Ok(v4) => Some(std::net::IpAddr::from(v4)),
-        Err(_) => <[u8; 16]>::try_from(bytes).ok().map(std::net::IpAddr::from),
-    }
+    pub(crate) connect_to: &'a JByteArray<'l>,
 }
 
 jni_native! {
@@ -145,10 +139,23 @@ jni_native! {
     }
 }
 
-/// `settings`' transport preference, RTSP version, media source and UDP port
-/// range applied to `builder`. `None` with a `RuntimeException` pending for a
-/// code the Java side does not send (enum drift) or address bytes that are not
-/// an address.
+jni_native! {
+    /// `RtspClient.nCheckDialAddrs(byte[])`: throws `IllegalArgumentException`
+    /// for addresses `RtspClientBuilder::connect` would refuse, for
+    /// `RtspClientConfig.Builder.connectTo` to refuse them where they are set.
+    fn Java_org_tstrans_rtp_RtspClient_nCheckDialAddrs(
+        env,
+        _class,
+        addrs: JByteArray<'_>,
+    ) = () => {
+        let _ = read_packed(env, &addrs);
+    }
+}
+
+/// `settings`' transport preference, RTSP version, media source, UDP port
+/// range, send buffer and addresses to dial applied to `builder`. `None` with a
+/// `RuntimeException` pending for a code the Java side does not send (enum
+/// drift) or address bytes that are not an address.
 fn apply_session_settings(
     env: &mut Env,
     mut builder: RtspClientBuilder,
@@ -216,6 +223,9 @@ fn apply_session_settings(
     if settings.sndbuf > 0 {
         // A size the Java side cannot send (above 256 MiB) is still refused by `connect`.
         builder = builder.sndbuf(settings.sndbuf as usize);
+    }
+    if !settings.connect_to.is_null() {
+        builder = builder.connect_to(&read_packed(env, settings.connect_to)?);
     }
     Some(builder)
 }
@@ -405,7 +415,7 @@ struct JniRtspSession {
 jni_native! {
     /// `RtspClient.nConnect(url, authUser, authPassword, digestOnly, keepalive, tlsRootCertsPem,
     /// keepaliveIntervalMs, connectTimeoutMs, requestTimeoutMs, userAgent, transportPref,
-    /// rtspVersion, mediaSourceKind, mediaSourceIp, udpPortLow, udpPortHigh, sndbuf)`
+    /// rtspVersion, mediaSourceKind, mediaSourceIp, udpPortLow, udpPortHigh, sndbuf, connectTo)`
     /// — run OPTIONS/DESCRIBE/SETUP/PLAY, return a `Box<JniRtspSession>` handle, or 0
     /// with a pending `RtspException` on failure. Ports `PyRtspClient::connect`.
     fn Java_org_tstrans_rtp_RtspClient_nConnect(
@@ -428,6 +438,7 @@ jni_native! {
         udp_port_low: jint,
         udp_port_high: jint,
         sndbuf: jint,
+        connect_to: JByteArray<'_>,
     ) -> jlong = 0 => {
         let settings = ClientSettings {
             keepalive_interval_ms,
@@ -441,6 +452,7 @@ jni_native! {
             udp_port_low,
             udp_port_high,
             sndbuf,
+            connect_to: &connect_to,
         };
         let Some(builder) = client_builder(
             env,
@@ -487,7 +499,7 @@ jni_native! {
 jni_native! {
     /// `RtspClient.nConnectH264(url, authUser, authPassword, digestOnly, keepalive, tlsRootCertsPem,
     /// keepaliveIntervalMs, connectTimeoutMs, requestTimeoutMs, userAgent, transportPref,
-    /// rtspVersion, mediaSourceKind, mediaSourceIp, udpPortLow, udpPortHigh, sndbuf)`
+    /// rtspVersion, mediaSourceKind, mediaSourceIp, udpPortLow, udpPortHigh, sndbuf, connectTo)`
     /// — run OPTIONS/DESCRIBE/SETUP for H.264 media/PLAY; return a `JniRtspSession`
     /// handle with the session slot holding an `H264DepayConfig`. Ports
     /// `PyRtspClient::connect_h264`.
@@ -511,6 +523,7 @@ jni_native! {
         udp_port_low: jint,
         udp_port_high: jint,
         sndbuf: jint,
+        connect_to: JByteArray<'_>,
     ) -> jlong = 0 => {
         let settings = ClientSettings {
             keepalive_interval_ms,
@@ -524,6 +537,7 @@ jni_native! {
             udp_port_low,
             udp_port_high,
             sndbuf,
+            connect_to: &connect_to,
         };
         let Some(builder) = client_builder(
             env,

@@ -1028,6 +1028,21 @@ class RtspPushTest {
         }
     }
 
+    /** {@code camera.invalid} resolves nowhere, so the session proves the name was not looked up. */
+    @Test
+    @Timeout(30)
+    void aPushDialsTheAddressItIsGiven() throws Exception {
+        try (ScriptedRecordServer peer = new ScriptedRecordServer(200, false)) {
+            String url = peer.url().replace("127.0.0.1", "camera.invalid");
+            RtspClientConfig cfg = RtspClientConfig.builder(url).keepalive(false)
+                .connectTo(List.of(InetAddress.getByName("127.0.0.1"))).build();
+            try (RtspPushSession push = RtspClient.push(cfg, PushDescription.mp2t())) {
+                assertTrue(push.isSessionAlive());
+            }
+            assertTrue(peer.heads.get(0).startsWith("ANNOUNCE " + url + " "), peer.heads.get(0));
+        }
+    }
+
     /** An {@code rtsps://} server that accepts and never answers the handshake. */
     @Test
     @Timeout(30)

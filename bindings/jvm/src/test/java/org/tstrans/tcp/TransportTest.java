@@ -11,10 +11,15 @@ import static org.tstrans.shells.ShellPeers.within;
 
 import java.io.ByteArrayOutputStream;
 import java.io.InputStream;
+import java.net.Inet4Address;
+import java.net.Inet6Address;
 import java.net.InetAddress;
+import java.net.ServerSocket;
 import java.nio.file.Path;
 import java.security.KeyStore;
 import java.security.cert.CertificateFactory;
+import java.util.Arrays;
+import java.util.List;
 import java.util.concurrent.CompletableFuture;
 import java.util.concurrent.TimeUnit;
 import javax.net.ssl.SSLContext;
@@ -34,6 +39,7 @@ import org.tstrans.mpegts.DiscontinuityKind;
 import org.tstrans.shells.CancelHandle;
 import org.tstrans.shells.DemuxReceiver;
 import org.tstrans.shells.MuxSender;
+import org.tstrans.shells.OpenCancel;
 import org.tstrans.shells.Receiver;
 import org.tstrans.shells.Sender;
 import org.tstrans.shells.ShellPeers.Cleanup;
@@ -404,6 +410,151 @@ class TransportTest {
                     }
                 }
             }
+        }
+    }
+
+    // ---- open: the caller gives the addresses to dial ----------------------
+
+    /** A URL whose host no resolver answers: a connection that opens was not looked up. */
+    private static String namedUrl(ServerSocket server) {
+        return "tcp://relay.invalid:" + server.getLocalPort();
+    }
+
+    private static ServerSocket loopbackServer(Cleanup c) throws Exception {
+        ServerSocket server = c.add(new ServerSocket(0, 2, InetAddress.getByName("127.0.0.1")));
+        server.setSoTimeout((int) scaledMs(PEER_WAIT_MS));
+        return server;
+    }
+
+    private static List<InetAddress> loopback() throws Exception {
+        return List.of(InetAddress.getByName("127.0.0.1"));
+    }
+
+    /** What {@code server} has accepted by now: nothing waits in its queue. */
+    private static void assertNothingDialled(ServerSocket server) throws Exception {
+        server.setSoTimeout(1);
+        assertThrows(java.net.SocketTimeoutException.class, server::accept);
+    }
+
+    @Test
+    void openDialsTheGivenAddressAndDoesNotResolveTheHost() throws Exception {
+        try (Cleanup c = new Cleanup()) {
+            ServerSocket server = loopbackServer(c);
+            Transport t = c.add(Transport.open(namedUrl(server), loopback()));
+            assertEquals(server.getLocalSocketAddress(), t.peerAddr());
+            java.net.Socket peer = c.add(server.accept());
+            Sender tx = c.add(t.intoSender());
+            byte[] sent = packets(7);
+            tx.sendBytes(sent);
+            tx.close();
+            peer.setSoTimeout((int) scaledMs(PEER_WAIT_MS));
+            assertArrayEquals(sent, peer.getInputStream().readAllBytes());
+        }
+    }
+
+    /** The JDK hands out an IPv4-mapped address as an {@link Inet4Address}, except where the
+     * caller builds the {@link Inet6Address} itself; that one is dialled over IPv4 too. */
+    @Test
+    void openDialsAnIpv4MappedAddressOverIpv4() throws Exception {
+        byte[] mapped = new byte[16];
+        mapped[10] = mapped[11] = (byte) 0xFF;
+        mapped[12] = 127;
+        mapped[15] = 1;
+        assertInstanceOf(Inet4Address.class, InetAddress.getByAddress(mapped));
+        InetAddress kept = Inet6Address.getByAddress(null, mapped, 0);
+        assertInstanceOf(Inet6Address.class, kept);
+        try (Cleanup c = new Cleanup()) {
+            ServerSocket server = loopbackServer(c);
+            Transport t = c.add(Transport.open(namedUrl(server), List.of(kept)));
+            assertInstanceOf(Inet4Address.class, t.peerAddr().getAddress());
+        }
+    }
+
+    @Test
+    void openKeepsTheUrlsHostAsTheTlsName() throws Exception {
+        try (Cleanup c = new Cleanup()) {
+            Listener l = c.add(Listener.open(tlsListenerUrl()));
+            // The certificate names 127.0.0.1, the address dialled, and not the URL's host.
+            String url = "tcps://relay.invalid:" + l.localPort() + "?ca=" + resource("cert.pem");
+            CompletableFuture<Void> served = new CompletableFuture<>();
+            Thread server = new Thread(() -> {
+                try (Receiver rx = accept(l, c).intoReceiver();
+                     Watchdog w = new Watchdog(rx.cancelHandle(), scaledMs(PEER_WAIT_MS))) {
+                    rx.recvBytes();
+                    served.completeExceptionally(new AssertionError("the handshake completed"));
+                } catch (TcpException refused) {
+                    served.complete(null);
+                } catch (Throwable e) {
+                    served.completeExceptionally(e);
+                }
+            }, "tls-server");
+            server.setDaemon(true);
+            server.start();
+            assertKind(TcpException.Kind.TLS,
+                assertThrows(TcpException.class, () -> Transport.open(url, loopback())));
+            served.get(scaledMs(PEER_WAIT_MS) * 2, TimeUnit.MILLISECONDS);
+        }
+    }
+
+    @Test
+    void openRefusesAddressesItWouldNotDial() throws Exception {
+        try (Cleanup c = new Cleanup()) {
+            ServerSocket server = loopbackServer(c);
+            String url = namedUrl(server);
+            assertThrows(NullPointerException.class, () -> Transport.open(url, null));
+            assertThrows(NullPointerException.class,
+                () -> Transport.open(url, Arrays.asList(InetAddress.getByName("127.0.0.1"), null)));
+            IllegalArgumentException empty = assertThrows(IllegalArgumentException.class,
+                () -> Transport.open(url, List.of()));
+            assertTrue(empty.getMessage().contains("empty"), empty.getMessage());
+            for (String text : new String[] {"0.0.0.0", "::", "224.0.0.1", "ff02::1", "255.255.255.255"}) {
+                List<InetAddress> addrs = List.of(InetAddress.getByName("127.0.0.1"), InetAddress.getByName(text));
+                IllegalArgumentException e = assertThrows(IllegalArgumentException.class,
+                    () -> Transport.open(url, addrs), text);
+                assertTrue(e.getMessage().contains("names no single host"), e.getMessage());
+            }
+            byte[] linkLocal = InetAddress.getByName("fe80::1").getAddress();
+            List<InetAddress> scoped = List.of(Inet6Address.getByAddress(null, linkLocal, 2));
+            IllegalArgumentException e = assertThrows(IllegalArgumentException.class,
+                () -> Transport.open(url, scoped));
+            assertTrue(e.getMessage().contains("scope"), e.getMessage());
+            assertNothingDialled(server);
+        }
+    }
+
+    /** The order of the checks: the scheme, the cancelled object, the addresses, the URL. */
+    @Test
+    void openChecksTheSchemeThenTheCancelThenTheAddressesThenTheUrl() throws Exception {
+        try (Cleanup c = new Cleanup(); OpenCancel cancelled = new OpenCancel();
+             OpenCancel live = new OpenCancel()) {
+            ServerSocket server = loopbackServer(c);
+            String url = namedUrl(server);
+            cancelled.cancel();
+            for (String other : new String[] {"srt://127.0.0.1:1", "udp://127.0.0.1:1", "nope"}) {
+                IllegalArgumentException e = assertThrows(IllegalArgumentException.class,
+                    () -> Transport.open(other, List.of(), cancelled), other);
+                assertTrue(e.getMessage().contains("expected one of: tcp, tcps"), e.getMessage());
+            }
+            assertKind(TcpException.Kind.CLOSED, assertThrows(TcpException.class,
+                () -> Transport.open(url, List.of(), cancelled)));
+            assertKind(TcpException.Kind.CLOSED, assertThrows(TcpException.class,
+                () -> Transport.open(url, loopback(), cancelled)));
+            assertThrows(IllegalArgumentException.class,
+                () -> Transport.open("tcp://relay.invalid:x", List.of(), live));
+            assertKind(TcpException.Kind.URL, assertThrows(TcpException.class,
+                () -> Transport.open("tcp://relay.invalid:x", loopback(), live)));
+            assertKind(TcpException.Kind.URL, assertThrows(TcpException.class,
+                () -> Transport.open("tcp://127.0.0.1:0?listen=1", loopback(), live)));
+            OpenCancel closed = new OpenCancel();
+            closed.close();
+            assertThrows(IllegalStateException.class, () -> Transport.open(url, loopback(), closed));
+            assertNothingDialled(server);
+
+            c.add(Transport.open(url, loopback(), live));
+            // The open has returned: the object no longer reaches the connection.
+            live.cancel();
+            server.setSoTimeout((int) scaledMs(PEER_WAIT_MS));
+            c.add(server.accept());
         }
     }
 }

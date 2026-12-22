@@ -1,10 +1,14 @@
 package org.tstrans.rtp;
 
+import java.net.InetAddress;
+import java.util.List;
 import java.util.Objects;
 import java.util.Optional;
 import java.util.OptionalInt;
 import java.util.OptionalLong;
+import java.util.stream.Collectors;
 import org.tstrans.Redact;
+import org.tstrans.internal.DialAddrs;
 
 /**
  * RTSP client connection configuration. Mirrors tst-py
@@ -26,7 +30,8 @@ import org.tstrans.Redact;
  * {@link MediaSource}; default {@link MediaSource#setupReply()}); {@code udpPortRange} is where
  * such a session binds its media ports, unset until set (an even pair the operating system
  * picks); {@code sndbuf} sizes the send buffer of the control connection, unset until set (the
- * system's own).
+ * system's own); {@code connectTo} gives the addresses to dial, unset until set (the URL's host
+ * is resolved).
  */
 public final class RtspClientConfig {
     private final String url;
@@ -43,6 +48,7 @@ public final class RtspClientConfig {
     private final Integer udpPortLow;     // both null = unset
     private final Integer udpPortHigh;
     private final Integer sndbuf;         // null = unset
+    private final List<InetAddress> connectTo; // null = unset; immutable
 
     private RtspClientConfig(Builder b) {
         this.url = b.url;
@@ -59,6 +65,7 @@ public final class RtspClientConfig {
         this.udpPortLow = b.udpPortLow;
         this.udpPortHigh = b.udpPortHigh;
         this.sndbuf = b.sndbuf;
+        this.connectTo = b.connectTo;
     }
 
     /** All-defaults config for {@code url}. */
@@ -106,6 +113,12 @@ public final class RtspClientConfig {
     /** @return the send buffer (<code>SO_SNDBUF</code>) size of the control connection in bytes, if set */
     public OptionalInt sndbuf() { return optionalInt(sndbuf); }
 
+    /** @return the addresses dialled in place of resolving the URL's host (unmodifiable), if set */
+    public Optional<List<InetAddress>> connectTo() { return Optional.ofNullable(connectTo); }
+
+    /** The addresses to dial as the native layer takes them; {@code null} unless set. */
+    byte[] connectToBytes() { return connectTo == null ? null : DialAddrs.encode(connectTo); }
+
     private static OptionalInt optionalInt(Integer v) {
         return v == null ? OptionalInt.empty() : OptionalInt.of(v);
     }
@@ -127,7 +140,11 @@ public final class RtspClientConfig {
             + ", userAgent=" + (userAgent != null ? userAgent : "None")
             + ", mediaSource=" + mediaSource
             + ", udpPortRange=" + (udpPortLow != null ? udpPortLow + "-" + udpPortHigh : "None")
-            + ", sndbuf=" + (sndbuf != null ? sndbuf : "None") + ")";
+            + ", sndbuf=" + (sndbuf != null ? sndbuf : "None")
+            + ", connectTo=" + (connectTo != null
+                ? connectTo.stream().map(InetAddress::getHostAddress)
+                    .collect(Collectors.joining(", ", "[", "]"))
+                : "None") + ")";
     }
 
     /** Builder for {@link RtspClientConfig}. */
@@ -146,6 +163,7 @@ public final class RtspClientConfig {
         private Integer udpPortLow;
         private Integer udpPortHigh;
         private Integer sndbuf;
+        private List<InetAddress> connectTo;
 
         private Builder(String url) {
             Objects.requireNonNull(url, "url");
@@ -266,6 +284,29 @@ public final class RtspClientConfig {
          */
         public Builder sndbuf(int bytes) {
             this.sndbuf = bytes;
+            return this;
+        }
+
+        /**
+         * The addresses to dial, and only these, in place of resolving the URL's host: for a
+         * service that dials addresses its users name, the address it checked is then the
+         * address dialled. They are dialled in this order at the URL's port, an IPv4-mapped IPv6
+         * address over IPv4, and share the one {@code connectTimeoutMs}. The URL's host stays
+         * the name in the request URI and, for {@code rtsps://}, the TLS server name and the
+         * name the certificate is checked against. A client given addresses resolves no host
+         * name a SETUP reply's {@code source=} gives, and a reply that moves the media to a
+         * multicast group fails the SETUP with {@code RtspException(UNSUPPORTED_TRANSPORT)}.
+         * Unset, the URL's host is resolved.
+         *
+         * @param addrs the addresses, copied
+         * @throws NullPointerException if {@code addrs} or an element is {@code null}
+         * @throws IllegalArgumentException for an empty list, for an unspecified, multicast or
+         *     broadcast address, and for an IPv6 address with a scope
+         */
+        public Builder connectTo(List<InetAddress> addrs) {
+            List<InetAddress> copy = List.copyOf(Objects.requireNonNull(addrs, "connectTo"));
+            RtspClient.nCheckDialAddrs(DialAddrs.encode(copy));
+            this.connectTo = copy;
             return this;
         }
 

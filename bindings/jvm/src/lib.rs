@@ -16,6 +16,7 @@ mod lint_fixture;
 
 mod codec;
 mod custom;
+mod dial_addrs;
 mod error;
 mod generated;
 mod handle;

@@ -1,22 +1,27 @@
 package org.tstrans.tcp;
 
+import java.net.InetAddress;
 import java.net.InetSocketAddress;
+import java.util.List;
 import java.util.Objects;
 import org.tstrans.MuxException;
 import org.tstrans.NativeHandle;
 import org.tstrans.NativeLoader;
+import org.tstrans.TcpException;
 import org.tstrans.internal.NativeAddr;
 import org.tstrans.mpegts.Av1CarriageMode;
 import org.tstrans.mpegts.DemuxerConfig;
 import org.tstrans.mpegts.MuxerConfig;
 import org.tstrans.shells.DemuxReceiver;
 import org.tstrans.shells.MuxSender;
+import org.tstrans.shells.OpenCancel;
 import org.tstrans.shells.Receiver;
 import org.tstrans.shells.Sender;
 
 /**
- * One connection accepted by a {@link Listener}. It stays open when the listener
- * closes.
+ * One TCP connection: accepted by a {@link Listener}, or dialled by
+ * {@link #open(String, List)} to addresses the caller gives. An accepted one stays open when
+ * the listener closes.
  *
  * <p>{@link #intoReceiver()}, {@link #intoDemuxReceiver()}, {@link #intoSender()} and
  * {@link #intoMuxSender(MuxerConfig)} <strong>consume</strong> the connection: it moves into
@@ -45,11 +50,67 @@ public final class Transport extends NativeHandle {
 
     static { NativeLoader.load(); }
 
-    /** Package-private: constructed by {@link Listener#accept()} only. */
+    /** Package-private: constructed by {@link Listener#accept()} and the {@code open}s. */
     Transport(long h) { setHandle(h); }
 
     /**
-     * The peer's address, captured at accept. It is the TCP source address: behind a
+     * Connect to {@code url}'s port at the first of {@code connectTo} that answers, in place of
+     * resolving the URL's host.
+     *
+     * <p>For a service that dials addresses its users name: it resolves the host, checks every
+     * address and gives the checked ones here, so the address checked is the address dialled.
+     * Only these are dialled, in this order, each with the URL's whole
+     * {@code ?connect_timeout=} (10&nbsp;s unset); an IPv4-mapped IPv6 address is dialled over
+     * IPv4. For {@code tcps://} the URL's host stays the TLS server name and the name the
+     * certificate is checked against, and the handshake runs here.
+     *
+     * <pre>{@code
+     * List<InetAddress> checked = check(InetAddress.getAllByName(host));
+     * try (Sender tx = Transport.open("tcps://" + host + ":" + port, checked).intoSender()) {
+     *     tx.sendBytes(ts);
+     * }
+     * }</pre>
+     *
+     * @param url       {@code tcp://host:port} or {@code tcps://host:port}
+     * @param connectTo the addresses to dial
+     * @return the connection
+     * @throws IllegalArgumentException if the scheme is another one, or {@code connectTo} is
+     *     empty or holds an unspecified, multicast or broadcast address or an IPv6 address with
+     *     a scope
+     * @throws NullPointerException if {@code connectTo} or an element is {@code null}
+     * @throws TcpException {@code URL} for a malformed URL or a listener's
+     *     ({@code ?listen=1}); {@code IO} or {@code CONNECT_TIMEOUT} when no address
+     *     answers; {@code TLS} when the handshake or the certificate check fails
+     */
+    public static Transport open(String url, List<InetAddress> connectTo) throws TcpException {
+        return open(url, connectTo, null);
+    }
+
+    /**
+     * Same as {@link #open(String, List)}, under {@code cancel}: an object already cancelled
+     * refuses the open before the addresses and the URL are looked at, and nothing is dialled.
+     * A cancel while the connect runs does not interrupt it; the open then throws
+     * {@code CLOSED} once the connect has ended, and a connection it had made is closed again
+     * (see {@link OpenCancel}).
+     *
+     * @param url       {@code tcp://host:port} or {@code tcps://host:port}
+     * @param connectTo the addresses to dial
+     * @param cancel    the open's cancel; {@code null} is the same as
+     *     {@link #open(String, List)}
+     * @return the connection
+     * @throws IllegalArgumentException as in {@link #open(String, List)}
+     * @throws NullPointerException as in {@link #open(String, List)}
+     * @throws IllegalStateException if {@code cancel} is closed
+     * @throws TcpException as in {@link #open(String, List)}; {@code CLOSED} when {@code cancel}
+     *     was cancelled by the time the open finished
+     */
+    public static Transport open(String url, List<InetAddress> connectTo, OpenCancel cancel)
+            throws TcpException {
+        return new Transport(nOpen(url, connectTo, cancel));
+    }
+
+    /**
+     * The peer's address, captured when the connection was made. It is the TCP source address: behind a
      * proxy, the proxy's. An IPv4 client of a listener bound to {@code [::]} is reported
      * as an {@link java.net.Inet4Address}. The address is built from its bytes, with no
      * name lookup.
@@ -184,6 +245,10 @@ public final class Transport extends NativeHandle {
     @Override public void close() { super.close(); }
 
     @Override protected void nativeClose(long h) { nClose(h); }
+
+    // The native reads the list through DialAddrs.encode, after the checks that come first.
+    private static native long nOpen(String url, List<InetAddress> connectTo, OpenCancel cancel)
+        throws TcpException;
 
     private static native byte[] nPeerAddr(long handle);
 
