@@ -71,12 +71,10 @@ impl HlsPublisherBuilder {
         self
     }
 
-    /// The wall-clock age at which an open segment counts as stalled in the
-    /// keyframe-driven flow: it adds one to `HlsStats::forced_cuts` and is
-    /// not cut (see [`HlsConfig::max_segment_duration`]). A raw `push_ts`
-    /// relay or a stream without video is cut on the wall clock at
-    /// `segment_duration` instead. Defaults to `2 × segment_duration`; must
-    /// be `≥ segment_duration`.
+    /// The wall-clock age at which a segment of a raw relay whose caller cuts
+    /// by itself is cut without it (see [`HlsConfig::max_segment_duration`]).
+    /// Not used by a `MuxPublisher` with video. Defaults to
+    /// `2 × segment_duration`; must be `≥ segment_duration`.
     pub fn max_segment_duration(&mut self, d: Duration) -> &mut Self {
         self.config.max_segment_duration = Some(d);
         self

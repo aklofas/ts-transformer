@@ -201,12 +201,10 @@ pub unsafe extern "C" fn tst_hls_publisher_builder_segment_duration_ms(
     })
 }
 
-/// Set the wall-clock age (in milliseconds) at which an open segment counts
-/// as stalled in the keyframe-driven flow: it adds one to
-/// `tst_hls_publisher_get_forced_cuts` and is not cut; it stays open until
-/// the next video access unit that cuts, or `finish`. A raw relay or a
-/// stream without video is cut on the wall clock at the segment duration
-/// instead.
+/// Set the wall-clock age (in milliseconds) at which a segment of a raw
+/// relay whose caller cuts by itself (`tst_publisher_cut_segment`) is cut
+/// without it, counted by `tst_hls_publisher_get_forced_cuts`. Not used by
+/// a mux publisher with video, nor before the relay's first explicit cut.
 ///
 /// A non-zero `ms` must be at least the segment duration; a smaller
 /// value is rejected later at `tst_hls_publisher_builder_build` with

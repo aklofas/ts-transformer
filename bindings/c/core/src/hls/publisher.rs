@@ -480,10 +480,11 @@ pub unsafe extern "C" fn tst_hls_publisher_render_playlist(
 
 /// Read the HLS `forced_cuts` counter into `*out`.
 ///
-/// `forced_cuts` is the number of segments that outlived
-/// `max_segment_duration` on the wall clock with no cut (keyframe-driven
-/// flow only): the producer stalled. Each counts once and stays open; despite
-/// the name nothing is cut. A GOP longer than the target does not count; the
+/// `forced_cuts` is the number of segments cut on the wall clock because the
+/// cuts that drive the stream did not come: no video access unit reached the
+/// mux publisher for a whole target duration while metadata or audio went
+/// on, or a caller that cuts by itself let a segment outlive
+/// `max_segment_duration`. A GOP longer than the target does not count; the
 /// mux publisher cuts it in media time.
 ///
 /// Returns 0 on success, `TST_E_INVALID_CONFIG` if either pointer is null,

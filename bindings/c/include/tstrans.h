@@ -3753,12 +3753,10 @@ int tst_hls_publisher_builder_get_write_timeout_ms(const struct TstHlsPublisherB
 
 #if defined(TST_HAS_HLS)
 /**
- * Set the wall-clock age (in milliseconds) at which an open segment counts
- * as stalled in the keyframe-driven flow: it adds one to
- * `tst_hls_publisher_get_forced_cuts` and is not cut; it stays open until
- * the next video access unit that cuts, or `finish`. A raw relay or a
- * stream without video is cut on the wall clock at the segment duration
- * instead.
+ * Set the wall-clock age (in milliseconds) at which a segment of a raw
+ * relay whose caller cuts by itself (`tst_publisher_cut_segment`) is cut
+ * without it, counted by `tst_hls_publisher_get_forced_cuts`. Not used by
+ * a mux publisher with video, nor before the relay's first explicit cut.
  *
  * A non-zero `ms` must be at least the segment duration; a smaller
  * value is rejected later at `tst_hls_publisher_builder_build` with
@@ -3990,10 +3988,11 @@ int tst_hls_publisher_builder_min_send_rate(struct TstHlsPublisherBuilder *b,
 /**
  * Read the HLS `forced_cuts` counter into `*out`.
  *
- * `forced_cuts` is the number of segments that outlived
- * `max_segment_duration` on the wall clock with no cut (keyframe-driven
- * flow only): the producer stalled. Each counts once and stays open; despite
- * the name nothing is cut. A GOP longer than the target does not count; the
+ * `forced_cuts` is the number of segments cut on the wall clock because the
+ * cuts that drive the stream did not come: no video access unit reached the
+ * mux publisher for a whole target duration while metadata or audio went
+ * on, or a caller that cuts by itself let a segment outlive
+ * `max_segment_duration`. A GOP longer than the target does not count; the
  * mux publisher cuts it in media time.
  *
  * Returns 0 on success, `TST_E_INVALID_CONFIG` if either pointer is null,

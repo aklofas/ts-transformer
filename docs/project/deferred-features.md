@@ -1895,10 +1895,10 @@ and the two below.
 ## HLS: keyframe-aligned segments for a raw `push_ts` relay
 
 - **Status:** Deferred. A `MuxPublisher` signals keyframe-driven
-  segmenting on its first video access unit (`Publisher::keyframe_driven`,
+  segmenting on every video access unit (`Publisher::keyframe_driven`,
   sent when the publisher reports a `segment_duration`), so every segment
-  it produces, segment 0 included, is cut by its media-time bound and the
-  wall-clock cap only counts a stalled producer. A raw `push_ts` relay of
+  it produces, segment 0 included, is cut by its media-time bound, and on
+  the wall clock only while video is missing. A raw `push_ts` relay of
   pre-muxed TS carries no keyframe signal, so it is still cut on the wall
   clock at `segment_duration`, mid-GOP wherever that lands, and inherits
   the upstream's PSI cadence. So is a `MuxPublisher` stream without video.

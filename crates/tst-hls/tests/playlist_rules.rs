@@ -188,35 +188,129 @@ fn a_live_segment_keeps_its_discontinuity_sequence_number_across_eviction() {
     assert!(versions.len() >= 14, "{} versions", versions.len());
 }
 
-/// §4.3.3.1: every `#EXTINF` rounds to at most the target. A producer that
-/// stalls for longer than the stall guard and resumes with KLV, not with
-/// video, has the next video access unit close the segment at its media time.
+/// The `#EXTINF` values, each checked to round to at most the target
+/// (§4.3.3.1).
+fn extinf(playlist: &str) -> Vec<f64> {
+    let target = tag(playlist, "#EXT-X-TARGETDURATION").unwrap();
+    playlist
+        .lines()
+        .filter_map(|l| l.strip_prefix("#EXTINF:"))
+        .map(|v| v.trim_end_matches(',').parse().unwrap())
+        .inspect(|d: &f64| assert!(d.round() <= target as f64, "{playlist}"))
+        .collect()
+}
+
+const KLV: [u8; 18] = [
+    0x06, 0x0E, 0x2B, 0x34, 0x02, 0x0B, 0x01, 0x01, 0x0E, 0x01, 0x03, 0x01, 0x01, 0x00, 0x00, 0x00,
+    0x01, 0x00,
+];
+
+/// Video stops for a little over three targets while KLV goes on at 20 Hz in
+/// real time, then returns: the playlist gains a segment about every target,
+/// and no segment holds more KLV than one target brings.
+#[test]
+fn the_playlist_goes_on_while_only_klv_arrives() {
+    let dir = tmpdir("klv-only");
+    let shell = shell(&dir, HlsMode::Live, Duration::from_secs(1), 6);
+    let mut versions = Vec::new();
+    push_video(&shell, &dir, 0, SECOND, &mut versions);
+    let start = std::time::Instant::now();
+    let mut pts = SECOND;
+    let mut klv_only = Vec::new();
+    while start.elapsed() < Duration::from_millis(3_400) {
+        std::thread::sleep(Duration::from_millis(50));
+        pts = SECOND + (start.elapsed().as_millis() as i64) * 90;
+        shell.push_klv(&KLV, Pts90khz::new(pts), 0).unwrap();
+        if let Ok(text) = std::fs::read_to_string(dir.join("playlist.m3u8"))
+            && klv_only.last() != Some(&text)
+        {
+            klv_only.push(text);
+        }
+    }
+    assert!(klv_only.len() >= 3, "{klv_only:?}");
+    versions.append(&mut klv_only);
+    // Not a keyframe first: the segment starts there all the same.
+    shell
+        .push_video(&ACCESS_UNIT, Pts90khz::new(pts + FRAME), false)
+        .unwrap();
+    let back = pts + 2 * FRAME;
+    push_video(&shell, &dir, back, back + 2 * SECOND, &mut versions);
+    let publisher = shell.finish().unwrap();
+    let forced = publisher.hls_stats().forced_cuts;
+    publisher.finish().unwrap();
+    versions.push(on_disk(&dir));
+
+    let mut numbers = HashMap::new();
+    for playlist in &versions {
+        extinf(playlist);
+        for (seq, discontinuity) in sequence_numbers(playlist) {
+            assert_eq!(
+                *numbers.entry(seq).or_insert(discontinuity),
+                discontinuity,
+                "segment {seq} changed its number: {playlist}"
+            );
+        }
+    }
+    let last = versions.last().unwrap();
+    assert!(forced >= 3, "one cut per target without video: {last}");
+    // The access unit that ended the pause opened a segment of its own.
+    let unmarked = numbers.values().filter(|d| **d == 0).count() as u64;
+    assert_eq!(unmarked, forced + 1, "{last}");
+
+    // Every KLV push is one packet and at most a table refresh (two packets)
+    // comes with it; a target holds about 20 of them.
+    for seq in 1..forced {
+        let size = std::fs::metadata(dir.join(format!("segment_{seq:05}.ts")))
+            .unwrap()
+            .len();
+        assert!(size <= 188 * 3 * 40, "segment {seq}: {size} bytes");
+    }
+    if ffmpeg_missing() {
+        return;
+    }
+    let units = units_read_by_ffmpeg(&dir.join("playlist.m3u8"));
+    let listed_video = if last.contains("segment_00000.ts") {
+        91
+    } else {
+        61
+    };
+    assert_eq!(units, listed_video, "{last}");
+}
+
+/// A producer stalls for longer than the target and resumes with KLV, not with
+/// video: the pause is not listed as media past the target.
 #[test]
 fn a_stall_that_ends_with_klv_keeps_every_extinf_within_the_target() {
     let dir = tmpdir("stall");
     let shell = shell(&dir, HlsMode::Event, Duration::from_secs(1), 6);
-    let klv = [
-        0x06u8, 0x0E, 0x2B, 0x34, 0x02, 0x0B, 0x01, 0x01, 0x0E, 0x01, 0x03, 0x01, 0x01, 0x00, 0x00,
-        0x00, 0x01, 0x00,
-    ];
+
     let mut versions = Vec::new();
     push_video(&shell, &dir, 0, SECOND, &mut versions);
-    // Real time: the guard, twice the segment duration, runs on the clock.
     std::thread::sleep(Duration::from_millis(2_300));
-    shell.push_klv(&klv, Pts90khz::new(3 * SECOND), 0).unwrap();
+    shell.push_klv(&KLV, Pts90khz::new(3 * SECOND), 0).unwrap();
     push_video(&shell, &dir, 3 * SECOND, 4 * SECOND, &mut versions);
     let publisher = shell.finish().unwrap();
-    let stalls = publisher.hls_stats().forced_cuts;
+    let forced = publisher.hls_stats().forced_cuts;
     publisher.finish().unwrap();
 
+    // The video, then the KLV alone for the moment until video returned.
     let playlist = on_disk(&dir);
-    let extinf: Vec<&str> = playlist
-        .lines()
-        .filter_map(|l| l.strip_prefix("#EXTINF:"))
-        .collect();
-    assert_eq!(extinf, ["1.000,", "0.967,"], "{playlist}");
-    assert_eq!(tag(&playlist, "#EXT-X-TARGETDURATION"), Some(1));
-    assert_eq!(stalls, 1, "the stall is counted once");
+    let extinf = extinf(&playlist);
+    assert_eq!(extinf.len(), 3, "{playlist}");
+    assert_eq!((extinf[0], extinf[2]), (1.0, 0.967), "{playlist}");
+    assert!(extinf[1] > 0.0, "{playlist}");
+    assert_eq!(forced, 1, "{playlist}");
+}
+
+fn ffmpeg_missing() -> bool {
+    let missing = std::process::Command::new("ffmpeg")
+        .arg("-version")
+        .output()
+        .is_err();
+    if missing {
+        eprintln!("ffmpeg not on PATH: skipped");
+    }
+    missing
 }
 
 /// How many video access units ffmpeg reads off `playlist`, from its oldest
@@ -259,12 +353,7 @@ fn units_read_by_ffmpeg(playlist: &Path) -> usize {
 /// its end, before the stream is finished and after.
 #[test]
 fn ffmpeg_reads_a_live_playlist_across_a_discontinuity() {
-    if std::process::Command::new("ffmpeg")
-        .arg("-version")
-        .output()
-        .is_err()
-    {
-        eprintln!("ffmpeg not on PATH: skipped");
+    if ffmpeg_missing() {
         return;
     }
     let dir = tmpdir("ffmpeg");

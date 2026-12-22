@@ -62,12 +62,12 @@ public final class HlsPublisherBuilder {
     }
 
     /**
-     * The wall-clock age, in milliseconds, at which an open segment counts as
-     * stalled in the keyframe-driven flow: it adds one to
-     * {@link HlsStats#forcedCuts()} and is not cut; it stays open until the
-     * next video access unit that cuts, or {@code finish()}. {@code 0} leaves
-     * the library default ({@code 2 × segmentDuration}); it does not reset an
-     * earlier non-zero value.
+     * The wall-clock age, in milliseconds, at which a segment of a raw relay
+     * whose caller cuts by itself is cut without it, counted in
+     * {@link HlsStats#forcedCuts()}. Not used by a mux publisher with video,
+     * nor before the relay's first explicit cut. {@code 0} leaves the library
+     * default ({@code 2 × segmentDuration}); it does not reset an earlier
+     * non-zero value.
      *
      * @throws IllegalArgumentException if {@code ms < 0}
      */

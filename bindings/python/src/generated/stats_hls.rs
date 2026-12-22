@@ -63,10 +63,11 @@ pub struct HlsStats {
     pub bytes_pushed_total: u64,
     /// Bytes in the currently-open segment (0 between cuts).
     pub open_segment_bytes: u64,
-    /// Segments that outlived the configured maximum segment duration on
-    /// the wall clock with no cut (keyframe-driven flow only): the producer
-    /// stalled. Each counts once and stays open; despite the name nothing
-    /// is cut. A GOP longer than the target does not count; the mux
+    /// Segments cut on the wall clock because the cuts that drive the
+    /// stream did not come: no video access unit reached the mux publisher
+    /// for a whole target duration while metadata or audio went on, or a
+    /// caller that cuts by itself let a segment outlive the maximum segment
+    /// duration. A GOP longer than the target does not count; the mux
     /// publisher shell cuts it in media time.
     pub forced_cuts: u64,
 }

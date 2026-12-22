@@ -385,12 +385,11 @@ impl PyHlsPublisherBuilder {
         Ok(slf)
     }
 
-    /// The wall-clock age (ms) at which an open segment counts as stalled in
-    /// the keyframe-driven flow: it adds one to `HlsStats.forced_cuts` and is
-    /// not cut; it stays open until the next video access unit that cuts, or
-    /// `finish()`. A raw relay or a stream without video is cut on the wall
-    /// clock at `segment_duration` instead. Defaults to
-    /// `2 × segment_duration`; must be `≥ segment_duration` at `build()`.
+    /// The wall-clock age (ms) at which a segment of a raw relay whose caller
+    /// cuts by itself is cut without it, counted in `HlsStats.forced_cuts`.
+    /// Not used by a mux publisher with video, nor before the relay's first
+    /// explicit cut. Defaults to `2 × segment_duration`; must be
+    /// `≥ segment_duration` at `build()`.
     ///
     /// `ms == 0` leaves the library default in place (matching the C ABI): a
     /// fresh builder is already seeded with the default, and `tst-hls`

@@ -661,8 +661,8 @@ the full producer + JavaScript client contract for both hls.js paths.
   segment opens PAT → PMT → IDR, decodable from its first byte.
 - **Segment 0 follows the same rule.** On the first video access unit,
   `MuxPublisher` tells the publisher that keyframes drive segmentation, so
-  segment 0 is never cut on the wall clock at `segment_duration`, however
-  the producer is paced. Metadata or audio pushed before that access unit
+  segment 0 is not cut on the wall clock at `segment_duration` while video
+  arrives. Metadata or audio pushed before that access unit
   stays in segment 0 with the first GOP, and the segment closes once its
   media span from the first video access unit reaches `segment_duration`.
   Only a stream without video keeps the wall-clock rule.
@@ -677,22 +677,26 @@ the full producer + JavaScript client contract for both hls.js paths.
   which counts the marked segments that have left the window. A raw
   `push_ts` relay marks nothing: the publisher does not read the timestamps
   of a relayed stream.
-- **`max_segment_duration` counts a stalled producer.** In the
-  keyframe-driven flow segments are cut in media time only. An open segment
-  older on the wall clock than `max_segment_duration` (default
-  `2 × segment_duration`, must be `≥ segment_duration`) increments the
-  `forced_cuts` stats counter, once per segment, and is not cut: despite the
-  counter's name, a non-zero `forced_cuts` means the producer stalled. The
-  clock is checked when bytes are pushed. The segment stays open until the
-  next video access unit that cuts, and then closes with its media duration,
-  so a pause never makes an `#EXTINF` longer than the target. While video is
-  missing and KLV or audio goes on, they go into that one segment: it keeps
-  growing, and the playlist gains no segment until video returns or the
-  stream is finished. Watch `forced_cuts` and `current_segment_age` if your
-  video source can stop on its own.
+- **When video stops, the clock cuts.** While KLV or audio goes on, the
+  first push at least one target duration after the last video access unit
+  closes the open segment, and from then on a segment is cut once it has been
+  open for `segment_duration`, so the playlist goes on and no file grows
+  without a bound. Each such cut increments the `forced_cuts` stats counter:
+  a non-zero value means video stopped. The clock is checked when bytes are
+  pushed. `#EXTINF` is then the time the segment was open, or the target when
+  that would round above it: the segment that holds the last video is usually
+  open for longer than the target, and so is every segment when pushes come
+  less often than the target. The first video access unit after the pause,
+  keyframe or not, starts a new segment, marked `#EXT-X-DISCONTINUITY` when
+  its PTS left the timeline. A video cadence slower than the target counts as
+  video that stopped, if something else is pushed between the frames.
+- **`max_segment_duration` guards your own cuts.** A raw `push_ts` relay that
+  calls `cut_segment` itself is cut without it once a segment is that old
+  (default `2 × segment_duration`, must be `≥ segment_duration`), counted in
+  `forced_cuts` too. A `MuxPublisher` with video does not use it.
 - **`#EXTINF` reflects media (PTS) duration** when driven through
   `MuxPublisher`; the raw `push_ts` relay path falls back to wall-clock,
-  held to `segment_duration`.
+  held to the target.
 - **Raw `push_ts` relays** cut on the wall clock at `segment_duration`. They
   inherit the upstream stream's PSI cadence and keyframe placement: a
   segment starts with PAT, PMT and a keyframe only if the upstream happens

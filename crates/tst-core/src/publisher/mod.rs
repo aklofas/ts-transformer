@@ -81,16 +81,28 @@ pub trait Publisher {
     /// The shell tells the publisher that keyframes, not the wall clock,
     /// will drive its cuts.
     ///
-    /// The `MuxPublisher` pipeline shell calls this once, on its first video
-    /// access unit, when [`segment_duration`] is `Some`. It closes nothing:
-    /// a publisher with a wall-clock fallback (HLS) stops cutting on the
-    /// wall clock from then on, so the segment already open,
+    /// The `MuxPublisher` pipeline shell calls this on every video access
+    /// unit, when [`segment_duration`] is `Some`. It closes nothing: a
+    /// publisher with a wall-clock fallback (HLS) does not cut on the wall
+    /// clock while these calls keep coming, so the segment already open,
     /// even one that metadata or audio opened before the first video access
     /// unit, is cut by the shell's media-time bound. The default does
     /// nothing.
     ///
     /// [`segment_duration`]: Self::segment_duration
     fn keyframe_driven(&mut self) {}
+
+    /// How many segments the publisher has cut on its own clock although
+    /// explicit cuts drive it, because none came (HLS: video stopped while
+    /// metadata or audio went on).
+    ///
+    /// The `MuxPublisher` pipeline shell reads this before it cuts: a segment
+    /// opened by such a cut does not start where the shell's last one did, so
+    /// the shell leaves its duration to the publisher. The default, for a
+    /// publisher that never cuts by itself, is 0.
+    fn forced_cuts(&self) -> u64 {
+        0
+    }
 
     /// Cleanly finalize: flush pending segment, write a terminating
     /// playlist tag (e.g., HLS `#EXT-X-ENDLIST`), tear down sinks.

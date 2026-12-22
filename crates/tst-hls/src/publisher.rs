@@ -198,13 +198,18 @@ impl Publisher for HlsPublisher {
         Some(s.segmenter.segment_duration())
     }
 
-    /// From now on the wall-clock cut at `segment_duration` stops: the
-    /// shell's explicit cuts drive segmentation, and nothing is cut on the
-    /// wall clock (`max_segment_duration` only counts a stall). Nothing is
-    /// closed, written or counted by this call.
+    /// A video access unit arrives: the shell's explicit cuts drive
+    /// segmentation, and the wall-clock cut at `segment_duration` rests until
+    /// a target duration has passed without another. Nothing is closed,
+    /// written or counted by this call.
     fn keyframe_driven(&mut self) {
         let mut s = self.state.lock().expect("HlsPublisher poisoned");
-        s.segmenter.note_explicit_cut();
+        s.segmenter.video_au(Instant::now());
+    }
+
+    fn forced_cuts(&self) -> u64 {
+        let s = self.state.lock().expect("HlsPublisher poisoned");
+        s.segmenter.forced_cuts()
     }
 
     fn finish(mut self) -> Result<(), HlsError> {
@@ -367,10 +372,9 @@ mod tests {
         assert!(pl.contains("segment_00000.ts"));
     }
 
-    /// The `keyframe_driven` signal the mux publisher shell sends on its
-    /// first video access unit closes nothing: nothing is written or
-    /// counted, and the first segment is then cut by no wall clock, neither
-    /// at `segment_duration` nor at the stall guard, which only counts.
+    /// The `keyframe_driven` signal the mux publisher shell sends on each
+    /// video access unit closes nothing: nothing is written or counted. The
+    /// clock cuts once a target duration has passed without another.
     #[test]
     fn keyframe_driven_only_arms_keyframe_driven_segmenting() {
         let dir = tmpdir("intent");
@@ -380,6 +384,7 @@ mod tests {
             ..HlsConfig::default()
         };
         let mut p = HlsPublisher::with_config(cfg).unwrap();
+        let signalled = std::time::Instant::now();
         p.keyframe_driven();
         let (stats, hls) = (p.stats(), p.hls_stats());
         assert_eq!(stats.segments_written, 0);
@@ -392,17 +397,13 @@ mod tests {
         let d = p.segment_duration().unwrap();
         {
             let mut s = p.state.lock().unwrap();
-            let now = std::time::Instant::now();
-            s.segmenter
-                .tick_at(now + d + Duration::from_millis(1))
-                .unwrap();
-            assert_eq!(s.segmenter.segments_written(), 1, "segment 0 still open");
-            assert_eq!(s.segmenter.open_segment_bytes(), 376);
-            s.segmenter
-                .tick_at(now + 2 * d + Duration::from_millis(1))
-                .unwrap();
-            assert_eq!(s.segmenter.forced_cuts(), 1, "the stall is counted");
+            s.segmenter.tick_at(signalled + d).unwrap();
             assert_eq!(s.segmenter.open_segment_bytes(), 376, "still open");
+            assert_eq!(s.segmenter.forced_cuts(), 0);
+            let now = std::time::Instant::now();
+            s.segmenter.tick_at(now + d).unwrap();
+            assert_eq!(s.segmenter.open_segment_bytes(), 0, "cut");
+            assert_eq!(s.segmenter.forced_cuts(), 1);
         }
         p.finish().unwrap();
     }
@@ -430,9 +431,8 @@ mod tests {
         p.keyframe_driven();
         {
             let mut s = p.state.lock().unwrap();
-            s.segmenter
-                .tick_at(now + d + Duration::from_millis(1))
-                .unwrap();
+            // Segment 0 is older than `d`, the last signal is not.
+            s.segmenter.tick_at(now + d).unwrap();
             assert_eq!(
                 s.segmenter.open_segment_bytes(),
                 376,

@@ -127,13 +127,18 @@ impl MuxPublisherStatsHandle {
 /// AU, with no open segment yet, opens the first segment without a
 /// zero-duration cut.
 ///
-/// When `min` is `Some`, the first video AU first calls
+/// When `min` is `Some`, every video AU first calls
 /// [`Publisher::keyframe_driven`]: nothing is closed, and the publisher
-/// learns that explicit cuts drive segmentation from the segment already
-/// open on. Metadata or audio pushed before that AU stays in segment 0,
-/// which the shell cuts once its media span from the first video AU reaches
-/// `min`. A stream without video sends no such signal and keeps the
-/// publisher's own rule.
+/// learns that explicit cuts drive segmentation. Metadata or audio pushed
+/// before the first AU stays in segment 0, which the shell cuts once its
+/// media span from the first video AU reaches `min`. A stream without video
+/// sends no such signal and keeps the publisher's own rule.
+///
+/// When video stops and the publisher cuts by itself meanwhile
+/// ([`Publisher::forced_cuts`]), the first AU after the pause, a keyframe or
+/// not, begins a segment. The one it closes holds no video, so the publisher
+/// times it (a cut with a zero duration); the new one is marked
+/// discontinuous when rule 4 would mark it.
 ///
 /// `last_video_pts` and the open segment's start are recorded when the hook
 /// runs, before the muxer push. A push the muxer then rejects (a full
@@ -154,6 +159,8 @@ pub struct Segmented<P: Publisher> {
     /// The publisher's [`Publisher::segment_duration`], read once: the
     /// media-time bound a segment may reach. `None` cuts on every keyframe.
     min_segment: Option<Duration>,
+    /// [`Publisher::forced_cuts`] at the last video AU.
+    forced_cuts_seen: u64,
     /// Whether a media-time forced cut has been logged at warn level yet.
     warned_forced_cut: bool,
     counters: Arc<Counters>,
@@ -186,6 +193,7 @@ impl<P: Publisher> Segmented<P> {
             last_video_pts: None,
             last_gap_ticks: 0,
             min_segment,
+            forced_cuts_seen: 0,
             warned_forced_cut: false,
             counters: Arc::default(),
             last_error: Vec::new(),
@@ -252,6 +260,24 @@ impl<P: Publisher> Segmented<P> {
         (ticks_duration(next) >= bound).then_some(Cut::Forced)
     }
 
+    /// Whether the publisher has cut by itself since the last video AU: the
+    /// open segment then holds no video.
+    fn publisher_cut(&self) -> bool {
+        self.publisher.forced_cuts() != self.forced_cuts_seen
+    }
+
+    /// The open segment's media duration up to its last video AU; zero, which
+    /// leaves it to the publisher's clock, when it holds no video. `None`
+    /// when the shell has none open.
+    fn open_duration(&self) -> Option<Duration> {
+        let (start, last) = (self.segment_start_pts?, self.last_video_pts?);
+        Some(if self.publisher_cut() {
+            Duration::ZERO
+        } else {
+            media_span(start, last)
+        })
+    }
+
     /// Cut the open segment with its media duration and start a new one,
     /// marked as a new timeline when `discontinuous`.
     fn cut(&mut self, media_dur: Duration, discontinuous: bool) -> Result<(), P::Error> {
@@ -289,18 +315,31 @@ impl<P: Publisher + Send> Transport for Segmented<P> {
     fn close(&mut self) {}
 
     fn on_video_au(&mut self, pts: Pts90khz, key_frame: bool) -> Result<bool, TransportError> {
-        if self.last_video_pts.is_none() && self.min_segment.is_some() {
-            // Keyframes drive this stream's cuts from here on, so a
+        if self.min_segment.is_some() {
+            // Keyframes drive this stream's cuts while video arrives, so a
             // wall-clock fallback (HLS: the raw-relay cut at
-            // `segment_duration`) no longer applies. Sent on the
-            // first video AU, not at construction, so a stream without video
-            // keeps the publisher's own rule; sent even after metadata or
-            // audio bytes, so the segment they opened is cut by the shell's
-            // media-time bound instead of mid-GOP by the wall clock.
+            // `segment_duration`) does not apply. Not sent at construction,
+            // so a stream without video keeps the publisher's own rule; sent
+            // even after metadata or audio bytes, so the segment they opened
+            // is cut by the shell's media-time bound instead of mid-GOP by
+            // the wall clock.
             self.publisher.keyframe_driven();
         }
         let mut cut = false;
-        if let Some(start) = self.segment_start_pts {
+        if let (Some(last), true) = (self.last_video_pts, self.publisher_cut()) {
+            // Video returns to a segment the publisher opened without it.
+            let start = self.segment_start_pts.unwrap_or(last);
+            let reason = self.cut_reason(start, pts, media_span(start, pts), key_frame);
+            let discontinuous = matches!(reason, Some(Cut::Discontinuity | Cut::Gap));
+            tracing::debug!(
+                discontinuous,
+                "segment cut on the first access unit after a pause without video"
+            );
+            if let Err(e) = self.cut(Duration::ZERO, discontinuous) {
+                return Err(self.fail(e));
+            }
+            cut = true;
+        } else if let Some(start) = self.segment_start_pts {
             let span = media_span(start, pts);
             if let Some(reason) = self.cut_reason(start, pts, span, key_frame) {
                 let to_last = self.last_video_pts.map_or(0, |p| media_delta(start, p));
@@ -341,6 +380,7 @@ impl<P: Publisher + Send> Transport for Segmented<P> {
             .last_video_pts
             .map_or(0, |p| media_delta(p, pts).max(0));
         self.last_video_pts = Some(pts);
+        self.forced_cuts_seen = self.publisher.forced_cuts();
         Ok(cut)
     }
 }
@@ -576,11 +616,7 @@ impl<P: Publisher + Send> MuxPublisher<P> {
     /// is cut.
     pub fn cut_segment(&self) -> Result<(), MuxPublisherError<P::Error>> {
         let cut = self.0.with_parts(|muxer, seg| {
-            let media_dur = match (seg.segment_start_pts, seg.last_video_pts) {
-                (Some(start), Some(end)) => media_span(start, end),
-                _ => Duration::ZERO,
-            };
-            seg.cut(media_dur, false)?;
+            seg.cut(seg.open_duration().unwrap_or_default(), false)?;
             muxer.request_psi();
             Ok(())
         });
@@ -643,12 +679,10 @@ impl<P: Publisher + Send> MuxPublisher<P> {
     /// handed back for caller disposal.
     pub fn finish(self) -> Result<P, MuxPublisherError<P::Error>> {
         // `with_parts` sends queued tail bytes before the cut runs.
-        let cut = self
-            .0
-            .with_parts(|_, seg| match (seg.segment_start_pts, seg.last_video_pts) {
-                (Some(start), Some(end)) => seg.cut(media_span(start, end), false),
-                _ => Ok(()),
-            });
+        let cut = self.0.with_parts(|_, seg| match seg.open_duration() {
+            Some(media_dur) => seg.cut(media_dur, false),
+            None => Ok(()),
+        });
         match cut {
             Ok(r) => r.map_err(MuxPublisherError::Publisher)?,
             Err(PartsError::Poisoned) => {}
@@ -2093,11 +2127,11 @@ mod tests {
         }
     }
 
-    /// A publisher that reports a bound gets one `keyframe_driven` signal,
-    /// on the first video AU and none at construction; one that reports no
+    /// A publisher that reports a bound gets a `keyframe_driven` signal before
+    /// each video AU's bytes and none at construction; one that reports no
     /// bound gets nothing. No cut is sent for it.
     #[test]
-    fn a_bounded_publisher_is_told_on_the_first_video_au_that_keyframes_drive_cuts() {
+    fn a_bounded_publisher_is_told_of_every_video_au() {
         for bound in [TARGET, None] {
             let p = Bounded(OpLogPublisher { ops: vec![] }, bound);
             let mp = MuxPublisher::with_config(p, test_muxer_config()).unwrap();
@@ -2112,12 +2146,101 @@ mod tests {
             let ops = without_closing_cut(mp.finish().unwrap().0.ops);
             match bound {
                 Some(_) => {
+                    let signals = ops.iter().filter(|o| **o == Op::KeyframeDriven).count();
+                    assert_eq!(signals, 2, "ops: {ops:?}");
                     assert_eq!(ops[0], Op::KeyframeDriven, "ops: {ops:?}");
-                    assert!(ops[1..].iter().all(|o| matches!(o, Op::Push(_))), "{ops:?}");
+                    assert!(matches!(ops.last(), Some(Op::Push(_))), "ops: {ops:?}");
                 }
                 None => assert!(ops.iter().all(|o| matches!(o, Op::Push(_))), "{ops:?}"),
             }
         }
+    }
+
+    /// Records each cut as (media duration, marks the next segment), and says
+    /// it has cut `forced` times by itself.
+    #[derive(Default)]
+    struct SelfCutting {
+        cuts: Vec<(Duration, bool)>,
+        forced: u64,
+    }
+
+    impl Publisher for SelfCutting {
+        type Error = MemErr;
+        fn push_ts(&mut self, _ts: &[u8]) -> Result<(), MemErr> {
+            Ok(())
+        }
+        fn cut_segment(&mut self) -> Result<(), MemErr> {
+            unreachable!("the shell states a duration")
+        }
+        fn cut_segment_with_duration(&mut self, d: Duration) -> Result<(), MemErr> {
+            self.cuts.push((d, false));
+            Ok(())
+        }
+        fn cut_segment_discontinuous(&mut self, d: Duration) -> Result<(), MemErr> {
+            self.cuts.push((d, true));
+            Ok(())
+        }
+        fn segment_duration(&self) -> Option<Duration> {
+            TARGET
+        }
+        fn forced_cuts(&self) -> u64 {
+            self.forced
+        }
+        fn finish(self) -> Result<(), MemErr> {
+            Ok(())
+        }
+        fn stats(&self) -> PublisherStats {
+            PublisherStats::default()
+        }
+    }
+
+    /// Video at 10 s and 10.1 s, then the publisher cuts by itself.
+    fn shell_after_a_publisher_cut() -> MuxPublisher<SelfCutting> {
+        let mp = MuxPublisher::with_config(SelfCutting::default(), test_muxer_config()).unwrap();
+        for pts in [900_000, 909_000] {
+            mp.push_video(&h264_au(), Pts90khz::new(pts), pts == 900_000)
+                .unwrap();
+        }
+        mp.0.with_transport(|t| t.publisher.forced += 1);
+        mp
+    }
+
+    /// The first AU after the publisher's own cut begins a segment, leaves the
+    /// closed one's duration to the publisher, and marks the new one only when
+    /// its PTS left the timeline. Media time is counted from that AU again.
+    #[test]
+    fn video_after_a_publishers_own_cut_begins_a_segment() {
+        for (pts, key, marked) in [
+            (918_000, true, false),
+            (918_000, false, false),
+            (1_800_000, true, true),
+            (1_800_000, false, true),
+            (0, false, true),
+        ] {
+            let mp = shell_after_a_publisher_cut();
+            mp.push_video(&h264_au(), Pts90khz::new(pts), key).unwrap();
+            mp.push_video(&h264_au(), Pts90khz::new(pts + 9_000), false)
+                .unwrap();
+            assert_eq!(
+                mp.finish().unwrap().cuts,
+                [
+                    (Duration::ZERO, marked),
+                    (Duration::from_millis(100), false)
+                ],
+                "video returns at {pts}, keyframe {key}"
+            );
+        }
+    }
+
+    /// The segment open after the publisher's own cut holds no video: the
+    /// span of the video before it is not its duration.
+    #[test]
+    fn a_segment_without_video_is_timed_by_its_publisher() {
+        let mp = shell_after_a_publisher_cut();
+        mp.cut_segment().unwrap();
+        assert_eq!(mp.finish().unwrap().cuts, [(Duration::ZERO, false)]);
+        let mp = shell_after_a_publisher_cut();
+        assert_eq!(mp.finish().unwrap().cuts, [(Duration::ZERO, false)]);
     }
 
     /// Bytes that reach the publisher before the first video AU (metadata

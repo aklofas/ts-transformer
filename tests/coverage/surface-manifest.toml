@@ -2060,6 +2060,15 @@ tier = "A"
 [[surface]]
 kind = "rust"
 crate = "tst-hls"
+item = "tst_hls::publisher::HlsPublisher::forced_cuts"
+owning_tests = ["crates/tst-pipeline/src/mux_publisher.rs", "crates/tst-hls/tests/playlist_rules.rs"]
+bindings = ["java:n/a(read by the mux publisher shell; HlsStats has the count)", "c:n/a(read by the mux publisher shell; tst_hls_publisher_get_forced_cuts has the count)", "python:n/a(read by the mux publisher shell; HlsStats has the count)", "swift:deferred", "kotlin:deferred"]
+scenario_ids = []
+tier = "A"
+
+[[surface]]
+kind = "rust"
+crate = "tst-hls"
 item = "tst_hls::publisher::HlsPublisher::keyframe_driven"
 owning_tests = ["crates/tst-hls/src/publisher.rs"]
 bindings = ["java:n/a(sent by the mux publisher shell the binding wraps)", "c:n/a(sent by the mux publisher shell the binding wraps)", "python:n/a(sent by the mux publisher shell the binding wraps)", "swift:deferred", "kotlin:deferred"]
@@ -2135,6 +2144,15 @@ crate = "tst-core"
 item = "tst_core::publisher::Publisher::segment_duration"
 owning_tests = ["crates/tst-core/src/publisher/mod.rs", "crates/tst-pipeline/src/mux_publisher.rs"]
 bindings = ["java:n/a(read by the mux publisher shell; the HLS builder sets the duration)", "c:n/a(read by the mux publisher shell; the HLS builder sets the duration)", "python:n/a(read by the mux publisher shell; the HLS builder sets the duration)", "swift:deferred", "kotlin:deferred"]
+scenario_ids = []
+tier = "A"
+
+[[surface]]
+kind = "rust"
+crate = "tst-core"
+item = "tst_core::publisher::Publisher::forced_cuts"
+owning_tests = ["crates/tst-pipeline/src/mux_publisher.rs", "crates/tst-hls/tests/playlist_rules.rs"]
+bindings = ["java:n/a(read by the mux publisher shell; HlsStats has the count)", "c:n/a(read by the mux publisher shell; tst_hls_publisher_get_forced_cuts has the count)", "python:n/a(read by the mux publisher shell; HlsStats has the count)", "swift:deferred", "kotlin:deferred"]
 scenario_ids = []
 tier = "A"
 

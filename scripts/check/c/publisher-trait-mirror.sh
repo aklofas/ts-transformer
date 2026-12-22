@@ -59,8 +59,11 @@ expected_sym() { # <trait method> -> required C symbol, or "SKIP:<reason>"
         # The bound is read by the MuxPublisher shell; a C caller configures it
         # with tst_hls_publisher_builder_segment_duration_ms.
         segment_duration)           echo "SKIP:read by the MuxPublisher shell; the C builder already sets it" ;;
-        # The MuxPublisher shell sends this signal itself on its first video AU.
+        # The MuxPublisher shell sends this signal itself on each video AU.
         keyframe_driven)            echo "SKIP:sent by the MuxPublisher shell; no raw-C caller needs it" ;;
+        # Read by the MuxPublisher shell before it cuts; a C caller reads the
+        # count with tst_hls_publisher_get_forced_cuts.
+        forced_cuts)                echo "SKIP:read by the MuxPublisher shell; C has the HLS getter" ;;
         # The MuxPublisher shell cuts discontinuous segments from the media
         # timeline it tracks; the raw-C push path has no such timeline.
         cut_segment_discontinuous)  echo "SKIP:called by the MuxPublisher shell; raw C has no timeline signal (deferred)" ;;

@@ -8,6 +8,10 @@ use std::time::{Duration, Instant};
 
 use crate::config::{HlsConfig, HlsMode};
 
+/// How far above the target duration an `#EXTINF`, written in milliseconds,
+/// still rounds down to it.
+const ROUNDING_MARGIN: Duration = Duration::from_millis(499);
+
 /// One completed segment on disk.
 #[derive(Debug, Clone)]
 pub(crate) struct Segment {
@@ -16,7 +20,7 @@ pub(crate) struct Segment {
     /// Filename relative to [`HlsConfig::output_dir`].
     pub filename: String,
     /// Media duration when the caller supplied one, else the monotonic time
-    /// since the segment was opened, at most the segment duration.
+    /// since the segment was opened, held to the target.
     pub duration: Duration,
     /// The segment starts a new timestamp sequence (`#EXT-X-DISCONTINUITY`).
     pub discontinuity: bool,
@@ -28,8 +32,6 @@ pub(crate) struct OpenSegment {
     pub(crate) filename: String,
     pub(crate) opened_at: Instant,
     discontinuity: bool,
-    /// Its stall has been counted in `forced_cuts`.
-    stalled: bool,
 }
 
 /// A segment evicted from the live playlist but retained on disk until its
@@ -45,9 +47,9 @@ pub(crate) struct GraceEntry {
 pub(crate) struct SegmentPolicy {
     mode: HlsMode,
     segment_duration: Duration,
-    /// How long a keyframe-driven segment may stay open before it counts as
-    /// stalled.
-    stall_cap: Duration,
+    /// How long a segment may stay open when a caller cuts by itself and
+    /// signals no video.
+    max_segment_duration: Duration,
     playlist_window: usize,
     /// Immutable `#EXT-X-TARGETDURATION` (seconds), chosen once at
     /// construction as the ceiling of the configured segment duration.
@@ -62,10 +64,12 @@ pub(crate) struct SegmentPolicy {
     pub(crate) current: Option<OpenSegment>,
     /// True once keyframe-driven cutting is armed: by `keyframe_driven` before
     /// any cut, or by the first explicit cut. Switches [`Self::tick`] from
-    /// wall-clock segmenting to keyframe-owned cutting, where it cuts nothing.
+    /// wall-clock segmenting to standing in for cuts that do not come.
     has_explicit_cuts: bool,
-    /// Segments that outlived `stall_cap` with no cut: the producer stalled.
-    /// Surfaced via `HlsStats::forced_cuts`.
+    /// When the last video access unit arrived; `None` when none was signalled.
+    last_video_at: Option<Instant>,
+    /// Segments cut on the clock while `has_explicit_cuts`. Surfaced via
+    /// `HlsStats::forced_cuts`.
     pub(crate) forced_cuts: u64,
     /// Largest total duration of any live playlist published so far. RFC 8216
     /// §6.2.2 sizes a removed segment's availability by the longest playlist
@@ -90,7 +94,7 @@ impl SegmentPolicy {
         Self {
             mode: config.mode,
             segment_duration,
-            stall_cap: config
+            max_segment_duration: config
                 .max_segment_duration
                 .unwrap_or_else(|| segment_duration.checked_mul(2).unwrap_or(Duration::MAX)),
             playlist_window: config.playlist_window,
@@ -100,6 +104,7 @@ impl SegmentPolicy {
             grace: VecDeque::new(),
             current: None,
             has_explicit_cuts: false,
+            last_video_at: None,
             forced_cuts: 0,
             longest_published: Duration::ZERO,
             pending_discontinuity: false,
@@ -132,6 +137,12 @@ impl SegmentPolicy {
         self.has_explicit_cuts = true;
     }
 
+    /// A video access unit arrives at `now`: its shell cuts in media time.
+    pub(crate) fn video_au(&mut self, now: Instant) {
+        self.has_explicit_cuts = true;
+        self.last_video_at = Some(now);
+    }
+
     /// The next segment opened starts a new timestamp sequence.
     pub(crate) fn mark_discontinuity(&mut self) {
         self.pending_discontinuity = true;
@@ -153,7 +164,6 @@ impl SegmentPolicy {
             filename,
             opened_at: now,
             discontinuity: std::mem::take(&mut self.pending_discontinuity),
-            stalled: false,
         });
     }
 
@@ -166,24 +176,28 @@ impl SegmentPolicy {
         }
     }
 
-    /// Whether the open segment must be cut at `now`; a stall is counted
-    /// here.
+    /// Whether the open segment must be cut at `now`; a cut in place of one
+    /// that did not come is counted here.
     pub(crate) fn tick(&mut self, now: Instant) -> bool {
-        let Some(open) = self.current.as_mut() else {
+        let Some(open) = self.current.as_ref() else {
             return false;
         };
         let elapsed = now.duration_since(open.opened_at);
         if self.has_explicit_cuts {
-            // Keyframe-driven flow: the `MuxPublisher` shell owns every cut
-            // (it cuts, with PSI, before a segment passes `segment_duration`
-            // of media time). A cut on the wall clock would list a stalled
-            // producer's pause as media, past the target duration, so a
-            // stall is only counted, once per segment.
-            if elapsed >= self.stall_cap && !open.stalled {
-                open.stalled = true;
-                self.forced_cuts += 1;
-            }
-            false
+            let due = match self.last_video_at {
+                // The `MuxPublisher` shell owns the cuts while video arrives
+                // (with PSI, before a segment passes `segment_duration` of
+                // media time). Without video for a whole target duration none
+                // will come, and metadata or audio alone is cut like a stream
+                // that has no video.
+                Some(at) => {
+                    now.duration_since(at) >= Duration::from_secs(self.target_duration_secs)
+                        && elapsed >= self.segment_duration
+                }
+                None => elapsed >= self.max_segment_duration,
+            };
+            self.forced_cuts += u64::from(due);
+            due
         } else {
             // Raw push_ts flow (pre-muxed TS relay): no keyframe signal exists,
             // wall-clock segmenting is all we have — unchanged v0.2.0 behavior.
@@ -211,10 +225,8 @@ impl SegmentPolicy {
     /// `open`'s file is complete at `now`: list the segment, and in LIVE mode
     /// move what no longer fits the playlist to the grace queue. Returns the
     /// segment's duration: `media_duration`, or the elapsed time when there is
-    /// none or it is zero (a degenerate single-AU segment), so `#EXTINF` is
-    /// never exactly zero. The elapsed time is held to the segment duration: a
-    /// pause is not media, and `#EXTINF` must round to at most the target (RFC
-    /// 8216 §4.3.3.1).
+    /// none or it is zero (a degenerate single-AU segment), at least 1 ms so
+    /// `#EXTINF` never reads zero, and held to the target.
     pub(crate) fn closed(
         &mut self,
         open: OpenSegment,
@@ -222,8 +234,8 @@ impl SegmentPolicy {
         now: Instant,
     ) -> Duration {
         let duration = media_duration.filter(|d| !d.is_zero()).unwrap_or_else(|| {
-            now.duration_since(open.opened_at)
-                .min(self.segment_duration)
+            let elapsed = now.duration_since(open.opened_at);
+            self.held(elapsed.max(Duration::from_millis(1)))
         });
         self.history.push_back(Segment {
             seq: open.seq,
@@ -235,6 +247,17 @@ impl SegmentPolicy {
             self.evict(now);
         }
         duration
+    }
+
+    /// `duration`, or the target when it would round above it, which RFC 8216
+    /// §4.3.3.1 forbids an `#EXTINF`.
+    fn held(&self, duration: Duration) -> Duration {
+        let target = Duration::from_secs(self.target_duration_secs);
+        if duration > target.saturating_add(ROUNDING_MARGIN) {
+            target
+        } else {
+            duration
+        }
     }
 
     fn evict(&mut self, now: Instant) {
@@ -344,36 +367,106 @@ mod tests {
         assert_eq!(p.forced_cuts, 0);
     }
 
+    /// The caller cuts and signals no video: only the maximum segment
+    /// duration bounds the segment on the clock.
     #[test]
-    fn a_stalled_keyframe_driven_segment_is_counted_once_and_never_cut() {
+    fn a_callers_own_cuts_are_backed_by_the_maximum_segment_duration() {
         let t0 = Instant::now();
-        let with_cap = |cap| {
-            SegmentPolicy::new(&HlsConfig {
+        for (cap, cut_at) in [(None, 4000), (Some(ms(2500)), 2500)] {
+            let mut p = SegmentPolicy::new(&HlsConfig {
                 segment_duration: ms(2000),
                 max_segment_duration: cap,
                 ..HlsConfig::default()
-            })
-        };
-        for (cap, stalled_at) in [(None, 4000), (Some(ms(2500)), 2500)] {
-            let mut p = with_cap(cap);
+            });
             p.note_explicit_cut();
             open(&mut p, t0);
-            for (at, stalls) in [(2000, 0), (stalled_at - 1, 0), (stalled_at, 1), (60_000, 1)] {
-                assert!(!p.tick(t0 + ms(at)), "{cap:?}: cut at {at} ms");
-                assert_eq!(p.forced_cuts, stalls, "{cap:?}: at {at} ms");
-            }
-            close(&mut p, Some(ms(2000)), t0 + ms(60_000));
-            open(&mut p, t0 + ms(60_000));
-            assert!(!p.tick(t0 + ms(60_000 + stalled_at)));
-            assert_eq!(p.forced_cuts, 2, "{cap:?}: the next segment's own stall");
+            assert!(!p.tick(t0 + ms(2000)), "{cap:?}: the segment duration");
+            assert!(!p.tick(t0 + ms(cut_at - 1)), "{cap:?}: before the cap");
+            assert_eq!(p.forced_cuts, 0);
+            assert!(p.tick(t0 + ms(cut_at)), "{cap:?}: at the cap");
+            assert_eq!(p.forced_cuts, 1);
         }
+    }
+
+    /// Video from 0 to `video_until`, a unit every 50 ms, and a metadata push
+    /// every `metadata_every` until 12 s, under a 2 s target: when each cut on
+    /// the clock came, and the duration its segment is listed with.
+    fn clock_cuts(video_until: u64, metadata_every: u64) -> Vec<(u64, u64)> {
+        let t0 = Instant::now();
+        let mut p = policy(HlsMode::Event, 2000, 6);
+        p.video_au(t0);
+        open(&mut p, t0);
+        let mut cuts = Vec::new();
+        for at in (50..=12_000).step_by(50) {
+            let now = t0 + ms(at);
+            let video = at <= video_until;
+            if video {
+                p.video_au(now);
+            }
+            if (video || at % metadata_every == 0) && p.tick(now) {
+                let listed = close(&mut p, None, now);
+                cuts.push((at, u64::try_from(listed.as_millis()).unwrap()));
+                open(&mut p, now);
+            }
+        }
+        assert_eq!(p.forced_cuts, cuts.len() as u64);
+        cuts
+    }
+
+    #[test]
+    fn without_video_for_a_target_duration_the_clock_cuts() {
+        for (video_until, metadata_every, want) in [
+            // Metadata at 10 Hz: the first cut one target after the last video.
+            (900, 100, &[(2900, 2000), (4900, 2000), (6900, 2000)][..]),
+            // The same with little video: the true length still rounds to 2.
+            (300, 100, &[(2300, 2300), (4300, 2000), (6300, 2000)]),
+            // 1 Hz: the first push at or after that moment.
+            (900, 1000, &[(3000, 2000), (5000, 2000), (7000, 2000)]),
+            // One push every 3 s: each segment is 3 s long and held to 2 s.
+            (900, 3000, &[(3000, 2000), (6000, 2000), (9000, 2000)]),
+        ] {
+            let cuts = clock_cuts(video_until, metadata_every);
+            assert_eq!(
+                cuts[..3],
+                *want,
+                "video until {video_until} ms, metadata every {metadata_every} ms"
+            );
+        }
+    }
+
+    /// While video arrives the shell owns every cut, however old the segment.
+    #[test]
+    fn a_long_gop_is_not_cut_on_the_clock() {
+        assert_eq!(clock_cuts(12_000, 100), []);
+    }
+
+    #[test]
+    fn returning_video_stops_the_clock_cuts() {
+        let t0 = Instant::now();
+        let mut p = policy(HlsMode::Event, 2000, 6);
+        p.video_au(t0);
+        open(&mut p, t0);
+        assert!(!p.tick(t0 + ms(1999)));
+        assert!(p.tick(t0 + ms(2000)), "a target duration without video");
+        close(&mut p, None, t0 + ms(2000));
+        open(&mut p, t0 + ms(2000));
+        p.video_au(t0 + ms(3000));
+        assert!(!p.tick(t0 + ms(4999)), "older than the segment duration");
+        assert!(p.tick(t0 + ms(5000)), "video is missing again");
     }
 
     /// RFC 8216 §4.3.3.1: `#EXTINF` rounds to at most the target.
     #[test]
-    fn a_duration_read_off_the_clock_is_held_to_the_segment_duration() {
+    fn a_duration_read_off_the_clock_is_held_to_the_target() {
         let t0 = Instant::now();
-        for (open_for, listed) in [(1999, 1999), (2000, 2000), (2001, 2000), (9000, 2000)] {
+        for (open_for, listed) in [
+            (0, 1),
+            (1999, 1999),
+            (2001, 2001),
+            (2499, 2499),
+            (2500, 2000),
+            (9000, 2000),
+        ] {
             let mut p = policy(HlsMode::Event, 2000, 6);
             for media in [None, Some(Duration::ZERO)] {
                 open(&mut p, t0);

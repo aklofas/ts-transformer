@@ -189,8 +189,7 @@ impl Segmenter {
     /// Cut the current segment at `now`, recording `media_duration` (from PTS)
     /// as the segment's duration. `None`, or a zero media duration (a
     /// degenerate single-AU segment), falls back to wall-clock elapsed, held
-    /// to the segment duration, so `#EXTINF` is never exactly zero. No-op if
-    /// no segment is open.
+    /// to the target duration. No-op if no segment is open.
     pub(crate) fn cut_at(
         &mut self,
         media_duration: Option<Duration>,
@@ -219,12 +218,16 @@ impl Segmenter {
     }
 
     /// Note that explicit (keyframe-driven) cuts drive segmentation.
-    /// Flips `tick` from wall-clock cutting to keyframe-owned cutting, where
-    /// it cuts nothing. Called by `HlsPublisher::keyframe_driven`
-    /// and by `HlsPublisher::cut_segment{,_with_duration}` before delegating
-    /// to the segmenter.
+    /// Flips `tick` from wall-clock cutting to standing in for a cut that does
+    /// not come. Called by `HlsPublisher::cut_segment{,_with_duration}` before
+    /// delegating to the segmenter.
     pub(crate) fn note_explicit_cut(&mut self) {
         self.policy.note_explicit_cut();
+    }
+
+    /// A video access unit arrives at `now`.
+    pub(crate) fn video_au(&mut self, now: Instant) {
+        self.policy.video_au(now);
     }
 
     /// The next segment opened starts a new timestamp sequence.
@@ -278,7 +281,7 @@ impl Segmenter {
         self.policy.allocated()
     }
 
-    /// Segments that outlived the stall cap with no cut.
+    /// Segments cut on the clock in place of a missing cut.
     pub(crate) fn forced_cuts(&self) -> u64 {
         self.policy.forced_cuts
     }
@@ -804,7 +807,7 @@ mod tests {
     }
 
     #[test]
-    fn explicit_mode_tick_counts_a_stall_and_keeps_the_segment_open() {
+    fn explicit_mode_tick_force_cuts_at_the_maximum() {
         let cfg = HlsConfig {
             output_dir: tmpdir(),
             mode: HlsMode::Event,
@@ -815,12 +818,12 @@ mod tests {
         s.note_explicit_cut();
         s.push_ts(&[0x47u8; 188]).unwrap();
         let open_at = s.current.as_ref().unwrap().opened_at;
-        // 5 s ≥ hard cap (2× 2 s = 4 s): a stall.
+        // 5 s ≥ hard cap (2× 2 s = 4 s): force-cut.
         s.tick_at(open_at + Duration::from_secs(5)).unwrap();
-        assert!(s.current.is_some(), "the shell's cuts own this segment");
+        assert!(s.current.is_none(), "the hard cap must force a cut");
         assert_eq!(s.forced_cuts, 1);
         assert_eq!(s.segments_written(), 1);
-        assert!(s.history.is_empty());
+        assert_eq!(s.history[0].duration, Duration::from_secs(2), "held");
     }
 
     #[test]
