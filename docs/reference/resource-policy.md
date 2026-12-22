@@ -244,10 +244,16 @@ so the caller's own rate of ends bounds them. What ended clients can hold for
 their servers is then at most:
 
 - 64 places x the largest send buffer, for `undelivered_timeout` at a time:
-  16 MiB with `sndbuf(131072)` (256 KiB each), about 170 MB with the buffer
-  Linux sizes itself (about 2.6 MB each, measured on loopback);
+  16 MiB with `sndbuf(131072)` (Linux doubles it to 256 KiB), 256 MiB without
+  `sndbuf`;
 - plus the ends of the last second x the same buffer: at 100 ends a second
-  another 25 MiB, or 260 MB.
+  another 25 MiB, or 400 MiB.
+
+Without `sndbuf` Linux sizes the buffer itself, up to the third value of
+`net.ipv4.tcp_wmem`: the figures take its default, 4 MiB (less on a machine
+with little memory), and grow with it. The buffer counts the kernel's own
+overhead too, so it holds fewer bytes of media than that: about 2.6 MB each,
+measured on loopback with that default.
 
 Each also costs one sleeping thread and one socket, and until its reset takes
 in what the server goes on sending, up to its receive buffer.
