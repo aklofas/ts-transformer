@@ -21,6 +21,7 @@ from __future__ import annotations
 
 import base64
 import gc
+import ipaddress
 import os
 import socket
 import struct
@@ -1042,6 +1043,29 @@ def test_undelivered_timeout_and_undelivered_bytes() -> None:
         assert wait_until(lambda: push.stats().undelivered_bytes > 0, WAIT_S)
         assert _tcp_row_state(client, ours) is None
         assert push.stats().undelivered_bytes > 50_000, push.stats()
+        assert server.read_to_the_end() == "a reset"
+    finally:
+        server.close()
+        push.close()
+
+
+@pytest.mark.skipif(sys.platform != "linux", reason="reads /proc/self/net/tcp")
+def test_a_push_to_given_addresses_has_the_undelivered_timeout_too() -> None:
+    """`connect_to` and `undelivered_timeout_ms` in one config: the URL's
+    host resolves nowhere, and the reset comes before the default 10 s."""
+    server = ScriptedRecordServer(stop_reading=True)
+    config = RtspClientConfig(
+        server.url.replace("127.0.0.1", "camera.invalid"),
+        sndbuf=262144,
+        connect_to=[ipaddress.ip_address("127.0.0.1")],
+        undelivered_timeout_ms=1_000,
+    )
+    assert repr(config).endswith('connect_to=["127.0.0.1"], undelivered_timeout_ms=1000)')
+    push = RtspClient.push(config, PushDescription.mp2t())
+    try:
+        _fill_the_kernel(push, server)
+        push.close()
+        assert wait_until(lambda: push.stats().undelivered_bytes > 0, WAIT_S)
         assert server.read_to_the_end() == "a reset"
     finally:
         server.close()

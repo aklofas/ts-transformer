@@ -1592,6 +1592,33 @@ class RtspPushTest {
     }
 
     /**
+     * {@code connectTo} and {@code undeliveredTimeoutMs} in one config: the URL's host resolves
+     * nowhere, and the reset comes before the default 10 s.
+     */
+    @Test
+    @Timeout(30)
+    void aPushToGivenAddressesHasTheUndeliveredTimeoutToo() throws Exception {
+        assumeTrue(isLinux(), "reads the client's socket in /proc/self/net/tcp");
+        try (ScriptedRecordServer peer = new ScriptedRecordServer(200, true)) {
+            RtspClientConfig config = RtspClientConfig
+                .builder(peer.url().replace("127.0.0.1", "camera.invalid"))
+                .keepalive(false).sndbuf(256 * 1024)
+                .connectTo(List.of(InetAddress.getByName("127.0.0.1")))
+                .undeliveredTimeoutMs(1_000).build();
+            assertTrue(config.toString().endsWith("connectTo=[127.0.0.1], undeliveredTimeoutMs=1000)"),
+                config.toString());
+            RtspPushSession push = RtspClient.push(config, PushDescription.mp2t());
+            fillTheKernel(push, peer);
+            push.close();
+            long closed = System.nanoTime();
+            assertTrue(waitUntil(() -> push.stats().undeliveredBytes() > 0, scaledMs(10_000)),
+                "nothing counted");
+            assertTrue(System.nanoTime() - closed < TimeUnit.SECONDS.toNanos(9), "the default timeout");
+            assertTrue(peer.readToTheEnd().contains("Connection reset"), peer.readToTheEnd());
+        }
+    }
+
+    /**
      * A session closed before the sender it was converted into: the sender ends the push
      * later than the timeout after the session's close, and the closed session still
      * answers with what was not acknowledged. Its native reader is freed after that.

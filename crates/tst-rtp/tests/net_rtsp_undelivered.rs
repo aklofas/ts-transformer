@@ -147,12 +147,15 @@ fn stopped() -> (String, mpsc::Sender<()>, JoinHandle<Option<ErrorKind>>) {
     (url, open, server)
 }
 
-fn push_to(url: &str) -> RtspPush {
-    let client = RtspClientBuilder::new(url)
+fn client(url: &str) -> RtspClientBuilder {
+    RtspClientBuilder::new(url)
         .unwrap()
         .no_auto_keepalive(true)
-        .undelivered_timeout(BOUND);
-    RtspPush::connect(client, &PushDescription::Mp2t).unwrap()
+        .undelivered_timeout(BOUND)
+}
+
+fn push_to(url: &str) -> RtspPush {
+    RtspPush::connect(client(url), &PushDescription::Mp2t).unwrap()
 }
 
 /// Send more than the server's kernel takes, and wait until the client's
@@ -234,5 +237,28 @@ fn a_cut_is_counted_and_warned_once() {
     assert!(line.message.contains("undelivered timeout"), "{line:?}");
     assert_eq!(line.undelivered, Some(counted));
     // The address alone: no scheme, no path.
+    assert_eq!(url, format!("rtsp://{}/live", line.peer));
+    drop(warnings);
+
+    // A client given its addresses: the warning names the one that was
+    // dialled in the end, not the first of the list and not the URL's host,
+    // which resolves nowhere.
+    let (url, open, server) = stopped();
+    let addrs = ["127.0.0.2", "127.0.0.1"].map(|a| a.parse().unwrap());
+    let named = client(&url.replace("127.0.0.1", "camera.invalid")).connect_to(&addrs);
+    let mut push = RtspPush::connect(named, &PushDescription::Mp2t).unwrap();
+    fill(&mut push);
+    let cut = push.stats_handle();
+    let ended = Instant::now();
+    drop(push);
+    while WARNINGS.lock().unwrap().len() < 2 {
+        assert!(ended.elapsed() < WAIT, "no second warning");
+        std::thread::sleep(Duration::from_millis(5));
+    }
+    assert!(ended.elapsed() >= BOUND, "cut after {:?}", ended.elapsed());
+    open.send(()).unwrap();
+    assert_eq!(server.join().unwrap(), Some(ErrorKind::ConnectionReset));
+    let line = &WARNINGS.lock().unwrap()[1];
+    assert_eq!(line.undelivered, Some(undelivered(&cut)));
     assert_eq!(url, format!("rtsp://{}/live", line.peer));
 }
