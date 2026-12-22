@@ -1,4 +1,7 @@
 //! Internal rolling segmenter — IDR-aligned cuts + duration-driven fallback.
+//!
+//! This module writes the files; [`SegmentPolicy`] decides. Neither reads the
+//! clock: the publisher passes `now` in.
 
 use std::collections::VecDeque;
 use std::fs::File;
@@ -9,6 +12,7 @@ use std::time::{Duration, Instant};
 
 use crate::config::{HlsConfig, HlsMode};
 use crate::error::HlsError;
+use crate::segment_policy::{Segment, SegmentPolicy};
 
 /// The media playlist's on-disk name under `output_dir`.
 pub(crate) const PLAYLIST_FILENAME: &str = "playlist.m3u8";
@@ -32,13 +36,13 @@ pub(crate) struct LiveStats {
 impl LiveStats {
     const NONE: u64 = u64::MAX;
 
-    fn new() -> Self {
+    fn new(base: Instant) -> Self {
         Self {
             segments_written: AtomicU64::new(0),
             bytes_pushed: AtomicU64::new(0),
             open_since_nanos: AtomicU64::new(Self::NONE),
             last_duration_nanos: AtomicU64::new(Self::NONE),
-            base: Instant::now(),
+            base,
         }
     }
 
@@ -58,10 +62,13 @@ impl LiveStats {
         self.segments_written.load(Ordering::Relaxed)
     }
 
-    pub(crate) fn current_segment_age(&self) -> Option<Duration> {
+    pub(crate) fn current_segment_age(&self, now: Instant) -> Option<Duration> {
         match self.open_since_nanos.load(Ordering::Relaxed) {
             Self::NONE => None,
-            n => Some(self.base.elapsed().saturating_sub(Duration::from_nanos(n))),
+            n => Some(
+                now.saturating_duration_since(self.base)
+                    .saturating_sub(Duration::from_nanos(n)),
+            ),
         }
     }
 
@@ -73,69 +80,22 @@ impl LiveStats {
     }
 }
 
-/// One completed segment on disk.
-#[derive(Debug, Clone)]
-pub(crate) struct Segment {
-    /// Monotonically-increasing sequence number (starts at 0).
-    pub seq: u64,
-    /// Filename relative to [`HlsConfig::output_dir`].
-    pub filename: String,
-    /// Media duration when the caller supplied one, else elapsed monotonic
-    /// time since the segment was opened.
-    pub duration: Duration,
-}
-
-/// A segment evicted from the live playlist but retained on disk until its
-/// RFC 8216 §6.2.2 availability window elapses (so clients mid-download of
-/// an older playlist don't get a 404).
-struct GraceEntry {
-    filename: String,
-    removed_at: Instant,
-    /// Removed-segment duration + the longest playlist that referenced it.
-    availability: Duration,
-}
-
 pub(crate) struct Segmenter {
-    config: HlsConfig,
     /// The validated output directory; every file operation goes through it.
     dir: std::sync::Arc<crate::secure_fs::OutputDir>,
-    /// Immutable `#EXT-X-TARGETDURATION` (seconds), chosen once at
-    /// construction as the ceiling of the configured segment duration.
-    /// RFC 8216 §6.2.1 forbids the value from changing once the playlist is
-    /// published, and §4.3.3.1 requires every EXTINF (rounded to the nearest
-    /// integer) to be ≤ this value — so we ceil the configured cap, never
-    /// floor it and never recompute it from observed history.
-    target_duration_secs: u64,
-    next_seq: u64,
+    policy: SegmentPolicy,
     live: Arc<LiveStats>,
-    history: VecDeque<Segment>,
-    grace: VecDeque<GraceEntry>,
-    current: Option<OpenSegment>,
-    /// True once keyframe-driven cutting is armed: by `keyframe_driven` before
-    /// any cut, or by the first explicit cut. Switches `tick` from wall-clock
-    /// segmenting to keyframe-owned cutting where only the hard cap force-cuts
-    /// (see [`Segmenter::tick_at`]).
-    has_explicit_cuts: bool,
-    /// Count of segments cut by the stall guard (no cut arrived in time).
-    /// Surfaced via `HlsStats::forced_cuts`.
-    forced_cuts: u64,
-    /// Largest total duration of any live playlist published so far. RFC 8216
-    /// §6.2.2 sizes a removed segment's availability by the longest playlist
-    /// that contained it, and rounded EXTINF values may sum past the slot
-    /// count times the target.
-    longest_published: Duration,
+    /// The open segment's file: `Some` exactly while the policy has one open.
+    open_file: Option<OpenFile>,
 }
 
-struct OpenSegment {
-    seq: u64,
-    filename: String,
+struct OpenFile {
     file: File,
-    opened_at: Instant,
     bytes_written: u64,
 }
 
 impl Segmenter {
-    pub(crate) fn new(config: HlsConfig) -> Result<Self, HlsError> {
+    pub(crate) fn new_at(config: &HlsConfig, now: Instant) -> Result<Self, HlsError> {
         // Ensure output_dir exists.
         let dir = std::sync::Arc::new(crate::secure_fs::OutputDir::open(&config.output_dir)?);
 
@@ -146,31 +106,17 @@ impl Segmenter {
                 || name == PLAYLIST_TMP_FILENAME
         });
 
-        // Integer ceil-of-seconds: the target is a conformance-critical value
-        // (RFC 8216 §4.3.3.1/§6.2.1), so compute it exactly without f64 rounding
-        // — `subsec_nanos() > 0` rounds a fractional duration up.
-        let target_duration_secs = (config.segment_duration.as_secs()
-            + u64::from(config.segment_duration.subsec_nanos() > 0))
-        .max(1);
-
         Ok(Self {
             dir,
-            config,
-            target_duration_secs,
-            next_seq: 0,
-            live: Arc::new(LiveStats::new()),
-            history: VecDeque::new(),
-            grace: VecDeque::new(),
-            longest_published: Duration::ZERO,
-            current: None,
-            has_explicit_cuts: false,
-            forced_cuts: 0,
+            policy: SegmentPolicy::new(config),
+            live: Arc::new(LiveStats::new(now)),
+            open_file: None,
         })
     }
 
-    /// Append TS bytes to the current segment (opens one if none). An empty
-    /// slice is a no-op.
-    pub(crate) fn push_ts(&mut self, ts_bytes: &[u8]) -> Result<(), HlsError> {
+    /// Append TS bytes to the current segment (opens one at `now` if none).
+    /// An empty slice is a no-op.
+    pub(crate) fn push_ts_at(&mut self, ts_bytes: &[u8], now: Instant) -> Result<(), HlsError> {
         if !ts_bytes.len().is_multiple_of(188) {
             return Err(HlsError::UnalignedPushTs {
                 len: ts_bytes.len(),
@@ -181,36 +127,44 @@ impl Segmenter {
         if ts_bytes.is_empty() {
             return Ok(());
         }
-        if self.current.is_none() {
-            self.open_new()?;
+        if self.open_file.is_none() {
+            self.open_new(now)?;
         }
-        let open = self.current.as_mut().expect("just opened");
+        let open = self.open_file.as_mut().expect("just opened");
         open.file.write_all(ts_bytes).map_err(HlsError::Io)?;
         open.bytes_written = open.bytes_written.saturating_add(ts_bytes.len() as u64);
         Ok(())
     }
 
-    /// Explicitly cut the current segment (called on keyframe by
-    /// MuxPublisher). No-op if no segment is currently open.
-    pub(crate) fn cut(&mut self) -> Result<(), HlsError> {
-        self.cut_with_duration(None)
-    }
-
-    /// Cut the current segment, recording `media_duration` (from PTS) as the
-    /// segment's duration. `None`, or a zero media duration (a degenerate
-    /// single-AU segment), falls back to wall-clock elapsed so `#EXTINF` is
-    /// never exactly zero. No-op if no segment is open.
-    pub(crate) fn cut_with_duration(
+    /// Cut the current segment at `now`, recording `media_duration` (from PTS)
+    /// as the segment's duration. `None`, or a zero media duration (a
+    /// degenerate single-AU segment), falls back to wall-clock elapsed so
+    /// `#EXTINF` is never exactly zero. No-op if no segment is open.
+    pub(crate) fn cut_at(
         &mut self,
         media_duration: Option<Duration>,
+        now: Instant,
     ) -> Result<(), HlsError> {
-        if let Some(open) = self.current.take() {
-            self.live
-                .open_since_nanos
-                .store(LiveStats::NONE, Ordering::Relaxed);
-            self.close_segment(open, media_duration)?;
-        }
-        Ok(())
+        let (Some(open), Some(mut open_file)) = (self.policy.begin_close(), self.open_file.take())
+        else {
+            return Ok(());
+        };
+        self.live
+            .open_since_nanos
+            .store(LiveStats::NONE, Ordering::Relaxed);
+        open_file.file.flush().map_err(HlsError::Io)?;
+        drop(open_file);
+        let duration = self.policy.closed(open, media_duration, now);
+        self.live
+            .last_duration_nanos
+            .store(LiveStats::nanos(duration), Ordering::Relaxed);
+        self.purge_grace(now);
+        // Every cut republishes the playlist on disk so an external static
+        // server (nginx, a CDN origin) can serve the stream while it runs,
+        // not only after `finish()`; the built-in server keeps rendering
+        // from memory. Written after eviction so the file never references
+        // a segment that is already in the grace queue.
+        self.write_playlist(false)
     }
 
     /// Note that explicit (keyframe-driven) cuts drive segmentation.
@@ -219,54 +173,19 @@ impl Segmenter {
     /// and by `HlsPublisher::cut_segment{,_with_duration}` before delegating
     /// to the segmenter.
     pub(crate) fn note_explicit_cut(&mut self) {
-        self.has_explicit_cuts = true;
+        self.policy.note_explicit_cut();
     }
 
-    /// Check duration cap and cut if exceeded.
-    pub(crate) fn tick(&mut self) -> Result<(), HlsError> {
-        self.tick_at(Instant::now())
-    }
-
-    /// [`tick`](Self::tick) with an injectable `now` so tests advance time
-    /// deterministically (mirrors [`purge_grace`](Self::purge_grace)).
+    /// Cut the open segment if the policy says so at `now`.
     pub(crate) fn tick_at(&mut self, now: Instant) -> Result<(), HlsError> {
-        let Some(open) = self.current.as_ref() else {
-            return Ok(());
-        };
-        let elapsed = now.duration_since(open.opened_at);
-        if self.has_explicit_cuts {
-            // Keyframe-driven flow: the `MuxPublisher` shell owns the
-            // media-time bound (it cuts, with PSI, before a segment passes
-            // `segment_duration`). This wall-clock cap only guards a stalled
-            // producer, so an open segment cannot grow without limit when
-            // access units stop arriving; such a cut does not start on an IDR.
-            let cap = self.config.max_segment_duration.unwrap_or_else(|| {
-                self.config
-                    .segment_duration
-                    .checked_mul(2)
-                    .unwrap_or(Duration::MAX)
-            });
-            if elapsed >= cap {
-                self.forced_cuts += 1;
-                self.cut()?;
-            }
-        } else if elapsed >= self.config.segment_duration {
-            // Raw push_ts flow (pre-muxed TS relay): no keyframe signal exists,
-            // wall-clock segmenting is all we have — unchanged v0.2.0 behavior.
-            //
-            // NOTE: a `MuxPublisher` signals `keyframe_driven` on its first
-            // video access unit, before that unit's bytes are pushed, so its
-            // stream leaves this branch there: segment 0, including any
-            // metadata or audio pushed ahead of the first video access unit,
-            // is cut by the shell's media-time bound like every other
-            // segment. A raw relay and a stream without video take this
-            // branch until their first explicit cut, if any. Such a cut is
-            // deliberately NOT
-            // counted in `forced_cuts` (pinned by
-            // raw_mode_tick_cuts_at_segment_duration_and_forced_cuts_stays_zero).
-            self.cut()?;
+        if self.policy.tick(now) {
+            self.cut_at(None, now)?;
         }
         Ok(())
+    }
+
+    pub(crate) fn has_open_segment(&self) -> bool {
+        self.open_file.is_some()
     }
 
     /// Visible segments for the playlist. Live history is already pruned by
@@ -274,33 +193,33 @@ impl Segmenter {
     /// availability window elapses); Event/Vod retain everything — so all
     /// modes render the full history.
     pub(crate) fn visible_segments(&self) -> &VecDeque<Segment> {
-        &self.history
+        &self.policy.history
     }
 
     /// First sequence number in `visible_segments`.
     pub(crate) fn media_sequence(&self) -> u64 {
-        self.history.front().map(|s| s.seq).unwrap_or(0)
+        self.policy.history.front().map(|s| s.seq).unwrap_or(0)
     }
 
     /// Bytes in the segment currently being written (zero between cuts).
     pub(crate) fn open_segment_bytes(&self) -> u64 {
-        self.current.as_ref().map(|o| o.bytes_written).unwrap_or(0)
+        self.open_file.as_ref().map_or(0, |o| o.bytes_written)
     }
 
     /// The configured segment duration (immutable after construction).
     pub(crate) fn segment_duration(&self) -> Duration {
-        self.config.segment_duration
+        self.policy.segment_duration()
     }
 
     /// Number of segment sequence numbers allocated in this run, including
     /// the segment that is still open.
     pub(crate) fn segments_written(&self) -> u64 {
-        self.next_seq
+        self.policy.allocated()
     }
 
     /// Segments cut by the stall guard (no cut arrived in time).
     pub(crate) fn forced_cuts(&self) -> u64 {
-        self.forced_cuts
+        self.policy.forced_cuts
     }
 
     /// The counters `stats()` reads without the publisher's lock.
@@ -309,8 +228,8 @@ impl Segmenter {
     }
 
     /// Cut any open segment (called on finish).
-    pub(crate) fn finalize(&mut self) -> Result<(), HlsError> {
-        self.cut()
+    pub(crate) fn finalize_at(&mut self, now: Instant) -> Result<(), HlsError> {
+        self.cut_at(None, now)
     }
 
     /// Resolve a request name against the authoritative set of segments this
@@ -325,13 +244,11 @@ impl Segmenter {
         &self,
         name: &str,
     ) -> Option<std::sync::Arc<crate::secure_fs::OutputDir>> {
-        let known = self.history.iter().any(|s| s.filename == name)
-            || self.grace.iter().any(|g| g.filename == name);
-        known.then(|| self.dir.clone())
+        self.policy.is_available(name).then(|| self.dir.clone())
     }
 
     pub(crate) fn mode(&self) -> HlsMode {
-        self.config.mode
+        self.policy.mode()
     }
 
     /// Immutable target duration for `#EXT-X-TARGETDURATION` (seconds).
@@ -341,58 +258,26 @@ impl Segmenter {
     /// from changing once the playlist is published, and §4.3.3.1 requires
     /// every EXTINF, rounded to the nearest integer, to be ≤ this value.
     pub(crate) fn target_duration_secs(&self) -> u64 {
-        self.target_duration_secs
+        self.policy.target_duration_secs()
     }
 
-    fn open_new(&mut self) -> Result<(), HlsError> {
-        let seq = self.next_seq;
-        self.next_seq += 1;
+    fn open_new(&mut self, now: Instant) -> Result<(), HlsError> {
+        let seq = self.policy.allocate();
         self.live
             .segments_written
-            .store(self.next_seq, Ordering::Relaxed);
+            .store(self.policy.allocated(), Ordering::Relaxed);
         let filename = format!("segment_{seq:05}.ts");
         let file = self.dir.create_new(&filename).map_err(HlsError::Io)?;
-        let opened_at = Instant::now();
+        self.policy.opened(seq, filename, now);
         self.live.open_since_nanos.store(
-            LiveStats::nanos(opened_at.saturating_duration_since(self.live.base)),
+            LiveStats::nanos(now.saturating_duration_since(self.live.base)),
             Ordering::Relaxed,
         );
-        self.current = Some(OpenSegment {
-            seq,
-            filename,
+        self.open_file = Some(OpenFile {
             file,
-            opened_at,
             bytes_written: 0,
         });
         Ok(())
-    }
-
-    fn close_segment(
-        &mut self,
-        mut open: OpenSegment,
-        media_duration: Option<Duration>,
-    ) -> Result<(), HlsError> {
-        open.file.flush().map_err(HlsError::Io)?;
-        drop(open.file);
-        let duration = media_duration
-            .filter(|d| !d.is_zero())
-            .unwrap_or_else(|| open.opened_at.elapsed());
-        let segment = Segment {
-            seq: open.seq,
-            filename: open.filename.clone(),
-            duration,
-        };
-        self.live
-            .last_duration_nanos
-            .store(LiveStats::nanos(duration), Ordering::Relaxed);
-        self.history.push_back(segment);
-        self.evict_if_needed()?;
-        // Every cut republishes the playlist on disk so an external static
-        // server (nginx, a CDN origin) can serve the stream while it runs,
-        // not only after `finish()`; the built-in server keeps rendering
-        // from memory. Written after eviction so the file never references
-        // a segment that is already in the grace queue.
-        self.write_playlist(false)
     }
 
     /// Render the playlist and replace `output_dir/playlist.m3u8` with it
@@ -407,7 +292,7 @@ impl Segmenter {
     /// change once published (RFC 8216 section 4.3.3.5), so it exists only
     /// once complete.
     pub(crate) fn write_playlist(&self, is_final: bool) -> Result<(), HlsError> {
-        if !is_final && self.config.mode == HlsMode::Vod {
+        if !is_final && self.policy.mode() == HlsMode::Vod {
             return Ok(());
         }
         let text = crate::playlist::render(self, is_final);
@@ -418,61 +303,53 @@ impl Segmenter {
             .map_err(HlsError::Io)
     }
 
-    fn evict_if_needed(&mut self) -> Result<(), HlsError> {
-        if !matches!(self.config.mode, HlsMode::Live) {
-            return Ok(());
+    /// Delete the files of removed segments whose availability window has
+    /// elapsed at `now` (best-effort).
+    pub(crate) fn purge_grace(&mut self, now: Instant) {
+        while let Some(filename) = self.policy.next_expired(now) {
+            let _ = self.dir.remove(&filename);
         }
-        let now = Instant::now();
-        let target = Duration::from_secs(self.target_duration_secs);
-        // RFC 8216 §6.2.2: never let the live playlist fall below 3× target.
-        // `playlist_window`/`segment_duration` are caller-controlled (settable
-        // via URL), so use clamped/checked arithmetic: an absurd value must
-        // neither truncate the retention window (early grace deletion → 404)
-        // nor overflow `Duration` (debug panic).
-        let min_duration = target.checked_mul(3).unwrap_or(Duration::MAX);
-        // The longest playlist that referenced an evicted segment: measured,
-        // floored at the full window at target duration.
-        let window_u32 = u32::try_from(self.config.playlist_window).unwrap_or(u32::MAX);
-        let window_floor = target.checked_mul(window_u32).unwrap_or(Duration::MAX);
+    }
+}
 
-        let longest_playlist = self.longest_published.max(window_floor);
-        let mut total: Duration = self.history.iter().map(|s| s.duration).sum();
-        while self.history.len() > self.config.playlist_window {
-            let front_dur = self.history.front().map(|s| s.duration).unwrap_or_default();
-            // Stop if evicting the oldest would drop the playlist below 3×
-            // target (this is what makes eviction duration-aware, not count-
-            // only).
-            if total.saturating_sub(front_dur) < min_duration {
-                break;
-            }
-            if let Some(evict) = self.history.pop_front() {
-                total = total.saturating_sub(evict.duration);
-                self.grace.push_back(GraceEntry {
-                    filename: evict.filename,
-                    removed_at: now,
-                    availability: evict.duration + longest_playlist,
-                });
-            }
-        }
-        // `total` is the playlist about to be published (history after
-        // eviction); later evictions must outlive it.
-        self.longest_published = self.longest_published.max(total);
-        self.purge_grace(now);
-        Ok(())
+/// The calls without a time, for the tests that do not script one.
+#[cfg(test)]
+impl Segmenter {
+    pub(crate) fn new(config: HlsConfig) -> Result<Self, HlsError> {
+        Self::new_at(&config, Instant::now())
     }
 
-    /// Delete grace-queued files whose RFC 8216 §6.2.2 availability window
-    /// (removed-segment duration + longest referencing playlist) has elapsed.
-    /// `now` is a parameter so tests can advance time deterministically.
-    pub(crate) fn purge_grace(&mut self, now: Instant) {
-        while let Some(front) = self.grace.front() {
-            if now.duration_since(front.removed_at) >= front.availability {
-                let entry = self.grace.pop_front().expect("front exists");
-                let _ = self.dir.remove(&entry.filename);
-            } else {
-                break;
-            }
-        }
+    pub(crate) fn push_ts(&mut self, ts_bytes: &[u8]) -> Result<(), HlsError> {
+        self.push_ts_at(ts_bytes, Instant::now())
+    }
+
+    pub(crate) fn cut(&mut self) -> Result<(), HlsError> {
+        self.cut_at(None, Instant::now())
+    }
+
+    pub(crate) fn cut_with_duration(&mut self, media: Option<Duration>) -> Result<(), HlsError> {
+        self.cut_at(media, Instant::now())
+    }
+
+    pub(crate) fn finalize(&mut self) -> Result<(), HlsError> {
+        self.finalize_at(Instant::now())
+    }
+}
+
+/// Lets a test look at the policy's state through its segmenter.
+#[cfg(test)]
+impl std::ops::Deref for Segmenter {
+    type Target = SegmentPolicy;
+
+    fn deref(&self) -> &SegmentPolicy {
+        &self.policy
+    }
+}
+
+#[cfg(test)]
+impl std::ops::DerefMut for Segmenter {
+    fn deref_mut(&mut self) -> &mut SegmentPolicy {
+        &mut self.policy
     }
 }
 
@@ -840,8 +717,7 @@ mod tests {
         // segmenter must fall back to wall-clock so EXTINF is never 0.000.
         s.cut_with_duration(Some(Duration::ZERO)).unwrap();
         assert_eq!(s.history.len(), 1);
-        // The segmenter reads `Instant::now()` itself, so the elapsed time
-        // is not injectable here: only assert it is non-zero.
+        // No scripted time here: only assert it is non-zero.
         assert!(s.history[0].duration > Duration::ZERO);
     }
 

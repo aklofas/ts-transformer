@@ -1,7 +1,7 @@
 //! [`HlsPublisher`] — implements [`tst_core::publisher::Publisher`].
 
 use std::sync::{Arc, Mutex};
-use std::time::Duration;
+use std::time::{Duration, Instant};
 
 use tst_core::publisher::{Publisher, PublisherStats};
 
@@ -60,7 +60,7 @@ impl HlsPublisher {
             return Err(HlsError::TlsDisabled);
         }
 
-        let segmenter = Segmenter::new(config)?;
+        let segmenter = Segmenter::new_at(&config, Instant::now())?;
         let live = segmenter.live_stats();
         let state = Arc::new(Mutex::new(State {
             segmenter,
@@ -150,8 +150,15 @@ impl Publisher for HlsPublisher {
             });
         }
         let mut s = self.state.lock().expect("HlsPublisher poisoned");
-        s.segmenter.tick()?;
-        s.segmenter.push_ts(ts_bytes)?;
+        let now = Instant::now();
+        s.segmenter.tick_at(now)?;
+        // The time a cut spent on the disk is not the next segment's.
+        let now = if s.segmenter.has_open_segment() {
+            now
+        } else {
+            Instant::now()
+        };
+        s.segmenter.push_ts_at(ts_bytes, now)?;
         self.live.add_bytes(ts_bytes.len() as u64);
         Ok(())
     }
@@ -159,13 +166,13 @@ impl Publisher for HlsPublisher {
     fn cut_segment(&mut self) -> Result<(), HlsError> {
         let mut s = self.state.lock().expect("HlsPublisher poisoned");
         s.segmenter.note_explicit_cut();
-        s.segmenter.cut()
+        s.segmenter.cut_at(None, Instant::now())
     }
 
     fn cut_segment_with_duration(&mut self, media_duration: Duration) -> Result<(), HlsError> {
         let mut s = self.state.lock().expect("HlsPublisher poisoned");
         s.segmenter.note_explicit_cut();
-        s.segmenter.cut_with_duration(Some(media_duration))
+        s.segmenter.cut_at(Some(media_duration), Instant::now())
     }
 
     /// The configured segment duration: `#EXT-X-TARGETDURATION` is its
@@ -199,7 +206,7 @@ impl Publisher for HlsPublisher {
         let mut out = PublisherStats::default();
         out.segments_written = self.live.segments_written();
         out.bytes_written = self.live.bytes_pushed();
-        out.current_segment_age = self.live.current_segment_age();
+        out.current_segment_age = self.live.current_segment_age(Instant::now());
         out.last_segment_duration = self.live.last_segment_duration();
         out
     }
@@ -214,7 +221,7 @@ impl HlsPublisher {
     /// mode) to disk. Callers still own taking/shutting down the HTTP server.
     fn finalize_and_write(&mut self) -> Result<(), HlsError> {
         let mut s = self.state.lock().expect("HlsPublisher poisoned");
-        s.segmenter.finalize()?;
+        s.segmenter.finalize_at(Instant::now())?;
         s.finished = true;
         s.segmenter.write_playlist(true)
     }
