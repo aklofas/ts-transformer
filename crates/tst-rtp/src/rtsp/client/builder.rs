@@ -334,14 +334,13 @@ impl RtspClientBuilder {
     /// measured on loopback). A size the system refuses fails the connect with
     /// [`RtspError::Io`]. A UDP session's media sockets are not affected.
     ///
-    /// What the kernel holds for a server that stops reading is freed only
-    /// when the client resets the connection: when its own 5 s write stall
-    /// ends it, and, on Linux and Android, when a push the caller cancelled
-    /// is closed (see [`RtspPush`](crate::RtspPush)'s "How it ends"). A drop,
-    /// and on macOS and Windows a cancel followed by a close, end the
-    /// connection at once and in order, and the kernel keeps what it holds
-    /// queued (on Linux about 340 s, measured, unless the server reads it):
-    /// this setting bounds that amount. A push's `close()` without a cancel
+    /// What the kernel holds for a server that stops reading is freed when
+    /// the client resets the connection: when its own 5 s write stall ends
+    /// it, and, on Linux and Android, when a push the caller cancelled is
+    /// closed (see [`RtspPush`](crate::RtspPush)'s "How it ends") and when
+    /// [`Self::undelivered_timeout`] has passed after any other end. On macOS
+    /// and Windows every end but the write stall leaves it to the system.
+    /// This setting bounds the amount. A push's `close()` without a cancel
     /// first sends its queued media and meets the write stall instead.
     ///
     /// [`Self::connect`] refuses 0 and a size above 256 MiB.

@@ -1462,9 +1462,9 @@ impl Driver {
         if let Some(mut stream) = self.stream.take() {
             let _ = self.poll.registry().deregister(stream.source());
             // This machine's kernel took no byte for the write-stall bound,
-            // or the caller cancelled the push: closing in order would leave
-            // what the kernel holds queued and retried for minutes, so the
-            // connection is reset.
+            // or the caller cancelled the push: nobody waits for what the
+            // kernel holds, so the connection is reset now and not after the
+            // tail's bound.
             let reset = reset
                 || (self.ending.load(Ordering::Acquire) == ENDING_ABANDON
                     && stream.unsent().is_some_and(|n| n > 0));

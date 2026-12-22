@@ -440,11 +440,23 @@ TEARDOWN with it when it was among that, and a server can also read the
 TEARDOWN and then meet the reset (a server that reads normally sees the same
 when the cancel comes right after a burst of media). A drop,
 after a cancel too, `Transport::close`, and a cancel followed by a
-`close()` on macOS and Windows end the connection at once and in order, and
-what the kernel still holds for a server that has stopped reading stays
-queued (on Linux about 340 s, measured, unless the server reads it);
-`sndbuf` bounds that amount. A push's `close()` without a cancel first sends its queued media, so
+`close()` on macOS and Windows end the connection at once and in order;
+`sndbuf` bounds what the kernel still holds then for a server that has
+stopped reading. A push's `close()` without a cancel first sends its queued media, so
 to a server that has stopped reading the write stall ends it, with a reset.
+
+`RtspClientBuilder::undelivered_timeout(duration)` (1 s to 60 s, 10 s by
+default; `connect()` refuses anything else) is how long an ended connection
+may hold bytes the server has not acknowledged. It counts from the end of the
+connection, and a server that takes a few bytes now and then does not prolong
+it. When it has passed the client resets the connection, logs one warning, and
+`PushStats::undelivered_bytes` says how many bytes a push lost; read it
+through a `PushStatsHandle` taken before the close. Raise it for a push over a
+slow link. No call waits for it: the client's own thread follows the
+connection. A process follows at most 64 ended connections at once, and the
+next one that still holds something is reset at its end. Linux and Android
+only: on macOS and Windows the setting is checked and has no effect, and the
+system keeps what it holds.
 
 ### Key types
 

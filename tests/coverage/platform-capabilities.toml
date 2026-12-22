@@ -320,6 +320,18 @@ which has Windows semantics, so the check is a documented no-op there.
 """
 
 [[platform_skip]]
+file = "crates/tst-rtp/tests/net_rtsp_undelivered.rs"
+platform = "macos-arm64,windows-msvc"
+capability = "tcp_unacknowledged_count"
+class = "gap"
+note = """
+The whole binary is `#![cfg(target_os = "linux")]`: it lets
+`undelivered_timeout` pass and reads the count and the warning. The client
+reads the kernel's count of unacknowledged bytes on Linux and Android only;
+elsewhere the setting is checked and the connection closes in order.
+"""
+
+[[platform_skip]]
 file = "crates/tst-hls/tests/net_http_admission.rs"
 platform = "macos-arm64,windows-msvc"
 capability = "tcp_unacknowledged_count"

@@ -508,8 +508,8 @@ when the operating system stops taking bytes, not from when the server
 stops reading; a server that keeps taking a few bytes within every 5 s
 holds the wait for as long as it does so, and the cancel is the way out.
 When the 5 s write stall ends the connection, the client resets it instead
-of closing it in order: closing in order would leave the kernel retrying
-what it holds for minutes. The stall is the kernel taking no byte for 5 s,
+of closing it in order: that server has had its time, and closing in order
+would leave the kernel retrying what it holds. The stall is the kernel taking no byte for 5 s,
 so it also ends a connection to a server that reads so slowly that its
 window opens less often than that (measured on loopback at 8 and 16 KB/s;
 the connection ended in order before). The client also resets the
@@ -533,13 +533,17 @@ wait for its peer as the caller's cancel does, but it is not the caller's
 cancel: nothing resets. Every other end closes in order, to
 a server that reads and to one that has stopped alike: a drop (in Rust after
 a cancel too), `Transport::close`, and on macOS and Windows, which give no
-count of unsent bytes, a cancel followed by a close. What the kernel still
-holds for a server that has stopped reading then stays queued until that
-server reads it or the kernel gives up (about 340 s, measured on Linux), at
-most the send buffer the system grants. `sndbuf` on the client's builder sets that
-buffer. A `close()` without a cancel first waits for the queued media, so to
+count of unsent bytes, a cancel followed by a close. On Linux and Android the
+client's thread then follows the connection until the server has acknowledged
+everything, and resets it when `undelivered_timeout` (10 s by default, 1 s to
+60 s) has passed since its end; the caller's cancel followed by the close,
+while the thread follows a connection the server ended first, resets it at
+once if bytes are unsent. `PushStats::undelivered_bytes` says what a push
+lost. On macOS and Windows the system keeps what it holds. That is at
+most the send buffer the system grants, which `sndbuf` on the client's builder
+sets. A `close()` without a cancel first waits for the queued media, so to
 a server that has stopped reading the write stall ends it, with a reset. No
-call waits longer for it.
+call waits longer for any of this.
 Keepalive pings go out one at a time: one still waiting for the connection
 to take its bytes is not followed by another, which falls due one interval
 later. However long such a server holds the connection, what waits on it

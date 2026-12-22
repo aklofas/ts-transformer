@@ -1040,28 +1040,29 @@ both keep pings on by default and refuse an interval with keepalive off.
 full disk behind it). The push's sends park, and after 5 s without progress
 the push ends. Or the caller cancels, closes or drops the push while the
 server reads nothing, and `ss -tn` shows the connection in `FIN-WAIT-1`
-with a large `Send-Q` for minutes.
+with a large `Send-Q` for some seconds.
 
 **Diagnosis:** the bytes sit in this machine's kernel, in the connection's
 send buffer, which Linux sizes by itself (measured on loopback: about
-2.6 MB). The client resets the connection, which frees them, in two cases:
+2.6 MB). The client resets the connection, which frees them, in three cases:
 when its own 5 s write stall ends it (a server that stopped reading, or one
 that reads so slowly that the kernel takes no byte for 5 s; measured on
-loopback at 8 and 16 KB/s), and, on Linux, when the caller cancelled the
+loopback at 8 and 16 KB/s); on Linux, when the caller cancelled the
 push before ending it (the push's cancel handle, then `close()`; in Python
 and on the JVM the session's cancel handle, then its close, or a sender
 shell's close after the shell's or the session's cancel handle; in Python a
-collection after it too). A Rust drop, and on macOS and Windows a cancel
-followed by an end, ends the connection at once and in order and leaves
-them queued: on Linux for about 340 s (measured), unless
-the server reads them. A push's `close()` without a cancel first sends its
+collection after it too); and, on Linux, when `undelivered_timeout` (10 s by
+default) has passed since any other end, such as a Rust drop. On macOS and
+Windows any end but the write stall is in order and leaves them to the
+system, which can keep them for minutes. A push's `close()` without a cancel first sends its
 queued media, so it meets the write stall and resets. Without `sndbuf` the kernel's buffer took about 5 s
 of a 4 Mbit/s stream to fill on loopback, so a silent server shows as
 stalled only after that.
 
 **Fix:** to stop a push to a server that reads nothing at once and free
-the kernel's buffer, fire its cancel handle, then close it. To bound what
-any other end leaves queued, size the buffer: `RtspClientBuilder::sndbuf(131072)` in Rust,
+the kernel's buffer, fire its cancel handle, then close it. To free it sooner
+after any other end, lower `undelivered_timeout` (at least 1 s; Linux). To
+bound what is queued, size the buffer: `RtspClientBuilder::sndbuf(131072)` in Rust,
 `RtspClientConfig(url, sndbuf=131072)` in Python,
 `RtspClientConfig.builder(url).sndbuf(131072)` on the JVM. Linux caps the
 request at `net.core.wmem_max` and then doubles it, so 131072 holds 256 KiB
@@ -1069,6 +1070,27 @@ without a warning under either default of the cap (4 194 304 on kernels
 since a 2025 change, 212 992 on older ones); a request above the cap holds
 twice the cap and the library logs a warning at every connect. Read the cap
 with `sysctl net.core.wmem_max` and raise it to hold more.
+
+**The end of a recording is missing on a slow link**
+
+**Symptom:** the server's recording of an RTSP push stops short of the last
+seconds, and its log shows a connection reset. The client logged "the peer did
+not acknowledge the last bytes within the undelivered timeout; connection
+reset", and the push's `undelivered_bytes` (`undeliveredBytes()`) is above 0.
+
+**Diagnosis:** the link or the server took longer than `undelivered_timeout`,
+10 s by default, to take what the kernel still held when the push ended. On
+Linux the client then resets the connection. With the log line "too many ended
+connections already wait for their peers to acknowledge the last bytes", 64
+other ended connections of the process were waiting, and this one was reset at
+its end.
+
+**Fix:** give the end more time: `RtspClientBuilder::undelivered_timeout(Duration::from_secs(60))`
+in Rust, `RtspClientConfig(url, undelivered_timeout_ms=60000)` in Python,
+`RtspClientConfig.builder(url).undeliveredTimeoutMs(60_000)` on the JVM; 60 s
+is the most. Or leave less in the kernel at the end with a smaller `sndbuf`:
+what does not fit there waits in the push's own queue, which `close()` and
+`finish()` write before the end.
 
 **The session ends right after `pause()`**
 

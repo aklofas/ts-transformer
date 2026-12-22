@@ -1,7 +1,7 @@
 # Resource policy
 
-How much memory an RTSP or WHEP server can be made to hold, which bound
-limits each queue, and what happens when a queue is full. New server
+How much memory an RTSP or WHEP server, or an RTSP client, can be made to
+hold, which bound limits each queue, and what happens when a queue is full. New server
 surfaces are designed against this page: each new queue gets a row in a
 queue table before it ships.
 
@@ -223,6 +223,23 @@ guide).
 | Request head | `max_header_bytes`, `max_headers` | refuse: answered `431` and the connection closed | `heads_too_large` |
 | Handshake, request head, idle keep-alive | `request_timeout`, 10 s | the connection is closed | `request_timeouts`, `tls_handshake_failures` for a failed handshake |
 | Connection ended by the server, bytes still in the kernel | the place under the cap, up to `write_timeout` | the connection is reset; at the cap, a newcomer of another source takes its place once its client has taken nothing for 3 s (or half of `write_timeout`) | `write_timeouts`, `connections_evicted` |
+
+## RTSP client
+
+A client that has ended leaves its last bytes with the kernel. On Linux and
+Android its thread follows the connection until the server has acknowledged
+them; on macOS and Windows the system keeps them as long as it does for any
+closed socket.
+
+| Queue | Bound | When full | Counter |
+|---|---|---|---|
+| Bytes an ended connection holds in the kernel | the send buffer (`sndbuf`), for `undelivered_timeout`, 10 s (1 s to 60 s) | the connection is reset when the time has passed since its end; progress does not restart it | `PushStats::undelivered_bytes` for a push; one warning per connection |
+| Ended connections followed, per process | 64, fixed | the next one that still holds bytes is reset at its end | the same two |
+
+The second bound counts connections, not bytes. Many clients that each end
+with a few bytes left can fill the 64 places, and a client that ends then
+loses its last bytes at once, before its 10 s. Each place costs one sleeping
+thread.
 
 ## Send-path ladder
 

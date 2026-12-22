@@ -1463,7 +1463,10 @@ runs. A program that closed everything pays nothing at exit.
 **Lifetimes are explicit.** The JVM binding releases native resources only on
 `close()` (try-with-resources): there is no `Cleaner` and no finalizer. A
 handle you never close keeps its native resources until the process exits, and
-the binding supports one class loader per VM.
+the binding supports one class loader per VM. A closed `RtspPushSession` keeps
+its counters' reader a little longer, because `undeliveredBytes()` can still
+change: the next push session opened or closed once `undeliveredTimeoutMs` has
+passed frees it.
 
 ### SRT-specific Gotchas
 
@@ -2713,11 +2716,20 @@ try (RtspSession session = RtspClient.connect(cfg);
   among that, and a server can also read the TEARDOWN and then meet the
   reset (a server that reads normally sees the same when the cancel comes
   right after a burst of media). Any other end, and a cancel followed
-  by a `close()` on macOS and Windows, ends it at once and in order and
-  leaves what the kernel holds queued (on Linux about 340 s, measured,
-  unless the server reads it); a push's `close()` without a cancel first
+  by a `close()` on macOS and Windows, ends it at once and in order; a push's `close()` without a cancel first
   sends its queued media, so to a server that has stopped reading the write
   stall ends it, with a reset. `build()` throws `IllegalArgumentException` below 1 or above 256 MiB.
+  `undeliveredTimeoutMs(ms)` (1000 to 60000, else `build()` throws
+  `IllegalArgumentException`; unset, 10 s) is how long a connection that
+  ended in order may hold bytes the server has not acknowledged, counted
+  from its end; a server that takes a few bytes now and then does not
+  prolong it. When it has passed the connection is reset, one warning is
+  logged, and `RtspPushStats.undeliveredBytes()` says how many bytes a push
+  lost: raise it for a push over a slow link. No call waits for it. A
+  process follows at most 64 ended connections at once, and the next one
+  that still holds something is reset at its end. A process that exits
+  leaves the bytes to the system. Linux only: on macOS and Windows the
+  value is checked and has no effect, and the system keeps what it holds.
 - **URL credentials.** Without `auth` the URL's userinfo answers a challenge;
   a user name without a password (`rtsp://admin@cam/…`) answers with an empty
   password, as `rtsp://admin:@cam/…` does. `auth` overrides it. An empty user
@@ -3140,7 +3152,10 @@ The surface:
 - `RtspPushStats` record: `packetsSent`, `bytesSent`, `senderReportsSent`,
   `receiverReports`, `fractionLostQ8`, `cumulativeLost`,
   `framesDroppedInbound`, `framesDroppedAtClose` (media a close
-  discarded; `teardown()` is the call that reports such a loss).
+  discarded; `teardown()` is the call that reports such a loss),
+  `undeliveredBytes` (what the server had not acknowledged when
+  `undeliveredTimeoutMs` passed after the end; the one value a closed
+  session's `stats()` still updates, until then).
 - `PushCloseOutcome`: how the push's first close ended, empty until one has
   run: `kind()` (`CLEAN`, `CANCELLED`, `MEDIA_LOST`, `TEARDOWN_REFUSED`,
   `TEARDOWN_TIMED_OUT`, `FAILED`), `status()` (an `OptionalInt`: the status

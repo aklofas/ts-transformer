@@ -136,11 +136,11 @@ const TS_SYNC_BYTE: u8 = 0x47;
 /// The `errno_code` of a `Broken` from a push is always `None`: a failed
 /// connection is named in the error's text only.
 ///
-/// The client resets the connection in two cases. Its own 5 s write stall
+/// The client resets the connection in three cases. Its own 5 s write stall
 /// ends it: this machine's kernel took no byte of the connection for 5 s,
 /// which a server that has stopped reading causes, and so does one that
 /// reads so slowly that its window opens less often than that (measured on
-/// loopback at 8 and 16 KB/s). And on Linux and Android, the caller cancelled
+/// loopback at 8 and 16 KB/s). On Linux and Android, the caller cancelled
 /// the push before its end began, and the kernel still holds bytes of the
 /// connection that it has not sent at all when the client's thread drops it:
 /// [`close`](Self::close) after a cancel fired through
@@ -154,14 +154,19 @@ const TS_SYNC_BYTE: u8 = 0x47;
 /// burst of media (measured on loopback: 0 to 3.4 % of such ends, depending
 /// on the machine's load; 40 % on a path of 50 ms and 20 Mbit/s). A cancel
 /// that lands after the end began does not count, nor one the library fires
-/// itself, inside a drop or a shell's own close.
+/// itself, inside a drop or a shell's own close. And on Linux and Android,
+/// the server has not acknowledged everything when
+/// [`RtspClientBuilder::undelivered_timeout`](crate::RtspClientBuilder::undelivered_timeout)
+/// (10 s by default) has passed since any other end: the client's thread
+/// follows the ended connection until then, no call waits for it, and
+/// [`PushStats::undelivered_bytes`] says what was lost.
 ///
 /// Every other end closes the connection in order, even to a server that
 /// has stopped reading: a drop, after a cancel too; [`Transport::close`]; a
 /// cancel followed by a close on macOS and Windows, which give no count of
-/// unsent bytes. What the kernel holds for that server then stays queued (on
-/// Linux about 340 s, measured, unless the server reads it), at most the send
-/// buffer the system grants
+/// unsent bytes. What the kernel still holds is then the server's to read
+/// within that timeout on Linux and Android, and stays with the system on
+/// macOS and Windows; it is at most the send buffer the system grants
 /// ([`RtspClientBuilder::sndbuf`](crate::RtspClientBuilder::sndbuf)). A
 /// [`close`](Self::close) without a cancel first sends what is queued, so to
 /// a server that has stopped reading it is ended by the write stall, with a

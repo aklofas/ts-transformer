@@ -1035,8 +1035,9 @@ impl RtspClient {
     /// TEARDOWN with one 500 ms bound over writing it and its reply
     /// ([`Self::teardown_within`]); then stop the client's thread and wait
     /// up to 2 s for it to end. When it returns, the thread has closed the
-    /// control connection, unless the 2 s ran out: the thread is then left
-    /// to end on its own.
+    /// control connection, unless the 2 s ran out or the server has not
+    /// acknowledged everything (below): the thread is then left to end on
+    /// its own.
     ///
     /// This does not set the cancel flag while it waits, so the reply is
     /// awaited; the `Drop` that runs as `close` returns sets it, so a cancel
@@ -1052,10 +1053,13 @@ impl RtspClient {
     /// TEARDOWN is written, so the server's answer cannot replace it.
     ///
     /// The connection is closed in order, to a server that reads and to one
-    /// that has stopped reading alike; only the client's own 5 s write stall
-    /// resets it. What the kernel still holds for a server that has stopped
-    /// reading stays queued (on Linux about 340 s, measured), at most the
-    /// send buffer the system grants
+    /// that has stopped reading alike; the client's own 5 s write stall
+    /// resets it. On Linux and Android the thread follows a connection whose
+    /// server has not acknowledged everything after `close` has returned, and
+    /// resets it when
+    /// [`RtspClientBuilder::undelivered_timeout`](crate::RtspClientBuilder::undelivered_timeout)
+    /// (10 s by default) has passed since its end; elsewhere the system keeps
+    /// what it holds, at most the send buffer it grants
     /// ([`RtspClientBuilder::sndbuf`](crate::RtspClientBuilder::sndbuf)).
     ///
     /// Dropping the client instead sets the cancel, writes TEARDOWN within

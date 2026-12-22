@@ -878,6 +878,14 @@ until its request ends (up to the 10 s request timeout against a server
 that does not answer), and a daemon thread is left parked while the process
 exits.
 
+**A forked child keeps the sockets it inherits.** A child made with the
+`fork` start method (`multiprocessing`, `os.fork()`) has a copy of every
+socket open at that moment, and none of the threads that serve them. Until
+the child ends or runs another program, a connection the parent closes or
+resets stays open to its peer; that includes the reset
+`undelivered_timeout_ms` promises. Use the `spawn` or `forkserver` start
+method in a program that streams.
+
 ### What answers while another thread is parked
 
 A blocking call holds its object for as long as it is parked, so what a
@@ -1456,12 +1464,20 @@ with RtspClient.connect(cfg) as session:
   meet the reset (a server that reads normally sees the same when the cancel
   comes right after a burst of media). Any other end,
   a session left open at interpreter exit included, and a cancel followed
-  by a `close()` on macOS and Windows, ends it at once and in order and
-  leaves what the kernel holds queued (on Linux about 340 s, measured,
-  unless the server reads it); a push's `close()` without a cancel first
+  by a `close()` on macOS and Windows, ends it at once and in order; a push's `close()` without a cancel first
   sends its queued media, so to a server that has stopped reading the write
   stall ends it, with a reset. Outside 1 byte to 256 MiB
-  raises `ValueError`.
+  raises `ValueError`. `undelivered_timeout_ms=` (1000 to 60000, else
+  `ValueError`; `None`, the default, is 10 s) is how long a connection that
+  ended in order may hold bytes the server has not acknowledged, counted
+  from its end; a server that takes a few bytes now and then does not
+  prolong it. When it has passed the connection is reset, one warning is
+  logged, and `RtspPushStats.undelivered_bytes` says how many bytes a push
+  lost: raise it for a push over a slow link. No call waits for it. A
+  process follows at most 64 ended connections at once, and the next one
+  that still holds something is reset at its end. A process that exits
+  leaves the bytes to the system. Linux only: on macOS and Windows the
+  value is checked and has no effect, and the system keeps what it holds.
 - **Transport and version.** `transport_pref` and `rtsp_version` override the
   URL's `?transport=` / `?rtsp_version=` when set to a non-default value;
   the defaults (`TransportPref.AUTO`, `RtspVersion.V1_0`) leave the URL in
@@ -1866,7 +1882,10 @@ The surface:
 - `RtspPushStats`: `packets_sent`, `bytes_sent`, `sender_reports_sent`,
   `receiver_reports`, `fraction_lost_q8`, `cumulative_lost`,
   `frames_dropped_inbound`, `frames_dropped_at_close` (media a close
-  discarded; `teardown()` is the call that reports such a loss).
+  discarded; `teardown()` is the call that reports such a loss),
+  `undelivered_bytes` (what the server had not acknowledged when
+  `undelivered_timeout_ms` passed after the end; read it from the closed
+  session's `stats()`).
 
 How each call ends:
 
