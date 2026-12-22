@@ -269,12 +269,19 @@ builder.cors_origin("https://ui.example");
 The URL key is `cors_origin` (`hls://0.0.0.0:8080?cors_origin=https://ui.example`),
 Python has `cors_origin(...)` on the builder, the JVM `corsOrigin(...)`, and C
 `tst_hls_publisher_builder_cors_origin`. The value is `*` (every origin) or one
-origin, `http(s)://host[:port]` with no path and no trailing slash. Write it as
-the browser sends it, in lower case and without a default port: the browser
-compares the two texts byte for byte. A host with an upper-case letter, `:443`
-on `https` and `:80` on `http` are refused, because no page would ever match
-them, and so is anything that is not an origin: in a URL when it is parsed and
-through a setter when the publisher is built.
+origin, written exactly as a browser serializes it, because the browser compares
+the two texts byte for byte:
+
+- `http://host[:port]` or `https://host[:port]`, scheme and host in lower case;
+- an internationalised name in its `xn--` form, an IPv4 host as four decimal
+  numbers without leading zeros, an IPv6 host in brackets in its shortest form
+  (`[2001:db8::1]`);
+- no default port (`:443` on `https`, `:80` on `http`) and no leading zeros in
+  another port;
+- no path, no trailing slash and nothing else after the port.
+
+Any other text is refused, in a URL when it is parsed and through a setter when
+the publisher is built.
 
 What the server then does:
 

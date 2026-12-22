@@ -315,12 +315,10 @@ configurable window, drop policy, and event-order preservation. See the
 [`pairing/` examples directory](/examples/pairing/) and
 [`/docs/cookbook/index.md`](/docs/cookbook/index.md).
 
-**An HLS `cors_origin` is written as a browser sends it.**
-`HlsPublisherBuilder::build` refuses a host with an upper-case letter and an
-explicit default port (`:443` on `https`, `:80` on `http`) with
-`HlsError::InvalidConfig`, as it refuses text that is no origin; the URL key
-fails with `UrlError::BadQueryValue`. See the
-[HLS guide](/docs/guides/hls.md#pages-on-another-origin-cors).
+**An HLS `cors_origin` is written exactly as a browser serializes it.**
+`HlsPublisherBuilder::build` refuses any other text with
+`HlsError::InvalidConfig`; the URL key fails with `UrlError::BadQueryValue`.
+The [HLS guide](/docs/guides/hls.md#pages-on-another-origin-cors) has the rule.
 
 ## Where this binding differs from the Rust core
 

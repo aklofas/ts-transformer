@@ -2115,6 +2115,22 @@ scheme = "hls"
 role = "publisher"
 case = "invalid"
 key = "cors_origin"
+url = "hls://127.0.0.1:31701?cors_origin=https%3A%2F%2Fui.example%3A08080"
+expect = { error_kind = "URL" }
+
+[[url]]
+scheme = "hls"
+role = "publisher"
+case = "invalid"
+key = "cors_origin"
+url = "hls://127.0.0.1:31701?cors_origin=https%3A%2F%2F%5B2001%3A0db8%3A%3A1%5D"
+expect = { error_kind = "URL" }
+
+[[url]]
+scheme = "hls"
+role = "publisher"
+case = "invalid"
+key = "cors_origin"
 url = "hls://127.0.0.1:31701?cors_origin=https%3A%2F%2Fui.example%0D%0AX-Injected%3A%201"
 expect = { error_kind = "URL" }
 

@@ -491,22 +491,30 @@ pub fn parse_host_port(s: &str) -> Result<(IpAddr, u16), UrlError> {
 
 /// Check the value of a server's `cors_origin` setting, which goes into every
 /// response as `Access-Control-Allow-Origin`: `*`, or one origin written
-/// `http://host[:port]` or `https://host[:port]`. `Err` holds the reason and
-/// never the value.
+/// exactly as a browser serializes it, because the browser compares the two
+/// byte for byte and any other spelling would match no page. `Err` holds the
+/// reason and never the value.
 ///
-/// The host is a name of ASCII letters, digits, `-`, `.` and `_`, an IPv4
-/// address, or an IPv6 address in brackets; an internationalised name is
-/// written in its `xn--` form. A path (a lone trailing `/` too), a query, a
-/// fragment, userinfo, a list of origins, `null`, whitespace and control
-/// characters are refused.
+/// An origin is `http://host[:port]` or `https://host[:port]`:
 ///
-/// A browser compares the header with its own origin byte for byte, and
-/// writes that in lower case without the scheme's default port. An
-/// upper-case letter, `:443` on https and `:80` on http are therefore
-/// refused too: such a value would match no page.
+/// - the scheme and the host in lower case;
+/// - the host a name of ASCII letters, digits, `-`, `.` and `_` (an
+///   internationalised name in its `xn--` form, which is not verified), an
+///   IPv4 address as four decimal numbers without leading zeros, or an IPv6
+///   address in brackets in its shortest form (RFC 5952), an IPv4-mapped one
+///   in hexadecimal too (`[::ffff:a00:5]`);
+/// - no default port (`:443` on https, `:80` on http), and no leading zeros
+///   in any other;
+/// - nothing else: no path, no trailing slash, no query, fragment or
+///   userinfo, no list of origins, no `null`, no whitespace and no control
+///   character.
 pub fn check_cors_origin(origin: &str) -> Result<(), &'static str> {
     const FORM: &str = "expected `*` or one origin, `http(s)://host[:port]` with no path";
     const CASE: &str = "expected the host in lower case, as a browser sends it";
+    const IPV4: &str = "expected an IPv4 host as four decimal numbers without leading zeros, \
+                        as a browser sends it";
+    const IPV6: &str = "expected the IPv6 host in its shortest form, as a browser sends it";
+    const ZEROS: &str = "expected the port without leading zeros, as a browser sends it";
     const HTTPS_PORT: &str = "expected an https origin without `:443`, as a browser sends it";
     const HTTP_PORT: &str = "expected an http origin without `:80`, as a browser sends it";
     if origin == "*" {
@@ -520,14 +528,18 @@ pub fn check_cors_origin(origin: &str) -> Result<(), &'static str> {
         } else {
             return Err(FORM);
         };
-    let (host_ok, port) = match authority.strip_prefix('[') {
+    let (host, ipv6, port) = match authority.strip_prefix('[') {
         Some(rest) => {
-            let (ip, after) = rest.split_once(']').ok_or(FORM)?;
+            let (host, after) = rest.split_once(']').ok_or(FORM)?;
             let port = match after {
                 "" => None,
                 _ => Some(after.strip_prefix(':').ok_or(FORM)?),
             };
-            (ip.parse::<Ipv6Addr>().is_ok(), port)
+            (
+                host,
+                Some(host.parse::<Ipv6Addr>().map_err(|_| FORM)?),
+                port,
+            )
         }
         None => {
             let (host, port) = match authority.split_once(':') {
@@ -535,12 +547,12 @@ pub fn check_cors_origin(origin: &str) -> Result<(), &'static str> {
                 None => (authority, None),
             };
             let named = |b: u8| b.is_ascii_alphanumeric() || matches!(b, b'-' | b'.' | b'_');
-            (!host.is_empty() && host.bytes().all(named), port)
+            if host.is_empty() || !host.bytes().all(named) {
+                return Err(FORM);
+            }
+            (host, None, port)
         }
     };
-    if !host_ok {
-        return Err(FORM);
-    }
     if let Some(port) = port {
         // `u16::from_str` alone would take a leading `+`.
         if !port.bytes().all(|b| b.is_ascii_digit()) {
@@ -549,11 +561,41 @@ pub fn check_cors_origin(origin: &str) -> Result<(), &'static str> {
         if port.parse::<u16>().map_err(|_| FORM)? == default_port {
             return Err(no_default_port);
         }
+        if port.len() > 1 && port.starts_with('0') {
+            return Err(ZEROS);
+        }
     }
-    if authority.bytes().any(|b| b.is_ascii_uppercase()) {
+    if host.bytes().any(|b| b.is_ascii_uppercase()) {
         return Err(CASE);
     }
-    Ok(())
+    match ipv6 {
+        Some(ip) if host != browser_ipv6(ip) => Err(IPV6),
+        None if browser_reads_ipv4(host) && host.parse::<Ipv4Addr>().is_err() => Err(IPV4),
+        _ => Ok(()),
+    }
+}
+
+/// An IPv6 address as a browser writes it: as `Display` does, but for an
+/// IPv4-mapped one, whose end `Display` writes as an IPv4 address.
+fn browser_ipv6(ip: Ipv6Addr) -> String {
+    match ip.to_ipv4_mapped() {
+        Some(_) => {
+            let [.., high, low] = ip.segments();
+            alloc::format!("::ffff:{high:x}:{low:x}")
+        }
+        None => alloc::format!("{ip}"),
+    }
+}
+
+/// Whether a browser takes a host in lower case for an IPv4 address: its last
+/// label, a trailing dot aside, is a decimal or a `0x` number.
+fn browser_reads_ipv4(host: &str) -> bool {
+    let host = host.strip_suffix('.').unwrap_or(host);
+    let last = host.rsplit('.').next().unwrap_or(host);
+    match last.strip_prefix("0x") {
+        Some(hex) => hex.bytes().all(|b| b.is_ascii_hexdigit()),
+        None => !last.is_empty() && last.bytes().all(|b| b.is_ascii_digit()),
+    }
 }
 
 /// IPv4 multicast: `224.0.0.0/4` (RFC 5771). Delegates to
@@ -1015,6 +1057,13 @@ mod tests {
             "http://ui.example:443",
             "https://ui.example:80",
             "https://ui.example:4430",
+            "https://ui.example:0",
+            "https://[2001:db8:0:1:1:1:1:1]",
+            "https://[2001:db8:0:0:1::]",
+            "https://[2001:db8::1:0:0:1]",
+            "https://[::ffff:a00:5]",
+            "https://10.0.0.5.example",
+            "https://1e2",
         ] {
             assert_eq!(check_cors_origin(good), Ok(()), "{good}");
         }
@@ -1081,6 +1130,19 @@ mod tests {
             ("http://ui.example:80", "without `:80`"),
             ("http://10.0.0.5:80", "without `:80`"),
             ("http://[::1]:80", "without `:80`"),
+            ("https://ui.example:08080", "leading zeros"),
+            ("https://[2001:db8::1]:08443", "leading zeros"),
+            ("https://ui.example:00", "leading zeros"),
+            ("https://[2001:0db8::1]", "shortest form"),
+            ("https://[2001:db8:0:0:0:0:0:1]", "shortest form"),
+            ("https://[2001:db8:0:0:1::1]:8443", "shortest form"),
+            // A browser writes an IPv4-mapped address in hexadecimal.
+            ("https://[::ffff:10.0.0.5]", "shortest form"),
+            ("http://010.0.0.5", "four decimal numbers"),
+            ("http://10.5", "four decimal numbers"),
+            ("http://10.0.0.5.", "four decimal numbers"),
+            ("http://0x7f000001", "four decimal numbers"),
+            ("http://10.0.0.256", "four decimal numbers"),
         ] {
             let why = check_cors_origin(bad).expect_err(bad);
             assert!(why.contains(names), "{bad}: {why}");
