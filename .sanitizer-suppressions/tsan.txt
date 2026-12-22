@@ -101,9 +101,10 @@ race:srt::CUDTUnited::accept
 # counters that way itself (every send, the linger of a close). A stale count
 # is what the caller expects: tst-srt's SrtTransport::finish asks again every
 # 10 ms until nothing is unacknowledged. The blocks form a ring that lives as
-# long as the buffer. Upstream-report candidate. Scoped to the racing read.
+# long as the buffer. Upstream-report candidate. Scoped to our one way into
+# the read: libsrt's own callers of getCurrBufSize stay checked.
 # Remove/re-test: on any libsrt bump, as above.
-race:srt::CSndBuffer::getCurrBufSize
+race:srt::CUDT::getsndbuffer
 
 # libsrt-internal race on the send timer. CTimer::sleep_until (sync.cpp:216)
 # compares m_tsSchedTime without the mutex that CTimer::interrupt writes it
