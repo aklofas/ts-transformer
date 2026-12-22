@@ -292,8 +292,8 @@ both kinds ([Python](/docs/languages/python.md#what-answers-while-another-thread
   listener or of any other SRT socket, returns at once instead: another
   thread makes it, and the listener's own close completes after the
   decider returns.
-- `MuxSender::close()` with a call of another thread in progress cancels
-  first, then waits for that call to honour the cancel and release the
+- `MuxSender::close()` with a call of another thread in progress (a getter
+  that holds the lock at that moment included) cancels first, then waits for that call to honour the cancel and release the
   sender's lock, then closes the transport. With none, over a transport
   that bounds the sends of an end (`Transport::begin_end`), it offers the
   pending bytes first, as `finish()` does, and fires the cancel after the

@@ -1104,7 +1104,10 @@ impl<T: Transport> MuxSender<T> {
     ///   ([`TransportCancel::wake`](tst_core::transport::TransportCancel::wake),
     ///   the library's cancel) before it takes the inner lock, so the parked
     ///   call returns [`TransportError::ExplicitClose`] once the transport
-    ///   observes the cancel, and `close` never deadlocks against it;
+    ///   observes the cancel, and `close` never deadlocks against it. A
+    ///   getter counts too for the moment it holds the lock (`stats`,
+    ///   `is_alive`): stop polling before the `close`, or call
+    ///   [`Self::finish`], which waits for the lock;
     /// - the transport does not bound the sends of an end;
     /// - a cancel was fired before (a binding's close fires one first), or a
     ///   panic unwinds.
@@ -1138,7 +1141,8 @@ impl<T: Transport> MuxSender<T> {
         // holds.
         let ending = self.decide_ending();
         let ended = self.close_waiting_for_room(ending);
-        // Fired in every case: a closed sender's handle reads as cancelled.
+        // Also after an end that waited: a closed sender's handle reads as
+        // cancelled.
         if let Some(c) = &self.cancel {
             c.wake();
         }
@@ -1157,7 +1161,8 @@ impl<T: Transport> MuxSender<T> {
     /// The close of a sender nobody is parked in, over a transport that
     /// waits for room. `false`: nothing was done, wake and close.
     fn close_waiting_for_room(&self, ending: Ending) -> bool {
-        // A held lock is a call of another thread, which only the wake frees.
+        // A held lock may be a parked call of another thread, which only the
+        // wake frees. A getter looks the same from here.
         let Ok(mut inner) = self.inner.try_lock() else {
             return false;
         };
