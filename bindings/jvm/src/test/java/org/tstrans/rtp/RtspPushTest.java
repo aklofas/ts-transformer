@@ -1555,7 +1555,7 @@ class RtspPushTest {
     /**
      * {@code close()} on a push whose server reads nothing returns before
      * {@code undeliveredTimeoutMs}; the connection is reset when it has passed, and the closed
-     * session's {@code stats()} says how many bytes were lost.
+     * session's {@code stats()} says how many bytes were not acknowledged.
      */
     @Test
     @Timeout(30)
@@ -1594,7 +1594,7 @@ class RtspPushTest {
     /**
      * A session closed before the sender it was converted into: the sender ends the push
      * later than the timeout after the session's close, and the closed session still
-     * answers with what was lost. Its native reader is freed after that.
+     * answers with what was not acknowledged. Its native reader is freed after that.
      */
     @Test
     @Timeout(40)

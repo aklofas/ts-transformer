@@ -238,12 +238,19 @@ closed socket.
 | Ended connections in their first second | no number: the ends of the last second | nothing is reset | none |
 
 Every ended connection is followed for its first second without a place,
-because an ordinary end is over within a round trip. What is followed then was
-a live connection a second before, so its number is the rate of ends times
-1 s: a process that ends 100 connections a second follows at most 100 in their
-first second, and 64 more after it. Each costs one sleeping thread, one socket
-and at most its two socket buffers: until the reset the connection also takes
-in what the server goes on sending.
+because an ordinary end is over within a round trip. Each of those is a
+connection the caller itself opened and held a descriptor for while it lived,
+so the caller's own rate of ends bounds them. What ended clients can hold for
+their servers is then at most:
+
+- 64 places x the largest send buffer, for `undelivered_timeout` at a time:
+  16 MiB with `sndbuf(131072)` (256 KiB each), about 170 MB with the buffer
+  Linux sizes itself (about 2.6 MB each, measured on loopback);
+- plus the ends of the last second x the same buffer: at 100 ends a second
+  another 25 MiB, or 260 MB.
+
+Each also costs one sleeping thread and one socket, and until its reset takes
+in what the server goes on sending, up to its receive buffer.
 
 The 64 places count connections, not bytes. Connections to servers that have
 stopped reading can fill them, however little each holds; a connection that

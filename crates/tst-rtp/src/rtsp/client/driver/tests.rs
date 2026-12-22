@@ -2074,8 +2074,8 @@ const IN_FLIGHT: Told = Told {
 #[test]
 fn a_count_that_never_falls_ends_at_the_bound() {
     assert_eq!(judge(&IN_FLIGHT, false, false), Verdict::Follow);
-    let lost = 6_000 - end_in_count();
-    assert_eq!(judge(&IN_FLIGHT, false, true), Verdict::Cut(lost));
+    let counted = 6_000 - end_in_count();
+    assert_eq!(judge(&IN_FLIGHT, false, true), Verdict::Cut(counted));
 }
 
 /// A peer that has everything by the bound is not cut, at the bound either.

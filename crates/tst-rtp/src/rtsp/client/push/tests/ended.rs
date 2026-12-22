@@ -202,12 +202,12 @@ mod linux {
         end(push);
         let held = seen.reset_at(began, BOUND) as u64;
         eventually("the bytes counted", || seen.undelivered() > 0);
-        let lost = seen.undelivered();
+        let counted = seen.undelivered();
         // The server's kernel takes a little now and then, so what was held
-        // a moment before the reset is the most that can have been lost.
+        // a moment before the reset is the most that can be counted.
         assert!(
-            held / 2 < lost && lost < held,
-            "{held} bytes held before the reset, {lost} counted"
+            held / 2 < counted && counted < held,
+            "{held} bytes held before the reset, {counted} counted"
         );
         open.send(()).unwrap();
         let ended = joined(server);
@@ -310,7 +310,7 @@ mod linux {
         open.send(()).unwrap();
         seen.wait_state(LAST_ACK);
         seen.reset_at(began, BOUND);
-        eventually("the loss counted", || seen.undelivered() > 0);
+        eventually("the bytes counted", || seen.undelivered() > 0);
         assert_eq!(push.stats().undelivered_bytes, seen.undelivered());
         let closed = push.close();
         assert!(
@@ -342,7 +342,7 @@ mod linux {
 
     /// After the server has ended its side, the caller's cancel and the
     /// close reset the connection before the close returns, and that is not
-    /// a loss the library decided on.
+    /// a reset the library decided on.
     #[test]
     fn the_callers_cancel_resets_a_push_its_server_has_half_closed() {
         let (port, open, server) = half_closing_server();
@@ -610,19 +610,70 @@ mod linux {
         peer.join().unwrap();
     }
 
-    /// The path to the server goes away: every byte is in flight and none
-    /// is unsent.
-    mod silent_path {
+    /// Tests that change the loopback itself, each inside a network namespace
+    /// of its own.
+    mod own_loopback {
         use std::process::Command;
 
         use tst_test_helpers::capability::skip_unless_required;
 
         use super::*;
 
-        /// Set in the copy of this test that runs inside the network
-        /// namespace.
+        /// Set in the copy of a test that runs inside the namespace.
         const CHILD: &str = "TST_RTSP_NETNS_CHILD";
-        const TEST: &str = "rtsp::client::push::tests::ended::linux::silent_path::a_cancelled_push_on_a_silent_path_is_reset_at_the_bound";
+        const MODULE: &str = "rtsp::client::push::tests::ended::linux::own_loopback";
+        /// What the copy prints when the kernel cannot delay packets.
+        const NO_NETEM: &str = "no netem here: ";
+
+        /// Run `scenario` inside a new network namespace, by running the test
+        /// `name` of this module again there: unprivileged (a user namespace)
+        /// where the host allows it, through `sudo -n` where
+        /// `TST_NETNS_SUDO=1` says the host has password-less sudo.
+        fn in_a_namespace(name: &str, scenario: impl FnOnce()) {
+            if std::env::var_os(CHILD).is_some() {
+                return scenario();
+            }
+            if let Err(e) = Command::new("ip").arg("-V").output() {
+                return skip_unless_required("NETNS", format!("no ip tool: {e}"));
+            }
+            let exe = std::env::current_exe().unwrap();
+            let test = format!("{MODULE}::{name}");
+            let test = [&test, "--exact", "--nocapture", "--test-threads=1"];
+            let sudo = std::env::var("TST_NETNS_SUDO").is_ok_and(|v| v == "1");
+            let mut cmd = if sudo {
+                let mut c = Command::new("sudo");
+                c.args(["-n", "unshare", "--net", "--", "env"])
+                    .arg(format!("{CHILD}=1"));
+                c
+            } else {
+                let mut c = Command::new("unshare");
+                c.args(["--user", "--map-root-user", "--net", "--"])
+                    .env(CHILD, "1");
+                c
+            };
+            let out = match cmd.arg(&exe).args(test).output() {
+                Ok(out) => out,
+                Err(e) => return skip_unless_required("NETNS", format!("cannot run unshare: {e}")),
+            };
+            let text = format!(
+                "{}{}",
+                String::from_utf8_lossy(&out.stdout),
+                String::from_utf8_lossy(&out.stderr)
+            );
+            if let Some((_, why)) = text.split_once(NO_NETEM) {
+                return skip_unless_required("NETEM", why.lines().next().unwrap_or_default());
+            }
+            // The child ran the scenario only if the harness reports this
+            // test.
+            if out.status.success() {
+                assert!(text.contains("1 passed"), "the child ran no test: {text}");
+                return;
+            }
+            if !text.contains("running 1 test") {
+                return skip_unless_required("NETNS", format!("no network namespace: {text}"));
+            }
+            panic!("the scenario failed inside the namespace:\n{text}");
+        }
 
         fn loopback(state: &str) {
             let out = Command::new("ip")
@@ -686,55 +737,71 @@ mod linux {
             true
         }
 
-        /// Runs this test again inside a new network namespace, whose
-        /// loopback it can take down: unprivileged (a user namespace) where
-        /// the host allows it, through `sudo -n` where `TST_NETNS_SUDO=1`
-        /// says the host has password-less sudo.
+        /// The path to the server goes away: every byte is in flight and
+        /// none is unsent.
         #[test]
         fn a_cancelled_push_on_a_silent_path_is_reset_at_the_bound() {
-            if std::env::var_os(CHILD).is_some() {
-                assert!(
-                    (0..10).any(|_| cancelled_in_flight()),
-                    "bytes were unsent at the end of every push"
-                );
-                return;
-            }
-            if let Err(e) = Command::new("ip").arg("-V").output() {
-                return skip_unless_required("NETNS", format!("no ip tool: {e}"));
-            }
-            let exe = std::env::current_exe().unwrap();
-            let test = [TEST, "--exact", "--nocapture", "--test-threads=1"];
-            let sudo = std::env::var("TST_NETNS_SUDO").is_ok_and(|v| v == "1");
-            let mut cmd = if sudo {
-                let mut c = Command::new("sudo");
-                c.args(["-n", "unshare", "--net", "--", "env"])
-                    .arg(format!("{CHILD}=1"));
-                c
-            } else {
-                let mut c = Command::new("unshare");
-                c.args(["--user", "--map-root-user", "--net", "--"])
-                    .env(CHILD, "1");
-                c
-            };
-            let out = match cmd.arg(&exe).args(test).output() {
-                Ok(out) => out,
-                Err(e) => return skip_unless_required("NETNS", format!("cannot run unshare: {e}")),
-            };
-            let text = format!(
-                "{}{}",
-                String::from_utf8_lossy(&out.stdout),
-                String::from_utf8_lossy(&out.stderr)
+            in_a_namespace(
+                "a_cancelled_push_on_a_silent_path_is_reset_at_the_bound",
+                || {
+                    assert!(
+                        (0..10).any(|_| cancelled_in_flight()),
+                        "bytes were unsent at the end of every push"
+                    );
+                },
             );
-            // The child ran the scenario only if the harness reports this
-            // test.
-            if out.status.success() {
-                assert!(text.contains("1 passed"), "the child ran no test: {text}");
-                return;
-            }
-            if !text.contains("running 1 test") {
-                return skip_unless_required("NETNS", format!("no network namespace: {text}"));
-            }
-            panic!("the scenario failed inside the namespace:\n{text}");
+        }
+
+        /// 150 pushes to servers that read everything end within one round
+        /// trip of 40 ms: more than the process has places, and every
+        /// server reads the TEARDOWN and the clean end.
+        #[test]
+        fn many_ends_within_a_round_trip_are_all_in_order() {
+            in_a_namespace("many_ends_within_a_round_trip_are_all_in_order", || {
+                loopback("up");
+                let delay = Command::new("tc")
+                    .args(["qdisc", "add", "dev", "lo", "root", "netem"])
+                    .args(["delay", "20ms", "limit", "100000"])
+                    .output();
+                match delay {
+                    Ok(out) if out.status.success() => {}
+                    Ok(out) => {
+                        let why = String::from_utf8_lossy(&out.stderr);
+                        return println!("{NO_NETEM}{}", why.replace('\n', " "));
+                    }
+                    Err(e) => return println!("{NO_NETEM}{e}"),
+                }
+                let places = TailPlaces {
+                    taken: Arc::default(),
+                    limit: 64,
+                };
+                let connecting: Vec<_> = (0..150)
+                    .map(|_| {
+                        let places = places.clone();
+                        std::thread::spawn(move || {
+                            let (port, server) = serve(|peer| {
+                                peer.accept_push();
+                                read_all(peer, 64 * 1024, Duration::ZERO)
+                            });
+                            let (push, _, seen) = push_in(builder(port, "/live"), FAR, places);
+                            (push, seen, server)
+                        })
+                    })
+                    .collect();
+                let pushes: Vec<_> = connecting.into_iter().map(|c| c.join().unwrap()).collect();
+                let ended: Vec<_> = pushes
+                    .into_iter()
+                    .map(|(push, seen, server)| {
+                        drop(push);
+                        (seen, server)
+                    })
+                    .collect();
+                for (seen, server) in ended {
+                    let got = joined(server);
+                    assert!(got.teardown && got.end.is_none(), "{got:?}");
+                    assert_eq!(seen.undelivered(), 0);
+                }
+            });
         }
     }
 }

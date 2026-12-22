@@ -375,9 +375,9 @@ impl RtspClientBuilder {
     /// needs one of 64 places the process has. With a place it is followed
     /// until this time has passed since its end; when all are taken, however
     /// little each holds, it is reset at once, counted and warned of like
-    /// the others. The first second has no such number: what is followed in
-    /// it was a live connection a second before, so it is at most the ends
-    /// per second times 1 s.
+    /// the others. The first second has no such number: every connection
+    /// followed in it is one the caller itself opened and held a descriptor
+    /// for while it lived, so the caller's own rate of ends bounds them.
     ///
     /// Until it is reset an ended connection also takes in what the server
     /// goes on sending, up to its receive buffer.

@@ -176,7 +176,7 @@ fn undelivered(stats: &PushStatsHandle) -> u64 {
 fn a_cut_is_counted_and_warned_once() {
     tracing::subscriber::set_global_default(Warnings).expect("the only subscriber");
 
-    // A close the server answers: nothing is lost.
+    // A close the server answers: nothing is counted.
     let (url, server) = serve(|mut sock| {
         let head = request(&mut sock);
         assert!(head.starts_with("TEARDOWN "), "{head}");
@@ -188,7 +188,7 @@ fn a_cut_is_counted_and_warned_once() {
     push.close().expect("an accepted TEARDOWN");
     assert_eq!(server.join().unwrap(), None);
 
-    // The caller gives the push up: what is lost is what the caller let go.
+    // The caller gives the push up: what is discarded is the caller's choice.
     let (url, open, server) = stopped();
     let mut push = push_to(&url);
     fill(&mut push);
@@ -221,15 +221,18 @@ fn a_cut_is_counted_and_warned_once() {
     }
     std::thread::sleep(Duration::from_millis(200));
 
-    let lost = undelivered(&cut);
-    assert!(lost > 100_000, "{lost} bytes of about 265 000 counted");
+    let counted = undelivered(&cut);
+    assert!(
+        counted > 100_000,
+        "{counted} bytes of about 265 000 counted"
+    );
     assert_eq!(undelivered(&clean), 0, "a clean end");
     assert_eq!(undelivered(&cancelled), 0, "a caller's cancel");
     let warnings = WARNINGS.lock().unwrap();
     assert_eq!(warnings.len(), 1, "{warnings:?}");
     let line = &warnings[0];
     assert!(line.message.contains("undelivered timeout"), "{line:?}");
-    assert_eq!(line.undelivered, Some(lost));
+    assert_eq!(line.undelivered, Some(counted));
     // The address alone: no scheme, no path.
     assert_eq!(url, format!("rtsp://{}/live", line.peer));
 }

@@ -578,9 +578,9 @@ impl Drop for Place {
 ///
 /// For its first second it is followed without a place: an ordinary end is
 /// over within a round trip, and it must not depend on peers that read
-/// nothing. No number caps those: each was a live connection of the process
-/// a second before, so they are at most the ends of the last second. A
-/// connection still held after that takes a place or is cut.
+/// nothing. No number caps those: each is a connection the caller itself
+/// opened and held a descriptor for while it lived, so the caller's own rate
+/// of ends bounds them. A connection still held after that takes a place or is cut.
 struct Watch {
     /// When the bound passes; progress does not move it.
     until: Instant,

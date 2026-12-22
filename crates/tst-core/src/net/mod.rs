@@ -124,7 +124,7 @@ pub fn all_acknowledged(count: usize, write_side_shut: bool) -> bool {
 /// Whether a connection that was established is over for the kernel: the
 /// peer reset it, the kernel gave it up, or both sides ended it in order. It
 /// is true after a clean end too; [`unacknowledged_bytes`] tells whether
-/// bytes were lost, since it keeps its last value after a reset.
+/// bytes were not acknowledged, since it keeps its last value after a reset.
 ///
 /// The state is then `TCP_CLOSE` (`TCP_INFO`, tcp(7)). It is also `true` for
 /// a TCP socket never connected, which has the same state, and for a socket
@@ -358,7 +358,7 @@ mod tests {
 
     /// A connection both sides have ended in order reads as gone too, with
     /// everything acknowledged: gone alone does not mean that bytes were
-    /// lost.
+    /// left unacknowledged.
     #[test]
     fn connection_gone_after_a_clean_end_with_everything_acknowledged_loopback() {
         let (tx, mut rx, written) = unread_connection();
