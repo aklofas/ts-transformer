@@ -93,3 +93,22 @@ race:rist_sender_flow_statistics
 # Remove/re-test: on any libsrt bump — delete the entry, dispatch
 # tsan-native, re-add only if it re-fires.
 race:srt::CUDTUnited::accept
+
+# libsrt-internal race on the send buffer's counters. srt_getsndbuffer ->
+# CSndBuffer::getCurrBufSize (buffer_snd.cpp:631) reads m_iCount,
+# m_iBytesCount and the first block's time without m_BufLock, while the
+# receive thread's CSndBuffer::ackData writes them under it. libsrt reads the
+# counters that way itself (every send, the linger of a close). A stale count
+# is what the caller expects: tst-srt's SrtTransport::finish asks again every
+# 10 ms until nothing is unacknowledged. The blocks form a ring that lives as
+# long as the buffer. Upstream-report candidate. Scoped to the racing read.
+# Remove/re-test: on any libsrt bump, as above.
+race:srt::CSndBuffer::getCurrBufSize
+
+# libsrt-internal race on the send timer. CTimer::sleep_until (sync.cpp:216)
+# compares m_tsSchedTime without the mutex that CTimer::interrupt writes it
+# under, when the last socket of a multiplexer closes while its send worker
+# sleeps. Both threads are libsrt's own. Seen when a sender paced by `maxbw`
+# closes with data queued. Upstream-report candidate. Scoped to the racing
+# read. Remove/re-test: on any libsrt bump, as above.
+race:srt::sync::CTimer::sleep_until
