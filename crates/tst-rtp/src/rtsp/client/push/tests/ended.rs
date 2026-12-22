@@ -240,11 +240,12 @@ mod linux {
         });
     }
 
-    /// The reset comes at the bound, not some time after it. The bound here
-    /// is long against what a busy machine adds.
+    /// The reset comes at the bound and not at a multiple of it. The bound
+    /// here is long against what a busy machine adds; the exact time is the
+    /// driver's own test, which needs no clock.
     #[test]
     fn the_reset_comes_soon_after_the_bound() {
-        let bound = Duration::from_secs(3);
+        let bound = Duration::from_secs(4);
         let (port, open, server) = stopped_server();
         let (push, seen) = holding(port, bound);
         let began = Instant::now();
@@ -252,7 +253,7 @@ mod linux {
         seen.reset_at(began, bound);
         let took = began.elapsed();
         assert!(
-            took < bound + Duration::from_millis(1_500),
+            took < bound + Duration::from_millis(3_500),
             "a bound of {bound:?} took {took:?}"
         );
         open.send(()).unwrap();

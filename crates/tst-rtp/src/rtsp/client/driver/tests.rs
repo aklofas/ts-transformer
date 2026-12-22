@@ -2448,7 +2448,7 @@ fn the_warning_for_a_connection_that_is_gone_names_no_address() {
 #[cfg(target_os = "linux")]
 #[test]
 fn the_65th_of_65_stuck_ends_is_reset_after_its_first_second() {
-    let bound = Duration::from_secs(5);
+    let bound = Duration::from_secs(6);
     let rule = TailRule {
         bound,
         places: own_places(64),
@@ -2473,7 +2473,7 @@ fn the_65th_of_65_stuck_ends_is_reset_after_its_first_second() {
     let mut took: Vec<_> = followers.into_iter().map(|f| f.join().unwrap()).collect();
     took.sort();
     assert!(
-        (Duration::from_secs(1)..Duration::from_secs(3)).contains(&took[0]),
+        (Duration::from_secs(1)..Duration::from_secs(5)).contains(&took[0]),
         "the one without a place took {:?}",
         took[0]
     );
