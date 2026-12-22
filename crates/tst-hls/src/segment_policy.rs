@@ -157,6 +157,15 @@ impl SegmentPolicy {
         });
     }
 
+    /// The open segment's file is gone: its number goes to the next segment,
+    /// which keeps the mark and gets one if the file held media (`media_lost`).
+    pub(crate) fn abandoned(&mut self, media_lost: bool) {
+        if let Some(open) = self.current.take() {
+            self.next_seq = open.seq;
+            self.pending_discontinuity |= open.discontinuity || media_lost;
+        }
+    }
+
     /// Whether the open segment must be cut at `now`; a stall is counted
     /// here.
     pub(crate) fn tick(&mut self, now: Instant) -> bool {

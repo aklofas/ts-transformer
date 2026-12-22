@@ -5,7 +5,7 @@
 
 use std::collections::VecDeque;
 use std::fs::File;
-use std::io::Write;
+use std::io::{Seek, SeekFrom, Write};
 use std::sync::Arc;
 use std::sync::atomic::{AtomicU64, Ordering};
 use std::time::{Duration, Instant};
@@ -87,6 +87,9 @@ pub(crate) struct Segmenter {
     live: Arc<LiveStats>,
     /// The open segment's file: `Some` exactly while the policy has one open.
     open_file: Option<OpenFile>,
+    /// The next append writes this many bytes, then fails.
+    #[cfg(test)]
+    fail_next_write_after: Option<usize>,
 }
 
 struct OpenFile {
@@ -111,6 +114,8 @@ impl Segmenter {
             policy: SegmentPolicy::new(config),
             live: Arc::new(LiveStats::new(now)),
             open_file: None,
+            #[cfg(test)]
+            fail_next_write_after: None,
         })
     }
 
@@ -130,10 +135,55 @@ impl Segmenter {
         if self.open_file.is_none() {
             self.open_new(now)?;
         }
+        if let Err(e) = self.append(ts_bytes) {
+            self.roll_back();
+            return Err(HlsError::Io(e));
+        }
         let open = self.open_file.as_mut().expect("just opened");
-        open.file.write_all(ts_bytes).map_err(HlsError::Io)?;
         open.bytes_written = open.bytes_written.saturating_add(ts_bytes.len() as u64);
         Ok(())
+    }
+
+    /// Undo a failed append, which may have written part of its bytes: a torn
+    /// packet would misalign everything after it. The segment goes back to its
+    /// last whole append, or is given up when it has none or its file cannot
+    /// be cut back.
+    fn roll_back(&mut self) {
+        let Some(mut open) = self.open_file.take() else {
+            return;
+        };
+        let kept = open.bytes_written;
+        if kept > 0
+            && open.file.set_len(kept).is_ok()
+            && open.file.seek(SeekFrom::Start(kept)).is_ok()
+        {
+            self.open_file = Some(open);
+            return;
+        }
+        // Closed before its removal, which Windows may refuse otherwise.
+        drop(open);
+        self.policy.abandoned(kept > 0);
+        let _ = self.dir.remove(&self.next_filename());
+        self.live
+            .segments_written
+            .store(self.policy.allocated(), Ordering::Relaxed);
+        self.live
+            .open_since_nanos
+            .store(LiveStats::NONE, Ordering::Relaxed);
+    }
+
+    fn next_filename(&self) -> String {
+        format!("segment_{:05}.ts", self.policy.allocated())
+    }
+
+    fn append(&mut self, ts_bytes: &[u8]) -> std::io::Result<()> {
+        let open = self.open_file.as_mut().expect("just opened");
+        #[cfg(test)]
+        if let Some(n) = self.fail_next_write_after.take() {
+            open.file.write_all(&ts_bytes[..n])?;
+            return Err(std::io::Error::other("the disk is full"));
+        }
+        open.file.write_all(ts_bytes)
     }
 
     /// Cut the current segment at `now`, recording `media_duration` (from PTS)
@@ -273,7 +323,7 @@ impl Segmenter {
     }
 
     fn open_new(&mut self, now: Instant) -> Result<(), HlsError> {
-        let filename = format!("segment_{:05}.ts", self.policy.allocated());
+        let filename = self.next_filename();
         let file = self.dir.create_new(&filename).map_err(HlsError::Io)?;
         self.policy.opened(filename, now);
         self.live
@@ -431,6 +481,82 @@ mod tests {
         let seg = &s.history[0];
         assert_eq!((seg.seq, seg.filename.as_str()), (0, "segment_00000.ts"));
         assert!(seg.discontinuity, "the mark waits for a segment that opens");
+    }
+
+    fn event_segmenter(dir: &std::path::Path) -> Segmenter {
+        Segmenter::new(HlsConfig {
+            output_dir: dir.to_path_buf(),
+            mode: HlsMode::Event,
+            ..HlsConfig::default()
+        })
+        .unwrap()
+    }
+
+    #[test]
+    fn a_failed_append_is_rolled_back_and_the_retry_appends_cleanly() {
+        let dir = tmpdir();
+        let mut s = event_segmenter(&dir);
+        let (first, second) = ([0x47u8; 376], [0x48u8; 376]);
+        s.push_ts(&first).unwrap();
+        s.fail_next_write_after = Some(100);
+        s.push_ts(&second).unwrap_err();
+        assert_eq!(s.open_segment_bytes(), 376);
+        s.push_ts(&second).unwrap();
+        s.cut().unwrap();
+        assert!(!s.history[0].discontinuity);
+        assert_eq!(
+            std::fs::read(dir.join("segment_00000.ts")).unwrap(),
+            [first, second].concat()
+        );
+    }
+
+    /// The first append of a segment fails: no segment of zero bytes is left
+    /// for the next cut to list.
+    #[test]
+    fn a_segment_whose_first_append_fails_is_not_opened() {
+        let dir = tmpdir();
+        let mut s = event_segmenter(&dir);
+        s.mark_discontinuity();
+        s.fail_next_write_after = Some(100);
+        s.push_ts(&[0x47u8; 376]).unwrap_err();
+        assert!(!dir.join("segment_00000.ts").exists());
+        assert_eq!(s.live.segments_written(), 0);
+        assert_eq!(s.live.current_segment_age(Instant::now()), None);
+        s.cut().unwrap();
+        assert!(s.history.is_empty());
+
+        s.push_ts(&[0x47u8; 188]).unwrap();
+        s.cut().unwrap();
+        assert_eq!(s.history[0].filename, "segment_00000.ts");
+        assert!(s.history[0].discontinuity, "the mark was not used up");
+    }
+
+    /// A file that cannot be truncated back holds a torn packet: the segment
+    /// is given up, its number goes to the next one, and that one is marked,
+    /// because the bytes before it are gone.
+    #[test]
+    fn a_segment_that_cannot_be_rolled_back_is_given_up() {
+        let dir = tmpdir();
+        let mut s = event_segmenter(&dir);
+        for _ in 0..2 {
+            s.push_ts(&[0x47u8; 188]).unwrap();
+            s.cut().unwrap();
+        }
+        s.push_ts(&[0x47u8; 188]).unwrap();
+        // A read-only handle takes neither the bytes nor the truncation.
+        s.open_file.as_mut().unwrap().file = File::open(dir.join("segment_00002.ts")).unwrap();
+        s.push_ts(&[0x47u8; 188]).unwrap_err();
+        assert!(!dir.join("segment_00002.ts").exists());
+        assert_eq!(s.segments_written(), 2);
+
+        s.push_ts(&[0x48u8; 188]).unwrap();
+        s.cut().unwrap();
+        let last = s.history.back().unwrap();
+        assert_eq!((last.seq, last.discontinuity), (2, true));
+        assert_eq!(
+            std::fs::read(dir.join("segment_00002.ts")).unwrap(),
+            [0x48u8; 188]
+        );
     }
 
     #[test]
