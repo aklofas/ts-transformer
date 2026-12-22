@@ -150,7 +150,9 @@ apply_allowlist() { # hits on stdin -> hits not covered by the allowlist
     [ "$pre" = '*' ] && pre='[^:]*'
     rg -q -e "$pre" /dev/null 2>/dev/null; [ $? -eq 2 ] && { echo "FAIL: no-process-markers: allowlist row $n has a bad regex: $row" >&2; return 2; }
     rg -q -e "$lre" /dev/null 2>/dev/null; [ $? -eq 2 ] && { echo "FAIL: no-process-markers: allowlist row $n has a bad regex: $row" >&2; return 2; }
-    if [ "${#PATHS[@]}" -eq 0 ] && ! printf '%s\n' "$all" | rg -q -e "^(${pre}):[0-9]+:.*(${lre})"; then
+    # A here-string: rg -q leaves at the first match, and under pipefail a
+    # printf still writing to it would turn a match into a stale row.
+    if [ "${#PATHS[@]}" -eq 0 ] && ! rg -q -e "^(${pre}):[0-9]+:.*(${lre})" - <<<"$all"; then
       echo "FAIL: stale allowlist row $n: $row" >&2; stale=1
     fi
     [ -n "$hits" ] && hits=$(printf '%s\n' "$hits" | rg -v -e "^(${pre}):[0-9]+:.*(${lre})" || true)
@@ -249,7 +251,7 @@ selftest() {
   [ "$rc" -eq 1 ] || { echo "selftest FAIL: positive file exited $rc, want 1"; fails=1; }
   i=1
   while [ "$i" -le "$n" ]; do
-    printf '%s\n' "$out" | grep -q "positive.txt:$i: " || { echo "selftest FAIL: planted marker on line $i not detected: $(sed -n "${i}p" "$pos")"; fails=1; }
+    grep -q "positive.txt:$i: " <<<"$out" || { echo "selftest FAIL: planted marker on line $i not detected: $(sed -n "${i}p" "$pos")"; fails=1; }
     i=$((i + 1))
   done
   out=$(TST_WS="$REPO" bash "$0" --mode fail -- "$neg"); rc=$?
@@ -259,7 +261,7 @@ selftest() {
   printf '*\t(\n' > "$tmp/bad-regex.txt"
   out=$(NO_PROCESS_MARKERS_ALLOWLIST="$tmp/bad-regex.txt" TST_WS="$REPO" bash "$0" --mode fail -- "$neg" 2>&1); rc=$?
   [ "$rc" -eq 2 ] || { echo "selftest FAIL: an allowlist row with a bad regex exited $rc, want 2"; fails=1; }
-  printf '%s\n' "$out" | grep -qF 'allowlist row 1 has a bad regex' || { echo "selftest FAIL: bad-regex message missing: $out"; fails=1; }
+  grep -qF 'allowlist row 1 has a bad regex' <<<"$out" || { echo "selftest FAIL: bad-regex message missing: $out"; fails=1; }
   printf '*\n' > "$tmp/no-tab.txt"
   out=$(NO_PROCESS_MARKERS_ALLOWLIST="$tmp/no-tab.txt" TST_WS="$REPO" bash "$0" --mode fail -- "$neg" 2>&1); rc=$?
   [ "$rc" -eq 2 ] || { echo "selftest FAIL: an allowlist row without a line regex exited $rc, want 2"; fails=1; }
@@ -274,13 +276,13 @@ selftest() {
     out=$(TST_WS="$REPO" bash "$0" --mode fail -- "$tmp/unreadable.txt" 2>&1); rc=$?
     chmod 600 "$tmp/unreadable.txt"
     [ "$rc" -eq 2 ] || { echo "selftest FAIL: an unreadable path exited $rc, want 2"; fails=1; }
-    printf '%s\n' "$out" | grep -qF 'FAIL: no-process-markers: rg failed' || { echo "selftest FAIL: rg-failure message missing: $out"; fails=1; }
+    grep -qF 'FAIL: no-process-markers: rg failed' <<<"$out" || { echo "selftest FAIL: rg-failure message missing: $out"; fails=1; }
   fi
   mkdir "$tmp/ws"; git -C "$tmp/ws" init -q; printf 'clean text\n' > "$tmp/ws/a.txt"; git -C "$tmp/ws" add a.txt
   printf '*\tneverappearsanywhere123\n' > "$tmp/stale.txt"
   out=$(NO_PROCESS_MARKERS_ALLOWLIST="$tmp/stale.txt" TST_WS="$tmp/ws" bash "$0" --mode fail 2>&1); rc=$?
   [ "$rc" -eq 1 ] || { echo "selftest FAIL: a stale allowlist row exited $rc, want 1"; fails=1; }
-  printf '%s\n' "$out" | grep -qF 'FAIL: stale allowlist row 1: *' || { echo "selftest FAIL: stale-row message missing: $out"; fails=1; }
+  grep -qF 'FAIL: stale allowlist row 1: *' <<<"$out" || { echo "selftest FAIL: stale-row message missing: $out"; fails=1; }
   rm -rf "$tmp"
   if [ "$fails" -ne 0 ]; then echo "FAIL: no-process-markers self-test"; return 1; fi
   echo "OK: no-process-markers self-test: $n planted markers detected, 0 false positives"
