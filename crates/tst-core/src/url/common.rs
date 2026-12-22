@@ -501,17 +501,25 @@ pub fn parse_host_port(s: &str) -> Result<(IpAddr, u16), UrlError> {
 /// characters are refused.
 ///
 /// A browser compares the header with its own origin byte for byte, and
-/// writes that in lower case without the scheme's default port: a value
-/// spelled otherwise passes this check and matches no page.
+/// writes that in lower case without the scheme's default port. An
+/// upper-case letter, `:443` on https and `:80` on http are therefore
+/// refused too: such a value would match no page.
 pub fn check_cors_origin(origin: &str) -> Result<(), &'static str> {
     const FORM: &str = "expected `*` or one origin, `http(s)://host[:port]` with no path";
+    const CASE: &str = "expected the host in lower case, as a browser sends it";
+    const HTTPS_PORT: &str = "expected an https origin without `:443`, as a browser sends it";
+    const HTTP_PORT: &str = "expected an http origin without `:80`, as a browser sends it";
     if origin == "*" {
         return Ok(());
     }
-    let authority = origin
-        .strip_prefix("https://")
-        .or_else(|| origin.strip_prefix("http://"))
-        .ok_or(FORM)?;
+    let (authority, default_port, no_default_port) =
+        if let Some(rest) = origin.strip_prefix("https://") {
+            (rest, 443, HTTPS_PORT)
+        } else if let Some(rest) = origin.strip_prefix("http://") {
+            (rest, 80, HTTP_PORT)
+        } else {
+            return Err(FORM);
+        };
     let (host_ok, port) = match authority.strip_prefix('[') {
         Some(rest) => {
             let (ip, after) = rest.split_once(']').ok_or(FORM)?;
@@ -530,14 +538,22 @@ pub fn check_cors_origin(origin: &str) -> Result<(), &'static str> {
             (!host.is_empty() && host.bytes().all(named), port)
         }
     };
-    // `u16::from_str` alone would take a leading `+`.
-    let port_ok =
-        port.is_none_or(|p| p.bytes().all(|b| b.is_ascii_digit()) && p.parse::<u16>().is_ok());
-    if host_ok && port_ok {
-        Ok(())
-    } else {
-        Err(FORM)
+    if !host_ok {
+        return Err(FORM);
     }
+    if let Some(port) = port {
+        // `u16::from_str` alone would take a leading `+`.
+        if !port.bytes().all(|b| b.is_ascii_digit()) {
+            return Err(FORM);
+        }
+        if port.parse::<u16>().map_err(|_| FORM)? == default_port {
+            return Err(no_default_port);
+        }
+    }
+    if authority.bytes().any(|b| b.is_ascii_uppercase()) {
+        return Err(CASE);
+    }
+    Ok(())
 }
 
 /// IPv4 multicast: `224.0.0.0/4` (RFC 5771). Delegates to
@@ -995,6 +1011,10 @@ mod tests {
             "https://my_host.example.:1",
             "https://[2001:db8::1]",
             "http://[::1]:65535",
+            // The other scheme's default port is no default here.
+            "http://ui.example:443",
+            "https://ui.example:80",
+            "https://ui.example:4430",
         ] {
             assert_eq!(check_cors_origin(good), Ok(()), "{good}");
         }
@@ -1045,6 +1065,25 @@ mod tests {
         ] {
             let why = check_cors_origin(bad).expect_err(bad);
             assert!(!why.contains("Evil"), "{why}");
+        }
+    }
+
+    /// A browser never sends these, so such a value would match no page.
+    #[test]
+    fn a_cors_origin_spelled_as_no_browser_spells_it_is_refused() {
+        for (bad, names) in [
+            ("https://UI.example", "lower case"),
+            ("https://ui.examplE:8443", "lower case"),
+            ("https://[2001:DB8::1]", "lower case"),
+            ("https://ui.example:443", "without `:443`"),
+            ("https://ui.example:0443", "without `:443`"),
+            ("https://[2001:db8::1]:443", "without `:443`"),
+            ("http://ui.example:80", "without `:80`"),
+            ("http://10.0.0.5:80", "without `:80`"),
+            ("http://[::1]:80", "without `:80`"),
+        ] {
+            let why = check_cors_origin(bad).expect_err(bad);
+            assert!(why.contains(names), "{bad}: {why}");
         }
     }
 

@@ -546,6 +546,9 @@ fn cors_origin_refuses_text_that_is_no_origin_at_build() {
         c"",
         c"ui.example",
         c"https://ui.example/",
+        c"https://UI.example",
+        c"https://ui.example:443",
+        c"http://ui.example:80",
         c"https://a.example\r\nX: 1",
     ] {
         for no_server in [false, true] {

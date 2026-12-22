@@ -2091,6 +2091,30 @@ scheme = "hls"
 role = "publisher"
 case = "invalid"
 key = "cors_origin"
+url = "hls://127.0.0.1:31701?cors_origin=https%3A%2F%2FUI.example"
+expect = { error_kind = "URL" }
+
+[[url]]
+scheme = "hls"
+role = "publisher"
+case = "invalid"
+key = "cors_origin"
+url = "hls://127.0.0.1:31701?cors_origin=https%3A%2F%2Fui.example%3A443"
+expect = { error_kind = "URL" }
+
+[[url]]
+scheme = "hls"
+role = "publisher"
+case = "invalid"
+key = "cors_origin"
+url = "hls://127.0.0.1:31701?cors_origin=http%3A%2F%2Fui.example%3A80"
+expect = { error_kind = "URL" }
+
+[[url]]
+scheme = "hls"
+role = "publisher"
+case = "invalid"
+key = "cors_origin"
 url = "hls://127.0.0.1:31701?cors_origin=https%3A%2F%2Fui.example%0D%0AX-Injected%3A%201"
 expect = { error_kind = "URL" }
 

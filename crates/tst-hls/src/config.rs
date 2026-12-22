@@ -376,6 +376,9 @@ mod tests {
             ("ui.example", false),
             ("https://ui.example/path", false),
             ("https://ui example", false),
+            ("https://UI.example", false),
+            ("https://ui.example:443", false),
+            ("http://ui.example:80", false),
             ("https://ui.example\r\nX-Evil: 1", false),
         ] {
             let mut cfg = HlsConfig {

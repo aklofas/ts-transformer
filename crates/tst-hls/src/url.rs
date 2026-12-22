@@ -569,6 +569,9 @@ mod tests {
             "null",
             "https://ui.example/",
             "https://a.example,https://b.example",
+            "https://UI.example",
+            "https://ui.example:443",
+            "http://ui.example:80",
             "https://ui.example%0d%0aX-Evil:%201",
         ] {
             assert!(

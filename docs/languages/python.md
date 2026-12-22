@@ -2439,8 +2439,10 @@ with raises `HlsError(INVALID_CONFIG)` at `build()`.
 `HlsPublisherBuilder.cors_origin("https://ui.example")` lets pages of that
 web origin (or of every one, with `"*"`) play the stream from another origin;
 see the [HLS guide](/docs/guides/hls.md#pages-on-another-origin-cors).
-Text that is no origin raises `HlsError(INVALID_CONFIG)` at `build()`, and
-`HlsError(URL)` from `from_url` under the URL key `cors_origin`.
+Text that is no origin, a host with an upper-case letter and an explicit
+default port (`:443` on `https`, `:80` on `http`) raise
+`HlsError(INVALID_CONFIG)` at `build()`, and `HlsError(URL)` from `from_url`
+under the URL key `cors_origin`.
 
 `HlsPublisher.server_stats()` returns an `HlsServerStats` (`None` when the
 publisher was built with `no_server()`), `MuxPublisher.server_stats()` the

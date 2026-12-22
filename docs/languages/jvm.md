@@ -3449,7 +3449,9 @@ push on another thread. Basic auth
 `corsOrigin("https://ui.example")`, which lets pages of that web origin (or of
 every one, with `"*"`) play the stream from another origin (see the
 [HLS guide](/docs/guides/hls.md#pages-on-another-origin-cors)), are on the
-builder. Errors are `HlsException` with `Kind` {`IO`, `INVALID_CONFIG`,
+builder. `build()` refuses text that is no origin, a host with an upper-case
+letter and an explicit default port (`:443` on `https`, `:80` on `http`) as
+`INVALID_CONFIG`, `fromUrl` as `URL`. Errors are `HlsException` with `Kind` {`IO`, `INVALID_CONFIG`,
 `FINISHED`, `TLS`, `URL`, `BIND_FAILED`, `UNALIGNED_PUSH_TS`, `TLS_DISABLED`,
 `CLOSED`, `INTERNAL`}; a muxer rejection from `MuxPublisher` is a `MuxException`.
 

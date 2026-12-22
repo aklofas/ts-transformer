@@ -444,7 +444,15 @@ def test_cors_origin_refuses_text_that_is_no_origin_at_build(tmp_path: Path) -> 
     def builder(origin: str) -> HlsPublisherBuilder:
         return HlsPublisher.builder().bind("127.0.0.1:0").output_dir(str(tmp_path)).cors_origin(origin)
 
-    for origin in ("", "ui.example", "https://ui.example/", "https://ui.example\r\nX-Injected: 1"):
+    for origin in (
+        "",
+        "ui.example",
+        "https://ui.example/",
+        "https://UI.example",
+        "https://ui.example:443",
+        "http://ui.example:80",
+        "https://ui.example\r\nX-Injected: 1",
+    ):
         with pytest.raises(HlsError) as ei:
             builder(origin).build()
         assert ei.value.kind == HlsErrorKind.INVALID_CONFIG, origin

@@ -424,7 +424,9 @@ class HlsServerLimitsTest {
 
     @Test
     void corsOriginRefusesTextThatIsNoOriginAtBuild(@TempDir Path dir) throws Exception {
-        for (String origin : new String[] {"", "ui.example", "https://ui.example/", "https://ui.example\r\nX-Injected: 1"}) {
+        for (String origin : new String[] {
+                "", "ui.example", "https://ui.example/", "https://UI.example", "https://ui.example:443",
+                "http://ui.example:80", "https://ui.example\r\nX-Injected: 1"}) {
             Supplier<HlsPublisherBuilder> b = () -> HlsPublisher.builder()
                 .bind("127.0.0.1:0").outputDir(dir.toString()).corsOrigin(origin);
             HlsException e = assertThrows(HlsException.class, () -> b.get().build(), origin);
