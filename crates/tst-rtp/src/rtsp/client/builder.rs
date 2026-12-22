@@ -69,6 +69,9 @@ pub enum RtspMediaSource {
     /// (or 5 s after the reply) is ignored with one `warn` log line, and
     /// the server's own address is the one taken. A cancel fired while the
     /// name resolves still ends the SETUP with [`RtspError::LocalCancel`].
+    /// A client given the addresses to dial
+    /// ([`RtspClientBuilder::connect_to`]) does not resolve the name: it
+    /// takes the server's own address alone.
     /// The default.
     #[default]
     SetupReply,

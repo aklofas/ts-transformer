@@ -49,15 +49,20 @@ address.
 Read each address in canonical form first: `::ffff:10.0.0.5` is `10.0.0.5`,
 and it is dialled as that.
 
+For IPv6, accept only `2000::/3`, the block public addresses are assigned
+from, minus the forms in the table: a special range defined later is then
+refused by default. IPv4 has no such block, so there the table is the check.
+
 | Networks | What they are |
 |---|---|
 | `0.0.0.0/8`, `127.0.0.0/8`, `::1` | this host (`0.0.0.0` reaches loopback on Linux) |
-| `10.0.0.0/8`, `172.16.0.0/12`, `192.168.0.0/16`, `fc00::/7` | private networks |
+| `10.0.0.0/8`, `172.16.0.0/12`, `192.168.0.0/16`, `fc00::/7`, `fec0::/10` | private networks (`fec0::/10` is the older, site-local form) |
 | `169.254.0.0/16`, `fe80::/10` | link-local, with the cloud metadata address `169.254.169.254` |
 | `100.64.0.0/10` | carrier-grade NAT, also used inside clouds and VPNs |
-| `64:ff9b::/96`, `64:ff9b:1::/48`, `::/96`, `2002::/16`, `2001::/32` | IPv6 forms that carry an IPv4 address: NAT64, IPv4-compatible, 6to4, Teredo |
+| `192.0.0.0/24`, `198.18.0.0/15` | protocol assignments and benchmark networks, never a public host |
+| `64:ff9b::/96`, `64:ff9b:1::/48`, `::/96`, `::ffff:0:0:0/96`, `2002::/16`, `2001::/32` | IPv6 forms that carry an IPv4 address: NAT64, IPv4-compatible, IPv4-translated, 6to4, Teredo |
 | `224.0.0.0/4`, `240.0.0.0/4`, `ff00::/8` | multicast, reserved and broadcast |
-| your own public addresses | a service of yours that trusts its own network |
+| your own addresses that look public | a service of yours that trusts its own network; a cloud may also serve its own hosts from an address that looks public, so read your provider's list |
 
 `connect_to` itself refuses only an empty list and an address that names no
 single host (unspecified, multicast or broadcast). It takes `127.0.0.1` and
@@ -72,24 +77,27 @@ use std::net::{IpAddr, ToSocketAddrs};
 use tst_rtp::{PushDescription, RtspClientBuilder, RtspPush};
 use tst_tcp::TcpTransportBuilder;
 
-// Add your own public addresses.
+// Add your own addresses that look public, and your cloud's.
 const REFUSED: &[(&str, u32)] = &[
     ("0.0.0.0", 8), ("10.0.0.0", 8), ("100.64.0.0", 10), ("127.0.0.0", 8),
-    ("169.254.0.0", 16), ("172.16.0.0", 12), ("192.168.0.0", 16),
-    ("224.0.0.0", 4), ("240.0.0.0", 4),
-    ("::", 96), ("64:ff9b::", 96), ("64:ff9b:1::", 48), ("2001::", 32),
-    ("2002::", 16), ("fc00::", 7), ("fe80::", 10), ("ff00::", 8),
+    ("169.254.0.0", 16), ("172.16.0.0", 12), ("192.0.0.0", 24),
+    ("192.168.0.0", 16), ("198.18.0.0", 15), ("224.0.0.0", 4), ("240.0.0.0", 4),
+    // The two forms inside PUBLIC_V6; the table's others are outside it.
+    ("2001::", 32), ("2002::", 16),
 ];
+const PUBLIC_V6: (&str, u32) = ("2000::", 3);
+
+fn is_in(ip: IpAddr, (net, bits): (&str, u32)) -> bool {
+    let same = match (ip, net.parse().expect("a literal of the table")) {
+        (IpAddr::V4(a), IpAddr::V4(n)) => (a.to_bits() ^ n.to_bits()).leading_zeros(),
+        (IpAddr::V6(a), IpAddr::V6(n)) => (a.to_bits() ^ n.to_bits()).leading_zeros(),
+        _ => return false,
+    };
+    same >= bits
+}
 
 fn refused(ip: IpAddr) -> bool {
-    REFUSED.iter().any(|&(net, bits)| {
-        let same = match (ip, net.parse().expect("a literal of the table")) {
-            (IpAddr::V4(a), IpAddr::V4(n)) => (a.to_bits() ^ n.to_bits()).leading_zeros(),
-            (IpAddr::V6(a), IpAddr::V6(n)) => (a.to_bits() ^ n.to_bits()).leading_zeros(),
-            _ => return false,
-        };
-        same >= bits
-    })
+    (ip.is_ipv6() && !is_in(ip, PUBLIC_V6)) || REFUSED.iter().any(|&net| is_in(ip, net))
 }
 
 /// Resolve `host` once and return at most four addresses, all checked.
@@ -154,13 +162,19 @@ import socket
 from tstrans import tcp
 from tstrans.rtp import PushDescription, RtspClient, RtspClientConfig
 
-REFUSED = [ipaddress.ip_network(n) for n in (  # add your own public addresses
+# Add your own addresses that look public, and your cloud's.
+REFUSED = [ipaddress.ip_network(n) for n in (
     "0.0.0.0/8", "10.0.0.0/8", "100.64.0.0/10", "127.0.0.0/8",
-    "169.254.0.0/16", "172.16.0.0/12", "192.168.0.0/16",
-    "224.0.0.0/4", "240.0.0.0/4",
-    "::/96", "64:ff9b::/96", "64:ff9b:1::/48", "2001::/32",
-    "2002::/16", "fc00::/7", "fe80::/10", "ff00::/8",
+    "169.254.0.0/16", "172.16.0.0/12", "192.0.0.0/24",
+    "192.168.0.0/16", "198.18.0.0/15", "224.0.0.0/4", "240.0.0.0/4",
+    # The two forms inside PUBLIC_V6; the table's others are outside it.
+    "2001::/32", "2002::/16",
 )]
+PUBLIC_V6 = ipaddress.ip_network("2000::/3")
+
+
+def refused(ip) -> bool:
+    return (ip.version == 6 and ip not in PUBLIC_V6) or any(ip in net for net in REFUSED)
 
 
 def checked_addrs(host: str, port: int) -> list:
@@ -175,7 +189,7 @@ def checked_addrs(host: str, port: int) -> list:
         ip = ipaddress.ip_address(sockaddr[0])
         # Canonical first: an IPv4-mapped address is dialled as IPv4.
         ip = getattr(ip, "ipv4_mapped", None) or ip
-        if any(ip in net for net in REFUSED):
+        if refused(ip):
             raise ValueError("address not allowed")
         if ip not in addrs:
             addrs.append(ip)
