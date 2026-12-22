@@ -168,6 +168,7 @@ fn write_out_step() -> std::time::Duration {
 thread_local! {
     static STEP: std::cell::Cell<std::time::Duration> = const { std::cell::Cell::new(WRITE_OUT_STEP) };
     static WAITS: std::cell::Cell<usize> = const { std::cell::Cell::new(0) };
+    static WROTE_OUT: std::cell::Cell<Option<Instant>> = const { std::cell::Cell::new(None) };
 }
 
 /// The step of this thread's write-outs ([`step_for_test`]); each call is
@@ -186,6 +187,12 @@ fn step_for_test(step: std::time::Duration) {
 #[cfg(test)]
 fn waits_for_test() -> usize {
     WAITS.get()
+}
+
+/// When this thread's last write-out ended.
+#[cfg(test)]
+fn wrote_out_at_for_test() -> Option<Instant> {
+    WROTE_OUT.get()
 }
 
 /// Write what the send buffer takes without a wait: whether it took any
@@ -268,6 +275,8 @@ where
             }
         }
     }
+    #[cfg(test)]
+    WROTE_OUT.set(Some(Instant::now()));
     // What is left is lost: count it, then drop it.
     let mut rest = Vec::new();
     while conn.wants_write() {

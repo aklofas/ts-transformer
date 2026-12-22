@@ -977,6 +977,100 @@ mod tls {
         panic!("{refused} of {refusals} refusals: the whole stream was accepted");
     }
 
+    /// The bytes of one [`write_round`]: four large records, then 64 of one
+    /// byte.
+    const ROUND: usize = 4 * 16 * 1024 + 64;
+
+    /// A stalled receiver writes [`ROUND`] bytes, while the sender reads.
+    fn write_round(t: &mut TcpTransport) {
+        let until = Instant::now() + scaled(Duration::from_secs(20));
+        for size in std::iter::repeat_n(16 * 1024, 4).chain(std::iter::repeat_n(1, 64)) {
+            loop {
+                assert!(
+                    Instant::now() < until,
+                    "a stalled receiver's writes got stuck"
+                );
+                match t.send_bytes(&vec![0x5A; size]) {
+                    Ok(()) => break,
+                    Err(TransportError::Backpressure { .. }) => {}
+                    Err(e) => panic!("a stalled receiver's write: {e:?}"),
+                }
+            }
+        }
+    }
+
+    /// A stalled receiver waits for the close: the instant it began. Until
+    /// then it writes a round for every message of [`hold_records`].
+    fn wait_for_the_close(
+        t: &mut TcpTransport,
+        rounds: &mpsc::Receiver<()>,
+        closing: &mpsc::Receiver<Instant>,
+    ) -> Instant {
+        loop {
+            match closing.recv_timeout(ms(1)) {
+                Ok(at) => return at,
+                Err(mpsc::RecvTimeoutError::Timeout) => {}
+                Err(e) => panic!("the close never began: {e}"),
+            }
+            if rounds.try_recv().is_ok() {
+                write_round(t);
+            }
+        }
+    }
+
+    /// Send `data` until rustls holds records that stay held while the
+    /// receiver, stalled in [`wait_for_the_close`], writes; the bytes
+    /// accepted.
+    ///
+    /// The receiver's own segments can bring room: macOS enlarges even a
+    /// receive buffer of a set size when it works out the window to send, up
+    /// to about 320 KiB. So the receiver writes here as it can during the
+    /// close, and the sender fills what that opened, until it opens nothing.
+    fn hold_records(t: &mut TcpTransport, data: &[u8], rounds: &mpsc::Sender<()>) -> usize {
+        // Small sends: rustls holds 64 KiB, and a send it takes in part does
+        // not return before it has room.
+        let mut accepted = send_until_refused(t, data, 3);
+        let until = Instant::now() + scaled(Duration::from_secs(20));
+        let mut buf = vec![0u8; 64 * 1024];
+        let mut quiet = 0;
+        while quiet < 2 {
+            rounds.send(()).expect("the receiver waits");
+            // The last small records can wait in the receiver's session.
+            let mut read = 0;
+            while read < ROUND - 64 {
+                assert!(Instant::now() < until, "{read} of {ROUND} bytes arrived");
+                match t.recv_bytes(&mut buf) {
+                    Ok(n) => read += n,
+                    Err(TransportError::Backpressure { .. }) => {}
+                    Err(e) => panic!("the sender's read: {e:?}"),
+                }
+            }
+            // A refusal takes a whole tick, time for the last segments.
+            quiet += 1;
+            loop {
+                assert!(Instant::now() < until, "still room after {accepted} bytes");
+                match t.send_bytes(&data[accepted..accepted + BUNDLE]) {
+                    Ok(()) => (accepted, quiet) = (accepted + BUNDLE, 0),
+                    Err(TransportError::Backpressure { .. }) => break,
+                    Err(e) => panic!("send after {accepted} bytes: {e:?}"),
+                }
+            }
+        }
+        accepted
+    }
+
+    /// The precondition of a row whose records must find no room for the
+    /// whole close, read off what `finish` returned: with all of them
+    /// written the close goes on to its read-on, and the row would judge
+    /// that instead.
+    fn assert_records_left(ended: Option<&TransportError>, what: &str) {
+        assert!(
+            matches!(ended, Some(TransportError::Broken { msg, .. })
+                if msg.contains("bytes of TLS records were lost")),
+            "the row's precondition is not met, its records found room during the close: {what}"
+        );
+    }
+
     /// The URL of a sender to `port` whose send buffer is 4 KiB (set, so
     /// macOS does not grow it either): what waits in the sender's kernel
     /// ahead of the records rustls holds is then a few KiB. With hundreds
@@ -1031,6 +1125,7 @@ mod tls {
     struct StallingReceiver {
         port: u16,
         closing: mpsc::Sender<Instant>,
+        rounds: mpsc::Sender<()>,
         done: mpsc::Receiver<(Vec<u8>, TransportError, Timeline)>,
     }
 
@@ -1082,6 +1177,7 @@ mod tls {
             let port = l.local_addr().unwrap().port();
             let server = Arc::clone(&certs.server);
             let (closing, closing_rx) = mpsc::channel::<Instant>();
+            let (rounds, rounds_rx) = mpsc::channel::<()>();
             let (tx, done) = mpsc::channel();
             thread::spawn(move || {
                 let (s, addr) = l.accept().expect("peer accept");
@@ -1105,7 +1201,7 @@ mod tls {
                             got.extend_from_slice(&buf[..n]);
                             reads += 1;
                             if reads == stop_after {
-                                let at = closing_rx.recv().expect("the close began");
+                                let at = wait_for_the_close(&mut t, &rounds_rx, &closing_rx);
                                 timeline.began = Some(at);
                                 sleep_until(at, resume);
                                 timeline.resumed = Some(Instant::now());
@@ -1120,6 +1216,7 @@ mod tls {
             Self {
                 port,
                 closing,
+                rounds,
                 done,
             }
         }
@@ -1174,7 +1271,7 @@ mod tls {
         let rx = StallingReceiver::spawn_writing(&certs, 2, Duration::ZERO, 256 << 10);
         let mut t = TcpTransport::connect(&certs.url(rx.port)).expect("connect");
         let data = numbered(BUNDLE * 8000);
-        let accepted = send_until_refused(&mut t, &data, 3);
+        let accepted = hold_records(&mut t, &data, &rx.rounds);
         let closing = rx.closing.clone();
         let waits = ShortWaits::start();
         let took = timed_end(&closing, || Transport::close(&mut t));
@@ -1207,13 +1304,14 @@ mod tls {
         let port = l.local_addr().unwrap().port();
         let server = Arc::clone(&certs.server);
         let (closing, close_began) = mpsc::channel::<Instant>();
+        let (rounds, rounds_rx) = mpsc::channel::<()>();
         let peer = thread::spawn(move || {
             let (s, addr) = l.accept().expect("peer accept");
             let mut t = tst_tcp::tls::accept_tls(s, addr, &TcpConfig::default(), server)
                 .expect("accept_tls");
             let mut buf = vec![0u8; 64 * 1024];
             let mut got = t.recv_bytes(&mut buf).expect("first read");
-            close_began.recv().expect("the close began");
+            wait_for_the_close(&mut t, &rounds_rx, &close_began);
             let until = Instant::now() + scaled(Duration::from_secs(20));
             let mut wrote = 0usize;
             loop {
@@ -1232,7 +1330,7 @@ mod tls {
             }
         });
         let mut t = TcpTransport::connect(&certs.url(port)).expect("connect");
-        let accepted = send_until_refused(&mut t, &numbered(BUNDLE * 8000), 3);
+        let accepted = hold_records(&mut t, &numbered(BUNDLE * 8000), &rounds);
         let mut ended = None;
         let took = timed_end(&closing, || ended = Some(Transport::finish(&mut t)));
         drop(t);
@@ -1242,13 +1340,9 @@ mod tls {
              read {got} of {accepted}, then {end:?}"
         );
         eprintln!("{what}");
+        assert_records_left(ended.as_ref().and_then(|e| e.as_ref().err()), &what);
         assert!(
             took >= at_least_the_bound() && took <= at_most_the_bound(),
-            "{what}"
-        );
-        assert!(
-            matches!(&ended, Some(Err(TransportError::Broken { msg, .. }))
-                if msg.contains("bytes of TLS records were lost")),
             "{what}"
         );
         assert!(got < accepted, "{what}");
@@ -1400,7 +1494,7 @@ mod tls {
         let certs = Certs::new();
         let rx = StallingReceiver::spawn(&certs, 2, Duration::from_secs(1));
         let mut t = TcpTransport::connect(&certs.url(rx.port)).expect("connect");
-        let accepted = send_until_refused(&mut t, &numbered(BUNDLE * 16000), 3);
+        let accepted = hold_records(&mut t, &numbered(BUNDLE * 16000), &rx.rounds);
         let h = t.cancel_handle();
         let canceller = thread::spawn(move || {
             thread::sleep(ms(50));
@@ -1420,7 +1514,8 @@ mod tls {
         );
         assert!(
             returned >= fired,
-            "finish returned {:?} before the cancel: {ended:?}",
+            "the row's precondition is not met, its records found room before the cancel: \
+             finish returned {:?} before it: {ended:?}",
             fired - returned
         );
         assert!(
@@ -1442,7 +1537,7 @@ mod tls {
             let certs = Certs::new();
             let rx = StallingReceiver::spawn(&certs, 2, Duration::from_secs(1));
             let mut t = TcpTransport::connect(&certs.url(rx.port)).expect("connect");
-            let accepted = send_until_refused(&mut t, &numbered(BUNDLE * 16000), 3);
+            let accepted = hold_records(&mut t, &numbered(BUNDLE * 16000), &rx.rounds);
             let mut m = ManagedTransport::new(
                 t,
                 || Err(TransportError::Closed),
@@ -1467,10 +1562,9 @@ mod tls {
                     "finish took {took:?} after the cancel"
                 );
             } else {
-                assert!(
-                    matches!(&ended, Err(TransportError::Broken { msg, .. })
-                        if msg.contains("bytes of TLS records were lost")),
-                    "finish returned {ended:?}"
+                assert_records_left(
+                    ended.as_ref().err(),
+                    &format!("finish took {took:?} and returned {ended:?}"),
                 );
                 assert!(
                     took >= at_least_the_bound(),
@@ -1493,6 +1587,7 @@ mod tls {
         let port = listener.local_addr().unwrap().port();
         let url = certs.url(port);
         let (closing, closing_rx) = mpsc::channel::<Instant>();
+        let (rounds, rounds_rx) = mpsc::channel::<()>();
         let client = thread::spawn(move || {
             let mut t = TcpTransport::connect(&url).expect("connect");
             // `connect` returns with the client's last handshake flight still
@@ -1501,7 +1596,7 @@ mod tls {
             let mut got = vec![0u8; 1];
             let n = t.recv_bytes(&mut got).expect("the first byte");
             got.truncate(n);
-            let at = closing_rx.recv().expect("the close began");
+            let at = wait_for_the_close(&mut t, &rounds_rx, &closing_rx);
             sleep_until(at, Duration::from_secs(1));
             let mut buf = vec![0u8; 64 * 1024];
             let end = loop {
@@ -1517,17 +1612,25 @@ mod tls {
             tst_tcp::tls::accept_tls(s, addr, &TcpConfig::default(), Arc::clone(&certs.server))
                 .expect("accept_tls");
         let data = numbered(BUNDLE * 16000);
-        let accepted = send_until_refused(&mut t, &data, 3);
+        let accepted = hold_records(&mut t, &data, &rounds);
         let mut sender = Sender::new(t, SenderConfig::default());
         let mut report = None;
         let took = timed_end(&closing, || report = Some(sender.finish()));
         drop(sender);
         let (got, end) = client.join().expect("the client's reads ended");
         let report = report.expect("finish ran");
-        eprintln!(
+        let what = format!(
             "the sends accepted {accepted} bytes; finish took {took:?} and returned {report:?}; \
              the client read {} bytes, then {end:?}",
             got.len()
+        );
+        eprintln!("{what}");
+        assert_records_left(
+            report.as_ref().err().and_then(|e| match &e.source {
+                SenderErrorSource::Transport(e) => Some(e),
+                _ => None,
+            }),
+            &what,
         );
         assert!(
             took >= at_least_the_bound() && took <= at_most_the_bound(),
