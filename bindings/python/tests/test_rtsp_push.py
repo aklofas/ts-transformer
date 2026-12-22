@@ -1505,7 +1505,8 @@ def test_finish_after_into_sender_delivers_every_packet() -> None:
 
 def test_finish_raises_the_drain_error_and_still_closes() -> None:
     """A push the server already ended cannot take the partial bundle:
-    `finish()` raises the send's error, and the sender is closed after."""
+    `finish()` raises the send's error, the sender is closed after, and a
+    second `finish()` raises `CLOSED`."""
     server = ScriptedRecordServer()
     push = RtspClient.push(RtspClientConfig(server.url), PushDescription.mp2t())
     try:
@@ -1517,7 +1518,9 @@ def test_finish_raises_the_drain_error_and_still_closes() -> None:
             sender.finish()
         assert ei.value.kind is RtpErrorKind.BROKEN
         assert sender.is_alive() is False
-        assert sender.finish() is None
+        with pytest.raises(RtpError) as ei:
+            sender.finish()
+        assert ei.value.kind is RtpErrorKind.CLOSED
         assert push.end_reason() is EndReason.CLEAN_TEARDOWN
     finally:
         server.close()
