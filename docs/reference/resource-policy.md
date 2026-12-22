@@ -184,9 +184,12 @@ One source that ends stalled connections as fast as it can loses only its own.
 Many sources at once can cut others short: with hostile connections each from
 a new address, about a thousand a second against 64 places, 119 of 175 healthy
 readers a 200 ms round trip away were reset before their last bytes had
-arrived, and none of 762 at 40 ms (measured on Linux). A deployment open to
-such a flood puts a connection limit in front of the server or raises
-`max_sessions`.
+arrived, and none of 762 at 40 ms (measured on Linux). An operator sees
+`connections_reset_undelivered` climb by hundreds a second and as many "to
+make room" warnings, nearly every one with another address; a healthy player
+sees a reset where the end of the stream should be. The levers are
+`max_sessions`, which gives each ended connection more time, and a proxy or
+firewall in front that limits new connections.
 
 `ServerStats::total_rtp_bytes_sent` counts what the operating system took from
 the server, so it includes bytes that a reset then discards.
