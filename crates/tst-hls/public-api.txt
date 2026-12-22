@@ -232,6 +232,7 @@ impl core::panic::unwind_safe::UnwindSafe for tst_hls::stats::HlsServerStatsHand
 #[non_exhaustive] pub struct tst_hls::stats::HlsStats
 pub tst_hls::stats::HlsStats::bytes_pushed_total: u64
 pub tst_hls::stats::HlsStats::forced_cuts: u64
+pub tst_hls::stats::HlsStats::held_durations: u64
 pub tst_hls::stats::HlsStats::open_segment_bytes: u64
 pub tst_hls::stats::HlsStats::segments_written: u64
 impl core::clone::Clone for tst_hls::stats::HlsStats
@@ -457,6 +458,7 @@ impl core::panic::unwind_safe::UnwindSafe for tst_hls::stats::HlsServerStatsHand
 #[non_exhaustive] pub struct tst_hls::HlsStats
 pub tst_hls::HlsStats::bytes_pushed_total: u64
 pub tst_hls::HlsStats::forced_cuts: u64
+pub tst_hls::HlsStats::held_durations: u64
 pub tst_hls::HlsStats::open_segment_bytes: u64
 pub tst_hls::HlsStats::segments_written: u64
 impl core::clone::Clone for tst_hls::stats::HlsStats

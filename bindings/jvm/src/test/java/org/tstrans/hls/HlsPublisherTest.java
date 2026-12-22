@@ -229,10 +229,14 @@ class HlsPublisherTest {
         HlsPublisher pub = HlsPublisher.builder().bind("127.0.0.1:0").outputDir(dir.toString())
             .segmentDurationMs(1000).playlistWindow(3).mode(HlsMode.EVENT).build();
         pub.pushTs(twoPackets());
-        pub.cutSegmentWithDuration(3_200_000L);
+        pub.cutSegmentWithDuration(1_200_000L);  // rounds to the 1 s target
+        pub.pushTs(twoPackets());
+        pub.cutSegmentWithDuration(3_200_000L);  // does not: the target is listed
         String pl = pub.renderPlaylist(false);
+        long held = pub.hlsStats().heldDurations();
         pub.finish();
-        assertTrue(pl.contains("#EXTINF:3.200,"), pl);
+        assertTrue(pl.contains("#EXTINF:1.200,\nsegment_00000.ts\n#EXTINF:1.000,"), pl);
+        assertEquals(1, held);
     }
 
     @Test

@@ -17,6 +17,7 @@ from __future__ import annotations
 
 import glob
 import os
+import re
 import tempfile
 import urllib.request
 
@@ -181,11 +182,12 @@ def test_publisher_stats_fields() -> None:
 
 
 def test_hls_stats_fields() -> None:
-    s = HlsStats(2, 752, 0, 0)
+    s = HlsStats(2, 752, 0, 0, 1)
     assert s.segments_written == 2
     assert s.bytes_pushed_total == 752
     assert s.open_segment_bytes == 0
     assert s.forced_cuts == 0
+    assert s.held_durations == 1
 
 
 # --------------------------------------------------------------------------- #
@@ -516,7 +518,8 @@ def test_extinf_is_media_derived() -> None:
 
 
 def test_hls_publisher_cut_with_duration() -> None:
-    """HlsPublisher.cut_segment_with_duration records the given µs as #EXTINF."""
+    """HlsPublisher.cut_segment_with_duration records the given µs as #EXTINF,
+    held to the target when it would round above it."""
     with tempfile.TemporaryDirectory() as d:
         pub = (
             HlsPublisher.builder()
@@ -531,11 +534,15 @@ def test_hls_publisher_cut_with_duration() -> None:
 
         assert isinstance(pub, _hls_mod.Publisher)
         pub.push_ts(TS_TWO_PACKETS)
-        pub.cut_segment_with_duration(3_200_000)  # 3.2 s in µs
+        pub.cut_segment_with_duration(1_200_000)  # rounds to the 1 s target
+        pub.push_ts(TS_TWO_PACKETS)
+        pub.cut_segment_with_duration(3_200_000)  # does not
         pl = pub.render_playlist(False)
+        held = pub.hls_stats().held_durations
         pub.finish()
 
-        assert "#EXTINF:3.200," in pl, pl
+        assert re.findall(r"#EXTINF:(.*),", pl) == ["1.200", "1.000"], pl
+        assert held == 1
 
 
 # --------------------------------------------------------------------------- #

@@ -202,12 +202,13 @@ pub fn stats_records() -> Vec<Entry> {
     );
     hls.py_ctor = true;
     hls.py_repr = Some((
-        "HlsStats(segments_written={}, bytes_pushed_total={}, open_segment_bytes={}, forced_cuts={})",
+        "HlsStats(segments_written={}, bytes_pushed_total={}, open_segment_bytes={}, forced_cuts={}, held_durations={})",
         &[
             "self.segments_written",
             "self.bytes_pushed_total",
             "self.open_segment_bytes",
             "self.forced_cuts",
+            "self.held_durations",
         ],
     ));
 

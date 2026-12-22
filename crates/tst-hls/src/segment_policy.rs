@@ -20,7 +20,7 @@ pub(crate) struct Segment {
     /// Filename relative to [`HlsConfig::output_dir`].
     pub filename: String,
     /// Media duration when the caller supplied one, else the monotonic time
-    /// since the segment was opened, held to the target.
+    /// since the segment was opened; held to the target.
     pub duration: Duration,
     /// The segment starts a new timestamp sequence (`#EXT-X-DISCONTINUITY`).
     pub discontinuity: bool,
@@ -71,6 +71,9 @@ pub(crate) struct SegmentPolicy {
     /// Segments cut on the clock while `has_explicit_cuts`. Surfaced via
     /// `HlsStats::forced_cuts`.
     pub(crate) forced_cuts: u64,
+    /// Caller-given durations held to the target. Surfaced via
+    /// `HlsStats::held_durations`.
+    pub(crate) held_durations: u64,
     /// Largest total duration of any live playlist published so far. RFC 8216
     /// §6.2.2 sizes a removed segment's availability by the longest playlist
     /// that contained it, and rounded EXTINF values may sum past the slot
@@ -106,6 +109,7 @@ impl SegmentPolicy {
             has_explicit_cuts: false,
             last_video_at: None,
             forced_cuts: 0,
+            held_durations: 0,
             longest_published: Duration::ZERO,
             pending_discontinuity: false,
             discontinuity_sequence: 0,
@@ -226,17 +230,26 @@ impl SegmentPolicy {
     /// move what no longer fits the playlist to the grace queue. Returns the
     /// segment's duration: `media_duration`, or the elapsed time when there is
     /// none or it is zero (a degenerate single-AU segment), at least 1 ms so
-    /// `#EXTINF` never reads zero, and held to the target.
+    /// `#EXTINF` never reads zero. Either is held to the target.
     pub(crate) fn closed(
         &mut self,
         open: OpenSegment,
         media_duration: Option<Duration>,
         now: Instant,
     ) -> Duration {
-        let duration = media_duration.filter(|d| !d.is_zero()).unwrap_or_else(|| {
-            let elapsed = now.duration_since(open.opened_at);
-            self.held(elapsed.max(Duration::from_millis(1)))
-        });
+        let duration = match media_duration.filter(|d| !d.is_zero()) {
+            Some(given) => {
+                let held = self.held(given);
+                if held != given {
+                    self.note_held_duration(given);
+                }
+                held
+            }
+            None => {
+                let elapsed = now.duration_since(open.opened_at);
+                self.held(elapsed.max(Duration::from_millis(1)))
+            }
+        };
         self.history.push_back(Segment {
             seq: open.seq,
             filename: open.filename,
@@ -257,6 +270,22 @@ impl SegmentPolicy {
             target
         } else {
             duration
+        }
+    }
+
+    fn note_held_duration(&mut self, given: Duration) {
+        self.held_durations += 1;
+        let given_ms = given.as_millis() as u64;
+        let target_secs = self.target_duration_secs;
+        if self.held_durations == 1 {
+            tracing::warn!(
+                given_ms,
+                target_secs,
+                "segment duration given with the cut is above the target duration; the playlist \
+                 lists the target (further such cuts log at debug)"
+            );
+        } else {
+            tracing::debug!(given_ms, target_secs, "segment duration held to the target");
         }
     }
 
@@ -517,6 +546,42 @@ mod tests {
             assert_eq!(listed(&p), want, "{length} ms segments");
             assert_eq!(p.grace.len(), 6 - want.len());
         }
+    }
+
+    /// Two absurd durations, under a target as absurd, add up past
+    /// `Duration::MAX`; the window still slides past them.
+    #[test]
+    fn huge_segment_durations_neither_panic_nor_stop_the_eviction() {
+        let t0 = Instant::now();
+        let mut p = SegmentPolicy::new(&HlsConfig {
+            segment_duration: Duration::from_secs(u64::MAX),
+            playlist_window: 3,
+            ..HlsConfig::default()
+        });
+        for _ in 0..6 {
+            open(&mut p, t0);
+            close(&mut p, Some(Duration::MAX), t0);
+        }
+        assert_eq!(listed(&p), [3, 4, 5]);
+    }
+
+    /// The first held duration warns, the next ones log below that.
+    #[tracing_test::traced_test]
+    #[test]
+    fn a_callers_duration_above_the_target_is_held_and_warned_of_once() {
+        let t0 = Instant::now();
+        let mut p = policy(HlsMode::Event, 2000, 6);
+        for (given, listed, held) in [(2499, 2499, 0), (2500, 2000, 1), (60_000, 2000, 2)] {
+            open(&mut p, t0);
+            assert_eq!(close(&mut p, Some(ms(given)), t0), ms(listed));
+            assert_eq!(p.held_durations, held, "{given} ms");
+        }
+        logs_assert(
+            |lines: &[&str]| match lines.iter().filter(|l| l.contains(" WARN ")).count() {
+                1 => Ok(()),
+                n => Err(format!("{n} warnings: {lines:?}")),
+            },
+        );
     }
 
     #[test]

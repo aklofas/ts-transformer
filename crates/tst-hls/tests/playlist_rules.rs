@@ -277,6 +277,29 @@ fn the_playlist_goes_on_while_only_klv_arrives() {
     assert_eq!(units, listed_video, "{last}");
 }
 
+/// A raw publisher whose caller states each segment's duration.
+#[test]
+fn a_callers_duration_above_the_target_is_held_in_every_mode() {
+    for mode in [HlsMode::Live, HlsMode::Event, HlsMode::Vod] {
+        let dir = tmpdir("held");
+        let mut p = HlsPublisherBuilder::new()
+            .no_server()
+            .output_dir(&dir)
+            .segment_duration(Duration::from_secs(2))
+            .mode(mode)
+            .build()
+            .unwrap();
+        for ms in [2000, 2499, 2500, 60_000] {
+            p.push_ts(&[0x47; 188]).unwrap();
+            p.cut_segment_with_duration(Duration::from_millis(ms))
+                .unwrap();
+        }
+        assert_eq!(p.hls_stats().held_durations, 2, "{mode:?}");
+        p.finish().unwrap();
+        assert_eq!(extinf(&on_disk(&dir)), [2.0, 2.499, 2.0, 2.0], "{mode:?}");
+    }
+}
+
 /// A producer stalls for longer than the target and resumes with KLV, not with
 /// video: the pause is not listed as media past the target.
 #[test]

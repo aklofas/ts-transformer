@@ -29,6 +29,10 @@ tst_core::binding_record! {
         /// the maximum segment duration. A GOP longer than the target does
         /// not count; the mux publisher shell cuts it in media time.
         pub forced_cuts: u64,
+        /// Segments whose media duration, as the caller gave it with the cut,
+        /// rounded above the target duration: the playlist lists the target
+        /// instead.
+        pub held_durations: u64,
     }
 }
 

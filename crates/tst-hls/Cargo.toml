@@ -33,6 +33,7 @@ tls = ["serve", "dep:rustls", "dep:tokio-rustls", "tst-core/tls"]
 tst-core = { path = "../tst-core", version = "0.10.0" }
 tst-pipeline = { path = "../tst-pipeline", version = "0.10.0" }
 thiserror = { workspace = true }
+tracing = { workspace = true, features = ["std"] }
 
 [target.'cfg(unix)'.dependencies]
 libc = { workspace = true }
@@ -97,6 +98,7 @@ features         = ["ring", "tls12"]
 optional = true
 
 [dev-dependencies]
+tracing-test    = { version = "0.2", features = ["no-env-filter"] }
 tst-test-helpers = { path = "../tst-test-helpers" }
 # A self-signed certificate for the `hlss://` admission tests.
 rcgen = "0.14"

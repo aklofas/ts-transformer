@@ -286,6 +286,11 @@ impl Segmenter {
         self.policy.forced_cuts
     }
 
+    /// Segments whose caller-given duration was held to the target.
+    pub(crate) fn held_durations(&self) -> u64 {
+        self.policy.held_durations
+    }
+
     /// The counters `stats()` reads without the publisher's lock.
     pub(crate) fn live_stats(&self) -> Arc<LiveStats> {
         Arc::clone(&self.live)

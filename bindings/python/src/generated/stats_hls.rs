@@ -70,33 +70,40 @@ pub struct HlsStats {
     /// duration. A GOP longer than the target does not count; the mux
     /// publisher shell cuts it in media time.
     pub forced_cuts: u64,
+    /// Segments whose media duration, as the caller gave it with the cut,
+    /// rounded above the target duration: the playlist lists the target
+    /// instead.
+    pub held_durations: u64,
 }
 
 #[pymethods]
 impl HlsStats {
     #[new]
-    #[pyo3(signature = (segments_written, bytes_pushed_total, open_segment_bytes, forced_cuts))]
+    #[pyo3(signature = (segments_written, bytes_pushed_total, open_segment_bytes, forced_cuts, held_durations))]
     fn new(
         segments_written: u64,
         bytes_pushed_total: u64,
         open_segment_bytes: u64,
         forced_cuts: u64,
+        held_durations: u64,
     ) -> Self {
         Self {
             segments_written,
             bytes_pushed_total,
             open_segment_bytes,
             forced_cuts,
+            held_durations,
         }
     }
 
     fn __repr__(&self) -> String {
         format!(
-            "HlsStats(segments_written={}, bytes_pushed_total={}, open_segment_bytes={}, forced_cuts={})",
+            "HlsStats(segments_written={}, bytes_pushed_total={}, open_segment_bytes={}, forced_cuts={}, held_durations={})",
             self.segments_written,
             self.bytes_pushed_total,
             self.open_segment_bytes,
-            self.forced_cuts
+            self.forced_cuts,
+            self.held_durations
         )
     }
 }
@@ -108,6 +115,7 @@ impl From<&tst_hls::HlsStats> for HlsStats {
             bytes_pushed_total: r.bytes_pushed_total,
             open_segment_bytes: r.open_segment_bytes,
             forced_cuts: r.forced_cuts,
+            held_durations: r.held_durations,
         }
     }
 }

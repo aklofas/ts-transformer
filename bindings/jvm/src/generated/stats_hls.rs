@@ -27,15 +27,16 @@ pub(crate) fn build_hls_stats<'l>(
     env: &mut Env<'l>,
     r: &tst_hls::HlsStats,
 ) -> jni::errors::Result<JObject<'l>> {
-    env.ensure_local_capacity(40)?;
+    env.ensure_local_capacity(42)?;
     let obj = env.new_object(
         crate::jutil::FindClass(jni_str!("org/tstrans/hls/HlsStats")),
-        jni_sig!("(JJJJ)V"),
+        jni_sig!("(JJJJJ)V"),
         &[
             JValue::Long(r.segments_written as i64),
             JValue::Long(r.bytes_pushed_total as i64),
             JValue::Long(r.open_segment_bytes as i64),
             JValue::Long(r.forced_cuts as i64),
+            JValue::Long(r.held_durations as i64),
         ],
     )?;
     Ok(obj)

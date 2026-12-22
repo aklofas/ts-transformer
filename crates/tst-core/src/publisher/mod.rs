@@ -45,6 +45,8 @@ pub trait Publisher {
     /// media-presentation time. The `MuxPublisher` pipeline shell derives
     /// `media_duration` from the PTS span of the segment and calls this
     /// method; raw `push_ts` callers without PTS keep the wall-clock fallback.
+    /// The HLS publisher lists its target duration instead of a
+    /// `media_duration` that would round above it.
     ///
     /// The default implementation ignores `media_duration` and delegates to
     /// [`cut_segment`], so existing publishers keep compiling unchanged.

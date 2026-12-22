@@ -194,7 +194,9 @@ impl PyHlsPublisher {
     }
 
     /// Hint a new segment, supplying its media-presentation duration in
-    /// microseconds. Records this as `#EXTINF` instead of wall-clock time.
+    /// microseconds. Records this as `#EXTINF` instead of wall-clock time; a
+    /// duration that would round above the target duration is listed as the
+    /// target and counted in `HlsStats.held_durations`.
     fn cut_segment_with_duration(&self, py: Python<'_>, media_duration_us: u64) -> PyResult<()> {
         let dur = std::time::Duration::from_micros(media_duration_us);
         self.with_inner(py, |inner| Publisher::cut_segment_with_duration(inner, dur))
