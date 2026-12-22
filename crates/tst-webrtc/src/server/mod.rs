@@ -418,8 +418,9 @@ impl WhepServer {
     /// segment (no `//`, no trailing `/`), and holds printable ASCII other
     /// than `?` and `#`: the bytes a request target can carry, routed
     /// without decoding. Its next-to-last segment is not `sessions`, since
-    /// `/<mount>/sessions/<id>` names a session. These rules are a subset of
-    /// the RTSP server's mount-path rules (printable ASCII, no empty segment).
+    /// `/<mount>/sessions/<id>` names a session. The RTSP server's rules
+    /// differ: it takes a space and non-ASCII text, and refuses a last
+    /// segment that names a track (`trackID=…`, `streamid=…`, `stream=…`).
     ///
     /// # Errors
     ///

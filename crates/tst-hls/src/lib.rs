@@ -11,7 +11,7 @@
 //! Segment files are written to `output_dir` as bytes arrive. `playlist.m3u8`
 //! is rewritten there (atomically, via a staging file and rename) on every
 //! segment cut, so an external static server can serve the stream while it
-//! runs; the finish path ([`Publisher::finish`] / `HlsPublisher::finish_serving`)
+//! runs (a VOD playlist is written only at the finish); the finish path ([`Publisher::finish`] / `HlsPublisher::finish_serving`)
 //! writes the terminal playlist. The built-in server renders the playlist
 //! from memory on each request.
 //!

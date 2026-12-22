@@ -858,12 +858,12 @@ impl RtspServer {
     /// [`MountHandle::clone`][crate::rtsp::server::mount::MountHandle::clone]
     /// can push from different threads.
     ///
-    /// `path` must start with `/` and not contain URL-reserved characters
-    /// like `?` or `#`.
+    /// `path` must start with `/`, hold no `?`, `#`, control byte or empty
+    /// segment (`//`, or a trailing `/` after a name), and not end in a
+    /// segment that names a track (`trackID=…`, `streamid=…`, `stream=…`).
     ///
     /// # Errors
-    /// - [`RtspServerError::InvalidMountPath`] if `path` doesn't start with `/`
-    ///   or is empty / contains URL-reserved characters.
+    /// - [`RtspServerError::InvalidMountPath`] if `path` breaks those rules.
     /// - [`RtspServerError::DuplicateMount`] if `path` is already registered.
     /// - [`RtspServerError::InvalidConfig`] if `MuxerConfig` validation fails.
     /// - [`RtspServerError::Shutdown`] if called after `stop()`.

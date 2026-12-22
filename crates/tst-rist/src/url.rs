@@ -225,7 +225,7 @@ impl RistUrl {
         let port = parsed.port.ok_or(UrlError::MissingPort)?;
 
         // ffmpeg convention: `@host` marks recv-bind intent. parse_url stores
-        // the `@` chunk in the username slot; same trick as tst-udp / tst-tcp.
+        // the `@` chunk in the username slot; same trick as tst-udp.
         let is_recv_bind = parsed.username.is_some();
 
         let host_str = parsed.host;
