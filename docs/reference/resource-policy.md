@@ -254,7 +254,7 @@ in what the server goes on sending, up to its receive buffer.
 
 The 64 places count connections, not bytes. Connections to servers that have
 stopped reading can fill them, however little each holds; a connection that
-then needs more than its first second (a slow link, a lost packet) is reset
+then needs more than its first second (a slow link, a dropped packet) is reset
 before its `undelivered_timeout`. `undelivered_bytes` counts what this
 machine's kernel had not seen acknowledged at the reset, and the server may
 have read some of it.
