@@ -8,8 +8,9 @@ use std::io::ErrorKind;
 use std::net::{IpAddr, TcpListener, ToSocketAddrs};
 use std::time::Duration;
 
-use tst_tcp::TcpTransportBuilder;
 use tst_tcp::error::TcpError;
+use tst_tcp::url::TcpUrl;
+use tst_tcp::{TcpConfig, TcpTransport, TcpTransportBuilder};
 use tst_test_helpers::listener::{expect_connection, has_accepted};
 
 /// Windows takes about 2 s to refuse a loopback connect.
@@ -131,6 +132,57 @@ const SCHEMES: &[&str] = if cfg!(feature = "tls") {
 } else {
     &["tcp"]
 };
+
+/// Neither setting's refusal hides the other's; with both refused the
+/// answer is `end_timeout`'s.
+#[test]
+fn end_timeout_and_the_given_addresses_are_each_checked_before_any_socket() {
+    let (l, port) = listener();
+    for scheme in SCHEMES {
+        let url = format!("{scheme}://127.0.0.1:{port}");
+        for (seconds, addrs, names) in [
+            (0, &["127.0.0.1"][..], "end_timeout"),
+            (20, &[], "address"),
+            (20, &["0.0.0.0"], "0.0.0.0"),
+            (0, &["0.0.0.0"], "end_timeout"),
+        ] {
+            let what = format!("{scheme} {seconds} s {addrs:?}");
+            let mut b = builder(&url, addrs);
+            b.end_timeout(Duration::from_secs(seconds));
+            let e = dial_error(&b);
+            assert!(
+                matches!(&e, TcpError::InvalidConfig(text) if text.contains(names)),
+                "{what}: {e:?}"
+            );
+
+            let url = TcpUrl::parse(&url).unwrap();
+            let mut config: TcpConfig = url.config.clone();
+            config.end_timeout = Some(Duration::from_secs(seconds));
+            config.connect_to = Some(addrs.iter().map(|a| ip(a)).collect());
+            let e = TcpTransport::connect_with_config(&url, &config)
+                .map(drop)
+                .expect_err(&what);
+            assert!(
+                matches!(&e, TcpError::InvalidConfig(text) if text.contains(names)),
+                "{what}: {e:?}"
+            );
+        }
+    }
+    assert!(!has_accepted(&l));
+}
+
+#[test]
+fn an_end_timeout_from_the_url_or_the_builder_leaves_the_given_addresses() {
+    let (_l, port) = listener();
+    let url = url_of("tcp", "relay.invalid", port);
+    let from_url = builder(&(url.clone() + "?end_timeout=20"), &["127.0.0.1"]);
+    let mut set = builder(&url, &["127.0.0.1"]);
+    set.end_timeout(Duration::from_secs(20));
+    for b in [from_url, set] {
+        let t = b.build().unwrap();
+        assert_eq!(t.peer().to_string(), format!("127.0.0.1:{port}"));
+    }
+}
 
 #[test]
 fn an_address_that_names_no_single_host_is_refused_before_any_socket() {

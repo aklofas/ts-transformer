@@ -150,3 +150,33 @@ def test_a_refused_list_leaves_the_builder_as_it_was() -> None:
     with pytest.raises(ValueError):
         builder.connect_to([])
     assert 'connect_to=["127.0.0.1"]' in repr(builder)
+
+
+@pytest.mark.parametrize("query", ["", "?end_timeout=20"], ids=["builder", "url"])
+def test_an_end_timeout_leaves_the_given_addresses(query) -> None:
+    reader = TcpReader(WAIT_S)
+    try:
+        builder = tcp.Transport.builder().url(_named(reader) + query).connect_to([LOOPBACK])
+        if not query:
+            builder = builder.end_timeout_ms(20_000)
+        t = builder.build()
+        assert t.peer_addr() == ("127.0.0.1", reader.sock.getsockname()[1])
+        t.close()
+    finally:
+        reader.close()
+
+
+def test_an_end_timeout_and_a_given_address_are_each_checked() -> None:
+    """The list is refused at its own call, the time at ``build()``, before
+    any connect."""
+    with socket.create_server(("127.0.0.1", 0)) as srv:
+        builder = tcp.Transport.builder().url(f"tcp://127.0.0.1:{srv.getsockname()[1]}")
+        builder = builder.end_timeout_ms(0)
+        with pytest.raises(ValueError, match="connect_to.*empty"):
+            builder.connect_to([])
+        with pytest.raises(TcpError, match="end_timeout") as refused:
+            builder.connect_to([LOOPBACK]).build()
+        assert refused.value.kind == TcpErrorKind.INVALID_CONFIG
+        srv.settimeout(0)
+        with pytest.raises(BlockingIOError):
+            srv.accept()

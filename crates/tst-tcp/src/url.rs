@@ -524,6 +524,8 @@ mod tests {
             "127.0.0.1:1",
             "127.0.0.1:1?cafile=/x",
             "127.0.0.1:1?rcvbuf=big",
+            "127.0.0.1:1?end_timeout=0",
+            "127.0.0.1:1?end_timeout=20",
             "127.0.0.1:1?listen=1",
             "relay.example.com:1?listen=1",
             "127.0.0.1",
