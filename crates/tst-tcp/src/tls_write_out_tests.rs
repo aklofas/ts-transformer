@@ -249,6 +249,8 @@ impl Finished {
     /// leaves room for before it.
     fn assert_few_waits(&self, what: &str) {
         let steps = (self.took.as_millis() / WRITE_OUT_STEP.as_millis()) as usize;
+        // Follows the constants: it pins that a pass counts for more than it
+        // read, not how much more.
         let most = 2 * steps + CLOSE_DISCARD_CAP / DISCARD_PASS + 20;
         eprintln!(
             "{what}: {} waits in {:?}, at most {most}; {:?}",

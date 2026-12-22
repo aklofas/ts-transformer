@@ -736,10 +736,19 @@ impl Transport for TcpTransport {
     /// deliver: `Broken` (cause `Unspecified`) naming the TLS bytes it
     /// dropped at its bound, or the bytes the sender's kernel had not yet
     /// sent when the peer reset the connection or kept sending past the
-    /// close's limit (16 MiB or 16 384 reads). A receiver that writes several
-    /// MiB in small pieces before it reads can lose the end of the stream
-    /// this way (16 384 single TS packets are 3 MB). `Ok(())` otherwise, and
-    /// after any earlier end. It never resets the connection itself.
+    /// close's limit (16 MiB or 16 384 reads). `Ok(())` otherwise, and after
+    /// any earlier end. It never resets the connection itself.
+    ///
+    /// A receiver that writes megabytes in pieces of a few hundred bytes
+    /// before it reads can lose the end of the stream, which is reported:
+    /// over `tcp://` past 16 384 reads (single TS packets: 3 MB), over
+    /// `tcps://` from about 1 MiB, because past 4 096 reading passes the
+    /// close reads only once every 10 ms and the receiver's writes can
+    /// outlast the bound.
+    ///
+    /// `Ok(())` can leave bytes unsent in the kernel when the read-on ran
+    /// out its bound: the kernel goes on sending them, and a receiver that
+    /// sends data after the close loses them to a reset nobody reports.
     ///
     /// On Linux and Android the number is the kernel's count of bytes it had
     /// not sent. Bytes the receiver had acknowledged but not read are lost

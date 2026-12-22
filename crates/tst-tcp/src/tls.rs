@@ -148,8 +148,15 @@ const WRITE_OUT_STEP: std::time::Duration = std::time::Duration::from_millis(10)
 
 /// The least one pass of the write-out's reading counts against
 /// [`CLOSE_DISCARD_CAP`]: a pass costs a write, a wait and a read however
-/// little it found. More than a read of the read-on counts: the limit here
-/// ends no stream, it only slows the reading to one pass a step.
+/// little it found, so 4 096 passes reach the limit.
+///
+/// The limit slows the reading to one pass a step, and a receiver still
+/// blocked in its own writes at the bound loses the end of the stream,
+/// which the close reports. One that writes 1 MiB in pieces of 188 bytes
+/// before it reads got the whole stream in 27 of 60 closes, in 49 of 60
+/// with 1 KiB a pass, and in 2 of 60 when every pass waited a step. It
+/// stays at 4 KiB for the CPU: a flood of single bytes cost a close of
+/// 250 ms 84 to 94 ms of it at 1 KiB a pass and 26 to 62 ms at 4 KiB.
 const DISCARD_PASS: usize = 4096;
 
 #[cfg(not(test))]

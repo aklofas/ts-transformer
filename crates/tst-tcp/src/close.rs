@@ -78,8 +78,9 @@ impl CloseDeadline {
 /// The most an ordinary close discards of what its peer sends, in each of
 /// its two stages: a `tcps://` write-out then stops waking for the peer's
 /// bytes and reads once a step, and the read-on after it ends. A receiver
-/// that writes up to this much before it reads still gets the whole stream;
-/// one that sends more can lose the end of it, which the close reports.
+/// that writes up to this much in large pieces before it reads still gets
+/// the whole stream; one that sends more, or in small pieces, can lose the
+/// end of it, which the close reports.
 /// Large enough for a receiver that answers with a few MiB first, small
 /// enough to take a few milliseconds to read. Each stage counts from zero,
 /// and a small read as more than it was ([`READ_ON_LEAST`] here).
