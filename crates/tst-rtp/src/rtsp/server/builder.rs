@@ -15,6 +15,10 @@ use crate::error::RtspServerError;
 use crate::rtsp::server::mount_rules::MountRule;
 use crate::url::{RtspScheme, RtspUrl};
 
+/// How long an ended connection keeps what its peer has not acknowledged,
+/// unless the builder says otherwise.
+const UNDELIVERED_TIMEOUT: Duration = Duration::from_secs(10);
+
 /// Challenge scheme the server offers a client that must authenticate.
 #[non_exhaustive]
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -61,6 +65,7 @@ impl std::fmt::Debug for ServerAuthConfig {
 /// - `fanout_capacity`: 256 frames (broadcast channel size, rounded up to
 ///   a power of two; slow peers drop oldest beyond this)
 /// - `graceful_shutdown_drain`: 100 ms
+/// - `undelivered_timeout`: 10 s
 /// - `tls_handshake_timeout`: 30 s (`rtsps://` only)
 /// - `accept_unregistered_publishers`: off
 /// - `end_publish_mount_on_publisher_exit`: off
@@ -77,6 +82,7 @@ pub struct RtspServerBuilder {
     pub(crate) session_timeout: Duration,
     pub(crate) fanout_capacity: usize,
     pub(crate) graceful_shutdown_drain: Duration,
+    pub(crate) undelivered_timeout: Duration,
     pub(crate) accept_unregistered_publishers: bool,
     pub(crate) end_publish_mount_on_publisher_exit: bool,
     pub(crate) publish_idle_timeout: Option<Duration>,
@@ -146,6 +152,7 @@ impl RtspServerBuilder {
             session_timeout: Duration::from_secs(60),
             fanout_capacity: 256,
             graceful_shutdown_drain: Duration::from_millis(100),
+            undelivered_timeout: UNDELIVERED_TIMEOUT,
             accept_unregistered_publishers: false,
             end_publish_mount_on_publisher_exit: false,
             publish_idle_timeout: None,
@@ -303,6 +310,37 @@ impl RtspServerBuilder {
     /// reset; a client that closes first ends that wait.
     pub fn graceful_shutdown_drain(&mut self, t: Duration) -> &mut Self {
         self.graceful_shutdown_drain = t;
+        self
+    }
+
+    /// How long an ended connection, a reader's or a publisher's, may hold
+    /// bytes its peer has not acknowledged: 1 s to 60 s, 10 s by default.
+    /// Counted from the end of the connection, whichever side ended it, and a
+    /// peer that takes a few bytes now and then does not prolong it. When it
+    /// has passed the server resets the connection, which discards those
+    /// bytes, logs one warning with the peer's address and counts it in
+    /// [`ServerStats::connections_reset_undelivered`](crate::ServerStats::connections_reset_undelivered).
+    /// Readers on slow links that are to have the last of the stream after
+    /// [`RtspServer::stop`](crate::rtsp::server::RtspServer::stop) or
+    /// [`RtspServer::remove_mount`](crate::rtsp::server::RtspServer::remove_mount)
+    /// need a longer one than their last bytes take to arrive.
+    ///
+    /// Such a connection holds none of the [`Self::max_sessions`] and no
+    /// reader slot, `stop()` does not wait for it, and it is followed after
+    /// the server is dropped too. A process that exits first leaves the
+    /// bytes to the kernel, which then keeps them for minutes. A child forked
+    /// while a connection is open or held has a copy of its socket: until
+    /// the child ends or runs another program, the reset is delayed.
+    ///
+    /// Linux and Android only. Elsewhere the value is checked and has no
+    /// effect: the connection closes in order and the system keeps what it
+    /// holds.
+    ///
+    /// [`Self::build`] refuses a value outside the range.
+    ///
+    /// **Stability: Provisional.**
+    pub fn undelivered_timeout(&mut self, t: Duration) -> &mut Self {
+        self.undelivered_timeout = t;
         self
     }
 
@@ -496,8 +534,10 @@ impl RtspServerBuilder {
     ///   policy with no credential, a credential with an empty username or a
     ///   username listed twice; if an `auth_*` realm holds a control byte; if
     ///   the `auth_*` user name is empty, or contains `:` with
-    ///   [`auth_basic`](Self::auth_basic); or if the bind URL carries a user
-    ///   name or a password, a path other than `/`, or a query
+    ///   [`auth_basic`](Self::auth_basic); if the
+    ///   [`undelivered_timeout`](Self::undelivered_timeout) is out of its
+    ///   range; or if the bind URL carries a user name or a password, a path
+    ///   other than `/`, or a query
     ///
     /// TLS cert/key paths are NOT validated here — they are loaded at
     /// [`RtspServer::start`](crate::rtsp::server::RtspServer::start), which
@@ -562,6 +602,26 @@ mod tests {
             b.build(),
             Err(RtspServerError::InvalidServerConfig { .. })
         ));
+    }
+
+    #[test]
+    fn undelivered_timeout_outside_its_range_is_refused_at_build() {
+        let build = |ms| {
+            let mut b = RtspServerBuilder::new("rtsp://127.0.0.1:0").unwrap();
+            b.undelivered_timeout(Duration::from_millis(ms));
+            b.build()
+        };
+        for ms in [0, 999, 60_001] {
+            let Err(RtspServerError::InvalidServerConfig { detail }) = build(ms) else {
+                panic!("{ms} ms taken");
+            };
+            assert!(detail.contains("undelivered timeout"), "{detail}");
+        }
+        for ms in [1_000, 60_000] {
+            assert!(build(ms).is_ok(), "{ms} ms refused");
+        }
+        let default = RtspServerBuilder::new("rtsp://127.0.0.1:0").unwrap();
+        assert_eq!(default.undelivered_timeout, Duration::from_secs(10));
     }
 
     #[test]

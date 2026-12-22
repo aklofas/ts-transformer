@@ -332,6 +332,19 @@ elsewhere the setting is checked and the connection closes in order.
 """
 
 [[platform_skip]]
+file = "crates/tst-rtp/tests/rtsp_server/ended.rs"
+platform = "macos-arm64,windows-msvc"
+capability = "tcp_unacknowledged_count"
+class = "gap"
+note = """
+The whole file is `#![cfg(target_os = "linux")]`: it ends RTSP server
+connections whose peer lacks bytes, follows them in `/proc/self/net/tcp` and
+sees them reset when `undelivered_timeout` has passed. The server reads the
+kernel's count of unacknowledged bytes on Linux and Android only; elsewhere
+the setting is checked and the connection closes in order.
+"""
+
+[[platform_skip]]
 file = "crates/tst-hls/tests/net_http_admission.rs"
 platform = "macos-arm64,windows-msvc"
 capability = "tcp_unacknowledged_count"

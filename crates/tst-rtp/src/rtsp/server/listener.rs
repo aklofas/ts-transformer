@@ -178,6 +178,11 @@ async fn run_listener_with(
                             if let Some(cfg) = cfg {
                                 let handshake_timeout = state.builder.tls_handshake_timeout;
                                 sessions.spawn(async move {
+                                    let (_guard, tcp) = crate::rtsp::server::socket::EndGuard::new(
+                                        tcp,
+                                        peer,
+                                        st.ended.clone(),
+                                    );
                                     // `slot` moves into the session on success and is
                                     // dropped by this task on the handshake-failure and
                                     // timeout paths, releasing the reserved slot either way.

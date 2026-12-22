@@ -20,10 +20,10 @@
 use std::path::Path;
 use std::sync::Arc;
 
-use tokio::net::TcpStream;
 use tokio_rustls::TlsAcceptor;
 
 use crate::error::RtspServerError;
+use crate::rtsp::server::socket::SharedTcp;
 
 /// Server-side TLS config — wraps a [`TlsAcceptor`] (which itself owns an
 /// `Arc<rustls::ServerConfig>`) ready to be applied to accepted TCP
@@ -69,8 +69,8 @@ impl TlsServerConfig {
     /// Returns the TLS stream; the session splits it like a TCP stream.
     pub(crate) async fn accept(
         &self,
-        tcp: TcpStream,
-    ) -> Result<tokio_rustls::server::TlsStream<TcpStream>, RtspServerError> {
+        tcp: SharedTcp,
+    ) -> Result<tokio_rustls::server::TlsStream<SharedTcp>, RtspServerError> {
         let stream = self
             .acceptor
             .accept(tcp)

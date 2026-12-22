@@ -35,6 +35,9 @@ use crate::rtsp::server::handlers;
 use crate::rtsp::server::mount::MountIdentity;
 use crate::rtsp::server::publish;
 use crate::rtsp::server::publish::session::PublishSession;
+use crate::rtsp::server::socket::EndGuard;
+#[cfg(feature = "rtsp-server-tls")]
+use crate::rtsp::server::socket::SharedTcp;
 use crate::rtsp::transport_negotiation::TransportResponse;
 
 /// How long a session's exit path waits to shut its write half down.
@@ -702,12 +705,12 @@ pub(crate) async fn handle_tcp_connection(
     peer: SocketAddr,
     slot: SessionSlot,
 ) -> Result<(), RtspServerError> {
+    let (_guard, tcp) = EndGuard::new(tcp, peer, state.ended.clone());
     let local = tcp.local_addr().ok();
-    let (read_half, write_half) = tcp.into_split();
     serve_connection(
         state,
-        read_half,
-        session_writer(write_half),
+        tcp.clone(),
+        session_writer(tcp),
         peer,
         local,
         slot,
@@ -718,11 +721,12 @@ pub(crate) async fn handle_tcp_connection(
 
 /// Serve one connection whose TLS handshake completed. The accept loop
 /// reserved the slot before the handshake and moved it here, so a failed
-/// handshake released it without reaching this function.
+/// handshake released it without reaching this function; it also holds the
+/// socket's [`EndGuard`], which covers the handshake too.
 #[cfg(feature = "rtsp-server-tls")]
 pub(crate) async fn handle_tls_connection(
     state: Arc<ServerState>,
-    tls: tokio_rustls::server::TlsStream<TcpStream>,
+    tls: tokio_rustls::server::TlsStream<SharedTcp>,
     peer: SocketAddr,
     slot: SessionSlot,
 ) -> Result<(), RtspServerError> {
@@ -1392,7 +1396,8 @@ where
     // reply.
     // `stop()` waits for this linger through the listener's drain, so it is
     // held to the drain. A shutdown that failed or did not finish within its
-    // bound sent no FIN: the connection closes at once.
+    // bound sent no FIN: the connection's task ends at once. What the peer
+    // has not acknowledged by then is `EndGuard`'s.
     let lingers = matches!(shut, Ok(Ok(()))) && session_entry.cancel.is_cancelled();
     Ok(lingers.then(|| LINGER_BOUND.min(state.builder.graceful_shutdown_drain)))
 }

@@ -29,6 +29,8 @@ mod common_headers;
 mod concurrent;
 #[path = "rtsp_server/control_bytes.rs"]
 mod control_bytes;
+#[path = "rtsp_server/ended.rs"]
+mod ended;
 #[path = "rtsp_server/lagging_peer.rs"]
 mod lagging_peer;
 #[path = "rtsp_server/lingering_close.rs"]

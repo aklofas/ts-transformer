@@ -17,6 +17,7 @@ pub(crate) mod multicast;
 mod path;
 pub mod publish;
 pub(crate) mod session;
+pub(crate) mod socket;
 #[cfg(feature = "rtsp-server-tls")]
 pub(crate) mod tls;
 
@@ -28,6 +29,7 @@ use std::time::Duration;
 use tokio::io::AsyncWriteExt;
 use tokio::runtime::Runtime;
 use tokio_util::sync::CancellationToken;
+use tst_core::net::ended::EndedConnections;
 
 use crate::error::RtspServerError;
 use crate::rtsp::server::session::SessionWriter;
@@ -96,6 +98,8 @@ pub(crate) struct ServerState {
     pub(crate) mount_rules: crate::rtsp::server::mount_rules::MountRules,
     /// Live count of accepted (and not-yet-closed) client sessions.
     pub(crate) active_sessions: AtomicUsize,
+    /// Where the connections that end with undelivered bytes go.
+    pub(crate) ended: EndedConnections,
     /// Reader slots held (see `session::ReaderSlot`), against
     /// `max_readers`.
     pub(crate) active_readers: AtomicUsize,
@@ -619,6 +623,7 @@ pub(crate) fn test_state_with(builder: RtspServerBuilder) -> Arc<ServerState> {
     let hard_cancel = RtspServerCancelHandle::new();
     let mount_rules = initial_mount_rules(&builder, hard_cancel.clone());
     Arc::new(ServerState {
+        ended: EndedConnections::new(builder.undelivered_timeout, socket::warn_cut),
         builder,
         cancel_token: CancellationToken::new(),
         stop_accepting: CancellationToken::new(),
@@ -729,6 +734,14 @@ impl RtspServer {
                 detail: "auth username: must not contain ':' with Basic authentication".into(),
             });
         }
+        if !(Duration::from_secs(1)..=Duration::from_secs(60)).contains(&b.undelivered_timeout) {
+            return Err(RtspServerError::InvalidServerConfig {
+                detail: format!(
+                    "undelivered timeout {:?}: must be from 1 s to 60 s",
+                    b.undelivered_timeout
+                ),
+            });
+        }
         // The URL cannot say a scheme or a realm, so user info there is never
         // the server's credential; dropping it would start an open server.
         if b.bind_url.username.is_some() || b.bind_url.password.is_some() {
@@ -764,7 +777,9 @@ impl RtspServer {
             std::sync::mpsc::sync_channel(PUBLISH_QUEUE_BOUND);
         let hard_cancel = RtspServerCancelHandle::new();
         let mount_rules = initial_mount_rules(&b, hard_cancel.clone());
+        let ended = EndedConnections::new(b.undelivered_timeout, socket::warn_cut);
         let state = Arc::new(ServerState {
+            ended,
             builder: b,
             cancel_token: CancellationToken::new(),
             stop_accepting: CancellationToken::new(),
@@ -1710,6 +1725,7 @@ impl RtspServer {
                 .publish_counters
                 .rtp_bytes_received
                 .load(Ordering::Relaxed),
+            connections_reset_undelivered: self.state.ended.resets(),
         }
     }
 }
@@ -1769,6 +1785,14 @@ tst_core::binding_record! {
         /// Bytes of those RTP packets, headers included; same consistency as
         /// `total_rtp_packets_received`.
         pub total_rtp_bytes_received: u64,
+        /// Ended connections the server reset because the peer had not
+        /// acknowledged everything by then: when the undelivered timeout
+        /// had passed since the end, or at the end itself when the
+        /// connection could not be followed. Cumulative over the server's
+        /// life and still counting for one timeout after its end. A
+        /// connection the peer resets is not counted. Always 0 where the
+        /// system does not count unacknowledged bytes (macOS, Windows).
+        pub connections_reset_undelivered: u64,
     }
 }
 
