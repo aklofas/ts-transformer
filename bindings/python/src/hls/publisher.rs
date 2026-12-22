@@ -355,8 +355,9 @@ impl PyHlsPublisherBuilder {
     }
 
     /// Files-only mode: write segments and the playlist, start no HTTP
-    /// server. `bind`, `basic_auth` and TLS are then ignored, `local_addr()`
-    /// is `None` and `finish_serving()` raises `HlsError(INVALID_CONFIG)`.
+    /// server. `bind`, `basic_auth`, `cors_origin` and TLS are then ignored,
+    /// `local_addr()` is `None` and `finish_serving()` raises
+    /// `HlsError(INVALID_CONFIG)`.
     fn no_server<'py>(mut slf: PyRefMut<'py, Self>) -> PyResult<PyRefMut<'py, Self>> {
         slf.apply(|b| {
             b.no_server();
@@ -435,6 +436,23 @@ impl PyHlsPublisherBuilder {
         let (u, p) = (user.to_string(), password.to_string());
         slf.apply(|b| {
             b.basic_auth(u, p);
+        })?;
+        Ok(slf)
+    }
+
+    /// Let pages of another web origin read the playlist and the segments
+    /// (CORS): `*`, or one origin such as `https://ui.example` with no path
+    /// and no trailing slash, written as the browser sends it. Not called,
+    /// the server sends no CORS header. A browser's preflight is answered
+    /// before auth; every other request still needs the credentials. Text
+    /// that is no origin raises `HlsError(INVALID_CONFIG)` at `build()`.
+    fn cors_origin<'py>(
+        mut slf: PyRefMut<'py, Self>,
+        origin: &str,
+    ) -> PyResult<PyRefMut<'py, Self>> {
+        let o = origin.to_string();
+        slf.apply(|b| {
+            b.cors_origin(o);
         })?;
         Ok(slf)
     }

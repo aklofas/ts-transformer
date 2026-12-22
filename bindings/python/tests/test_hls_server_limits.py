@@ -1,4 +1,4 @@
-"""The HLS server's limits and its statistics through `tstrans.hls`.
+"""The HLS server's limits, its statistics and CORS through `tstrans.hls`.
 
 A client that connects and sends nothing is an idle connection: at the cap
 a newcomer takes its place, which the server counts. The tests drive that
@@ -411,3 +411,41 @@ def test_basic_auth_takes_a_colon_in_the_password(tmp_path: Path) -> None:
         assert _get_playlist(port, auth="viewer:a") == 401
     finally:
         pub.close()
+
+
+def test_cors_origin_answers_a_preflight_before_auth_and_marks_every_response(tmp_path: Path) -> None:
+    pub = _serving(
+        HlsPublisher.builder()
+        .bind("127.0.0.1:0")
+        .output_dir(str(tmp_path))
+        .basic_auth("viewer", "hunter2")
+        .cors_origin("https://ui.example")
+    )
+    try:
+        url = f"http://127.0.0.1:{pub.local_port()}/playlist.m3u8"
+        preflight = urllib.request.Request(
+            url,
+            method="OPTIONS",
+            headers={"Origin": "https://ui.example", "Access-Control-Request-Method": "GET"},
+        )
+        with urllib.request.urlopen(preflight, timeout=10) as resp:  # noqa: S310
+            assert resp.status == 204
+            assert resp.headers["Access-Control-Allow-Origin"] == "https://ui.example"
+        with pytest.raises(urllib.error.HTTPError) as ei:
+            urllib.request.urlopen(url, timeout=10)  # noqa: S310
+        with ei.value as refused:
+            assert refused.code == 401
+            assert refused.headers["Access-Control-Allow-Origin"] == "https://ui.example"
+    finally:
+        pub.close()
+
+
+def test_cors_origin_refuses_text_that_is_no_origin_at_build(tmp_path: Path) -> None:
+    def builder(origin: str) -> HlsPublisherBuilder:
+        return HlsPublisher.builder().bind("127.0.0.1:0").output_dir(str(tmp_path)).cors_origin(origin)
+
+    for origin in ("", "ui.example", "https://ui.example/", "https://ui.example\r\nX-Injected: 1"):
+        with pytest.raises(HlsError) as ei:
+            builder(origin).build()
+        assert ei.value.kind == HlsErrorKind.INVALID_CONFIG, origin
+        builder(origin).no_server().build().close()

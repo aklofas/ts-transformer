@@ -371,8 +371,8 @@ class HlsPublisherBuilder:
     def no_server(self) -> HlsPublisherBuilder:
         """Files-only mode: write segments and the playlist, start no HTTP server.
 
-        ``bind``, ``basic_auth`` and TLS are then ignored, ``local_addr()``
-        is ``None`` and ``finish_serving()`` raises
+        ``bind``, ``basic_auth``, ``cors_origin`` and TLS are then ignored,
+        ``local_addr()`` is ``None`` and ``finish_serving()`` raises
         ``HlsError(kind=INVALID_CONFIG)``.
         """
         ...
@@ -410,6 +410,18 @@ class HlsPublisherBuilder:
 
     def basic_auth(self, user: str, password: str) -> HlsPublisherBuilder:
         """Enable HTTP Basic auth."""
+        ...
+
+    def cors_origin(self, origin: str) -> HlsPublisherBuilder:
+        """Let pages of another web origin read the playlist and the segments (CORS).
+
+        ``"*"``, or one origin such as ``"https://ui.example"`` with no path
+        and no trailing slash, written as the browser sends it. Not called,
+        the server sends no CORS header. A browser's preflight is answered
+        before auth; every other request still needs the credentials of
+        :meth:`basic_auth`. Text that is no origin raises
+        ``HlsError(kind=INVALID_CONFIG)`` at :meth:`build`.
+        """
         ...
 
     def http_limits(
