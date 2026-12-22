@@ -19,6 +19,7 @@ use tst_test_helpers::timing::scaled;
 
 use super::{DISCARD_PASS, WRITE_OUT_STEP, accept_tls, step_for_test, waits_for_test};
 use crate::close::{CLOSE_DISCARD_CAP, close_in_order};
+use crate::transport::InnerStream;
 use crate::{TcpConfig, TcpTransport};
 use certs::Certs;
 
@@ -111,10 +112,7 @@ fn past_the_discard_limit_the_write_out_still_reads_loopback() {
         }
         wrote.get() >= CLOSE_DISCARD_CAP + MORE
     };
-    let t0 = Instant::now();
-    let lost = close_in_order(&mut t.inner, AMPLE, &stop, false).map(|l| l.to_string());
-    let what = format!("wrote {} in {:?}: {lost:?}", wrote.get(), t0.elapsed());
-    eprintln!("{what}");
+    let what = close_with_records_held(&mut t, &stop, &wrote);
     assert!(wrote.get() >= CLOSE_DISCARD_CAP + MORE, "{what}");
 }
 
@@ -362,7 +360,7 @@ fn single_bytes_reach_the_discard_limit_after_4096_passes_loopback() {
     const PAST: usize = 5;
     const STEP: Duration = Duration::from_millis(40);
     let (mut t, _receiver, raw) = sender_and_silent_receiver("", Some(4096));
-    let calls = Cell::new(0usize);
+    let (calls, wrote) = (Cell::new(0usize), Cell::new(0));
     let (waiting, woken) = (Cell::new(None::<Instant>), Cell::new(0));
     let stop = || {
         if calls.get() == 2 * (PASSES + PAST) {
@@ -381,6 +379,7 @@ fn single_bytes_reach_the_discard_limit_after_4096_passes_loopback() {
             return false;
         }
         (&raw).write_all(&[0x5A]).expect("a byte");
+        wrote.set(wrote.get() + 1);
         if read < PASSES {
             step_for_test(AMPLE);
         } else {
@@ -389,13 +388,9 @@ fn single_bytes_reach_the_discard_limit_after_4096_passes_loopback() {
         }
         false
     };
-    let t0 = Instant::now();
-    let lost = close_in_order(&mut t.inner, AMPLE, &stop, false).map(|l| l.to_string());
+    let what = close_with_records_held(&mut t, &stop, &wrote);
     let (read, woken) = (calls.get() / 2, woken.get());
-    let what = format!(
-        "{read} passes in {:?}, {woken} of the waits past the limit ended early: {lost:?}",
-        t0.elapsed()
-    );
+    let what = format!("{read} passes, {woken} of the waits past the limit ended early; {what}");
     eprintln!("{what}");
     assert_eq!(
         read,
@@ -405,8 +400,57 @@ fn single_bytes_reach_the_discard_limit_after_4096_passes_loopback() {
     assert_eq!(woken, 0, "the limit came later: {what}");
 }
 
+/// Close `t`, whose records must find no room until `stop` or the time ends
+/// the close: with all of them written the close goes on to its read-on,
+/// and the row would judge that instead. `wrote` is what the receiver wrote
+/// meanwhile. What the close did, for the row's own messages.
+fn close_with_records_held(
+    t: &mut TcpTransport,
+    stop: &dyn Fn() -> bool,
+    wrote: &Cell<usize>,
+) -> String {
+    let before = waits_for_test();
+    let t0 = Instant::now();
+    let lost = close_in_order(&mut t.inner, AMPLE, stop, false).map(|l| l.to_string());
+    let (took, waits) = (t0.elapsed(), waits_for_test() - before);
+    // What the close left unread, until nothing more comes.
+    let (mut unread, mut quiet) = (0, 0);
+    while quiet < 5 {
+        match discard(t) {
+            0 => quiet += 1,
+            n => (unread, quiet) = (unread + n, 0),
+        }
+        thread::sleep(Duration::from_millis(2));
+    }
+    let what = format!(
+        "the close took {took:?} with {waits} waits of its write-out and read {} of the {} \
+         bytes the receiver wrote; records left: {lost:?}",
+        wrote.get().saturating_sub(unread),
+        wrote.get()
+    );
+    eprintln!("{what}");
+    assert!(
+        lost.as_ref().is_some_and(|l| l.contains("TLS records")),
+        "the row's precondition is not met, its records found room during the close: {what}"
+    );
+    what
+}
+
+/// Read and discard what has arrived at the sender, under TLS; the bytes.
+fn discard(t: &mut TcpTransport) -> usize {
+    match &mut t.inner {
+        InnerStream::Tls(s) => s.sock_mut().discard_arrived().unwrap_or(0),
+        _ => 0,
+    }
+}
+
 /// A sender whose records found no room, and a receiver that has read once
 /// and reads no more, with a second handle of its socket.
+///
+/// The receiver's own segments can bring room: macOS enlarges even a
+/// receive buffer of a set size when it works out the window to send, up to
+/// about 320 KiB. So the receiver writes here as it will during the close,
+/// and the sender fills what that opened, until it opens nothing.
 fn sender_and_silent_receiver(
     query: &str,
     sndbuf: Option<usize>,
@@ -417,8 +461,36 @@ fn sender_and_silent_receiver(
         raw.set_nodelay(true).unwrap();
         (t, raw)
     });
-    send_until_refused(&mut t);
+    t.send_bytes(&[0x47; 1316])
+        .expect("the receiver's first read");
     let (receiver, raw) = rx.join().expect("receiver");
+    let until = Instant::now() + scaled(Duration::from_secs(20));
+    let mut quiet = 0;
+    while quiet < 2 {
+        assert!(
+            Instant::now() < until,
+            "the receiver's writes kept making room"
+        );
+        for _ in 0..64 {
+            (&raw).write_all(&[0x5A]).expect("a byte");
+            discard(&mut t);
+        }
+        raw.set_nonblocking(true).unwrap();
+        let mut wrote = 0;
+        while wrote < 256 << 10 {
+            assert!(Instant::now() < until, "the receiver wrote {wrote}");
+            wrote += (&raw).write(&[0x5A; 16 * 1024]).unwrap_or(0);
+            discard(&mut t);
+        }
+        raw.set_nonblocking(false).unwrap();
+        // Large sends, so that much is held and a little room is not enough.
+        // A refusal takes a whole tick, time for the last segments.
+        quiet += 1;
+        while t.send_bytes(&[0x47; 60 * 1024]).is_ok() {
+            quiet = 0;
+        }
+        discard(&mut t);
+    }
     (t, receiver, raw)
 }
 
@@ -490,10 +562,7 @@ fn a_reset_during_the_write_out_is_reported_as_one_loopback() {
             .expect("SO_LINGER");
         drop(raw);
         // Without `t`'s own shutdown, which would end the stream in order.
-        drop(std::mem::replace(
-            &mut t.inner,
-            crate::transport::InnerStream::Closed,
-        ));
+        drop(std::mem::replace(&mut t.inner, InnerStream::Closed));
     });
     send_until_refused(&mut t);
     closing.send(()).unwrap();
