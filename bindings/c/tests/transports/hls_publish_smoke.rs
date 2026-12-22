@@ -23,12 +23,12 @@ use tstrans::error::{TstError, tst_get_last_error};
 use tstrans::hls::{
     TstPublisher, TstPublisherKind, tst_hls_publisher_builder_bind,
     tst_hls_publisher_builder_build, tst_hls_publisher_builder_free,
-    tst_hls_publisher_builder_max_segment_duration_ms, tst_hls_publisher_builder_new,
-    tst_hls_publisher_builder_output_dir, tst_hls_publisher_builder_segment_duration_ms,
-    tst_hls_publisher_local_addr, tst_mux_publisher_cut_segment,
-    tst_mux_publisher_finish_into_publisher, tst_mux_publisher_send_video,
-    tst_mux_publisher_with_config_hls, tst_publisher_cut_segment, tst_publisher_finish,
-    tst_publisher_free, tst_publisher_get_kind, tst_publisher_push_ts,
+    tst_hls_publisher_builder_max_segment_duration_ms, tst_hls_publisher_builder_mode,
+    tst_hls_publisher_builder_new, tst_hls_publisher_builder_output_dir,
+    tst_hls_publisher_builder_segment_duration_ms, tst_hls_publisher_local_addr,
+    tst_mux_publisher_cut_segment, tst_mux_publisher_finish_into_publisher,
+    tst_mux_publisher_send_video, tst_mux_publisher_with_config_hls, tst_publisher_cut_segment,
+    tst_publisher_finish, tst_publisher_free, tst_publisher_get_kind, tst_publisher_push_ts,
 };
 
 const TS_PACKET_SIZE: usize = 188;
@@ -387,7 +387,7 @@ fn empty_push_opens_no_segment() {
 }
 
 /// The shortest segment duration is 500 ms; below it the build is refused with
-/// the HLS configuration error.
+/// the HLS configuration error. EVENT mode: a LIVE window refuses 499 ms too.
 #[test]
 fn a_segment_duration_below_500_ms_is_refused() {
     let dir = tempfile::tempdir().expect("create tempdir");
@@ -399,6 +399,7 @@ fn a_segment_duration_below_500_ms_is_refused() {
             assert_eq!(tst_hls_publisher_builder_bind(b, bind.as_ptr()), 0);
             assert_eq!(tst_hls_publisher_builder_output_dir(b, out_c.as_ptr()), 0);
             assert_eq!(tst_hls_publisher_builder_segment_duration_ms(b, ms), 0);
+            assert_eq!(tst_hls_publisher_builder_mode(b, 1), 0);
             tst_hls_publisher_builder_build(b)
         };
         assert_eq!(!publisher.is_null(), builds, "{ms} ms");

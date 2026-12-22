@@ -607,11 +607,14 @@ def test_no_server_builds_twice_on_one_bind_and_finishes_to_files(tmp_path: obje
 
 
 def test_segment_duration_floor(tmp_path: object) -> None:
-    """500 ms is the shortest segment duration; below it the build is refused."""
+    """500 ms is the shortest segment duration; below it the build is refused.
+
+    EVENT mode: a LIVE window refuses 499 ms too.
+    """
 
     def build(ms: int) -> HlsPublisher:
         b = HlsPublisher.builder().no_server().output_dir(str(tmp_path))
-        return b.segment_duration_ms(ms).build()
+        return b.segment_duration_ms(ms).mode(HlsMode.EVENT).build()
 
     with pytest.raises(HlsError) as ei:
         build(499)
