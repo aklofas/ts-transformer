@@ -22,7 +22,8 @@ use tstrans::config::{
 use tstrans::error::{TstError, tst_get_last_error};
 use tstrans::hls::{
     TstPublisher, TstPublisherKind, tst_hls_publisher_builder_bind,
-    tst_hls_publisher_builder_build, tst_hls_publisher_builder_free, tst_hls_publisher_builder_new,
+    tst_hls_publisher_builder_build, tst_hls_publisher_builder_free,
+    tst_hls_publisher_builder_max_segment_duration_ms, tst_hls_publisher_builder_new,
     tst_hls_publisher_builder_output_dir, tst_hls_publisher_builder_segment_duration_ms,
     tst_hls_publisher_local_addr, tst_mux_publisher_cut_segment,
     tst_mux_publisher_finish_into_publisher, tst_mux_publisher_send_video,
@@ -310,6 +311,52 @@ fn with_config_hls_valid_config_still_publishes() {
         .collect();
     assert!(entries.iter().any(|n| n.ends_with(".ts")), "{entries:?}");
     assert!(entries.iter().any(|n| n.ends_with(".m3u8")), "{entries:?}");
+}
+
+/// A C caller sets a maximum segment duration, then sends video: one warning.
+#[tracing_test::traced_test]
+#[test]
+fn a_maximum_segment_duration_with_video_warns_once() {
+    let dir = tempfile::tempdir().expect("create tempdir");
+    let out_c = CString::new(dir.path().to_str().expect("utf8 path")).unwrap();
+    let bind = CString::new("127.0.0.1:0").unwrap();
+    let publisher = unsafe {
+        let b = tst_hls_publisher_builder_new();
+        assert_eq!(tst_hls_publisher_builder_bind(b, bind.as_ptr()), 0);
+        assert_eq!(tst_hls_publisher_builder_output_dir(b, out_c.as_ptr()), 0);
+        assert_eq!(tst_hls_publisher_builder_segment_duration_ms(b, 1000), 0);
+        assert_eq!(
+            tst_hls_publisher_builder_max_segment_duration_ms(b, 1500),
+            0
+        );
+        tst_hls_publisher_builder_build(b)
+    };
+    assert!(!publisher.is_null(), "{}", unsafe { tst_get_last_error() });
+    let cfg = unsafe { tst_mux_config_new() };
+    let prog = unsafe { tst_mux_config_add_program(cfg, 1, 0x1000) };
+    unsafe { tst_mux_config_add_video_stream(cfg, prog, 0x100, TstVideoCodec::H264 as i32) };
+    let mp = unsafe { tst_mux_publisher_with_config_hls(publisher, cfg) };
+    unsafe { tst_mux_config_free(cfg) };
+    assert!(!mp.is_null(), "{}", unsafe { tst_get_last_error() });
+    let au = [0x00, 0x00, 0x00, 0x01, 0x65, 0x88, 0x84, 0x00];
+    for pts in [0, 3_000] {
+        assert_eq!(
+            unsafe { tst_mux_publisher_send_video(mp, au.as_ptr(), au.len(), pts, true) },
+            0
+        );
+    }
+    let back = unsafe { tst_mux_publisher_finish_into_publisher(mp) };
+    unsafe { tst_publisher_free(back) };
+    logs_assert(|lines: &[&str]| {
+        match lines
+            .iter()
+            .filter(|l| l.contains(" WARN ") && l.contains("max_segment_duration"))
+            .count()
+        {
+            1 => Ok(()),
+            n => Err(format!("{n} warnings: {lines:?}")),
+        }
+    });
 }
 
 /// `(NULL, 0)` is a documented no-op: it opens no segment. After a finish

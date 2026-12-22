@@ -2758,6 +2758,8 @@ dependencies = [
  "rcgen",
  "socket2",
  "tempfile",
+ "tracing",
+ "tracing-test",
  "tst-c-core",
  "tst-core",
  "tst-integration",

@@ -120,8 +120,9 @@ pub struct HlsConfig {
     ///
     /// Not used by a `MuxPublisher` with video, which cuts in media time and,
     /// after a target duration without video, on the wall clock at
-    /// `segment_duration`; nor before a relay's first explicit cut, while it
-    /// is cut on the wall clock at `segment_duration`.
+    /// `segment_duration`: a value other than the default logs one warning at
+    /// the first video access unit. Nor is it used before a relay's first
+    /// explicit cut, while it is cut on the wall clock at `segment_duration`.
     pub max_segment_duration: Option<Duration>,
     /// Number of segments visible in the LIVE playlist (rolling window;
     /// default 6). In Live mode it must hold at least 3 target durations

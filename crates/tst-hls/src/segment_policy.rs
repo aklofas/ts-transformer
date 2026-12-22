@@ -50,6 +50,9 @@ pub(crate) struct SegmentPolicy {
     /// How long a segment may stay open when a caller cuts by itself and
     /// signals no video.
     max_segment_duration: Duration,
+    /// The caller chose `max_segment_duration` and was not yet told that a
+    /// stream with video does not use it.
+    warn_unused_maximum: bool,
     playlist_window: usize,
     /// Immutable `#EXT-X-TARGETDURATION` (seconds), chosen once at
     /// construction as the ceiling of the configured segment duration.
@@ -91,6 +94,8 @@ pub(crate) struct SegmentPolicy {
 impl SegmentPolicy {
     pub(crate) fn new(config: &HlsConfig) -> Self {
         let segment_duration = config.segment_duration;
+        let default_maximum = segment_duration.checked_mul(2).unwrap_or(Duration::MAX);
+        let max_segment_duration = config.max_segment_duration.unwrap_or(default_maximum);
         // Integer ceil-of-seconds: the target is a conformance-critical value
         // (RFC 8216 §4.3.3.1/§6.2.1), so compute it exactly without f64 rounding
         // — `subsec_nanos() > 0` rounds a fractional duration up.
@@ -99,9 +104,8 @@ impl SegmentPolicy {
         Self {
             mode: config.mode,
             segment_duration,
-            max_segment_duration: config
-                .max_segment_duration
-                .unwrap_or_else(|| segment_duration.checked_mul(2).unwrap_or(Duration::MAX)),
+            max_segment_duration,
+            warn_unused_maximum: max_segment_duration != default_maximum,
             playlist_window: config.playlist_window,
             target_duration_secs,
             next_seq: 0,
@@ -148,6 +152,14 @@ impl SegmentPolicy {
     pub(crate) fn video_au(&mut self, now: Instant) {
         self.has_explicit_cuts = true;
         self.last_video_at = Some(now);
+        // Only here is it known that there is video.
+        if std::mem::take(&mut self.warn_unused_maximum) {
+            tracing::warn!(
+                max_segment_ms = self.max_segment_duration.as_millis() as u64,
+                "max_segment_duration has no effect on a stream with video; it bounds only a raw \
+                 relay whose caller cuts by itself"
+            );
+        }
     }
 
     /// Bytes pushed at `now` are in the open segment.
@@ -596,6 +608,40 @@ mod tests {
                 n => Err(format!("{n} warnings: {lines:?}")),
             },
         );
+    }
+
+    /// Video signalled twice; only the first warns, and only when the value
+    /// would have changed something without video.
+    #[tracing_test::traced_test]
+    #[test]
+    fn a_maximum_that_video_leaves_unused_is_warned_of_once() {
+        let t0 = Instant::now();
+        let mut warned = 0;
+        for (max, warns) in [(None, 0), (Some(4000), 0), (Some(5000), 1), (Some(2000), 1)] {
+            let mut p = SegmentPolicy::new(&HlsConfig {
+                segment_duration: ms(2000),
+                max_segment_duration: max.map(ms),
+                ..HlsConfig::default()
+            });
+            let count = |lines: &[&str]| {
+                lines
+                    .iter()
+                    .filter(|l| l.contains(" WARN ") && l.contains("max_segment_duration"))
+                    .count()
+            };
+            let expect = |n: usize, what: &str| {
+                logs_assert(|lines: &[&str]| match count(lines) {
+                    got if got == n => Ok(()),
+                    got => Err(format!("{max:?}, {what}: {got} warnings, not {n}")),
+                });
+            };
+            p.note_explicit_cut();
+            expect(warned, "before video");
+            p.video_au(t0);
+            p.video_au(t0 + ms(40));
+            warned += warns;
+            expect(warned, "with video");
+        }
     }
 
     #[test]

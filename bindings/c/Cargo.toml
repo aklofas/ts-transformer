@@ -71,6 +71,9 @@ rcgen            = "0.14"
 tst-integration  = { path = "../../crates/tst-integration" }
 # The RFC 2069 Digest answer of `transports::rtsp_server_options`.
 md-5             = { version = "0.11", default-features = false }
+# The log line of `transports::hls_publish_smoke`.
+tracing          = { workspace = true, features = ["std"] }
+tracing-test     = { version = "0.2", features = ["no-env-filter"] }
 
 # Folder-shaped integration test: Cargo's auto-discovery only walks tests/*.rs
 # at the top level, not tests/<dir>/mod.rs. The explicit entry below points it

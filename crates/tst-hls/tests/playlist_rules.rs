@@ -300,6 +300,42 @@ fn a_callers_duration_above_the_target_is_held_in_every_mode() {
     }
 }
 
+/// The shell learns nothing of the setting: the publisher warns when the first
+/// access unit shows that there is video, and names the setting, not the
+/// output directory.
+#[tracing_test::traced_test]
+#[test]
+fn a_maximum_segment_duration_on_a_stream_with_video_is_warned_of_once() {
+    let dir = tmpdir("unused-maximum");
+    let publisher = HlsPublisherBuilder::new()
+        .no_server()
+        .output_dir(&dir)
+        .segment_duration(Duration::from_secs(2))
+        .max_segment_duration(Duration::from_secs(3))
+        .build()
+        .unwrap();
+    let mut program = MuxerProgramConfigBuilder::new(1, 0x1000);
+    program.add_video(0x100, VideoCodec::H264);
+    program.add_klv(0x101, KlvStreamType::PrivateData, true);
+    let mut config = MuxerConfig::builder();
+    config.add_program(program.build());
+    let shell = MuxPublisher::with_config(publisher, config.build().unwrap()).unwrap();
+    shell.push_klv(&KLV, Pts90khz::new(0), 0).unwrap();
+    assert!(!logs_contain("max_segment_duration"), "no video yet");
+    push_video(&shell, &dir, 0, 3 * SECOND, &mut Vec::new());
+    finish(shell);
+    logs_assert(|lines: &[&str]| {
+        let warned: Vec<_> = lines
+            .iter()
+            .filter(|l| l.contains(" WARN ") && l.contains("max_segment_duration"))
+            .collect();
+        match warned[..] {
+            [line] if !line.contains(dir.to_str().unwrap()) => Ok(()),
+            _ => Err(format!("{warned:?}")),
+        }
+    });
+}
+
 /// A producer stalls for longer than the target and resumes with KLV, not with
 /// video: the pause is not listed as media past the target.
 #[test]

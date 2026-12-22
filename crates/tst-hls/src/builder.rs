@@ -73,7 +73,8 @@ impl HlsPublisherBuilder {
 
     /// The wall-clock age at which a segment of a raw relay whose caller cuts
     /// by itself is cut without it (see [`HlsConfig::max_segment_duration`]).
-    /// Not used by a `MuxPublisher` with video. Defaults to
+    /// Not used by a `MuxPublisher` with video, where a value other than the
+    /// default logs one warning. Defaults to
     /// `2 × segment_duration`; must be `≥ segment_duration`.
     pub fn max_segment_duration(&mut self, d: Duration) -> &mut Self {
         self.config.max_segment_duration = Some(d);

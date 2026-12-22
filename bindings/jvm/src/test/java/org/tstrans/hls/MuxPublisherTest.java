@@ -19,6 +19,7 @@ import org.junit.jupiter.api.Timeout;
 import org.junit.jupiter.api.io.TempDir;
 import org.tstrans.HlsException;
 import org.tstrans.MuxException;
+import org.tstrans.TestSupport;
 import org.tstrans.codec.MispTimestamp;
 import org.tstrans.mpegts.DemuxEvent;
 import org.tstrans.mpegts.Demuxer;
@@ -71,6 +72,23 @@ class MuxPublisherTest {
         assertThrows(IllegalStateException.class, mp::finishIntoPublisher);
         assertThrows(IllegalStateException.class, () -> mp.pushVideo(syntheticH264Idr(), 0, true));
         mp.close(); // quiet after consume
+    }
+
+    /** Video leaves the setting unused; one log line says so. */
+    @Test
+    @Timeout(60)
+    void maxSegmentDurationWithVideoWarnsOnce(@TempDir Path tmp) throws Exception {
+        String java = Path.of(System.getProperty("java.home"), "bin", "java").toString();
+        Path dir = tmp.resolve("hls");
+        ProcessBuilder pb = new ProcessBuilder(List.of(java, "-cp", System.getProperty("java.class.path"),
+            MaxSegmentDurationChild.class.getName(), dir.toString()));
+        pb.environment().put("TSTRANS_LOG", "warn");
+        TestSupport.ChildResult child = TestSupport.runChild(pb, tmp.resolve("child.log"), 30_000);
+        assertEquals(0, child.exitValue(), child.output());
+        List<String> warned = child.output().lines().filter(l -> l.contains("max_segment_duration")).toList();
+        assertEquals(1, warned.size(), child.output());
+        assertTrue(warned.get(0).contains("WARN"), child.output());
+        assertFalse(warned.get(0).contains(dir.toString()), child.output());
     }
 
     @Test

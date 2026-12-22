@@ -695,7 +695,8 @@ the full producer + JavaScript client contract for both hls.js paths.
 - **`max_segment_duration` guards your own cuts.** A raw `push_ts` relay that
   calls `cut_segment` itself is cut without it once a segment is that old
   (default `2 × segment_duration`, must be `≥ segment_duration`), counted in
-  `forced_cuts` too. A `MuxPublisher` with video does not use it.
+  `forced_cuts` too. A `MuxPublisher` with video does not use it: a value
+  other than the default logs one warning at the first video access unit.
 - **`#EXTINF` reflects media (PTS) duration** when driven through
   `MuxPublisher`; the raw `push_ts` relay path falls back to wall-clock,
   held to the target.

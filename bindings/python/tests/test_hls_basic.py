@@ -18,6 +18,8 @@ from __future__ import annotations
 import glob
 import os
 import re
+import subprocess
+import sys
 import tempfile
 import urllib.request
 
@@ -694,6 +696,40 @@ def test_max_segment_duration_ms_zero_leaves_default(tmp_path: object) -> None:
         assert isinstance(pub, HlsPublisher)
     finally:
         pub.finish()
+
+
+_VIDEO_WITH_A_MAXIMUM = """
+import sys
+from tstrans.hls import HlsPublisher, MuxPublisher
+from tstrans.mpegts import MuxerProgramConfigBuilder, Pts90khz, VideoCodec
+pub = (
+    HlsPublisher.builder().no_server().output_dir(sys.argv[1])
+    .segment_duration_ms(1000).max_segment_duration_ms(1500).build()
+)
+program = MuxerProgramConfigBuilder(1, 0x100).add_video(0x101, VideoCodec.H264).build()
+mp = MuxPublisher.with_config_hls(pub, program)
+for pts in (0, 3000):
+    mp.push_video(bytes.fromhex(sys.argv[2]), pts=Pts90khz.from_raw(pts), key_frame=True)
+mp.finish_into_publisher().finish()
+"""
+
+
+def test_max_segment_duration_with_video_warns_once(tmp_path: object) -> None:
+    """Video leaves the setting unused; one log line says so.
+
+    In a child process: the log bridge is installed once, at import.
+    """
+    child = subprocess.run(
+        [sys.executable, "-c", _VIDEO_WITH_A_MAXIMUM, str(tmp_path), NAL_IDR.hex()],
+        env={**os.environ, "TSTRANS_LOG": "warn"},
+        capture_output=True,
+        text=True,
+        timeout=30,
+    )
+    assert child.returncode == 0, child.stderr
+    warned = [line for line in child.stderr.splitlines() if "max_segment_duration" in line]
+    assert len(warned) == 1, child.stderr
+    assert "WARN" in warned[0] and str(tmp_path) not in warned[0], warned[0]
 
 
 def test_server_handle_shutdown_is_idempotent(tmp_path: object) -> None:
