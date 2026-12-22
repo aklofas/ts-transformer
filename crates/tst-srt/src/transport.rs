@@ -411,7 +411,13 @@ impl SrtTransport {
             return Ok(());
         };
         let Some(mut held) = socket.unacknowledged() else {
-            return Ok(());
+            // Not known. After a cancel, which closed the socket, something
+            // may be left; a socket libsrt has removed had broken before.
+            return if self.cancel.is_cancelled() || crate::exit_guard::is_exiting() {
+                Err(TransportError::ExplicitClose)
+            } else {
+                Ok(())
+            };
         };
         let mut dropped = socket.dropped_too_late().unwrap_or(0);
         let (linger, left, dropped_before) = match &self.end {
@@ -1304,6 +1310,28 @@ mod tests {
             assert!(matches!(e, TransportError::ExplicitClose), "{e:?}");
             assert!(began.elapsed() < scaled(Duration::from_millis(1_500)));
             watchdog.join().expect("watchdog");
+        }
+
+        /// What was left is not known after the cancel closed the socket.
+        #[test]
+        fn srt_finish_after_a_cancel_reads_the_cancel_loopback() {
+            type Fire = fn(&dyn TransportCancel);
+            let fires: [(&str, Fire); 2] = [("cancel", |c| c.cancel()), ("wake", |c| c.wake())];
+            for (name, fire) in fires {
+                for linger in [None, Some(Duration::from_secs(1))] {
+                    let Some((mut t, _listener)) = unread(linger) else {
+                        return;
+                    };
+                    fill(&mut t);
+                    fire(&*Transport::cancel_handle(&t).expect("a cancel handle"));
+                    let r = t.finish();
+                    assert!(
+                        matches!(r, Err(TransportError::ExplicitClose)),
+                        "{name}, {linger:?}: {r:?}"
+                    );
+                    assert!(t.finish().is_ok(), "{name}: it has ended");
+                }
+            }
         }
 
         #[test]
