@@ -64,13 +64,13 @@
  * Minor version of the C ABI contract. See [`TST_ABI_VERSION_MAJOR`]
  * for the bump policy.
  *
- * Cbindgen emits this as `#define TST_ABI_VERSION_MINOR 36` in the
+ * Cbindgen emits this as `#define TST_ABI_VERSION_MINOR 37` in the
  * generated header. Runtime accessor: [`tst_get_abi_version_minor`].
  *
  * What each minor added is recorded once, in the repository's
  * `docs/reference/binding-authors.md` § "Versioning".
  */
-#define TST_ABI_VERSION_MINOR 36
+#define TST_ABI_VERSION_MINOR 37
 
 #define TST_CODEC_KIND_AUDIO 3
 
@@ -3485,6 +3485,30 @@ int tst_hls_publisher_builder_basic_auth(struct TstHlsPublisherBuilder *b,
 
 #if defined(TST_HAS_HLS)
 /**
+ * Let pages of another web origin read the playlist and the segments
+ * (CORS): `origin` is `*`, or one origin such as `https://ui.example` with
+ * no path and no trailing slash, written as the browser sends it. Not
+ * called, the server sends no CORS header.
+ *
+ * With it every response carries `Access-Control-Allow-Origin`, and a
+ * browser's preflight is answered before authentication; every other
+ * request still needs the credentials of
+ * `tst_hls_publisher_builder_basic_auth`. Text that is no origin makes
+ * `tst_hls_publisher_builder_build` fail with `TST_E_HLS_CONFIG`.
+ *
+ * Returns 0 on success, `TST_E_INVALID_CONFIG` if `b` is null, or
+ * `TST_E_HLS_CONFIG` if `origin` is null / not valid UTF-8.
+ *
+ * # Safety
+ *
+ * `b` must be a valid non-freed builder. `origin` must be a
+ * NUL-terminated C string valid for this call.
+ */
+ int tst_hls_publisher_builder_cors_origin(struct TstHlsPublisherBuilder *b, const char *origin);
+#endif
+
+#if defined(TST_HAS_HLS)
+/**
  * Enable HTTPS by supplying PEM cert + key paths.
  *
  * Works in a build with the `tls` feature (`TST_HAS_TLS`). Without it,
@@ -3814,8 +3838,8 @@ int tst_hls_publisher_builder_min_send_rate(struct TstHlsPublisherBuilder *b,
 #if defined(TST_HAS_HLS)
 /**
  * Files-only mode: write segments and the playlist, start no HTTP server.
- * The bind address, credentials, HTTP limits and TLS paths are then
- * ignored (no TLS path is checked or loaded, and a credential pair a URL
+ * The bind address, credentials, CORS origin, HTTP limits and TLS paths are
+ * then ignored (no TLS path is checked or loaded, and a credential pair a URL
  * would have refused is not checked either), the publisher has no local
  * address, and `tst_hls_publisher_get_server_stats` answers
  * `TST_E_HLS_CONFIG`. A later `tst_hls_publisher_builder_from_url` replaces

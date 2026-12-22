@@ -343,6 +343,46 @@ pub unsafe extern "C" fn tst_hls_publisher_builder_basic_auth(
     })
 }
 
+/// Let pages of another web origin read the playlist and the segments
+/// (CORS): `origin` is `*`, or one origin such as `https://ui.example` with
+/// no path and no trailing slash, written as the browser sends it. Not
+/// called, the server sends no CORS header.
+///
+/// With it every response carries `Access-Control-Allow-Origin`, and a
+/// browser's preflight is answered before authentication; every other
+/// request still needs the credentials of
+/// `tst_hls_publisher_builder_basic_auth`. Text that is no origin makes
+/// `tst_hls_publisher_builder_build` fail with `TST_E_HLS_CONFIG`.
+///
+/// Returns 0 on success, `TST_E_INVALID_CONFIG` if `b` is null, or
+/// `TST_E_HLS_CONFIG` if `origin` is null / not valid UTF-8.
+///
+/// # Safety
+///
+/// `b` must be a valid non-freed builder. `origin` must be a
+/// NUL-terminated C string valid for this call.
+#[unsafe(no_mangle)]
+pub unsafe extern "C" fn tst_hls_publisher_builder_cors_origin(
+    b: *mut TstHlsPublisherBuilder,
+    origin: *const c_char,
+) -> libc::c_int {
+    crate::panic::ffi_catch(TstError::Internal as i32, || {
+        let Some(builder) = (unsafe { b.as_mut() }) else {
+            set_last_error(TstError::InvalidConfig, "null hls builder pointer");
+            return TstError::InvalidConfig as i32;
+        };
+        let Some(o) = (unsafe { crate::c_str::parse_c_str(origin, TstError::HlsConfig, "origin") })
+        else {
+            return TstError::HlsConfig as i32;
+        };
+        let o = o.to_string();
+        map_inner(builder, |inner| {
+            inner.cors_origin(o);
+        });
+        0
+    })
+}
+
 /// Enable HTTPS by supplying PEM cert + key paths.
 ///
 /// Works in a build with the `tls` feature (`TST_HAS_TLS`). Without it,
@@ -592,8 +632,8 @@ pub unsafe extern "C" fn tst_hls_publisher_builder_max_headers(
 }
 
 /// Files-only mode: write segments and the playlist, start no HTTP server.
-/// The bind address, credentials, HTTP limits and TLS paths are then
-/// ignored (no TLS path is checked or loaded, and a credential pair a URL
+/// The bind address, credentials, CORS origin, HTTP limits and TLS paths are
+/// then ignored (no TLS path is checked or loaded, and a credential pair a URL
 /// would have refused is not checked either), the publisher has no local
 /// address, and `tst_hls_publisher_get_server_stats` answers
 /// `TST_E_HLS_CONFIG`. A later `tst_hls_publisher_builder_from_url` replaces

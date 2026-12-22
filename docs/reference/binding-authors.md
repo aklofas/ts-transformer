@@ -506,7 +506,7 @@ baseline (by design)" for the full rationale.
   incompatible change to the ABI shape. **0** today.
 - `TST_ABI_VERSION_MINOR` — incremented on additive, source-compatible
   changes (new event kinds, new C entry points, new error codes).
-  **36** today. History (additive bumps only — major stays at 0 pre-1.0):
+  **37** today. History (additive bumps only — major stays at 0 pre-1.0):
     - `1`: receiver-surface initial drop.
     - `2`: `ManagedDemuxReceiver` wired into
       `tst-c`; `TST_EVENT_KIND_RECONNECT_DISCONTINUITY = 6` added; TS-bytes
@@ -886,6 +886,10 @@ baseline (by design)" for the full rationale.
       existing symbol, layout, enum value or error code changed. The RTSP
       client tries every address of the URL's host in the same release
       (listed in the CHANGELOG).
+    - `37` — new symbol `tst_hls_publisher_builder_cors_origin` (the web
+      origin whose pages may read the built-in HLS server's playlist and
+      segments, or `*`). No existing symbol, layout, enum value or error
+      code changed.
 - `TST_ABI_VERSION_PATCH` — incremented on internal fixes that
   preserve both shape and behaviour.
 

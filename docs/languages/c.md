@@ -85,7 +85,7 @@ Every release exposes two pairs of macros in `tstrans.h` plus matching runtime a
 #define TST_VERSION_MINOR        10
 #define TST_VERSION_PATCH        0
 #define TST_ABI_VERSION_MAJOR    0   // C ABI contract version
-#define TST_ABI_VERSION_MINOR    36
+#define TST_ABI_VERSION_MINOR    37
 ```
 
 The **ABI** pair is what binding consumers should pin against. Minor bumps are additive (new entry points / new enum variants); a future major bump will be breaking (none yet — sitting at `0` pre-1.0). Check at process startup:
@@ -369,6 +369,8 @@ The ABI-18 additions harden the terminal-playlist story:
 - `tst_hls_publisher_builder_max_segment_duration_ms` sets how long an open segment may go without a cut before it counts as stalled (`0` leaves the `2 × segment_duration` default); `tst_hls_publisher_get_forced_cuts` reads how many segments did. Such a segment is not cut.
 
 ABI 35 adds the built-in server's limits and statistics. One setter per limit changes that limit and keeps the others, those a `from_url` named included: `tst_hls_publisher_builder_max_connections`, `_request_timeout_ms`, `_write_timeout_ms`, `_min_send_rate`, `_send_buffer`, `_max_header_bytes` and `_max_headers` (each takes a `uint64_t`; the defaults are described in the [HLS guide](/docs/guides/hls.md#what-the-built-in-server-bounds)). The later call wins: a `from_url` after them replaces them all, and a setter after a `from_url` changes its one limit. A getter per limit reads the value in effect into a `uint64_t`: `tst_hls_publisher_builder_get_max_connections`, `_get_request_timeout_ms`, `_get_write_timeout_ms`, `_get_min_send_rate`, `_get_send_buffer`, `_get_max_header_bytes` and `_get_max_headers`. A value the server cannot run with makes `tst_hls_publisher_builder_build` fail with `TST_E_HLS_CONFIG`. `tst_hls_publisher_builder_no_server` builds a files-only publisher: no server starts, and the server settings it was given are ignored. `tst_hls_publisher_get_server_stats`, `tst_mux_publisher_get_server_stats` and `tst_hls_server_handle_get_server_stats` fill a `TstHlsServerStats` (nine counters; `TST_E_HLS_CONFIG` when the publisher is finished or the handle shut down, `TST_E_HLS_FINISHED` from a retired mux publisher). The publisher's and the mux publisher's read never waits for a push or cut on another thread, so a monitoring thread can read them while the stream runs.
+
+ABI 37 adds `tst_hls_publisher_builder_cors_origin(builder, "https://ui.example")`, which lets pages of that web origin (or of every one, with `"*"`) play the stream from another origin; see the [HLS guide](/docs/guides/hls.md#pages-on-another-origin-cors). Text that is no origin makes `tst_hls_publisher_builder_build` fail with `TST_E_HLS_CONFIG`.
 
 The ABI-19 additions carry MISB ST 0604 MISP timestamps through the C ABI:
 

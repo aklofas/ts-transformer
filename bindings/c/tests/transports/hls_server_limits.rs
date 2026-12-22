@@ -16,6 +16,7 @@ use tstrans::error::{TstError, tst_get_last_error};
 use tstrans::hls::{
     TstHlsPublisherBuilder, TstMuxPublisher, TstPublisher, tst_hls_publisher_builder_basic_auth,
     tst_hls_publisher_builder_bind, tst_hls_publisher_builder_build,
+    tst_hls_publisher_builder_cors_origin, tst_hls_publisher_builder_free,
     tst_hls_publisher_builder_from_url, tst_hls_publisher_builder_get_max_connections,
     tst_hls_publisher_builder_get_request_timeout_ms, tst_hls_publisher_builder_max_connections,
     tst_hls_publisher_builder_max_header_bytes, tst_hls_publisher_builder_max_headers,
@@ -495,6 +496,87 @@ fn a_mux_publisher_counts_requests_while_the_stream_is_live() {
         (2, 1)
     );
     unsafe { tst_publisher_free(publisher) };
+}
+
+/// The CORS setter reaches the server: a preflight is answered before auth,
+/// and a refused request says which origin may read the refusal.
+#[test]
+fn cors_origin_answers_a_preflight_before_auth_and_marks_every_response() {
+    let dir = tempfile::tempdir().unwrap();
+    let builder = builder_on_loopback(dir.path());
+    let (user, pass) = (c"viewer", c"hunter2");
+    assert_eq!(
+        unsafe { tst_hls_publisher_builder_basic_auth(builder, user.as_ptr(), pass.as_ptr()) },
+        0
+    );
+    let origin = c"https://ui.example";
+    assert_eq!(
+        unsafe { tst_hls_publisher_builder_cors_origin(builder, origin.as_ptr()) },
+        0
+    );
+    let (publisher, addr) = serving(builder);
+    for (request, status) in [
+        (
+            "OPTIONS /playlist.m3u8 HTTP/1.1\r\nOrigin: https://ui.example\r\n\
+             Access-Control-Request-Method: GET\r\n",
+            "204",
+        ),
+        ("GET /playlist.m3u8 HTTP/1.1\r\n", "401"),
+    ] {
+        let mut c = TcpStream::connect(addr).expect("connect");
+        c.set_read_timeout(Some(scaled(Duration::from_secs(10))))
+            .unwrap();
+        c.write_all(format!("{request}Host: x\r\nConnection: close\r\n\r\n").as_bytes())
+            .unwrap();
+        let mut reply = String::new();
+        c.read_to_string(&mut reply).unwrap();
+        assert!(reply.starts_with(&format!("HTTP/1.1 {status} ")), "{reply}");
+        assert!(
+            reply.contains("access-control-allow-origin: https://ui.example\r\n"),
+            "{reply}"
+        );
+    }
+    unsafe { tst_publisher_free(publisher) };
+}
+
+#[test]
+fn cors_origin_refuses_text_that_is_no_origin_at_build() {
+    let dir = tempfile::tempdir().unwrap();
+    for bad in [
+        c"",
+        c"ui.example",
+        c"https://ui.example/",
+        c"https://a.example\r\nX: 1",
+    ] {
+        for no_server in [false, true] {
+            let builder = builder_on_loopback(dir.path());
+            assert_eq!(
+                unsafe { tst_hls_publisher_builder_cors_origin(builder, bad.as_ptr()) },
+                0
+            );
+            if no_server {
+                assert_eq!(unsafe { tst_hls_publisher_builder_no_server(builder) }, 0);
+            }
+            let publisher = unsafe { tst_hls_publisher_builder_build(builder) };
+            assert_eq!(!publisher.is_null(), no_server, "{bad:?}");
+            if publisher.is_null() {
+                assert_eq!(unsafe { tst_get_last_error() }, TstError::HlsConfig as i32);
+                assert!(last_error_msg().contains("cors_origin"), "{bad:?}");
+            } else {
+                unsafe { tst_publisher_free(publisher) };
+            }
+        }
+    }
+    let builder = builder_on_loopback(dir.path());
+    assert_eq!(
+        unsafe { tst_hls_publisher_builder_cors_origin(builder, std::ptr::null()) },
+        TstError::HlsConfig as i32
+    );
+    assert_eq!(
+        unsafe { tst_hls_publisher_builder_cors_origin(std::ptr::null_mut(), c"*".as_ptr()) },
+        TstError::InvalidConfig as i32
+    );
+    unsafe { tst_hls_publisher_builder_free(builder) };
 }
 
 /// Basic credentials the server cannot check are refused at build.
