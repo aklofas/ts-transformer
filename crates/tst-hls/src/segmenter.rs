@@ -226,6 +226,11 @@ impl Segmenter {
         self.policy.note_explicit_cut();
     }
 
+    /// Whether the push being made comes from the shell's muxer.
+    pub(crate) fn set_muxed(&mut self, muxed: bool) {
+        self.policy.set_muxed(muxed);
+    }
+
     /// A video access unit arrives at `now`.
     pub(crate) fn video_au(&mut self, now: Instant) {
         self.policy.video_au(now);
@@ -832,10 +837,18 @@ mod tests {
         assert_eq!(s.history[0].duration, Duration::from_secs(2), "held");
     }
 
-    /// Video, then pushes at `times` (milliseconds after a cut on the clock)
-    /// under a 2 s target: how long each segment closed since was open, and
-    /// what it is listed with.
-    fn segments_without_video(times: &[u64]) -> Vec<(u64, u64)> {
+    #[derive(Clone, Copy, Debug, PartialEq)]
+    enum Pushed {
+        AfterVideo,
+        MuxedWithoutVideo,
+        Relayed,
+    }
+
+    /// Pushes at `times` (milliseconds after the push that opened a segment;
+    /// [`Pushed::AfterVideo`]: after a cut on the clock) under a 2 s target:
+    /// how long each segment closed since was open, and what it is listed
+    /// with.
+    fn segments_without_video(pushed: Pushed, times: &[u64]) -> Vec<(u64, u64)> {
         let dir = tmpdir();
         let cfg = HlsConfig {
             output_dir: dir.clone(),
@@ -845,23 +858,28 @@ mod tests {
         };
         let t0 = Instant::now();
         let mut s = Segmenter::new_at(&cfg, t0).unwrap();
-        s.video_au(t0);
-        s.push_ts_at(&[0x47; 188], t0).unwrap();
-        let cut = t0 + Duration::from_secs(2);
+        s.set_muxed(pushed != Pushed::Relayed);
+        let after_video = pushed == Pushed::AfterVideo;
+        if after_video {
+            s.video_au(t0);
+            s.push_ts_at(&[0x47; 188], t0).unwrap();
+        }
+        let start = t0 + Duration::from_secs(2);
         let mut opened = 0;
         let mut out = Vec::new();
         for (i, at) in std::iter::once(&0).chain(times).enumerate() {
-            let now = cut + Duration::from_millis(*at);
-            let before = s.forced_cuts();
+            let now = start + Duration::from_millis(*at);
+            let before = s.visible_segments().len();
             s.tick_at(now).unwrap();
-            if s.forced_cuts() > before && i > 0 {
+            if s.visible_segments().len() > before && i > 0 {
                 let listed = s.visible_segments().back().unwrap().duration;
                 out.push((at - opened, u64::try_from(listed.as_millis()).unwrap()));
                 opened = *at;
             }
             s.push_ts_at(&[0x47; 188], now).unwrap();
         }
-        assert_eq!(s.forced_cuts(), out.len() as u64 + 1);
+        let forced = if after_video { out.len() + 1 } else { 0 };
+        assert_eq!(s.forced_cuts(), forced as u64, "{pushed:?}");
         drop(s);
         let _ = std::fs::remove_dir_all(&dir);
         out
@@ -896,7 +914,36 @@ mod tests {
             // The estimate is one interval: a push far later than it is missed.
             ("a push 600 ms late", vec![1000, 2600], vec![(2600, 2000)]),
         ] {
-            assert_eq!(segments_without_video(&times), want, "{what}");
+            for pushed in [Pushed::AfterVideo, Pushed::MuxedWithoutVideo] {
+                assert_eq!(
+                    segments_without_video(pushed, &times),
+                    want,
+                    "{what}, {pushed:?}"
+                );
+            }
+        }
+    }
+
+    /// A relay is cut at the first push past the segment duration, never
+    /// before.
+    #[test]
+    fn a_relay_is_not_cut_early() {
+        for (what, times, want) in [
+            (
+                "1 Hz with jitter",
+                vec![999, 1999, 3001, 4000, 4999, 6000],
+                vec![(3001, 2000), (2999, 2000)],
+            ),
+            (
+                "every 0.7 s",
+                (1..=6).map(|i| 700 * i).collect(),
+                vec![(2100, 2100); 2],
+            ),
+            ("every 1.5 s", vec![1500, 3000, 4500], vec![(3000, 2000)]),
+            ("every 3 s", vec![3000, 6000, 9000], vec![(3000, 2000); 3]),
+        ] {
+            let got = segments_without_video(Pushed::Relayed, &times);
+            assert_eq!(got, want, "{what}");
         }
     }
 
@@ -925,8 +972,10 @@ mod tests {
             drop(shell);
             let _ = std::fs::remove_dir_all(&dir);
             let times: Vec<u64> = (1..=60).map(|i| i * interval).collect();
-            let clock = segments_without_video(&times)[0].0;
-            assert!(clock >= video, "every {interval} ms: {clock} < {video}");
+            for pushed in [Pushed::AfterVideo, Pushed::MuxedWithoutVideo] {
+                let clock = segments_without_video(pushed, &times)[0].0;
+                assert!(clock >= video, "every {interval} ms: {clock} < {video}");
+            }
         }
     }
 

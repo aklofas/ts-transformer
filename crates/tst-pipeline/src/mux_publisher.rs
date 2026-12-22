@@ -84,7 +84,7 @@ impl MuxPublisherStatsHandle {
 /// A [`Publisher`] seen as a [`Transport`]: the transport half of
 /// [`MuxPublisher`], usable on its own as `MuxSender<Segmented<P>>`.
 ///
-/// Muxed bytes go to [`Publisher::push_ts`]. Before each video access unit,
+/// Muxed bytes go to [`Publisher::push_muxed_ts`]. Before each video access unit,
 /// [`Transport::on_video_au`] decides whether that AU begins a new segment.
 /// With `min` = [`Publisher::segment_duration`] and `span` = the PTS span from
 /// the open segment's first AU to this one:
@@ -294,7 +294,7 @@ impl<P: Publisher> Segmented<P> {
 
 impl<P: Publisher + Send> Transport for Segmented<P> {
     fn send_bytes(&mut self, msg: &[u8]) -> Result<(), TransportError> {
-        match self.publisher.push_ts(msg) {
+        match self.publisher.push_muxed_ts(msg) {
             Ok(()) => {
                 count(&self.counters.bytes_pushed, msg.len() as u64);
                 count(&self.counters.drain_calls, 1);

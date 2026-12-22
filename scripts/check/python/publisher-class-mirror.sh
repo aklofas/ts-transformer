@@ -22,9 +22,8 @@ PYI_FILE="$ROOT/bindings/python/python/tstrans/hls.pyi"
 # `pub trait Publisher { ... }` block, before its closing brace.
 # `type Error` and the `where` clause are skipped (we match `fn `).
 # Rust-only trait methods, left out of the comparison: `segment_duration`,
-# `keyframe_driven`, `forced_cuts` and `cut_segment_discontinuous` are called
-# inside the Rust
-# mux publisher shell on the Rust publisher it wraps; no Python object
+# `keyframe_driven`, `push_muxed_ts`, `forced_cuts` and
+# `cut_segment_discontinuous` are called inside the Rust mux publisher shell on the Rust publisher it wraps; no Python object
 # implements the trait for that shell, the HLS builder already sets the
 # duration, and the binding mux publishers wrap that shell, which sends the
 # signal and cuts from the media timeline it tracks.
@@ -37,7 +36,7 @@ rust_methods=$(awk '
     sub(/[^a-z_].*$/, "", line)
     print line
   }
-' "$RUST_FILE" | grep -vx -e segment_duration -e keyframe_driven -e forced_cuts -e cut_segment_discontinuous | sort -u)
+' "$RUST_FILE" | grep -vx -e segment_duration -e keyframe_driven -e push_muxed_ts -e forced_cuts -e cut_segment_discontinuous | sort -u)
 
 # Python ABC methods: `def <name>(` lines inside the `class Publisher(abc.ABC):`
 # block (terminated by the next top-level `class `). Dunders are skipped.

@@ -7438,6 +7438,7 @@ pub fn tst_core::publisher::Publisher::cut_segment_with_duration(&mut self, core
 pub fn tst_core::publisher::Publisher::finish(self) -> core::result::Result<(), Self::Error> where Self: core::marker::Sized
 pub fn tst_core::publisher::Publisher::forced_cuts(&self) -> u64
 pub fn tst_core::publisher::Publisher::keyframe_driven(&mut self)
+pub fn tst_core::publisher::Publisher::push_muxed_ts(&mut self, &[u8]) -> core::result::Result<(), Self::Error>
 pub fn tst_core::publisher::Publisher::push_ts(&mut self, &[u8]) -> core::result::Result<(), Self::Error>
 pub fn tst_core::publisher::Publisher::segment_duration(&self) -> core::option::Option<core::time::Duration>
 pub fn tst_core::publisher::Publisher::stats(&self) -> tst_core::publisher::PublisherStats

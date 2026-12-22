@@ -109,7 +109,8 @@ pub struct HlsConfig {
     /// keyframe at or after this duration of media time, earlier when a
     /// segment would otherwise round above the target. A raw `push_ts` relay
     /// is cut when this duration of wall clock has passed since the segment
-    /// opened.
+    /// opened; so is a `MuxPublisher` stream without video, or one push early
+    /// when the next would make the segment too long to list truly.
     pub segment_duration: Duration,
     /// The wall-clock age at which a segment is cut although its caller, who
     /// cuts a raw relay with `cut_segment` or `cut_segment_with_duration`,

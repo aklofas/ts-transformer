@@ -26,6 +26,16 @@ pub trait Publisher {
     /// [`cut_segment`]: Self::cut_segment
     fn push_ts(&mut self, ts_bytes: &[u8]) -> Result<(), Self::Error>;
 
+    /// [`push_ts`](Self::push_ts) for bytes that a muxer has just made: the
+    /// `MuxPublisher` pipeline shell pushes with this.
+    ///
+    /// A publisher that cuts on the wall clock may cut such a stream one push
+    /// early, to list a true duration (HLS), where it leaves the timing of a
+    /// relayed stream alone. The default calls `push_ts`.
+    fn push_muxed_ts(&mut self, ts_bytes: &[u8]) -> Result<(), Self::Error> {
+        self.push_ts(ts_bytes)
+    }
+
     /// Hint that the next call to [`push_ts`] should start a new segment.
     ///
     /// Callers should invoke this on keyframe boundaries (IDR / I-frame)

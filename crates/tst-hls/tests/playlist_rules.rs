@@ -277,6 +277,44 @@ fn the_playlist_goes_on_while_only_klv_arrives() {
     assert_eq!(units, listed_video, "{last}");
 }
 
+/// KLV every 1.5 s under a 2 s target, no video ever, beside a raw relay
+/// pushed at the same moments: the muxed segments are cut before they overrun
+/// the target and list their true length; the relay's are cut at the first
+/// push past the segment duration, 3 s, and held.
+#[test]
+fn metadata_that_never_has_video_lists_true_lengths() {
+    let (dir, relay_dir) = (tmpdir("never-video"), tmpdir("relay"));
+    let shell = shell(&dir, HlsMode::Event, Duration::from_secs(2), 6);
+    let mut relay = HlsPublisherBuilder::new()
+        .no_server()
+        .output_dir(&relay_dir)
+        .segment_duration(Duration::from_secs(2))
+        .mode(HlsMode::Event)
+        .build()
+        .unwrap();
+    for i in 0..3 {
+        if i > 0 {
+            std::thread::sleep(Duration::from_millis(1500));
+        }
+        shell
+            .push_klv(&KLV, Pts90khz::new(i * SECOND * 3 / 2), 0)
+            .unwrap();
+        relay.push_ts(&[0x47; 188]).unwrap();
+    }
+    finish(shell);
+    relay.finish().unwrap();
+
+    let (muxed, relayed) = (on_disk(&dir), on_disk(&relay_dir));
+    let lengths = extinf(&muxed);
+    assert_eq!(lengths.len(), 3, "{muxed}");
+    assert!(
+        lengths[..2].iter().all(|d| (1.5..2.0).contains(d)),
+        "{muxed}"
+    );
+    let lengths = extinf(&relayed);
+    assert_eq!((lengths.len(), lengths[0]), (2, 2.0), "{relayed}");
+}
+
 /// A raw publisher whose caller states each segment's duration.
 #[test]
 fn a_callers_duration_above_the_target_is_held_in_every_mode() {

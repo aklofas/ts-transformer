@@ -665,7 +665,9 @@ the full producer + JavaScript client contract for both hls.js paths.
   arrives. Metadata or audio pushed before that access unit
   stays in segment 0 with the first GOP, and the segment closes once its
   media span from the first video access unit reaches `segment_duration`.
-  Only a stream without video keeps the wall-clock rule.
+  Only a stream without video keeps the wall-clock rule; `MuxPublisher` cuts
+  such a stream one push early, as described below for video that stops, when
+  the next push would make the segment too long to be listed truly.
 - **A restarted timeline cuts.** A video access unit more than 1 s before
   the open segment's start (an encoder restart) closes the segment at the
   previous access unit, and the next segment starts on the new timeline.

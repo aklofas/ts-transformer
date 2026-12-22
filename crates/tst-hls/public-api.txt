@@ -167,6 +167,7 @@ pub fn tst_hls::publisher::HlsPublisher::cut_segment_with_duration(&mut self, co
 pub fn tst_hls::publisher::HlsPublisher::finish(self) -> core::result::Result<(), tst_hls::error::HlsError>
 pub fn tst_hls::publisher::HlsPublisher::forced_cuts(&self) -> u64
 pub fn tst_hls::publisher::HlsPublisher::keyframe_driven(&mut self)
+pub fn tst_hls::publisher::HlsPublisher::push_muxed_ts(&mut self, &[u8]) -> core::result::Result<(), tst_hls::error::HlsError>
 pub fn tst_hls::publisher::HlsPublisher::push_ts(&mut self, &[u8]) -> core::result::Result<(), tst_hls::error::HlsError>
 pub fn tst_hls::publisher::HlsPublisher::segment_duration(&self) -> core::option::Option<core::time::Duration>
 pub fn tst_hls::publisher::HlsPublisher::stats(&self) -> tst_core::publisher::PublisherStats
@@ -364,6 +365,7 @@ pub fn tst_hls::publisher::HlsPublisher::cut_segment_with_duration(&mut self, co
 pub fn tst_hls::publisher::HlsPublisher::finish(self) -> core::result::Result<(), tst_hls::error::HlsError>
 pub fn tst_hls::publisher::HlsPublisher::forced_cuts(&self) -> u64
 pub fn tst_hls::publisher::HlsPublisher::keyframe_driven(&mut self)
+pub fn tst_hls::publisher::HlsPublisher::push_muxed_ts(&mut self, &[u8]) -> core::result::Result<(), tst_hls::error::HlsError>
 pub fn tst_hls::publisher::HlsPublisher::push_ts(&mut self, &[u8]) -> core::result::Result<(), tst_hls::error::HlsError>
 pub fn tst_hls::publisher::HlsPublisher::segment_duration(&self) -> core::option::Option<core::time::Duration>
 pub fn tst_hls::publisher::HlsPublisher::stats(&self) -> tst_core::publisher::PublisherStats

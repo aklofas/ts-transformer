@@ -73,6 +73,8 @@ pub(crate) struct SegmentPolicy {
     last_video_at: Option<Instant>,
     /// When bytes were last pushed, of whatever stream.
     last_push_at: Option<Instant>,
+    /// The push being made comes from the shell's muxer, not from a relay.
+    muxed: bool,
     /// Segments cut on the clock while `has_explicit_cuts`. Surfaced via
     /// `HlsStats::forced_cuts`.
     pub(crate) forced_cuts: u64,
@@ -115,6 +117,7 @@ impl SegmentPolicy {
             has_explicit_cuts: false,
             last_video_at: None,
             last_push_at: None,
+            muxed: false,
             forced_cuts: 0,
             held_durations: 0,
             longest_published: Duration::ZERO,
@@ -162,6 +165,11 @@ impl SegmentPolicy {
         }
     }
 
+    /// See the `muxed` field.
+    pub(crate) fn set_muxed(&mut self, muxed: bool) {
+        self.muxed = muxed;
+    }
+
     /// Bytes pushed at `now` are in the open segment.
     pub(crate) fn pushed(&mut self, now: Instant) {
         self.last_push_at = Some(now);
@@ -207,22 +215,23 @@ impl SegmentPolicy {
             return false;
         };
         let elapsed = now.duration_since(open.opened_at);
+        // The next push, as far off as the last, would find the segment too
+        // long to list truly: the shell's own prediction for video.
+        let interval = self
+            .last_push_at
+            .map_or(Duration::ZERO, |last| now.duration_since(last));
+        let next = elapsed.saturating_add(interval);
+        let next_overruns = self.held(next) != next;
         if self.has_explicit_cuts {
             let due = match self.last_video_at {
                 // The `MuxPublisher` shell owns the cuts while video arrives
                 // (with PSI, before a segment passes `segment_duration` of
                 // media time). Without video for a whole target duration none
                 // will come, and metadata or audio alone is cut like a stream
-                // that has no video; and one push early when the next one,
-                // as far off as the last, would find it too long to list
-                // truly (the shell's own prediction for video).
+                // that has no video.
                 Some(at) => {
-                    let interval = self
-                        .last_push_at
-                        .map_or(Duration::ZERO, |last| now.duration_since(last));
-                    let next = elapsed.saturating_add(interval);
                     now.duration_since(at) >= Duration::from_secs(self.target_duration_secs)
-                        && (elapsed >= self.segment_duration || self.held(next) != next)
+                        && (elapsed >= self.segment_duration || next_overruns)
                 }
                 None => elapsed >= self.max_segment_duration,
             };
@@ -231,6 +240,7 @@ impl SegmentPolicy {
         } else {
             // Raw push_ts flow (pre-muxed TS relay): no keyframe signal exists,
             // wall-clock segmenting is all we have — unchanged v0.2.0 behavior.
+            // A muxed stream without video is cut one push early as well.
             //
             // NOTE: a `MuxPublisher` signals `keyframe_driven` on its first
             // video access unit, before that unit's bytes are pushed, so its
@@ -242,7 +252,7 @@ impl SegmentPolicy {
             // deliberately NOT
             // counted in `forced_cuts` (pinned by
             // raw_mode_tick_cuts_at_segment_duration_and_forced_cuts_stays_zero).
-            elapsed >= self.segment_duration
+            elapsed >= self.segment_duration || (self.muxed && next_overruns)
         }
     }
 

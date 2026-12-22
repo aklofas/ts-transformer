@@ -149,10 +149,8 @@ impl HlsPublisher {
     }
 }
 
-impl Publisher for HlsPublisher {
-    type Error = HlsError;
-
-    fn push_ts(&mut self, ts_bytes: &[u8]) -> Result<(), HlsError> {
+impl HlsPublisher {
+    fn push(&mut self, ts_bytes: &[u8], muxed: bool) -> Result<(), HlsError> {
         if !ts_bytes.len().is_multiple_of(188) {
             return Err(HlsError::UnalignedPushTs {
                 len: ts_bytes.len(),
@@ -160,6 +158,7 @@ impl Publisher for HlsPublisher {
         }
         let mut s = self.state.lock().expect("HlsPublisher poisoned");
         let now = Instant::now();
+        s.segmenter.set_muxed(muxed);
         s.segmenter.tick_at(now)?;
         // The time a cut spent on the disk is not the next segment's.
         let now = if s.segmenter.has_open_segment() {
@@ -170,6 +169,20 @@ impl Publisher for HlsPublisher {
         s.segmenter.push_ts_at(ts_bytes, now)?;
         self.live.add_bytes(ts_bytes.len() as u64);
         Ok(())
+    }
+}
+
+impl Publisher for HlsPublisher {
+    type Error = HlsError;
+
+    fn push_ts(&mut self, ts_bytes: &[u8]) -> Result<(), HlsError> {
+        self.push(ts_bytes, false)
+    }
+
+    /// Bytes of the shell's own muxer: without video, a segment is cut one
+    /// push early when the next would find it too long to list truly.
+    fn push_muxed_ts(&mut self, ts_bytes: &[u8]) -> Result<(), HlsError> {
+        self.push(ts_bytes, true)
     }
 
     fn cut_segment(&mut self) -> Result<(), HlsError> {
