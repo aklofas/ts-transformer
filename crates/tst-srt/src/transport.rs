@@ -1169,7 +1169,7 @@ mod tests {
                 "{e:?}"
             );
             let left = reported(&e);
-            assert!(left > 0 && left % 1316 == 0, "{left}");
+            assert!(left > 0 && left.is_multiple_of(1316), "{left}");
             // As long as the linger, and the close does not linger again.
             assert!(
                 (linger..scaled(Duration::from_millis(1_900))).contains(&took),
@@ -1250,8 +1250,8 @@ mod tests {
                 let socket = t.socket.as_ref().expect("connected");
                 let held = socket.unacknowledged().expect("held");
                 let dropped = socket.dropped_too_late().expect("dropped");
-                assert!(held > 0 && held % 1316 == 0, "{held}");
-                assert!(dropped > 0 && dropped % 1316 == 0, "{dropped}");
+                assert!(held > 0 && held.is_multiple_of(1316), "{held}");
+                assert!(dropped > 0 && dropped.is_multiple_of(1316), "{dropped}");
 
                 let e = t.finish().expect_err("nobody reads");
                 assert!(matches!(e, TransportError::Backpressure { .. }), "{e:?}");
