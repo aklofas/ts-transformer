@@ -394,6 +394,27 @@ fn a_dial_in_an_end_is_not_outlived_by_its_deadline_thread() {
     assert_gone();
 }
 
+/// The end's time runs out just as the dial succeeds: the new connection has
+/// been closed, by the end and not by a cancel.
+#[test]
+fn a_dial_that_succeeds_as_the_end_ends_it_is_no_cancel() {
+    let (mut s, _peer) = dials_in_its_end(ms(1_000), |slot, peer| {
+        wait_until("the dial is ended", || slot.is_cancelled());
+        let cancel = FlagCancel::new();
+        cancel.wake();
+        Ok(Connection {
+            peer: Arc::clone(peer),
+            first: false,
+            cancel,
+        })
+    });
+    let (r, _) = finish(&mut s);
+    let e = r.expect_err("not delivered");
+    assert_eq!(e.kind, ShellErrorKind::TransportBroken, "{e}");
+    let want = "the connection was lost and not replaced";
+    assert!(e.to_string().contains(want), "{e}");
+}
+
 /// The caller's cancel ends a dial of an end at once, as a cancel.
 #[test]
 fn a_cancel_during_a_dial_of_an_end_ends_it() {

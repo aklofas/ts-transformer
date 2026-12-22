@@ -1356,6 +1356,16 @@ impl<T: Transport + 'static> ManagedTransport<T> {
                 .reconnect_attempts
                 .fetch_add(1, std::sync::atomic::Ordering::Relaxed);
             match self.dial() {
+                // The end's budget ran out as the dial succeeded and closed
+                // the new connection. Looked at after its thread is gone, so
+                // it cannot fire later.
+                Ok(new_inner)
+                    if !self.latch.is_closed()
+                        && self.shared.end.left().is_some_and(|left| left.is_zero())
+                        && new_inner.cancel_handle().is_some_and(|c| c.is_cancelled()) =>
+                {
+                    return Err(not_replaced());
+                }
                 Ok(new_inner) => {
                     match install_fresh_inner(
                         &self.inner,
