@@ -606,6 +606,19 @@ def test_no_server_builds_twice_on_one_bind_and_finishes_to_files(tmp_path: obje
         assert "#EXT-X-ENDLIST" in f.read()
 
 
+def test_segment_duration_floor(tmp_path: object) -> None:
+    """500 ms is the shortest segment duration; below it the build is refused."""
+
+    def build(ms: int) -> HlsPublisher:
+        b = HlsPublisher.builder().no_server().output_dir(str(tmp_path))
+        return b.segment_duration_ms(ms).build()
+
+    with pytest.raises(HlsError) as ei:
+        build(499)
+    assert ei.value.kind == HlsErrorKind.INVALID_CONFIG
+    build(500).finish()
+
+
 def test_finish_serving_is_refused_without_a_server(tmp_path: object) -> None:
     pub = (
         HlsPublisher.builder()

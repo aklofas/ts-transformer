@@ -198,6 +198,16 @@ class HlsPublisherTest {
         assertTrue(Files.readString(dir.resolve("playlist.m3u8")).contains("#EXT-X-ENDLIST"));
     }
 
+    /** 500 ms is the shortest segment duration; below it the build is refused. */
+    @Test
+    void segmentDurationFloor(@TempDir Path dir) throws Exception {
+        HlsException e = expectBuildFailure(HlsPublisher.builder().noServer()
+            .outputDir(dir.toString()).segmentDurationMs(499));
+        assertEquals(HlsException.Kind.INVALID_CONFIG, e.kind());
+        HlsPublisher.builder().noServer().outputDir(dir.toString()).segmentDurationMs(500)
+            .build().finish();
+    }
+
     @Test
     void invalidConfigRejectedAtBuild(@TempDir Path dir) {
         // LIVE needs playlist_window × segment_duration ≥ 3 × ceil(segment_duration).

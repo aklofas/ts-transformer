@@ -386,6 +386,33 @@ fn empty_push_opens_no_segment() {
     unsafe { tst_publisher_free(publisher) };
 }
 
+/// The shortest segment duration is 500 ms; below it the build is refused with
+/// the HLS configuration error.
+#[test]
+fn a_segment_duration_below_500_ms_is_refused() {
+    let dir = tempfile::tempdir().expect("create tempdir");
+    let out_c = CString::new(dir.path().to_str().expect("tempdir path is utf8")).unwrap();
+    let bind = CString::new("127.0.0.1:0").unwrap();
+    for (ms, builds) in [(499, false), (500, true)] {
+        let publisher = unsafe {
+            let b = tst_hls_publisher_builder_new();
+            assert_eq!(tst_hls_publisher_builder_bind(b, bind.as_ptr()), 0);
+            assert_eq!(tst_hls_publisher_builder_output_dir(b, out_c.as_ptr()), 0);
+            assert_eq!(tst_hls_publisher_builder_segment_duration_ms(b, ms), 0);
+            tst_hls_publisher_builder_build(b)
+        };
+        assert_eq!(!publisher.is_null(), builds, "{ms} ms");
+        if !builds {
+            assert_eq!(
+                unsafe { tst_get_last_error() },
+                TstError::HlsConfig as i32,
+                "{ms} ms"
+            );
+        }
+        unsafe { tst_publisher_free(publisher) };
+    }
+}
+
 /// A bind string that is not a socket address is echoed into last-error;
 /// a password or secret query value in it must not be.
 #[test]
