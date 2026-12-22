@@ -159,21 +159,32 @@ const BUF_SIZE: usize = 65536;
 /// real client's own last datagram (same single-threaded test, no sleep
 /// in between) — so any grace period meaningfully longer than "in-
 /// process instantaneous" and meaningfully shorter than the seconds-
-/// scale gap a genuine SRT peer-idle-timeout break produces (confirmed
-/// empirically: the break-to-first-reconnect-attempt gap was on the
-/// order of several seconds, never sub-second) safely tells the two
-/// cases apart. 2 seconds is comfortably inside that gap.
+/// scale life of one reconnect attempt tells the two cases apart.
+///
+/// **Why 1 second: it must stay well below a dialling client's connect
+/// timeout.** `tst-srt` repeats an unanswered handshake every 250 ms, so
+/// with this harness's default connect timeout of 2 s an attempt's last
+/// packet leaves about 1.76 s after its first. An attempt can take the
+/// return path from the one before it only once that one has been quiet
+/// for the grace, and it must then have handshakes left to finish the
+/// connection. With a grace as long as the connect timeout, an attempt
+/// that starts a little late takes the path with its last handshake and
+/// dies, and the next attempt waits a whole grace again while its answers
+/// go to the dead port. One second leaves an attempt about three
+/// handshakes even when it starts right after the one before it.
 ///
 /// **Residual risk, stated rather than left implied.** The grace period
 /// narrows the spoofing window, it doesn't close it: any datagram from a
-/// new source arriving after a >=2s quiet gap in the real client's
+/// new source arriving after a >=1s quiet gap in the real client's
 /// traffic is accepted as a re-learn, so a co-located sender able to
 /// inject UDP into this same loopback socket during such a gap could
 /// still capture the return path. Acceptable for what this proxy is —
 /// a local test harness impairing traffic between two processes on the
 /// same box, not a deployed relay facing untrusted network peers — but
-/// not a property to rely on outside that context.
-const CLIENT_RELEARN_GRACE: Duration = Duration::from_secs(2);
+/// not a property to rely on outside that context. An idle SRT connection
+/// sends a keepalive about once a second, so an idle client is not
+/// reliably protected; every topology here has one client per proxy.
+const CLIENT_RELEARN_GRACE: Duration = Duration::from_secs(1);
 
 /// The phase schedule a scheduled run was driven by, echoed into
 /// [`ConfigEcho`].

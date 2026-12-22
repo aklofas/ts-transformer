@@ -5,6 +5,7 @@
 //! `verify::verify_file`'s offline-file check.
 
 use std::path::Path;
+use std::sync::atomic::{AtomicBool, AtomicU64, Ordering};
 use std::sync::{Arc, Mutex};
 use std::thread;
 use std::time::{Duration, Instant};
@@ -697,6 +698,47 @@ pub fn run_managed(
     corruption_log: Option<&Path>,
     placement: Option<KlvPlacementExpect>,
 ) -> Result<VerifyReport, String> {
+    run_managed_with(
+        url,
+        expect,
+        seconds,
+        json_out,
+        no_klv_digest,
+        strict,
+        klv,
+        corruption_log,
+        placement,
+        &Arc::default(),
+    )
+}
+
+/// What a caller in the same process shares with a running
+/// [`run_managed_with`].
+#[derive(Debug, Default)]
+pub struct CaptureControl {
+    /// Set by the caller: end the capture now, before its deadline.
+    pub stop: AtomicBool,
+    /// `reconnects_count` as of the last event delivered, so a count above
+    /// zero means the rebuilt connection has carried bytes, not only that
+    /// it was accepted.
+    pub reconnects: AtomicU64,
+}
+
+/// [`run_managed`] with a [`CaptureControl`] shared with the caller;
+/// `seconds` is then the most the capture lasts.
+#[allow(clippy::too_many_arguments)]
+pub fn run_managed_with(
+    url: &str,
+    expect: &Profile,
+    seconds: f64,
+    json_out: Option<&str>,
+    no_klv_digest: bool,
+    strict: bool,
+    klv: KlvExpect,
+    corruption_log: Option<&Path>,
+    placement: Option<KlvPlacementExpect>,
+    control: &Arc<CaptureControl>,
+) -> Result<VerifyReport, String> {
     let initial_raw = transport::make_recv(url)?;
     let dial_url = url.to_string();
     let policy = ReconnectPolicy::default().with_max_attempts(None);
@@ -749,9 +791,16 @@ pub fn run_managed(
     // that would surface as an actual test hang, not a silent bug).
     if let Some(cancel) = rx.cancel_handle() {
         let watcher_deadline = Arc::clone(&deadline);
+        let watcher_control = Arc::clone(control);
         thread::spawn(move || {
             loop {
-                let d = *watcher_deadline.lock().expect("deadline mutex poisoned");
+                let d = {
+                    let mut d = watcher_deadline.lock().expect("deadline mutex poisoned");
+                    if watcher_control.stop.load(Ordering::Relaxed) {
+                        *d = Instant::now().min(*d);
+                    }
+                    *d
+                };
                 if Instant::now() >= d {
                     cancel.cancel();
                     return;
@@ -800,6 +849,9 @@ pub fn run_managed(
                     *d = Instant::now() + Duration::from_secs_f64(seconds) + POST_START_GRACE;
                 }
                 events_seen += 1;
+                control
+                    .reconnects
+                    .store(rx.reconnects_count(), Ordering::Relaxed);
                 // Media, not any event: a reconnect marker or a table
                 // after a reconnect is no sign the stream came back.
                 // Nothing delivered at or after the deadline refreshes

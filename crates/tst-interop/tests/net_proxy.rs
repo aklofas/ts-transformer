@@ -17,7 +17,7 @@
 //! now sender-completion-driven with an explicitly stopped proxy, which is
 //! the deterministic shape to copy.
 //! [`srt_background_reconnect_keeps_producing_through_an_outage`]'s doc
-//! comment accounts for its ~13 s against the 20 s kill.
+//! comment accounts for its time against the 20 s kill.
 //!
 //! Deterministic-test policy (mirrors `tests/net_loopback.rs`/`tests/
 //! net_serve.rs`): ports are ephemeral (OS-assigned via a throwaway bind);
@@ -25,6 +25,7 @@
 //! these tests learn the proxy's actual listen port; every thread join
 //! is timeout-bounded, never a bare `.join()`.
 
+use std::cell::Cell;
 use std::net::{SocketAddr, UdpSocket};
 use std::path::PathBuf;
 use std::process::Command;
@@ -38,6 +39,7 @@ use tst_interop::impair::ImpairConfig;
 use tst_interop::report_types::CellMetrics;
 use tst_interop::verify::{KlvExpect, WireLayout};
 use tst_interop::{profiles, proxy, recv, send};
+use tst_pipeline::ManagedStatsHandle;
 
 /// Receive-buffer size every UDP socket on a relay path in this file asks
 /// for: the proxy's listen socket (through `proxy::run`'s `rcvbuf`, the
@@ -441,7 +443,7 @@ fn client_relearns_after_a_genuine_quiet_period() {
     // real gap a genuine SRT peer-idle-timeout break produces (per this
     // module's own doc comment: confirmed empirically to be several
     // seconds, never sub-second — 2.2s sits safely past the proxy's own
-    // 2s `CLIENT_RELEARN_GRACE`).
+    // 1s `CLIENT_RELEARN_GRACE`).
     thread::sleep(Duration::from_millis(2200));
 
     // "Reconnect": a DIFFERENT source sends forward-direction traffic.
@@ -1443,7 +1445,7 @@ fn spawn_counting_relay(forward: SocketAddr) -> CountingRelay {
 /// outage from its first packet. The window is the harness's own
 /// (`ImpairConfig::outage_dur_s`); only its phase is the test's.
 ///
-/// # How long the outage has to be, and why the test takes 13 seconds
+/// # How long the outage has to be, and what the test waits for
 ///
 /// An SRT connection that stops hearing from its peer breaks after
 /// libsrt's peer-idle timeout, 5 s. `peeridletimeo` exists, but it cannot
@@ -1454,30 +1456,33 @@ fn spawn_counting_relay(forward: SocketAddr) -> CountingRelay {
 /// - **+5.1 s** both ends break, together. (The proxy impairs the
 ///   forward direction only; the sender's connection still went down
 ///   with the receiver's rather than 5 s after it.)
-/// - **+7.1 s** is the earliest the proxy will route replies to a new
-///   sender. Each reconnect attempt dials from a fresh ephemeral port,
-///   and the proxy re-aims its return path only once the previous client
-///   has been quiet for 2 s (`CLIENT_RELEARN_GRACE` in `proxy.rs`) — so
-///   a managed sender cannot reconnect through this proxy sooner than
-///   2 s after it broke, however short the outage. The sender's first
-///   attempt starts at the break and spends its whole 2 s connect
-///   timeout inside that grace.
-/// - **+7.4 s** the second attempt connects and media flows again.
+/// - **+5.2 s to +7.2 s** the first reconnect attempt, inside the outage.
+/// - **+7.4 s** the second attempt starts. Each attempt dials from a fresh
+///   ephemeral port and repeats its handshake every 250 ms, and the proxy
+///   re-aims its return path only once the previous client has been quiet
+///   for 1 s (`CLIENT_RELEARN_GRACE` in `proxy.rs`), so the answers reach
+///   this attempt about 0.8 s after it starts.
+/// - **+8.2 s** it connects and media flows again.
 ///
-/// `OUTAGE_S = 7` covers the first of those with 2 s to spare (the
-/// window has to outlast the idle timeout or nothing breaks at all) and
-/// ends before the second, so it is not what the reconnect waits for.
-/// Those 2 s of grace are also the floor under assertion (3) below: the
-/// sender is without a transport for at least that long, which at this
-/// profile's rate is some 400 sends against a 256-message buffer.
-/// `SEND_SECONDS = 10` leaves about 2.5 s of stream after the reconnect.
-/// The receiver's capture ends `RECV_SECONDS + 2 s` after its first
-/// event, and `recv::run_managed` then returns within one accept
-/// timeout (`conntimeo=2000`, the value `tests/net_loopback.rs` settled on
-/// for a managed listener). That is about 12 s of test and 13 s of
-/// process — libsrt's teardown at exit is the last second — against the
-/// `network` group's 20 s kill (this test's name matches
-/// `test(reconnect)`).
+/// `OUTAGE_S = 8` outlasts the break by almost 3 s (the window has to
+/// outlast the idle timeout or nothing breaks at all) and ends before the
+/// second attempt can have been answered, so it costs no time. Those 3 s
+/// are also the floor under assertion (3) below: nothing can reconnect
+/// before the window closes, and at this profile's rate they are some 580
+/// sends against a 256-message buffer.
+///
+/// How long a runner takes from the break to a working connection is not
+/// the test's business, so the stream does not end at a fixed time: the
+/// sender goes on until it counts a reconnect, the receiver has delivered
+/// from its rebuilt connection, and `POST_RECONNECT_DATAGRAMS` more have
+/// passed the relay. The receiver's capture is stopped after that.
+/// `MAX_SEND_SECONDS` only ends a run in which that never happens, some
+/// 5 s after it is due, which is time for two more attempts. The receiver
+/// then returns within one accept timeout (`conntimeo=2000`, the value
+/// `tests/net_loopback.rs` settled on for a managed listener). A passing
+/// run takes about 13 s and a failing one about 18 s, libsrt's teardown at
+/// exit included, against the `network` group's 20 s kill (this test's
+/// name matches `test(reconnect)`).
 ///
 /// The sender's URL carries no keys: `transport.rs`'s defaults (2 s
 /// connect timeout, 120 ms latency) are what a reconnect attempt through
@@ -1522,14 +1527,19 @@ fn spawn_counting_relay(forward: SocketAddr) -> CountingRelay {
 /// and half of this capture was an outage.
 #[test]
 fn srt_background_reconnect_keeps_producing_through_an_outage() {
-    const SEND_SECONDS: f64 = 10.0;
-    const RECV_SECONDS: f64 = 8.5;
-    const OUTAGE_S: u64 = 7;
+    const MAX_SEND_SECONDS: f64 = 14.0;
+    /// Longer than any run: the test stops the capture itself.
+    const MAX_RECV_SECONDS: f64 = 30.0;
+    const OUTAGE_S: u64 = 8;
     /// Forward datagrams the relay must have counted before the outage
     /// starts. About half a second of the realistic profile (~200
     /// datagrams/s) — enough that it is media and not just the two
     /// handshake packets, little enough to cost almost nothing.
     const PRE_OUTAGE_DATAGRAMS: u64 = 100;
+    /// Datagrams the relay must count once both ends have reconnected:
+    /// more than the 256 the gap buffer replays, so live media is among
+    /// them.
+    const POST_RECONNECT_DATAGRAMS: u64 = 400;
     /// SRT live mode's maximum payload per datagram, and therefore the
     /// most application bytes one forwarded datagram can have carried.
     const SRT_MAX_PAYLOAD: u64 = 1316;
@@ -1538,19 +1548,24 @@ fn srt_background_reconnect_keeps_producing_through_an_outage() {
 
     let listener_port = free_port();
     let recv_url = format!("srt://127.0.0.1:{listener_port}?mode=listener&conntimeo=2000");
-    let recv_handle = thread::spawn(move || {
-        recv::run_managed(
-            &recv_url,
-            profile,
-            RECV_SECONDS,
-            None,
-            false,
-            false,
-            KlvExpect::compact(),
-            None,
-            None,
-        )
-    });
+    let capture = Arc::new(recv::CaptureControl::default());
+    let recv_handle = {
+        let capture = Arc::clone(&capture);
+        thread::spawn(move || {
+            recv::run_managed_with(
+                &recv_url,
+                profile,
+                MAX_RECV_SECONDS,
+                None,
+                false,
+                false,
+                KlvExpect::compact(),
+                None,
+                None,
+                &capture,
+            )
+        })
+    };
 
     let relay = spawn_counting_relay(format!("127.0.0.1:{listener_port}").parse().unwrap());
     let (proxy_addr, clear_proxy, clear_proxy_stop) = spawn_proxy(
@@ -1563,7 +1578,23 @@ fn srt_background_reconnect_keeps_producing_through_an_outage() {
     );
 
     let send_url = format!("srt://127.0.0.1:{}", proxy_addr.port());
+    let forwarded = Arc::clone(&relay.forwarded);
+    let sender_capture = Arc::clone(&capture);
     let send_handle = thread::spawn(move || {
+        // The relay's count when both ends were first seen reconnected.
+        let reconnected_at = Cell::new(None);
+        let done = |stats: &ManagedStatsHandle| {
+            let forwarded = forwarded.load(Ordering::Relaxed);
+            if reconnected_at.get().is_none()
+                && sender_capture.reconnects.load(Ordering::Relaxed) >= 1
+                && stats.stats().is_some_and(|s| s.reconnect_successes >= 1)
+            {
+                reconnected_at.set(Some(forwarded));
+            }
+            reconnected_at
+                .get()
+                .is_some_and(|at| forwarded >= at + POST_RECONNECT_DATAGRAMS)
+        };
         // Same retry as `send_with_retry`, for the same reason: the
         // listener thread above may not have bound yet, and a connect
         // that fails has sent nothing. Only the FIRST connect can fail
@@ -1572,10 +1603,10 @@ fn srt_background_reconnect_keeps_producing_through_an_outage() {
         // `Err` (`max_attempts: None`).
         let deadline = Instant::now() + Duration::from_secs(5);
         loop {
-            match send::run_managed(
+            match send::run_managed_until(
                 profile,
                 &send_url,
-                SEND_SECONDS,
+                MAX_SEND_SECONDS,
                 None,
                 false,
                 // Realistic sizes are what make the outage outrun the
@@ -1587,6 +1618,7 @@ fn srt_background_reconnect_keeps_producing_through_an_outage() {
                 0,
                 None,
                 tst_pipeline::ReconnectMode::Background,
+                &done,
             ) {
                 Ok(metrics) => return metrics,
                 Err(e) => {
@@ -1635,7 +1667,8 @@ fn srt_background_reconnect_keeps_producing_through_an_outage() {
 
     // Join everything before asserting anything — see (5) in the doc
     // comment. The deadlines are hang detectors, not expectations.
-    let send_metrics = join_with_timeout(send_handle, Duration::from_secs(15));
+    let send_metrics = join_with_timeout(send_handle, Duration::from_secs(17));
+    capture.stop.store(true, Ordering::Relaxed);
     let recv_result = join_with_timeout(recv_handle, Duration::from_secs(15));
     outage_proxy_stop.store(true, Ordering::Relaxed);
     let outage_stats = join_with_timeout(outage_proxy, Duration::from_secs(5));

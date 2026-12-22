@@ -220,6 +220,35 @@ pub fn send_over_transport(
     corrupt: Option<(CorruptConfig, PathBuf)>,
     managed_stats: Option<&ManagedStatsHandle>,
 ) -> Result<CellMetrics, String> {
+    send_over_transport_until(
+        p,
+        transport,
+        seconds,
+        no_klv_digest,
+        au_sizes,
+        klv,
+        klv_seed,
+        corrupt,
+        managed_stats,
+        &|| false,
+    )
+}
+
+/// [`send_over_transport`], ended early once `done` answers `true`. Asked
+/// before each push, so the stream always ends between two of them.
+#[allow(clippy::too_many_arguments)]
+fn send_over_transport_until(
+    p: &Profile,
+    transport: Box<dyn Transport>,
+    seconds: f64,
+    no_klv_digest: bool,
+    au_sizes: AuSizeMode,
+    klv: KlvSet,
+    klv_seed: u64,
+    corrupt: Option<(CorruptConfig, PathBuf)>,
+    managed_stats: Option<&ManagedStatsHandle>,
+    done: &dyn Fn() -> bool,
+) -> Result<CellMetrics, String> {
     let cfg = mux_setup::build_config(p, au_sizes);
     let (teeing, tap) = Teeing::new(transport);
     // Held past the `MuxSender` that owns the tap itself: the tap's
@@ -266,6 +295,9 @@ pub fn send_over_transport(
     let wall_start = Instant::now();
     let mut last_heartbeat = Instant::now();
     for (pts_ticks, event) in events {
+        if done() {
+            break;
+        }
         // Progress heartbeat → stderr → the soak's per-process log
         // file. See `crate::HEARTBEAT_INTERVAL`'s doc comment.
         if last_heartbeat.elapsed() >= crate::HEARTBEAT_INTERVAL {
@@ -454,6 +486,39 @@ pub fn run_managed(
     corrupt: Option<(CorruptConfig, PathBuf)>,
     mode: ReconnectMode,
 ) -> Result<CellMetrics, String> {
+    run_managed_until(
+        p,
+        url,
+        seconds,
+        json_out,
+        no_klv_digest,
+        au_sizes,
+        klv,
+        klv_seed,
+        corrupt,
+        mode,
+        &|_| false,
+    )
+}
+
+/// [`run_managed`], ended early once `done` answers `true` for the
+/// transport's live reconnect statistics; `seconds` is then the most the
+/// stream lasts. For a caller that waits for a reconnect rather than for a
+/// time by which one should have happened.
+#[allow(clippy::too_many_arguments)]
+pub fn run_managed_until(
+    p: &Profile,
+    url: &str,
+    seconds: f64,
+    json_out: Option<&str>,
+    no_klv_digest: bool,
+    au_sizes: AuSizeMode,
+    klv: KlvSet,
+    klv_seed: u64,
+    corrupt: Option<(CorruptConfig, PathBuf)>,
+    mode: ReconnectMode,
+    done: &dyn Fn(&ManagedStatsHandle) -> bool,
+) -> Result<CellMetrics, String> {
     let initial = transport::make_send(url)?;
     let dial_url = url.to_string();
     let factory = move || {
@@ -494,7 +559,7 @@ pub fn run_managed(
     // The tap wraps the MANAGED transport, so one continuous corruption
     // stream (and one log) spans every reconnect — a fresh tap per
     // connection would restart its PRNG and re-emit a header line.
-    let mut metrics = send_over_transport(
+    let mut metrics = send_over_transport_until(
         p,
         managed,
         seconds,
@@ -504,6 +569,7 @@ pub fn run_managed(
         klv_seed,
         corrupt,
         Some(&reconnect_stats),
+        &|| done(&reconnect_stats),
     )?;
     // `None` only if the gap-buffer lock was poisoned, i.e. a send
     // panicked while holding it — which would have unwound out of the
