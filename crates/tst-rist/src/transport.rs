@@ -62,7 +62,7 @@ pub struct RistTransport {
 
 /// The pause between two offers of a message to a full queue in an end.
 /// librist uses up a sequence number for every refused write, which a
-/// receiver counts as a lost packet: at most 20 per message.
+/// receiver counts as a lost packet: at most 21 per message.
 const END_RETRY_PAUSE: Duration = Duration::from_millis(50);
 
 // librist's rist_ctx is safe to share across threads as long as we don't pass
