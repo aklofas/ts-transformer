@@ -241,11 +241,11 @@ struct Owner {
 }
 
 impl Owner {
-    /// Look at every socket until none is left.
-    fn run(&self) {
+    /// Look at every socket after each `wait` until none is left.
+    fn run(&self, mut wait: impl FnMut(Duration)) {
         let mut buf = [0u8; 16 * 1024];
         loop {
-            std::thread::sleep(LOOK_EVERY);
+            wait(LOOK_EVERY);
             let mut cuts = Vec::new();
             let mut list = lock(&self.held);
             let now = Instant::now();
@@ -286,7 +286,7 @@ static OWNERS: Owners = Owners {
 fn spawn_owner(owner: Arc<Owner>) -> std::io::Result<()> {
     std::thread::Builder::new()
         .name("tst-ended".into())
-        .spawn(move || owner.run())
+        .spawn(move || owner.run(std::thread::sleep))
         .map(drop)
 }
 
@@ -432,6 +432,31 @@ mod tests {
         assert_eq!(ended.resets(), 1);
     }
 
+    /// One look after every 50 ms, however long a socket has been held: a
+    /// peer that has everything frees its place within that.
+    #[test]
+    fn the_owner_looks_once_every_50_ms() {
+        let owners = blind();
+        let ended = EndedConnections::owned_by(owners, LONG, 8, record);
+        let (tx, rx, _) = unread_connection();
+        ended.hold(SockRef::from(&tx), tx.peer_addr().unwrap());
+        let owner = lock(&owners.current).clone().unwrap();
+
+        let (mut waits, mut rx) = (Vec::new(), Some(rx));
+        owner.run(|wait| {
+            waits.push(wait);
+            // The peer is gone before the fourth look, which is the last.
+            if waits.len() == 4
+                && let Some(rx) = rx.take()
+            {
+                SockRef::from(&rx).set_linger(Some(Duration::ZERO)).unwrap();
+                drop(rx);
+                eventually("the reset", || undelivered(&SockRef::from(&tx)).is_none());
+            }
+        });
+        assert_eq!(waits, [Duration::from_millis(50); 4]);
+    }
+
     /// Its thread ends with the last socket; the next one starts another.
     #[test]
     fn the_owner_ends_when_it_holds_nothing_and_starts_again() {
@@ -441,7 +466,7 @@ mod tests {
             STARTED.fetch_add(1, Ordering::SeqCst);
             std::thread::Builder::new()
                 .spawn(move || {
-                    owner.run();
+                    owner.run(std::thread::sleep);
                     ENDED.fetch_add(1, Ordering::SeqCst);
                 })
                 .map(drop)
