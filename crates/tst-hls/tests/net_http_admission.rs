@@ -539,13 +539,20 @@ mod timeline {
             // more or the count moved ends a standstill; so does the end of
             // that time.
             let fin = usize::from(cfg!(target_os = "linux"));
+            // A look can come before the body is in the server's kernel: the
+            // time starts at the first look at which it holds bytes.
+            let from = looks
+                .iter()
+                .position(|l| l.server.is_some_and(|(_, n)| n > fin))
+                .unwrap_or(0);
             let holding = looks
                 .iter()
+                .skip(from)
                 .position(|l| l.server.is_none_or(|(_, n)| n <= fin))
-                .unwrap_or(looks.len())
+                .map_or(looks.len(), |i| from + i)
                 .min(looks.len().saturating_sub(1));
-            let mut marks = vec![0];
-            marks.extend((1..holding).filter(|&i| {
+            let mut marks = vec![from];
+            marks.extend((from + 1..holding).filter(|&i| {
                 received(&looks[i]) > received(&looks[i - 1])
                     || held(&looks[i]) != held(&looks[i - 1])
             }));
@@ -569,7 +576,7 @@ mod timeline {
                     "the longest standstill {d:?}, from {} to {} ms, the client then {}; ",
                     looks[a].at.as_millis(),
                     looks[b].at.as_millis(),
-                    line(&looks[b - 1]),
+                    line(&looks[b.saturating_sub(1)]),
                 )
             });
             let longest = |at: &[Duration]| at.windows(2).map(|w| (w[1] - w[0], w[1])).max();
@@ -609,6 +616,33 @@ mod timeline {
             |(st, n)| format!("{} holding {n}", name(st)),
         );
         format!("{} ms client {client}, server {server}", l.at.as_millis())
+    }
+
+    /// A look that comes before the body is in the server's kernel is not
+    /// the end of the time the server holds bytes.
+    #[test]
+    fn the_time_bytes_are_held_starts_where_the_server_first_holds_some() {
+        let look = |ms, held| Look {
+            at: Duration::from_millis(ms),
+            read: 0,
+            client: None,
+            server: Some((0, held)),
+        };
+        let looks = vec![
+            look(0, 0),
+            look(10, 5_000),
+            look(20, 5_000),
+            look(400, 3_000),
+            look(410, 0),
+        ];
+        let watch = Watch {
+            stop: Arc::default(),
+            read: Arc::default(),
+            looks: std::thread::spawn(move || looks),
+        };
+        let shape = watch.stop().shape.unwrap();
+        assert!(shape.found);
+        assert_eq!(shape.standstill, Duration::from_millis(390));
     }
 
     fn name(st: u8) -> &'static str {
