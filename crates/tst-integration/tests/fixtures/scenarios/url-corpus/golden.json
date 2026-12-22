@@ -2774,8 +2774,8 @@
           },
           "key": "end_timeout",
           "role": "caller",
-          "scheme": "tcps",
-          "url": "tcps://127.0.0.1:{port}?end_timeout=61"
+          "scheme": "tcp",
+          "url": "tcp://127.0.0.1:{port}?end_timeout=61"
         },
         {
           "case": "invalid",

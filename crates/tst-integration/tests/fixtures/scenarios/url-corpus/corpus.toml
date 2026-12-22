@@ -1762,11 +1762,11 @@ url = "tcp://127.0.0.1:{port}?end_timeout=0"
 expect = { error_kind = "URL" }
 
 [[url]]
-scheme = "tcps"
+scheme = "tcp"
 role = "caller"
 case = "invalid"
 key = "end_timeout"
-url = "tcps://127.0.0.1:{port}?end_timeout=61"
+url = "tcp://127.0.0.1:{port}?end_timeout=61"
 expect = { error_kind = "URL" }
 
 [[url]]
