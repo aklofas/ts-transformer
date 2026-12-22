@@ -40,9 +40,6 @@ let publisher = HlsPublisherBuilder::new()
     // behind a reverse proxy, or with auth + TLS.
     .output_dir("/var/cache/hls")
     .segment_duration(Duration::from_secs(4))
-    // Backs up a raw relay that cuts by itself; unused with MuxPublisher video.
-    // Defaults to 2 × segment_duration; must be ≥ segment_duration.
-    .max_segment_duration(Duration::from_secs(8))
     .playlist_window(6)
     .mode(HlsMode::Live)
     .build()?;
@@ -66,7 +63,7 @@ publisher.finish()?;  // writes final playlist + #EXT-X-ENDLIST
 
 ```java
 HlsPublisher pub = HlsPublisher.builder().outputDir("/var/cache/hls")
-    .segmentDurationMs(4000).maxSegmentDurationMs(8000).playlistWindow(6).mode(HlsMode.LIVE).build();
+    .segmentDurationMs(4000).playlistWindow(6).mode(HlsMode.LIVE).build();
 
 MuxerConfig program = MuxerConfig.builder()
     .programNumber(1).pmtPid(0x100)
