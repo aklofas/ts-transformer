@@ -473,6 +473,18 @@ the file runs on every platform.
 """
 
 [[platform_skip]]
+file = "crates/tst-pipeline/tests/reconnect/reconnect_end.rs"
+platform = "macos-arm64,windows-msvc"
+capability = "per_thread_lookup"
+class = "portability"
+note = """
+No test is gated off. `a_dial_in_an_end_is_not_outlived_by_its_deadline_thread`
+reads the names of the process's threads in `/proc/self/task`, which only
+Linux has; elsewhere it still checks how long each dial takes, and not that
+the thread is gone.
+"""
+
+[[platform_skip]]
 file = "crates/tst-tcp/tests/net_close.rs"
 platform = "macos-arm64,windows-msvc"
 capability = "tcp_unsent_byte_count"
