@@ -330,13 +330,20 @@ both kinds ([Python](/docs/languages/python.md#what-answers-while-another-thread
   parked on the handle to return, then closes and drops the shell. That
   cancel is the binding's own: the shell closes its transport, and
   abandons it only when the caller had cancelled first.
-- `ManagedTransport::close()` runs the same wake-up as its cancel (without
-  latching the cancel, so later sends report `Closed`), which ends an SRT
-  re-dial in progress (the factory's dial goes through the slot given to
-  `ManagedTransport::new_with_factory_cancel`), then
-  joins an active reconnect worker, which waits for a `factory()` call in
-  flight (another factory's dial ends when it returns), then closes the
-  live inner transport; its `Drop` signals the same way and does not join.
+- `ManagedTransport::close()` first waits for an active reconnect worker to
+  deliver the gap buffer, when the end was begun (`Transport::begin_end`,
+  which a shell's `finish()`, `close()` and drop call) and no cancel has
+  fired: for 5 s in all (`ManagedTransport::with_end_timeout`), or until a
+  connection that is in place has taken nothing for 1 s. A cancel ends that
+  wait at once. With no worker running then, it closes the live inner
+  transport and after that runs the same wake-up as its cancel (without
+  latching the cancel, so later sends report `Closed`). With one still
+  running, the wake-up comes first: it ends an SRT re-dial in progress (the
+  factory's dial goes through the slot given to
+  `ManagedTransport::new_with_factory_cancel`). `close()` then joins the
+  worker, which waits for a `factory()` call in flight (another factory's
+  dial ends when it returns), and closes the live inner transport. Its
+  `Drop` waits for nothing: it runs the wake-up and does not join.
   It closes the inner whatever its latch says;
   `ManagedTransport::abandon()` does the same and abandons the inner (a
   shell over it calls that after the caller's cancel).
