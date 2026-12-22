@@ -22,6 +22,8 @@ pub(crate) mod stream;
 pub(crate) mod teardown;
 #[cfg(all(test, target_os = "linux"))]
 mod test_sockets;
+#[cfg(all(test, target_os = "linux"))]
+mod test_warnings;
 pub(crate) mod tls;
 
 use std::net::{IpAddr, SocketAddr, TcpStream, ToSocketAddrs};

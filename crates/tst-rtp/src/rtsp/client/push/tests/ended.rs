@@ -28,10 +28,12 @@ fn a_close_with_nothing_held_joins_the_thread() {
 #[cfg(target_os = "linux")]
 mod linux {
     use std::net::Shutdown;
+    use std::sync::Mutex;
     use std::sync::atomic::{AtomicU64, AtomicUsize};
 
     use super::*;
     use crate::rtsp::client::driver::TailPlaces;
+    use crate::rtsp::client::test_warnings::WarningLines;
 
     /// The bound of the tests that wait for it.
     const BOUND: Duration = Duration::from_secs(1);
@@ -472,6 +474,11 @@ mod linux {
     /// once its connection is gone.
     #[test]
     fn above_the_limit_an_ended_push_is_reset_after_its_first_second() {
+        // The client's own threads log the warnings, so the subscriber is
+        // the process's: no other unit test of the crate sets one.
+        let warned = Arc::<Mutex<Vec<String>>>::default();
+        tracing::subscriber::set_global_default(WarningLines(Arc::clone(&warned)))
+            .expect("the only subscriber");
         let places = TailPlaces {
             taken: Arc::default(),
             limit: 1,
@@ -492,6 +499,13 @@ mod linux {
         drop(push);
         second.reset_at(began, Duration::from_secs(1));
         eventually("the bytes counted", || second.undelivered() > 0);
+        let peer = format!("peer=127.0.0.1:{port};");
+        eventually("the warning", || {
+            let warned = warned.lock().unwrap();
+            warned
+                .iter()
+                .any(|line| line.contains("too many ended connections") && line.contains(&peer))
+        });
         assert_eq!(first.taken(), 1, "the first is still followed");
         open.send(()).unwrap();
         let ended = joined(server);

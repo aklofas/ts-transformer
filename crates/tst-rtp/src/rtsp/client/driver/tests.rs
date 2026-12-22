@@ -2320,35 +2320,6 @@ fn a_panic_while_a_connection_is_followed_leaves_no_place_taken() {
     }
 }
 
-/// The warnings logged while it is the subscriber, each with its fields.
-#[cfg(target_os = "linux")]
-struct WarningLines(Arc<Mutex<Vec<String>>>);
-
-#[cfg(target_os = "linux")]
-impl tracing::Subscriber for WarningLines {
-    fn enabled(&self, meta: &tracing::Metadata<'_>) -> bool {
-        *meta.level() == tracing::Level::WARN
-    }
-    fn new_span(&self, _: &tracing::span::Attributes<'_>) -> tracing::span::Id {
-        tracing::span::Id::from_u64(1)
-    }
-    fn record(&self, _: &tracing::span::Id, _: &tracing::span::Record<'_>) {}
-    fn record_follows_from(&self, _: &tracing::span::Id, _: &tracing::span::Id) {}
-    fn event(&self, event: &tracing::Event<'_>) {
-        struct Line(String);
-        impl tracing::field::Visit for Line {
-            fn record_debug(&mut self, field: &tracing::field::Field, value: &dyn std::fmt::Debug) {
-                self.0.push_str(&format!("{}={value:?};", field.name()));
-            }
-        }
-        let mut line = Line(String::new());
-        event.record(&mut line);
-        self.0.lock().unwrap().push(line.0);
-    }
-    fn enter(&self, _: &tracing::span::Id) {}
-    fn exit(&self, _: &tracing::span::Id) {}
-}
-
 /// A connection whose peer reads nothing, with bytes held for it.
 #[cfg(target_os = "linux")]
 fn holding_pair() -> (Stream, TcpStream) {
@@ -2364,7 +2335,10 @@ fn holding_pair() -> (Stream, TcpStream) {
 #[cfg(target_os = "linux")]
 fn warnings_of<T>(f: impl FnOnce() -> T) -> (T, Vec<String>) {
     let warned = Arc::<Mutex<Vec<String>>>::default();
-    let out = tracing::subscriber::with_default(WarningLines(Arc::clone(&warned)), f);
+    let out = tracing::subscriber::with_default(
+        super::super::test_warnings::WarningLines(Arc::clone(&warned)),
+        f,
+    );
     let lines = std::mem::take(&mut *warned.lock().unwrap());
     (out, lines)
 }
@@ -2489,22 +2463,30 @@ fn the_65th_of_65_stuck_ends_is_reset_after_its_first_second() {
         followers.push(std::thread::spawn(move || {
             let undelivered = Arc::<AtomicU64>::default();
             let began = Instant::now();
-            if let Some(tail) = Tail::begin(stream, &rule, Arc::default(), undelivered.clone()) {
-                tail.follow();
-            }
-            let took = began.elapsed();
+            let (took, warned) = warnings_of(|| {
+                if let Some(tail) = Tail::begin(stream, &rule, Arc::default(), undelivered.clone())
+                {
+                    tail.follow();
+                }
+                began.elapsed()
+            });
             assert!(undelivered.load(Ordering::Relaxed) > 0, "not counted");
-            took
+            assert_eq!(warned.len(), 1, "{warned:?}");
+            (took, warned)
         }));
     }
     let mut took: Vec<_> = followers.into_iter().map(|f| f.join().unwrap()).collect();
     took.sort();
     assert!(
-        (Duration::from_secs(1)..Duration::from_secs(5)).contains(&took[0]),
+        (Duration::from_secs(1)..Duration::from_secs(5)).contains(&took[0].0),
         "the one without a place took {:?}",
         took[0]
     );
-    assert!(took[1] >= bound, "one of the 64 took {:?}", took[1]);
+    assert!(took[0].1[0].contains(ALL_PLACES_TAKEN), "{:?}", took[0]);
+    assert!(took[1].0 >= bound, "one of the 64 took {:?}", took[1]);
+    for (_, warned) in &took[1..] {
+        assert!(warned[0].contains(BOUND_PASSED), "{warned:?}");
+    }
     assert_eq!(rule.places.taken.load(Ordering::Relaxed), 0);
 }
 
