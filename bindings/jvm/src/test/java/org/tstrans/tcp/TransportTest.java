@@ -564,6 +564,41 @@ class TransportTest {
         }
     }
 
+    /** The URL's {@code end_timeout} goes with a list of addresses: the dial uses both. */
+    @Test
+    void openTakesAnEndTimeoutWithTheGivenAddresses() throws Exception {
+        try (Cleanup c = new Cleanup()) {
+            ServerSocket server = loopbackServer(c);
+            for (int seconds : new int[] {1, 7, 60}) {
+                String url = namedUrl(server) + "?end_timeout=" + seconds;
+                Transport t = c.add(Transport.open(url, loopback()));
+                assertEquals(server.getLocalSocketAddress(), t.peerAddr(), url);
+                java.net.Socket peer = c.add(server.accept());
+                Sender tx = c.add(t.intoSender());
+                byte[] sent = packets(7);
+                tx.sendBytes(sent);
+                tx.finish();
+                peer.setSoTimeout((int) scaledMs(PEER_WAIT_MS));
+                assertArrayEquals(sent, peer.getInputStream().readAllBytes(), url);
+            }
+        }
+    }
+
+    @Test
+    void openNamesAnEndTimeoutItRefusesAndDialsNothing() throws Exception {
+        try (Cleanup c = new Cleanup()) {
+            ServerSocket server = loopbackServer(c);
+            for (String value : new String[] {"0", "61", "-1", "1.5", "soon", ""}) {
+                String url = namedUrl(server) + "?end_timeout=" + value;
+                TcpException e = assertThrows(TcpException.class,
+                    () -> c.add(Transport.open(url, loopback())), url);
+                assertKind(TcpException.Kind.URL, e);
+                assertTrue(e.getMessage().contains("end_timeout"), e.getMessage());
+            }
+            assertNothingDialled(server);
+        }
+    }
+
     /** The order of the checks: the scheme, the cancelled object, the addresses, the URL. */
     @Test
     void openChecksTheSchemeThenTheCancelThenTheAddressesThenTheUrl() throws Exception {
