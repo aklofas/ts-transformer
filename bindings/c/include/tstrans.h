@@ -7282,6 +7282,9 @@ int tst_param_sets_get(const struct tst_param_sets_t *p,
  *
  * Call this on keyframe boundaries so segments are decodable from byte
  * zero. May be a no-op for publishers that segment purely on duration.
+ * The HLS playlist lists the time the segment was open, or the target
+ * duration when that would round above it; C has no counter for such cuts,
+ * so cut before `segment_duration` has passed.
  *
  * Returns 0 on success, `TST_E_HLS_FINISHED` if finished, or another
  * negative `TST_E_*` code on failure.

@@ -707,8 +707,10 @@ the full producer + JavaScript client contract for both hls.js paths.
 - **A duration you state is held to the target too.** When the one given to
   `cut_segment_with_duration` would round above `#EXT-X-TARGETDURATION`, the
   playlist lists the target; the `held_durations` stats counter goes up and
-  the first such cut logs a warning. Cut more often, or raise
-  `segment_duration`: the segment itself is still longer than listed.
+  the first such cut logs a warning. So does a `cut_segment` without a
+  duration on a segment that has been open for longer than that. Cut more
+  often, or raise `segment_duration`: the segment itself is still longer than
+  listed.
 - **Raw `push_ts` relays** cut on the wall clock at `segment_duration`. They
   inherit the upstream stream's PSI cadence and keyframe placement: a
   segment starts with PAT, PMT and a keyframe only if the upstream happens

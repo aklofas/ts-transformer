@@ -32,9 +32,11 @@ tst_core::binding_record! {
         /// or not its caller cuts as well, or of a relay whose caller never
         /// cuts.
         pub forced_cuts: u64,
-        /// Segments whose media duration, as the caller gave it with the cut,
-        /// rounded above the target duration: the playlist lists the target
-        /// instead.
+        /// Segments cut on request whose duration rounded above the target
+        /// duration, so that the playlist lists the target instead: the media
+        /// duration given with the cut, or, for a cut without one, the time
+        /// the segment was open. A segment that the clock or the end of the
+        /// stream closes is held to the target without being counted.
         pub held_durations: u64,
     }
 }

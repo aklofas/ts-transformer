@@ -240,7 +240,12 @@ class HlsPublisher:
         ...
 
     def cut_segment(self) -> None:
-        """Cut the current segment (IDR boundary)."""
+        """Cut the current segment (IDR boundary).
+
+        It is listed with the time it was open; when that would round above
+        the target duration, the target is listed and
+        ``HlsStats.held_durations`` counts it.
+        """
         ...
 
     def cut_segment_with_duration(self, media_duration_us: int) -> None: ...

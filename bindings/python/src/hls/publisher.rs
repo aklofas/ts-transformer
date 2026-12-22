@@ -188,7 +188,10 @@ impl PyHlsPublisher {
         self.with_inner(py, |inner| Publisher::push_ts(inner, slice))
     }
 
-    /// Hint that the next `push_ts` should start a new segment.
+    /// Hint that the next `push_ts` should start a new segment. The one cut
+    /// is listed with the time it was open; when that would round above the
+    /// target duration, the target is listed and `HlsStats.held_durations`
+    /// counts it.
     fn cut_segment(&self, py: Python<'_>) -> PyResult<()> {
         self.with_inner(py, Publisher::cut_segment)
     }

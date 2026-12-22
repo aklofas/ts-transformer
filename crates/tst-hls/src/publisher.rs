@@ -201,7 +201,7 @@ impl Publisher for HlsPublisher {
     fn cut_segment(&mut self) -> Result<(), HlsError> {
         let mut s = self.state.lock().expect("HlsPublisher poisoned");
         s.segmenter.note_explicit_cut();
-        s.segmenter.cut_at(None, self.now())
+        s.segmenter.cut_at(Some(Duration::ZERO), self.now())
     }
 
     fn cut_segment_with_duration(&mut self, media_duration: Duration) -> Result<(), HlsError> {
@@ -532,6 +532,37 @@ mod tests {
             assert_eq!(listed(&p.state)[before..], [2000; 4], "{shell_with:?}");
             assert_eq!(p.hls_stats().forced_cuts, 0, "{shell_with:?}");
         }
+    }
+
+    /// A cut without a duration lists the time the segment was open; when that
+    /// is held to the target, it counts like a stated duration that is. What
+    /// the clock or the stream's end closes does not count.
+    #[test]
+    fn a_cut_past_the_target_is_counted_as_held() {
+        use tst_core::mpegts::common::Pts90khz;
+        for (open_for, want) in [(2499, 0), (2500, 1)] {
+            let (mut p, clock) = scripted("held-cut", ms(2000));
+            p.push_ts(&[0x47; 188]).unwrap();
+            *clock.lock().unwrap() += ms(open_for);
+            p.cut_segment().unwrap();
+            assert_eq!(p.hls_stats().held_durations, want, "relay, {open_for} ms");
+
+            let (p, clock) = scripted("held-shell-cut", ms(2000));
+            let shell = mux_shell(p);
+            shell.push_klv(&KLV, Pts90khz::new(0), 0).unwrap();
+            *clock.lock().unwrap() += ms(open_for);
+            shell.cut_segment().unwrap();
+            let p = shell.finish().unwrap();
+            assert_eq!(p.hls_stats().held_durations, want, "shell, {open_for} ms");
+        }
+        let (mut p, clock) = scripted("held-clock", ms(2000));
+        for _ in 0..2 {
+            p.push_ts(&[0x47; 188]).unwrap();
+            *clock.lock().unwrap() += ms(3000);
+        }
+        p.finalize_and_write().unwrap();
+        assert_eq!(listed(&p.state), [2000, 2000]);
+        assert_eq!(p.hls_stats().held_durations, 0);
     }
 
     #[test]

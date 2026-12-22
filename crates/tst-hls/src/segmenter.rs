@@ -193,9 +193,9 @@ impl Segmenter {
     }
 
     /// Cut the current segment at `now`, recording `media_duration` (from PTS)
-    /// as the segment's duration. `None`, or a zero media duration (a
-    /// degenerate single-AU segment), falls back to wall-clock elapsed, held
-    /// to the target duration. No-op if no segment is open.
+    /// as the segment's duration. A zero media duration (a cut without one, or
+    /// a degenerate single-AU segment), or `None` (a cut nobody asked for),
+    /// falls back to wall-clock elapsed. No-op if no segment is open.
     pub(crate) fn cut_at(
         &mut self,
         media_duration: Option<Duration>,
@@ -306,7 +306,7 @@ impl Segmenter {
         self.policy.ended_unasked()
     }
 
-    /// Segments whose caller-given duration was held to the target.
+    /// Segments cut on request whose length was held to the target.
     pub(crate) fn held_durations(&self) -> u64 {
         self.policy.held_durations
     }

@@ -82,7 +82,7 @@ pub(crate) struct SegmentPolicy {
     pub(crate) forced_cuts: u64,
     /// Segments given up with media in them.
     given_up: u64,
-    /// Caller-given durations held to the target. Surfaced via
+    /// Segments cut on request whose length was held to the target. Surfaced via
     /// `HlsStats::held_durations`.
     pub(crate) held_durations: u64,
     /// Largest total duration of any live playlist published so far. RFC 8216
@@ -276,26 +276,23 @@ impl SegmentPolicy {
     /// move what no longer fits the playlist to the grace queue. Returns the
     /// segment's duration: `media_duration`, or the elapsed time when there is
     /// none or it is zero (a degenerate single-AU segment), at least 1 ms so
-    /// `#EXTINF` never reads zero. Either is held to the target.
+    /// `#EXTINF` never reads zero. Either is held to the target. `None` is a
+    /// cut nobody asked for: the clock's, or the stream's end; the others count
+    /// in `held_durations`.
     pub(crate) fn closed(
         &mut self,
         open: OpenSegment,
         media_duration: Option<Duration>,
         now: Instant,
     ) -> Duration {
-        let duration = match media_duration.filter(|d| !d.is_zero()) {
-            Some(given) => {
-                let held = self.held(given);
-                if held != given {
-                    self.note_held_duration(given);
-                }
-                held
-            }
-            None => {
-                let elapsed = now.duration_since(open.opened_at);
-                self.held(elapsed.max(Duration::from_millis(1)))
-            }
-        };
+        let length = media_duration.filter(|d| !d.is_zero()).unwrap_or_else(|| {
+            let elapsed = now.duration_since(open.opened_at);
+            elapsed.max(Duration::from_millis(1))
+        });
+        let duration = self.held(length);
+        if media_duration.is_some() && duration != length {
+            self.note_held_duration(length);
+        }
         self.history.push_back(Segment {
             seq: open.seq,
             filename: open.filename,
@@ -319,19 +316,23 @@ impl SegmentPolicy {
         }
     }
 
-    fn note_held_duration(&mut self, given: Duration) {
+    fn note_held_duration(&mut self, length: Duration) {
         self.held_durations += 1;
-        let given_ms = given.as_millis() as u64;
+        let segment_ms = length.as_millis() as u64;
         let target_secs = self.target_duration_secs;
         if self.held_durations == 1 {
             tracing::warn!(
-                given_ms,
+                segment_ms,
                 target_secs,
-                "segment duration given with the cut is above the target duration; the playlist \
-                 lists the target (further such cuts log at debug)"
+                "segment cut later than the target duration; the playlist lists the target \
+                 (further such cuts log at debug)"
             );
         } else {
-            tracing::debug!(given_ms, target_secs, "segment duration held to the target");
+            tracing::debug!(
+                segment_ms,
+                target_secs,
+                "segment duration held to the target"
+            );
         }
     }
 

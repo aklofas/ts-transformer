@@ -58,6 +58,13 @@ public final class HlsPublisher extends NativeHandle implements Publisher {
         nPushTs(peekHandle(), tsBytes);
     }
 
+    /**
+     * {@inheritDoc}
+     *
+     * <p>The segment is listed with the time it was open; when that would round
+     * above the target duration, the target is listed and
+     * {@link HlsStats#heldDurations()} counts it.
+     */
     @Override
     public void cutSegment() throws HlsException {
         ensureOpen("HlsPublisher is closed");
