@@ -1419,6 +1419,83 @@ fn spawn_counting_relay(forward: SocketAddr) -> CountingRelay {
     }
 }
 
+/// The proxy and the relay take whatever port the OS hands them, so the
+/// port a test names for its SRT listener must not be free when they bind:
+/// a proxy on the listener's own port takes everything the relay sends to
+/// the listener, the relay reads its own client as the listener's replies,
+/// and no connection is ever made ("relay forwarded 0").
+///
+/// The OS picks that port about once in ten thousand runs, so this test
+/// offers it: the proxy listens on the listener's port if that port can be
+/// bound at all, and on an ephemeral one if it cannot. Media must arrive
+/// either way.
+#[test]
+fn a_proxy_offered_the_listeners_port_leaves_the_receiver_reachable() {
+    const SECONDS: f64 = 1.0;
+    let profile = profiles::by_name("baseline").expect("baseline profile must exist");
+
+    let listener_addr: SocketAddr = format!("127.0.0.1:{}", free_port()).parse().unwrap();
+    let relay = spawn_counting_relay(listener_addr);
+    let offered = match UdpSocket::bind(listener_addr) {
+        Ok(_free) => listener_addr,
+        Err(_) => "127.0.0.1:0".parse().unwrap(),
+    };
+    let (proxy_addr, proxy_handle, proxy_stop) =
+        spawn_proxy(offered, relay.addr, ImpairConfig::default(), None, None, 15);
+    let recv_handle = thread::spawn(move || {
+        recv::run(
+            &format!("srt://{listener_addr}?mode=listener&conntimeo=5000"),
+            profile,
+            SECONDS,
+            None,
+            false,
+            false,
+            KlvExpect::compact(),
+            None,
+            WireLayout::Generator,
+            None,
+        )
+    });
+
+    // The sender's 2 s connect timeout bounds the failing case.
+    let sent = send::run(
+        profile,
+        &format!("srt://{proxy_addr}"),
+        SECONDS,
+        None,
+        false,
+        tst_interop::fixtures::AuSizeMode::Compact,
+        tst_interop::fixtures::KlvSet::Compact,
+        0,
+        None,
+    );
+
+    // Join everything before asserting anything, so that a failure leaves
+    // no thread parked inside libsrt at process exit.
+    let received = join_with_timeout(recv_handle, Duration::from_secs(8));
+    proxy_stop.store(true, Ordering::Relaxed);
+    let proxied = join_with_timeout(proxy_handle, Duration::from_secs(5));
+    relay.stop.store(true, Ordering::Relaxed);
+    let forwarded = relay.forwarded.load(Ordering::Relaxed);
+    join_with_timeout(relay.handle, Duration::from_secs(5));
+
+    assert!(
+        forwarded > 0,
+        "the proxy on {proxy_addr} cut off the listener on {listener_addr} (relay forwarded 0): \
+         send {:?}, receive {:?}",
+        sent.err(),
+        received.err()
+    );
+    sent.expect("the sender must connect");
+    proxied.expect("the proxy must succeed");
+    let report = received.expect("the receiver must return Ok");
+    assert!(
+        report.metrics.video_aus > 0,
+        "media must reach the receiver: {:?}",
+        report.failures
+    );
+}
+
 /// `send --managed --reconnect-mode background` over a live SRT link
 /// that an outage really breaks: the one reconnect path the next
 /// release-candidate soak runs its SRT leg on, and one that until this
