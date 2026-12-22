@@ -1,8 +1,6 @@
 //! End-to-end: MuxPublisher<HlsPublisher> writes segments and a playlist and serves them;
-//! when ffmpeg is on $PATH it pulls /playlist.m3u8 and must report an input stream
-//! (the bytes are not compared).
-//!
-//! Skips gracefully if `ffmpeg` is not on $PATH.
+//! when ffmpeg is on $PATH it pulls /playlist.m3u8, must exit cleanly, and its copy must
+//! hold every access unit that was pushed. Without ffmpeg that one test is skipped.
 
 #![cfg(feature = "serve")]
 
@@ -11,6 +9,7 @@ use std::process::Command;
 use std::time::Duration;
 
 use tst_core::mpegts::common::Pts90khz;
+use tst_core::mpegts::demux::{DemuxEvent, Demuxer, SamplePayload};
 use tst_core::mpegts::mux::{MuxerConfig, MuxerProgramConfigBuilder, VideoCodec};
 use tst_core::publisher::Publisher;
 use tst_hls::{HlsMode, HlsPublisherBuilder};
@@ -288,29 +287,57 @@ fn hls_pipeline_via_ffmpeg_validates_playlist() {
     }
 
     // Finish the stream BEFORE pointing ffmpeg at it, keeping the server up
-    // via finish_serving() so ffmpeg reads a complete (ENDLIST-terminated)
-    // playlist. Reading the LIVE playlist here deadlocks: the un-ended EVENT
-    // playlist lists only ~0.2 s of media while `-t 1` asks ffmpeg for a
-    // full second, so ffmpeg polls the playlist for more segments while this
-    // test blocks in `output()` waiting for ffmpeg — the finish() that would
-    // have written ENDLIST only ran after ffmpeg exited. Masked for as long
-    // as no machine running the suite had ffmpeg installed (the guard above
-    // skips silently).
+    // via finish_serving(): on an un-ended playlist ffmpeg polls for more
+    // segments and never exits.
     let publisher = pub_shell.finish().unwrap();
     let server = publisher.finish_serving().unwrap();
 
-    let url = format!("http://{}/playlist.m3u8", addr);
-    let out = Command::new("ffmpeg")
-        .args(["-y", "-i", &url, "-c", "copy", "-f", "mpegts", "-t", "1"])
-        .arg(dir.join("ffmpeg_out.ts"))
-        .output()
+    let url = format!("http://{addr}/playlist.m3u8");
+    let copy = dir.join("ffmpeg_out.ts");
+    let log = dir.join("ffmpeg.log");
+    let mut child = Command::new("ffmpeg")
+        .args(["-nostdin", "-y", "-i", &url, "-c", "copy", "-f", "mpegts"])
+        .arg(&copy)
+        .stderr(std::fs::File::create(&log).unwrap())
+        .spawn()
         .expect("ffmpeg failed to spawn");
-
-    let stderr = String::from_utf8_lossy(&out.stderr);
+    let deadline = std::time::Instant::now() + Duration::from_secs(30);
+    let status = loop {
+        if let Some(status) = child.try_wait().unwrap() {
+            break Some(status);
+        }
+        if std::time::Instant::now() > deadline {
+            child.kill().unwrap();
+            child.wait().unwrap();
+            break None;
+        }
+        std::thread::sleep(Duration::from_millis(20));
+    };
+    let log = std::fs::read_to_string(&log).unwrap();
     assert!(
-        stderr.contains("Stream #0") || stderr.contains("Input #0"),
-        "ffmpeg didn't see any stream — stderr:\n{stderr}"
+        status.is_some_and(|s| s.success()),
+        "ffmpeg ended with {status:?} (None: killed at the deadline):\n{log}"
     );
+
+    let mut demux = Demuxer::new();
+    demux.feed(&std::fs::read(&copy).unwrap()).unwrap();
+    demux.flush();
+    let slice = [0xab; 200];
+    let mut units = 0;
+    while let Some(event) = demux.next_event() {
+        if let DemuxEvent::Sample {
+            payload: SamplePayload::Video { raw, .. },
+            ..
+        } = event
+        {
+            assert!(
+                raw.windows(200).any(|w| w == slice),
+                "a unit lost its slice"
+            );
+            units += 1;
+        }
+    }
+    assert_eq!(units, 3, "ffmpeg's copy holds every unit pushed:\n{log}");
 
     server.shutdown();
 }
