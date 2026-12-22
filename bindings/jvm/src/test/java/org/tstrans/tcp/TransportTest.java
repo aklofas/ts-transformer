@@ -510,12 +510,15 @@ class TransportTest {
         }
     }
 
-    /** The other half: a certificate that names the URL's host is accepted. */
+    /** The other half: a certificate that names the URL's host, and not the address dialled,
+     * is accepted. */
     @Test
     void openAcceptsACertificateForTheUrlsHost() throws Exception {
         try (Cleanup c = new Cleanup()) {
-            Listener l = c.add(Listener.open(tlsListenerUrl()));
-            String url = "tcps://localhost:" + l.localPort() + "?ca=" + resource("cert.pem");
+            Path cert = resource("relay-cert.pem");
+            Listener l = c.add(Listener.open("tcps://127.0.0.1:0?listen=1&cert=" + cert
+                + "&key=" + resource("relay-key.pem")));
+            String url = "tcps://relay.invalid:" + l.localPort() + "?ca=" + cert;
             byte[] sent = packets(7);
             CompletableFuture<Integer> read = new CompletableFuture<>();
             Thread server = new Thread(() -> {
