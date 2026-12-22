@@ -501,13 +501,12 @@ mod tests {
         s.fail_next_write_after = Some(100);
         s.push_ts(&second).unwrap_err();
         assert_eq!(s.open_segment_bytes(), 376);
+        let file = dir.join("segment_00000.ts");
+        assert_eq!(std::fs::read(&file).unwrap(), first, "cut back at once");
         s.push_ts(&second).unwrap();
         s.cut().unwrap();
         assert!(!s.history[0].discontinuity);
-        assert_eq!(
-            std::fs::read(dir.join("segment_00000.ts")).unwrap(),
-            [first, second].concat()
-        );
+        assert_eq!(std::fs::read(&file).unwrap(), [first, second].concat());
     }
 
     /// The first append of a segment fails: no segment of zero bytes is left
