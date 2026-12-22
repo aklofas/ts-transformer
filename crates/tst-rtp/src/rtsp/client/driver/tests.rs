@@ -2294,12 +2294,12 @@ fn a_panic_while_a_connection_is_followed_leaves_no_place_taken() {
     }
 }
 
-/// The warnings logged while it is the subscriber.
+/// The warnings logged while it is the subscriber, each with its fields.
 #[cfg(target_os = "linux")]
-struct WarningCount(Arc<AtomicUsize>);
+struct WarningLines(Arc<Mutex<Vec<String>>>);
 
 #[cfg(target_os = "linux")]
-impl tracing::Subscriber for WarningCount {
+impl tracing::Subscriber for WarningLines {
     fn enabled(&self, meta: &tracing::Metadata<'_>) -> bool {
         *meta.level() == tracing::Level::WARN
     }
@@ -2308,8 +2308,16 @@ impl tracing::Subscriber for WarningCount {
     }
     fn record(&self, _: &tracing::span::Id, _: &tracing::span::Record<'_>) {}
     fn record_follows_from(&self, _: &tracing::span::Id, _: &tracing::span::Id) {}
-    fn event(&self, _: &tracing::Event<'_>) {
-        self.0.fetch_add(1, Ordering::Relaxed);
+    fn event(&self, event: &tracing::Event<'_>) {
+        struct Line(String);
+        impl tracing::field::Visit for Line {
+            fn record_debug(&mut self, field: &tracing::field::Field, value: &dyn std::fmt::Debug) {
+                self.0.push_str(&format!("{}={value:?};", field.name()));
+            }
+        }
+        let mut line = Line(String::new());
+        event.record(&mut line);
+        self.0.lock().unwrap().push(line.0);
     }
     fn enter(&self, _: &tracing::span::Id) {}
     fn exit(&self, _: &tracing::span::Id) {}
@@ -2328,10 +2336,11 @@ fn holding_pair() -> (Stream, TcpStream) {
 
 /// Run `f`; what it returns, and the warnings it logged.
 #[cfg(target_os = "linux")]
-fn warnings_of<T>(f: impl FnOnce() -> T) -> (T, usize) {
-    let warned = Arc::<AtomicUsize>::default();
-    let out = tracing::subscriber::with_default(WarningCount(Arc::clone(&warned)), f);
-    (out, warned.load(Ordering::Relaxed))
+fn warnings_of<T>(f: impl FnOnce() -> T) -> (T, Vec<String>) {
+    let warned = Arc::<Mutex<Vec<String>>>::default();
+    let out = tracing::subscriber::with_default(WarningLines(Arc::clone(&warned)), f);
+    let lines = std::mem::take(&mut *warned.lock().unwrap());
+    (out, lines)
 }
 
 /// A connection its peer has reset is let go at its end, although the
@@ -2355,7 +2364,7 @@ fn a_connection_that_is_gone_at_its_end_is_no_cut() {
     let (tail, warned) =
         warnings_of(|| Tail::begin(stream, &rule, Arc::default(), Arc::clone(&undelivered)));
     assert!(tail.is_none(), "a connection that is gone is followed");
-    assert_eq!((undelivered.load(Ordering::Relaxed), warned), (0, 0));
+    assert_eq!((undelivered.load(Ordering::Relaxed), warned), (0, vec![]));
 }
 
 /// With every place held by peers that read nothing, a connection whose
@@ -2391,7 +2400,7 @@ fn a_peer_that_acknowledges_within_the_first_second_needs_no_place() {
         tail.look(began + second * 9 / 10)
             .expect("reset in its first second")
     });
-    assert_eq!(warned, 0);
+    assert_eq!(warned, Vec::<String>::new());
     let mut rest = Vec::new();
     peer.read_to_end(&mut rest).expect("the clean end");
     assert!(!rest.is_empty());
@@ -2400,17 +2409,37 @@ fn a_peer_that_acknowledges_within_the_first_second_needs_no_place() {
     });
     let (tail, warned) = warnings_of(|| tail.look(began + second * 9 / 10));
     assert!(tail.is_none(), "still followed");
-    assert_eq!((undelivered.load(Ordering::Relaxed), warned), (0, 0));
+    assert_eq!((undelivered.load(Ordering::Relaxed), warned), (0, vec![]));
 
     let (stream, mut peer) = holding_pair();
     let tail = begin(stream);
     let later = Instant::now() + second;
     let (tail, warned) = warnings_of(|| tail.look(later));
     assert!(tail.is_none(), "followed without a place");
-    assert_eq!(warned, 1);
+    assert_eq!(warned.len(), 1, "{warned:?}");
+    let line = &warned[0];
+    assert!(line.contains(ALL_PLACES_TAKEN), "{line}");
+    let address = format!("peer={};", peer.local_addr().unwrap());
+    assert!(line.contains(&address), "{line} without {address}");
     assert!(undelivered.load(Ordering::Relaxed) > 0);
     let end = peer.read_to_end(&mut rest).map_err(|e| e.kind());
     assert_eq!(end, Err(io::ErrorKind::ConnectionReset));
+}
+
+/// A connection that goes away between the last look at it and the reset
+/// has no address left to name.
+#[cfg(target_os = "linux")]
+#[test]
+fn the_warning_for_a_connection_that_is_gone_names_no_address() {
+    let (stream, peer) = holding_pair();
+    socket2::SockRef::from(&peer)
+        .set_linger(Some(Duration::ZERO))
+        .unwrap();
+    drop(peer);
+    wait_until("the reset at the client", || stream.gone());
+    let ((), warned) = warnings_of(|| cut(stream, 5, &AtomicU64::new(0), BOUND_PASSED));
+    assert_eq!(warned.len(), 1, "{warned:?}");
+    assert!(warned[0].contains("peer=unknown;"), "{warned:?}");
 }
 
 /// 65 connections end together and no peer reads: 64 are followed to the

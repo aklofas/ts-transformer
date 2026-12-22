@@ -22,15 +22,15 @@ use tst_rtp::{PushDescription, PushStatsHandle, RtspClientBuilder, RtspPush};
 const BOUND: Duration = Duration::from_secs(1);
 const WAIT: Duration = Duration::from_secs(10);
 
-/// The warnings of the client's thread, each as its message and its
-/// `undelivered_bytes`.
-static WARNINGS: Mutex<Vec<(String, Option<u64>)>> = Mutex::new(Vec::new());
+/// The warnings of the client's thread.
+static WARNINGS: Mutex<Vec<Fields>> = Mutex::new(Vec::new());
 
 struct Warnings;
 
-#[derive(Default)]
+#[derive(Debug, Default)]
 struct Fields {
     message: String,
+    peer: String,
     undelivered: Option<u64>,
 }
 
@@ -41,8 +41,10 @@ impl tracing::field::Visit for Fields {
         }
     }
     fn record_debug(&mut self, field: &tracing::field::Field, value: &dyn std::fmt::Debug) {
-        if field.name() == "message" {
-            self.message = format!("{value:?}");
+        match field.name() {
+            "message" => self.message = format!("{value:?}"),
+            "peer" => self.peer = format!("{value:?}"),
+            _ => {}
         }
     }
 }
@@ -59,10 +61,7 @@ impl tracing::Subscriber for Warnings {
     fn event(&self, event: &tracing::Event<'_>) {
         let mut fields = Fields::default();
         event.record(&mut fields);
-        WARNINGS
-            .lock()
-            .unwrap()
-            .push((fields.message, fields.undelivered));
+        WARNINGS.lock().unwrap().push(fields);
     }
     fn enter(&self, _: &tracing::span::Id) {}
     fn exit(&self, _: &tracing::span::Id) {}
@@ -228,7 +227,9 @@ fn a_cut_is_counted_and_warned_once() {
     assert_eq!(undelivered(&cancelled), 0, "a caller's cancel");
     let warnings = WARNINGS.lock().unwrap();
     assert_eq!(warnings.len(), 1, "{warnings:?}");
-    let (message, bytes) = &warnings[0];
-    assert!(message.contains("undelivered timeout"), "{message}");
-    assert_eq!(*bytes, Some(lost));
+    let line = &warnings[0];
+    assert!(line.message.contains("undelivered timeout"), "{line:?}");
+    assert_eq!(line.undelivered, Some(lost));
+    // The address alone: no scheme, no path.
+    assert_eq!(url, format!("rtsp://{}/live", line.peer));
 }

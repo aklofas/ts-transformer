@@ -711,13 +711,19 @@ const ALL_PLACES_TAKEN: &str =
 /// Reset an ended connection whose peer has not acknowledged `held` bytes,
 /// and count and report them.
 fn cut(stream: Stream, held: usize, undelivered: &AtomicU64, why: &str) {
+    // The address alone, never the URL. A connection that went away since
+    // the last look has none.
+    let peer = stream
+        .socket()
+        .peer_addr()
+        .map_or_else(|_| "unknown".to_string(), |a| a.to_string());
     if let Err(e) = reset_at_close(&stream) {
         tracing::warn!(target: "tst_rtp::client::driver", error = %e, "an ended connection with undelivered bytes could not be reset; the system keeps them");
         return;
     }
     drop(stream);
     undelivered.fetch_add(held as u64, Ordering::Relaxed);
-    tracing::warn!(target: "tst_rtp::client::driver", undelivered_bytes = held, "{why}; connection reset");
+    tracing::warn!(target: "tst_rtp::client::driver", peer = %peer, undelivered_bytes = held, "{why}; connection reset");
 }
 
 struct Caller {
