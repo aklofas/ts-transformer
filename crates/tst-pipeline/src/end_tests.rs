@@ -12,6 +12,7 @@ use tst_core::transport::{BrokenCause, Transport, TransportCancel, TransportErro
 
 use crate::ending::testing::{ReportingCancel, wait_for};
 use crate::mux_sender::{MuxSender, MuxSenderError, MuxSenderErrorSource};
+use crate::reconnect::{ManagedTransport, ReconnectPolicy};
 use crate::sender::{Sender, SenderConfig, SenderError, SenderErrorSource, TsFramingError};
 use crate::shell_error::ShellErrorKind;
 
@@ -47,6 +48,8 @@ struct Script {
     began: bool,
     at_end: Box<dyn FnMut() -> Result<(), TransportError> + Send>,
     ended: Result<(), TransportError>,
+    /// The library's wake lands inside `finish`.
+    woken_in_finish: bool,
 }
 
 impl Script {
@@ -58,6 +61,7 @@ impl Script {
             began: false,
             at_end: Box::new(at_end),
             ended: Ok(()),
+            woken_in_finish: false,
         }
     }
 
@@ -86,8 +90,10 @@ impl Transport for Script {
         true
     }
     fn begin_end(&mut self, left: Option<Duration>) -> bool {
-        assert_eq!(left, None, "the budget is the transport's own");
-        self.calls.lock().unwrap().push("begin_end");
+        self.calls.lock().unwrap().push(match left {
+            None => "begin_end",
+            Some(_) => "begin_end within a wrapper's budget",
+        });
         self.began = self.opts_in;
         self.opts_in
     }
@@ -96,6 +102,9 @@ impl Transport for Script {
     }
     fn finish(&mut self) -> Result<(), TransportError> {
         self.calls.lock().unwrap().push("finish");
+        if self.woken_in_finish {
+            self.cancel.wake();
+        }
         self.ended.clone()
     }
     fn abandon(&mut self) {
@@ -127,14 +136,18 @@ fn sender(t: Script, bundles: usize) -> (Sender<Script>, Calls) {
     (s, log)
 }
 
-/// A `MuxSender` that holds `chunks` refused chunks, each one frame's.
-fn mux_sender(t: Script, chunks: usize) -> (MuxSender<Script>, Calls) {
-    let log = Arc::clone(&t.calls);
+fn video_config() -> MuxerConfig {
     let mut prog = MuxerProgramConfigBuilder::new(1, 0x1000);
     prog.add_video(0x1011, VideoCodec::H264);
     let mut b = MuxerConfig::builder();
     b.add_program(prog.build());
-    let m = MuxSender::new(t, b.build().expect("config")).expect("mux sender");
+    b.build().expect("config")
+}
+
+/// A `MuxSender` that holds `chunks` refused chunks, each one frame's.
+fn mux_sender(t: Script, chunks: usize) -> (MuxSender<Script>, Calls) {
+    let log = Arc::clone(&t.calls);
+    let m = MuxSender::new(t, video_config()).expect("mux sender");
     if chunks > 0 {
         // One access unit whose TS fills `chunks` messages of seven packets,
         // the last one partly.
@@ -606,4 +619,134 @@ fn a_transport_without_a_bound_gets_one_attempt() {
         source(e),
         refused("the receiver did not keep up: 3 bundles were not sent")
     );
+}
+
+/// A cancel that lands while the transport ends is the transport's to
+/// report; time that had run out before it stays the reason.
+#[test]
+fn a_cancel_inside_the_transports_end_is_reported_by_the_transport() {
+    type Refusal = fn() -> Result<(), TransportError>;
+    let rows: [(Refusal, Result<(), TransportError>, ShellErrorKind); 3] = [
+        (
+            || Ok(()),
+            Err(TransportError::ExplicitClose),
+            ShellErrorKind::Closed,
+        ),
+        (
+            || Err(refused("no room")),
+            Err(TransportError::ExplicitClose),
+            ShellErrorKind::Closed,
+        ),
+        (
+            || Err(refused("no room")),
+            Ok(()),
+            ShellErrorKind::Backpressure,
+        ),
+    ];
+    for (at_end, ended, want) in rows {
+        let script = || Script {
+            woken_in_finish: true,
+            ..Script::new(at_end).ended(ended.clone())
+        };
+        let (mut s, _) = sender(script(), 2);
+        assert_eq!(s.finish().unwrap_err().kind, want);
+        let (m, _) = mux_sender(script(), 2);
+        assert_eq!(m.finish().unwrap_err().kind, want);
+    }
+}
+
+/// A managed transport latches its own cancel when it ends: the shell reads
+/// the latch before that, or the report would be lost.
+#[test]
+fn a_finish_over_a_managed_transport_keeps_the_connections_report() {
+    let managed = || {
+        let connection = Script {
+            began: true,
+            ..Script::new(|| Ok(())).ended(Err(broken("lost")))
+        };
+        ManagedTransport::new(
+            connection,
+            || Err(broken("no replacement")),
+            ReconnectPolicy::default(),
+        )
+        .expect("the policy validates")
+    };
+    let mut s = Sender::new(managed(), SenderConfig::default());
+    s.send_ts(&ts_packets(7)).expect("sent");
+    let e = s.finish().unwrap_err();
+    assert_eq!(e.kind, ShellErrorKind::TransportBroken, "{e}");
+
+    let m = MuxSender::new(managed(), video_config()).expect("mux sender");
+    m.send_video(&[0, 0, 0, 1, 0x65, 0x88], Pts90khz::new(0), true)
+        .expect("sent");
+    let e = m.finish().unwrap_err();
+    assert_eq!(e.kind, ShellErrorKind::TransportBroken, "{e}");
+}
+
+/// The first end decides: the cancel ends the wait of a `close` or a drop
+/// that is already waiting, and the transport is closed, not abandoned.
+#[test]
+fn a_cancel_during_a_waiting_close_ends_the_wait_and_closes_in_order() {
+    let waiting = || {
+        let parked = Arc::new(AtomicBool::new(false));
+        let t = Script::new(|| Ok(()));
+        let (cancel, flag) = (Arc::clone(&t.cancel), Arc::clone(&parked));
+        let t = Script {
+            at_end: Box::new(move || {
+                flag.store(true, Ordering::SeqCst);
+                wait_for("the cancel", || cancel.is_cancelled());
+                Err(TransportError::ExplicitClose)
+            }),
+            ..t
+        };
+        (t, parked)
+    };
+    let cancel_the_end =
+        |end: Box<dyn FnOnce() + Send>, cancel: Arc<ReportingCancel>, parked: Arc<AtomicBool>| {
+            let ending = std::thread::spawn(end);
+            wait_for("the end waits", || parked.load(Ordering::SeqCst));
+            cancel.cancel();
+            let began = std::time::Instant::now();
+            ending.join().unwrap();
+            assert!(began.elapsed() < Duration::from_secs(1), "it went on");
+        };
+    for dropped in [false, true] {
+        let (t, parked) = waiting();
+        let cancel = Arc::clone(&t.cancel);
+        let (mut s, log) = sender(t, 3);
+        let end: Box<dyn FnOnce() + Send> = if dropped {
+            Box::new(move || drop(s))
+        } else {
+            Box::new(move || {
+                s.close();
+                s.close();
+            })
+        };
+        cancel_the_end(end, cancel, parked);
+        assert_eq!(calls(&log), ["begin_end", "send", "close"], "Sender");
+
+        let (t, parked) = waiting();
+        let cancel = Arc::clone(&t.cancel);
+        let (m, log) = mux_sender(t, 3);
+        let end: Box<dyn FnOnce() + Send> = if dropped {
+            Box::new(move || drop(m))
+        } else {
+            Box::new(move || m.close())
+        };
+        cancel_the_end(end, cancel, parked);
+        assert_eq!(calls(&log), ["begin_end", "send", "close"], "MuxSender");
+    }
+}
+
+/// After `begin_end` a refusal is final, so only an end may call it.
+#[test]
+fn a_flush_and_a_send_do_not_begin_an_end() {
+    let (mut s, log) = sender(Script::new(|| Ok(())), 2);
+    s.flush().unwrap_err();
+    s.send_ts(&ts_packets(7)).unwrap_err();
+    assert_eq!(calls(&log), ["send", "send"]);
+    let (m, log) = mux_sender(Script::new(|| Ok(())), 2);
+    m.send_video(&[0, 0, 0, 1, 0x65, 0x88], Pts90khz::new(3_000), true)
+        .unwrap_err();
+    assert_eq!(calls(&log), ["send"]);
 }

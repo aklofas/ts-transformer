@@ -464,6 +464,12 @@ pub trait Transport: Send {
     /// `close` it is
     /// idempotent: after any end it does nothing and returns `Ok(())`.
     ///
+    /// An end that a latched cancel cut short, a [`TransportCancel::wake`]
+    /// included, and that lost something answers
+    /// [`TransportError::ExplicitClose`]. Only the transport can say so: a
+    /// shell reads the cancel before this call and not after it, because a
+    /// wrapper may latch its own cancel as part of ending.
+    ///
     /// The pipeline's sending shells call this from their `finish()`; their
     /// `close()` and drop call `close`. A wrapper that may carry such a
     /// transport must forward this to its inner transport (the `Box<T>` impl
@@ -490,8 +496,8 @@ pub trait Transport: Send {
     ///
     /// The default answers `false`: sends behave as before.
     ///
-    /// The pipeline's sending shells call this once at the start of their
-    /// `finish()`, `close()` and drop, but not after a latched cancel and not
+    /// The pipeline's `Sender` and `MuxSender` call this once at the start of
+    /// their `finish()`, `close()` and drop, but not after a latched cancel and not
     /// while a panic unwinds. A wrapper that may carry a transport with a
     /// bound must forward this to its inner transport (the `Box<T>` impl
     /// does); a wrapper that keeps the default loses what its inner

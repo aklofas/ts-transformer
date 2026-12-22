@@ -1117,8 +1117,8 @@ impl<T: Transport> MuxSender<T> {
     /// connection whose written bytes have not left the machine is then
     /// reset. That first end decides for every later one, on any thread: the
     /// wake a `close` fires itself, and a caller's cancel fired after the
-    /// first `close` began, abandon nothing (that cancel ends the close's
-    /// waits instead). After [`Self::finish`] the transport is
+    /// first `close` or the drop began, abandon nothing (that cancel ends the
+    /// end's waits at once, and the transport is closed in order). After [`Self::finish`] the transport is
     /// closed.
     ///
     /// The end runs under the sender's lock, as in `finish`

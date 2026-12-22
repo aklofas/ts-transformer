@@ -589,7 +589,9 @@ impl<T: Transport> Sender<T> {
     /// what was left. The first that applies:
     ///
     /// - [`TransportError::ExplicitClose`] (kind `Closed`): the cancel was
-    ///   fired, before or during the call, and something was left.
+    ///   fired, before the call or while it waited, and something was left.
+    ///   A cancel that comes after time had already run out, while the
+    ///   transport closes, leaves that `Backpressure` standing.
     /// - The transport's own error when its connection failed
     ///   ([`TransportError::Broken`], kind `TransportBroken`) or it refused
     ///   the data for good (any other variant keeps its kind).
@@ -639,7 +641,10 @@ impl<T: Transport> Sender<T> {
     /// transport is abandoned instead of closed
     /// ([`Transport::abandon`]): a `tcp://` or `tcps://` connection whose
     /// written bytes have not left the machine is reset. Without that
-    /// cancel, and after an earlier end, nothing changes.
+    /// cancel, and after an earlier end, nothing changes. The first end
+    /// decides when it begins: a cancel fired while this call or a drop
+    /// already waits ends the wait at once, and the transport is closed in
+    /// order.
     pub fn close(&mut self) {
         if self.closed {
             return;
@@ -733,8 +738,8 @@ impl<T: Transport> Sender<T> {
 }
 
 /// Drop ends the stream (best-effort: the buffered partial bundle and the
-/// end-of-stream pass), then closes the transport, or abandons it after the
-/// caller's cancel. Equivalent to calling [`Sender::close`] explicitly — FFI
+/// end-of-stream pass), then closes the transport, or abandons it when the
+/// caller had fired the cancel before the drop began. Equivalent to calling [`Sender::close`] explicitly — FFI
 /// bindings may use either idiom.
 impl<T: Transport> Drop for Sender<T> {
     fn drop(&mut self) {

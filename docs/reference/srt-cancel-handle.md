@@ -297,7 +297,8 @@ both kinds ([Python](/docs/languages/python.md#what-answers-while-another-thread
   sender's lock, then closes the transport. With none, over a transport
   that bounds the sends of an end (`Transport::begin_end`), it offers the
   pending bytes first, as `finish()` does, and fires the cancel after the
-  transport is closed; your cancel handle ends that wait. The cancel it fires is its own, not the caller's: the
+  transport is closed. Your cancel handle ends that wait at once, and the
+  transport is then closed in order. The cancel `close()` fires is its own, not the caller's: the
   transport is abandoned instead only when the caller had fired the
   cancel before `close()`. `MuxSender::finish()` cancels nothing: it waits
   behind a parked send, and each of its drain sends can take as long as
