@@ -390,7 +390,7 @@ fn a_stalled_connection_is_reset_and_not_closed_in_order() {
 /// A connected pair whose kernel buffers hold a few KiB, so what the peer
 /// does not read stays with the client.
 #[cfg(target_os = "linux")]
-fn small_buffer_pair() -> (TcpStream, TcpStream) {
+pub(super) fn small_buffer_pair() -> (TcpStream, TcpStream) {
     use socket2::{Domain, Socket, Type};
     let sock = Socket::new(Domain::IPV4, Type::STREAM, None).unwrap();
     // Before `listen`, so the accepted socket inherits it.

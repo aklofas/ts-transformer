@@ -2135,3 +2135,62 @@ fn a_place_is_given_back_on_an_unwinding_path_too() {
     assert!(unwound.is_err());
     assert!(places.take().is_some(), "the place was not given back");
 }
+
+/// The warnings logged while it is the subscriber.
+struct WarningCount(Arc<AtomicUsize>);
+
+impl tracing::Subscriber for WarningCount {
+    fn enabled(&self, meta: &tracing::Metadata<'_>) -> bool {
+        *meta.level() == tracing::Level::WARN
+    }
+    fn new_span(&self, _: &tracing::span::Attributes<'_>) -> tracing::span::Id {
+        tracing::span::Id::from_u64(1)
+    }
+    fn record(&self, _: &tracing::span::Id, _: &tracing::span::Record<'_>) {}
+    fn record_follows_from(&self, _: &tracing::span::Id, _: &tracing::span::Id) {}
+    fn event(&self, _: &tracing::Event<'_>) {
+        self.0.fetch_add(1, Ordering::Relaxed);
+    }
+    fn enter(&self, _: &tracing::span::Id) {}
+    fn exit(&self, _: &tracing::span::Id) {}
+}
+
+/// A connection its peer has reset is let go at its end, although the
+/// kernel's count still names bytes and no place is free: nothing is counted
+/// and nothing is warned of. A connection that is still there is.
+#[cfg(target_os = "linux")]
+#[test]
+fn a_connection_that_is_gone_at_its_end_is_no_cut() {
+    let end = |reset: bool| {
+        let (mut tcp, peer) = media::small_buffer_pair();
+        tcp.set_nonblocking(true).unwrap();
+        while tcp.write(&[0x47; 4096]).is_ok_and(|n| n > 0) {}
+        let stream = Stream::from_plain(tcp).unwrap();
+        if reset {
+            socket2::SockRef::from(&peer)
+                .set_linger(Some(Duration::ZERO))
+                .unwrap();
+            drop(peer);
+            wait_until("the reset at the client", || stream.gone());
+        }
+        assert!(stream.unacknowledged().is_some_and(|n| n > 0));
+        let rule = TailRule {
+            bound: UNDELIVERED_TIMEOUT,
+            places: TailPlaces {
+                taken: Arc::default(),
+                limit: 0,
+            },
+        };
+        let (undelivered, warned) = (Arc::new(AtomicU64::new(0)), Arc::default());
+        let tail = tracing::subscriber::with_default(WarningCount(Arc::clone(&warned)), || {
+            Tail::begin(stream, &rule, Arc::default(), Arc::clone(&undelivered))
+        });
+        assert!(tail.is_none(), "followed without a place");
+        (
+            undelivered.load(Ordering::Relaxed) > 0,
+            warned.load(Ordering::Relaxed),
+        )
+    };
+    assert_eq!(end(true), (false, 0), "after the peer's reset");
+    assert_eq!(end(false), (true, 1), "a connection that is still there");
+}
