@@ -785,6 +785,21 @@ def test_tcp_pkt_size_zero_is_refused() -> None:
     assert excinfo.value.kind == TcpErrorKind.URL
 
 
+@pytest.mark.parametrize("ms", [0, 999, 60_001])
+def test_tcp_end_timeout_outside_its_range_is_refused(ms: int) -> None:
+    """Refused at ``build()`` (caller and listener), before any connect or
+    bind; in a URL (whole seconds, 1 to 60) as a URL error."""
+    with pytest.raises(TcpError) as excinfo:
+        tcp.Transport.builder().url("tcp://127.0.0.1:1").end_timeout_ms(ms).build()
+    assert excinfo.value.kind == TcpErrorKind.INVALID_CONFIG
+    with pytest.raises(TcpError) as excinfo:
+        tcp.Listener.builder().bind("127.0.0.1:0").end_timeout_ms(ms).build()
+    assert excinfo.value.kind == TcpErrorKind.INVALID_CONFIG
+    with pytest.raises(TcpError) as excinfo:
+        tcp.Transport.builder().url("tcp://127.0.0.1:1?end_timeout=61").build()
+    assert excinfo.value.kind == TcpErrorKind.URL
+
+
 def test_tcp_error_wiring_via_test_helper() -> None:
     """Verify make_tcp_error wiring for all 8 kind variants via test helper."""
     from _builders.native_hooks import native_hook

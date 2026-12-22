@@ -326,6 +326,13 @@ class TransportBuilder:
         """
         ...
 
+    def end_timeout_ms(self, v: int) -> TransportBuilder:
+        """The most a sender's ``finish()`` may take in all, in milliseconds
+        (default 5 000). Raise it for a receiver that is healthy but slow.
+        Below 1 000 or above 60 000 raises ``TcpError(kind=INVALID_CONFIG)``
+        at ``build()``."""
+        ...
+
     def build(self) -> Transport:
         """Establish the TCP connection.
 
@@ -467,6 +474,13 @@ class ListenerBuilder:
     def pkt_size(self, v: int) -> ListenerBuilder:
         """Maximum payload chunk size for accepted connections (default 64 KiB);
         zero raises ``TcpError(kind=INVALID_CONFIG)`` at ``build()``."""
+        ...
+
+    def end_timeout_ms(self, v: int) -> ListenerBuilder:
+        """The most a sender's ``finish()`` may take in all, in milliseconds
+        (default 5 000). Raise it for a receiver that is healthy but slow.
+        Below 1 000 or above 60 000 raises ``TcpError(kind=INVALID_CONFIG)``
+        at ``build()``."""
         ...
 
     def tls(self, cert: str, key: str) -> ListenerBuilder:

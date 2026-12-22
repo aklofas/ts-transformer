@@ -478,3 +478,20 @@ fn an_end_after_a_wake_does_not_wait_for_the_gap() {
     assert!(began.elapsed() < scaled(ms(500)), "{:?}", began.elapsed());
     assert!(peer.told.lock().unwrap().is_empty());
 }
+
+#[test]
+fn a_managed_sender_takes_its_end_timeout() {
+    for (asked, least) in [(ms(3_000), 3_000), (ms(1_000), 1_000), (ms(10), 1_000)] {
+        let (m, peer) = managed(background(), FOREVER);
+        let mut s = Sender::new(m.with_end_timeout(asked), SenderConfig::default());
+        *peer.first.lock().unwrap() = Does::Break;
+        s.send_ts(&ts(4)).expect("queued");
+        let (r, took) = finish(&mut s);
+        assert_eq!(r.unwrap_err().kind, ShellErrorKind::TransportBroken);
+        let least = ms(least);
+        assert!(
+            took >= least && took < least + scaled(ms(1_500)),
+            "{took:?}"
+        );
+    }
+}

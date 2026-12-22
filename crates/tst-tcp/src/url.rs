@@ -106,6 +106,19 @@ fn set_connect_timeout(u: &mut TcpUrl, key: &str, value: &str) -> Applied {
     Ok(())
 }
 
+fn set_end_timeout(u: &mut TcpUrl, key: &str, value: &str) -> Applied {
+    let t = Duration::from_secs(parse_int(key, value)?);
+    if !TcpConfig::END_TIMEOUT_RANGE.contains(&t) {
+        return Err(UrlError::BadQueryValue {
+            key: key.into(),
+            value: value.into(),
+            detail: "must be 1 to 60 seconds".into(),
+        });
+    }
+    u.config.end_timeout = Some(t);
+    Ok(())
+}
+
 /// A TLS key on a plaintext URL would run unencrypted; refuse it.
 fn require_tls(u: &TcpUrl, key: &str, value: &str) -> Applied {
     if u.tls {
@@ -188,6 +201,13 @@ pub const URL_KEYS: &[QueryKey<TcpUrl>] = &[
         "TCP connect timeout per resolved address; name resolution is not bounded",
         "seconds",
         set_connect_timeout,
+    ),
+    QueryKey::new(
+        "end_timeout",
+        &[],
+        "The most a sender's `finish()` may take in all",
+        "seconds, 1 to 60; default 5",
+        set_end_timeout,
     ),
     QueryKey::new(
         "cert",
@@ -431,6 +451,21 @@ mod tests {
                 if key == "pkt_size" && detail.contains("must be positive")),
             "{err:?}"
         );
+    }
+
+    #[test]
+    fn end_timeout_is_whole_seconds_from_1_to_60() {
+        for (value, want) in [("1", 1), ("20", 20), ("60", 60)] {
+            let u = TcpUrl::parse(&format!("tcps://1.2.3.4:7001?end_timeout={value}")).unwrap();
+            assert_eq!(u.config.end_timeout, Some(Duration::from_secs(want)));
+        }
+        for value in ["0", "61", "-1", "1.5", "x", ""] {
+            let err = TcpUrl::parse(&format!("tcp://1.2.3.4:7001?end_timeout={value}"));
+            assert!(
+                matches!(err, Err(UrlError::BadQueryValue { ref key, .. }) if key == "end_timeout"),
+                "{value}: {err:?}"
+            );
+        }
     }
 
     #[test]

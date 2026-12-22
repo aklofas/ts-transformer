@@ -545,6 +545,7 @@ pub(crate) struct PyTcpTransportBuilder {
     pkt_size: Option<usize>,
     connect_timeout_ms: Option<u64>,
     connect_to: Option<Vec<std::net::IpAddr>>,
+    end_timeout_ms: Option<u64>,
 }
 
 #[pymethods]
@@ -617,6 +618,14 @@ impl PyTcpTransportBuilder {
         Ok(slf)
     }
 
+    /// The most a sender's `finish()` may take in all, in milliseconds
+    /// (default 5 000); below 1 000 or above 60 000 raises
+    /// `TcpError(kind=INVALID_CONFIG)` at `build()`.
+    fn end_timeout_ms(mut slf: PyRefMut<'_, Self>, v: u64) -> PyRefMut<'_, Self> {
+        slf.end_timeout_ms = Some(v);
+        slf
+    }
+
     /// Build the `Transport` by establishing a TCP connection.
     ///
     /// Raises `TcpError(kind=URL)` for a malformed URL.
@@ -639,6 +648,7 @@ impl PyTcpTransportBuilder {
         let pkt_size = self.pkt_size;
         let connect_timeout_ms = self.connect_timeout_ms;
         let connect_to = self.connect_to.as_deref();
+        let end_timeout_ms = self.end_timeout_ms;
 
         let t = crate::util::allow_threads_parking(py, || -> Result<TcpTransport, TcpError> {
             tst_tcp::url::check_tls_built(&url_str)?;
@@ -663,6 +673,9 @@ impl PyTcpTransportBuilder {
             }
             if let Some(addrs) = connect_to {
                 b.connect_to(addrs);
+            }
+            if let Some(ms) = end_timeout_ms {
+                b.end_timeout(std::time::Duration::from_millis(ms));
             }
             b.build()
         });
@@ -871,6 +884,7 @@ pub(crate) struct PyTcpListenerBuilder {
     rcvbuf: Option<usize>,
     sndbuf: Option<usize>,
     pkt_size: Option<usize>,
+    end_timeout_ms: Option<u64>,
     tls_cert_key: Option<(String, String)>,
 }
 
@@ -908,6 +922,14 @@ impl PyTcpListenerBuilder {
         slf
     }
 
+    /// The most a sender's `finish()` may take in all, in milliseconds
+    /// (default 5 000); below 1 000 or above 60 000 raises
+    /// `TcpError(kind=INVALID_CONFIG)` at `build()`.
+    fn end_timeout_ms(mut slf: PyRefMut<'_, Self>, v: u64) -> PyRefMut<'_, Self> {
+        slf.end_timeout_ms = Some(v);
+        slf
+    }
+
     /// Serve TLS (`tcps://`) on accepted connections. `cert` and `key` are
     /// PEM certificate-chain / private-key *file paths*, read at `build()`
     /// (a file that cannot be read or holds no decodable PEM raises
@@ -938,6 +960,7 @@ impl PyTcpListenerBuilder {
         let rcvbuf = self.rcvbuf;
         let sndbuf = self.sndbuf;
         let pkt_size = self.pkt_size;
+        let end_timeout_ms = self.end_timeout_ms;
         let tls_cert_key = self.tls_cert_key.clone();
         // The cert/key paths are interpolated into the internal listener
         // URL below — a `&`, `#`, or `?` would be parsed as URL structure
@@ -984,6 +1007,9 @@ impl PyTcpListenerBuilder {
                 }
                 if let Some(v) = pkt_size {
                     b.pkt_size(v);
+                }
+                if let Some(ms) = end_timeout_ms {
+                    b.end_timeout(std::time::Duration::from_millis(ms));
                 }
                 b.build()
             });

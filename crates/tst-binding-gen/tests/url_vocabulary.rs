@@ -295,6 +295,7 @@ const TCP_PARSE: &[Row] = &[
             ("rcvbuf", "none"),
             ("sndbuf", "none"),
             ("connect_timeout", "none"),
+            ("end_timeout", "none"),
             ("cert", "none"),
             ("key", "none"),
             ("ca", "none"),
@@ -392,6 +393,14 @@ const TCP_PARSE: &[Row] = &[
         R("query param 'connect_timeout' has invalid value 'soon': invalid digit found in string"),
     ),
     (
+        "tcp://192.0.2.10:9000?end_timeout=20",
+        A(&[("end_timeout", "20")]),
+    ),
+    (
+        "tcp://192.0.2.10:9000?end_timeout=0",
+        R("query param 'end_timeout' has invalid value '0': must be 1 to 60 seconds"),
+    ),
+    (
         "tcps://192.0.2.10:9000?listen=1&cert=/tmp/s.crt&key=/tmp/s.key",
         A(&[("cert", "/tmp/s.crt"), ("key", "/tmp/s.key")]),
     ),
@@ -451,6 +460,7 @@ fn effective_tcp(url: &str) -> Effective {
         ("sndbuf", show(&c.sndbuf)),
         ("pkt_size", show(&c.pkt_size)),
         ("connect_timeout", secs(c.connect_timeout)),
+        ("end_timeout", secs(c.end_timeout)),
         ("cert", show_path(&c.cert)),
         ("key", show_path(&c.key)),
         ("ca", show_path(&c.ca)),

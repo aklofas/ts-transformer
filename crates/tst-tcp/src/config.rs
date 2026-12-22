@@ -36,6 +36,12 @@ pub struct TcpConfig {
     /// Default 64 KiB (matches reasonable TCP send-buffer sizing). Zero is
     /// refused at connect, listener build and accept (plain and TLS).
     pub pkt_size: Option<usize>,
+    /// The most the end of a sender may take in all: `finish()`, and in Rust
+    /// `close()` and a drop. 1 s to 60 s, anything else is
+    /// refused like a zero `pkt_size`. A receiver that is healthy but slow
+    /// needs more than the default. Default: 5 s
+    /// (see [`TcpConfig::end_timeout_or_default`]).
+    pub end_timeout: Option<Duration>,
     /// Server certificate, PEM (`tcps://` listener only).
     pub cert: Option<PathBuf>,
     /// Server private key, PEM (`tcps://` listener only).
@@ -66,6 +72,7 @@ impl Default for TcpConfig {
             sndbuf: None,
             connect_timeout: None,
             pkt_size: None,
+            end_timeout: None,
             cert: None,
             key: None,
             ca: None,
@@ -84,14 +91,30 @@ impl TcpConfig {
     }
 
     /// Refuse `pkt_size` 0: a receiver would read into an empty buffer and
-    /// report the stream closed at once, and every send would fail.
+    /// report the stream closed at once, and every send would fail. Every
+    /// open calls this before its socket, so the range of `end_timeout` is
+    /// checked here too.
     pub(crate) fn check_pkt_size(&self) -> Result<(), crate::error::TcpError> {
         if self.pkt_size == Some(0) {
             return Err(crate::error::TcpError::InvalidConfig(
                 "pkt_size must be positive".into(),
             ));
         }
-        Ok(())
+        match self.end_timeout {
+            Some(t) if !Self::END_TIMEOUT_RANGE.contains(&t) => {
+                Err(crate::error::TcpError::InvalidConfig(format!(
+                    "end_timeout must be 1 s to 60 s, got {t:?}"
+                )))
+            }
+            _ => Ok(()),
+        }
+    }
+
+    pub(crate) const END_TIMEOUT_RANGE: std::ops::RangeInclusive<Duration> =
+        Duration::from_secs(1)..=Duration::from_secs(60);
+
+    pub fn end_timeout_or_default(&self) -> Duration {
+        self.end_timeout.unwrap_or(Duration::from_secs(5))
     }
 
     /// Where [`Self::connect_to`] dials at `port`, checked; `None` when the
@@ -121,6 +144,7 @@ mod tests {
         let cfg = TcpConfig::default();
         assert_eq!(cfg.pkt_size_or_default(), 64 * 1024);
         assert_eq!(cfg.connect_timeout_or_default(), Duration::from_secs(10));
+        assert_eq!(cfg.end_timeout_or_default(), Duration::from_secs(5));
         // TCP_NODELAY is on by default for live-latency paths.
         assert_eq!(
             cfg.nodelay,

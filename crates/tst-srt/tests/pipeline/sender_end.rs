@@ -3,13 +3,17 @@
 //! bound.
 
 use std::net::SocketAddr;
+use std::sync::atomic::Ordering;
 use std::sync::mpsc;
 use std::thread;
 use std::time::{Duration, Instant};
 
 use tst_core::transport::{RecvTransport, Transport, TransportError};
-use tst_pipeline::{ManagedTransport, ReconnectPolicy, Sender, SenderConfig, ShellErrorKind};
-use tst_srt::{SrtListenerBuilder, SrtSocketBuilder, SrtTransport};
+use tst_pipeline::{
+    ManagedTransport, ReconnectMode, ReconnectPolicy, Sender, SenderConfig, ShellErrorKind,
+};
+use tst_srt::shells::managed_sender_from_url;
+use tst_srt::{SrtListenerBuilder, SrtSocketBuilder, SrtTransport, SrtUrl};
 use tst_test_helpers::timing::scaled;
 
 /// Small buffers fill fast, and no message is dropped for its age: what a
@@ -66,13 +70,18 @@ fn transport_with(addr: SocketAddr, linger: Duration) -> SrtTransport {
     SrtTransport::new(socket)
 }
 
-/// Pushes TS until the send buffer refuses a bundle; how many bytes the
-/// sender was given.
-fn fill<T: Transport>(sender: &mut Sender<T>) -> usize {
-    let mut ts = vec![0xffu8; 188 * 7 * 20];
+fn ts_packets(n: usize) -> Vec<u8> {
+    let mut ts = vec![0xffu8; 188 * n];
     for packet in ts.chunks_mut(188) {
         packet[..4].copy_from_slice(&[0x47, 0x1f, 0xff, 0x10]);
     }
+    ts
+}
+
+/// Pushes TS until the send buffer refuses a bundle; how many bytes the
+/// sender was given.
+fn fill<T: Transport>(sender: &mut Sender<T>) -> usize {
+    let ts = ts_packets(7 * 20);
     let mut pushed = 0;
     while pushed < 256 << 20 {
         pushed += ts.len();
@@ -130,4 +139,39 @@ fn a_managed_srt_finish_reports_what_the_receiver_has_not_acknowledged_loopback(
         "{text}"
     );
     drop(go);
+}
+
+/// A managed sender opened from a URL may take as long as its `linger` where
+/// that is above 5 s.
+#[test]
+fn a_managed_srt_end_takes_the_urls_linger_loopback() {
+    require_loopback!();
+    let mut listener = SrtListenerBuilder::new().bind("127.0.0.1:0").expect("bind");
+    let addr = listener.local_addr().expect("listener address");
+    let peer = thread::spawn(move || drop(listener.accept().expect("accept")));
+    let url = format!("srt://{addr}?linger=7&conntimeo=500");
+    let policy = ReconnectPolicy::default()
+        .with_mode(ReconnectMode::Background)
+        .with_max_attempts(None);
+    let (mut sender, handles, _) = managed_sender_from_url(
+        &SrtUrl::parse(&url).expect("url"),
+        policy,
+        SenderConfig::default(),
+    )
+    .expect("open");
+    peer.join().expect("the peer is gone, with its listener");
+    let deadline = Instant::now() + Duration::from_secs(20);
+    while !handles.reconnecting.load(Ordering::Acquire) {
+        assert!(Instant::now() < deadline, "the break was never seen");
+        sender.send_ts(&ts_packets(7)).expect("sent or queued");
+        thread::sleep(Duration::from_millis(5));
+    }
+    let began = Instant::now();
+    let e = sender.finish().expect_err("no connection");
+    let took = began.elapsed();
+    assert_eq!(e.kind, ShellErrorKind::TransportBroken, "{e}");
+    assert!(
+        took >= Duration::from_millis(6_900) && took < scaled(Duration::from_secs(9)),
+        "{took:?}"
+    );
 }

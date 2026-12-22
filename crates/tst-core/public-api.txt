@@ -7719,6 +7719,7 @@ pub fn alloc::boxed::Box<T>::source_handle(&self) -> core::option::Option<tst_co
 pub trait tst_core::transport::Transport: core::marker::Send
 pub fn tst_core::transport::Transport::abandon(&mut self)
 pub fn tst_core::transport::Transport::as_any(&self) -> core::option::Option<&dyn core::any::Any>
+pub fn tst_core::transport::Transport::begin_end(&mut self, core::option::Option<core::time::Duration>) -> bool
 pub fn tst_core::transport::Transport::cancel_handle(&self) -> core::option::Option<alloc::sync::Arc<(dyn tst_core::transport::TransportCancel + core::marker::Send + core::marker::Sync)>>
 pub fn tst_core::transport::Transport::close(&mut self)
 pub fn tst_core::transport::Transport::finish(&mut self) -> core::result::Result<(), tst_core::transport::TransportError>
@@ -7731,6 +7732,7 @@ pub fn tst_core::transport::Transport::socket_stats(&self) -> core::option::Opti
 impl<T: tst_core::transport::Transport + ?core::marker::Sized> tst_core::transport::Transport for alloc::boxed::Box<T>
 pub fn alloc::boxed::Box<T>::abandon(&mut self)
 pub fn alloc::boxed::Box<T>::as_any(&self) -> core::option::Option<&dyn core::any::Any>
+pub fn alloc::boxed::Box<T>::begin_end(&mut self, core::option::Option<core::time::Duration>) -> bool
 pub fn alloc::boxed::Box<T>::cancel_handle(&self) -> core::option::Option<alloc::sync::Arc<(dyn tst_core::transport::TransportCancel + core::marker::Send + core::marker::Sync)>>
 pub fn alloc::boxed::Box<T>::close(&mut self)
 pub fn alloc::boxed::Box<T>::finish(&mut self) -> core::result::Result<(), tst_core::transport::TransportError>
@@ -8691,6 +8693,7 @@ pub fn alloc::boxed::Box<T>::source_handle(&self) -> core::option::Option<tst_co
 pub trait tst_core::Transport: core::marker::Send
 pub fn tst_core::Transport::abandon(&mut self)
 pub fn tst_core::Transport::as_any(&self) -> core::option::Option<&dyn core::any::Any>
+pub fn tst_core::Transport::begin_end(&mut self, core::option::Option<core::time::Duration>) -> bool
 pub fn tst_core::Transport::cancel_handle(&self) -> core::option::Option<alloc::sync::Arc<(dyn tst_core::transport::TransportCancel + core::marker::Send + core::marker::Sync)>>
 pub fn tst_core::Transport::close(&mut self)
 pub fn tst_core::Transport::finish(&mut self) -> core::result::Result<(), tst_core::transport::TransportError>
@@ -8703,6 +8706,7 @@ pub fn tst_core::Transport::socket_stats(&self) -> core::option::Option<tst_core
 impl<T: tst_core::transport::Transport + ?core::marker::Sized> tst_core::transport::Transport for alloc::boxed::Box<T>
 pub fn alloc::boxed::Box<T>::abandon(&mut self)
 pub fn alloc::boxed::Box<T>::as_any(&self) -> core::option::Option<&dyn core::any::Any>
+pub fn alloc::boxed::Box<T>::begin_end(&mut self, core::option::Option<core::time::Duration>) -> bool
 pub fn alloc::boxed::Box<T>::cancel_handle(&self) -> core::option::Option<alloc::sync::Arc<(dyn tst_core::transport::TransportCancel + core::marker::Send + core::marker::Sync)>>
 pub fn alloc::boxed::Box<T>::close(&mut self)
 pub fn alloc::boxed::Box<T>::finish(&mut self) -> core::result::Result<(), tst_core::transport::TransportError>

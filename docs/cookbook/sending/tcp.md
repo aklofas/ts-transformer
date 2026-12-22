@@ -84,6 +84,7 @@ let tx = TcpTransport::connect("tcps://192.168.1.10:7001?ca=ca-bundle.pem")?;
 | `rcvbuf` | OS default | SO_RCVBUF in bytes (suffixes: `K`, `M`) |
 | `sndbuf` | OS default | SO_SNDBUF in bytes |
 | `connect_timeout` | 10 | Caller-side connect timeout in seconds. Applied per resolved address — a hostname resolving to multiple addresses may take up to N× this value before failing |
+| `end_timeout` | 5 | The most `finish()` may take in all, in seconds, 1 to 60. Raise it for a receiver that is healthy but slow |
 | `ca` | OS native store | Custom CA bundle PEM path (TLS caller only) |
 
 ## Verify with ffmpeg

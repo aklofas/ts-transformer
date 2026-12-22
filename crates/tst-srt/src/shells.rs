@@ -59,7 +59,9 @@ use std::sync::Arc;
 
 use tst_core::mpegts::demux::DemuxerConfig;
 use tst_core::mpegts::mux::MuxerConfig;
-use tst_core::transport::{BrokenCause, EndReasonHandle, RecvTransport, Transport, TransportError};
+use tst_core::transport::{
+    BrokenCause, EndClock, EndReasonHandle, RecvTransport, Transport, TransportError,
+};
 use tst_pipeline::binding::ManagedHandles;
 use tst_pipeline::{
     FactoryCancel, ManagedDemuxReceiver, ManagedDemuxReceiverConfig, ManagedRecvTransport,
@@ -341,6 +343,7 @@ fn managed_transport_from_url(
     let mut url = url.clone();
     let window = url.config.silent_peer_timeout.take();
     let initial = dial(&url, &factory_cancel)?;
+    let linger = initial.linger();
     let slot = Arc::clone(&factory_cancel);
     let managed = ManagedTransport::new_with_factory_cancel(
         initial,
@@ -349,6 +352,11 @@ fn managed_transport_from_url(
         factory_cancel,
     )
     .map_err(policy_refused)?;
+    // A longer linger is the caller's word for how long an end may take.
+    let managed = match linger {
+        Some(l) if l > EndClock::BUDGET => managed.with_end_timeout(l),
+        _ => managed,
+    };
     // Armed before the shell exists, so before any send.
     Ok(match window {
         Some(w) => managed.with_silent_peer_timeout(w),

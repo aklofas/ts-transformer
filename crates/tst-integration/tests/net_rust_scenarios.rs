@@ -1031,6 +1031,7 @@ mod url_corpus_leg {
             "connect_timeout",
             c.connect_timeout.map(|d| d.as_secs()),
         );
+        put_opt(&mut k, "end_timeout", c.end_timeout.map(|d| d.as_secs()));
         put_opt(&mut k, "cert", path(&c.cert));
         put_opt(&mut k, "key", path(&c.key));
         put_opt(&mut k, "ca", path(&c.ca));

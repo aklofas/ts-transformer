@@ -248,6 +248,36 @@ stream to its end and closes ends the wait at once on a local network. A
 cancel fired during the wait ends it within 100 ms (the connection still
 closes in order); a sender that sent nothing closes at once.
 
+## A sender's end
+
+**`finish()` answers `BACKPRESSURE`** (Rust `Backpressure`, C
+`TST_E_BUFFER_FULL`)
+
+The time of the end ran out while the connection was in place: the receiver
+reads too slowly, or not at all. The text has up to two counts. "12 bundles
+were not sent" (or "queued messages", from a managed sender) are lost with
+the sender. "90352 bytes were not acknowledged before the connection closed"
+were sent or held for the receiver, which did not confirm them: they are lost
+too, except for what arrived in the last moment. The error is final: do not
+call `finish()` again, it answers `CLOSED` from then on.
+
+The receiver has to read to the end of the stream. One that stops reading
+before it leaves the sender with data nobody takes.
+
+**`finish()` fails with a receiver that is healthy but slow**
+
+An end takes 5 s at most by default. Give it what your slowest receiver
+needs for the data that is still on its way: over `tcp://` and `tcps://`
+`end_timeout=<seconds>` (1 to 60), over `srt://` a longer `linger=<seconds>`,
+which a managed sender opened from a URL follows too. In Rust a managed
+transport has `ManagedTransport::with_end_timeout`.
+
+**`finish()` blocks an async task**
+
+An end waits on the calling thread, for seconds with a slow receiver. In
+async Rust, end a sender inside `spawn_blocking`, or fire its cancel first
+when the rest of the stream does not matter.
+
 ## HLS publishing
 
 **`HlsError::UntrustedOutputDir` (an invalid-config error in the bindings)**

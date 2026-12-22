@@ -145,6 +145,15 @@ impl TcpTransportBuilder {
         self
     }
 
+    /// The most the end of a sender may take in all: `finish()`, and in Rust
+    /// `close()` and a drop. 1 s to 60 s (anything else is refused by
+    /// [`build`](Self::build)); 5 s by default. Raise it for a receiver that
+    /// is healthy but slow.
+    pub fn end_timeout(&mut self, t: Duration) -> &mut Self {
+        self.config.end_timeout = Some(t);
+        self
+    }
+
     /// Establish the TCP connection with accumulated config.
     ///
     /// # Errors
@@ -234,6 +243,15 @@ impl TcpListenerBuilder {
         self
     }
 
+    /// The most the end of a sender may take in all: `finish()`, and in Rust
+    /// `close()` and a drop. 1 s to 60 s (anything else is refused by
+    /// [`build`](Self::build)); 5 s by default. Raise it for a receiver that
+    /// is healthy but slow. For accepted connections.
+    pub fn end_timeout(&mut self, t: Duration) -> &mut Self {
+        self.config.end_timeout = Some(t);
+        self
+    }
+
     /// Bind the listener socket.
     ///
     /// # Errors
@@ -296,6 +314,28 @@ mod tests {
         assert!(refused(
             TcpTransport::connect_with_config(&url, &cfg).map(drop)
         ));
+    }
+
+    #[test]
+    fn end_timeout_outside_its_range_is_refused_before_any_socket() {
+        // Nothing listens on port 1: a dial would fail with `Io`.
+        let refused = |r: Result<(), TcpError>| match r {
+            Err(TcpError::InvalidConfig(m)) => m.contains("end_timeout"),
+            _ => false,
+        };
+        for ms in [0, 999, 60_001] {
+            let t = Duration::from_millis(ms);
+            let mut b = TcpTransportBuilder::from_url("tcp://127.0.0.1:1").unwrap();
+            assert!(refused(b.end_timeout(t).build().map(drop)), "{t:?}");
+            let mut l = TcpListenerBuilder::from_url("tcp://127.0.0.1:0?listen=1").unwrap();
+            assert!(refused(l.end_timeout(t).build().map(drop)), "{t:?}");
+        }
+        for s in [1, 60] {
+            let mut l = TcpListenerBuilder::from_url("tcp://127.0.0.1:0?listen=1").unwrap();
+            l.end_timeout(Duration::from_secs(s))
+                .build()
+                .expect("in range");
+        }
     }
 
     #[test]

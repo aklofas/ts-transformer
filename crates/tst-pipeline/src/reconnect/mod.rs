@@ -462,7 +462,8 @@ impl ManagedStatsHandle {
 ///
 /// After [`Transport::begin_end`] (a shell calls it at the start of its end)
 /// [`Self::close`] and [`Transport::finish`] first wait for the worker to
-/// deliver the gap buffer: for 5 s in all, over a
+/// deliver the gap buffer: for 5 s in all
+/// ([`Self::with_end_timeout`]), over a
 /// reconnect too, or until a connection that is in place has taken nothing
 /// for 1 s. In that time a full gap buffer makes a send wait, and evicts
 /// nothing. Every connection is told how much time is left. In `Blocking`
@@ -715,6 +716,17 @@ impl<T: Transport + 'static> ManagedTransport<T> {
     #[must_use]
     pub fn with_silent_peer_timeout(mut self, window: Duration) -> Self {
         self.silent = (!window.is_zero()).then(|| Arc::new(Mutex::new(SilentPeer::new(window))));
+        self
+    }
+
+    /// The most this sender's end may take in all, over the gap buffer and
+    /// every connection: `finish()`, and `close()` and a drop of the shell
+    /// (see "Closing" in the type's docs). 5 s by default; less than 1 s
+    /// counts as 1 s, and there is no upper limit. The connection in place
+    /// ends within what is left of it, and within its own bound.
+    #[must_use]
+    pub fn with_end_timeout(mut self, timeout: Duration) -> Self {
+        self.end_timeout = timeout.max(EndClock::IDLE);
         self
     }
 
@@ -1583,7 +1595,8 @@ impl<T: Transport + 'static> Transport for ManagedTransport<T> {
     }
 
     /// Runs one budget over the gap buffer, the connection in place and every
-    /// connection installed later: 5 s, or `left` where that is less. Never
+    /// connection installed later: the end timeout, or `left` where that is
+    /// less. Never
     /// waits for the inner transport, which a worker's send may hold.
     fn begin_end(&mut self, left: Option<Duration>) -> bool {
         if self.ended {

@@ -661,7 +661,9 @@ starts a new reconnect cycle.
 ### The end of a managed sender
 
 `finish()`, and in Rust `close()` and a drop of the shell, wait for the
-gap buffer: 5 s for the whole end, over every connection. While the peer
+gap buffer: 5 s for the whole end, over every connection
+(`ManagedTransport::with_end_timeout`; a managed sender opened from an
+`srt://` URL takes a longer `linger`). While the peer
 is away the worker goes on dialling; with a connection in place, 1 s in
 which no message is delivered ends the wait. A bundle that finds the
 buffer full waits for room, and an end evicts nothing, under either

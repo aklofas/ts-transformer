@@ -108,7 +108,7 @@ aliases = 0
 no_invalid = ["iface"]                    # any text names an interface
 
 [schemes.tcp]    # tcp and tcps share one table
-keys = 10
+keys = 11
 aliases = 0
 no_invalid = ["cert", "key", "ca"]        # paths; a missing file fails at open
 
@@ -1633,6 +1633,22 @@ url = "tcp://127.0.0.1:{port}?connect_timeout=5"
 expect = { scheme = "tcp", host = "127.0.0.1", port = "{port}", keys = { listen = "0", nodelay = "1", connect_timeout = "5" } }
 
 [[url]]
+scheme = "tcp"
+role = "caller"
+case = "explicit"
+key = "end_timeout"
+url = "tcp://127.0.0.1:{port}?end_timeout=20"
+expect = { scheme = "tcp", host = "127.0.0.1", port = "{port}", keys = { listen = "0", nodelay = "1", end_timeout = "20" } }
+
+[[url]]
+scheme = "tcps"
+role = "listener"
+case = "explicit"
+key = "end_timeout"
+url = "tcps://127.0.0.1:0?listen=1&end_timeout=60&cert={dir}/server.crt&key={dir}/server.key"
+expect = { scheme = "tcps", host = "127.0.0.1", port = 0, keys = { listen = "1", nodelay = "1", end_timeout = "60", cert = "{dir}/server.crt", key = "{dir}/server.key" } }
+
+[[url]]
 scheme = "tcps"
 role = "listener"
 case = "explicit"
@@ -1735,6 +1751,22 @@ role = "caller"
 case = "invalid"
 key = "connect_timeout"
 url = "tcp://127.0.0.1:{port}?connect_timeout=-1"
+expect = { error_kind = "URL" }
+
+[[url]]
+scheme = "tcp"
+role = "caller"
+case = "invalid"
+key = "end_timeout"
+url = "tcp://127.0.0.1:{port}?end_timeout=0"
+expect = { error_kind = "URL" }
+
+[[url]]
+scheme = "tcps"
+role = "caller"
+case = "invalid"
+key = "end_timeout"
+url = "tcps://127.0.0.1:{port}?end_timeout=61"
 expect = { error_kind = "URL" }
 
 [[url]]

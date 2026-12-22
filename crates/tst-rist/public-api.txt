@@ -221,6 +221,7 @@ impl core::marker::Send for tst_rist::transport::RistTransport
 impl core::ops::drop::Drop for tst_rist::transport::RistTransport
 pub fn tst_rist::transport::RistTransport::drop(&mut self)
 impl tst_core::transport::Transport for tst_rist::transport::RistTransport
+pub fn tst_rist::transport::RistTransport::begin_end(&mut self, core::option::Option<core::time::Duration>) -> bool
 pub fn tst_rist::transport::RistTransport::cancel_handle(&self) -> core::option::Option<alloc::sync::Arc<(dyn tst_core::transport::TransportCancel + core::marker::Send + core::marker::Sync)>>
 pub fn tst_rist::transport::RistTransport::close(&mut self)
 pub fn tst_rist::transport::RistTransport::is_alive(&self) -> bool
@@ -444,6 +445,7 @@ impl core::marker::Send for tst_rist::transport::RistTransport
 impl core::ops::drop::Drop for tst_rist::transport::RistTransport
 pub fn tst_rist::transport::RistTransport::drop(&mut self)
 impl tst_core::transport::Transport for tst_rist::transport::RistTransport
+pub fn tst_rist::transport::RistTransport::begin_end(&mut self, core::option::Option<core::time::Duration>) -> bool
 pub fn tst_rist::transport::RistTransport::cancel_handle(&self) -> core::option::Option<alloc::sync::Arc<(dyn tst_core::transport::TransportCancel + core::marker::Send + core::marker::Sync)>>
 pub fn tst_rist::transport::RistTransport::close(&mut self)
 pub fn tst_rist::transport::RistTransport::is_alive(&self) -> bool

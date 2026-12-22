@@ -1050,8 +1050,10 @@ pub fn tst_srt::transport::SrtTransport::socket_stats(&self) -> core::option::Op
 impl tst_core::transport::Transport for tst_srt::transport::SrtTransport
 pub fn tst_srt::transport::SrtTransport::abandon(&mut self)
 pub fn tst_srt::transport::SrtTransport::as_any(&self) -> core::option::Option<&dyn core::any::Any>
+pub fn tst_srt::transport::SrtTransport::begin_end(&mut self, core::option::Option<core::time::Duration>) -> bool
 pub fn tst_srt::transport::SrtTransport::cancel_handle(&self) -> core::option::Option<alloc::sync::Arc<(dyn tst_core::transport::TransportCancel + core::marker::Send + core::marker::Sync)>>
 pub fn tst_srt::transport::SrtTransport::close(&mut self)
+pub fn tst_srt::transport::SrtTransport::finish(&mut self) -> core::result::Result<(), tst_core::transport::TransportError>
 pub fn tst_srt::transport::SrtTransport::is_alive(&self) -> bool
 pub fn tst_srt::transport::SrtTransport::max_payload(&self) -> usize
 pub fn tst_srt::transport::SrtTransport::peer_activity(&self) -> core::option::Option<u64>
@@ -1962,8 +1964,10 @@ pub fn tst_srt::transport::SrtTransport::socket_stats(&self) -> core::option::Op
 impl tst_core::transport::Transport for tst_srt::transport::SrtTransport
 pub fn tst_srt::transport::SrtTransport::abandon(&mut self)
 pub fn tst_srt::transport::SrtTransport::as_any(&self) -> core::option::Option<&dyn core::any::Any>
+pub fn tst_srt::transport::SrtTransport::begin_end(&mut self, core::option::Option<core::time::Duration>) -> bool
 pub fn tst_srt::transport::SrtTransport::cancel_handle(&self) -> core::option::Option<alloc::sync::Arc<(dyn tst_core::transport::TransportCancel + core::marker::Send + core::marker::Sync)>>
 pub fn tst_srt::transport::SrtTransport::close(&mut self)
+pub fn tst_srt::transport::SrtTransport::finish(&mut self) -> core::result::Result<(), tst_core::transport::TransportError>
 pub fn tst_srt::transport::SrtTransport::is_alive(&self) -> bool
 pub fn tst_srt::transport::SrtTransport::max_payload(&self) -> usize
 pub fn tst_srt::transport::SrtTransport::peer_activity(&self) -> core::option::Option<u64>

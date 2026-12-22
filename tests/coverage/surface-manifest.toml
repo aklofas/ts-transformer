@@ -5617,6 +5617,72 @@ bindings = ["c:n/a(Rust transport method; the bindings reach it through a manage
 scenario_ids = []
 tier = "A"
 
+# The bound of a sender's end: what a transport is told when it begins, and the
+# settings that change it.
+[[exempt]]
+item = "tst_core::transport::Transport::begin_end"
+reason = "a transport hook the sending shells call at the start of their end; the bindings reach it through a shell's finish"
+
+[[exempt]]
+item = "tst_core::Transport::begin_end"
+reason = "top-level re-export of tst_core::transport::Transport::begin_end; see that entry"
+
+[[exempt]]
+item = "tst_rist::transport::RistTransport::begin_end"
+reason = "implements tst_core::transport::Transport::begin_end; see that entry"
+
+[[exempt]]
+item = "tst_srt::transport::SrtTransport::begin_end"
+reason = "implements tst_core::transport::Transport::begin_end; see that entry"
+
+[[exempt]]
+item = "tst_udp::transport::UdpTransport::begin_end"
+reason = "implements tst_core::transport::Transport::begin_end; see that entry"
+
+[[exempt]]
+item = "tst_pipeline::reconnect::ManagedTransport::begin_end"
+reason = "implements tst_core::transport::Transport::begin_end; see that entry"
+
+[[surface]]
+kind = "rust"
+crate = "tst-srt"
+item = "tst_srt::transport::SrtTransport::finish"
+owning_tests = ["crates/tst-srt/src/transport.rs", "crates/tst-srt/tests/pipeline/sender_end.rs"]
+bindings = ["c:n/a(Rust transport method; the bindings reach it through a shell's finish)", "python:n/a(Rust transport method; the bindings reach it through tstrans.shells.Sender.finish and MuxSender.finish)", "java:n/a(Rust transport method; the bindings reach it through org.tstrans.shells.Sender.finish and MuxSender.finish)", "swift:deferred", "kotlin:deferred"]
+scenario_ids = []
+tier = "A"
+
+[[surface]]
+kind = "rust"
+crate = "tst-tcp"
+item = "tst_tcp::builder::TcpTransportBuilder::end_timeout"
+owning_tests = ["crates/tst-tcp/src/builder.rs", "bindings/python/tests/test_tcp_basic.py"]
+bindings = ["c:n/a(the URL key end_timeout is the setter)", "python:tstrans.tcp.TransportBuilder.end_timeout_ms", "java:n/a(the URL key end_timeout is the setter)", "swift:deferred", "kotlin:deferred"]
+scenario_ids = []
+tier = "A"
+
+[[surface]]
+kind = "rust"
+crate = "tst-tcp"
+item = "tst_tcp::builder::TcpListenerBuilder::end_timeout"
+owning_tests = ["crates/tst-tcp/src/builder.rs", "bindings/python/tests/test_tcp_basic.py"]
+bindings = ["c:n/a(the URL key end_timeout is the setter)", "python:tstrans.tcp.ListenerBuilder.end_timeout_ms", "java:n/a(the URL key end_timeout is the setter)", "swift:deferred", "kotlin:deferred"]
+scenario_ids = []
+tier = "A"
+
+[[exempt]]
+item = "tst_tcp::config::TcpConfig::end_timeout_or_default"
+reason = "the default of the end_timeout setting; see the builder entries"
+
+[[surface]]
+kind = "rust"
+crate = "tst-pipeline"
+item = "tst_pipeline::reconnect::ManagedTransport::with_end_timeout"
+owning_tests = ["crates/tst-pipeline/tests/reconnect/reconnect_end.rs", "crates/tst-srt/tests/pipeline/sender_end.rs"]
+bindings = ["c:n/a(a managed sender opened from a URL takes a longer linger)", "python:n/a(a managed sender opened from a URL takes a longer linger)", "java:n/a(a managed sender opened from a URL takes a longer linger)", "swift:deferred", "kotlin:deferred"]
+scenario_ids = []
+tier = "A"
+
 [[exempt]]
 item = "tst_pipeline::mux_publisher::Segmented"
 reason = "the transport in MuxPublisher's generic position (MuxSender<Segmented<P>>); public only because the newtype's inner type is, constructed by MuxPublisher alone — every binding holds MuxPublisher<HlsPublisher>, whose rows carry the coverage"
