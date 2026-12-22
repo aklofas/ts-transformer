@@ -164,8 +164,8 @@ impl SegmentPolicy {
         if std::mem::take(&mut self.warn_unused_maximum) {
             tracing::warn!(
                 max_segment_ms = self.max_segment_duration.as_millis() as u64,
-                "max_segment_duration has no effect on a stream with video; it bounds only a raw \
-                 relay whose caller cuts by itself"
+                "max_segment_duration has no effect on a MuxPublisher; it bounds only a raw relay \
+                 whose caller cuts by itself"
             );
         }
     }

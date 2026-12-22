@@ -393,9 +393,9 @@ impl PyHlsPublisherBuilder {
     /// The wall-clock age (ms) at which a segment of a raw relay whose caller
     /// cuts by itself is cut without it, counted in `HlsStats.forced_cuts`.
     /// Not used by a mux publisher, where a value other than the default logs
-    /// one warning at the first video access unit, nor before the relay's first explicit cut.
-    /// Defaults to `2 × segment_duration`; must be
-    /// `≥ segment_duration` at `build()`.
+    /// one warning at the first video access unit (none on a stream without
+    /// video), nor before the relay's first explicit cut. Defaults to
+    /// `2 × segment_duration`; must be `≥ segment_duration` at `build()`.
     ///
     /// `ms == 0` leaves the library default in place (matching the C ABI): a
     /// fresh builder is already seeded with the default, and `tst-hls`

@@ -701,7 +701,8 @@ the full producer + JavaScript client contract for both hls.js paths.
   calls `cut_segment` itself is cut without it once a segment is that old
   (default `2 × segment_duration`, must be `≥ segment_duration`), counted in
   `forced_cuts` too. A `MuxPublisher` does not use it: a value
-  other than the default logs one warning at the first video access unit.
+  other than the default logs one warning at the first video access unit, and
+  none on a stream without video.
 - **`#EXTINF` reflects media (PTS) duration** when driven through
   `MuxPublisher`; the raw `push_ts` relay path falls back to wall-clock,
   held to the target.
