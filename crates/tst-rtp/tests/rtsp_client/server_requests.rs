@@ -328,6 +328,64 @@ struct Ended {
     media_after: bool,
 }
 
+/// What the scripted server of [`rtcp_closed_after`] did, read only when
+/// the first receiver report does not come. Times count from the start of
+/// the function.
+#[derive(Default)]
+struct ServerRecord {
+    pings_answered: u32,
+    last_ping: Option<Duration>,
+    /// Why and when it returned, and so closed the control connection.
+    returned: Option<(String, Duration)>,
+}
+
+/// Why [`rtcp_closed_after`] saw no first receiver report, as far as the
+/// test can tell: whether the session or its control connection ended,
+/// whether the client still holds its RTCP port, and whether a report comes
+/// later. `ports` are the client's and the server's RTP and RTCP ports.
+fn missing_report(
+    media: &tst_rtp::RtpRecvTransport,
+    server: &JoinHandle<()>,
+    record: &std::sync::Mutex<ServerRecord>,
+    server_rtcp: &std::net::UdpSocket,
+    ports: [(u16, u16); 2],
+) -> String {
+    let [client_ports, server_ports] = ports;
+    let end_reason = media.end_reason();
+    let port_holder = match std::net::UdpSocket::bind(("0.0.0.0", client_ports.1)) {
+        Ok(_) => "free: the client no longer holds it".to_string(),
+        Err(e) => format!("not free: {e:?}"),
+    };
+    // The report after a missed one is due at most 11.25 s after the SETUP:
+    // one that comes now says that a single report was lost.
+    let later = std::time::Instant::now();
+    server_rtcp
+        .set_read_timeout(Some(Duration::from_millis(1_500)))
+        .unwrap();
+    let late_report = match server_rtcp.recv_from(&mut [0u8; 2048]) {
+        Ok((len, from)) => format!("{len} bytes from {from} after {:?}", later.elapsed()),
+        Err(e) => format!("none in {:?}: {e:?}", later.elapsed()),
+    };
+    let server_finished = server.is_finished();
+    let record = record.lock().unwrap();
+    let returned = match &record.returned {
+        Some((why, at)) => format!("returned at {at:?}: {why}"),
+        None if server_finished => "panicked".to_string(),
+        None => "still running".to_string(),
+    };
+    format!(
+        "end reason: {end_reason:?}\n\
+         scripted server: {returned}; {} pings answered, the last at {:?}\n\
+         client's RTCP port: {port_holder}\n\
+         a later report: {late_report}\n\
+         receiver reports the client read: {}\n\
+         ports (RTP, RTCP): client {client_ports:?}, server {server_ports:?}",
+        record.pings_answered,
+        record.last_ping,
+        media.rtcp_stats().rr_packets_received,
+    )
+}
+
 /// A UDP session against a scripted server, ended as `ending` says once
 /// the session's first receiver report has arrived.
 ///
@@ -338,11 +396,14 @@ struct Ended {
 /// UDP session's receiver reads its own socket, which none of this closes.
 fn rtcp_closed_after(ending: Ending) -> Ended {
     use std::net::UdpSocket;
+    use std::sync::{Arc, Mutex};
+    use std::time::Instant;
 
     use crate::fixtures::rtp_packets::build_rtp_packet;
     use crate::fixtures::wait_for;
 
     const ANSWER: &[u8] = b"RTSP/1.0 200 OK\r\nCSeq: 5\r\n\r\n";
+    let begun = Instant::now();
     // A port pair is written lower port first.
     let (a, b) = (
         UdpSocket::bind("127.0.0.1:0").unwrap(),
@@ -365,7 +426,12 @@ fn rtcp_closed_after(ending: Ending) -> Ended {
         Ending::PingAnswered454 => (None, true, "200 OK"),
         Ending::Teardown(status) => (None, false, status),
     };
+    let record = Arc::new(Mutex::new(ServerRecord::default()));
+    let server_record = Arc::clone(&record);
     let (url, peer) = scripted(move |sock| {
+        let returns = |why: String| {
+            server_record.lock().unwrap().returned = Some((why, begun.elapsed()));
+        };
         // Each message of the client, in order: its requests, and its one
         // reply to the server's request.
         let mut buf = Vec::new();
@@ -384,14 +450,14 @@ fn rtcp_closed_after(ending: Ending) -> Ended {
                 None => {
                     let mut chunk = [0u8; 4096];
                     match sock.read(&mut chunk) {
-                        Ok(0) => return,
+                        Ok(0) => return returns("the client closed".to_string()),
                         Ok(n) => buf.extend_from_slice(&chunk[..n]),
                         Err(e)
                             if matches!(
                                 e.kind(),
                                 std::io::ErrorKind::WouldBlock | std::io::ErrorKind::TimedOut
                             ) => {}
-                        Err(_) => return,
+                        Err(e) => return returns(format!("read: {e:?}")),
                     }
                     continue;
                 }
@@ -432,8 +498,13 @@ fn rtcp_closed_after(ending: Ending) -> Ended {
                 }
                 _ => format!("RTSP/1.0 200 OK\r\nCSeq: {cseq}\r\n\r\n"),
             };
-            if sock.write_all(reply.as_bytes()).is_err() {
-                return;
+            if let Err(e) = sock.write_all(reply.as_bytes()) {
+                return returns(format!("write: {e:?}"));
+            }
+            if matches!(method_of(&req), "OPTIONS" | "GET_PARAMETER") {
+                let mut record = server_record.lock().unwrap();
+                record.pings_answered += 1;
+                record.last_ping = Some(begun.elapsed());
             }
         }
     });
@@ -474,9 +545,17 @@ fn rtcp_closed_after(ending: Ending) -> Ended {
     server_rtcp
         .set_read_timeout(Some(scaled(Duration::from_secs(10))))
         .unwrap();
-    let (_, from) = server_rtcp
-        .recv_from(&mut [0u8; 2048])
-        .expect("the session's first receiver report");
+    let (_, from) = server_rtcp.recv_from(&mut [0u8; 2048]).unwrap_or_else(|e| {
+        let failed_at = begun.elapsed();
+        let why = missing_report(
+            &media,
+            &peer,
+            &record,
+            &server_rtcp,
+            [(rtp_port, rtcp_port), server_ports],
+        );
+        panic!("the session's first receiver report: {e:?} at {failed_at:?}\n{why}")
+    });
     assert_eq!(from.port(), rtcp_port);
 
     let torn_down = match ending {
