@@ -16,7 +16,8 @@ use std::time::{Duration, Instant};
 use tst_core::transport::{BrokenCause, RecvTransport, Transport, TransportError};
 use tst_test_helpers::timing::scaled;
 
-use super::{WRITE_OUT_STEP, accept_tls, step_for_test, waits_for_test};
+use super::{DISCARD_PASS, WRITE_OUT_STEP, accept_tls, step_for_test, waits_for_test};
+use crate::close::{CLOSE_DISCARD_CAP, close_in_order};
 use crate::{TcpConfig, TcpTransport};
 use certs::Certs;
 
@@ -35,15 +36,27 @@ fn sender_with<R: Send + 'static>(
     query: &str,
     receiver: impl FnOnce(TcpTransport, TcpStream) -> R + Send + 'static,
 ) -> (TcpTransport, thread::JoinHandle<R>) {
+    sender_on(query, Some(4096), receiver)
+}
+
+/// As [`sender_with`], the receiver's send buffer `sndbuf` or, for `None`,
+/// the system's own.
+fn sender_on<R: Send + 'static>(
+    query: &str,
+    sndbuf: Option<usize>,
+    receiver: impl FnOnce(TcpTransport, TcpStream) -> R + Send + 'static,
+) -> (TcpTransport, thread::JoinHandle<R>) {
     let certs = Certs::new();
     let l = small_window::small_window_listener();
     let url = certs.url(l.local_addr().unwrap().port()) + query;
     let server = certs.server.clone();
     let rx = thread::spawn(move || {
         let (s, addr) = l.accept().expect("accept");
-        socket2::SockRef::from(&s)
-            .set_send_buffer_size(4096)
-            .expect("SO_SNDBUF");
+        if let Some(bytes) = sndbuf {
+            socket2::SockRef::from(&s)
+                .set_send_buffer_size(bytes)
+                .expect("SO_SNDBUF");
+        }
         let raw = s.try_clone().expect("a second handle");
         let t = accept_tls(s, addr, &TcpConfig::default(), server).expect("accept_tls");
         receiver(t, raw)
@@ -75,21 +88,59 @@ fn send_until_refused(t: &mut TcpTransport) -> usize {
 /// arrive, and gets every byte, then `close_notify`.
 #[test]
 fn the_write_out_reads_as_bytes_arrive_not_once_a_step_loopback() {
-    a_receiver_that_writes_first_gets_every_byte(256 << 10, Duration::from_secs(10));
+    a_receiver_that_writes_first_gets_every_byte(256 << 10, "", Some(4096), BOUND, || {
+        step_for_test(Duration::from_secs(10));
+    });
 }
 
 /// Past the discard limit the write-out still reads, once a step: a
-/// receiver that writes 1.5 MiB gets on too when the steps are short.
+/// receiver that writes 1 MiB more gets on too when the steps are short.
 /// (Linux: a wait of 1 ms can take 15 ms on Windows.)
 #[cfg(target_os = "linux")]
 #[test]
 fn past_the_discard_limit_the_write_out_reads_once_a_step_loopback() {
-    a_receiver_that_writes_first_gets_every_byte(1536 << 10, Duration::from_millis(1));
+    let size = CLOSE_DISCARD_CAP + (1 << 20);
+    a_receiver_that_writes_first_gets_every_byte(size, "", Some(4096), LONG, || {
+        step_for_test(Duration::from_millis(1));
+    });
 }
 
-fn a_receiver_that_writes_first_gets_every_byte(size: usize, step: Duration) {
+/// A receiver that writes 2 or 8 MiB before it reads on gets every byte,
+/// on small buffers and on those the system sizes.
+#[test]
+fn a_receiver_that_writes_a_few_mib_first_gets_every_byte_loopback() {
+    for mib in [2, 8] {
+        for (query, sndbuf) in [("&rcvbuf=65536", Some(4096)), ("", None)] {
+            a_receiver_that_writes_first_gets_every_byte(mib << 20, query, sndbuf, LONG, || {});
+        }
+    }
+}
+
+/// Up to the discard limit the write-out reads as bytes arrive: with a step
+/// longer than the bound, a receiver that writes 12 MiB first gets every
+/// byte. A lower limit would leave it waiting for a step.
+#[test]
+fn twelve_mib_written_first_stay_within_the_discard_limit_loopback() {
+    a_receiver_that_writes_first_gets_every_byte(12 << 20, "", Some(256 << 10), LONG, || {
+        step_for_test(Duration::from_secs(10));
+    });
+}
+
+/// The longest bound a close can have, for rows the limit must decide.
+const LONG: Duration = Duration::from_secs(5);
+
+/// `query` is added to the sender's URL and `sndbuf` is the receiver's send
+/// buffer (`None`: the system's); `before` runs before the close, whose
+/// bound is `bound`.
+fn a_receiver_that_writes_first_gets_every_byte(
+    size: usize,
+    query: &str,
+    sndbuf: Option<usize>,
+    bound: Duration,
+    before: impl FnOnce(),
+) {
     let (closing, close_began) = mpsc::channel::<()>();
-    let (mut t, rx) = sender_to(move |mut t, _raw| {
+    let (mut t, rx) = sender_on(query, sndbuf, move |mut t, _raw| {
         let mut buf = vec![0u8; 64 * 1024];
         // The session tickets go out at the second read.
         let mut got = t.recv_bytes(&mut buf).expect("first read");
@@ -111,19 +162,19 @@ fn a_receiver_that_writes_first_gets_every_byte(size: usize, step: Duration) {
         }
     });
     let accepted = send_until_refused(&mut t);
-    step_for_test(step);
+    before();
     closing.send(()).unwrap();
     let t0 = Instant::now();
-    let ended = Transport::finish(&mut t);
+    let lost = close_in_order(&mut t.inner, bound, &|| false, false).map(|l| l.to_string());
     let took = t0.elapsed();
     drop(t);
     let (wrote, got, end) = rx.join().expect("receiver");
     let what = format!(
-        "finish took {took:?} and returned {ended:?}; the receiver wrote {wrote} bytes and read \
-         {got} of {accepted}, then {end:?}"
+        "the close took {took:?} and reported {lost:?}; the receiver wrote {wrote} bytes and \
+         read {got} of {accepted}, then {end:?}"
     );
     eprintln!("{what}");
-    assert!(ended.is_ok(), "{what}");
+    assert_eq!(lost, None, "{what}");
     assert_eq!(got, accepted, "{what}");
     assert!(
         matches!(
@@ -198,7 +249,7 @@ impl Finished {
     /// leaves room for before it.
     fn assert_few_waits(&self, what: &str) {
         let steps = (self.took.as_millis() / WRITE_OUT_STEP.as_millis()) as usize;
-        let most = 2 * steps + 256 + 20;
+        let most = 2 * steps + CLOSE_DISCARD_CAP / DISCARD_PASS + 20;
         eprintln!(
             "{what}: {} waits in {:?}, at most {most}; {:?}",
             self.waits, self.took, self.ended
@@ -324,6 +375,10 @@ fn a_little_room_is_enough_for_the_last_records_loopback() {
     rx.join().expect("receiver");
     eprintln!("{} waits in {:?}: {:?}", end.waits, end.took, end.ended);
     assert_eq!(end.ended, Ok(()), "the last records were not written");
+    // The room comes at 30 ms and the read-on waits one bound after the
+    // records: a write only at the deadline would make it two bounds.
+    let most = scaled(BOUND + Duration::from_millis(180));
+    assert!(end.took <= most, "finish took {:?}", end.took);
 }
 
 /// A reset while the write-out waits is reported as the reset: the write

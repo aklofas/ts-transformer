@@ -75,10 +75,22 @@ impl CloseDeadline {
     }
 }
 
-/// The most an ordinary close reads and discards after it shut its write
-/// side: a peer that keeps sending ends the reading here. A `tcps://`
-/// write-out before it stops waking for the peer's bytes at the same count.
-pub(crate) const CLOSE_DISCARD_CAP: usize = 1024 * 1024;
+/// The most an ordinary close discards of what its peer sends, in each of
+/// its two stages: a `tcps://` write-out then stops waking for the peer's
+/// bytes and reads once a step, and the read-on after it ends. A receiver
+/// that writes up to this much before it reads still gets the whole stream;
+/// one that sends more can lose the end of it, which the close reports.
+/// Large enough for a receiver that answers with a few MiB first, small
+/// enough to take a few milliseconds to read. Each stage counts from zero,
+/// and a small read as more than it was ([`READ_ON_LEAST`] here).
+pub(crate) const CLOSE_DISCARD_CAP: usize = 16 * 1024 * 1024;
+
+/// The least one read of the read-on counts against [`CLOSE_DISCARD_CAP`],
+/// so the read-on ends after 16 384 reads: a peer that writes single bytes
+/// would otherwise keep the thread busy until the deadline. No larger,
+/// because the count ends the read-on, and with it the stream of a peer
+/// that writes first: 16 384 single TS packets are 3 MB.
+const READ_ON_LEAST: usize = 1024;
 
 /// How long an ordinary close waits for a peer that takes nothing: twice
 /// the connection's smoothed round trip, at least [`CLOSE_BOUND_FLOOR`], at
@@ -374,7 +386,12 @@ fn read_on(
         if discarded >= CLOSE_DISCARD_CAP {
             return lost(
                 sock.unsent(),
-                "the receiver sent more than 1 MiB after the close began".to_string(),
+                format!(
+                    "the receiver kept sending after the close began, past the close's limit \
+                     of {} MiB or {} reads",
+                    CLOSE_DISCARD_CAP >> 20,
+                    CLOSE_DISCARD_CAP / READ_ON_LEAST
+                ),
                 None,
             );
         }
@@ -387,7 +404,7 @@ fn read_on(
         };
         match read {
             Ok(0) => return None,
-            Ok(n) => discarded += n,
+            Ok(n) => discarded += n.max(READ_ON_LEAST),
             Err(e) if e.kind() == std::io::ErrorKind::Interrupted => {}
             Err(e)
                 if matches!(
@@ -634,6 +651,167 @@ mod tests {
             d.capped(),
             "progress inside a bound of 5 s: the limit ends it"
         );
+    }
+
+    /// Large reads end the read-on at 16 MiB and small ones after 16 384
+    /// reads, whichever comes first; both report what was not sent.
+    #[test]
+    fn the_read_on_ends_at_16_mib_or_16384_reads() {
+        for (size, most) in [(16 * 1024, 1024), (188, 16_384), (1, 16_384)] {
+            let mut sock = Scripted::new(Some(5), Some(5));
+            sock.reads.extend((0..most + 10).map(|_| Ok(size)));
+            let lost = read_on_for(&mut sock, false).expect("the limit is reported");
+            assert_eq!(
+                lost.to_string(),
+                "5 bytes the sender had not yet sent were lost: the receiver kept sending \
+                 after the close began, past the close's limit of 16 MiB or 16384 reads"
+            );
+            assert_eq!(sock.reads.len(), 10, "reads of {size} bytes left");
+
+            // The receiver's end one read before the limit is in order.
+            let mut sock = Scripted::new(Some(5), Some(5));
+            sock.reads.extend((1..most).map(|_| Ok(size)));
+            sock.reads.push_back(Ok(0));
+            assert!(read_on_for(&mut sock, false).is_none());
+        }
+    }
+
+    /// A plain connection: the sender's end, and the peer's.
+    fn plain_pair() -> (InnerStream, TcpStream) {
+        let l = std::net::TcpListener::bind("127.0.0.1:0").expect("bind");
+        let near = TcpStream::connect(l.local_addr().unwrap()).expect("connect");
+        let (far, _) = l.accept().expect("accept");
+        far.set_nodelay(true).expect("TCP_NODELAY");
+        let near = PollStream::new(near).expect("the sender's end");
+        (InnerStream::Plain(near), far)
+    }
+
+    /// The longest bound a close can have, for rows the count must decide.
+    const LONG: Duration = CLOSE_BOUND_CAP;
+
+    /// A peer that writes single bytes without end ends the read-on by the
+    /// number of reads, before a long bound.
+    #[test]
+    fn single_bytes_end_the_read_on_by_the_count_of_reads_loopback() {
+        use std::io::Write;
+        let (mut near, mut far) = plain_pair();
+        let peer = std::thread::spawn(move || {
+            let mut wrote = 0usize;
+            while far.write_all(b"x").is_ok() {
+                wrote += 1;
+            }
+            wrote
+        });
+        let InnerStream::Plain(sock) = &mut near else {
+            unreachable!()
+        };
+        let mut sock = Counted { sock, reads: 0 };
+        let t0 = Instant::now();
+        let ended = read_on(&mut sock, t0 + LONG, &|| false, true);
+        let (took, reads) = (t0.elapsed(), sock.reads);
+        drop(near);
+        let wrote = peer.join().expect("peer");
+        let what = format!("{reads} reads in {took:?}, the peer wrote {wrote}");
+        eprintln!("{what}: {:?}", ended.map(|l| l.to_string()));
+        assert!(reads <= 16_384, "{what}");
+        assert!(took < LONG, "{what}");
+    }
+
+    /// The sender's socket, counting the reads that found bytes.
+    struct Counted<'a> {
+        sock: &'a mut PollStream,
+        reads: usize,
+    }
+
+    impl ReadOnSocket for Counted<'_> {
+        fn set_wait(&mut self, wait: Duration) -> Result<(), WaitRefused> {
+            self.sock.set_wait(wait)
+        }
+
+        fn read(&mut self, buf: &mut [u8]) -> io::Result<usize> {
+            let r = Read::read(self.sock, buf);
+            self.reads += usize::from(matches!(r, Ok(n) if n > 0));
+            r
+        }
+
+        fn read_now(&mut self, buf: &mut [u8]) -> io::Result<usize> {
+            self.sock.read_now(buf)
+        }
+
+        fn discard_arrived(&mut self) {
+            let _ = self.sock.discard_arrived();
+        }
+
+        fn unsent(&self) -> Option<usize> {
+            unsent(self.sock.get_ref())
+        }
+    }
+
+    /// The close of a sender that sent 1 MiB to a peer which writes
+    /// `pieces` pieces of 188 bytes, one every `every`, before it reads:
+    /// the peer reads the whole stream, and nothing is reported.
+    fn a_peer_that_writes_ts_packets_first_gets_the_stream(pieces: usize, every: Duration) {
+        use std::io::Write;
+        const STREAM: usize = 1024 * 1024;
+        let (mut near, mut far) = plain_pair();
+        let InnerStream::Plain(sock) = &near else {
+            unreachable!()
+        };
+        socket2::SockRef::from(sock.get_ref())
+            .set_send_buffer_size(2 * STREAM)
+            .expect("SO_SNDBUF");
+        let (closing, close_began) = std::sync::mpsc::channel::<()>();
+        let peer = std::thread::spawn(move || {
+            close_began.recv().expect("the close began");
+            let mut due = Instant::now();
+            for i in 0..pieces {
+                if let Err(e) = far.write_all(&[0x5A; 188]) {
+                    return (i, 0, Err(e));
+                }
+                due += every;
+                while Instant::now() < due {
+                    std::hint::spin_loop();
+                }
+            }
+            let mut got = Vec::new();
+            let end = far.read_to_end(&mut got).map(|_| ());
+            (pieces, got.len(), end)
+        });
+        let InnerStream::Plain(sock) = &mut near else {
+            unreachable!()
+        };
+        let mut out = sock.get_ref();
+        out.write_all(&vec![0x47; STREAM]).expect("the stream");
+        closing.send(()).unwrap();
+        let t0 = Instant::now();
+        let lost = close_in_order(&mut near, LONG, &|| false, false);
+        let took = t0.elapsed();
+        drop(near);
+        let (wrote, got, end) = peer.join().expect("peer");
+        let what = format!(
+            "the close took {took:?} and reported {:?}; the peer wrote {wrote} of {pieces} \
+             pieces, read {got} bytes, then {end:?}",
+            lost.map(|l| l.to_string())
+        );
+        eprintln!("{what}");
+        assert!(got == STREAM && end.is_ok(), "{what}");
+        assert!(!what.contains("lost"), "{what}");
+    }
+
+    /// 2 MiB of single TS packets take at most 11 156 reads, in the count.
+    #[test]
+    fn two_mib_of_ts_packets_written_first_do_not_cost_the_stream_loopback() {
+        a_peer_that_writes_ts_packets_first_gets_the_stream(
+            2 * 1024 * 1024 / 188 + 1,
+            Duration::ZERO,
+        );
+    }
+
+    /// Live TS packets, one every 50 us, are read nearly one by one: 6 000
+    /// of them end no read-on.
+    #[test]
+    fn live_ts_packets_do_not_end_the_read_on_early_loopback() {
+        a_peer_that_writes_ts_packets_first_gets_the_stream(6000, Duration::from_micros(50));
     }
 
     #[test]

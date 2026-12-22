@@ -116,8 +116,9 @@ impl TlsStream {
     /// reads and discards those as they arrive, so a peer blocked on its own
     /// write gets on and reads again. Bytes read do not move `deadline`.
     /// After the peer's end it waits for room alone; past
-    /// [`CLOSE_DISCARD_CAP`] too, reading once after each wait, so a peer
-    /// that floods does not keep this thread busy.
+    /// [`CLOSE_DISCARD_CAP`] (or 4 096 passes, see [`DISCARD_PASS`]) too,
+    /// reading once after each wait, so a peer that floods does not keep
+    /// this thread busy.
     ///
     /// Returns the TLS bytes left unwritten, which are dropped (the receiver
     /// reads a truncated stream), and the error that stopped the writes.
@@ -146,7 +147,9 @@ impl TlsStream {
 const WRITE_OUT_STEP: std::time::Duration = std::time::Duration::from_millis(10);
 
 /// The least one pass of the write-out's reading counts against
-/// [`CLOSE_DISCARD_CAP`].
+/// [`CLOSE_DISCARD_CAP`]: a pass costs a write, a wait and a read however
+/// little it found. More than a read of the read-on counts: the limit here
+/// ends no stream, it only slows the reading to one pass a step.
 const DISCARD_PASS: usize = 4096;
 
 #[cfg(not(test))]

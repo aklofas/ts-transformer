@@ -699,13 +699,14 @@ impl Transport for TcpTransport {
     /// until the kernel has taken none of them for its bound (twice the
     /// connection's smoothed round trip, at least 250 ms and at most 5 s)
     /// or 5 s after the close began, discarding what the peer sends
-    /// meanwhile as it arrives (past 1 MiB, once every 10 ms). It then
-    /// shuts down the write side and reads on, discarding what the peer
-    /// sends, until the peer's end of file, at most 1 MiB, the caller's
-    /// cancel (fired before the close or during it, seen within about one
-    /// tick), or the bound (counted over `tcps://` from the last bytes the
-    /// kernel took, never past those 5 s). A healthy receiver ends it at once on a local network and
-    /// after about one round trip on a remote one. A receiver that still
+    /// meanwhile as it arrives (past 16 MiB or 4 096 reading passes, once
+    /// every 10 ms). It then shuts down the write side and reads on,
+    /// discarding what the peer sends, until the peer's end of file, at most
+    /// 16 MiB or 16 384 reads, whichever comes first, the caller's cancel
+    /// (fired before the close or during it, seen within about one tick), or
+    /// the bound (counted over `tcps://` from the last bytes the kernel took,
+    /// never past those 5 s). A healthy receiver ends it at once on a local
+    /// network and after about one round trip on a remote one. A receiver that still
     /// reads holds a `tcps://` close while its kernel takes the records, up
     /// to 5 s; a stalled or silent receiver holds it for the bound, and the
     /// kernel then keeps sending what it still holds. After the caller's
@@ -734,9 +735,11 @@ impl Transport for TcpTransport {
     /// The ordinary close ([`Transport::close`]), reporting what it could not
     /// deliver: `Broken` (cause `Unspecified`) naming the TLS bytes it
     /// dropped at its bound, or the bytes the sender's kernel had not yet
-    /// sent when the peer reset the connection or sent more than 1 MiB during
-    /// the close. `Ok(())` otherwise, and after any earlier end. It never
-    /// resets the connection itself.
+    /// sent when the peer reset the connection or kept sending past the
+    /// close's limit (16 MiB or 16 384 reads). A receiver that writes several
+    /// MiB in small pieces before it reads can lose the end of the stream
+    /// this way (16 384 single TS packets are 3 MB). `Ok(())` otherwise, and
+    /// after any earlier end. It never resets the connection itself.
     ///
     /// On Linux and Android the number is the kernel's count of bytes it had
     /// not sent. Bytes the receiver had acknowledged but not read are lost

@@ -5,7 +5,8 @@
 //! 250 ms and at most 5 s: 250 ms on loopback) or 5 s after the close
 //! began; then it shuts down only its write side and reads on, discarding
 //! what the receiver sends, until the receiver's end of file, the caller's
-//! cancel (fired before the close or during it), 1 MiB, or the bound
+//! cancel (fired before the close or during it), 16 MiB or 16 384 reads
+//! (whichever comes first), or the bound
 //! (counted over `tcps://` from the last bytes the kernel took, never past
 //! those 5 s). A wake the library fires itself (a shell or a binding ending
 //! a value it owns) does not end the wait.
@@ -680,17 +681,17 @@ fn finish_after_a_stalled_send_and_the_receivers_end_of_file_returns_ok_loopback
     );
 }
 
-/// A peer that floods the closing sender ends the close's reading at 1 MiB,
+/// A peer that floods the closing sender ends the close's reading at 16 MiB,
 /// long before its bound. Both ends set their socket buffers, so neither
 /// grows once the flood has filled them (macOS grows even a set receive
 /// buffer, but only while it is nearly full, so during the fill): the flood
 /// first fills both until the peer's writes stop being accepted, and goes
 /// on writing while the close reads.
-/// What the peer wrote in all is then the close's 1 MiB plus at most what
+/// What the peer wrote in all is then the close's 16 MiB plus at most what
 /// the two buffers held, which also pins the cap from above.
 #[test]
 fn a_peer_that_floods_the_close_ends_it_at_the_discard_cap_loopback() {
-    const CAP: usize = 1024 * 1024;
+    const CAP: usize = 16 * 1024 * 1024;
     const BUFFER: usize = 128 * 1024;
     const WRITE: usize = 64 * 1024;
     let l = StdTcpListener::bind("127.0.0.1:0").expect("bind");
@@ -766,7 +767,7 @@ fn a_peer_that_floods_the_close_ends_it_at_the_discard_cap_loopback() {
          the close took {took:?}"
     );
     eprintln!("{report}");
-    assert!(took <= scaled(ms(50)), "the close was slow: {report}");
+    assert!(took <= scaled(ms(150)), "the close was slow: {report}");
     // The close read at least the cap, all of it accepted by the peer's
     // writes but the one a reset may have cut short.
     assert!(
