@@ -24,6 +24,9 @@ pub struct HlsPublisher {
     live: Arc<LiveStats>,
     #[cfg(feature = "serve")]
     pub(crate) server: Option<crate::http_server::ServerHandle>,
+    /// The time a test scripts, read in place of the clock.
+    #[cfg(test)]
+    scripted_now: Option<Arc<Mutex<Instant>>>,
 }
 
 pub(crate) struct State {
@@ -94,7 +97,17 @@ impl HlsPublisher {
             live,
             #[cfg(feature = "serve")]
             server,
+            #[cfg(test)]
+            scripted_now: None,
         })
+    }
+
+    fn now(&self) -> Instant {
+        #[cfg(test)]
+        if let Some(now) = &self.scripted_now {
+            return *now.lock().unwrap();
+        }
+        Instant::now()
     }
 
     /// Local socket address the HTTP server bound to.
@@ -157,14 +170,14 @@ impl HlsPublisher {
             });
         }
         let mut s = self.state.lock().expect("HlsPublisher poisoned");
-        let now = Instant::now();
+        let now = self.now();
         s.segmenter.set_muxed(muxed);
         s.segmenter.tick_at(now)?;
         // The time a cut spent on the disk is not the next segment's.
         let now = if s.segmenter.has_open_segment() {
             now
         } else {
-            Instant::now()
+            self.now()
         };
         s.segmenter.push_ts_at(ts_bytes, now)?;
         self.live.add_bytes(ts_bytes.len() as u64);
@@ -188,13 +201,13 @@ impl Publisher for HlsPublisher {
     fn cut_segment(&mut self) -> Result<(), HlsError> {
         let mut s = self.state.lock().expect("HlsPublisher poisoned");
         s.segmenter.note_explicit_cut();
-        s.segmenter.cut_at(None, Instant::now())
+        s.segmenter.cut_at(None, self.now())
     }
 
     fn cut_segment_with_duration(&mut self, media_duration: Duration) -> Result<(), HlsError> {
         let mut s = self.state.lock().expect("HlsPublisher poisoned");
         s.segmenter.note_explicit_cut();
-        s.segmenter.cut_at(Some(media_duration), Instant::now())
+        s.segmenter.cut_at(Some(media_duration), self.now())
     }
 
     fn cut_segment_discontinuous(&mut self, media_duration: Duration) -> Result<(), HlsError> {
@@ -202,7 +215,7 @@ impl Publisher for HlsPublisher {
         s.segmenter.note_explicit_cut();
         // Before the cut: when that fails, the next segment is still marked.
         s.segmenter.mark_discontinuity();
-        s.segmenter.cut_at(Some(media_duration), Instant::now())
+        s.segmenter.cut_at(Some(media_duration), self.now())
     }
 
     /// The configured segment duration: `#EXT-X-TARGETDURATION` is its
@@ -218,7 +231,7 @@ impl Publisher for HlsPublisher {
     /// written or counted by this call.
     fn keyframe_driven(&mut self) {
         let mut s = self.state.lock().expect("HlsPublisher poisoned");
-        s.segmenter.video_au(Instant::now());
+        s.segmenter.video_au(self.now());
     }
 
     fn forced_cuts(&self) -> u64 {
@@ -241,7 +254,7 @@ impl Publisher for HlsPublisher {
         let mut out = PublisherStats::default();
         out.segments_written = self.live.segments_written();
         out.bytes_written = self.live.bytes_pushed();
-        out.current_segment_age = self.live.current_segment_age(Instant::now());
+        out.current_segment_age = self.live.current_segment_age(self.now());
         out.last_segment_duration = self.live.last_segment_duration();
         out
     }
@@ -256,7 +269,7 @@ impl HlsPublisher {
     /// disk. Callers still own taking/shutting down the HTTP server.
     fn finalize_and_write(&mut self) -> Result<(), HlsError> {
         let mut s = self.state.lock().expect("HlsPublisher poisoned");
-        s.segmenter.finalize_at(Instant::now())?;
+        s.segmenter.finalize_at(self.now())?;
         s.finished = true;
         s.segmenter.write_playlist(true)
     }
@@ -343,6 +356,89 @@ mod tests {
         ));
         let _ = std::fs::remove_dir_all(&d);
         d
+    }
+
+    /// A files-only publisher and the clock it reads, for a test to move.
+    fn scripted(label: &str, segment: Duration) -> (HlsPublisher, Arc<Mutex<Instant>>) {
+        let cfg = HlsConfig {
+            output_dir: tmpdir(label),
+            serve: false,
+            mode: HlsMode::Event,
+            segment_duration: segment,
+            ..HlsConfig::default()
+        };
+        let mut p = HlsPublisher::with_config(cfg).unwrap();
+        let clock = Arc::new(Mutex::new(Instant::now()));
+        p.scripted_now = Some(Arc::clone(&clock));
+        (p, clock)
+    }
+
+    fn ms(n: u64) -> Duration {
+        Duration::from_millis(n)
+    }
+
+    /// H.264 video and private-data KLV into `p`.
+    fn mux_shell(p: HlsPublisher) -> tst_pipeline::MuxPublisher<HlsPublisher> {
+        use tst_core::mpegts::mux::{
+            KlvStreamType, MuxerConfig, MuxerProgramConfigBuilder, VideoCodec,
+        };
+        let mut program = MuxerProgramConfigBuilder::new(1, 0x1000);
+        program.add_video(0x100, VideoCodec::H264);
+        program.add_klv(0x101, KlvStreamType::PrivateData, true);
+        let mut config = MuxerConfig::builder();
+        config.add_program(program.build());
+        tst_pipeline::MuxPublisher::with_config(p, config.build().unwrap()).unwrap()
+    }
+
+    const KLV: [u8; 18] = [
+        0x06, 0x0E, 0x2B, 0x34, 0x02, 0x0B, 0x01, 0x01, 0x0E, 0x01, 0x03, 0x01, 0x01, 0x00, 0x00,
+        0x00, 0x01, 0x00,
+    ];
+
+    /// The listed lengths, in milliseconds.
+    fn listed(state: &Arc<Mutex<State>>) -> Vec<u64> {
+        let s = state.lock().unwrap();
+        let segments = s.segmenter.visible_segments().iter();
+        segments.map(|s| s.duration.as_millis() as u64).collect()
+    }
+
+    /// Metadata alone through the shell, with and without a cut of the
+    /// caller's at 1 s: every segment is listed with the time it was open, and
+    /// none counts as forced.
+    #[test]
+    fn a_callers_cut_leaves_a_muxed_stream_without_video_on_the_clock() {
+        use tst_core::mpegts::common::Pts90khz;
+        for every in [100, 700, 1500] {
+            for caller_cuts in [false, true] {
+                let (p, clock) = scripted("caller-cut", ms(2000));
+                let state = Arc::clone(&p.state);
+                let shell = mux_shell(p);
+                let t0 = *clock.lock().unwrap();
+                let (mut opened, mut open_for) = (None, Vec::new());
+                for at in (0..=20_000).step_by(every) {
+                    let at = at as u64;
+                    if caller_cuts && open_for.is_empty() && at > 1000 {
+                        *clock.lock().unwrap() = t0 + ms(1000);
+                        shell.cut_segment().unwrap();
+                        open_for.push(1000 - opened.take().unwrap());
+                    }
+                    *clock.lock().unwrap() = t0 + ms(at);
+                    let before = listed(&state).len();
+                    shell
+                        .push_klv(&KLV, Pts90khz::from_millis(at as i64), 0)
+                        .unwrap();
+                    if listed(&state).len() > before {
+                        open_for.push(at - opened.take().unwrap());
+                    }
+                    opened.get_or_insert(at);
+                }
+                let what = format!("every {every} ms, caller cuts: {caller_cuts}");
+                assert!(open_for.len() > 7, "{what}: {open_for:?}");
+                assert_eq!(listed(&state), open_for, "{what}");
+                let publisher = shell.finish().unwrap();
+                assert_eq!(publisher.hls_stats().forced_cuts, 0, "{what}");
+            }
+        }
     }
 
     #[test]

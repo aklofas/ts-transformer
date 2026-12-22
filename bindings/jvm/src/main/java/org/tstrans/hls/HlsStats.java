@@ -15,7 +15,8 @@ package org.tstrans.hls;
  *     come: no video access unit reached the mux publisher for a whole target duration while
  *     metadata or audio went on, or a caller that cuts by itself let a segment outlive the maximum
  *     segment duration. A GOP longer than the target does not count; the mux publisher shell cuts
- *     it in media time.
+ *     it in media time. Nor do the clock's cuts of a mux publisher that has had no video, whether
+ *     or not its caller cuts as well, or of a relay whose caller never cuts.
  * @param heldDurations Segments whose media duration, as the caller gave it with the cut, rounded
  *     above the target duration: the playlist lists the target instead.
  */

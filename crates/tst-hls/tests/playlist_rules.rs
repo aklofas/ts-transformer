@@ -277,6 +277,63 @@ fn the_playlist_goes_on_while_only_klv_arrives() {
     assert_eq!(units, listed_video, "{last}");
 }
 
+/// Metadata without video, cut once by the caller: the segments after that cut
+/// are listed with the time they were open, like those of an uncut stream.
+#[test]
+fn a_callers_cut_without_video_leaves_the_listed_lengths_true() {
+    let dir = tmpdir("caller-cut");
+    let shell = shell(&dir, HlsMode::Event, Duration::from_secs(1), 6);
+    let start = Instant::now();
+    let push = || {
+        let before = Instant::now();
+        let pts = Pts90khz::from_millis(start.elapsed().as_millis() as i64);
+        shell.push_klv(&KLV, pts, 0).unwrap();
+        (before, Instant::now())
+    };
+    push();
+    shell.cut_segment().unwrap();
+    // The pushes since the open segment's first, that one included.
+    let mut pushes = vec![push()];
+    let mut closed = 0;
+    while closed < 3 {
+        assert!(start.elapsed() < Duration::from_secs(60), "no cut comes");
+        std::thread::sleep(Duration::from_millis(50));
+        pushes.push(push());
+        let playlist = on_disk(&dir);
+        let lengths = extinf(&playlist);
+        if lengths.len() == closed + 1 {
+            continue;
+        }
+        let (first, last) = (pushes[0], pushes[pushes.len() - 1]);
+        let previous = pushes[pushes.len() - 2];
+        let (least, most) = apart(first, last);
+        let listed = lengths[closed + 1];
+        // Held only when one sleep ran far past what the clock can expect.
+        let late = apart(previous, last).1 > Duration::from_millis(400) && listed == 1.0;
+        assert!(
+            is_within(listed, least, most) || late,
+            "segment {} lists {listed} s, open for {least:?} to {most:?}: {playlist}",
+            closed + 1
+        );
+        closed += 1;
+        pushes = vec![last];
+    }
+    let publisher = shell.finish().unwrap();
+    assert_eq!(publisher.hls_stats().forced_cuts, 0);
+    publisher.finish().unwrap();
+}
+
+/// The shortest and the longest time from one push to another can be, each
+/// push given as the moments before and after it.
+fn apart(a: (Instant, Instant), b: (Instant, Instant)) -> (Duration, Duration) {
+    (b.0 - a.1, b.1 - a.0)
+}
+
+/// `listed` is written in milliseconds.
+fn is_within(listed: f64, least: Duration, most: Duration) -> bool {
+    (least.as_secs_f64() - 0.001..=most.as_secs_f64() + 0.001).contains(&listed)
+}
+
 /// KLV every 2.5 s under a 4 s target, no video ever, beside a raw relay
 /// pushed at the same moments: each muxed segment is cut before the next push
 /// would overrun the target and lists the time between the two pushes; the
@@ -314,15 +371,12 @@ fn metadata_that_never_has_video_lists_true_lengths() {
     finish(shell);
     relay.finish().unwrap();
 
-    // The shortest and the longest the time from one push to the next can be.
-    let apart = |a: (Instant, Instant), b: (Instant, Instant)| (b.0 - a.1, b.1 - a.0);
     let (muxed, relayed) = (on_disk(&dir), on_disk(&relay_dir));
     let lengths = extinf(&muxed);
     assert_eq!(lengths.len(), 3, "{muxed}");
     for (i, listed) in lengths[..2].iter().enumerate() {
         let (least, most) = apart(muxed_at[i], muxed_at[i + 1]);
-        // `#EXTINF` is written in milliseconds.
-        let exact = (least.as_secs_f64() - 0.001..=most.as_secs_f64() + 0.001).contains(listed);
+        let exact = is_within(*listed, least, most);
         let held = most >= Duration::from_millis(4499) && *listed == 4.0;
         assert!(
             exact || held,

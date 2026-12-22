@@ -3994,7 +3994,9 @@ int tst_hls_publisher_builder_min_send_rate(struct TstHlsPublisherBuilder *b,
  * mux publisher for a whole target duration while metadata or audio went
  * on, or a caller that cuts by itself let a segment outlive
  * `max_segment_duration`. A GOP longer than the target does not count; the
- * mux publisher cuts it in media time.
+ * mux publisher cuts it in media time. Nor do the clock's cuts of a mux
+ * publisher that has had no video, whether or not its caller cuts as well,
+ * or of a relay whose caller never cuts.
  *
  * Returns 0 on success, `TST_E_INVALID_CONFIG` if either pointer is null,
  * or `TST_E_HLS_CONFIG` if the publisher is finished / not an HLS

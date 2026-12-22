@@ -66,8 +66,9 @@ pub(crate) struct SegmentPolicy {
     pub(crate) grace: VecDeque<GraceEntry>,
     pub(crate) current: Option<OpenSegment>,
     /// True once keyframe-driven cutting is armed: by `keyframe_driven` before
-    /// any cut, or by the first explicit cut. Switches [`Self::tick`] from
-    /// wall-clock segmenting to standing in for cuts that do not come.
+    /// any cut, or by the first explicit cut. For a raw relay it switches
+    /// [`Self::tick`] from wall-clock segmenting to standing in for cuts that
+    /// do not come.
     has_explicit_cuts: bool,
     /// When the last video access unit arrived; `None` when none was signalled.
     last_video_at: Option<Instant>,
@@ -75,7 +76,8 @@ pub(crate) struct SegmentPolicy {
     last_push_at: Option<Instant>,
     /// The push being made comes from the shell's muxer, not from a relay.
     muxed: bool,
-    /// Segments cut on the clock while `has_explicit_cuts`. Surfaced via
+    /// Segments cut on the clock in place of a cut that did not come: video
+    /// stopped, or a relay's caller did not cut in time. Surfaced via
     /// `HlsStats::forced_cuts`.
     pub(crate) forced_cuts: u64,
     /// Caller-given durations held to the target. Surfaced via
@@ -221,39 +223,31 @@ impl SegmentPolicy {
             .last_push_at
             .map_or(Duration::ZERO, |last| now.duration_since(last));
         let next = elapsed.saturating_add(interval);
-        let next_overruns = self.held(next) != next;
-        if self.has_explicit_cuts {
-            let due = match self.last_video_at {
-                // The `MuxPublisher` shell owns the cuts while video arrives
-                // (with PSI, before a segment passes `segment_duration` of
-                // media time). Without video for a whole target duration none
-                // will come, and metadata or audio alone is cut like a stream
-                // that has no video.
-                Some(at) => {
-                    now.duration_since(at) >= Duration::from_secs(self.target_duration_secs)
-                        && (elapsed >= self.segment_duration || next_overruns)
-                }
-                None => elapsed >= self.max_segment_duration,
-            };
-            self.forced_cuts += u64::from(due);
-            due
-        } else {
-            // Raw push_ts flow (pre-muxed TS relay): no keyframe signal exists,
-            // wall-clock segmenting is all we have — unchanged v0.2.0 behavior.
-            // A muxed stream without video is cut one push early as well.
-            //
-            // NOTE: a `MuxPublisher` signals `keyframe_driven` on its first
-            // video access unit, before that unit's bytes are pushed, so its
-            // stream leaves this branch there: segment 0, including any
-            // metadata or audio pushed ahead of the first video access unit,
-            // is cut by the shell's media-time bound like every other
-            // segment. A raw relay and a stream without video take this
-            // branch until their first explicit cut, if any. Such a cut is
-            // deliberately NOT
-            // counted in `forced_cuts` (pinned by
-            // raw_mode_tick_cuts_at_segment_duration_and_forced_cuts_stays_zero).
-            elapsed >= self.segment_duration || (self.muxed && next_overruns)
-        }
+        let clock_cut = elapsed >= self.segment_duration || self.held(next) != next;
+        let (due, forced) = match self.last_video_at {
+            // The `MuxPublisher` shell owns the cuts while video arrives (with
+            // PSI, before a segment passes `segment_duration` of media time).
+            // Without video for a whole target duration none will come, and
+            // metadata or audio alone is cut like a stream without video.
+            Some(at) => {
+                let missing = now.duration_since(at);
+                let due = missing >= Duration::from_secs(self.target_duration_secs) && clock_cut;
+                (due, due)
+            }
+            // A muxed stream that has had no video: the clock cuts, whether
+            // or not the caller cuts as well.
+            None if self.muxed => (clock_cut, false),
+            // A raw relay whose caller cuts by itself.
+            None if self.has_explicit_cuts => {
+                let due = elapsed >= self.max_segment_duration;
+                (due, due)
+            }
+            // A raw relay that leaves the cuts to the clock. No keyframe is
+            // known, and its timing is left alone: no cut comes early.
+            None => (elapsed >= self.segment_duration, false),
+        };
+        self.forced_cuts += u64::from(forced);
+        due
     }
 
     /// Take the open segment out to close it; `None` when none is open. It is
