@@ -255,12 +255,18 @@ impl Segmenter {
         self.policy.discontinuity_sequence()
     }
 
-    /// Cut the open segment if the policy says so at `now`.
-    pub(crate) fn tick_at(&mut self, now: Instant) -> Result<(), HlsError> {
-        if self.policy.tick(now) {
+    /// Cut the open segment if the policy says so at `now`; whether it did.
+    pub(crate) fn tick_at(&mut self, now: Instant) -> Result<bool, HlsError> {
+        let due = self.policy.tick(now);
+        if due {
             self.cut_at(None, now)?;
         }
-        Ok(())
+        Ok(due)
+    }
+
+    /// See [`SegmentPolicy::no_cut_before`].
+    pub(crate) fn no_cut_before(&self) -> Option<Instant> {
+        self.policy.no_cut_before()
     }
 
     pub(crate) fn has_open_segment(&self) -> bool {

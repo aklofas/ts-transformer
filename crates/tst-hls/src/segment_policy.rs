@@ -266,6 +266,23 @@ impl SegmentPolicy {
         due
     }
 
+    /// A time before which [`Self::tick`] cuts no muxed stream unless a push
+    /// comes first; `None` when no segment is open. Never later than the
+    /// first cut `tick` would make, so asking it from then on misses none.
+    pub(crate) fn no_cut_before(&self) -> Option<Instant> {
+        let opened = self.current.as_ref()?.opened_at;
+        // `tick` predicts `(now - opened) + (now - last push)`, which passes
+        // the longest length listed truly half-way between these two.
+        let target = Duration::from_secs(self.target_duration_secs);
+        let last = self.last_push_at?.saturating_duration_since(opened);
+        let overruns = (target.saturating_add(ROUNDING_MARGIN).saturating_add(last)) / 2;
+        let by_clock = opened.checked_add(overruns.min(self.segment_duration))?;
+        match self.last_video_at {
+            Some(at) => Some(by_clock.max(at.checked_add(target)?)),
+            None => Some(by_clock),
+        }
+    }
+
     /// Take the open segment out to close it; `None` when none is open. It is
     /// listed once [`Self::closed`] gets it back.
     pub(crate) fn begin_close(&mut self) -> Option<OpenSegment> {
@@ -507,6 +524,45 @@ mod tests {
                 *want,
                 "video until {video_until} ms, metadata every {metadata_every} ms"
             );
+        }
+    }
+
+    /// `no_cut_before` never lies after the first cut `tick` makes, and at most
+    /// a millisecond before it: metadata alone and after video, at intervals
+    /// below and above the target.
+    #[test]
+    fn no_cut_is_due_before_the_time_stated() {
+        for segment_ms in [500, 1500, 2000, 2400] {
+            for (since_open, since_video) in [
+                (0, None),
+                (300, None),
+                (1900, None),
+                (300, Some(250)),
+                (2900, Some(1700)),
+            ] {
+                let t0 = Instant::now();
+                let mut p = policy(HlsMode::Event, segment_ms, 6);
+                p.set_muxed(true);
+                assert_eq!(p.no_cut_before(), None, "no segment is open");
+                open(&mut p, t0);
+                if let Some(at) = since_video {
+                    p.video_au(t0 + ms(at));
+                }
+                p.pushed(t0 + ms(since_open));
+                let stated = p.no_cut_before().unwrap();
+                let first = (since_open..20_000)
+                    .find(|at| p.tick(t0 + ms(*at)))
+                    .unwrap();
+                let first = t0 + ms(first);
+                let what = format!("{segment_ms} ms, pushed {since_open}, video {since_video:?}");
+                assert!(stated <= first, "{what}");
+                let due_at_once = first == t0 + ms(since_open);
+                assert!(
+                    due_at_once || first - stated <= ms(1),
+                    "{what}: {:?}",
+                    first - stated
+                );
+            }
         }
     }
 

@@ -2069,6 +2069,15 @@ tier = "A"
 [[surface]]
 kind = "rust"
 crate = "tst-hls"
+item = "tst_hls::publisher::HlsPublisher::cut_if_due"
+owning_tests = ["crates/tst-hls/src/publisher.rs", "crates/tst-hls/src/segment_policy.rs"]
+bindings = ["java:n/a(called by the mux publisher shell)", "c:n/a(called by the mux publisher shell)", "python:n/a(called by the mux publisher shell)", "swift:deferred", "kotlin:deferred"]
+scenario_ids = []
+tier = "A"
+
+[[surface]]
+kind = "rust"
+crate = "tst-hls"
 item = "tst_hls::publisher::HlsPublisher::forced_cuts"
 owning_tests = ["crates/tst-pipeline/src/mux_publisher.rs", "crates/tst-hls/tests/playlist_rules.rs"]
 bindings = ["java:n/a(read by the mux publisher shell; HlsStats has the count)", "c:n/a(read by the mux publisher shell; tst_hls_publisher_get_forced_cuts has the count)", "python:n/a(read by the mux publisher shell; HlsStats has the count)", "swift:deferred", "kotlin:deferred"]
@@ -2161,6 +2170,15 @@ kind = "rust"
 crate = "tst-core"
 item = "tst_core::publisher::Publisher::push_muxed_ts"
 owning_tests = ["crates/tst-hls/src/segmenter.rs", "crates/tst-hls/tests/playlist_rules.rs"]
+bindings = ["java:n/a(called by the mux publisher shell)", "c:n/a(called by the mux publisher shell)", "python:n/a(called by the mux publisher shell)", "swift:deferred", "kotlin:deferred"]
+scenario_ids = []
+tier = "A"
+
+[[surface]]
+kind = "rust"
+crate = "tst-core"
+item = "tst_core::publisher::Publisher::cut_if_due"
+owning_tests = ["crates/tst-pipeline/src/mux_publisher.rs", "crates/tst-hls/src/publisher.rs"]
 bindings = ["java:n/a(called by the mux publisher shell)", "c:n/a(called by the mux publisher shell)", "python:n/a(called by the mux publisher shell)", "swift:deferred", "kotlin:deferred"]
 scenario_ids = []
 tier = "A"

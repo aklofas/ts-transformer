@@ -24,6 +24,11 @@ pub struct HlsPublisher {
     live: Arc<LiveStats>,
     #[cfg(feature = "serve")]
     pub(crate) server: Option<crate::http_server::ServerHandle>,
+    /// The `MuxPublisher` shell asks before it pushes (`cut_if_due`).
+    asked_before_push: bool,
+    /// The clock cuts a muxed stream no earlier than this, as of the last
+    /// push. `None`: not known, or no segment is open.
+    no_cut_before: Option<Instant>,
     /// The time a test scripts, read in place of the clock.
     #[cfg(test)]
     scripted_now: Option<Arc<Mutex<Instant>>>,
@@ -97,6 +102,8 @@ impl HlsPublisher {
             live,
             #[cfg(feature = "serve")]
             server,
+            asked_before_push: false,
+            no_cut_before: None,
             #[cfg(test)]
             scripted_now: None,
         })
@@ -172,14 +179,21 @@ impl HlsPublisher {
         let mut s = self.state.lock().expect("HlsPublisher poisoned");
         let now = self.now();
         s.segmenter.set_muxed(muxed);
-        s.segmenter.tick_at(now)?;
+        // A shell that asks before it muxes has had its answer: a cut here
+        // would begin a segment without PAT and PMT.
+        self.asked_before_push &= muxed;
+        if !self.asked_before_push {
+            s.segmenter.tick_at(now)?;
+        }
         // The time a cut spent on the disk is not the next segment's.
         let now = if s.segmenter.has_open_segment() {
             now
         } else {
             self.now()
         };
+        self.no_cut_before = None;
         s.segmenter.push_ts_at(ts_bytes, now)?;
+        self.no_cut_before = s.segmenter.no_cut_before();
         self.live.add_bytes(ts_bytes.len() as u64);
         Ok(())
     }
@@ -196,6 +210,18 @@ impl Publisher for HlsPublisher {
     /// push early when the next would find it too long to list truly.
     fn push_muxed_ts(&mut self, ts_bytes: &[u8]) -> Result<(), HlsError> {
         self.push(ts_bytes, true)
+    }
+
+    /// Takes the publisher's lock only when a cut may be due.
+    fn cut_if_due(&mut self) -> Result<bool, HlsError> {
+        self.asked_before_push = true;
+        let now = self.now();
+        if self.no_cut_before.is_some_and(|at| now < at) {
+            return Ok(false);
+        }
+        let mut s = self.state.lock().expect("HlsPublisher poisoned");
+        s.segmenter.set_muxed(true);
+        s.segmenter.tick_at(now)
     }
 
     fn cut_segment(&mut self) -> Result<(), HlsError> {
@@ -362,8 +388,12 @@ mod tests {
 
     /// A files-only publisher and the clock it reads, for a test to move.
     fn scripted(label: &str, segment: Duration) -> (HlsPublisher, Arc<Mutex<Instant>>) {
+        scripted_in(tmpdir(label), segment)
+    }
+
+    fn scripted_in(output_dir: PathBuf, segment: Duration) -> (HlsPublisher, Arc<Mutex<Instant>>) {
         let cfg = HlsConfig {
-            output_dir: tmpdir(label),
+            output_dir,
             serve: false,
             mode: HlsMode::Event,
             segment_duration: segment,
@@ -563,6 +593,148 @@ mod tests {
         p.finalize_and_write().unwrap();
         assert_eq!(listed(&p.state), [2000, 2000]);
         assert_eq!(p.hls_stats().held_durations, 0);
+    }
+
+    /// The segments a scripted stream leaves behind: video at 20 Hz up to
+    /// `video_until` and again from 15 s, a keyframe every `key_every`, KLV
+    /// every `klv_every` from 0 to 20 s (all in milliseconds).
+    fn segments_of(
+        video_until: u32,
+        key_every: u32,
+        klv_every: u32,
+        caller_cuts: bool,
+    ) -> Vec<Vec<u8>> {
+        use tst_core::mpegts::common::Pts90khz;
+        let dir = tmpdir("segments-of");
+        let (p, clock) = scripted_in(dir.clone(), ms(2000));
+        let shell = mux_shell(p);
+        let t0 = *clock.lock().unwrap();
+        for at in (0..=20_000u32).step_by(10) {
+            *clock.lock().unwrap() = t0 + ms(at.into());
+            let pts = Pts90khz::from_millis(at.into());
+            if at % 50 == 0 && (at < video_until || (video_until > 0 && at >= 15_000)) {
+                let au = [0, 0, 0, 1, 0x65, 0x88, 0x84, 0];
+                shell.push_video(&au, pts, at % key_every == 0).unwrap();
+            }
+            if caller_cuts && at == 7000 {
+                shell.cut_segment().unwrap();
+            }
+            if at % klv_every == 0 {
+                shell.push_klv(&KLV, pts, 0).unwrap();
+            }
+        }
+        let p = shell.finish().unwrap();
+        let segments = p.stats().segments_written;
+        p.finish().unwrap();
+        let file = |seq| std::fs::read(dir.join(format!("segment_{seq:05}.ts"))).unwrap();
+        (0..segments).map(file).collect()
+    }
+
+    /// RFC 8216 §3.2: a segment holds a PAT and a PMT, and they come first. The
+    /// muxer repeats them every 100 ms, so most of the KLV pushes at 30 ms
+    /// bring none of their own accord. The rule holds at every cut of a mux
+    /// publisher: the clock's with and without video before it, the caller's,
+    /// and the ones video makes, on a keyframe or not.
+    #[test]
+    fn every_segment_of_a_mux_publisher_begins_with_pat_and_pmt() {
+        const NEVER: u32 = 1_000_000;
+        for (what, video_until, key_every, klv_every, caller_cuts, at_least) in [
+            ("no video", 0, 1000, 30, false, 9),
+            ("no video, sparse", 0, 1000, 1500, false, 9),
+            ("no video, longer than the target", 0, 1000, 3000, false, 7),
+            ("no video, the caller cuts once", 0, 1000, 30, true, 9),
+            ("video stops", 5000, 1000, 30, false, 8),
+            ("video stops, the caller cuts once", 5000, 1000, 30, true, 8),
+            ("video returns without a keyframe", 5000, 7000, 30, false, 8),
+            (
+                "video alone, returns without a keyframe",
+                5000,
+                7000,
+                NEVER,
+                false,
+                5,
+            ),
+            ("video goes on", 15_000, 1000, 30, false, 10),
+            (
+                "video goes on, no keyframe in time",
+                15_000,
+                7000,
+                30,
+                false,
+                8,
+            ),
+        ] {
+            let segments = segments_of(video_until, key_every, klv_every, caller_cuts);
+            assert!(segments.len() >= at_least, "{what}: {}", segments.len());
+            for (seq, bytes) in segments.iter().enumerate() {
+                let pid = |p: &[u8]| u16::from_be_bytes([p[1] & 0x1F, p[2]]);
+                let pids: Vec<u16> = bytes.chunks(188).take(2).map(pid).collect();
+                assert_eq!(pids, [0, 0x1000], "{what}: segment {seq}");
+            }
+        }
+    }
+
+    /// While video drives the cuts, asking the clock before each KLV unit
+    /// adds no table: the bytes of 20 s of video, alone and with KLV.
+    #[test]
+    fn a_stream_with_video_carries_no_extra_tables() {
+        for (klv_every, want) in [(1_000_000, 151_152), (30, 276_360)] {
+            let bytes: usize = segments_of(15_000, 1000, klv_every, false)
+                .iter()
+                .map(Vec::len)
+                .sum();
+            assert_eq!(bytes, want, "KLV every {klv_every} ms");
+        }
+    }
+
+    /// Once asked, the clock cuts in the answer and not inside the push that
+    /// follows, whose bytes carry no tables; a relay's push cuts again. A
+    /// segment a relay left open is judged as the muxed stream's.
+    #[test]
+    fn a_publisher_that_was_asked_does_not_cut_inside_a_push() {
+        let (mut p, clock) = scripted("asked", ms(2000));
+        let t0 = *clock.lock().unwrap();
+        let set = |at| *clock.lock().unwrap() = t0 + ms(at);
+        assert!(!p.cut_if_due().unwrap(), "no segment is open");
+        for at in [0, 1900] {
+            set(at);
+            p.push_muxed_ts(&[0x47; 188]).unwrap();
+        }
+        set(1999);
+        assert!(!p.cut_if_due().unwrap());
+        set(2000);
+        p.push_muxed_ts(&[0x47; 188]).unwrap();
+        assert!(listed(&p.state).is_empty(), "cut inside the push");
+        p.push_ts(&[0x47; 188]).unwrap();
+        assert_eq!(listed(&p.state), [2000], "a relay is cut by its push");
+        // Open since 2000; the next push, 1250 ms on, would overrun.
+        set(2700);
+        p.push_ts(&[0x47; 188]).unwrap();
+        set(3950);
+        assert!(p.cut_if_due().unwrap());
+    }
+
+    /// The question before every unit does not wait for a reader of the
+    /// playlist unless a cut may be due.
+    #[test]
+    fn asking_for_a_cut_that_is_not_due_takes_no_lock() {
+        let (mut p, clock) = scripted("ask", ms(2000));
+        p.push_muxed_ts(&[0x47; 188]).unwrap();
+        *clock.lock().unwrap() += ms(1000);
+        let state = Arc::clone(&p.state);
+        let held = state.lock().unwrap();
+        let (tx, rx) = std::sync::mpsc::channel();
+        let asking = std::thread::spawn(move || {
+            tx.send(p.cut_if_due().unwrap()).unwrap();
+            p
+        });
+        let answer = rx.recv_timeout(Duration::from_secs(20));
+        drop(held);
+        assert_eq!(answer, Ok(false), "it waited for the lock");
+        let mut p = asking.join().unwrap();
+        *clock.lock().unwrap() += ms(1000);
+        assert!(p.cut_if_due().unwrap());
+        assert_eq!(listed(&p.state), [2000]);
     }
 
     #[test]

@@ -39,6 +39,27 @@ pub trait Publisher {
         self.push_ts(ts_bytes)
     }
 
+    /// Cut the open segment if the publisher's own clock says that a cut is
+    /// due now, and answer whether it did.
+    ///
+    /// The `MuxPublisher` pipeline shell calls this before it muxes each unit
+    /// that is not video. After `true` it muxes the program tables (PAT, PMT)
+    /// ahead of the unit, so that the new segment begins with them (RFC 8216
+    /// §3.2). A cut made inside [`push_muxed_ts`](Self::push_muxed_ts) comes
+    /// too late for that: a publisher that cuts by its own clock makes the cut
+    /// here, and once it has been asked, not there. The call comes with every
+    /// such unit, so it must be cheap when nothing is due.
+    ///
+    /// The default, for a publisher that does not cut by its own clock, cuts
+    /// nothing and answers `false`. A publisher that wraps another one
+    /// forwards it together with `push_muxed_ts`; one that does not forward it
+    /// keeps the inner publisher's cuts inside the pushes. A relay that calls
+    /// `push_ts` is not asked: its tables come where the relayed stream has
+    /// them.
+    fn cut_if_due(&mut self) -> Result<bool, Self::Error> {
+        Ok(false)
+    }
+
     /// Hint that the next call to [`push_ts`] should start a new segment.
     ///
     /// Callers should invoke this on keyframe boundaries (IDR / I-frame)

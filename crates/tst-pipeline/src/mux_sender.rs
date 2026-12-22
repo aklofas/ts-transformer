@@ -329,7 +329,21 @@ impl<T: Transport> MuxSender<T> {
         push: impl FnOnce(&mut Muxer) -> Result<(), MuxError>,
     ) -> Result<(), MuxSenderError> {
         let mut inner = self.inner.lock().map_err(|_| lock_poisoned(site))?;
-        inner.push_then_drain(None, push)
+        inner.push_then_drain(|_| Ok(false), push)
+    }
+
+    /// [`Self::push`] for a shell whose transport may cut a segment before
+    /// the push: `before` runs once, under the same lock, and answers whether
+    /// the muxer must repeat PAT and PMT ahead of the unit.
+    #[cfg(feature = "std")]
+    pub(crate) fn push_after(
+        &self,
+        site: &'static str,
+        before: impl FnOnce(&mut T) -> Result<bool, TransportError>,
+        push: impl FnOnce(&mut Muxer) -> Result<(), MuxError>,
+    ) -> Result<(), MuxSenderError> {
+        let mut inner = self.inner.lock().map_err(|_| lock_poisoned(site))?;
+        inner.push_then_drain(before, push)
     }
 
     /// [`Self::push`] for a video access unit: the transport's
@@ -342,7 +356,7 @@ impl<T: Transport> MuxSender<T> {
         push: impl FnOnce(&mut Muxer) -> Result<(), MuxError>,
     ) -> Result<(), MuxSenderError> {
         let mut inner = self.inner.lock().map_err(|_| lock_poisoned(site))?;
-        inner.push_then_drain(Some((pts, key_frame)), push)
+        inner.push_then_drain(|t| t.on_video_au(pts, key_frame), push)
     }
 
     /// Run `f` over the muxer and the transport under the inner lock, for a
@@ -1298,12 +1312,12 @@ impl<T: Transport> Drop for MuxSender<T> {
 
 impl<T: Transport> Inner<T> {
     /// Shared body for every `send_*` path: closed-check → drain pending →
-    /// push (via the caller-supplied closure) → back-pressure sample →
+    /// `before` (whether a segment was cut) → push (via the caller-supplied closure) → back-pressure sample →
     /// drain muxer. Called with a closure so the push arguments (handles,
     /// PTS, data slices) don't need to be marshalled into a common enum.
     fn push_then_drain(
         &mut self,
-        video_au: Option<(Pts90khz, bool)>,
+        before: impl FnOnce(&mut T) -> Result<bool, TransportError>,
         push: impl FnOnce(&mut Muxer) -> Result<(), MuxError>,
     ) -> Result<(), MuxSenderError> {
         if self.closed {
@@ -1317,18 +1331,14 @@ impl<T: Transport> Inner<T> {
         // here happens BEFORE this call's input is touched.
         self.drain_pending()
             .map_err(|e| e.with_input_consumed(false))?;
-        // A video access unit first tells the transport (a segmenting one
-        // cuts here); a cut asks the muxer to re-emit PAT/PMT so the access
-        // unit opens the new segment. A failure here is before this call's
-        // input is touched.
-        if let Some((pts, key_frame)) = video_au {
-            let cut = self
-                .transport
-                .on_video_au(pts, key_frame)
-                .map_err(|e| MuxSenderError::from(e).with_input_consumed(false))?;
-            if cut {
-                self.muxer.request_psi();
-            }
+        // A video access unit first tells the transport, and a segmenting
+        // one cuts here, also ahead of other units; a cut asks the muxer to
+        // re-emit PAT/PMT so the unit opens the new segment. A failure here
+        // is before this call's input is touched.
+        let cut = before(&mut self.transport)
+            .map_err(|e| MuxSenderError::from(e).with_input_consumed(false))?;
+        if cut {
+            self.muxer.request_psi();
         }
         // Push new content. Sample back-pressure between the push (queue at
         // peak) and the drain (queue back to zero).
@@ -2685,7 +2695,7 @@ mod cancel_tests {
             b_s.inner
                 .lock()
                 .unwrap()
-                .push_then_drain(None, |m| reference(m))
+                .push_then_drain(|_| Ok(false), |m| reference(m))
                 .unwrap();
             let (got, want) = (a_out.lock().unwrap(), b_out.lock().unwrap());
             assert!(!want.is_empty(), "{name}: reference produced no bytes");

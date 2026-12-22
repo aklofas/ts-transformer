@@ -10,7 +10,7 @@ use std::time::Duration;
 
 use tst_core::error::MuxError;
 use tst_core::mpegts::common::Pts90khz;
-use tst_core::mpegts::mux::{MuxStreamKind, MuxerConfig};
+use tst_core::mpegts::mux::{MuxStreamKind, Muxer, MuxerConfig};
 use tst_core::publisher::{Publisher, PublisherStats};
 use tst_core::transport::{BrokenCause, Transport, TransportError};
 
@@ -139,6 +139,11 @@ impl MuxPublisherStatsHandle {
 /// keyframe or not, begins a segment. The one it closes began without the
 /// shell, so the publisher times it (a cut with a zero duration); the new one
 /// is marked discontinuous when rule 4 would mark it.
+///
+/// [`MuxPublisher`] lets the publisher make such a cut before it muxes a unit
+/// that is not video ([`Publisher::cut_if_due`]), so that segment begins with
+/// PAT and PMT too. Used on its own, this transport does not ask, and the
+/// publisher cuts when the bytes reach it.
 ///
 /// `last_video_pts` and the open segment's start are recorded when the hook
 /// runs, before the muxer push. A push the muxer then rejects (a full
@@ -566,6 +571,21 @@ impl<P: Publisher + Send> MuxPublisher<P> {
         )
     }
 
+    /// Push a unit that is not video. A cut that the publisher's own clock
+    /// has due comes first, and then PAT and PMT, so that they begin the new
+    /// segment ([`Publisher::cut_if_due`]).
+    fn push_other(
+        &self,
+        site: &'static str,
+        push: impl FnOnce(&mut Muxer) -> Result<(), MuxError>,
+    ) -> Result<(), MuxPublisherError<P::Error>> {
+        let before = |seg: &mut Segmented<P>| {
+            let cut = seg.publisher.cut_if_due();
+            cut.map_err(|e| seg.fail(e))
+        };
+        self.done(self.0.push_after(site, before, push))
+    }
+
     /// Push one KLV unit.
     ///
     /// `metadata_service_id` is the metadata service id written into the
@@ -577,7 +597,7 @@ impl<P: Publisher + Send> MuxPublisher<P> {
         pts: Pts90khz,
         metadata_service_id: u8,
     ) -> Result<(), MuxPublisherError<P::Error>> {
-        self.done(self.0.send_klv(klv, pts, metadata_service_id))
+        self.push_other("push_klv", |m| m.push_klv(klv, pts, metadata_service_id))
     }
 
     /// Push one audio frame.
@@ -586,7 +606,7 @@ impl<P: Publisher + Send> MuxPublisher<P> {
         frames: &[u8],
         pts: Pts90khz,
     ) -> Result<(), MuxPublisherError<P::Error>> {
-        self.done(self.0.send_audio(frames, pts))
+        self.push_other("push_audio", |m| m.push_audio(frames, pts))
     }
 
     /// Push one subtitle payload.
@@ -595,7 +615,7 @@ impl<P: Publisher + Send> MuxPublisher<P> {
         payload: &[u8],
         pts: Pts90khz,
     ) -> Result<(), MuxPublisherError<P::Error>> {
-        self.done(self.0.send_subtitle(payload, pts))
+        self.push_other("push_subtitle", |m| m.push_subtitle(pts, payload))
     }
 
     /// Push one data payload on the muxer's single data stream.
@@ -606,7 +626,7 @@ impl<P: Publisher + Send> MuxPublisher<P> {
     ///
     /// [`Muxer::push_data_to`]: tst_core::mpegts::mux::Muxer::push_data_to
     pub fn push_data(&self, data: &[u8], pts: Pts90khz) -> Result<(), MuxPublisherError<P::Error>> {
-        self.done(self.0.send_data(data, pts))
+        self.push_other("push_data", |m| m.push_data(data, pts))
     }
 
     /// Explicit segment-cut hint.
@@ -2110,6 +2130,9 @@ mod tests {
         fn push_muxed_ts(&mut self, ts: &[u8]) -> Result<(), MemErr> {
             self.0.push_muxed_ts(ts)
         }
+        fn cut_if_due(&mut self) -> Result<bool, MemErr> {
+            self.0.cut_if_due()
+        }
         fn cut_segment(&mut self) -> Result<(), MemErr> {
             self.0.cut_segment()
         }
@@ -2244,6 +2267,145 @@ mod tests {
         assert_eq!(mp.finish().unwrap().cuts, [(Duration::ZERO, false)]);
         let mp = shell_after_a_publisher_cut();
         assert_eq!(mp.finish().unwrap().cuts, [(Duration::ZERO, false)]);
+    }
+
+    /// Video, KLV, audio, subtitle and data, on the PIDs 0x100 to 0x104.
+    fn all_kinds_config() -> MuxerConfig {
+        use tst_core::mpegts::mux::{
+            AudioCodec, KlvStreamType, MuxerProgramConfigBuilder, SubtitleCodec, VideoCodec,
+        };
+        let mut prog = MuxerProgramConfigBuilder::new(1, 0x1000);
+        prog.add_video(0x100, VideoCodec::H264);
+        prog.add_klv(0x101, KlvStreamType::PrivateData, true);
+        prog.add_audio(0x102, AudioCodec::Aac);
+        prog.add_subtitle(0x103, SubtitleCodec::WebVttInTs);
+        prog.add_data(0x104, 0xF0, true);
+        let mut b = MuxerConfig::builder();
+        b.add_program(prog.build());
+        b.build().unwrap()
+    }
+
+    /// Push one unit of each kind, 1 ms apart, in the order of the PIDs.
+    fn push_all_kinds<P: Publisher + Send>(
+        mp: &MuxPublisher<P>,
+        at_ms: i64,
+    ) -> Result<(), MuxPublisherError<P::Error>> {
+        let pts = |i| Pts90khz::from_millis(at_ms + i);
+        mp.push_video(&h264_au(), pts(0), true)?;
+        mp.push_klv(&[0x11; 40], pts(1), 0)?;
+        mp.push_audio(&[0x22; 40], pts(2))?;
+        mp.push_subtitle(&[0x33; 40], pts(3))?;
+        mp.push_data(&[0x44; 40], pts(4))
+    }
+
+    fn pids(ts: &[u8]) -> Vec<u16> {
+        ts.chunks(188)
+            .map(|p| u16::from_be_bytes([p[1] & 0x1F, p[2]]))
+            .collect()
+    }
+
+    /// Cuts by its own clock when asked, `due` times; `broken` fails the ask.
+    #[derive(Default)]
+    struct Clocked {
+        segments: Vec<Vec<u8>>,
+        asked: u32,
+        due: u32,
+        broken: bool,
+    }
+
+    impl Publisher for Clocked {
+        type Error = MemErr;
+        fn push_ts(&mut self, ts: &[u8]) -> Result<(), MemErr> {
+            if self.segments.is_empty() {
+                self.segments.push(Vec::new());
+            }
+            self.segments.last_mut().unwrap().extend_from_slice(ts);
+            Ok(())
+        }
+        fn cut_if_due(&mut self) -> Result<bool, MemErr> {
+            self.asked += 1;
+            if self.broken {
+                return Err(MemErr);
+            }
+            let cut = self.due > 0;
+            if cut {
+                self.due -= 1;
+                self.segments.push(Vec::new());
+            }
+            Ok(cut)
+        }
+        fn cut_segment(&mut self) -> Result<(), MemErr> {
+            Ok(())
+        }
+        fn segment_duration(&self) -> Option<Duration> {
+            TARGET
+        }
+        fn finish(self) -> Result<(), MemErr> {
+            Ok(())
+        }
+        fn stats(&self) -> PublisherStats {
+            PublisherStats::default()
+        }
+    }
+
+    /// The publisher is asked before every unit but video, and the unit it
+    /// cuts for comes after PAT and PMT, whatever its kind.
+    #[test]
+    fn a_cut_by_the_publishers_clock_is_followed_by_pat_and_pmt() {
+        let mp = MuxPublisher::with_config(Clocked::default(), all_kinds_config()).unwrap();
+        push_all_kinds(&mp, 0).unwrap();
+        mp.0.with_transport(|t| {
+            assert_eq!(t.publisher.asked, 4);
+            t.publisher.due = 4;
+        });
+        push_all_kinds(&mp, 10).unwrap();
+        let p = mp.finish().unwrap();
+        assert_eq!(p.asked, 8);
+        let begins: Vec<Vec<u16>> = p.segments.iter().map(|s| pids(s)[..3].to_vec()).collect();
+        let want = [0x100, 0x101, 0x102, 0x103, 0x104].map(|pid| vec![0, 0x1000, pid]);
+        assert_eq!(begins, want);
+    }
+
+    /// A cut that fails is the publisher's error, and nothing of the unit is
+    /// muxed: the caller may push it again.
+    #[test]
+    fn a_failed_cut_by_the_publishers_clock_refuses_the_unit() {
+        let mp = MuxPublisher::with_config(Clocked::default(), all_kinds_config()).unwrap();
+        push_all_kinds(&mp, 0).unwrap();
+        let before = mp.0.with_transport(|t| {
+            t.publisher.broken = true;
+            t.publisher.segments.clone()
+        });
+        let err = mp.push_klv(&[0x11; 40], Pts90khz::from_millis(10), 0);
+        assert!(matches!(err, Err(MuxPublisherError::Publisher(MemErr))));
+        assert_eq!(mp.finish().unwrap().segments, before);
+    }
+
+    /// A publisher that does not take part gets what the muxer makes, byte for
+    /// byte: no cut and no extra table.
+    #[test]
+    fn a_publisher_without_a_clock_gets_the_muxers_bytes() {
+        let p = MemoryPublisher { buffers: vec![] };
+        let mp = MuxPublisher::with_config(p, all_kinds_config()).unwrap();
+        push_all_kinds(&mp, 0).unwrap();
+        // No second keyframe: this publisher has no bound, so one would cut.
+        let mut muxer = Muxer::new(all_kinds_config()).unwrap();
+        let pts = |ms| Pts90khz::from_millis(ms);
+        muxer.push_video(&h264_au(), pts(0), true).unwrap();
+        muxer.push_klv(&[0x11; 40], pts(1), 0).unwrap();
+        muxer.push_audio(&[0x22; 40], pts(2)).unwrap();
+        muxer.push_subtitle(pts(3), &[0x33; 40]).unwrap();
+        muxer.push_data(&[0x44; 40], pts(4)).unwrap();
+        for i in 5..60 {
+            mp.push_klv(&[0x11; 40], pts(i), 0).unwrap();
+            muxer.push_klv(&[0x11; 40], pts(i), 0).unwrap();
+        }
+        let mut want = vec![0; 188 * 200];
+        let n = muxer.pull(&mut want);
+        assert_eq!(
+            mp.0.with_transport(|t| t.publisher.buffers.concat()),
+            want[..n]
+        );
     }
 
     /// Bytes that reach the publisher before the first video AU (metadata

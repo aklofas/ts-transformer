@@ -63,6 +63,8 @@ expected_sym() { # <trait method> -> required C symbol, or "SKIP:<reason>"
         keyframe_driven)            echo "SKIP:sent by the MuxPublisher shell; no raw-C caller needs it" ;;
         # The MuxPublisher shell pushes with this what its own muxer made.
         push_muxed_ts)              echo "SKIP:called by the MuxPublisher shell; a raw-C caller relays with push_ts" ;;
+        # The MuxPublisher shell asks this before it muxes a unit.
+        cut_if_due)                 echo "SKIP:called by the MuxPublisher shell; a raw-C relay is cut inside push_ts" ;;
         # Read by the MuxPublisher shell before it cuts; a C caller reads the
         # count with tst_hls_publisher_get_forced_cuts.
         forced_cuts)                echo "SKIP:read by the MuxPublisher shell; C has the HLS getter" ;;

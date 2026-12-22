@@ -7432,6 +7432,7 @@ impl core::panic::unwind_safe::RefUnwindSafe for tst_core::publisher::PublisherS
 impl core::panic::unwind_safe::UnwindSafe for tst_core::publisher::PublisherStats
 pub trait tst_core::publisher::Publisher
 pub type tst_core::publisher::Publisher::Error: core::error::Error + core::marker::Send + core::marker::Sync + 'static
+pub fn tst_core::publisher::Publisher::cut_if_due(&mut self) -> core::result::Result<bool, Self::Error>
 pub fn tst_core::publisher::Publisher::cut_segment(&mut self) -> core::result::Result<(), Self::Error>
 pub fn tst_core::publisher::Publisher::cut_segment_discontinuous(&mut self, core::time::Duration) -> core::result::Result<(), Self::Error>
 pub fn tst_core::publisher::Publisher::cut_segment_with_duration(&mut self, core::time::Duration) -> core::result::Result<(), Self::Error>
