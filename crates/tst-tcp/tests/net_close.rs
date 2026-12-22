@@ -1195,6 +1195,74 @@ mod tls {
         );
     }
 
+    /// A receiver that writes without end and never reads: the bytes the
+    /// close reads from it do not move the bound, which counts from the last
+    /// byte the kernel took, so the close ends at the bound and reports the
+    /// records it dropped.
+    #[test]
+    fn a_receiver_that_only_writes_does_not_hold_the_close_past_its_bound_loopback() {
+        let certs = Certs::new();
+        let l = small_window_listener();
+        let port = l.local_addr().unwrap().port();
+        let server = Arc::clone(&certs.server);
+        let (closing, close_began) = mpsc::channel::<Instant>();
+        let peer = thread::spawn(move || {
+            let (s, addr) = l.accept().expect("peer accept");
+            let mut t = tst_tcp::tls::accept_tls(s, addr, &TcpConfig::default(), server)
+                .expect("accept_tls");
+            let mut buf = vec![0u8; 64 * 1024];
+            let mut got = t.recv_bytes(&mut buf).expect("first read");
+            close_began.recv().expect("the close began");
+            let until = Instant::now() + scaled(Duration::from_secs(20));
+            let mut wrote = 0usize;
+            loop {
+                assert!(Instant::now() < until, "still writing after {wrote} bytes");
+                match t.send_bytes(&[0x5A; 16 * 1024]) {
+                    Ok(()) => wrote += 16 * 1024,
+                    Err(TransportError::Backpressure { .. }) => {}
+                    Err(_) => break,
+                }
+            }
+            loop {
+                match t.recv_bytes(&mut buf) {
+                    Ok(n) => got += n,
+                    Err(e) => return (wrote, got, e),
+                }
+            }
+        });
+        let mut t = TcpTransport::connect(&certs.url(port)).expect("connect");
+        let accepted = send_until_refused(&mut t, &numbered(BUNDLE * 8000), 3);
+        let mut ended = None;
+        let took = timed_end(&closing, || ended = Some(Transport::finish(&mut t)));
+        drop(t);
+        let (wrote, got, end) = peer.join().expect("peer");
+        let what = format!(
+            "finish took {took:?} and returned {ended:?}; the receiver wrote {wrote} bytes and \
+             read {got} of {accepted}, then {end:?}"
+        );
+        eprintln!("{what}");
+        assert!(
+            took >= at_least_the_bound() && took <= at_most_the_bound(),
+            "{what}"
+        );
+        assert!(
+            matches!(&ended, Some(Err(TransportError::Broken { msg, .. }))
+                if msg.contains("bytes of TLS records were lost")),
+            "{what}"
+        );
+        assert!(got < accepted, "{what}");
+        assert!(
+            !matches!(
+                end,
+                TransportError::Broken {
+                    cause: BrokenCause::CleanEof,
+                    ..
+                }
+            ),
+            "{what}"
+        );
+    }
+
     /// After the caller's cancel the close does not wait, but it still
     /// writes what the send buffer takes at once: the `close_notify` reaches
     /// a receiver that has read every byte, after `Transport::finish`,
@@ -1492,9 +1560,8 @@ mod tls {
         }
     }
 
-    /// How long waits of 10 ms, the write-out's step, take while a close
-    /// runs: the close reads what the receiver wrote once per step, so a
-    /// system that lengthens the waits slows the receiver's writes.
+    /// How long waits of 10 ms take while a close runs: long ones say that
+    /// the system held threads up, the close's among them.
     struct ShortWaits {
         stop: Arc<AtomicBool>,
         waits: thread::JoinHandle<Vec<Duration>>,
@@ -1581,8 +1648,8 @@ mod tls {
         }
 
         /// How long the end took, when the receiver resumed, its writes
-        /// (steady steps: the close read them slowly; one long gap: it, or
-        /// the kernel, stood still), and its reads
+        /// (the close reads them as they arrive, so a long gap says that it,
+        /// or the kernel, stood still), and its reads
         /// as stretches (a gap over 20 ms starts a new one), in milliseconds
         /// from the close's start.
         fn describe(&self, took: Duration) -> String {

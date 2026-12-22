@@ -309,7 +309,7 @@ impl ReadOnSocket for PollStream {
     }
 
     fn discard_arrived(&mut self) {
-        PollStream::discard_arrived(self);
+        let _ = PollStream::discard_arrived(self);
     }
 
     fn unsent(&self) -> Option<usize> {
@@ -382,7 +382,7 @@ fn read_on(
             Err(WaitRefused::Pending(e)) => {
                 return lost(sock.unsent(), read_error(&e), e.raw_os_error());
             }
-            Err(WaitRefused::Alone(_)) => (sock.read_now(&mut chunk), false),
+            Err(WaitRefused::Alone) => (sock.read_now(&mut chunk), false),
         };
         match read {
             Ok(0) => return None,
@@ -495,7 +495,7 @@ mod tests {
     /// What macOS answers once both directions have ended: `EINVAL`, no
     /// error pending.
     fn refused_alone() -> WaitRefused {
-        WaitRefused::Alone(io::Error::from_raw_os_error(22))
+        WaitRefused::Alone
     }
 
     /// A refused wait that carries the socket's pending error stands for
@@ -576,7 +576,7 @@ mod tests {
         );
 
         let mut sock = Scripted::new(None, None);
-        sock.refuse_wait = Some(|| WaitRefused::Alone(io::ErrorKind::InvalidInput.into()));
+        sock.refuse_wait = Some(refused_alone);
         assert!(read_on_for(&mut sock, true).is_none());
         assert_eq!(sock.reads_without_a_wait, 1);
     }

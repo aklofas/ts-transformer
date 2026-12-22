@@ -24,18 +24,23 @@ use std::time::Instant;
 #[cfg(windows)]
 use tst_core::cancel::CANCEL_POLL_INTERVAL;
 
+// The poll events for room in the send buffer and for data to read.
+#[cfg(all(unix, feature = "tls"))]
+use libc::{POLLIN as ARRIVED, POLLOUT as ROOM};
+#[cfg(windows)]
+use windows_sys::Win32::Networking::WinSock::{POLLRDNORM as ARRIVED, POLLWRNORM as ROOM};
+
 /// A wait [`PollStream::set_wait`] could not set. Linux never refuses one
 /// and Windows sets no option; macOS refuses every socket option on a
 /// connection the peer reset, and on one whose both directions have ended,
 /// in order too.
-// Windows never refuses, and only the TLS write-out reads the error of a
-// refusal alone.
-#[cfg_attr(any(windows, not(feature = "tls")), allow(dead_code))]
+// Windows never refuses.
+#[cfg_attr(windows, allow(dead_code))]
 pub(crate) enum WaitRefused {
     /// The socket's pending error, which the refusal stands for.
     Pending(io::Error),
     /// The refusal, with no error pending.
-    Alone(io::Error),
+    Alone,
 }
 
 pub(crate) struct PollStream {
@@ -73,9 +78,9 @@ impl PollStream {
             self.sock
                 .set_read_timeout(Some(wait))
                 .and_then(|()| self.sock.set_write_timeout(Some(wait)))
-                .map_err(|e| match self.sock.take_error() {
+                .map_err(|_| match self.sock.take_error() {
                     Ok(Some(pending)) => WaitRefused::Pending(pending),
-                    _ => WaitRefused::Alone(e),
+                    _ => WaitRefused::Alone,
                 })
         }
     }
@@ -109,19 +114,49 @@ impl PollStream {
     }
 
     /// Read and discard what the peer has sent, without waiting (at most
-    /// 64 reads of 16 KiB).
-    pub(crate) fn discard_arrived(&mut self) {
+    /// 64 reads of 16 KiB). Whether more can come: not after the peer's end
+    /// of file or a read error.
+    pub(crate) fn discard_arrived(&mut self) -> bool {
         let Ok(raw) = self.begin_no_wait() else {
-            return;
+            return false;
         };
         let mut chunk = [0u8; 16 * 1024];
+        let mut open = true;
         for _ in 0..64 {
             match raw.read(&mut chunk) {
-                Ok(0) | Err(_) => break,
+                Ok(0) => {
+                    open = false;
+                    break;
+                }
                 Ok(_) => {}
+                Err(e) => {
+                    open = matches!(
+                        e.kind(),
+                        io::ErrorKind::WouldBlock | io::ErrorKind::Interrupted
+                    );
+                    break;
+                }
             }
         }
         self.end_no_wait();
+        open
+    }
+
+    /// Wait up to `wait` for room in the send buffer or, with `arrivals`,
+    /// for something to read (data, the peer's end or an error), and say
+    /// whether there is something to read. A socket whose peer has ended
+    /// reads as ready for ever, so a caller that has read the end passes
+    /// `arrivals` false.
+    #[cfg(feature = "tls")]
+    pub(crate) fn wait_for_room(&self, wait: Duration, arrivals: bool) -> io::Result<bool> {
+        let asked = if arrivals { ROOM | ARRIVED } else { ROOM };
+        let seen = poll_socket(&self.sock, asked, wait)?;
+        if seen & ROOM == 0 && seen != 0 && !arrivals {
+            // Only a hang-up or an error, reported at once on every wait
+            // (Windows, after the peer's end).
+            std::thread::sleep(wait.min(HUNG_UP_STEP));
+        }
+        Ok(arrivals && seen & !ROOM != 0)
     }
 
     /// One call on the socket. On Windows it is retried while `WSAPoll`
@@ -188,7 +223,7 @@ enum Readiness {
 
 /// How long a call waits between tries once the socket reports only a
 /// hang-up.
-#[cfg(any(windows, test))]
+#[cfg(any(windows, test, feature = "tls"))]
 const HUNG_UP_STEP: Duration = Duration::from_millis(5);
 
 /// One non-blocking `op`, retried while the socket reports ready, for at
@@ -247,32 +282,63 @@ fn tick_expired() -> io::Error {
 /// [`Readiness::HungUp`].
 #[cfg(windows)]
 fn wait_ready(sock: &TcpStream, write: bool, left: Duration) -> io::Result<Readiness> {
-    use std::os::windows::io::AsRawSocket;
-    use windows_sys::Win32::Networking::WinSock::{
-        POLLERR, POLLHUP, POLLNVAL, POLLRDNORM, POLLWRNORM, SOCKET_ERROR, WSAGetLastError,
-        WSAPOLLFD, WSAPoll,
-    };
-    let want = if write { POLLWRNORM } else { POLLRDNORM };
-    let mut fd = WSAPOLLFD {
-        fd: sock.as_raw_socket() as usize,
-        events: want,
-        revents: 0,
-    };
-    // Round up: a remainder under a millisecond still waits.
-    let ms = left.as_micros().div_ceil(1000).min(i32::MAX as u128) as i32;
-    // SAFETY: one valid WSAPOLLFD, alive for the call.
-    let r = unsafe { WSAPoll(&mut fd, 1, ms) };
-    if r == SOCKET_ERROR {
-        // SAFETY: no preconditions.
-        return Err(io::Error::from_raw_os_error(unsafe { WSAGetLastError() }));
-    }
-    Ok(if r == 0 {
+    use windows_sys::Win32::Networking::WinSock::{POLLERR, POLLHUP, POLLNVAL};
+    let want = if write { ROOM } else { ARRIVED };
+    let seen = poll_socket(sock, want, left)?;
+    Ok(if seen == 0 {
         Readiness::TimedOut
-    } else if fd.revents & (want | POLLERR | POLLNVAL) == 0 && fd.revents & POLLHUP != 0 {
+    } else if seen & (want | POLLERR | POLLNVAL) == 0 && seen & POLLHUP != 0 {
         Readiness::HungUp
     } else {
         Readiness::Ready
     })
+}
+
+/// One poll of `sock` for `events`, for up to `left`: what it reported, 0
+/// when the time ran out (or a signal ended the wait).
+#[cfg(any(windows, feature = "tls"))]
+fn poll_socket(sock: &TcpStream, events: i16, left: Duration) -> io::Result<i16> {
+    // Round up: a remainder under a millisecond still waits.
+    let ms = left.as_micros().div_ceil(1000).min(i32::MAX as u128) as i32;
+    #[cfg(windows)]
+    {
+        use std::os::windows::io::AsRawSocket;
+        use windows_sys::Win32::Networking::WinSock::{
+            SOCKET_ERROR, WSAGetLastError, WSAPOLLFD, WSAPoll,
+        };
+        let mut fd = WSAPOLLFD {
+            fd: sock.as_raw_socket() as usize,
+            events,
+            revents: 0,
+        };
+        // SAFETY: one valid WSAPOLLFD, alive for the call.
+        let r = unsafe { WSAPoll(&mut fd, 1, ms) };
+        if r == SOCKET_ERROR {
+            // SAFETY: no preconditions.
+            return Err(io::Error::from_raw_os_error(unsafe { WSAGetLastError() }));
+        }
+        Ok(if r == 0 { 0 } else { fd.revents })
+    }
+    #[cfg(not(windows))]
+    {
+        use std::os::fd::AsRawFd;
+        let mut fd = libc::pollfd {
+            fd: sock.as_raw_fd(),
+            events,
+            revents: 0,
+        };
+        // SAFETY: one valid pollfd, alive for the call.
+        let r = unsafe { libc::poll(&mut fd, 1, ms) };
+        if r < 0 {
+            let e = io::Error::last_os_error();
+            return if e.kind() == io::ErrorKind::Interrupted {
+                Ok(0)
+            } else {
+                Err(e)
+            };
+        }
+        Ok(if r == 0 { 0 } else { fd.revents })
+    }
 }
 
 #[cfg(test)]

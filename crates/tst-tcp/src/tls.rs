@@ -11,7 +11,7 @@ use rustls::{ClientConfig, ClientConnection, ServerConfig, ServerConnection, Str
 use crate::close::CloseDeadline;
 use crate::config::TcpConfig;
 use crate::error::TcpError;
-use crate::poll_stream::{PollStream, WaitRefused};
+use crate::poll_stream::PollStream;
 use crate::recv_knobs::apply_knobs;
 use crate::transport::TcpTransport;
 use crate::url::TcpUrl;
@@ -111,14 +111,11 @@ impl TlsStream {
     /// write them while the send buffer takes bytes, until all are written,
     /// `deadline` (which every write the kernel takes bytes of moves on),
     /// `stop()` or a socket error; at the deadline or the stop,
-    /// what the send buffer takes without a wait is still written. A wait
-    /// the socket refuses stands for the error it has pending; with none
-    /// pending, what the send buffer takes without a wait is written and
-    /// the write-out ends there (it runs before the write side is shut, so
-    /// on macOS only a reset connection refuses it, its error pending
-    /// unless a read took it). A wait (at most [`WRITE_OUT_STEP`]) in which
-    /// the send buffer took nothing reads and discards what the peer has
-    /// sent since, so a peer blocked on its own write does not stop reading.
+    /// what the send buffer takes without a wait is still written. While
+    /// there is no room it waits for room or for bytes from the peer, and
+    /// reads and discards those as they arrive, so a peer blocked on its own
+    /// write gets on and reads again. Bytes read do not move `deadline`.
+    /// After the peer's end it waits for room alone.
     ///
     /// Returns the TLS bytes left unwritten, which are dropped (the receiver
     /// reads a truncated stream), and the error that stopped the writes.
@@ -142,27 +139,55 @@ impl TlsStream {
     }
 }
 
-/// The longest a write-out waits for room before it reads what the peer
-/// sent meanwhile: a peer that writes while it waits for us is drained a
-/// receive buffer per step, so its writes end within the close's bound and
-/// it reads again.
+/// The longest one wait of a write-out: how soon it sees `stop()`, and
+/// room too small for the system to call the socket writable.
 const WRITE_OUT_STEP: std::time::Duration = std::time::Duration::from_millis(10);
 
-/// Write what the send buffer takes without a wait: the end of a
-/// write-out that ran out its bound or was stopped. The error, if a write
-/// failed for another reason than a full buffer.
-fn write_what_fits<C, D>(conn: &mut C, sock: &mut PollStream) -> Option<io::Error>
+#[cfg(not(test))]
+fn write_out_step() -> std::time::Duration {
+    WRITE_OUT_STEP
+}
+
+#[cfg(test)]
+thread_local! {
+    static STEP: std::cell::Cell<std::time::Duration> = const { std::cell::Cell::new(WRITE_OUT_STEP) };
+    static WAITS: std::cell::Cell<usize> = const { std::cell::Cell::new(0) };
+}
+
+/// The step of this thread's write-outs ([`step_for_test`]); each call is
+/// one wait, and is counted ([`waits_for_test`]).
+#[cfg(test)]
+fn write_out_step() -> std::time::Duration {
+    WAITS.set(WAITS.get() + 1);
+    STEP.get()
+}
+
+#[cfg(test)]
+fn step_for_test(step: std::time::Duration) {
+    STEP.set(step);
+}
+
+#[cfg(test)]
+fn waits_for_test() -> usize {
+    WAITS.get()
+}
+
+/// Write what the send buffer takes without a wait: whether it took any
+/// bytes, and the error, if a write failed for another reason than a full
+/// buffer.
+fn write_what_fits<C, D>(conn: &mut C, sock: &mut PollStream) -> (bool, Option<io::Error>)
 where
     C: std::ops::DerefMut<Target = rustls::ConnectionCommon<D>>,
 {
-    let Ok(raw) = sock.begin_no_wait() else {
-        return None;
+    let raw = match sock.begin_no_wait() {
+        Ok(raw) => raw,
+        Err(e) => return (false, Some(e)),
     };
-    let mut err = None;
+    let (mut took, mut err) = (false, None);
     while conn.wants_write() {
         match conn.write_tls(raw) {
             Ok(0) => break,
-            Ok(_) => {}
+            Ok(_) => took = true,
             Err(e) if e.kind() == io::ErrorKind::Interrupted => {}
             Err(e) => {
                 if e.kind() != io::ErrorKind::WouldBlock {
@@ -173,7 +198,7 @@ where
         }
     }
     sock.end_no_wait();
-    err
+    (took, err)
 }
 
 /// See [`TlsStream::write_out`].
@@ -189,30 +214,31 @@ where
     drain_unread(conn, sock);
     conn.send_close_notify();
     let mut err = None;
+    // Something to read was reported and not yet read; more can come.
+    let (mut arrived, mut open) = (false, true);
     while conn.wants_write() {
-        let left = deadline.at().saturating_duration_since(Instant::now());
-        if left.is_zero() || stop() {
-            err = write_what_fits(conn, sock);
+        // A write after every wait, whatever it reported: the kernel takes
+        // bytes before it calls the socket writable (Linux: a third of the
+        // send buffer free).
+        let (took, e) = write_what_fits(conn, sock);
+        if took {
+            deadline.progressed();
+        }
+        if e.is_some() {
+            err = e;
             break;
         }
-        match sock.set_wait(left.min(WRITE_OUT_STEP)) {
-            Ok(()) => {}
-            Err(WaitRefused::Pending(e)) => {
-                err = Some(e);
-                break;
-            }
-            // One write without a wait decides: its error, or the refusal
-            // when records are left that no wait can be set for.
-            Err(WaitRefused::Alone(e)) => {
-                err = write_what_fits(conn, sock).or_else(|| conn.wants_write().then_some(e));
-                break;
-            }
+        let left = deadline.at().saturating_duration_since(Instant::now());
+        if !conn.wants_write() || left.is_zero() || stop() {
+            break;
         }
-        match conn.write_tls(sock) {
-            Ok(0) => {}
-            Ok(_) => deadline.progressed(),
-            Err(e) if e.kind() == io::ErrorKind::Interrupted => {}
-            Err(e) if is_poll_timeout(&e) => sock.discard_arrived(),
+        // Read only after the write, which reports a reset; the read would
+        // take the error from it.
+        if arrived {
+            open = sock.discard_arrived();
+        }
+        match sock.wait_for_room(left.min(write_out_step()), open) {
+            Ok(a) => arrived = a,
             Err(e) => {
                 err = Some(e);
                 break;
@@ -576,6 +602,10 @@ pub fn accept_tls(
     let tls = TlsStream::Server(stream);
     Ok(TcpTransport::from_tls(tls, peer, cfg))
 }
+
+#[cfg(test)]
+#[path = "tls_write_out_tests.rs"]
+mod write_out_tests;
 
 #[cfg(test)]
 mod tests {
