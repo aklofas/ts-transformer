@@ -339,6 +339,17 @@ mod tests {
         );
     }
 
+    /// A socket without a TCP state reads as gone: nobody waits for one.
+    #[cfg(any(target_os = "linux", target_os = "android"))]
+    #[test]
+    fn a_socket_whose_state_cannot_be_read_is_gone() {
+        use std::os::fd::AsFd;
+        let udp = std::net::UdpSocket::bind("127.0.0.1:0").unwrap();
+        assert!(connection_gone(udp.as_fd()));
+        let (unix, _peer) = std::os::unix::net::UnixStream::pair().unwrap();
+        assert!(connection_gone(unix.as_fd()));
+    }
+
     /// A connection both sides have ended in order reads as gone too, with
     /// everything acknowledged: gone alone does not mean that bytes were
     /// lost.
