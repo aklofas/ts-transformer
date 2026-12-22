@@ -179,3 +179,34 @@ fn a_live_segment_keeps_its_discontinuity_sequence_number_across_eviction() {
     assert_eq!(header, 2, "{}", versions.last().unwrap());
     assert!(versions.len() >= 14, "{} versions", versions.len());
 }
+
+/// §4.3.3.1: every `#EXTINF` rounds to at most the target. A producer that
+/// stalls for longer than the stall guard and resumes with KLV, not with
+/// video, has the next video access unit close the segment at its media time.
+#[test]
+fn a_stall_that_ends_with_klv_keeps_every_extinf_within_the_target() {
+    let dir = tmpdir("stall");
+    let shell = shell(&dir, HlsMode::Event, Duration::from_secs(1), 6);
+    let klv = [
+        0x06u8, 0x0E, 0x2B, 0x34, 0x02, 0x0B, 0x01, 0x01, 0x0E, 0x01, 0x03, 0x01, 0x01, 0x00, 0x00,
+        0x00, 0x01, 0x00,
+    ];
+    let mut versions = Vec::new();
+    push_video(&shell, &dir, 0, SECOND, &mut versions);
+    // Real time: the guard, twice the segment duration, runs on the clock.
+    std::thread::sleep(Duration::from_millis(2_300));
+    shell.push_klv(&klv, Pts90khz::new(3 * SECOND), 0).unwrap();
+    push_video(&shell, &dir, 3 * SECOND, 4 * SECOND, &mut versions);
+    let publisher = shell.finish().unwrap();
+    let stalls = publisher.hls_stats().forced_cuts;
+    publisher.finish().unwrap();
+
+    let playlist = on_disk(&dir);
+    let extinf: Vec<&str> = playlist
+        .lines()
+        .filter_map(|l| l.strip_prefix("#EXTINF:"))
+        .collect();
+    assert_eq!(extinf, ["1.000,", "0.967,"], "{playlist}");
+    assert_eq!(tag(&playlist, "#EXT-X-TARGETDURATION"), Some(1));
+    assert_eq!(stalls, 1, "the stall is counted once");
+}

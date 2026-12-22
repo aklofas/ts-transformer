@@ -589,20 +589,22 @@ the full producer + JavaScript client contract for both hls.js paths.
   which counts the marked segments that have left the window. A raw
   `push_ts` relay marks nothing: the publisher does not read the timestamps
   of a relayed stream.
-- **`max_segment_duration` guards a stalled producer.** In the
-  keyframe-driven flow the media-time bound above is enforced as access
-  units arrive; if they stop arriving, the publisher cuts on the wall clock
-  once the open segment is older than `max_segment_duration`, so a segment
-  never grows unbounded. It defaults to `2 × segment_duration` and must be
-  `≥ segment_duration`. Each such cut increments the `forced_cuts` stats
-  counter; a non-zero `forced_cuts` means the producer stalled. The clock is
-  checked only when the next push arrives, and the forced segment's
-  `#EXTINF` is the wall time it was open, so after a stall longer than
-  `max_segment_duration` that segment's `#EXTINF` exceeds
-  `#EXT-X-TARGETDURATION` (an RFC 8216 §4.3.3.1 violation). Players
-  generally play it; stream validators flag it.
+- **`max_segment_duration` counts a stalled producer.** In the
+  keyframe-driven flow segments are cut in media time only. An open segment
+  older on the wall clock than `max_segment_duration` (default
+  `2 × segment_duration`, must be `≥ segment_duration`) increments the
+  `forced_cuts` stats counter, once per segment, and is not cut: despite the
+  counter's name, a non-zero `forced_cuts` means the producer stalled. The
+  clock is checked when bytes are pushed. The segment stays open until the
+  next video access unit that cuts, and then closes with its media duration,
+  so a pause never makes an `#EXTINF` longer than the target. While video is
+  missing and KLV or audio goes on, they go into that one segment: it keeps
+  growing, and the playlist gains no segment until video returns or the
+  stream is finished. Watch `forced_cuts` and `current_segment_age` if your
+  video source can stop on its own.
 - **`#EXTINF` reflects media (PTS) duration** when driven through
-  `MuxPublisher`; the raw `push_ts` relay path falls back to wall-clock.
+  `MuxPublisher`; the raw `push_ts` relay path falls back to wall-clock,
+  held to `segment_duration`.
 - **Raw `push_ts` relays** cut on the wall clock at `segment_duration`. They
   inherit the upstream stream's PSI cadence and keyframe placement: a
   segment starts with PAT, PMT and a keyframe only if the upstream happens

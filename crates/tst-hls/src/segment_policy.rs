@@ -15,8 +15,8 @@ pub(crate) struct Segment {
     pub seq: u64,
     /// Filename relative to [`HlsConfig::output_dir`].
     pub filename: String,
-    /// Media duration when the caller supplied one, else elapsed monotonic
-    /// time since the segment was opened.
+    /// Media duration when the caller supplied one, else the monotonic time
+    /// since the segment was opened, at most the segment duration.
     pub duration: Duration,
     /// The segment starts a new timestamp sequence (`#EXT-X-DISCONTINUITY`).
     pub discontinuity: bool,
@@ -28,6 +28,8 @@ pub(crate) struct OpenSegment {
     pub(crate) filename: String,
     pub(crate) opened_at: Instant,
     discontinuity: bool,
+    /// Its stall has been counted in `forced_cuts`.
+    stalled: bool,
 }
 
 /// A segment evicted from the live playlist but retained on disk until its
@@ -43,8 +45,8 @@ pub(crate) struct GraceEntry {
 pub(crate) struct SegmentPolicy {
     mode: HlsMode,
     segment_duration: Duration,
-    /// How long a keyframe-driven segment may stay open before the stall
-    /// guard cuts it.
+    /// How long a keyframe-driven segment may stay open before it counts as
+    /// stalled.
     stall_cap: Duration,
     playlist_window: usize,
     /// Immutable `#EXT-X-TARGETDURATION` (seconds), chosen once at
@@ -60,10 +62,9 @@ pub(crate) struct SegmentPolicy {
     pub(crate) current: Option<OpenSegment>,
     /// True once keyframe-driven cutting is armed: by `keyframe_driven` before
     /// any cut, or by the first explicit cut. Switches [`Self::tick`] from
-    /// wall-clock segmenting to keyframe-owned cutting where only the hard cap
-    /// force-cuts.
+    /// wall-clock segmenting to keyframe-owned cutting, where it cuts nothing.
     has_explicit_cuts: bool,
-    /// Count of segments cut by the stall guard (no cut arrived in time).
+    /// Segments that outlived `stall_cap` with no cut: the producer stalled.
     /// Surfaced via `HlsStats::forced_cuts`.
     pub(crate) forced_cuts: u64,
     /// Largest total duration of any live playlist published so far. RFC 8216
@@ -155,27 +156,28 @@ impl SegmentPolicy {
             filename,
             opened_at: now,
             discontinuity: std::mem::take(&mut self.pending_discontinuity),
+            stalled: false,
         });
     }
 
-    /// Whether the open segment must be cut at `now`; a stall cut is counted
+    /// Whether the open segment must be cut at `now`; a stall is counted
     /// here.
     pub(crate) fn tick(&mut self, now: Instant) -> bool {
-        let Some(open) = self.current.as_ref() else {
+        let Some(open) = self.current.as_mut() else {
             return false;
         };
         let elapsed = now.duration_since(open.opened_at);
         if self.has_explicit_cuts {
-            // Keyframe-driven flow: the `MuxPublisher` shell owns the
-            // media-time bound (it cuts, with PSI, before a segment passes
-            // `segment_duration`). This wall-clock cap only guards a stalled
-            // producer, so an open segment cannot grow without limit when
-            // access units stop arriving; such a cut does not start on an IDR.
-            let stalled = elapsed >= self.stall_cap;
-            if stalled {
+            // Keyframe-driven flow: the `MuxPublisher` shell owns every cut
+            // (it cuts, with PSI, before a segment passes `segment_duration`
+            // of media time). A cut on the wall clock would list a stalled
+            // producer's pause as media, past the target duration, so a
+            // stall is only counted, once per segment.
+            if elapsed >= self.stall_cap && !open.stalled {
+                open.stalled = true;
                 self.forced_cuts += 1;
             }
-            stalled
+            false
         } else {
             // Raw push_ts flow (pre-muxed TS relay): no keyframe signal exists,
             // wall-clock segmenting is all we have — unchanged v0.2.0 behavior.
@@ -204,16 +206,19 @@ impl SegmentPolicy {
     /// move what no longer fits the playlist to the grace queue. Returns the
     /// segment's duration: `media_duration`, or the elapsed time when there is
     /// none or it is zero (a degenerate single-AU segment), so `#EXTINF` is
-    /// never exactly zero.
+    /// never exactly zero. The elapsed time is held to the segment duration: a
+    /// pause is not media, and `#EXTINF` must round to at most the target (RFC
+    /// 8216 §4.3.3.1).
     pub(crate) fn closed(
         &mut self,
         open: OpenSegment,
         media_duration: Option<Duration>,
         now: Instant,
     ) -> Duration {
-        let duration = media_duration
-            .filter(|d| !d.is_zero())
-            .unwrap_or_else(|| now.duration_since(open.opened_at));
+        let duration = media_duration.filter(|d| !d.is_zero()).unwrap_or_else(|| {
+            now.duration_since(open.opened_at)
+                .min(self.segment_duration)
+        });
         self.history.push_back(Segment {
             seq: open.seq,
             filename: open.filename,
@@ -329,7 +334,7 @@ mod tests {
     }
 
     #[test]
-    fn a_keyframe_driven_segment_is_cut_only_at_the_stall_cap() {
+    fn a_stalled_keyframe_driven_segment_is_counted_once_and_never_cut() {
         let t0 = Instant::now();
         let with_cap = |cap| {
             SegmentPolicy::new(&HlsConfig {
@@ -338,27 +343,33 @@ mod tests {
                 ..HlsConfig::default()
             })
         };
-        for (cap, cut_at) in [(None, 4000), (Some(ms(2500)), 2500)] {
+        for (cap, stalled_at) in [(None, 4000), (Some(ms(2500)), 2500)] {
             let mut p = with_cap(cap);
             p.note_explicit_cut();
             open(&mut p, t0);
-            assert!(!p.tick(t0 + ms(2000)), "{cap:?}: the segment duration");
-            assert!(!p.tick(t0 + ms(cut_at - 1)), "{cap:?}: before the cap");
-            assert_eq!(p.forced_cuts, 0);
-            assert!(p.tick(t0 + ms(cut_at)), "{cap:?}: at the cap");
-            assert_eq!(p.forced_cuts, 1);
+            for (at, stalls) in [(2000, 0), (stalled_at - 1, 0), (stalled_at, 1), (60_000, 1)] {
+                assert!(!p.tick(t0 + ms(at)), "{cap:?}: cut at {at} ms");
+                assert_eq!(p.forced_cuts, stalls, "{cap:?}: at {at} ms");
+            }
+            close(&mut p, Some(ms(2000)), t0 + ms(60_000));
+            open(&mut p, t0 + ms(60_000));
+            assert!(!p.tick(t0 + ms(60_000 + stalled_at)));
+            assert_eq!(p.forced_cuts, 2, "{cap:?}: the next segment's own stall");
         }
     }
 
+    /// RFC 8216 §4.3.3.1: `#EXTINF` rounds to at most the target.
     #[test]
-    fn a_stall_cut_lists_the_whole_time_the_segment_was_open() {
+    fn a_duration_read_off_the_clock_is_held_to_the_segment_duration() {
         let t0 = Instant::now();
-        let mut p = policy(HlsMode::Event, 2000, 6);
-        p.note_explicit_cut();
-        open(&mut p, t0);
-        assert!(p.tick(t0 + ms(9000)));
-        assert_eq!(close(&mut p, None, t0 + ms(9000)), ms(9000));
-        assert_eq!(p.target_duration_secs(), 2);
+        for (open_for, listed) in [(1999, 1999), (2000, 2000), (2001, 2000), (9000, 2000)] {
+            let mut p = policy(HlsMode::Event, 2000, 6);
+            for media in [None, Some(Duration::ZERO)] {
+                open(&mut p, t0);
+                let got = close(&mut p, media, t0 + ms(open_for));
+                assert_eq!(got, ms(listed), "{media:?}, open for {open_for} ms");
+            }
+        }
     }
 
     #[test]

@@ -63,9 +63,10 @@ pub struct HlsStats {
     pub bytes_pushed_total: u64,
     /// Bytes in the currently-open segment (0 between cuts).
     pub open_segment_bytes: u64,
-    /// Segments cut by the wall-clock hard-cap fallback (keyframe-driven
-    /// flow only): the open segment outlived the cap because the producer
-    /// stalled. A GOP longer than the target does not count; the mux
+    /// Segments that outlived the configured maximum segment duration on
+    /// the wall clock with no cut (keyframe-driven flow only): the producer
+    /// stalled. Each counts once and stays open; despite the name nothing
+    /// is cut. A GOP longer than the target does not count; the mux
     /// publisher shell cuts it in media time.
     pub forced_cuts: u64,
 }

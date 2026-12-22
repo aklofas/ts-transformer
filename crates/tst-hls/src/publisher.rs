@@ -191,9 +191,9 @@ impl Publisher for HlsPublisher {
     }
 
     /// From now on the wall-clock cut at `segment_duration` stops: the
-    /// shell's explicit cuts drive segmentation, and only the stall guard
-    /// (`max_segment_duration`) still cuts on the wall clock. Nothing is
-    /// closed, written or counted.
+    /// shell's explicit cuts drive segmentation, and nothing is cut on the
+    /// wall clock (`max_segment_duration` only counts a stall). Nothing is
+    /// closed, written or counted by this call.
     fn keyframe_driven(&mut self) {
         let mut s = self.state.lock().expect("HlsPublisher poisoned");
         s.segmenter.note_explicit_cut();
@@ -361,8 +361,8 @@ mod tests {
 
     /// The `keyframe_driven` signal the mux publisher shell sends on its
     /// first video access unit closes nothing: nothing is written or
-    /// counted, and the first segment is then cut only by the stall guard,
-    /// not by the wall clock at `segment_duration`.
+    /// counted, and the first segment is then cut by no wall clock, neither
+    /// at `segment_duration` nor at the stall guard, which only counts.
     #[test]
     fn keyframe_driven_only_arms_keyframe_driven_segmenting() {
         let dir = tmpdir("intent");
@@ -393,7 +393,8 @@ mod tests {
             s.segmenter
                 .tick_at(now + 2 * d + Duration::from_millis(1))
                 .unwrap();
-            assert_eq!(s.segmenter.forced_cuts(), 1, "the stall guard still cuts");
+            assert_eq!(s.segmenter.forced_cuts(), 1, "the stall is counted");
+            assert_eq!(s.segmenter.open_segment_bytes(), 376, "still open");
         }
         p.finish().unwrap();
     }

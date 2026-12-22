@@ -200,9 +200,10 @@ pub unsafe extern "C" fn tst_hls_publisher_builder_segment_duration_ms(
     })
 }
 
-/// Set the wall-clock stall guard (in milliseconds) of the keyframe-driven
-/// flow: an open segment this old is force-cut when no cut has arrived, so
-/// a stalled producer never grows a segment unbounded. A raw relay or a
+/// Set the wall-clock age (in milliseconds) at which an open segment counts
+/// as stalled in the keyframe-driven flow: it adds one to
+/// `tst_hls_publisher_get_forced_cuts` and is not cut; it stays open until
+/// the next video access unit that cuts, or `finish`. A raw relay or a
 /// stream without video is cut on the wall clock at the segment duration
 /// instead.
 ///

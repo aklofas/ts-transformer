@@ -10,7 +10,8 @@
 
 > **Conformance notes (RFC 8216):** `#EXTINF` reflects media-presentation
 > (PTS) duration when driven through `MuxPublisher`; raw `push_ts` callers
-> fall back to wall-clock. `#EXT-X-TARGETDURATION` is fixed at the ceiling
+> fall back to wall-clock, held to `segment_duration`.
+> `#EXT-X-TARGETDURATION` is fixed at the ceiling
 > of `segment_duration` and never changes after the playlist is opened. Live
 > mode requires `playlist_window × segment_duration ≥ 3 × ceil(segment_duration)`;
 > `HlsPublisherBuilder::build()` rejects configs that cannot meet this floor.
@@ -39,8 +40,8 @@ let publisher = HlsPublisherBuilder::new()
     // behind a reverse proxy, or with auth + TLS.
     .output_dir("/var/cache/hls")
     .segment_duration(Duration::from_secs(4))
-    // Wall-clock stall guard: force-cuts a segment this old when no cut has
-    // arrived. Defaults to 2 × segment_duration; must be ≥ segment_duration.
+    // A segment open this long with no cut counts as a stall in forced_cuts.
+    // Defaults to 2 × segment_duration; must be ≥ segment_duration.
     .max_segment_duration(Duration::from_secs(8))
     .playlist_window(6)
     .mode(HlsMode::Live)
@@ -111,8 +112,9 @@ System.out.println("VOD at http://" + addr.getHostString() + ":" + addr.getPort(
 handle.shutdown();
 ```
 
-`HlsStats.forced_cuts` (from `publisher.hls_stats()`) counts how often
-`max_segment_duration` cut a segment because the producer stalled. A GOP
+`HlsStats.forced_cuts` (from `publisher.hls_stats()`) counts the segments
+that stayed open longer than `max_segment_duration` because the producer
+stalled; they are not cut. A GOP
 longer than `segment_duration` does not count: `MuxPublisher` cuts it before
 it would round above the target, and the next segment then starts without a
 keyframe, so keep the GOP at or under `segment_duration`.
@@ -138,7 +140,7 @@ mpv    'http://localhost:8080/playlist.m3u8'
 | Parameter | Default | Meaning |
 |---|---|---|
 | `output_dir` | `<temp_dir>/tstrans-hls` | Filesystem dir for `.ts` + `.m3u8` (portable temp dir) |
-| `segment_duration` | `4` (seconds) | Maximum segment duration: segments close on the first keyframe at or after it and, at a steady frame cadence, never round above it; `max_segment_duration` only guards a stalled producer |
+| `segment_duration` | `4` (seconds) | Maximum segment duration: segments close on the first keyframe at or after it and, at a steady frame cadence, never round above it; `max_segment_duration` only counts a stalled producer |
 | `playlist_window` | `6` | Rolling window size (LIVE mode only) |
 | `mode` | `live` | One of `live`/`event`/`vod` |
 | `auth_user`/`auth_pass` | none | Basic auth credentials |

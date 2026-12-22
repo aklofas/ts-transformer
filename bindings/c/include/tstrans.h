@@ -3729,9 +3729,10 @@ int tst_hls_publisher_builder_get_write_timeout_ms(const struct TstHlsPublisherB
 
 #if defined(TST_HAS_HLS)
 /**
- * Set the wall-clock stall guard (in milliseconds) of the keyframe-driven
- * flow: an open segment this old is force-cut when no cut has arrived, so
- * a stalled producer never grows a segment unbounded. A raw relay or a
+ * Set the wall-clock age (in milliseconds) at which an open segment counts
+ * as stalled in the keyframe-driven flow: it adds one to
+ * `tst_hls_publisher_get_forced_cuts` and is not cut; it stays open until
+ * the next video access unit that cuts, or `finish`. A raw relay or a
  * stream without video is cut on the wall clock at the segment duration
  * instead.
  *
@@ -3964,10 +3965,11 @@ int tst_hls_publisher_builder_min_send_rate(struct TstHlsPublisherBuilder *b,
 /**
  * Read the HLS `forced_cuts` counter into `*out`.
  *
- * `forced_cuts` is the number of segments cut by the wall-clock hard-cap
- * fallback (keyframe-driven flow only): the open segment outlived
- * `max_segment_duration` because the producer stalled. A GOP longer than
- * the target does not count; the mux publisher cuts it in media time.
+ * `forced_cuts` is the number of segments that outlived
+ * `max_segment_duration` on the wall clock with no cut (keyframe-driven
+ * flow only): the producer stalled. Each counts once and stays open; despite
+ * the name nothing is cut. A GOP longer than the target does not count; the
+ * mux publisher cuts it in media time.
  *
  * Returns 0 on success, `TST_E_INVALID_CONFIG` if either pointer is null,
  * or `TST_E_HLS_CONFIG` if the publisher is finished / not an HLS

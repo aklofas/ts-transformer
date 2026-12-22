@@ -108,13 +108,17 @@ pub struct HlsConfig {
     /// is cut when this duration of wall clock has passed since the segment
     /// opened.
     pub segment_duration: Duration,
-    /// Hard upper bound on an open segment's wall-clock age.
+    /// The wall-clock age at which an open segment counts as stalled.
     ///
     /// Only consulted once the stream has signalled keyframe-driven cutting
     /// (the first keyframe-driven signal, or an explicit cut, whichever comes
-    /// first): in that flow the `MuxPublisher` shell bounds segments
-    /// in media time, and this cap only force-cuts when the producer stalls,
-    /// so a segment never grows unbounded. `None` defaults to
+    /// first). In that flow the `MuxPublisher` shell cuts in media time and
+    /// nothing is cut on the wall clock; a segment that reaches this age
+    /// without a cut adds one to
+    /// [`HlsStats::forced_cuts`](crate::HlsStats::forced_cuts), checked when
+    /// bytes are pushed. The segment stays open until the next video access
+    /// unit that cuts, or `finish`, so while video is missing, KLV and audio
+    /// go on growing it and the playlist gains no segment. `None` defaults to
     /// `2 × segment_duration`. Must be `≥ segment_duration`.
     ///
     /// In the raw pre-muxed `push_ts` relay flow (no keyframe signal) this is
@@ -379,8 +383,8 @@ mod tests {
 
     #[test]
     fn max_segment_duration_below_segment_duration_invalid() {
-        // A hard cap smaller than the target segment duration is nonsensical:
-        // every segment would force-cut before reaching its keyframe.
+        // A stall mark below the segment duration is nonsensical: every
+        // segment would count as stalled before reaching its keyframe.
         let cfg = HlsConfig {
             segment_duration: Duration::from_secs(4),
             max_segment_duration: Some(Duration::from_secs(3)),

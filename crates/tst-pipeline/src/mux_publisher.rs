@@ -292,7 +292,7 @@ impl<P: Publisher + Send> Transport for Segmented<P> {
         if self.last_video_pts.is_none() && self.min_segment.is_some() {
             // Keyframes drive this stream's cuts from here on, so a
             // wall-clock fallback (HLS: the raw-relay cut at
-            // `segment_duration`) only guards a stalled producer. Sent on the
+            // `segment_duration`) no longer applies. Sent on the
             // first video AU, not at construction, so a stream without video
             // keeps the publisher's own rule; sent even after metadata or
             // audio bytes, so the segment they opened is cut by the shell's

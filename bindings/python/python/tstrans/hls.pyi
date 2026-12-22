@@ -386,10 +386,11 @@ class HlsPublisherBuilder:
         ...
 
     def max_segment_duration_ms(self, ms: int) -> HlsPublisherBuilder:
-        """Wall-clock stall guard (ms) of the keyframe-driven flow: an open
-        segment this old is force-cut when no cut has arrived. A raw relay or
-        a stream without video is cut on the wall clock at
-        ``segment_duration`` instead.
+        """The wall-clock age (ms) at which an open segment counts as stalled
+        in the keyframe-driven flow: it adds one to ``HlsStats.forced_cuts``
+        and is not cut; it stays open until the next video access unit that
+        cuts, or ``finish()``. A raw relay or a stream without video is cut
+        on the wall clock at ``segment_duration`` instead.
 
         Defaults to ``2 × segment_duration``; must be ``>= segment_duration``
         at ``build()``. ``ms == 0`` leaves the library default in place (no

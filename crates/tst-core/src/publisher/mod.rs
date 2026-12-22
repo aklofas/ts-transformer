@@ -83,8 +83,8 @@ pub trait Publisher {
     ///
     /// The `MuxPublisher` pipeline shell calls this once, on its first video
     /// access unit, when [`segment_duration`] is `Some`. It closes nothing:
-    /// a publisher with a wall-clock fallback (HLS) keeps that only as a
-    /// stalled-producer guard from then on, so the segment already open,
+    /// a publisher with a wall-clock fallback (HLS) stops cutting on the
+    /// wall clock from then on, so the segment already open,
     /// even one that metadata or audio opened before the first video access
     /// unit, is cut by the shell's media-time bound. The default does
     /// nothing.
