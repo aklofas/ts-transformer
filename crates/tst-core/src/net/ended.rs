@@ -40,7 +40,7 @@ pub enum CutCause {
 pub struct Cut {
     pub peer: SocketAddr,
     /// The bytes the peer had not acknowledged.
-    pub undelivered: usize,
+    pub undelivered: u64,
     pub cause: CutCause,
     /// Whether the connection was reset. `false`: the system refused, and the
     /// close is in order.
@@ -121,7 +121,7 @@ impl Group {
         }
         Cut {
             peer,
-            undelivered,
+            undelivered: undelivered as u64,
             cause,
             reset,
         }
