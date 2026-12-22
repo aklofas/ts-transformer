@@ -322,12 +322,13 @@ public final class RtspClientConfig {
         /**
          * How long an ended connection may hold bytes the server has not acknowledged; unset,
          * 10&nbsp;s. It counts from the end of the connection, and a server that takes a few bytes
-         * now and then does not prolong it. When it has passed the connection is reset, which
-         * discards those bytes, one warning is logged, and
-         * {@link RtspPushStats#undeliveredBytes()} says how many a push lost: raise it for a slow
-         * link. {@code close()} and the other calls do not wait for it. A process follows at most
-         * 64 ended connections at once, counted as connections and not as bytes: the next one that
-         * still holds something is reset at its end. A child process forked by native code while
+         * now and then does not prolong it. When it has passed the connection is reset, one
+         * warning that names the server's address is logged, and
+         * {@link RtspPushStats#undeliveredBytes()} says how many bytes were not acknowledged then
+         * (the server may have read some of them): raise it for a slow link. {@code close()} and
+         * the other calls do not wait for it. After its first second an ended connection needs one
+         * of the process's 64 places, counted as connections and not as bytes, and is reset then
+         * when all are taken. A child process forked by native code while
          * the connection is open or held has a copy of the socket: until it ends or runs another
          * program, the reset is delayed. Linux only (and Android): elsewhere the value is checked
          * and has no effect.

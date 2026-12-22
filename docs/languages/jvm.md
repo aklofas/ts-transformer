@@ -2725,10 +2725,11 @@ try (RtspSession session = RtspClient.connect(cfg);
   ended in order may hold bytes the server has not acknowledged, counted
   from its end; a server that takes a few bytes now and then does not
   prolong it. When it has passed the connection is reset, one warning is
-  logged, and `RtspPushStats.undeliveredBytes()` says how many bytes a push
-  lost: raise it for a push over a slow link. No call waits for it. A
-  process follows at most 64 ended connections at once, and the next one
-  that still holds something is reset at its end. A process that exits
+  logged, and `RtspPushStats.undeliveredBytes()` says how many bytes were not
+  acknowledged then (the server may have read some of them): raise it for a
+  push over a slow link. No call waits for it. After its first second a
+  connection needs one of the process's 64 places, and is reset then when
+  all are taken. A process that exits
   leaves the bytes to the system. Linux only: on macOS and Windows the
   value is checked and has no effect, and the system keeps what it holds.
 - **URL credentials.** Without `auth` the URL's userinfo answers a challenge;
@@ -3155,9 +3156,9 @@ The surface:
   `framesDroppedInbound`, `framesDroppedAtClose` (media a close
   discarded; `teardown()` is the call that reports such a loss),
   `undeliveredBytes` (what the server had not acknowledged when
-  `undeliveredTimeoutMs` passed after the end; the one value a closed
+  the client reset the ended connection, see `undeliveredTimeoutMs`; the one value a closed
   session's `stats()` still updates; it is final within about a tenth of a
-  second after that).
+  second after that timeout).
 - `PushCloseOutcome`: how the push's first close ended, empty until one has
   run: `kind()` (`CLEAN`, `CANCELLED`, `MEDIA_LOST`, `TEARDOWN_REFUSED`,
   `TEARDOWN_TIMED_OUT`, `FAILED`), `status()` (an `OptionalInt`: the status

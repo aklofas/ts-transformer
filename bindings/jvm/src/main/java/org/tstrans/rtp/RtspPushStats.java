@@ -23,9 +23,10 @@ package org.tstrans.rtp;
  *     session ended or its TEARDOWN was sent: they were never written.
  * @param undeliveredBytes Bytes the server had not acknowledged when the client reset the ended
  *     connection because of them (see {@code undelivered_timeout}). 0 while the connection is still
- *     held, after an end in which nothing was lost, and after a reset that the caller's cancel or a
+ *     held, after an end the server acknowledged, and after a reset that the caller's cancel or a
  *     write stall chose. Final within about a tenth of a second after that timeout has passed since
- *     the end of the connection.
+ *     the end of the connection. It counts what this machine's kernel had not seen acknowledged:
+ *     the server may have read some of it.
  */
 public record RtspPushStats(
         long packetsSent,

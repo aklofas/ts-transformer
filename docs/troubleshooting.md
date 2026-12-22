@@ -1076,21 +1076,29 @@ with `sysctl net.core.wmem_max` and raise it to hold more.
 **Symptom:** the server's recording of an RTSP push stops short of the last
 seconds, and its log shows a connection reset. The client logged "the peer did
 not acknowledge the last bytes within the undelivered timeout; connection
-reset", and the push's `undelivered_bytes` (`undeliveredBytes()`) is above 0.
+reset" with the server's address as `peer`, and the push's `undelivered_bytes`
+(`undeliveredBytes()`) is above 0.
 
 **Diagnosis:** the link or the server took longer than `undelivered_timeout`,
 10 s by default, to take what the kernel still held when the push ended. On
 Linux the client then resets the connection. With the log line "too many ended
 connections already wait for their peers to acknowledge the last bytes", 64
-other ended connections of the process were waiting, and this one was reset at
-its end.
+other ended connections of the process were waiting past their first second,
+and this one was reset when its own first second had passed. The `peer` of the
+other warnings names the servers that do not read. `undelivered_bytes` counts
+what this machine's kernel had not seen acknowledged at the reset; the server
+may have read some of it, so a recording can be complete although the count is
+above 0. An ended connection also takes in what the server goes on sending
+until it is reset.
 
 **Fix:** give the end more time: `RtspClientBuilder::undelivered_timeout(Duration::from_secs(60))`
 in Rust, `RtspClientConfig(url, undelivered_timeout_ms=60000)` in Python,
 `RtspClientConfig.builder(url).undeliveredTimeoutMs(60_000)` on the JVM; 60 s
 is the most. Or leave less in the kernel at the end with a smaller `sndbuf`:
 what does not fit there waits in the push's own queue, which `close()` and
-`finish()` write before the end.
+`finish()` write before the end. With "too many ended connections", lower
+`undelivered_timeout` for the servers that do not read, so that their places
+are free sooner.
 
 **The session ends right after `pause()`**
 

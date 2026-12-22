@@ -450,12 +450,13 @@ default; `connect()` refuses anything else) is how long an ended connection
 may hold bytes the server has not acknowledged. It counts from the end of the
 connection, and a server that takes a few bytes now and then does not prolong
 it. When it has passed the client resets the connection, logs one warning, and
-`PushStats::undelivered_bytes` says how many bytes a push lost; read it
+`PushStats::undelivered_bytes` says how many bytes were not acknowledged then
+(the server may have read some of them); read it
 through a `PushStatsHandle` taken before the close, where it is final within
 about a tenth of a second after the timeout has passed. Raise it for a push over a
 slow link. No call waits for it: the client's own thread follows the
-connection. A process follows at most 64 ended connections at once, and the
-next one that still holds something is reset at its end. Linux and Android
+connection. After its first second a connection needs one of the process's 64
+places, and is reset then when all are taken. Linux and Android
 only: on macOS and Windows the setting is checked and has no effect, and the
 system keeps what it holds.
 

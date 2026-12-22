@@ -234,12 +234,23 @@ closed socket.
 | Queue | Bound | When full | Counter |
 |---|---|---|---|
 | Bytes an ended connection holds in the kernel | the send buffer (`sndbuf`), for `undelivered_timeout`, 10 s (1 s to 60 s) | the connection is reset when the time has passed since its end; progress does not restart it | `PushStats::undelivered_bytes` for a push; one warning per connection |
-| Ended connections followed, per process | 64, fixed | the next one that still holds bytes is reset at its end | the same two |
+| Ended connections followed past their first second, per process | 64, fixed | one that still holds bytes when its first second has passed is reset then | the same two |
+| Ended connections in their first second | no number: the ends of the last second | nothing is reset | none |
 
-The second bound counts connections, not bytes. Many clients that each end
-with a few bytes left can fill the 64 places, and a client that ends then
-loses its last bytes at once, before its 10 s. Each place costs one sleeping
-thread.
+Every ended connection is followed for its first second without a place,
+because an ordinary end is over within a round trip. What is followed then was
+a live connection a second before, so its number is the rate of ends times
+1 s: a process that ends 100 connections a second follows at most 100 in their
+first second, and 64 more after it. Each costs one sleeping thread, one socket
+and at most its two socket buffers: until the reset the connection also takes
+in what the server goes on sending.
+
+The 64 places count connections, not bytes. Connections to servers that have
+stopped reading can fill them, however little each holds; a connection that
+then needs more than its first second (a slow link, a lost packet) is reset
+before its `undelivered_timeout`. `undelivered_bytes` counts what this
+machine's kernel had not seen acknowledged at the reset, and the server may
+have read some of it.
 
 ## Send-path ladder
 

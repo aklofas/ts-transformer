@@ -1472,10 +1472,11 @@ with RtspClient.connect(cfg) as session:
   ended in order may hold bytes the server has not acknowledged, counted
   from its end; a server that takes a few bytes now and then does not
   prolong it. When it has passed the connection is reset, one warning is
-  logged, and `RtspPushStats.undelivered_bytes` says how many bytes a push
-  lost: raise it for a push over a slow link. No call waits for it. A
-  process follows at most 64 ended connections at once, and the next one
-  that still holds something is reset at its end. A process that exits
+  logged, and `RtspPushStats.undelivered_bytes` says how many bytes were not
+  acknowledged then (the server may have read some of them): raise it for a
+  push over a slow link. No call waits for it. After its first second a
+  connection needs one of the process's 64 places, and is reset then when
+  all are taken. A process that exits
   leaves the bytes to the system. Linux only: on macOS and Windows the
   value is checked and has no effect, and the system keeps what it holds.
 - **Transport and version.** `transport_pref` and `rtsp_version` override the
@@ -1884,9 +1885,9 @@ The surface:
   `frames_dropped_inbound`, `frames_dropped_at_close` (media a close
   discarded; `teardown()` is the call that reports such a loss),
   `undelivered_bytes` (what the server had not acknowledged when
-  `undelivered_timeout_ms` passed after the end; read it from the closed
+  the client reset the ended connection, see `undelivered_timeout_ms`; read it from the closed
   session's `stats()`, where it is final within about a tenth of a second
-  after that).
+  after that timeout).
 
 How each call ends:
 

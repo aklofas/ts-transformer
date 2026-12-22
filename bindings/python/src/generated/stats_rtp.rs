@@ -198,10 +198,12 @@ pub struct RtspPushStats {
     pub frames_dropped_at_close: u64,
     /// Bytes the server had not acknowledged when the client reset the
     /// ended connection because of them (see `undelivered_timeout`). 0
-    /// while the connection is still held, after an end in which nothing
-    /// was lost, and after a reset that the caller's cancel or a write
+    /// while the connection is still held, after an end the server
+    /// acknowledged, and after a reset that the caller's cancel or a write
     /// stall chose. Final within about a tenth of a second after that
-    /// timeout has passed since the end of the connection.
+    /// timeout has passed since the end of the connection. It counts what
+    /// this machine's kernel had not seen acknowledged: the server may have
+    /// read some of it.
     pub undelivered_bytes: u64,
 }
 

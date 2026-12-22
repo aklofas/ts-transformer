@@ -159,7 +159,7 @@ const TS_SYNC_BYTE: u8 = 0x47;
 /// [`RtspClientBuilder::undelivered_timeout`](crate::RtspClientBuilder::undelivered_timeout)
 /// (10 s by default) has passed since any other end: the client's thread
 /// follows the ended connection until then, no call waits for it, and
-/// [`PushStats::undelivered_bytes`] says what was lost.
+/// [`PushStats::undelivered_bytes`] counts the bytes not acknowledged then.
 ///
 /// Every other end closes the connection in order, even to a server that
 /// has stopped reading: a drop, after a cancel too; [`Transport::close`]; a

@@ -1028,7 +1028,7 @@ def _wait_fin_wait1(local: tuple, remote: tuple) -> None:
 def test_undelivered_timeout_and_undelivered_bytes() -> None:
     """close() on a push whose server reads nothing returns before
     `undelivered_timeout_ms`; the connection is reset when it has passed,
-    and the closed session's `stats()` says how many bytes were lost."""
+    and the closed session's `stats()` says how many bytes were not acknowledged."""
     server = ScriptedRecordServer(stop_reading=True)
     push = RtspClient.push(
         RtspClientConfig(server.url, sndbuf=262144, undelivered_timeout_ms=2_000),

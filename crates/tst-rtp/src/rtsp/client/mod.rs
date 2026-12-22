@@ -189,7 +189,7 @@ pub struct RtspClient {
     /// Frames the peer sent on the RTP channel of a track this side sends
     /// on, counted by the client's thread.
     pub(crate) frames_dropped_inbound: Arc<AtomicU64>,
-    /// Bytes lost when the ended connection was reset because its peer had
+    /// Bytes held when the ended connection was reset because its peer had
     /// not acknowledged them.
     pub(crate) undelivered: Arc<AtomicU64>,
     /// How many PLAYs this client sent, raised before each is written.

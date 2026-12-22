@@ -353,10 +353,12 @@ impl RtspClientBuilder {
     /// acknowledged: 1 s to 60 s, 10 s by default. Counted from the end of
     /// the connection, and a server that takes a few bytes now and then does
     /// not prolong it. When it has passed the client resets the connection,
-    /// which discards those bytes, and logs one warning;
+    /// which discards what the server has not received, and logs one warning
+    /// that names the server's address;
     /// [`PushStats::undelivered_bytes`](crate::PushStats::undelivered_bytes)
-    /// says how many a push lost. A push over a slow link needs a longer one
-    /// than its last bytes take to arrive.
+    /// counts the bytes this machine's kernel had not seen acknowledged then,
+    /// and the server may have read some of them. A push over a slow link
+    /// needs a longer one than its last bytes take to arrive.
     ///
     /// No call waits for it: a `close()` or a drop returns as it would
     /// without it, and the client's own thread keeps the connection
@@ -368,10 +370,17 @@ impl RtspClientBuilder {
     /// socket closes in order at once, and what the server did not
     /// acknowledge of the handshake stays with the kernel.
     ///
-    /// A process follows at most 64 ended connections at once. The limit
-    /// counts connections, not bytes: with 64 already followed, however
-    /// little each holds, the next one that still holds something is reset
-    /// at its end, counted and warned of like the others.
+    /// Every ended connection is followed for its first second: an ordinary
+    /// end is over within a round trip. One that still holds something then
+    /// needs one of 64 places the process has. With a place it is followed
+    /// until this time has passed since its end; when all are taken, however
+    /// little each holds, it is reset at once, counted and warned of like
+    /// the others. The first second has no such number: what is followed in
+    /// it was a live connection a second before, so it is at most the ends
+    /// per second times 1 s.
+    ///
+    /// Until it is reset an ended connection also takes in what the server
+    /// goes on sending, up to its receive buffer.
     ///
     /// Linux and Android only. Elsewhere the value is checked and has no
     /// effect: the connection closes in order and the system keeps what it

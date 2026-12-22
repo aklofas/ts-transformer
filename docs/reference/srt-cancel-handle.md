@@ -538,8 +538,8 @@ client's thread then follows the connection until the server has acknowledged
 everything, and resets it when `undelivered_timeout` (10 s by default, 1 s to
 60 s) has passed since its end; the caller's cancel followed by the close,
 while the thread follows a connection the server ended first, resets it at
-once if bytes are unsent. `PushStats::undelivered_bytes` says what a push
-lost. On macOS and Windows the system keeps what it holds. That is at
+once if bytes are unsent. `PushStats::undelivered_bytes` says how many
+bytes were not acknowledged at that reset. On macOS and Windows the system keeps what it holds. That is at
 most the send buffer the system grants, which `sndbuf` on the client's builder
 sets. A `close()` without a cancel first waits for the queued media, so to
 a server that has stopped reading the write stall ends it, with a reset. No

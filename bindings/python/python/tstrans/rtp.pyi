@@ -359,12 +359,13 @@ class RtspClientConfig:
     the server has not acknowledged, 1000 to 60000; `None` (the default) is
     the client's own 10 s. It counts from the end of the connection, and a
     server that takes a few bytes now and then does not prolong it. When it
-    has passed the connection is reset, which discards those bytes, one
-    warning is logged, and `RtspPushStats.undelivered_bytes` says how many a
-    push lost: raise it for a slow link. `close()` and the other calls do not
-    wait for it. A process follows at most 64 ended connections at once,
-    counted as connections and not as bytes: the next one that still holds
-    something is reset at its end. A child forked while the connection is
+    has passed the connection is reset, one warning that names the server's
+    address is logged, and `RtspPushStats.undelivered_bytes` says how many
+    bytes were not acknowledged then (the server may have read some of them):
+    raise it for a slow link. `close()` and the other calls do not wait for
+    it. After its first second an ended connection needs one of the process's
+    64 places, counted as connections and not as bytes, and is reset then when
+    all are taken. A child forked while the connection is
     open or held (`multiprocessing`'s "fork" start method) has a copy of the
     socket: until it ends or runs another program, the reset is delayed.
     Linux only (and Android): elsewhere the value is checked and has no
@@ -784,7 +785,7 @@ class RtspPushSession:
         other close is in order, as on macOS and Windows; on Linux the
         connection is reset later if the server has not acknowledged
         everything when `undelivered_timeout_ms` has passed, and
-        `stats().undelivered_bytes` then says how much was lost.
+        `stats().undelivered_bytes` then says how much that was.
         `teardown()`, the
         `with` exit and collection end the connection the same way."""
         ...
