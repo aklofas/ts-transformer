@@ -45,18 +45,22 @@ fn synthetic_h264_au() -> Vec<u8> {
     v
 }
 
+/// Three GOPs of 2 s give three segments, each cut at its keyframe with the
+/// duration the timestamps say, listed in order and served.
 #[test]
 fn hls_pipeline_event_mode_writes_three_segments_locally() {
+    use std::io::{Read, Write};
     let _serial = SERVE_LOCK.lock().unwrap_or_else(|e| e.into_inner());
     let dir = tmpdir("event-3");
     let publisher = HlsPublisherBuilder::new()
         .bind("127.0.0.1:0".parse().unwrap())
         .output_dir(&dir)
-        .segment_duration(Duration::from_secs(10))
+        .segment_duration(Duration::from_secs(2))
         .playlist_window(6)
         .mode(HlsMode::Event)
         .build()
         .unwrap();
+    let addr = publisher.local_addr().unwrap();
 
     let mux_cfg = {
         let mut prog = MuxerProgramConfigBuilder::new(1, 0x1000);
@@ -69,18 +73,53 @@ fn hls_pipeline_event_mode_writes_three_segments_locally() {
 
     let pub_shell = MuxPublisher::with_config(publisher, mux_cfg).unwrap();
     let au = synthetic_h264_au();
-    for i in 0i64..3 {
-        let pts = Pts90khz::new(i * 9001);
-        pub_shell.push_video(&au, pts, true).unwrap();
+    for idr in [0i64, 180_000, 360_000] {
+        pub_shell.push_video(&au, Pts90khz::new(idr), true).unwrap();
+        pub_shell
+            .push_video(&au, Pts90khz::new(idr + 60_000), false)
+            .unwrap();
     }
 
     let publisher = pub_shell.finish().unwrap();
-    publisher.finish().unwrap();
+    let server = publisher.finish_serving().unwrap();
 
     let pl = std::fs::read_to_string(dir.join("playlist.m3u8")).unwrap();
-    assert!(pl.contains("#EXT-X-PLAYLIST-TYPE:EVENT"));
-    assert!(pl.contains("#EXT-X-ENDLIST"));
-    assert!(dir.join("segment_00000.ts").exists());
+    let segments: Vec<&str> = pl
+        .lines()
+        .filter(|l| l.starts_with("#EXTINF:") || !l.starts_with('#'))
+        .collect();
+    assert_eq!(
+        segments,
+        [
+            "#EXTINF:2.000,",
+            "segment_00000.ts",
+            "#EXTINF:2.000,",
+            "segment_00001.ts",
+            // The last one ends at its last frame: 60 000 ticks.
+            "#EXTINF:0.667,",
+            "segment_00002.ts",
+        ],
+        "{pl}"
+    );
+    assert!(pl.contains("#EXT-X-PLAYLIST-TYPE:EVENT\n"), "{pl}");
+    assert!(pl.contains("#EXT-X-ENDLIST"), "{pl}");
+    for name in segments.iter().filter(|l| !l.starts_with('#')) {
+        let mut c = std::net::TcpStream::connect(addr).unwrap();
+        c.set_read_timeout(Some(Duration::from_secs(10))).unwrap();
+        write!(
+            c,
+            "GET /{name} HTTP/1.1\r\nHost: t\r\nConnection: close\r\n\r\n"
+        )
+        .unwrap();
+        let mut resp = Vec::new();
+        c.read_to_end(&mut resp).unwrap();
+        assert!(resp.starts_with(b"HTTP/1.1 200 "), "{name}");
+        let body = resp.windows(4).position(|w| w == b"\r\n\r\n").unwrap() + 4;
+        // Sync byte, then PID 0: each segment opens with its own PAT.
+        assert_eq!(resp[body], 0x47, "{name}");
+        assert_eq!((resp[body + 1] & 0x1f, resp[body + 2]), (0, 0), "{name}");
+    }
+    server.shutdown();
 }
 
 #[test]
