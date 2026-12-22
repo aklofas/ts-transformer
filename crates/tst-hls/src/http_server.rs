@@ -10,7 +10,6 @@ use std::collections::{HashMap, VecDeque};
 use std::convert::Infallible;
 use std::future::Future;
 use std::io;
-use std::net::IpAddr;
 use std::pin::Pin;
 use std::sync::atomic::{AtomicBool, AtomicU64, AtomicUsize, Ordering};
 use std::sync::{Arc, Mutex, MutexGuard, PoisonError};
@@ -33,6 +32,7 @@ use tokio::net::{TcpListener, TcpStream};
 use tokio::sync::{OwnedSemaphorePermit, Semaphore, oneshot};
 use tokio::time::{Instant, Sleep};
 use tokio_util::sync::CancellationToken;
+use tst_core::net::Source;
 
 use crate::auth::check_basic_auth;
 use crate::body::ResponseBody;
@@ -376,27 +376,6 @@ async fn accept_loop(listener: TcpListener, server: Arc<Server>, holders: Holder
             let _leave = leave;
             connection(conn).await;
         });
-    }
-}
-
-/// Where a connection comes from, as the cap counts it: its IPv4 address,
-/// or the /64 of its IPv6 address, the one network a host may take any of
-/// its addresses from. An IPv4-mapped IPv6 address is its IPv4 address.
-#[derive(Clone, Copy, PartialEq, Eq, Hash, Debug)]
-enum Source {
-    V4(std::net::Ipv4Addr),
-    V6(u64),
-}
-
-impl Source {
-    fn of(ip: IpAddr) -> Self {
-        match ip {
-            IpAddr::V4(a) => Self::V4(a),
-            IpAddr::V6(a) => match a.to_ipv4_mapped() {
-                Some(a) => Self::V4(a),
-                None => Self::V6((a.to_bits() >> 64) as u64),
-            },
-        }
     }
 }
 

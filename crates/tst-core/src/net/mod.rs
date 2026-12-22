@@ -9,11 +9,14 @@
 
 pub mod dial;
 pub mod io_classify;
+mod source;
 pub mod udp_socket;
 #[cfg(feature = "tls")]
 pub mod tls;
 
 pub use io_classify::{RecvAction, SendClass, classify_recv_error, classify_send_error};
+#[doc(hidden)]
+pub use source::Source;
 
 /// The bytes a connected TCP socket's kernel holds and has not sent at all
 /// (bytes sent and not yet acknowledged are not counted): `SIOCOUTQNSD` on
