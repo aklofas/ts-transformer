@@ -51,12 +51,13 @@ fn shell(
     MuxPublisher::with_config(publisher, config.build().unwrap()).unwrap()
 }
 
-fn access_unit() -> Vec<u8> {
-    let mut v = vec![0x00, 0x00, 0x00, 0x01, 0x09, 0x10];
-    v.extend([0x00, 0x00, 0x00, 0x01, 0x65]);
-    v.extend(std::iter::repeat_n(0xab, 200));
-    v
-}
+/// One black 16x16 H.264 picture that a decoder accepts: AUD, SPS, PPS, IDR.
+const ACCESS_UNIT: [u8; 54] = [
+    0x00, 0x00, 0x00, 0x01, 0x09, 0x10, 0x00, 0x00, 0x00, 0x01, 0x67, 0x42, 0xc0, 0x0a, 0xd9, 0x1e,
+    0xc0, 0x44, 0x00, 0x00, 0x03, 0x00, 0x04, 0x00, 0x00, 0x03, 0x00, 0xf0, 0x3c, 0x48, 0x99, 0x20,
+    0x00, 0x00, 0x00, 0x01, 0x68, 0xcb, 0x83, 0xcb, 0x20, 0x00, 0x00, 0x01, 0x65, 0x88, 0x84, 0x09,
+    0xf2, 0x62, 0x80, 0x00, 0xa1, 0x6e,
+];
 
 fn on_disk(dir: &Path) -> String {
     std::fs::read_to_string(dir.join("playlist.m3u8")).unwrap()
@@ -71,10 +72,11 @@ fn push_video(
     to: i64,
     versions: &mut Vec<String>,
 ) {
-    let au = access_unit();
     for pts in (from..to).step_by(FRAME as usize) {
         let key = (pts - from) % (2 * SECOND) == 0;
-        shell.push_video(&au, Pts90khz::new(pts), key).unwrap();
+        shell
+            .push_video(&ACCESS_UNIT, Pts90khz::new(pts), key)
+            .unwrap();
         if let Ok(text) = std::fs::read_to_string(dir.join("playlist.m3u8"))
             && versions.last() != Some(&text)
         {
@@ -215,4 +217,67 @@ fn a_stall_that_ends_with_klv_keeps_every_extinf_within_the_target() {
     assert_eq!(extinf, ["1.000,", "0.967,"], "{playlist}");
     assert_eq!(tag(&playlist, "#EXT-X-TARGETDURATION"), Some(1));
     assert_eq!(stalls, 1, "the stall is counted once");
+}
+
+/// How many video access units ffmpeg reads off `playlist`, from its oldest
+/// segment. An unfinished playlist is given up on after two reloads that bring
+/// nothing new.
+fn units_read_by_ffmpeg(playlist: &Path) -> usize {
+    let mut child = std::process::Command::new("ffmpeg")
+        .args(["-nostdin", "-v", "error", "-live_start_index", "0"])
+        .args(["-m3u8_hold_counters", "2", "-i"])
+        .arg(playlist)
+        // One line of text per packet on stdout.
+        .args(["-map", "0:v", "-c", "copy", "-f", "framecrc", "-"])
+        .stdout(std::process::Stdio::piped())
+        .spawn()
+        .unwrap();
+    let mut stdout = child.stdout.take().unwrap();
+    let reader = std::thread::spawn(move || {
+        let mut text = String::new();
+        std::io::Read::read_to_string(&mut stdout, &mut text).unwrap();
+        text
+    });
+    let deadline = std::time::Instant::now() + Duration::from_secs(30);
+    let status = loop {
+        if let Some(status) = child.try_wait().unwrap() {
+            break status;
+        }
+        if std::time::Instant::now() > deadline {
+            child.kill().unwrap();
+            child.wait().unwrap();
+            panic!("ffmpeg still reads {playlist:?}");
+        }
+        std::thread::sleep(Duration::from_millis(20));
+    };
+    assert!(status.success(), "ffmpeg: {status}");
+    let text = reader.join().unwrap();
+    text.lines().filter(|l| !l.starts_with('#')).count()
+}
+
+/// A player that is not ours reads a LIVE playlist with a restarted timeline to
+/// its end, before the stream is finished and after.
+#[test]
+fn ffmpeg_reads_a_live_playlist_across_a_discontinuity() {
+    if std::process::Command::new("ffmpeg")
+        .arg("-version")
+        .output()
+        .is_err()
+    {
+        eprintln!("ffmpeg not on PATH: skipped");
+        return;
+    }
+    let dir = tmpdir("ffmpeg");
+    let shell = shell(&dir, HlsMode::Live, Duration::from_secs(2), 6);
+    let mut versions = Vec::new();
+    push_video(&shell, &dir, 20 * SECOND, 24 * SECOND, &mut versions);
+    push_video(&shell, &dir, 0, 4 * SECOND, &mut versions);
+    // The last segment is still open: three are listed, 60 units each.
+    let playlist = dir.join("playlist.m3u8");
+    let text = on_disk(&dir);
+    assert!(text.contains("#EXT-X-DISCONTINUITY\n"), "{text}");
+    assert_eq!(units_read_by_ffmpeg(&playlist), 180, "{text}");
+
+    finish(shell);
+    assert_eq!(units_read_by_ffmpeg(&playlist), 240, "{}", on_disk(&dir));
 }
