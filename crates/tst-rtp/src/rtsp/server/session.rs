@@ -1754,6 +1754,85 @@ mod session_tests {
         assert!(state.sessions.lock().unwrap().is_empty());
     }
 
+    /// A task that is aborted or panics ends its connection like any other:
+    /// a client that lacks bytes is followed, and reset at the bound.
+    #[cfg(target_os = "linux")]
+    #[tokio::test]
+    async fn an_aborted_and_a_panicking_task_leave_no_connection_unfollowed() {
+        use std::io::{ErrorKind, Read};
+        use std::time::{Duration, Instant};
+
+        use tst_test_helpers::timing::scaled;
+
+        /// A client that reads nothing, and the server's side of it with
+        /// more written than the client's kernel takes.
+        async fn stalled(listener: &TcpListener) -> (std::net::TcpStream, TcpStream, SocketAddr) {
+            use socket2::{Domain, Socket, Type};
+            let client = Socket::new(Domain::IPV4, Type::STREAM, None).unwrap();
+            client.set_recv_buffer_size(4096).unwrap();
+            client
+                .connect(&listener.local_addr().unwrap().into())
+                .unwrap();
+            let (tcp, peer) = listener.accept().await.unwrap();
+            tcp.writable().await.unwrap();
+            let mut taken = Instant::now();
+            while taken.elapsed() < Duration::from_millis(50) {
+                match tcp.try_write(&[0u8; 4096]) {
+                    Ok(_) => taken = Instant::now(),
+                    Err(_) => tokio::time::sleep(Duration::from_millis(1)).await,
+                }
+            }
+            (client.into(), tcp, peer)
+        }
+
+        let mut b =
+            crate::rtsp::server::builder::RtspServerBuilder::new("rtsp://127.0.0.1:0").unwrap();
+        b.undelivered_timeout(Duration::from_secs(1));
+        let state = crate::rtsp::server::test_state_with(b);
+        let listener = TcpListener::bind("127.0.0.1:0").await.unwrap();
+
+        let (aborted, tcp, peer) = stalled(&listener).await;
+        state
+            .active_sessions
+            .fetch_add(1, std::sync::atomic::Ordering::Relaxed);
+        let slot = SessionSlot::new(state.clone());
+        let task = tokio::spawn(handle_tcp_connection(state.clone(), tcp, peer, slot));
+        while state.sessions.lock().unwrap().is_empty() {
+            tokio::task::yield_now().await;
+        }
+        task.abort();
+        assert!(task.await.unwrap_err().is_cancelled());
+
+        let (panicked, tcp, peer) = stalled(&listener).await;
+        let ended = state.ended.clone();
+        let task = tokio::spawn(async move {
+            let (_guard, _tcp) = EndGuard::new(tcp, peer, ended);
+            panic!("on purpose");
+        });
+        assert!(task.await.unwrap_err().is_panic());
+
+        let deadline = Instant::now() + scaled(Duration::from_secs(10));
+        while state.ended.resets() < 2 {
+            assert!(
+                Instant::now() < deadline,
+                "{} of 2 reset",
+                state.ended.resets()
+            );
+            tokio::time::sleep(Duration::from_millis(20)).await;
+        }
+        for (how, mut client) in [("aborted", aborted), ("panicked", panicked)] {
+            client
+                .set_read_timeout(Some(scaled(Duration::from_secs(5))))
+                .unwrap();
+            let end = client.read_to_end(&mut Vec::new());
+            assert_eq!(
+                end.map_err(|e| e.kind()),
+                Err(ErrorKind::ConnectionReset),
+                "{how}"
+            );
+        }
+    }
+
     /// Spin up a local TCP listener, accept one connection, run the
     /// session loop. Client sends OPTIONS, we read the 200 OK response.
     #[tokio::test]
