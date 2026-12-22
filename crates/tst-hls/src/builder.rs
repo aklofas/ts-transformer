@@ -43,9 +43,10 @@ impl HlsPublisherBuilder {
     }
 
     /// Files-only mode: write segments and the playlist, start no HTTP
-    /// server. `bind`, `basic_auth`, the HTTP limits and TLS are then
-    /// ignored (no TLS path is checked or loaded, and a credential pair the
-    /// URL path would refuse is not checked either); with the `serve`
+    /// server. `bind`, `basic_auth`, `cors_origin`, the HTTP limits and TLS
+    /// are then ignored (no TLS path is checked or loaded, and a credential
+    /// pair or an origin the URL path would refuse is not checked either);
+    /// with the `serve`
     /// feature,
     /// [`HlsPublisher::local_addr`] is `None` and
     /// [`HlsPublisher::finish_serving`] is refused after it writes the
@@ -106,6 +107,15 @@ impl HlsPublisherBuilder {
     /// change a field with its `with_*` setter.
     pub fn http_limits(&mut self, limits: HttpLimits) -> &mut Self {
         self.config.http_limits = limits;
+        self
+    }
+
+    /// Let pages of another web origin read the playlist and the segments
+    /// (CORS): `*`, or one origin such as `https://ui.example`. Off by
+    /// default; see [`HlsConfig::cors_origin`]. [`Self::build`] refuses any
+    /// other text.
+    pub fn cors_origin<S: Into<String>>(&mut self, origin: S) -> &mut Self {
+        self.config.cors_origin = Some(origin.into());
         self
     }
 

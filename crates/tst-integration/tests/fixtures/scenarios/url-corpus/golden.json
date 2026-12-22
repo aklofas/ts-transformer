@@ -193,7 +193,7 @@
       "schemes": {
         "hls": {
           "aliases": 0,
-          "keys": 15,
+          "keys": 16,
           "no_invalid": [
             "output_dir",
             "auth_user",
@@ -3192,6 +3192,56 @@
           "url": "hls://127.0.0.1:31701?min_send_rate=8K"
         },
         {
+          "case": "explicit",
+          "expect": {
+            "host": "127.0.0.1",
+            "keys": {
+              "cors_origin": "https://ui.example",
+              "max_connections": "256",
+              "max_header_bytes": "16384",
+              "max_headers": "64",
+              "min_send_rate": "32768",
+              "mode": "live",
+              "playlist_window": "6",
+              "request_timeout": "10000",
+              "segment_duration": "4",
+              "send_buffer": "262144",
+              "write_timeout": "30000"
+            },
+            "port": 31701,
+            "scheme": "hls"
+          },
+          "key": "cors_origin",
+          "role": "publisher",
+          "scheme": "hls",
+          "url": "hls://127.0.0.1:31701?cors_origin=https%3A%2F%2Fui.example"
+        },
+        {
+          "case": "explicit",
+          "expect": {
+            "host": "127.0.0.1",
+            "keys": {
+              "cors_origin": "*",
+              "max_connections": "256",
+              "max_header_bytes": "16384",
+              "max_headers": "64",
+              "min_send_rate": "32768",
+              "mode": "live",
+              "playlist_window": "6",
+              "request_timeout": "10000",
+              "segment_duration": "4",
+              "send_buffer": "262144",
+              "write_timeout": "30000"
+            },
+            "port": 31701,
+            "scheme": "hls"
+          },
+          "key": "cors_origin",
+          "role": "publisher",
+          "scheme": "hls",
+          "url": "hls://127.0.0.1:31701?cors_origin=*"
+        },
+        {
           "case": "credentials",
           "expect": {
             "error_kind": "URL"
@@ -3387,6 +3437,46 @@
           "role": "publisher",
           "scheme": "hls",
           "url": "hls://127.0.0.1:31701?max_headers=1025"
+        },
+        {
+          "case": "invalid",
+          "expect": {
+            "error_kind": "URL"
+          },
+          "key": "cors_origin",
+          "role": "publisher",
+          "scheme": "hls",
+          "url": "hls://127.0.0.1:31701?cors_origin=ui.example"
+        },
+        {
+          "case": "invalid",
+          "expect": {
+            "error_kind": "URL"
+          },
+          "key": "cors_origin",
+          "role": "publisher",
+          "scheme": "hls",
+          "url": "hls://127.0.0.1:31701?cors_origin=https%3A%2F%2Fui.example%2Fpath"
+        },
+        {
+          "case": "invalid",
+          "expect": {
+            "error_kind": "URL"
+          },
+          "key": "cors_origin",
+          "role": "publisher",
+          "scheme": "hls",
+          "url": "hls://127.0.0.1:31701?cors_origin=https%3A%2F%2Fui.example%0D%0AX-Injected%3A%201"
+        },
+        {
+          "case": "invalid",
+          "expect": {
+            "error_kind": "URL"
+          },
+          "key": "cors_origin",
+          "role": "publisher",
+          "scheme": "hls",
+          "url": "hls://127.0.0.1:31701?cors_origin="
         },
         {
           "case": "invalid",

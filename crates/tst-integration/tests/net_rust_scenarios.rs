@@ -1076,6 +1076,7 @@ mod url_corpus_leg {
         put(&mut k, "max_header_bytes", l.max_header_bytes);
         put(&mut k, "max_headers", l.max_headers);
         put(&mut k, "send_buffer", l.send_buffer);
+        put_opt(&mut k, "cors_origin", c.cors_origin.as_deref());
         record(
             if c.tls { "hlss" } else { "hls" },
             &c.bind.ip().to_string(),

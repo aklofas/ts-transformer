@@ -1033,6 +1033,50 @@ fn an_idle_keep_alive_connection_is_closed_at_the_head_deadline() {
     p.finish().unwrap();
 }
 
+/// Sends a CORS preflight and checks its 204, which has no body to read.
+fn preflight(s: &mut TcpStream) {
+    s.write_all(
+        b"OPTIONS /playlist.m3u8 HTTP/1.1\r\nHost: t\r\nOrigin: https://ui.example\r\n\
+          Access-Control-Request-Method: GET\r\n\r\n",
+    )
+    .unwrap();
+    let (status, len, have) = read_head(s);
+    assert_eq!((status, len, have), (204, 0, 0));
+}
+
+/// A preflight needs no credential, and holds its connection to the same
+/// idle bound as any request.
+#[test]
+fn a_connection_that_sent_a_preflight_is_closed_at_the_head_deadline() {
+    let (p, addr, _dir) = start(
+        "preflight-idle",
+        "request_timeout=500&auth_user=a&auth_pass=b&cors_origin=https://ui.example",
+        376,
+    );
+    let mut s = connect(addr);
+    let t0 = Instant::now();
+    preflight(&mut s);
+    preflight(&mut s);
+    let deadline = Duration::from_millis(500);
+    let (end, took, got) = wait_end_tcp(&mut s, t0, deadline + SLACK);
+    assert_eq!((end, got), (End::Eof, 0), "after {took:?}");
+    assert!(
+        took >= deadline,
+        "closed after {took:?}, before the deadline"
+    );
+    let st = server_stats_when(&p, |s| s.request_timeouts >= 1);
+    assert_eq!(
+        (
+            st.connections_accepted,
+            st.request_timeouts,
+            st.auth_rejected
+        ),
+        (1, 1, 0),
+        "{st:?}"
+    );
+    p.finish().unwrap();
+}
+
 /// A request for the playlist with `extra` header lines after `Host`.
 fn request_with_headers(extra: usize) -> String {
     let mut r = String::from("GET /playlist.m3u8 HTTP/1.1\r\nHost: t\r\n");
@@ -1285,6 +1329,36 @@ fn at_the_cap_a_connection_between_requests_gives_its_place_once_its_client_has_
             st.connections_evicted
         ),
         (4, 0, 2),
+        "{st:?}"
+    );
+    p.finish().unwrap();
+}
+
+/// A connection that sent a preflight counts under the cap, and between two
+/// requests gives its place to a newcomer like any other.
+#[cfg(target_os = "linux")]
+#[test]
+fn at_the_cap_a_connection_that_sent_a_preflight_gives_its_place_to_a_newcomer() {
+    let (p, addr, _dir) = start(
+        "preflight-cap",
+        "max_connections=1&request_timeout=60000&cors_origin=*",
+        376,
+    );
+    let mut asked = connect(addr);
+    preflight(&mut asked);
+    assert_nothing_held_but_on(addr.port(), 0);
+    let mut c = connect(addr);
+    c.write_all(get("/playlist.m3u8").as_bytes()).unwrap();
+    assert_eq!(read_response(&mut c), 200, "the newcomer is served");
+    assert!(ended_with_nothing_sent(&mut asked), "the first is closed");
+    let st = p.server_stats().unwrap();
+    assert_eq!(
+        (
+            st.connections_accepted,
+            st.connections_refused_cap,
+            st.connections_evicted
+        ),
+        (2, 0, 1),
         "{st:?}"
     );
     p.finish().unwrap();

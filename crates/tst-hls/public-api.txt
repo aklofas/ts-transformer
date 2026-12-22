@@ -6,6 +6,7 @@ pub fn tst_hls::builder::HlsPublisherBuilder::basic_auth<S: core::convert::Into<
 pub fn tst_hls::builder::HlsPublisherBuilder::bind(&mut self, core::net::socket_addr::SocketAddr) -> &mut Self
 pub fn tst_hls::builder::HlsPublisherBuilder::build(&self) -> core::result::Result<tst_hls::publisher::HlsPublisher, tst_hls::error::HlsError>
 pub fn tst_hls::builder::HlsPublisherBuilder::config(&self) -> &tst_hls::config::HlsConfig
+pub fn tst_hls::builder::HlsPublisherBuilder::cors_origin<S: core::convert::Into<alloc::string::String>>(&mut self, S) -> &mut Self
 pub fn tst_hls::builder::HlsPublisherBuilder::enable_tls<P: core::convert::AsRef<std::path::Path>>(&mut self, P, P) -> &mut Self
 pub fn tst_hls::builder::HlsPublisherBuilder::from_url(&str) -> core::result::Result<Self, tst_core::url::common::UrlError>
 pub fn tst_hls::builder::HlsPublisherBuilder::http_limits(&mut self, tst_hls::limits::HttpLimits) -> &mut Self
@@ -55,6 +56,7 @@ impl core::panic::unwind_safe::UnwindSafe for tst_hls::config::HlsMode
 #[non_exhaustive] pub struct tst_hls::config::HlsConfig
 pub tst_hls::config::HlsConfig::basic_auth: core::option::Option<(alloc::string::String, alloc::string::String)>
 pub tst_hls::config::HlsConfig::bind: core::net::socket_addr::SocketAddr
+pub tst_hls::config::HlsConfig::cors_origin: core::option::Option<alloc::string::String>
 pub tst_hls::config::HlsConfig::http_limits: tst_hls::limits::HttpLimits
 pub tst_hls::config::HlsConfig::max_segment_duration: core::option::Option<core::time::Duration>
 pub tst_hls::config::HlsConfig::mode: tst_hls::config::HlsMode
@@ -316,6 +318,7 @@ impl core::panic::unwind_safe::UnwindSafe for tst_hls::config::HlsMode
 #[non_exhaustive] pub struct tst_hls::HlsConfig
 pub tst_hls::HlsConfig::basic_auth: core::option::Option<(alloc::string::String, alloc::string::String)>
 pub tst_hls::HlsConfig::bind: core::net::socket_addr::SocketAddr
+pub tst_hls::HlsConfig::cors_origin: core::option::Option<alloc::string::String>
 pub tst_hls::HlsConfig::http_limits: tst_hls::limits::HttpLimits
 pub tst_hls::HlsConfig::max_segment_duration: core::option::Option<core::time::Duration>
 pub tst_hls::HlsConfig::mode: tst_hls::config::HlsMode
@@ -374,6 +377,7 @@ pub fn tst_hls::builder::HlsPublisherBuilder::basic_auth<S: core::convert::Into<
 pub fn tst_hls::builder::HlsPublisherBuilder::bind(&mut self, core::net::socket_addr::SocketAddr) -> &mut Self
 pub fn tst_hls::builder::HlsPublisherBuilder::build(&self) -> core::result::Result<tst_hls::publisher::HlsPublisher, tst_hls::error::HlsError>
 pub fn tst_hls::builder::HlsPublisherBuilder::config(&self) -> &tst_hls::config::HlsConfig
+pub fn tst_hls::builder::HlsPublisherBuilder::cors_origin<S: core::convert::Into<alloc::string::String>>(&mut self, S) -> &mut Self
 pub fn tst_hls::builder::HlsPublisherBuilder::enable_tls<P: core::convert::AsRef<std::path::Path>>(&mut self, P, P) -> &mut Self
 pub fn tst_hls::builder::HlsPublisherBuilder::from_url(&str) -> core::result::Result<Self, tst_core::url::common::UrlError>
 pub fn tst_hls::builder::HlsPublisherBuilder::http_limits(&mut self, tst_hls::limits::HttpLimits) -> &mut Self

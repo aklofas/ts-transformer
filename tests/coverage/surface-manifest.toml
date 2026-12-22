@@ -1923,6 +1923,15 @@ tier = "A"
 [[surface]]
 kind = "rust"
 crate = "tst-hls"
+item = "tst_hls::builder::HlsPublisherBuilder::cors_origin"
+owning_tests = ["crates/tst-hls/src/config.rs", "crates/tst-hls/tests/net_http_hardening.rs", "bindings/c/tests/transports/hls_server_limits.rs", "bindings/python/tests/test_hls_server_limits.py", "bindings/jvm/src/test/java/org/tstrans/hls/HlsServerLimitsTest.java"]
+bindings = ["java:org.tstrans.hls.HlsPublisherBuilder.corsOrigin", "c:tst_hls_publisher_builder_cors_origin", "python:tstrans.hls.HlsPublisherBuilder.cors_origin", "swift:deferred", "kotlin:deferred"]
+scenario_ids = []
+tier = "A"
+
+[[surface]]
+kind = "rust"
+crate = "tst-hls"
 item = "tst_hls::builder::HlsPublisherBuilder::http_limits"
 owning_tests = ["crates/tst-hls/src/builder.rs", "crates/tst-hls/tests/net_http_admission.rs", "bindings/c/tests/transports/hls_server_limits.rs", "bindings/python/tests/test_hls_server_limits.py", "bindings/jvm/src/test/java/org/tstrans/hls/HlsServerLimitsTest.java"]
 bindings = ["java:org.tstrans.hls.HlsPublisherBuilder.httpLimits", "c:tst_hls_publisher_builder_max_connections", "python:tstrans.hls.HlsPublisherBuilder.http_limits", "swift:deferred", "kotlin:deferred"]

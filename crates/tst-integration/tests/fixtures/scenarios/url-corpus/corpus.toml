@@ -113,7 +113,7 @@ aliases = 0
 no_invalid = ["cert", "key", "ca"]        # paths; a missing file fails at open
 
 [schemes.hls]    # hls and hlss share one table
-keys = 15
+keys = 16
 aliases = 0
 no_invalid = ["output_dir", "auth_user", "auth_pass", "cert", "key"]
 
@@ -1910,6 +1910,22 @@ expect = { scheme = "hls", host = "127.0.0.1", port = 31701, keys = { segment_du
 [[url]]
 scheme = "hls"
 role = "publisher"
+case = "explicit"
+key = "cors_origin"
+url = "hls://127.0.0.1:31701?cors_origin=https%3A%2F%2Fui.example"
+expect = { scheme = "hls", host = "127.0.0.1", port = 31701, keys = { segment_duration = "4", playlist_window = "6", mode = "live", max_connections = "256", request_timeout = "10000", write_timeout = "30000", min_send_rate = "32768", max_header_bytes = "16384", max_headers = "64", send_buffer = "262144", cors_origin = "https://ui.example" } }
+
+[[url]]
+scheme = "hls"
+role = "publisher"
+case = "explicit"
+key = "cors_origin"
+url = "hls://127.0.0.1:31701?cors_origin=*"
+expect = { scheme = "hls", host = "127.0.0.1", port = 31701, keys = { segment_duration = "4", playlist_window = "6", mode = "live", max_connections = "256", request_timeout = "10000", write_timeout = "30000", min_send_rate = "32768", max_header_bytes = "16384", max_headers = "64", send_buffer = "262144", cors_origin = "*" } }
+
+[[url]]
+scheme = "hls"
+role = "publisher"
 case = "credentials"
 url = "hls://user:secret@127.0.0.1:31701"
 expect = { error_kind = "URL" }
@@ -2052,6 +2068,38 @@ role = "publisher"
 case = "invalid"
 key = "max_headers"
 url = "hls://127.0.0.1:31701?max_headers=1025"
+expect = { error_kind = "URL" }
+
+[[url]]
+scheme = "hls"
+role = "publisher"
+case = "invalid"
+key = "cors_origin"
+url = "hls://127.0.0.1:31701?cors_origin=ui.example"
+expect = { error_kind = "URL" }
+
+[[url]]
+scheme = "hls"
+role = "publisher"
+case = "invalid"
+key = "cors_origin"
+url = "hls://127.0.0.1:31701?cors_origin=https%3A%2F%2Fui.example%2Fpath"
+expect = { error_kind = "URL" }
+
+[[url]]
+scheme = "hls"
+role = "publisher"
+case = "invalid"
+key = "cors_origin"
+url = "hls://127.0.0.1:31701?cors_origin=https%3A%2F%2Fui.example%0D%0AX-Injected%3A%201"
+expect = { error_kind = "URL" }
+
+[[url]]
+scheme = "hls"
+role = "publisher"
+case = "invalid"
+key = "cors_origin"
+url = "hls://127.0.0.1:31701?cors_origin="
 expect = { error_kind = "URL" }
 
 [[url]]

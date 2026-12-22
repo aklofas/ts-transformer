@@ -19,7 +19,11 @@ use std::time::Duration;
 
 use bytes::Bytes;
 use hyper::body::{Body, Frame, Incoming, SizeHint};
-use hyper::header::{AUTHORIZATION, CONTENT_TYPE, WWW_AUTHENTICATE};
+use hyper::header::{
+    ACCESS_CONTROL_ALLOW_HEADERS, ACCESS_CONTROL_ALLOW_METHODS, ACCESS_CONTROL_ALLOW_ORIGIN,
+    ACCESS_CONTROL_MAX_AGE, ACCESS_CONTROL_REQUEST_METHOD, AUTHORIZATION, CONTENT_TYPE,
+    HeaderValue, ORIGIN, VARY, WWW_AUTHENTICATE,
+};
 use hyper::server::conn::http1;
 use hyper::service::service_fn;
 use hyper::{Request, Response, StatusCode};
@@ -109,14 +113,20 @@ impl ServerHandle {
         bind: std::net::SocketAddr,
         basic_auth: Option<(String, String)>,
         limits: HttpLimits,
+        cors_origin: Option<String>,
         #[cfg(feature = "tls")] tls_config: Option<Arc<rustls::ServerConfig>>,
     ) -> Result<Self, HlsError> {
+        let cors_origin = cors_origin
+            .map(|o| HeaderValue::from_str(&o))
+            .transpose()
+            .map_err(|e| HlsError::InvalidConfig(format!("cors_origin: {e}")))?;
         let cancel = CancellationToken::new();
         let counters = Arc::new(Counters::default());
         let server = Arc::new(Server {
             state,
             basic_auth,
             limits,
+            cors_origin,
             cancel: cancel.clone(),
             counters: Arc::clone(&counters),
             #[cfg(feature = "tls")]
@@ -276,6 +286,7 @@ struct Server {
     state: Arc<Mutex<State>>,
     basic_auth: Option<(String, String)>,
     limits: HttpLimits,
+    cors_origin: Option<HeaderValue>,
     cancel: CancellationToken,
     counters: Arc<Counters>,
     #[cfg(feature = "tls")]
@@ -1832,8 +1843,47 @@ fn internal_error() -> Response<ResponseBody> {
         .unwrap()
 }
 
-/// Per-request handler.
+/// Per-request handler: the one place every response of this server passes,
+/// so the headers all of them carry are added here.
 async fn serve(req: Request<Incoming>, server: &Server) -> Response<ResponseBody> {
+    let Some(origin) = &server.cors_origin else {
+        return answer(req, server).await;
+    };
+    let mut response = if is_preflight(&req) {
+        preflight_answer()
+    } else {
+        answer(req, server).await
+    };
+    let headers = response.headers_mut();
+    headers.insert(ACCESS_CONTROL_ALLOW_ORIGIN, origin.clone());
+    if origin != "*" {
+        headers.insert(VARY, HeaderValue::from_static("Origin"));
+    }
+    response
+}
+
+/// Whether a browser asks what a cross-origin request may do before it sends
+/// it. It never adds credentials to this request.
+fn is_preflight(req: &Request<Incoming>) -> bool {
+    req.method() == hyper::Method::OPTIONS
+        && req.headers().contains_key(ORIGIN)
+        && req.headers().contains_key(ACCESS_CONTROL_REQUEST_METHOD)
+}
+
+/// The answer to every preflight. It is given before auth, so it is made
+/// from nothing in the request and nothing of the publisher.
+fn preflight_answer() -> Response<ResponseBody> {
+    Response::builder()
+        .status(StatusCode::NO_CONTENT)
+        .header(ACCESS_CONTROL_ALLOW_METHODS, "GET, OPTIONS")
+        .header(ACCESS_CONTROL_ALLOW_HEADERS, "Authorization, Range")
+        .header(ACCESS_CONTROL_MAX_AGE, "600")
+        .body(ResponseBody::whole(Bytes::new()))
+        .unwrap()
+}
+
+/// Auth, then the route.
+async fn answer(req: Request<Incoming>, server: &Server) -> Response<ResponseBody> {
     let state = &server.state;
     // Auth check (if configured) — runs before routing so every route is
     // covered, including the playlist endpoint.
@@ -2275,6 +2325,51 @@ mod tests {
             }
             std::thread::sleep(Duration::from_millis(10));
         }
+    }
+
+    /// The preflight's answer waits for nothing the publisher does, and a
+    /// poisoned lock changes only the answers that need it.
+    #[test]
+    fn a_preflight_is_answered_while_the_publishers_lock_is_held_and_once_it_is_poisoned() {
+        use std::io::{Read, Write};
+        fn ask(addr: std::net::SocketAddr, line: &str) -> String {
+            let mut s = std::net::TcpStream::connect(addr).unwrap();
+            s.set_read_timeout(Some(Duration::from_secs(10))).unwrap();
+            write!(
+                s,
+                "{line} HTTP/1.1\r\nHost: t\r\nOrigin: https://ui.example\r\n\
+                 Access-Control-Request-Method: GET\r\nConnection: close\r\n\r\n"
+            )
+            .unwrap();
+            let mut resp = String::new();
+            let _ = s.read_to_string(&mut resp);
+            resp.to_ascii_lowercase()
+        }
+        let (p, dir) = serving("cors_origin=https://ui.example", 188);
+        let addr = p.local_addr().unwrap();
+        {
+            let _held = p.state.lock().unwrap();
+            let resp = ask(addr, "OPTIONS /segment_00000.ts");
+            assert!(resp.starts_with("http/1.1 204 "), "{resp:?}");
+        }
+        let state = Arc::clone(&p.state);
+        let _ = std::thread::spawn(move || {
+            let _held = state.lock().unwrap();
+            panic!("poison the publisher's lock");
+        })
+        .join();
+        let resp = ask(addr, "OPTIONS /segment_00000.ts");
+        assert!(resp.starts_with("http/1.1 204 "), "{resp:?}");
+        for path in ["/playlist.m3u8", "/segment_00000.ts"] {
+            let resp = ask(addr, &format!("GET {path}"));
+            assert!(resp.starts_with("http/1.1 500 "), "{resp:?}");
+            assert!(
+                resp.contains("access-control-allow-origin: https://ui.example"),
+                "{resp:?}"
+            );
+        }
+        drop(p);
+        let _ = std::fs::remove_dir_all(dir);
     }
 
     #[test]

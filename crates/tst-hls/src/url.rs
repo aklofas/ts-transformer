@@ -3,11 +3,11 @@
 //! - `hls://0.0.0.0:8080` — plain HTTP, bind on `0.0.0.0:8080`
 //! - `hlss://0.0.0.0:8443?cert=server.crt&key=server.key` — HTTPS via rustls
 //! - Query params: `output_dir`, `segment_duration`, `playlist_window`,
-//!   `mode` (live/event/vod), `auth_user`, `auth_pass`, `cert`, `key`, and
-//!   the server's limits (see [`crate::HttpLimits`]): `max_connections`,
-//!   `request_timeout` and `write_timeout` (milliseconds),
-//!   `min_send_rate` (bytes a second), `max_header_bytes`, `max_headers`,
-//!   `send_buffer` (bytes)
+//!   `mode` (live/event/vod), `auth_user`, `auth_pass`, `cert`, `key`,
+//!   `cors_origin` (`*` or one web origin), and the server's limits (see
+//!   [`crate::HttpLimits`]): `max_connections`, `request_timeout` and
+//!   `write_timeout` (milliseconds), `min_send_rate` (bytes a second),
+//!   `max_header_bytes`, `max_headers`, `send_buffer` (bytes)
 //!
 //! `output_dir` is optional — see [`crate::config::HlsConfig::output_dir`]
 //! for the default when omitted.
@@ -17,7 +17,7 @@ use std::path::PathBuf;
 use std::time::Duration;
 
 use tst_core::url::UrlError;
-use tst_core::url::common::{parse_int, parse_size, parse_url};
+use tst_core::url::common::{check_cors_origin, parse_int, parse_size, parse_url};
 use tst_core::url::query::{QueryKey, UnknownKeys, apply_query};
 
 use crate::config::{HlsConfig, HlsMode};
@@ -128,6 +128,16 @@ fn set_max_headers(c: &mut HlsConfig, key: &str, value: &str) -> Applied {
 // A byte size in a URL is at most the field's most.
 fn set_send_buffer(c: &mut HlsConfig, key: &str, value: &str) -> Applied {
     c.http_limits.send_buffer = parse_bytes(key, value)?;
+    Ok(())
+}
+
+fn set_cors_origin(c: &mut HlsConfig, key: &str, value: &str) -> Applied {
+    check_cors_origin(value).map_err(|why| UrlError::BadQueryValue {
+        key: key.to_string(),
+        value: value.to_string(),
+        detail: why.into(),
+    })?;
+    c.cors_origin = Some(value.to_string());
     Ok(())
 }
 
@@ -255,6 +265,13 @@ pub const URL_KEYS: &[QueryKey<HlsConfig>] = &[
         "Each connection's send buffer in the kernel; 0 leaves it to the kernel, 1 to 4 095 count as 4 096",
         "bytes with the `K`/`M` forms",
         set_send_buffer,
+    ),
+    QueryKey::new(
+        "cors_origin",
+        &[],
+        "`Access-Control-Allow-Origin` value; unset sends no CORS header",
+        "origin or `*`",
+        set_cors_origin,
     ),
 ];
 
@@ -526,6 +543,42 @@ mod tests {
             .config;
         assert_eq!(c.http_limits.min_send_rate, 0);
         assert_eq!(c.validate(), None);
+    }
+
+    #[test]
+    fn cors_origin_is_any_or_one_origin_and_unset_by_default() {
+        let origin = |q: &str| {
+            HlsUrl::parse(&format!("hls://127.0.0.1:8080{q}")).map(|u| u.config.cors_origin)
+        };
+        assert_eq!(origin(""), Ok(None));
+        for good in ["*", "https://ui.example", "https%3A%2F%2Fui.example"] {
+            let want = if good == "*" {
+                "*"
+            } else {
+                "https://ui.example"
+            };
+            assert_eq!(
+                origin(&format!("?cors_origin={good}")),
+                Ok(Some(want.into())),
+                "{good}"
+            );
+        }
+        for bad in [
+            "",
+            "ui.example",
+            "null",
+            "https://ui.example/",
+            "https://a.example,https://b.example",
+            "https://ui.example%0d%0aX-Evil:%201",
+        ] {
+            assert!(
+                matches!(
+                    origin(&format!("?cors_origin={bad}")),
+                    Err(UrlError::BadQueryValue { ref key, .. }) if key == "cors_origin"
+                ),
+                "{bad:?}"
+            );
+        }
     }
 
     #[test]

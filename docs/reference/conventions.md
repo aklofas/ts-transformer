@@ -400,6 +400,7 @@ bind URL takes no query.
 | `auth_pass` | HTTP Basic password | text | `hls(s)` |
 | `auth_user` | HTTP Basic user name | text | `hls(s)` |
 | `cert` | Server certificate | PEM file path; an `hlss` publisher | `hls(s)` |
+| `cors_origin` | `Access-Control-Allow-Origin` value; unset sends no CORS header | origin or `*` | `hls(s)` |
 | `key` | Server private key | PEM file path; an `hlss` publisher | `hls(s)` |
 | `max_connections` | Connections served at once; at the cap a newcomer takes the place of an idle one, or is closed at once | count | `hls(s)` |
 | `max_header_bytes` | Largest request head; a larger one is answered 431 | bytes with the `K`/`M` forms, at most 64K | `hls(s)` |

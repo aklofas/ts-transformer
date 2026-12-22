@@ -7,7 +7,8 @@
 //!   grace) resolve to bytes; every other name → 404.
 //! - The `route()` dispatcher rejects non-GET methods and multi-component paths.
 //! - Basic-auth is checked before any routing (all routes return 401 when
-//!   credentials are absent).
+//!   credentials are absent), with one exception: a CORS preflight, when
+//!   `cors_origin` is set, gets one fixed answer that names nothing.
 
 #![cfg(feature = "serve")]
 
@@ -214,6 +215,294 @@ fn the_access_matrix_under_auth() {
     }
 
     p.finish().unwrap();
+}
+
+// ---------------------------------------------------------------------------
+// CORS
+// ---------------------------------------------------------------------------
+
+/// A publisher with one committed segment, built with what `set` adds.
+fn publisher_with(
+    label: &str,
+    set: impl FnOnce(&mut HlsPublisherBuilder),
+) -> (tst_hls::HlsPublisher, std::net::SocketAddr) {
+    let mut b = HlsPublisherBuilder::new();
+    b.bind("127.0.0.1:0".parse().unwrap())
+        .output_dir(tmpdir(label))
+        .mode(HlsMode::Event);
+    set(&mut b);
+    let mut p = b.build().unwrap();
+    let addr = p.local_addr().unwrap();
+    p.push_ts(&[0x47u8; 376]).unwrap();
+    p.cut_segment().unwrap();
+    (p, addr)
+}
+
+const UI: &str = "https://ui.example";
+const CREDENTIAL: &str = "Authorization: Basic YWxpY2U6czNjcmV0\r\n";
+
+fn request(method: &str, target: &str, headers: &str) -> String {
+    format!("{method} {target} HTTP/1.1\r\nHost: t\r\n{headers}Connection: close\r\n\r\n")
+}
+
+/// The request a browser sends before a cross-origin GET with credentials.
+fn preflight(target: &str) -> String {
+    request(
+        "OPTIONS",
+        target,
+        "Origin: https://ui.example\r\nAccess-Control-Request-Method: GET\r\n\
+         Access-Control-Request-Headers: authorization\r\n",
+    )
+}
+
+/// The value of a response's header, its name in lower case; panics when
+/// the header is there twice.
+fn header<'a>(resp: &'a str, name: &str) -> Option<&'a str> {
+    let head = resp.split("\r\n\r\n").next().unwrap();
+    let mut values = head
+        .lines()
+        .filter_map(|l| l.split_once(": "))
+        .filter(|(n, _)| n.eq_ignore_ascii_case(name))
+        .map(|(_, v)| v);
+    let first = values.next();
+    assert_eq!(values.next(), None, "{name} twice:\n{resp}");
+    first
+}
+
+/// The CORS headers of a response: `Access-Control-Allow-Origin` and `Vary`.
+/// Credentials are never allowed, whatever the response.
+fn cors_of(resp: &str) -> (Option<&str>, Option<&str>) {
+    assert_eq!(
+        header(resp, "access-control-allow-credentials"),
+        None,
+        "{resp}"
+    );
+    (
+        header(resp, "access-control-allow-origin"),
+        header(resp, "vary"),
+    )
+}
+
+/// A response without its `Date` line, the one line that may differ between
+/// two equal answers.
+fn undated(resp: &str) -> String {
+    resp.split_inclusive("\r\n")
+        .filter(|l| !l.to_ascii_lowercase().starts_with("date: "))
+        .collect()
+}
+
+#[test]
+fn a_preflight_is_answered_before_auth_when_cors_is_configured() {
+    let (p, addr) = publisher_with("preflight", |b| {
+        b.basic_auth("alice", "s3cret").cors_origin(UI);
+    });
+    let resp = http_raw(addr, &preflight("/playlist.m3u8"));
+    assert!(resp.starts_with_status(204), "{resp}");
+    assert_eq!(cors_of(&resp), (Some(UI), Some("Origin")), "{resp}");
+    for (name, value) in [
+        ("access-control-allow-methods", "GET, OPTIONS"),
+        ("access-control-allow-headers", "Authorization, Range"),
+        ("access-control-max-age", "600"),
+    ] {
+        assert_eq!(header(&resp, name), Some(value), "{resp}");
+    }
+    assert_eq!(header(&resp, "www-authenticate"), None, "{resp}");
+    assert!(resp.ends_with("\r\n\r\n"), "no body: {resp}");
+    assert_eq!(p.server_stats().unwrap().auth_rejected, 0);
+
+    // The GET it announces still needs the credential.
+    let origin = "Origin: https://ui.example\r\n";
+    let resp = http_raw(addr, &request("GET", "/playlist.m3u8", origin));
+    assert!(resp.starts_with_status(401), "{resp}");
+    let with = format!("{origin}{CREDENTIAL}");
+    let resp = http_raw(addr, &request("GET", "/playlist.m3u8", &with));
+    assert!(resp.starts_with_status(200), "{resp}");
+    p.finish().unwrap();
+}
+
+/// The answer tells a client without credentials nothing: not whether a name
+/// exists, nor what state the publisher is in, nor what it asked for.
+#[test]
+fn every_preflight_gets_the_same_answer() {
+    let dir = tmpdir("preflight-same");
+    let mut p = HlsPublisherBuilder::new()
+        .bind("127.0.0.1:0".parse().unwrap())
+        .output_dir(&dir)
+        .mode(HlsMode::Vod)
+        .basic_auth("alice", "s3cret")
+        .cors_origin(UI)
+        .build()
+        .unwrap();
+    let addr = p.local_addr().unwrap();
+    let first = undated(&http_raw(addr, &preflight("/playlist.m3u8")));
+    assert!(first.starts_with_status(204), "{first}");
+
+    let asks = |when: &str| {
+        for target in [
+            "/playlist.m3u8",
+            "/segment_00000.ts",
+            "/segment_99999.ts",
+            "/",
+            "//etc/passwd",
+            "/..%2F..%2Fetc%2Fpasswd",
+            "/playlist.m3u8?x=1",
+            "*",
+        ] {
+            let resp = undated(&http_raw(addr, &preflight(target)));
+            assert_eq!(resp, first, "{when}: {target}");
+        }
+        for headers in [
+            "Origin: https://other.example\r\nAccess-Control-Request-Method: GET\r\n",
+            "Origin: null\r\nAccess-Control-Request-Method: DELETE\r\n",
+            "Origin: https://ui.example\r\nAccess-Control-Request-Method: GET\r\n\
+             Access-Control-Request-Headers: x-asked\r\n",
+        ] {
+            for credential in ["", CREDENTIAL, "Authorization: Basic d3Jvbmc6d3Jvbmc=\r\n"] {
+                let headers = format!("{headers}{credential}");
+                let resp = undated(&http_raw(
+                    addr,
+                    &request("OPTIONS", "/playlist.m3u8", &headers),
+                ));
+                assert_eq!(resp, first, "{when}: {headers}");
+            }
+        }
+    };
+    asks("before any segment");
+    p.push_ts(&[0x47u8; 376]).unwrap();
+    p.cut_segment().unwrap();
+    asks("with a segment");
+    let handle = p.finish_serving().unwrap();
+    asks("finished");
+    handle.shutdown();
+}
+
+/// Only an OPTIONS with both of a preflight's headers is one; anything else
+/// goes through auth and the routes.
+#[test]
+fn an_options_that_is_no_preflight_needs_the_credential() {
+    let (p, addr) = publisher_with("options", |b| {
+        b.basic_auth("alice", "s3cret").cors_origin(UI);
+    });
+    let origin = "Origin: https://ui.example\r\n";
+    let method = "Access-Control-Request-Method: GET\r\n";
+    let both = format!("{origin}{method}");
+    for (what, name, headers) in [
+        ("OPTIONS", "no header", ""),
+        ("OPTIONS", "Origin alone", origin),
+        ("OPTIONS", "the method alone", method),
+        ("POST", "both headers", both.as_str()),
+        ("DELETE", "both headers", both.as_str()),
+    ] {
+        for path in ["/playlist.m3u8", "/nothing.ts"] {
+            let resp = http_raw(addr, &request(what, path, headers));
+            assert!(resp.starts_with_status(401), "{what} {name}: {resp}");
+            let with = format!("{headers}{CREDENTIAL}");
+            let resp = http_raw(addr, &request(what, path, &with));
+            assert!(resp.starts_with_status(404), "{what} {name}: {resp}");
+        }
+    }
+    for method in ["GET", "HEAD"] {
+        let resp = http_raw(addr, &request(method, "/playlist.m3u8", &both));
+        assert!(resp.starts_with_status(401), "{method}: {resp}");
+    }
+    p.finish().unwrap();
+}
+
+/// A page can tell a refused password or a missing segment from a network
+/// failure: every status carries the CORS headers.
+#[test]
+fn cors_headers_ride_on_every_response() {
+    for (origin, vary) in [(UI, Some("Origin")), ("*", None)] {
+        let (p, addr) = publisher_with("cors-all", |b| {
+            b.basic_auth("alice", "s3cret").cors_origin(origin);
+        });
+        for (method, path, credential, status) in [
+            ("GET", "/playlist.m3u8", CREDENTIAL, 200),
+            ("HEAD", "/playlist.m3u8", CREDENTIAL, 200),
+            ("GET", "/segment_00000.ts", CREDENTIAL, 200),
+            ("GET", "/nothing.ts", CREDENTIAL, 404),
+            ("GET", "/a/b", CREDENTIAL, 404),
+            ("POST", "/playlist.m3u8", CREDENTIAL, 404),
+            ("OPTIONS", "/playlist.m3u8", CREDENTIAL, 404),
+            ("GET", "/playlist.m3u8", "", 401),
+        ] {
+            let resp = http_raw(addr, &request(method, path, credential));
+            assert!(resp.starts_with_status(status), "{method} {path}: {resp}");
+            assert_eq!(
+                cors_of(&resp),
+                (Some(origin), vary),
+                "{method} {path}: {resp}"
+            );
+            assert_eq!(header(&resp, "access-control-allow-methods"), None);
+        }
+        let resp = http_raw(addr, &preflight("/playlist.m3u8"));
+        assert_eq!(cors_of(&resp), (Some(origin), vary), "{resp}");
+        p.finish().unwrap();
+    }
+
+    // A VOD playlist before finish.
+    let (p, addr) = publisher_with("cors-vod", |b| {
+        b.mode(HlsMode::Vod).cors_origin(UI);
+    });
+    let resp = http_get(addr, "/playlist.m3u8");
+    assert!(resp.starts_with_status(404), "{resp}");
+    assert_eq!(cors_of(&resp), (Some(UI), Some("Origin")), "{resp}");
+    p.finish().unwrap();
+}
+
+/// A request the HTTP parser refuses never reaches the server's own code.
+#[test]
+fn a_request_the_parser_refuses_gets_no_cors_header() {
+    let (p, addr) = publisher_with("cors-parser", |b| {
+        b.cors_origin(UI);
+    });
+    let pad = format!("X-Pad: {}\r\n", "a".repeat(17 * 1024));
+    for (req, status) in [
+        (request("GET", "/playlist.m3u8", &pad), 431),
+        (
+            "GET /playlist.m3u8 HTTP/1.1\r\nbad header\r\n\r\n".into(),
+            400,
+        ),
+    ] {
+        let resp = http_raw(addr, &req);
+        assert!(resp.starts_with_status(status), "{resp}");
+        assert_eq!(cors_of(&resp), (None, None), "{resp}");
+    }
+    p.finish().unwrap();
+}
+
+#[test]
+fn without_cors_origin_a_preflight_is_an_unrouted_request_and_no_cors_header_is_sent() {
+    for (label, auth, bare) in [("no-cors", false, 404), ("no-cors-auth", true, 401)] {
+        let (p, addr) = publisher_with(label, |b| {
+            if auth {
+                b.basic_auth("alice", "s3cret");
+            }
+        });
+        let resp = http_raw(addr, &preflight("/playlist.m3u8"));
+        assert!(resp.starts_with_status(bare), "{resp}");
+        let mut seen = vec![resp];
+        let headers = format!(
+            "Origin: https://ui.example\r\nAccess-Control-Request-Method: GET\r\n{CREDENTIAL}"
+        );
+        for (method, path, status) in [
+            ("OPTIONS", "/playlist.m3u8", 404),
+            ("GET", "/playlist.m3u8", 200),
+            ("GET", "/segment_00000.ts", 200),
+        ] {
+            let resp = http_raw(addr, &request(method, path, &headers));
+            assert!(resp.starts_with_status(status), "{method} {path}: {resp}");
+            seen.push(resp);
+        }
+        for resp in seen {
+            assert_eq!(cors_of(&resp), (None, None), "{resp}");
+            assert!(
+                !resp.to_ascii_lowercase().contains("access-control-"),
+                "{resp}"
+            );
+        }
+        p.finish().unwrap();
+    }
 }
 
 // ---------------------------------------------------------------------------

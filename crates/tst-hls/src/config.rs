@@ -4,6 +4,8 @@ use std::net::SocketAddr;
 use std::path::PathBuf;
 use std::time::Duration;
 
+use tst_core::url::common::check_cors_origin;
+
 use crate::limits::HttpLimits;
 
 /// HLS playlist mode.
@@ -163,6 +165,24 @@ pub struct HlsConfig {
     /// connections, the head and write deadlines, the head's size. Ignored
     /// when [`Self::serve`] is `false` or the `serve` feature is disabled.
     pub http_limits: HttpLimits,
+    /// The web origin whose pages may read the playlist and the segments
+    /// from the built-in HTTP server (CORS), or `*` for every origin; `None`
+    /// (the default) sends no CORS header. It is needed only when the page
+    /// that plays the stream comes from another origin than this server.
+    ///
+    /// When set, every response the server writes after it has read a request
+    /// carries `Access-Control-Allow-Origin` with this value, and a browser's
+    /// preflight is answered 204 without credentials, whatever its path.
+    /// Every other request still needs [`Self::basic_auth`]'s credentials.
+    /// `Access-Control-Allow-Credentials` is never sent, so a page sends the
+    /// credentials itself, in an `Authorization` header.
+    ///
+    /// [`Self::validate`] takes what
+    /// [`check_cors_origin`](tst_core::url::common::check_cors_origin) takes:
+    /// `*`, or one origin written as the browser sends it,
+    /// `https://ui.example` or `http://10.0.0.5:8080`. Ignored when
+    /// [`Self::serve`] is `false` or the `serve` feature is disabled.
+    pub cors_origin: Option<String>,
 }
 
 /// `Debug` prints the Basic-auth user name and `<redacted>` for the password.
@@ -187,6 +207,7 @@ impl std::fmt::Debug for HlsConfig {
             .field("tls_key", &self.tls_key)
             .field("tls", &self.tls)
             .field("http_limits", &self.http_limits)
+            .field("cors_origin", &self.cors_origin)
             .finish()
     }
 }
@@ -206,6 +227,7 @@ impl Default for HlsConfig {
             tls_key: None,
             tls: false,
             http_limits: HttpLimits::default(),
+            cors_origin: None,
         }
     }
 }
@@ -286,6 +308,11 @@ impl HlsConfig {
         if let Some(msg) = self.http_limits.validate() {
             return Some(msg);
         }
+        if let Some(origin) = &self.cors_origin
+            && let Err(why) = check_cors_origin(origin)
+        {
+            return Some(format!("cors_origin: {why}"));
+        }
         match (&self.tls_cert, &self.tls_key) {
             (Some(_), None) => Some("tls_cert set but tls_key missing".into()),
             (None, Some(_)) => Some("tls_key set but tls_cert missing".into()),
@@ -335,6 +362,35 @@ mod tests {
             ..HlsConfig::default()
         };
         assert_eq!(ok.validate(), None);
+    }
+
+    #[test]
+    fn validate_refuses_a_cors_origin_that_is_no_origin_only_when_serving() {
+        for (origin, ok) in [
+            ("*", true),
+            ("https://ui.example", true),
+            ("http://10.0.0.5:8080", true),
+            ("", false),
+            ("ui.example", false),
+            ("https://ui.example/path", false),
+            ("https://ui example", false),
+            ("https://ui.example\r\nX-Evil: 1", false),
+        ] {
+            let mut cfg = HlsConfig {
+                cors_origin: Some(origin.into()),
+                ..HlsConfig::default()
+            };
+            let refused = cfg.validate();
+            assert_eq!(refused.is_none(), ok, "{origin:?}: {refused:?}");
+            if let Some(msg) = refused {
+                assert!(
+                    msg.contains("cors_origin") && !msg.contains("Evil"),
+                    "{msg}"
+                );
+            }
+            cfg.serve = false;
+            assert_eq!(cfg.validate(), None, "{origin:?} without a server");
+        }
     }
 
     #[test]
