@@ -11,7 +11,9 @@
 use std::ffi::CString;
 use std::io::Read;
 use std::net::{TcpStream, UdpSocket};
-use std::time::{Duration, Instant};
+use std::time::Duration;
+#[cfg(any(target_os = "linux", target_os = "android"))]
+use std::time::Instant;
 
 use md5::{Digest as _, Md5};
 
@@ -21,18 +23,20 @@ use tstrans::config::{
 };
 use tstrans::error::{TstError, tst_get_last_error};
 use tstrans::handle::TstRtspServerBuilder;
+#[cfg(any(target_os = "linux", target_os = "android"))]
 use tstrans::stats::TstServerStats;
 use tstrans::{
     TstRtspMountHandle, TstRtspServer, tst_rtsp_client_builder_connect,
-    tst_rtsp_client_builder_new, tst_rtsp_mount_handle_free, tst_rtsp_mount_push_video,
-    tst_rtsp_server_add_unicast_mount, tst_rtsp_server_builder_accept_digest_without_qop,
-    tst_rtsp_server_builder_allow_udp_media, tst_rtsp_server_builder_auth_digest_md5,
-    tst_rtsp_server_builder_max_readers, tst_rtsp_server_builder_new,
-    tst_rtsp_server_builder_start, tst_rtsp_server_builder_undelivered_timeout_ms,
-    tst_rtsp_server_connections_reset_undelivered, tst_rtsp_server_free, tst_rtsp_server_get_stats,
-    tst_rtsp_server_local_addr, tst_rtsp_server_stop, tst_rtsp_session_play,
+    tst_rtsp_client_builder_new, tst_rtsp_mount_handle_free, tst_rtsp_server_add_unicast_mount,
+    tst_rtsp_server_builder_accept_digest_without_qop, tst_rtsp_server_builder_allow_udp_media,
+    tst_rtsp_server_builder_auth_digest_md5, tst_rtsp_server_builder_max_readers,
+    tst_rtsp_server_builder_new, tst_rtsp_server_builder_start,
+    tst_rtsp_server_builder_undelivered_timeout_ms, tst_rtsp_server_connections_reset_undelivered,
+    tst_rtsp_server_free, tst_rtsp_server_local_addr, tst_rtsp_session_play,
     tst_rtsp_session_teardown_and_free,
 };
+#[cfg(any(target_os = "linux", target_os = "android"))]
+use tstrans::{tst_rtsp_mount_push_video, tst_rtsp_server_get_stats, tst_rtsp_server_stop};
 
 use crate::common::{last_error_msg, scaled};
 use crate::common_net::{request, status};
@@ -572,6 +576,7 @@ fn an_undelivered_timeout_outside_its_range_is_refused_at_start() {
     }
 }
 
+#[cfg(any(target_os = "linux", target_os = "android"))]
 fn resets(server: *mut TstRtspServer) -> u64 {
     let mut n = u64::MAX;
     let rc = unsafe { tst_rtsp_server_connections_reset_undelivered(server, &mut n) };
