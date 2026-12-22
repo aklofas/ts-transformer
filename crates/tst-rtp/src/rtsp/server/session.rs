@@ -744,6 +744,20 @@ pub(crate) async fn handle_tls_connection(
     .await
 }
 
+/// Takes a session out of the server's registry, also when its task is
+/// aborted or panics: the entry holds the session's writer, so its socket
+/// could not close, or be reset, while it is listed.
+struct Registered<'a> {
+    state: &'a Arc<ServerState>,
+    entry: &'a Arc<crate::rtsp::server::ActiveSession>,
+}
+
+impl Drop for Registered<'_> {
+    fn drop(&mut self) {
+        crate::rtsp::server::unregister_session(self.state, self.entry);
+    }
+}
+
 async fn serve_connection<R: AsyncRead + Unpin + Send>(
     state: Arc<ServerState>,
     mut read_half: R,
@@ -757,6 +771,10 @@ async fn serve_connection<R: AsyncRead + Unpin + Send>(
     // The registry entry holds the same writer so `RtspServer::stop` can
     // send the Notice 5402 ANNOUNCE and shut the write side down.
     let entry = crate::rtsp::server::register_session(&state, peer, writer.clone());
+    let registered = Registered {
+        state: &state,
+        entry: &entry,
+    };
     let mut session = ServerSessionState::new();
     // PLAY clones it into `PeerTransport::Interleaved` (plain TCP and TLS).
     session.writer = Some(writer.clone());
@@ -773,7 +791,7 @@ async fn serve_connection<R: AsyncRead + Unpin + Send>(
         writer,
     )
     .await;
-    crate::rtsp::server::unregister_session(&state, &entry);
+    drop(registered);
     if let Ok(Some(bound)) = res {
         linger(&mut read_half, bound, &state.hard_cancel).await;
     }
@@ -1711,6 +1729,29 @@ mod session_tests {
         assert!(session.reader_rtcp().is_none(), "a multicast reader");
         session.set_role(reader(ReaderTransport::Interleaved { channels: (0, 1) }));
         assert!(session.reader_rtcp().is_none(), "a TCP-interleaved reader");
+    }
+
+    /// An aborted session task runs nothing more of its own; the registry
+    /// must not keep its writer, and with it the socket.
+    #[tokio::test]
+    async fn an_aborted_session_leaves_the_registry() {
+        let listener = TcpListener::bind("127.0.0.1:0").await.unwrap();
+        let _client = TcpStream::connect(listener.local_addr().unwrap())
+            .await
+            .unwrap();
+        let (tcp, peer) = listener.accept().await.unwrap();
+        let state = crate::rtsp::server::test_state();
+        state
+            .active_sessions
+            .fetch_add(1, std::sync::atomic::Ordering::Relaxed);
+        let slot = SessionSlot::new(state.clone());
+        let task = tokio::spawn(handle_tcp_connection(state.clone(), tcp, peer, slot));
+        while state.sessions.lock().unwrap().is_empty() {
+            tokio::task::yield_now().await;
+        }
+        task.abort();
+        assert!(task.await.unwrap_err().is_cancelled());
+        assert!(state.sessions.lock().unwrap().is_empty());
     }
 
     /// Spin up a local TCP listener, accept one connection, run the

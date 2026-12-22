@@ -337,7 +337,7 @@ pub(crate) fn register_session(
 }
 
 /// Remove an active session from the registry. Called by
-/// `session::serve_connection` on disconnect / TEARDOWN / cancel.
+/// `session::Registered` when a connection's task ends, however it ends.
 pub(crate) fn unregister_session(state: &Arc<ServerState>, entry: &Arc<ActiveSession>) {
     if let Ok(mut g) = state.sessions.lock() {
         g.retain(|s| !Arc::ptr_eq(s, entry));
