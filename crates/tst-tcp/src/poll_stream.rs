@@ -493,6 +493,59 @@ mod tests {
         assert_eq!(clock.get() - t0, TICK);
     }
 
+    /// A signal ends the wait as if its time had run out, not as an error
+    /// (`poll` is not restarted after a handler, `SA_RESTART` or not).
+    #[cfg(all(unix, feature = "tls"))]
+    #[test]
+    fn a_signal_does_not_fail_the_wait_for_room_loopback() {
+        use std::sync::atomic::{AtomicBool, Ordering};
+
+        extern "C" fn nothing(_: libc::c_int) {}
+
+        let l = std::net::TcpListener::bind("127.0.0.1:0").unwrap();
+        let near = TcpStream::connect(l.local_addr().unwrap()).unwrap();
+        let _far = l.accept().unwrap();
+        let sock = PollStream::new(near).unwrap();
+        // A full send buffer: the wait has nothing to report.
+        let raw = sock.get_ref();
+        raw.set_nonblocking(true).unwrap();
+        while (&*raw).write(&[0u8; 64 * 1024]).is_ok() {}
+
+        // SAFETY: a zeroed `sigaction` is a valid value; the handler does
+        // nothing, so it is safe in any thread; the old one is put back.
+        let old = unsafe {
+            let mut new: libc::sigaction = std::mem::zeroed();
+            new.sa_sigaction = nothing as extern "C" fn(libc::c_int) as libc::sighandler_t;
+            let mut old: libc::sigaction = std::mem::zeroed();
+            assert_eq!(libc::sigaction(libc::SIGUSR2, &new, &mut old), 0);
+            old
+        };
+        // SAFETY: no preconditions.
+        let waiting = unsafe { libc::pthread_self() } as usize;
+        let done = AtomicBool::new(false);
+        let (seen, took) = std::thread::scope(|s| {
+            s.spawn(|| {
+                while !done.load(Ordering::Acquire) {
+                    std::thread::sleep(Duration::from_millis(5));
+                    // SAFETY: the waiting thread outlives this scope.
+                    unsafe { libc::pthread_kill(waiting as libc::pthread_t, libc::SIGUSR2) };
+                }
+            });
+            let t0 = Instant::now();
+            let seen = sock.wait_for_room(Duration::from_secs(10), true);
+            let took = t0.elapsed();
+            done.store(true, Ordering::Release);
+            (seen, took)
+        });
+        // SAFETY: `old` is what the first call returned.
+        unsafe { libc::sigaction(libc::SIGUSR2, &old, std::ptr::null_mut()) };
+        assert!(matches!(seen, Ok(false)), "{seen:?}");
+        assert!(
+            took < Duration::from_secs(5),
+            "no signal ended the wait: {took:?}"
+        );
+    }
+
     /// After a hang-up, a call that goes (the peer took some bytes) returns
     /// its count.
     #[test]
