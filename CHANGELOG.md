@@ -430,6 +430,7 @@ Each carries `@Deprecated(since = "0.11.0", forRemoval = true)` and works as bef
 - **`HEAD` is answered as `GET` without a body;** any other method is answered 404.
 - On Linux, macOS and Windows, `request_timeouts` does not count a head deadline that comes while the client is still taking the last response.
 - The TLS and plain connections share one serve path; tst-hls needs hyper 1.12 and tokio 1.50 and no longer depends on `http-body-util`.
+- **Playlists declare `#EXT-X-VERSION:3`** (0.10.0: 6). A decimal `#EXTINF` needs version 3 and no tag the publisher writes needs more; RFC 8216 §6.2.1 asks for no more than what is needed. The playlist's text changes; no API does.
 
 ### Changed — tst-core
 

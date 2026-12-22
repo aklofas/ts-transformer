@@ -1,4 +1,4 @@
-//! m3u8 playlist writer (EXT-X-VERSION 6; LIVE / EVENT / VOD modes).
+//! m3u8 playlist writer (LIVE / EVENT / VOD modes).
 
 use crate::config::HlsMode;
 use crate::segmenter::Segmenter;
@@ -12,7 +12,9 @@ pub(crate) fn render(segmenter: &Segmenter, is_final: bool) -> String {
     let mut out = String::with_capacity(512);
 
     out.push_str("#EXTM3U\n");
-    out.push_str("#EXT-X-VERSION:6\n");
+    // RFC 8216 §7: 3 is what a decimal EXTINF needs, and no other tag written
+    // here needs more; §6.2.1: no greater than what is required.
+    out.push_str("#EXT-X-VERSION:3\n");
     out.push_str(&format!(
         "#EXT-X-TARGETDURATION:{}\n",
         segmenter.target_duration_secs()
@@ -70,7 +72,7 @@ mod tests {
         let s = fresh_segmenter(HlsMode::Live);
         let pl = render(&s, false);
         assert!(pl.starts_with("#EXTM3U\n"));
-        assert!(pl.contains("#EXT-X-VERSION:6"));
+        assert!(pl.contains("#EXT-X-VERSION:3"));
         assert!(pl.contains("#EXT-X-TARGETDURATION:"));
         assert!(pl.contains("#EXT-X-MEDIA-SEQUENCE:0"));
         assert!(!pl.contains("#EXT-X-ENDLIST"));
@@ -150,7 +152,7 @@ mod tests {
         let s = segmenter_with_two_segments(HlsMode::Live);
         // Live: no PLAYLIST-TYPE tag, and no ENDLIST even when is_final.
         let expected = "#EXTM3U\n\
-             #EXT-X-VERSION:6\n\
+             #EXT-X-VERSION:3\n\
              #EXT-X-TARGETDURATION:4\n\
              #EXT-X-MEDIA-SEQUENCE:0\n\
              #EXTINF:2.000,\n\
@@ -165,7 +167,7 @@ mod tests {
     fn vod_playlist_renders_type_and_conditional_endlist() {
         let s = segmenter_with_two_segments(HlsMode::Vod);
         let body = "#EXTM3U\n\
-             #EXT-X-VERSION:6\n\
+             #EXT-X-VERSION:3\n\
              #EXT-X-TARGETDURATION:4\n\
              #EXT-X-MEDIA-SEQUENCE:0\n\
              #EXT-X-PLAYLIST-TYPE:VOD\n\
