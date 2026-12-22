@@ -679,6 +679,7 @@ pub fn tst_rtp::rtsp::client::builder::RtspClientBuilder::tcp_keepalive(self, co
 pub fn tst_rtp::rtsp::client::builder::RtspClientBuilder::tls_root_certs(self, rustls::webpki::anchors::RootCertStore) -> Self
 pub fn tst_rtp::rtsp::client::builder::RtspClientBuilder::transport_preference(self, tst_rtp::url::RtspTransportPref) -> Self
 pub fn tst_rtp::rtsp::client::builder::RtspClientBuilder::udp_port_range(self, u16, u16) -> Self
+pub fn tst_rtp::rtsp::client::builder::RtspClientBuilder::undelivered_timeout(self, core::time::Duration) -> Self
 pub fn tst_rtp::rtsp::client::builder::RtspClientBuilder::user_agent(self, impl core::convert::Into<alloc::string::String>) -> Self
 impl core::marker::Freeze for tst_rtp::rtsp::client::builder::RtspClientBuilder
 impl core::marker::Send for tst_rtp::rtsp::client::builder::RtspClientBuilder
@@ -811,6 +812,7 @@ pub tst_rtp::rtsp::client::push::PushStats::frames_dropped_inbound: u64
 pub tst_rtp::rtsp::client::push::PushStats::packets_sent: u64
 pub tst_rtp::rtsp::client::push::PushStats::receiver_reports: u64
 pub tst_rtp::rtsp::client::push::PushStats::sender_reports_sent: u64
+pub tst_rtp::rtsp::client::push::PushStats::undelivered_bytes: u64
 impl core::clone::Clone for tst_rtp::rtsp::client::push::PushStats
 pub fn tst_rtp::rtsp::client::push::PushStats::clone(&self) -> tst_rtp::rtsp::client::push::PushStats
 impl core::cmp::Eq for tst_rtp::rtsp::client::push::PushStats
@@ -2654,6 +2656,7 @@ pub tst_rtp::PushStats::frames_dropped_inbound: u64
 pub tst_rtp::PushStats::packets_sent: u64
 pub tst_rtp::PushStats::receiver_reports: u64
 pub tst_rtp::PushStats::sender_reports_sent: u64
+pub tst_rtp::PushStats::undelivered_bytes: u64
 impl core::clone::Clone for tst_rtp::rtsp::client::push::PushStats
 pub fn tst_rtp::rtsp::client::push::PushStats::clone(&self) -> tst_rtp::rtsp::client::push::PushStats
 impl core::cmp::Eq for tst_rtp::rtsp::client::push::PushStats
@@ -2997,6 +3000,7 @@ pub fn tst_rtp::rtsp::client::builder::RtspClientBuilder::tcp_keepalive(self, co
 pub fn tst_rtp::rtsp::client::builder::RtspClientBuilder::tls_root_certs(self, rustls::webpki::anchors::RootCertStore) -> Self
 pub fn tst_rtp::rtsp::client::builder::RtspClientBuilder::transport_preference(self, tst_rtp::url::RtspTransportPref) -> Self
 pub fn tst_rtp::rtsp::client::builder::RtspClientBuilder::udp_port_range(self, u16, u16) -> Self
+pub fn tst_rtp::rtsp::client::builder::RtspClientBuilder::undelivered_timeout(self, core::time::Duration) -> Self
 pub fn tst_rtp::rtsp::client::builder::RtspClientBuilder::user_agent(self, impl core::convert::Into<alloc::string::String>) -> Self
 impl core::marker::Freeze for tst_rtp::rtsp::client::builder::RtspClientBuilder
 impl core::marker::Send for tst_rtp::rtsp::client::builder::RtspClientBuilder

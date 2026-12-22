@@ -7408,8 +7408,11 @@ impl core::marker::Unpin for tst_core::net::io_classify::SendClass
 impl core::marker::UnsafeUnpin for tst_core::net::io_classify::SendClass
 impl core::panic::unwind_safe::RefUnwindSafe for tst_core::net::io_classify::SendClass
 impl core::panic::unwind_safe::UnwindSafe for tst_core::net::io_classify::SendClass
+pub fn tst_core::net::all_acknowledged(usize, bool) -> bool
 pub fn tst_core::net::classify_recv_error(core::io::error::ErrorKind) -> tst_core::net::io_classify::RecvAction
 pub fn tst_core::net::classify_send_error(&core::io::error::Error) -> tst_core::net::io_classify::SendClass
+pub fn tst_core::net::connection_gone(std::os::fd::owned::BorrowedFd<'_>) -> bool
+pub fn tst_core::net::unacknowledged_bytes(std::os::fd::owned::BorrowedFd<'_>, u64) -> core::option::Option<usize>
 pub fn tst_core::net::unsent_bytes(std::os::fd::owned::BorrowedFd<'_>) -> core::option::Option<usize>
 pub mod tst_core::publisher
 #[non_exhaustive] pub struct tst_core::publisher::PublisherStats
