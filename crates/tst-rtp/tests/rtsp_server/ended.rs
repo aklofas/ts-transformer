@@ -9,6 +9,7 @@
 
 use std::io::{ErrorKind, Read, Write};
 use std::net::{Shutdown, SocketAddr, TcpStream};
+use std::sync::atomic::{AtomicBool, Ordering};
 use std::time::{Duration, Instant};
 
 use socket2::{Domain, SockRef, Socket, Type};
@@ -93,8 +94,13 @@ impl Rig {
 /// A connection with a small receive buffer: what its peer sends stays with
 /// the peer's kernel.
 fn connect(port: u16) -> TcpStream {
+    connect_from(port, [127, 0, 0, 1], 4096)
+}
+
+fn connect_from(port: u16, from: [u8; 4], recv_buffer: usize) -> TcpStream {
     let s = Socket::new(Domain::IPV4, Type::STREAM, None).unwrap();
-    s.set_recv_buffer_size(4096).unwrap();
+    s.set_recv_buffer_size(recv_buffer).unwrap();
+    s.bind(&SocketAddr::from((from, 0)).into()).unwrap();
     s.connect(&SocketAddr::from(([127, 0, 0, 1], port)).into())
         .unwrap();
     let tcp: TcpStream = s.into();
@@ -407,6 +413,154 @@ fn stop_with_every_place_taken_holds_all_and_cuts_none_early() {
     }
     assert!(began.elapsed() >= BOUND, "gone after {:?}", began.elapsed());
     rig.until_reset(4);
+}
+
+/// How many ended connections the server's side still keeps.
+fn held_count(port: u16) -> usize {
+    let table = std::fs::read_to_string("/proc/self/net/tcp").unwrap();
+    let port = format!(":{port:04X}");
+    // FIN_WAIT1 and LAST_ACK: this side has ended and the peer lacks bytes.
+    let held = |l: &&str| {
+        let f: Vec<&str> = l.split_whitespace().collect();
+        f[1].ends_with(&port) && matches!(f[3], "04" | "09")
+    };
+    table.lines().skip(1).filter(held).count()
+}
+
+/// Run `f` while media is pushed.
+fn with_media<R>(rig: &Rig, f: impl FnOnce() -> R) -> R {
+    /// Also when `f` panics, or the scope would wait for ever.
+    struct Done<'a>(&'a AtomicBool);
+    impl Drop for Done<'_> {
+        fn drop(&mut self) {
+            self.0.store(true, Ordering::Relaxed);
+        }
+    }
+    let done = AtomicBool::new(false);
+    std::thread::scope(|s| {
+        s.spawn(|| {
+            while !done.load(Ordering::Relaxed) {
+                rig.push(1);
+                std::thread::sleep(Duration::from_millis(4));
+            }
+        });
+        let _done = Done(&done);
+        f()
+    })
+}
+
+/// One address that ends stalled connections one after the other never has
+/// more held than there may be sessions, and loses only its own.
+#[test]
+fn one_source_fills_the_cap_with_its_own_connections_only() {
+    const CAP: usize = 8;
+    const ENDS: u64 = 40;
+    let rig = rig(LONG, |b| {
+        b.max_sessions(CAP);
+    });
+    // The oldest of all that is held.
+    let others: Vec<_> = (0..2).map(|_| playing(rig.port)).collect();
+    rig.fill();
+    for r in &others {
+        r.shutdown(Shutdown::Write).unwrap();
+        until_held(rig.port, r);
+    }
+    let room = CAP as u64 - 2;
+    with_media(&rig, || {
+        let mut stalled = Vec::new();
+        for n in 1..=ENDS {
+            let mut r = connect_from(rig.port, [127, 0, 0, 2], 4096);
+            play(&mut r, rig.port);
+            wait_for(scaled(Duration::from_secs(10)), || {
+                kernel(rig.port, &r).filter(|k| k.1 > 16 * 1024).map(drop)
+            });
+            r.shutdown(Shutdown::Write).unwrap();
+            rig.until_reset(n.saturating_sub(room));
+            stalled.push(r);
+            wait_for(scaled(Duration::from_secs(5)), || {
+                (held_count(rig.port) == (2 + n.min(room)) as usize).then_some(())
+            });
+        }
+    });
+    for r in &others {
+        assert!(kernel(rig.port, r).is_some_and(|k| k.1 > 1));
+    }
+    assert_eq!(rig.resets(), ENDS - room);
+}
+
+/// What a long path does to an end: the reader takes its last bytes a round
+/// trip after it.
+const ROUND_TRIP: Duration = Duration::from_millis(40);
+
+/// A reader that ends with bytes on the way and then reads them; whether the
+/// server's kernel held any at the end, and how the connection ended.
+fn ends_a_round_trip_later(mut r: TcpStream, port: u16) -> (bool, Option<ErrorKind>) {
+    r.shutdown(Shutdown::Write).unwrap();
+    std::thread::sleep(ROUND_TRIP);
+    let held = kernel(port, &r).is_some_and(|k| k.1 > 1);
+    (held, read_out(&mut r).1)
+}
+
+/// As many readers as there are places end at once, each a round trip away
+/// from its last bytes.
+#[test]
+fn readers_on_every_place_that_end_at_once_are_not_reset() {
+    const PLACES: usize = 16;
+    let rig = rig(LONG, |b| {
+        b.max_sessions(PLACES);
+    });
+    let readers: Vec<_> = (0..PLACES).map(|_| playing(rig.port)).collect();
+    rig.fill();
+    let ends: Vec<_> = std::thread::scope(|s| {
+        let port = rig.port;
+        let all: Vec<_> = readers
+            .into_iter()
+            .map(|r| s.spawn(move || ends_a_round_trip_later(r, port)))
+            .collect();
+        all.into_iter().map(|t| t.join().unwrap()).collect()
+    });
+    assert_eq!(ends, vec![(true, None); PLACES]);
+    assert_eq!(rig.resets(), 0);
+}
+
+/// Every place is taken again as soon as a reader a round trip away can take
+/// it, while the last one's bytes are on the way.
+#[test]
+fn readers_that_join_and_leave_on_every_place_are_not_reset() {
+    const PLACES: usize = 8;
+    const ROUNDS: usize = 12;
+    let rig = rig(LONG, |b| {
+        // One more: the server frees a place a moment after its reader's end.
+        b.max_sessions(PLACES + 1);
+    });
+    let port = rig.port;
+    let ends: Vec<(bool, Option<ErrorKind>)> = with_media(&rig, || {
+        std::thread::scope(|s| {
+            let place = move || {
+                let mut ends = Vec::new();
+                for _ in 0..ROUNDS {
+                    // The connection, SETUP and PLAY take a round trip each.
+                    std::thread::sleep(3 * ROUND_TRIP);
+                    let mut r = connect_from(port, [127, 0, 0, 1], 16 * 1024);
+                    play(&mut r, port);
+                    std::thread::sleep(ROUND_TRIP);
+                    ends.push(s.spawn(move || ends_a_round_trip_later(r, port)));
+                }
+                ends
+            };
+            let places: Vec<_> = (0..PLACES).map(|_| s.spawn(place)).collect();
+            let ends: Vec<_> = places.into_iter().flat_map(|p| p.join().unwrap()).collect();
+            ends.into_iter().map(|e| e.join().unwrap()).collect()
+        })
+    });
+    assert_eq!(ends.len(), PLACES * ROUNDS);
+    assert!(ends.iter().all(|e| e.1.is_none()), "{ends:?}");
+    let held = ends.iter().filter(|e| e.0).count();
+    assert!(
+        held > ends.len() / 2,
+        "only {held} ended with bytes on the way"
+    );
+    assert_eq!(rig.resets(), 0);
 }
 
 #[test]

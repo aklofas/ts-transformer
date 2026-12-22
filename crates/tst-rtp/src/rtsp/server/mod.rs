@@ -623,7 +623,11 @@ pub(crate) fn test_state_with(builder: RtspServerBuilder) -> Arc<ServerState> {
     let hard_cancel = RtspServerCancelHandle::new();
     let mount_rules = initial_mount_rules(&builder, hard_cancel.clone());
     Arc::new(ServerState {
-        ended: EndedConnections::new(builder.undelivered_timeout, socket::warn_cut),
+        ended: EndedConnections::new(
+            builder.undelivered_timeout,
+            builder.max_sessions,
+            socket::warn_cut,
+        ),
         builder,
         cancel_token: CancellationToken::new(),
         stop_accepting: CancellationToken::new(),
@@ -777,7 +781,7 @@ impl RtspServer {
             std::sync::mpsc::sync_channel(PUBLISH_QUEUE_BOUND);
         let hard_cancel = RtspServerCancelHandle::new();
         let mount_rules = initial_mount_rules(&b, hard_cancel.clone());
-        let ended = EndedConnections::new(b.undelivered_timeout, socket::warn_cut);
+        let ended = EndedConnections::new(b.undelivered_timeout, b.max_sessions, socket::warn_cut);
         let state = Arc::new(ServerState {
             ended,
             builder: b,
@@ -1794,8 +1798,9 @@ tst_core::binding_record! {
         pub total_rtp_bytes_received: u64,
         /// Ended connections the server reset because the peer had not
         /// acknowledged everything by then: when the undelivered timeout
-        /// had passed since the end, or at the end itself when the
-        /// connection could not be followed. Cumulative over the server's
+        /// had passed since the end, earlier to make room for another ended
+        /// connection, or at the end itself when the connection could not be
+        /// followed. Cumulative over the server's
         /// life and still counting for one timeout after its end. A
         /// connection the peer resets is not counted. Always 0 where the
         /// system does not count unacknowledged bytes (macOS, Windows).

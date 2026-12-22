@@ -7,6 +7,7 @@
 //! thread of the process looks at every socket held. It is a thread and not
 //! a task because a server's runtime may end before its connections do.
 
+use std::collections::HashMap;
 use std::io::Read;
 use std::net::{Shutdown, SocketAddr};
 use std::sync::atomic::{AtomicU64, Ordering};
@@ -14,6 +15,8 @@ use std::sync::{Arc, Mutex, MutexGuard, PoisonError};
 use std::time::{Duration, Instant};
 
 use socket2::{SockRef, Socket};
+
+use super::Source;
 
 /// Whether this system counts unacknowledged bytes. Where it does not, an
 /// ended connection closes in order and is left to the kernel.
@@ -31,6 +34,8 @@ const DISCARD_CAP: usize = 1024 * 1024;
 pub enum CutCause {
     /// The peer had not acknowledged everything at the bound.
     Bound,
+    /// As many are held as may be, and another took its place.
+    Cap,
     /// The socket could not be held: no descriptor or no thread was free.
     NotHeld,
 }
@@ -54,6 +59,7 @@ pub struct EndedConnections(Arc<Group>);
 
 struct Group {
     bound: Duration,
+    cap: usize,
     resets: AtomicU64,
     /// Told of every cut, on the thread that made it.
     report: fn(&Cut),
@@ -61,13 +67,24 @@ struct Group {
 }
 
 impl EndedConnections {
-    pub fn new(bound: Duration, report: fn(&Cut)) -> Self {
-        Self::owned_by(&OWNERS, bound, report)
+    /// At most `cap` sockets are held. For one more, those that need no
+    /// more waiting are let go; if that makes no room, the oldest of the
+    /// [`Source`] that holds the most is reset.
+    ///
+    /// A connection counts from its end, also while its last bytes are only
+    /// on their way. The client's limit gives such a one a moment first,
+    /// because there it is the newcomer that is reset, whoever it is. Here
+    /// the newcomer is always held and a source that floods loses its own
+    /// sockets, while a moment outside the cap would let one source hold
+    /// descriptors without limit.
+    pub fn new(bound: Duration, cap: usize, report: fn(&Cut)) -> Self {
+        Self::owned_by(&OWNERS, bound, cap, report)
     }
 
-    fn owned_by(owners: &'static Owners, bound: Duration, report: fn(&Cut)) -> Self {
+    fn owned_by(owners: &'static Owners, bound: Duration, cap: usize, report: fn(&Cut)) -> Self {
         Self(Arc::new(Group {
             bound,
+            cap,
             resets: AtomicU64::new(0),
             report,
             owners,
@@ -93,7 +110,7 @@ impl EndedConnections {
         let Some(undelivered) = undelivered(&socket) else {
             return;
         };
-        let held = socket.try_clone().map(|copy| Held {
+        let copy = socket.try_clone().map(|copy| Held {
             // A read that would block would stop the looks at the others.
             discard: if copy.set_nonblocking(true).is_ok() {
                 DISCARD_CAP
@@ -105,8 +122,11 @@ impl EndedConnections {
             until: Instant::now() + self.0.bound,
             group: Arc::clone(&self.0),
         });
-        if !held.is_ok_and(|h| self.0.owners.add(h)) {
-            let cut = self.0.cut(&socket, peer, undelivered, CutCause::NotHeld);
+        let cut = match copy.map(|h| self.0.owners.add(h)) {
+            Ok(Ok(made_room)) => made_room,
+            _ => Some(self.0.cut(&socket, peer, undelivered, CutCause::NotHeld)),
+        };
+        if let Some(cut) = cut {
             self.0.report(&cut);
         }
     }
@@ -189,6 +209,28 @@ impl Held {
     }
 }
 
+/// Make room in `list` for one more socket of `group`.
+fn make_room(list: &mut Vec<Held>, group: &Arc<Group>) -> Option<Cut> {
+    let own = |h: &Held| Arc::ptr_eq(&h.group, group);
+    if list.iter().filter(|h| own(h)).count() < group.cap {
+        return None;
+    }
+    list.retain(|h| !own(h) || undelivered(&h.socket).is_some());
+    let mut places = HashMap::new();
+    for h in list.iter().filter(|h| own(h)) {
+        *places.entry(Source::of(h.peer.ip())).or_insert(0) += 1;
+    }
+    if places.values().sum::<usize>() < group.cap {
+        return None;
+    }
+    let most = places.values().max()?;
+    let oldest = |h: &Held| own(h) && places.get(&Source::of(h.peer.ip())) == Some(most);
+    let h = list.remove(list.iter().position(oldest)?);
+    // Its peer may have caught up in the meantime.
+    let undelivered = undelivered(&h.socket)?;
+    Some(group.cut(&h.socket, h.peer, undelivered, CutCause::Cap))
+}
+
 /// One thread and the sockets it holds.
 struct Owner {
     /// The process it runs in: a forked child has a copy of this value and
@@ -249,25 +291,25 @@ fn spawn_owner(owner: Arc<Owner>) -> std::io::Result<()> {
 }
 
 impl Owners {
-    /// Whether a thread holds the socket now.
-    fn add(&self, held: Held) -> bool {
+    /// Have a thread hold the socket; what was cut to make room for it. `Err`
+    /// when no thread could be started.
+    fn add(&self, held: Held) -> std::io::Result<Option<Cut>> {
         let mut current = lock(&self.current);
         let pid = (self.pid)();
         if let Some(owner) = current.as_ref().filter(|o| o.pid == pid)
             && let Some(list) = lock(&owner.held).as_mut()
         {
+            let cut = make_room(list, &held.group);
             list.push(held);
-            return true;
+            return Ok(cut);
         }
         let owner = Arc::new(Owner {
             pid,
             held: Mutex::new(Some(vec![held])),
         });
-        let started = (self.spawn)(Arc::clone(&owner)).is_ok();
-        if started {
-            *current = Some(owner);
-        }
-        started
+        (self.spawn)(Arc::clone(&owner))?;
+        *current = Some(owner);
+        Ok(None)
     }
 }
 
@@ -349,7 +391,7 @@ mod tests {
 
     #[test]
     fn a_held_socket_is_reset_at_the_bound_loopback() {
-        let ended = EndedConnections::new(BOUND, record);
+        let ended = EndedConnections::new(BOUND, 8, record);
         let began = Instant::now();
         let (mut rx, peer, written) = end(&ended);
         assert_eq!(ended.resets(), 0);
@@ -380,7 +422,7 @@ mod tests {
                 .map(drop)
         }
         let owners = owners(std::process::id, counted);
-        let ended = EndedConnections::owned_by(owners, LONG, record);
+        let ended = EndedConnections::owned_by(owners, LONG, 8, record);
         for round in 1..=2 {
             let (mut a, ..) = end(&ended);
             let (mut b, ..) = end(&ended);
@@ -398,7 +440,7 @@ mod tests {
     #[test]
     fn the_owner_stops_reading_after_one_mebibyte() {
         let owners = owners(std::process::id, spawn_owner);
-        let ended = EndedConnections::owned_by(owners, LONG, record);
+        let ended = EndedConnections::owned_by(owners, LONG, 8, record);
         let (tx, mut rx, _) = unread_connection();
         // Fixed, so what is sent and not read by the owner is little.
         SockRef::from(&tx).set_recv_buffer_size(64 * 1024).unwrap();
@@ -426,7 +468,7 @@ mod tests {
     #[test]
     fn a_socket_whose_peer_catches_up_closes_in_order() {
         let owners = owners(std::process::id, spawn_owner);
-        let ended = EndedConnections::owned_by(owners, LONG, record);
+        let ended = EndedConnections::owned_by(owners, LONG, 8, record);
         let (mut rx, peer, written) = end(&ended);
         assert_eq!(held(owners), 1);
         let (read, end) = read_to_end(&mut rx);
@@ -439,7 +481,7 @@ mod tests {
     #[test]
     fn a_held_socket_whose_peer_resets_leaves_the_owner() {
         let owners = owners(std::process::id, spawn_owner);
-        let ended = EndedConnections::owned_by(owners, LONG, record);
+        let ended = EndedConnections::owned_by(owners, LONG, 8, record);
         let (rx, peer, _) = end(&ended);
         assert_eq!(held(owners), 1);
         SockRef::from(&rx).set_linger(Some(Duration::ZERO)).unwrap();
@@ -452,7 +494,7 @@ mod tests {
     #[test]
     fn a_connection_that_is_gone_at_its_end_is_not_held() {
         let owners = owners(std::process::id, |_| panic!("nothing to hold"));
-        let ended = EndedConnections::owned_by(owners, LONG, record);
+        let ended = EndedConnections::owned_by(owners, LONG, 8, record);
         let (tx, rx, _) = unread_connection();
         let peer = tx.peer_addr().unwrap();
         SockRef::from(&rx).set_linger(Some(Duration::ZERO)).unwrap();
@@ -465,7 +507,7 @@ mod tests {
     #[test]
     fn an_owner_that_cannot_start_resets_at_once_and_counts() {
         let owners = owners(std::process::id, |_| Err(ErrorKind::WouldBlock.into()));
-        let ended = EndedConnections::owned_by(owners, LONG, record);
+        let ended = EndedConnections::owned_by(owners, LONG, 8, record);
         let (mut rx, peer, _) = end(&ended);
         assert_eq!(ended.resets(), 1);
         assert_eq!(cuts_of(peer), [(CutCause::NotHeld, true)]);
@@ -484,7 +526,7 @@ mod tests {
                 spawn_owner(owner)
             },
         );
-        let ended = EndedConnections::owned_by(owners, BOUND, record);
+        let ended = EndedConnections::owned_by(owners, BOUND, 8, record);
         let (_a, ..) = end(&ended);
         PID.store(2, Ordering::SeqCst);
         let (_b, ..) = end(&ended);
@@ -496,8 +538,8 @@ mod tests {
     #[test]
     fn a_report_that_panics_leaves_the_other_sockets_held() {
         let owners = owners(std::process::id, spawn_owner);
-        let panics = EndedConnections::owned_by(owners, BOUND, |_| panic!("on purpose"));
-        let other = EndedConnections::owned_by(owners, 2 * BOUND, record);
+        let panics = EndedConnections::owned_by(owners, BOUND, 8, |_| panic!("on purpose"));
+        let other = EndedConnections::owned_by(owners, 2 * BOUND, 8, record);
         let (_a, ..) = end(&panics);
         let (_b, ..) = end(&other);
         eventually("the first reset", || panics.resets() == 1);
@@ -508,5 +550,88 @@ mod tests {
     #[test]
     fn the_own_end_is_not_an_undelivered_byte() {
         assert_eq!([0, 1, 2, 11].map(lacking), [None, None, Some(1), Some(10)]);
+    }
+
+    /// An owner whose thread never looks, so that only a hand-over changes
+    /// what is held.
+    fn blind() -> &'static Owners {
+        owners(std::process::id, |_| Ok(()))
+    }
+
+    /// End a stalled connection that is said to come from `peer`.
+    fn end_from(ended: &EndedConnections, peer: &str) -> (TcpStream, SocketAddr) {
+        let peer = peer.parse().unwrap();
+        let (tx, rx, _) = unread_connection();
+        ended.hold(SockRef::from(&tx), peer);
+        (rx, peer)
+    }
+
+    #[test]
+    fn at_the_cap_the_oldest_of_the_fullest_source_goes() {
+        let owners = blind();
+        let other = EndedConnections::owned_by(owners, LONG, 4, record);
+        let ended = EndedConnections::owned_by(owners, LONG, 4, record);
+        let mut open: Vec<_> = (1..=3)
+            .map(|port| end_from(&other, &format!("192.0.2.2:{port}")))
+            .collect();
+        // The IPv4-mapped address is the second one's: two of one source.
+        let peers = [
+            "192.0.2.1:11",
+            "192.0.2.2:12",
+            "[::ffff:192.0.2.2]:13",
+            "[2001:db8::1]:14",
+        ];
+        open.extend(peers.map(|p| end_from(&ended, p)));
+        assert_eq!(
+            (held(owners), ended.resets()),
+            (7, 0),
+            "the cap is not passed"
+        );
+
+        open.push(end_from(&ended, "192.0.2.3:15"));
+        let cut = |peer: &str| cuts_of(peer.parse().unwrap());
+        assert_eq!(cut("192.0.2.2:12"), [(CutCause::Cap, true)]);
+        assert_eq!((held(owners), ended.resets()), (7, 1));
+        assert!(was_reset(read_to_end(&mut open[4].0).1));
+
+        // Four sources with one each: the oldest of all.
+        open.push(end_from(&ended, "192.0.2.4:16"));
+        assert_eq!(cut("192.0.2.1:11"), [(CutCause::Cap, true)]);
+        assert_eq!((held(owners), ended.resets()), (7, 2));
+
+        // Two addresses of one /64.
+        open.push(end_from(&ended, "[2001:db8::2]:17"));
+        assert_eq!(cut("[::ffff:192.0.2.2]:13"), [(CutCause::Cap, true)]);
+        open.push(end_from(&ended, "192.0.2.5:18"));
+        assert_eq!(cut("[2001:db8::1]:14"), [(CutCause::Cap, true)]);
+
+        assert_eq!((other.resets(), ended.resets()), (0, 4));
+        assert_eq!(held(owners), 7);
+    }
+
+    /// A socket with nothing left to deliver, or whose peer is gone, makes
+    /// the room before one that is still waited for.
+    #[test]
+    fn at_the_cap_sockets_that_are_done_make_room_first() {
+        let owners = blind();
+        let ended = EndedConnections::owned_by(owners, LONG, 3, record);
+        let (_stalled, ..) = end(&ended);
+        let (tx, mut rx, _) = unread_connection();
+        ended.hold(SockRef::from(&tx), tx.peer_addr().unwrap());
+        assert!(read_to_end(&mut rx).1.is_ok());
+        eventually("the last byte", || {
+            undelivered(&SockRef::from(&tx)).is_none()
+        });
+        let (gone, rx, _) = unread_connection();
+        ended.hold(SockRef::from(&gone), gone.peer_addr().unwrap());
+        SockRef::from(&rx).set_linger(Some(Duration::ZERO)).unwrap();
+        drop(rx);
+        eventually("the reset", || undelivered(&SockRef::from(&gone)).is_none());
+        assert_eq!(held(owners), 3, "nobody looked");
+
+        let (_a, ..) = end(&ended);
+        assert_eq!((held(owners), ended.resets()), (2, 0));
+        let (_b, ..) = end(&ended);
+        assert_eq!((held(owners), ended.resets()), (3, 0));
     }
 }

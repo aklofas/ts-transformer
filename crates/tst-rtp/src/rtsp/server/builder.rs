@@ -241,6 +241,9 @@ impl RtspServerBuilder {
     /// so peers that never set up a session cannot keep the slots. A
     /// connection whose session ends while it stays open (a refusal on its
     /// own mount) is closed 30 s later unless it sets up again.
+    ///
+    /// As many connections again that have ended may be followed until their
+    /// peers have everything: see [`Self::undelivered_timeout`].
     pub fn max_sessions(&mut self, n: usize) -> &mut Self {
         self.max_sessions = n.max(1);
         self
@@ -324,6 +327,17 @@ impl RtspServerBuilder {
     /// [`RtspServer::stop`](crate::rtsp::server::RtspServer::stop) or
     /// [`RtspServer::remove_mount`](crate::rtsp::server::RtspServer::remove_mount)
     /// need a longer one than their last bytes take to arrive.
+    ///
+    /// At most [`Self::max_sessions`] ended connections are followed at once,
+    /// beside the live ones. For one more, those whose peer has caught up or
+    /// is gone are let go; if that makes no room, the oldest of the source
+    /// (IPv4 address, IPv6 /64) with the most is reset before its time,
+    /// logged and counted like the others. A connection counts from its end,
+    /// also while its last bytes are only on their way. The limit of
+    /// [`RtspClientBuilder::undelivered_timeout`](crate::RtspClientBuilder::undelivered_timeout)
+    /// gives such a one a moment first, because there the newcomer is reset,
+    /// whoever it is; here the newcomer is followed and a source that floods
+    /// the server loses its own connections.
     ///
     /// Such a connection holds none of the [`Self::max_sessions`] and no
     /// reader slot, `stop()` does not wait for it, and it is followed after

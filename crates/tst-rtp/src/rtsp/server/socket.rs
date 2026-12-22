@@ -132,6 +132,10 @@ pub(crate) fn warn_cut(cut: &Cut) {
             "the peer did not acknowledge the last bytes within the undelivered timeout; \
              connection reset"
         }
+        (true, CutCause::Cap) => {
+            "as many ended connections with undelivered bytes are followed as there may be \
+             sessions; connection reset to make room"
+        }
         (true, CutCause::NotHeld) => {
             "no descriptor or thread left to follow an ended connection with undelivered \
              bytes; connection reset"
@@ -227,6 +231,8 @@ mod tests {
         let line = warned(CutCause::Bound, true);
         assert!(line.contains("within the undelivered timeout"), "{line}");
         assert!(line.contains("connection reset"), "{line}");
+        let line = warned(CutCause::Cap, true);
+        assert!(line.contains("to make room"), "{line}");
         let line = warned(CutCause::NotHeld, true);
         assert!(line.contains("no descriptor or thread"), "{line}");
         let line = warned(CutCause::Bound, false);
