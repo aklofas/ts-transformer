@@ -68,6 +68,8 @@ pub(crate) struct SegmentPolicy {
     has_explicit_cuts: bool,
     /// When the last video access unit arrived; `None` when none was signalled.
     last_video_at: Option<Instant>,
+    /// When bytes were last pushed, of whatever stream.
+    last_push_at: Option<Instant>,
     /// Segments cut on the clock while `has_explicit_cuts`. Surfaced via
     /// `HlsStats::forced_cuts`.
     pub(crate) forced_cuts: u64,
@@ -108,6 +110,7 @@ impl SegmentPolicy {
             current: None,
             has_explicit_cuts: false,
             last_video_at: None,
+            last_push_at: None,
             forced_cuts: 0,
             held_durations: 0,
             longest_published: Duration::ZERO,
@@ -145,6 +148,11 @@ impl SegmentPolicy {
     pub(crate) fn video_au(&mut self, now: Instant) {
         self.has_explicit_cuts = true;
         self.last_video_at = Some(now);
+    }
+
+    /// Bytes pushed at `now` are in the open segment.
+    pub(crate) fn pushed(&mut self, now: Instant) {
+        self.last_push_at = Some(now);
     }
 
     /// The next segment opened starts a new timestamp sequence.
@@ -193,10 +201,16 @@ impl SegmentPolicy {
                 // (with PSI, before a segment passes `segment_duration` of
                 // media time). Without video for a whole target duration none
                 // will come, and metadata or audio alone is cut like a stream
-                // that has no video.
+                // that has no video; and one push early when the next one,
+                // as far off as the last, would find it too long to list
+                // truly (the shell's own prediction for video).
                 Some(at) => {
+                    let interval = self
+                        .last_push_at
+                        .map_or(Duration::ZERO, |last| now.duration_since(last));
+                    let next = elapsed.saturating_add(interval);
                     now.duration_since(at) >= Duration::from_secs(self.target_duration_secs)
-                        && elapsed >= self.segment_duration
+                        && (elapsed >= self.segment_duration || self.held(next) != next)
                 }
                 None => elapsed >= self.max_segment_duration,
             };

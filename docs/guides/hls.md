@@ -681,7 +681,9 @@ the full producer + JavaScript client contract for both hls.js paths.
   first push at least one target duration after the last video access unit
   closes the open segment, and from then on a segment is cut once it has been
   open for `segment_duration`, so the playlist goes on and no file grows
-  without a bound. Each such cut increments the `forced_cuts` stats counter:
+  without a bound. It is cut one push earlier when the next push, expected
+  after the same interval as the last, would find it too long to be listed
+  with its true duration. Each such cut increments the `forced_cuts` stats counter:
   a non-zero value means video stopped. The clock is checked when bytes are
   pushed. `#EXTINF` is then the time the segment was open, or the target when
   that would round above it: the segment that holds the last video is usually

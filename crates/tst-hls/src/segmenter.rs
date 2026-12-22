@@ -141,6 +141,7 @@ impl Segmenter {
         }
         let open = self.open_file.as_mut().expect("just opened");
         open.bytes_written = open.bytes_written.saturating_add(ts_bytes.len() as u64);
+        self.policy.pushed(now);
         Ok(())
     }
 
@@ -829,6 +830,104 @@ mod tests {
         assert_eq!(s.forced_cuts, 1);
         assert_eq!(s.segments_written(), 1);
         assert_eq!(s.history[0].duration, Duration::from_secs(2), "held");
+    }
+
+    /// Video, then pushes at `times` (milliseconds after a cut on the clock)
+    /// under a 2 s target: how long each segment closed since was open, and
+    /// what it is listed with.
+    fn segments_without_video(times: &[u64]) -> Vec<(u64, u64)> {
+        let dir = tmpdir();
+        let cfg = HlsConfig {
+            output_dir: dir.clone(),
+            mode: HlsMode::Event,
+            segment_duration: Duration::from_secs(2),
+            ..HlsConfig::default()
+        };
+        let t0 = Instant::now();
+        let mut s = Segmenter::new_at(&cfg, t0).unwrap();
+        s.video_au(t0);
+        s.push_ts_at(&[0x47; 188], t0).unwrap();
+        let cut = t0 + Duration::from_secs(2);
+        let mut opened = 0;
+        let mut out = Vec::new();
+        for (i, at) in std::iter::once(&0).chain(times).enumerate() {
+            let now = cut + Duration::from_millis(*at);
+            let before = s.forced_cuts();
+            s.tick_at(now).unwrap();
+            if s.forced_cuts() > before && i > 0 {
+                let listed = s.visible_segments().back().unwrap().duration;
+                out.push((at - opened, u64::try_from(listed.as_millis()).unwrap()));
+                opened = *at;
+            }
+            s.push_ts_at(&[0x47; 188], now).unwrap();
+        }
+        assert_eq!(s.forced_cuts(), out.len() as u64 + 1);
+        drop(s);
+        let _ = std::fs::remove_dir_all(&dir);
+        out
+    }
+
+    #[test]
+    fn without_video_a_segment_is_cut_before_the_push_that_would_overrun_it() {
+        let ten_hz = |from: u64, n: u64| (1..=n).map(move |i| from + 100 * i);
+        let after = |first: &[u64], from, n| -> Vec<u64> {
+            first.iter().copied().chain(ten_hz(from, n)).collect()
+        };
+        for (what, times, want) in [
+            (
+                "1 Hz with jitter",
+                vec![999, 1999, 3001, 4000, 4999, 6000],
+                vec![(1999, 1999), (2001, 2001), (2000, 2000)],
+            ),
+            ("10 Hz", after(&[], 0, 40), vec![(2000, 2000); 2]),
+            ("every 1.5 s", vec![1500, 3000, 4500], vec![(1500, 1500); 3]),
+            // Each push finds the segment past the target already.
+            ("every 3 s", vec![3000, 6000, 9000], vec![(3000, 2000); 3]),
+            (
+                "a gap, then 10 Hz",
+                after(&[100, 1500], 1500, 20),
+                vec![(1500, 1500), (2000, 2000)],
+            ),
+            (
+                "a gap past the target, then 10 Hz",
+                after(&[100, 2700], 2700, 20),
+                vec![(2700, 2000), (2000, 2000)],
+            ),
+            // The estimate is one interval: a push far later than it is missed.
+            ("a push 600 ms late", vec![1000, 2600], vec![(2600, 2000)]),
+        ] {
+            assert_eq!(segments_without_video(&times), want, "{what}");
+        }
+    }
+
+    /// The first cut after pushes at an even interval comes no earlier than
+    /// the one `MuxPublisher` makes for keyframes at that interval.
+    #[test]
+    fn a_cut_without_video_is_no_shorter_than_one_with_video() {
+        use tst_core::mpegts::common::Pts90khz;
+        use tst_core::transport::Transport;
+        for interval in (50..=3000).step_by(50) {
+            let dir = tmpdir();
+            let publisher = crate::HlsPublisherBuilder::new()
+                .no_server()
+                .output_dir(&dir)
+                .segment_duration(Duration::from_secs(2))
+                .build()
+                .unwrap();
+            let mut shell = tst_pipeline::mux_publisher::Segmented::new(publisher);
+            let mut video = 0;
+            while !shell
+                .on_video_au(Pts90khz::new(i64::try_from(video).unwrap() * 90), true)
+                .unwrap()
+            {
+                video += interval;
+            }
+            drop(shell);
+            let _ = std::fs::remove_dir_all(&dir);
+            let times: Vec<u64> = (1..=60).map(|i| i * interval).collect();
+            let clock = segments_without_video(&times)[0].0;
+            assert!(clock >= video, "every {interval} ms: {clock} < {video}");
+        }
     }
 
     #[test]
