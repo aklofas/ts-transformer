@@ -779,8 +779,10 @@ run_serve_peer_probe() {
   local filtered
   filtered=$(grep -Ev "$VLC_ENV_NOISE" "$probe_log" || true)
   if grep -Eqi '\b(error|fatal|cannot|failed)\b' <<<"$filtered"; then
+    # sed reads to the end, here and below: under set -e and pipefail a reader
+    # that leaves early (head) ends the whole run instead of this cell.
     local sample
-    sample=$(grep -Ei '\b(error|fatal|cannot|failed)\b' <<<"$filtered" | head -3 | tr '\n' ';')
+    sample=$(grep -Ei '\b(error|fatal|cannot|failed)\b' <<<"$filtered" | sed -n 1,3p | tr '\n' ';')
     emit_fail "$id" "$peer" send n/a "$log" - "decoder reported error/fatal markers: $sample"
   else
     emit_pass "$id" "$peer" send n/a "$log" -
@@ -959,7 +961,7 @@ run_decode_probe() {
   local -a reasons=()
   if grep -Eqi '\b(error|fatal|cannot|failed)\b' <<<"$filtered"; then
     local sample
-    sample=$(grep -Ei '\b(error|fatal|cannot|failed)\b' <<<"$filtered" | head -3 | tr '\n' ';')
+    sample=$(grep -Ei '\b(error|fatal|cannot|failed)\b' <<<"$filtered" | sed -n 1,3p | tr '\n' ';')
     reasons+=("decoder reported error/fatal markers: $sample")
   fi
   if [[ "$player" == "mpv" ]] && grep -q "$MPV_NO_STREAMS_SELECTED" "$probe_log"; then
@@ -1885,7 +1887,7 @@ run_whep_browser() {
     END { for (k in sei) if ((k in dc) && sei[k] != dc[k]) printf "%s: sei (pts rtp) %s, dc %s\n", substr(k, 1, 12), sei[k], dc[k] }' "$console")
   echo "--- KLV copies disagreeing on (pts, rtp timestamp): $(printf '%s' "$disagree" | grep -c .) ---" >>"$log"
   if [[ -n "$disagree" ]]; then
-    reasons+=("KLV record bound to different frames by carriage: $(printf '%s' "$disagree" | head -1)")
+    reasons+=("KLV record bound to different frames by carriage: $(printf '%s' "$disagree" | sed -n 1p)")
   fi
 
   local pts_seen="$WORK/$slugged-klv-pts.txt" pts_want="$WORK/$slugged-klv-pts-want.txt"
@@ -1894,7 +1896,8 @@ run_whep_browser() {
     # The elementary mount is pushed with the schedule's PTS: 10 Hz from 0.
     seq 0 9000 $(( (SECONDS_ARG * 10 - 1) * 9000 )) >"$pts_want"
     if ! cmp -s "$pts_seen" "$pts_want"; then
-      reasons+=("KLV PTS multiset is not the schedule's k x 9000 (first difference: $(diff "$pts_want" "$pts_seen" | grep -m1 '^[<>]'))")
+      # diff exits 1 on a difference, which would end the run here.
+      reasons+=("KLV PTS multiset is not the schedule's k x 9000 (first difference: $(diff "$pts_want" "$pts_seen" | grep -m1 '^[<>]' || true))")
     fi
   else
     # Pinned behaviour (deferred-features.md, "Async KLV PTS on MP2T
@@ -1906,7 +1909,7 @@ run_whep_browser() {
     local nonzero
     nonzero=$(awk '$1 != 0' "$pts_seen" | wc -l)
     if [[ "$nonzero" -ne 0 ]]; then
-      reasons+=("MP2T async KLV PTS no longer 0: $nonzero record(s) carry another PTS (first: $(awk '$1 != 0' "$pts_seen" | head -1)); the pinned behaviour changed, re-pin on purpose")
+      reasons+=("MP2T async KLV PTS no longer 0: $nonzero record(s) carry another PTS (first: $(awk '$1 != 0 && !n++' "$pts_seen")); the pinned behaviour changed, re-pin on purpose")
     fi
     # The mount drops audio, so the browser's audio section is answered
     # with port 0 and the page has no inbound audio to report.
