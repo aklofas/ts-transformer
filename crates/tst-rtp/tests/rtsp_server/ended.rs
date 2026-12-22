@@ -483,8 +483,12 @@ fn one_source_fills_the_cap_with_its_own_connections_only() {
             });
         }
     });
-    for r in &others {
-        assert!(kernel(rig.port, r).is_some_and(|k| k.1 > 1));
+    // They are only late: every byte is still there, and a clean end.
+    for r in others {
+        let left = kernel(rig.port, &r).expect("still held").1;
+        let (read, end) = read_out(r);
+        assert_eq!(end, None);
+        assert!(read.len() >= left - 1, "{} of {left} bytes", read.len());
     }
     assert_eq!(rig.resets(), ENDS - room);
 }
