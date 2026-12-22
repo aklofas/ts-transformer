@@ -184,7 +184,16 @@ fn an_audio_offer_without_opus_selects_nothing() {
         .enable_h264(true)
         .enable_pcmu(true, false);
     let sdp = client_offer(client, Some(Direction::RecvOnly));
-    assert!(sdp.contains("PCMU/8000") && !sdp.to_ascii_lowercase().contains("opus"));
+    // Only the codec lines are searched: the offer's random identifiers can
+    // spell "opus" in some mix of cases.
+    let rtpmaps: Vec<&str> = sdp.lines().filter(|l| l.starts_with("a=rtpmap:")).collect();
+    assert!(
+        rtpmaps.iter().any(|l| l.contains("PCMU/8000"))
+            && !rtpmaps
+                .iter()
+                .any(|l| l.to_ascii_lowercase().contains("opus")),
+        "{rtpmaps:?}"
+    );
     let rtc = accept(&sdp);
     let audio = rtc
         .media(offer_mid(&sdp, "audio"))
