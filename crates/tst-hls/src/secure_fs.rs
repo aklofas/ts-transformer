@@ -151,7 +151,7 @@ impl OutputDir {
     }
 
     /// Open a file for reading.
-    #[cfg(feature = "serve")]
+    #[cfg(any(feature = "serve", test))]
     pub(crate) fn open_read(&self, name: &str) -> io::Result<File> {
         self.openat(name, libc::O_RDONLY)
     }
@@ -256,7 +256,7 @@ impl OutputDir {
         File::create(self.path.join(name))
     }
 
-    #[cfg(feature = "serve")]
+    #[cfg(any(feature = "serve", test))]
     pub(crate) fn open_read(&self, name: &str) -> io::Result<File> {
         check_name(name)?;
         File::open(self.path.join(name))

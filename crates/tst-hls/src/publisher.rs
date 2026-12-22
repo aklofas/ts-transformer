@@ -234,9 +234,11 @@ impl Publisher for HlsPublisher {
         s.segmenter.video_au(self.now());
     }
 
+    /// [`HlsStats::forced_cuts`] plus the segments given up because a failed
+    /// write could not be undone.
     fn forced_cuts(&self) -> u64 {
         let s = self.state.lock().expect("HlsPublisher poisoned");
-        s.segmenter.forced_cuts()
+        s.segmenter.ended_unasked()
     }
 
     fn finish(mut self) -> Result<(), HlsError> {
@@ -438,6 +440,45 @@ mod tests {
                 let publisher = shell.finish().unwrap();
                 assert_eq!(publisher.hls_stats().forced_cuts, 0, "{what}");
             }
+        }
+    }
+
+    /// 30 frames a second, a keyframe every 2 s; the segment is given up at
+    /// frame 55. What follows begins a segment of its own: it is not listed
+    /// with the media time of the lost one.
+    #[test]
+    fn a_given_up_segment_does_not_lengthen_the_next_one() {
+        use tst_core::mpegts::common::Pts90khz;
+        for caller_cuts in [false, true] {
+            let (p, clock) = scripted("given-up", ms(2000));
+            let state = Arc::clone(&p.state);
+            let shell = mux_shell(p);
+            let t0 = *clock.lock().unwrap();
+            for frame in 0..=120u32 {
+                *clock.lock().unwrap() = t0 + Duration::from_secs(1) * frame / 30;
+                if frame == 55 {
+                    state.lock().unwrap().segmenter.refuse_writes();
+                }
+                if caller_cuts && frame == 58 {
+                    shell.cut_segment().unwrap();
+                }
+                let pushed = shell.push_video(
+                    &[0, 0, 0, 1, 0x65, 0x88, 0x84, 0],
+                    Pts90khz::new(i64::from(frame) * 3000),
+                    frame % 60 == 0,
+                );
+                assert_eq!(pushed.is_err(), frame == 55, "frame {frame}");
+            }
+            // The failed push's bytes, kept by the shell, are a segment alone.
+            let want = if caller_cuts {
+                // Frames 56 and 57: the span to the last one; then to 120.
+                vec![1, 33, 2066]
+            } else {
+                vec![1, 2133]
+            };
+            assert_eq!(listed(&state), want, "caller cuts: {caller_cuts}");
+            let publisher = shell.finish().unwrap();
+            assert_eq!(publisher.hls_stats().forced_cuts, 0, "no cut is counted");
         }
     }
 

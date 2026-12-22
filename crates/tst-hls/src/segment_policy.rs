@@ -80,6 +80,8 @@ pub(crate) struct SegmentPolicy {
     /// stopped, or a relay's caller did not cut in time. Surfaced via
     /// `HlsStats::forced_cuts`.
     pub(crate) forced_cuts: u64,
+    /// Segments given up with media in them.
+    given_up: u64,
     /// Caller-given durations held to the target. Surfaced via
     /// `HlsStats::held_durations`.
     pub(crate) held_durations: u64,
@@ -121,6 +123,7 @@ impl SegmentPolicy {
             last_push_at: None,
             muxed: false,
             forced_cuts: 0,
+            given_up: 0,
             held_durations: 0,
             longest_published: Duration::ZERO,
             pending_discontinuity: false,
@@ -207,7 +210,14 @@ impl SegmentPolicy {
         if let Some(open) = self.current.take() {
             self.next_seq = open.seq;
             self.pending_discontinuity |= open.discontinuity || media_lost;
+            self.given_up += u64::from(media_lost);
         }
+    }
+
+    /// How often the segment that a caller's last cut began has ended without
+    /// the caller: cut in place of a missing cut, or given up.
+    pub(crate) fn ended_unasked(&self) -> u64 {
+        self.forced_cuts + self.given_up
     }
 
     /// Whether the open segment must be cut at `now`; a cut in place of one

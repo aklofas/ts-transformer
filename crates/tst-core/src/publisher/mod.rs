@@ -107,14 +107,15 @@ pub trait Publisher {
     /// [`segment_duration`]: Self::segment_duration
     fn keyframe_driven(&mut self) {}
 
-    /// How many segments the publisher has cut on its own clock although
-    /// explicit cuts drive it, because none came (HLS: video stopped while
-    /// metadata or audio went on).
+    /// How many segments the publisher has ended by itself although explicit
+    /// cuts drive it: cut on its own clock because no cut came (HLS: video
+    /// stopped while metadata or audio went on), or given up after a failed
+    /// write.
     ///
-    /// The `MuxPublisher` pipeline shell reads this before it cuts: a segment
-    /// opened by such a cut does not start where the shell's last one did, so
+    /// The `MuxPublisher` pipeline shell reads this before it cuts: the
+    /// segment that follows does not start where the shell's last one did, so
     /// the shell leaves its duration to the publisher. The default, for a
-    /// publisher that never cuts by itself, is 0.
+    /// publisher that never ends one by itself, is 0.
     fn forced_cuts(&self) -> u64 {
         0
     }

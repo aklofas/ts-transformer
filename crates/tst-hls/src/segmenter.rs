@@ -292,6 +292,11 @@ impl Segmenter {
         self.policy.forced_cuts
     }
 
+    /// Segments that ended without the caller's doing.
+    pub(crate) fn ended_unasked(&self) -> u64 {
+        self.policy.ended_unasked()
+    }
+
     /// Segments whose caller-given duration was held to the target.
     pub(crate) fn held_durations(&self) -> u64 {
         self.policy.held_durations
@@ -407,6 +412,13 @@ impl Segmenter {
 
     pub(crate) fn finalize(&mut self) -> Result<(), HlsError> {
         self.finalize_at(Instant::now())
+    }
+
+    /// The open segment's next append fails, and so does its truncation: a
+    /// read-only handle takes neither.
+    pub(crate) fn refuse_writes(&mut self) {
+        let name = &self.policy.current.as_ref().unwrap().filename;
+        self.open_file.as_mut().unwrap().file = self.dir.open_read(name).unwrap();
     }
 }
 
@@ -556,8 +568,7 @@ mod tests {
             s.cut().unwrap();
         }
         s.push_ts(&[0x47u8; 188]).unwrap();
-        // A read-only handle takes neither the bytes nor the truncation.
-        s.open_file.as_mut().unwrap().file = File::open(dir.join("segment_00002.ts")).unwrap();
+        s.refuse_writes();
         s.push_ts(&[0x47u8; 188]).unwrap_err();
         assert!(!dir.join("segment_00002.ts").exists());
         assert_eq!(s.segments_written(), 2);

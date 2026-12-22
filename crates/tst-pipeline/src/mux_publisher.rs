@@ -134,11 +134,11 @@ impl MuxPublisherStatsHandle {
 /// media span from the first video AU reaches `min`. A stream without video
 /// sends no such signal and keeps the publisher's own rule.
 ///
-/// When video stops and the publisher cuts by itself meanwhile
-/// ([`Publisher::forced_cuts`]), the first AU after the pause, a keyframe or
-/// not, begins a segment. The one it closes holds no video, so the publisher
-/// times it (a cut with a zero duration); the new one is marked
-/// discontinuous when rule 4 would mark it.
+/// When video stops and the publisher cuts by itself meanwhile, or when it
+/// gives up a segment ([`Publisher::forced_cuts`] counts both), the next AU, a
+/// keyframe or not, begins a segment. The one it closes began without the
+/// shell, so the publisher times it (a cut with a zero duration); the new one
+/// is marked discontinuous when rule 4 would mark it.
 ///
 /// `last_video_pts` and the open segment's start are recorded when the hook
 /// runs, before the muxer push. A push the muxer then rejects (a full
@@ -260,14 +260,14 @@ impl<P: Publisher> Segmented<P> {
         (ticks_duration(next) >= bound).then_some(Cut::Forced)
     }
 
-    /// Whether the publisher has cut by itself since the last video AU: the
-    /// open segment then holds no video.
+    /// Whether the publisher has ended a segment by itself since the last
+    /// video AU: the open one then did not begin with a video AU.
     fn publisher_cut(&self) -> bool {
         self.publisher.forced_cuts() != self.forced_cuts_seen
     }
 
     /// The open segment's media duration up to its last video AU; zero, which
-    /// leaves it to the publisher's clock, when it holds no video. `None`
+    /// leaves it to the publisher's clock, when the publisher began it. `None`
     /// when the shell has none open.
     fn open_duration(&self) -> Option<Duration> {
         let (start, last) = (self.segment_start_pts?, self.last_video_pts?);
@@ -327,13 +327,13 @@ impl<P: Publisher + Send> Transport for Segmented<P> {
         }
         let mut cut = false;
         if let (Some(last), true) = (self.last_video_pts, self.publisher_cut()) {
-            // Video returns to a segment the publisher opened without it.
+            // The open segment, if any, began without the shell.
             let start = self.segment_start_pts.unwrap_or(last);
             let reason = self.cut_reason(start, pts, media_span(start, pts), key_frame);
             let discontinuous = matches!(reason, Some(Cut::Discontinuity | Cut::Gap));
             tracing::debug!(
                 discontinuous,
-                "segment cut on the first access unit after a pause without video"
+                "segment cut on the first access unit after the publisher ended one by itself"
             );
             if let Err(e) = self.cut(Duration::ZERO, discontinuous) {
                 return Err(self.fail(e));
