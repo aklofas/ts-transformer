@@ -249,8 +249,8 @@ impl Finished {
     /// leaves room for before it.
     fn assert_few_waits(&self, what: &str) {
         let steps = (self.took.as_millis() / WRITE_OUT_STEP.as_millis()) as usize;
-        // Follows the constants: it pins that a pass counts for more than it
-        // read, not how much more.
+        // Follows the constants; `single_bytes_reach_the_discard_limit_after_4096_passes_loopback`
+        // pins what a pass counts.
         let most = 2 * steps + CLOSE_DISCARD_CAP / DISCARD_PASS + 20;
         eprintln!(
             "{what}: {} waits in {:?}, at most {most}; {:?}",
@@ -313,6 +313,42 @@ fn a_flooding_receiver_that_takes_a_little_gets_one_pass_a_step_loopback() {
 /// against the limit as more than it read.
 #[test]
 fn a_receiver_that_writes_single_bytes_gets_one_pass_a_step_loopback() {
+    let (mut t, closing, rx) = sender_to_a_flood_of_single_bytes();
+    closing.send(()).unwrap();
+    let end = Finished::of(&mut t);
+    drop(t);
+    rx.join().expect("receiver");
+    end.assert_few_waits("single bytes");
+}
+
+/// The write-out's own limit in passes: 4 096, whatever the constants say.
+/// Fewer cut off a receiver that writes small pieces first, more cost the
+/// closing thread time. The step is longer than the bound, so past the
+/// limit one wait lasts to the end, and the waits count the passes. A
+/// thread held up finds more than a pass's worth and needs fewer passes,
+/// so the row allows a quarter less. (Linux: the pace of single bytes on
+/// loopback; the count itself is the same on every system.)
+#[cfg(target_os = "linux")]
+#[test]
+fn single_bytes_reach_the_discard_limit_after_4096_passes_loopback() {
+    let (mut t, closing, rx) = sender_to_a_flood_of_single_bytes();
+    step_for_test(Duration::from_secs(60));
+    let bound = scaled(Duration::from_secs(1));
+    closing.send(()).unwrap();
+    let before = waits_for_test();
+    let t0 = Instant::now();
+    let lost = close_in_order(&mut t.inner, bound, &|| false, false).map(|l| l.to_string());
+    let (took, waits) = (t0.elapsed(), waits_for_test() - before);
+    drop(t);
+    rx.join().expect("receiver");
+    let what = format!("{waits} waits in {took:?}: {lost:?}");
+    eprintln!("{what}");
+    assert!((3072..=4096 + 64).contains(&waits), "{what}");
+}
+
+/// A sender whose records found no room, and a receiver that floods it with
+/// single bytes once told that the close began.
+fn sender_to_a_flood_of_single_bytes() -> (TcpTransport, mpsc::Sender<()>, thread::JoinHandle<()>) {
     let (closing, close_began) = mpsc::channel::<()>();
     let (mut t, rx) = sender_to(move |mut t, raw| {
         t.recv_bytes(&mut [0u8; 4096]).expect("first read");
@@ -324,11 +360,7 @@ fn a_receiver_that_writes_single_bytes_gets_one_pass_a_step_loopback() {
         flood(raw, &[0x5A]);
     });
     send_until_refused(&mut t);
-    closing.send(()).unwrap();
-    let end = Finished::of(&mut t);
-    drop(t);
-    rx.join().expect("receiver");
-    end.assert_few_waits("single bytes");
+    (t, closing, rx)
 }
 
 /// A wait never outlasts the time the close has left, however long the
