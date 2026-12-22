@@ -626,7 +626,12 @@ fn a_transport_without_a_bound_gets_one_attempt() {
 #[test]
 fn a_cancel_inside_the_transports_end_is_reported_by_the_transport() {
     type Refusal = fn() -> Result<(), TransportError>;
-    let rows: [(Refusal, Result<(), TransportError>, ShellErrorKind); 3] = [
+    let rows: [(Refusal, Result<(), TransportError>, ShellErrorKind); 4] = [
+        (
+            || Err(broken("reset")),
+            Err(TransportError::ExplicitClose),
+            ShellErrorKind::Closed,
+        ),
         (
             || Ok(()),
             Err(TransportError::ExplicitClose),
