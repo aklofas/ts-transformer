@@ -9,6 +9,7 @@
 
 use std::io::{ErrorKind, Read, Write};
 use std::net::{Shutdown, SocketAddr, TcpStream};
+use std::sync::Mutex;
 use std::sync::atomic::{AtomicBool, Ordering};
 use std::thread::ScopedJoinHandle;
 use std::time::{Duration, Instant};
@@ -556,14 +557,25 @@ fn readers_that_join_and_leave_on_every_place_are_not_reset() {
                 for _ in 0..ROUNDS {
                     // The connection, SETUP and PLAY take a round trip each.
                     std::thread::sleep(3 * ROUND_TRIP);
-                    let mut r = connect_from(port, [127, 0, 0, 1], 16 * 1024);
-                    play(&mut r, port);
+                    let r = join_in();
                     std::thread::sleep(ROUND_TRIP);
                     // A round trip is over long before four more are; a
                     // machine that stalls a thread must not change that.
                     ends.extend(last.map(join));
                     last = Some(s.spawn(move || ends_a_round_trip_later(r, port)));
                 }
+    // One joins at a time, and only while there is room: a session that ends
+    // late is waited for, or the server would refuse the next reader.
+    let door = Mutex::new(());
+    let join_in = &|| {
+        let _alone = door.lock().unwrap();
+        wait_for(scaled(Duration::from_secs(10)), || {
+            (rig.server.stats().active_sessions <= PLACES).then_some(())
+        });
+        let mut r = connect_from(port, [127, 0, 0, 1], 16 * 1024);
+        play(&mut r, port);
+        r
+    };
                 ends.extend(last.map(join));
                 ends
             };
