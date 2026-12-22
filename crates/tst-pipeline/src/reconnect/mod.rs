@@ -1722,6 +1722,9 @@ impl<T: Transport + 'static> Transport for ManagedTransport<T> {
         let queued = self.queued();
         if queued > 0 {
             report = Err(left_in_the_gap(queued, lost, report));
+        } else if woken && lost {
+            // Without a gap buffer the worker re-dials with nothing queued.
+            report = Err(not_replaced());
         } else if woken {
             // The worker's last delivery came too late to be followed up.
             report = Err(TransportError::Backpressure {

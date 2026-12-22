@@ -512,6 +512,29 @@ fn a_finish_whose_connection_does_not_come_back_reads_broken() {
     assert!(took >= ms(4_800) && took < scaled(ms(7_000)), "{took:?}");
 }
 
+/// Without a gap buffer nothing is queued, and the worker still re-dials.
+#[test]
+fn a_finish_without_a_gap_buffer_reads_a_lost_connection_as_broken() {
+    for overflow in [OverflowPolicy::Reject, OverflowPolicy::DropOldest] {
+        let p = background()
+            .with_gap_buffer_capacity(0)
+            .with_overflow_policy(overflow);
+        let (m, peer) = managed(p, FOREVER);
+        let mut s = Sender::new(m.with_end_timeout(ms(1_000)), SenderConfig::default());
+        *peer.first.lock().unwrap() = Does::Break;
+        // `Reject` refuses the bundle and the shell keeps it; `DropOldest`
+        // drops and counts it.
+        let sent = s.send_ts(&ts(1));
+        assert_eq!(sent.is_err(), overflow == OverflowPolicy::Reject);
+        let (r, took) = finish(&mut s);
+        let e = r.expect_err("no connection");
+        assert_eq!(e.kind, ShellErrorKind::TransportBroken, "{overflow:?}: {e}");
+        let want = "the connection was lost and not replaced";
+        assert!(e.to_string().contains(want), "{overflow:?}: {e}");
+        assert!(took < scaled(ms(2_500)), "{overflow:?}: {took:?}");
+    }
+}
+
 #[test]
 fn a_finish_after_the_worker_gave_up_reports_the_backlog() {
     for before in [true, false] {
