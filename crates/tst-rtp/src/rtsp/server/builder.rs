@@ -332,7 +332,10 @@ impl RtspServerBuilder {
     /// beside the live ones. For one more, those whose peer has caught up or
     /// is gone are let go; if that makes no room, the oldest of the source
     /// (IPv4 address, IPv6 /64) with the most is reset before its time,
-    /// logged and counted like the others. A connection counts from its end,
+    /// logged and counted like the others. With `max_sessions` above 256 the
+    /// first step waits for the next look at the connections, within about 50
+    /// ms, so at the limit another can be reset in the place of one whose
+    /// peer has just caught up. A connection counts from its end,
     /// also while its last bytes are only on their way. The limit of
     /// [`RtspClientBuilder::undelivered_timeout`](crate::RtspClientBuilder::undelivered_timeout)
     /// gives such a one a moment first, because there the newcomer is reset,

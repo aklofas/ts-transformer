@@ -426,7 +426,9 @@ also reads a stopped server, and `tst_rtsp_server_stop` does not wait for the
 timeout. At most as many ended connections are followed at once as there may
 be sessions; for one more, the oldest of the source with the most is reset
 before its time and counted; that can be a healthy end whose acknowledgement
-was still on the way. Linux and Android only: elsewhere the value is checked and
+was still on the way.
+Above 256 sessions one whose peer has just caught up makes room only at
+the next look, within about 50 ms. Linux and Android only: elsewhere the value is checked and
 has no effect.
 
 Publish-mount handle:

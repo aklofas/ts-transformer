@@ -1786,7 +1786,9 @@ The surface:
   after `stop()`. At most `max_sessions` ended connections are followed at
   once; for one more, the oldest of the source with the most is reset before
   its time and counted; that can be a healthy end whose acknowledgement was
-  still on the way. `stop()` does not wait for the timeout: a reader on a slow link that
+  still on the way.
+  Above 256 sessions one whose peer has just caught up makes room only at
+  the next look, within about 50 ms. `stop()` does not wait for the timeout: a reader on a slow link that
   is to have the last of the stream needs a longer one than its last bytes
   take to arrive. A child made with the `fork` start method delays the reset
   (see "A forked child keeps the sockets it inherits"). Linux only: on macOS

@@ -165,7 +165,7 @@ Windows the system keeps them as long as it does for any closed socket.
 | Queue | Bound | When full | Counter |
 |---|---|---|---|
 | Bytes an ended connection holds in the kernel | the send buffer the system grants, for `undelivered_timeout` | the connection is reset when the time has passed since its end | `ServerStats::connections_reset_undelivered`; one warning with the peer's address |
-| Ended connections followed at once (Linux and Android) | `max_sessions`, 64 | those whose peer has caught up or is gone are let go; if that makes no room, the oldest of the source (IPv4 address, IPv6 /64) with the most is reset before its time | the same two |
+| Ended connections followed at once (Linux and Android) | `max_sessions`, 64 | those whose peer has caught up or is gone are let go; if that makes no room, the oldest of the source (IPv4 address, IPv6 /64) with the most is reset before its time; above 256 the first step waits for the next look, see below | the same two |
 
 A held connection takes no session and no reader slot, so `active_sessions`
 does not show it, and `stop()` does not wait for it. It is read on, discarding,
@@ -182,11 +182,14 @@ about 1.7 times as much memory. The limit counts connections and not bytes;
 `max_sessions` and `max_readers` are what lowers it.
 
 At the cap each further end first asks every held connection whether it is
-done. The ending session's thread does that while other ends wait: about 20 µs
-with 64 held, 0.3 ms with 1,000 and 2 ms with 4,000 (measured on Linux). With
-4,000 held the last of 64 connections that ended together waited 105 ms, and
-some 450 ends a second would keep one of the server's two threads busy.
-Consider that before you set `max_sessions` in the thousands.
+done, up to a `max_sessions` of 256. The ending session's thread does that
+while other ends wait: about 25 µs with 64 held and 80 µs with 256 (measured on
+Linux). Above 256 it asks none of them, and a connection that is done makes
+room at the next look, within about 50 ms: about 20 µs with 1,000 held and
+50 µs with 4,000, where the last of 64 connections that ended together waited
+4 ms. So a server with `max_sessions` above 256 that is at the cap may reset a
+connection although another one had just been acknowledged in full. One that is
+itself done is never reset or counted, and the new one is always followed.
 
 One source that ends stalled connections as fast as it can loses only its own
 as long as it has more of them than any other. Many sources at once can cut
