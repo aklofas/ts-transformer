@@ -262,6 +262,18 @@ mod tests {
     use crate::error::TcpError;
 
     #[test]
+    fn accept_refuses_an_end_timeout_set_out_of_range_after_the_bind_loopback() {
+        let mut l = TcpListener::bind("127.0.0.1:0".parse().unwrap()).unwrap();
+        l.config_mut().end_timeout = Some(std::time::Duration::ZERO);
+        // A caller waits, so an accept that does not check returns too.
+        let _caller = std::net::TcpStream::connect(l.local_addr().unwrap()).unwrap();
+        match l.accept_blocking() {
+            Err(TcpError::InvalidConfig(m)) => assert!(m.contains("end_timeout"), "{m}"),
+            r => panic!("{:?}", r.map(drop)),
+        }
+    }
+
+    #[test]
     fn accept_failure_reports_closed_when_not_alive_or_cancelled_else_the_error() {
         let e = || std::io::Error::from(std::io::ErrorKind::ConnectionAborted);
         assert!(matches!(
