@@ -620,7 +620,8 @@ impl PyTcpTransportBuilder {
 
     /// The most a sender's `finish()` may take in all, in milliseconds
     /// (default 5 000); below 1 000 or above 60 000 raises
-    /// `TcpError(kind=INVALID_CONFIG)` at `build()`.
+    /// `TcpError(kind=INVALID_CONFIG)` at `build()`. Checked and kept, not
+    /// applied yet.
     fn end_timeout_ms(mut slf: PyRefMut<'_, Self>, v: u64) -> PyRefMut<'_, Self> {
         slf.end_timeout_ms = Some(v);
         slf
@@ -924,7 +925,8 @@ impl PyTcpListenerBuilder {
 
     /// The most a sender's `finish()` may take in all, in milliseconds
     /// (default 5 000); below 1 000 or above 60 000 raises
-    /// `TcpError(kind=INVALID_CONFIG)` at `build()`.
+    /// `TcpError(kind=INVALID_CONFIG)` at `build()`. Checked and kept, not
+    /// applied yet.
     fn end_timeout_ms(mut slf: PyRefMut<'_, Self>, v: u64) -> PyRefMut<'_, Self> {
         slf.end_timeout_ms = Some(v);
         slf

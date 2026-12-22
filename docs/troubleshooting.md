@@ -268,10 +268,9 @@ before it leaves the sender with data nobody takes.
 **`finish()` fails with a receiver that is healthy but slow**
 
 An end takes 5 s at most by default. Give it what your slowest receiver
-needs for the data that is still on its way: over `tcp://` and `tcps://`
-`end_timeout=<seconds>` (1 to 60), over `srt://` a longer `linger=<seconds>`,
-which a managed sender opened from a URL follows too. In Rust a managed
-transport has `ManagedTransport::with_end_timeout`.
+needs for the data that is still on its way: over `srt://` a longer
+`linger=<seconds>`, which a managed sender opened from a URL follows too. In
+Rust a managed transport has `ManagedTransport::with_end_timeout`.
 
 **`finish()` blocks an async task**
 

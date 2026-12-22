@@ -205,7 +205,7 @@ pub const URL_KEYS: &[QueryKey<TcpUrl>] = &[
     QueryKey::new(
         "end_timeout",
         &[],
-        "The most a sender's `finish()` may take in all",
+        "The most a sender's `finish()` may take in all; checked and kept, not applied yet",
         "seconds, 1 to 60; default 5",
         set_end_timeout,
     ),

@@ -392,7 +392,7 @@ bind URL takes no query.
 | `ca` | Custom trust anchors for a caller (the system roots otherwise) | PEM file path; `tcps` only | `tcp(s)` |
 | `cert` | Server certificate | PEM file path; `tcps` only, a listener | `tcp(s)` |
 | `connect_timeout` | TCP connect timeout per resolved address; name resolution is not bounded | seconds | `tcp(s)` |
-| `end_timeout` | The most a sender's `finish()` may take in all | seconds, 1 to 60; default 5 | `tcp(s)` |
+| `end_timeout` | The most a sender's `finish()` may take in all; checked and kept, not applied yet | seconds, 1 to 60; default 5 | `tcp(s)` |
 | `keepalive` | `SO_KEEPALIVE` idle time | seconds | `tcp(s)` |
 | `key` | Server private key | PEM file path; `tcps` only, a listener | `tcp(s)` |
 | `listen` | Bind and accept instead of connecting | boolean | `tcp(s)` |

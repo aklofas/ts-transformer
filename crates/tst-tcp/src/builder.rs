@@ -148,7 +148,8 @@ impl TcpTransportBuilder {
     /// The most the end of a sender may take in all: `finish()`, and in Rust
     /// `close()` and a drop. 1 s to 60 s (anything else is refused by
     /// [`build`](Self::build)); 5 s by default. Raise it for a receiver that
-    /// is healthy but slow.
+    /// is healthy but slow. Not applied yet
+    /// (see [`TcpConfig::end_timeout`]).
     pub fn end_timeout(&mut self, t: Duration) -> &mut Self {
         self.config.end_timeout = Some(t);
         self
@@ -246,7 +247,8 @@ impl TcpListenerBuilder {
     /// The most the end of a sender may take in all: `finish()`, and in Rust
     /// `close()` and a drop. 1 s to 60 s (anything else is refused by
     /// [`build`](Self::build)); 5 s by default. Raise it for a receiver that
-    /// is healthy but slow. For accepted connections.
+    /// is healthy but slow. For accepted connections. Not applied yet
+    /// (see [`TcpConfig::end_timeout`]).
     pub fn end_timeout(&mut self, t: Duration) -> &mut Self {
         self.config.end_timeout = Some(t);
         self

@@ -41,6 +41,9 @@ pub struct TcpConfig {
     /// refused like a zero `pkt_size`. A receiver that is healthy but slow
     /// needs more than the default. Default: 5 s
     /// (see [`TcpConfig::end_timeout_or_default`]).
+    ///
+    /// Not applied yet: the value is checked and kept, and a TCP sender's
+    /// end does not follow it.
     pub end_timeout: Option<Duration>,
     /// Server certificate, PEM (`tcps://` listener only).
     pub cert: Option<PathBuf>,

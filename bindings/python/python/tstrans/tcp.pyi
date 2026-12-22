@@ -328,7 +328,7 @@ class TransportBuilder:
 
     def end_timeout_ms(self, v: int) -> TransportBuilder:
         """The most a sender's ``finish()`` may take in all, in milliseconds
-        (default 5 000). Raise it for a receiver that is healthy but slow.
+        (default 5 000). Checked and kept, not applied yet.
         Below 1 000 or above 60 000 raises ``TcpError(kind=INVALID_CONFIG)``
         at ``build()``."""
         ...
@@ -478,7 +478,7 @@ class ListenerBuilder:
 
     def end_timeout_ms(self, v: int) -> ListenerBuilder:
         """The most a sender's ``finish()`` may take in all, in milliseconds
-        (default 5 000). Raise it for a receiver that is healthy but slow.
+        (default 5 000). Checked and kept, not applied yet.
         Below 1 000 or above 60 000 raises ``TcpError(kind=INVALID_CONFIG)``
         at ``build()``."""
         ...
