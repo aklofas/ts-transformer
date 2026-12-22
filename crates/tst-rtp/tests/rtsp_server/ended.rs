@@ -10,6 +10,7 @@
 use std::io::{ErrorKind, Read, Write};
 use std::net::{Shutdown, SocketAddr, TcpStream};
 use std::sync::atomic::{AtomicBool, Ordering};
+use std::thread::ScopedJoinHandle;
 use std::time::{Duration, Instant};
 
 use socket2::{Domain, SockRef, Socket, Type};
@@ -536,25 +537,34 @@ fn readers_that_join_and_leave_on_every_place_are_not_reset() {
     let port = rig.port;
     let ends: Vec<(bool, Option<ErrorKind>)> = with_media(&rig, || {
         std::thread::scope(|s| {
+            let join = |t: ScopedJoinHandle<_>| t.join().unwrap();
             let place = move || {
                 let mut ends = Vec::new();
+                let mut last = None;
                 for _ in 0..ROUNDS {
                     // The connection, SETUP and PLAY take a round trip each.
                     std::thread::sleep(3 * ROUND_TRIP);
                     let mut r = connect_from(port, [127, 0, 0, 1], 16 * 1024);
                     play(&mut r, port);
                     std::thread::sleep(ROUND_TRIP);
-                    ends.push(s.spawn(move || ends_a_round_trip_later(r, port)));
+                    // A round trip is over long before four more are; a
+                    // machine that stalls a thread must not change that.
+                    ends.extend(last.map(join));
+                    last = Some(s.spawn(move || ends_a_round_trip_later(r, port)));
                 }
+                ends.extend(last.map(join));
                 ends
             };
             let places: Vec<_> = (0..PLACES).map(|_| s.spawn(place)).collect();
-            let ends: Vec<_> = places.into_iter().flat_map(|p| p.join().unwrap()).collect();
-            ends.into_iter().map(|e| e.join().unwrap()).collect()
+            places.into_iter().flat_map(|p| p.join().unwrap()).collect()
         })
     });
     assert_eq!(ends.len(), PLACES * ROUNDS);
-    assert!(ends.iter().all(|e| e.1.is_none()), "{ends:?}");
+    let resets = rig.resets();
+    assert!(
+        ends.iter().all(|e| e.1.is_none()),
+        "{resets} reset by the server; {ends:?}"
+    );
     let held = ends.iter().filter(|e| e.0).count();
     assert!(
         held > ends.len() / 2,
