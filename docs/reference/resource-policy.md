@@ -180,11 +180,28 @@ sizing (measured on loopback), 229 MB for 128 of them, and at the usual
 them is about 1.7 times the bytes. The limit counts connections and not bytes;
 `max_sessions` and `max_readers` are what lowers it.
 
-One source that ends stalled connections as fast as it can loses only its own.
-Many sources at once can cut others short: with hostile connections each from
-a new address, about a thousand a second against 64 places, 119 of 175 healthy
-readers a 200 ms round trip away were reset before their last bytes had
-arrived, and none of 762 at 40 ms (measured on Linux). An operator sees
+At the cap each further end first asks every held connection whether it is
+done. The ending session's thread does that while other ends wait: about 20 µs
+with 64 held, 0.3 ms with 1,000 and 2 ms with 4,000 (measured on Linux). With
+4,000 held the last of 64 connections that ended together waited 105 ms, and
+some 450 ends a second would keep one of the server's two threads busy.
+Consider that before you set `max_sessions` in the thousands.
+
+One source that ends stalled connections as fast as it can loses only its own
+as long as it has more of them than any other. Many sources at once can cut
+others short. With hostile connections each from a new address, 750 to 1,100 a
+second against 64 places, an ended connection keeps its place for only 60 to
+85 ms. A healthy reader whose last bytes need longer than that to be
+acknowledged is then likely to lose them. Measured on Linux in two runs, every
+hostile connection from a new address, `max_sessions` 64:
+
+| Healthy readers: round trip | How they end | Reset |
+|---|---|---|
+| 200 ms | a TEARDOWN | 39 % and 65 % |
+| 200 ms | they shut their sending side | 92 % and 100 % |
+| 40 ms | either | none of 1,785 |
+
+An operator sees
 `connections_reset_undelivered` climb by hundreds a second and as many "to
 make room" warnings, nearly every one with another address; a healthy player
 sees a reset where the end of the stream should be. The levers are
