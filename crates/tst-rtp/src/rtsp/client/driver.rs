@@ -185,7 +185,7 @@ pub(crate) struct Shared {
     pub done_gate: Option<(mpsc::Sender<()>, mpsc::Receiver<bool>)>,
     /// Holds the thread at the top of its loop, before it takes commands:
     /// a test puts a pair here while the thread runs, and the thread sends
-    /// on the first and waits on the second.
+    /// on the first and waits on the second. Told `true`, it panics there.
     #[cfg(test)]
     pub pass_gate: PassGate,
     /// How many cnonces the thread has drawn from the OS.
@@ -196,7 +196,7 @@ pub(crate) struct Shared {
 /// Where a test puts the pair that holds the thread at the top of its loop
 /// (see `Shared::pass_gate`).
 #[cfg(test)]
-pub(crate) type PassGate = Arc<Mutex<Option<(mpsc::Sender<()>, mpsc::Receiver<()>)>>>;
+pub(crate) type PassGate = Arc<Mutex<Option<(mpsc::Sender<()>, mpsc::Receiver<bool>)>>>;
 
 #[derive(Debug)]
 pub(crate) struct DriverHandle {
@@ -1006,7 +1006,7 @@ impl Driver {
                     .take();
                 if let Some((held, release)) = gate {
                     let _ = held.send(());
-                    let _ = release.recv();
+                    assert_ne!(release.recv(), Ok(true), "the test's own panic");
                 }
             }
             // Commands are taken only here, after the round before has

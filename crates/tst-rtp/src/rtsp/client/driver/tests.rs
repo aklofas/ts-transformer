@@ -57,6 +57,8 @@ struct Harness {
     end_reason: EndReasonHandle,
     media_dropped: Arc<AtomicU64>,
     frames_dropped_inbound: Arc<AtomicU64>,
+    #[cfg(target_os = "linux")]
+    undelivered: Arc<AtomicU64>,
     /// The queue of outbound frames `handle` sends through.
     media: Arc<MediaQueue>,
     /// The thread's `Shared::pass_gate`.
@@ -95,6 +97,8 @@ fn drive_engine(stream: Stream, engine: ClientEngine, write_stall: Duration) -> 
     let end_reason = shared.life.end_reason.clone();
     let media_dropped = shared.media_dropped.clone();
     let frames_dropped_inbound = shared.frames_dropped_inbound.clone();
+    #[cfg(target_os = "linux")]
+    let undelivered = shared.undelivered.clone();
     let handle = spawn_with(
         stream,
         engine,
@@ -112,6 +116,8 @@ fn drive_engine(stream: Stream, engine: ClientEngine, write_stall: Duration) -> 
         end_reason,
         media_dropped,
         frames_dropped_inbound,
+        #[cfg(target_os = "linux")]
+        undelivered,
         media: handle.media_queue(),
         pass_gate,
         cnonces_drawn,
@@ -177,9 +183,10 @@ impl Harness {
 
     /// Parks the client's thread at the top of its loop, whatever passes it
     /// ran before, and returns what lets it go: until then it runs no pass.
-    /// Dropping the sender lets it go too, so a failing test does not leave
+    /// Sending `true` makes it panic there instead. Dropping the sender lets
+    /// it go too, so a failing test does not leave
     /// the thread held.
-    fn hold_between_passes(&self) -> mpsc::Sender<()> {
+    fn hold_between_passes(&self) -> mpsc::Sender<bool> {
         let (held_tx, held) = mpsc::channel();
         let (release, release_rx) = mpsc::channel();
         *self.pass_gate.lock().unwrap() = Some((held_tx, release_rx));
@@ -2329,6 +2336,26 @@ fn holding_pair() -> (Stream, TcpStream) {
     let stream = Stream::from_plain(tcp).unwrap();
     assert!(stream.unacknowledged().is_some_and(|n| n > 0));
     (stream, peer)
+}
+
+/// A panic of the client's thread before the connection has ended is no
+/// reset: the connection closes in order, the peer reads everything and the
+/// clean end, and nothing is counted.
+#[cfg(target_os = "linux")]
+#[test]
+fn a_panic_before_the_end_closes_the_connection_in_order() {
+    let (stream, mut peer) = holding_pair();
+    let held = stream.unacknowledged().unwrap();
+    let h = drive(stream);
+    h.hold_between_passes().send(true).unwrap();
+    // Set while the thread unwinds, just before it closes the socket.
+    wait_until("the thread's panic", || {
+        h.session_dead.load(Ordering::Acquire)
+    });
+    let mut read = Vec::new();
+    peer.read_to_end(&mut read).expect("the clean end");
+    assert!(read.len() >= held, "{} of {held} bytes", read.len());
+    assert_eq!(h.undelivered.load(Ordering::Relaxed), 0);
 }
 
 /// Run `f`; what it returns, and the warnings it logged.

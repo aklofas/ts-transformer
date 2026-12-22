@@ -272,7 +272,7 @@ fn a_request_is_written_ahead_of_media_moved_in_the_same_pass() {
         h.media.push(media_frame(seq, SMALL), &h.cancel).unwrap();
     }
     let rx = h.request(options());
-    release.send(()).unwrap();
+    release.send(false).unwrap();
     let mut units = Units::new(rest);
     match units.next(&mut peer).expect("the stream is open") {
         Unit::Request(head) => {
