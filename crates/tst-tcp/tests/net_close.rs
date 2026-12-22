@@ -1826,12 +1826,15 @@ mod tls {
                 let (mut got, mut timeline) = (Vec::new(), Timeline::of("TLS bytes"));
                 let mut buf = vec![0u8; pace.chunk];
                 let until = Instant::now() + scaled(Duration::from_secs(10));
+                // Read in small pieces: one large read could take the whole stream
+                // and its end with the last handshake message.
+                let few = buf.len().min(64);
                 while conn.is_handshaking() || conn.wants_write() {
                     assert!(Instant::now() < until, "the handshake did not end");
                     if conn.wants_write() {
                         conn.write_tls(&mut s).expect("write_tls");
                     } else if let Some(end) =
-                        take(&mut conn, &mut s, &mut buf, &mut got, &mut timeline)
+                        take(&mut conn, &mut s, &mut buf[..few], &mut got, &mut timeline)
                     {
                         panic!("the stream ended in the handshake: {end:?}");
                     }
