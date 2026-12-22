@@ -79,13 +79,15 @@ fn main() -> Result<(), Box<dyn std::error::Error>> {
     shell.push_video(&nal_bytes, Pts90khz::new(pts), /* key_frame */ true)?;
     shell.push_klv(&klv_bytes, Pts90khz::new(pts), 0)?;
 
-    // LIVE mode: drop the shell to stop. To keep a completed EVENT/VOD
-    // playlist fetchable after the stream ends, use finish_serving() instead.
+    // To keep the completed playlist fetchable after the stream ends, use
+    // finish_serving() instead of finish(). Dropping the publisher writes no
+    // end tag.
     let publisher = shell.finish()?;
     // finish() flushes the final segment and writes the playlist, then tears
-    // the server down. #EXT-X-ENDLIST is written only in EVENT/VOD mode — a
-    // LIVE playlist has no end tag, so a client keeps polling until the server
-    // stops responding.
+    // the server down. In every mode the final playlist ends with
+    // #EXT-X-ENDLIST, which tells a client to stop polling; the built-in
+    // server is gone by then, so it reaches clients through a static server
+    // on output_dir, or through finish_serving().
     publisher.finish()?;
     Ok(())
 }
@@ -176,7 +178,7 @@ back.finish();                                          // or back.finishServing
 
 | Mode | Playlist behavior | ENDLIST written? | Disk eviction? |
 |---|---|---|---|
-| `HlsMode::Live` | Rolling window (`playlist_window` newest segments visible) | Never, not even on `finish` | Yes — segments rolled out of the window are deleted |
+| `HlsMode::Live` | Rolling window (`playlist_window` newest segments visible) | On `finish` | Yes — segments rolled out of the window are deleted |
 | `HlsMode::Event` | Monotone-growing (no eviction), `#EXT-X-PLAYLIST-TYPE:EVENT` | On `finish` | No |
 | `HlsMode::Vod` | Same as Event, tagged `#EXT-X-PLAYLIST-TYPE:VOD`, but no playlist is served (404) or written until `finish`; use EVENT to watch a recording while it is made | On `finish` | No |
 
@@ -216,9 +218,10 @@ shapes are:
 - **Serve the output directory statically.** `segment_*.ts` files land in
   `output_dir` as they close and `playlist.m3u8` is rewritten there on every
   cut, so a static web server or CDN pointed at the directory serves the
-  stream live as well as after it finishes (in EVENT and VOD mode the
-  finish path writes the terminal playlist with `#EXT-X-ENDLIST`; a LIVE
-  playlist never carries it, so clients keep reloading the last window). Serve with `Cache-Control:
+  stream live as well as after it finishes (the finish path writes the
+  terminal playlist with `#EXT-X-ENDLIST` in every mode, so clients stop
+  reloading it; a publisher that is dropped, or a process that dies, leaves
+  a playlist without it). Serve with `Cache-Control:
   no-cache` on the playlist, as for any live HLS origin.
 - Enable `basic_auth` and/or `enable_tls` on the builder if the built-in
   server must face untrusted clients directly, but a reverse proxy is the

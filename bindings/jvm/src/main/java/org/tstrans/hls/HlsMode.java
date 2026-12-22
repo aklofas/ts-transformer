@@ -5,7 +5,7 @@ package org.tstrans.hls;
  * {@link #code()} is the integer handed to the native builder.
  */
 public enum HlsMode {
-    /** Rolling window; segments age out of the playlist. */
+    /** Rolling window; segments age out of the playlist. {@code #EXT-X-ENDLIST} written at finish. */
     LIVE(0),
     /** Growing playlist; {@code #EXT-X-ENDLIST} written at finish. */
     EVENT(1),

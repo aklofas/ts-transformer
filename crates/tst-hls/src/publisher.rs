@@ -29,8 +29,7 @@ pub struct HlsPublisher {
 pub(crate) struct State {
     pub(crate) segmenter: Segmenter,
     /// Set to `true` once the publisher is finished so the HTTP server renders
-    /// a terminal playlist (with `#EXT-X-ENDLIST` in EVENT and VOD mode; a
-    /// LIVE playlist never carries one).
+    /// a terminal playlist (with `#EXT-X-ENDLIST`).
     pub(crate) finished: bool,
 }
 
@@ -225,8 +224,8 @@ impl HlsPublisher {
     /// [`Self::finish_serving`]: cuts any open segment (which, like every
     /// cut, rewrites the non-terminal playlist, except in VOD mode, where
     /// no playlist is written before this final one), marks the segmenter
-    /// finished, and writes the terminal playlist (with `#EXT-X-ENDLIST` in EVENT and VOD
-    /// mode) to disk. Callers still own taking/shutting down the HTTP server.
+    /// finished, and writes the terminal playlist (with `#EXT-X-ENDLIST`) to
+    /// disk. Callers still own taking/shutting down the HTTP server.
     fn finalize_and_write(&mut self) -> Result<(), HlsError> {
         let mut s = self.state.lock().expect("HlsPublisher poisoned");
         s.segmenter.finalize_at(Instant::now())?;

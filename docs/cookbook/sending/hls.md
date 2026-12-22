@@ -59,7 +59,7 @@ shell.push_klv(&klv_bytes, pts, 0)?;
 // Optional HTTPS:      .enable_tls("server.crt", "server.key") on the builder.
 
 let publisher = shell.finish()?;
-publisher.finish()?;  // writes final playlist + #EXT-X-ENDLIST (Event/Vod modes)
+publisher.finish()?;  // writes final playlist + #EXT-X-ENDLIST
 ```
 
 ### Java
@@ -83,7 +83,7 @@ shell.pushVideo(nalBytes, pts, keyFrame);  // a keyframe at or after segment_dur
 shell.pushKlv(klvBytes, pts, 0);
 
 HlsPublisher back = shell.finishIntoPublisher();
-back.finish();  // writes final playlist + #EXT-X-ENDLIST (Event/Vod modes)
+back.finish();  // writes final playlist + #EXT-X-ENDLIST
 ```
 
 ## Keep a completed VOD / EVENT playlist watchable
@@ -95,7 +95,7 @@ an `HlsServerHandle`:
 
 ```rust
 let publisher = shell.finish()?;
-let handle = publisher.finish_serving()?;   // #EXT-X-ENDLIST written (Event/Vod modes); server stays up
+let handle = publisher.finish_serving()?;   // #EXT-X-ENDLIST written; server stays up
 println!("VOD at http://{}/playlist.m3u8", handle.local_addr());
 // ... hold the handle for as long as clients should be able to fetch ...
 handle.shutdown();
@@ -105,7 +105,7 @@ handle.shutdown();
 
 ```java
 HlsPublisher back = shell.finishIntoPublisher();
-HlsServerHandle handle = back.finishServing();  // #EXT-X-ENDLIST written (Event/Vod modes); server stays up
+HlsServerHandle handle = back.finishServing();  // #EXT-X-ENDLIST written; server stays up
 InetSocketAddress addr = handle.localAddr();       // java.net.InetSocketAddress
 System.out.println("VOD at http://" + addr.getHostString() + ":" + addr.getPort() + "/playlist.m3u8");
 // ... hold the handle for as long as clients should be able to fetch ...
@@ -131,7 +131,7 @@ mpv    'http://localhost:8080/playlist.m3u8'
 
 | Mode | Playlist behavior | ENDLIST written? | Disk eviction? |
 |---|---|---|---|
-| `HlsMode::Live` | Rolling window (`playlist_window` newest segments visible) | Never, not even on `finish()` | Yes — segments rolled out of window are deleted |
+| `HlsMode::Live` | Rolling window (`playlist_window` newest segments visible) | On `finish()` | Yes — segments rolled out of window are deleted |
 | `HlsMode::Event` | Monotone-growing | On `finish()` | No |
 | `HlsMode::Vod` | Same as Event, but no playlist is served or written until `finish` | On `finish()` | No |
 

@@ -2,11 +2,11 @@
 //!
 //! HLS publisher — segments MPEG-TS to disk + optional built-in HTTP server.
 //!
-//! See [`HlsPublisher`] for the entry point. Modes: LIVE (rolling window,
-//! never an ENDLIST), EVENT and VOD (every segment kept; `#EXT-X-ENDLIST`
-//! on finish; they differ in `#EXT-X-PLAYLIST-TYPE`, and VOD also
-//! answers the playlist 404 until `finish()`). KLV stays
-//! inside the .ts segments.
+//! See [`HlsPublisher`] for the entry point. Modes: LIVE (rolling window),
+//! EVENT and VOD (every segment kept; they differ in
+//! `#EXT-X-PLAYLIST-TYPE`, and VOD also answers the playlist 404 until
+//! `finish()`). Every mode's playlist ends with `#EXT-X-ENDLIST` on finish.
+//! KLV stays inside the .ts segments.
 //!
 //! Segment files are written to `output_dir` as bytes arrive. `playlist.m3u8`
 //! is rewritten there (atomically, via a staging file and rename) on every

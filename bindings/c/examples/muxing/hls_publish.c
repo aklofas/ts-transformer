@@ -211,7 +211,7 @@ int main(void) {
      * ── Step 6: Finish + free ────────────────────────────────────────────
      *
      * finish() flushes the open segment, writes the terminating
-     * #EXT-X-ENDLIST tag (so VOD/event players know the stream ended), and
+     * #EXT-X-ENDLIST tag (so players know the stream ended), and
      * tears down the HTTP server. The handle is still allocated — free it.
      * Pushing after finish returns TST_E_HLS_FINISHED.
      */

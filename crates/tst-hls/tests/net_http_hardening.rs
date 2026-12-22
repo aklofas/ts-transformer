@@ -302,6 +302,34 @@ fn event_served_after_finish_has_endlist() {
     handle.shutdown();
 }
 
+/// LIVE publisher: after `finish_serving()` the served playlist and the one on
+/// disk carry `#EXT-X-ENDLIST` and still no `#EXT-X-PLAYLIST-TYPE`.
+#[test]
+fn live_served_after_finish_has_endlist_and_no_playlist_type() {
+    let dir = tmpdir("live-finish");
+    let mut p = HlsPublisherBuilder::new()
+        .bind("127.0.0.1:0".parse().unwrap())
+        .output_dir(&dir)
+        .segment_duration(std::time::Duration::from_secs(10))
+        .mode(HlsMode::Live)
+        .build()
+        .unwrap();
+
+    p.push_ts(&[0x47u8; 376]).unwrap();
+    p.cut_segment().unwrap();
+    let pl = http_get(p.local_addr().unwrap(), "/playlist.m3u8");
+    assert!(!pl.contains("#EXT-X-ENDLIST"), "not finished yet:\n{pl}");
+
+    let handle = p.finish_serving().unwrap();
+    let pl = http_get(handle.local_addr(), "/playlist.m3u8");
+    assert!(pl.contains("#EXT-X-ENDLIST"), "{pl}");
+    assert!(!pl.contains("#EXT-X-PLAYLIST-TYPE"), "{pl}");
+    let on_disk = std::fs::read_to_string(dir.join("playlist.m3u8")).unwrap();
+    assert!(pl.ends_with(&on_disk), "served:\n{pl}\non disk:\n{on_disk}");
+
+    handle.shutdown();
+}
+
 /// A VOD playlist never changes (RFC 8216 section 4.3.3.5), so before finish
 /// it is neither served nor written; finish produces the complete playlist.
 #[test]

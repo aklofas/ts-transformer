@@ -163,6 +163,12 @@ fn a_live_segment_keeps_its_discontinuity_sequence_number_across_eviction() {
             "{value:?} after {header}:\n{playlist}"
         );
         header = value.unwrap();
+        // §6.2.1: only the finished playlist holds the final segment.
+        assert_eq!(
+            playlist.ends_with("#EXT-X-ENDLIST\n"),
+            Some(playlist) == versions.last(),
+            "{playlist}"
+        );
         for (seq, number) in sequence_numbers(playlist) {
             assert_eq!(
                 *known.entry(seq).or_insert(number),

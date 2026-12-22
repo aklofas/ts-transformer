@@ -197,6 +197,7 @@ Next release: 0.11.0
 - **A URL that names only one of `auth_user` and `auth_pass` is refused** (0.10.0 served it with no authentication). Rust and Python refuse it when the URL is parsed (`HlsPublisherBuilder::from_url`, kind URL), the JVM in `HlsPublisherBuilder.build()` (`HlsException`, kind URL), C in `tst_hls_publisher_builder_from_url` (`TST_E_HLS_CONFIG`). Migration: name both keys, or neither to serve open.
 - **An empty user name or password is refused**, in a URL (when it is parsed, kind URL) and through `HlsPublisherBuilder::basic_auth` / `HlsConfig::validate` (when the publisher is built, kind INVALID_CONFIG; C `TST_E_HLS_CONFIG` on both paths). Without a server (`no_server()`) the `basic_auth` pair is ignored, as the other server settings are.
 - **A user name holding a colon is refused** on the same paths: such a user could never authenticate, because Basic splits at the first colon. A colon in the password is taken.
+- **A finished LIVE playlist ends with `#EXT-X-ENDLIST`**, on disk and through `finish_serving()`. It was documented to carry none "not even after finish", so a player kept reloading the last window of a stream that was over; RFC 8216 §6.2.1 requires the tag once the playlist holds the final segment. A publisher that is dropped instead of finished still writes none. Migration: to pause a stream and go on in the same playlist, keep the publisher open instead of finishing it; code that told LIVE from EVENT by the missing tag reads `#EXT-X-PLAYLIST-TYPE`, which a LIVE playlist never carries.
 
 ### Added — tst-core
 

@@ -5,8 +5,8 @@ use crate::segmenter::Segmenter;
 
 /// Render the current playlist as m3u8 text.
 ///
-/// `is_final` is true when called from `finish()` — appends `#EXT-X-ENDLIST`
-/// for Event/Vod modes.
+/// `is_final` is true when called from `finish()` — appends `#EXT-X-ENDLIST`,
+/// which a playlist holding the final segment must carry (RFC 8216 §6.2.1).
 pub(crate) fn render(segmenter: &Segmenter, is_final: bool) -> String {
     let mode = segmenter.mode();
     let mut out = String::with_capacity(512);
@@ -47,7 +47,7 @@ pub(crate) fn render(segmenter: &Segmenter, is_final: bool) -> String {
         out.push_str(&format!("{}\n", seg.filename));
     }
 
-    if is_final && !matches!(mode, HlsMode::Live) {
+    if is_final {
         out.push_str("#EXT-X-ENDLIST\n");
     }
 
@@ -105,7 +105,7 @@ mod tests {
     }
 
     #[test]
-    fn endlist_only_on_final_and_non_live() {
+    fn endlist_only_on_final() {
         let mut s = fresh_segmenter(HlsMode::Vod);
         s.push_ts(&[0x47u8; 188]).unwrap();
         s.cut().unwrap();
@@ -115,8 +115,8 @@ mod tests {
         assert!(pl_end.contains("#EXT-X-ENDLIST"));
 
         let s_live = fresh_segmenter(HlsMode::Live);
-        let pl_live = render(&s_live, true);
-        assert!(!pl_live.contains("#EXT-X-ENDLIST"));
+        assert!(!render(&s_live, false).contains("#EXT-X-ENDLIST"));
+        assert!(render(&s_live, true).ends_with("#EXT-X-ENDLIST\n"));
     }
 
     /// A segmenter holding two real, closed segments with deterministic
@@ -162,7 +162,7 @@ mod tests {
     #[test]
     fn live_playlist_renders_expected_bytes() {
         let s = segmenter_with_two_segments(HlsMode::Live);
-        // Live: no PLAYLIST-TYPE tag, and no ENDLIST even when is_final.
+        // Live: no PLAYLIST-TYPE tag.
         let expected = "#EXTM3U\n\
              #EXT-X-VERSION:3\n\
              #EXT-X-TARGETDURATION:4\n\
@@ -173,7 +173,7 @@ mod tests {
              #EXTINF:2.500,\n\
              segment_00001.ts\n";
         assert_eq!(render(&s, false), expected);
-        assert_eq!(render(&s, true), expected, "Live ignores is_final");
+        assert_eq!(render(&s, true), format!("{expected}#EXT-X-ENDLIST\n"));
     }
 
     #[test]

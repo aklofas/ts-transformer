@@ -11,7 +11,8 @@ use crate::limits::HttpLimits;
 #[non_exhaustive]
 pub enum HlsMode {
     /// LIVE — rolling-window playlist; older segments evict from disk and
-    /// playlist.  Never carries ENDLIST, not even after [`Publisher::finish`].
+    /// playlist.  ENDLIST written on finish ([`Publisher::finish`]); a
+    /// publisher that is dropped instead writes none.
     ///
     /// [`Publisher::finish`]: tst_core::publisher::Publisher::finish
     Live,

@@ -297,7 +297,7 @@ impl Segmenter {
     /// web server racing a cut) sees either the previous or the new
     /// complete playlist, never a truncated one (`rename(2)` replaces the
     /// target in one step on POSIX; `MoveFileEx` with replace on Windows).
-    /// `is_final` appends `#EXT-X-ENDLIST` for EVENT/VOD — the finish path.
+    /// `is_final` appends `#EXT-X-ENDLIST` — the finish path.
     ///
     /// A VOD playlist is never written before the final write: it must not
     /// change once published (RFC 8216 section 4.3.3.5), so it exists only

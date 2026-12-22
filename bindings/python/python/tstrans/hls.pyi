@@ -52,7 +52,8 @@ class HlsMode:
     """HLS playlist mode. Mirrors ``tst_hls::HlsMode``.
 
     ``LIVE`` rolling-window, ``EVENT`` monotone-grow, ``VOD`` all-at-once
-    on finish. Int-comparable (``==`` / ``hash``).
+    on finish. In every mode ``finish()`` writes ``#EXT-X-ENDLIST``.
+    Int-comparable (``==`` / ``hash``).
     """
 
     LIVE: HlsMode
