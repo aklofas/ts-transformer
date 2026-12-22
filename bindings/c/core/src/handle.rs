@@ -227,6 +227,9 @@ pub struct TstRtspClientBuilder {
     /// Set via `tst_rtsp_client_builder_udp_port_range`; `None` lets the
     /// operating system pick the pair.
     pub(crate) udp_port_range: Option<(u16, u16)>,
+    /// Set via `tst_rtsp_client_builder_connect_to`; `None` resolves the
+    /// URL's host.
+    pub(crate) connect_to: Option<Vec<std::net::IpAddr>>,
 }
 
 #[cfg(feature = "rtp")]
@@ -248,6 +251,7 @@ impl TstRtspClientBuilder {
             tls_root_cert_pem: None,
             media_source: tst_rtp::RtspMediaSource::SetupReply,
             udp_port_range: None,
+            connect_to: None,
         })
     }
 

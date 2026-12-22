@@ -162,6 +162,9 @@ pub unsafe extern "C" fn tst_rtsp_client_builder_connect(
         if let Some((lo, hi)) = b.udp_port_range {
             rust_builder = rust_builder.udp_port_range(lo, hi);
         }
+        if let Some(addrs) = &b.connect_to {
+            rust_builder = rust_builder.connect_to(addrs);
+        }
 
         // TLS trust anchors from tst_rtsp_client_builder_tls_root_cert_pem.
         // With the `tls` feature they verify an rtsps:// server; without it

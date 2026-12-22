@@ -64,13 +64,13 @@
  * Minor version of the C ABI contract. See [`TST_ABI_VERSION_MAJOR`]
  * for the bump policy.
  *
- * Cbindgen emits this as `#define TST_ABI_VERSION_MINOR 35` in the
+ * Cbindgen emits this as `#define TST_ABI_VERSION_MINOR 36` in the
  * generated header. Runtime accessor: [`tst_get_abi_version_minor`].
  *
  * What each minor added is recorded once, in the repository's
  * `docs/reference/binding-authors.md` § "Versioning".
  */
-#define TST_ABI_VERSION_MINOR 35
+#define TST_ABI_VERSION_MINOR 36
 
 #define TST_CODEC_KIND_AUDIO 3
 
@@ -10157,6 +10157,46 @@ void tst_rtsp_client_builder_auth_digest_sha256(struct tst_rtsp_client_builder_t
  * `tst_rtsp_client_builder_new` that has not yet been freed or consumed.
  */
  struct TstRtspSession *tst_rtsp_client_builder_connect(struct tst_rtsp_client_builder_t *builder);
+#endif
+
+#if defined(TST_HAS_RTP)
+/**
+ * Set the addresses to dial, and only these, in place of resolving the
+ * URL's host (Provisional). For a service that dials addresses its users name: it
+ * resolves the host, checks every address and gives the checked ones here,
+ * so the address checked is the address dialled.
+ *
+ * `addrs` is an array of `n` NUL-terminated IPv4 or IPv6 address literals
+ * (`"192.0.2.7"`, `"2001:db8::7"`; no port, brackets or `%scope`), copied by
+ * this call. They are dialled in this order at the URL's port, an
+ * IPv4-mapped IPv6 address over IPv4, and share the one connect timeout. The
+ * URL's host stays the name in the request URI and, for `rtsps://`, the TLS
+ * server name and the name the certificate is checked against.
+ *
+ * A client given addresses resolves no host name a SETUP reply's `source=`
+ * gives, and a reply that moves the media to a multicast group fails the
+ * setup with `TST_E_RTSP_UNSUPPORTED`: the server would otherwise
+ * pick what this host looks up or joins. A redirect is not followed; a
+ * caller that follows one checks the new host's addresses and gives them to
+ * a new builder.
+ *
+ * Must be called before `tst_rtsp_client_builder_connect`; a second call
+ * replaces the list. Returns 0, or `TST_E_INVALID_CONFIG` with the builder
+ * unchanged when `builder` or `addrs` is NULL, `n` is 0, or an entry is
+ * NULL, not an address literal, or an address that names no single host (an
+ * unspecified, multicast or broadcast address).
+ *
+ * # Safety
+ *
+ * `builder` must be NULL or a pointer returned by
+ * `tst_rtsp_client_builder_new` and not yet freed or consumed. `addrs` must
+ * be NULL or point to `n` pointers, each NULL or a NUL-terminated C string,
+ * that live for the duration of this call.
+ */
+
+int tst_rtsp_client_builder_connect_to(struct tst_rtsp_client_builder_t *builder,
+                                       const char *const *addrs,
+                                       size_t n);
 #endif
 
 #if defined(TST_HAS_RTP)

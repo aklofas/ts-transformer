@@ -881,6 +881,11 @@ baseline (by design)" for the full rationale.
       existing symbol, layout, enum value or error code changed. The server holds
       every client to its bounds in the same release (listed in the
       CHANGELOG).
+    - `36` — new symbol `tst_rtsp_client_builder_connect_to` (the addresses
+      an RTSP client dials in place of resolving the URL's host). No
+      existing symbol, layout, enum value or error code changed. The RTSP
+      client tries every address of the URL's host in the same release
+      (listed in the CHANGELOG).
 - `TST_ABI_VERSION_PATCH` — incremented on internal fixes that
   preserve both shape and behaviour.
 

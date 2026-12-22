@@ -1,11 +1,12 @@
-//! `tst_rtsp_client_builder_media_source`, `tst_rtsp_client_builder_udp_port_range`
-//! and the RTP receivers' `_get_source_rejected` getters: the setters refuse a
+//! `tst_rtsp_client_builder_media_source`, `tst_rtsp_client_builder_udp_port_range`,
+//! `tst_rtsp_client_builder_connect_to` and the RTP receivers' `_get_source_rejected` getters: the setters refuse a
 //! bad value with `TST_E_INVALID_CONFIG`, and the settings reach the client. A
 //! scripted RTSP server on 127.0.0.1 sets up a UDP session and then sends its
 //! media from 127.0.0.2, which the default setting turns away and
 //! `TST_RTSP_MEDIA_SOURCE_ANY` takes; the SETUP's `client_port=` lies in the
 //! range; a `source=` host name in the SETUP reply that does not resolve is
-//! ignored. An `rtp://` receiver pinned by `?source=` counts what a second
+//! ignored; a client given its address reaches a server whose URL host does not
+//! resolve. An `rtp://` receiver pinned by `?source=` counts what a second
 //! address sends.
 //!
 //! The tests that send from 127.0.0.2 run on Linux, which routes every
@@ -16,7 +17,7 @@
 
 use std::ffi::CString;
 use std::io::{BufRead as _, BufReader, Write as _};
-use std::net::{TcpListener, UdpSocket};
+use std::net::{TcpListener, TcpStream, UdpSocket};
 use std::sync::atomic::{AtomicBool, Ordering};
 use std::sync::{Arc, Mutex};
 use std::thread::JoinHandle;
@@ -33,11 +34,11 @@ use tstrans::rtp::{
     tst_rtp_receiver_get_source_rejected, tst_rtp_receiver_recv_ts, tst_rtp_recv_open,
 };
 use tstrans::{
-    TstRtspMediaSource, tst_rtsp_client_builder_connect, tst_rtsp_client_builder_free,
-    tst_rtsp_client_builder_keepalive, tst_rtsp_client_builder_media_source,
-    tst_rtsp_client_builder_transport_pref, tst_rtsp_client_builder_udp_port_range,
-    tst_rtsp_session_into_demux_receiver, tst_rtsp_session_play,
-    tst_rtsp_session_teardown_and_free,
+    TstRtspMediaSource, tst_rtsp_client_builder_connect, tst_rtsp_client_builder_connect_to,
+    tst_rtsp_client_builder_free, tst_rtsp_client_builder_keepalive,
+    tst_rtsp_client_builder_media_source, tst_rtsp_client_builder_transport_pref,
+    tst_rtsp_client_builder_udp_port_range, tst_rtsp_session_into_demux_receiver,
+    tst_rtsp_session_play, tst_rtsp_session_teardown_and_free,
 };
 
 use crate::common::{last_error_msg, scaled, ts_null_packet};
@@ -163,6 +164,90 @@ fn udp_port_range_setter_refuses_an_empty_range() {
         INVALID
     );
     unsafe { tst_rtsp_client_builder_free(b) };
+}
+
+/// Calls the setter with `addrs`, a `None` entry being NULL.
+fn connect_to(b: *mut TstRtspClientBuilder, addrs: &[Option<&str>]) -> i32 {
+    let texts: Vec<Option<CString>> = addrs
+        .iter()
+        .map(|a| a.map(|s| CString::new(s).unwrap()))
+        .collect();
+    let ptrs: Vec<*const std::os::raw::c_char> = texts
+        .iter()
+        .map(|t| t.as_ref().map_or(std::ptr::null(), |s| s.as_ptr()))
+        .collect();
+    unsafe { tst_rtsp_client_builder_connect_to(b, ptrs.as_ptr(), ptrs.len()) }
+}
+
+#[test]
+fn connect_to_setter_refuses_what_it_would_not_dial() {
+    let b = builder("rtsp://127.0.0.1:554/live");
+    let good = Some("127.0.0.1");
+    for (addrs, text) in [
+        (&[][..], "empty"),
+        (&[good, None], "addrs[1] is null"),
+        (&[Some("cam.lan")], "not an IPv4 or IPv6 address literal"),
+        (
+            &[Some("10.0.0.5:554")],
+            "not an IPv4 or IPv6 address literal",
+        ),
+        (&[Some("010.0.0.1")], "not an IPv4 or IPv6 address literal"),
+        (&[Some("fe80::1%2")], "not an IPv4 or IPv6 address literal"),
+        (&[good, Some("0.0.0.0")], "names no single host"),
+        (&[Some("ff02::1")], "names no single host"),
+        (&[Some("::ffff:255.255.255.255")], "names no single host"),
+    ] {
+        assert_eq!(connect_to(b, addrs), INVALID, "{addrs:?}");
+        assert_eq!(unsafe { tst_get_last_error() }, INVALID);
+        assert!(
+            last_error_msg().contains(text),
+            "{addrs:?}: {}",
+            last_error_msg()
+        );
+    }
+    assert_eq!(
+        unsafe { tst_rtsp_client_builder_connect_to(b, std::ptr::null(), 1) },
+        INVALID
+    );
+    assert!(
+        last_error_msg().contains("addrs is null"),
+        "{}",
+        last_error_msg()
+    );
+    assert_eq!(connect_to(std::ptr::null_mut(), &[good]), INVALID);
+    assert_eq!(
+        connect_to(b, &[good, Some("2001:db8::7")]),
+        0,
+        "{}",
+        last_error_msg()
+    );
+    unsafe { tst_rtsp_client_builder_free(b) };
+}
+
+/// `camera.invalid` (RFC 2606's reserved name) resolves nowhere, so the
+/// session proves the name was not looked up; a refused list after the good
+/// one leaves it in place.
+#[test]
+fn a_given_address_is_dialled_and_the_urls_host_stays_in_the_request() {
+    let server = UdpSessionServer::start("", UdpSocket::bind("127.0.0.1:0").unwrap());
+    let url = format!("rtsp://camera.invalid:{}/live", server.port);
+    let b = builder(&url);
+    unsafe {
+        tst_rtsp_client_builder_transport_pref(b, 1);
+        tst_rtsp_client_builder_keepalive(b, false);
+    }
+    assert_eq!(
+        connect_to(b, &[Some("127.0.0.1")]),
+        0,
+        "{}",
+        last_error_msg()
+    );
+    assert_eq!(connect_to(b, &[]), INVALID);
+    let session = unsafe { tst_rtsp_client_builder_connect(b) };
+    assert!(!session.is_null(), "{}", last_error_msg());
+    unsafe { tst_rtsp_session_teardown_and_free(session) };
+    let first = server.requests().remove(0);
+    assert!(first.starts_with(&format!("DESCRIBE {url} ")), "{first}");
 }
 
 // ---------------------------------------------------------------------------
@@ -439,6 +524,8 @@ impl UdpSessionServer {
 impl Drop for UdpSessionServer {
     fn drop(&mut self) {
         self.stop.store(true, Ordering::SeqCst);
+        // Ends the accept of a server no client reached.
+        drop(TcpStream::connect(("127.0.0.1", self.port)));
         if let Some(t) = self.thread.take() {
             let _ = t.join();
         }

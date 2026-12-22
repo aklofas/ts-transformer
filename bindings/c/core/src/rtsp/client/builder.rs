@@ -325,6 +325,80 @@ pub unsafe extern "C" fn tst_rtsp_client_builder_udp_port_range(
     })
 }
 
+/// Set the addresses to dial, and only these, in place of resolving the
+/// URL's host (Provisional). For a service that dials addresses its users name: it
+/// resolves the host, checks every address and gives the checked ones here,
+/// so the address checked is the address dialled.
+///
+/// `addrs` is an array of `n` NUL-terminated IPv4 or IPv6 address literals
+/// (`"192.0.2.7"`, `"2001:db8::7"`; no port, brackets or `%scope`), copied by
+/// this call. They are dialled in this order at the URL's port, an
+/// IPv4-mapped IPv6 address over IPv4, and share the one connect timeout. The
+/// URL's host stays the name in the request URI and, for `rtsps://`, the TLS
+/// server name and the name the certificate is checked against.
+///
+/// A client given addresses resolves no host name a SETUP reply's `source=`
+/// gives, and a reply that moves the media to a multicast group fails the
+/// setup with `TST_E_RTSP_UNSUPPORTED`: the server would otherwise
+/// pick what this host looks up or joins. A redirect is not followed; a
+/// caller that follows one checks the new host's addresses and gives them to
+/// a new builder.
+///
+/// Must be called before `tst_rtsp_client_builder_connect`; a second call
+/// replaces the list. Returns 0, or `TST_E_INVALID_CONFIG` with the builder
+/// unchanged when `builder` or `addrs` is NULL, `n` is 0, or an entry is
+/// NULL, not an address literal, or an address that names no single host (an
+/// unspecified, multicast or broadcast address).
+///
+/// # Safety
+///
+/// `builder` must be NULL or a pointer returned by
+/// `tst_rtsp_client_builder_new` and not yet freed or consumed. `addrs` must
+/// be NULL or point to `n` pointers, each NULL or a NUL-terminated C string,
+/// that live for the duration of this call.
+#[unsafe(no_mangle)]
+pub unsafe extern "C" fn tst_rtsp_client_builder_connect_to(
+    builder: *mut TstRtspClientBuilder,
+    addrs: *const *const c_char,
+    n: usize,
+) -> libc::c_int {
+    ffi_catch(TstError::Internal as i32, || {
+        let refuse = |text: &str| {
+            set_last_error(TstError::InvalidConfig, text);
+            TstError::InvalidConfig as i32
+        };
+        let Some(b) = (unsafe { builder.as_mut() }) else {
+            return refuse("builder is null");
+        };
+        if addrs.is_null() {
+            return refuse("addrs is null");
+        }
+        let mut ips = Vec::new();
+        for i in 0..n {
+            let name = format!("addrs[{i}]");
+            let Some(text) =
+                (unsafe { crate::c_str::c_str_arg(*addrs.add(i), TstError::InvalidConfig, &name) })
+            else {
+                return TstError::InvalidConfig as i32;
+            };
+            match text.parse() {
+                Ok(ip) => ips.push(ip),
+                Err(_) => {
+                    return refuse(&format!(
+                        "{name} {text:?} is not an IPv4 or IPv6 address literal"
+                    ));
+                }
+            }
+        }
+        // The port is the URL's; only the list is checked here.
+        if let Err(text) = tst_core::net::dial::checked_dial_addrs(&ips, 0) {
+            return refuse(&format!("addrs: {text}"));
+        }
+        b.connect_to = Some(ips);
+        0
+    })
+}
+
 /// Enable or disable the automatic keepalive pings.
 ///
 /// When `enabled` is `true` (the default), the builder's connect call
