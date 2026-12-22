@@ -2194,3 +2194,18 @@ fn a_connection_that_is_gone_at_its_end_is_no_cut() {
     assert_eq!(end(true), (false, 0), "after the peer's reset");
     assert_eq!(end(false), (true, 1), "a connection that is still there");
 }
+
+/// The clients of a process share 64 places.
+#[test]
+fn a_process_follows_64_ended_connections_at_once() {
+    let process = TailPlaces::default();
+    assert!(Arc::ptr_eq(&process.taken, &TailPlaces::default().taken));
+    // The same limit on a count of its own: other tests may hold places.
+    let places = TailPlaces {
+        taken: Arc::default(),
+        ..process
+    };
+    let held: Vec<_> = (0..64).map_while(|_| places.take()).collect();
+    assert_eq!(held.len(), 64);
+    assert!(places.take().is_none(), "a 65th place");
+}
