@@ -469,7 +469,8 @@ pub(crate) fn spawn_with(
 
 /// What the kernel says of a connection.
 trait Kernel {
-    /// The peer reset the connection, or the kernel gave it up.
+    /// The connection is over: reset by the peer, given up by the kernel, or
+    /// ended in order by both sides.
     fn gone(&self) -> bool;
     /// Bytes the peer has not acknowledged, sent or not; `None` where the
     /// system gives no such count. Our own end of the stream is one of them
@@ -620,7 +621,6 @@ impl Tail {
         let now = Instant::now();
         Some(Self {
             stream,
-            // A bound no clock can hold does not occur: the builder limits it.
             until: now + rule.bound,
             next_look: now + Self::FIRST_PAUSE,
             pause: Self::FIRST_PAUSE * 2,

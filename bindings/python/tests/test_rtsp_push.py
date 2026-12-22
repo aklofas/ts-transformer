@@ -513,6 +513,7 @@ def test_stats_counts_packets_and_reports() -> None:
                 "cumulative_lost",
                 "frames_dropped_inbound",
                 "frames_dropped_at_close",
+                "undelivered_bytes",
             ):
                 assert isinstance(getattr(s, name), int), name
             assert "packets_sent=10" in repr(s)
@@ -1021,6 +1022,30 @@ def _wait_fin_wait1(local: tuple, remote: tuple) -> None:
         assert state is not None, "the client's socket is gone (a reset)"
         assert time.monotonic() < deadline, f"the client's socket stayed: {state:#04x}"
         time.sleep(0.005)
+
+
+@pytest.mark.skipif(sys.platform != "linux", reason="reads /proc/self/net/tcp")
+def test_undelivered_timeout_and_undelivered_bytes() -> None:
+    """close() on a push whose server reads nothing returns before
+    `undelivered_timeout_ms`; the connection is reset when it has passed,
+    and the closed session's `stats()` says how many bytes were lost."""
+    server = ScriptedRecordServer(stop_reading=True)
+    push = RtspClient.push(
+        RtspClientConfig(server.url, sndbuf=262144, undelivered_timeout_ms=2_000),
+        PushDescription.mp2t(),
+    )
+    try:
+        client, ours = _fill_the_kernel(push, server)
+        push.close()
+        _wait_fin_wait1(client, ours)
+        assert push.stats().undelivered_bytes == 0, "counted before the timeout"
+        assert wait_until(lambda: push.stats().undelivered_bytes > 0, WAIT_S)
+        assert _tcp_row_state(client, ours) is None
+        assert push.stats().undelivered_bytes > 50_000, push.stats()
+        assert server.read_to_the_end() == "a reset"
+    finally:
+        server.close()
+        push.close()
 
 
 def _convert(push: RtspPushSession, into: str) -> Any:

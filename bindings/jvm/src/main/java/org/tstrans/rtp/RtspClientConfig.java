@@ -31,7 +31,8 @@ import org.tstrans.internal.DialAddrs;
  * such a session binds its media ports, unset until set (an even pair the operating system
  * picks); {@code sndbuf} sizes the send buffer of the control connection, unset until set (the
  * system's own); {@code connectTo} gives the addresses to dial, unset until set (the URL's host
- * is resolved).
+ * is resolved); {@code undeliveredTimeoutMs} bounds how long an ended connection holds bytes the
+ * server has not acknowledged, unset until set (the client's own 10&nbsp;s).
  */
 public final class RtspClientConfig {
     private final String url;
@@ -49,6 +50,7 @@ public final class RtspClientConfig {
     private final Integer udpPortHigh;
     private final Integer sndbuf;         // null = unset
     private final List<InetAddress> connectTo; // null = unset; immutable
+    private final Long undeliveredTimeoutMs; // null = the client's default
 
     private RtspClientConfig(Builder b) {
         this.url = b.url;
@@ -66,6 +68,7 @@ public final class RtspClientConfig {
         this.udpPortHigh = b.udpPortHigh;
         this.sndbuf = b.sndbuf;
         this.connectTo = b.connectTo;
+        this.undeliveredTimeoutMs = b.undeliveredTimeoutMs;
     }
 
     /** All-defaults config for {@code url}. */
@@ -119,6 +122,9 @@ public final class RtspClientConfig {
     /** The addresses to dial as the native layer takes them; {@code null} unless set. */
     byte[] connectToBytes() { return connectTo == null ? null : DialAddrs.encode(connectTo); }
 
+    /** @return how long an ended connection may hold undelivered bytes, in milliseconds, if set */
+    public OptionalLong undeliveredTimeoutMs() { return optional(undeliveredTimeoutMs); }
+
     private static OptionalInt optionalInt(Integer v) {
         return v == null ? OptionalInt.empty() : OptionalInt.of(v);
     }
@@ -144,7 +150,9 @@ public final class RtspClientConfig {
             + ", connectTo=" + (connectTo != null
                 ? connectTo.stream().map(InetAddress::getHostAddress)
                     .collect(Collectors.joining(", ", "[", "]"))
-                : "None") + ")";
+                : "None")
+            + ", undeliveredTimeoutMs="
+            + (undeliveredTimeoutMs != null ? undeliveredTimeoutMs : "None") + ")";
     }
 
     /** Builder for {@link RtspClientConfig}. */
@@ -164,6 +172,7 @@ public final class RtspClientConfig {
         private Integer udpPortHigh;
         private Integer sndbuf;
         private List<InetAddress> connectTo;
+        private Long undeliveredTimeoutMs;
 
         private Builder(String url) {
             Objects.requireNonNull(url, "url");
@@ -311,10 +320,28 @@ public final class RtspClientConfig {
         }
 
         /**
+         * How long an ended connection may hold bytes the server has not acknowledged; unset,
+         * 10&nbsp;s. It counts from the end of the connection, and a server that takes a few bytes
+         * now and then does not prolong it. When it has passed the connection is reset, which
+         * discards those bytes, one warning is logged, and
+         * {@link RtspPushStats#undeliveredBytes()} says how many a push lost: raise it for a slow
+         * link. {@code close()} and the other calls do not wait for it. A process follows at most
+         * 64 ended connections at once, counted as connections and not as bytes: the next one that
+         * still holds something is reset at its end. A child process forked by native code while
+         * the connection is open or held has a copy of the socket: until it ends or runs another
+         * program, the reset is delayed. Linux only (and Android): elsewhere the value is checked
+         * and has no effect.
+         *
+         * @param ms the timeout, 1&nbsp;000 to 60&nbsp;000; checked at {@link #build()}
+         */
+        public Builder undeliveredTimeoutMs(long ms) { this.undeliveredTimeoutMs = ms; return this; }
+
+        /**
          * @throws IllegalArgumentException for an interval or timeout of 0 or below, an
-         *     interval together with {@code keepalive(false)}, or a {@code udpPortRange} that
-         *     holds no even port {@code p >= 1} with {@code p + 1} in it, or a {@code sndbuf}
-         *     below 1 or above 256&nbsp;MiB
+         *     interval together with {@code keepalive(false)}, a {@code udpPortRange} that
+         *     holds no even port {@code p >= 1} with {@code p + 1} in it, a {@code sndbuf}
+         *     below 1 or above 256&nbsp;MiB, or an {@code undeliveredTimeoutMs} outside
+         *     1&nbsp;000 to 60&nbsp;000
          */
         public RtspClientConfig build() {
             positive(keepaliveIntervalMs, "keepaliveIntervalMs");
@@ -331,6 +358,11 @@ public final class RtspClientConfig {
             if (sndbuf != null && (sndbuf < 1 || sndbuf > MAX_SNDBUF)) {
                 throw new IllegalArgumentException("sndbuf must be between 1 and " + MAX_SNDBUF
                     + " bytes, got " + sndbuf);
+            }
+            if (undeliveredTimeoutMs != null
+                && (undeliveredTimeoutMs < 1_000 || undeliveredTimeoutMs > 60_000)) {
+                throw new IllegalArgumentException(
+                    "undeliveredTimeoutMs must be between 1000 and 60000, got " + undeliveredTimeoutMs);
             }
             return new RtspClientConfig(this);
         }

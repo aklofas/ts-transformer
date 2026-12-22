@@ -196,13 +196,20 @@ pub struct RtspPushStats {
     /// Frames still queued, not yet handed to the connection, when the
     /// session ended or its TEARDOWN was sent: they were never written.
     pub frames_dropped_at_close: u64,
+    /// Bytes the server had not acknowledged when the client reset the
+    /// ended connection because of them (see `undelivered_timeout`). 0
+    /// while the connection is still held, after an end in which nothing
+    /// was lost, and after a reset that the caller's cancel or a write
+    /// stall chose. Final once that timeout has passed after the push's
+    /// end.
+    pub undelivered_bytes: u64,
 }
 
 #[pymethods]
 impl RtspPushStats {
     fn __repr__(&self) -> String {
         format!(
-            "RtspPushStats(packets_sent={}, bytes_sent={}, sender_reports_sent={}, receiver_reports={}, fraction_lost_q8={}, cumulative_lost={}, frames_dropped_inbound={}, frames_dropped_at_close={})",
+            "RtspPushStats(packets_sent={}, bytes_sent={}, sender_reports_sent={}, receiver_reports={}, fraction_lost_q8={}, cumulative_lost={}, frames_dropped_inbound={}, frames_dropped_at_close={}, undelivered_bytes={})",
             self.packets_sent,
             self.bytes_sent,
             self.sender_reports_sent,
@@ -210,7 +217,8 @@ impl RtspPushStats {
             self.fraction_lost_q8,
             self.cumulative_lost,
             self.frames_dropped_inbound,
-            self.frames_dropped_at_close
+            self.frames_dropped_at_close,
+            self.undelivered_bytes
         )
     }
 }
@@ -226,6 +234,7 @@ impl From<&tst_rtp::PushStats> for RtspPushStats {
             cumulative_lost: r.cumulative_lost,
             frames_dropped_inbound: r.frames_dropped_inbound,
             frames_dropped_at_close: r.frames_dropped_at_close,
+            undelivered_bytes: r.undelivered_bytes,
         }
     }
 }

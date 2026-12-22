@@ -32,6 +32,7 @@ import java.util.List;
 import java.util.Map;
 import java.util.Optional;
 import java.util.OptionalInt;
+import java.util.OptionalLong;
 import java.util.concurrent.CompletableFuture;
 import java.util.concurrent.CopyOnWriteArrayList;
 import java.util.concurrent.CountDownLatch;
@@ -263,6 +264,29 @@ class RtspClientSettingsTest {
             }
             server.setSoTimeout(1);
             assertThrows(java.net.SocketTimeoutException.class, server::accept);
+        }
+    }
+
+    @Test
+    void undeliveredTimeoutMsRoundTrips() {
+        RtspClientConfig unset = RtspClientConfig.of(URL);
+        assertEquals(OptionalLong.empty(), unset.undeliveredTimeoutMs());
+        assertTrue(unset.toString().contains("undeliveredTimeoutMs=None"), unset.toString());
+        for (long ms : new long[] {1_000, 60_000}) {
+            RtspClientConfig set = RtspClientConfig.builder(URL).undeliveredTimeoutMs(ms).build();
+            assertEquals(OptionalLong.of(ms), set.undeliveredTimeoutMs());
+            assertTrue(set.toString().contains("undeliveredTimeoutMs=" + ms), set.toString());
+        }
+    }
+
+    @Test
+    void anUndeliveredTimeoutOutsideItsRangeIsRefused() {
+        for (long ms : new long[] {0, -1, 999, 60_001, Long.MAX_VALUE}) {
+            RtspClientConfig.Builder b = RtspClientConfig.builder(URL).undeliveredTimeoutMs(ms);
+            IllegalArgumentException e = assertThrows(IllegalArgumentException.class, b::build,
+                Long.toString(ms));
+            assertTrue(e.getMessage().contains("undeliveredTimeoutMs")
+                && e.getMessage().contains(Long.toString(ms)), e.getMessage());
         }
     }
 

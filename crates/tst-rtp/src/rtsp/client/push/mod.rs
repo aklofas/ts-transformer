@@ -160,6 +160,13 @@ tst_core::binding_record! {
         /// Frames still queued, not yet handed to the connection, when the
         /// session ended or its TEARDOWN was sent: they were never written.
         pub frames_dropped_at_close: u64,
+        /// Bytes the server had not acknowledged when the client reset the
+        /// ended connection because of them (see
+        /// [`RtspClientBuilder::undelivered_timeout`]). 0 while the
+        /// connection is still held, after an end in which nothing was lost,
+        /// and after a reset that the caller's cancel or a write stall
+        /// chose. Final once that timeout has passed after the push's end.
+        pub undelivered_bytes: u64,
     }
 }
 
@@ -290,6 +297,7 @@ pub(crate) struct PushCounters {
 pub struct PushStatsHandle {
     counters: Arc<PushCounters>,
     frames_dropped_inbound: Arc<AtomicU64>,
+    undelivered: Arc<AtomicU64>,
     media: Arc<MediaQueue>,
     /// Each track's receiver-report counters, held only for a copy.
     rtcp: Vec<Arc<Mutex<RtcpStats>>>,
@@ -315,6 +323,7 @@ impl PushStatsHandle {
             &self.counters,
             &self.frames_dropped_inbound,
             self.media.dropped_at_close(),
+            &self.undelivered,
             self.rtcp.iter().map(|r| &**r),
         )
     }
@@ -345,6 +354,7 @@ fn push_stats<'a>(
     counters: &PushCounters,
     frames_dropped_inbound: &AtomicU64,
     frames_dropped_at_close: u64,
+    undelivered: &AtomicU64,
     rtcp: impl Iterator<Item = &'a Mutex<RtcpStats>>,
 ) -> PushStats {
     let mut stats = PushStats {
@@ -353,6 +363,7 @@ fn push_stats<'a>(
         sender_reports_sent: counters.sender_reports_sent.load(Ordering::Relaxed),
         frames_dropped_inbound: frames_dropped_inbound.load(Ordering::Relaxed),
         frames_dropped_at_close,
+        undelivered_bytes: undelivered.load(Ordering::Relaxed),
         ..PushStats::default()
     };
     let mut latest = None;

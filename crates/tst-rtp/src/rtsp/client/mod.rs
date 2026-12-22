@@ -191,7 +191,6 @@ pub struct RtspClient {
     pub(crate) frames_dropped_inbound: Arc<AtomicU64>,
     /// Bytes lost when the ended connection was reset because its peer had
     /// not acknowledged them.
-    #[cfg_attr(not(test), allow(dead_code))]
     pub(crate) undelivered: Arc<AtomicU64>,
     /// How many PLAYs this client sent, raised before each is written.
     /// Cloned into [`session::RtspSession`] and from there into the MPEG-TS
@@ -1322,6 +1321,44 @@ mod tests {
         peer.join().unwrap();
         let got = socket2::SockRef::from(&socket).send_buffer_size().unwrap();
         assert_eq!(got, expected, "SO_SNDBUF not applied before the handshake");
+    }
+
+    #[test]
+    fn undelivered_timeout_outside_its_range_is_refused_before_any_socket() {
+        let listener = TcpListener::bind("127.0.0.1:0").unwrap();
+        listener.set_nonblocking(true).unwrap();
+        let port = listener.local_addr().unwrap().port();
+        let url = format!("rtsp://127.0.0.1:{port}/test");
+        let connect = |t| {
+            RtspClientBuilder::new(&url)
+                .unwrap()
+                .undelivered_timeout(t)
+                .connect_timeout(Duration::from_millis(200))
+                .request_timeout(Some(Duration::from_millis(200)))
+                .connect()
+                .err()
+        };
+        let refused = |e: &Option<RtspError>| {
+            matches!(e, Some(RtspError::Io(std::io::ErrorKind::InvalidInput)))
+        };
+        for bad in [
+            Duration::ZERO,
+            Duration::from_millis(999),
+            Duration::from_millis(60_001),
+            Duration::MAX,
+        ] {
+            let e = connect(bad);
+            assert!(refused(&e), "{bad:?}: {e:?}");
+        }
+        assert_eq!(
+            listener.accept().unwrap_err().kind(),
+            std::io::ErrorKind::WouldBlock,
+            "a refused timeout must not open a connection"
+        );
+        for good in [Duration::from_secs(1), Duration::from_secs(60)] {
+            let e = connect(good);
+            assert!(!refused(&e), "{good:?}: {e:?}");
+        }
     }
 
     #[test]

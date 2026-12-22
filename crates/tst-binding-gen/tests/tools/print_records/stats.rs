@@ -328,7 +328,7 @@ pub fn stats_records() -> Vec<Entry> {
     );
     push.host_name = "RtspPushStats";
     push.py_repr = Some((
-        "RtspPushStats(packets_sent={}, bytes_sent={}, sender_reports_sent={}, receiver_reports={}, fraction_lost_q8={}, cumulative_lost={}, frames_dropped_inbound={}, frames_dropped_at_close={})",
+        "RtspPushStats(packets_sent={}, bytes_sent={}, sender_reports_sent={}, receiver_reports={}, fraction_lost_q8={}, cumulative_lost={}, frames_dropped_inbound={}, frames_dropped_at_close={}, undelivered_bytes={})",
         &[
             "self.packets_sent",
             "self.bytes_sent",
@@ -338,6 +338,7 @@ pub fn stats_records() -> Vec<Entry> {
             "self.cumulative_lost",
             "self.frames_dropped_inbound",
             "self.frames_dropped_at_close",
+            "self.undelivered_bytes",
         ],
     ));
     let mut server = stats(

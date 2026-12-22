@@ -350,10 +350,33 @@ impl RtspClientBuilder {
         self
     }
 
-    /// How long the ended connection keeps what its peer has not
-    /// acknowledged.
-    #[cfg(test)]
-    pub(crate) fn undelivered_timeout(mut self, t: Duration) -> Self {
+    /// How long an ended connection may hold bytes the server has not
+    /// acknowledged: 1 s to 60 s, 10 s by default. Counted from the end of
+    /// the connection, and a server that takes a few bytes now and then does
+    /// not prolong it. When it has passed the client resets the connection,
+    /// which discards those bytes, and logs one warning;
+    /// [`PushStats::undelivered_bytes`](crate::PushStats::undelivered_bytes)
+    /// says how many a push lost. A push over a slow link needs a longer one
+    /// than its last bytes take to arrive.
+    ///
+    /// No call waits for it: a `close()` or a drop returns as it would
+    /// without it, and the client's own thread keeps the connection
+    /// meanwhile. A process that exits first leaves the bytes to the kernel,
+    /// which then keeps them as long as it does for any closed socket. A
+    /// child forked while the connection is open or held has a copy of the
+    /// socket: until it ends or runs another program, the reset is delayed.
+    ///
+    /// A process follows at most 64 ended connections at once. The limit
+    /// counts connections, not bytes: with 64 already followed, however
+    /// little each holds, the next one that still holds something is reset
+    /// at its end, counted and warned of like the others.
+    ///
+    /// Linux and Android only. Elsewhere the value is checked and has no
+    /// effect: the connection closes in order and the system keeps what it
+    /// holds.
+    ///
+    /// [`Self::connect`] refuses a value outside the range.
+    pub fn undelivered_timeout(mut self, t: Duration) -> Self {
         self.undelivered_timeout = t;
         self
     }
@@ -518,9 +541,10 @@ impl RtspClientBuilder {
     /// - [`RtspError::Io`]`(InvalidInput)`, before any socket is opened,
     ///   for a [`Self::udp_port_range`] that holds no pair, and for a
     ///   [`RtspMediaSource::Ip`] no datagram can come from (an unspecified,
-    ///   multicast or broadcast address), and for a [`Self::sndbuf`] of 0 or
-    ///   above 256 MiB, and for a [`Self::connect_to`] list that is empty or
-    ///   holds an address that names no single host.
+    ///   multicast or broadcast address), for a [`Self::sndbuf`] of 0 or
+    ///   above 256 MiB, for a [`Self::connect_to`] list that is empty or
+    ///   holds an address that names no single host, and for a
+    ///   [`Self::undelivered_timeout`] outside 1 s to 60 s.
     /// - The errors of [`RtspClient::connect_with`].
     pub fn connect(self) -> Result<RtspClient, RtspError> {
         // Fail fast on header injection: a User-Agent or credential
@@ -548,6 +572,9 @@ impl RtspClientBuilder {
         if let Some(n) = self.sndbuf
             && !(1..=tst_core::url::common::MAX_BYTE_SIZE).contains(&n)
         {
+            return Err(RtspError::Io(std::io::ErrorKind::InvalidInput));
+        }
+        if !(Duration::from_secs(1)..=Duration::from_secs(60)).contains(&self.undelivered_timeout) {
             return Err(RtspError::Io(std::io::ErrorKind::InvalidInput));
         }
         if !self.media_source.is_usable() {

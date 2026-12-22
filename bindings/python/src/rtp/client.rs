@@ -386,6 +386,11 @@ fn holds_an_even_pair(lo: i64, hi: i64) -> bool {
 /// request URI and for TLS. An element of another type raises `TypeError`;
 /// an empty sequence, an address that names no single host and an IPv6
 /// address with a scope raise `ValueError`.
+///
+/// `undelivered_timeout_ms` is how long an ended connection may hold bytes
+/// the server has not acknowledged before it is reset: 1000 to 60000,
+/// `None`, the default, is the client's own 10 s. Anything else raises
+/// `ValueError`. It has an effect on Linux and Android only.
 #[pyclass(name = "RtspClientConfig", module = "tstrans.rtp", frozen)]
 pub struct PyRtspClientConfig {
     url: String,
@@ -404,6 +409,7 @@ pub struct PyRtspClientConfig {
     udp_port_range: Option<(u16, u16)>,
     sndbuf: Option<usize>,
     connect_to: Option<Vec<IpAddr>>,
+    undelivered_timeout_ms: Option<u64>,
 }
 
 /// A millisecond knob: `None`, or a positive count.
@@ -440,6 +446,7 @@ impl PyRtspClientConfig {
         udp_port_range = None,
         sndbuf = None,
         connect_to = None,
+        undelivered_timeout_ms = None,
     ))]
     #[allow(clippy::too_many_arguments)]
     fn new(
@@ -457,6 +464,7 @@ impl PyRtspClientConfig {
         udp_port_range: Option<(i64, i64)>,
         sndbuf: Option<i64>,
         connect_to: Option<&Bound<'_, PyAny>>,
+        undelivered_timeout_ms: Option<i64>,
     ) -> PyResult<Self> {
         if url.is_empty() {
             return Err(PyValueError::new_err(
@@ -508,6 +516,16 @@ impl PyRtspClientConfig {
                 }
             },
         };
+        let undelivered_timeout_ms = match undelivered_timeout_ms {
+            None => None,
+            Some(ms @ 1_000..=60_000) => Some(ms as u64),
+            Some(ms) => {
+                return Err(PyValueError::new_err(format!(
+                    "RtspClientConfig: undelivered_timeout_ms must be between 1000 and 60000, \
+                     got {ms}"
+                )));
+            }
+        };
         Ok(Self {
             url,
             auth: auth_obj,
@@ -525,6 +543,7 @@ impl PyRtspClientConfig {
             connect_to: connect_to
                 .map(|addrs| crate::util::dial_addrs(addrs, "RtspClientConfig: connect_to"))
                 .transpose()?,
+            undelivered_timeout_ms,
         })
     }
 
@@ -605,13 +624,18 @@ impl PyRtspClientConfig {
             .transpose()
     }
 
+    #[getter]
+    fn undelivered_timeout_ms(&self) -> Option<u64> {
+        self.undelivered_timeout_ms
+    }
+
     fn __repr__(&self) -> String {
         format!(
             "RtspClientConfig(url={:?}, auth={}, transport_pref={:?}, \
              tls_root_certs_pem={}, keepalive={}, rtsp_version={:?}, \
              keepalive_interval_ms={}, connect_timeout_ms={}, request_timeout_ms={}, \
              media_source={}, udp_port_range={}, user_agent={}, sndbuf={}, \
-             connect_to={})",
+             connect_to={}, undelivered_timeout_ms={})",
             rtsp_url_for_display(&self.url),
             if self.auth.is_some() {
                 "<auth>"
@@ -642,6 +666,7 @@ impl PyRtspClientConfig {
             self.sndbuf
                 .map_or_else(|| "None".to_owned(), |n| n.to_string()),
             crate::util::dial_addrs_repr(self.connect_to.as_deref()),
+            ms_repr(self.undelivered_timeout_ms),
         )
     }
 }
@@ -810,6 +835,9 @@ fn builder_from_config(py: Python<'_>, config: &PyRtspClientConfig) -> PyResult<
     }
     if let Some(addrs) = &config.connect_to {
         builder = builder.connect_to(addrs);
+    }
+    if let Some(ms) = config.undelivered_timeout_ms {
+        builder = builder.undelivered_timeout(Duration::from_millis(ms));
     }
 
     // `transport_pref` / `rtsp_version` (non-default values override the

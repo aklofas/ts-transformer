@@ -648,6 +648,7 @@ impl RtspPush {
             &self.counters,
             &self.client.frames_dropped_inbound,
             self.client.driver.frames_dropped_at_close(),
+            &self.client.undelivered,
             self.tracks.iter().map(|t| &*t.rtcp),
         )
     }
@@ -661,6 +662,7 @@ impl RtspPush {
         PushStatsHandle {
             counters: Arc::clone(&self.counters),
             frames_dropped_inbound: Arc::clone(&self.client.frames_dropped_inbound),
+            undelivered: Arc::clone(&self.client.undelivered),
             media: self.client.driver.media_queue(),
             rtcp: self.tracks.iter().map(|t| Arc::clone(&t.rtcp)).collect(),
             end_reason: self.client.life.end_reason.clone(),

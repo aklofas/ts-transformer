@@ -97,8 +97,9 @@ fn apply_tls_roots(
 /// client's default (the media source) in charge. `media_source_ip` holds the
 /// 4 or 16 address bytes of an `ip()` source. A port range of `(0, 0)` is
 /// unset; the Java config has already refused one that holds no pair. A `sndbuf` of
-/// 0 is unset (the Java config refuses 0 and below). A null `connect_to` is
-/// unset; the Java config has already refused one the client would not dial.
+/// 0 is unset (the Java config refuses 0 and below), an `undelivered_timeout_ms`
+/// of 0 likewise. A null `connect_to` is unset; the Java config has already
+/// refused one the client would not dial.
 pub(crate) struct ClientSettings<'a, 'l> {
     pub(crate) keepalive_interval_ms: jlong,
     pub(crate) connect_timeout_ms: jlong,
@@ -112,6 +113,7 @@ pub(crate) struct ClientSettings<'a, 'l> {
     pub(crate) udp_port_high: jint,
     pub(crate) sndbuf: jint,
     pub(crate) connect_to: &'a JByteArray<'l>,
+    pub(crate) undelivered_timeout_ms: jlong,
 }
 
 jni_native! {
@@ -226,6 +228,9 @@ fn apply_session_settings(
     }
     if !settings.connect_to.is_null() {
         builder = builder.connect_to(&read_packed(env, settings.connect_to)?);
+    }
+    if let Some(t) = set_ms(settings.undelivered_timeout_ms) {
+        builder = builder.undelivered_timeout(t);
     }
     Some(builder)
 }
@@ -415,7 +420,8 @@ struct JniRtspSession {
 jni_native! {
     /// `RtspClient.nConnect(url, authUser, authPassword, digestOnly, keepalive, tlsRootCertsPem,
     /// keepaliveIntervalMs, connectTimeoutMs, requestTimeoutMs, userAgent, transportPref,
-    /// rtspVersion, mediaSourceKind, mediaSourceIp, udpPortLow, udpPortHigh, sndbuf, connectTo)`
+    /// rtspVersion, mediaSourceKind, mediaSourceIp, udpPortLow, udpPortHigh, sndbuf, connectTo,
+    /// undeliveredTimeoutMs)`
     /// — run OPTIONS/DESCRIBE/SETUP/PLAY, return a `Box<JniRtspSession>` handle, or 0
     /// with a pending `RtspException` on failure. Ports `PyRtspClient::connect`.
     fn Java_org_tstrans_rtp_RtspClient_nConnect(
@@ -439,6 +445,7 @@ jni_native! {
         udp_port_high: jint,
         sndbuf: jint,
         connect_to: JByteArray<'_>,
+        undelivered_timeout_ms: jlong,
     ) -> jlong = 0 => {
         let settings = ClientSettings {
             keepalive_interval_ms,
@@ -453,6 +460,7 @@ jni_native! {
             udp_port_high,
             sndbuf,
             connect_to: &connect_to,
+            undelivered_timeout_ms,
         };
         let Some(builder) = client_builder(
             env,
@@ -499,7 +507,8 @@ jni_native! {
 jni_native! {
     /// `RtspClient.nConnectH264(url, authUser, authPassword, digestOnly, keepalive, tlsRootCertsPem,
     /// keepaliveIntervalMs, connectTimeoutMs, requestTimeoutMs, userAgent, transportPref,
-    /// rtspVersion, mediaSourceKind, mediaSourceIp, udpPortLow, udpPortHigh, sndbuf, connectTo)`
+    /// rtspVersion, mediaSourceKind, mediaSourceIp, udpPortLow, udpPortHigh, sndbuf, connectTo,
+    /// undeliveredTimeoutMs)`
     /// — run OPTIONS/DESCRIBE/SETUP for H.264 media/PLAY; return a `JniRtspSession`
     /// handle with the session slot holding an `H264DepayConfig`. Ports
     /// `PyRtspClient::connect_h264`.
@@ -524,6 +533,7 @@ jni_native! {
         udp_port_high: jint,
         sndbuf: jint,
         connect_to: JByteArray<'_>,
+        undelivered_timeout_ms: jlong,
     ) -> jlong = 0 => {
         let settings = ClientSettings {
             keepalive_interval_ms,
@@ -538,6 +548,7 @@ jni_native! {
             udp_port_high,
             sndbuf,
             connect_to: &connect_to,
+            undelivered_timeout_ms,
         };
         let Some(builder) = client_builder(
             env,

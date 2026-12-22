@@ -155,6 +155,22 @@ def test_a_connect_to_that_cannot_be_dialled_is_value_error(addrs, text):
         RtspClientConfig(url=_URL, connect_to=[ipaddress.ip_address(a) for a in addrs])
 
 
+def test_undelivered_timeout_ms_round_trips():
+    assert RtspClientConfig(url=_URL).undelivered_timeout_ms is None
+    assert RtspClientConfig(url=_URL, undelivered_timeout_ms=None).undelivered_timeout_ms is None
+    for ms in (1_000, 60_000):
+        config = RtspClientConfig(url=_URL, undelivered_timeout_ms=ms)
+        assert config.undelivered_timeout_ms == ms
+        assert f"undelivered_timeout_ms={ms}" in repr(config)
+    assert "undelivered_timeout_ms=None" in repr(RtspClientConfig(url=_URL))
+
+
+@pytest.mark.parametrize("value", [0, -1, 999, 60_001])
+def test_an_undelivered_timeout_ms_out_of_range_is_value_error(value):
+    with pytest.raises(ValueError, match=f"undelivered_timeout_ms.*1000.*60000.*{value}"):
+        RtspClientConfig(url=_URL, undelivered_timeout_ms=value)
+
+
 # ---------------------------------------------------------------------------
 # The values reach the client: a scripted server
 # ---------------------------------------------------------------------------

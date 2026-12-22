@@ -2,6 +2,8 @@ package org.tstrans.rtp;
 
 import java.util.Objects;
 import java.util.Optional;
+import java.util.Queue;
+import java.util.concurrent.ConcurrentLinkedQueue;
 import java.util.concurrent.atomic.AtomicLong;
 import org.tstrans.MuxException;
 import org.tstrans.NativeHandle;
@@ -96,19 +98,33 @@ public final class RtspPushSession extends NativeHandle {
 
     private static final String CLOSED = "RtspPushSession is closed";
 
+    /** The client's own {@code undeliveredTimeoutMs}, where the config sets none. */
+    static final long UNDELIVERED_TIMEOUT_MS = 10_000;
+    // Past the timeout, for a client thread that is late.
+    private static final long SETTLE_MARGIN_MS = 2_000;
+    // Ended sessions whose undeliveredBytes can still change. They keep their reader
+    // until the timeout has passed; the next session opened or ended then frees it.
+    private static final Queue<RtspPushSession> SETTLING = new ConcurrentLinkedQueue<>();
+
     // The key of this object's reader of the push's counters and end reason: kept past
-    // a close or a conversion until close(), so stats() answers after both. 0 once freed.
+    // a close or a conversion, so stats() answers after both. 0 once freed.
     private final AtomicLong statsKey = new AtomicLong();
-    // What the reader said last before it was freed.
+    private final long undeliveredTimeoutMs;
+    // What the reader said at the end of this object; only undeliveredBytes is read on.
+    // lastStats is written last: once it is set, the other two are fixed.
     private volatile RtspPushStats lastStats;
     private volatile EndReasonSnapshot lastEnd;
     private volatile PushCloseOutcome lastOutcome;
-    // Set once a conversion took the push: then this object's close() frees the reader.
+    // System.nanoTime() from which undeliveredBytes is final.
+    private volatile long settledAt;
+    // Set once a conversion took the push: then this object's close() fixes the values.
     private volatile boolean converted;
 
-    RtspPushSession(long h) {
+    RtspPushSession(long h, long undeliveredTimeoutMs) {
+        this.undeliveredTimeoutMs = undeliveredTimeoutMs;
         setHandle(h);
         statsKey.set(nStatsKey(h));
+        freeSettled();
     }
 
     /**
@@ -239,7 +255,7 @@ public final class RtspPushSession extends NativeHandle {
         try {
             took = nTeardown(h);
         } catch (RtspException e) {
-            releaseStats();   // the TEARDOWN ran and was refused or failed
+            fixStats();   // the TEARDOWN ran and was refused or failed
             throw e;
         }
         if (!took) {
@@ -248,7 +264,7 @@ public final class RtspPushSession extends NativeHandle {
             throw new RtspException(RtspException.Kind.CLOSED,
                 "RtspPushSession.teardown: the session was converted on another thread");
         }
-        releaseStats();
+        fixStats();
     }
 
     /**
@@ -277,15 +293,19 @@ public final class RtspPushSession extends NativeHandle {
      * with the counters as the session ended. After {@link #intoSender} or
      * {@link #intoMuxSender} it follows the push the sender now owns, until this
      * object's {@code close()}, which keeps the counters as they stood then.
+     * One value goes on after the close: {@link RtspPushStats#undeliveredBytes()} is final
+     * once {@code undeliveredTimeoutMs} has passed.
      * {@link RtspPushStats#framesDroppedAtClose()} counts media a close discarded;
      * {@link #teardown()} is the call that reports such a loss.
      *
      * @return a snapshot of the counters
      */
     public RtspPushStats stats() {
+        RtspPushStats fixed = lastStats;
         long k = statsKey.get();
-        RtspPushStats s = k == 0 ? null : nStatsOf(k);
-        return s != null ? s : lastStats;
+        RtspPushStats now = k == 0 ? null : nStatsOf(k);
+        if (now == null) return lastStats;
+        return fixed == null ? now : withUndelivered(fixed, now.undeliveredBytes());
     }
 
     /**
@@ -329,30 +349,53 @@ public final class RtspPushSession extends NativeHandle {
      * @return the outcome, or empty
      */
     public Optional<PushCloseOutcome> closeOutcome() {
+        if (lastStats != null) return Optional.ofNullable(lastOutcome);
         long k = statsKey.get();
         PushCloseOutcome o = k == 0 ? null : nCloseOutcomeOf(k);
         return Optional.ofNullable(o != null ? o : lastOutcome);
     }
 
     private EndReasonSnapshot end() {
+        if (lastStats != null) return lastEnd;
         long k = statsKey.get();
         EndReasonSnapshot e = k == 0 ? null : nEndOf(k);
         return e != null ? e : lastEnd;
     }
 
-    // Keep what the reader says now, then free it; a reader racing this answers with
-    // the kept values once the key is gone. Called only by the call that ended the
-    // session (or, after a conversion, by close()), so the values kept are final.
-    private void releaseStats() {
+    // Fix what the reader says now, all but undeliveredBytes. Called only by the call that
+    // ended the session (or, after a conversion, by close()), so the values are final.
+    private void fixStats() {
         long k = statsKey.get();
-        if (k == 0) return;
-        RtspPushStats s = nStatsOf(k);
-        if (s != null) lastStats = s;
-        EndReasonSnapshot e = nEndOf(k);
-        if (e != null) lastEnd = e;
-        PushCloseOutcome o = nCloseOutcomeOf(k);
-        if (o != null) lastOutcome = o;
+        if (k == 0 || lastStats != null) return;
+        settledAt = System.nanoTime() + (undeliveredTimeoutMs + SETTLE_MARGIN_MS) * 1_000_000L;
+        lastEnd = nEndOf(k);
+        lastOutcome = nCloseOutcomeOf(k);
+        lastStats = nStatsOf(k);
+        SETTLING.add(this);
+        freeSettled();
+    }
+
+    // Free the reader of every ended session whose timeout has passed.
+    private static void freeSettled() {
+        SETTLING.removeIf(s -> {
+            if (System.nanoTime() - s.settledAt < 0) return false;
+            s.freeStats();
+            return true;
+        });
+    }
+
+    // A stats() racing this answers with the kept values once the key is gone.
+    private void freeStats() {
+        long k = statsKey.get();
+        RtspPushStats now = k == 0 ? null : nStatsOf(k);
+        if (now != null) lastStats = withUndelivered(lastStats, now.undeliveredBytes());
         if (statsKey.compareAndSet(k, 0)) nFreeStats(k);
+    }
+
+    private static RtspPushStats withUndelivered(RtspPushStats s, long undeliveredBytes) {
+        return new RtspPushStats(s.packetsSent(), s.bytesSent(), s.senderReportsSent(),
+            s.receiverReports(), s.fractionLostQ8(), s.cumulativeLost(), s.framesDroppedInbound(),
+            s.framesDroppedAtClose(), undeliveredBytes);
     }
 
     /**
@@ -493,7 +536,8 @@ public final class RtspPushSession extends NativeHandle {
      * without the wait. A send, {@code pause()} or {@code resume()} only waiting for the
      * session is not cancelled, and the close does not wait for it to run: it runs
      * nothing and throws {@code CLOSED}. Afterwards {@link #stats()} and
-     * {@link #endReason()} keep the values the session ended with; on a session already
+     * {@link #endReason()} keep the values the session ended with, except
+     * {@link RtspPushStats#undeliveredBytes()} (see {@link #stats()}); on a session already
      * converted into a sender, this call only fixes those values. It first sends
      * the media still queued, so to a server that has stopped reading it ends at the client's 5 s
      * write stall, which resets the connection.
@@ -512,11 +556,11 @@ public final class RtspPushSession extends NativeHandle {
      */
     @Override public void close() {
         super.close();
-        if (converted) releaseStats();
+        if (converted) fixStats();
     }
 
     @Override protected void nativeClose(long h) {
-        if (nClose(h)) releaseStats();
+        if (nClose(h)) fixStats();
     }
 
     // Test-only: the raw registry key, for the jni-test-hooks probes.

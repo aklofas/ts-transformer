@@ -78,7 +78,8 @@ struct JniRtspPush {
 static REGISTRY_PUSH: LazyLock<HandleRegistry<JniRtspPush>> = LazyLock::new(HandleRegistry::new);
 
 /// The counters' and end reason's reader of each Java session object, under the key
-/// `nStatsKey` gave it; freed by `nFreeStats` from the object's `close()`.
+/// `nStatsKey` gave it; freed by `nFreeStats` once the object is closed and
+/// `undelivered_bytes` can no longer change.
 static REGISTRY_PUSH_STATS: LazyLock<HandleRegistry<PushStatsHandle>> =
     LazyLock::new(HandleRegistry::new);
 
@@ -268,7 +269,7 @@ jni_native! {
     /// `RtspClient.nPush(url, authUser, authPassword, digestOnly, keepalive,
     /// tlsRootCertsPem, keepaliveIntervalMs, connectTimeoutMs, requestTimeoutMs,
     /// userAgent, transportPref, rtspVersion, mediaSourceKind, mediaSourceIp,
-    /// udpPortLow, udpPortHigh, sndbuf, connectTo, kind, klv, parameterSets)`: connect, ANNOUNCE, SETUP every
+    /// udpPortLow, udpPortHigh, sndbuf, connectTo, undeliveredTimeoutMs, kind, klv, parameterSets)`: connect, ANNOUNCE, SETUP every
     /// track for recording and RECORD (`RtspPush::connect`); the session's key, or 0
     /// with a pending `RtspException`.
     #[allow(clippy::too_many_arguments)]
@@ -293,6 +294,7 @@ jni_native! {
         udp_port_high: jint,
         sndbuf: jint,
         connect_to: JByteArray<'local>,
+        undelivered_timeout_ms: jlong,
         kind: jint,
         klv: jboolean,
         parameter_sets: JObjectArray<'local>,
@@ -316,6 +318,7 @@ jni_native! {
             udp_port_high,
             sndbuf,
             connect_to: &connect_to,
+            undelivered_timeout_ms,
         };
         let Some(builder) = client_builder(
             env,

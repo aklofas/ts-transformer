@@ -1552,6 +1552,51 @@ class RtspPushTest {
         }
     }
 
+    /**
+     * {@code close()} on a push whose server reads nothing returns before
+     * {@code undeliveredTimeoutMs}; the connection is reset when it has passed, and the closed
+     * session's {@code stats()} says how many bytes were lost.
+     */
+    @Test
+    @Timeout(30)
+    void undeliveredTimeoutResetsAndIsCounted() throws Exception {
+        assumeTrue(isLinux(), "reads the client's socket in /proc/self/net/tcp");
+        try (ScriptedRecordServer peer = new ScriptedRecordServer(200, true)) {
+            RtspPushSession push = RtspClient.push(
+                RtspClientConfig.builder(peer.url()).keepalive(false).sndbuf(256 * 1024)
+                    .undeliveredTimeoutMs(2_000).build(),
+                PushDescription.mp2t());
+            fillTheKernel(push, peer);
+            push.close();
+            awaitFinWait1(peer.clientPort(), peer.serverPort());
+            assertEquals(0L, push.stats().undeliveredBytes(), "counted before the timeout");
+            assertTrue(waitUntil(() -> push.stats().undeliveredBytes() > 0, scaledMs(10_000)),
+                "nothing counted");
+            assertEquals(Optional.empty(), rowState(peer.clientPort(), peer.serverPort()));
+            assertTrue(push.stats().undeliveredBytes() > 50_000, push.stats().toString());
+            assertTrue(peer.readToTheEnd().contains("Connection reset"), peer.readToTheEnd());
+
+            // A session opened once the value is final frees the closed one's native
+            // reader; the closed session still answers.
+            RtspPushStats settled = push.stats();
+            java.lang.reflect.Field key = RtspPushSession.class.getDeclaredField("statsKey");
+            key.setAccessible(true);
+            AtomicLong reader = (AtomicLong) key.get(push);
+            assertTrue(reader.get() != 0, "freed while the value could change");
+            assertTrue(waitUntil(() -> {
+                try (ScriptedRecordServer other = new ScriptedRecordServer(200, false)) {
+                    RtspClient.push(other.config(), PushDescription.mp2t()).close();
+                } catch (Exception e) {
+                    throw new AssertionError(e);
+                }
+                return reader.get() == 0;
+            }, scaledMs(10_000)), "the reader was never freed");
+            assertEquals(settled, push.stats());
+            assertTrue(push.endReason().isPresent());
+            assertTrue(push.closeOutcome().isPresent());
+        }
+    }
+
     private static RtspClientConfig stoppedReaderConfig(ScriptedRecordServer peer) {
         return RtspClientConfig.builder(peer.url()).keepalive(false).sndbuf(256 * 1024).build();
     }

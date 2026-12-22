@@ -46,7 +46,7 @@ public final class RtspClient {
             config.rtspVersion().code(), config.mediaSource().code(),
             config.mediaSource().addressBytes(), config.udpPortRangeLow().orElse(0),
             config.udpPortRangeHigh().orElse(0), config.sndbuf().orElse(0),
-            config.connectToBytes());
+            config.connectToBytes(), config.undeliveredTimeoutMs().orElse(0));
         if (h == 0) {
             throw new RtspException(RtspException.Kind.PROTOCOL,
                 "nConnect returned 0 without throwing");
@@ -89,7 +89,7 @@ public final class RtspClient {
             config.rtspVersion().code(), config.mediaSource().code(),
             config.mediaSource().addressBytes(), config.udpPortRangeLow().orElse(0),
             config.udpPortRangeHigh().orElse(0), config.sndbuf().orElse(0),
-            config.connectToBytes());
+            config.connectToBytes(), config.undeliveredTimeoutMs().orElse(0));
         if (h == 0) {
             throw new RtspException(RtspException.Kind.PROTOCOL,
                 "nConnectH264 returned 0 without throwing");
@@ -143,11 +143,13 @@ public final class RtspClient {
             config.rtspVersion().code(), config.mediaSource().code(),
             config.mediaSource().addressBytes(), config.udpPortRangeLow().orElse(0),
             config.udpPortRangeHigh().orElse(0), config.sndbuf().orElse(0),
-            config.connectToBytes(), description.kind(), description.klv(), description.parameterSets());
+            config.connectToBytes(), config.undeliveredTimeoutMs().orElse(0),
+            description.kind(), description.klv(), description.parameterSets());
         if (h == 0) {
             throw new RtspException(RtspException.Kind.PROTOCOL, "nPush returned 0 without throwing");
         }
-        return new RtspPushSession(h);
+        return new RtspPushSession(h,
+            config.undeliveredTimeoutMs().orElse(RtspPushSession.UNDELIVERED_TIMEOUT_MS));
     }
 
     /**
@@ -172,8 +174,9 @@ public final class RtspClient {
     // values are 0 and userAgent null where the config leaves them unset. transportPref,
     // rtspVersion and mediaSourceKind are code()s, 0 leaving the URL (or the client) in
     // charge; mediaSourceIp holds the address of an ip() source and is null otherwise; the
-    // two ports are 0 where the config sets no range; sndbuf is 0 where it is unset;
-    // connectTo holds the addresses as DialAddrs packs them and is null where it is unset.
+    // two ports are 0 where the config sets no range; sndbuf and undeliveredTimeoutMs are 0
+    // where they are unset; connectTo holds the addresses as DialAddrs packs them and is null
+    // where it is unset.
     /** Whether an {@code ip()} media source's address bytes name an address a datagram can come
      * from, by the rule the native connect refuses one by (for {@link RtspClientConfig.Builder}). */
     static native boolean nIsUsableMediaSource(byte[] address);
@@ -186,19 +189,21 @@ public final class RtspClient {
         boolean digestOnly, boolean keepalive, byte[] tlsRootCertsPem, long keepaliveIntervalMs,
         long connectTimeoutMs, long requestTimeoutMs, String userAgent, int transportPref,
         int rtspVersion, int mediaSourceKind, byte[] mediaSourceIp, int udpPortLow,
-        int udpPortHigh, int sndbuf, byte[] connectTo) throws RtspException;
+        int udpPortHigh, int sndbuf, byte[] connectTo, long undeliveredTimeoutMs)
+        throws RtspException;
 
     private static native long nConnectH264(String url, String authUser, String authPassword,
         boolean digestOnly, boolean keepalive, byte[] tlsRootCertsPem, long keepaliveIntervalMs,
         long connectTimeoutMs, long requestTimeoutMs, String userAgent, int transportPref,
         int rtspVersion, int mediaSourceKind, byte[] mediaSourceIp, int udpPortLow,
-        int udpPortHigh, int sndbuf, byte[] connectTo) throws RtspException;
+        int udpPortHigh, int sndbuf, byte[] connectTo, long undeliveredTimeoutMs)
+        throws RtspException;
 
     // kind is a PushDescription.KIND_* code; parameterSets as PushDescription keeps them.
     private static native long nPush(String url, String authUser, String authPassword,
         boolean digestOnly, boolean keepalive, byte[] tlsRootCertsPem, long keepaliveIntervalMs,
         long connectTimeoutMs, long requestTimeoutMs, String userAgent, int transportPref,
         int rtspVersion, int mediaSourceKind, byte[] mediaSourceIp, int udpPortLow,
-        int udpPortHigh, int sndbuf, byte[] connectTo, int kind, boolean klv,
-        byte[][] parameterSets) throws RtspException;
+        int udpPortHigh, int sndbuf, byte[] connectTo, long undeliveredTimeoutMs, int kind,
+        boolean klv, byte[][] parameterSets) throws RtspException;
 }

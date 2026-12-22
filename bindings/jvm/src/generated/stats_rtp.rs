@@ -102,21 +102,74 @@ pub(crate) fn build_push_stats<'l>(
     env: &mut Env<'l>,
     r: &tst_rtp::PushStats,
 ) -> jni::errors::Result<JObject<'l>> {
-    env.ensure_local_capacity(48)?;
-    let obj = env.new_object(
-        crate::jutil::FindClass(jni_str!("org/tstrans/rtp/RtspPushStats")),
-        jni_sig!("(JJJJIJJJ)V"),
-        &[
-            JValue::Long(r.packets_sent as i64),
-            JValue::Long(r.bytes_sent as i64),
-            JValue::Long(r.sender_reports_sent as i64),
-            JValue::Long(r.receiver_reports as i64),
-            JValue::Int(r.fraction_lost_q8 as i32),
-            JValue::Long(r.cumulative_lost as i64),
-            JValue::Long(r.frames_dropped_inbound as i64),
-            JValue::Long(r.frames_dropped_at_close as i64),
-        ],
+    env.ensure_local_capacity(50)?;
+    let b = env.new_object(
+        crate::jutil::FindClass(jni_str!("org/tstrans/rtp/RtspPushStats$Builder")),
+        jni_sig!("()V"),
+        &[],
     )?;
+    env.call_method(
+        &b,
+        jni_str!("packetsSent"),
+        jni_sig!("(J)Lorg/tstrans/rtp/RtspPushStats$Builder;"),
+        &[JValue::Long(r.packets_sent as i64)],
+    )?;
+    env.call_method(
+        &b,
+        jni_str!("bytesSent"),
+        jni_sig!("(J)Lorg/tstrans/rtp/RtspPushStats$Builder;"),
+        &[JValue::Long(r.bytes_sent as i64)],
+    )?;
+    env.call_method(
+        &b,
+        jni_str!("senderReportsSent"),
+        jni_sig!("(J)Lorg/tstrans/rtp/RtspPushStats$Builder;"),
+        &[JValue::Long(r.sender_reports_sent as i64)],
+    )?;
+    env.call_method(
+        &b,
+        jni_str!("receiverReports"),
+        jni_sig!("(J)Lorg/tstrans/rtp/RtspPushStats$Builder;"),
+        &[JValue::Long(r.receiver_reports as i64)],
+    )?;
+    env.call_method(
+        &b,
+        jni_str!("fractionLostQ8"),
+        jni_sig!("(I)Lorg/tstrans/rtp/RtspPushStats$Builder;"),
+        &[JValue::Int(r.fraction_lost_q8 as i32)],
+    )?;
+    env.call_method(
+        &b,
+        jni_str!("cumulativeLost"),
+        jni_sig!("(J)Lorg/tstrans/rtp/RtspPushStats$Builder;"),
+        &[JValue::Long(r.cumulative_lost as i64)],
+    )?;
+    env.call_method(
+        &b,
+        jni_str!("framesDroppedInbound"),
+        jni_sig!("(J)Lorg/tstrans/rtp/RtspPushStats$Builder;"),
+        &[JValue::Long(r.frames_dropped_inbound as i64)],
+    )?;
+    env.call_method(
+        &b,
+        jni_str!("framesDroppedAtClose"),
+        jni_sig!("(J)Lorg/tstrans/rtp/RtspPushStats$Builder;"),
+        &[JValue::Long(r.frames_dropped_at_close as i64)],
+    )?;
+    env.call_method(
+        &b,
+        jni_str!("undeliveredBytes"),
+        jni_sig!("(J)Lorg/tstrans/rtp/RtspPushStats$Builder;"),
+        &[JValue::Long(r.undelivered_bytes as i64)],
+    )?;
+    let obj = env
+        .call_method(
+            &b,
+            jni_str!("build"),
+            jni_sig!("()Lorg/tstrans/rtp/RtspPushStats;"),
+            &[],
+        )?
+        .l()?;
     Ok(obj)
 }
 
