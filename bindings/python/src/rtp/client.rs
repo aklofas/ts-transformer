@@ -39,6 +39,7 @@ use std::time::Duration;
 use pyo3::exceptions::{PyTypeError, PyValueError};
 use pyo3::intern;
 use pyo3::prelude::*;
+use pyo3::types::PyTuple;
 
 use secrecy::SecretString;
 use tst_core::transport::TransportCancel;
@@ -379,6 +380,12 @@ fn holds_an_even_pair(lo: i64, hi: i64) -> bool {
 /// session's media and a push's frames): 1 byte to 256 MiB, `None`, the
 /// default, leaves the system's buffer alone. Anything else raises
 /// `ValueError`.
+///
+/// `connect_to` is the addresses to dial (`ipaddress` objects), and only
+/// these, in place of resolving the URL's host, which stays the name in the
+/// request URI and for TLS. An element of another type raises `TypeError`;
+/// an empty sequence, an address that names no single host and an IPv6
+/// address with a scope raise `ValueError`.
 #[pyclass(name = "RtspClientConfig", module = "tstrans.rtp", frozen)]
 pub struct PyRtspClientConfig {
     url: String,
@@ -396,6 +403,7 @@ pub struct PyRtspClientConfig {
     media_source: MediaSourceArg,
     udp_port_range: Option<(u16, u16)>,
     sndbuf: Option<usize>,
+    connect_to: Option<Vec<IpAddr>>,
 }
 
 /// A millisecond knob: `None`, or a positive count.
@@ -431,6 +439,7 @@ impl PyRtspClientConfig {
         media_source = MediaSourceArg::SetupReply,
         udp_port_range = None,
         sndbuf = None,
+        connect_to = None,
     ))]
     #[allow(clippy::too_many_arguments)]
     fn new(
@@ -447,6 +456,7 @@ impl PyRtspClientConfig {
         media_source: MediaSourceArg,
         udp_port_range: Option<(i64, i64)>,
         sndbuf: Option<i64>,
+        connect_to: Option<&Bound<'_, PyAny>>,
     ) -> PyResult<Self> {
         if url.is_empty() {
             return Err(PyValueError::new_err(
@@ -512,6 +522,9 @@ impl PyRtspClientConfig {
             media_source,
             udp_port_range,
             sndbuf,
+            connect_to: connect_to
+                .map(|addrs| crate::util::dial_addrs(addrs, "RtspClientConfig: connect_to"))
+                .transpose()?,
         })
     }
 
@@ -584,12 +597,21 @@ impl PyRtspClientConfig {
         self.sndbuf
     }
 
+    #[getter]
+    fn connect_to<'py>(&self, py: Python<'py>) -> PyResult<Option<Bound<'py, PyTuple>>> {
+        self.connect_to
+            .as_ref()
+            .map(|addrs| PyTuple::new(py, addrs))
+            .transpose()
+    }
+
     fn __repr__(&self) -> String {
         format!(
             "RtspClientConfig(url={:?}, auth={}, transport_pref={:?}, \
              tls_root_certs_pem={}, keepalive={}, rtsp_version={:?}, \
              keepalive_interval_ms={}, connect_timeout_ms={}, request_timeout_ms={}, \
-             media_source={}, udp_port_range={}, user_agent={}, sndbuf={})",
+             media_source={}, udp_port_range={}, user_agent={}, sndbuf={}, \
+             connect_to={})",
             rtsp_url_for_display(&self.url),
             if self.auth.is_some() {
                 "<auth>"
@@ -619,6 +641,7 @@ impl PyRtspClientConfig {
                 .map_or_else(|| "None".to_owned(), |ua| format!("{ua:?}")),
             self.sndbuf
                 .map_or_else(|| "None".to_owned(), |n| n.to_string()),
+            crate::util::dial_addrs_repr(self.connect_to.as_deref()),
         )
     }
 }
@@ -784,6 +807,9 @@ fn builder_from_config(py: Python<'_>, config: &PyRtspClientConfig) -> PyResult<
     }
     if let Some(n) = config.sndbuf {
         builder = builder.sndbuf(n);
+    }
+    if let Some(addrs) = &config.connect_to {
+        builder = builder.connect_to(addrs);
     }
 
     // `transport_pref` / `rtsp_version` (non-default values override the

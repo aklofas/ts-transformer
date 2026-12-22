@@ -574,3 +574,60 @@ pub(crate) fn peer_addr_tuple(
 ) -> Option<PyAddr> {
     source.and_then(|s| s.peer_addr()).map(addr_tuple)
 }
+
+/// The addresses a `connect_to` setting gives to dial, from a sequence of
+/// `ipaddress` objects; `setting` names it in the error text. `TypeError`
+/// for text and for any other element: the caller checked the object, and
+/// a second parser could read its text as another address. `ValueError` for
+/// an empty sequence, for an address that names no single host and for an
+/// IPv6 address with a scope, which a dial would drop.
+#[cfg(any(feature = "tcp", feature = "rtp"))]
+pub(crate) fn dial_addrs(
+    addrs: &Bound<'_, PyAny>,
+    setting: &str,
+) -> PyResult<Vec<std::net::IpAddr>> {
+    use pyo3::exceptions::{PyTypeError, PyValueError};
+    let py = addrs.py();
+    if addrs.is_instance_of::<pyo3::types::PyString>() {
+        return Err(PyTypeError::new_err(format!(
+            "{setting} takes a sequence of ipaddress addresses, got str"
+        )));
+    }
+    let ipaddress = py.import(intern!(py, "ipaddress"))?;
+    let v4 = ipaddress.getattr(intern!(py, "IPv4Address"))?;
+    let v6 = ipaddress.getattr(intern!(py, "IPv6Address"))?;
+    let mut ips = Vec::new();
+    for addr in addrs.try_iter()? {
+        let addr = addr?;
+        let is_v6 = addr.is_instance(&v6)?;
+        if !is_v6 && !addr.is_instance(&v4)? {
+            return Err(PyTypeError::new_err(format!(
+                "{setting} takes ipaddress.IPv4Address or IPv6Address objects, got {}",
+                addr.get_type().name()?
+            )));
+        }
+        if is_v6 && !addr.getattr(intern!(py, "scope_id"))?.is_none() {
+            return Err(PyValueError::new_err(format!(
+                "{setting}: {} has a scope, which a dial address cannot carry",
+                addr.str()?
+            )));
+        }
+        ips.push(addr.extract()?);
+    }
+    // The port is the URL's; only the list is checked here.
+    tst_core::net::dial::checked_dial_addrs(&ips, 0)
+        .map_err(|text| PyValueError::new_err(format!("{setting}: {text}")))?;
+    Ok(ips)
+}
+
+/// `connect_to` as `repr` text: `None` or `["10.0.0.5", "::1"]`.
+#[cfg(any(feature = "tcp", feature = "rtp"))]
+pub(crate) fn dial_addrs_repr(addrs: Option<&[std::net::IpAddr]>) -> String {
+    addrs.map_or_else(
+        || "None".to_owned(),
+        |addrs| {
+            let texts: Vec<String> = addrs.iter().map(ToString::to_string).collect();
+            format!("{texts:?}")
+        },
+    )
+}

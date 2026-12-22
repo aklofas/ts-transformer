@@ -1,12 +1,13 @@
-"""`RtspClientConfig.media_source` and `RtspClientConfig.udp_port_range`.
+"""`RtspClientConfig.media_source`, `udp_port_range`, `sndbuf` and `connect_to`.
 
-The two settings read back as native objects (`"setup-reply"`, `"any"` or an
-`ipaddress` address; a `(lo, hi)` tuple), refuse a bad value at
+The settings read back as native objects (`"setup-reply"`, `"any"` or an
+`ipaddress` address; a `(lo, hi)` tuple; a tuple of addresses), refuse a bad value at
 construction, and reach the client: a scripted RTSP server on 127.0.0.1
 sets up a UDP session and then sends its media from 127.0.0.2, which the
 default setting turns away and `"any"` takes; the SETUP's `client_port=`
 lies in the range; a `source=` host name in the SETUP reply that does not
-resolve is ignored.
+resolve is ignored; a client given its address reaches a server whose URL
+host does not resolve.
 
 The tests that send from 127.0.0.2 run on Linux, which routes every
 127.0.0.0/8 address to the loopback; elsewhere they skip.
@@ -125,6 +126,33 @@ def test_sndbuf_round_trips():
 def test_a_sndbuf_out_of_range_is_value_error(value):
     with pytest.raises(ValueError, match=f"sndbuf.*{value}"):
         RtspClientConfig(url=_URL, sndbuf=value)
+
+
+def test_connect_to_round_trips():
+    assert RtspClientConfig(url=_URL).connect_to is None
+    assert RtspClientConfig(url=_URL, connect_to=None).connect_to is None
+    given = [ipaddress.ip_address("10.0.0.5"), ipaddress.ip_address("::1")]
+    config = RtspClientConfig(url=_URL, connect_to=given)
+    assert config.connect_to == tuple(given)
+    assert [type(a) for a in config.connect_to] == [ipaddress.IPv4Address, ipaddress.IPv6Address]
+    assert 'connect_to=["10.0.0.5", "::1"]' in repr(config)
+    assert "connect_to=None" in repr(RtspClientConfig(url=_URL))
+
+
+@pytest.mark.parametrize("value", ["10.0.0.5", ["10.0.0.5"], [5], b"\x0a\x00\x00\x05", 5])
+def test_a_connect_to_of_another_type_is_type_error(value):
+    with pytest.raises(TypeError):
+        RtspClientConfig(url=_URL, connect_to=value)
+
+
+@pytest.mark.parametrize(
+    ("addrs", "text"),
+    [([], "empty"), (["0.0.0.0"], "names no single host"), (["::ffff:0.0.0.0"], "names no single host"),
+     (["10.0.0.5", "239.1.1.1"], "names no single host"), (["fe80::1%2"], "scope")],
+)
+def test_a_connect_to_that_cannot_be_dialled_is_value_error(addrs, text):
+    with pytest.raises(ValueError, match=f"connect_to.*{text}"):
+        RtspClientConfig(url=_URL, connect_to=[ipaddress.ip_address(a) for a in addrs])
 
 
 # ---------------------------------------------------------------------------
@@ -381,3 +409,21 @@ def test_a_busy_port_range_under_transport_udp_is_io():
     finally:
         for s in held:
             s.close()
+
+
+def test_a_given_address_is_dialled_and_the_urls_host_stays_in_the_request():
+    """`camera.invalid` resolves nowhere, so the session proves the name was
+    not looked up."""
+    server = _UdpSessionServer(media_from="127.0.0.1")
+    url = server.url().replace("127.0.0.1", "camera.invalid")
+    try:
+        config = RtspClientConfig(
+            url=url,
+            transport_pref=TransportPref.UDP,
+            keepalive=False,
+            connect_to=[ipaddress.ip_address("127.0.0.1")],
+        )
+        RtspClient.connect(config).close()
+        assert server.requests[0].startswith(f"OPTIONS {url} ")
+    finally:
+        server.close()

@@ -2,6 +2,8 @@
 
 from __future__ import annotations
 
+import ipaddress
+
 import pytest
 
 import tstrans.hls as hls
@@ -55,6 +57,17 @@ def test_rtsp_client_config_repr():
 def test_tcp_transport_builder_repr():
     url = f"tcp://u:{SECRET}@10.0.0.5:7000"
     _clean(repr(tcp.Transport.builder().url(url)), "10.0.0.5:7000")
+
+
+def test_the_reprs_show_the_addresses_to_dial_and_no_password():
+    addrs = [ipaddress.ip_address("10.0.0.5"), ipaddress.ip_address("2001:db8::5")]
+    shown = 'connect_to=["10.0.0.5", "2001:db8::5"]'
+    builder = tcp.Transport.builder().url(f"tcp://u:{SECRET}@relay.example:7000").connect_to(addrs)
+    config = rtp.RtspClientConfig(f"rtsp://cam:{SECRET}@cam.example:554/s", connect_to=addrs)
+    for text, host_port in ((repr(builder), "relay.example:7000"), (repr(config), "cam.example:554")):
+        _clean(text, host_port)
+        assert shown in text, text
+    assert "connect_to=None" in repr(tcp.Transport.builder())
 
 
 def test_udp_transport_builder_repr():

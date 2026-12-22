@@ -12,8 +12,9 @@ mypy --strict clean.
 
 from __future__ import annotations
 
+import ipaddress
 from types import TracebackType
-from typing import Any, Optional, Tuple, Type, Union, final
+from typing import Any, Iterable, Optional, Tuple, Type, Union, final
 
 from tstrans.mpegts import DemuxerConfig, MuxerProgramConfig
 from tstrans.shells import CancelHandle as CancelHandle
@@ -297,7 +298,32 @@ class TransportBuilder:
         ...
 
     def connect_timeout_ms(self, v: int) -> TransportBuilder:
-        """Connection timeout in milliseconds (default 10 000 ms)."""
+        """Connection timeout in milliseconds (default 10 000 ms), for each
+        address dialled."""
+        ...
+
+    def connect_to(
+        self, addrs: Iterable[Union[ipaddress.IPv4Address, ipaddress.IPv6Address]]
+    ) -> TransportBuilder:
+        """Dial these addresses, and only these, in place of resolving the
+        URL's host.
+
+        For a service that dials addresses its users name: it resolves the
+        host, checks every address and gives the checked ones here, so the
+        address checked is the address dialled. They are dialled in this
+        order at the URL's port, an IPv4-mapped IPv6 address over IPv4, each
+        with the whole ``connect_timeout_ms``. For ``tcps://`` the URL's
+        host stays the TLS server name and the name the certificate is
+        checked against.
+
+        Raises
+        ------
+        TypeError
+            For an element that is no ``ipaddress`` address (text included).
+        ValueError
+            For an empty sequence, for an unspecified, multicast or
+            broadcast address, and for an IPv6 address with a scope.
+        """
         ...
 
     def build(self) -> Transport:

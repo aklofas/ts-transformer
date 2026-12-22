@@ -544,6 +544,7 @@ pub(crate) struct PyTcpTransportBuilder {
     sndbuf: Option<usize>,
     pkt_size: Option<usize>,
     connect_timeout_ms: Option<u64>,
+    connect_to: Option<Vec<std::net::IpAddr>>,
 }
 
 #[pymethods]
@@ -590,10 +591,30 @@ impl PyTcpTransportBuilder {
         slf
     }
 
-    /// Connection timeout in milliseconds (default 10 000 ms).
+    /// Connection timeout in milliseconds (default 10 000 ms), for each
+    /// address dialled.
     fn connect_timeout_ms(mut slf: PyRefMut<'_, Self>, v: u64) -> PyRefMut<'_, Self> {
         slf.connect_timeout_ms = Some(v);
         slf
+    }
+
+    /// Dial these addresses (`ipaddress` objects), and only these, in this
+    /// order at the URL's port, in place of resolving the URL's host. For
+    /// `tcps://` the host stays the TLS server name and the name the
+    /// certificate is checked against.
+    ///
+    /// Raises `TypeError` for an element that is no `ipaddress` address;
+    /// `ValueError` for an empty sequence, for an unspecified, multicast or
+    /// broadcast address, and for an IPv6 address with a scope.
+    fn connect_to<'py>(
+        mut slf: PyRefMut<'py, Self>,
+        addrs: &Bound<'py, PyAny>,
+    ) -> PyResult<PyRefMut<'py, Self>> {
+        slf.connect_to = Some(crate::util::dial_addrs(
+            addrs,
+            "TransportBuilder: connect_to",
+        )?);
+        Ok(slf)
     }
 
     /// Build the `Transport` by establishing a TCP connection.
@@ -617,6 +638,7 @@ impl PyTcpTransportBuilder {
         let sndbuf = self.sndbuf;
         let pkt_size = self.pkt_size;
         let connect_timeout_ms = self.connect_timeout_ms;
+        let connect_to = self.connect_to.as_deref();
 
         let t = crate::util::allow_threads_parking(py, || -> Result<TcpTransport, TcpError> {
             let mut b = tst_tcp::TcpTransportBuilder::from_url(&url_str).map_err(TcpError::Url)?;
@@ -638,6 +660,9 @@ impl PyTcpTransportBuilder {
             if let Some(ms) = connect_timeout_ms {
                 b.connect_timeout(std::time::Duration::from_millis(ms));
             }
+            if let Some(addrs) = connect_to {
+                b.connect_to(addrs);
+            }
             b.build()
         });
 
@@ -649,8 +674,9 @@ impl PyTcpTransportBuilder {
 
     fn __repr__(&self) -> String {
         format!(
-            "TransportBuilder(url={:?})",
-            self.url.as_deref().map(redact_url)
+            "TransportBuilder(url={:?}, connect_to={})",
+            self.url.as_deref().map(redact_url),
+            crate::util::dial_addrs_repr(self.connect_to.as_deref())
         )
     }
 }

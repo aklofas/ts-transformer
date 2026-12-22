@@ -19,6 +19,7 @@ from dataclasses import dataclass
 from typing import (
     Any,
     Callable,
+    Iterable,
     Iterator,
     List,
     Literal,
@@ -339,6 +340,20 @@ class RtspClientConfig:
     connect. A UDP session's media sockets are not affected. Anything
     outside 1 byte to 256 MiB raises `ValueError` (an int beyond 64 bits,
     `OverflowError`).
+
+    `connect_to` is the addresses to dial (`ipaddress` objects), and only
+    these, in place of resolving the URL's host: for a service that dials
+    addresses its users name, the address it checked is then the address
+    dialled. They are dialled in this order at the URL's port, an
+    IPv4-mapped IPv6 address over IPv4, and share the one
+    `connect_timeout_ms`. The URL's host stays the name in the request URI
+    and, for `rtsps://`, the TLS server name and the name the certificate is
+    checked against. A client given addresses resolves no host name a SETUP
+    reply's `source=` gives, and a reply that moves the media to a multicast
+    group fails the SETUP (`RtspError`). The getter returns a tuple, or
+    `None`. An element that is no `ipaddress` address (text included) raises
+    `TypeError`; an empty sequence, an unspecified, multicast or broadcast
+    address and an IPv6 address with a scope raise `ValueError`.
     """
 
     def __new__(cls,
@@ -356,6 +371,7 @@ class RtspClientConfig:
         media_source: Union[str, ipaddress.IPv4Address, ipaddress.IPv6Address] = ...,
         udp_port_range: Optional[Tuple[int, int]] = ...,
         sndbuf: Optional[int] = ...,
+        connect_to: Optional[Iterable[Union[ipaddress.IPv4Address, ipaddress.IPv6Address]]] = ...,
     ) -> RtspClientConfig: ...
     @property
     def url(self) -> str: ...
@@ -383,6 +399,10 @@ class RtspClientConfig:
     def udp_port_range(self) -> Optional[Tuple[int, int]]: ...
     @property
     def sndbuf(self) -> Optional[int]: ...
+    @property
+    def connect_to(
+        self,
+    ) -> Optional[Tuple[Union[ipaddress.IPv4Address, ipaddress.IPv6Address], ...]]: ...
     def __repr__(self) -> str: ...
 
 
