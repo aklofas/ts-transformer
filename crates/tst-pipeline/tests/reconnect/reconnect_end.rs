@@ -329,8 +329,25 @@ fn dial_until_ended(slot: &FactoryCancel, _: &Arc<Peer>) -> Result<Connection, T
 }
 
 /// The thread that ends a late dial leaves with the dial, however that ends.
+/// In a process of its own: other tests have threads of the same name.
 #[test]
 fn a_dial_in_an_end_is_not_outlived_by_its_deadline_thread() {
+    const CHILD: &str = "TST_PIPELINE_END_DIAL_CHILD";
+    if std::env::var_os(CHILD).is_none() {
+        let name = "reconnect_end::a_dial_in_an_end_is_not_outlived_by_its_deadline_thread";
+        let out = std::process::Command::new(std::env::current_exe().unwrap())
+            .args([name, "--exact", "--nocapture"])
+            .env(CHILD, "1")
+            .output()
+            .unwrap();
+        let text = String::from_utf8_lossy(&out.stdout);
+        assert!(
+            out.status.success() && text.contains("1 passed"),
+            "{text}{}",
+            String::from_utf8_lossy(&out.stderr)
+        );
+        return;
+    }
     #[cfg(target_os = "linux")]
     let running = || {
         std::fs::read_dir("/proc/self/task")
