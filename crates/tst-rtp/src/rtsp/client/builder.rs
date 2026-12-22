@@ -135,7 +135,7 @@ pub struct RtspClientBuilder {
     #[cfg(test)]
     write_stall: Option<Duration>,
     #[cfg(test)]
-    pub(crate) done_gate: Option<(std::sync::mpsc::Sender<()>, std::sync::mpsc::Receiver<()>)>,
+    pub(crate) done_gate: Option<(std::sync::mpsc::Sender<()>, std::sync::mpsc::Receiver<bool>)>,
     #[cfg(test)]
     pub(crate) tail_places: Option<super::driver::TailPlaces>,
 }
@@ -366,9 +366,13 @@ impl RtspClientBuilder {
     /// which then keeps them as long as it does for any closed socket. A
     /// child forked while the connection is open or held has a copy of the
     /// socket: until it ends or runs another program, the reset is delayed.
-    /// A connect whose TLS handshake fails or times out is not covered: that
-    /// socket closes in order at once, and what the server did not
-    /// acknowledge of the handshake stays with the kernel.
+    /// Should the client's thread panic while it follows the connection (a
+    /// `tracing` subscriber of the caller's runs on it), the connection is
+    /// reset at once, and that is neither counted nor warned of; a panic
+    /// before the end closes the connection in order and leaves its bytes to
+    /// the kernel. A connect whose TLS handshake fails or times out is not
+    /// covered: that socket closes in order at once, and what the server did
+    /// not acknowledge of the handshake stays with the kernel.
     ///
     /// Every ended connection is followed for its first second: an ordinary
     /// end is over within a round trip. One that still holds something then

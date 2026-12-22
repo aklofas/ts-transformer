@@ -661,7 +661,7 @@ pub(crate) struct ConnectParams {
     pub(crate) write_stall: Option<Duration>,
     /// Handed to the client's thread: see `driver::Shared::done_gate`.
     #[cfg(test)]
-    pub(crate) done_gate: Option<(std::sync::mpsc::Sender<()>, std::sync::mpsc::Receiver<()>)>,
+    pub(crate) done_gate: Option<(std::sync::mpsc::Sender<()>, std::sync::mpsc::Receiver<bool>)>,
     /// The places of ended connections in place of the process's own.
     #[cfg(test)]
     pub(crate) tail_places: Option<driver::TailPlaces>,

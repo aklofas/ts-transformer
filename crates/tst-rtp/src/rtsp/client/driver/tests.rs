@@ -2405,7 +2405,7 @@ fn a_peer_that_acknowledges_within_the_first_second_needs_no_place() {
     peer.read_to_end(&mut rest).expect("the clean end");
     assert!(!rest.is_empty());
     wait_until("everything acknowledged", || {
-        tail.stream.gone() || tail.stream.unacknowledged() == Some(0)
+        tail.stream.0.gone() || tail.stream.0.unacknowledged() == Some(0)
     });
     let (tail, warned) = warnings_of(|| tail.look(began + second * 9 / 10));
     assert!(tail.is_none(), "still followed");
@@ -2437,7 +2437,8 @@ fn the_warning_for_a_connection_that_is_gone_names_no_address() {
         .unwrap();
     drop(peer);
     wait_until("the reset at the client", || stream.gone());
-    let ((), warned) = warnings_of(|| cut(stream, 5, &AtomicU64::new(0), BOUND_PASSED));
+    let ((), warned) =
+        warnings_of(|| cut(EndedStream(stream), 5, &AtomicU64::new(0), BOUND_PASSED));
     assert_eq!(warned.len(), 1, "{warned:?}");
     assert!(warned[0].contains("peer=unknown;"), "{warned:?}");
 }

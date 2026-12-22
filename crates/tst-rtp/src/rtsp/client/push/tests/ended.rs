@@ -19,7 +19,7 @@ fn a_close_with_nothing_held_joins_the_thread() {
     // Time for a close that does not wait for the thread to return.
     std::thread::sleep(Duration::from_millis(100));
     assert!(!closing.is_finished(), "close returned before the thread");
-    release.send(()).unwrap();
+    release.send(false).unwrap();
     closing.join().unwrap().expect("an accepted TEARDOWN");
     joined(server);
 }
@@ -509,6 +509,31 @@ mod linux {
         eventually("the place taken again", || third.taken() == 1);
         open.send(()).unwrap();
         assert!(joined(server).end.is_none());
+    }
+
+    /// A panic of the client's thread while it follows an ended connection
+    /// does not leave the bytes with the kernel: the connection is reset at
+    /// once. Nothing is counted.
+    #[test]
+    fn a_panic_of_the_clients_thread_resets_the_connection_it_follows() {
+        let (port, open, server) = stopped_server();
+        let (held_tx, held) = mpsc::channel();
+        let (release, release_rx) = mpsc::channel();
+        let mut client = builder(port, "/live");
+        client.done_gate = Some((held_tx, release_rx));
+        let (mut push, socket, seen) = push_from(client, FAR);
+        held_in_the_kernel(&mut push, &socket, FRAMES);
+        drop(socket);
+        drop(push);
+        held.recv_timeout(scaled(Duration::from_secs(5)))
+            .expect("the client's thread is done with the session");
+        assert_eq!(seen.ports.row(), Some(FIN_WAIT1));
+        release.send(true).unwrap();
+        eventually("the connection reset", || seen.ports.row().is_none());
+        assert_eq!(seen.undelivered(), 0);
+        open.send(()).unwrap();
+        let ended = joined(server);
+        assert!(ended.is_reset(), "{ended:?}");
     }
 
     /// How a push ends is fixed when its end begins: a cancel fired while
