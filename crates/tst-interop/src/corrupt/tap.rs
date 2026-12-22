@@ -1119,8 +1119,8 @@ pub(super) mod tests {
         let told = Arc::new(Mutex::new(None));
         let log = Box::new(testing::VecWriter(Arc::default()));
         let cfg = CorruptConfig {
-            rate_per_10k: 0,
-            min_gap: 1,
+            rate_per_10k: 1,
+            min_gap: 1_000,
             classes: vec![Class::Dup],
             seed: 1,
             geometry_scale: 1,
