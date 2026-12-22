@@ -346,6 +346,11 @@ impl RtspServerBuilder {
     /// while a connection is open or held has a copy of its socket: until
     /// the child ends or runs another program, the reset is delayed.
     ///
+    /// A connection whose session panics is followed like any other, and
+    /// counted and warned of if it is reset. The client differs: its own
+    /// thread is the one that follows, so a panic of it resets the
+    /// connection at once or, before the end, leaves the bytes to the kernel.
+    ///
     /// Linux and Android only. Elsewhere the value is checked and has no
     /// effect: the connection closes in order and the system keeps what it
     /// holds.

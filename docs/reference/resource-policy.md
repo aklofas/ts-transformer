@@ -176,8 +176,9 @@ So a server can hold the send buffers of `max_sessions` live and as many ended
 connections, one descriptor each. At the defaults that is 128 connections: a
 reader that stops reading left about 1.8 MB on Linux with the kernel's own
 sizing (measured on loopback), 229 MB for 128 of them, and at the usual
-`tcp_wmem` maximum of 4 MiB the most is 512 MiB. The kernel's own memory for
-them is about 1.7 times the bytes. The limit counts connections and not bytes;
+`tcp_wmem` maximum of 4 MiB the most is 512 MiB. That maximum counts the
+kernel's own overhead too, so it holds fewer bytes of media: the 1.8 MB took
+about 1.7 times as much memory. The limit counts connections and not bytes;
 `max_sessions` and `max_readers` are what lowers it.
 
 At the cap each further end first asks every held connection whether it is
