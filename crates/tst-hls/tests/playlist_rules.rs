@@ -205,9 +205,11 @@ const KLV: [u8; 18] = [
     0x01, 0x00,
 ];
 
-/// Video stops for a little over three targets while KLV goes on at 20 Hz in
-/// real time, then returns: the playlist gains a segment about every target,
-/// and no segment holds more KLV than one target brings.
+const KLV_EVERY: Duration = Duration::from_millis(50);
+
+/// Video stops while KLV goes on at 20 Hz in real time, for as long as the
+/// clock needs for three cuts, then returns: the playlist gains a segment about
+/// every target, and no segment holds more KLV than one target brings.
 #[test]
 fn the_playlist_goes_on_while_only_klv_arrives() {
     let dir = tmpdir("klv-only");
@@ -216,18 +218,20 @@ fn the_playlist_goes_on_while_only_klv_arrives() {
     push_video(&shell, &dir, 0, SECOND, &mut versions);
     let start = Instant::now();
     let mut pts = SECOND;
-    let mut klv_only = Vec::new();
-    while start.elapsed() < Duration::from_millis(3_400) {
-        std::thread::sleep(Duration::from_millis(50));
+    // Every new version is one cut on the clock; when each was seen.
+    let (mut klv_only, mut cut_at) = (Vec::new(), Vec::new());
+    while klv_only.len() < 3 {
+        assert!(start.elapsed() < Duration::from_secs(60), "{klv_only:?}");
+        std::thread::sleep(KLV_EVERY);
         pts = SECOND + (start.elapsed().as_millis() as i64) * 90;
         shell.push_klv(&KLV, Pts90khz::new(pts), 0).unwrap();
         if let Ok(text) = std::fs::read_to_string(dir.join("playlist.m3u8"))
             && klv_only.last() != Some(&text)
         {
             klv_only.push(text);
+            cut_at.push(Instant::now());
         }
     }
-    assert!(klv_only.len() >= 3, "{klv_only:?}");
     versions.append(&mut klv_only);
     // Not a keyframe first: the segment starts there all the same.
     shell
@@ -258,12 +262,15 @@ fn the_playlist_goes_on_while_only_klv_arrives() {
     assert_eq!(unmarked, forced + 1, "{last}");
 
     // Every KLV push is one packet and at most a table refresh (two packets)
-    // comes with it; a target holds about 20 of them.
-    for seq in 1..forced {
+    // comes with it. A sleep is never short, so the time a segment was open
+    // bounds its pushes, and one target of time bounds them too.
+    for (seq, cuts) in (1..).zip(cut_at.windows(2)) {
+        let open_for = (cuts[1] - cuts[0]).min(Duration::from_millis(1_500));
+        let pushes = open_for.as_millis() as u64 / KLV_EVERY.as_millis() as u64 + 2;
         let size = std::fs::metadata(dir.join(format!("segment_{seq:05}.ts")))
             .unwrap()
             .len();
-        assert!(size <= 188 * 3 * 40, "segment {seq}: {size} bytes");
+        assert!(size <= 188 * 3 * pushes, "segment {seq}: {size} bytes");
     }
     if ffmpeg_missing() {
         return;
