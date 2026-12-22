@@ -115,8 +115,9 @@ public final class RtspPushSession extends NativeHandle {
     private volatile RtspPushStats lastStats;
     private volatile EndReasonSnapshot lastEnd;
     private volatile PushCloseOutcome lastOutcome;
-    // System.nanoTime() from which undeliveredBytes is final.
-    private volatile long settledAt;
+    // System.nanoTime() from which undeliveredBytes is final; null while a sender this
+    // session was converted into has not ended the push.
+    private volatile Long settledAt;
     // Set once a conversion took the push: then this object's close() fixes the values.
     private volatile boolean converted;
 
@@ -295,7 +296,8 @@ public final class RtspPushSession extends NativeHandle {
      * object's {@code close()}, which keeps the counters as they stood then.
      * One value goes on after the close: {@link RtspPushStats#undeliveredBytes()} is final
      * within about a tenth of a second after {@code undeliveredTimeoutMs} has passed since
-     * the end of the connection.
+     * the end of the connection, also when a sender this session was converted into ends it
+     * after this object's {@code close()}.
      * {@link RtspPushStats#framesDroppedAtClose()} counts media a close discarded;
      * {@link #teardown()} is the call that reports such a loss.
      *
@@ -368,17 +370,26 @@ public final class RtspPushSession extends NativeHandle {
     private void fixStats() {
         long k = statsKey.get();
         if (k == 0 || lastStats != null) return;
-        settledAt = System.nanoTime() + (undeliveredTimeoutMs + SETTLE_MARGIN_MS) * 1_000_000L;
         lastEnd = nEndOf(k);
         lastOutcome = nCloseOutcomeOf(k);
+        if (!converted || lastOutcome != null) startSettling();
         lastStats = nStatsOf(k);
         SETTLING.add(this);
         freeSettled();
     }
 
-    // Free the reader of every ended session whose timeout has passed.
+    private void startSettling() {
+        settledAt = System.nanoTime() + (undeliveredTimeoutMs + SETTLE_MARGIN_MS) * 1_000_000L;
+    }
+
+    // Free the reader of every ended session whose timeout has passed. A push that a sender
+    // ended after its session's close has its timeout counted from the look that sees it.
     private static void freeSettled() {
         SETTLING.removeIf(s -> {
+            if (s.settledAt == null) {
+                if (nCloseOutcomeOf(s.statsKey.get()) != null) s.startSettling();
+                return false;
+            }
             if (System.nanoTime() - s.settledAt < 0) return false;
             s.freeStats();
             return true;

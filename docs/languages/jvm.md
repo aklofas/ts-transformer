@@ -1466,7 +1466,8 @@ handle you never close keeps its native resources until the process exits, and
 the binding supports one class loader per VM. A closed `RtspPushSession` keeps
 its counters' reader a little longer, because `undeliveredBytes()` can still
 change: the next push session opened or closed once `undeliveredTimeoutMs` has
-passed frees it.
+passed frees it. For a session closed before the sender it was converted into,
+the time counts from the sender's end.
 
 ### SRT-specific Gotchas
 

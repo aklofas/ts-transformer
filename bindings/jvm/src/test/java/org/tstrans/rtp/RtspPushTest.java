@@ -1579,21 +1579,64 @@ class RtspPushTest {
             // A session opened once the value is final frees the closed one's native
             // reader; the closed session still answers.
             RtspPushStats settled = push.stats();
-            java.lang.reflect.Field key = RtspPushSession.class.getDeclaredField("statsKey");
-            key.setAccessible(true);
-            AtomicLong reader = (AtomicLong) key.get(push);
+            AtomicLong reader = statsReader(push);
             assertTrue(reader.get() != 0, "freed while the value could change");
             assertTrue(waitUntil(() -> {
-                try (ScriptedRecordServer other = new ScriptedRecordServer(200, false)) {
-                    RtspClient.push(other.config(), PushDescription.mp2t()).close();
-                } catch (Exception e) {
-                    throw new AssertionError(e);
-                }
+                openAndCloseAnotherSession();
                 return reader.get() == 0;
             }, scaledMs(10_000)), "the reader was never freed");
             assertEquals(settled, push.stats());
             assertTrue(push.endReason().isPresent());
             assertTrue(push.closeOutcome().isPresent());
+        }
+    }
+
+    /**
+     * A session closed before the sender it was converted into: the sender ends the push
+     * later than the timeout after the session's close, and the closed session still
+     * answers with what was lost. Its native reader is freed after that.
+     */
+    @Test
+    @Timeout(40)
+    void aSessionClosedBeforeItsSenderStillCountsWhatTheSendersEndLost() throws Exception {
+        assumeTrue(isLinux(), "reads the client's socket in /proc/self/net/tcp");
+        try (ScriptedRecordServer peer = new ScriptedRecordServer(200, true)) {
+            RtspPushSession push = RtspClient.push(
+                RtspClientConfig.builder(peer.url()).keepalive(false).sndbuf(256 * 1024)
+                    .undeliveredTimeoutMs(1_000).build(),
+                PushDescription.mp2t());
+            fillTheKernel(push, peer);
+            AtomicLong reader = statsReader(push);
+            Sender tx = push.intoSender();
+            push.close();
+            // Past the timeout and its margin, counted from the session's close; a session
+            // opened and closed then frees the readers of those that are done.
+            Thread.sleep(3_300);
+            openAndCloseAnotherSession();
+            assertTrue(reader.get() != 0, "freed while the sender is open");
+            tx.close();
+            assertTrue(waitUntil(() -> push.stats().undeliveredBytes() > 50_000, scaledMs(10_000)),
+                "nothing counted: " + push.stats());
+            RtspPushStats settled = push.stats();
+            assertTrue(waitUntil(() -> {
+                openAndCloseAnotherSession();
+                return reader.get() == 0;
+            }, scaledMs(10_000)), "the reader was never freed");
+            assertEquals(settled, push.stats());
+        }
+    }
+
+    private static AtomicLong statsReader(RtspPushSession push) throws Exception {
+        java.lang.reflect.Field key = RtspPushSession.class.getDeclaredField("statsKey");
+        key.setAccessible(true);
+        return (AtomicLong) key.get(push);
+    }
+
+    private static void openAndCloseAnotherSession() {
+        try (ScriptedRecordServer other = new ScriptedRecordServer(200, false)) {
+            RtspClient.push(other.config(), PushDescription.mp2t()).close();
+        } catch (Exception e) {
+            throw new AssertionError(e);
         }
     }
 
