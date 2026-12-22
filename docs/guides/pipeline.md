@@ -222,13 +222,18 @@ When the end begins the sender tells its transport so
 (`Transport::begin_end`). A transport that bounds its last sends then
 waits for room while the receiver makes progress; over one that does
 not, `finish` makes one attempt. Over `srt://`, `udp://` and `rist://` a
-message waits for up to 1 s, and the whole end takes at most 5 s (over SRT
+message waits for up to 1 s (over `udp://` measured on Linux; another
+system may refuse a send into a full buffer with an error at once, which
+fails the end at once), and the whole end takes at most 5 s (over SRT
 the configured `linger` where that is longer, and up to 1 s more, because
 libsrt counts its linger in seconds). libsrt drops what it could not
 deliver for about 1 s, so a receiver that pauses for that long loses data
 whatever the end waits for. Over SRT `finish` also waits, for as long as
 the `linger`, until the receiver has acknowledged everything, and reports
-what it has not. Without a linger, `linger=0` included, it waits until
+what it has not. That includes a connection lost with bytes unacknowledged,
+when a send or the wait meets the loss; once libsrt has removed the lost
+connection, which it does within about a second, nothing is known of what
+arrived and `finish` returns `Ok(())`. Without a linger, `linger=0` included, it waits until
 nothing has been acknowledged for 1 s, 5 s in all; `close` and a drop then
 do not wait for the receiver and discard what it has not acknowledged; UDP, RTP and RIST have no acknowledgement the library can
 read, so there `Ok(())` means "handed to the network". What a transport did not take is the
@@ -241,7 +246,8 @@ ended, so there is nothing to retry, and every later `finish` returns
 succeeded a later one returns `Ok(())`.
 `close` and drop end the same way and report nothing: bundles the
 transport did not take, or bytes they could not send as TS, leave one
-`tracing` warning with their count. After a cancel, and in a drop while a
+`tracing` warning with their count; a `ManagedTransport` logs the messages
+left in its gap buffer in a warning of its own. After a cancel, and in a drop while a
 panic unwinds, an end does not wait: it makes one attempt. A binding's `close()` cancels first and sends nothing
 buffered; end a binding's sender with `finish()` (C has none: flush,
 then close). The cancel a binding's `close()` fires is not the caller's:
