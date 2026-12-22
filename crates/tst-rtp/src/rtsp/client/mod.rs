@@ -1677,8 +1677,8 @@ mod tests {
     }
 
     /// A pull client writes requests only, and its server has taken them
-    /// all: `close()` closes the connection in order at once. With no place
-    /// for an ended connection, one that was followed would be reset.
+    /// all: `close()` closes the connection in order at once, and no thread
+    /// is left that follows it.
     #[test]
     fn a_pull_client_with_nothing_held_closes_at_once() {
         use std::io::{Read, Write};
@@ -1698,17 +1698,14 @@ mod tests {
                 .unwrap();
             sock.read(&mut byte)
         });
-        let mut builder = RtspClientBuilder::new(&format!("rtsp://127.0.0.1:{port}/live"))
+        let builder = RtspClientBuilder::new(&format!("rtsp://127.0.0.1:{port}/live"))
             .unwrap()
             .no_auto_keepalive(true);
-        builder.tail_places = Some(driver::TailPlaces {
-            taken: Arc::default(),
-            limit: 0,
-        });
         let mut client = builder.connect().unwrap();
         client.options().unwrap();
         let undelivered = client.undelivered.clone();
         client.close().unwrap();
+        assert_eq!(Arc::strong_count(&undelivered), 1, "the thread runs on");
         let end = server.join().unwrap();
         assert!(matches!(end, Ok(0)), "{end:?}");
         assert_eq!(undelivered.load(std::sync::atomic::Ordering::Relaxed), 0);

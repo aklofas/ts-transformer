@@ -2070,7 +2070,7 @@ const IN_FLIGHT: Told = Told {
 };
 
 /// Bytes sent and never acknowledged are followed to the bound like unsent
-/// ones, and what is counted as lost leaves out our own end of the stream.
+/// ones, and what is counted leaves out our own end of the stream.
 #[test]
 fn a_count_that_never_falls_ends_at_the_bound() {
     assert_eq!(judge(&IN_FLIGHT, false, false), Verdict::Follow);
@@ -2141,6 +2141,159 @@ fn a_place_is_given_back_on_an_unwinding_path_too() {
     assert!(places.take().is_some(), "the place was not given back");
 }
 
+/// Look at an ended connection as often as its thread would until `to` after
+/// its end; what became of it by then, and when.
+fn watched(
+    watch: &mut Watch,
+    kernel: &impl Fn(Duration) -> Told,
+    ended: Instant,
+    to: Duration,
+) -> Option<(Verdict, Duration)> {
+    while watch.next_look <= ended + to {
+        let now = watch.next_look;
+        let at = now - ended;
+        match watch.look(&kernel(at), false, now) {
+            Verdict::Follow => assert!(watch.next_look > now, "looks again at once"),
+            verdict => return Some((verdict, at)),
+        }
+    }
+    None
+}
+
+/// 150 ends whose peers acknowledge after a 40 ms round trip all end in
+/// order, and none of them takes a place.
+#[test]
+fn ends_over_a_round_trip_take_no_place() {
+    let rule = TailRule {
+        bound: UNDELIVERED_TIMEOUT,
+        places: own_places(64),
+    };
+    let round_trip = Duration::from_millis(40);
+    let kernel = |at| Told {
+        held: Some(if at < round_trip { 95 } else { 0 }),
+        ..IN_FLIGHT
+    };
+    let ended = Instant::now();
+    let mut watches: Vec<_> = (0..150).map(|_| Watch::new(&rule, ended)).collect();
+    for w in &mut watches {
+        assert_eq!(watched(w, &kernel, ended, round_trip / 2), None);
+    }
+    assert_eq!(rule.places.taken.load(Ordering::Relaxed), 0);
+    for w in &mut watches {
+        let (verdict, at) = watched(w, &kernel, ended, UNDELIVERED_TIMEOUT).unwrap();
+        assert_eq!(verdict, Verdict::Close);
+        assert!(at < round_trip * 3, "closed after {at:?}");
+    }
+}
+
+/// A connection asks for a place once, when its first second has passed,
+/// keeps it to the bound, and the bound counts from the end.
+#[test]
+fn a_stuck_end_takes_one_place_after_its_first_second() {
+    let rule = TailRule {
+        bound: UNDELIVERED_TIMEOUT,
+        places: own_places(1),
+    };
+    let taken = || rule.places.taken.load(Ordering::Relaxed);
+    let stuck = |_| IN_FLIGHT;
+    let second = Duration::from_secs(1);
+    let ended = Instant::now();
+    let mut first = Watch::new(&rule, ended);
+    let mut second_end = Watch::new(&rule, ended);
+    let before = second - Duration::from_nanos(1);
+    assert_eq!(watched(&mut first, &stuck, ended, before), None);
+    assert_eq!(watched(&mut second_end, &stuck, ended, before), None);
+    assert_eq!(taken(), 0, "a place in the first second");
+    assert_eq!(watched(&mut first, &stuck, ended, second), None);
+    assert_eq!(taken(), 1);
+    let cut = Verdict::Cut(6_000 - end_in_count());
+    assert_eq!(
+        watched(&mut second_end, &stuck, ended, UNDELIVERED_TIMEOUT),
+        Some((cut, second)),
+        "without a place"
+    );
+    assert_eq!(watched(&mut first, &stuck, ended, second * 9), None);
+    assert_eq!(taken(), 1, "a second place");
+    let (verdict, at) = watched(&mut first, &stuck, ended, second * 20).unwrap();
+    assert_eq!(verdict, Verdict::Cut(6_000 - end_in_count()));
+    assert_eq!(at, UNDELIVERED_TIMEOUT);
+    drop(first);
+    assert_eq!(taken(), 0, "the place was not given back");
+}
+
+/// The shortest bound is over with the first second: the cut is the
+/// bound's, and no place is asked for.
+#[test]
+fn a_bound_of_one_second_needs_no_place() {
+    let rule = TailRule {
+        bound: Duration::from_secs(1),
+        places: own_places(1),
+    };
+    let ended = Instant::now();
+    let mut watch = Watch::new(&rule, ended);
+    let (verdict, at) = watched(&mut watch, &|_| IN_FLIGHT, ended, rule.bound).unwrap();
+    assert!(matches!(verdict, Verdict::Cut(_)), "{verdict:?}");
+    assert_eq!(at, rule.bound);
+    assert_eq!(rule.places.taken.load(Ordering::Relaxed), 0);
+}
+
+/// Without a place, in the first second, the other ends of a tail are what
+/// they are later.
+#[test]
+fn a_cancel_and_a_gone_connection_end_the_first_second() {
+    let rule = TailRule {
+        bound: UNDELIVERED_TIMEOUT,
+        places: own_places(0),
+    };
+    let now = Instant::now();
+    let look = |told: Told, abandoned| Watch::new(&rule, now).look(&told, abandoned, now);
+    let unsent = Told {
+        unsent: Some(5_000),
+        ..IN_FLIGHT
+    };
+    assert_eq!(look(unsent, false), Verdict::Follow);
+    assert_eq!(look(unsent, true), Verdict::Abandon);
+    let gone = Told {
+        gone: true,
+        ..unsent
+    };
+    assert_eq!(look(gone, false), Verdict::Close);
+}
+
+/// A thread that panics while it follows a connection leaves no place
+/// taken, in the first second and after it.
+#[test]
+fn a_panic_while_a_connection_is_followed_leaves_no_place_taken() {
+    struct Panics;
+    impl Kernel for Panics {
+        fn gone(&self) -> bool {
+            panic!("the kernel's own")
+        }
+        fn unacknowledged(&self) -> Option<usize> {
+            None
+        }
+        fn unsent(&self) -> Option<usize> {
+            None
+        }
+    }
+    let rule = TailRule {
+        bound: UNDELIVERED_TIMEOUT,
+        places: own_places(1),
+    };
+    let taken = || rule.places.taken.load(Ordering::Relaxed);
+    for (after, places) in [(Duration::from_millis(500), 0), (Duration::from_secs(1), 1)] {
+        let now = Instant::now();
+        let mut watch = Watch::new(&rule, now);
+        assert_eq!(watch.look(&IN_FLIGHT, false, now + after), Verdict::Follow);
+        assert_eq!(taken(), places, "after {after:?}");
+        let unwound = std::panic::catch_unwind(std::panic::AssertUnwindSafe(move || {
+            watch.look(&Panics, false, now + after)
+        }));
+        assert!(unwound.is_err());
+        assert_eq!(taken(), 0, "after {after:?}");
+    }
+}
+
 /// The warnings logged while it is the subscriber.
 #[cfg(target_os = "linux")]
 struct WarningCount(Arc<AtomicUsize>);
@@ -2162,46 +2315,146 @@ impl tracing::Subscriber for WarningCount {
     fn exit(&self, _: &tracing::span::Id) {}
 }
 
+/// A connection whose peer reads nothing, with bytes held for it.
+#[cfg(target_os = "linux")]
+fn holding_pair() -> (Stream, TcpStream) {
+    let (mut tcp, peer) = media::small_buffer_pair();
+    tcp.set_nonblocking(true).unwrap();
+    while tcp.write(&[0x47; 4096]).is_ok_and(|n| n > 0) {}
+    let stream = Stream::from_plain(tcp).unwrap();
+    assert!(stream.unacknowledged().is_some_and(|n| n > 0));
+    (stream, peer)
+}
+
+/// Run `f`; what it returns, and the warnings it logged.
+#[cfg(target_os = "linux")]
+fn warnings_of<T>(f: impl FnOnce() -> T) -> (T, usize) {
+    let warned = Arc::<AtomicUsize>::default();
+    let out = tracing::subscriber::with_default(WarningCount(Arc::clone(&warned)), f);
+    (out, warned.load(Ordering::Relaxed))
+}
+
 /// A connection its peer has reset is let go at its end, although the
-/// kernel's count still names bytes and no place is free: nothing is counted
-/// and nothing is warned of. A connection that is still there is.
+/// kernel's count still names bytes: nothing is counted and nothing is
+/// warned of.
 #[cfg(target_os = "linux")]
 #[test]
 fn a_connection_that_is_gone_at_its_end_is_no_cut() {
-    let end = |reset: bool| {
-        let (mut tcp, peer) = media::small_buffer_pair();
-        tcp.set_nonblocking(true).unwrap();
-        while tcp.write(&[0x47; 4096]).is_ok_and(|n| n > 0) {}
-        let stream = Stream::from_plain(tcp).unwrap();
-        if reset {
-            socket2::SockRef::from(&peer)
-                .set_linger(Some(Duration::ZERO))
-                .unwrap();
-            drop(peer);
-            wait_until("the reset at the client", || stream.gone());
-        }
-        assert!(stream.unacknowledged().is_some_and(|n| n > 0));
-        let rule = TailRule {
-            bound: UNDELIVERED_TIMEOUT,
-            places: own_places(0),
-        };
-        let (undelivered, warned) = (Arc::new(AtomicU64::new(0)), Arc::default());
-        let tail = tracing::subscriber::with_default(WarningCount(Arc::clone(&warned)), || {
-            Tail::begin(stream, &rule, Arc::default(), Arc::clone(&undelivered))
-        });
-        assert!(tail.is_none(), "followed without a place");
-        (
-            undelivered.load(Ordering::Relaxed) > 0,
-            warned.load(Ordering::Relaxed),
-        )
+    let (stream, peer) = holding_pair();
+    socket2::SockRef::from(&peer)
+        .set_linger(Some(Duration::ZERO))
+        .unwrap();
+    drop(peer);
+    wait_until("the reset at the client", || stream.gone());
+    assert!(stream.unacknowledged().is_some_and(|n| n > 0));
+    let rule = TailRule {
+        bound: UNDELIVERED_TIMEOUT,
+        places: own_places(0),
     };
-    assert_eq!(end(true), (false, 0), "after the peer's reset");
-    assert_eq!(end(false), (true, 1), "a connection that is still there");
+    let undelivered = Arc::<AtomicU64>::default();
+    let (tail, warned) =
+        warnings_of(|| Tail::begin(stream, &rule, Arc::default(), Arc::clone(&undelivered)));
+    assert!(tail.is_none(), "a connection that is gone is followed");
+    assert_eq!((undelivered.load(Ordering::Relaxed), warned), (0, 0));
+}
+
+/// With every place held by peers that read nothing, a connection whose
+/// peer has everything within the first second ends in order: not reset,
+/// not counted, not warned of. One that still holds bytes then is all three.
+/// The looks are at the times the test names, not at the clock's.
+#[cfg(target_os = "linux")]
+#[test]
+fn a_peer_that_acknowledges_within_the_first_second_needs_no_place() {
+    let second = Duration::from_secs(1);
+    let rule = TailRule {
+        bound: scaled(Duration::from_secs(60)),
+        places: own_places(2),
+    };
+    let undelivered = Arc::<AtomicU64>::default();
+    let begin = |stream| {
+        Tail::begin(stream, &rule, Arc::default(), Arc::clone(&undelivered))
+            .expect("a connection with bytes held is followed")
+    };
+    let mut held = Vec::new();
+    for _ in 0..2 {
+        let (stream, peer) = holding_pair();
+        let tail = begin(stream);
+        let later = Instant::now() + second;
+        held.push((tail.look(later).expect("a free place"), peer));
+    }
+    assert_eq!(rule.places.taken.load(Ordering::Relaxed), 2);
+
+    let (stream, mut peer) = holding_pair();
+    let began = Instant::now();
+    let (tail, warned) = warnings_of(|| {
+        let tail = begin(stream);
+        tail.look(began + second * 9 / 10)
+            .expect("reset in its first second")
+    });
+    assert_eq!(warned, 0);
+    let mut rest = Vec::new();
+    peer.read_to_end(&mut rest).expect("the clean end");
+    assert!(!rest.is_empty());
+    wait_until("everything acknowledged", || {
+        tail.stream.gone() || tail.stream.unacknowledged() == Some(0)
+    });
+    let (tail, warned) = warnings_of(|| tail.look(began + second * 9 / 10));
+    assert!(tail.is_none(), "still followed");
+    assert_eq!((undelivered.load(Ordering::Relaxed), warned), (0, 0));
+
+    let (stream, mut peer) = holding_pair();
+    let tail = begin(stream);
+    let later = Instant::now() + second;
+    let (tail, warned) = warnings_of(|| tail.look(later));
+    assert!(tail.is_none(), "followed without a place");
+    assert_eq!(warned, 1);
+    assert!(undelivered.load(Ordering::Relaxed) > 0);
+    let end = peer.read_to_end(&mut rest).map_err(|e| e.kind());
+    assert_eq!(end, Err(io::ErrorKind::ConnectionReset));
+}
+
+/// 65 connections end together and no peer reads: 64 are followed to the
+/// bound, and the one left over is reset when its first second has passed,
+/// not before.
+#[cfg(target_os = "linux")]
+#[test]
+fn the_65th_of_65_stuck_ends_is_reset_after_its_first_second() {
+    let bound = Duration::from_secs(5);
+    let rule = TailRule {
+        bound,
+        places: own_places(64),
+    };
+    let pairs: Vec<_> = (0..65).map(|_| holding_pair()).collect();
+    let mut peers = Vec::new();
+    let mut followers = Vec::new();
+    for (stream, peer) in pairs {
+        peers.push(peer);
+        let rule = rule.clone();
+        followers.push(std::thread::spawn(move || {
+            let undelivered = Arc::<AtomicU64>::default();
+            let began = Instant::now();
+            if let Some(tail) = Tail::begin(stream, &rule, Arc::default(), undelivered.clone()) {
+                tail.follow();
+            }
+            let took = began.elapsed();
+            assert!(undelivered.load(Ordering::Relaxed) > 0, "not counted");
+            took
+        }));
+    }
+    let mut took: Vec<_> = followers.into_iter().map(|f| f.join().unwrap()).collect();
+    took.sort();
+    assert!(
+        (Duration::from_secs(1)..Duration::from_secs(3)).contains(&took[0]),
+        "the one without a place took {:?}",
+        took[0]
+    );
+    assert!(took[1] >= bound, "one of the 64 took {:?}", took[1]);
+    assert_eq!(rule.places.taken.load(Ordering::Relaxed), 0);
 }
 
 /// The clients of a process share 64 places.
 #[test]
-fn a_process_follows_64_ended_connections_at_once() {
+fn a_process_has_64_places_for_ended_connections() {
     let process = TailPlaces::default();
     assert!(Arc::ptr_eq(&process.taken, &TailPlaces::default().taken));
     // The same limit on a count of its own: other tests may hold places.

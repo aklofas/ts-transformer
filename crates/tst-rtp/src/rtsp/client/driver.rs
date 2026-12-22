@@ -356,8 +356,8 @@ pub(crate) struct TailRule {
     pub places: TailPlaces,
 }
 
-/// How many ended connections may be followed at once, and the count of
-/// those that are.
+/// How many ended connections may be followed past their first second at
+/// once, and the count of those that are.
 #[derive(Debug, Clone)]
 pub(crate) struct TailPlaces {
     pub taken: Arc<AtomicUsize>,
@@ -526,7 +526,7 @@ enum Verdict {
     Close,
     /// The caller gave the push up: reset it.
     Abandon,
-    /// The bound has passed with this many bytes not acknowledged: reset it.
+    /// Its time has passed with this many bytes not acknowledged: reset it.
     Cut(usize),
 }
 
@@ -551,8 +551,8 @@ fn judge(kernel: &impl Kernel, abandoned: bool, expired: bool) -> Verdict {
     }
 }
 
-/// A place among the ended connections followed at once, given back when
-/// it is dropped.
+/// A place among the ended connections followed past their first second,
+/// given back when it is dropped.
 #[derive(Debug)]
 struct Place(Arc<AtomicUsize>);
 
@@ -574,78 +574,121 @@ impl Drop for Place {
     }
 }
 
-/// A connection that ended in order while its peer had not acknowledged
-/// everything. Once its socket is closed the kernel keeps those bytes for
-/// minutes, or for as long as the peer takes a few of them now and then, so
-/// the thread keeps the socket, its write side shut, until the peer has
-/// everything, the connection is gone, the caller's cancel applies, or the
-/// bound has passed.
-struct Tail {
-    stream: Stream,
+/// When an ended connection is looked at, and for how long.
+///
+/// For its first second it is followed without a place: an ordinary end is
+/// over within a round trip, and it must not depend on peers that read
+/// nothing. No number caps those: each was a live connection of the process
+/// a second before, so they are at most the ends of the last second. A
+/// connection still held after that takes a place or is cut.
+struct Watch {
     /// When the bound passes; progress does not move it.
     until: Instant,
+    /// When the first second is over.
+    place_due: Instant,
+    places: TailPlaces,
+    place: Option<Place>,
     next_look: Instant,
     /// The wait after the next look.
     pause: Duration,
-    /// [`DriverHandle::decide_ending`]'s.
-    ending: Arc<AtomicU8>,
-    undelivered: Arc<AtomicU64>,
-    _place: Place,
 }
 
-impl Tail {
+impl Watch {
+    /// How long a connection is followed without a place.
+    const WITHOUT_A_PLACE: Duration = Duration::from_secs(1);
     /// The first and the longest wait between two looks.
     const FIRST_PAUSE: Duration = Duration::from_millis(1);
     const LONGEST_PAUSE: Duration = Duration::from_millis(50);
 
+    /// The watch of a connection that ended at `now`.
+    fn new(rule: &TailRule, now: Instant) -> Self {
+        Self {
+            until: now + rule.bound,
+            place_due: now + Self::WITHOUT_A_PLACE,
+            places: rule.places.clone(),
+            place: None,
+            next_look: now + Self::FIRST_PAUSE,
+            pause: Self::FIRST_PAUSE * 2,
+        }
+    }
+
+    /// Look at the connection. A cut before the bound is one for lack of a
+    /// place.
+    fn look(&mut self, kernel: &impl Kernel, abandoned: bool, now: Instant) -> Verdict {
+        let verdict = judge(kernel, abandoned, now >= self.until);
+        if verdict != Verdict::Follow {
+            return verdict;
+        }
+        if self.place.is_none() && now >= self.place_due {
+            self.place = self.places.take();
+            if self.place.is_none() {
+                return judge(kernel, abandoned, true);
+            }
+        }
+        self.next_look = (now + self.pause).min(self.until);
+        if self.place.is_none() {
+            self.next_look = self.next_look.min(self.place_due);
+        }
+        self.pause = (self.pause * 2).min(Self::LONGEST_PAUSE);
+        verdict
+    }
+}
+
+/// A connection that ended in order while its peer had not acknowledged
+/// everything. Once its socket is closed the kernel keeps those bytes for
+/// minutes, or for as long as the peer takes a few of them now and then, so
+/// the thread keeps the socket, its write side shut, until the peer has
+/// everything, the connection is gone, the caller's cancel applies, or its
+/// [`Watch`] cuts it.
+struct Tail {
+    stream: Stream,
+    watch: Watch,
+    /// [`DriverHandle::decide_ending`]'s.
+    ending: Arc<AtomicU8>,
+    undelivered: Arc<AtomicU64>,
+}
+
+impl Tail {
     /// End `stream` in order. `None`: it is closed, because nothing is held,
-    /// the system gives no count, or every place is taken (it is then
-    /// reset, which is a cut like the one at the bound).
+    /// the system gives no count, or the connection is gone (the shutdown
+    /// then fails).
     fn begin(
         stream: Stream,
         rule: &TailRule,
         ending: Arc<AtomicU8>,
         undelivered: Arc<AtomicU64>,
     ) -> Option<Self> {
-        if stream.gone() {
-            return None;
-        }
-        let held = stream
+        stream
             .unacknowledged()
             .filter(|n| !tst_core::net::all_acknowledged(*n, false))?;
-        let Some(place) = rule.places.take() else {
-            cut(stream, held, &undelivered, ALL_PLACES_TAKEN);
-            return None;
-        };
         stream.socket().shutdown(std::net::Shutdown::Write).ok()?;
-        let now = Instant::now();
         Some(Self {
             stream,
-            until: now + rule.bound,
-            next_look: now + Self::FIRST_PAUSE,
-            pause: Self::FIRST_PAUSE * 2,
+            watch: Watch::new(rule, Instant::now()),
             ending,
             undelivered,
-            _place: place,
         })
     }
 
     /// Look at the connection: `None` once it is closed.
     fn look(mut self, now: Instant) -> Option<Self> {
         let abandoned = self.ending.load(Ordering::Acquire) == ENDING_ABANDON;
-        match judge(&self.stream, abandoned, now >= self.until) {
-            Verdict::Follow => {
-                self.next_look = (now + self.pause).min(self.until);
-                self.pause = (self.pause * 2).min(Self::LONGEST_PAUSE);
-                return Some(self);
-            }
+        match self.watch.look(&self.stream, abandoned, now) {
+            Verdict::Follow => return Some(self),
             Verdict::Close => {}
             Verdict::Abandon => {
                 if let Err(e) = reset_at_close(&self.stream) {
                     tracing::debug!(target: "tst_rtp::client::driver", error = %e, "setting linger 0 on the control connection failed");
                 }
             }
-            Verdict::Cut(held) => cut(self.stream, held, &self.undelivered, BOUND_PASSED),
+            Verdict::Cut(held) => {
+                let why = if now >= self.watch.until {
+                    BOUND_PASSED
+                } else {
+                    ALL_PLACES_TAKEN
+                };
+                cut(self.stream, held, &self.undelivered, why);
+            }
         }
         None
     }
@@ -654,7 +697,7 @@ impl Tail {
     fn follow(self) {
         let mut tail = Some(self);
         while let Some(t) = tail {
-            std::thread::sleep(t.next_look.saturating_duration_since(Instant::now()));
+            std::thread::sleep(t.watch.next_look.saturating_duration_since(Instant::now()));
             tail = t.look(Instant::now());
         }
     }
@@ -666,7 +709,7 @@ const ALL_PLACES_TAKEN: &str =
     "too many ended connections already wait for their peers to acknowledge the last bytes";
 
 /// Reset an ended connection whose peer has not acknowledged `held` bytes,
-/// and count and report them as lost.
+/// and count and report them.
 fn cut(stream: Stream, held: usize, undelivered: &AtomicU64, why: &str) {
     if let Err(e) = reset_at_close(&stream) {
         tracing::warn!(target: "tst_rtp::client::driver", error = %e, "an ended connection with undelivered bytes could not be reset; the system keeps them");
@@ -942,7 +985,7 @@ impl Driver {
                 break;
             }
             let now = Instant::now();
-            if self.tail.as_ref().is_some_and(|t| t.next_look <= now) {
+            if self.tail.as_ref().is_some_and(|t| t.watch.next_look <= now) {
                 self.tail = self.tail.take().and_then(|t| t.look(now));
             }
             // One ping on the stream at a time: a peer that takes bytes
@@ -1508,7 +1551,7 @@ impl Driver {
                     .iter()
                     .filter_map(|(_, u)| u.reports.as_ref().map(|r| r.next))
                     .min();
-                let tail = self.tail.as_ref().map(|t| t.next_look);
+                let tail = self.tail.as_ref().map(|t| t.watch.next_look);
                 let deadline = [self.engine.poll_timeout(), stall, report, tail]
                     .into_iter()
                     .flatten()

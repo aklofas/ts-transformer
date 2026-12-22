@@ -45,7 +45,7 @@ mod linux {
     struct Seen {
         ports: Ports,
         undelivered: Arc<AtomicU64>,
-        /// The ended connections followed now.
+        /// The ended connections that hold a place now.
         taken: Arc<AtomicUsize>,
     }
 
@@ -194,14 +194,14 @@ mod linux {
     }
 
     /// An ended push whose server reads nothing: gone at the bound, reset,
-    /// and the bytes lost are counted.
+    /// and the bytes not acknowledged are counted.
     fn ends_at_the_bound(end: impl FnOnce(RtspPush)) {
         let (port, open, server) = stopped_server();
         let (push, seen) = holding(port, BOUND);
         let began = Instant::now();
         end(push);
         let held = seen.reset_at(began, BOUND) as u64;
-        eventually("the place given back", || seen.taken() == 0);
+        eventually("the bytes counted", || seen.undelivered() > 0);
         let lost = seen.undelivered();
         // The server's kernel takes a little now and then, so what was held
         // a moment before the reset is the most that can have been lost.
@@ -334,7 +334,7 @@ mod linux {
         open.send(()).unwrap();
         let got = joined(server);
         assert_eq!((got.media, got.end), (FRAMES, None), "{got:?}");
-        eventually("the place given back", || seen.taken() == 0);
+        eventually("the connection let go", || seen.ports.row().is_none());
         assert_eq!(seen.undelivered(), 0);
         drop(push);
     }
@@ -398,7 +398,6 @@ mod linux {
             (FRAMES, true, None),
             "{got:?}"
         );
-        eventually("the place given back", || seen.taken() == 0);
         assert_eq!(seen.undelivered(), 0);
     }
 
@@ -418,7 +417,7 @@ mod linux {
         let (push, seen) = holding(port, FAR);
         drop(push);
         seen.wait_state(FIN_WAIT1);
-        assert_eq!(seen.taken(), 1, "the ended connection is followed");
+        eventually("a place taken", || seen.taken() == 1);
         open.send(()).unwrap();
         joined(server);
         eventually("the reset connection let go", || seen.taken() == 0);
@@ -467,10 +466,11 @@ mod linux {
         joined(server);
     }
 
-    /// With every place taken an ended push that holds bytes is reset at
-    /// once and counted; a place is free again once its connection is gone.
+    /// With every place taken an ended push that still holds bytes after
+    /// its first second is reset then and counted; a place is free again
+    /// once its connection is gone.
     #[test]
-    fn above_the_limit_an_ended_push_is_reset_at_once_and_counted() {
+    fn above_the_limit_an_ended_push_is_reset_after_its_first_second() {
         let places = TailPlaces {
             taken: Arc::default(),
             limit: 1,
@@ -483,14 +483,14 @@ mod linux {
         let (port, open_first, first_server) = stopped_server();
         let (push, first) = holding(port);
         drop(push);
-        first.wait_state(FIN_WAIT1);
+        eventually("the place taken", || first.taken() == 1);
 
         let (port, open, server) = stopped_server();
         let (push, second) = holding(port);
-        let held = second.ports.held() as u64;
+        let began = Instant::now();
         drop(push);
-        second.ports.wait_gone();
-        eventually("the loss counted", || second.undelivered() >= held);
+        second.reset_at(began, Duration::from_secs(1));
+        eventually("the bytes counted", || second.undelivered() > 0);
         assert_eq!(first.taken(), 1, "the first is still followed");
         open.send(()).unwrap();
         let ended = joined(server);
@@ -505,8 +505,7 @@ mod linux {
         let (port, open, server) = stopped_server();
         let (push, third) = holding(port);
         drop(push);
-        third.wait_state(FIN_WAIT1);
-        assert_eq!(third.taken(), 1);
+        eventually("the place taken again", || third.taken() == 1);
         open.send(()).unwrap();
         assert!(joined(server).end.is_none());
     }
