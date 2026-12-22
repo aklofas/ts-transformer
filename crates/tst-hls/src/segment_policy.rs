@@ -18,6 +18,8 @@ pub(crate) struct Segment {
     /// Media duration when the caller supplied one, else elapsed monotonic
     /// time since the segment was opened.
     pub duration: Duration,
+    /// The segment starts a new timestamp sequence (`#EXT-X-DISCONTINUITY`).
+    pub discontinuity: bool,
 }
 
 /// The segment being written.
@@ -25,6 +27,7 @@ pub(crate) struct OpenSegment {
     pub(crate) seq: u64,
     pub(crate) filename: String,
     pub(crate) opened_at: Instant,
+    discontinuity: bool,
 }
 
 /// A segment evicted from the live playlist but retained on disk until its
@@ -68,6 +71,11 @@ pub(crate) struct SegmentPolicy {
     /// that contained it, and rounded EXTINF values may sum past the slot
     /// count times the target.
     longest_published: Duration,
+    /// The next segment opened starts a new timestamp sequence.
+    pending_discontinuity: bool,
+    /// Marked segments evicted so far: what keeps the Discontinuity Sequence
+    /// Number of every segment still listed (RFC 8216 §6.2.2).
+    discontinuity_sequence: u64,
 }
 
 impl SegmentPolicy {
@@ -93,6 +101,8 @@ impl SegmentPolicy {
             has_explicit_cuts: false,
             forced_cuts: 0,
             longest_published: Duration::ZERO,
+            pending_discontinuity: false,
+            discontinuity_sequence: 0,
         }
     }
 
@@ -120,6 +130,16 @@ impl SegmentPolicy {
         self.has_explicit_cuts = true;
     }
 
+    /// The next segment opened starts a new timestamp sequence.
+    pub(crate) fn mark_discontinuity(&mut self) {
+        self.pending_discontinuity = true;
+    }
+
+    /// `#EXT-X-DISCONTINUITY-SEQUENCE` of a LIVE playlist.
+    pub(crate) fn discontinuity_sequence(&self) -> u64 {
+        self.discontinuity_sequence
+    }
+
     /// Take the next sequence number; the segment is open once
     /// [`Self::opened`] says its file exists.
     pub(crate) fn allocate(&mut self) -> u64 {
@@ -134,6 +154,7 @@ impl SegmentPolicy {
             seq,
             filename,
             opened_at: now,
+            discontinuity: std::mem::take(&mut self.pending_discontinuity),
         });
     }
 
@@ -197,6 +218,7 @@ impl SegmentPolicy {
             seq: open.seq,
             filename: open.filename,
             duration,
+            discontinuity: open.discontinuity,
         });
         if matches!(self.mode, HlsMode::Live) {
             self.evict(now);
@@ -229,6 +251,7 @@ impl SegmentPolicy {
             }
             if let Some(evict) = self.history.pop_front() {
                 total = total.saturating_sub(evict.duration);
+                self.discontinuity_sequence += u64::from(evict.discontinuity);
                 self.grace.push_back(GraceEntry {
                     filename: evict.filename,
                     removed_at: now,

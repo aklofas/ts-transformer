@@ -176,6 +176,16 @@ impl Segmenter {
         self.policy.note_explicit_cut();
     }
 
+    /// The next segment opened starts a new timestamp sequence.
+    pub(crate) fn mark_discontinuity(&mut self) {
+        self.policy.mark_discontinuity();
+    }
+
+    /// `#EXT-X-DISCONTINUITY-SEQUENCE` of a LIVE playlist.
+    pub(crate) fn discontinuity_sequence(&self) -> u64 {
+        self.policy.discontinuity_sequence()
+    }
+
     /// Cut the open segment if the policy says so at `now`.
     pub(crate) fn tick_at(&mut self, now: Instant) -> Result<(), HlsError> {
         if self.policy.tick(now) {
@@ -611,6 +621,7 @@ mod tests {
             seq: 0,
             filename: "segment_00000.ts".into(),
             duration: Duration::from_secs(9),
+            discontinuity: false,
         });
         assert_eq!(
             s.target_duration_secs(),

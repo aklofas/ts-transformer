@@ -175,6 +175,14 @@ impl Publisher for HlsPublisher {
         s.segmenter.cut_at(Some(media_duration), Instant::now())
     }
 
+    fn cut_segment_discontinuous(&mut self, media_duration: Duration) -> Result<(), HlsError> {
+        let mut s = self.state.lock().expect("HlsPublisher poisoned");
+        s.segmenter.note_explicit_cut();
+        // Before the cut: when that fails, the next segment is still marked.
+        s.segmenter.mark_discontinuity();
+        s.segmenter.cut_at(Some(media_duration), Instant::now())
+    }
+
     /// The configured segment duration: `#EXT-X-TARGETDURATION` is its
     /// ceiling, so no segment may run past it.
     fn segment_duration(&self) -> Option<Duration> {
@@ -515,6 +523,37 @@ mod tests {
             pl.contains("#EXT-X-ENDLIST"),
             "finish writes the terminal playlist"
         );
+    }
+
+    /// The cut fails while it rewrites the playlist; the timeline restarted
+    /// all the same.
+    #[test]
+    fn a_failed_discontinuous_cut_still_marks_the_next_segment() {
+        let dir = tmpdir("failed-mark");
+        let cfg = HlsConfig {
+            output_dir: dir.clone(),
+            serve: false,
+            mode: HlsMode::Event,
+            ..HlsConfig::default()
+        };
+        let mut p = HlsPublisher::with_config(cfg).unwrap();
+        p.push_ts(&[0x47u8; 188]).unwrap();
+        let in_the_way = dir.join("playlist.m3u8.tmp");
+        std::fs::create_dir(&in_the_way).unwrap();
+        p.cut_segment_discontinuous(Duration::from_secs(2))
+            .unwrap_err();
+        std::fs::remove_dir(&in_the_way).unwrap();
+        p.push_ts(&[0x47u8; 188]).unwrap();
+        p.cut_segment_with_duration(Duration::from_secs(1)).unwrap();
+        let pl = p.render_playlist(false);
+        assert!(
+            pl.ends_with(
+                "#EXTINF:2.000,\nsegment_00000.ts\n\
+                 #EXT-X-DISCONTINUITY\n#EXTINF:1.000,\nsegment_00001.ts\n"
+            ),
+            "{pl}"
+        );
+        p.finish().unwrap();
     }
 
     #[test]

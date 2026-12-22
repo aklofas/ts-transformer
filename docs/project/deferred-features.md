@@ -80,21 +80,20 @@ mean **Deferred**. An entry whose feature has shipped must never read
   wants to push segments straight to an object store / CDN origin without a
   disk round-trip.
 
-## HLS `#EXT-X-DISCONTINUITY` on a timestamp reset
+## HLS `#EXT-X-DISCONTINUITY` for a raw `push_ts` relay
 
-- **Status:** Deferred. When the video PTS jumps backwards (an encoder
-  restart, a looped source), the HLS publisher closes the open segment
-  at the last access unit of the old timeline and starts a new one, but
-  the playlist never writes `#EXT-X-DISCONTINUITY` before it or an
-  `#EXT-X-DISCONTINUITY-SEQUENCE` header. RFC 8216 §4.3.2.3 requires
-  the tag when the timestamp sequence changes, so a player may treat the
-  new segment's timestamps as a continuation of the old timeline.
-  Player behaviour on such a stream has not been measured.
-- **Why deferred:** The cut already lands at the right place; the
-  missing part is carrying the reason from the shell to the playlist
-  and counting discontinuities across the sliding window.
-- **Trigger to revisit:** Scheduled for a release after 0.10.0, sooner if a player is
-  seen to stall or skip after a source restart.
+- **Status:** Deferred. Through `MuxPublisher` the playlist marks a
+  restarted timeline and a forward gap. A raw `push_ts` relay of pre-muxed
+  TS does not: the publisher reads no timestamps there, so a source that
+  restarts inside the relayed stream leaves the playlist unmarked, although
+  RFC 8216 §4.3.2.3 requires the tag. A Rust caller that knows of the break
+  can call `Publisher::cut_segment_discontinuous`; the C, Python and Java
+  publishers do not expose it.
+- **Why deferred:** finding the break needs the publisher to read PCR or PTS
+  out of arbitrary TS. A relay that needs the mark can demux and re-mux
+  through `MuxPublisher` today.
+- **Trigger to revisit:** a consumer relaying pre-muxed TS whose source
+  restarts, or one whose player is seen to stall or skip after it.
 
 ## Raw TS observation on a receiver shell
 

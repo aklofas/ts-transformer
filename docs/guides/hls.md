@@ -562,7 +562,7 @@ the full producer + JavaScript client contract for both hls.js paths.
   The bound holds for a steady frame cadence. A gap that carries an access
   unit to `segment_duration + 0.499 s` or past it closes the segment at the
   previous access unit plus its frame interval, capped below that bound,
-  and the shell tells the publisher the next segment starts a new timeline.
+  and the playlist marks the next segment with `#EXT-X-DISCONTINUITY`.
   A lone access unit followed by such a gap closes at the cap. A steady
   cadence slower than `segment_duration + 0.499 s` (a target shorter than
   the frame interval) therefore closes every segment at the cap and marks
@@ -583,12 +583,12 @@ the full producer + JavaScript client contract for both hls.js paths.
   previous access unit, and the next segment starts on the new timeline.
   A raw 33-bit PTS wrap is not a restart: spans are measured across it, so
   the wrap alone does not cut and never produces a zero-duration segment.
-  The shell tells the publisher that the timeline restarted, but `tst-hls`
-  does not yet render `#EXT-X-DISCONTINUITY`, so the playlist does not mark
-  the break, although RFC 8216 §4.3.2.3 requires it. Players that anchor
-  their timeline on the first segment (hls.js among them) can place the new
-  segments before the buffered range and stall. A forward gap is signalled
-  and left unmarked in the same way.
+  The playlist marks the new segment with `#EXT-X-DISCONTINUITY`, as RFC
+  8216 §4.3.2.3 requires, and marks a segment after a forward gap in the same
+  way. Every LIVE playlist also carries `#EXT-X-DISCONTINUITY-SEQUENCE`,
+  which counts the marked segments that have left the window. A raw
+  `push_ts` relay marks nothing: the publisher does not read the timestamps
+  of a relayed stream.
 - **`max_segment_duration` guards a stalled producer.** In the
   keyframe-driven flow the media-time bound above is enforced as access
   units arrive; if they stop arriving, the publisher cuts on the wall clock

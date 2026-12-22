@@ -160,6 +160,7 @@ pub fn tst_hls::publisher::HlsPublisher::with_config(tst_hls::config::HlsConfig)
 impl tst_core::publisher::Publisher for tst_hls::publisher::HlsPublisher
 pub type tst_hls::publisher::HlsPublisher::Error = tst_hls::error::HlsError
 pub fn tst_hls::publisher::HlsPublisher::cut_segment(&mut self) -> core::result::Result<(), tst_hls::error::HlsError>
+pub fn tst_hls::publisher::HlsPublisher::cut_segment_discontinuous(&mut self, core::time::Duration) -> core::result::Result<(), tst_hls::error::HlsError>
 pub fn tst_hls::publisher::HlsPublisher::cut_segment_with_duration(&mut self, core::time::Duration) -> core::result::Result<(), tst_hls::error::HlsError>
 pub fn tst_hls::publisher::HlsPublisher::finish(self) -> core::result::Result<(), tst_hls::error::HlsError>
 pub fn tst_hls::publisher::HlsPublisher::keyframe_driven(&mut self)
@@ -353,6 +354,7 @@ pub fn tst_hls::publisher::HlsPublisher::with_config(tst_hls::config::HlsConfig)
 impl tst_core::publisher::Publisher for tst_hls::publisher::HlsPublisher
 pub type tst_hls::publisher::HlsPublisher::Error = tst_hls::error::HlsError
 pub fn tst_hls::publisher::HlsPublisher::cut_segment(&mut self) -> core::result::Result<(), tst_hls::error::HlsError>
+pub fn tst_hls::publisher::HlsPublisher::cut_segment_discontinuous(&mut self, core::time::Duration) -> core::result::Result<(), tst_hls::error::HlsError>
 pub fn tst_hls::publisher::HlsPublisher::cut_segment_with_duration(&mut self, core::time::Duration) -> core::result::Result<(), tst_hls::error::HlsError>
 pub fn tst_hls::publisher::HlsPublisher::finish(self) -> core::result::Result<(), tst_hls::error::HlsError>
 pub fn tst_hls::publisher::HlsPublisher::keyframe_driven(&mut self)

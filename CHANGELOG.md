@@ -721,6 +721,7 @@ Each carries `@Deprecated(since = "0.11.0", forRemoval = true)` and works as bef
 - **The accept loop spun a core when the process ran out of descriptors** (measured: 100 % of a core under `--nofile=40`, 0 % now).
 - **The `Basic` scheme of an `Authorization` header is matched in any letter case** (RFC 9110 section 11.1).
 - **A request that meets a poisoned publisher lock** (a thread panicked while holding it) is answered 500 instead of ending the server's thread.
+- **The playlist marks a restarted timeline.** After an encoder reset or a forward gap, `MuxPublisher<HlsPublisher>` closed the segment at the right place but the playlist did not say so, and RFC 8216 §4.3.2.3 requires it. The next segment now carries `#EXT-X-DISCONTINUITY`. Every LIVE playlist, from the first version on, carries `#EXT-X-DISCONTINUITY-SEQUENCE`, which counts up when a marked segment leaves the window, so each segment keeps its Discontinuity Sequence Number; EVENT and VOD playlists remove no segment and carry no such header. A Rust caller of the raw publisher marks the next segment with `Publisher::cut_segment_discontinuous`; a raw `push_ts` relay detects nothing itself.
 
 ### Changed — docs
 

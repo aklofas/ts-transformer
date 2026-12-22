@@ -24,6 +24,15 @@ pub(crate) fn render(segmenter: &Segmenter, is_final: bool) -> String {
         segmenter.media_sequence()
     ));
 
+    // Only LIVE removes segments. The tag is there from the first version on:
+    // a later version may count it up but not add it (RFC 8216 §6.2.1).
+    if matches!(mode, HlsMode::Live) {
+        out.push_str(&format!(
+            "#EXT-X-DISCONTINUITY-SEQUENCE:{}\n",
+            segmenter.discontinuity_sequence()
+        ));
+    }
+
     match mode {
         HlsMode::Event => out.push_str("#EXT-X-PLAYLIST-TYPE:EVENT\n"),
         HlsMode::Vod => out.push_str("#EXT-X-PLAYLIST-TYPE:VOD\n"),
@@ -31,6 +40,9 @@ pub(crate) fn render(segmenter: &Segmenter, is_final: bool) -> String {
     }
 
     for seg in segmenter.visible_segments() {
+        if seg.discontinuity {
+            out.push_str("#EXT-X-DISCONTINUITY\n");
+        }
         out.push_str(&format!("#EXTINF:{:.3},\n", seg.duration.as_secs_f64()));
         out.push_str(&format!("{}\n", seg.filename));
     }
@@ -155,12 +167,53 @@ mod tests {
              #EXT-X-VERSION:3\n\
              #EXT-X-TARGETDURATION:4\n\
              #EXT-X-MEDIA-SEQUENCE:0\n\
+             #EXT-X-DISCONTINUITY-SEQUENCE:0\n\
              #EXTINF:2.000,\n\
              segment_00000.ts\n\
              #EXTINF:2.500,\n\
              segment_00001.ts\n";
         assert_eq!(render(&s, false), expected);
         assert_eq!(render(&s, true), expected, "Live ignores is_final");
+    }
+
+    #[test]
+    fn a_marked_segment_gets_the_tag_and_its_eviction_counts_up_the_sequence() {
+        let mut s = fresh_segmenter(HlsMode::Live); // target 4 s, window 6
+        for i in 0..7 {
+            if i == 1 {
+                s.mark_discontinuity();
+            }
+            s.push_ts(&[0u8; 188]).unwrap();
+            s.cut_with_duration(Some(std::time::Duration::from_secs(4)))
+                .unwrap();
+        }
+        let pl = render(&s, false);
+        assert!(
+            pl.contains(
+                "#EXT-X-MEDIA-SEQUENCE:1\n\
+                 #EXT-X-DISCONTINUITY-SEQUENCE:0\n\
+                 #EXT-X-DISCONTINUITY\n\
+                 #EXTINF:4.000,\n\
+                 segment_00001.ts\n\
+                 #EXTINF:4.000,\n\
+                 segment_00002.ts\n"
+            ),
+            "{pl}"
+        );
+        s.push_ts(&[0u8; 188]).unwrap();
+        s.cut_with_duration(Some(std::time::Duration::from_secs(4)))
+            .unwrap();
+        let pl = render(&s, false);
+        assert!(
+            pl.contains(
+                "#EXT-X-MEDIA-SEQUENCE:2\n\
+                 #EXT-X-DISCONTINUITY-SEQUENCE:1\n\
+                 #EXTINF:4.000,\n\
+                 segment_00002.ts\n"
+            ),
+            "{pl}"
+        );
+        assert!(!pl.contains("#EXT-X-DISCONTINUITY\n"), "{pl}");
     }
 
     #[test]
