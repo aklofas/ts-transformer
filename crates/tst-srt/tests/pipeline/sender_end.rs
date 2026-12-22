@@ -1,0 +1,104 @@
+//! The end of a `Sender` over SRT whose receiver has stopped reading for a
+//! while: what the send buffer refused is sent once there is room, within a
+//! bound.
+
+use std::net::SocketAddr;
+use std::sync::mpsc;
+use std::thread;
+use std::time::{Duration, Instant};
+
+use tst_core::transport::RecvTransport;
+use tst_pipeline::{Sender, SenderConfig, ShellErrorKind};
+use tst_srt::{SrtListenerBuilder, SrtSocketBuilder, SrtTransport};
+use tst_test_helpers::timing::scaled;
+
+/// Small buffers fill fast, and no message is dropped for its age: what a
+/// receiver misses was dropped by the sender's end.
+const BUFFER: u32 = 1 << 20;
+
+/// What the receiver read, and the error that ended it.
+type Read = (usize, String);
+
+/// A listener whose one connection is read only from the instant sent
+/// through the returned channel on.
+fn stalled_receiver() -> (SocketAddr, mpsc::Sender<Instant>, mpsc::Receiver<Read>) {
+    let mut listener = SrtListenerBuilder::new()
+        .latency(Duration::from_millis(20))
+        .recv_buf_bytes(BUFFER)
+        .bind("127.0.0.1:0")
+        .expect("bind");
+    let addr = listener.local_addr().expect("listener address");
+    let (go, start) = mpsc::channel::<Instant>();
+    let (read, done) = mpsc::channel();
+    thread::spawn(move || {
+        let (socket, _) = listener.accept().expect("accept");
+        // Reads a broken connection to its end; a bare socket does not.
+        let mut transport = SrtTransport::new(socket);
+        let Ok(at) = start.recv() else { return };
+        thread::sleep(at.saturating_duration_since(Instant::now()));
+        let mut buf = [0u8; 1500];
+        let mut got = 0;
+        let end = loop {
+            match transport.recv_bytes(&mut buf) {
+                Ok(n) => got += n,
+                Err(e) => break e.to_string(),
+            }
+        };
+        let _ = read.send((got, end));
+    });
+    (addr, go, done)
+}
+
+/// A connected sender's transport with a 100 ms send timeout.
+fn transport(addr: SocketAddr) -> SrtTransport {
+    let socket = SrtSocketBuilder::new()
+        .latency(Duration::from_millis(20))
+        .send_buf_bytes(BUFFER)
+        .too_late_packet_drop(false)
+        .send_timeout(Duration::from_millis(100))
+        .linger(Duration::from_secs(5))
+        .connect(addr)
+        .expect("connect");
+    SrtTransport::new(socket)
+}
+
+/// Pushes TS until the send buffer refuses a bundle; how many bytes the
+/// sender was given.
+fn fill(sender: &mut Sender<SrtTransport>) -> usize {
+    let mut ts = vec![0xffu8; 188 * 7 * 20];
+    for packet in ts.chunks_mut(188) {
+        packet[..4].copy_from_slice(&[0x47, 0x1f, 0xff, 0x10]);
+    }
+    let mut pushed = 0;
+    while pushed < 256 << 20 {
+        pushed += ts.len();
+        if let Err(e) = sender.send_ts(&ts) {
+            assert_eq!(e.kind, ShellErrorKind::Backpressure, "{e}");
+            return pushed;
+        }
+    }
+    panic!("the send buffer never filled");
+}
+
+#[test]
+fn an_srt_receiver_that_pauses_400_ms_gets_every_bundle_loopback() {
+    require_loopback!();
+    type End = fn(Sender<SrtTransport>);
+    let ends: [(&str, End); 3] = [
+        ("finish", |mut s| s.finish().expect("finish")),
+        ("close", |mut s| s.close()),
+        ("drop", drop),
+    ];
+    for (name, end) in ends {
+        let (addr, go, done) = stalled_receiver();
+        let mut sender = Sender::new(transport(addr), SenderConfig::default());
+        let pushed = fill(&mut sender);
+        go.send(Instant::now() + Duration::from_millis(400))
+            .expect("the receiver waits for its start");
+        end(sender);
+        let (got, ended) = done
+            .recv_timeout(scaled(Duration::from_secs(20)))
+            .expect("the receiver reads to the end");
+        assert_eq!(got, pushed, "{name}: the receiver ended with {ended}");
+    }
+}

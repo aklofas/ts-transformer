@@ -3,8 +3,9 @@
 use std::os::raw::c_char;
 use std::sync::Arc;
 use std::sync::atomic::{AtomicBool, Ordering};
+use std::time::{Duration, Instant};
 
-use tst_core::transport::{BrokenCause, Transport, TransportCancel, TransportError};
+use tst_core::transport::{BrokenCause, EndClock, Transport, TransportCancel, TransportError};
 
 use crate::config::{EncryptionKey, RistConfig, RistProfile};
 use crate::error::RistError;
@@ -55,7 +56,14 @@ pub struct RistTransport {
     /// Set by [`RistCancelHandle::cancel`]; checked at `send_bytes` entry
     /// BEFORE `alive` so a cancelled transport reports `ExplicitClose`.
     cancel: RistCancelHandle,
+    /// Set by `begin_end`: the sends are the sender's last.
+    end: Option<EndClock>,
 }
+
+/// The pause between two offers of a message to a full queue in an end.
+/// librist uses up a sequence number for every refused write, which a
+/// receiver counts as a lost packet: at most 20 per message.
+const END_RETRY_PAUSE: Duration = Duration::from_millis(50);
 
 // librist's rist_ctx is safe to share across threads as long as we don't pass
 // it concurrently to mutating ops from multiple threads — Transport's methods
@@ -100,6 +108,7 @@ impl RistTransport {
             pkt_size: cfg.pkt_size,
             alive: Arc::new(AtomicBool::new(true)),
             cancel: RistCancelHandle::new(),
+            end: None,
         })
     }
 
@@ -129,7 +138,9 @@ impl Transport for RistTransport {
     /// - `rc == -2` (sender queue full) → [`TransportError::Backpressure`]
     ///   `{ errno_code: Some(-2) }`, transport alive, `msg` NOT consumed —
     ///   retry it later ([`TransportError::ExplicitClose`] instead when the
-    ///   cancel is latched);
+    ///   cancel is latched). In an end ([`Transport::begin_end`]) this call
+    ///   offers it again itself, every 50 ms for up to 1 s, and a refusal is
+    ///   final;
     /// - any other `rc < 0` → [`TransportError::Broken`] `{ errno_code:
     ///   Some(rc) }` and the transport is latched dead
     ///   ([`TransportError::ExplicitClose`] instead when the cancel is
@@ -172,12 +183,21 @@ impl Transport for RistTransport {
             ref_: std::ptr::null_mut(),
         };
 
-        let rc = unsafe { rist_sys::rist_sender_data_write(self.ctx.as_ptr(), &block) };
+        let write = || unsafe { rist_sys::rist_sender_data_write(self.ctx.as_ptr(), &block) };
+        let rc = match &self.end {
+            None => write(),
+            Some(end) => {
+                write_in_an_end(end, &self.cancel, std::thread::sleep, write).unwrap_or(QUEUE_FULL)
+            }
+        };
         match classify_write_rc(rc) {
             WriteOutcome::Sent => {}
             WriteOutcome::QueueFull => {
                 if self.cancel.is_cancelled() {
                     return Err(TransportError::ExplicitClose);
+                }
+                if let Some(end) = &mut self.end {
+                    return Err(end.refuse(Some(rc)));
                 }
                 // One packet dropped by librist; the context is healthy. Do
                 // NOT latch `alive` — a latched Broken would make
@@ -223,6 +243,14 @@ impl Transport for RistTransport {
 
     fn socket_stats(&self) -> Option<tst_core::transport::SocketStats> {
         Some(self.stats().to_socket_stats())
+    }
+
+    /// A message a full queue refuses is offered again every 50 ms, for up
+    /// to 1 s; 5 s (or `left`) for the whole end. A cancel ends the wait.
+    fn begin_end(&mut self, left: Option<Duration>) -> bool {
+        let budget = left.map_or(EndClock::BUDGET, |left| left.min(EndClock::BUDGET));
+        self.end = Some(EndClock::new(budget));
+        true
     }
 
     fn close(&mut self) {
@@ -277,9 +305,32 @@ pub(crate) enum WriteOutcome {
     Fatal(i32),
 }
 
+/// `rist_sender_data_write`'s answer when the sender queue is full.
+const QUEUE_FULL: i32 = -2;
+
+/// Offers one message of an end until librist takes it or refuses it for
+/// another reason, the wait for room is over (`QUEUE_FULL`), or the cancel is
+/// latched. `None`: no send may be made any more, and none was.
+fn write_in_an_end(
+    end: &EndClock,
+    cancel: &RistCancelHandle,
+    pause: impl Fn(Duration),
+    mut write: impl FnMut() -> i32,
+) -> Option<i32> {
+    let until = Instant::now() + end.next_wait()?;
+    loop {
+        let rc = write();
+        let left = until.saturating_duration_since(Instant::now());
+        if rc != QUEUE_FULL || left.is_zero() || cancel.is_cancelled() {
+            return Some(rc);
+        }
+        pause(left.min(END_RETRY_PAUSE));
+    }
+}
+
 pub(crate) fn classify_write_rc(rc: i32) -> WriteOutcome {
     match rc {
-        -2 => WriteOutcome::QueueFull,
+        QUEUE_FULL => WriteOutcome::QueueFull,
         rc if rc < 0 => WriteOutcome::Fatal(rc),
         _ => WriteOutcome::Sent,
     }
@@ -423,6 +474,69 @@ impl RistTransport {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    /// A queue that has room again after `full` refusals: the answer of the
+    /// write, how often it was offered, and the pauses.
+    fn end_write(
+        end: &EndClock,
+        cancel: &RistCancelHandle,
+        full: usize,
+    ) -> (Option<i32>, usize, Vec<Duration>) {
+        let mut offers = 0;
+        let pauses = std::cell::RefCell::new(Vec::new());
+        let rc = write_in_an_end(
+            end,
+            cancel,
+            |d| {
+                pauses.borrow_mut().push(d);
+                std::thread::sleep(d);
+            },
+            || {
+                offers += 1;
+                if offers > full { 0 } else { QUEUE_FULL }
+            },
+        );
+        (rc, offers, pauses.into_inner())
+    }
+
+    #[test]
+    fn a_rist_end_paces_its_retries() {
+        let cancel = RistCancelHandle::new();
+        let end = EndClock::new(EndClock::BUDGET);
+
+        let (rc, offers, pauses) = end_write(&end, &cancel, 3);
+        assert_eq!((rc, offers), (Some(0), 4), "sent once there is room");
+        assert_eq!(pauses, [END_RETRY_PAUSE; 3]);
+
+        let began = Instant::now();
+        let (rc, offers, _) = end_write(&end, &cancel, usize::MAX);
+        assert_eq!(rc, Some(QUEUE_FULL));
+        assert!(began.elapsed() >= EndClock::IDLE, "{:?}", began.elapsed());
+        assert!((2..=21).contains(&offers), "{offers} offers in one second");
+
+        cancel.cancel();
+        let (rc, offers, _) = end_write(&end, &cancel, usize::MAX);
+        assert_eq!(
+            (rc, offers),
+            (Some(QUEUE_FULL), 1),
+            "a cancel ends the wait"
+        );
+    }
+
+    #[test]
+    fn a_rist_end_out_of_time_offers_nothing() {
+        let end = EndClock::new(Duration::ZERO);
+        let (rc, offers, _) = end_write(&end, &RistCancelHandle::new(), 0);
+        assert_eq!((rc, offers), (None, 0));
+
+        let mut t = RistTransport::connect("rist://127.0.0.1:19020").expect("connect");
+        assert!(t.begin_end(Some(Duration::ZERO)));
+        for _ in 0..2 {
+            let e = t.send_bytes(&[0x47; 188]).unwrap_err();
+            assert!(matches!(e, TransportError::Backpressure { .. }), "{e:?}");
+        }
+        assert!(t.is_alive());
+    }
 
     #[test]
     fn pkt_size_is_bounded_by_librists_write_limit() {

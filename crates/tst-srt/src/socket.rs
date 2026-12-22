@@ -747,10 +747,44 @@ impl SrtSocket {
     /// Turn linger off, so the close that follows returns at once and
     /// discards what is still unsent.
     pub(crate) fn disable_linger(&mut self) -> Result<(), OptionError> {
+        self.set_linger(Duration::ZERO)
+    }
+
+    /// Set the linger of the close that follows, in whole seconds; under one
+    /// second turns it off.
+    pub(crate) fn set_linger(&mut self, linger: Duration) -> Result<(), OptionError> {
         let Some(_op) = crate::exit_guard::enter() else {
             return Err(OptionError::InvalidState);
         };
-        set_linger_raw(self.handle, Duration::ZERO).map_err(|raw| self.option_error(raw))
+        set_linger_raw(self.handle, linger).map_err(|raw| self.option_error(raw))
+    }
+
+    /// The linger in effect; `ZERO` when it is off. `None` as for
+    /// [`held_in_order`](Self::held_in_order).
+    pub(crate) fn linger(&self) -> Option<Duration> {
+        if self.cancel.is_cancelled() {
+            return None;
+        }
+        let _op = crate::exit_guard::enter()?;
+        let mut lin = LingerOpt {
+            l_onoff: 0,
+            l_linger: 0,
+        };
+        let mut len = mem::size_of::<LingerOpt>() as c_int;
+        let rc = unsafe {
+            srt_sys::srt_getsockopt(
+                self.handle,
+                0,
+                srt_sys::SRT_SOCKOPT_SRTO_LINGER,
+                (&raw mut lin).cast(),
+                &raw mut len,
+            )
+        };
+        if rc < 0 {
+            return None;
+        }
+        let secs = if lin.l_onoff == 0 { 0 } else { lin.l_linger };
+        Some(Duration::from_secs(u64::try_from(secs).unwrap_or(0)))
     }
 
     /// Explicit close; rare. Drop handles the normal path.

@@ -9,7 +9,7 @@ use crate::{SrtSocket, SrtSocketState};
 use std::sync::Arc;
 use std::time::{Duration, Instant};
 use tst_core::transport::{
-    BrokenCause, EndReason, EndReasonHandle, SocketStats, Transport, TransportCancel,
+    BrokenCause, EndClock, EndReason, EndReasonHandle, SocketStats, Transport, TransportCancel,
     TransportError,
 };
 
@@ -117,6 +117,20 @@ const DRAIN_SLACK: Duration = Duration::from_millis(50);
 /// still answers `TooLarge` first), and `is_alive` reads `false`.
 /// With nothing held, the send closes the socket at once.
 ///
+/// # The end of a sender
+///
+/// When a sender's end begins ([`Transport::begin_end`]), a send that finds
+/// libsrt's send buffer full waits for up to 1 s for room, whatever the
+/// configured send timeout, and the whole end has a budget: 5 s, or the
+/// configured linger where that is longer. The close then lingers for what is
+/// left of its linger, rounded up to a whole second (libsrt counts seconds),
+/// so an end can take up to 1 s more than its budget. A linger that is off
+/// stays off.
+///
+/// libsrt itself drops a message it could not deliver for about 1 s
+/// (`SRTO_TLPKTDROP`, on by default), so a receiver that pauses for that long
+/// loses data whatever an end waits for.
+///
 /// # `TransportError::Backpressure` / `Broken` `errno_code` mapping
 ///
 /// For [`SrtTransport`], `errno_code` carries the libsrt `MJ_*` major
@@ -163,6 +177,35 @@ pub struct SrtTransport {
     /// Set when a send met the break and left the socket to the receive
     /// side: every later send answers `Closed` without calling libsrt.
     send_failed: bool,
+    /// Set by `begin_end`: the sends are the sender's last.
+    end: Option<End>,
+}
+
+/// The end of a sender: its clock, and the linger configured before it.
+#[derive(Debug)]
+struct End {
+    clock: EndClock,
+    linger: Duration,
+}
+
+impl End {
+    /// Before the close: the linger is cut to what the end has left.
+    fn shorten_linger(&self, socket: &mut SrtSocket) {
+        let left = self.linger_left();
+        if left < self.linger {
+            // Refused only on a socket libsrt has already broken, which
+            // does not linger anyway.
+            let _ = socket.set_linger(left);
+        }
+    }
+
+    /// How long the close may still linger, in whole seconds rounded up: at
+    /// least one, because libsrt reads 0 as off.
+    fn linger_left(&self) -> Duration {
+        let left = self.clock.left();
+        let secs = left.as_secs() + u64::from(left.subsec_nanos() > 0);
+        self.linger.min(Duration::from_secs(secs.max(1)))
+    }
 }
 
 /// The read of a broken connection: until when, and the receive timeout
@@ -236,6 +279,7 @@ impl SrtTransport {
             end_reason: EndReasonHandle::default(),
             drain: None,
             send_failed: false,
+            end: None,
         }
     }
 
@@ -338,6 +382,24 @@ impl SrtTransport {
             None => Err(TransportError::Closed),
         }
     }
+
+    /// In an end, bounds the next send by what the end has left. The timeout
+    /// `begin_end` set holds until less than that is left.
+    fn arm_a_send_of_an_end(&mut self) -> Result<(), TransportError> {
+        let Some(end) = &mut self.end else {
+            return Ok(());
+        };
+        let armed = match (end.clock.next_wait(), self.socket.as_mut()) {
+            (Some(wait), Some(socket)) if wait < EndClock::IDLE => {
+                socket.set_send_timeout(Some(wait)).is_ok()
+            }
+            (wait, _) => wait.is_some(),
+        };
+        if armed {
+            return Ok(());
+        }
+        Err(end.clock.refuse(Some(SrtErrno::Async.raw_code())))
+    }
 }
 
 impl Transport for SrtTransport {
@@ -350,6 +412,10 @@ impl Transport for SrtTransport {
         }
         // Read before `slot()` borrows the socket.
         let (draining, send_failed) = (self.drain.is_some(), self.send_failed);
+        if self.end.is_some() {
+            self.slot()?;
+            self.arm_a_send_of_an_end()?;
+        }
         let socket = self.slot()?;
         if send_failed {
             return Err(TransportError::Closed);
@@ -431,7 +497,16 @@ impl Transport for SrtTransport {
                 }
             }
         };
-        result.map_err(|e| self.cancelled_or(e))
+        let e = match result {
+            Ok(()) => return Ok(()),
+            Err(e) => self.cancelled_or(e),
+        };
+        Err(match (e, &mut self.end) {
+            (TransportError::Backpressure { errno_code, .. }, Some(end)) => {
+                end.clock.refuse(errno_code)
+            }
+            (e, _) => e,
+        })
     }
 
     fn max_payload(&self) -> usize {
@@ -442,13 +517,33 @@ impl Transport for SrtTransport {
         self.socket.is_some() && !self.send_failed && !self.cancel.is_cancelled()
     }
 
+    /// See the type's docs, "The end of a sender". A cancel closes the socket
+    /// and so ends a waiting send at once.
+    fn begin_end(&mut self, left: Option<Duration>) -> bool {
+        let Some(socket) = self.socket.as_mut() else {
+            return false;
+        };
+        let linger = socket.linger().unwrap_or(Duration::ZERO);
+        let own = EndClock::BUDGET.max(linger);
+        let clock = EndClock::new(left.map_or(own, |left| left.min(own)));
+        let wait = clock.next_wait().unwrap_or(Duration::ZERO);
+        if socket.set_send_timeout(Some(wait)).is_err() {
+            return false;
+        }
+        self.end = Some(End { clock, linger });
+        true
+    }
+
     fn close(&mut self) {
         // Set BEFORE the socket goes: `SrtSocket::close` fires the same
         // cancel handle, so without this flag every later op would read
         // the latch and report `ExplicitClose` for our own close.
         self.closed = true;
         record_srt_end(&self.end_reason, EndReason::Cancelled);
-        if let Some(socket) = self.socket.take() {
+        if let Some(mut socket) = self.socket.take() {
+            if let Some(end) = &self.end {
+                end.shorten_linger(&mut socket);
+            }
             // SrtSocket::close consumes self and is infallible; the cancel handle consumes the srt_close rc.
             socket.close();
         }
@@ -846,6 +941,150 @@ mod tests {
         // Defensive: out-of-range major still folds (caller decides
         // what to do with an unrecognized major).
         assert_eq!(SrtErrno::Unknown(99999).raw_code(), 99);
+    }
+
+    /// The end of a sender whose receiver reads nothing.
+    mod end {
+        use super::*;
+        use crate::config::SrtSocketConfig;
+        use crate::{SrtListener, SrtListenerBuilder};
+        use std::sync::mpsc;
+        use tst_pipeline::{Sender, SenderConfig, ShellErrorKind};
+        use tst_test_helpers::timing::scaled;
+
+        /// A sender connected to a listener that never accepts it and so
+        /// never reads; `None` when loopback is unavailable.
+        fn unread(linger: Option<Duration>) -> Option<(SrtTransport, SrtListener)> {
+            if std::env::var_os("SKIP_LOOPBACK").is_some() {
+                eprintln!("SKIP: loopback unavailable");
+                return None;
+            }
+            let listener = SrtListenerBuilder::new()
+                .recv_buf_bytes(1 << 20)
+                .bind("127.0.0.1:0")
+                .expect("bind");
+            let config = SrtSocketConfig {
+                linger,
+                send_buf_bytes: Some(1 << 20),
+                send_timeout: Some(Duration::from_millis(100)),
+                too_late_packet_drop: Some(false),
+                ..SrtSocketConfig::default()
+            };
+            let socket = SrtSocket::connect_with(&config, listener.local_addr().expect("address"))
+                .expect("connect");
+            Some((SrtTransport::new(socket), listener))
+        }
+
+        fn fill(t: &mut SrtTransport) {
+            let e = (0..1_000_000)
+                .find_map(|_| t.send_bytes(&[0x47; 1316]).err())
+                .expect("the send buffer fills");
+            assert!(matches!(e, TransportError::Backpressure { .. }), "{e:?}");
+        }
+
+        #[test]
+        fn an_srt_finish_without_a_send_timeout_is_bounded_loopback() {
+            let Some((mut t, _listener)) = unread(Some(Duration::ZERO)) else {
+                return;
+            };
+            fill(&mut t);
+            t.socket
+                .as_mut()
+                .expect("connected")
+                .set_send_timeout(None)
+                .expect("no send timeout");
+            // A finish without a bound would hold the test for ever.
+            let cancel = t.srt_cancel_handle();
+            let (over, still_running) = mpsc::channel::<()>();
+            let watchdog = std::thread::spawn(move || {
+                if still_running.recv_timeout(Duration::from_secs(20)).is_err() {
+                    cancel.cancel();
+                }
+            });
+
+            let mut sender = Sender::new(t, SenderConfig::default());
+            // One packet: the sender holds it until the end.
+            let mut ts = [0xff; 188];
+            ts[..4].copy_from_slice(&[0x47, 0x1f, 0xff, 0x10]);
+            sender.send_ts(&ts).expect("held");
+            let began = Instant::now();
+            let e = sender.finish().expect_err("nobody reads");
+            let took = began.elapsed();
+            let _ = over.send(());
+            watchdog.join().expect("watchdog");
+            assert_eq!(e.kind, ShellErrorKind::Backpressure, "{e}");
+            assert!(e.to_string().contains("1 bundle was not sent"), "{e}");
+            assert!(
+                (EndClock::IDLE..scaled(Duration::from_secs(2))).contains(&took),
+                "{took:?}"
+            );
+        }
+
+        #[test]
+        fn a_refused_send_of_an_end_is_final_loopback() {
+            let Some((mut t, _listener)) = unread(None) else {
+                return;
+            };
+            fill(&mut t);
+            // The send may wait for what is left, not for the full second.
+            assert!(t.begin_end(Some(Duration::from_millis(1_200))));
+            std::thread::sleep(Duration::from_millis(900));
+            let began = Instant::now();
+            let first = t.send_bytes(&[0x47; 1316]).unwrap_err();
+            let waited = began.elapsed();
+            assert!(
+                matches!(first, TransportError::Backpressure { .. }),
+                "{first:?}"
+            );
+            assert!(waited < scaled(Duration::from_millis(800)), "{waited:?}");
+            let began = Instant::now();
+            let second = t.send_bytes(&[0x47; 1316]).unwrap_err();
+            assert!(
+                matches!(second, TransportError::Backpressure { .. }),
+                "{second:?}"
+            );
+            assert!(
+                began.elapsed() < Duration::from_millis(100),
+                "it waited again"
+            );
+        }
+
+        /// The linger of the close after an end that has `left` to go.
+        fn linger_of_the_close(linger: Duration, left: Option<Duration>) -> Option<Duration> {
+            let (mut t, _listener) = unread(Some(linger))?;
+            assert!(t.begin_end(left));
+            let mut socket = t.socket.take().expect("connected");
+            t.end.as_ref().expect("begun").shorten_linger(&mut socket);
+            let after = socket.linger().expect("read back");
+            socket.disable_linger().expect("a prompt close");
+            Some(after)
+        }
+
+        #[test]
+        fn the_drain_shortens_the_srt_linger_loopback() {
+            const SEC: Duration = Duration::from_secs(1);
+            // Rounded up, and never to 0, which libsrt reads as off.
+            for (left, close) in [(2_500, 3), (300, 1), (0, 1)] {
+                let left = Some(Duration::from_millis(left));
+                let Some(after) = linger_of_the_close(5 * SEC, left) else {
+                    return;
+                };
+                assert_eq!(after, close * SEC, "{left:?} left");
+            }
+            assert_eq!(
+                linger_of_the_close(Duration::ZERO, None),
+                Some(Duration::ZERO),
+                "a linger that is off stays off"
+            );
+        }
+
+        #[test]
+        fn a_longer_linger_the_caller_set_is_kept_loopback() {
+            let linger = Duration::from_secs(20);
+            if let Some(after) = linger_of_the_close(linger, None) {
+                assert_eq!(after, linger);
+            }
+        }
     }
 
     /// The drain's bound and its pause, driven through the hooks over a

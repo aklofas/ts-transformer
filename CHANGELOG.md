@@ -695,6 +695,10 @@ Each carries `@Deprecated(since = "0.11.0", forRemoval = true)` and works as bef
 - **A sender that ends with data its transport did not take says so.** `close()` and the drop of a `Sender` or a `MuxSender` dropped such bundles without a word; they now leave one `tracing` warning with the count.
 - **A second `Sender::close()` does nothing.** It flushed again, which failed, and closed the transport a second time; it now returns at once on a sender that is closed, as drop already did.
 
+### Fixed — tst-pipeline, tst-srt, tst-udp, tst-rist
+
+- **A sender's end no longer drops the bundles a full send buffer had refused.** `finish()`, and in Rust `close()` and a drop, offered them once and lost them when the receiver paused. Over `srt://`, `udp://` and `rist://` they now wait for room, up to 1 s for each message and at most 5 s for the whole end (over SRT the configured `linger` where that is longer), and what is still left is reported. A sender without a send timeout no longer waits without a bound in its end. **Behavior change:** a Rust `close()` or drop can take that long; the caller's cancel ends it (over UDP the one datagram send in progress, up to 1 s, runs out first). `MuxSender::close` now delivers what is pending too, unless another thread is inside the sender. `flush()` and every binding's `close()` are unchanged. A RIST end offers a refused message again every 50 ms.
+
 ### Fixed — tst-tcp
 
 - **`TcpTransport::is_alive()` reads `false` from the moment its cancel handle fires.** A cancel sets its own flag and then the liveness flag. A send or receive that returned `ExplicitClose` between the two could be followed by an `is_alive()` that still read `true` for an instant; and a call that started between the two could still complete. `is_alive()` now reads both flags, and a send or receive that starts once the cancel is set reports `ExplicitClose`. Nothing changes outside that instant.

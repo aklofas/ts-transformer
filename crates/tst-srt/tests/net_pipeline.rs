@@ -24,5 +24,7 @@ mod pipeline_silent_peer;
 mod receive_tail;
 #[path = "pipeline/relay.rs"]
 mod relay;
+#[path = "pipeline/sender_end.rs"]
+mod sender_end;
 #[path = "pipeline/shells_from_url.rs"]
 mod shells_from_url;

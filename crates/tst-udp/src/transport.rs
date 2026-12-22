@@ -3,10 +3,13 @@
 use std::net::{IpAddr, SocketAddr, UdpSocket};
 use std::sync::Arc;
 use std::sync::atomic::{AtomicBool, Ordering};
+use std::time::Duration;
 
 use tst_core::net::udp_socket::{apply_multicast_send_knobs, bind_udp_socket, set_socket_buffers};
 use tst_core::net::{SendClass, classify_send_error};
-use tst_core::transport::{BrokenCause, SocketStats, Transport, TransportCancel, TransportError};
+use tst_core::transport::{
+    BrokenCause, EndClock, SocketStats, Transport, TransportCancel, TransportError,
+};
 
 use crate::config::UdpConfig;
 use crate::error::UdpError;
@@ -70,6 +73,8 @@ pub struct UdpTransport {
     /// BEFORE `alive`, so a cancelled transport reports `ExplicitClose`
     /// rather than `Closed` (one cancel outcome).
     cancel: UdpCancelHandle,
+    /// Set by `begin_end`: the sends are the sender's last.
+    end: Option<EndClock>,
 }
 
 impl UdpTransport {
@@ -131,6 +136,7 @@ impl UdpTransport {
             stats: UdpStats::default(),
             alive: Arc::new(AtomicBool::new(true)),
             cancel: UdpCancelHandle::new(),
+            end: None,
         })
     }
 
@@ -219,6 +225,16 @@ impl Transport for UdpTransport {
                 max: self.pkt_size,
             });
         }
+        if let Some(end) = &mut self.end {
+            // The socket waits, so no datagram is offered twice: whether a
+            // timed-out send was taken is not the same on every platform.
+            let armed = end
+                .next_wait()
+                .is_some_and(|wait| self.socket.set_write_timeout(Some(wait)).is_ok());
+            if !armed {
+                return Err(end.refuse(None));
+            }
+        }
         match self.socket.send_to(msg, self.peer) {
             Ok(_n) => {
                 self.stats.datagrams_sent = self.stats.datagrams_sent.saturating_add(1);
@@ -235,6 +251,11 @@ impl Transport for UdpTransport {
                     self.stats.send_errors = self.stats.send_errors.saturating_add(1);
                     self.alive.store(false, Ordering::Release);
                 }
+                if let (TransportError::Backpressure { errno_code, .. }, Some(end)) =
+                    (&err, &mut self.end)
+                {
+                    return Err(end.refuse(*errno_code));
+                }
                 Err(err)
             }
         }
@@ -246,6 +267,15 @@ impl Transport for UdpTransport {
 
     fn is_alive(&self) -> bool {
         self.alive.load(Ordering::Acquire) && !self.cancel.is_cancelled()
+    }
+
+    /// A send that finds the socket's buffer full waits for up to 1 s, 5 s
+    /// (or `left`) for the whole end. Such a send ends with its wait, not
+    /// with a cancel.
+    fn begin_end(&mut self, left: Option<Duration>) -> bool {
+        let budget = left.map_or(EndClock::BUDGET, |left| left.min(EndClock::BUDGET));
+        self.end = Some(EndClock::new(budget));
+        true
     }
 
     fn close(&mut self) {
@@ -279,6 +309,36 @@ mod tests {
             );
             assert!(!dead);
         }
+    }
+
+    #[test]
+    fn an_end_bounds_a_sends_wait_for_room() {
+        let peer = UdpSocket::bind("127.0.0.1:0").unwrap();
+        let mut t =
+            UdpTransport::connect(&format!("udp://{}", peer.local_addr().unwrap())).unwrap();
+        t.send_bytes(&[1]).unwrap();
+        let before = t.socket.write_timeout().unwrap();
+        assert_eq!(
+            before,
+            Some(Duration::from_millis(100)),
+            "a send before the end"
+        );
+
+        assert!(t.begin_end(None));
+        t.send_bytes(&[2]).unwrap();
+        assert_eq!(t.socket.write_timeout().unwrap(), Some(EndClock::IDLE));
+
+        assert!(t.begin_end(Some(Duration::from_millis(500))));
+        t.send_bytes(&[3]).unwrap();
+        let left = t.socket.write_timeout().unwrap().unwrap();
+        assert!(left <= Duration::from_millis(501), "{left:?}");
+
+        assert!(t.begin_end(Some(Duration::ZERO)));
+        for _ in 0..2 {
+            let e = t.send_bytes(&[4]).unwrap_err();
+            assert!(matches!(e, TransportError::Backpressure { .. }), "{e:?}");
+        }
+        assert_eq!(t.stats().datagrams_sent, 3);
     }
 
     #[test]

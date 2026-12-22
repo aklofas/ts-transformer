@@ -343,6 +343,55 @@ pub enum BrokenCause {
 #[doc(hidden)]
 pub const RECEIVER_BEHIND: &str = "the receiver did not keep up";
 
+/// The clock of a transport that bounds the sends of an end
+/// ([`Transport::begin_end`]): a send waits up to [`Self::IDLE`] for room, the
+/// whole end up to its budget, and the first refusal is final.
+#[cfg(feature = "std")]
+#[doc(hidden)]
+#[derive(Debug)]
+pub struct EndClock {
+    began: std::time::Instant,
+    budget: Duration,
+    refused: bool,
+}
+
+#[cfg(feature = "std")]
+impl EndClock {
+    /// How long a send of an end waits without progress.
+    pub const IDLE: Duration = Duration::from_secs(1);
+    /// What an end may take in all where nothing else is set.
+    pub const BUDGET: Duration = Duration::from_secs(5);
+
+    pub fn new(budget: Duration) -> Self {
+        Self {
+            began: std::time::Instant::now(),
+            budget,
+            refused: false,
+        }
+    }
+
+    /// What is left of the budget.
+    pub fn left(&self) -> Duration {
+        self.budget.saturating_sub(self.began.elapsed())
+    }
+
+    /// How long the next send may wait for room; `None` when none may be
+    /// made any more.
+    pub fn next_wait(&self) -> Option<Duration> {
+        let wait = self.left().min(Self::IDLE);
+        (!self.refused && !wait.is_zero()).then_some(wait)
+    }
+
+    /// The final refusal: no later send is made.
+    pub fn refuse(&mut self, errno_code: Option<i32>) -> TransportError {
+        self.refused = true;
+        TransportError::Backpressure {
+            msg: RECEIVER_BEHIND.into(),
+            errno_code,
+        }
+    }
+}
+
 /// One-shot byte transport. Each `send_bytes` call sends exactly one
 /// outbound message.
 ///
@@ -1204,6 +1253,21 @@ mod blanket_impl_tests {
     #[test]
     fn the_default_begin_end_answers_false() {
         assert!(!Plain { closes: 0 }.begin_end(None));
+    }
+
+    #[test]
+    fn an_end_clock_cuts_the_wait_to_its_budget_and_refuses_for_good() {
+        let mut clock = EndClock::new(Duration::from_secs(60));
+        assert_eq!(clock.next_wait(), Some(EndClock::IDLE));
+        assert!(matches!(
+            clock.refuse(Some(7)),
+            TransportError::Backpressure { msg, errno_code: Some(7) } if msg == RECEIVER_BEHIND
+        ));
+        assert_eq!(clock.next_wait(), None);
+
+        let short = EndClock::new(Duration::from_millis(400)).next_wait();
+        assert!(short.is_some_and(|w| w <= Duration::from_millis(400)));
+        assert_eq!(EndClock::new(Duration::ZERO).next_wait(), None);
     }
 
     #[test]
