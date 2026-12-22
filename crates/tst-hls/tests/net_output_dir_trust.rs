@@ -262,12 +262,18 @@ fn a_segment_the_server_cannot_open_answers_503_and_a_missing_one_404() {
     p.push_ts(&ts_packets(1)).unwrap();
     p.cut_segment().unwrap();
     let addr = p.local_addr().unwrap();
+    std::fs::remove_file(d.join("segment_00001.ts")).unwrap();
+    assert_eq!(
+        status_of(addr, "/segment_00001.ts"),
+        "HTTP/1.1 404 Not Found"
+    );
     // A 404 would tell a player the segment is gone; it is not.
-    std::fs::set_permissions(
-        d.join("segment_00000.ts"),
-        std::fs::Permissions::from_mode(0o000),
-    )
-    .unwrap();
+    let locked = d.join("segment_00000.ts");
+    std::fs::set_permissions(&locked, std::fs::Permissions::from_mode(0o000)).unwrap();
+    if std::fs::File::open(&locked).is_ok() {
+        eprintln!("the 503 is not checked: this user reads a file of mode 0");
+        return; // running as a user the mode does not bind
+    }
     assert_eq!(
         status_of(addr, "/segment_00000.ts"),
         "HTTP/1.1 503 Service Unavailable"
@@ -275,9 +281,4 @@ fn a_segment_the_server_cannot_open_answers_503_and_a_missing_one_404() {
     let resp = response_to(addr, "/segment_00000.ts").to_ascii_lowercase();
     assert!(resp.contains("cache-control: no-cache\r\n"), "{resp}");
     assert!(!resp.contains("max-age"), "{resp}");
-    std::fs::remove_file(d.join("segment_00001.ts")).unwrap();
-    assert_eq!(
-        status_of(addr, "/segment_00001.ts"),
-        "HTTP/1.1 404 Not Found"
-    );
 }
