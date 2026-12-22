@@ -528,8 +528,8 @@ public final class ManagedMuxSender extends NativeHandle {
     @Override public void close() { super.close(); }
 
     /**
-     * Drain every byte the muxer still holds to the transport, report the first
-     * drain error, then close the transport — the lossless counterpart to
+     * Drain every byte the muxer still holds to the transport, report the error
+     * that says why something was left, then close the transport — the lossless counterpart to
      * {@link #close()}. The sender is closed either way, so call it once: after
      * a call that threw, every later one throws {@code CLOSED}. After one that
      * succeeded a second is a no-op unless the sender has been cancelled (after
@@ -545,7 +545,7 @@ public final class ManagedMuxSender extends NativeHandle {
      * <p>After {@code cancelHandle().cancel()} this throws {@code SrtException}
      * ({@code CLOSED}), buffered data included.
      *
-     * @throws SrtException with the first drain error's kind
+     * @throws SrtException with the kind that says why something was left
      */
     public void finish() throws SrtException {
         long h = peekHandle();

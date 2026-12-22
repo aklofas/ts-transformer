@@ -237,7 +237,7 @@ impl PySender {
     /// nothing; a later `close()` never does, and a `finish()` after
     /// `close()` is quiet.
     ///
-    /// Raises the first send error (the transport's error class); what was
+    /// Raises the error that says why something was left (the transport's error class); what was
     /// not yet sent is then abandoned. Without one, raises the transport's
     /// `INPUT_MALFORMED` after sending everything it could, when bytes are
     /// left that could not be sent as whole aligned TS packets: a partial

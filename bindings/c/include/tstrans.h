@@ -4602,10 +4602,10 @@ int tst_managed_demux_receiver_recv_event(struct tst_managed_demux_receiver_t *p
 #if defined(TST_HAS_SRT)
 /**
  * Drain every byte the muxer still holds to the transport, report the
- * first drain error, then close the transport (`MuxSender::finish`).
+ * error that says why something was left, then close the transport (`MuxSender::finish`).
  *
  * Returns 0 when everything reached the transport, or the negative
- * `TST_E_*` code of the first drain failure (the remaining bytes are
+ * `TST_E_*` code that says why something was left (the remaining bytes are
  * abandoned; the sender is closed either way). Call it once:
  * after a `_finish` that failed every later one returns `TST_E_CLOSED`. A
  * second call after one that returned 0 returns 0, unless the sender has
@@ -6329,10 +6329,10 @@ struct TstMuxPublisher *tst_mux_publisher_with_config_hls(struct TstPublisher *h
 #if defined(TST_HAS_SRT)
 /**
  * Drain every byte the muxer still holds to the transport, report the
- * first drain error, then close the transport (`MuxSender::finish`).
+ * error that says why something was left, then close the transport (`MuxSender::finish`).
  *
  * Returns 0 when everything reached the transport, or the negative
- * `TST_E_*` code of the first drain failure (the remaining bytes are
+ * `TST_E_*` code that says why something was left (the remaining bytes are
  * abandoned; the sender is closed either way). Call it once:
  * after a `_finish` that failed every later one returns `TST_E_CLOSED`. A
  * second call after one that returned 0 returns 0, unless the sender has
@@ -8149,10 +8149,10 @@ struct TstRistDemuxReceiver *tst_rist_demux_receiver_open(const char *url,
 #if defined(TST_HAS_RIST)
 /**
  * Drain every byte the muxer still holds to the transport, report the
- * first drain error, then close the transport (`MuxSender::finish`).
+ * error that says why something was left, then close the transport (`MuxSender::finish`).
  *
  * Returns 0 when everything reached the transport, or the negative
- * `TST_E_*` code of the first drain failure (the remaining bytes are
+ * `TST_E_*` code that says why something was left (the remaining bytes are
  * abandoned; the sender is closed either way). Call it once:
  * after a `_finish` that failed every later one returns `TST_E_CLOSED`. A
  * second call after one that returned 0 returns 0, unless the sender has
@@ -9296,10 +9296,10 @@ struct TstRtpDemuxReceiver *tst_rtp_demux_receiver_open(const char *url,
 #if defined(TST_HAS_RTP)
 /**
  * Drain every byte the muxer still holds to the transport, report the
- * first drain error, then close the transport (`MuxSender::finish`).
+ * error that says why something was left, then close the transport (`MuxSender::finish`).
  *
  * Returns 0 when everything reached the transport, or the negative
- * `TST_E_*` code of the first drain failure (the remaining bytes are
+ * `TST_E_*` code that says why something was left (the remaining bytes are
  * abandoned; the sender is closed either way). Call it once:
  * after a `_finish` that failed every later one returns `TST_E_CLOSED`. A
  * second call after one that returned 0 returns 0, unless the sender has
@@ -12910,10 +12910,10 @@ struct TstTcpDemuxReceiver *tst_tcp_demux_receiver_open(const char *url,
 #if defined(TST_HAS_TCP)
 /**
  * Drain every byte the muxer still holds to the transport, report the
- * first drain error, then close the transport (`MuxSender::finish`).
+ * error that says why something was left, then close the transport (`MuxSender::finish`).
  *
  * Returns 0 when everything reached the transport, or the negative
- * `TST_E_*` code of the first drain failure (the remaining bytes are
+ * `TST_E_*` code that says why something was left (the remaining bytes are
  * abandoned; the sender is closed either way). Without a drain failure,
  * `TST_E_TRANSPORT` when the close (which waits as
  * `tst_tcp_mux_sender_close` does) could not deliver what was sent: TLS
@@ -13965,10 +13965,10 @@ struct TstUdpDemuxReceiver *tst_udp_demux_receiver_open(const char *url,
 #if defined(TST_HAS_UDP)
 /**
  * Drain every byte the muxer still holds to the transport, report the
- * first drain error, then close the transport (`MuxSender::finish`).
+ * error that says why something was left, then close the transport (`MuxSender::finish`).
  *
  * Returns 0 when everything reached the transport, or the negative
- * `TST_E_*` code of the first drain failure (the remaining bytes are
+ * `TST_E_*` code that says why something was left (the remaining bytes are
  * abandoned; the sender is closed either way). Call it once:
  * after a `_finish` that failed every later one returns `TST_E_CLOSED`. A
  * second call after one that returned 0 returns 0, unless the sender has

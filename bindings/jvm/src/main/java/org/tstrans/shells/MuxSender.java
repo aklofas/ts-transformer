@@ -513,8 +513,8 @@ public class MuxSender extends NativeHandle {
     @Override public void close() { super.close(); }
 
     /**
-     * Drain every byte the muxer still holds to the transport, report the first
-     * drain error, then close the transport — the lossless counterpart to
+     * Drain every byte the muxer still holds to the transport, report the error
+     * that says why something was left, then close the transport — the lossless counterpart to
      * {@link #close()}. The sender is closed either way, so call it once: after
      * a call that threw, every later one throws {@code CLOSED}. After one that
      * succeeded a second is a no-op unless the sender has been cancelled (after
@@ -531,7 +531,7 @@ public class MuxSender extends NativeHandle {
      * {@code tcps://} it throws {@code BROKEN} when the close could not deliver
      * what was sent (as {@link Sender#finish()}).
      *
-     * @throws BindingException with the first drain error's kind, else
+     * @throws BindingException with the kind that says why something was left, else
      *     {@code BROKEN} for what the close could not deliver
      */
     public void finish() throws BindingException {

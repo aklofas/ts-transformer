@@ -165,10 +165,10 @@ pub unsafe extern "C" fn tst_tcp_mux_sender_cancel(p: *mut TstTcpMuxSender) -> l
 // ---------------------------------------------------------------------------
 
 /// Drain every byte the muxer still holds to the transport, report the
-/// first drain error, then close the transport (`MuxSender::finish`).
+/// error that says why something was left, then close the transport (`MuxSender::finish`).
 ///
 /// Returns 0 when everything reached the transport, or the negative
-/// `TST_E_*` code of the first drain failure (the remaining bytes are
+/// `TST_E_*` code that says why something was left (the remaining bytes are
 /// abandoned; the sender is closed either way). Without a drain failure,
 /// `TST_E_TRANSPORT` when the close (which waits as
 /// `tst_tcp_mux_sender_close` does) could not deliver what was sent: TLS

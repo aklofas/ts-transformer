@@ -209,7 +209,7 @@ damage that three consecutive packet starts confirm (two whole packets
 and the first byte of a third are enough), which a later `send_ts`
 would have verified, are sent now (the pass scans everything held, also
 behind more garbage than `max_unsynced_bytes`). Then it closes the
-transport without cancelling it and returns the first send error, or
+transport without cancelling it and returns the error that says why something was left, or
 else `TsFramingError::UnsentTail { bytes }` (kind `InputMalformed`) for
 what it could not send as whole aligned TS packets: a partial last
 packet (in both modes), one or two packets behind skipped bytes that no

@@ -155,6 +155,10 @@ See [`/docs/guides/mpegts-mux.md`](/docs/guides/mpegts-mux.md) for the full
 `MuxerConfig` surface, and [`/docs/guides/pipeline.md`](/docs/guides/pipeline.md)
 for picking among `MuxSender` / `Sender` / `RawSender`.
 
+Call `finish()` once and act on its result. A `finish()` that failed is
+final: the sender has ended, and every later one returns `ExplicitClose`
+(kind `Closed`), so there is nothing to retry.
+
 ## First receive
 
 Pulling typed events out of a `.ts` file (or live SRT stream) takes the
@@ -754,7 +758,7 @@ the cookbook recipe, with what mediamtx and ffmpeg do with a push, is
   [the cancel and close contract](/docs/reference/srt-cancel-handle.md#rtsp-push-what-a-cancel-and-each-close-do).
 - **Shells over a push.** End a `MuxSender` with `finish()`: `close()`
   cancels first and can drop packets queued a moment before. End a `Sender`
-  with `Sender::finish()`, which returns the first send error, or
+  with `Sender::finish()`, which returns the error that says why something was left, or
   `UnsentTail` for bytes it could not send as whole TS packets;
   `Sender::close()` and dropping either shell close the push without a
   cancel too. None of them reports whether the push's queue was written: a

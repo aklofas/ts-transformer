@@ -306,7 +306,7 @@ both kinds ([Python](/docs/languages/python.md#what-answers-while-another-thread
 - `Sender::finish()` cancels nothing either: it waits behind a parked
   send, sends any bundle the transport refused, the partial bundle and
   what its end-of-stream pass over the bytes still held verifies, closes
-  the transport and returns the first send error, else
+  the transport and returns the error that says why something was left, else
   `TsFramingError::UnsentTail` (`InputMalformed`) for bytes it could not
   send as whole aligned TS packets (a partial last packet among them);
   a later `close()` does nothing. Over a transport that bounds the sends of

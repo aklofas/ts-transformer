@@ -830,7 +830,7 @@ jni_native! {
 
 jni_native! {
     /// `nFinish(handle)` — drain the muxer's pending bytes to the live transport,
-    /// report the first drain error, then close the transport
+    /// report the error that says why something was left, then close the transport
     /// (`MuxSender::finish`). Unlike `nClose` this does NOT cancel first and does
     /// NOT free the registry entry: the Java side still calls `close()`.
     /// A send parked in the reconnect backoff keeps the slot: `nFinish`

@@ -1048,7 +1048,7 @@ flush sends and makes one end-of-stream pass over what the sender still holds
 confirm: two whole packets and the first byte of a third are enough), then closes the
 transport without cancelling it first (so a transport that queues, an RTSP
 push, writes its queue), and leaves the handle for `close()`, which then does
-nothing more. `finish()` throws the first send error; without one it throws
+nothing more. `finish()` throws the error that says why something was left; without one it throws
 the transport's `INPUT_MALFORMED` when bytes are left that it could not send
 as whole aligned TS packets (a partial last packet, packets behind skipped
 bytes that three packet starts reading `0x47` do not confirm, bytes that are
@@ -1587,7 +1587,7 @@ so a parked `send*` ends with `SrtException(CLOSED)` instead of blocking the
 close.
 
 **Lossless shutdown.** `close()` cancels first and abandons pending bytes;
-`finish()` drains them, throws the first drain error as `SrtException`, then
+`finish()` drains them, throws the error that says why something was left as `SrtException`, then
 closes. `finish()` does not cancel a parked `send*` first, so it waits behind
 one. Call it once: the sender has ended, so after a `finish()` that threw
 every later one throws `CLOSED`, and there is nothing to retry. A second

@@ -150,10 +150,10 @@ pub unsafe extern "C" fn tst_udp_mux_sender_cancel(p: *mut TstUdpMuxSender) -> l
 // ---------------------------------------------------------------------------
 
 /// Drain every byte the muxer still holds to the transport, report the
-/// first drain error, then close the transport (`MuxSender::finish`).
+/// error that says why something was left, then close the transport (`MuxSender::finish`).
 ///
 /// Returns 0 when everything reached the transport, or the negative
-/// `TST_E_*` code of the first drain failure (the remaining bytes are
+/// `TST_E_*` code that says why something was left (the remaining bytes are
 /// abandoned; the sender is closed either way). Call it once:
 /// after a `_finish` that failed every later one returns `TST_E_CLOSED`. A
 /// second call after one that returned 0 returns 0, unless the sender has

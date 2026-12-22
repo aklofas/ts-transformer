@@ -739,7 +739,7 @@ baseline (by design)" for the full rationale.
       - **`MuxSender::finish` parity:** `tst_mux_sender_finish`,
         `tst_managed_mux_sender_finish` and
         `tst_{udp,tcp,rtp,rist}_mux_sender_finish` — drain the muxer's
-        pending bytes to the live transport, report the first drain error,
+        pending bytes to the live transport, report the error that says why something was left,
         then close. Unlike `_close` they do NOT cancel first and do NOT
         free. See the `# capability:` lines of the surface manifest.
     - `23` (2026-10) — additive; no existing symbol, signature, or struct

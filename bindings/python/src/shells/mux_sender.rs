@@ -641,7 +641,7 @@ impl PyMuxSender {
     }
 
     /// Drain every byte the muxer still holds to the transport, raise the
-    /// first drain error, then close the transport — the lossless
+    /// error that says why something was left, then close the transport — the lossless
     /// counterpart to `close()`. The sender is closed either way, so call it
     /// once: after a `finish()` that raised every later one raises `CLOSED`.
     /// After one that succeeded a second is a no-op unless the sender has

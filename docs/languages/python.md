@@ -985,7 +985,7 @@ flush per-send and again on `close()`. `close()` cancels first, then
 drains best-effort; `finish()` is the lossless path.
 
 **Lossless shutdown.** `close()` is cancel-first and abandons pending
-bytes; `finish()` drains them, raises the first drain error, then closes —
+bytes; `finish()` drains them, raises the error that says why something was left, then closes —
 use it when you need to know the tail reached the wire. `finish()` does
 not cancel a parked send first, so it waits behind one; a second
 `finish()` after one that succeeded (or a `finish()` after `close()`) is a

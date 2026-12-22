@@ -162,7 +162,8 @@ public class Sender extends NativeHandle {
      * nothing. The handle still needs
      * {@link #close()} afterwards, which then does nothing more.
      *
-     * <p>It throws the first send error (what was not yet sent is then abandoned).
+     * <p>It throws the error that says why something was left (what was not yet sent is
+     * then abandoned).
      * Without one, it throws the transport's exception with kind {@code INPUT_MALFORMED}
      * when bytes are left that it could not send as whole aligned TS packets, after
      * sending everything it could: a partial last packet, packets behind skipped bytes
@@ -185,7 +186,7 @@ public class Sender extends NativeHandle {
      * <p>After {@code cancelHandle().cancel()} every call throws the transport's
      * {@code CLOSED}, a repeated one included.
      *
-     * @throws BindingException the transport's exception: the first send error,
+     * @throws BindingException the transport's exception: the error that says why something was left,
      *     else {@code BROKEN} for what the close could not deliver, else
      *     {@code INPUT_MALFORMED} for bytes it could not send as TS
      */

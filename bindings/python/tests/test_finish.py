@@ -2,7 +2,7 @@
 
 `close()` is cancel-first and abandons whatever the muxer still holds;
 `finish()` is the lossless counterpart — it drains to the live transport,
-raises the first drain error, then closes. These tests pin the three
+raises the error that says why something was left, then closes. These tests pin the three
 observable halves of that contract on all three Python mux-sender classes:
 
 * `finish()` returns `None` on a healthy sender and leaves it closed

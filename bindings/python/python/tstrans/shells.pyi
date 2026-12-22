@@ -521,7 +521,7 @@ class MuxSender:
         connection is reset instead when bytes the sender wrote have not
         left the machine. Idempotent."""
     def finish(self) -> None:
-        """Drain pending bytes to the transport, raise the first drain error
+        """Drain pending bytes to the transport, raise the error that says why something was left
         (the transport's error class), then close.
         The sender is closed either way, so call it once: after a
         ``finish()`` that raised every later one raises ``CLOSED``. After one

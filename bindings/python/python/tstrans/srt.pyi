@@ -760,7 +760,7 @@ class ManagedMuxSender:
     def cancel_handle(self) -> CancelHandle: ...
     def close(self) -> None: ...
     def finish(self) -> None:
-        """Drain pending bytes to the transport, raise the first drain error
+        """Drain pending bytes to the transport, raise the error that says why something was left
         (``SrtError`` with the transport's kind), then close.
         The sender is closed either way, so call it once: after a
         ``finish()`` that raised every later one raises ``CLOSED``. After one
