@@ -1255,6 +1255,7 @@ mod blanket_impl_tests {
         assert!(!Plain { closes: 0 }.begin_end(None));
     }
 
+    #[cfg(feature = "std")]
     #[test]
     fn an_end_clock_cuts_the_wait_to_its_budget_and_refuses_for_good() {
         let mut clock = EndClock::new(Duration::from_secs(60));

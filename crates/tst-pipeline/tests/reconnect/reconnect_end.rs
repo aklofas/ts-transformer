@@ -495,3 +495,33 @@ fn a_managed_sender_takes_its_end_timeout() {
         );
     }
 }
+
+/// A binding ends its senders through `Owned`, whose cancel comes first: a
+/// close or an implicit drop during an outage waits for no gap buffer.
+#[test]
+fn a_bindings_close_during_an_outage_does_not_wait() {
+    use tst_pipeline::binding::owned::{Close, Owned};
+    struct Shell(Sender<ManagedTransport<Connection>>);
+    impl Close for Shell {
+        type Error = std::convert::Infallible;
+        fn close(&mut self) -> Result<(), Self::Error> {
+            self.0.close();
+            Ok(())
+        }
+    }
+    for closes in [true, false] {
+        let (m, peer) = managed(background(), FOREVER);
+        let mut s = Sender::new(m, SenderConfig::default());
+        *peer.first.lock().unwrap() = Does::Break;
+        s.send_ts(&ts(4)).expect("queued");
+        let cancel = s.cancel_handle().expect("a cancel handle");
+        let owned = Owned::new(Shell(s), cancel, ());
+        let began = Instant::now();
+        if closes {
+            owned.close().expect("close");
+        }
+        drop(owned);
+        let took = began.elapsed();
+        assert!(took < scaled(ms(500)), "close {closes}: {took:?}");
+    }
+}
