@@ -180,9 +180,10 @@ pub unsafe extern "C" fn tst_tcp_mux_sender_cancel(p: *mut TstTcpMuxSender) -> l
 /// acknowledged but not read are not counted, and a reset that loses only
 /// those returns 0. macOS and Windows give no count: there a reset during
 /// the close returns `TST_E_TRANSPORT` whenever the last send met a full
-/// send buffer, also when the receiver had read everything. A second call returns 0,
-/// unless the sender has been cancelled: after `_cancel` every `_finish`
-/// returns `TST_E_CLOSED`, a repeated one included.
+/// send buffer, also when the receiver had read everything. Call it once:
+/// after a `_finish` that failed every later one returns `TST_E_CLOSED`. A
+/// second call after one that returned 0 returns 0, unless the sender has
+/// been cancelled: after `_cancel` every `_finish` returns `TST_E_CLOSED`.
 /// Unlike `tst_tcp_mux_sender_close`, this does NOT cancel first: a `push_*`
 /// parked on another thread holds the sender and `_finish` waits behind
 /// it — call `tst_tcp_mux_sender_cancel` first if that is not wanted. The

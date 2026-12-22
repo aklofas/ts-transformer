@@ -18,14 +18,19 @@
 //!
 //! Without `std` there is no scope, and the readers read the latch.
 //!
+//! Two more parts of an end are shared here by the shells that keep what a
+//! transport refused (`Sender`, `MuxSender`): `begin`, which lets the
+//! transport wait for room, and `report`, what `finish` answers.
+//!
 //! Public, hidden, for one more reader outside this crate: an RTSP push
 //! reads the ending at the start of its own end, and the bindings' push
 //! sessions end it inside [`crate::binding::parking::ParkingSlot::end`]'s
 //! scope.
 
+use alloc::string::String;
 use alloc::sync::Arc;
 
-use tst_core::transport::{Transport, TransportCancel};
+use tst_core::transport::{RECEIVER_BEHIND, Transport, TransportCancel, TransportError};
 
 /// How a shell ends its transport.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
@@ -88,6 +93,93 @@ pub fn scoped<R>(e: Ending, f: impl FnOnce() -> R) -> R {
 #[cfg(not(feature = "std"))]
 pub fn scoped<R>(_e: Ending, f: impl FnOnce() -> R) -> R {
     f()
+}
+
+/// What every `finish` after a failed one says.
+pub(crate) const ENDED: &str = "the sender has ended; its first finish() reported why";
+
+/// The text of a shell's error after its kind.
+pub(crate) fn text(ended_before: bool, source: &dyn core::fmt::Display) -> String {
+    if ended_before {
+        ENDED.into()
+    } else {
+        alloc::string::ToString::to_string(source)
+    }
+}
+
+/// Tell `t` that its sender's end begins, so that it waits for room
+/// ([`Transport::begin_end`]). `false`: it does not wait, and the end makes
+/// one attempt. That is so after any latched cancel, a wake of the library
+/// included, and while a panic unwinds.
+pub(crate) fn begin<T: Transport + ?Sized>(t: &mut T) -> bool {
+    #[cfg(feature = "std")]
+    if std::thread::panicking() {
+        return false;
+    }
+    if t.cancel_handle().is_some_and(|c| c.is_cancelled()) {
+        return false;
+    }
+    t.begin_end(None)
+}
+
+/// `"3 bundles were not sent"`.
+fn not_sent(left: usize, unit: &str) -> String {
+    match left {
+        1 => format!("1 {unit} was not sent"),
+        n => format!("{n} {unit}s were not sent"),
+    }
+}
+
+/// What a shell's end could not deliver, and why it stopped: `sent` is how
+/// its last sends ended, `ended` the transport's own report
+/// ([`Transport::finish`]), `left` how many of its `unit`s the shell still
+/// holds, `cancelled` whether the cancel was latched before the transport
+/// ended (its own end may latch it).
+///
+/// The first that applies: a cancel, whoever fired it, is `ExplicitClose`; a
+/// failed connection, or any other error of the transport, keeps its kind;
+/// what is left is time that ran out with a connection in place,
+/// `Backpressure`, one sentence with both halves' counts.
+pub(crate) fn report(
+    sent: Result<(), TransportError>,
+    ended: Result<(), TransportError>,
+    left: usize,
+    unit: &str,
+    cancelled: bool,
+) -> Result<(), TransportError> {
+    use TransportError::{Backpressure, Broken, ExplicitClose};
+    match (sent, ended) {
+        (Ok(()), Ok(())) => Ok(()),
+        (Err(_), _) | (_, Err(_)) if cancelled => Err(ExplicitClose),
+        (Err(ExplicitClose), _) | (_, Err(ExplicitClose)) => Err(ExplicitClose),
+        (Ok(()), Err(e)) => Err(e),
+        (Err(Backpressure { errno_code, .. }), Ok(())) => Err(Backpressure {
+            msg: format!("{RECEIVER_BEHIND}: {}", not_sent(left, unit)),
+            errno_code,
+        }),
+        (Err(Backpressure { errno_code, .. }), Err(Backpressure { msg, .. })) => {
+            let own = not_sent(left, unit);
+            let theirs = msg
+                .strip_prefix(RECEIVER_BEHIND)
+                .map_or(&*msg, |m| m.trim_start_matches(": "));
+            Err(Backpressure {
+                msg: format!("{RECEIVER_BEHIND}: {own}; {theirs}"),
+                errno_code,
+            })
+        }
+        (Err(Backpressure { .. }), Err(e)) | (Err(e), _) => Err(match e {
+            Broken {
+                msg,
+                errno_code,
+                cause,
+            } => Broken {
+                msg: format!("{msg}; {}", not_sent(left, unit)),
+                errno_code,
+                cause,
+            },
+            other => other,
+        }),
+    }
 }
 
 /// A transport for the shells' unit tests that records how it was ended.

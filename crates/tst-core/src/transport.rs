@@ -1210,7 +1210,10 @@ mod blanket_impl_tests {
     fn a_boxed_transport_forwards_begin_end() {
         for left in [None, Some(Duration::from_secs(2))] {
             let mut t = Box::new(Bounded(None));
-            assert!(Transport::begin_end(&mut t, left), "the box kept the default");
+            assert!(
+                Transport::begin_end(&mut t, left),
+                "the box kept the default"
+            );
             assert_eq!(t.0, Some(left));
         }
     }

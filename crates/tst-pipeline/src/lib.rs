@@ -75,6 +75,8 @@ extern crate std;
 
 #[doc(hidden)]
 pub mod ending;
+#[cfg(all(test, feature = "std"))]
+mod end_tests;
 mod mutex;
 
 pub mod binding;

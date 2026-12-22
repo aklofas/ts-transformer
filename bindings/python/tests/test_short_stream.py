@@ -91,7 +91,10 @@ def test_finish_reports_a_partial_last_packet() -> None:
         # Everything it could send went out first; the sender is closed.
         assert peer.to_end() == PACKET_A
         assert tx.is_alive() is False
-        assert tx.finish() is None
+        # The report is made once; a second finish never reads as success.
+        with pytest.raises(TcpError, match="its first finish\\(\\) reported why") as again:
+            tx.finish()
+        assert again.value.kind == TcpErrorKind.CLOSED, again.value
         tx.close()
     finally:
         peer.close()

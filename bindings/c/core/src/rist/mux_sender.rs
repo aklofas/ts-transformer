@@ -158,9 +158,10 @@ pub unsafe extern "C" fn tst_rist_mux_sender_cancel(p: *mut TstRistMuxSender) ->
 ///
 /// Returns 0 when everything reached the transport, or the negative
 /// `TST_E_*` code of the first drain failure (the remaining bytes are
-/// abandoned; the sender is closed either way). A second call returns 0,
-/// unless the sender has been cancelled: after `_cancel` every `_finish`
-/// returns `TST_E_CLOSED`, a repeated one included.
+/// abandoned; the sender is closed either way). Call it once:
+/// after a `_finish` that failed every later one returns `TST_E_CLOSED`. A
+/// second call after one that returned 0 returns 0, unless the sender has
+/// been cancelled: after `_cancel` every `_finish` returns `TST_E_CLOSED`.
 /// Unlike `tst_rist_mux_sender_close`, this does NOT cancel first: a `push_*`
 /// parked on another thread holds the sender and `_finish` waits behind
 /// it — call `tst_rist_mux_sender_cancel` first if that is not wanted. The

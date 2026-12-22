@@ -7,7 +7,7 @@ observable halves of that contract on all three Python mux-sender classes:
 
 * `finish()` returns `None` on a healthy sender and leaves it closed
   (`is_alive()` is `False` where the class exposes it),
-* a second `finish()` is quiet (no raise), and
+* a second `finish()` after one that succeeded is quiet (no raise), and
 * a send after `finish()` raises the transport's `CLOSED` kind.
 
 The loopback fixtures are the ones `test_cross_thread_close.py` already

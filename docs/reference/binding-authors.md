@@ -247,8 +247,8 @@ shape but differ on whether the caller should retry:
 
 `TST_E_INVALID_USAGE` (-9) is the third sibling — used when the handle
 is in the wrong **state** for the call (e.g., a KLV push when the muxer has no KLV stream configured, or a
-consumed source; `finish()` is idempotent and is not an error twice,
-unless the handle was cancelled: after `_cancel` every `_finish` is
+consumed source; a `finish()` after one that succeeded is not an error;
+after one that failed, and after `_cancel`, every `_finish` is
 `TST_E_CLOSED`). A
 data-plane call (receive, send, flush, finish) after `_cancel`, or a call
 that needs a shell a caught mutator panic retired, is `TST_E_CLOSED` (-7),

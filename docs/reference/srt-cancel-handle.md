@@ -292,9 +292,12 @@ both kinds ([Python](/docs/languages/python.md#what-answers-while-another-thread
   listener or of any other SRT socket, returns at once instead: another
   thread makes it, and the listener's own close completes after the
   decider returns.
-- `MuxSender::close()` cancels first, then waits for a send parked on
-  another thread to honour the cancel and release the sender's lock, then
-  closes the transport. That cancel is its own, not the caller's: the
+- `MuxSender::close()` with a call of another thread in progress cancels
+  first, then waits for that call to honour the cancel and release the
+  sender's lock, then closes the transport. With none, over a transport
+  that bounds the sends of an end (`Transport::begin_end`), it offers the
+  pending bytes first, as `finish()` does, and fires the cancel after the
+  transport is closed; your cancel handle ends that wait. The cancel it fires is its own, not the caller's: the
   transport is abandoned instead only when the caller had fired the
   cancel before `close()`. `MuxSender::finish()` cancels nothing: it waits
   behind a parked send, and each of its drain sends can take as long as
@@ -305,8 +308,12 @@ both kinds ([Python](/docs/languages/python.md#what-answers-while-another-thread
   the transport and returns the first send error, else
   `TsFramingError::UnsentTail` (`InputMalformed`) for bytes it could not
   send as whole aligned TS packets (a partial last packet among them);
-  a later `close()` does nothing. It makes one attempt: what a refused
-  send left is abandoned. `Sender::close()` sends and closes the same way
+  a later `close()` does nothing. Over a transport that bounds the sends of
+  an end it waits for room while the receiver makes progress; over any
+  other it makes one attempt. A cancel latched before the end began, and a
+  drop while a panic unwinds, make one attempt on every transport. A
+  `finish()` that failed is final: every later one returns `ExplicitClose`.
+  `Sender::close()` sends and closes the same way
   and reports nothing. Python's and the JVM's `Sender.finish()` run
   `finish()`, with no cancel first, where their `close()` cancels first.
   A stream of one or two aligned TS packets is sent by every `finish()`

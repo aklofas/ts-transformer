@@ -110,7 +110,7 @@ behind, and it does not grow with the length of an outage. Every
 the caller still owns that input and decides whether to retry or drop it.
 Only a call whose input was muxed (`input_consumed: Some(true)`) leaves
 output in `pending_bytes`, and the next call sends it exactly once
-(`close` tries once, best effort). During an outage the bare `MuxSender` therefore pushes the errors
+(so do `finish`, `close` and a drop, see below). During an outage the bare `MuxSender` therefore pushes the errors
 back to the producer rather than buffering for it. Wrap the transport
 with `ManagedTransport` when you want outages ridden out by reconnect and
 a gap buffer instead.
@@ -216,15 +216,23 @@ packet (in both modes), one or two packets behind skipped bytes that no
 third packet start confirms,
 bytes that are not TS. The count is what was still held at the end;
 bytes the scan skipped on the way, a good packet in front of early
-damage among them, show only in `bytes_skipped_for_sync`. A send that
-the transport refuses during `finish` is its result, and what it left
-is abandoned with the sender: `finish` makes one attempt. To retry a
-refused send, call `flush` until it succeeds before `finish`; packets
-that only the end-of-stream pass recovers still get one attempt.
-`close` and drop make the same end-of-stream pass and report nothing: a
-send error is dropped, with what it left, without a log line; otherwise
-bytes they could not send leave one `tracing` warning with their
-count. A binding's `close()` cancels first and sends nothing
+damage among them, show only in `bytes_skipped_for_sync`.
+
+When the end begins the sender tells its transport so
+(`Transport::begin_end`). A transport that bounds its last sends then
+waits for room while the receiver makes progress; over one that does
+not, `finish` makes one attempt. What a transport did not take is the
+result of `finish`, by the first of these that applies: a fired cancel
+(`ExplicitClose`, kind `Closed`), a failed connection (`Broken`), time
+that ran out with a connection in place (`Backpressure`); the text counts
+the bundles that were not sent. That error is final. The sender has
+ended, so there is nothing to retry, and every later `finish` returns
+`ExplicitClose` with a text that says so; after a `finish` that
+succeeded a later one returns `Ok(())`.
+`close` and drop end the same way and report nothing: bundles the
+transport did not take, or bytes they could not send as TS, leave one
+`tracing` warning with their count. After a cancel, and in a drop while a
+panic unwinds, an end does not wait: it makes one attempt. A binding's `close()` cancels first and sends nothing
 buffered; end a binding's sender with `finish()` (C has none: flush,
 then close). The cancel a binding's `close()` fires is not the caller's:
 the transport is closed in order. After the caller's own cancel,
@@ -1132,6 +1140,8 @@ parked inside libsrt to return promptly with
 a watchdog thread wakes any sender thread parked inside `send_video`
 within milliseconds, then completes. (The flip side of that promptness:
 pending bytes retained from a prior transient send error are abandoned.
+A `close()` with no other call in progress offers them first, over a
+transport that bounds the sends of an end.
 `MuxSender::finish()` is the graceful counterpart — it drains them to
 the live transport first and reports failure, at the cost of possibly
 blocking like `Drop`.) You only need to grab a

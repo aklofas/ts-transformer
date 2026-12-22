@@ -4606,9 +4606,10 @@ int tst_managed_demux_receiver_recv_event(struct tst_managed_demux_receiver_t *p
  *
  * Returns 0 when everything reached the transport, or the negative
  * `TST_E_*` code of the first drain failure (the remaining bytes are
- * abandoned; the sender is closed either way). A second call returns 0,
- * unless the sender has been cancelled: after `_cancel` every `_finish`
- * returns `TST_E_CLOSED`, a repeated one included.
+ * abandoned; the sender is closed either way). Call it once:
+ * after a `_finish` that failed every later one returns `TST_E_CLOSED`. A
+ * second call after one that returned 0 returns 0, unless the sender has
+ * been cancelled: after `_cancel` every `_finish` returns `TST_E_CLOSED`.
  * Unlike `tst_managed_mux_sender_close`, this does NOT cancel first: a
  * `send_*` parked on another thread — including one waiting out a
  * reconnect backoff — holds the sender and `_finish` waits behind it;
@@ -6332,9 +6333,10 @@ struct TstMuxPublisher *tst_mux_publisher_with_config_hls(struct TstPublisher *h
  *
  * Returns 0 when everything reached the transport, or the negative
  * `TST_E_*` code of the first drain failure (the remaining bytes are
- * abandoned; the sender is closed either way). A second call returns 0,
- * unless the sender has been cancelled: after `_cancel` every `_finish`
- * returns `TST_E_CLOSED`, a repeated one included.
+ * abandoned; the sender is closed either way). Call it once:
+ * after a `_finish` that failed every later one returns `TST_E_CLOSED`. A
+ * second call after one that returned 0 returns 0, unless the sender has
+ * been cancelled: after `_cancel` every `_finish` returns `TST_E_CLOSED`.
  * Unlike `tst_mux_sender_close`, this does NOT cancel first: a `send_*`
  * parked on another thread holds the sender and `_finish` waits behind
  * it — call `tst_mux_sender_cancel` first if that is not wanted. The
@@ -8151,9 +8153,10 @@ struct TstRistDemuxReceiver *tst_rist_demux_receiver_open(const char *url,
  *
  * Returns 0 when everything reached the transport, or the negative
  * `TST_E_*` code of the first drain failure (the remaining bytes are
- * abandoned; the sender is closed either way). A second call returns 0,
- * unless the sender has been cancelled: after `_cancel` every `_finish`
- * returns `TST_E_CLOSED`, a repeated one included.
+ * abandoned; the sender is closed either way). Call it once:
+ * after a `_finish` that failed every later one returns `TST_E_CLOSED`. A
+ * second call after one that returned 0 returns 0, unless the sender has
+ * been cancelled: after `_cancel` every `_finish` returns `TST_E_CLOSED`.
  * Unlike `tst_rist_mux_sender_close`, this does NOT cancel first: a `push_*`
  * parked on another thread holds the sender and `_finish` waits behind
  * it — call `tst_rist_mux_sender_cancel` first if that is not wanted. The
@@ -9297,9 +9300,10 @@ struct TstRtpDemuxReceiver *tst_rtp_demux_receiver_open(const char *url,
  *
  * Returns 0 when everything reached the transport, or the negative
  * `TST_E_*` code of the first drain failure (the remaining bytes are
- * abandoned; the sender is closed either way). A second call returns 0,
- * unless the sender has been cancelled: after `_cancel` every `_finish`
- * returns `TST_E_CLOSED`, a repeated one included.
+ * abandoned; the sender is closed either way). Call it once:
+ * after a `_finish` that failed every later one returns `TST_E_CLOSED`. A
+ * second call after one that returned 0 returns 0, unless the sender has
+ * been cancelled: after `_cancel` every `_finish` returns `TST_E_CLOSED`.
  * Unlike `tst_rtp_mux_sender_close`, this does NOT cancel first: a `push_*`
  * parked on another thread holds the sender and `_finish` waits behind
  * it — call `tst_rtp_mux_sender_cancel` first if that is not wanted. The
@@ -12921,9 +12925,10 @@ struct TstTcpDemuxReceiver *tst_tcp_demux_receiver_open(const char *url,
  * acknowledged but not read are not counted, and a reset that loses only
  * those returns 0. macOS and Windows give no count: there a reset during
  * the close returns `TST_E_TRANSPORT` whenever the last send met a full
- * send buffer, also when the receiver had read everything. A second call returns 0,
- * unless the sender has been cancelled: after `_cancel` every `_finish`
- * returns `TST_E_CLOSED`, a repeated one included.
+ * send buffer, also when the receiver had read everything. Call it once:
+ * after a `_finish` that failed every later one returns `TST_E_CLOSED`. A
+ * second call after one that returned 0 returns 0, unless the sender has
+ * been cancelled: after `_cancel` every `_finish` returns `TST_E_CLOSED`.
  * Unlike `tst_tcp_mux_sender_close`, this does NOT cancel first: a `push_*`
  * parked on another thread holds the sender and `_finish` waits behind
  * it — call `tst_tcp_mux_sender_cancel` first if that is not wanted. The
@@ -13964,9 +13969,10 @@ struct TstUdpDemuxReceiver *tst_udp_demux_receiver_open(const char *url,
  *
  * Returns 0 when everything reached the transport, or the negative
  * `TST_E_*` code of the first drain failure (the remaining bytes are
- * abandoned; the sender is closed either way). A second call returns 0,
- * unless the sender has been cancelled: after `_cancel` every `_finish`
- * returns `TST_E_CLOSED`, a repeated one included.
+ * abandoned; the sender is closed either way). Call it once:
+ * after a `_finish` that failed every later one returns `TST_E_CLOSED`. A
+ * second call after one that returned 0 returns 0, unless the sender has
+ * been cancelled: after `_cancel` every `_finish` returns `TST_E_CLOSED`.
  * Unlike `tst_udp_mux_sender_close`, this does NOT cancel first: a `push_*`
  * parked on another thread holds the sender and `_finish` waits behind
  * it — call `tst_udp_mux_sender_cancel` first if that is not wanted. The

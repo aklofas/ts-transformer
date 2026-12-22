@@ -988,8 +988,10 @@ drains best-effort; `finish()` is the lossless path.
 bytes; `finish()` drains them, raises the first drain error, then closes —
 use it when you need to know the tail reached the wire. `finish()` does
 not cancel a parked send first, so it waits behind one; a second
-`finish()` (or a `finish()` after `close()`) is a no-op, and the handle
-still takes a `close()` afterwards. `ManagedMuxSender` and
+`finish()` after one that succeeded (or a `finish()` after `close()`) is a
+no-op, and the handle still takes a `close()` afterwards. Call it once: the
+sender has ended, so after a `finish()` that raised every later one raises
+`CLOSED`; there is nothing to retry. `ManagedMuxSender` and
 the `rtp://` shells have the same method.
 
 Receiving:

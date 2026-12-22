@@ -275,8 +275,10 @@ class Sender:
         without cancelling first, and raise the flush's error (the
         transport's error class): the lossless end, also over a transport
         that queues (an RTSP push writes its queue, then TEARDOWN). The
-        sender is closed either way; a later `finish()` or `close()` does
-        nothing, and a `finish()` after `close()` is quiet. Waits behind a
+        sender is closed either way, so call it once: after a `finish()` that
+        raised every later one raises ``CLOSED``. After one that succeeded a
+        later `finish()` does nothing; a later `close()` never does, and a
+        `finish()` after `close()` is quiet. Waits behind a
         `send_bytes()` parked on another thread. After
         ``cancel_handle().cancel()`` this raises ``CLOSED``, buffered data
         included.
@@ -521,9 +523,10 @@ class MuxSender:
     def finish(self) -> None:
         """Drain pending bytes to the transport, raise the first drain error
         (the transport's error class), then close.
-        The sender is closed either way; a second ``finish()`` is a no-op
-        unless the sender has been cancelled (after a cancel every
-        ``finish()`` raises ``CLOSED``, a repeated one included). A
+        The sender is closed either way, so call it once: after a
+        ``finish()`` that raised every later one raises ``CLOSED``. After one
+        that succeeded a second is a no-op unless the sender has been
+        cancelled (after a cancel every ``finish()`` raises ``CLOSED``). A
         ``finish()`` after ``close()`` is a no-op too. It does NOT free the
         handle — call ``close()`` (or use the ``with`` block) to release it.
         Unlike ``close()`` this does not cancel a parked send first.

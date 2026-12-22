@@ -259,8 +259,8 @@ fn rist_mux_sender_finish_then_close() {
     );
     assert_eq!(
         unsafe { tst_rist_mux_sender_finish(h) },
-        0,
-        "second finish is 0"
+        if rc == 0 { 0 } else { TstError::Closed as i32 },
+        "a second finish is 0 only after one that was"
     );
     assert_eq!(
         unsafe { tst_rist_mux_sender_finish(std::ptr::null_mut()) },

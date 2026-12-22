@@ -132,7 +132,8 @@ jni_native! {
     /// transport without cancelling it first (`Sender::finish`), so a queuing
     /// transport writes its queue. Waits behind a send in flight. Does NOT free
     /// the registry entry: the Java side still calls `close()`. A closed handle,
-    /// and a second finish, are quiet; after a cancel every finish is `CLOSED`.
+    /// and a finish after one that succeeded, are quiet; after a finish that
+    /// failed, and after a cancel, every finish is `CLOSED`.
     fn Java_org_tstrans_shells_Sender_nFinish(env, _class, handle: jlong) = () => {
         // Closed between the Java-side `peekHandle()` and here: stay quiet.
         let Some(domain) = REGISTRY.snapshot(handle as u64, |s| s.domain) else {

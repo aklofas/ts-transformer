@@ -4,6 +4,7 @@ import static org.junit.jupiter.api.Assertions.assertArrayEquals;
 import static org.junit.jupiter.api.Assertions.assertEquals;
 import static org.junit.jupiter.api.Assertions.assertNull;
 import static org.junit.jupiter.api.Assertions.assertThrows;
+import static org.junit.jupiter.api.Assertions.assertTrue;
 
 import java.io.OutputStream;
 import java.net.InetAddress;
@@ -79,7 +80,10 @@ class ShortStreamTest {
             assertEquals(TcpException.Kind.INPUT_MALFORMED, e.kind(), e.getMessage());
             // Everything it could send went out first, and the transport is closed.
             assertArrayEquals(Arrays.copyOf(input, 188), sink.awaitEnd(END_MS));
-            tx.finish();   // a second finish is quiet
+            // The report is made once; a second finish never reads as success.
+            TcpException again = assertThrows(TcpException.class, tx::finish);
+            assertEquals(TcpException.Kind.CLOSED, again.kind(), again.getMessage());
+            assertTrue(again.getMessage().contains("its first finish() reported why"), again.getMessage());
         }
     }
 

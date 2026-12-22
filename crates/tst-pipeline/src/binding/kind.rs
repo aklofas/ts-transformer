@@ -1455,6 +1455,9 @@ impl From<crate::ReconnectPolicyError> for BindingError {
 impl From<MuxSenderError> for BindingError {
     fn from(e: MuxSenderError) -> Self {
         let input_consumed = e.input_consumed;
+        if e.ended_before {
+            return BindingError::new(BindingErrorKind::Closed, crate::ending::ENDED);
+        }
         let mut b: BindingError = match e.source {
             MuxSenderErrorSource::Mux(m) => m.into(),
             MuxSenderErrorSource::Transport(t) => t.into(),
@@ -1467,6 +1470,9 @@ impl From<MuxSenderError> for BindingError {
 impl From<SenderError> for BindingError {
     fn from(e: SenderError) -> Self {
         let input_consumed = e.input_consumed;
+        if e.ended_before {
+            return BindingError::new(BindingErrorKind::Closed, crate::ending::ENDED);
+        }
         let mut b: BindingError = match e.source {
             SenderErrorSource::Framing(f) => f.into(),
             SenderErrorSource::Transport(t) => t.into(),

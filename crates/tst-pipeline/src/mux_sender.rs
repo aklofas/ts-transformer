@@ -121,10 +121,14 @@ pub struct MuxSenderStats {
 /// 1. **Drop** — the [`Drop`] impl best-effort drains `pending_bytes` and
 ///    closes the underlying transport, with no cancel first, or abandons
 ///    it ([`Transport::abandon`]) when the caller fired the cancel
-///    before the drop. Synchronous:
-///    it takes as long as the drain send and the transport's own close
+///    before the drop. What the transport did not take leaves one `tracing`
+///    warning with the count. Synchronous:
+///    it takes as long as the drain sends (which wait for room on a
+///    transport that bounds them, [`Transport::begin_end`]) and the
+///    transport's own close
 ///    take; see the transport's docs.
-/// 2. **Explicit prompt close** — call [`Self::close`]. Cancels the
+/// 2. **Explicit close** — call [`Self::close`]. Ends like a drop, unless
+///    another thread is inside the sender: then it cancels the
 ///    transport *before* taking the inner lock, so a peer thread parked
 ///    in `send_video` / `send_klv` returns
 ///    [`MuxSenderErrorSource::Transport`]`(`[`TransportError::ExplicitClose`]`)`
@@ -132,12 +136,14 @@ pub struct MuxSenderStats {
 ///    others notice at their next poll tick; see
 ///    [the cancel coverage table](https://github.com/aklofas/ts-transformer/blob/main/docs/reference/srt-cancel-handle.md#cancel-coverage-by-transport).
 ///    Idempotent. The price of cancelling first is that `pending_bytes`
-///    retained from a prior transient send error are abandoned. That
+///    retained from a prior transient send error are abandoned; the same
+///    holds on a transport that does not bound the sends of an end. That
 ///    cancel is not the caller's: the transport is closed, or abandoned
 ///    when the caller had fired the cancel before `close`.
 /// 3. **Graceful finish** — call [`Self::finish`]. Drains
 ///    `pending_bytes` to the still-live transport FIRST (fallible — the
-///    caller learns whether the tail was delivered), then closes. May
+///    caller learns whether the tail was delivered), then closes. Its error
+///    is final. May
 ///    block like `Drop`; a watchdog with [`Self::cancel_handle`] can
 ///    unblock it.
 /// 4. **Cross-thread cancel** — call [`Self::cancel_handle`] to obtain a
@@ -157,7 +163,7 @@ pub struct MuxSenderStats {
 /// | Kotlin | Wrap as `AutoCloseable`; `.use { }` calls `close()` on exit |
 /// | Swift | `deinit` calls drop; `defer { handle.cancel() }` for explicit cross-thread |
 /// | Python | Wrap as `__enter__`/`__exit__`; `with ... as sender:` calls `close()` on exit |
-/// | C | `tst_mux_sender_close(sender)` (explicit; mirrors [`Self::close`] — prompt, abandons the retained tail) or `tst_mux_sender_finish(sender)` (mirrors [`Self::finish`]) |
+/// | C | `tst_mux_sender_close(sender)` (explicit; mirrors [`Self::close`] — but always prompt: it cancels first and abandons the retained tail) or `tst_mux_sender_finish(sender)` (mirrors [`Self::finish`]) |
 ///
 /// See [`docs/reference/srt-cancel-handle.md`](https://github.com/aklofas/ts-transformer/blob/main/docs/reference/srt-cancel-handle.md) for the full cancel-handle pattern.
 ///
@@ -226,6 +232,9 @@ struct Inner<T: Transport> {
     /// is empty.
     pending_front_sent: usize,
     closed: bool,
+    /// The end was a `finish` that returned an error: every later one says
+    /// so, never `Ok`.
+    finish_failed: bool,
     bytes_sent: u64,
     packets_sent: u64,
     /// Last back-pressure state sampled by `maybe_warn_backpressure`.
@@ -302,6 +311,7 @@ impl<T: Transport> MuxSender<T> {
                 pending_bytes: VecDeque::new(),
                 pending_front_sent: 0,
                 closed: false,
+                finish_failed: false,
                 bytes_sent: 0,
                 packets_sent: 0,
                 last_backpressure_state: BackpressureState::Ok,
@@ -375,7 +385,9 @@ impl<T: Transport> MuxSender<T> {
         if inner.closed {
             return Err(PartsError::Closed);
         }
-        inner.drain_pending().map_err(PartsError::Drain)?;
+        inner
+            .drain_pending()
+            .map_err(|e| PartsError::Drain(e.into()))?;
         inner.drain_muxer().map_err(PartsError::Drain)?;
         let inner = &mut *inner;
         Ok(f(&mut inner.muxer, &mut inner.transport))
@@ -1074,23 +1086,30 @@ impl<T: Transport> MuxSender<T> {
         }
     }
 
-    /// Close the sender promptly. Idempotent.
+    /// Close the sender without a report. Idempotent.
     ///
-    /// Wakes the underlying transport
-    /// ([`TransportCancel::wake`](tst_core::transport::TransportCancel::wake), the
-    /// library's cancel) BEFORE acquiring the inner lock,
-    /// so a peer thread parked inside `send_video` / `send_klv` /
-    /// `send_*_to` (e.g. libsrt's `srt_sendmsg` blocked on a full send
-    /// buffer) returns [`TransportError::ExplicitClose`] once the transport
-    /// observes the cancel — `close()` never deadlocks against a parked
-    /// send; it waits for that send to honour the cancel, then for the
-    /// transport's own close. This is the
-    /// emergency/prompt shutdown primitive; its price is that
-    /// `pending_bytes` retained from a prior transient send error are
-    /// ABANDONED (the post-cancel drain attempt finds the transport
-    /// already cancelled and gives up fast). Use [`Self::finish`] when
-    /// the buffered tail must be delivered — it drains first, reports
-    /// failure, and only then closes.
+    /// With no other call on this sender in progress, the bytes retained
+    /// from an earlier refused send (`pending_bytes`) are offered first, as
+    /// [`Self::finish`] does: a transport that bounds the sends of an end
+    /// ([`Transport::begin_end`]) waits for room while its receiver makes
+    /// progress. What it did not take leaves one `tracing` warning with the
+    /// count. Use [`Self::finish`] to learn what was not delivered.
+    ///
+    /// It does not wait like that, and the retained bytes are ABANDONED
+    /// after one attempt on a transport that is already woken, when
+    ///
+    /// - another thread is inside this sender (parked in `send_video` /
+    ///   `send_klv` / `send_*_to` or in `finish`). `close` then wakes the
+    ///   transport
+    ///   ([`TransportCancel::wake`](tst_core::transport::TransportCancel::wake),
+    ///   the library's cancel) before it takes the inner lock, so the parked
+    ///   call returns [`TransportError::ExplicitClose`] once the transport
+    ///   observes the cancel, and `close` never deadlocks against it;
+    /// - the transport does not bound the sends of an end;
+    /// - a cancel was fired before (a binding's close fires one first), or a
+    ///   panic unwinds.
+    ///
+    /// Either way the cancel handle reads as cancelled afterwards.
     ///
     /// The transport is closed, or abandoned ([`Transport::abandon`]) when
     /// the caller had fired the cancel ([`Self::cancel_handle`]) before the
@@ -1098,17 +1117,17 @@ impl<T: Transport> MuxSender<T> {
     /// connection whose written bytes have not left the machine is then
     /// reset. That first end decides for every later one, on any thread: the
     /// wake a `close` fires itself, and a caller's cancel fired after the
-    /// first `close` began, abandon nothing (that cancel ends a TCP close's
-    /// wait for its peer instead). After [`Self::finish`] the transport is
+    /// first `close` began, abandon nothing (that cancel ends the close's
+    /// waits instead). After [`Self::finish`] the transport is
     /// closed.
     ///
-    /// The transport's close runs under the sender's lock, as in `finish`
-    /// and the drop: a `tcp://` / `tcps://` close that waits for its peer
-    /// (up to twice the round trip, 250 ms to 5 s, counted over `tcps://`
-    /// from the last bytes the kernel took, and 5 s at most in all) holds
-    /// every other call
+    /// The end runs under the sender's lock, as in `finish`
+    /// and the drop: the wait for room, and a `tcp://` / `tcps://` close that
+    /// waits for its peer (up to twice the round trip, 250 ms to 5 s,
+    /// counted over `tcps://` from the last bytes the kernel took, and 5 s
+    /// at most in all), hold every other call
     /// on this sender from another thread, a getter or a send, until it
-    /// returns.
+    /// returns. The cancel handle never waits for the lock.
     ///
     /// Poisoned-lock handling: if a prior panic poisoned the inner
     /// mutex, `close` still cancels (waking any parked peer) and skips
@@ -1117,18 +1136,36 @@ impl<T: Transport> MuxSender<T> {
     pub fn close(&self) {
         // Before this call's own wake and before the lock a parked send
         // holds.
-        let mut ending = self.decide_ending();
+        let ending = self.decide_ending();
+        let ended = self.close_waiting_for_room(ending);
+        // Fired in every case: a closed sender's handle reads as cancelled.
         if let Some(c) = &self.cancel {
             c.wake();
         }
+        if ended {
+            return;
+        }
         if let Ok(mut inner) = self.inner.lock() {
             if inner.closed {
-                ending = Ending::Close;
+                Ending::Close.apply(&mut inner.transport);
+            } else {
+                inner.end_quietly(ending);
             }
-            let _ = inner.drain_pending();
-            inner.closed = true;
-            ending.apply(&mut inner.transport);
         }
+    }
+
+    /// The close of a sender nobody is parked in, over a transport that
+    /// waits for room. `false`: nothing was done, wake and close.
+    fn close_waiting_for_room(&self, ending: Ending) -> bool {
+        // A held lock is a call of another thread, which only the wake frees.
+        let Ok(mut inner) = self.inner.try_lock() else {
+            return false;
+        };
+        if inner.closed || !ending::begin(&mut inner.transport) {
+            return false;
+        }
+        inner.end_quietly(ending);
+        true
     }
 
     /// The ending of this sender's ends, decided once: the first `close` or
@@ -1155,26 +1192,34 @@ impl<T: Transport> MuxSender<T> {
     /// counterpart to [`Self::close`]. Nothing is cancelled first, so
     /// the drain sends go to the still-live transport and a tail
     /// retained from a prior transient send error is delivered rather
-    /// than abandoned. Idempotent: returns `Ok(())` on an
-    /// already-closed sender.
+    /// than abandoned.
     ///
-    /// **May block.** Each drain send can take as long as the
+    /// The transport is told that the end begins ([`Transport::begin_end`]).
+    /// One that bounds its last sends waits for room while the receiver makes
+    /// progress; one that does not gets one attempt.
+    ///
+    /// **Make this call once: its error is final.** The sender has ended, so
+    /// there is nothing to retry: after a `finish` that failed, every later
+    /// one returns [`TransportError::ExplicitClose`] (kind `Closed`), whose
+    /// text says that the first one reported why. After one that succeeded,
+    /// and after a `close`, a later one returns `Ok(())`.
+    ///
+    /// **May block.** On a transport that does not bound the sends of an
+    /// end, each drain send can take as long as the
     /// transport's send timeout — unbounded for a blocking transport
     /// with no send timeout (the same bound `Drop`'s best-effort drain
     /// has always had). A watchdog holding [`Self::cancel_handle`] can
-    /// unblock a stuck `finish` from another thread: the parked drain
-    /// send returns [`TransportError::ExplicitClose`], which `finish`
-    /// surfaces as its error.
+    /// unblock a stuck `finish` from another thread: it then returns
+    /// [`TransportError::ExplicitClose`].
     ///
     /// # Errors
     ///
-    /// The first drain error, after which the remaining pending bytes
-    /// are abandoned; without one, what the transport's close could not
-    /// deliver ([`Transport::finish`]: over `tcp://` / `tcps://`, TLS
-    /// records the receiver had not taken when the close gave up, or
-    /// what the kernel had not sent when the receiver reset the connection
-    /// during the close). The sender is marked closed and the transport
-    /// closed regardless of the drain outcome (`finish` never leaves
+    /// As [`crate::Sender::finish`], without `UnsentTail` (the muxer only
+    /// makes whole packets) and with the pending TS chunks as the count: a
+    /// fired cancel, then a failed connection or another error of the
+    /// transport, then `Backpressure` when time ran out with a connection in
+    /// place. The sender is marked closed and the transport
+    /// closed whatever is returned (`finish` never leaves
     /// the sender half-open), never abandoned, also after the caller's
     /// cancel. A poisoned inner lock surfaces as
     /// [`MuxSenderErrorSource::Transport`] with a `finish`-site message,
@@ -1197,14 +1242,16 @@ impl<T: Transport> MuxSender<T> {
     /// enables them (`target/<profile>/include/tstrans.h`).
     pub fn finish(&self) -> Result<(), MuxSenderError> {
         let mut inner = self.inner.lock().map_err(|_| lock_poisoned("finish"))?;
+        if inner.finish_failed {
+            return Err(MuxSenderError::ended_before());
+        }
         if inner.closed {
             return Ok(());
         }
-        let drained = inner.drain_pending();
-        inner.closed = true;
-        let ended = inner.transport.finish();
-        drained?;
-        ended.map_err(Into::into)
+        ending::begin(&mut inner.transport);
+        let r = inner.end(|t| t.finish());
+        inner.finish_failed = r.is_err();
+        r.map_err(Into::into)
     }
 
     /// Drop the bytes a failed send retained, without offering them to the
@@ -1293,8 +1340,8 @@ impl<T: Transport> MuxSender<T> {
 impl<T: Transport> Drop for MuxSender<T> {
     fn drop(&mut self) {
         let _enter = self._span.0.enter();
-        // Best-effort drain of pending_bytes on drop; if transport rejects,
-        // they're discarded. Gate on `!inner.closed` to mirror Sender::Drop —
+        // Best-effort drain of pending_bytes on drop; what the transport does
+        // not take is discarded, with a warning. Gate on `!inner.closed` to mirror Sender::Drop —
         // a prior explicit close() already drained + closed, so close-then-drop
         // would otherwise call transport.close() twice. Idempotent in practice,
         // but the gate keeps the contract consistent across the three shells.
@@ -1303,8 +1350,8 @@ impl<T: Transport> Drop for MuxSender<T> {
         if let Ok(mut inner) = self.inner.lock()
             && !inner.closed
         {
-            let _ = inner.drain_pending();
-            ending.apply(&mut inner.transport);
+            ending::begin(&mut inner.transport);
+            inner.end_quietly(ending);
         }
         tracing::info!("MuxSender closed");
     }
@@ -1330,7 +1377,7 @@ impl<T: Transport> Inner<T> {
         // Drain any leftover from a previous failed call first. A failure
         // here happens BEFORE this call's input is touched.
         self.drain_pending()
-            .map_err(|e| e.with_input_consumed(false))?;
+            .map_err(|e| MuxSenderError::from(e).with_input_consumed(false))?;
         // A video access unit first tells the transport, and a segmenting
         // one cuts here, also ahead of other units; a cut asks the muxer to
         // re-emit PAT/PMT so the unit opens the new segment. A failure here
@@ -1479,7 +1526,7 @@ impl<T: Transport> Inner<T> {
     /// in whole-packet slices that fit the transport's current ceiling.
     /// Returns on the first failure; the accepted prefix of the front chunk
     /// is never sent again.
-    fn drain_pending(&mut self) -> Result<(), MuxSenderError> {
+    fn drain_pending(&mut self) -> Result<(), TransportError> {
         while let Some(chunk) = self.pending_bytes.front() {
             let step = self.packet_step()?;
             let start = self.pending_front_sent;
@@ -1496,6 +1543,39 @@ impl<T: Transport> Inner<T> {
             }
         }
         Ok(())
+    }
+
+    /// The sender's end, shared by `finish`, `close` and drop: one pass over
+    /// the pending chunks, then the sender is closed and the transport with
+    /// it (`end_transport`). The caller has told the transport that the end
+    /// begins, or that it does not wait.
+    fn end(
+        &mut self,
+        end_transport: impl FnOnce(&mut T) -> Result<(), TransportError>,
+    ) -> Result<(), TransportError> {
+        let sent = self.drain_pending();
+        self.closed = true;
+        let cancelled = self
+            .transport
+            .cancel_handle()
+            .is_some_and(|c| c.is_cancelled());
+        let ended = end_transport(&mut self.transport);
+        let left = self.pending_bytes.len();
+        ending::report(sent, ended, left, "chunk", cancelled)
+    }
+
+    /// [`Self::end`] for `close` and drop: what is left makes one warning.
+    fn end_quietly(&mut self, ending: Ending) {
+        let ended = self.end(|t| {
+            ending.apply(t);
+            Ok(())
+        });
+        if ended.is_err() {
+            tracing::warn!(
+                chunks = self.pending_bytes.len(),
+                "MuxSender closed with TS chunks the transport did not take"
+            );
+        }
     }
 }
 
@@ -1514,7 +1594,7 @@ impl<T: Transport> Inner<T> {
 /// receiver-only.
 #[non_exhaustive]
 #[derive(Debug, thiserror::Error)]
-#[error("MuxSender error ({kind:?}): {source}")]
+#[error("MuxSender error ({kind:?}): {}", ending::text(*.ended_before, .source))]
 pub struct MuxSenderError {
     /// Categorical reason for this failure.
     pub kind: ShellErrorKind,
@@ -1532,9 +1612,19 @@ pub struct MuxSenderError {
     /// - `None` — the error did not originate from a `send_*` input
     ///   path (e.g. a poisoned internal lock; state indeterminate).
     pub input_consumed: Option<bool>,
+    /// A `finish` after one that failed.
+    pub(crate) ended_before: bool,
 }
 
 impl MuxSenderError {
+    /// What every [`MuxSender::finish`] after a failed one returns.
+    fn ended_before() -> Self {
+        Self {
+            ended_before: true,
+            ..TransportError::ExplicitClose.into()
+        }
+    }
+
     pub(crate) fn with_input_consumed(mut self, consumed: bool) -> Self {
         self.input_consumed = Some(consumed);
         self
@@ -1558,6 +1648,7 @@ impl From<MuxError> for MuxSenderError {
             kind: coarsen(kind_of_mux(&e)),
             source: MuxSenderErrorSource::Mux(e),
             input_consumed: None,
+            ended_before: false,
         }
     }
 }
@@ -1568,6 +1659,7 @@ impl From<TransportError> for MuxSenderError {
             kind: coarsen(kind_of_transport(&e, crate::shell_error::Direction::Send)),
             source: MuxSenderErrorSource::Transport(e),
             input_consumed: None,
+            ended_before: false,
         }
     }
 }
@@ -2159,8 +2251,8 @@ mod multi_stream_tests {
             "finish must close even on drain failure"
         );
         assert!(snoop.lock().unwrap().is_empty());
-        // Idempotent second call on the now-closed sender.
-        assert!(sender.finish().is_ok());
+        // The report is made once; a second call never reads as success.
+        assert_eq!(sender.finish().unwrap_err().kind, ShellErrorKind::Closed);
     }
 
     /// Transport whose sends BLOCK until its cancel handle fires — the

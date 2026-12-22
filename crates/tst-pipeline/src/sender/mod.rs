@@ -73,7 +73,7 @@ use crate::shell_error::ShellErrorKind;
 /// `EndOfStream` are unreachable (no muxer, sender-only).
 #[non_exhaustive]
 #[derive(Debug, thiserror::Error)]
-#[error("Sender error ({kind:?}): {source}")]
+#[error("Sender error ({kind:?}): {}", ending::text(*.ended_before, .source))]
 pub struct SenderError {
     pub kind: ShellErrorKind,
     #[source]
@@ -89,9 +89,19 @@ pub struct SenderError {
     /// - `None` — the error did not originate from a `send_ts` input
     ///   path (e.g. `flush` and `finish`, which have no per-call input).
     pub input_consumed: Option<bool>,
+    /// A `finish` after one that failed.
+    pub(crate) ended_before: bool,
 }
 
 impl SenderError {
+    /// What every [`Sender::finish`] after a failed one returns.
+    fn ended_before() -> Self {
+        Self {
+            ended_before: true,
+            ..TransportError::ExplicitClose.into()
+        }
+    }
+
     pub(crate) fn with_input_consumed(mut self, consumed: bool) -> Self {
         self.input_consumed = Some(consumed);
         self
@@ -117,6 +127,7 @@ impl From<TsFramingError> for SenderError {
             },
             source: SenderErrorSource::Framing(e),
             input_consumed: None,
+            ended_before: false,
         }
     }
 }
@@ -127,6 +138,7 @@ impl From<tst_core::transport::TransportError> for SenderError {
             kind: coarsen(kind_of_transport(&e, crate::shell_error::Direction::Send)),
             source: SenderErrorSource::Transport(e),
             input_consumed: None,
+            ended_before: false,
         }
     }
 }
@@ -154,10 +166,12 @@ impl crate::shell_error::ShellError for SenderError {
 ///    partial bundle, makes the same end-of-stream pass as
 ///    [`Self::finish`] and closes the underlying transport, or abandons
 ///    it ([`Transport::abandon`]) when the caller fired the cancel
-///    before the drop. It reports nothing: bytes it could not send as TS are dropped, with one
+///    before the drop. It reports nothing: bundles the transport did not
+///    take, or bytes it could not send as TS, are dropped, with one
 ///    `tracing` warning that carries their count. Synchronous:
-///    it takes as long as those sends and the transport's own close
-///    take; see the transport's docs. A binding object dropped without
+///    it takes as long as those sends (which wait for room on a transport
+///    that bounds them, [`Transport::begin_end`]) and the transport's own
+///    close take; see the transport's docs. A binding object dropped without
 ///    `close()` (a C handle freed, a JVM or Python object collected)
 ///    cancels the transport first, so this flush fails fast instead of
 ///    parking in a `ManagedTransport` reconnect loop against a
@@ -179,9 +193,9 @@ impl crate::shell_error::ShellError for SenderError {
 /// 3. **Graceful finish** — call [`Self::finish`]. Sends the retained
 ///    bundles, the partial bundle and whatever its end-of-stream pass
 ///    still verifies to the still-live transport, and reports what it
-///    could not send: a transport error, or `InputMalformed` for a
+///    could not deliver: a transport error, or `InputMalformed` for a
 ///    partial last packet and for bytes that never confirmed their
-///    alignment. Marks the
+///    alignment. Call it once: its error is final. Marks the
 ///    sender closed, then closes the transport, with no cancel first, so a
 ///    transport that queues (an RTSP push) writes what it holds. A binding's
 ///    `finish()` calls it without cancelling. A later `close()` or Drop
@@ -212,6 +226,9 @@ pub struct Sender<T: Transport> {
     framing: TsFraming,
     transport: T,
     closed: bool,
+    /// The end was a `finish` that returned an error: every later one says
+    /// so, never `Ok`.
+    finish_failed: bool,
     mode: TsFramingMode,
     /// Bundles that were framed and partially sent but whose transport call
     /// failed mid-sequence. The failed bundle and any remaining bundles from
@@ -252,6 +269,7 @@ impl<T: Transport> Sender<T> {
             framing: TsFraming::new(config.max_unsynced_bytes),
             transport,
             closed: false,
+            finish_failed: false,
             mode: config.framing_mode,
             pending_bundles: VecDeque::new(),
             _span: core::panic::AssertUnwindSafe(span),
@@ -358,7 +376,7 @@ impl<T: Transport> Sender<T> {
         // Drain any leftover from a previous failed call first. A failure
         // here happens BEFORE this call's `bytes` are touched.
         self.drain_pending()
-            .map_err(|e| e.with_input_consumed(false))?;
+            .map_err(|e| SenderError::from(e).with_input_consumed(false))?;
         let bundles = if self.mode == TsFramingMode::Recover {
             // NoSyncAfterLimit is the only error this path can raise, and by
             // the time it fires `bytes` has already been extended into the
@@ -449,17 +467,18 @@ impl<T: Transport> Sender<T> {
         }
         self.drain_pending()?;
         let bundles = self.framing.flush();
-        self.send_framed(bundles)
+        self.send_framed(bundles)?;
+        Ok(())
     }
 
     /// Send the bundles the framer handed out. On a failed send the
     /// bundles not yet attempted are retained behind the failed one.
-    fn send_framed(&mut self, bundles: Vec<Vec<u8>>) -> Result<(), SenderError> {
+    fn send_framed(&mut self, bundles: Vec<Vec<u8>>) -> Result<(), TransportError> {
         let mut iter = bundles.into_iter();
         for bundle in &mut iter {
             if let Err(e) = self.send_fitted(bundle) {
                 self.pending_bundles.extend(iter);
-                return Err(e.into());
+                return Err(e);
             }
         }
         Ok(())
@@ -467,7 +486,7 @@ impl<T: Transport> Sender<T> {
 
     /// Drain the `pending_bundles` queue. Returns on the first transport
     /// error, leaving the remaining bundles in the queue.
-    fn drain_pending(&mut self) -> Result<(), SenderError> {
+    fn drain_pending(&mut self) -> Result<(), TransportError> {
         while let Some(bundle) = self.pending_bundles.pop_front() {
             self.send_fitted(bundle)?;
         }
@@ -545,23 +564,40 @@ impl<T: Transport> Sender<T> {
     /// first byte of a third are enough) are sent now, because no later call comes.
     /// Nothing is cancelled first, so the sends go to the still-live
     /// transport and the transport's own close runs uncancelled (a queuing
-    /// transport writes its queue). Idempotent: `Ok(())` on a sender that
-    /// is already closed. Mirrors [`crate::MuxSender::finish`].
+    /// transport writes its queue). Mirrors [`crate::MuxSender::finish`].
+    ///
+    /// The transport is told that the end begins ([`Transport::begin_end`]).
+    /// One that bounds its last sends waits for room while the receiver makes
+    /// progress; one that does not gets one attempt.
+    ///
+    /// **Make this call once: its error is final.** The sender has ended, so
+    /// there is nothing to retry: after a `finish` that failed, every later
+    /// one returns [`TransportError::ExplicitClose`] (kind `Closed`), whose
+    /// text says that the first one reported why. After one that succeeded,
+    /// and after a `close`, a later one returns `Ok(())`.
     ///
     /// **May block** as long as the sends and the transport's close
     /// take; a watchdog holding [`Self::cancel_handle`] can end it from
-    /// another thread, and the parked send's error is returned.
+    /// another thread.
     ///
     /// # Errors
     ///
-    /// - The first send error (as [`Self::flush`]); the bundles not yet
-    ///   sent are abandoned.
-    /// - Otherwise what the transport's close could not deliver
-    ///   ([`Transport::finish`]): over `tcp://` / `tcps://`, TLS records the
-    ///   receiver had not taken when the close gave up, or what the
-    ///   kernel had not sent when the receiver reset the connection during
-    ///   the close (`Broken`).
-    /// - Otherwise [`TsFramingError::UnsentTail`] (kind `InputMalformed`)
+    /// `Ok(())` means that every byte was handed over and, where the
+    /// transport can know it, that the receiver has it: on a transport
+    /// without acknowledgements (UDP, RTP, RIST) it means "handed to the
+    /// network". Otherwise the kind says why the end stopped and the text
+    /// what was left. The first that applies:
+    ///
+    /// - [`TransportError::ExplicitClose`] (kind `Closed`): the cancel was
+    ///   fired, before or during the call, and something was left.
+    /// - The transport's own error when its connection failed
+    ///   ([`TransportError::Broken`], kind `TransportBroken`) or it refused
+    ///   the data for good (any other variant keeps its kind).
+    /// - [`TransportError::Backpressure`] (kind `Backpressure`): time ran out
+    ///   with a connection in place. The text counts the bundles not sent,
+    ///   and what the transport's close could not deliver
+    ///   ([`Transport::finish`]).
+    /// - [`TsFramingError::UnsentTail`] (kind `InputMalformed`)
     ///   when bytes are left that could not be sent as whole aligned TS
     ///   packets: a partial last packet (in both framing modes), packets
     ///   behind skipped bytes that fewer than three sync bytes confirm (two
@@ -578,17 +614,26 @@ impl<T: Transport> Sender<T> {
     /// The sender is marked closed and the transport closed whatever is
     /// returned, never abandoned, also after the caller's cancel.
     pub fn finish(&mut self) -> Result<(), SenderError> {
+        if self.finish_failed {
+            return Err(SenderError::ended_before());
+        }
         if self.closed {
             return Ok(());
         }
-        self.end(|t| t.finish())
+        let r = self.end(|t| t.finish());
+        self.finish_failed = r.is_err();
+        r
     }
 
     /// Ends the stream as [`Self::finish`] does, best-effort and without
-    /// a report: a send error is dropped, and bytes that could not be sent
-    /// as TS leave one `tracing` warning with their count. Mirrors Drop,
-    /// so explicit close == drop for AutoCloseable / __exit__ / .use { } /
-    /// tst_sender_close(...) idioms.
+    /// a report: bundles the transport did not take, or bytes that could not
+    /// be sent as TS, leave one `tracing` warning with their count. Mirrors
+    /// Drop, so explicit close == drop for AutoCloseable / __exit__ /
+    /// .use { } / tst_sender_close(...) idioms.
+    ///
+    /// It waits for room as `finish` does, except after a cancel (a
+    /// binding's close fires one first) and while a panic unwinds: then it
+    /// makes one attempt.
     ///
     /// After the caller fired the cancel ([`Self::cancel_handle`]), the
     /// transport is abandoned instead of closed
@@ -602,44 +647,60 @@ impl<T: Transport> Sender<T> {
         self.end_quietly(ending::at_end(&self.transport));
     }
 
-    /// The end of the stream, shared by `finish`, `close` and drop: one
-    /// attempt at everything a flush sends and everything the framer's
-    /// end-of-stream pass still verifies, then the sender is closed and
-    /// the transport with it (`end_transport`: `finish`'s report, or the
-    /// close or abandon an ending says). A send error is the result;
-    /// without one, the transport's report; without that, bytes the framer
-    /// could not verify.
+    /// The end of the stream, shared by `finish`, `close` and drop: the
+    /// transport learns that the end begins, then one pass over everything a
+    /// flush sends and everything the framer's end-of-stream pass still
+    /// verifies, then the sender is closed and the transport with it
+    /// (`end_transport`: `finish`'s report, or the close or abandon an
+    /// ending says). The waiting, if any, is the transport's.
     fn end(
         &mut self,
         end_transport: impl FnOnce(&mut T) -> Result<(), TransportError>,
     ) -> Result<(), SenderError> {
-        let sent = self.drain_pending().and_then(|()| {
-            let bundles = self.framing.finish();
-            self.send_framed(bundles)
-        });
-        let left = self.framing.buffered_bytes();
+        ending::begin(&mut self.transport);
+        let drained = self.drain_pending();
+        let last = self.framing.finish();
+        let sent = match drained {
+            Ok(()) => self.send_framed(last),
+            Err(e) => {
+                // Never offered, and counted with what was refused.
+                self.pending_bundles.extend(last);
+                Err(e)
+            }
+        };
+        let tail = self.framing.buffered_bytes();
         self.closed = true;
+        let cancelled = self
+            .transport
+            .cancel_handle()
+            .is_some_and(|c| c.is_cancelled());
         let ended = end_transport(&mut self.transport);
-        sent?;
-        ended?;
-        if left > 0 {
-            return Err(TsFramingError::UnsentTail { bytes: left as u64 }.into());
+        let left = self.pending_bundles.len();
+        ending::report(sent, ended, left, "bundle", cancelled)?;
+        if tail > 0 {
+            return Err(TsFramingError::UnsentTail { bytes: tail as u64 }.into());
         }
         Ok(())
     }
 
     fn end_quietly(&mut self, ending: Ending) {
-        if let Err(SenderError {
-            source: SenderErrorSource::Framing(TsFramingError::UnsentTail { bytes }),
-            ..
-        }) = self.end(|t| {
+        let ended = self.end(|t| {
             ending.apply(t);
             Ok(())
-        }) {
-            tracing::warn!(
+        });
+        match ended {
+            Ok(()) => {}
+            Err(SenderError {
+                source: SenderErrorSource::Framing(TsFramingError::UnsentTail { bytes }),
+                ..
+            }) => tracing::warn!(
                 bytes,
                 "Sender closed with bytes it could not send as whole aligned TS packets"
-            );
+            ),
+            Err(_) => tracing::warn!(
+                bundles = self.pending_bundles.len(),
+                "Sender closed with bundles the transport did not take"
+            ),
         }
     }
 
@@ -1335,8 +1396,9 @@ mod tests {
         assert_eq!(e.kind, ShellErrorKind::Backpressure, "{e:?}");
         assert!(
             matches!(
-                e.source,
-                SenderErrorSource::Transport(TransportError::Backpressure { .. })
+                &e.source,
+                SenderErrorSource::Transport(TransportError::Backpressure { msg, .. })
+                    if msg == "the receiver did not keep up: 1 bundle was not sent"
             ),
             "{e:?}"
         );
@@ -1345,7 +1407,8 @@ mod tests {
             assert!(st.delivered.is_empty());
             assert_eq!((st.sends, st.closes), (1, 1));
         }
-        assert!(s.finish().is_ok(), "a second finish is a no-op");
+        let again = s.finish().unwrap_err();
+        assert_eq!(again.kind, ShellErrorKind::Closed, "{again:?}");
         assert_eq!(state.lock().unwrap().sends, 1, "and sends nothing");
 
         // A bundle retained from an earlier refusal is refused again: the
@@ -1360,10 +1423,12 @@ mod tests {
     }
 
     #[test]
-    fn a_second_finish_reports_nothing() {
+    fn a_second_finish_does_not_report_again() {
         let (mut s, state) = sender_with(&ts_packets(1)[..100], TsFramingMode::Recover);
         assert_eq!(unsent_tail(&s.finish().unwrap_err()), Some(100));
-        assert!(s.finish().is_ok(), "the report is made once");
+        let again = s.finish().unwrap_err();
+        assert_eq!(unsent_tail(&again), None, "the report is made once");
+        assert_eq!(again.kind, ShellErrorKind::Closed);
         s.close();
         drop(s);
         let st = state.lock().unwrap();
@@ -1485,7 +1550,7 @@ mod tests {
         );
         assert_eq!(state.lock().unwrap().closes, 1, "closed despite the error");
         assert!(!s.is_alive());
-        assert!(s.finish().is_ok(), "a second finish is a no-op");
+        assert_eq!(s.finish().unwrap_err().kind, ShellErrorKind::Closed);
         assert_eq!(state.lock().unwrap().closes, 1);
     }
 

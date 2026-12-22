@@ -156,8 +156,10 @@ public class Sender extends NativeHandle {
      * are sent now, because no later call comes. It does NOT cancel first, so a transport
      * that queues (an RTSP push from {@code RtspPushSession.intoSender()}) writes its
      * queue before it ends; a {@link #sendBytes} parked on another thread holds the
-     * sender and {@code finish()} waits behind it. The sender is closed either way; a
-     * second call, and a call after {@link #close()}, do nothing. The handle still needs
+     * sender and {@code finish()} waits behind it. The sender is closed either way, so
+     * call it once: after a call that threw, every later one throws {@code CLOSED}. A
+     * second call after one that succeeded, and a call after {@link #close()}, do
+     * nothing. The handle still needs
      * {@link #close()} afterwards, which then does nothing more.
      *
      * <p>It throws the first send error (what was not yet sent is then abandoned).

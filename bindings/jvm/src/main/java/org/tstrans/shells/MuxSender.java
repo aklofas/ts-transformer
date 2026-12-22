@@ -515,9 +515,10 @@ public class MuxSender extends NativeHandle {
     /**
      * Drain every byte the muxer still holds to the transport, report the first
      * drain error, then close the transport — the lossless counterpart to
-     * {@link #close()}. The sender is closed either way; a second call is a
-     * no-op unless the sender has been cancelled (after a cancel every call
-     * throws {@code CLOSED}, a repeated one included). A call after
+     * {@link #close()}. The sender is closed either way, so call it once: after
+     * a call that threw, every later one throws {@code CLOSED}. After one that
+     * succeeded a second is a no-op unless the sender has been cancelled (after
+     * a cancel every call throws {@code CLOSED}). A call after
      * {@link #close()} is a no-op too.
      *
      * <p>Unlike {@link #close()} this does NOT cancel first: a {@code send*}

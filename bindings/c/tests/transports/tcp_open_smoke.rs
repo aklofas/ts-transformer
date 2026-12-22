@@ -491,8 +491,8 @@ fn tcp_mux_sender_finish_then_close() {
     );
     assert_eq!(
         unsafe { tst_tcp_mux_sender_finish(h) },
-        0,
-        "second finish is 0"
+        if rc == 0 { 0 } else { TstError::Closed as i32 },
+        "a second finish is 0 only after one that was"
     );
     assert_eq!(
         unsafe { tst_tcp_mux_sender_finish(std::ptr::null_mut()) },
@@ -808,12 +808,19 @@ fn tcp_mux_sender_finish_reports_the_drain_error() {
         "_finish must leave a last-error string describing the drain failure"
     );
 
-    // `finish` closes the sender whatever the drain outcome, so the second
-    // call takes the already-closed path and is quiet.
+    // `finish` closes the sender whatever the drain outcome and its error is
+    // final, so a second call never reads as success.
     assert_eq!(
         unsafe { tst_tcp_mux_sender_finish(h) },
-        0,
-        "second finish must be 0 even after a reported drain error"
+        TstError::Closed as i32,
+        "second finish must not be 0 after a reported drain error"
+    );
+    let msg = unsafe { std::ffi::CStr::from_ptr(tstrans::error::tst_get_last_error_str()) }
+        .to_str()
+        .unwrap_or("");
+    assert!(
+        msg.contains("the sender has ended; its first finish() reported why"),
+        "last error: {msg}"
     );
 
     unsafe { tst_tcp_mux_sender_close(h) };
