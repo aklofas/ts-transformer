@@ -452,7 +452,7 @@ where
 ///
 /// Resolution to a socket address happens at connect time.
 pub fn connect_tls(url: &TcpUrl, cfg: &TcpConfig) -> Result<TcpTransport, TcpError> {
-    cfg.check_pkt_size()?;
+    cfg.check_values()?;
     // Before the `ca` file is read, as before any socket.
     let given = cfg.given_addrs(url.port)?;
     let roots = if let Some(ca_path) = &cfg.ca {
@@ -635,7 +635,7 @@ pub fn accept_tls(
     cfg: &TcpConfig,
     server_config: Arc<ServerConfig>,
 ) -> Result<TcpTransport, TcpError> {
-    cfg.check_pkt_size()?;
+    cfg.check_values()?;
     apply_knobs(&socket, cfg).map_err(TcpError::Io)?;
     let conn = ServerConnection::new(server_config)
         .map_err(|e| TcpError::Tls(format!("ServerConnection::new: {e}")))?;

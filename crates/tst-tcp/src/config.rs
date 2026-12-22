@@ -93,11 +93,11 @@ impl TcpConfig {
         self.pkt_size.unwrap_or(Self::DEFAULT_PKT_SIZE)
     }
 
-    /// Refuse `pkt_size` 0: a receiver would read into an empty buffer and
-    /// report the stream closed at once, and every send would fail. Every
-    /// open calls this before its socket, so the range of `end_timeout` is
-    /// checked here too.
-    pub(crate) fn check_pkt_size(&self) -> Result<(), crate::error::TcpError> {
+    /// The values every open refuses before its socket: `pkt_size` 0 (a
+    /// receiver would read into an empty buffer and report the stream closed
+    /// at once, and every send would fail) and an `end_timeout` outside its
+    /// range.
+    pub(crate) fn check_values(&self) -> Result<(), crate::error::TcpError> {
         if self.pkt_size == Some(0) {
             return Err(crate::error::TcpError::InvalidConfig(
                 "pkt_size must be positive".into(),
@@ -116,6 +116,7 @@ impl TcpConfig {
     pub(crate) const END_TIMEOUT_RANGE: std::ops::RangeInclusive<Duration> =
         Duration::from_secs(1)..=Duration::from_secs(60);
 
+    /// [`Self::end_timeout`], or 5 s where it is not set.
     pub fn end_timeout_or_default(&self) -> Duration {
         self.end_timeout.unwrap_or(Duration::from_secs(5))
     }

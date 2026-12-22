@@ -1525,6 +1525,22 @@ mod tls {
         assert_eq!(ended, Err(TransportError::ExplicitClose));
     }
 
+    /// The library's own wake is no caller's cancel: the close keeps its
+    /// bound, and `finish` reports the records it left as `Broken`.
+    #[test]
+    fn finish_after_a_wake_reports_the_records_left_as_broken_loopback() {
+        let certs = Certs::new();
+        let rx = StallingReceiver::spawn(&certs, 2, Duration::from_secs(1));
+        let mut t = TcpTransport::connect(&certs.url(rx.port)).expect("connect");
+        hold_records(&mut t, &numbered(BUNDLE * 16000), &rx.rounds);
+        Transport::cancel_handle(&t)
+            .expect("a cancel handle")
+            .wake();
+        rx.closing.send(Instant::now()).expect("the receiver waits");
+        let ended = Transport::finish(&mut t);
+        assert_records_left(ended.as_ref().err(), &format!("finish returned {ended:?}"));
+    }
+
     /// Through `ManagedTransport`, over a receiver stalled past the bound:
     /// after the caller's cancel of the wrapper, `finish` reports the records
     /// the receiver never took as the cancel, without waiting for it;

@@ -264,7 +264,7 @@ impl TcpListenerBuilder {
     /// - TLS handshake setup fails (for `tcps://`).
     /// - The TLS feature is disabled but the URL used `tcps://`.
     pub fn build(&self) -> Result<TcpListener, TcpError> {
-        self.config.check_pkt_size()?;
+        self.config.check_values()?;
         let mut listener = TcpListener::from_parsed(&self.url)?;
         // Apply any builder-set config overrides.
         *listener.config_mut() = self.config.clone();

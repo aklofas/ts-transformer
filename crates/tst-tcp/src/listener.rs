@@ -158,7 +158,7 @@ impl TcpListener {
             return Err(TcpError::Closed);
         }
         // `config_mut` may have set it after the bind.
-        self.config.check_pkt_size()?;
+        self.config.check_values()?;
         let (sock, peer) = loop {
             if !self.alive.load(Ordering::Acquire) {
                 return Err(TcpError::Closed);
