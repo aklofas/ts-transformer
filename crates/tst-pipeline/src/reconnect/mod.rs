@@ -244,9 +244,11 @@ use std::sync::Mutex;
 use std::thread;
 use tracing::{debug, info, warn};
 use tst_core::cancel::CancelSlot;
-use tst_core::transport::{BrokenCause, Transport, TransportCancel, TransportError};
+use tst_core::transport::{
+    BrokenCause, EndClock, RECEIVER_BEHIND, Transport, TransportCancel, TransportError,
+};
 
-use crate::ending::Ending;
+use crate::ending::{Ending, behind, not_sent};
 
 tst_core::binding_record! {
     /// Frozen reconnect and gap telemetry snapshot of a managed
@@ -458,10 +460,20 @@ impl ManagedStatsHandle {
 ///
 /// # Closing
 ///
+/// After [`Transport::begin_end`] (a shell calls it at the start of its end)
+/// [`Self::close`] and [`Transport::finish`] first wait for the worker to
+/// deliver the gap buffer: for 5 s in all, over a
+/// reconnect too, or until a connection that is in place has taken nothing
+/// for 1 s. In that time a full gap buffer makes a send wait, and evicts
+/// nothing. Every connection is told how much time is left. In `Blocking`
+/// mode no attempt starts after that time, and a dial that goes through the
+/// factory's cancel slot is ended with it.
+///
 /// [`Self::close`] (via the `Transport::close` trait method), `Drop`, and
 /// [`Self::cancel_handle`]'s `cancel()` all run the same terminal
 /// transition: latch closed, wake a backoff wait, and fire the live
-/// inner's wake handle. `close()` then joins any active background
+/// inner's wake handle; with no worker running, `close` and `finish` end
+/// the live inner before it. `close()` joins any active background
 /// worker; that join is bounded by an in-flight `factory()` call, or an
 /// in-flight [`Transport::abandon`] of a connection the worker gave up on
 /// (which must not wait), at most — a drain send parked in the inner
@@ -550,7 +562,12 @@ pub struct ManagedTransport<T: Transport> {
     /// `close` or `abandon` ran: the first end wins. The latch cannot say
     /// so, as a caller's cancel latches it too.
     ended: bool,
+    /// What an end may take in all.
+    end_timeout: Duration,
 }
+
+/// The refusal of a full gap buffer.
+const GAP_FULL: &str = "gap buffer full";
 
 impl<T: Transport + 'static> ManagedTransport<T> {
     /// Wrap `inner`, rebuilding it with `factory` under `policy`.
@@ -623,6 +640,7 @@ impl<T: Transport + 'static> ManagedTransport<T> {
             factory_cancel,
             silent: None,
             ended: false,
+            end_timeout: EndClock::BUDGET,
         })
     }
 
@@ -903,10 +921,7 @@ impl<T: Transport + 'static> ManagedTransport<T> {
                     // Admission and recovery are separate: a message refused
                     // by a full `Reject` buffer still leaves a backlog that
                     // needs its worker.
-                    let refused = matches!(
-                        gap.enqueue(bytes.to_vec()),
-                        Err(gap_buffer::GapBufferError::Full)
-                    );
+                    let refused = self.enqueue(&mut gap, bytes).is_err();
                     let restart = if worker_active {
                         false
                     } else {
@@ -933,7 +948,7 @@ impl<T: Transport + 'static> ManagedTransport<T> {
                         return Err(self.latch.error());
                     }
                     return Err(TransportError::Backpressure {
-                        msg: "gap buffer full".into(),
+                        msg: GAP_FULL.into(),
                         errno_code: None,
                     });
                 }
@@ -975,6 +990,7 @@ impl<T: Transport + 'static> ManagedTransport<T> {
                 cause: BrokenCause::Unspecified,
             })?;
             if let Some(transport) = transport_guard.as_mut() {
+                self.shared.end.tell(transport);
                 match transport.send_bytes(bytes) {
                     Ok(()) => {
                         let Some(trip) = self
@@ -990,16 +1006,10 @@ impl<T: Transport + 'static> ManagedTransport<T> {
                         retired = transport_guard.take().map(|t| (t, trip));
                         self.active.clear();
                     }
-                    Err(TransportError::Backpressure { errno_code, .. }) => {
+                    Err(e @ TransportError::Backpressure { .. }) => {
                         // Backpressure is recoverable without reconnect — propagate.
-                        // Caller may retry the same bytes. Forward the inner
-                        // errno_code: the wrapper does not have its
-                        // own libsrt origin, so the only meaningful errno_code on
-                        // this path is the one the inner transport supplied.
-                        return Err(TransportError::Backpressure {
-                            msg: "inner backpressure".into(),
-                            errno_code,
-                        });
+                        // Caller may retry the same bytes.
+                        return Err(e);
                     }
                     Err(TransportError::TooLarge { len, max }) => {
                         return Err(TransportError::TooLarge { len, max });
@@ -1087,7 +1097,7 @@ impl<T: Transport + 'static> ManagedTransport<T> {
             if self.latch.is_closed() {
                 return Err(self.latch.error());
             }
-            let queued = gap.enqueue_tracked(bytes.to_vec());
+            let queued = self.enqueue(&mut gap, bytes);
             if self.policy.mode == ReconnectMode::Background {
                 // Under the gap lock (invariant 2); spawn happens after
                 // the lock drops (invariant 3). Also for a refused message:
@@ -1099,7 +1109,7 @@ impl<T: Transport + 'static> ManagedTransport<T> {
             queued
         };
         let gap_full = || TransportError::Backpressure {
-            msg: "gap buffer full".into(),
+            msg: GAP_FULL.into(),
             errno_code: None,
         };
         if self.policy.mode == ReconnectMode::Background {
@@ -1197,19 +1207,12 @@ impl<T: Transport + 'static> ManagedTransport<T> {
             let Some((seq, msg)) = lock_gap().begin_send() else {
                 return Ok(());
             }; // gap lock dropped — never held across the send below
+            self.shared.end.tell(transport);
             let outcome = transport.send_bytes(&msg);
             let mut gap = lock_gap();
             match outcome {
                 Ok(()) => {
                     gap.finish_send(seq);
-                }
-                Err(TransportError::Backpressure { errno_code, .. }) => {
-                    gap.abort_send(seq);
-                    // Forward the inner errno_code.
-                    return Err(TransportError::Backpressure {
-                        msg: "drain backpressure".into(),
-                        errno_code,
-                    });
                 }
                 Err(TransportError::Broken {
                     errno_code, cause, ..
@@ -1319,6 +1322,11 @@ impl<T: Transport + 'static> ManagedTransport<T> {
                     "backoff before next attempt",
                 );
             }
+            if self.shared.end.left().is_some_and(|left| left <= wait) {
+                // No attempt starts after the end's budget, and a wait that
+                // would outlast it is not begun.
+                return Err(not_replaced());
+            }
             if self.shutdown.wait_timeout(wait) {
                 // close()/cancel() latched during the backoff wait — same
                 // exit as the loop-top closed check, just prompt.
@@ -1327,7 +1335,7 @@ impl<T: Transport + 'static> ManagedTransport<T> {
             self.shared
                 .reconnect_attempts
                 .fetch_add(1, std::sync::atomic::Ordering::Relaxed);
-            match (self.factory)() {
+            match self.dial() {
                 Ok(new_inner) => {
                     match install_fresh_inner(
                         &self.inner,
@@ -1376,6 +1384,12 @@ impl<T: Transport + 'static> ManagedTransport<T> {
                     return drained;
                 }
                 Err(TransportError::ExplicitClose) => {
+                    if !self.latch.is_closed()
+                        && self.shared.end.left().is_some_and(|left| left.is_zero())
+                    {
+                        // The end's budget ended the dial, not a cancel.
+                        return Err(not_replaced());
+                    }
                     // The dial was cancelled, not refused: stop dialling.
                     return Err(self.inner_cancelled());
                 }
@@ -1409,6 +1423,7 @@ impl<T: Transport + 'static> ManagedTransport<T> {
             })?;
             match transport_guard.as_mut() {
                 Some(transport) => {
+                    self.shared.end.tell(transport);
                     let sent = transport.send_bytes(bytes);
                     if sent.is_ok()
                         && let Some(silent) = self.silent.as_deref()
@@ -1437,6 +1452,56 @@ impl<T: Transport + 'static> ManagedTransport<T> {
             }),
             Err(e) => Err(e),
         }
+    }
+
+    /// The factory's call on the caller's thread. In an end, a dial through
+    /// the factory's cancel slot is ended when the budget is spent.
+    fn dial(&self) -> Result<T, TransportError> {
+        let Some(left) = self.shared.end.left() else {
+            return (self.factory)();
+        };
+        let done = Shutdown::new();
+        thread::scope(|scope| {
+            // Without the thread (the OS refused one) the dial takes the
+            // factory's own time.
+            let _ = thread::Builder::new()
+                .name("tst-end-dial".into())
+                .spawn_scoped(scope, || {
+                    if !done.wait_timeout(left) {
+                        self.factory_cancel.wake();
+                    }
+                });
+            let dialled = (self.factory)();
+            done.signal();
+            dialled
+        })
+    }
+
+    /// Queue a message. In an end nothing is evicted for it: a full buffer
+    /// refuses it under either policy, and the send waits for room.
+    fn enqueue(
+        &self,
+        gap: &mut GapBuffer,
+        bytes: &[u8],
+    ) -> Result<Option<u64>, gap_buffer::GapBufferError> {
+        if self.shared.end.has_begun() && gap.len() >= self.policy.gap_buffer_capacity {
+            return Err(gap_buffer::GapBufferError::Full);
+        }
+        gap.enqueue_tracked(bytes.to_vec())
+    }
+
+    /// A background worker owns reconnect and drain.
+    fn worker_is_active(&self) -> bool {
+        self.shared
+            .bg_active
+            .load(std::sync::atomic::Ordering::Acquire)
+    }
+
+    fn queued(&self) -> usize {
+        self.gap
+            .lock()
+            .expect("BUG: gap lock poisoned — gap buffer is invariant-critical")
+            .len()
     }
 
     /// Spawn the per-outage worker. Callers must NOT hold the gap lock
@@ -1499,7 +1564,34 @@ impl<T: Transport + 'static> ManagedTransport<T> {
 
 impl<T: Transport + 'static> Transport for ManagedTransport<T> {
     fn send_bytes(&mut self, msg: &[u8]) -> Result<(), TransportError> {
-        self.send_managed(msg)
+        loop {
+            match self.send_managed(msg) {
+                Err(TransportError::Backpressure { msg: why, .. })
+                    if why == GAP_FULL
+                        && self.shared.end.wait_until(&self.shutdown, || {
+                            !self.worker_is_active()
+                                || self.queued() < self.policy.gap_buffer_capacity
+                        }) => {}
+                Err(TransportError::Backpressure { msg: why, .. })
+                    if why == GAP_FULL && self.latch.is_closed() =>
+                {
+                    return Err(self.latch.error());
+                }
+                r => return r,
+            }
+        }
+    }
+
+    /// Runs one budget over the gap buffer, the connection in place and every
+    /// connection installed later: 5 s, or `left` where that is less. Never
+    /// waits for the inner transport, which a worker's send may hold.
+    fn begin_end(&mut self, left: Option<Duration>) -> bool {
+        if self.ended {
+            return false;
+        }
+        let budget = left.map_or(self.end_timeout, |left| left.min(self.end_timeout));
+        self.shared.end.begin(budget);
+        true
     }
 
     fn max_payload(&self) -> usize {
@@ -1540,11 +1632,7 @@ impl<T: Transport + 'static> Transport for ManagedTransport<T> {
         if self.latch.is_closed() {
             return false;
         }
-        if self
-            .shared
-            .bg_active
-            .load(std::sync::atomic::Ordering::Acquire)
-        {
+        if self.worker_is_active() {
             return true; // background reconnect in progress — recovering, not dead
         }
         // Mutex-poisoning policy (safe-default on poison): false matches the
@@ -1559,15 +1647,51 @@ impl<T: Transport + 'static> Transport for ManagedTransport<T> {
     /// Closes the live inner transport whatever the latch says: a caller's
     /// cancel and a shell's own wake both set it, so the shell above
     /// decides, and calls [`Transport::abandon`] after the caller's cancel.
+    ///
+    /// After [`Transport::begin_end`] it first waits, within that budget, for
+    /// a background worker to deliver the gap buffer.
     fn close(&mut self) {
         self.end(|t| t.close());
+        if self.shared.end.has_begun() && !self.latch.is_cancelled() {
+            let messages = self.queued();
+            if messages > 0 {
+                warn!(
+                    target: "tst_pipeline::reconnect",
+                    messages,
+                    "closed with queued messages that were not sent",
+                );
+            }
+        }
     }
 
-    /// As [`Transport::close`], with the live inner transport's own report
-    /// ([`Transport::finish`]); `Ok(())` when there is no live inner
-    /// transport.
+    /// As [`Transport::close`], and says what is left: the queued messages
+    /// not sent, `Broken` when the connection was lost and not replaced,
+    /// `Backpressure` with one in place, joined to the live inner transport's
+    /// own report ([`Transport::finish`]). `ExplicitClose` after a cancel
+    /// with something left.
     fn finish(&mut self) -> Result<(), TransportError> {
-        self.end(|t| t.finish()).unwrap_or(Ok(()))
+        let (inner, woken) = self.end(|t| t.finish());
+        // Without an inner transport there is no connection. The report of
+        // one this wrapper had to wake says only that.
+        let lost = self.shared.end.is_down() || inner.is_none();
+        let mut report = match inner {
+            Some(r) if !woken => r,
+            _ => Ok(()),
+        };
+        let queued = self.queued();
+        if queued > 0 {
+            report = Err(left_in_the_gap(queued, lost, report));
+        } else if woken {
+            // The worker's last delivery came too late to be followed up.
+            report = Err(TransportError::Backpressure {
+                msg: RECEIVER_BEHIND.into(),
+                errno_code: None,
+            });
+        }
+        if report.is_err() && self.latch.is_cancelled() {
+            return Err(TransportError::ExplicitClose);
+        }
+        report
     }
 
     /// As [`Transport::close`], with the inner transport's `abandon` in
@@ -1605,12 +1729,72 @@ impl<T: Transport + 'static> Transport for ManagedTransport<T> {
     }
 }
 
+/// The connection was lost, and the end's budget ended the reconnect.
+fn not_replaced() -> TransportError {
+    TransportError::Broken {
+        msg: "the connection was lost and not replaced".into(),
+        errno_code: None,
+        cause: BrokenCause::Unspecified,
+    }
+}
+
+/// What `finish` reports for `queued` messages left in the gap buffer, with
+/// what the inner transport reported of its own.
+fn left_in_the_gap(queued: usize, lost: bool, inner: Result<(), TransportError>) -> TransportError {
+    let queued = not_sent(queued, "queued message");
+    let not_replaced = "the connection was lost and not replaced";
+    match inner {
+        Err(TransportError::Broken {
+            msg,
+            errno_code,
+            cause,
+        }) => TransportError::Broken {
+            msg: format!("{not_replaced}: {queued}; {msg}"),
+            errno_code,
+            cause,
+        },
+        _ if lost => TransportError::Broken {
+            msg: format!("{not_replaced}: {queued}"),
+            errno_code: None,
+            cause: BrokenCause::Unspecified,
+        },
+        Ok(()) => TransportError::Backpressure {
+            msg: format!("{RECEIVER_BEHIND}: {queued}"),
+            errno_code: None,
+        },
+        Err(TransportError::Backpressure { msg, errno_code }) => TransportError::Backpressure {
+            msg: behind(&queued, &msg),
+            errno_code,
+        },
+        Err(other) => other,
+    }
+}
+
 impl<T: Transport + 'static> ManagedTransport<T> {
     /// The body of `close`, `finish` and `abandon`: `end_inner` ends the
     /// live inner transport, and its result is returned (`None` without
-    /// one).
-    fn end<R>(&mut self, end_inner: impl FnOnce(&mut T) -> R) -> Option<R> {
+    /// one), with whether a worker was still running and had to be woken.
+    ///
+    /// Without a worker the inner transport is ended FIRST: fired before it,
+    /// this wrapper's wake would have closed the connection its `finish` is
+    /// asked about.
+    fn end<R>(&mut self, end_inner: impl FnOnce(&mut T) -> R) -> (Option<R>, bool) {
         self.ended = true;
+        self.shared
+            .end
+            .wait_until(&self.shutdown, || !self.worker_is_active());
+        let woken = self.worker_is_active();
+        if woken {
+            self.wake_for_the_end();
+        }
+        let r = self.end_inner(end_inner);
+        if !woken {
+            self.wake_for_the_end();
+        }
+        (r, woken)
+    }
+
+    fn wake_for_the_end(&self) {
         // Latch, wake the backoff wait, AND fire the live inner's wake
         // handle and the factory's slot BEFORE the join below: a worker
         // parked inside an inner `send_bytes` or inside a factory call (a
@@ -1620,6 +1804,9 @@ impl<T: Transport + 'static> ManagedTransport<T> {
         // with none).
         self.latch
             .terminal(&self.shutdown, &self.active, &self.factory_cancel);
+    }
+
+    fn end_inner<R>(&self, end_inner: impl FnOnce(&mut T) -> R) -> Option<R> {
         // Join an active worker. Bounded: it exits at its next shutdown
         // check; a factory call in flight returns first, at once when its
         // dial went through the slot, else at the factory's own timeout.
@@ -1646,6 +1833,9 @@ impl<T: Transport + 'static> ManagedTransport<T> {
         if let Ok(mut guard) = self.inner.lock()
             && let Some(t) = guard.as_mut()
         {
+            if !self.latch.is_closed() {
+                self.shared.end.tell(t);
+            }
             return Some(end_inner(t));
         }
         None
@@ -2950,9 +3140,10 @@ mod ending_tests {
     }
 
     /// A shell's wake of the wrapper (`MuxSender::close` fires it) is not
-    /// the caller's cancel: the inner's `finish` keeps its own report.
+    /// the caller's cancel, but `finish` reports what is left as one: the
+    /// sender was closed from elsewhere.
     #[test]
-    fn finish_after_a_wake_keeps_the_inner_report() {
+    fn finish_after_a_wake_reports_the_cancel() {
         use crate::ending::testing::Reporting;
         let (t, _) = Reporting::new();
         let mut m = ManagedTransport::new(
@@ -2962,7 +3153,7 @@ mod ending_tests {
         )
         .expect("the policy validates");
         m.cancel_handle().expect("a cancel handle").wake();
-        assert_eq!(m.finish(), Err(Reporting::report()));
+        assert_eq!(m.finish(), Err(TransportError::ExplicitClose));
     }
 
     #[test]

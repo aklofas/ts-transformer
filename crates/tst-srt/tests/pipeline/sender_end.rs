@@ -7,8 +7,8 @@ use std::sync::mpsc;
 use std::thread;
 use std::time::{Duration, Instant};
 
-use tst_core::transport::RecvTransport;
-use tst_pipeline::{Sender, SenderConfig, ShellErrorKind};
+use tst_core::transport::{RecvTransport, Transport, TransportError};
+use tst_pipeline::{ManagedTransport, ReconnectPolicy, Sender, SenderConfig, ShellErrorKind};
 use tst_srt::{SrtListenerBuilder, SrtSocketBuilder, SrtTransport};
 use tst_test_helpers::timing::scaled;
 
@@ -52,11 +52,15 @@ fn stalled_receiver() -> (SocketAddr, mpsc::Sender<Instant>, mpsc::Receiver<Read
 
 /// A connected sender's transport with a 100 ms send timeout.
 fn transport(addr: SocketAddr) -> SrtTransport {
+    transport_with(addr, Duration::from_secs(5))
+}
+
+fn transport_with(addr: SocketAddr, linger: Duration) -> SrtTransport {
     let socket = SrtSocketBuilder::new()
         .latency(Duration::from_millis(20))
         .send_buf_bytes(BUFFER)
         .send_timeout(Duration::from_millis(100))
-        .linger(Duration::from_secs(5))
+        .linger(linger)
         .connect(addr)
         .expect("connect");
     SrtTransport::new(socket)
@@ -64,7 +68,7 @@ fn transport(addr: SocketAddr) -> SrtTransport {
 
 /// Pushes TS until the send buffer refuses a bundle; how many bytes the
 /// sender was given.
-fn fill(sender: &mut Sender<SrtTransport>) -> usize {
+fn fill<T: Transport>(sender: &mut Sender<T>) -> usize {
     let mut ts = vec![0xffu8; 188 * 7 * 20];
     for packet in ts.chunks_mut(188) {
         packet[..4].copy_from_slice(&[0x47, 0x1f, 0xff, 0x10]);
@@ -101,4 +105,29 @@ fn an_srt_receiver_that_pauses_400_ms_gets_every_bundle_loopback() {
             .expect("the receiver reads to the end");
         assert_eq!(got, pushed, "{name}: the receiver ended with {ended}");
     }
+}
+
+/// The managed wrapper asks its connection before it fires its own cancel,
+/// which would have closed the socket.
+#[test]
+fn a_managed_srt_finish_reports_what_the_receiver_has_not_acknowledged_loopback() {
+    require_loopback!();
+    let (addr, go, _done) = stalled_receiver();
+    let managed = ManagedTransport::new(
+        transport_with(addr, Duration::from_secs(1)),
+        || Err(TransportError::Closed),
+        ReconnectPolicy::default(),
+    )
+    .expect("the policy validates");
+    let mut sender = Sender::new(managed, SenderConfig::default());
+    fill(&mut sender);
+    let e = sender.finish().expect_err("nobody reads");
+    assert_eq!(e.kind, ShellErrorKind::Backpressure, "{e}");
+    let text = e.to_string();
+    assert!(text.contains("the receiver did not keep up"), "{text}");
+    assert!(
+        text.ends_with("bytes were not acknowledged before the connection closed"),
+        "{text}"
+    );
+    drop(go);
 }

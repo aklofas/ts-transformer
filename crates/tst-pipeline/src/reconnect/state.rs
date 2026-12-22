@@ -20,7 +20,7 @@ use std::time::{Duration, Instant};
 
 use tst_core::cancel::CancelSlot;
 use tst_core::mpegts::common::SRT_TS_BUNDLE_BYTES;
-use tst_core::transport::{Transport, TransportError};
+use tst_core::transport::{EndClock, Transport, TransportError};
 
 use tracing::warn;
 
@@ -261,6 +261,8 @@ pub(crate) struct ManagedShared {
     /// budget starts. Zeroed by an answer and by a give-up. Read and
     /// written only when silent-peer detection is armed.
     pub(crate) unanswered_attempts: AtomicU32,
+    /// The sender's end, once it has begun.
+    pub(crate) end: EndState,
 }
 
 impl Default for ManagedShared {
@@ -278,7 +280,122 @@ impl Default for ManagedShared {
             // is only ever the pre-construction placeholder.
             max_payload: AtomicUsize::new(SRT_TS_BUNDLE_BYTES),
             unanswered_attempts: AtomicU32::new(0),
+            end: EndState::default(),
         }
+    }
+}
+
+/// What the wrapper and its worker share about the sender's end
+/// ([`Transport::begin_end`]). Its lock is a leaf: nothing is called and no
+/// other lock is taken under it.
+#[derive(Debug, Default)]
+pub(crate) struct EndState {
+    /// `clock` is set. Read on every send, which then takes no lock.
+    begun: AtomicBool,
+    clock: Mutex<Option<EndClock>>,
+    /// The connection in place has been told of the end. Written with
+    /// `inner` held.
+    told: AtomicBool,
+    /// The connection was lost and none is installed yet. The `inner` slot
+    /// cannot say so: it keeps the dead connection until the next install.
+    down: AtomicBool,
+    /// Messages the worker delivered.
+    delivered: AtomicU64,
+}
+
+impl EndState {
+    pub(crate) fn begin(&self, budget: Duration) {
+        *self.lock() = Some(EndClock::new(budget));
+        self.begun.store(true, Ordering::Release);
+    }
+
+    pub(crate) fn has_begun(&self) -> bool {
+        self.begun.load(Ordering::Acquire)
+    }
+
+    /// What is left of the end's budget; `None` before the end.
+    pub(crate) fn left(&self) -> Option<Duration> {
+        if !self.has_begun() {
+            return None;
+        }
+        self.lock().as_ref().map(EndClock::left)
+    }
+
+    /// The end may still wait: it has begun, has time left and has not given
+    /// up on the receiver.
+    fn may_wait(&self) -> bool {
+        self.has_begun() && self.lock().as_ref().and_then(EndClock::next_wait).is_some()
+    }
+
+    /// Give up on a receiver that takes nothing: nothing is waited for any
+    /// more.
+    fn give_up(&self) {
+        if let Some(clock) = self.lock().as_mut() {
+            let _ = clock.refuse(None);
+        }
+    }
+
+    /// Tell the connection in place, once, that the end has begun. The
+    /// caller holds `inner`, and calls it before every send.
+    pub(crate) fn tell<T: Transport>(&self, t: &mut T) {
+        if let Some(left) = self.left()
+            && !self.told.swap(true, Ordering::AcqRel)
+        {
+            t.begin_end(Some(left));
+        }
+    }
+
+    /// The connection was lost.
+    pub(crate) fn lost(&self) {
+        self.down.store(true, Ordering::Release);
+    }
+
+    /// A new connection is in place. The caller holds `inner`.
+    fn installed(&self) {
+        self.told.store(false, Ordering::Release);
+        self.down.store(false, Ordering::Release);
+    }
+
+    pub(crate) fn is_down(&self) -> bool {
+        self.down.load(Ordering::Acquire)
+    }
+
+    pub(crate) fn count_delivered(&self) {
+        self.delivered.fetch_add(1, Ordering::AcqRel);
+    }
+
+    /// Wait in the end until `done`. `false` without it: before an end, once
+    /// `shutdown` is signalled, when the budget is spent, or after
+    /// [`EndClock::IDLE`] without a delivery while a connection is in place.
+    /// While none is, the worker re-dials and only the budget counts.
+    pub(crate) fn wait_until(&self, shutdown: &Shutdown, done: impl Fn() -> bool) -> bool {
+        const LOOK: Duration = Duration::from_millis(10);
+        let mut seen = self.delivered.load(Ordering::Acquire);
+        let mut since = Instant::now();
+        loop {
+            if !self.may_wait() {
+                return false;
+            }
+            if done() {
+                return true;
+            }
+            let delivered = self.delivered.load(Ordering::Acquire);
+            if delivered != seen || self.is_down() {
+                seen = delivered;
+                since = Instant::now();
+            }
+            if since.elapsed() >= EndClock::IDLE {
+                self.give_up();
+                return false;
+            }
+            if shutdown.wait_timeout(LOOK) {
+                return false;
+            }
+        }
+    }
+
+    fn lock(&self) -> std::sync::MutexGuard<'_, Option<EndClock>> {
+        self.clock.lock().unwrap_or_else(PoisonError::into_inner)
     }
 }
 
@@ -397,6 +514,7 @@ pub(crate) fn install_fresh_inner<T: Transport>(
             return Install::InnerPoisoned;
         };
         *guard = Some(new_inner);
+        shared.end.installed();
         if let Some(silent) = silent {
             // A leaf lock under `inner` (locking invariant 6).
             silent

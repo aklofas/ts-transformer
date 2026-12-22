@@ -1,0 +1,480 @@
+//! The end of a managed sender: `finish()` and `close()` wait for the gap
+//! buffer within one budget, tell every connection that the end has begun,
+//! and `finish()` says what was left.
+
+use crate::common::broken;
+
+use std::sync::atomic::{AtomicBool, AtomicU64, AtomicUsize, Ordering::SeqCst};
+use std::sync::{Arc, Mutex};
+use std::time::{Duration, Instant};
+use tst_test_helpers::timing::scaled;
+
+use tst_core::cancel::FlagCancel;
+use tst_core::transport::{Transport, TransportCancel, TransportError};
+use tst_pipeline::{
+    BackoffStrategy, FactoryCancel, ManagedTransport, OverflowPolicy, ReconnectMode,
+    ReconnectPolicy, Sender, SenderConfig, SenderError, ShellErrorKind,
+};
+
+/// One bundle of seven TS packets.
+const BUNDLE: usize = 1316;
+
+fn ms(n: u64) -> Duration {
+    Duration::from_millis(n)
+}
+
+/// What a connection does with a send.
+#[derive(Clone, Copy, PartialEq)]
+enum Does {
+    Take,
+    Break,
+    /// Refuse for lack of room, as a transport told of an end does for good.
+    Refuse,
+    /// Wait inside the send until the cancel.
+    Park,
+}
+
+/// What the test and every connection of one sender share.
+struct Peer {
+    first: Mutex<Does>,
+    later: Mutex<Does>,
+    /// No dial succeeds before this.
+    up_at: Mutex<Instant>,
+    delivered: AtomicUsize,
+    dials: AtomicUsize,
+    /// The time left each connection was told, in milliseconds.
+    told: Mutex<Vec<u64>>,
+    /// The cancel was latched when a connection's `finish` ran.
+    finished_cancelled: Mutex<Vec<bool>>,
+    dropped_while_parked: AtomicBool,
+    last_dial_ms: AtomicU64,
+}
+
+struct Connection {
+    peer: Arc<Peer>,
+    first: bool,
+    cancel: FlagCancel,
+}
+
+impl Transport for Connection {
+    fn send_bytes(&mut self, m: &[u8]) -> Result<(), TransportError> {
+        if self.cancel.is_cancelled() {
+            return Err(TransportError::ExplicitClose);
+        }
+        let does = *if self.first {
+            self.peer.first.lock().unwrap()
+        } else {
+            self.peer.later.lock().unwrap()
+        };
+        match does {
+            Does::Take => {
+                self.peer.delivered.fetch_add(m.len(), SeqCst);
+                Ok(())
+            }
+            Does::Break => Err(broken("gone")),
+            Does::Refuse => Err(TransportError::Backpressure {
+                msg: "full".into(),
+                errno_code: None,
+            }),
+            Does::Park => {
+                while !self.cancel.is_cancelled() {
+                    std::thread::sleep(ms(2));
+                }
+                self.peer.dropped_while_parked.store(true, SeqCst);
+                Err(TransportError::ExplicitClose)
+            }
+        }
+    }
+    fn max_payload(&self) -> usize {
+        BUNDLE
+    }
+    fn is_alive(&self) -> bool {
+        true
+    }
+    fn close(&mut self) {}
+    fn finish(&mut self) -> Result<(), TransportError> {
+        let cancelled = self.cancel.is_cancelled();
+        self.peer.finished_cancelled.lock().unwrap().push(cancelled);
+        Ok(())
+    }
+    fn begin_end(&mut self, left: Option<Duration>) -> bool {
+        let left = left.expect("the wrapper passes what is left");
+        let left = u64::try_from(left.as_millis()).unwrap();
+        self.peer.told.lock().unwrap().push(left);
+        true
+    }
+    fn cancel_handle(&self) -> Option<Arc<dyn TransportCancel + Send + Sync>> {
+        Some(Arc::new(self.cancel.clone()))
+    }
+}
+
+fn policy(mode: ReconnectMode) -> ReconnectPolicy {
+    ReconnectPolicy::default()
+        .with_mode(mode)
+        .with_max_attempts(None)
+        .with_backoff(BackoffStrategy::Constant(ms(20)))
+        .with_gap_buffer_capacity(1_000)
+}
+
+fn managed(
+    policy: ReconnectPolicy,
+    down_for: Duration,
+) -> (ManagedTransport<Connection>, Arc<Peer>) {
+    let began = Instant::now();
+    let peer = Arc::new(Peer {
+        first: Mutex::new(Does::Take),
+        later: Mutex::new(Does::Take),
+        up_at: Mutex::new(began + down_for),
+        delivered: AtomicUsize::new(0),
+        dials: AtomicUsize::new(0),
+        told: Mutex::default(),
+        finished_cancelled: Mutex::default(),
+        dropped_while_parked: AtomicBool::new(false),
+        last_dial_ms: AtomicU64::new(0),
+    });
+    let connect = |peer: &Arc<Peer>, first| Connection {
+        peer: Arc::clone(peer),
+        first,
+        cancel: FlagCancel::new(),
+    };
+    let dialled = Arc::clone(&peer);
+    let m = ManagedTransport::new(
+        connect(&peer, true),
+        move || {
+            dialled.dials.fetch_add(1, SeqCst);
+            let at = u64::try_from(began.elapsed().as_millis()).unwrap();
+            dialled.last_dial_ms.store(at, SeqCst);
+            if Instant::now() < *dialled.up_at.lock().unwrap() {
+                return Err(broken("refused"));
+            }
+            Ok(connect(&dialled, false))
+        },
+        policy,
+    )
+    .expect("the policy validates");
+    (m, peer)
+}
+
+type Managed = Sender<ManagedTransport<Connection>>;
+
+fn ts(bundles: usize) -> Vec<u8> {
+    let mut b = vec![0u8; BUNDLE * bundles];
+    for p in b.chunks_mut(188) {
+        p[..3].copy_from_slice(&[0x47, 0x1f, 0xff]);
+    }
+    b
+}
+
+/// A Background sender whose connection broke with `queued` bundles behind it.
+fn in_outage(policy: ReconnectPolicy, down_for: Duration, queued: usize) -> (Managed, Arc<Peer>) {
+    let (m, peer) = managed(policy, down_for);
+    let mut s = Sender::new(m, SenderConfig::default());
+    *peer.first.lock().unwrap() = Does::Break;
+    s.send_ts(&ts(queued)).expect("queued");
+    (s, peer)
+}
+
+fn background() -> ReconnectPolicy {
+    policy(ReconnectMode::Background)
+}
+
+const FOREVER: Duration = Duration::from_secs(600);
+
+fn finish(s: &mut Managed) -> (Result<(), SenderError>, Duration) {
+    let began = Instant::now();
+    let r = s.finish();
+    (r, began.elapsed())
+}
+
+fn wait_until(what: &str, cond: impl Fn() -> bool) {
+    let deadline = Instant::now() + Duration::from_secs(20);
+    while !cond() {
+        assert!(Instant::now() < deadline, "never: {what}");
+        std::thread::sleep(ms(1));
+    }
+}
+
+#[test]
+fn a_background_finish_waits_for_its_gap() {
+    let (mut s, peer) = in_outage(background(), ms(300), 40);
+    let (r, _) = finish(&mut s);
+    r.expect("the peer came back in time");
+    assert_eq!(peer.delivered.load(SeqCst), 40 * BUNDLE);
+    // The connection ended before the wrapper fired its own cancel.
+    assert_eq!(*peer.finished_cancelled.lock().unwrap(), [false]);
+}
+
+#[test]
+fn a_background_finish_names_the_messages_left() {
+    let (m, peer) = managed(background(), Duration::ZERO);
+    *peer.later.lock().unwrap() = Does::Refuse;
+    *peer.first.lock().unwrap() = Does::Break;
+    let mut s = Sender::new(m, SenderConfig::default());
+    s.send_ts(&ts(40)).expect("queued");
+    let (r, took) = finish(&mut s);
+    let e = r.expect_err("the receiver takes nothing");
+    assert_eq!(e.kind, ShellErrorKind::Backpressure, "{e}");
+    let want = "the receiver did not keep up: 40 queued messages were not sent";
+    assert!(e.to_string().ends_with(want), "{e}");
+    // One second without a delivery on a live connection, not the budget.
+    assert!(took >= ms(1_000) && took < scaled(ms(3_500)), "{took:?}");
+    let again = s.finish().expect_err("it has ended");
+    assert_eq!(again.kind, ShellErrorKind::Closed);
+}
+
+#[test]
+fn a_blocking_finish_starts_no_dial_after_the_deadline() {
+    // Attempts without a limit: only the end's budget stops them.
+    let (m, peer) = managed(policy(ReconnectMode::Blocking), FOREVER);
+    let mut s = Sender::new(m, SenderConfig::default());
+    // A stream of three packets is sent at the end.
+    s.send_ts(&ts(1)[..3 * 188]).unwrap();
+    *peer.first.lock().unwrap() = Does::Break;
+    let (r, took) = finish(&mut s);
+    let e = r.expect_err("the peer never comes back");
+    assert_eq!(e.kind, ShellErrorKind::TransportBroken, "{e}");
+    assert!(
+        e.to_string()
+            .contains("the connection was lost and not replaced"),
+        "{e}"
+    );
+    assert!(took >= ms(4_800) && took < scaled(ms(7_000)), "{took:?}");
+}
+
+/// The backoff before the next attempt outlasts the end: it is not waited for.
+#[test]
+fn a_blocking_finish_does_not_wait_for_a_backoff_past_the_deadline() {
+    let p = policy(ReconnectMode::Blocking).with_backoff(BackoffStrategy::Constant(FOREVER));
+    let (m, peer) = managed(p, Duration::ZERO);
+    let mut s = Sender::new(m, SenderConfig::default());
+    s.send_ts(&ts(1)[..3 * 188]).unwrap();
+    *peer.first.lock().unwrap() = Does::Break;
+    let (r, took) = finish(&mut s);
+    assert_eq!(r.unwrap_err().kind, ShellErrorKind::TransportBroken);
+    assert!(took < scaled(ms(1_000)), "{took:?}");
+    assert_eq!(peer.dials.load(SeqCst), 0);
+}
+
+/// A dial that is in progress at the deadline ends there when it goes
+/// through the factory's cancel slot, and is not reported as a cancel.
+#[test]
+fn a_blocking_finish_ends_a_dial_at_the_deadline() {
+    let (_, peer) = managed(background(), FOREVER);
+    let slot = Arc::new(FactoryCancel::new());
+    let dial = Arc::clone(&slot);
+    let m = ManagedTransport::new_with_factory_cancel(
+        Connection {
+            peer: Arc::clone(&peer),
+            first: true,
+            cancel: FlagCancel::new(),
+        },
+        move || {
+            let began = Instant::now();
+            while !dial.is_cancelled() {
+                if began.elapsed() > Duration::from_secs(20) {
+                    return Err(broken("nobody ended the dial"));
+                }
+                std::thread::sleep(ms(5));
+            }
+            Err(TransportError::ExplicitClose)
+        },
+        policy(ReconnectMode::Blocking),
+        slot,
+    )
+    .unwrap();
+    let mut s = Sender::new(m, SenderConfig::default());
+    s.send_ts(&ts(1)[..3 * 188]).unwrap();
+    *peer.first.lock().unwrap() = Does::Break;
+    let (r, took) = finish(&mut s);
+    let e = r.expect_err("no connection");
+    assert_eq!(e.kind, ShellErrorKind::TransportBroken, "{e}");
+    assert!(took >= ms(4_800) && took < scaled(ms(7_000)), "{took:?}");
+}
+
+#[test]
+fn a_connection_installed_during_an_end_is_told_of_it() {
+    let (mut s, peer) = in_outage(background(), ms(500), 3);
+    let (r, _) = finish(&mut s);
+    r.expect("delivered");
+    let told = peer.told.lock().unwrap().clone();
+    // Once, before its first send, with what the end has left.
+    assert_eq!(told.len(), 1, "{told:?}");
+    assert!(told[0] < 4_900, "{told:?}");
+}
+
+/// The connection in place is told, breaks, and so is its replacement.
+#[test]
+fn every_connection_of_an_end_is_told_of_it() {
+    let (m, peer) = managed(policy(ReconnectMode::Blocking), ms(300));
+    let mut s = Sender::new(m, SenderConfig::default());
+    s.send_ts(&ts(1)[..3 * 188]).unwrap();
+    *peer.first.lock().unwrap() = Does::Break;
+    s.finish().expect("sent on the second connection");
+    let told = peer.told.lock().unwrap().clone();
+    assert!(
+        matches!(told[..], [a, b] if a > 4_000 && b < a && b <= 4_800),
+        "{told:?}"
+    );
+}
+
+#[test]
+fn the_connection_in_place_is_told_of_the_end() {
+    for mode in [ReconnectMode::Blocking, ReconnectMode::Background] {
+        let (m, peer) = managed(policy(mode), Duration::ZERO);
+        let mut s = Sender::new(m, SenderConfig::default());
+        s.send_ts(&ts(4)).unwrap();
+        s.finish().expect("nothing is left");
+        let told = peer.told.lock().unwrap().clone();
+        assert!(
+            matches!(told[..], [left] if left > 4_000 && left <= 5_000),
+            "{told:?}"
+        );
+        assert_eq!(*peer.finished_cancelled.lock().unwrap(), [false]);
+    }
+}
+
+#[test]
+fn a_background_finish_does_not_wait_behind_a_parked_send_past_the_deadline() {
+    let (m, peer) = managed(background(), Duration::ZERO);
+    *peer.later.lock().unwrap() = Does::Park;
+    *peer.first.lock().unwrap() = Does::Break;
+    let mut s = Sender::new(m, SenderConfig::default());
+    s.send_ts(&ts(5)).unwrap();
+    wait_until("a new connection", || peer.dials.load(SeqCst) > 0);
+    std::thread::sleep(ms(100));
+    let (r, took) = finish(&mut s);
+    let e = r.expect_err("the send never returned by itself");
+    // The wrapper's own wake of the parked send is not a cancel.
+    assert_eq!(e.kind, ShellErrorKind::Backpressure, "{e}");
+    assert!(e.to_string().contains("5 queued messages"), "{e}");
+    assert!(took < scaled(ms(3_500)), "{took:?}");
+    assert!(peer.dropped_while_parked.load(SeqCst));
+}
+
+#[test]
+fn a_dropped_managed_transport_does_not_wait() {
+    let (mut m, peer) = managed(background(), FOREVER);
+    *peer.first.lock().unwrap() = Does::Break;
+    m.send_bytes(&ts(1)).expect("queued");
+    m.begin_end(None);
+    let began = Instant::now();
+    drop(m);
+    assert!(began.elapsed() < scaled(ms(500)), "{:?}", began.elapsed());
+}
+
+#[test]
+fn a_background_finish_waits_out_a_redial_longer_than_one_second() {
+    let (mut s, peer) = in_outage(background(), ms(2_000), 40);
+    let (r, _) = finish(&mut s);
+    r.expect("the peer came back within the budget");
+    assert_eq!(peer.delivered.load(SeqCst), 40 * BUNDLE);
+}
+
+#[test]
+fn a_finish_whose_connection_does_not_come_back_reads_broken() {
+    let (mut s, _peer) = in_outage(background(), FOREVER, 4);
+    let (r, took) = finish(&mut s);
+    let e = r.expect_err("no connection");
+    assert_eq!(e.kind, ShellErrorKind::TransportBroken, "{e}");
+    let want = "the connection was lost and not replaced: 4 queued messages were not sent";
+    assert!(e.to_string().ends_with(want), "{e}");
+    assert!(took >= ms(4_800) && took < scaled(ms(7_000)), "{took:?}");
+}
+
+#[test]
+fn a_finish_after_the_worker_gave_up_reports_the_backlog() {
+    for before in [true, false] {
+        // The first attempt comes after 100 ms, the give-up after 300 ms.
+        let p = background()
+            .with_max_attempts(Some(3))
+            .with_backoff(BackoffStrategy::Constant(ms(100)));
+        let (m, peer) = managed(p, FOREVER);
+        let reconnecting = m.reconnecting_handle();
+        let mut s = Sender::new(m, SenderConfig::default());
+        *peer.first.lock().unwrap() = Does::Break;
+        s.send_ts(&ts(4)).expect("queued");
+        if before {
+            wait_until("the give-up", || !reconnecting.load(SeqCst));
+        }
+        let (r, took) = finish(&mut s);
+        let e = r.expect_err("nothing was sent");
+        assert_eq!(e.kind, ShellErrorKind::TransportBroken, "{e}");
+        assert!(
+            e.to_string().contains("4 queued messages were not sent"),
+            "{e}"
+        );
+        assert!(took < scaled(ms(2_500)), "{took:?}");
+        assert_eq!(peer.dials.load(SeqCst), 3, "the backlog is not re-dialled");
+    }
+}
+
+/// A full buffer refuses the shell's bundles until the peer is back; what the
+/// end holds is delivered or counted, and nothing is evicted.
+#[test]
+fn an_end_waits_for_room_in_a_full_gap() {
+    for overflow in [OverflowPolicy::Reject, OverflowPolicy::DropOldest] {
+        for back in [true, false] {
+            let p = background()
+                .with_gap_buffer_capacity(5)
+                .with_overflow_policy(overflow);
+            let down = if back { ms(300) } else { FOREVER };
+            let (m, peer) = managed(p, down);
+            let mut m = m;
+            *peer.first.lock().unwrap() = Does::Break;
+            for _ in 0..5 {
+                m.send_bytes(&ts(1)).expect("queued");
+            }
+            let stats = m.stats_handle();
+            // What a shell does at its end, with eight messages of its own.
+            assert!(m.begin_end(None));
+            let mut refused = 0;
+            for _ in 0..8 {
+                match m.send_bytes(&ts(1)) {
+                    Ok(()) => {}
+                    Err(e) => {
+                        assert!(matches!(e, TransportError::Backpressure { .. }), "{e:?}");
+                        refused += 1;
+                    }
+                }
+            }
+            let r = m.finish();
+            let delivered = peer.delivered.load(SeqCst) / BUNDLE;
+            let s = stats.stats().expect("stats");
+            assert_eq!(s.gap_messages_dropped, 0, "{overflow:?} {back}");
+            if back {
+                r.expect("delivered");
+                assert_eq!((delivered, refused), (13, 0), "{overflow:?}");
+            } else {
+                let e = r.expect_err("no connection");
+                assert!(matches!(e, TransportError::Broken { .. }), "{e:?}");
+                assert!(e.to_string().contains("5 queued messages"), "{e}");
+                assert_eq!((delivered, refused), (0, 8), "{overflow:?}");
+            }
+        }
+    }
+}
+
+#[test]
+fn a_cancel_during_a_background_finish_ends_it() {
+    let (mut s, _peer) = in_outage(background(), FOREVER, 4);
+    let cancel = s.cancel_handle().expect("a cancel handle");
+    let canceller = std::thread::spawn(move || {
+        std::thread::sleep(ms(300));
+        cancel.cancel();
+    });
+    let (r, took) = finish(&mut s);
+    canceller.join().unwrap();
+    assert_eq!(r.unwrap_err().kind, ShellErrorKind::Closed);
+    assert!(took < scaled(ms(1_500)), "{took:?}");
+}
+
+/// After a wake (what a binding's close fires first) nothing is waited for.
+#[test]
+fn an_end_after_a_wake_does_not_wait_for_the_gap() {
+    let (mut s, peer) = in_outage(background(), FOREVER, 4);
+    s.cancel_handle().expect("a cancel handle").wake();
+    let began = Instant::now();
+    s.close();
+    assert!(began.elapsed() < scaled(ms(500)), "{:?}", began.elapsed());
+    assert!(peer.told.lock().unwrap().is_empty());
+}

@@ -22,6 +22,8 @@ mod reconnect_blocking_send_ownership;
 mod reconnect_blocking_stats_observer;
 #[path = "reconnect/reconnect_cancel_parked_send.rs"]
 mod reconnect_cancel_parked_send;
+#[path = "reconnect/reconnect_end.rs"]
+mod reconnect_end;
 #[path = "reconnect/reconnect_factory_cancel.rs"]
 mod reconnect_factory_cancel;
 #[path = "reconnect/reconnect_reject_overflow.rs"]

@@ -205,6 +205,7 @@ pub(crate) fn worker_run<T: Transport>(ctx: WorkerCtx<T>) {
         if ctx.latch.is_closed() {
             return;
         }
+        ctx.shared.end.lost();
         attempt += 1;
         let Some(wait) = ctx.policy.next_delay(attempt) else {
             let max = ctx.policy.max_attempts.unwrap_or(0);
@@ -354,6 +355,7 @@ pub(crate) fn worker_run<T: Transport>(ctx: WorkerCtx<T>) {
                         let transport = transport_guard
                             .as_mut()
                             .expect("checked is_some above; only this worker clears it");
+                        ctx.shared.end.tell(transport);
                         let outcome = transport.send_bytes(&msg);
                         // Sampled before the gap lock is re-taken: the
                         // rule's lock is a leaf under `inner` alone.
@@ -374,6 +376,7 @@ pub(crate) fn worker_run<T: Transport>(ctx: WorkerCtx<T>) {
                             Ok(()) => match trip {
                                 None => {
                                     gap.finish_send(seq);
+                                    ctx.shared.end.count_delivered();
                                     DrainStep::Sent
                                 }
                                 Some(trip) => {

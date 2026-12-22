@@ -123,10 +123,23 @@ pub(crate) fn begin<T: Transport + ?Sized>(t: &mut T) -> bool {
 }
 
 /// `"3 bundles were not sent"`.
-fn not_sent(left: usize, unit: &str) -> String {
+pub(crate) fn not_sent(left: usize, unit: &str) -> String {
     match left {
         1 => format!("1 {unit} was not sent"),
         n => format!("{n} {unit}s were not sent"),
+    }
+}
+
+/// The text of a receiver that did not keep up: `own` count, then what
+/// `theirs`, a `Backpressure` text of the layer below, adds to it.
+pub(crate) fn behind(own: &str, theirs: &str) -> String {
+    let theirs = theirs
+        .strip_prefix(RECEIVER_BEHIND)
+        .map_or(theirs, |m| m.trim_start_matches(": "));
+    if theirs.is_empty() {
+        format!("{RECEIVER_BEHIND}: {own}")
+    } else {
+        format!("{RECEIVER_BEHIND}: {own}; {theirs}")
     }
 }
 
@@ -158,15 +171,23 @@ pub(crate) fn report(
             errno_code,
         }),
         (Err(Backpressure { errno_code, .. }), Err(Backpressure { msg, .. })) => {
-            let own = not_sent(left, unit);
-            let theirs = msg
-                .strip_prefix(RECEIVER_BEHIND)
-                .map_or(&*msg, |m| m.trim_start_matches(": "));
             Err(Backpressure {
-                msg: format!("{RECEIVER_BEHIND}: {own}; {theirs}"),
+                msg: behind(&not_sent(left, unit), &msg),
                 errno_code,
             })
         }
+        (
+            Err(Broken {
+                msg,
+                errno_code,
+                cause,
+            }),
+            Err(Broken { msg: theirs, .. }),
+        ) => Err(Broken {
+            msg: format!("{msg}; {}; {theirs}", not_sent(left, unit)),
+            errno_code,
+            cause,
+        }),
         (Err(Backpressure { .. }), Err(e)) | (Err(e), _) => Err(match e {
             Broken {
                 msg,

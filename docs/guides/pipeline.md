@@ -658,6 +658,24 @@ given up returns `Broken` ("reconnect gave up after N attempts"), its
 message neither queued nor counted as dropped, and the send after it
 starts a new reconnect cycle.
 
+### The end of a managed sender
+
+`finish()`, and in Rust `close()` and a drop of the shell, wait for the
+gap buffer: 5 s for the whole end, over every connection. While the peer
+is away the worker goes on dialling; with a connection in place, 1 s in
+which no message is delivered ends the wait. A bundle that finds the
+buffer full waits for room, and an end evicts nothing, under either
+policy. In `Blocking` mode no attempt starts once the time is up, and a
+backoff that would outlast it is not waited for. A dial that does not go
+through the factory's cancel slot can take longer than the end has.
+
+`finish()` then says what is left: `Broken` ("the connection was lost and
+not replaced: 4 queued messages were not sent"), also after a worker that
+gave up, or `Backpressure` with a connection in place. Messages that
+`DropOldest` evicted before the end are in the statistics, not in this
+report. After a cancel, so also in a binding's `close()`, nothing is
+waited for. Dropping a bare `ManagedTransport` never waits.
+
 ## Choosing a backoff and gap-buffer size
 
 Reasonable starting point: `BackoffStrategy::Exponential { base: 100ms,
