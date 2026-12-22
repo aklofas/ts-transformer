@@ -503,6 +503,21 @@ mod tests {
         }
     }
 
+    /// The clock waits for a whole target without video, which is longer than
+    /// the segment duration when that is not in whole seconds.
+    #[test]
+    fn the_clock_waits_for_the_target_not_for_the_segment_duration() {
+        let t0 = Instant::now();
+        let mut p = policy(HlsMode::Event, 1500, 6);
+        open(&mut p, t0);
+        p.video_au(t0 + ms(900));
+        for at in (1000..2900).step_by(100) {
+            assert!(!p.tick(t0 + ms(at)), "at {at} ms");
+            p.pushed(t0 + ms(at));
+        }
+        assert!(p.tick(t0 + ms(2900)), "2 s after the last access unit");
+    }
+
     /// While video arrives the shell owns every cut, however old the segment.
     #[test]
     fn a_long_gop_is_not_cut_on_the_clock() {

@@ -482,6 +482,58 @@ mod tests {
         }
     }
 
+    /// A cut that keeps the disk busy for 700 ms: the next segment is open
+    /// from the end of the cut, not from its start.
+    #[test]
+    fn the_time_a_cut_takes_is_not_the_next_segments() {
+        let (mut p, clock) = scripted("slow-cut", ms(2000));
+        let t0 = *clock.lock().unwrap();
+        let slow = Arc::clone(&clock);
+        p.state.lock().unwrap().segmenter.during_cut =
+            Some(Box::new(move || *slow.lock().unwrap() += ms(700)));
+        for (at, want) in [
+            (0, &[][..]),
+            (2000, &[2000]),
+            (4699, &[2000]),
+            (4700, &[2000, 2000]),
+        ] {
+            *clock.lock().unwrap() = t0 + ms(at);
+            p.push_ts(&[0x47; 188]).unwrap();
+            assert_eq!(listed(&p.state), want, "at {at} ms");
+        }
+    }
+
+    /// A shell hands its publisher back and the caller relays into it: the
+    /// relay's segments are cut and listed as on a fresh publisher, whatever
+    /// went through the shell.
+    #[test]
+    fn a_relay_on_a_publisher_from_a_shell_is_cut_like_any_relay() {
+        use tst_core::mpegts::common::Pts90khz;
+        for shell_with in [None, Some("metadata")] {
+            let (mut p, clock) = scripted("relay-after", ms(2000));
+            if let Some(what) = shell_with {
+                let shell = mux_shell(p);
+                if what == "video" {
+                    shell
+                        .push_video(&[0, 0, 0, 1, 0x65, 0x88, 0x84, 0], Pts90khz::new(0), true)
+                        .unwrap();
+                } else {
+                    shell.push_klv(&KLV, Pts90khz::new(0), 0).unwrap();
+                }
+                p = shell.finish().unwrap();
+            }
+            let before = listed(&p.state).len();
+            let t0 = *clock.lock().unwrap();
+            for i in 0..=8 {
+                *clock.lock().unwrap() = t0 + ms(1500) * i;
+                p.push_ts(&[0x47; 188]).unwrap();
+            }
+            // Open for 3 s each, held to the target.
+            assert_eq!(listed(&p.state)[before..], [2000; 4], "{shell_with:?}");
+            assert_eq!(p.hls_stats().forced_cuts, 0, "{shell_with:?}");
+        }
+    }
+
     #[test]
     fn no_server_ignores_tls_paths() {
         let dir = tmpdir("no-server-tls");

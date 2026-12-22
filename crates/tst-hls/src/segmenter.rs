@@ -90,6 +90,9 @@ pub(crate) struct Segmenter {
     /// The next append writes this many bytes, then fails.
     #[cfg(test)]
     fail_next_write_after: Option<usize>,
+    /// Runs while a segment is cut.
+    #[cfg(test)]
+    pub(crate) during_cut: Option<Box<dyn FnMut() + Send>>,
 }
 
 struct OpenFile {
@@ -116,6 +119,8 @@ impl Segmenter {
             open_file: None,
             #[cfg(test)]
             fail_next_write_after: None,
+            #[cfg(test)]
+            during_cut: None,
         })
     }
 
@@ -210,6 +215,10 @@ impl Segmenter {
             .last_duration_nanos
             .store(LiveStats::nanos(duration), Ordering::Relaxed);
         self.purge_grace(now);
+        #[cfg(test)]
+        if let Some(during_cut) = &mut self.during_cut {
+            during_cut();
+        }
         // Every cut republishes the playlist on disk so an external static
         // server (nginx, a CDN origin) can serve the stream while it runs,
         // not only after `finish()`; the built-in server keeps rendering
