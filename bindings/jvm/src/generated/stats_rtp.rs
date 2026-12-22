@@ -177,10 +177,10 @@ pub(crate) fn build_server_stats<'l>(
     env: &mut Env<'l>,
     r: &tst_rtp::ServerStats,
 ) -> jni::errors::Result<JObject<'l>> {
-    env.ensure_local_capacity(46)?;
+    env.ensure_local_capacity(48)?;
     let obj = env.new_object(
         crate::jutil::FindClass(jni_str!("org/tstrans/rtp/ServerStats")),
-        jni_sig!("(JJJJJJJ)V"),
+        jni_sig!("(JJJJJJJJ)V"),
         &[
             JValue::Long(r.active_sessions as i64),
             JValue::Long(r.total_rtp_packets_sent as i64),
@@ -189,6 +189,7 @@ pub(crate) fn build_server_stats<'l>(
             JValue::Long(r.active_publishers as i64),
             JValue::Long(r.total_rtp_packets_received as i64),
             JValue::Long(r.total_rtp_bytes_received as i64),
+            JValue::Long(r.connections_reset_undelivered as i64),
         ],
     )?;
     Ok(obj)

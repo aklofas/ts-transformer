@@ -1686,6 +1686,13 @@ impl RtspServer {
         self.state.hard_cancel.clone()
     }
 
+    /// What counts [`ServerStats::connections_reset_undelivered`], for the C
+    /// binding, whose counter outlives its server. Not a stable API.
+    #[doc(hidden)]
+    pub fn ended_connections(&self) -> EndedConnections {
+        self.state.ended.clone()
+    }
+
     /// Test probe, not a stable API: `(in_flight, written)` over every
     /// session's TCP-interleaved RTP frames. `in_flight` counts frames
     /// whose write holds the session's writer lock and has not finished;

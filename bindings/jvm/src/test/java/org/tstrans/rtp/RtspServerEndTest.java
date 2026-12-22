@@ -236,6 +236,39 @@ class RtspServerEndTest {
         }
     }
 
+    /** Until {@code close()} the stopped server's counter goes on. */
+    @Test
+    @Timeout(60)
+    void aStoppedServerCountsTheReaderItResetsAtTheUndeliveredTimeout() throws Exception {
+        assumeLinux();
+        // More than a receive buffer nobody reads from takes.
+        byte[] nal = new byte[32 * 1024];
+        java.util.Arrays.fill(nal, (byte) 0xBB);
+        System.arraycopy(new byte[] {0, 0, 0, 1, 0x65}, 0, nal, 0, 5);
+        try (RtspServer server = RtspServer.start(RtspServerConfig.builder()
+                 .bindAddr("127.0.0.1:0")
+                 .gracefulShutdownDrainMs(50)
+                 .undeliveredTimeoutMs(1000)
+                 .build());
+             MountHandle mount = server.addUnicastMount("/live", roundtripConfig());
+             RawPlayer player = new RawPlayer(port(server), "/live")) {
+            long deadline = System.nanoTime() + TimeUnit.SECONDS.toNanos(20);
+            while (server.stats().totalRtpBytesSent() < 1_000_000) {
+                assertTrue(System.nanoTime() < deadline, "the media does not go out");
+                mount.pushVideo(nal, 0, true);
+                Thread.sleep(1);
+            }
+            server.stop();
+            assertEquals(0, server.stats().connectionsResetUndelivered());
+            deadline = System.nanoTime() + TimeUnit.SECONDS.toNanos(10);
+            while (server.stats().connectionsResetUndelivered() == 0) {
+                assertTrue(System.nanoTime() < deadline, "not reset");
+                Thread.sleep(20);
+            }
+            assertEquals(1, server.stats().connectionsResetUndelivered());
+        }
+    }
+
     // ── helpers ──────────────────────────────────────────────────────────────
 
     private static void assumeLinux() {

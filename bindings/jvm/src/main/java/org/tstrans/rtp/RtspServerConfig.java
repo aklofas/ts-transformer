@@ -2,6 +2,7 @@ package org.tstrans.rtp;
 
 import java.util.Optional;
 import java.util.OptionalInt;
+import java.util.OptionalLong;
 import org.tstrans.Redact;
 
 /**
@@ -35,6 +36,7 @@ public final class RtspServerConfig {
     private final MountRule defaultMountRule;  // nullable
     private final Boolean allowUdpMedia;       // nullable: decided by the bind's scheme
     private final boolean acceptDigestWithoutQop;
+    private final Long undeliveredTimeoutMs;   // nullable: the server's default
 
     private RtspServerConfig(Builder b) {
         this.bindAddr = b.bindAddr;
@@ -52,6 +54,7 @@ public final class RtspServerConfig {
         this.defaultMountRule = b.defaultMountRule;
         this.allowUdpMedia = b.allowUdpMedia;
         this.acceptDigestWithoutQop = b.acceptDigestWithoutQop;
+        this.undeliveredTimeoutMs = b.undeliveredTimeoutMs;
     }
 
     /** Config with the default field set, bound to {@code bindAddr}. */
@@ -135,6 +138,15 @@ public final class RtspServerConfig {
      */
     public boolean acceptDigestWithoutQop() { return acceptDigestWithoutQop; }
 
+    /**
+     * How long an ended connection may hold bytes its peer has not acknowledged, in
+     * milliseconds, if set. See {@link Builder#undeliveredTimeoutMs(long)}.
+     */
+    public OptionalLong undeliveredTimeoutMs() {
+        return undeliveredTimeoutMs == null
+            ? OptionalLong.empty() : OptionalLong.of(undeliveredTimeoutMs);
+    }
+
     @Override public String toString() {
         return "RtspServerConfig(bindAddr=" + Redact.url(bindAddr)
             + ", auth=" + (auth != null ? "<auth>" : "None")
@@ -150,7 +162,9 @@ public final class RtspServerConfig {
             + ", publishIdleTimeoutMs=" + publishIdleTimeoutMs
             + ", defaultMountRule=" + (defaultMountRule != null ? defaultMountRule : "None")
             + ", allowUdpMedia=" + (allowUdpMedia != null ? allowUdpMedia : "None")
-            + ", acceptDigestWithoutQop=" + acceptDigestWithoutQop + ")";
+            + ", acceptDigestWithoutQop=" + acceptDigestWithoutQop
+            + ", undeliveredTimeoutMs="
+            + (undeliveredTimeoutMs != null ? undeliveredTimeoutMs : "None") + ")";
     }
 
     /** Builder for {@link RtspServerConfig}. Defaults match tst-py. */
@@ -170,6 +184,7 @@ public final class RtspServerConfig {
         private MountRule defaultMountRule;
         private Boolean allowUdpMedia;
         private boolean acceptDigestWithoutQop;
+        private Long undeliveredTimeoutMs;
 
         private Builder() {}
 
@@ -312,6 +327,28 @@ public final class RtspServerConfig {
             return this;
         }
 
+        /**
+         * How long an ended connection, a reader's or a publisher's, may hold bytes its peer
+         * has not acknowledged; unset, 10&nbsp;s. Counted from the end of the connection, whichever side ended it, and a peer
+         * that takes a few bytes now and then does not prolong it. When it has passed the
+         * server resets the connection, which discards those bytes, logs one warning and
+         * counts it in {@link ServerStats#connectionsResetUndelivered()}. Readers on slow links
+         * that are to have the last of the stream after {@link RtspServer#stop()} need a longer
+         * one than their last bytes take to arrive; {@code stop()} does not wait for it.
+         *
+         * <p>A child process forked by native code while a connection is open or held has a
+         * copy of its socket: until it ends or runs another program, the reset is delayed.
+         * Linux and Android only: elsewhere the value is checked and has no effect.
+         *
+         * <p><b>Stability: Provisional.</b>
+         *
+         * @param v the timeout, 1&nbsp;000 to 60&nbsp;000; checked at {@link #build()}
+         */
+        public Builder undeliveredTimeoutMs(long v) {
+            this.undeliveredTimeoutMs = v;
+            return this;
+        }
+
         public RtspServerConfig build() {
             if (maxSessions <= 0)
                 throw new IllegalArgumentException("maxSessions must be > 0; got " + maxSessions);
@@ -326,6 +363,11 @@ public final class RtspServerConfig {
             if (publishIdleTimeoutMs < 0)
                 throw new IllegalArgumentException(
                     "publishIdleTimeoutMs must be >= 0; got " + publishIdleTimeoutMs);
+            if (undeliveredTimeoutMs != null
+                && (undeliveredTimeoutMs < 1_000 || undeliveredTimeoutMs > 60_000))
+                throw new IllegalArgumentException(
+                    "undeliveredTimeoutMs must be between 1000 and 60000; got "
+                        + undeliveredTimeoutMs);
             if (gracefulShutdownDrainMs < 0)
                 throw new IllegalArgumentException(
                     "gracefulShutdownDrainMs must be >= 0; got " + gracefulShutdownDrainMs);

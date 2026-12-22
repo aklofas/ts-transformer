@@ -1435,3 +1435,65 @@ def test_an_rtsps_pull_asks_for_interleaved_by_default():
         assert transports[0].startswith(want[0]), transports
         if not extra:
             assert "interleaved" in transports[0]
+
+
+# ---------------------------------------------------------------------------
+# How long an ended connection keeps undelivered bytes
+# ---------------------------------------------------------------------------
+
+
+def test_config_undelivered_timeout_ms():
+    assert RtspServerConfig().undelivered_timeout_ms is None
+    for ms in (1000, 60_000):
+        assert RtspServerConfig(undelivered_timeout_ms=ms).undelivered_timeout_ms == ms
+    for bad in (-1, 0, 999, 60_001):
+        with pytest.raises(ValueError, match=f"undelivered_timeout_ms.*{bad}"):
+            RtspServerConfig(undelivered_timeout_ms=bad)
+    for bad in (True, 1500.0):
+        with pytest.raises(TypeError, match="undelivered_timeout_ms"):
+            RtspServerConfig(undelivered_timeout_ms=bad)  # type: ignore[arg-type]
+
+
+@pytest.mark.skipif(
+    not sys.platform.startswith("linux"), reason="the setting has no effect there"
+)
+def test_a_stopped_server_counts_the_reader_it_resets_at_the_undelivered_timeout():
+    import socket
+    import time
+
+    cfg = RtspServerConfig(
+        bind_addr="127.0.0.1:0",
+        undelivered_timeout_ms=1000,
+        graceful_shutdown_drain_ms=50,
+    )
+    with RtspServer.start(cfg) as server:
+        mount = server.add_unicast_mount("/live", _single_video_program())
+        port = server.local_addr()[1]
+        uri = f"rtsp://127.0.0.1:{port}/live"
+        with socket.create_connection(("127.0.0.1", port), timeout=5.0) as reader:
+            reader.sendall(
+                f"SETUP {uri} RTSP/1.0\r\nCSeq: 1\r\n"
+                f"Transport: {_INTERLEAVED}\r\n\r\n".encode()
+            )
+            setup = _read_head(reader)
+            assert _status_of(setup) == 200, setup
+            reader.sendall(
+                f"PLAY {uri} RTSP/1.0\r\nCSeq: 2\r\n"
+                f"Session: {_session_id(setup)}\r\n\r\n".encode()
+            )
+            assert _status_of(_read_head(reader)) == 200
+            # More than a receive buffer nobody reads from takes.
+            nal = b"\x00\x00\x00\x01\x65" + b"\xbb" * 32_768
+            deadline = time.monotonic() + 20
+            while server.stats().total_rtp_bytes_sent < 1_000_000:
+                assert time.monotonic() < deadline, "the media does not go out"
+                mount.push_video(nal, pts=Pts90khz(0), key_frame=True)
+                time.sleep(0.001)
+            server.stop()
+            assert server.stats().connections_reset_undelivered == 0
+            deadline = time.monotonic() + 10
+            while server.stats().connections_reset_undelivered == 0:
+                assert time.monotonic() < deadline, "not reset"
+                time.sleep(0.02)
+            assert server.stats().connections_reset_undelivered == 1
+            assert "connections_reset_undelivered=1" in repr(server.stats())

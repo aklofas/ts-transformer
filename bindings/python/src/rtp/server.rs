@@ -690,6 +690,9 @@ impl PyRtspServer {
                     .accept_unregistered_publishers(cfg.accept_unregistered_publishers)
                     .end_publish_mount_on_publisher_exit(cfg.end_publish_mount_on_publisher_exit)
                     .accept_digest_without_qop(cfg.accept_digest_without_qop);
+                if let Some(ms) = cfg.undelivered_timeout_ms {
+                    builder.undelivered_timeout(Duration::from_millis(ms));
+                }
                 // Unset leaves the default to the bind URL's scheme.
                 if let Some(yes) = cfg.allow_udp_media {
                     builder.allow_udp_media(yes);
@@ -1080,6 +1083,7 @@ struct ServerConfigExtract {
     default_mount_rule: Option<tst_rtp::MountRule>,
     allow_udp_media: Option<bool>,
     accept_digest_without_qop: bool,
+    undelivered_timeout_ms: Option<u64>,
 }
 
 // Hand-written so a `{:?}` never prints the password.
@@ -1122,6 +1126,7 @@ impl std::fmt::Debug for ServerConfigExtract {
             .field("default_mount_rule", &self.default_mount_rule)
             .field("allow_udp_media", &self.allow_udp_media)
             .field("accept_digest_without_qop", &self.accept_digest_without_qop)
+            .field("undelivered_timeout_ms", &self.undelivered_timeout_ms)
             .finish()
     }
 }
@@ -1177,6 +1182,9 @@ impl ServerConfigExtract {
         let accept_digest_without_qop: bool = obj
             .getattr(intern!(py, "accept_digest_without_qop"))?
             .extract()?;
+        let undelivered_timeout_ms: Option<u64> = obj
+            .getattr(intern!(py, "undelivered_timeout_ms"))?
+            .extract()?;
 
         Ok(Self {
             bind_url,
@@ -1194,6 +1202,7 @@ impl ServerConfigExtract {
             default_mount_rule,
             allow_udp_media,
             accept_digest_without_qop,
+            undelivered_timeout_ms,
         })
     }
 }

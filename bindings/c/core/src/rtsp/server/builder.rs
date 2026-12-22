@@ -49,6 +49,7 @@
 //! - `tst_rtsp_server_builder_session_timeout` — session timeout in seconds
 //! - `tst_rtsp_server_builder_fanout_capacity` — broadcast channel capacity
 //! - `tst_rtsp_server_builder_graceful_shutdown_drain_ms` — drain window in ms
+//! - `tst_rtsp_server_builder_undelivered_timeout_ms` — how long an ended connection keeps undelivered bytes
 //! - `tst_rtsp_server_builder_tls_cert_pem` — TLS cert chain + private key PEM
 //! - `tst_rtsp_server_builder_allow_udp_media` — whether media may travel over UDP
 //! - `tst_rtsp_server_builder_accept_digest_without_qop` — accept the RFC 2069 Digest answer
@@ -471,6 +472,40 @@ pub unsafe extern "C" fn tst_rtsp_server_builder_publish_idle_timeout(
 ) {
     ffi_catch((), || match unsafe { builder.as_mut() } {
         Some(b) => b.publish_idle_timeout_secs = secs,
+        None => set_last_error(TstError::InvalidConfig, "builder is null"),
+    });
+}
+
+/// How long an ended connection, a reader's or a publisher's, may hold bytes
+/// its peer has not acknowledged, in milliseconds: 1000 to 60000, 10000 by
+/// default. Counted from the end of the connection, whichever side ended it,
+/// and a peer that takes a few bytes now and then does not prolong it. When
+/// it has passed the server resets the connection, which discards those
+/// bytes, and counts it in `tst_rtsp_server_connections_reset_undelivered`.
+/// Readers on slow links that are to have the last of the stream after
+/// `tst_rtsp_server_stop` need a longer one than their last bytes take to
+/// arrive. `tst_rtsp_server_stop` does not wait for it.
+///
+/// Linux and Android only: elsewhere the value is checked and has no effect.
+/// A value outside the range is reported by `tst_rtsp_server_builder_start`
+/// (`TST_E_INVALID_CONFIG`).
+///
+/// Must be called before `tst_rtsp_server_builder_start`. A NULL `builder`
+/// sets last-error `TST_E_INVALID_CONFIG`.
+///
+/// **Stability: Provisional.**
+///
+/// # Safety
+///
+/// `builder` must be NULL or returned by `tst_rtsp_server_builder_new`, not
+/// yet freed or consumed.
+#[unsafe(no_mangle)]
+pub unsafe extern "C" fn tst_rtsp_server_builder_undelivered_timeout_ms(
+    builder: *mut TstRtspServerBuilder,
+    ms: u32,
+) {
+    ffi_catch((), || match unsafe { builder.as_mut() } {
+        Some(b) => b.undelivered_timeout_ms = ms,
         None => set_last_error(TstError::InvalidConfig, "builder is null"),
     });
 }

@@ -330,6 +330,8 @@ pub struct TstRtspServerBuilder {
     pub(crate) end_publish_mount_on_publisher_exit: bool,
     /// Seconds without media that end a recording publisher; 0 = unset.
     pub(crate) publish_idle_timeout_secs: u32,
+    /// How long an ended connection keeps undelivered bytes, in ms.
+    pub(crate) undelivered_timeout_ms: u32,
     /// Whether media may travel over UDP; `None` = the scheme decides (yes on
     /// `rtsp://`, no on `rtsps://`).
     pub(crate) allow_udp_media: Option<bool>,
@@ -369,6 +371,7 @@ impl TstRtspServerBuilder {
             accept_unregistered_publishers: false,
             end_publish_mount_on_publisher_exit: false,
             publish_idle_timeout_secs: 0,
+            undelivered_timeout_ms: 10_000,
             allow_udp_media: None,
             accept_digest_without_qop: false,
             max_readers: None,
@@ -439,6 +442,7 @@ impl TstRtspServerBuilder {
         if self.publish_idle_timeout_secs > 0 {
             b.publish_idle_timeout(Duration::from_secs(self.publish_idle_timeout_secs as u64));
         }
+        b.undelivered_timeout(Duration::from_millis(self.undelivered_timeout_ms as u64));
         // Unset leaves the scheme's default in place.
         if let Some(yes) = self.allow_udp_media {
             b.allow_udp_media(yes);

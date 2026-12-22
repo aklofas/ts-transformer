@@ -276,6 +276,21 @@ class RtspServerConfig:
     server re-opens the unencrypted path whatever the cap: the cap does not
     change what readers are sent over."""
 
+    undelivered_timeout_ms: Optional[int] = None
+    """How long an ended connection, a reader's or a publisher's, may hold
+    bytes its peer has not acknowledged, in milliseconds: 1000 to 60000,
+    else `ValueError`. `None` (the default) is 10 s. Counted from the end of the connection, whichever side ended it, and a
+    peer that takes a few bytes now and then does not prolong it. When it
+    has passed the server resets the connection, which discards those bytes,
+    logs one warning and counts it in
+    `ServerStats.connections_reset_undelivered`. Readers on slow links that
+    are to have the last of the stream after `RtspServer.stop()` need a
+    longer one than their last bytes take to arrive; `stop()` does not wait
+    for it. A child made with the `fork` start method while a connection is
+    open or held has a copy of its socket: until it ends or runs another
+    program, the reset is delayed. Linux and Android only: elsewhere the
+    value is checked and has no effect."""
+
     def __repr__(self) -> str:
         # A bind URL can carry a password or a token; the generated
         # dataclass repr would print it verbatim.
@@ -350,6 +365,19 @@ class RtspServerConfig:
                 raise ValueError(
                     f"RtspServerConfig.publish_idle_timeout_ms must be None or a non-negative int; "
                     f"got {self.publish_idle_timeout_ms!r}"
+                )
+        if self.undelivered_timeout_ms is not None:
+            if isinstance(self.undelivered_timeout_ms, bool) or not isinstance(
+                self.undelivered_timeout_ms, int
+            ):
+                raise TypeError(
+                    f"RtspServerConfig.undelivered_timeout_ms must be an int or None; "
+                    f"got {type(self.undelivered_timeout_ms).__name__}"
+                )
+            if not 1000 <= self.undelivered_timeout_ms <= 60_000:
+                raise ValueError(
+                    f"RtspServerConfig.undelivered_timeout_ms must be between 1000 and 60000; "
+                    f"got {self.undelivered_timeout_ms}"
                 )
         if self.default_mount_rule is not None and not isinstance(
             self.default_mount_rule, MountRule

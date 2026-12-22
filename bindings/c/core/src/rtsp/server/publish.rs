@@ -398,6 +398,38 @@ pub unsafe extern "C" fn tst_rtsp_server_total_rtp_bytes_received(
     })
 }
 
+/// Ended connections the server reset because the peer had not acknowledged
+/// everything by then, into `*out`: when the undelivered timeout
+/// (`tst_rtsp_server_builder_undelivered_timeout_ms`) had passed since the
+/// end, or at the end itself when the connection could not be followed.
+/// Cumulative over the server's life; a connection the peer resets is not
+/// counted. Always 0 where the system does not count unacknowledged bytes
+/// (macOS, Windows).
+///
+/// Works on a stopped server too, and can still grow for one timeout after
+/// `tst_rtsp_server_stop`. Returns `0`, or `TST_E_INVALID_CONFIG` for a NULL
+/// argument.
+///
+/// **Stability: Provisional.**
+///
+/// # Safety
+///
+/// `server` must be NULL or a pointer from `tst_rtsp_server_builder_start`
+/// that has not been freed; `out` must be NULL or a writable `uint64_t`.
+#[unsafe(no_mangle)]
+pub unsafe extern "C" fn tst_rtsp_server_connections_reset_undelivered(
+    server: *mut TstRtspServer,
+    out: *mut u64,
+) -> libc::c_int {
+    crate::panic::ffi_catch(TstError::Internal as libc::c_int, || {
+        let Some(handle) = (unsafe { server.as_ref() }) else {
+            set_last_error(TstError::InvalidConfig, "server is null");
+            return TstError::InvalidConfig as libc::c_int;
+        };
+        write_u64(out, handle.ended.resets())
+    })
+}
+
 // ---------------------------------------------------------------------------
 // Mount-side entry points
 // ---------------------------------------------------------------------------

@@ -64,13 +64,13 @@
  * Minor version of the C ABI contract. See [`TST_ABI_VERSION_MAJOR`]
  * for the bump policy.
  *
- * Cbindgen emits this as `#define TST_ABI_VERSION_MINOR 37` in the
+ * Cbindgen emits this as `#define TST_ABI_VERSION_MINOR 38` in the
  * generated header. Runtime accessor: [`tst_get_abi_version_minor`].
  *
  * What each minor added is recorded once, in the repository's
  * `docs/reference/binding-authors.md` § "Versioning".
  */
-#define TST_ABI_VERSION_MINOR 37
+#define TST_ABI_VERSION_MINOR 38
 
 #define TST_CODEC_KIND_AUDIO 3
 
@@ -11710,6 +11710,37 @@ void tst_rtsp_server_builder_tls_cert_pem(struct TstRtspServerBuilder *builder,
 
 #if defined(TST_HAS_RTP)
 /**
+ * How long an ended connection, a reader's or a publisher's, may hold bytes
+ * its peer has not acknowledged, in milliseconds: 1000 to 60000, 10000 by
+ * default. Counted from the end of the connection, whichever side ended it,
+ * and a peer that takes a few bytes now and then does not prolong it. When
+ * it has passed the server resets the connection, which discards those
+ * bytes, and counts it in `tst_rtsp_server_connections_reset_undelivered`.
+ * Readers on slow links that are to have the last of the stream after
+ * `tst_rtsp_server_stop` need a longer one than their last bytes take to
+ * arrive. `tst_rtsp_server_stop` does not wait for it.
+ *
+ * Linux and Android only: elsewhere the value is checked and has no effect.
+ * A value outside the range is reported by `tst_rtsp_server_builder_start`
+ * (`TST_E_INVALID_CONFIG`).
+ *
+ * Must be called before `tst_rtsp_server_builder_start`. A NULL `builder`
+ * sets last-error `TST_E_INVALID_CONFIG`.
+ *
+ * **Stability: Provisional.**
+ *
+ * # Safety
+ *
+ * `builder` must be NULL or returned by `tst_rtsp_server_builder_new`, not
+ * yet freed or consumed.
+ */
+
+void tst_rtsp_server_builder_undelivered_timeout_ms(struct TstRtspServerBuilder *builder,
+                                                    uint32_t ms);
+#endif
+
+#if defined(TST_HAS_RTP)
+/**
  * Obtain a hard-cancel handle for this server.
  *
  * The returned handle is heap-allocated and must be freed with
@@ -11730,6 +11761,30 @@ void tst_rtsp_server_builder_tls_cert_pem(struct TstRtspServerBuilder *builder,
  *   `tst_rtsp_server_builder_start`.
  */
  struct tst_rtsp_cancel_handle_t *tst_rtsp_server_cancel_handle(struct TstRtspServer *server);
+#endif
+
+#if defined(TST_HAS_RTP)
+/**
+ * Ended connections the server reset because the peer had not acknowledged
+ * everything by then, into `*out`: when the undelivered timeout
+ * (`tst_rtsp_server_builder_undelivered_timeout_ms`) had passed since the
+ * end, or at the end itself when the connection could not be followed.
+ * Cumulative over the server's life; a connection the peer resets is not
+ * counted. Always 0 where the system does not count unacknowledged bytes
+ * (macOS, Windows).
+ *
+ * Works on a stopped server too, and can still grow for one timeout after
+ * `tst_rtsp_server_stop`. Returns `0`, or `TST_E_INVALID_CONFIG` for a NULL
+ * argument.
+ *
+ * **Stability: Provisional.**
+ *
+ * # Safety
+ *
+ * `server` must be NULL or a pointer from `tst_rtsp_server_builder_start`
+ * that has not been freed; `out` must be NULL or a writable `uint64_t`.
+ */
+ int tst_rtsp_server_connections_reset_undelivered(struct TstRtspServer *server, uint64_t *out);
 #endif
 
 #if defined(TST_HAS_RTP)

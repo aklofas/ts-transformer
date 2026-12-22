@@ -188,8 +188,22 @@ class RtspServerConfigTest {
     }
 
     @Test
+    void undeliveredTimeoutMsRoundTrips() {
+        assertTrue(RtspServerConfig.builder().build().undeliveredTimeoutMs().isEmpty());
+        for (long ms : new long[] {1_000, 60_000}) {
+            RtspServerConfig c = RtspServerConfig.builder().undeliveredTimeoutMs(ms).build();
+            assertEquals(ms, c.undeliveredTimeoutMs().orElseThrow());
+            assertTrue(c.toString().contains("undeliveredTimeoutMs=" + ms));
+        }
+        for (long ms : new long[] {-1, 0, 999, 60_001}) {
+            assertThrows(IllegalArgumentException.class,
+                () -> RtspServerConfig.builder().undeliveredTimeoutMs(ms).build());
+        }
+    }
+
+    @Test
     void serverStatsRecordRoundTrips() {
-        ServerStats s = new ServerStats(1L, 2L, 3L, 4L, 5L, 6L, 7L);
+        ServerStats s = new ServerStats(1L, 2L, 3L, 4L, 5L, 6L, 7L, 8L);
         assertEquals(1L, s.activeSessions());
         assertEquals(2L, s.totalRtpPacketsSent());
         assertEquals(3L, s.totalRtpBytesSent());
@@ -197,6 +211,7 @@ class RtspServerConfigTest {
         assertEquals(5L, s.activePublishers());
         assertEquals(6L, s.totalRtpPacketsReceived());
         assertEquals(7L, s.totalRtpBytesReceived());
+        assertEquals(8L, s.connectionsResetUndelivered());
     }
 
     @Test

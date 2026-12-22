@@ -163,6 +163,7 @@ jni_native! {
         publish_idle_timeout_ms: jlong,
         allow_udp_media: jint,
         accept_digest_without_qop: jboolean,
+        undelivered_timeout_ms: jlong,
         def_pub_kind: jint,
         def_pub_status: jint,
         def_pub_users: JObjectArray<'local>,
@@ -272,6 +273,9 @@ jni_native! {
                 builder.allow_udp_media(allow_udp_media > 0);
             }
             builder.accept_digest_without_qop(accept_digest_without_qop);
+            if undelivered_timeout_ms > 0 {
+                builder.undelivered_timeout(Duration::from_millis(undelivered_timeout_ms as u64));
+            }
             if publish_idle_timeout_ms > 0 {
                 builder.publish_idle_timeout(Duration::from_millis(publish_idle_timeout_ms as u64));
             }

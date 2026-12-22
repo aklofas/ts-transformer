@@ -277,20 +277,29 @@ pub struct ServerStats {
     /// Bytes of those RTP packets, headers included; same consistency as
     /// `total_rtp_packets_received`.
     pub total_rtp_bytes_received: u64,
+    /// Ended connections the server reset because the peer had not
+    /// acknowledged everything by then: when the undelivered timeout had
+    /// passed since the end, or at the end itself when the connection could
+    /// not be followed. Cumulative over the server's life and still
+    /// counting for one timeout after its end. A connection the peer resets
+    /// is not counted. Always 0 where the system does not count
+    /// unacknowledged bytes (macOS, Windows).
+    pub connections_reset_undelivered: u64,
 }
 
 #[pymethods]
 impl ServerStats {
     fn __repr__(&self) -> String {
         format!(
-            "ServerStats(active_sessions={}, mounts={}, total_rtp_packets_sent={}, total_rtp_bytes_sent={}, active_publishers={}, total_rtp_packets_received={}, total_rtp_bytes_received={})",
+            "ServerStats(active_sessions={}, mounts={}, total_rtp_packets_sent={}, total_rtp_bytes_sent={}, active_publishers={}, total_rtp_packets_received={}, total_rtp_bytes_received={}, connections_reset_undelivered={})",
             self.active_sessions,
             self.mounts,
             self.total_rtp_packets_sent,
             self.total_rtp_bytes_sent,
             self.active_publishers,
             self.total_rtp_packets_received,
-            self.total_rtp_bytes_received
+            self.total_rtp_bytes_received,
+            self.connections_reset_undelivered
         )
     }
 }
@@ -305,6 +314,7 @@ impl From<&tst_rtp::ServerStats> for ServerStats {
             active_publishers: r.active_publishers as u64,
             total_rtp_packets_received: r.total_rtp_packets_received,
             total_rtp_bytes_received: r.total_rtp_bytes_received,
+            connections_reset_undelivered: r.connections_reset_undelivered,
         }
     }
 }

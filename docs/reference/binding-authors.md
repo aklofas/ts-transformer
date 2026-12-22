@@ -506,7 +506,7 @@ baseline (by design)" for the full rationale.
   incompatible change to the ABI shape. **0** today.
 - `TST_ABI_VERSION_MINOR` — incremented on additive, source-compatible
   changes (new event kinds, new C entry points, new error codes).
-  **37** today. History (additive bumps only — major stays at 0 pre-1.0):
+  **38** today. History (additive bumps only — major stays at 0 pre-1.0):
     - `1`: receiver-surface initial drop.
     - `2`: `ManagedDemuxReceiver` wired into
       `tst-c`; `TST_EVENT_KIND_RECONNECT_DISCONTINUITY = 6` added; TS-bytes
@@ -890,6 +890,14 @@ baseline (by design)" for the full rationale.
       origin whose pages may read the built-in HLS server's playlist and
       segments, or `*`). No existing symbol, layout, enum value or error
       code changed.
+    - `38` — new symbols `tst_rtsp_server_builder_undelivered_timeout_ms`
+      (how long an ended RTSP connection may hold bytes its peer has not
+      acknowledged, 1000..=60000, default 10000) and
+      `tst_rtsp_server_connections_reset_undelivered` (how many the server
+      reset for it; also read from a stopped server). No existing symbol,
+      layout, enum value or error code changed. On Linux and Android every
+      RTSP server resets such a connection in the same release (listed in
+      the CHANGELOG).
 - `TST_ABI_VERSION_PATCH` — incremented on internal fixes that
   preserve both shape and behaviour.
 

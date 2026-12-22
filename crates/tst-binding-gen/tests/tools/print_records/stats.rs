@@ -349,7 +349,7 @@ pub fn stats_records() -> Vec<Entry> {
         ServerStats::BINDING_SCHEMA,
     );
     server.py_repr = Some((
-        "ServerStats(active_sessions={}, mounts={}, total_rtp_packets_sent={}, total_rtp_bytes_sent={}, active_publishers={}, total_rtp_packets_received={}, total_rtp_bytes_received={})",
+        "ServerStats(active_sessions={}, mounts={}, total_rtp_packets_sent={}, total_rtp_bytes_sent={}, active_publishers={}, total_rtp_packets_received={}, total_rtp_bytes_received={}, connections_reset_undelivered={})",
         &[
             "self.active_sessions",
             "self.mounts",
@@ -358,6 +358,7 @@ pub fn stats_records() -> Vec<Entry> {
             "self.active_publishers",
             "self.total_rtp_packets_received",
             "self.total_rtp_bytes_received",
+            "self.connections_reset_undelivered",
         ],
     ));
     let mut mount = stats(

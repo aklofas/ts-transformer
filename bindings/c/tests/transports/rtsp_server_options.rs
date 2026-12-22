@@ -1,7 +1,8 @@
 //! The RTSP server options of the C builder reach the server: whether media
 //! may travel over UDP (`tst_rtsp_server_builder_allow_udp_media`) and
 //! whether a Digest answer without `qop` is taken
-//! (`tst_rtsp_server_builder_accept_digest_without_qop`).
+//! (`tst_rtsp_server_builder_accept_digest_without_qop`), how many readers there
+//! may be and how long an ended connection keeps undelivered bytes.
 //!
 //! The clients are raw std `TcpStream`s; every read is bounded by a socket
 //! timeout, so a regression fails instead of hanging the suite.
@@ -10,7 +11,7 @@
 use std::ffi::CString;
 use std::io::Read;
 use std::net::{TcpStream, UdpSocket};
-use std::time::Duration;
+use std::time::{Duration, Instant};
 
 use md5::{Digest as _, Md5};
 
@@ -20,13 +21,17 @@ use tstrans::config::{
 };
 use tstrans::error::{TstError, tst_get_last_error};
 use tstrans::handle::TstRtspServerBuilder;
+use tstrans::stats::TstServerStats;
 use tstrans::{
     TstRtspMountHandle, TstRtspServer, tst_rtsp_client_builder_connect,
-    tst_rtsp_client_builder_new, tst_rtsp_mount_handle_free, tst_rtsp_server_add_unicast_mount,
-    tst_rtsp_server_builder_accept_digest_without_qop, tst_rtsp_server_builder_allow_udp_media,
-    tst_rtsp_server_builder_auth_digest_md5, tst_rtsp_server_builder_max_readers,
-    tst_rtsp_server_builder_new, tst_rtsp_server_builder_start, tst_rtsp_server_free,
-    tst_rtsp_server_local_addr, tst_rtsp_session_play, tst_rtsp_session_teardown_and_free,
+    tst_rtsp_client_builder_new, tst_rtsp_mount_handle_free, tst_rtsp_mount_push_video,
+    tst_rtsp_server_add_unicast_mount, tst_rtsp_server_builder_accept_digest_without_qop,
+    tst_rtsp_server_builder_allow_udp_media, tst_rtsp_server_builder_auth_digest_md5,
+    tst_rtsp_server_builder_max_readers, tst_rtsp_server_builder_new,
+    tst_rtsp_server_builder_start, tst_rtsp_server_builder_undelivered_timeout_ms,
+    tst_rtsp_server_connections_reset_undelivered, tst_rtsp_server_free, tst_rtsp_server_get_stats,
+    tst_rtsp_server_local_addr, tst_rtsp_server_stop, tst_rtsp_session_play,
+    tst_rtsp_session_teardown_and_free,
 };
 
 use crate::common::{last_error_msg, scaled};
@@ -547,4 +552,94 @@ mod rtsps {
         let during = control_bytes_while_media_flows(Some(0));
         assert!(during < 188, "{during} bytes on the control connection");
     }
+}
+
+#[test]
+fn an_undelivered_timeout_outside_its_range_is_refused_at_start() {
+    for ms in [0, 999, 60_001] {
+        let b = builder();
+        unsafe { tst_rtsp_server_builder_undelivered_timeout_ms(b, ms) };
+        assert!(unsafe { tst_rtsp_server_builder_start(b) }.is_null());
+        assert_eq!(
+            unsafe { tst_get_last_error() },
+            TstError::InvalidConfig as i32
+        );
+        assert!(
+            last_error_msg().contains("undelivered timeout"),
+            "{}",
+            last_error_msg()
+        );
+    }
+}
+
+fn resets(server: *mut TstRtspServer) -> u64 {
+    let mut n = u64::MAX;
+    let rc = unsafe { tst_rtsp_server_connections_reset_undelivered(server, &mut n) };
+    assert_eq!(rc, 0, "{}", last_error_msg());
+    n
+}
+
+#[test]
+fn the_reset_counter_refuses_a_null_argument() {
+    let inv = TstError::InvalidConfig as i32;
+    let mut n = 0u64;
+    let null = std::ptr::null_mut();
+    let rc = unsafe { tst_rtsp_server_connections_reset_undelivered(null, &mut n) };
+    assert_eq!(rc, inv);
+    let (server, mount, _) = start(builder());
+    let null = std::ptr::null_mut();
+    let rc = unsafe { tst_rtsp_server_connections_reset_undelivered(server, null) };
+    assert_eq!(rc, inv);
+    stop(server, mount);
+}
+
+/// The stopped server's counter goes on: the reader that lacks bytes is
+/// reset one timeout after its connection's end. Elsewhere the setting has
+/// no effect.
+#[test]
+#[cfg(any(target_os = "linux", target_os = "android"))]
+fn a_stopped_server_counts_the_reader_it_resets_at_the_undelivered_timeout() {
+    let b = builder();
+    unsafe { tst_rtsp_server_builder_undelivered_timeout_ms(b, 1_000) };
+    let (server, mount, port) = start(b);
+    let mut tcp = connect(port);
+    let r = request(
+        &mut tcp,
+        &format!(
+            "SETUP rtsp://127.0.0.1:{port}/live RTSP/1.0\r\nCSeq: 1\r\nTransport: {INTERLEAVED}\r\n\r\n"
+        ),
+    );
+    assert_eq!(status(&r), 200, "{r}");
+    let session = header(&r, "Session").unwrap().split(';').next().unwrap();
+    let r = request(
+        &mut tcp,
+        &format!(
+            "PLAY rtsp://127.0.0.1:{port}/live RTSP/1.0\r\nCSeq: 2\r\nSession: {session}\r\n\r\n"
+        ),
+    );
+    assert_eq!(status(&r), 200, "{r}");
+    // More than a receive buffer nobody reads from takes.
+    let mut nal = vec![0xBBu8; 32 * 1024];
+    nal[..5].copy_from_slice(&[0, 0, 0, 1, 0x65]);
+    let deadline = Instant::now() + scaled(Duration::from_secs(20));
+    let mut stats = TstServerStats::default();
+    while stats.total_rtp_bytes_sent < 1_000_000 {
+        assert!(Instant::now() < deadline, "the media does not go out");
+        let rc = unsafe { tst_rtsp_mount_push_video(mount, nal.as_ptr(), nal.len(), 0, true) };
+        assert_eq!(rc, 0, "{}", last_error_msg());
+        assert_eq!(unsafe { tst_rtsp_server_get_stats(server, &mut stats) }, 0);
+        std::thread::sleep(Duration::from_millis(1));
+    }
+    assert_eq!(unsafe { tst_rtsp_server_stop(server, 0) }, 0);
+    let ended = Instant::now();
+    assert_eq!(resets(server), 0);
+    while resets(server) == 0 {
+        assert!(
+            ended.elapsed() < scaled(Duration::from_secs(10)),
+            "not reset"
+        );
+        std::thread::sleep(Duration::from_millis(20));
+    }
+    assert_eq!(resets(server), 1);
+    stop(server, mount);
 }

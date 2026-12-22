@@ -91,7 +91,7 @@ public final class RtspServer extends NativeHandle {
             config.acceptUnregisteredPublishers(), config.endPublishMountOnPublisherExit(),
             config.publishIdleTimeoutMs(),
             config.allowUdpMedia().map(b -> b ? 1 : 0).orElse(-1),
-            config.acceptDigestWithoutQop(),
+            config.acceptDigestWithoutQop(), config.undeliveredTimeoutMs().orElse(0),
             dflt == null ? -1 : dp.kind(), dflt == null ? 0 : dp.statusCode(),
             dflt == null ? null : dp.usernames(), dflt == null ? null : dp.passwords(),
             dflt == null ? 0 : dr.kind(), dflt == null ? 0 : dr.statusCode(),
@@ -103,7 +103,12 @@ public final class RtspServer extends NativeHandle {
         return new RtspServer(h);
     }
 
-    /** Aggregate server stats snapshot. @throws IllegalStateException if closed. */
+    /**
+     * Aggregate server stats snapshot. {@link ServerStats#connectionsResetUndelivered()} can
+     * still grow after {@link #stop()}: read it before {@link #close()}.
+     *
+     * @throws IllegalStateException if closed.
+     */
     public ServerStats stats() { ensureOpen(); return nStats(peekHandle()); }
 
     /**
@@ -367,6 +372,7 @@ public final class RtspServer extends NativeHandle {
         String authUser, String authPassword, String tlsCert, String tlsKey,
         boolean acceptUnregisteredPublishers, boolean endPublishMountOnPublisherExit,
         long publishIdleTimeoutMs, int allowUdpMedia, boolean acceptDigestWithoutQop,
+        long undeliveredTimeoutMs,
         int defPubKind, int defPubStatus, String[] defPubUsers, String[] defPubPasswords,
         int defReadKind, int defReadStatus, String[] defReadUsers, String[] defReadPasswords)
         throws RtspException;

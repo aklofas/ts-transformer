@@ -55,13 +55,17 @@ pub struct TstRtspServer {
     /// `inner` so that `tst_rtsp_server_cancel_handle` can fire it
     /// without acquiring the `inner` Mutex.
     pub(crate) cancel: tst_rtp::RtspServerCancelHandle,
+    /// The ended connections' counter, which goes on after a stop.
+    pub(crate) ended: tst_core::net::ended::EndedConnections,
 }
 
 impl TstRtspServer {
     /// Wrap a `RtspServer` in an opaque handle, extracting the cancel handle.
     pub(crate) fn new(server: tst_rtp::RtspServer) -> Self {
         let cancel = server.cancel_handle();
+        let ended = server.ended_connections();
         Self {
+            ended,
             inner: Mutex::new(Some(Arc::new(server))),
             cancel,
         }
