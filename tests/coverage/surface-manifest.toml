@@ -5311,6 +5311,15 @@ tier = "A"
 [[surface]]
 kind = "rust"
 crate = "tst-core"
+item = "tst_core::url::common::check_cors_origin"
+owning_tests = ["crates/tst-core/src/url/common.rs", "crates/tst-hls/src/config.rs", "crates/tst-hls/src/url.rs"]
+bindings = ["c:n/a(Rust check of a server setting; bindings pass the text to the Rust server's builder)", "python:n/a(Rust check of a server setting; bindings pass the text to the Rust server's builder)", "java:n/a(Rust check of a server setting; bindings pass the text to the Rust server's builder)", "swift:deferred", "kotlin:deferred"]
+scenario_ids = []
+tier = "A"
+
+[[surface]]
+kind = "rust"
+crate = "tst-core"
 item = "tst_core::url::common::parse_size"
 owning_tests = ["crates/tst-binding-gen/tests/url_vocabulary.rs", "crates/tst-core/src/url/common.rs"]
 bindings = ["c:n/a(Rust URL-value helper; bindings pass the URL string to the Rust parser)", "python:n/a(Rust URL-value helper; bindings pass the URL string to the Rust parser)", "java:n/a(Rust URL-value helper; bindings pass the URL string to the Rust parser)", "swift:deferred", "kotlin:deferred"]

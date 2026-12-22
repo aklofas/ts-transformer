@@ -7820,6 +7820,7 @@ impl<'a> core::marker::UnsafeUnpin for tst_core::url::common::ParsedUrl<'a>
 impl<'a> core::panic::unwind_safe::RefUnwindSafe for tst_core::url::common::ParsedUrl<'a>
 impl<'a> core::panic::unwind_safe::UnwindSafe for tst_core::url::common::ParsedUrl<'a>
 pub const tst_core::url::common::MAX_BYTE_SIZE: usize
+pub fn tst_core::url::common::check_cors_origin(&str) -> core::result::Result<(), &'static str>
 pub fn tst_core::url::common::decode_ipv6_zone(&str) -> alloc::borrow::Cow<'_, str>
 pub fn tst_core::url::common::is_multicast_v4(core::net::ip_addr::Ipv4Addr) -> bool
 pub fn tst_core::url::common::is_multicast_v6(core::net::ip_addr::Ipv6Addr) -> bool

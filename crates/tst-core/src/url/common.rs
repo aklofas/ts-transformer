@@ -489,6 +489,57 @@ pub fn parse_host_port(s: &str) -> Result<(IpAddr, u16), UrlError> {
     Ok((ip, port))
 }
 
+/// Check the value of a server's `cors_origin` setting, which goes into every
+/// response as `Access-Control-Allow-Origin`: `*`, or one origin written
+/// `http://host[:port]` or `https://host[:port]`. `Err` holds the reason and
+/// never the value.
+///
+/// The host is a name of ASCII letters, digits, `-`, `.` and `_`, an IPv4
+/// address, or an IPv6 address in brackets; an internationalised name is
+/// written in its `xn--` form. A path (a lone trailing `/` too), a query, a
+/// fragment, userinfo, a list of origins, `null`, whitespace and control
+/// characters are refused.
+///
+/// A browser compares the header with its own origin byte for byte, and
+/// writes that in lower case without the scheme's default port: a value
+/// spelled otherwise passes this check and matches no page.
+pub fn check_cors_origin(origin: &str) -> Result<(), &'static str> {
+    const FORM: &str = "expected `*` or one origin, `http(s)://host[:port]` with no path";
+    if origin == "*" {
+        return Ok(());
+    }
+    let authority = origin
+        .strip_prefix("https://")
+        .or_else(|| origin.strip_prefix("http://"))
+        .ok_or(FORM)?;
+    let (host_ok, port) = match authority.strip_prefix('[') {
+        Some(rest) => {
+            let (ip, after) = rest.split_once(']').ok_or(FORM)?;
+            let port = match after {
+                "" => None,
+                _ => Some(after.strip_prefix(':').ok_or(FORM)?),
+            };
+            (ip.parse::<Ipv6Addr>().is_ok(), port)
+        }
+        None => {
+            let (host, port) = match authority.split_once(':') {
+                Some((host, port)) => (host, Some(port)),
+                None => (authority, None),
+            };
+            let named = |b: u8| b.is_ascii_alphanumeric() || matches!(b, b'-' | b'.' | b'_');
+            (!host.is_empty() && host.bytes().all(named), port)
+        }
+    };
+    // `u16::from_str` alone would take a leading `+`.
+    let port_ok =
+        port.is_none_or(|p| p.bytes().all(|b| b.is_ascii_digit()) && p.parse::<u16>().is_ok());
+    if host_ok && port_ok {
+        Ok(())
+    } else {
+        Err(FORM)
+    }
+}
+
 /// IPv4 multicast: `224.0.0.0/4` (RFC 5771). Delegates to
 /// [`Ipv4Addr::is_multicast`] from `std`; named function exposed to
 /// match the `is_multicast_v6` shape for callers that work generically
@@ -931,6 +982,70 @@ mod tests {
         // without `:port` should yield MissingPort (not InvalidPort).
         let err = parse_host_port("192.168.1.10").unwrap_err();
         assert!(matches!(err, UrlError::MissingPort));
+    }
+
+    #[test]
+    fn a_cors_origin_is_any_or_one_http_origin() {
+        for good in [
+            "*",
+            "https://ui.example",
+            "http://10.0.0.5:8080",
+            "http://localhost:3000",
+            "https://xn--bcher-kva.example",
+            "https://my_host.example.:1",
+            "https://[2001:db8::1]",
+            "http://[::1]:65535",
+        ] {
+            assert_eq!(check_cors_origin(good), Ok(()), "{good}");
+        }
+    }
+
+    #[test]
+    fn a_cors_origin_of_any_other_form_is_refused() {
+        for bad in [
+            "",
+            "null",
+            "**",
+            "*.example",
+            "https://*.example",
+            "ui.example",
+            "//ui.example",
+            "ftp://ui.example",
+            "HTTPS://ui.example",
+            "https:ui.example",
+            "https://",
+            "https://:443",
+            "https://ui.example/",
+            "https://ui.example/path",
+            "https://ui.example?q",
+            "https://ui.example#f",
+            "https://user@ui.example",
+            "https://ui.example:",
+            "https://ui.example:+80",
+            "https://ui.example:65536",
+            "https://ui.example:80:80",
+            "https://ui example",
+            " https://ui.example",
+            "https://ui.example ",
+            "https://ui.example\t",
+            "https://a.example,https://b.example",
+            "https://a.example https://b.example",
+            "https://ui.example\r\nX-Evil: 1",
+            "https://ui.example\n",
+            "https://ui.example\0",
+            "https://ui.example\u{7f}",
+            "https://b\u{fc}cher.example",
+            "https://ui%2eexample",
+            "https://2001:db8::1",
+            "https://[2001:db8::1",
+            "https://[2001:db8::1]x",
+            "https://[]",
+            "https://[ui.example]",
+            "https://[fe80::1%25eth0]",
+        ] {
+            let why = check_cors_origin(bad).expect_err(bad);
+            assert!(!why.contains("Evil"), "{why}");
+        }
     }
 
     #[test]
