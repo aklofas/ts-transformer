@@ -20,7 +20,8 @@
 //! comment accounts for its time against the 20 s kill.
 //!
 //! Deterministic-test policy (mirrors `tests/net_loopback.rs`/`tests/
-//! net_serve.rs`): ports are ephemeral (OS-assigned via a throwaway bind);
+//! net_serve.rs`): ports are ephemeral, and the socket
+//! the OS gave one to keeps it (none is picked with a throwaway bind);
 //! `proxy::run`'s `on_bound` callback (not stdout-JSON parsing) is how
 //! these tests learn the proxy's actual listen port; every thread join
 //! is timeout-bounded, never a bare `.join()`.
@@ -37,8 +38,8 @@ use std::time::{Duration, Instant};
 
 use tst_interop::impair::ImpairConfig;
 use tst_interop::report_types::CellMetrics;
-use tst_interop::verify::{KlvExpect, WireLayout};
-use tst_interop::{profiles, proxy, recv, send};
+use tst_interop::verify::KlvExpect;
+use tst_interop::{profiles, proxy, recv, send, transport};
 use tst_pipeline::ManagedStatsHandle;
 
 /// Receive-buffer size every UDP socket on a relay path in this file asks
@@ -70,13 +71,20 @@ fn widen_rcvbuf(sock: &UdpSocket, what: &str) {
     eprintln!("{what}: rcvbuf requested={RELAY_RCVBUF} applied={applied}");
 }
 
-/// Ask the OS for an unused port via a throwaway UDP bind — mirrors
-/// `tests/net_loopback.rs::free_port` (this crate's convention: small
-/// per-test-file duplicated helpers rather than a shared test-utils
-/// module).
-fn free_port() -> u16 {
-    let probe = UdpSocket::bind("127.0.0.1:0").expect("bind probe port");
-    probe.local_addr().expect("read probe local_addr").port()
+/// An SRT listener on a port the OS picked, bound before the relay, the
+/// proxy and the sender take ports of their own.
+///
+/// The listener keeps the port it was given. A port picked with a throwaway
+/// socket and named in the listener's URL is free until the receiver's
+/// thread binds it, and one of the others can be handed it meanwhile.
+/// Picking it after the relay and the proxy have bound would only narrow
+/// that: the sender's dial, and any other process, still take ephemeral
+/// ports. `conntimeo_ms` bounds each wait for a connection.
+fn bind_srt_receiver(conntimeo_ms: u32) -> transport::BoundRecv {
+    transport::make_recv_bound(&format!(
+        "srt://127.0.0.1:0?mode=listener&conntimeo={conntimeo_ms}"
+    ))
+    .expect("bind the SRT listener")
 }
 
 /// Poll `handle.is_finished()` until it's done or `timeout` elapses —
@@ -1121,25 +1129,19 @@ fn srt_round_trip_through_lossy_proxy_recovers_via_retransmission() {
     let profile = profiles::by_name("baseline").expect("baseline profile must exist");
     const SECONDS: f64 = 5.0;
 
-    let listener_port = free_port();
-    let recv_url = format!("srt://127.0.0.1:{listener_port}?mode=listener");
-    let recv_handle = {
-        let recv_url = recv_url.clone();
-        thread::spawn(move || {
-            recv::run(
-                &recv_url,
-                profile,
-                SECONDS,
-                None,
-                false,
-                false,
-                KlvExpect::compact(),
-                None,
-                WireLayout::Generator,
-                None,
-            )
-        })
-    };
+    let receiver = bind_srt_receiver(15_000);
+    let forward_addr = receiver.addr();
+    let recv_handle = thread::spawn(move || {
+        recv::recv_over_transport(
+            receiver.into_transport()?,
+            profile,
+            SECONDS,
+            false,
+            false,
+            KlvExpect::compact(),
+            None,
+        )
+    });
 
     let cfg = ImpairConfig {
         loss_pct: 2.0,
@@ -1147,7 +1149,6 @@ fn srt_round_trip_through_lossy_proxy_recovers_via_retransmission() {
         seed: 42,
         ..ImpairConfig::default()
     };
-    let forward_addr: SocketAddr = format!("127.0.0.1:{listener_port}").parse().unwrap();
     let (proxy_addr, proxy_handle, _proxy_stop) = spawn_proxy(
         "127.0.0.1:0".parse().unwrap(),
         forward_addr,
@@ -1160,8 +1161,8 @@ fn srt_round_trip_through_lossy_proxy_recovers_via_retransmission() {
     let send_url = format!("srt://127.0.0.1:{}", proxy_addr.port());
     let send_metrics = send_with_retry(profile, &send_url, SECONDS, Duration::from_secs(10));
 
-    let recv_report =
-        join_with_timeout(recv_handle, Duration::from_secs(20)).expect("recv::run must succeed");
+    let recv_report = join_with_timeout(recv_handle, Duration::from_secs(20))
+        .expect("the receiver must return Ok");
 
     assert!(
         recv_report.pass,
@@ -1434,7 +1435,8 @@ fn a_proxy_offered_the_listeners_port_leaves_the_receiver_reachable() {
     const SECONDS: f64 = 1.0;
     let profile = profiles::by_name("baseline").expect("baseline profile must exist");
 
-    let listener_addr: SocketAddr = format!("127.0.0.1:{}", free_port()).parse().unwrap();
+    let receiver = bind_srt_receiver(5000);
+    let listener_addr = receiver.addr();
     let relay = spawn_counting_relay(listener_addr);
     let offered = match UdpSocket::bind(listener_addr) {
         Ok(_free) => listener_addr,
@@ -1443,16 +1445,13 @@ fn a_proxy_offered_the_listeners_port_leaves_the_receiver_reachable() {
     let (proxy_addr, proxy_handle, proxy_stop) =
         spawn_proxy(offered, relay.addr, ImpairConfig::default(), None, None, 15);
     let recv_handle = thread::spawn(move || {
-        recv::run(
-            &format!("srt://{listener_addr}?mode=listener&conntimeo=5000"),
+        recv::recv_over_transport(
+            receiver.into_transport()?,
             profile,
             SECONDS,
-            None,
             false,
             false,
             KlvExpect::compact(),
-            None,
-            WireLayout::Generator,
             None,
         )
     });
@@ -1623,13 +1622,16 @@ fn srt_background_reconnect_keeps_producing_through_an_outage() {
 
     let profile = profiles::by_name("baseline").expect("baseline profile must exist");
 
-    let listener_port = free_port();
-    let recv_url = format!("srt://127.0.0.1:{listener_port}?mode=listener&conntimeo=2000");
+    let receiver = bind_srt_receiver(2000);
+    let listener_addr = receiver.addr();
+    // What the receiver binds again after the break: the same port, by name.
+    let recv_url = format!("srt://{listener_addr}?mode=listener&conntimeo=2000");
     let capture = Arc::new(recv::CaptureControl::default());
     let recv_handle = {
         let capture = Arc::clone(&capture);
         thread::spawn(move || {
             recv::run_managed_with(
+                receiver.into_transport()?,
                 &recv_url,
                 profile,
                 MAX_RECV_SECONDS,
@@ -1644,7 +1646,7 @@ fn srt_background_reconnect_keeps_producing_through_an_outage() {
         })
     };
 
-    let relay = spawn_counting_relay(format!("127.0.0.1:{listener_port}").parse().unwrap());
+    let relay = spawn_counting_relay(listener_addr);
     let (proxy_addr, clear_proxy, clear_proxy_stop) = spawn_proxy(
         "127.0.0.1:0".parse().unwrap(),
         relay.addr,
@@ -1672,12 +1674,11 @@ fn srt_background_reconnect_keeps_producing_through_an_outage() {
                 .get()
                 .is_some_and(|at| forwarded >= at + POST_RECONNECT_DATAGRAMS)
         };
-        // Same retry as `send_with_retry`, for the same reason: the
-        // listener thread above may not have bound yet, and a connect
-        // that fails has sent nothing. Only the FIRST connect can fail
-        // this way — once `run_managed` is streaming, a broken link is
-        // the managed transport's to handle and never comes back as an
-        // `Err` (`max_attempts: None`).
+        // Same retry as `send_with_retry`: a connect that fails has sent
+        // nothing. Only the FIRST connect can fail this way — once
+        // `run_managed` is streaming, a broken link is the managed
+        // transport's to handle and never comes back as an `Err`
+        // (`max_attempts: None`).
         let deadline = Instant::now() + Duration::from_secs(5);
         loop {
             match send::run_managed_until(

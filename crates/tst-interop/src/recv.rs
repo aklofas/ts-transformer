@@ -699,6 +699,7 @@ pub fn run_managed(
     placement: Option<KlvPlacementExpect>,
 ) -> Result<VerifyReport, String> {
     run_managed_with(
+        transport::make_recv(url)?,
         url,
         expect,
         seconds,
@@ -725,9 +726,11 @@ pub struct CaptureControl {
 }
 
 /// [`run_managed`] with a [`CaptureControl`] shared with the caller;
-/// `seconds` is then the most the capture lasts.
+/// `seconds` is then the most the capture lasts. `first` is the connection
+/// the capture starts on; every later one is made from `url`.
 #[allow(clippy::too_many_arguments)]
 pub fn run_managed_with(
+    first: Box<dyn RecvTransport>,
     url: &str,
     expect: &Profile,
     seconds: f64,
@@ -739,11 +742,10 @@ pub fn run_managed_with(
     placement: Option<KlvPlacementExpect>,
     control: &Arc<CaptureControl>,
 ) -> Result<VerifyReport, String> {
-    let initial_raw = transport::make_recv(url)?;
     let dial_url = url.to_string();
     let policy = ReconnectPolicy::default().with_max_attempts(None);
     let (managed, tap) =
-        managed_teed_transport(initial_raw, move || transport::make_recv(&dial_url), policy)?;
+        managed_teed_transport(first, move || transport::make_recv(&dial_url), policy)?;
     // A managed capture is always judged in the generator's layout (the
     // `Tally` default): `--remuxed` has no managed form.
     watch_leads(&tap, expect, WireLayout::Generator);
