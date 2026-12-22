@@ -397,9 +397,9 @@ class HlsPublisherBuilder:
     def max_segment_duration_ms(self, ms: int) -> HlsPublisherBuilder:
         """The wall-clock age (ms) at which a segment of a raw relay whose
         caller cuts by itself is cut without it, counted in
-        ``HlsStats.forced_cuts``. Not used by a mux publisher with video, where
-        a value other than the default logs one warning, nor before the
-        relay's first explicit cut.
+        ``HlsStats.forced_cuts``. Not used by a mux publisher, where a value
+        other than the default logs one warning at the first video access
+        unit, nor before the relay's first explicit cut.
 
         Defaults to ``2 × segment_duration``; must be ``>= segment_duration``
         at ``build()``. ``ms == 0`` leaves the library default in place (no
