@@ -302,7 +302,7 @@ closed socket.
 
 | Queue | Bound | When full | Counter |
 |---|---|---|---|
-| Bytes an ended connection holds in the kernel | the send buffer (`sndbuf`), for `undelivered_timeout`, 10 s (1 s to 60 s) | the connection is reset when the time has passed since its end; progress does not restart it | `PushStats::undelivered_bytes` for a push; one warning per connection |
+| Bytes an ended connection holds in the kernel | the send buffer (`sndbuf`), for `undelivered_timeout`, 10 s (1 s to 60 s) | the connection is reset when the time has passed since its end; progress does not restart it | `PushStats::undelivered_bytes` for a push; one warning per connection, but none for one reset because the client's thread panicked |
 | Ended connections followed past their first second, per process | 64, fixed | one that still holds bytes when its first second has passed is reset then | the same two |
 | Ended connections in their first second | no number: the ends of the last second | nothing is reset | none |
 
