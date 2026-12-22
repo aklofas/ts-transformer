@@ -8,6 +8,8 @@
 //! the user-facing API.
 
 pub mod dial;
+#[doc(hidden)]
+pub mod ended;
 pub mod io_classify;
 mod source;
 pub mod udp_socket;
@@ -257,7 +259,7 @@ mod tests {
 
     /// A connection whose peer has read nothing, the peer, and the bytes
     /// the sending kernel took.
-    fn unread_connection() -> (TcpStream, TcpStream, usize) {
+    pub(super) fn unread_connection() -> (TcpStream, TcpStream, usize) {
         let listener = small_window_listener();
         let mut tx = TcpStream::connect(listener.local_addr().unwrap()).unwrap();
         let (rx, _) = listener.accept().unwrap();
@@ -274,7 +276,7 @@ mod tests {
         (tx, rx, written)
     }
 
-    fn eventually(what: &str, mut cond: impl FnMut() -> bool) {
+    pub(super) fn eventually(what: &str, mut cond: impl FnMut() -> bool) {
         let deadline = Instant::now() + Duration::from_secs(5);
         while !cond() {
             assert!(Instant::now() < deadline, "never happened: {what}");

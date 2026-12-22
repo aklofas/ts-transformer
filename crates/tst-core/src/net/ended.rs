@@ -1,0 +1,498 @@
+//! Connections that have ended while their peer lacks bytes: held until the
+//! peer has everything, and reset when it takes too long.
+//!
+//! A closed socket's undelivered bytes stay with the kernel for minutes, or
+//! for as long as the peer takes a few of them now and then. Whoever ends a
+//! connection hands its socket to [`EndedConnections::hold`] instead; one
+//! thread of the process looks at every socket held. It is a thread and not
+//! a task because a server's runtime may end before its connections do.
+
+use std::io::Read;
+use std::net::{Shutdown, SocketAddr};
+use std::sync::atomic::{AtomicU64, Ordering};
+use std::sync::{Arc, Mutex, MutexGuard, PoisonError};
+use std::time::{Duration, Instant};
+
+use socket2::{SockRef, Socket};
+
+/// Whether this system counts unacknowledged bytes. Where it does not, an
+/// ended connection closes in order and is left to the kernel.
+const COUNTS: bool = cfg!(any(target_os = "linux", target_os = "android"));
+
+/// How often the thread looks at the sockets it holds.
+const LOOK_EVERY: Duration = Duration::from_millis(50);
+
+/// The most that is read, and discarded, of what a held connection's peer
+/// still sends.
+const DISCARD_CAP: usize = 1024 * 1024;
+
+/// Why an ended connection was not followed to its end.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum CutCause {
+    /// The peer had not acknowledged everything at the bound.
+    Bound,
+    /// The socket could not be held: no descriptor or no thread was free.
+    NotHeld,
+}
+
+/// An ended connection that was cut while its peer lacked bytes.
+#[derive(Clone, Copy, Debug)]
+pub struct Cut {
+    pub peer: SocketAddr,
+    /// The bytes the peer had not acknowledged.
+    pub undelivered: usize,
+    pub cause: CutCause,
+    /// Whether the connection was reset. `false`: the system refused, and the
+    /// close is in order.
+    pub reset: bool,
+}
+
+/// The ended connections of one server: their bound, their count of resets.
+/// It outlives the server for as long as a connection is held.
+#[derive(Clone)]
+pub struct EndedConnections(Arc<Group>);
+
+struct Group {
+    bound: Duration,
+    resets: AtomicU64,
+    /// Told of every cut, on the thread that made it.
+    report: fn(&Cut),
+    owners: &'static Owners,
+}
+
+impl EndedConnections {
+    pub fn new(bound: Duration, report: fn(&Cut)) -> Self {
+        Self::owned_by(&OWNERS, bound, report)
+    }
+
+    fn owned_by(owners: &'static Owners, bound: Duration, report: fn(&Cut)) -> Self {
+        Self(Arc::new(Group {
+            bound,
+            resets: AtomicU64::new(0),
+            report,
+            owners,
+        }))
+    }
+
+    /// The connections reset so far because their peer had not acknowledged
+    /// everything.
+    pub fn resets(&self) -> u64 {
+        self.0.resets.load(Ordering::Relaxed)
+    }
+
+    /// Take over an ended connection; the caller drops its socket after
+    /// this. The write side is shut. A connection whose peer has everything,
+    /// or that is gone, needs nothing more. Another is held through a second
+    /// descriptor, and one that cannot be held is reset by the caller's
+    /// drop. Does nothing where the system gives no count.
+    pub fn hold(&self, socket: SockRef<'_>, peer: SocketAddr) {
+        if !COUNTS {
+            return;
+        }
+        let _ = socket.shutdown(Shutdown::Write);
+        let Some(undelivered) = undelivered(&socket) else {
+            return;
+        };
+        let held = socket.try_clone().map(|copy| Held {
+            // A read that would block would stop the looks at the others.
+            discard: if copy.set_nonblocking(true).is_ok() {
+                DISCARD_CAP
+            } else {
+                0
+            },
+            socket: copy,
+            peer,
+            until: Instant::now() + self.0.bound,
+            group: Arc::clone(&self.0),
+        });
+        if !held.is_ok_and(|h| self.0.owners.add(h)) {
+            let cut = self.0.cut(&socket, peer, undelivered, CutCause::NotHeld);
+            self.0.report(&cut);
+        }
+    }
+}
+
+impl Group {
+    /// Have the last close of `socket` reset the connection.
+    fn cut(&self, socket: &Socket, peer: SocketAddr, undelivered: usize, cause: CutCause) -> Cut {
+        let reset = socket.set_linger(Some(Duration::ZERO)).is_ok();
+        if reset {
+            self.resets.fetch_add(1, Ordering::Relaxed);
+        }
+        Cut {
+            peer,
+            undelivered,
+            cause,
+            reset,
+        }
+    }
+
+    /// A log subscriber that panics must not end the thread that holds the
+    /// other sockets, nor unwind out of a connection's drop.
+    fn report(&self, cut: &Cut) {
+        let _ = std::panic::catch_unwind(|| (self.report)(cut));
+    }
+}
+
+/// What the peer of a connection with its write side shut has not
+/// acknowledged; `None` when nothing is left to wait for. The state is asked
+/// first: after a reset the count keeps the bytes the kernel threw away.
+fn undelivered(socket: &Socket) -> Option<usize> {
+    #[cfg(unix)]
+    let s = std::os::fd::AsFd::as_fd(socket);
+    #[cfg(windows)]
+    let s = std::os::windows::io::AsSocket::as_socket(socket);
+    if super::connection_gone(s) {
+        return None;
+    }
+    // The bytes written are not needed where `COUNTS` is true.
+    let count = super::unacknowledged_bytes(s, 0)?;
+    let own_end = usize::from(super::all_acknowledged(1, true));
+    (!super::all_acknowledged(count, true)).then(|| count - own_end)
+}
+
+struct Held {
+    socket: Socket,
+    peer: SocketAddr,
+    until: Instant,
+    /// What may still be read and discarded.
+    discard: usize,
+    group: Arc<Group>,
+}
+
+impl Held {
+    /// Whether the socket is to be held on. A cut goes to `cuts`.
+    fn look(&mut self, now: Instant, buf: &mut [u8], cuts: &mut Vec<(Arc<Group>, Cut)>) -> bool {
+        let Some(undelivered) = undelivered(&self.socket) else {
+            return false;
+        };
+        if now >= self.until {
+            let cut = self
+                .group
+                .cut(&self.socket, self.peer, undelivered, CutCause::Bound);
+            cuts.push((Arc::clone(&self.group), cut));
+            return false;
+        }
+        while self.discard > 0 {
+            let most = buf.len().min(self.discard);
+            match self.socket.read(&mut buf[..most]) {
+                Ok(n) if n > 0 => self.discard -= n,
+                _ => break,
+            }
+        }
+        true
+    }
+}
+
+/// One thread and the sockets it holds.
+struct Owner {
+    /// The process it runs in: a forked child has a copy of this value and
+    /// of the sockets, but no thread.
+    pid: u32,
+    /// Oldest first; `None` once the thread has left.
+    held: Mutex<Option<Vec<Held>>>,
+}
+
+impl Owner {
+    /// Look at every socket until none is left.
+    fn run(&self) {
+        let mut buf = [0u8; 16 * 1024];
+        loop {
+            std::thread::sleep(LOOK_EVERY);
+            let mut cuts = Vec::new();
+            let mut list = lock(&self.held);
+            let now = Instant::now();
+            if let Some(held) = list.as_mut() {
+                held.retain_mut(|h| h.look(now, &mut buf, &mut cuts));
+            }
+            if list.as_ref().is_none_or(Vec::is_empty) {
+                *list = None;
+            }
+            let left = list.is_none();
+            // Not under the lock: a subscriber may be slow, and a server's
+            // thread waits for the lock when it hands a socket over.
+            drop(list);
+            for (group, cut) in &cuts {
+                group.report(cut);
+            }
+            if left {
+                return;
+            }
+        }
+    }
+}
+
+/// The process's owner, started by the first socket and again after it has
+/// left.
+struct Owners {
+    current: Mutex<Option<Arc<Owner>>>,
+    pid: fn() -> u32,
+    spawn: fn(Arc<Owner>) -> std::io::Result<()>,
+}
+
+static OWNERS: Owners = Owners {
+    current: Mutex::new(None),
+    pid: std::process::id,
+    spawn: spawn_owner,
+};
+
+fn spawn_owner(owner: Arc<Owner>) -> std::io::Result<()> {
+    std::thread::Builder::new()
+        .name("tst-ended".into())
+        .spawn(move || owner.run())
+        .map(drop)
+}
+
+impl Owners {
+    /// Whether a thread holds the socket now.
+    fn add(&self, held: Held) -> bool {
+        let mut current = lock(&self.current);
+        let pid = (self.pid)();
+        if let Some(owner) = current.as_ref().filter(|o| o.pid == pid)
+            && let Some(list) = lock(&owner.held).as_mut()
+        {
+            list.push(held);
+            return true;
+        }
+        let owner = Arc::new(Owner {
+            pid,
+            held: Mutex::new(Some(vec![held])),
+        });
+        let started = (self.spawn)(Arc::clone(&owner)).is_ok();
+        if started {
+            *current = Some(owner);
+        }
+        started
+    }
+}
+
+fn lock<T>(m: &Mutex<T>) -> MutexGuard<'_, T> {
+    m.lock().unwrap_or_else(PoisonError::into_inner)
+}
+
+#[cfg(all(test, any(target_os = "linux", target_os = "android")))]
+mod tests {
+    use super::*;
+    use crate::net::tests::{eventually, unread_connection};
+    use std::io::{ErrorKind, Write};
+    use std::net::TcpStream;
+    use std::sync::atomic::{AtomicU32, AtomicUsize};
+
+    const BOUND: Duration = Duration::from_millis(400);
+    /// A bound no test waits for.
+    const LONG: Duration = Duration::from_secs(60);
+
+    /// The cuts of every test; a test finds its own by the peer's address.
+    static CUTS: Mutex<Vec<Cut>> = Mutex::new(Vec::new());
+
+    fn record(cut: &Cut) {
+        lock(&CUTS).push(*cut);
+    }
+
+    fn cuts_of(peer: SocketAddr) -> Vec<(CutCause, bool)> {
+        let cuts = lock(&CUTS);
+        let own = cuts.iter().filter(|c| c.peer == peer);
+        own.inspect(|c| assert!(c.undelivered > 0, "{c:?}"))
+            .map(|c| (c.cause, c.reset))
+            .collect()
+    }
+
+    /// An owner no other test hands a socket to.
+    fn owners(pid: fn() -> u32, spawn: fn(Arc<Owner>) -> std::io::Result<()>) -> &'static Owners {
+        Box::leak(Box::new(Owners {
+            current: Mutex::new(None),
+            pid,
+            spawn,
+        }))
+    }
+
+    fn held(owners: &Owners) -> usize {
+        let current = lock(&owners.current);
+        let owner = current.as_ref();
+        owner.map_or(0, |o| lock(&o.held).as_ref().map_or(0, Vec::len))
+    }
+
+    /// End a connection whose peer has read nothing; the peer, its address
+    /// and the bytes it has to read.
+    fn end(ended: &EndedConnections) -> (TcpStream, SocketAddr, usize) {
+        let (tx, rx, written) = unread_connection();
+        let peer = tx.peer_addr().unwrap();
+        ended.hold(SockRef::from(&tx), peer);
+        (rx, peer, written)
+    }
+
+    /// What the peer reads, and how its connection ends.
+    fn read_to_end(rx: &mut TcpStream) -> (usize, std::io::Result<()>) {
+        rx.set_read_timeout(Some(Duration::from_secs(10))).unwrap();
+        let (mut read, mut buf) = (0, vec![0u8; 64 * 1024]);
+        loop {
+            match rx.read(&mut buf) {
+                Ok(0) => return (read, Ok(())),
+                Ok(n) => read += n,
+                Err(e) => return (read, Err(e)),
+            }
+        }
+    }
+
+    fn was_reset(end: std::io::Result<()>) -> bool {
+        end.is_err_and(|e| e.kind() == ErrorKind::ConnectionReset)
+    }
+
+    #[test]
+    fn a_held_socket_is_reset_at_the_bound_loopback() {
+        let ended = EndedConnections::new(BOUND, record);
+        let began = Instant::now();
+        let (mut rx, peer, written) = end(&ended);
+        assert_eq!(ended.resets(), 0);
+        eventually("the reset", || ended.resets() == 1);
+        assert!(
+            began.elapsed() >= BOUND,
+            "reset after {:?}",
+            began.elapsed()
+        );
+        let (read, end) = read_to_end(&mut rx);
+        assert!(read < written && was_reset(end), "{read} of {written} read");
+        eventually("the report", || !cuts_of(peer).is_empty());
+        assert_eq!(cuts_of(peer), [(CutCause::Bound, true)]);
+    }
+
+    /// Its thread ends with the last socket; the next one starts another.
+    #[test]
+    fn the_owner_ends_when_it_holds_nothing_and_starts_again() {
+        static STARTED: AtomicUsize = AtomicUsize::new(0);
+        static ENDED: AtomicUsize = AtomicUsize::new(0);
+        fn counted(owner: Arc<Owner>) -> std::io::Result<()> {
+            STARTED.fetch_add(1, Ordering::SeqCst);
+            std::thread::Builder::new()
+                .spawn(move || {
+                    owner.run();
+                    ENDED.fetch_add(1, Ordering::SeqCst);
+                })
+                .map(drop)
+        }
+        let owners = owners(std::process::id, counted);
+        let ended = EndedConnections::owned_by(owners, LONG, record);
+        for round in 1..=2 {
+            let (mut a, ..) = end(&ended);
+            let (mut b, ..) = end(&ended);
+            assert_eq!(STARTED.load(Ordering::SeqCst), round, "one thread for both");
+            assert!(read_to_end(&mut a).1.is_ok());
+            eventually("the first let go", || held(owners) == 1);
+            assert_eq!(ENDED.load(Ordering::SeqCst), round - 1);
+            assert!(read_to_end(&mut b).1.is_ok());
+            eventually("the thread's end", || ENDED.load(Ordering::SeqCst) == round);
+        }
+    }
+
+    /// What the peer still sends is read, or the kernel would reset the
+    /// connection for it at once, but not without end.
+    #[test]
+    fn the_owner_stops_reading_after_one_mebibyte() {
+        let owners = owners(std::process::id, spawn_owner);
+        let ended = EndedConnections::owned_by(owners, LONG, record);
+        let (tx, mut rx, _) = unread_connection();
+        // Fixed, so what is sent and not read by the owner is little.
+        SockRef::from(&tx).set_recv_buffer_size(64 * 1024).unwrap();
+        SockRef::from(&rx).set_send_buffer_size(64 * 1024).unwrap();
+        ended.hold(SockRef::from(&tx), tx.peer_addr().unwrap());
+        drop(tx);
+        rx.set_nonblocking(true).unwrap();
+        let (mut sent, mut moved) = (0, Instant::now());
+        while moved.elapsed() < Duration::from_secs(1) && sent < 4 * DISCARD_CAP {
+            match rx.write(&[0u8; 4096]) {
+                Ok(n) => (sent, moved) = (sent + n, Instant::now()),
+                Err(e) if e.kind() == ErrorKind::WouldBlock => {
+                    std::thread::sleep(Duration::from_millis(2));
+                }
+                Err(e) => panic!("after {sent} bytes: {e}"),
+            }
+        }
+        assert!(
+            (DISCARD_CAP..DISCARD_CAP + 512 * 1024).contains(&sent),
+            "the peer could send {sent} bytes"
+        );
+        assert_eq!((held(owners), ended.resets()), (1, 0));
+    }
+
+    #[test]
+    fn a_socket_whose_peer_catches_up_closes_in_order() {
+        let owners = owners(std::process::id, spawn_owner);
+        let ended = EndedConnections::owned_by(owners, LONG, record);
+        let (mut rx, peer, written) = end(&ended);
+        assert_eq!(held(owners), 1);
+        let (read, end) = read_to_end(&mut rx);
+        assert!(end.is_ok(), "{end:?}");
+        assert_eq!(read, written);
+        eventually("the socket let go", || held(owners) == 0);
+        assert_eq!((ended.resets(), cuts_of(peer)), (0, vec![]));
+    }
+
+    #[test]
+    fn a_held_socket_whose_peer_resets_leaves_the_owner() {
+        let owners = owners(std::process::id, spawn_owner);
+        let ended = EndedConnections::owned_by(owners, LONG, record);
+        let (rx, peer, _) = end(&ended);
+        assert_eq!(held(owners), 1);
+        SockRef::from(&rx).set_linger(Some(Duration::ZERO)).unwrap();
+        drop(rx);
+        eventually("the socket let go", || held(owners) == 0);
+        assert_eq!((ended.resets(), cuts_of(peer)), (0, vec![]));
+    }
+
+    /// A connection its peer has reset before its end is not held at all.
+    #[test]
+    fn a_connection_that_is_gone_at_its_end_is_not_held() {
+        let owners = owners(std::process::id, |_| panic!("nothing to hold"));
+        let ended = EndedConnections::owned_by(owners, LONG, record);
+        let (tx, rx, _) = unread_connection();
+        let peer = tx.peer_addr().unwrap();
+        SockRef::from(&rx).set_linger(Some(Duration::ZERO)).unwrap();
+        drop(rx);
+        eventually("the reset", || undelivered(&SockRef::from(&tx)).is_none());
+        ended.hold(SockRef::from(&tx), peer);
+        assert_eq!((ended.resets(), cuts_of(peer)), (0, vec![]));
+    }
+
+    #[test]
+    fn an_owner_that_cannot_start_resets_at_once_and_counts() {
+        let owners = owners(std::process::id, |_| Err(ErrorKind::WouldBlock.into()));
+        let ended = EndedConnections::owned_by(owners, LONG, record);
+        let (mut rx, peer, _) = end(&ended);
+        assert_eq!(ended.resets(), 1);
+        assert_eq!(cuts_of(peer), [(CutCause::NotHeld, true)]);
+        assert!(was_reset(read_to_end(&mut rx).1));
+    }
+
+    /// A forked child has the owner's value but not its thread.
+    #[test]
+    fn an_owner_of_another_process_id_is_started_afresh() {
+        static PID: AtomicU32 = AtomicU32::new(1);
+        static STARTED: AtomicUsize = AtomicUsize::new(0);
+        let owners = owners(
+            || PID.load(Ordering::SeqCst),
+            |owner| {
+                STARTED.fetch_add(1, Ordering::SeqCst);
+                spawn_owner(owner)
+            },
+        );
+        let ended = EndedConnections::owned_by(owners, BOUND, record);
+        let (_a, ..) = end(&ended);
+        PID.store(2, Ordering::SeqCst);
+        let (_b, ..) = end(&ended);
+        assert_eq!(STARTED.load(Ordering::SeqCst), 2);
+        eventually("both reset", || ended.resets() == 2);
+    }
+
+    /// A subscriber that panics on the warning does not end the thread.
+    #[test]
+    fn a_report_that_panics_leaves_the_other_sockets_held() {
+        let ended =
+            EndedConnections::owned_by(owners(std::process::id, spawn_owner), BOUND, |_| {
+                panic!("on purpose")
+            });
+        let (_a, ..) = end(&ended);
+        eventually("the first reset", || ended.resets() == 1);
+        let (_b, ..) = end(&ended);
+        eventually("the second reset", || ended.resets() == 2);
+    }
+}
