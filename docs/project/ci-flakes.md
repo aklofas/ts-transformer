@@ -32,7 +32,10 @@ lack (loopback multicast, `ffprobe`, TSDuck) records a capability skip and
 returns. Where CI knows the capability is present it sets
 `TST_REQUIRE_<CAP>=1`, and the skip fails the test instead; the Linux legs
 require `MULTICAST`, `LAN_ADDR` (a non-loopback IPv4 address) and `NETNS` (a
-network namespace, entered through `sudo -n` there: `TST_NETNS_SUDO=1`). Elsewhere each skip is appended to the file
+network namespace, entered through `sudo -n` there: `TST_NETNS_SUDO=1`). `NETEM`
+is packet delay on a loopback: the `tc` tool, a kernel with the `netem` queueing
+discipline, and the right to add one inside a network namespace. No leg requires
+it, so a leg that lacks it lists the skip. Elsewhere each skip is appended to the file
 `TST_CAPABILITY_LOG` names, and the `ci` job's step summary lists every skip
 the leg took, with its count. The IPv6 UDP multicast test records
 `MULTICAST_V6` and skips on every host until the UDP receiver accepts
