@@ -343,7 +343,8 @@ fn managed_transport_from_url(
     let mut url = url.clone();
     let window = url.config.silent_peer_timeout.take();
     let initial = dial(&url, &factory_cancel)?;
-    let linger = initial.linger();
+    // From the URL: a socket whose peer has left already answers none.
+    let linger = url.config.linger;
     let slot = Arc::clone(&factory_cancel);
     let managed = ManagedTransport::new_with_factory_cancel(
         initial,

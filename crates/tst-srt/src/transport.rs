@@ -397,11 +397,6 @@ impl SrtTransport {
         }
     }
 
-    /// The linger its close has, when it lingers at all.
-    pub(crate) fn linger(&self) -> Option<Duration> {
-        self.socket.as_ref().and_then(SrtSocket::linger)
-    }
-
     /// Waits as long as the close would linger until the peer has
     /// acknowledged everything, and reports what is left (see the type's
     /// docs, "The end of a sender").
