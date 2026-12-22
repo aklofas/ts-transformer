@@ -5353,6 +5353,15 @@ tier = "A"
 [[surface]]
 kind = "rust"
 crate = "tst-rtp"
+item = "tst_rtp::rtsp::server::builder::RtspServerBuilder::undelivered_timeout"
+owning_tests = ["crates/tst-rtp/tests/rtsp_server/ended.rs", "crates/tst-rtp/src/rtsp/server/builder.rs", "bindings/c/tests/transports/rtsp_server_options.rs", "bindings/python/tests/test_rtsp_server.py", "bindings/jvm/src/test/java/org/tstrans/rtp/RtspServerEndTest.java"]
+bindings = ["c:tst_rtsp_server_builder_undelivered_timeout_ms", "python:tstrans.rtp.RtspServerConfig.undelivered_timeout_ms", "java:org.tstrans.rtp.RtspServerConfig.Builder.undeliveredTimeoutMs", "swift:deferred", "kotlin:deferred"]
+scenario_ids = []
+tier = "A"
+
+[[surface]]
+kind = "rust"
+crate = "tst-rtp"
 item = "tst_rtp::rtsp::server::builder::RtspServerBuilder::publish_idle_timeout"
 owning_tests = ["crates/tst-rtp/tests/rtsp_server/publish/lifecycle.rs"]
 bindings = ["c:tst_rtsp_server_builder_publish_idle_timeout", "python:RtspServerConfig.publish_idle_timeout_ms", "java:org.tstrans.rtp.RtspServerConfig.Builder.publishIdleTimeoutMs", "swift:deferred", "kotlin:deferred"]

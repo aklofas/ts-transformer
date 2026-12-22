@@ -85,7 +85,7 @@ Every release exposes two pairs of macros in `tstrans.h` plus matching runtime a
 #define TST_VERSION_MINOR        10
 #define TST_VERSION_PATCH        0
 #define TST_ABI_VERSION_MAJOR    0   // C ABI contract version
-#define TST_ABI_VERSION_MINOR    37
+#define TST_ABI_VERSION_MINOR    38
 ```
 
 The **ABI** pair is what binding consumers should pin against. Minor bumps are additive (new entry points / new enum variants); a future major bump will be breaking (none yet — sitting at `0` pre-1.0). Check at process startup:
@@ -397,6 +397,7 @@ Server entry points:
 void tst_rtsp_server_builder_accept_unregistered_publishers(struct TstRtspServerBuilder *builder, bool accept);
 void tst_rtsp_server_builder_end_publish_mount_on_publisher_exit(struct TstRtspServerBuilder *builder, bool end);
 void tst_rtsp_server_builder_publish_idle_timeout(struct TstRtspServerBuilder *builder, uint32_t secs);
+void tst_rtsp_server_builder_undelivered_timeout_ms(struct TstRtspServerBuilder *builder, uint32_t ms);
 struct tst_rtsp_publish_mount_t *tst_rtsp_server_add_publish_mount(struct TstRtspServer *server, const char *path);
 int tst_rtsp_server_next_publisher(struct TstRtspServer *server, uint64_t timeout_ms, struct tst_rtsp_publish_mount_t **out);
 int tst_rtsp_server_remove_mount(struct TstRtspServer *server, const char *path);
@@ -404,6 +405,7 @@ int tst_rtsp_server_local_addr(const struct TstRtspServer *server, char *buf, si
 int tst_rtsp_server_active_publishers(struct TstRtspServer *server, uint64_t *out);
 int tst_rtsp_server_total_rtp_packets_received(struct TstRtspServer *server, uint64_t *out);
 int tst_rtsp_server_total_rtp_bytes_received(struct TstRtspServer *server, uint64_t *out);
+int tst_rtsp_server_connections_reset_undelivered(struct TstRtspServer *server, uint64_t *out);
 ```
 
 `tst_rtsp_server_builder_end_publish_mount_on_publisher_exit(builder, true)`
@@ -414,6 +416,15 @@ per-mount options. `tst_rtsp_server_builder_publish_idle_timeout(builder, secs)`
 takes seconds, and zero (the default) leaves it unset. It applies after
 RECORD and is re-armed only by a valid RTP packet of an announced payload
 type, never by RTSP keepalives or RTCP.
+`tst_rtsp_server_builder_undelivered_timeout_ms(builder, ms)` (1000 to 60000,
+10000 by default; `tst_rtsp_server_builder_start` reports a value outside the
+range as `TST_E_INVALID_CONFIG`) is how long an ended connection, a reader's
+or a publisher's, may hold bytes its peer has not acknowledged. When it has
+passed since the end the server resets the connection and logs one warning,
+and `tst_rtsp_server_connections_reset_undelivered` counts it. That getter
+also reads a stopped server, and `tst_rtsp_server_stop` does not wait for the
+timeout. Linux and Android only: elsewhere the value is checked and has no
+effect.
 
 Publish-mount handle:
 

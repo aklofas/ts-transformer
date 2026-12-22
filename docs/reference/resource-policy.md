@@ -11,6 +11,7 @@ queue table before it ships.
 |---|---|---|
 | Sessions per server | 64 | `RtspServerBuilder::max_sessions` |
 | Reader sessions per server | no cap | `RtspServerBuilder::max_readers` |
+| Time an ended connection may hold undelivered bytes | 10 s | `RtspServerBuilder::undelivered_timeout` |
 | Largest elementary access unit | 8 MiB | depacketizer `max_au_bytes` |
 | KLV alignment hold | 4 096 units / 4 MiB | publish path |
 | On-demand publish mounts not yet taken | 64 | `accept_unregistered_publishers` |
@@ -148,6 +149,29 @@ Rust takes a `Duration`, C seconds, Python and the JVM milliseconds.
 | Access unit being reassembled | 8 MiB | drop the access unit | `aus_dropped` |
 | On-demand publish queue | 64 mounts | refuse: ANNOUNCE answers `503` and no mount is created | none; a debug line is logged |
 | On-demand mounts in the table | 256 | refuse: ANNOUNCE answers `503` until a mount is removed | none; a debug line is logged |
+
+## Ended connections of the RTSP server
+
+A connection that has ended, a reader's or a publisher's, whichever side ended
+it, can leave bytes in the kernel that its peer has not acknowledged: the end
+of the stream for a slow reader, or up to a whole send buffer for one that
+stopped reading. On Linux and Android the server follows such a connection
+until the peer has acknowledged everything, and resets it when
+`undelivered_timeout` (10 s, 1 s to 60 s) has passed since its end. A peer
+that takes a few bytes now and then does not restart the time. On macOS and
+Windows the system keeps them as long as it does for any closed socket.
+
+| Queue | Bound | When full | Counter |
+|---|---|---|---|
+| Bytes an ended connection holds in the kernel | the send buffer the system grants, for `undelivered_timeout` | the connection is reset when the time has passed since its end | `ServerStats::connections_reset_undelivered`; one warning with the peer's address |
+
+A held connection takes no session and no reader slot, so `active_sessions`
+does not show it, and `stop()` does not wait for it. It is read on, discarding,
+up to 1 MiB. One that cannot be held, because the process has no descriptor
+or thread left, is reset at its end and counted.
+
+`ServerStats::total_rtp_bytes_sent` counts what the operating system took from
+the server, so it includes bytes that a reset then discards.
 
 ## WHEP server
 

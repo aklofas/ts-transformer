@@ -1004,6 +1004,29 @@ user name without `:`. Drop the path and the query from the bind URL: add
 mounts with the mount calls, and choose whether media may go over UDP with
 `allow_udp_media`.
 
+**The end of a stream is missing for a reader on a slow link**
+
+**Symptom:** after `stop()`, `remove_mount()` or its own half-close a reader
+lacks the last seconds, or its read ends with a connection reset. The server
+logged "the peer did not acknowledge the last bytes within the undelivered
+timeout; connection reset" with the reader's address, and
+`ServerStats::connections_reset_undelivered` is above 0.
+
+**Diagnosis:** the link or the reader took longer than `undelivered_timeout`,
+10 s by default, to take what the server's kernel still held for it when the
+connection ended. On Linux the server then resets the connection. With the log
+line "no descriptor or thread left to follow an ended connection with
+undelivered bytes" the process had used up its file descriptors, and the
+connection was reset at its end.
+
+**Fix:** give the end more time: `RtspServerBuilder::undelivered_timeout(Duration::from_secs(60))`
+in Rust, `tst_rtsp_server_builder_undelivered_timeout_ms(builder, 60000)` in C,
+`RtspServerConfig(undelivered_timeout_ms=60000)` in Python,
+`RtspServerConfig.builder().undeliveredTimeoutMs(60_000)` on the JVM; 60 s is
+the most. A higher count with readers that are not slow is usually players
+that stopped reading, or clients that try to hold the server's memory: the
+warning names each address.
+
 ## RTSP push
 
 These entries are about publishing to an RTSP server with `RtspPush`

@@ -794,7 +794,8 @@ async fn serve_connection<R: AsyncRead + Unpin + Send>(
 /// which `stop()` and `remove_mount` fire after the Notice (a connection
 /// with no SETUP yet gets no Notice). Any other end (the peer's own end, a
 /// failed write or shutdown, a shutdown that does not finish within its
-/// bound, an idle reap, a hard cancel) closes at once.
+/// bound, an idle reap, a hard cancel) ends the connection's task at once;
+/// `EndGuard` follows what the peer has not acknowledged.
 async fn serve_requests<R>(
     state: Arc<ServerState>,
     peer: SocketAddr,
@@ -1404,7 +1405,8 @@ where
 
 /// Read and discard what the peer still sends after the session's last
 /// message and FIN, until the peer's end of stream, a read error, `bound`
-/// or [`LINGER_DISCARD_CAP`] bytes; the caller then drops the connection.
+/// or [`LINGER_DISCARD_CAP`] bytes; the caller then drops the connection,
+/// which its `EndGuard` holds on to while the peer lacks bytes.
 ///
 /// A socket closed with the peer's bytes unread, or that receives bytes
 /// after its close, answers with a reset instead of an orderly end, and a

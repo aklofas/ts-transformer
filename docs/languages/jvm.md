@@ -2867,7 +2867,7 @@ try (RtspServer server = RtspServer.start(cfg);
   `sessionTimeoutSecs`, `fanoutCapacity`, `gracefulShutdownDrainMs`,
   `tlsCert`, `tlsKey`, `acceptUnregisteredPublishers`,
   `endPublishMountOnPublisherExit`, `publishIdleTimeoutMs`, `allowUdpMedia`,
-  `acceptDigestWithoutQop`, `maxReaders`.
+  `acceptDigestWithoutQop`, `maxReaders`, `undeliveredTimeoutMs`.
 - **`maxReaders(n)` caps reader sessions.** A reader holds a slot from its
   SETUP to the end of its role (TEARDOWN, a refusal on its own mount, the end
   of its connection); readers of a multicast mount count, publishers do not.
@@ -3057,6 +3057,16 @@ The surface:
   or `SENDER_REPORT`).
 - `ServerStats` adds `activePublishers`, `totalRtpPacketsReceived` and
   `totalRtpBytesReceived`.
+- `RtspServerConfig.builder().undeliveredTimeoutMs(n)` (1000 to 60000, else
+  `build()` throws `IllegalArgumentException`; unset, 10 s) is how long an
+  ended connection, a reader's or a publisher's, may hold bytes its peer has
+  not acknowledged, counted from its end. When it has passed the server
+  resets the connection, logs one warning and counts it in
+  `ServerStats.connectionsResetUndelivered()`. `stop()` does not wait for it:
+  a reader on a slow link that is to have the last of the stream needs a
+  longer one than its last bytes take to arrive. The counter can grow after
+  `stop()`: read it before `close()`, after which `stats()` throws. Linux
+  only: on macOS and Windows the value is checked and has no effect.
 
 How each call ends:
 

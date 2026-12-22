@@ -1620,7 +1620,7 @@ with RtspServer.start(cfg) as server:
 `graceful_shutdown_drain_ms`, `tls_cert`, `tls_key`,
 `accept_unregistered_publishers`, `end_publish_mount_on_publisher_exit`,
 `publish_idle_timeout_ms`, `allow_udp_media`, `accept_digest_without_qop`,
-`max_readers`).
+`max_readers`, `undelivered_timeout_ms`).
 For an `rtsps://`
 server, bind `bind_addr="rtsps://host:port"` and set `tls_cert` /
 `tls_key` to PEM certificate-chain / private-key file paths (set
@@ -1777,6 +1777,17 @@ The surface:
   `SENDER_REPORT`).
 - `ServerStats` adds `active_publishers`, `total_rtp_packets_received` and
   `total_rtp_bytes_received`.
+- `RtspServerConfig(undelivered_timeout_ms=N)` (1000 to 60000, else
+  `ValueError`; `None`, the default, is 10 s) is how long an ended
+  connection, a reader's or a publisher's, may hold bytes its peer has not
+  acknowledged, counted from its end. When it has passed the server resets
+  the connection, logs one warning and counts it in
+  `ServerStats.connections_reset_undelivered`, which `stats()` still reads
+  after `stop()`. `stop()` does not wait for it: a reader on a slow link that
+  is to have the last of the stream needs a longer one than its last bytes
+  take to arrive. A child made with the `fork` start method delays the reset
+  (see "A forked child keeps the sockets it inherits"). Linux only: on macOS
+  and Windows the value is checked and has no effect.
 
 How each call ends:
 
