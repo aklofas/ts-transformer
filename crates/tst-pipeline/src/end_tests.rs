@@ -9,6 +9,7 @@ use std::time::Duration;
 use tst_core::mpegts::common::Pts90khz;
 use tst_core::mpegts::mux::{MuxerConfig, MuxerProgramConfigBuilder, VideoCodec};
 use tst_core::transport::{BrokenCause, Transport, TransportCancel, TransportError};
+use tst_test_helpers::timing::scaled;
 
 use crate::ending::testing::{ReportingCancel, wait_for};
 use crate::mux_sender::{MuxSender, MuxSenderError, MuxSenderErrorSource};
@@ -713,7 +714,10 @@ fn a_cancel_during_a_waiting_close_ends_the_wait_and_closes_in_order() {
             cancel.cancel();
             let began = std::time::Instant::now();
             ending.join().unwrap();
-            assert!(began.elapsed() < Duration::from_secs(1), "it went on");
+            assert!(
+                began.elapsed() < scaled(Duration::from_secs(1)),
+                "it went on"
+            );
         };
     for dropped in [false, true] {
         let (t, parked) = waiting();

@@ -1169,7 +1169,7 @@ mod tests {
                 "{second:?}"
             );
             assert!(
-                began.elapsed() < Duration::from_millis(100),
+                began.elapsed() < scaled(Duration::from_millis(100)),
                 "it waited again"
             );
         }
