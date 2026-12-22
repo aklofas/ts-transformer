@@ -16,6 +16,14 @@ use crate::url::RtspVersion;
 
 const URI: &str = "rtsp://127.0.0.1/x";
 
+/// Places no other test of the process takes.
+fn own_places(limit: usize) -> TailPlaces {
+    TailPlaces {
+        taken: Arc::default(),
+        limit,
+    }
+}
+
 fn engine() -> ClientEngine {
     engine_with(None)
 }
@@ -94,7 +102,7 @@ fn drive_engine(stream: Stream, engine: ClientEngine, write_stall: Duration) -> 
         write_stall,
         TailRule {
             bound: UNDELIVERED_TIMEOUT,
-            places: TailPlaces::default(),
+            places: own_places(64),
         },
     )
     .unwrap();
@@ -2123,10 +2131,7 @@ fn a_cancel_resets_a_tail_only_while_bytes_are_unsent() {
 /// A place is given back however its holder ends, by a panic too.
 #[test]
 fn a_place_is_given_back_on_an_unwinding_path_too() {
-    let places = TailPlaces {
-        taken: Arc::default(),
-        limit: 1,
-    };
+    let places = own_places(1);
     let unwound = std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| {
         let _place = places.take().expect("a free place");
         assert!(places.take().is_none(), "the limit is not kept");
@@ -2176,10 +2181,7 @@ fn a_connection_that_is_gone_at_its_end_is_no_cut() {
         assert!(stream.unacknowledged().is_some_and(|n| n > 0));
         let rule = TailRule {
             bound: UNDELIVERED_TIMEOUT,
-            places: TailPlaces {
-                taken: Arc::default(),
-                limit: 0,
-            },
+            places: own_places(0),
         };
         let (undelivered, warned) = (Arc::new(AtomicU64::new(0)), Arc::default());
         let tail = tracing::subscriber::with_default(WarningCount(Arc::clone(&warned)), || {
