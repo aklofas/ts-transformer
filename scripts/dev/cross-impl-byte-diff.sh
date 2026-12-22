@@ -274,7 +274,9 @@ if [ $HAVE_FFMPEG = 1 ]; then
   # Case D: H.266 / VVC reference. libvvenc support is sparse; fall
   # back to libx265 (PSI structure is still meaningful as a comparison
   # point, the stream_type byte differs).
-  if ffmpeg -hide_banner -encoders 2>&1 | grep -q libvvenc; then
+  # Not grep -q: it leaves at the first match, and under pipefail the writer's
+  # broken pipe would turn a match into a failure.
+  if ffmpeg -hide_banner -encoders 2>&1 | grep libvvenc >/dev/null; then
     ffmpeg -v error -y -f lavfi -i testsrc2=size=320x240:rate=30:duration=3 \
       -c:v libvvenc -g 30 -f mpegts "$FFMPEG_REF_D" || true
   else

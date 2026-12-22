@@ -27,11 +27,11 @@ while IFS="$(printf '\t')" read -r pkg flags want deny; do
     fi
     for c in $(printf '%s' "$want" | tr ',' ' '); do
         [ "$c" = "-" ] && continue
-        printf '%s\n' "$tree" | grep -qx "$c" || { echo "FAIL: $pkg [$flags] lacks $c"; fail=1; }
+        grep -qx "$c" <<<"$tree" || { echo "FAIL: $pkg [$flags] lacks $c"; fail=1; }
     done
     for c in $(printf '%s' "$deny" | tr ',' ' '); do
         [ "$c" = "-" ] && continue
-        if printf '%s\n' "$tree" | grep -qx "$c"; then
+        if grep -qx "$c" <<<"$tree"; then
             echo "FAIL: $pkg [$flags] contains $c"
             fail=1
         fi

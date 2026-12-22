@@ -139,12 +139,12 @@ done < <(bash "$R" manifests)
 
 deny_paths="$(bash "$F/scripts/dev/cargo-deny-all.sh" --list | sort)"
 for m in $(cd "$F" && find crates -path '*/fuzz/Cargo.toml' | sort); do
-  printf '%s\n' "$deny_paths" | grep -qxF -- "$m" || bad "cargo-deny-all.sh does not check the fuzz workspace $m"
+  grep -qxF -- "$m" <<<"$deny_paths" || bad "cargo-deny-all.sh does not check the fuzz workspace $m"
 done
 for m in $deny_paths; do
   [ -f "$F/$m" ] || bad "cargo-deny-all.sh lists a manifest that does not exist: $m"
 done
-job_text deny | grep -qE '^[[:space:]]+run: bash scripts/dev/cargo-deny-all\.sh[[:space:]]*$' \
+grep -qE '^[[:space:]]+run: bash scripts/dev/cargo-deny-all\.sh[[:space:]]*$' <<<"$(job_text deny)" \
   || bad "ci.yml's deny job does not run scripts/dev/cargo-deny-all.sh"
 
 python_core="$(job_text python-core)"

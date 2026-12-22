@@ -89,7 +89,7 @@ run_check() {
   local fn
   while IFS= read -r fn; do
     [ -n "$fn" ] || continue
-    if ! printf '%s\n' "$active_entries" | grep -Fxq "$fn"; then
+    if ! grep -Fxq "$fn" <<<"$active_entries"; then
       echo "FAIL: active #[ignore] '$fn' has no (non-resolved) skip-ledger entry" >&2
       fail=1
     fi
@@ -100,7 +100,7 @@ EOF
   # Rule 2: every non-resolved ledger entry maps to a real active #[ignore].
   while IFS= read -r fn; do
     [ -n "$fn" ] || continue
-    if ! printf '%s\n' "$active" | grep -Fxq "$fn"; then
+    if ! grep -Fxq "$fn" <<<"$active"; then
       echo "FAIL: skip-ledger entry '$fn' is not an active #[ignore]; mark it resolved or remove it" >&2
       fail=1
     fi

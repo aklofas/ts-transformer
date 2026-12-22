@@ -91,7 +91,8 @@ probe() { # <the attempt's output>
     hdr="$(printf '%s\n' "$hdr" | tr -d '\r')"
     line="$u -> $(printf '%s\n' "$hdr" | awk 'NR == 1 {print $2}')"
     for h in age cf-cache-status cf-ray retry-after x-cache x-served-by server; do
-      v="$(printf '%s\n' "$hdr" | awk -v k="$h" 'tolower($0) ~ "^" k ":" {sub(/^[^:]*:[[:space:]]*/, ""); print; exit}')"
+      # awk reads to the end: an early exit would fail the pipe under pipefail.
+      v="$(printf '%s\n' "$hdr" | awk -v k="$h" '!f && tolower($0) ~ "^" k ":" {f = 1; sub(/^[^:]*:[[:space:]]*/, ""); print}')"
       [ -z "$v" ] || line="$line $h=$v"
     done
     say "$line"

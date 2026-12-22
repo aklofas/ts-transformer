@@ -103,7 +103,7 @@ run_check() {
   local gf
   while IFS= read -r gf; do
     [ -n "$gf" ] || continue
-    if ! printf '%s\n' "$files_active" | grep -Fxq "$gf"; then
+    if ! grep -Fxq "$gf" <<<"$files_active"; then
       echo "FAIL: gated test file '$gf' has no platform_skip entry" >&2
       fail=1
     fi
@@ -115,7 +115,7 @@ EOF
   local ef
   while IFS= read -r ef; do
     [ -n "$ef" ] || continue
-    if ! printf '%s\n' "$gated" | grep -Fxq "$ef"; then
+    if ! grep -Fxq "$ef" <<<"$gated"; then
       echo "FAIL: platform_skip '$ef' is not a gated file; mark resolved or remove" >&2
       fail=1
     fi

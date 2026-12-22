@@ -174,7 +174,9 @@ set +e; PATH="$TMP/cbin:$TMP/bin:$PATH" bash "$SCRIPT" > "$TMP/out" 2>&1; RC=$?;
 [ "$RC" = 0 ] || fail "case 9 rc=$RC"
 [ "$(wc -l < "$TMP/curl.log" | tr -d ' ')" = 3 ] || fail "case 9 curl calls: $(cat "$TMP/curl.log")"
 ! grep -q 'secret\|private.example.invalid' "$TMP/curl.log" || fail "case 9 the URL with userinfo was requested"
-! grep '^probe' "$TMP/out" | grep -q 'secret\|private.example.invalid' || fail "case 9 the URL with userinfo was printed"
+# Not grep -q: it leaves at the first match, and under pipefail the writer's
+# broken pipe would turn a match into a failure.
+! grep '^probe' "$TMP/out" | grep 'secret\|private.example.invalid' >/dev/null || fail "case 9 the URL with userinfo was printed"
 grep -q "a.example.invalid/1.pom" "$TMP/curl.log" || fail "case 9 the second URL was not probed"
 grep -q "b.example.invalid/2.pom" "$TMP/curl.log" || fail "case 9 the third URL was not probed"
 ! grep -q 'c.example.invalid' "$TMP/curl.log" || fail "case 9 more than three URLs probed"
@@ -226,7 +228,7 @@ block "$POM"
 printf 'HTTP/2 404\r\nserver: x ##[error]boom\r\nx-cache: ##[add-mask]v\r\n\r\n' > "$TMP/curl-reply"
 set +e; PATH="$TMP/cbin:$TMP/bin:$PATH" bash "$SCRIPT" > "$TMP/out" 2>&1; RC=$?; set -e
 [ "$RC" = 0 ] || fail "case 15 rc=$RC"
-! grep '^probe' "$TMP/out" | grep -qF '##[' || fail "case 15 a probe line carries ##["
+! grep '^probe' "$TMP/out" | grep -F '##[' >/dev/null || fail "case 15 a probe line carries ##["
 grep -qF 'x-cache=# #[add-mask]v server=x # #[error]boom' "$TMP/out" || fail "case 15 the broken-up values"
 
 # 16: a non-ASCII byte and an ESC in a header value are not printed
@@ -235,7 +237,7 @@ block "$POM"
 printf 'HTTP/2 404\r\nserver: a\033[31mb\r\nx-cache: HIT\303\251\r\n\r\n' > "$TMP/curl-reply"
 set +e; PATH="$TMP/cbin:$TMP/bin:$PATH" bash "$SCRIPT" > "$TMP/out" 2>&1; RC=$?; set -e
 [ "$RC" = 0 ] || fail "case 16 rc=$RC"
-! grep '^probe' "$TMP/out" | LC_ALL=C grep -q '[^ -~]' || fail "case 16 a probe line carries a byte outside printable ASCII"
+! grep '^probe' "$TMP/out" | LC_ALL=C grep '[^ -~]' >/dev/null || fail "case 16 a probe line carries a byte outside printable ASCII"
 grep -qx "probe: $POM -> 404 x-cache=HIT server=a\[31mb" "$TMP/out" || fail "case 16 line"
 
 # 17: a refused GET has no "Searched in" block: its URL is probed too, with

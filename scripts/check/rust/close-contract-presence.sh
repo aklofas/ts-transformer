@@ -37,12 +37,12 @@ for entry in "${TYPES[@]}"; do
         start_line=1
     fi
     pre_block=$(sed -n "${start_line},${struct_line}p" "$file" || true)
-    if ! echo "$pre_block" | grep -q "# Closing"; then
+    if ! grep -q "# Closing" <<<"$pre_block"; then
         echo "MISSING: $type_name in $file has no '# Closing' rustdoc heading"
         missing=$((missing + 1))
         continue
     fi
-    if ! echo "$pre_block" | grep -q "Per-language idiom"; then
+    if ! grep -q "Per-language idiom" <<<"$pre_block"; then
         echo "MISSING: $type_name in $file has '# Closing' but no 'Per-language idiom' table"
         missing=$((missing + 1))
     fi

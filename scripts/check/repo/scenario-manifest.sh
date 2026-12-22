@@ -55,7 +55,7 @@ run_check() {
   local kind
   while IFS= read -r kind; do
     [ -n "$kind" ] || continue
-    if ! printf '%s\n' $KNOWN_KINDS | grep -Fxq "$kind"; then
+    if ! grep -Fxq "$kind" <<<"$(printf '%s\n' $KNOWN_KINDS)"; then
       echo "FAIL: unknown kind: $kind" >&2
       fail=1
     fi
@@ -76,7 +76,7 @@ run_check() {
     IFS=',' read -ra tokens <<< "$feat_line"
     for tok in "${tokens[@]}"; do
       [ -n "$tok" ] || continue
-      if ! printf '%s\n' $KNOWN_FEATURES | grep -Fxq "$tok"; then
+      if ! grep -Fxq "$tok" <<<"$(printf '%s\n' $KNOWN_FEATURES)"; then
         echo "FAIL: unknown feature token: $tok" >&2
         fail=1
       fi

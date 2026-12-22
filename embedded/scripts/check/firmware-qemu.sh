@@ -76,7 +76,7 @@ else
 fi
 T1=$(date +%s)
 echo "$OUT"
-if ! echo "$OUT" | grep -q 'PASS: c_firmware ('; then
+if ! grep -q 'PASS: c_firmware (' <<<"$OUT"; then
   echo "GATE FAILED — qemu rc=$OUT_RC, elapsed=$((T1 - T0))s of 60s budget"
   echo "  (rc=124 + full budget = hang/timeout; fast nonzero rc = a labeled FAIL[...] exit — read the transcript)"
   exit 1

@@ -74,4 +74,6 @@ esac
 
 [ -z "${GITHUB_PATH:-}" ] || echo "$dest/$name" >> "$GITHUB_PATH"
 export PATH="$dest/$name:$PATH"
-rg --version | head -1
+# Not head -1: it leaves before rg has written its second line, which fails
+# the pipe under pipefail.
+rg --version | sed -n 1p

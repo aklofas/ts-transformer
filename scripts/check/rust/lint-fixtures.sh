@@ -19,7 +19,7 @@ expect_lints() { # <package> <lint>...
     echo "FAIL: clippy -p $pkg passed with the planted fixture compiled in"; fail=1; return
   fi
   for lint in "$@"; do
-    if printf '%s\n' "$out" | grep -q "index.html#$lint"; then
+    if grep -q "index.html#$lint" <<<"$out"; then
       echo "ok: $pkg rejects clippy::$lint"
     else
       echo "FAIL: clippy -p $pkg did not report clippy::$lint on the fixture"; fail=1

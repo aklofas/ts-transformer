@@ -82,7 +82,7 @@ for entry in "${MATCHERS[@]}"; do
     # Comments never count: a variant named only in a `//` line or a block comment is not an arm.
     code=$(echo "$body" | grep -vE '^[[:space:]]*//' || true)
     for v in "${variants[@]}"; do
-        if ! echo "$code" | grep -qE "^[[:space:]]*(\|[[:space:]]*)?DemuxEvent::${v}\b"; then
+        if ! grep -qE "^[[:space:]]*(\|[[:space:]]*)?DemuxEvent::${v}\b" <<<"$code"; then
             echo "ERROR: $rel: no arm for DemuxEvent::${v}" >&2
             fail=1
         fi

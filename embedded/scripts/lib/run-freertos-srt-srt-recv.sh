@@ -29,7 +29,9 @@ echo "==> building srt-recv firmware"
 echo "==> building host harness (shared example/host crate, --send mode)"
 SRT_FORCE_VENDORED=1 cargo build --manifest-path "$HOST_DIR/Cargo.toml" --release --locked >/dev/null
 
-if command -v ss >/dev/null 2>&1 && ss -uln 2>/dev/null | grep -q ":$HOST_PORT "; then
+# Not grep -q: it leaves at the first match, and under pipefail the writer's
+# broken pipe would turn a match into a failure.
+if command -v ss >/dev/null 2>&1 && ss -uln 2>/dev/null | grep ":$HOST_PORT " >/dev/null; then
   echo "GATE FAILED: UDP port $HOST_PORT already in use on the host (the srt-recv redirect target)"; exit 1
 fi
 

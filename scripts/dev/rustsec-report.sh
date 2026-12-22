@@ -30,7 +30,7 @@ pin="$(sed -nE 's/^rev[[:space:]]*=[[:space:]]*"([^"]*)".*/\1/p' "$pin_file" | h
 if [ -n "$pin" ]; then
   ver="$(sed -nE '/^\[workspace\.package\]/,/^\[/ s/^version[[:space:]]*=[[:space:]]*"([^"]+)".*/\1/p' "$ROOT/Cargo.toml" | head -1)"
   tags="${RUSTSEC_TAGS-$(git -C "$ROOT" ls-remote --tags --refs origin "refs/tags/v$ver" 2>/dev/null | sed 's|.*refs/tags/||' || true)}"
-  if [ -n "$ver" ] && printf '%s\n' "$tags" | grep -qx "v$ver"; then
+  if [ -n "$ver" ] && grep -qx "v$ver" <<<"$tags"; then
     echo "::warning::the advisory-db pin in tests/coverage/advisory-db-pin.toml is still set although v$ver is tagged: clear it (docs/project/releasing.md, release step 8 \"Clear the advisory-db pin\")"
   fi
 fi

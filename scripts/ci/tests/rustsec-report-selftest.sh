@@ -83,7 +83,9 @@ printf 'Cargo.toml error\n' > "$TMP/advisories"
 printf '[{"number":40,"title":"deps: libsrt 1.6.x line available"},{"number":41,"title":"%s"}]\n' "$TITLE" > "$TMP/open.json"; run
 [ "$rc" = 0 ] || fail "open issue: exit $rc"
 [ "$(grep -c '^issue comment \[41\]' "$TMP/gh.log")" = 1 ] || fail "open issue: not one comment on 41"
-awk '/^issue comment \[41\]/ {f = 1} f' "$TMP/gh.log" | grep -q 'RUSTSEC-2099-0001' || fail "open issue: the comment lacks the advisory"
+# Not grep -q: it leaves at the first match, and under pipefail the writer's
+# broken pipe would turn a match into a failure.
+awk '/^issue comment \[41\]/ {f = 1} f' "$TMP/gh.log" | grep 'RUSTSEC-2099-0001' >/dev/null || fail "open issue: the comment lacks the advisory"
 ! grep -q '^issue create\|^issue comment \[40\]' "$TMP/gh.log" || fail "open issue: created, or commented on the other issue"
 n=$((n + 1))
 

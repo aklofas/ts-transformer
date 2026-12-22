@@ -64,7 +64,7 @@ missing_in_mapper=()
 for v in "${variants[@]}"; do
     # Match `NonConformantIssue::Variant`, OR a bareword `Variant` arm
     # introducer ending in `=>` (possibly with `{ .. }` / `(_)` between).
-    if ! echo "$mapper_body" | grep -qE "(NonConformantIssue::)?${v}\b"; then
+    if ! grep -qE "(NonConformantIssue::)?${v}\b" <<<"$mapper_body"; then
         missing_in_mapper+=("$v")
     fi
 done
@@ -117,7 +117,7 @@ fi
 
 missing_in_py=()
 for k in "${kinds[@]}"; do
-    if ! echo "$py_members" | grep -qxF "$k"; then
+    if ! grep -qxF "$k" <<<"$py_members"; then
         missing_in_py+=("$k")
     fi
 done

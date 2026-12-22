@@ -106,7 +106,9 @@ rm "$TMP/fail-runs"
 
 # 6: no jobs request asks for 100 to a page.
 run_case c6
-! grep 'runs/.*/jobs' "$TMP/gh.log" | grep -q 'per_page=100' || fail "case 6: a jobs request carries per_page=100"
+# Not grep -q: it leaves at the first match, and under pipefail the writer's
+# broken pipe would turn a match into a failure.
+! grep 'runs/.*/jobs' "$TMP/gh.log" | grep 'per_page=100' >/dev/null || fail "case 6: a jobs request carries per_page=100"
 grep -q 'runs/.*/jobs.*per_page=30' "$TMP/gh.log" || fail "case 6: no jobs request carries per_page=30"
 
 # 7: a cancelled first attempt of a pull-request run is superseded only when a

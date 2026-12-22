@@ -29,7 +29,9 @@ need qemu-system-arm   qemu-system-arm
 STUB=embedded/freertos-srt/substrate/syscalls_stub.c
 TMPO=$(mktemp /tmp/syscalls_stub_XXXX.o)
 arm-none-eabi-gcc -c "$STUB" -o "$TMPO" -I embedded/freertos-srt/substrate
-if arm-none-eabi-nm "$TMPO" | grep -qE '[[:space:]]T[[:space:]]+(_getentropy|mbedtls_hardware_poll)$'; then
+# Not grep -q: it leaves at the first match, and under pipefail the writer's
+# broken pipe would turn a match into a failure.
+if arm-none-eabi-nm "$TMPO" | grep -E '[[:space:]]T[[:space:]]+(_getentropy|mbedtls_hardware_poll)$' >/dev/null; then
   echo "FAIL[entropy-stub]: deterministic hooks emitted without TST_QEMU_TEST_ENTROPY"; rm -f "$TMPO"; exit 1
 fi
 arm-none-eabi-gcc -c "$STUB" -o "$TMPO" -I embedded/freertos-srt/substrate -DTST_QEMU_TEST_ENTROPY=1

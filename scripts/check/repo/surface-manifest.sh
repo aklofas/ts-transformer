@@ -343,10 +343,10 @@ run_check() {
     if printf '%s' "$b" | grep -q '\[feature='; then
       feat="$(printf '%s' "$b" | sed -E 's/.*\[feature=([^]]*)\].*/\1/')"
       sym="$(printf '%s' "$b" | sed -E 's/ *\[feature=[^]]*\]//')"
-      printf '%s\n' $SURFACE_FEATURE_VOCAB | grep -Fxq -- "$feat" \
+      grep -Fxq -- "$feat" <<<"$(printf '%s\n' $SURFACE_FEATURE_VOCAB)" \
         || { echo "FAIL: unknown feature tag $feat in $b"; continue; }
       # Skip if feature not built
-      printf '%s\n' $SURFACE_BUILT_FEATURES | grep -Fxq -- "$feat" || continue
+      grep -Fxq -- "$feat" <<<"$(printf '%s\n' $SURFACE_BUILT_FEATURES)" || continue
     fi
     case "$sym" in
       *:deferred|*:n/a|*:unaudited|*:deferred\(*\)|*:n/a\(*\))
