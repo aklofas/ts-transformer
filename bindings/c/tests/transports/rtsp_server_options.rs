@@ -599,8 +599,10 @@ fn the_reset_counter_refuses_a_null_argument() {
 #[test]
 #[cfg(any(target_os = "linux", target_os = "android"))]
 fn a_stopped_server_counts_the_reader_it_resets_at_the_undelivered_timeout() {
+    // Longer than `stop()` takes with a reader that does not read.
+    const TIMEOUT_MS: u32 = 3_000;
     let b = builder();
-    unsafe { tst_rtsp_server_builder_undelivered_timeout_ms(b, 1_000) };
+    unsafe { tst_rtsp_server_builder_undelivered_timeout_ms(b, TIMEOUT_MS) };
     let (server, mount, port) = start(b);
     let mut tcp = connect(port);
     let r = request(
@@ -630,16 +632,23 @@ fn a_stopped_server_counts_the_reader_it_resets_at_the_undelivered_timeout() {
         assert_eq!(unsafe { tst_rtsp_server_get_stats(server, &mut stats) }, 0);
         std::thread::sleep(Duration::from_millis(1));
     }
-    assert_eq!(unsafe { tst_rtsp_server_stop(server, 0) }, 0);
-    let ended = Instant::now();
+    // Before the end: a machine that stalls after it could show the reset.
     assert_eq!(resets(server), 0);
+    let began = Instant::now();
+    assert_eq!(unsafe { tst_rtsp_server_stop(server, 0) }, 0);
+    let stopped = Instant::now();
     while resets(server) == 0 {
         assert!(
-            ended.elapsed() < scaled(Duration::from_secs(10)),
+            stopped.elapsed() < scaled(Duration::from_secs(10)),
             "not reset"
         );
         std::thread::sleep(Duration::from_millis(20));
     }
+    let took = began.elapsed();
+    assert!(
+        took >= Duration::from_millis(TIMEOUT_MS.into()),
+        "reset after {took:?}"
+    );
     assert_eq!(resets(server), 1);
     stop(server, mount);
 }

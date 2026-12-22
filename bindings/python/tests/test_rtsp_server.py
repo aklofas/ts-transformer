@@ -1461,9 +1461,10 @@ def test_a_stopped_server_counts_the_reader_it_resets_at_the_undelivered_timeout
     import socket
     import time
 
+    # Longer than `stop()` takes with a reader that does not read.
     cfg = RtspServerConfig(
         bind_addr="127.0.0.1:0",
-        undelivered_timeout_ms=1000,
+        undelivered_timeout_ms=3000,
         graceful_shutdown_drain_ms=50,
     )
     with RtspServer.start(cfg) as server:
@@ -1489,11 +1490,15 @@ def test_a_stopped_server_counts_the_reader_it_resets_at_the_undelivered_timeout
                 assert time.monotonic() < deadline, "the media does not go out"
                 mount.push_video(nal, pts=Pts90khz(0), key_frame=True)
                 time.sleep(0.001)
-            server.stop()
+            # Before the end: a machine that stalls after it could show the
+            # reset.
             assert server.stats().connections_reset_undelivered == 0
+            began = time.monotonic()
+            server.stop()
             deadline = time.monotonic() + 10
             while server.stats().connections_reset_undelivered == 0:
                 assert time.monotonic() < deadline, "not reset"
                 time.sleep(0.02)
+            assert time.monotonic() - began >= 3.0
             assert server.stats().connections_reset_undelivered == 1
             assert "connections_reset_undelivered=1" in repr(server.stats())

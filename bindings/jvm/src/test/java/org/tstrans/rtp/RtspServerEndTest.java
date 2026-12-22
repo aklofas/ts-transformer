@@ -241,6 +241,8 @@ class RtspServerEndTest {
     @Timeout(60)
     void aStoppedServerCountsTheReaderItResetsAtTheUndeliveredTimeout() throws Exception {
         assumeLinux();
+        // Longer than stop() takes with a reader that does not read.
+        long timeoutMs = 3_000;
         // More than a receive buffer nobody reads from takes.
         byte[] nal = new byte[32 * 1024];
         java.util.Arrays.fill(nal, (byte) 0xBB);
@@ -248,7 +250,7 @@ class RtspServerEndTest {
         try (RtspServer server = RtspServer.start(RtspServerConfig.builder()
                  .bindAddr("127.0.0.1:0")
                  .gracefulShutdownDrainMs(50)
-                 .undeliveredTimeoutMs(1000)
+                 .undeliveredTimeoutMs(timeoutMs)
                  .build());
              MountHandle mount = server.addUnicastMount("/live", roundtripConfig());
              RawPlayer player = new RawPlayer(port(server), "/live")) {
@@ -258,13 +260,17 @@ class RtspServerEndTest {
                 mount.pushVideo(nal, 0, true);
                 Thread.sleep(1);
             }
-            server.stop();
+            // Before the end: a machine that stalls after it could show the reset.
             assertEquals(0, server.stats().connectionsResetUndelivered());
+            long began = System.nanoTime();
+            server.stop();
             deadline = System.nanoTime() + TimeUnit.SECONDS.toNanos(10);
             while (server.stats().connectionsResetUndelivered() == 0) {
                 assertTrue(System.nanoTime() < deadline, "not reset");
                 Thread.sleep(20);
             }
+            long tookMs = TimeUnit.NANOSECONDS.toMillis(System.nanoTime() - began);
+            assertTrue(tookMs >= timeoutMs, () -> "reset after " + tookMs + " ms");
             assertEquals(1, server.stats().connectionsResetUndelivered());
         }
     }
