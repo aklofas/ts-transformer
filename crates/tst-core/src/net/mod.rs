@@ -118,13 +118,13 @@ pub fn all_acknowledged(count: usize, write_side_shut: bool) -> bool {
 }
 
 /// Whether a connection that was established is over for the kernel: the
-/// peer reset it, the kernel gave it up, or both sides ended it in order.
-/// Its state is then `TCP_CLOSE` (`TCP_INFO`, tcp(7)); a state that cannot
+/// peer reset it, the kernel gave it up, or both sides ended it in order. It
+/// is true after a clean end too; [`unacknowledged_bytes`] tells whether
+/// bytes were lost, since it keeps its last value after a reset.
+///
+/// The state is then `TCP_CLOSE` (`TCP_INFO`, tcp(7)); a state that cannot
 /// be read counts as gone. Read on Linux and Android only; `false` on every
 /// other system.
-///
-/// It is therefore also true after a clean end, in which the peer has taken
-/// everything: [`unacknowledged_bytes`] tells whether bytes were lost.
 ///
 /// **Stability: Provisional** — see the
 /// [API stability reference](https://github.com/aklofas/ts-transformer/blob/main/docs/reference/api-stability.md).
