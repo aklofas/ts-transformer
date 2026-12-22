@@ -389,7 +389,7 @@ mod linux {
                 .expect("the test opens the gate");
             read_all(peer, 4096, Duration::from_millis(5))
         });
-        let (push, seen) = holding(port, scaled(Duration::from_secs(20)));
+        let (push, seen) = holding(port, FAR);
         drop(push);
         seen.wait_state(FIN_WAIT1);
         open.send(()).unwrap();

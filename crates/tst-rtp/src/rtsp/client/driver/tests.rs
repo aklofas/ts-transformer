@@ -2376,7 +2376,7 @@ fn a_connection_that_is_gone_at_its_end_is_no_cut() {
 fn a_peer_that_acknowledges_within_the_first_second_needs_no_place() {
     let second = Duration::from_secs(1);
     let rule = TailRule {
-        bound: scaled(Duration::from_secs(60)),
+        bound: Duration::from_secs(60),
         places: own_places(2),
     };
     let undelivered = Arc::<AtomicU64>::default();
