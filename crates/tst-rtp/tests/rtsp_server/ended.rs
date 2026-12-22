@@ -496,15 +496,26 @@ fn without_a_free_descriptor_a_connection_is_reset_at_once_and_counted() {
     let rig = rig(LONG, |_| {});
     let reader = playing(rig.port);
     rig.fill();
-    // Below every descriptor that is open: no new one can be made.
-    let none = libc::rlimit {
-        rlim_cur: 3,
-        rlim_max: 3,
+    let mut before = libc::rlimit {
+        rlim_cur: 0,
+        rlim_max: 0,
     };
-    // SAFETY: `none` is a valid rlimit for the duration of the call.
-    assert_eq!(unsafe { libc::setrlimit(libc::RLIMIT_NOFILE, &none) }, 0);
+    // SAFETY: `before` is a writable rlimit for the duration of the call.
+    assert_eq!(
+        unsafe { libc::getrlimit(libc::RLIMIT_NOFILE, &mut before) },
+        0
+    );
+    let limit = |rlim_cur| {
+        let l = libc::rlimit { rlim_cur, ..before };
+        // SAFETY: `l` is a valid rlimit for the duration of the call.
+        assert_eq!(unsafe { libc::setrlimit(libc::RLIMIT_NOFILE, &l) }, 0);
+    };
+    // Below every descriptor that is open: no new one can be made.
+    limit(3);
     reader.shutdown(Shutdown::Write).unwrap();
     rig.until_reset(1);
+    // A leak checker opens files at the exit.
+    limit(before.rlim_cur);
     assert_eq!(read_out(reader).1, Some(ErrorKind::ConnectionReset));
 }
 

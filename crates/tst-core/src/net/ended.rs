@@ -146,7 +146,12 @@ fn undelivered(socket: &Socket) -> Option<usize> {
         return None;
     }
     // The bytes written are not needed where `COUNTS` is true.
-    let count = super::unacknowledged_bytes(s, 0)?;
+    lacking(super::unacknowledged_bytes(s, 0)?)
+}
+
+/// `count` without this side's own end, which the kernel counts too; `None`
+/// when that is all.
+fn lacking(count: usize) -> Option<usize> {
     let own_end = usize::from(super::all_acknowledged(1, true));
     (!super::all_acknowledged(count, true)).then(|| count - own_end)
 }
@@ -299,11 +304,15 @@ mod tests {
 
     /// An owner no other test hands a socket to.
     fn owners(pid: fn() -> u32, spawn: fn(Arc<Owner>) -> std::io::Result<()>) -> &'static Owners {
-        Box::leak(Box::new(Owners {
+        // Listed, so that a leak checker still reaches it.
+        static ALL: Mutex<Vec<&'static Owners>> = Mutex::new(Vec::new());
+        let owners: &'static Owners = Box::leak(Box::new(Owners {
             current: Mutex::new(None),
             pid,
             spawn,
-        }))
+        }));
+        lock(&ALL).push(owners);
+        owners
     }
 
     fn held(owners: &Owners) -> usize {
@@ -486,13 +495,18 @@ mod tests {
     /// A subscriber that panics on the warning does not end the thread.
     #[test]
     fn a_report_that_panics_leaves_the_other_sockets_held() {
-        let ended =
-            EndedConnections::owned_by(owners(std::process::id, spawn_owner), BOUND, |_| {
-                panic!("on purpose")
-            });
-        let (_a, ..) = end(&ended);
-        eventually("the first reset", || ended.resets() == 1);
-        let (_b, ..) = end(&ended);
-        eventually("the second reset", || ended.resets() == 2);
+        let owners = owners(std::process::id, spawn_owner);
+        let panics = EndedConnections::owned_by(owners, BOUND, |_| panic!("on purpose"));
+        let other = EndedConnections::owned_by(owners, 2 * BOUND, record);
+        let (_a, ..) = end(&panics);
+        let (_b, ..) = end(&other);
+        eventually("the first reset", || panics.resets() == 1);
+        eventually("the other's reset", || other.resets() == 1);
+    }
+
+    /// A peer that has every byte and not yet the end lacks nothing.
+    #[test]
+    fn the_own_end_is_not_an_undelivered_byte() {
+        assert_eq!([0, 1, 2, 11].map(lacking), [None, None, Some(1), Some(10)]);
     }
 }

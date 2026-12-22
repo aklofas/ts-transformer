@@ -184,6 +184,23 @@ mod tests {
         fn exit(&self, _: &tracing::span::Id) {}
     }
 
+    /// Shutting a connection the peer has reset is no failure: the server
+    /// reads on after a completed shutdown only.
+    #[tokio::test]
+    async fn a_shutdown_after_the_peers_reset_succeeds() {
+        use tokio::io::{AsyncReadExt, AsyncWriteExt};
+        let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
+        let client = std::net::TcpStream::connect(listener.local_addr().unwrap()).unwrap();
+        let (tcp, _) = listener.accept().await.unwrap();
+        let mut tcp = SharedTcp(Arc::new(tcp));
+        SockRef::from(&client)
+            .set_linger(Some(std::time::Duration::ZERO))
+            .unwrap();
+        drop(client);
+        assert!(tcp.read(&mut [0u8; 8]).await.is_err(), "no reset");
+        tcp.shutdown().await.unwrap();
+    }
+
     /// One warning a cut: the peer's address, how much was not acknowledged
     /// and why.
     #[test]
