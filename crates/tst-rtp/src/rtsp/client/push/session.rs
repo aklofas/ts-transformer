@@ -932,8 +932,9 @@ impl Transport for RtspPush {
     ///
     /// It closes the connection in order, also after a cancel: a shell
     /// that fires the push's cancel itself before it closes the push is not
-    /// the caller ending it. Only the client's 5 s write stall resets it
-    /// then. A shell whose caller fired the cancel calls
+    /// the caller ending it. The client's 5 s write stall resets it then, and
+    /// on Linux and Android the undelivered timeout (see the type's "How it
+    /// ends"). A shell whose caller fired the cancel calls
     /// [`Transport::abandon`].
     fn close(&mut self) {
         // A shell fires the push's cancel itself before it closes the push:
