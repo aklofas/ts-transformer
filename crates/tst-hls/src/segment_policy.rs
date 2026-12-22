@@ -251,28 +251,33 @@ impl SegmentPolicy {
         let window_floor = target.checked_mul(window_u32).unwrap_or(Duration::MAX);
 
         let longest_playlist = self.longest_published.max(window_floor);
-        let mut total: Duration = self.history.iter().map(|s| s.duration).sum();
         while self.history.len() > self.playlist_window {
-            let front_dur = self.history.front().map(|s| s.duration).unwrap_or_default();
             // Stop if evicting the oldest would drop the playlist below 3×
             // target (this is what makes eviction duration-aware, not count-
             // only).
-            if total.saturating_sub(front_dur) < min_duration {
+            if self.listed_from(1) < min_duration {
                 break;
             }
             if let Some(evict) = self.history.pop_front() {
-                total = total.saturating_sub(evict.duration);
                 self.discontinuity_sequence += u64::from(evict.discontinuity);
                 self.grace.push_back(GraceEntry {
                     filename: evict.filename,
                     removed_at: now,
-                    availability: evict.duration + longest_playlist,
+                    availability: evict.duration.saturating_add(longest_playlist),
                 });
             }
         }
-        // `total` is the playlist about to be published (history after
-        // eviction); later evictions must outlive it.
-        self.longest_published = self.longest_published.max(total);
+        // The playlist about to be published; later evictions must outlive it.
+        self.longest_published = self.longest_published.max(self.listed_from(0));
+    }
+
+    /// The duration of the listed segments but the oldest `skip`. Summed anew
+    /// each time: a total held at `Duration::MAX` cannot be subtracted from.
+    fn listed_from(&self, skip: usize) -> Duration {
+        self.history
+            .iter()
+            .skip(skip)
+            .fold(Duration::ZERO, |sum, s| sum.saturating_add(s.duration))
     }
 
     /// Take the oldest removed segment whose RFC 8216 §6.2.2 availability

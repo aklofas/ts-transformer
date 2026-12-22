@@ -525,6 +525,28 @@ mod tests {
         );
     }
 
+    /// Two absurd media durations add up past `Duration::MAX`; the window
+    /// still slides past them.
+    #[test]
+    fn huge_segment_durations_neither_panic_nor_stop_the_eviction() {
+        let cfg = HlsConfig {
+            output_dir: tmpdir("huge"),
+            serve: false,
+            segment_duration: Duration::from_secs(1),
+            playlist_window: 3,
+            ..HlsConfig::default()
+        };
+        let mut p = HlsPublisher::with_config(cfg).unwrap();
+        let second = Duration::from_secs(1);
+        for d in [Duration::MAX, Duration::MAX, second, second, second, second] {
+            p.push_ts(&[0x47u8; 188]).unwrap();
+            p.cut_segment_with_duration(d).unwrap();
+        }
+        let pl = p.render_playlist(false);
+        assert!(pl.contains("#EXT-X-MEDIA-SEQUENCE:3\n"), "{pl}");
+        p.finish().unwrap();
+    }
+
     /// The cut fails while it rewrites the playlist; the timeline restarted
     /// all the same.
     #[test]
