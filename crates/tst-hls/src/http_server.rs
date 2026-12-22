@@ -21,8 +21,8 @@ use bytes::Bytes;
 use hyper::body::{Body, Frame, Incoming, SizeHint};
 use hyper::header::{
     ACCESS_CONTROL_ALLOW_HEADERS, ACCESS_CONTROL_ALLOW_METHODS, ACCESS_CONTROL_ALLOW_ORIGIN,
-    ACCESS_CONTROL_MAX_AGE, ACCESS_CONTROL_REQUEST_METHOD, AUTHORIZATION, CONTENT_TYPE,
-    HeaderValue, ORIGIN, VARY, WWW_AUTHENTICATE,
+    ACCESS_CONTROL_MAX_AGE, ACCESS_CONTROL_REQUEST_METHOD, AUTHORIZATION, CACHE_CONTROL,
+    CONTENT_TYPE, EXPIRES, HeaderValue, ORIGIN, VARY, WWW_AUTHENTICATE,
 };
 use hyper::server::conn::http1;
 use hyper::service::service_fn;
@@ -78,6 +78,16 @@ pub(crate) fn route(method: &hyper::Method, path: &str) -> Route {
     }
 }
 
+/// How long a cache may keep a segment: the target duration times one more
+/// than the window, in every mode. A publisher started again in the same
+/// directory uses the same names for other segments, so nothing longer is
+/// safe, not even where no segment is ever removed. At most 2^31 seconds,
+/// what a cache reads a larger value as (RFC 9111 section 1.2.2).
+pub(crate) fn segment_max_age(target_secs: u64, window: usize) -> Duration {
+    let secs = target_secs.saturating_mul((window as u64).saturating_add(1));
+    Duration::from_secs(secs.min(1 << 31))
+}
+
 /// Handle owned by the publisher. The server is one OS thread named
 /// `tst-hls` that owns a current-thread runtime; the handle cancels it and
 /// waits a bounded time for it to finish.
@@ -114,6 +124,7 @@ impl ServerHandle {
         basic_auth: Option<(String, String)>,
         limits: HttpLimits,
         cors_origin: Option<String>,
+        segment_max_age: Duration,
         #[cfg(feature = "tls")] tls_config: Option<Arc<rustls::ServerConfig>>,
     ) -> Result<Self, HlsError> {
         let cors_origin = cors_origin
@@ -127,6 +138,7 @@ impl ServerHandle {
             basic_auth,
             limits,
             cors_origin,
+            segment_max_age,
             cancel: cancel.clone(),
             counters: Arc::clone(&counters),
             #[cfg(feature = "tls")]
@@ -287,6 +299,8 @@ struct Server {
     basic_auth: Option<(String, String)>,
     limits: HttpLimits,
     cors_origin: Option<HeaderValue>,
+    /// How long a cache may keep a segment.
+    segment_max_age: Duration,
     cancel: CancellationToken,
     counters: Arc<Counters>,
     #[cfg(feature = "tls")]
@@ -1846,18 +1860,21 @@ fn internal_error() -> Response<ResponseBody> {
 /// Per-request handler: the one place every response of this server passes,
 /// so the headers all of them carry are added here.
 async fn serve(req: Request<Incoming>, server: &Server) -> Response<ResponseBody> {
-    let Some(origin) = &server.cors_origin else {
-        return answer(req, server).await;
-    };
-    let mut response = if is_preflight(&req) {
+    let mut response = if server.cors_origin.is_some() && is_preflight(&req) {
         preflight_answer()
     } else {
         answer(req, server).await
     };
     let headers = response.headers_mut();
-    headers.insert(ACCESS_CONTROL_ALLOW_ORIGIN, origin.clone());
-    if origin != "*" {
-        headers.insert(VARY, HeaderValue::from_static("Origin"));
+    // A segment has set its own; anything else may differ the next time.
+    headers
+        .entry(CACHE_CONTROL)
+        .or_insert(HeaderValue::from_static("no-cache"));
+    if let Some(origin) = &server.cors_origin {
+        headers.insert(ACCESS_CONTROL_ALLOW_ORIGIN, origin.clone());
+        if origin != "*" {
+            headers.insert(VARY, HeaderValue::from_static("Origin"));
+        }
     }
     response
 }
@@ -1941,11 +1958,18 @@ async fn answer(req: Request<Incoming>, server: &Server) -> Response<ResponseBod
                 None => Err(std::io::ErrorKind::NotFound.into()),
             };
             match opened {
-                Ok(body) => Response::builder()
-                    .status(StatusCode::OK)
-                    .header(CONTENT_TYPE, "video/mp2t")
-                    .body(body)
-                    .unwrap(),
+                Ok(body) => {
+                    let max_age = server.segment_max_age;
+                    let expires = std::time::SystemTime::now() + max_age;
+                    Response::builder()
+                        .status(StatusCode::OK)
+                        .header(CONTENT_TYPE, "video/mp2t")
+                        .header(CACHE_CONTROL, format!("max-age={}", max_age.as_secs()))
+                        // RFC 8216 section 6.2.2.
+                        .header(EXPIRES, httpdate::fmt_http_date(expires))
+                        .body(body)
+                        .unwrap()
+                }
                 // Not in known set, or grace-purge race: both map to 404.
                 Err(e) if e.kind() == std::io::ErrorKind::NotFound => Response::builder()
                     .status(StatusCode::NOT_FOUND)
@@ -2367,6 +2391,7 @@ mod tests {
                 resp.contains("access-control-allow-origin: https://ui.example"),
                 "{resp:?}"
             );
+            assert!(resp.contains("cache-control: no-cache\r\n"), "{resp:?}");
         }
         drop(p);
         let _ = std::fs::remove_dir_all(dir);

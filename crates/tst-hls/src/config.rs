@@ -129,8 +129,10 @@ pub struct HlsConfig {
     pub max_segment_duration: Option<Duration>,
     /// Number of segments visible in the LIVE playlist (rolling window;
     /// default 6). In Live mode it must hold at least 3 target durations
-    /// (RFC 8216 §6.2.2), which [`Self::validate`] checks. Ignored for
-    /// Event/Vod modes.
+    /// (RFC 8216 §6.2.2), which [`Self::validate`] checks. Event and Vod
+    /// playlists list every segment whatever it is; there it only sets, as in
+    /// Live mode, how long the built-in HTTP server lets a cache keep a
+    /// segment: the target duration times one more than the window.
     pub playlist_window: usize,
     /// Playlist mode.
     pub mode: HlsMode,

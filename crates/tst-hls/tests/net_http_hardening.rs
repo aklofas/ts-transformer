@@ -9,6 +9,8 @@
 //! - Basic-auth is checked before any routing (all routes return 401 when
 //!   credentials are absent), with one exception: a CORS preflight, when
 //!   `cors_origin` is set, gets one fixed answer that names nothing.
+//!
+//! And the headers every response carries: CORS and the cache lifetimes.
 
 #![cfg(feature = "serve")]
 
@@ -503,6 +505,109 @@ fn without_cors_origin_a_preflight_is_an_unrouted_request_and_no_cors_header_is_
         }
         p.finish().unwrap();
     }
+}
+
+// ---------------------------------------------------------------------------
+// Cache headers
+// ---------------------------------------------------------------------------
+
+/// The seconds from a response's `Date` to its `Expires`; `None` without an
+/// `Expires`.
+fn expires_in(resp: &str) -> Option<u64> {
+    let at = |v: &str| httpdate::parse_http_date(v).expect("an HTTP date");
+    let expires = at(header(resp, "expires")?);
+    let date = at(header(resp, "date").expect("a Date"));
+    Some(
+        expires
+            .duration_since(date)
+            .expect("not yet past")
+            .as_secs(),
+    )
+}
+
+/// A segment's name comes back when a publisher starts again in the same
+/// directory, so in every mode a cache may keep it only for the target
+/// duration times one more than the window.
+#[test]
+fn a_segment_may_be_cached_for_the_window_and_one_target_in_every_mode() {
+    for mode in [HlsMode::Live, HlsMode::Event, HlsMode::Vod] {
+        // Target = the rounded-up segment duration: 4 x (6 + 1), 2 x (4 + 1).
+        for (duration_ms, window, max_age) in [(4_000, 6, 28), (1_500, 4, 10)] {
+            let (p, addr) = publisher_with("cache-segment", |b| {
+                b.mode(mode)
+                    .segment_duration(Duration::from_millis(duration_ms))
+                    .playlist_window(window);
+            });
+            let check = |when: &str| {
+                for method in ["GET", "HEAD"] {
+                    let resp = http_raw(addr, &request(method, "/segment_00000.ts", ""));
+                    assert!(resp.starts_with_status(200), "{resp}");
+                    assert_eq!(
+                        header(&resp, "cache-control"),
+                        Some(format!("max-age={max_age}").as_str()),
+                        "{mode:?} {when}: {resp}"
+                    );
+                    // `Date` may be a second old.
+                    let left = expires_in(&resp).expect("an Expires");
+                    assert!(
+                        (max_age..=max_age + 2).contains(&left),
+                        "{mode:?} {when}: expires in {left} s"
+                    );
+                }
+            };
+            check("while it runs");
+            let handle = p.finish_serving().unwrap();
+            check("finished");
+            handle.shutdown();
+        }
+    }
+}
+
+/// A lifetime too large for a cache is held to the 2^31 seconds a cache reads
+/// it as (RFC 9111 section 1.2.2).
+#[test]
+fn a_huge_window_gives_a_lifetime_that_still_has_a_date() {
+    let (p, addr) = publisher_with("cache-huge", |b| {
+        b.playlist_window(usize::MAX);
+    });
+    let resp = http_get(addr, "/segment_00000.ts");
+    assert_eq!(
+        header(&resp, "cache-control"),
+        Some("max-age=2147483648"),
+        "{resp}"
+    );
+    assert!(expires_in(&resp).is_some_and(|s| s >= 1 << 31), "{resp}");
+    p.finish().unwrap();
+}
+
+/// Everything but a segment changes from one request to the next.
+#[test]
+fn every_response_but_a_segment_is_no_cache() {
+    let (p, addr) = publisher_with("cache-rest", |b| {
+        b.mode(HlsMode::Vod)
+            .basic_auth("alice", "s3cret")
+            .cors_origin("*");
+    });
+    let check = |req: String, status: u16| {
+        let resp = http_raw(addr, &req);
+        assert!(resp.starts_with_status(status), "{req}{resp}");
+        assert_eq!(
+            header(&resp, "cache-control"),
+            Some("no-cache"),
+            "{req}{resp}"
+        );
+        assert_eq!(expires_in(&resp), None, "{req}{resp}");
+    };
+    // An unfinished VOD playlist, an unknown name, no route, no credential.
+    check(request("GET", "/playlist.m3u8", CREDENTIAL), 404);
+    check(request("GET", "/nothing.ts", CREDENTIAL), 404);
+    check(request("POST", "/playlist.m3u8", CREDENTIAL), 404);
+    check(request("GET", "/segment_00000.ts", ""), 401);
+    check(preflight("/segment_00000.ts"), 204);
+    let handle = p.finish_serving().unwrap();
+    check(request("GET", "/playlist.m3u8", CREDENTIAL), 200);
+    check(request("HEAD", "/playlist.m3u8", CREDENTIAL), 200);
+    handle.shutdown();
 }
 
 // ---------------------------------------------------------------------------

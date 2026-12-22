@@ -21,6 +21,7 @@ serve = [
     "dep:hyper-util",
     "dep:bytes",
     "dep:base64",
+    "dep:httpdate",
     "dep:subtle",
     "dep:socket2",
     "dep:windows-sys",
@@ -72,6 +73,11 @@ optional = true
 version  = "0.23"
 optional = true
 
+[dependencies.httpdate]
+# The `Expires` header; hyper writes `Date` with it.
+version  = "1"
+optional = true
+
 [dependencies.subtle]
 version  = "2"
 optional = true
@@ -94,6 +100,7 @@ optional = true
 tst-test-helpers = { path = "../tst-test-helpers" }
 # A self-signed certificate for the `hlss://` admission tests.
 rcgen = "0.14"
+httpdate = "1"
 
 [target.'cfg(windows)'.dev-dependencies.windows-sys]
 # The server's TCP state in the admission tests' failure messages.

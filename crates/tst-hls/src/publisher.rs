@@ -62,6 +62,11 @@ impl HlsPublisher {
         }
 
         let segmenter = Segmenter::new_at(&config, Instant::now())?;
+        #[cfg(feature = "serve")]
+        let segment_max_age = crate::http_server::segment_max_age(
+            segmenter.target_duration_secs(),
+            config.playlist_window,
+        );
         let live = segmenter.live_stats();
         let state = Arc::new(Mutex::new(State {
             segmenter,
@@ -76,6 +81,7 @@ impl HlsPublisher {
                 basic_auth,
                 limits,
                 cors_origin,
+                segment_max_age,
                 #[cfg(feature = "tls")]
                 tls_config,
             )?)

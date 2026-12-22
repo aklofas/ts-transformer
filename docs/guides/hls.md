@@ -93,7 +93,9 @@ fn main() -> Result<(), Box<dyn std::error::Error>> {
 }
 ```
 
-Optional builder knobs: `.basic_auth("user", "secret")`, `.enable_tls(cert,
+Optional builder knobs: `.basic_auth("user", "secret")`,
+`.cors_origin("https://ui.example")` (see
+[Pages on another origin](#pages-on-another-origin-cors)), `.enable_tls(cert,
 key)` (requires the `tls` feature), `.max_segment_duration(dur)` (see
 [Segment guarantees](#segment-guarantees)).
 
@@ -222,10 +224,80 @@ shapes are:
   terminal playlist with `#EXT-X-ENDLIST` in every mode, so clients stop
   reloading it; a publisher that is dropped, or a process that dies, leaves
   a playlist without it). Serve with `Cache-Control:
-  no-cache` on the playlist, as for any live HLS origin.
+  no-cache` on the playlist, as for any live HLS origin, and a short
+  `max-age` on the segments (see [Cache headers](#cache-headers)).
 - Enable `basic_auth` and/or `enable_tls` on the builder if the built-in
   server must face untrusted clients directly, but a reverse proxy is the
   more flexible option.
+
+### Cache headers
+
+The built-in server tells a cache what it may keep:
+
+- **A segment** carries `Cache-Control: max-age=N` and the matching `Expires`,
+  where `N` is the target duration times one more than `playlist_window`, in
+  seconds: 28 at the defaults (4 × 7). It is the same in LIVE, EVENT and VOD,
+  so set `playlist_window` higher to let a cache keep an EVENT or VOD segment
+  longer.
+- **Everything else** (the playlist, a preflight, every error) carries
+  `Cache-Control: no-cache`: a cache asks the server again each time.
+
+**Purge the cache when you restart a publisher.** A publisher started again
+in the same `output_dir` begins again at `segment_00000.ts`, so a segment a
+cache kept from the run before has the name of a new one. The short lifetime
+ends that by itself after `N` seconds; a restart within them can still meet
+an old segment. Purge the cache in front of the server at a restart, or
+publish under a new URL.
+
+A server or CDN that serves `output_dir` itself sets its own headers. The same
+values are safe there; a lifetime of a day on the segments is not, unless each
+run has its own directory and URL.
+
+### Pages on another origin (CORS)
+
+A page that plays the stream with hls.js reads the playlist and the segments
+with `fetch` or `XMLHttpRequest`, and a browser lets it read them from another
+origin (another scheme, host or port) only when the server says so. By default
+the server says nothing, which is right when the page and the stream share an
+origin, for example behind one reverse proxy. Otherwise name the page's origin:
+
+```rust
+let mut builder = HlsPublisherBuilder::new();
+builder.cors_origin("https://ui.example");
+```
+
+The URL key is `cors_origin` (`hls://0.0.0.0:8080?cors_origin=https://ui.example`),
+Python has `cors_origin(...)` on the builder, the JVM `corsOrigin(...)`, and C
+`tst_hls_publisher_builder_cors_origin`. The value is `*` (every origin) or one
+origin, `http(s)://host[:port]` with no path and no trailing slash. Write it as
+the browser sends it, in lower case and without a default port (`:443`,
+`:80`): the browser compares the two texts byte for byte. Anything that is not
+an origin is refused, in a URL when it is parsed and through a setter when the
+publisher is built.
+
+What the server then does:
+
+- **Every response it writes carries `Access-Control-Allow-Origin`** with that
+  value, and `Vary: Origin` when it names one origin. The `401` and the `404`
+  carry it too, so the page can tell a refused password or a segment that is
+  gone from a network failure. The `400` and `431` to a request that does not
+  parse carry none.
+- **A preflight is answered before authentication.** A browser sends one, an
+  `OPTIONS` request, before a cross-origin request with an `Authorization`
+  header, and never with credentials. The answer is a `204` that allows `GET`
+  and `OPTIONS`, the request headers `Authorization` and `Range`, and may be
+  kept for 600 s. It is the same for every path, whether the name exists or
+  not, and repeats nothing from the request.
+- **Every other request still needs the credentials** of `basic_auth`, an
+  `OPTIONS` that is no preflight included. With them such an `OPTIONS` is
+  answered `404`, as every method but `GET` and `HEAD` is.
+
+`Access-Control-Allow-Credentials` is never sent, so a password the browser
+keeps for the server is of no use to another origin's page: under `basic_auth`
+the page sends the `Authorization` header itself (hls.js: `xhrSetup`).
+
+CORS protects a browser's user, not the stream. Any client that is not a
+browser ignores it; use `basic_auth` and `hlss://` to keep a stream private.
 
 ### What the built-in server bounds
 
@@ -516,7 +588,8 @@ same directory will clobber each other's segment numbering and playlist.
 One publisher instance is one presentation. A new instance at the same
 output directory deletes the previous files and restarts
 `#EXT-X-MEDIA-SEQUENCE` at 0, so allocate a new output directory or URL for
-each instance.
+each instance, or purge the caches in front of it (see
+[Cache headers](#cache-headers)).
 
 ## KLV ride-along
 

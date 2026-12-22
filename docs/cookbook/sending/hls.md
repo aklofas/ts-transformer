@@ -141,7 +141,8 @@ mpv    'http://localhost:8080/playlist.m3u8'
 |---|---|---|
 | `output_dir` | `<temp_dir>/tstrans-hls` | Filesystem dir for `.ts` + `.m3u8` (portable temp dir) |
 | `segment_duration` | `4` (seconds) | Maximum segment duration: segments close on the first keyframe at or after it and, at a steady frame cadence, never round above it; `max_segment_duration` only counts a stalled producer |
-| `playlist_window` | `6` | Rolling window size (LIVE mode only) |
+| `playlist_window` | `6` | Rolling window size in LIVE mode; in every mode a segment may be cached for the target duration × (window + 1) |
 | `mode` | `live` | One of `live`/`event`/`vod` |
 | `auth_user`/`auth_pass` | none | Basic auth credentials |
 | `cert`/`key` | none | HTTPS cert + key paths (PEM) |
+| `cors_origin` | none | The web origin whose pages may play the stream from another origin (`https://ui.example`), or `*`; see [the guide](/docs/guides/hls.md#pages-on-another-origin-cors) |

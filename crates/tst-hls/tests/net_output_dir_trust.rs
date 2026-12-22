@@ -231,9 +231,9 @@ fn operations_stay_pinned_to_the_validated_directory() {
     }
 }
 
-/// The status line of a GET of `path`, the connection closed after it.
+/// The response to a GET of `path`, the connection closed after it.
 #[cfg(feature = "serve")]
-fn status_of(addr: std::net::SocketAddr, path: &str) -> String {
+fn response_to(addr: std::net::SocketAddr, path: &str) -> String {
     use std::io::{Read, Write};
     let mut sock = std::net::TcpStream::connect(addr).unwrap();
     sock.write_all(
@@ -242,8 +242,13 @@ fn status_of(addr: std::net::SocketAddr, path: &str) -> String {
     .unwrap();
     let mut resp = Vec::new();
     sock.read_to_end(&mut resp).unwrap();
-    let line = resp.split(|&b| b == b'\r').next().unwrap_or_default();
-    String::from_utf8_lossy(line).into_owned()
+    String::from_utf8_lossy(&resp).into_owned()
+}
+
+#[cfg(feature = "serve")]
+fn status_of(addr: std::net::SocketAddr, path: &str) -> String {
+    let resp = response_to(addr, path);
+    resp.lines().next().unwrap_or_default().to_owned()
 }
 
 #[cfg(feature = "serve")]
@@ -267,6 +272,9 @@ fn a_segment_the_server_cannot_open_answers_503_and_a_missing_one_404() {
         status_of(addr, "/segment_00000.ts"),
         "HTTP/1.1 503 Service Unavailable"
     );
+    let resp = response_to(addr, "/segment_00000.ts").to_ascii_lowercase();
+    assert!(resp.contains("cache-control: no-cache\r\n"), "{resp}");
+    assert!(!resp.contains("max-age"), "{resp}");
     std::fs::remove_file(d.join("segment_00001.ts")).unwrap();
     assert_eq!(
         status_of(addr, "/segment_00001.ts"),

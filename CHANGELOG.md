@@ -435,6 +435,7 @@ Each carries `@Deprecated(since = "0.11.0", forRemoval = true)` and works as bef
 - On Linux, macOS and Windows, `request_timeouts` does not count a head deadline that comes while the client is still taking the last response.
 - The TLS and plain connections share one serve path; tst-hls needs hyper 1.12 and tokio 1.50 and no longer depends on `http-body-util`.
 - **Playlists declare `#EXT-X-VERSION:3`** (0.10.0: 6). A decimal `#EXTINF` needs version 3 and no tag the publisher writes needs more; RFC 8216 §6.2.1 asks for no more than what is needed. The playlist's text changes; no API does.
+- **The built-in server's responses say what a cache may keep.** A segment carries `Cache-Control: max-age` and the matching `Expires` (RFC 8216 §6.2.2), the target duration times one more than `playlist_window` in every mode (28 s at the defaults); the playlist and every other response the server writes carry `Cache-Control: no-cache`. 0.10.0 sent neither, so each cache chose for itself. The lifetime is short because a publisher started again in the same directory uses the same segment names: a restart within it can still meet a cached segment, so purge the cache then. tst-hls now depends on `httpdate`, which hyper already brought in.
 
 ### Changed — tst-core
 

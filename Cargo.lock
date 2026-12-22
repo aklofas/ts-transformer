@@ -2830,6 +2830,7 @@ version = "0.10.0"
 dependencies = [
  "base64",
  "bytes",
+ "httpdate",
  "hyper",
  "hyper-util",
  "libc",
