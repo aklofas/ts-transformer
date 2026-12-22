@@ -364,6 +364,9 @@ impl RtspClientBuilder {
     /// which then keeps them as long as it does for any closed socket. A
     /// child forked while the connection is open or held has a copy of the
     /// socket: until it ends or runs another program, the reset is delayed.
+    /// A connect whose TLS handshake fails or times out is not covered: that
+    /// socket closes in order at once, and what the server did not
+    /// acknowledge of the handshake stays with the kernel.
     ///
     /// A process follows at most 64 ended connections at once. The limit
     /// counts connections, not bytes: with 64 already followed, however
