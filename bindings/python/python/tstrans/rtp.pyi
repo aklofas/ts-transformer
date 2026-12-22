@@ -801,7 +801,10 @@ class RtspPushSession:
         thread does not hold it up) and never raises; after `close()`,
         `teardown()` or a conversion, the last values, a converted push's
         sends included. `frames_dropped_at_close` counts media a close
-        discarded; `teardown()` is the call that reports such a loss."""
+        discarded; `teardown()` is the call that reports such a loss.
+        `undelivered_bytes` goes on after the end: it is final within about
+        a tenth of a second after `undelivered_timeout_ms` has passed since
+        the end of the connection."""
         ...
     def end_reason(self) -> Optional[EndReason]:
         """Why the push ended, or `None` while it has not: `CLEAN_TEARDOWN`

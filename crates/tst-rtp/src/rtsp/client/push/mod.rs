@@ -165,7 +165,8 @@ tst_core::binding_record! {
         /// [`RtspClientBuilder::undelivered_timeout`]). 0 while the
         /// connection is still held, after an end in which nothing was lost,
         /// and after a reset that the caller's cancel or a write stall
-        /// chose. Final once that timeout has passed after the push's end.
+        /// chose. Final within about a tenth of a second after that timeout
+        /// has passed since the end of the connection.
         pub undelivered_bytes: u64,
     }
 }

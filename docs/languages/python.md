@@ -1885,7 +1885,8 @@ The surface:
   discarded; `teardown()` is the call that reports such a loss),
   `undelivered_bytes` (what the server had not acknowledged when
   `undelivered_timeout_ms` passed after the end; read it from the closed
-  session's `stats()`).
+  session's `stats()`, where it is final within about a tenth of a second
+  after that).
 
 How each call ends:
 

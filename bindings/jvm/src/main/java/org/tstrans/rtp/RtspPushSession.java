@@ -294,7 +294,8 @@ public final class RtspPushSession extends NativeHandle {
      * {@link #intoMuxSender} it follows the push the sender now owns, until this
      * object's {@code close()}, which keeps the counters as they stood then.
      * One value goes on after the close: {@link RtspPushStats#undeliveredBytes()} is final
-     * once {@code undeliveredTimeoutMs} has passed.
+     * within about a tenth of a second after {@code undeliveredTimeoutMs} has passed since
+     * the end of the connection.
      * {@link RtspPushStats#framesDroppedAtClose()} counts media a close discarded;
      * {@link #teardown()} is the call that reports such a loss.
      *

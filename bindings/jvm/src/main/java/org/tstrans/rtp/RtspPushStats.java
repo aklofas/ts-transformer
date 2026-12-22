@@ -24,7 +24,8 @@ package org.tstrans.rtp;
  * @param undeliveredBytes Bytes the server had not acknowledged when the client reset the ended
  *     connection because of them (see {@code undelivered_timeout}). 0 while the connection is still
  *     held, after an end in which nothing was lost, and after a reset that the caller's cancel or a
- *     write stall chose. Final once that timeout has passed after the push's end.
+ *     write stall chose. Final within about a tenth of a second after that timeout has passed since
+ *     the end of the connection.
  */
 public record RtspPushStats(
         long packetsSent,

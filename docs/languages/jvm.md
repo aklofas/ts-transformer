@@ -3155,7 +3155,8 @@ The surface:
   discarded; `teardown()` is the call that reports such a loss),
   `undeliveredBytes` (what the server had not acknowledged when
   `undeliveredTimeoutMs` passed after the end; the one value a closed
-  session's `stats()` still updates, until then).
+  session's `stats()` still updates; it is final within about a tenth of a
+  second after that).
 - `PushCloseOutcome`: how the push's first close ended, empty until one has
   run: `kind()` (`CLEAN`, `CANCELLED`, `MEDIA_LOST`, `TEARDOWN_REFUSED`,
   `TEARDOWN_TIMED_OUT`, `FAILED`), `status()` (an `OptionalInt`: the status
