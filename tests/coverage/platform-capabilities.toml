@@ -417,6 +417,19 @@ sample per path and elsewhere it requires a header-only replay-rss.csv.
 """
 
 [[platform_skip]]
+file = "crates/tst-tcp/tests/net_connect_to.rs"
+platform = "macos-arm64,windows-msvc"
+capability = "unspecified_address_dials_loopback"
+class = "portability"
+note = """
+One test is `#[cfg(target_os = "linux")]`: a URL whose host is `0.0.0.0`
+still connects to a listener on `127.0.0.1`, which Linux does and other
+systems need not. It shows why a list of addresses to dial refuses the
+unspecified address; that refusal is tested on every platform, as is every
+other test in the file.
+"""
+
+[[platform_skip]]
 file = "crates/tst-tcp/tests/net_cancelled_reset.rs"
 platform = "macos-arm64,windows-msvc"
 capability = "tcp_unsent_byte_count"

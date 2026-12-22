@@ -474,7 +474,8 @@ impl RtspClient {
     ///
     /// [`RtspError::UnsupportedTransport`] on a client given the addresses
     /// to dial, and for a `destination=` that is not a multicast address of
-    /// the control connection's family, or no `port=`; [`RtspError::Io`] when the group cannot be joined; those of
+    /// the control connection's family, or no `port=`; [`RtspError::Io`]
+    /// when the group cannot be joined; those of
     /// [`Self::media_pin`].
     fn multicast_session(
         &mut self,

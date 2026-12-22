@@ -26,7 +26,8 @@ pub struct TcpConfig {
     ///
     /// Applied per address dialled, resolved or given
     /// ([`TcpConfig::connect_to`]) — N addresses may take up to N× this
-    /// value before the connection attempt fails overall. For `tcps://` the TLS handshake runs inside the connect
+    /// value before the connection attempt fails overall. For `tcps://` the
+    /// TLS handshake runs inside the connect
     /// too, with its own budget of this value after the TCP connect; a
     /// handshake that does not complete in time is `ConnectTimeout`.
     /// Default: 10 s (see [`TcpConfig::connect_timeout_or_default`]).

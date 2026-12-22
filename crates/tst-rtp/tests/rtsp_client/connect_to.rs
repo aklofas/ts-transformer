@@ -10,6 +10,7 @@ use std::sync::mpsc;
 use std::time::Duration;
 
 use tst_rtp::{RtspClientBuilder, RtspError, Sdp};
+use tst_test_helpers::listener::has_accepted;
 use tst_test_helpers::timing::scaled;
 
 use crate::fixtures::raw_rtsp::try_header;
@@ -29,16 +30,6 @@ fn listen_on(ip: IpAddr) -> (TcpListener, u16) {
 
 fn listener() -> (TcpListener, u16) {
     listen_on("127.0.0.1".parse().unwrap())
-}
-
-/// Whether a connection waits on `l` now.
-fn has_accepted(l: &TcpListener) -> bool {
-    l.set_nonblocking(true).unwrap();
-    match l.accept() {
-        Ok(_) => true,
-        Err(e) if e.kind() == ErrorKind::WouldBlock => false,
-        Err(e) => panic!("accept: {e}"),
-    }
 }
 
 /// Serves one connection to `l`: each request it reads is sent on the

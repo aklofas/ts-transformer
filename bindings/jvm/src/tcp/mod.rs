@@ -45,7 +45,8 @@ struct ListenerSnapshot {
 static REGISTRY_LISTENER: LazyLock<OwnedRegistry<TcpListener, ListenerSnapshot>> =
     LazyLock::new(OwnedRegistry::new);
 
-/// A connection, accepted or dialled, and its peer. The peer sits beside the connection so
+/// A connection, accepted or dialled, and its peer. The peer sits beside the
+/// connection so
 /// `peerAddr()` answers from it alone.
 pub(crate) struct Connection {
     pub(crate) conn: TcpTransport,

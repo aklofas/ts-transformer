@@ -10,6 +10,7 @@ use std::time::Duration;
 
 use tst_tcp::TcpTransportBuilder;
 use tst_tcp::error::TcpError;
+use tst_test_helpers::listener::has_accepted;
 
 /// Windows takes about 2 s to refuse a loopback connect.
 const REFUSAL_BUDGET: Duration = Duration::from_secs(6);
@@ -45,16 +46,6 @@ fn listener() -> (TcpListener, u16) {
     let l = TcpListener::bind("127.0.0.1:0").unwrap();
     let port = l.local_addr().unwrap().port();
     (l, port)
-}
-
-/// Whether a connection waits on `l` now.
-fn has_accepted(l: &TcpListener) -> bool {
-    l.set_nonblocking(true).unwrap();
-    match l.accept() {
-        Ok(_) => true,
-        Err(e) if e.kind() == ErrorKind::WouldBlock => false,
-        Err(e) => panic!("accept: {e}"),
-    }
 }
 
 #[test]

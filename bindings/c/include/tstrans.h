@@ -10162,9 +10162,9 @@ void tst_rtsp_client_builder_auth_digest_sha256(struct tst_rtsp_client_builder_t
 #if defined(TST_HAS_RTP)
 /**
  * Set the addresses to dial, and only these, in place of resolving the
- * URL's host (Provisional). For a service that dials addresses its users name: it
- * resolves the host, checks every address and gives the checked ones here,
- * so the address checked is the address dialled.
+ * URL's host (Provisional). For a service that dials addresses its users
+ * name: it resolves the host, checks every address and gives the checked
+ * ones here, so the address checked is the address dialled.
  *
  * `addrs` is an array of `n` NUL-terminated IPv4 or IPv6 address literals
  * (`"192.0.2.7"`, `"2001:db8::7"`; no port, brackets or `%scope`), copied by
