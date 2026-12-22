@@ -607,9 +607,12 @@ impl Transport for SrtTransport {
 
     fn finish(&mut self) -> Result<(), TransportError> {
         let r = self.wait_until_acknowledged();
-        // The wait was the linger.
         self.end = None;
-        if let Some(socket) = self.socket.as_mut() {
+        // The wait was the linger: a close with bytes left must not wait
+        // again. After a cancel the socket is another thread's to close.
+        if matches!(r, Err(TransportError::Backpressure { .. }))
+            && let Some(socket) = self.socket.as_mut()
+        {
             // Refused only where the close does not linger anyway.
             let _ = socket.disable_linger();
         }
