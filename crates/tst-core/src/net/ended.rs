@@ -29,6 +29,13 @@ const LOOK_EVERY: Duration = Duration::from_millis(50);
 /// still sends.
 const DISCARD_CAP: usize = 1024 * 1024;
 
+/// Up to this cap a hand-over at the cap asks every held socket whether it
+/// is done: two system calls each, on a server's thread and under the locks.
+/// Above it nothing is asked: the thread let go of every socket that was
+/// done at its last look, so what is held had something left about
+/// `LOOK_EVERY` ago.
+const ASKED_AT_THE_CAP: usize = 256;
+
 /// Why an ended connection was not followed to its end.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub enum CutCause {
@@ -69,7 +76,9 @@ struct Group {
 impl EndedConnections {
     /// At most `cap` sockets are held. For one more, those that need no
     /// more waiting are let go; if that makes no room, the oldest of the
-    /// [`Source`] that holds the most is reset.
+    /// [`Source`] that holds the most is reset. With a `cap` above 256 those
+    /// that need no more waiting go at the thread's next look instead, so in
+    /// the 50 ms before it another can be reset in the place of one.
     ///
     /// A connection counts from its end, also while its last bytes are only
     /// on their way. The client's limit gives such a one a moment first,
@@ -154,10 +163,16 @@ impl Group {
     }
 }
 
+// How often this thread has asked a socket.
+#[cfg(test)]
+thread_local!(static ASKED: std::cell::Cell<usize> = const { std::cell::Cell::new(0) });
+
 /// What the peer of a connection with its write side shut has not
 /// acknowledged; `None` when nothing is left to wait for. The state is asked
 /// first: after a reset the count keeps the bytes the kernel threw away.
 fn undelivered(socket: &Socket) -> Option<usize> {
+    #[cfg(test)]
+    ASKED.with(|n| n.set(n.get() + 1));
     #[cfg(unix)]
     let s = std::os::fd::AsFd::as_fd(socket);
     #[cfg(windows)]
@@ -215,7 +230,9 @@ fn make_room(list: &mut Vec<Held>, group: &Arc<Group>) -> Option<Cut> {
     if list.iter().filter(|h| own(h)).count() < group.cap {
         return None;
     }
-    list.retain(|h| !own(h) || undelivered(&h.socket).is_some());
+    if group.cap <= ASKED_AT_THE_CAP {
+        list.retain(|h| !own(h) || undelivered(&h.socket).is_some());
+    }
     let mut places = HashMap::new();
     for h in list.iter().filter(|h| own(h)) {
         *places.entry(Source::of(h.peer.ip())).or_insert(0) += 1;
@@ -657,6 +674,113 @@ mod tests {
 
         assert_eq!((other.resets(), ended.resets()), (0, 4));
         assert_eq!(held(owners), 7);
+    }
+
+    /// The tests that open hundreds of sockets take turns, and close what a
+    /// blind owner would keep: a process may have 1024 descriptors only.
+    static MANY_SOCKETS: Mutex<()> = Mutex::new(());
+
+    fn close_all(owners: &Owners) {
+        *lock(&owners.current) = None;
+    }
+
+    /// With 256 places every held socket is asked whether it is done, with
+    /// 257 none is: a hand-over runs on a thread of the server and under the
+    /// locks. The one handed over and the one that goes are asked in both.
+    #[test]
+    fn a_hand_over_asks_every_held_socket_up_to_a_cap_of_256() {
+        let _alone = lock(&MANY_SOCKETS);
+        for (cap, expected) in [(256, 256 + 2), (257, 2)] {
+            let owners = blind();
+            let ended = EndedConnections::owned_by(owners, LONG, cap, record);
+            let end = || {
+                let (tx, rx) = brief_unread_connection();
+                let before = ASKED.with(|n| n.get());
+                ended.hold(SockRef::from(&tx), tx.peer_addr().unwrap());
+                (rx, ASKED.with(|n| n.get()) - before)
+            };
+            let _held: Vec<_> = (0..cap).map(|_| end()).collect();
+            assert_eq!((held(owners), ended.resets()), (cap, 0));
+            let (_rx, asked) = end();
+            assert_eq!((held(owners), ended.resets()), (cap, 1));
+            assert_eq!(asked, expected, "a cap of {cap}");
+            close_all(owners);
+        }
+    }
+
+    /// Above 256 places a socket that is done keeps its place until the
+    /// thread's next look, so another may be reset that the exact rule would
+    /// have spared. The cap still holds, the newcomer is still held, and one
+    /// that is done is never reset or counted, also when it is the one to go.
+    #[test]
+    fn above_a_cap_of_256_a_done_socket_makes_room_at_the_next_look() {
+        const CAP: usize = 257;
+        let _alone = lock(&MANY_SOCKETS);
+        let owners = blind();
+        let ended = EndedConnections::owned_by(owners, LONG, CAP, record);
+        let end = |source: &str, port: usize| {
+            let (tx, rx) = brief_unread_connection();
+            let peer = format!("{source}:{port}").parse().unwrap();
+            ended.hold(SockRef::from(&tx), peer);
+            (tx, rx, peer)
+        };
+        let end_stalled = |source, port| {
+            let (_, rx, peer) = end(source, port);
+            (rx, peer)
+        };
+        let catch_up = |(tx, rx, _): &mut (TcpStream, TcpStream, SocketAddr)| {
+            assert!(read_to_end(rx).1.is_ok());
+            eventually("the last byte", || {
+                undelivered(&SockRef::from(&*tx)).is_none()
+            });
+        };
+        // The oldest of the fullest source, and one of another source.
+        let mut oldest = end("192.0.2.11", 1);
+        let next: Vec<_> = (2..CAP)
+            .map(|port| end_stalled("192.0.2.11", port))
+            .collect();
+        let mut other = end("192.0.2.12", 1);
+        assert_eq!((held(owners), ended.resets()), (CAP, 0));
+        catch_up(&mut oldest);
+        catch_up(&mut other);
+
+        let _a = end("192.0.2.13", 1);
+        assert_eq!(
+            (held(owners), ended.resets()),
+            (CAP, 0),
+            "the oldest was done"
+        );
+        let _b = end("192.0.2.13", 2);
+        assert_eq!((held(owners), ended.resets()), (CAP, 1));
+        assert_eq!(cuts_of(next[0].1), [(CutCause::Cap, true)]);
+
+        let owner = lock(&owners.current).clone().unwrap();
+        let (now, mut cuts) = (Instant::now(), Vec::new());
+        let mut list = lock(&owner.held);
+        let list_held = list.as_mut().unwrap();
+        list_held.retain_mut(|h| h.look(now, &mut [0; 64], &mut cuts));
+        drop(list);
+        assert_eq!(
+            (held(owners), cuts.len()),
+            (CAP - 1, 0),
+            "the other was done"
+        );
+        let _c = end("192.0.2.13", 3);
+        assert_eq!((held(owners), ended.resets()), (CAP, 1));
+        assert_eq!((cuts_of(oldest.2), cuts_of(other.2)), (vec![], vec![]));
+        close_all(owners);
+    }
+
+    /// As `unread_connection`, with a small send buffer that is full at once.
+    fn brief_unread_connection() -> (TcpStream, TcpStream) {
+        let listener = std::net::TcpListener::bind("127.0.0.1:0").unwrap();
+        SockRef::from(&listener).set_recv_buffer_size(4096).unwrap();
+        let mut tx = TcpStream::connect(listener.local_addr().unwrap()).unwrap();
+        SockRef::from(&tx).set_send_buffer_size(16 * 1024).unwrap();
+        let (rx, _) = listener.accept().unwrap();
+        tx.set_nonblocking(true).unwrap();
+        while tx.write(&[0u8; 4096]).is_ok() {}
+        (tx, rx)
     }
 
     /// A socket with nothing left to deliver, or whose peer is gone, makes
