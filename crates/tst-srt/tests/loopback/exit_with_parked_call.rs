@@ -18,11 +18,12 @@ use crate::common::{ParkLatch, park_deadline};
 use std::io::{BufRead, BufReader, Read, Write};
 use std::net::UdpSocket;
 use std::process::{Command, Stdio};
+use std::sync::atomic::Ordering;
 use std::sync::mpsc;
 use std::time::{Duration, Instant};
 use tst_core::mpegts::demux::DemuxerConfig;
 use tst_core::transport::RecvTransport;
-use tst_pipeline::ReconnectPolicy;
+use tst_pipeline::{ReconnectPolicy, SenderConfig};
 use tst_srt::url::SrtUrl;
 use tst_srt::{SrtListenerBuilder, SrtSocket, SrtSocketBuilder, SrtSocketConfig, SrtTransport};
 
@@ -426,6 +427,71 @@ fn exit_is_clean_after_a_clean_close() {
     println!("{PARKED}");
     std::io::stdout().flush().expect("flush stdout");
     std::process::exit(0);
+}
+
+/// CHILD half: a managed sender whose `finish()` dials again, with the thread
+/// that ends that dial 5 s into the end; the process exits `after` that long.
+fn exit_during_a_managed_finish(after: Duration) -> ! {
+    let mut listener = SrtListenerBuilder::new()
+        .bind("127.0.0.1:0")
+        .expect("bind 127.0.0.1:0");
+    let addr = listener.local_addr().expect("listener address");
+    let peer = std::thread::spawn(move || drop(listener.accept().expect("accept")));
+    let url = format!("srt://{addr}?conntimeo=300000");
+    let (mut sender, handles, _) = tst_srt::shells::managed_sender_from_url(
+        &SrtUrl::parse(&url).expect("parse url"),
+        ReconnectPolicy::default(),
+        SenderConfig::default(),
+    )
+    .expect("open");
+    // One packet waits for the end; its send then meets the closed connection.
+    let mut packet = [0xffu8; 188];
+    packet[..4].copy_from_slice(&[0x47, 0x1f, 0xff, 0x10]);
+    sender.send_ts(&packet).expect("held for the end");
+    peer.join().expect("the peer is gone, with its listener");
+    let deadline = Instant::now() + park_deadline();
+    while sender.socket_stats().is_some() {
+        assert!(Instant::now() < deadline, "the break was never seen");
+        std::thread::sleep(Duration::from_millis(5));
+    }
+    let began = Instant::now();
+    std::thread::spawn(move || sender.finish());
+    while handles.attempts.load(Ordering::Acquire) == 0 {
+        assert!(Instant::now() < deadline, "the end never dialled");
+        std::thread::sleep(Duration::from_millis(1));
+    }
+    println!("{PARKED}");
+    std::io::stdout().flush().expect("flush stdout");
+    std::thread::sleep(after.saturating_sub(began.elapsed()));
+    std::process::exit(0);
+}
+
+/// The dial of a managed sender's end is in progress, its deadline far.
+#[test]
+fn exit_is_clean_during_the_dial_of_a_managed_finish() {
+    if !is_child() {
+        expect_child_exits_cleanly(
+            "exit_with_parked_call::exit_is_clean_during_the_dial_of_a_managed_finish",
+            true,
+        );
+        return;
+    }
+    require_loopback!();
+    exit_during_a_managed_finish(Duration::ZERO);
+}
+
+/// The process exits at the moment the dial's deadline closes its socket.
+#[test]
+fn exit_is_clean_at_the_deadline_of_a_managed_finish() {
+    if !is_child() {
+        expect_child_exits_cleanly(
+            "exit_with_parked_call::exit_is_clean_at_the_deadline_of_a_managed_finish",
+            true,
+        );
+        return;
+    }
+    require_loopback!();
+    exit_during_a_managed_finish(Duration::from_secs(5));
 }
 
 /// A caller parked in a dial to the first of two silent addresses with a

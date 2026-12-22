@@ -1472,8 +1472,16 @@ impl<T: Transport + 'static> ManagedTransport<T> {
         let Some(left) = self.shared.end.left() else {
             return (self.factory)();
         };
+        /// Also when the factory panics: the scope joins the thread below.
+        struct SignalOnDrop<'a>(&'a Shutdown);
+        impl Drop for SignalOnDrop<'_> {
+            fn drop(&mut self) {
+                self.0.signal();
+            }
+        }
         let done = Shutdown::new();
         thread::scope(|scope| {
+            let _done = SignalOnDrop(&done);
             // Without the thread (the OS refused one) the dial takes the
             // factory's own time.
             let _ = thread::Builder::new()
@@ -1483,9 +1491,7 @@ impl<T: Transport + 'static> ManagedTransport<T> {
                         self.factory_cancel.wake();
                     }
                 });
-            let dialled = (self.factory)();
-            done.signal();
-            dialled
+            (self.factory)()
         })
     }
 

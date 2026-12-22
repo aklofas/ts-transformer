@@ -291,6 +291,128 @@ fn a_blocking_finish_ends_a_dial_at_the_deadline() {
     assert!(took >= ms(4_800) && took < scaled(ms(7_000)), "{took:?}");
 }
 
+/// A Blocking sender that has to dial in its end, within `end`.
+fn dials_in_its_end(
+    end: Duration,
+    dial: impl Fn(&FactoryCancel, &Arc<Peer>) -> Result<Connection, TransportError>
+    + Send
+    + Sync
+    + 'static,
+) -> (Managed, Arc<Peer>) {
+    let (_, peer) = managed(background(), FOREVER);
+    let slot = Arc::new(FactoryCancel::new());
+    let (dial_slot, dial_peer) = (Arc::clone(&slot), Arc::clone(&peer));
+    let first = Connection {
+        peer: Arc::clone(&peer),
+        first: true,
+        cancel: FlagCancel::new(),
+    };
+    let m = ManagedTransport::new_with_factory_cancel(
+        first,
+        move || dial(&dial_slot, &dial_peer),
+        policy(ReconnectMode::Blocking),
+        slot,
+    )
+    .unwrap()
+    .with_end_timeout(end);
+    let mut s = Sender::new(m, SenderConfig::default());
+    // A stream of three packets is sent at the end.
+    s.send_ts(&ts(1)[..3 * 188]).unwrap();
+    *peer.first.lock().unwrap() = Does::Break;
+    (s, peer)
+}
+
+/// Returns once the slot has fired.
+fn dial_until_ended(slot: &FactoryCancel, _: &Arc<Peer>) -> Result<Connection, TransportError> {
+    wait_until("the dial is ended", || slot.is_cancelled());
+    Err(TransportError::ExplicitClose)
+}
+
+/// The thread that ends a late dial leaves with the dial, however that ends.
+#[test]
+fn a_dial_in_an_end_is_not_outlived_by_its_deadline_thread() {
+    #[cfg(target_os = "linux")]
+    let running = || {
+        std::fs::read_dir("/proc/self/task")
+            .unwrap()
+            .filter_map(|t| std::fs::read_to_string(t.ok()?.path().join("comm")).ok())
+            .any(|name| name.trim() == "tst-end-dial")
+    };
+    #[cfg(not(target_os = "linux"))]
+    let running = || false;
+
+    let (mut s, peer) = dials_in_its_end(ms(5_000), |_, peer| {
+        Ok(Connection {
+            peer: Arc::clone(peer),
+            first: false,
+            cancel: FlagCancel::new(),
+        })
+    });
+    let (r, took) = finish(&mut s);
+    r.expect("delivered on the new connection");
+    assert_eq!(peer.delivered.load(SeqCst), 3 * 188);
+    assert!(took < scaled(ms(1_000)), "a dial that succeeds: {took:?}");
+    assert!(!running());
+
+    let (mut s, _peer) = dials_in_its_end(ms(1_000), dial_until_ended);
+    let (r, _) = finish(&mut s);
+    assert_eq!(r.unwrap_err().kind, ShellErrorKind::TransportBroken);
+    assert!(!running());
+
+    let (mut s, _peer) = dials_in_its_end(ms(5_000), |_, _| panic!("the factory panics"));
+    let began = Instant::now();
+    let r = std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| s.finish()));
+    let took = began.elapsed();
+    assert!(r.is_err(), "the panic reaches the caller");
+    assert!(took < scaled(ms(1_000)), "a dial that panics: {took:?}");
+    assert!(!running());
+}
+
+/// The caller's cancel ends a dial of an end at once, as a cancel.
+#[test]
+fn a_cancel_during_a_dial_of_an_end_ends_it() {
+    let (mut s, _peer) = dials_in_its_end(ms(5_000), dial_until_ended);
+    let cancel = s.cancel_handle().expect("a cancel handle");
+    let canceller = std::thread::spawn(move || {
+        std::thread::sleep(ms(200));
+        cancel.cancel();
+    });
+    let (r, took) = finish(&mut s);
+    canceller.join().unwrap();
+    assert_eq!(r.unwrap_err().kind, ShellErrorKind::Closed);
+    assert!(took < scaled(ms(1_500)), "{took:?}");
+}
+
+/// A cancel at the moment the end's time runs out: one of the two is
+/// reported, whole, and neither waits for the other.
+#[test]
+fn a_cancel_racing_the_deadline_of_a_dial_gives_one_outcome() {
+    for early_us in [1_000, 200, 0, 0, 0] {
+        let (mut s, _peer) = dials_in_its_end(ms(1_000), dial_until_ended);
+        let cancel = s.cancel_handle().expect("a cancel handle");
+        let at = Instant::now() + ms(1_000) - Duration::from_micros(early_us);
+        let canceller = std::thread::spawn(move || {
+            std::thread::sleep(at.saturating_duration_since(Instant::now()));
+            cancel.cancel();
+        });
+        let (r, took) = finish(&mut s);
+        canceller.join().unwrap();
+        let e = r.expect_err("no connection");
+        match e.kind {
+            ShellErrorKind::Closed => {}
+            ShellErrorKind::TransportBroken => assert!(
+                e.to_string()
+                    .contains("the connection was lost and not replaced"),
+                "{e}"
+            ),
+            _ => panic!("{e}"),
+        }
+        assert!(took < scaled(ms(2_000)), "{took:?}");
+        let again = s.finish().expect_err("it has ended");
+        assert_eq!(again.kind, ShellErrorKind::Closed);
+    }
+}
+
 #[test]
 fn a_connection_installed_during_an_end_is_told_of_it() {
     let (mut s, peer) = in_outage(background(), ms(500), 3);
