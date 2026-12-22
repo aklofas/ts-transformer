@@ -699,12 +699,12 @@ impl Transport for TcpTransport {
     /// until the kernel has taken none of them for its bound (twice the
     /// connection's smoothed round trip, at least 250 ms and at most 5 s)
     /// or 5 s after the close began, discarding what the peer sends
-    /// meanwhile as it arrives (past 1 MiB, every 10 ms). It then shuts down the write side and
-    /// reads on, discarding what the peer sends, until the peer's end of
-    /// file, at most 1 MiB, the caller's cancel (fired before the close or
-    /// during it, seen within about one tick), or the bound (counted over
-    /// `tcps://` from the last bytes the kernel took, never past those
-    /// 5 s). A healthy receiver ends it at once on a local network and
+    /// meanwhile as it arrives (past 1 MiB, once every 10 ms). It then
+    /// shuts down the write side and reads on, discarding what the peer
+    /// sends, until the peer's end of file, at most 1 MiB, the caller's
+    /// cancel (fired before the close or during it, seen within about one
+    /// tick), or the bound (counted over `tcps://` from the last bytes the
+    /// kernel took, never past those 5 s). A healthy receiver ends it at once on a local network and
     /// after about one round trip on a remote one. A receiver that still
     /// reads holds a `tcps://` close while its kernel takes the records, up
     /// to 5 s; a stalled or silent receiver holds it for the bound, and the
