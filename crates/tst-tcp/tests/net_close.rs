@@ -1034,17 +1034,26 @@ mod tls {
     }
 
     /// Write `len` bytes, retrying `Backpressure`, for at most 10 s or
-    /// until a write fails (the reads after it show what was lost).
-    fn write_back(t: &mut TcpTransport, len: usize) {
+    /// until a write fails (the reads after it show what was lost). Each
+    /// write's outcome goes to `timeline`.
+    fn write_back(t: &mut TcpTransport, len: usize, timeline: &mut Timeline) {
         let until = Instant::now() + scaled(Duration::from_secs(10));
         let chunk = [0x5Au8; 16 * 1024];
         let mut left = len;
         while left > 0 && Instant::now() < until {
             let n = left.min(chunk.len());
-            match t.send_bytes(&chunk[..n]) {
-                Ok(()) => left -= n,
-                Err(TransportError::Backpressure { .. }) => {}
+            let sent = t.send_bytes(&chunk[..n]);
+            let now = Instant::now();
+            match sent {
+                Ok(()) => {
+                    left -= n;
+                    timeline.writes.push((now, WriteBack::Taken(len - left)));
+                }
+                Err(TransportError::Backpressure { .. }) => {
+                    timeline.writes.push((now, WriteBack::Refused));
+                }
                 Err(e) => {
+                    timeline.writes.push((now, WriteBack::Failed));
                     eprintln!(
                         "the receiver's write failed after {} bytes: {e:?}",
                         len - left
@@ -1099,7 +1108,7 @@ mod tls {
                                 timeline.began = Some(at);
                                 sleep_until(at, resume);
                                 timeline.resumed = Some(Instant::now());
-                                write_back(&mut t, writes);
+                                write_back(&mut t, writes, &mut timeline);
                             }
                         }
                         Err(e) => break e,
@@ -1166,15 +1175,24 @@ mod tls {
         let data = numbered(BUNDLE * 8000);
         let accepted = send_until_refused(&mut t, &data, 3);
         let closing = rx.closing.clone();
+        let waits = ShortWaits::start();
         let took = timed_end(&closing, || Transport::close(&mut t));
+        let waits = waits.describe();
         drop(t);
-        let (got, stream_end) = rx.end();
+        let (got, stream_end, timeline) = rx.end_timed();
+        let timeline = format!("{}; {waits}", timeline.describe(took));
         eprintln!(
-            "the sends accepted {accepted} bytes; the close took {took:?}; the receiver read \
-             {} bytes, then {stream_end:?}",
+            "the sends accepted {accepted} bytes; the receiver read {} bytes; {timeline}; then \
+             {stream_end:?}",
             got.len()
         );
-        assert_clean_and_whole("a writing receiver", &got, &stream_end, &data[..accepted]);
+        assert_clean_and_whole_in(
+            "a writing receiver",
+            &got,
+            &stream_end,
+            &data[..accepted],
+            &timeline,
+        );
     }
 
     /// After the caller's cancel the close does not wait, but it still
@@ -1474,7 +1492,56 @@ mod tls {
         }
     }
 
-    /// When a receiver's reads returned, for the failure messages.
+    /// How long waits of 10 ms, the write-out's step, take while a close
+    /// runs: the close reads what the receiver wrote once per step, so a
+    /// system that lengthens the waits slows the receiver's writes.
+    struct ShortWaits {
+        stop: Arc<AtomicBool>,
+        waits: thread::JoinHandle<Vec<Duration>>,
+    }
+
+    impl ShortWaits {
+        fn start() -> Self {
+            let stop = Arc::new(AtomicBool::new(false));
+            let stopped = Arc::clone(&stop);
+            let waits = thread::spawn(move || {
+                let mut waits = Vec::new();
+                while !stopped.load(Ordering::Acquire) {
+                    let t0 = Instant::now();
+                    thread::sleep(ms(10));
+                    waits.push(t0.elapsed());
+                }
+                waits
+            });
+            Self { stop, waits }
+        }
+
+        fn describe(self) -> String {
+            self.stop.store(true, Ordering::Release);
+            let mut waits = self.waits.join().expect("the waiting thread");
+            waits.sort();
+            let at = |i: usize| waits.get(i).map_or(0.0, |w| w.as_secs_f64() * 1e3);
+            format!(
+                "{} waits of 10 ms beside the close took {:.1} ms (median), {:.1} ms (longest)",
+                waits.len(),
+                at(waits.len() / 2),
+                at(waits.len().saturating_sub(1))
+            )
+        }
+    }
+
+    /// What became of one write of a receiver that writes to the sender.
+    enum WriteBack {
+        /// The transport took it: the bytes taken so far. The last record
+        /// may still wait for room in the socket.
+        Taken(usize),
+        /// `Backpressure`: a tick passed in which the socket took nothing.
+        Refused,
+        Failed,
+    }
+
+    /// When a receiver's reads and writes returned, for the failure
+    /// messages.
     struct Timeline {
         /// What the reads count: TLS bytes off the socket or bytes of the
         /// stream.
@@ -1485,6 +1552,8 @@ mod tls {
         resumed: Option<Instant>,
         /// When the receiver wrote a record to the sender, if it did.
         wrote: Option<Instant>,
+        /// Each write of [`write_back`], when it returned.
+        writes: Vec<(Instant, WriteBack)>,
         /// Each read that returned bytes: when, and how many.
         reads: Vec<(Instant, usize)>,
     }
@@ -1496,6 +1565,7 @@ mod tls {
                 began: None,
                 resumed: None,
                 wrote: None,
+                writes: Vec::new(),
                 reads: Vec::new(),
             }
         }
@@ -1510,7 +1580,9 @@ mod tls {
                 .sum()
         }
 
-        /// How long the end took, when the receiver resumed, and its reads
+        /// How long the end took, when the receiver resumed, its writes
+        /// (steady steps: the close read them slowly; one long gap: it, or
+        /// the kernel, stood still), and its reads
         /// as stretches (a gap over 20 ms starts a new one), in milliseconds
         /// from the close's start.
         fn describe(&self, took: Duration) -> String {
@@ -1530,6 +1602,14 @@ mod tls {
             }
             if let Some(w) = self.wrote {
                 out += &format!("; it wrote a record at {} ms", at(w));
+            }
+            for (i, (t, what)) in self.writes.iter().enumerate() {
+                out += if i == 0 { "; it wrote" } else { "," };
+                out += &match what {
+                    WriteBack::Taken(sum) => format!(" {sum} bytes by {} ms", at(*t)),
+                    WriteBack::Refused => format!(" nothing in the tick to {} ms", at(*t)),
+                    WriteBack::Failed => format!(" no more: failed at {} ms", at(*t)),
+                };
             }
             let mut stretches: Vec<(Instant, Instant, usize, usize)> = Vec::new();
             for &(t, n) in &self.reads {
