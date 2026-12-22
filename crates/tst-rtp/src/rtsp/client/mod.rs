@@ -1138,6 +1138,20 @@ mod tests {
         assert_eq!(shares, [Duration::from_micros(300)]);
     }
 
+    /// When no address connects the error is the last one's.
+    #[test]
+    fn a_walk_that_connects_nowhere_reports_the_last_error() {
+        let addrs = walk_addrs();
+        let r = dial_in_turn(&addrs, Duration::from_secs(1000), None, |addr, _| {
+            Err::<(), _>(std::io::Error::from(if *addr == addrs[2] {
+                std::io::ErrorKind::HostUnreachable
+            } else {
+                std::io::ErrorKind::ConnectionRefused
+            }))
+        });
+        assert_eq!(r.unwrap_err().kind(), std::io::ErrorKind::HostUnreachable);
+    }
+
     /// The walk stops at the first address that connects and names it.
     #[test]
     fn the_first_address_that_connects_ends_the_walk() {

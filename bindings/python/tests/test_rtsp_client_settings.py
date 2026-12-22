@@ -24,7 +24,7 @@ import pytest
 
 from tstrans.exceptions import RtspError, RtspErrorKind
 from tstrans.mpegts import Muxer, MuxerConfigBuilder, Pts90khz
-from tstrans.rtp import RtspClient, RtspClientConfig, TransportPref
+from tstrans.rtp import PushDescription, RtspClient, RtspClientConfig, TransportPref
 
 from _builders.mux_programs import video_only_program
 
@@ -427,3 +427,56 @@ def test_a_given_address_is_dialled_and_the_urls_host_stays_in_the_request():
         assert server.requests[0].startswith(f"OPTIONS {url} ")
     finally:
         server.close()
+
+
+# Every call that dials an RTSP server from a config.
+_DIALS = [
+    pytest.param(RtspClient.connect, id="connect"),
+    pytest.param(RtspClient.connect_h264, id="connect_h264"),
+    pytest.param(lambda config: RtspClient.push(config, PushDescription.mp2t()), id="push"),
+]
+
+
+@pytest.mark.parametrize("dial", _DIALS)
+def test_every_dial_takes_the_given_address(dial):
+    """The server hangs up on the first request, which names the URL's
+    host; `camera.invalid` resolves nowhere."""
+    with socket.create_server(("127.0.0.1", 0)) as srv:
+        srv.settimeout(20)
+        url = f"rtsp://camera.invalid:{srv.getsockname()[1]}/live"
+        first = []
+
+        def serve():
+            conn, _ = srv.accept()
+            with conn:
+                conn.settimeout(20)
+                first.append(conn.makefile("rb").readline().decode())
+
+        server = threading.Thread(target=serve, daemon=True)
+        server.start()
+        config = RtspClientConfig(
+            url=url, keepalive=False, connect_to=[ipaddress.ip_address("127.0.0.1")]
+        )
+        with pytest.raises(RtspError):
+            dial(config)
+        server.join(20)
+        assert first and first[0].split(" ")[1] == url, first
+
+
+@pytest.mark.parametrize("host", ["127.0.0.1", "localhost"])
+@pytest.mark.parametrize("dial", _DIALS)
+def test_a_host_that_resolves_is_not_dialled_after_the_given_addresses_fail(dial, host):
+    """The host's own address would answer; the dial ends at the list."""
+    with socket.create_server(("127.0.0.1", 0)) as srv:
+        config = RtspClientConfig(
+            url=f"rtsp://{host}:{srv.getsockname()[1]}/live",
+            keepalive=False,
+            request_timeout_ms=2000,
+            connect_to=[ipaddress.ip_address("::1")],
+        )
+        with pytest.raises(RtspError) as failed:
+            dial(config)
+        assert failed.value.kind == RtspErrorKind.IO, failed.value
+        srv.settimeout(0)
+        with pytest.raises(BlockingIOError):
+            srv.accept()

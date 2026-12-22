@@ -25,6 +25,7 @@ use std::time::{Duration, Instant};
 
 use tst_core::mpegts::common::Pts90khz;
 use tst_core::mpegts::mux::{MuxerConfig, MuxerProgramConfigBuilder, VideoCodec};
+use tst_test_helpers::listener::has_accepted;
 use tstrans::error::{TstError, tst_get_last_error};
 use tstrans::event::TstEvent;
 use tstrans::handle::TstRtspClientBuilder;
@@ -248,6 +249,27 @@ fn a_given_address_is_dialled_and_the_urls_host_stays_in_the_request() {
     unsafe { tst_rtsp_session_teardown_and_free(session) };
     let first = server.requests().remove(0);
     assert!(first.starts_with(&format!("DESCRIBE {url} ")), "{first}");
+}
+
+/// The host resolves, and to an address that would answer: the dial ends at
+/// the list all the same.
+#[test]
+fn a_host_that_resolves_is_not_dialled_after_the_given_addresses_fail() {
+    let l = TcpListener::bind("127.0.0.1:0").unwrap();
+    let port = l.local_addr().unwrap().port();
+    for host in ["127.0.0.1", "localhost"] {
+        let b = builder(&format!("rtsp://{host}:{port}/live"));
+        assert_eq!(connect_to(b, &[Some("::1")]), 0, "{}", last_error_msg());
+        let session = unsafe { tst_rtsp_client_builder_connect(b) };
+        assert!(session.is_null(), "{host}: connected");
+        assert_eq!(
+            unsafe { tst_get_last_error() },
+            TstError::RtspIo as i32,
+            "{host}: {}",
+            last_error_msg()
+        );
+    }
+    assert!(!has_accepted(&l));
 }
 
 // ---------------------------------------------------------------------------

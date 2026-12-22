@@ -127,8 +127,29 @@ fn when_every_given_address_fails_the_error_is_the_connects() {
     );
 }
 
+/// The host resolves, and to an address that would answer: the dial ends at
+/// the list all the same.
+#[test]
+fn a_host_that_resolves_is_not_dialled_after_the_given_addresses_fail() {
+    let (l, port) = listener();
+    for host in ["127.0.0.1", "localhost"] {
+        let r = RtspClientBuilder::new(&format!("rtsp://{host}:{port}/live"))
+            .unwrap()
+            .no_auto_keepalive(true)
+            .connect_timeout(REFUSAL_BUDGET)
+            .connect_to(&["::1".parse().unwrap()])
+            .connect();
+        assert!(
+            matches!(r, Err(RtspError::Io(ErrorKind::ConnectionRefused))),
+            "{host}: {:?}",
+            r.err()
+        );
+    }
+    assert!(!has_accepted(&l));
+}
+
 /// A name's second address is dialled when its first refuses, without the
-/// caller giving any.
+/// caller giving any. It needs a `localhost` with two addresses.
 #[test]
 fn a_resolved_names_next_address_is_dialled_when_one_refuses() {
     let resolved: Vec<IpAddr> = ("localhost", 0)
@@ -139,7 +160,12 @@ fn a_resolved_names_next_address_is_dialled_when_one_refuses() {
     let second = resolved
         .iter()
         .find(|ip| **ip != resolved[0])
-        .unwrap_or_else(|| panic!("localhost has one address here: {resolved:?}"));
+        .unwrap_or_else(|| {
+            panic!(
+                "`localhost` resolves to one address here: {resolved:?}. This test needs two, \
+                 `::1` and `127.0.0.1`: add the missing one to this machine's hosts file"
+            )
+        });
     let (l, port) = listen_on(*second);
     let requests = serve(l, |_| None);
     let mut client = RtspClientBuilder::new(&format!("rtsp://localhost:{port}/live"))

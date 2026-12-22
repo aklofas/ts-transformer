@@ -452,6 +452,20 @@ class TransportTest {
         }
     }
 
+    /** The host's own address would answer; the dial ends at the list. */
+    @Test
+    void openDoesNotDialAHostThatResolvesAfterTheGivenAddressesFail() throws Exception {
+        try (Cleanup c = new Cleanup()) {
+            ServerSocket server = loopbackServer(c);
+            for (String host : new String[] {"127.0.0.1", "localhost"}) {
+                String url = "tcp://" + host + ":" + server.getLocalPort();
+                assertKind(TcpException.Kind.IO, assertThrows(TcpException.class,
+                    () -> c.add(Transport.open(url, List.of(InetAddress.getByName("::1")))), host));
+            }
+            assertNothingDialled(server);
+        }
+    }
+
     /** The JDK hands out an IPv4-mapped address as an {@link Inet4Address}, except where the
      * caller builds the {@link Inet6Address} itself; that one is dialled over IPv4 too. */
     @Test
@@ -493,6 +507,31 @@ class TransportTest {
             assertKind(TcpException.Kind.TLS,
                 assertThrows(TcpException.class, () -> Transport.open(url, loopback())));
             served.get(scaledMs(PEER_WAIT_MS) * 2, TimeUnit.MILLISECONDS);
+        }
+    }
+
+    /** The other half: a certificate that names the URL's host is accepted. */
+    @Test
+    void openAcceptsACertificateForTheUrlsHost() throws Exception {
+        try (Cleanup c = new Cleanup()) {
+            Listener l = c.add(Listener.open(tlsListenerUrl()));
+            String url = "tcps://localhost:" + l.localPort() + "?ca=" + resource("cert.pem");
+            byte[] sent = packets(7);
+            CompletableFuture<Integer> read = new CompletableFuture<>();
+            Thread server = new Thread(() -> {
+                try (Receiver rx = accept(l, c).intoReceiver();
+                     Watchdog w = new Watchdog(rx.cancelHandle(), scaledMs(PEER_WAIT_MS))) {
+                    read.complete(rx.recvBytes().length);
+                } catch (Throwable e) {
+                    read.completeExceptionally(e);
+                }
+            }, "tls-server");
+            server.setDaemon(true);
+            server.start();
+            Sender tx = c.add(Transport.open(url, loopback()).intoSender());
+            tx.sendBytes(sent);
+            tx.close();
+            assertTrue(read.get(scaledMs(PEER_WAIT_MS) * 2, TimeUnit.MILLISECONDS) > 0);
         }
     }
 

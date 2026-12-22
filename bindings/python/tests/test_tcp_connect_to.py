@@ -52,6 +52,20 @@ def test_a_given_address_is_dialled_and_the_host_is_not_resolved(addrs) -> None:
         reader.close()
 
 
+@pytest.mark.parametrize("host", ["127.0.0.1", "localhost"])
+def test_a_host_that_resolves_is_not_dialled_after_the_given_addresses_fail(host) -> None:
+    """The host's own address would answer; the dial ends at the list."""
+    with socket.create_server(("127.0.0.1", 0)) as srv:
+        port = srv.getsockname()[1]
+        builder = tcp.Transport.builder().url(f"tcp://{host}:{port}")
+        with pytest.raises(TcpError) as failed:
+            builder.connect_to([ipaddress.ip_address("::1")]).build()
+        assert failed.value.kind == TcpErrorKind.IO, failed.value
+        srv.settimeout(0)
+        with pytest.raises(BlockingIOError):
+            srv.accept()
+
+
 def test_the_urls_host_stays_the_tls_server_name() -> None:
     ctx = ssl.SSLContext(ssl.PROTOCOL_TLS_SERVER)
     ctx.load_cert_chain(FIXTURES / "cert.pem", FIXTURES / "key.pem")

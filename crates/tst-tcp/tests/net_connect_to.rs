@@ -10,7 +10,7 @@ use std::time::Duration;
 
 use tst_tcp::TcpTransportBuilder;
 use tst_tcp::error::TcpError;
-use tst_test_helpers::listener::has_accepted;
+use tst_test_helpers::listener::{expect_connection, has_accepted};
 
 /// Windows takes about 2 s to refuse a loopback connect.
 const REFUSAL_BUDGET: Duration = Duration::from_secs(6);
@@ -55,7 +55,7 @@ fn a_given_address_is_dialled_and_the_name_is_not_resolved() {
         .build()
         .unwrap();
     assert_eq!(t.peer().to_string(), format!("127.0.0.1:{port}"));
-    assert!(has_accepted(&l));
+    expect_connection(&l);
 }
 
 #[test]
@@ -82,6 +82,37 @@ fn when_every_given_address_fails_the_error_is_the_connects() {
     );
     for hidden in ["hunter2", "s3cret", "resolved"] {
         assert!(!text.contains(hidden), "{text}");
+    }
+}
+
+/// The host resolves, and to an address that would answer: the dial ends at
+/// the list all the same.
+#[test]
+fn a_host_that_resolves_is_not_dialled_after_the_given_addresses_fail() {
+    let (l, port) = listener();
+    for host in ["127.0.0.1", "localhost"] {
+        let e = dial_error(&builder(&format!("tcp://{host}:{port}"), &["::1"]));
+        assert!(
+            matches!(&e, TcpError::Io(io) if io.kind() == ErrorKind::ConnectionRefused),
+            "{host}: {e:?}"
+        );
+    }
+    assert!(!has_accepted(&l));
+}
+
+#[test]
+fn the_first_given_address_is_dialled_first() {
+    // One port of both loopback addresses, each with a listener.
+    let (_v4, _v6, port) = (0..50)
+        .find_map(|_| {
+            let (v4, port) = listener();
+            Some((v4, TcpListener::bind(("::1", port)).ok()?, port))
+        })
+        .expect("a port free on 127.0.0.1 and on ::1");
+    let url = url_of("tcp", "relay.invalid", port);
+    for list in [["127.0.0.1", "::1"], ["::1", "127.0.0.1"]] {
+        let t = builder(&url, &list).build().unwrap();
+        assert_eq!(t.peer().ip(), ip(list[0]), "{list:?}");
     }
 }
 
@@ -135,7 +166,7 @@ fn an_unspecified_url_host_still_reaches_loopback() {
         .unwrap()
         .build()
         .unwrap();
-    assert!(has_accepted(&l));
+    expect_connection(&l);
 }
 
 #[test]
@@ -153,8 +184,8 @@ fn a_builder_dials_its_list_on_every_build() {
     let b = builder(&url_of("tcp", "relay.invalid", port), &["127.0.0.1"]);
     let _first = b.build().unwrap();
     let _second = b.clone().build().unwrap();
-    assert!(has_accepted(&l));
-    assert!(has_accepted(&l));
+    expect_connection(&l);
+    expect_connection(&l);
 }
 
 #[test]

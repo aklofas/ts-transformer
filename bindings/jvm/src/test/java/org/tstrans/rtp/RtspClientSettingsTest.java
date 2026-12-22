@@ -12,9 +12,11 @@ import static org.tstrans.TestSupport.scaledMs;
 import static org.tstrans.TestSupport.syntheticH264Idr;
 import static org.tstrans.TestSupport.waitUntil;
 
+import java.io.BufferedReader;
 import java.io.ByteArrayOutputStream;
 import java.io.IOException;
 import java.io.InputStream;
+import java.io.InputStreamReader;
 import java.io.OutputStream;
 import java.net.DatagramPacket;
 import java.net.DatagramSocket;
@@ -30,15 +32,19 @@ import java.util.List;
 import java.util.Map;
 import java.util.Optional;
 import java.util.OptionalInt;
+import java.util.concurrent.CompletableFuture;
 import java.util.concurrent.CopyOnWriteArrayList;
 import java.util.concurrent.CountDownLatch;
+import java.util.concurrent.TimeUnit;
 import java.util.concurrent.atomic.AtomicBoolean;
 import java.util.function.Function;
 import java.util.stream.Collectors;
 import org.junit.jupiter.api.Test;
 import org.junit.jupiter.api.Timeout;
 import org.junit.jupiter.params.ParameterizedTest;
+import org.junit.jupiter.params.provider.EnumSource;
 import org.junit.jupiter.params.provider.ValueSource;
+import org.tstrans.RtspException;
 import org.tstrans.mpegts.Muxer;
 import org.tstrans.shells.CancelHandle;
 import org.tstrans.shells.DemuxReceiver;
@@ -195,6 +201,68 @@ class RtspClientSettingsTest {
                 assertFalse(session.isTornDown());
             }
             assertTrue(server.requests.get(0).startsWith("OPTIONS " + url + " "), server.requests.get(0));
+        }
+    }
+
+    /** Every call that dials an RTSP server from a config. */
+    private enum Dial {
+        CONNECT(RtspClient::connect),
+        CONNECT_H264(RtspClient::connectH264),
+        PUSH(config -> RtspClient.push(config, PushDescription.mp2t()));
+
+        interface Call { AutoCloseable dial(RtspClientConfig config) throws Exception; }
+
+        final Call call;
+
+        Dial(Call call) { this.call = call; }
+    }
+
+    /** The server hangs up on the first request, which names the URL's host;
+     * {@code camera.invalid} resolves nowhere. */
+    @ParameterizedTest
+    @EnumSource(Dial.class)
+    @Timeout(30)
+    void everyDialTakesTheGivenAddress(Dial dial) throws Exception {
+        InetAddress loopback = InetAddress.getByName("127.0.0.1");
+        try (ServerSocket server = new ServerSocket(0, 1, loopback)) {
+            server.setSoTimeout((int) scaledMs(10_000));
+            String url = "rtsp://camera.invalid:" + server.getLocalPort() + "/live";
+            CompletableFuture<String> first = new CompletableFuture<>();
+            Thread peer = new Thread(() -> {
+                try (Socket s = server.accept()) {
+                    s.setSoTimeout((int) scaledMs(10_000));
+                    first.complete(new BufferedReader(new InputStreamReader(
+                        s.getInputStream(), StandardCharsets.US_ASCII)).readLine());
+                } catch (Throwable e) {
+                    first.completeExceptionally(e);
+                }
+            }, "hang-up-server");
+            peer.setDaemon(true);
+            peer.start();
+            RtspClientConfig config = RtspClientConfig.builder(url).keepalive(false)
+                .connectTo(List.of(loopback)).build();
+            assertThrows(RtspException.class, () -> dial.call.dial(config).close());
+            assertEquals(url, first.get(scaledMs(10_000), TimeUnit.MILLISECONDS).split(" ")[1]);
+        }
+    }
+
+    /** The host's own address would answer; the dial ends at the list. */
+    @ParameterizedTest
+    @EnumSource(Dial.class)
+    @Timeout(30)
+    void aHostThatResolvesIsNotDialledAfterTheGivenAddressesFail(Dial dial) throws Exception {
+        try (ServerSocket server = new ServerSocket(0, 2, InetAddress.getByName("127.0.0.1"))) {
+            for (String host : new String[] {"127.0.0.1", "localhost"}) {
+                RtspClientConfig config = RtspClientConfig
+                    .builder("rtsp://" + host + ":" + server.getLocalPort() + "/live")
+                    .keepalive(false).requestTimeoutMs(2_000)
+                    .connectTo(List.of(InetAddress.getByName("::1"))).build();
+                RtspException e = assertThrows(RtspException.class,
+                    () -> dial.call.dial(config).close(), host);
+                assertEquals(RtspException.Kind.IO, e.kind(), e.getMessage());
+            }
+            server.setSoTimeout(1);
+            assertThrows(java.net.SocketTimeoutException.class, server::accept);
         }
     }
 
