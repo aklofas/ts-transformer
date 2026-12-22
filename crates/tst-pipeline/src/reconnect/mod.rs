@@ -565,6 +565,9 @@ pub struct ManagedTransport<T: Transport> {
     ended: bool,
     /// What an end may take in all.
     end_timeout: Duration,
+    /// `begin_end` ran. The worker reads the same from `shared.end`; every
+    /// send reads it here, where it is one load.
+    in_end: bool,
 }
 
 /// The refusal of a full gap buffer.
@@ -642,6 +645,7 @@ impl<T: Transport + 'static> ManagedTransport<T> {
             silent: None,
             ended: false,
             end_timeout: EndClock::BUDGET,
+            in_end: false,
         })
     }
 
@@ -824,7 +828,9 @@ impl<T: Transport + 'static> ManagedTransport<T> {
     /// `tst-c`'s `ffi_catch` as `TST_E_PANIC_CAUGHT` (-11). The
     /// recoverable-path lock poison (the inner-transport mutex) instead
     /// returns `Err(TransportError::Broken { .. })`.
-    fn send_managed(&self, bytes: &[u8]) -> Result<(), TransportError> {
+    ///
+    /// `IN_END`: the sender's end has begun ([`Self::send_in_the_end`]).
+    fn send_managed<const IN_END: bool>(&self, bytes: &[u8]) -> Result<(), TransportError> {
         if self.latch.is_closed() {
             return Err(self.latch.error());
         }
@@ -1002,7 +1008,9 @@ impl<T: Transport + 'static> ManagedTransport<T> {
                 cause: BrokenCause::Unspecified,
             })?;
             if let Some(transport) = transport_guard.as_mut() {
-                self.shared.end.tell(transport);
+                if IN_END {
+                    self.shared.end.tell(transport);
+                }
                 match transport.send_bytes(bytes) {
                     Ok(()) => {
                         let Some(trip) = self
@@ -1508,6 +1516,31 @@ impl<T: Transport + 'static> ManagedTransport<T> {
         gap.enqueue_tracked(bytes.to_vec())
     }
 
+    /// A send after `begin_end`: it waits for room in a full gap buffer.
+    ///
+    /// Cold, with its own copy of `send_managed`: a send before the end pays
+    /// one load for all of it (callgrind, `managed_send_direct`).
+    #[cold]
+    fn send_in_the_end(&self, bytes: &[u8]) -> Result<(), TransportError> {
+        loop {
+            let sent = self.send_managed::<true>(bytes);
+            match &sent {
+                Err(TransportError::Backpressure { msg, .. }) if msg == GAP_FULL => {}
+                _ => return sent,
+            }
+            let room = self.shared.end.wait_until(&self.shutdown, || {
+                !self.worker_is_active() || self.queued() < self.policy.gap_buffer_capacity
+            });
+            if !room {
+                return if self.latch.is_closed() {
+                    Err(self.latch.error())
+                } else {
+                    sent
+                };
+            }
+        }
+    }
+
     /// A background worker owns reconnect and drain.
     fn worker_is_active(&self) -> bool {
         self.shared
@@ -1582,22 +1615,10 @@ impl<T: Transport + 'static> ManagedTransport<T> {
 
 impl<T: Transport + 'static> Transport for ManagedTransport<T> {
     fn send_bytes(&mut self, msg: &[u8]) -> Result<(), TransportError> {
-        loop {
-            match self.send_managed(msg) {
-                Err(TransportError::Backpressure { msg: why, .. })
-                    if why == GAP_FULL
-                        && self.shared.end.wait_until(&self.shutdown, || {
-                            !self.worker_is_active()
-                                || self.queued() < self.policy.gap_buffer_capacity
-                        }) => {}
-                Err(TransportError::Backpressure { msg: why, .. })
-                    if why == GAP_FULL && self.latch.is_closed() =>
-                {
-                    return Err(self.latch.error());
-                }
-                r => return r,
-            }
+        if self.in_end {
+            return self.send_in_the_end(msg);
         }
+        self.send_managed::<false>(msg)
     }
 
     /// Runs one budget over the gap buffer, the connection in place and every
@@ -1610,6 +1631,7 @@ impl<T: Transport + 'static> Transport for ManagedTransport<T> {
         }
         let budget = left.map_or(self.end_timeout, |left| left.min(self.end_timeout));
         self.shared.end.begin(budget);
+        self.in_end = true;
         true
     }
 
@@ -2987,7 +3009,7 @@ mod silent_peer_tests {
         prime_to_trip(m.silent.as_deref().expect("armed"), 1);
         let sender = {
             let m = Arc::clone(&m);
-            std::thread::spawn(move || m.send_managed(b"trips"))
+            std::thread::spawn(move || m.send_managed::<false>(b"trips"))
         };
         rx.recv_timeout(tst_test_helpers::timing::scaled(Duration::from_secs(5)))
             .expect("the tripped connection is abandoned");
@@ -3037,7 +3059,7 @@ mod silent_peer_tests {
         });
         // The initial connection is broken: the message is queued and the
         // worker drains it into the primed replacement, which trips.
-        assert!(m.send_managed(b"queued").is_ok());
+        assert!(m.send_managed::<false>(b"queued").is_ok());
         rx.recv_timeout(tst_test_helpers::timing::scaled(Duration::from_secs(5)))
             .expect("the drain's tripped connection is abandoned");
         let free = m.inner.try_lock().is_ok();
@@ -3070,7 +3092,7 @@ mod silent_peer_tests {
             let (m, calls) = gated_sender(inner, mode);
             *fire.lock().unwrap() = m.cancel_handle();
             prime_to_trip(m.silent.as_deref().expect("armed"), 1);
-            let sent = m.send_managed(b"trips under a cancel");
+            let sent = m.send_managed::<false>(b"trips under a cancel");
             assert!(
                 matches!(sent, Err(TransportError::ExplicitClose)),
                 "{mode:?}: {sent:?}"
