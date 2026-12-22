@@ -3062,8 +3062,10 @@ The surface:
   ended connection, a reader's or a publisher's, may hold bytes its peer has
   not acknowledged, counted from its end. When it has passed the server
   resets the connection, logs one warning and counts it in
-  `ServerStats.connectionsResetUndelivered()`. `stop()` does not wait for it:
-  a reader on a slow link that is to have the last of the stream needs a
+  `ServerStats.connectionsResetUndelivered()`. At most
+  `maxSessions` ended connections are followed at once; for one more, the
+  oldest of the source with the most is reset before its time. `stop()` does
+  not wait for the timeout: a reader on a slow link that is to have the last of the stream needs a
   longer one than its last bytes take to arrive. The counter can grow after
   `stop()`: read it before `close()`, after which `stats()` throws. Linux
   only: on macOS and Windows the value is checked and has no effect.

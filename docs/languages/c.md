@@ -423,8 +423,10 @@ or a publisher's, may hold bytes its peer has not acknowledged. When it has
 passed since the end the server resets the connection and logs one warning,
 and `tst_rtsp_server_connections_reset_undelivered` counts it. That getter
 also reads a stopped server, and `tst_rtsp_server_stop` does not wait for the
-timeout. Linux and Android only: elsewhere the value is checked and has no
-effect.
+timeout. At most as many ended connections are followed at once as there may
+be sessions; for one more, the oldest of the source with the most is reset
+before its time. Linux and Android only: elsewhere the value is checked and
+has no effect.
 
 Publish-mount handle:
 

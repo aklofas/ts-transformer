@@ -401,7 +401,8 @@ pub unsafe extern "C" fn tst_rtsp_server_total_rtp_bytes_received(
 /// Ended connections the server reset because the peer had not acknowledged
 /// everything by then, into `*out`: when the undelivered timeout
 /// (`tst_rtsp_server_builder_undelivered_timeout_ms`) had passed since the
-/// end, or at the end itself when the connection could not be followed.
+/// end, earlier to make room for another ended connection, or at the end
+/// itself when the connection could not be followed.
 /// Cumulative over the server's life; a connection the peer resets is not
 /// counted. Always 0 where the system does not count unacknowledged bytes
 /// (macOS, Windows).

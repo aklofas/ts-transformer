@@ -486,6 +486,11 @@ pub unsafe extern "C" fn tst_rtsp_server_builder_publish_idle_timeout(
 /// `tst_rtsp_server_stop` need a longer one than their last bytes take to
 /// arrive. `tst_rtsp_server_stop` does not wait for it.
 ///
+/// At most as many ended connections are followed at once as there may be
+/// sessions (`tst_rtsp_server_builder_max_sessions`); for one more, the
+/// oldest of the source (IPv4 address, IPv6 /64) with the most is reset
+/// before its time and counted.
+///
 /// Linux and Android only: elsewhere the value is checked and has no effect.
 /// A value outside the range is reported by `tst_rtsp_server_builder_start`
 /// (`TST_E_INVALID_CONFIG`).

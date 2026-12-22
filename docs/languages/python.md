@@ -1783,7 +1783,9 @@ The surface:
   acknowledged, counted from its end. When it has passed the server resets
   the connection, logs one warning and counts it in
   `ServerStats.connections_reset_undelivered`, which `stats()` still reads
-  after `stop()`. `stop()` does not wait for it: a reader on a slow link that
+  after `stop()`. At most `max_sessions` ended connections are followed at
+  once; for one more, the oldest of the source with the most is reset before
+  its time. `stop()` does not wait for the timeout: a reader on a slow link that
   is to have the last of the stream needs a longer one than its last bytes
   take to arrive. A child made with the `fork` start method delays the reset
   (see "A forked child keeps the sockets it inherits"). Linux only: on macOS

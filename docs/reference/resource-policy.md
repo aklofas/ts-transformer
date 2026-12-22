@@ -12,6 +12,7 @@ queue table before it ships.
 | Sessions per server | 64 | `RtspServerBuilder::max_sessions` |
 | Reader sessions per server | no cap | `RtspServerBuilder::max_readers` |
 | Time an ended connection may hold undelivered bytes | 10 s | `RtspServerBuilder::undelivered_timeout` |
+| Ended connections followed at once, beside the live ones | 64 | `RtspServerBuilder::max_sessions` |
 | Largest elementary access unit | 8 MiB | depacketizer `max_au_bytes` |
 | KLV alignment hold | 4 096 units / 4 MiB | publish path |
 | On-demand publish mounts not yet taken | 64 | `accept_unregistered_publishers` |
@@ -164,11 +165,28 @@ Windows the system keeps them as long as it does for any closed socket.
 | Queue | Bound | When full | Counter |
 |---|---|---|---|
 | Bytes an ended connection holds in the kernel | the send buffer the system grants, for `undelivered_timeout` | the connection is reset when the time has passed since its end | `ServerStats::connections_reset_undelivered`; one warning with the peer's address |
+| Ended connections followed at once (Linux and Android) | `max_sessions`, 64 | those whose peer has caught up or is gone are let go; if that makes no room, the oldest of the source (IPv4 address, IPv6 /64) with the most is reset before its time | the same two |
 
 A held connection takes no session and no reader slot, so `active_sessions`
 does not show it, and `stop()` does not wait for it. It is read on, discarding,
 up to 1 MiB. One that cannot be held, because the process has no descriptor
 or thread left, is reset at its end and counted.
+
+So a server can hold the send buffers of `max_sessions` live and as many ended
+connections, one descriptor each. At the defaults that is 128 connections: a
+reader that stops reading left about 1.8 MB on Linux with the kernel's own
+sizing (measured on loopback), 229 MB for 128 of them, and at the usual
+`tcp_wmem` maximum of 4 MiB the most is 512 MiB. The kernel's own memory for
+them is about 1.7 times the bytes. The limit counts connections and not bytes;
+`max_sessions` and `max_readers` are what lowers it.
+
+One source that ends stalled connections as fast as it can loses only its own.
+Many sources at once can cut others short: with hostile connections each from
+a new address, about a thousand a second against 64 places, 119 of 175 healthy
+readers a 200 ms round trip away were reset before their last bytes had
+arrived, and none of 762 at 40 ms (measured on Linux). A deployment open to
+such a flood puts a connection limit in front of the server or raises
+`max_sessions`.
 
 `ServerStats::total_rtp_bytes_sent` counts what the operating system took from
 the server, so it includes bytes that a reset then discards.

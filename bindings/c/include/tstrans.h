@@ -11720,6 +11720,11 @@ void tst_rtsp_server_builder_tls_cert_pem(struct TstRtspServerBuilder *builder,
  * `tst_rtsp_server_stop` need a longer one than their last bytes take to
  * arrive. `tst_rtsp_server_stop` does not wait for it.
  *
+ * At most as many ended connections are followed at once as there may be
+ * sessions (`tst_rtsp_server_builder_max_sessions`); for one more, the
+ * oldest of the source (IPv4 address, IPv6 /64) with the most is reset
+ * before its time and counted.
+ *
  * Linux and Android only: elsewhere the value is checked and has no effect.
  * A value outside the range is reported by `tst_rtsp_server_builder_start`
  * (`TST_E_INVALID_CONFIG`).
@@ -11768,7 +11773,8 @@ void tst_rtsp_server_builder_undelivered_timeout_ms(struct TstRtspServerBuilder 
  * Ended connections the server reset because the peer had not acknowledged
  * everything by then, into `*out`: when the undelivered timeout
  * (`tst_rtsp_server_builder_undelivered_timeout_ms`) had passed since the
- * end, or at the end itself when the connection could not be followed.
+ * end, earlier to make room for another ended connection, or at the end
+ * itself when the connection could not be followed.
  * Cumulative over the server's life; a connection the peer resets is not
  * counted. Always 0 where the system does not count unacknowledged bytes
  * (macOS, Windows).

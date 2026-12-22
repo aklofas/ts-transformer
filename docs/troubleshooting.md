@@ -1017,13 +1017,15 @@ timeout; connection reset" with the reader's address, and
 connection ended. On Linux the server then resets the connection. With the log
 line "no descriptor or thread left to follow an ended connection with
 undelivered bytes" the process had used up its file descriptors, and the
-connection was reset at its end.
+connection was reset at its end. With "connection reset to make room" as many
+ended connections as `max_sessions` were waiting, and this one was the oldest
+of the address (or IPv6 /64) that had the most of them.
 
 **Fix:** give the end more time: `RtspServerBuilder::undelivered_timeout(Duration::from_secs(60))`
 in Rust, `tst_rtsp_server_builder_undelivered_timeout_ms(builder, 60000)` in C,
 `RtspServerConfig(undelivered_timeout_ms=60000)` in Python,
 `RtspServerConfig.builder().undeliveredTimeoutMs(60_000)` on the JVM; 60 s is
-the most. A higher count with readers that are not slow is usually players
+the most. For lines that say "to make room", raise `max_sessions`. A higher count with readers that are not slow is usually players
 that stopped reading, or clients that try to hold the server's memory: the
 warning names each address.
 
