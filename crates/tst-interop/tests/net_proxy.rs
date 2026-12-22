@@ -489,6 +489,94 @@ fn client_relearns_after_a_genuine_quiet_period() {
     );
 }
 
+/// A client that dials again from a fresh port gets its answers well
+/// before that attempt ends, even when the attempt before it lasted just
+/// long enough to take the return path.
+///
+/// This is the shape of a managed SRT sender's re-dial: a handshake every
+/// 250 ms for the 2 s of its connect timeout, then a new attempt from a
+/// new port. The first attempt's last handshakes come more than 2 s after
+/// the old connection's last packet, so a grace of 2 s hands them the
+/// return path just as the attempt ends, and the second attempt then waits
+/// out another 2 s while its answers go to the dead port.
+///
+/// The spacing is a lower bound (`sleep` never returns early), and a longer
+/// quiet only makes the proxy follow the new port sooner.
+#[test]
+fn a_second_redial_is_answered_well_before_it_ends() {
+    /// Handshakes in one attempt, and the time between two of them.
+    const HANDSHAKES: u32 = 8;
+    const SPACING: Duration = Duration::from_millis(250);
+    /// From the old connection's last packet to the first attempt.
+    const TO_FIRST_DIAL: Duration = Duration::from_millis(400);
+    /// From the first attempt's last handshake to the second attempt.
+    const TO_SECOND_DIAL: Duration = Duration::from_millis(450);
+    /// The second attempt's handshake that must have been answered at the
+    /// latest: it leaves two more to finish a connection.
+    const ANSWERED_BY: u32 = 6;
+
+    let listener = UdpSocket::bind("127.0.0.1:0").expect("bind listener socket");
+    listener
+        .set_read_timeout(Some(Duration::from_millis(500)))
+        .expect("set_read_timeout");
+    let (proxy_addr, proxy_handle, proxy_stop) = spawn_proxy(
+        "127.0.0.1:0".parse().unwrap(),
+        listener.local_addr().expect("listener local_addr"),
+        ImpairConfig::default(),
+        None,
+        None,
+        15,
+    );
+    let client = |what: &str| {
+        let sock = UdpSocket::bind("127.0.0.1:0").unwrap_or_else(|e| panic!("bind {what}: {e}"));
+        sock.set_nonblocking(true)
+            .unwrap_or_else(|e| panic!("{what} set_nonblocking: {e}"));
+        sock
+    };
+    let old = client("old connection");
+    let first = client("first attempt");
+    let second = client("second attempt");
+    let mut buf = [0u8; 64];
+    let mut relay = |from: &UdpSocket| {
+        from.send_to(b"handshake", proxy_addr)
+            .expect("send through the proxy");
+        listener
+            .recv(&mut buf)
+            .expect("the listener must see every datagram");
+        listener
+            .send_to(b"answer", proxy_addr)
+            .expect("answer through the proxy");
+    };
+
+    relay(&old);
+    thread::sleep(TO_FIRST_DIAL);
+    for n in 1..=HANDSHAKES {
+        relay(&first);
+        if n < HANDSHAKES {
+            thread::sleep(SPACING);
+        }
+    }
+    thread::sleep(TO_SECOND_DIAL);
+    let mut answered_at = None;
+    for n in 1..=HANDSHAKES {
+        relay(&second);
+        // Read after the spacing, which is ample for an answer over loopback.
+        thread::sleep(SPACING);
+        if second.recv(&mut [0u8; 64]).is_ok() {
+            answered_at = Some(n);
+            break;
+        }
+    }
+
+    proxy_stop.store(true, Ordering::Relaxed);
+    join_with_timeout(proxy_handle, Duration::from_secs(5)).expect("proxy::run must succeed");
+    assert!(
+        answered_at.is_some_and(|n| n <= ANSWERED_BY),
+        "the second attempt must be answered by handshake {ANSWERED_BY} of {HANDSHAKES}, \
+         got {answered_at:?}"
+    );
+}
+
 /// `outage_period_s=2, outage_dur_s=1` at 10Hz for ~6s (3 full periods):
 /// the receiver must observe MULTIPLE periodic ~1s gaps where the outage
 /// windows suppressed traffic — not just one contiguous pause — and the
