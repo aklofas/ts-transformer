@@ -273,13 +273,12 @@ impl Segmenter {
     }
 
     fn open_new(&mut self, now: Instant) -> Result<(), HlsError> {
-        let seq = self.policy.allocate();
+        let filename = format!("segment_{:05}.ts", self.policy.allocated());
+        let file = self.dir.create_new(&filename).map_err(HlsError::Io)?;
+        self.policy.opened(filename, now);
         self.live
             .segments_written
             .store(self.policy.allocated(), Ordering::Relaxed);
-        let filename = format!("segment_{seq:05}.ts");
-        let file = self.dir.create_new(&filename).map_err(HlsError::Io)?;
-        self.policy.opened(seq, filename, now);
         self.live.open_since_nanos.store(
             LiveStats::nanos(now.saturating_duration_since(self.live.base)),
             Ordering::Relaxed,
@@ -407,6 +406,31 @@ mod tests {
         s.cut().unwrap();
         assert!(dir.join("segment_00000.ts").exists());
         assert_eq!(s.segments_written(), 1);
+    }
+
+    #[test]
+    fn a_failed_create_uses_up_no_sequence_number() {
+        let dir = tmpdir();
+        let cfg = HlsConfig {
+            output_dir: dir.clone(),
+            mode: HlsMode::Event,
+            ..HlsConfig::default()
+        };
+        let mut s = Segmenter::new(cfg).unwrap();
+        s.mark_discontinuity();
+        let in_the_way = dir.join("segment_00000.ts");
+        std::fs::create_dir(&in_the_way).unwrap();
+        s.push_ts(&[0x47u8; 188]).unwrap_err();
+        assert_eq!(s.segments_written(), 0);
+        assert_eq!(s.live.segments_written(), 0);
+        std::fs::remove_dir(&in_the_way).unwrap();
+        s.push_ts(&[0x47u8; 188]).unwrap();
+        s.cut().unwrap();
+        assert_eq!(s.segments_written(), 1);
+        assert_eq!(s.live.segments_written(), 1);
+        let seg = &s.history[0];
+        assert_eq!((seg.seq, seg.filename.as_str()), (0, "segment_00000.ts"));
+        assert!(seg.discontinuity, "the mark waits for a segment that opens");
     }
 
     #[test]

@@ -121,7 +121,8 @@ impl SegmentPolicy {
         self.target_duration_secs
     }
 
-    /// Sequence numbers allocated so far, the open segment's included.
+    /// Sequence numbers allocated so far, the open segment's included; also
+    /// the number the next segment gets.
     pub(crate) fn allocated(&self) -> u64 {
         self.next_seq
     }
@@ -141,16 +142,12 @@ impl SegmentPolicy {
         self.discontinuity_sequence
     }
 
-    /// Take the next sequence number; the segment is open once
-    /// [`Self::opened`] says its file exists.
-    pub(crate) fn allocate(&mut self) -> u64 {
+    /// The next segment's file exists: the segment is open from `now` and has
+    /// used up its number. A playlist numbers its segments by position (RFC
+    /// 8216 §6.2.2), so a number no listed segment has would shift the rest.
+    pub(crate) fn opened(&mut self, filename: String, now: Instant) {
         let seq = self.next_seq;
         self.next_seq += 1;
-        seq
-    }
-
-    /// The file of segment `seq` exists: the segment is open from `now`.
-    pub(crate) fn opened(&mut self, seq: u64, filename: String, now: Instant) {
         self.current = Some(OpenSegment {
             seq,
             filename,
@@ -307,8 +304,8 @@ mod tests {
     }
 
     fn open(p: &mut SegmentPolicy, now: Instant) -> u64 {
-        let seq = p.allocate();
-        p.opened(seq, format!("{seq}"), now);
+        let seq = p.allocated();
+        p.opened(format!("{seq}"), now);
         seq
     }
 
@@ -388,16 +385,16 @@ mod tests {
     }
 
     #[test]
-    fn a_sequence_number_is_used_up_even_when_its_segment_never_opens() {
+    fn a_sequence_number_is_used_up_only_when_its_segment_opens() {
         let t0 = Instant::now();
         let mut p = policy(HlsMode::Event, 2000, 6);
-        assert_eq!(p.allocate(), 0);
+        assert_eq!(p.allocated(), 0);
         assert!(!p.tick(t0 + ms(9000)), "an unopened segment has no age");
         assert!(p.begin_close().is_none());
-        assert_eq!(open(&mut p, t0), 1);
-        assert_eq!(p.allocated(), 2);
+        assert_eq!(open(&mut p, t0), 0);
+        assert_eq!(p.allocated(), 1);
         close(&mut p, None, t0 + ms(1));
-        assert_eq!(listed(&p), [1]);
+        assert_eq!(listed(&p), [0]);
     }
 
     #[test]
