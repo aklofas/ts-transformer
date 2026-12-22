@@ -520,6 +520,44 @@ mod linux {
         assert!(ended.teardown && ended.end.is_none(), "{ended:?}");
     }
 
+    /// A cancel that ends the close's wait for its queued media came after
+    /// the end began: it discards the queue and does not reset what the
+    /// kernel holds.
+    #[test]
+    fn a_cancel_while_the_close_waits_for_its_queue_does_not_reset() {
+        let (port, open, server) = stopped_server();
+        let (mut push, socket, seen) = push_from(builder(port, "/live"), FAR);
+        let queue = push.client().driver.media_queue();
+        // Until the queue keeps frames that neither the kernel nor the
+        // stream's own buffer takes.
+        eventually("frames left in the queue", || {
+            push.send_ts(&ts(7, 0)).unwrap();
+            queue.len() >= 16
+        });
+        steady_unsent(&socket);
+        assert!(queue.len() > 0, "the queue emptied");
+        drop(socket);
+        let cancel = push.cancel_handle();
+        let stats = push.stats_handle();
+        let reports = stats.stats().sender_reports_sent;
+        let closing = std::thread::spawn(move || push.close());
+        eventually("the close under way", || {
+            stats.stats().sender_reports_sent > reports
+        });
+        assert!(queue.len() > 0, "the close had nothing to wait for");
+        cancel.cancel();
+        let closed = closing.join().unwrap();
+        assert!(matches!(closed, Err(RtspError::LocalCancel)), "{closed:?}");
+        seen.wait_state(FIN_WAIT1);
+        // Several looks at the connection.
+        std::thread::sleep(Duration::from_millis(300));
+        assert_eq!(seen.ports.row(), Some(FIN_WAIT1));
+        assert_eq!(seen.undelivered(), 0);
+        open.send(()).unwrap();
+        let ended = joined(server);
+        assert!(ended.end.is_none(), "{ended:?}");
+    }
+
     /// The same bound on `rtsps://`, where the bytes held are ciphertext.
     #[cfg(feature = "tls")]
     #[test]
