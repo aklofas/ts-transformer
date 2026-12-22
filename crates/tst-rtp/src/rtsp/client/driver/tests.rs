@@ -2221,6 +2221,32 @@ fn a_stuck_end_takes_one_place_after_its_first_second() {
     assert_eq!(taken(), 0, "the place was not given back");
 }
 
+/// The looks come 1, 2, 4 ms and so on apart, then every 50 ms, so a peer
+/// that has everything frees its place, and a caller's cancel applies,
+/// within 50 ms. None is later than the first second's end or the bound.
+#[test]
+fn the_looks_slow_down_to_one_every_50_ms() {
+    let ms = Duration::from_millis;
+    let rule = TailRule {
+        bound: ms(2_020),
+        places: own_places(1),
+    };
+    let ended = Instant::now();
+    let mut watch = Watch::new(&rule, ended);
+    let mut looks = vec![watch.next_look - ended];
+    while watch.look(&IN_FLIGHT, false, watch.next_look) == Verdict::Follow {
+        looks.push(watch.next_look - ended);
+    }
+    let first: Vec<_> = [1, 3, 7, 15, 31, 63, 113, 163].map(ms).to_vec();
+    assert_eq!(looks[..first.len()], first);
+    let mut expected = first;
+    // Every 50 ms from 163 ms on, cut short at the second and at the bound.
+    expected.extend((213..1_000).step_by(50).map(ms));
+    expected.extend((1_000..2_020).step_by(50).map(ms));
+    expected.push(rule.bound);
+    assert_eq!(looks, expected);
+}
+
 /// The shortest bound is over with the first second: the cut is the
 /// bound's, and no place is asked for.
 #[test]
