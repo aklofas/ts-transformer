@@ -340,6 +340,15 @@ fn a_dial_in_an_end_is_not_outlived_by_its_deadline_thread() {
     };
     #[cfg(not(target_os = "linux"))]
     let running = || false;
+    // The dial waits for the thread's work, not for the system to remove the
+    // thread. The bound is below the 5 s after which it would leave by itself.
+    let assert_gone = || {
+        let until = Instant::now() + ms(2_000);
+        while running() {
+            assert!(Instant::now() < until, "the thread is still there");
+            std::thread::sleep(ms(1));
+        }
+    };
 
     let (mut s, peer) = dials_in_its_end(ms(5_000), |_, peer| {
         Ok(Connection {
@@ -352,12 +361,12 @@ fn a_dial_in_an_end_is_not_outlived_by_its_deadline_thread() {
     r.expect("delivered on the new connection");
     assert_eq!(peer.delivered.load(SeqCst), 3 * 188);
     assert!(took < scaled(ms(1_000)), "a dial that succeeds: {took:?}");
-    assert!(!running());
+    assert_gone();
 
     let (mut s, _peer) = dials_in_its_end(ms(1_000), dial_until_ended);
     let (r, _) = finish(&mut s);
     assert_eq!(r.unwrap_err().kind, ShellErrorKind::TransportBroken);
-    assert!(!running());
+    assert_gone();
 
     let (mut s, _peer) = dials_in_its_end(ms(5_000), |_, _| panic!("the factory panics"));
     let began = Instant::now();
@@ -365,7 +374,7 @@ fn a_dial_in_an_end_is_not_outlived_by_its_deadline_thread() {
     let took = began.elapsed();
     assert!(r.is_err(), "the panic reaches the caller");
     assert!(took < scaled(ms(1_000)), "a dial that panics: {took:?}");
-    assert!(!running());
+    assert_gone();
 }
 
 /// The caller's cancel ends a dial of an end at once, as a cancel.
