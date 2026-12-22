@@ -37,6 +37,7 @@ Start here if your job is producing MPEG-TS bytes: files, fixtures, multi-stream
 - **[Send MPEG-TS over TCP](/docs/cookbook/sending/tcp.md)** — Reliable-bytestream sibling of UDP, optional TLS via rustls.
 - **[Send MPEG-TS over RIST](/docs/cookbook/sending/rist.md)** — ARQ-recovered UDP; Simple + Main profiles; AES PSK encryption.
 - **[Push to an RTSP server (ANNOUNCE / RECORD)](/docs/cookbook/sending/rtsp-push.md)** — Publish to mediamtx or an `RtspServer` publish mount: MPEG-TS through a `MuxSender`, or H.264 / H.265 with a KLV track; Rust, Python and Java.
+- **[Send to an address a stranger named](/docs/cookbook/sending/dial-a-checked-address.md)** — Your service connects where its users tell it to: resolve once, check the addresses, dial exactly those, and keep the host name for TLS and RTSP.
 - **[Publish MPEG-TS as an HLS stream](/docs/cookbook/sending/hls.md)** — `.ts` segments + rolling `.m3u8`; LIVE/EVENT/VOD + `finish_serving`; optional built-in HTTP server.
 - **[Send KLV over HLS to a browser (hls.js)](/docs/cookbook/sending/hls-klv-to-web.md)** — MISB KLV inside HLS segments; hls.js pulls it via the native `misbklv` path or a UL-anchored fallback.
 - **[Serve a live stream to a browser over WebRTC (WHEP)](/docs/cookbook/sending/whep-browser-playback.md)** — A `WhepServer` mount fed with MPEG-TS; the reference player shows the video with each KLV record locked to its frame.

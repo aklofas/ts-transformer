@@ -23,6 +23,10 @@ for event in &mut receiver {
 }
 ```
 
+To connect out to a producer whose host name a user gave you, check the
+address first and dial exactly that one: see
+[Send to an address a stranger named](/docs/cookbook/sending/dial-a-checked-address.md).
+
 ## Listener URL form
 
 You can also bind via URL with `?listen=1`:

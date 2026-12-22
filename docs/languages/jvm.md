@@ -2279,6 +2279,11 @@ peer's `InetSocketAddress`, the TCP source address: behind a proxy, the
 proxy's. An IPv4 client of a listener bound to `::` is reported as an
 `Inet4Address`. The address is built from its bytes, with no name lookup.
 
+`Transport.open(url, connectTo)` (Provisional) connects out instead: it dials
+the given `InetAddress`es, in order, in place of resolving the URL's host,
+and for `tcps://` checks the certificate against that host
+([recipe](/docs/cookbook/sending/dial-a-checked-address.md)).
+
 A `Transport` becomes a shell with `intoReceiver()`, `intoDemuxReceiver()`,
 `intoDemuxReceiver(DemuxerConfig)`, `intoSender()` or
 `intoMuxSender(MuxerConfig)`. The conversion
@@ -2682,7 +2687,16 @@ try (RtspSession session = RtspClient.connect(cfg);
   system picks); `build()` throws `IllegalArgumentException` for a range
   that holds no such pair. A session over TCP-interleaved is affected by
   neither.
-  `sndbuf(bytes)` sizes the send buffer (`SO_SNDBUF`) of the control
+- **The addresses to dial.** `connectTo(List<InetAddress>)` (Provisional) gives
+  the addresses to dial, in order, in place of resolving the URL's host,
+  which stays the name in the request and the TLS check; `connectTo()`
+  reads them back (`Optional`, empty by default). They share the one
+  `connectTimeoutMs`. An empty list, an address that names no single host or
+  one with an IPv6 scope throws `IllegalArgumentException`. A client given
+  addresses resolves no `source=` host name and joins no multicast group a
+  SETUP reply names. See
+  [Send to an address a stranger named](/docs/cookbook/sending/dial-a-checked-address.md).
+- **The send buffer.** `sndbuf(bytes)` sizes the send buffer (`SO_SNDBUF`) of the control
   connection, which also carries a TCP-interleaved session's media and a
   push's frames, read back by `sndbuf()` (`OptionalInt`, empty by default:
   the system's buffer stays). A server that stops reading leaves about the
@@ -4014,7 +4028,8 @@ Removed in 0.9.0 with no deprecated alias: the per-package `CancelHandle`,
   receivers' `localPort()`, `localAddr()`, `peerAddr()` and
   `sourceRejected()`.
 - **tcp** — `Listener` + `Transport`: a `tcp://` / `tcps://` listener whose
-  accepted connections become `shells` classes.
+  accepted connections become `shells` classes, and `Transport.open`, a
+  connection to addresses you give.
 - **srt** — `Builder` / `Socket` / `Listener` / `SrtStats`; the
   `ReconnectPolicy` / `BackoffStrategy` / `OverflowPolicy` types; the
   `Managed*` reconnect wrappers.

@@ -38,6 +38,13 @@ whatever you dialed as the SNI and verifies the server certificate against it:
 - Dial an **IP literal** (e.g. `tcps://192.168.1.10:7001`) → the certificate
   must carry a matching `iPAddress` SAN.
 
+To connect to one address and check the certificate against another name, keep
+the name in the URL and give the address to `TcpTransportBuilder::connect_to`
+(Provisional): the builder dials that address, resolves nothing, and sends and
+verifies the URL's host. It is meant for a service that connects where its
+users tell it to; see
+[Send to an address a stranger named](/docs/cookbook/sending/dial-a-checked-address.md).
+
 Listener URLs (`?listen=1`) still require an IP literal because the OS must
 bind to a specific address. Use `0.0.0.0` (or `::` for IPv6) to listen on all
 interfaces.

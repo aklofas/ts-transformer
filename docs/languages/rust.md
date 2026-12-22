@@ -408,6 +408,14 @@ picks; `RtspClientBuilder::udp_port_range(lo, hi)` keeps them inside a
 range a firewall passes. A session over TCP-interleaved (`?transport=tcp`)
 is affected by neither.
 
+The client dials every address the URL's host resolves to, in turn, within
+the one `connect_timeout`; a TLS failure on a connection made tries no other.
+`RtspClientBuilder::connect_to(&addrs)` (Provisional) gives the addresses to
+dial instead: the host is then not resolved and stays the name in the request
+URI and the TLS check. `TcpTransportBuilder::connect_to` does the same for
+`tcp://` and `tcps://`. Both are for a service that checks where its users
+send it: [Send to an address a stranger named](/docs/cookbook/sending/dial-a-checked-address.md).
+
 `RtspClientBuilder::sndbuf(bytes)` sizes the send buffer (`SO_SNDBUF`) of the
 control connection, which also carries a TCP-interleaved session's media and
 a push's frames. What a server that stops reading leaves unsent in the

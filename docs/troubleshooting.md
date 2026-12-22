@@ -185,7 +185,10 @@ TLS verifies the server certificate against exactly what you dialed:
 
 A common mistake is generating a cert with only an `iPAddress` SAN and then
 dialing a hostname (or vice versa). The fix is to dial what the cert says, or
-regenerate the cert to match what you want to dial.
+regenerate the cert to match what you want to dial. When the name does not
+resolve to the address you need, keep the certificate's name in the URL and
+give the address to `connect_to`
+([recipe](/docs/cookbook/sending/dial-a-checked-address.md)).
 
 Generate a cert for hostname dialing:
 ```bash

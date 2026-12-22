@@ -1427,7 +1427,17 @@ with RtspClient.connect(cfg) as session:
   hi)` binds the session's media ports in that range (an even RTP port and
   the next one); `None`, the default, lets the operating system pick. A bad
   value raises `ValueError`, another type `TypeError`, at construction. A
-  session over TCP-interleaved is affected by neither. `sndbuf=` sizes the
+  session over TCP-interleaved is affected by neither.
+- **The addresses to dial.** `connect_to=` (Provisional) takes the
+  `ipaddress` objects to dial, in order, in place of resolving the URL's
+  host, which stays the name in the request and the TLS check; the property
+  returns them as a tuple, `None` when unset. They share the one
+  `connect_timeout_ms`. An empty list, an address that names no single host
+  or one with an IPv6 scope raises `ValueError`, text raises `TypeError`. A
+  client given addresses resolves no `source=` host name and joins no
+  multicast group a SETUP reply names. See
+  [Send to an address a stranger named](/docs/cookbook/sending/dial-a-checked-address.md).
+- **The send buffer.** `sndbuf=` sizes the
   send buffer (`SO_SNDBUF`) of the control connection, which also carries
   a TCP-interleaved session's media and a push's frames; `None`, the
   default, leaves the system's buffer alone, and a server that stops
@@ -2112,6 +2122,13 @@ with Listener.open("tcp://0.0.0.0:5001?listen=1") as listener:
     for event in rx:
         ...
 ```
+
+`TransportBuilder.connect_to(addrs)` (Provisional) gives the `ipaddress`
+objects to dial, in order, in place of resolving the URL's host; for
+`tcps://` the host stays the name the certificate is checked against. An
+empty list, an address that names no single host or one with an IPv6 scope
+raises `ValueError`, text raises `TypeError`. See
+[Send to an address a stranger named](/docs/cookbook/sending/dial-a-checked-address.md).
 
 `Listener.open(url)` binds at once from a `tcp://ip:port?listen=1` (or
 `tcps://ip:port?listen=1&cert=<pem>&key=<pem>`) URL and raises

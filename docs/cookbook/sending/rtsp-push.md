@@ -94,6 +94,13 @@ a time, on a client from `RtspClientBuilder::connect`. Credentials go in the
 URL (`rtsp://user:pass@host/path`) or through the builder's `auth`;
 `rtsps://` needs `tst-rtp`'s `tls` feature.
 
+The client dials every address the URL's host resolves to, in turn, within
+its one `connect_timeout`. If a user of your service names the server, check
+the addresses yourself and give them to `RtspClientBuilder::connect_to`
+(`connect_to=` in Python, `connectTo` in Java), which dials those and never
+looks the name up: see
+[Send to an address a stranger named](/docs/cookbook/sending/dial-a-checked-address.md).
+
 ## Python
 
 ```python
