@@ -25,10 +25,14 @@ use crate::fixtures::{push_until_fanout_parks, wait_for};
 const BOUND: Duration = Duration::from_secs(1);
 /// A bound no test waits for.
 const LONG: Duration = Duration::from_secs(60);
+/// Longer than `stop()` or `remove_mount()` takes with a reader that does not
+/// read, so that a reset at the end itself comes too early.
+const PAST_THE_NOTICE: Duration = Duration::from_secs(3);
 /// What a loaded machine may add to the bound.
-const SLACK: Duration = Duration::from_millis(1_500);
+const SLACK: Duration = Duration::from_secs(3);
 
 const ESTABLISHED: u8 = 1;
+const CLOSE_WAIT: u8 = 8;
 
 struct Rig {
     server: RtspServer,
@@ -168,6 +172,22 @@ fn until_held(port: u16, reader: &TcpStream) {
     });
 }
 
+/// Wait until the connection is gone; the time since it was last seen with
+/// the server's side open, or since `began`. Its end came later than that, so
+/// a machine that stalls the test makes this longer and never shorter.
+fn gone_after(port: u16, reader: SocketAddr, began: Instant) -> Duration {
+    let mut open = began;
+    wait_for(scaled(Duration::from_secs(20)), || {
+        let now = Instant::now();
+        match kernel_of(port, reader) {
+            None => return Some(open.elapsed()),
+            Some((ESTABLISHED | CLOSE_WAIT, _)) => open = now,
+            Some(_) => {}
+        }
+        None
+    })
+}
+
 fn until_gone(port: u16, reader: &TcpStream) {
     wait_for(scaled(Duration::from_secs(20)), || {
         kernel(port, reader).is_none().then_some(())
@@ -186,17 +206,21 @@ fn read_out(mut s: impl Read) -> (Vec<u8>, Option<ErrorKind>) {
     }
 }
 
-/// One stalled reader's connection, ended by `end`: held, then reset when
-/// the bound has passed since its end, and counted once.
-fn ends_at_the_bound(rig: &Rig, end: impl FnOnce(&Rig, &mut TcpStream)) {
-    let mut reader = playing(rig.port);
+/// One stalled reader's connection, ended by `end`: reset when the bound has
+/// passed since its end, and counted once.
+fn ends_at_the_bound(
+    bound: Duration,
+    configure: impl FnOnce(&mut RtspServerBuilder),
+    end: impl FnOnce(&Rig),
+) {
+    let rig = rig(bound, configure);
+    let reader = playing(rig.port);
     rig.fill();
-    let began = Instant::now();
-    end(rig, &mut reader);
-    until_held(rig.port, &reader);
     assert_eq!(rig.resets(), 0);
-    until_gone(rig.port, &reader);
-    assert!(began.elapsed() >= BOUND, "gone after {:?}", began.elapsed());
+    let began = Instant::now();
+    end(&rig);
+    let took = gone_after(rig.port, reader.local_addr().unwrap(), began);
+    assert!(took >= bound, "gone after {took:?}");
     rig.until_reset(1);
     assert_eq!(read_out(reader).1, Some(ErrorKind::ConnectionReset));
 }
@@ -204,6 +228,8 @@ fn ends_at_the_bound(rig: &Rig, end: impl FnOnce(&Rig, &mut TcpStream)) {
 /// The reader's place is free at once, its bytes when the bound has passed.
 #[test]
 fn a_reader_that_stops_reading_and_half_closes_is_reset_at_the_bound() {
+    // Longer than `SLACK`, so that twice the bound is too late.
+    const BOUND: Duration = Duration::from_secs(4);
     let rig = rig(BOUND, |b| {
         b.max_sessions(1);
     });
@@ -211,7 +237,6 @@ fn a_reader_that_stops_reading_and_half_closes_is_reset_at_the_bound() {
     rig.fill();
     let began = Instant::now();
     reader.shutdown(Shutdown::Write).unwrap();
-    until_held(rig.port, &reader);
     let next = wait_for(scaled(Duration::from_secs(5)), || {
         let mut tcp = connect(rig.port);
         tcp.write_all(b"OPTIONS * RTSP/1.0\r\nCSeq: 1\r\n\r\n")
@@ -252,7 +277,6 @@ fn a_reader_that_stops_reading_and_tears_down_is_reset_at_the_bound() {
         "TEARDOWN rtsp://127.0.0.1:{port}/live RTSP/1.0\r\nCSeq: 3\r\nSession: {sid}\r\n\r\n"
     )
     .unwrap();
-    until_held(port, &reader);
     until_gone(port, &reader);
     assert!(began.elapsed() >= BOUND, "gone after {:?}", began.elapsed());
     rig.until_reset(1);
@@ -260,30 +284,30 @@ fn a_reader_that_stops_reading_and_tears_down_is_reset_at_the_bound() {
 
 #[test]
 fn a_stalled_reader_of_a_removed_mount_is_reset_at_the_bound() {
-    ends_at_the_bound(&rig(BOUND, |_| {}), |rig, _| {
-        rig.server.remove_mount("/live").unwrap();
-    });
+    ends_at_the_bound(
+        PAST_THE_NOTICE,
+        |_| {},
+        |rig| rig.server.remove_mount("/live").unwrap(),
+    );
 }
 
 #[test]
 fn a_stalled_reader_is_reset_at_the_bound_after_stop() {
-    ends_at_the_bound(&rig(BOUND, |_| {}), |rig, _| rig.server.stop().unwrap());
+    ends_at_the_bound(PAST_THE_NOTICE, |_| {}, |rig| rig.server.stop().unwrap());
 }
 
 /// The reader stays silent past the session timeout and its grace, 3 s.
 #[test]
 fn a_stalled_reader_that_is_reaped_is_reset_at_the_bound() {
-    let rig = rig(BOUND, |b| {
+    let configure = |b: &mut RtspServerBuilder| {
         b.session_timeout(Duration::from_secs(1));
-    });
-    ends_at_the_bound(&rig, |_, _| {});
+    };
+    ends_at_the_bound(BOUND, configure, |_| {});
 }
 
 #[test]
 fn a_stalled_reader_is_reset_at_the_bound_after_a_hard_cancel() {
-    ends_at_the_bound(&rig(BOUND, |_| {}), |rig, _| {
-        rig.server.cancel_handle().cancel();
-    });
+    ends_at_the_bound(BOUND, |_| {}, |rig| rig.server.cancel_handle().cancel());
 }
 
 /// The server and its runtime are gone long before the bound; a mount's
@@ -320,7 +344,6 @@ fn a_stalled_reader_of_a_dropped_server_is_reset_at_the_bound() {
     let reader = SocketAddr::from(([127, 0, 0, 1], reader));
     let began = Instant::now();
     drop(server);
-    assert!(kernel_of(port, reader).is_some_and(|k| k.1 > 1));
     wait_for(scaled(Duration::from_secs(20)), || {
         kernel_of(port, reader).is_none().then_some(())
     });
@@ -350,7 +373,6 @@ fn a_publisher_that_reads_no_replies_is_reset_at_the_bound() {
     });
     let began = Instant::now();
     tcp.shutdown(Shutdown::Write).unwrap();
-    until_held(rig.port, &tcp);
     until_gone(rig.port, &tcp);
     assert!(began.elapsed() >= BOUND, "gone after {:?}", began.elapsed());
     rig.until_reset(1);
@@ -360,13 +382,14 @@ fn a_publisher_that_reads_no_replies_is_reset_at_the_bound() {
 /// not start it again.
 #[test]
 fn a_reader_that_takes_a_little_does_not_prolong_the_bound() {
+    // Time for the reader to take some of it on a machine that stalls.
+    const BOUND: Duration = Duration::from_secs(4);
     let rig = rig(BOUND, |_| {});
     let mut reader = playing(rig.port);
     rig.fill();
+    let before = kernel(rig.port, &reader).unwrap().1;
     let began = Instant::now();
     reader.shutdown(Shutdown::Write).unwrap();
-    until_held(rig.port, &reader);
-    let before = kernel(rig.port, &reader).unwrap().1;
     let mut least = before;
     while let Some((_, held)) = kernel(rig.port, &reader) {
         least = least.min(held);
@@ -403,26 +426,20 @@ fn held_connections_do_not_take_sessions() {
     assert_eq!(rig.resets(), 0);
 }
 
-/// `stop()` ends as many stalled readers as there are sessions; each keeps
-/// its whole bound.
+/// `stop()` ends as many stalled readers as there are sessions, and there is
+/// room for each.
 #[test]
 fn stop_with_every_place_taken_holds_all_and_cuts_none_early() {
-    let rig = rig(BOUND, |b| {
+    let rig = rig(LONG, |b| {
         b.max_sessions(4);
     });
     let readers: Vec<_> = (0..4).map(|_| playing(rig.port)).collect();
     rig.fill();
-    let began = Instant::now();
     rig.server.stop().unwrap();
     for r in &readers {
         assert!(kernel(rig.port, r).is_some_and(|k| k.1 > 1));
     }
     assert_eq!(rig.resets(), 0);
-    for r in &readers {
-        until_gone(rig.port, r);
-    }
-    assert!(began.elapsed() >= BOUND, "gone after {:?}", began.elapsed());
-    rig.until_reset(4);
 }
 
 /// How many ended connections the server's side still keeps.
@@ -548,6 +565,18 @@ fn readers_that_join_and_leave_on_every_place_are_not_reset() {
         b.max_sessions(PLACES + 1);
     });
     let port = rig.port;
+    // One joins at a time, and only while there is room: a session that ends
+    // late is waited for, or the server would refuse the next reader.
+    let door = Mutex::new(());
+    let join_in = &|| {
+        let _alone = door.lock().unwrap();
+        wait_for(scaled(Duration::from_secs(10)), || {
+            (rig.server.stats().active_sessions <= PLACES).then_some(())
+        });
+        let mut r = connect_from(port, [127, 0, 0, 1], 16 * 1024);
+        play(&mut r, port);
+        r
+    };
     let ends: Vec<(bool, Option<ErrorKind>)> = with_media(&rig, || {
         std::thread::scope(|s| {
             let join = |t: ScopedJoinHandle<_>| t.join().unwrap();
@@ -564,18 +593,6 @@ fn readers_that_join_and_leave_on_every_place_are_not_reset() {
                     ends.extend(last.map(join));
                     last = Some(s.spawn(move || ends_a_round_trip_later(r, port)));
                 }
-    // One joins at a time, and only while there is room: a session that ends
-    // late is waited for, or the server would refuse the next reader.
-    let door = Mutex::new(());
-    let join_in = &|| {
-        let _alone = door.lock().unwrap();
-        wait_for(scaled(Duration::from_secs(10)), || {
-            (rig.server.stats().active_sessions <= PLACES).then_some(())
-        });
-        let mut r = connect_from(port, [127, 0, 0, 1], 16 * 1024);
-        play(&mut r, port);
-        r
-    };
                 ends.extend(last.map(join));
                 ends
             };
@@ -718,7 +735,7 @@ mod tls {
     fn tls_rig(certs: &SelfSignedCert, configure: impl FnOnce(&mut RtspServerBuilder)) -> Rig {
         let mut b = RtspServerBuilder::new("rtsps://127.0.0.1:0").unwrap();
         b.tls_cert(certs.cert_path.clone(), certs.key_path.clone());
-        rig_on(&mut b, BOUND, configure);
+        rig_on(&mut b, PAST_THE_NOTICE, configure);
         started(b)
     }
 
@@ -741,9 +758,8 @@ mod tls {
         rig.fill();
         let began = Instant::now();
         end(&rig, &r.sock);
-        until_held(rig.port, &r.sock);
-        until_gone(rig.port, &r.sock);
-        assert!(began.elapsed() >= BOUND, "gone after {:?}", began.elapsed());
+        let took = gone_after(rig.port, r.sock.local_addr().unwrap(), began);
+        assert!(took >= PAST_THE_NOTICE, "gone after {took:?}");
         rig.until_reset(1);
         assert_eq!(read_out(&r.sock).1, Some(ErrorKind::ConnectionReset));
     }

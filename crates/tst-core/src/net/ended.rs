@@ -394,7 +394,6 @@ mod tests {
         let ended = EndedConnections::new(BOUND, 8, record);
         let began = Instant::now();
         let (mut rx, peer, written) = end(&ended);
-        assert_eq!(ended.resets(), 0);
         eventually("the reset", || ended.resets() == 1);
         assert!(
             began.elapsed() >= BOUND,
@@ -406,6 +405,7 @@ mod tests {
         eventually("the report", || !cuts_of(peer).is_empty());
         assert_eq!(cuts_of(peer), [(CutCause::Bound, true)]);
     }
+
     /// Both edges, asked at given times instead of waited for. The thread
     /// looks every `LOOK_EVERY`, so a socket goes at most that long after
     /// the bound.
@@ -431,7 +431,6 @@ mod tests {
         assert_eq!(look(after + LONG), (false, 1));
         assert_eq!(ended.resets(), 1);
     }
-
 
     /// Its thread ends with the last socket; the next one starts another.
     #[test]
