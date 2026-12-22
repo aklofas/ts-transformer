@@ -7,6 +7,7 @@ mod certs;
 #[path = "../tests/support/small_window.rs"]
 mod small_window;
 
+use std::cell::Cell;
 use std::io::{Read, Write};
 use std::net::{Shutdown, TcpStream};
 use std::sync::mpsc;
@@ -93,16 +94,28 @@ fn the_write_out_reads_as_bytes_arrive_not_once_a_step_loopback() {
     });
 }
 
-/// Past the discard limit the write-out still reads, once a step: a
-/// receiver that writes 1 MiB more gets on too when the steps are short.
-/// (Linux: a wait of 1 ms can take 15 ms on Windows.)
-#[cfg(target_os = "linux")]
+/// Past the discard limit the write-out still reads what arrives: a
+/// receiver that takes nothing gets rid of 4 MiB more than the limit, far
+/// more than the buffers hold. The writes run in the close's own `stop`,
+/// once a pass, so no other thread's pace decides.
 #[test]
-fn past_the_discard_limit_the_write_out_reads_once_a_step_loopback() {
-    let size = CLOSE_DISCARD_CAP + (1 << 20);
-    a_receiver_that_writes_first_gets_every_byte(size, "", Some(4096), LONG, || {
-        step_for_test(Duration::from_millis(1));
-    });
+fn past_the_discard_limit_the_write_out_still_reads_loopback() {
+    const MORE: usize = 4 << 20;
+    let (mut t, _receiver, raw) = sender_and_silent_receiver("&rcvbuf=65536", Some(256 << 10));
+    raw.set_nonblocking(true).unwrap();
+    step_for_test(Duration::ZERO);
+    let wrote = Cell::new(0);
+    let stop = || {
+        if let Ok(n) = (&raw).write(&[0x5A; 64 * 1024]) {
+            wrote.set(wrote.get() + n);
+        }
+        wrote.get() >= CLOSE_DISCARD_CAP + MORE
+    };
+    let t0 = Instant::now();
+    let lost = close_in_order(&mut t.inner, AMPLE, &stop, false).map(|l| l.to_string());
+    let what = format!("wrote {} in {:?}: {lost:?}", wrote.get(), t0.elapsed());
+    eprintln!("{what}");
+    assert!(wrote.get() >= CLOSE_DISCARD_CAP + MORE, "{what}");
 }
 
 /// A receiver that writes 2 or 8 MiB before it reads on gets every byte,
@@ -128,6 +141,9 @@ fn twelve_mib_written_first_stay_within_the_discard_limit_loopback() {
 
 /// The longest bound a close can have, for rows the limit must decide.
 const LONG: Duration = Duration::from_secs(5);
+
+/// More time than the rows need that end the close themselves.
+const AMPLE: Duration = Duration::from_secs(10);
 
 /// `query` is added to the sender's URL and `sndbuf` is the receiver's send
 /// buffer (`None`: the system's); `before` runs before the close, whose
@@ -313,42 +329,6 @@ fn a_flooding_receiver_that_takes_a_little_gets_one_pass_a_step_loopback() {
 /// against the limit as more than it read.
 #[test]
 fn a_receiver_that_writes_single_bytes_gets_one_pass_a_step_loopback() {
-    let (mut t, closing, rx) = sender_to_a_flood_of_single_bytes();
-    closing.send(()).unwrap();
-    let end = Finished::of(&mut t);
-    drop(t);
-    rx.join().expect("receiver");
-    end.assert_few_waits("single bytes");
-}
-
-/// The write-out's own limit in passes: 4 096, whatever the constants say.
-/// Fewer cut off a receiver that writes small pieces first, more cost the
-/// closing thread time. The step is longer than the bound, so past the
-/// limit one wait lasts to the end, and the waits count the passes. A
-/// thread held up finds more than a pass's worth and needs fewer passes,
-/// so the row allows a quarter less. (Linux: the pace of single bytes on
-/// loopback; the count itself is the same on every system.)
-#[cfg(target_os = "linux")]
-#[test]
-fn single_bytes_reach_the_discard_limit_after_4096_passes_loopback() {
-    let (mut t, closing, rx) = sender_to_a_flood_of_single_bytes();
-    step_for_test(Duration::from_secs(60));
-    let bound = scaled(Duration::from_secs(1));
-    closing.send(()).unwrap();
-    let before = waits_for_test();
-    let t0 = Instant::now();
-    let lost = close_in_order(&mut t.inner, bound, &|| false, false).map(|l| l.to_string());
-    let (took, waits) = (t0.elapsed(), waits_for_test() - before);
-    drop(t);
-    rx.join().expect("receiver");
-    let what = format!("{waits} waits in {took:?}: {lost:?}");
-    eprintln!("{what}");
-    assert!((3072..=4096 + 64).contains(&waits), "{what}");
-}
-
-/// A sender whose records found no room, and a receiver that floods it with
-/// single bytes once told that the close began.
-fn sender_to_a_flood_of_single_bytes() -> (TcpTransport, mpsc::Sender<()>, thread::JoinHandle<()>) {
     let (closing, close_began) = mpsc::channel::<()>();
     let (mut t, rx) = sender_to(move |mut t, raw| {
         t.recv_bytes(&mut [0u8; 4096]).expect("first read");
@@ -360,7 +340,86 @@ fn sender_to_a_flood_of_single_bytes() -> (TcpTransport, mpsc::Sender<()>, threa
         flood(raw, &[0x5A]);
     });
     send_until_refused(&mut t);
-    (t, closing, rx)
+    closing.send(()).unwrap();
+    let end = Finished::of(&mut t);
+    drop(t);
+    rx.join().expect("receiver");
+    end.assert_few_waits("single bytes");
+}
+
+/// The write-out's own limit in passes: 4 096, whatever the constants say.
+/// Fewer cut off a receiver that writes small pieces first, more cost the
+/// closing thread time.
+///
+/// The bytes are written in the close's own `stop`, one before every second
+/// wait, so no other thread's pace decides the count. Until the limit that
+/// wait ends when its byte arrives, however long the step; past it the byte
+/// ends no wait, and every such wait lasts its whole step. A held-up thread
+/// makes a wait longer, never shorter.
+#[test]
+fn single_bytes_reach_the_discard_limit_after_4096_passes_loopback() {
+    const PASSES: usize = 4096;
+    const PAST: usize = 5;
+    const STEP: Duration = Duration::from_millis(40);
+    let (mut t, _receiver, raw) = sender_and_silent_receiver("", Some(4096));
+    let calls = Cell::new(0usize);
+    let (waiting, woken) = (Cell::new(None::<Instant>), Cell::new(0));
+    let stop = || {
+        if calls.get() == 2 * (PASSES + PAST) {
+            return true;
+        }
+        let call = calls.replace(calls.get() + 1);
+        // The passes that have read a byte before this call.
+        let read = call / 2;
+        if call % 2 == 1 {
+            // Before the read; the wait after it finds nothing and must end.
+            if let Some(since) = waiting.take() {
+                // Half the step: Windows can end a wait a little early.
+                woken.set(woken.get() + usize::from(since.elapsed() < STEP / 2));
+            }
+            step_for_test(Duration::ZERO);
+            return false;
+        }
+        (&raw).write_all(&[0x5A]).expect("a byte");
+        if read < PASSES {
+            step_for_test(AMPLE);
+        } else {
+            step_for_test(STEP);
+            waiting.set(Some(Instant::now()));
+        }
+        false
+    };
+    let t0 = Instant::now();
+    let lost = close_in_order(&mut t.inner, AMPLE, &stop, false).map(|l| l.to_string());
+    let (read, woken) = (calls.get() / 2, woken.get());
+    let what = format!(
+        "{read} passes in {:?}, {woken} of the waits past the limit ended early: {lost:?}",
+        t0.elapsed()
+    );
+    eprintln!("{what}");
+    assert_eq!(
+        read,
+        PASSES + PAST,
+        "the limit came sooner, or the time ran out: {what}"
+    );
+    assert_eq!(woken, 0, "the limit came later: {what}");
+}
+
+/// A sender whose records found no room, and a receiver that has read once
+/// and reads no more, with a second handle of its socket.
+fn sender_and_silent_receiver(
+    query: &str,
+    sndbuf: Option<usize>,
+) -> (TcpTransport, TcpTransport, TcpStream) {
+    let (mut t, rx) = sender_on(query, sndbuf, |mut t, raw| {
+        t.recv_bytes(&mut [0u8; 4096]).expect("first read");
+        raw.set_nonblocking(false).unwrap();
+        raw.set_nodelay(true).unwrap();
+        (t, raw)
+    });
+    send_until_refused(&mut t);
+    let (receiver, raw) = rx.join().expect("receiver");
+    (t, receiver, raw)
 }
 
 /// A wait never outlasts the time the close has left, however long the
