@@ -240,6 +240,25 @@ mod linux {
         });
     }
 
+    /// The reset comes at the bound, not some time after it. The bound here
+    /// is long against what a busy machine adds.
+    #[test]
+    fn the_reset_comes_soon_after_the_bound() {
+        let bound = Duration::from_secs(3);
+        let (port, open, server) = stopped_server();
+        let (push, seen) = holding(port, bound);
+        let began = Instant::now();
+        drop(push);
+        seen.reset_at(began, bound);
+        let took = began.elapsed();
+        assert!(
+            took < bound + Duration::from_millis(1_500),
+            "a bound of {bound:?} took {took:?}"
+        );
+        open.send(()).unwrap();
+        joined(server);
+    }
+
     /// A Rust drop after the caller's cancel does not reset at once, so the
     /// bound applies to it.
     #[test]
@@ -290,7 +309,8 @@ mod linux {
         open.send(()).unwrap();
         seen.wait_state(LAST_ACK);
         seen.reset_at(began, BOUND);
-        assert!(seen.undelivered() > 0);
+        eventually("the loss counted", || seen.undelivered() > 0);
+        assert_eq!(push.stats().undelivered_bytes, seen.undelivered());
         let closed = push.close();
         assert!(
             matches!(closed, Err(RtspError::Io(ErrorKind::UnexpectedEof))),
