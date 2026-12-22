@@ -66,6 +66,10 @@ pub fn unsent_bytes(_socket: std::os::windows::io::BorrowedSocket<'_>) -> Option
 /// kernel holds nothing any more: whether something is still held takes
 /// [`connection_gone`] too.
 ///
+/// Only a connected TCP socket's count means this. On Linux a UDP or Unix
+/// socket and a TCP socket never connected may answer `Some(0)` too, and a
+/// listening one gives `None`.
+///
 /// `written` is the number of bytes the kernel has taken on this connection
 /// since it was made. Linux and Android do not need it.
 ///
@@ -122,9 +126,11 @@ pub fn all_acknowledged(count: usize, write_side_shut: bool) -> bool {
 /// is true after a clean end too; [`unacknowledged_bytes`] tells whether
 /// bytes were lost, since it keeps its last value after a reset.
 ///
-/// The state is then `TCP_CLOSE` (`TCP_INFO`, tcp(7)); a state that cannot
-/// be read counts as gone. Read on Linux and Android only; `false` on every
-/// other system.
+/// The state is then `TCP_CLOSE` (`TCP_INFO`, tcp(7)). It is also `true` for
+/// a TCP socket never connected, which has the same state, and for a socket
+/// whose state cannot be read, such as a UDP or Unix one. `false` while a
+/// connect is in progress and for a listening socket. Read on Linux and
+/// Android only; `false` on every other system.
 ///
 /// **Stability: Provisional** — see the
 /// [API stability reference](https://github.com/aklofas/ts-transformer/blob/main/docs/reference/api-stability.md).
