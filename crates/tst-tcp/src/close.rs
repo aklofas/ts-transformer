@@ -76,8 +76,9 @@ impl CloseDeadline {
 }
 
 /// The most an ordinary close reads and discards after it shut its write
-/// side: a peer that keeps sending ends the reading here.
-const CLOSE_DISCARD_CAP: usize = 1024 * 1024;
+/// side: a peer that keeps sending ends the reading here. A `tcps://`
+/// write-out before it stops waking for the peer's bytes at the same count.
+pub(crate) const CLOSE_DISCARD_CAP: usize = 1024 * 1024;
 
 /// How long an ordinary close waits for a peer that takes nothing: twice
 /// the connection's smoothed round trip, at least [`CLOSE_BOUND_FLOOR`], at

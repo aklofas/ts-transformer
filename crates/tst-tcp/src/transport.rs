@@ -699,7 +699,7 @@ impl Transport for TcpTransport {
     /// until the kernel has taken none of them for its bound (twice the
     /// connection's smoothed round trip, at least 250 ms and at most 5 s)
     /// or 5 s after the close began, discarding what the peer sends
-    /// meanwhile as it arrives. It then shuts down the write side and
+    /// meanwhile as it arrives (past 1 MiB, every 10 ms). It then shuts down the write side and
     /// reads on, discarding what the peer sends, until the peer's end of
     /// file, at most 1 MiB, the caller's cancel (fired before the close or
     /// during it, seen within about one tick), or the bound (counted over

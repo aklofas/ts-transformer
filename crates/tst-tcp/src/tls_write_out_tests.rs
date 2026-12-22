@@ -1,11 +1,13 @@
 //! The write-out of a `tcps://` close against a receiver that writes, or
-//! has ended its side, while the records wait for room.
+//! floods, stalls, resets or has ended its side, while the records wait for
+//! room.
 
 #[path = "../tests/support/certs.rs"]
 mod certs;
 #[path = "../tests/support/small_window.rs"]
 mod small_window;
 
+use std::io::{Read, Write};
 use std::net::{Shutdown, TcpStream};
 use std::sync::mpsc;
 use std::thread;
@@ -25,9 +27,17 @@ const BOUND: Duration = Duration::from_millis(250);
 fn sender_to<R: Send + 'static>(
     receiver: impl FnOnce(TcpTransport, TcpStream) -> R + Send + 'static,
 ) -> (TcpTransport, thread::JoinHandle<R>) {
+    sender_with("", receiver)
+}
+
+/// As [`sender_to`], with `query` added to the sender's URL.
+fn sender_with<R: Send + 'static>(
+    query: &str,
+    receiver: impl FnOnce(TcpTransport, TcpStream) -> R + Send + 'static,
+) -> (TcpTransport, thread::JoinHandle<R>) {
     let certs = Certs::new();
     let l = small_window::small_window_listener();
-    let url = certs.url(l.local_addr().unwrap().port());
+    let url = certs.url(l.local_addr().unwrap().port()) + query;
     let server = certs.server.clone();
     let rx = thread::spawn(move || {
         let (s, addr) = l.accept().expect("accept");
@@ -65,6 +75,19 @@ fn send_until_refused(t: &mut TcpTransport) -> usize {
 /// arrive, and gets every byte, then `close_notify`.
 #[test]
 fn the_write_out_reads_as_bytes_arrive_not_once_a_step_loopback() {
+    a_receiver_that_writes_first_gets_every_byte(256 << 10, Duration::from_secs(10));
+}
+
+/// Past the discard limit the write-out still reads, once a step: a
+/// receiver that writes 1.5 MiB gets on too when the steps are short.
+/// (Linux: a wait of 1 ms can take 15 ms on Windows.)
+#[cfg(target_os = "linux")]
+#[test]
+fn past_the_discard_limit_the_write_out_reads_once_a_step_loopback() {
+    a_receiver_that_writes_first_gets_every_byte(1536 << 10, Duration::from_millis(1));
+}
+
+fn a_receiver_that_writes_first_gets_every_byte(size: usize, step: Duration) {
     let (closing, close_began) = mpsc::channel::<()>();
     let (mut t, rx) = sender_to(move |mut t, _raw| {
         let mut buf = vec![0u8; 64 * 1024];
@@ -73,7 +96,7 @@ fn the_write_out_reads_as_bytes_arrive_not_once_a_step_loopback() {
         got += t.recv_bytes(&mut buf).expect("second read");
         close_began.recv().expect("the close began");
         let mut wrote = 0;
-        while wrote < 256 << 10 {
+        while wrote < size {
             match t.send_bytes(&[0x5A; 16 * 1024]) {
                 Ok(()) => wrote += 16 * 1024,
                 Err(TransportError::Backpressure { .. }) => {}
@@ -88,7 +111,7 @@ fn the_write_out_reads_as_bytes_arrive_not_once_a_step_loopback() {
         }
     });
     let accepted = send_until_refused(&mut t);
-    step_for_test(Duration::from_secs(10));
+    step_for_test(step);
     closing.send(()).unwrap();
     let t0 = Instant::now();
     let ended = Transport::finish(&mut t);
@@ -150,4 +173,194 @@ fn the_write_out_waits_for_room_alone_after_the_receivers_end_loopback() {
     // One wait a step, or two where a hang-up shortens the wait.
     let steps = took.as_millis() / WRITE_OUT_STEP.as_millis();
     assert!(waits <= 2 * steps as usize + 10, "{what}");
+}
+
+/// What a `finish` that wrote out took.
+struct Finished {
+    took: Duration,
+    waits: usize,
+    ended: Result<(), TransportError>,
+}
+
+impl Finished {
+    fn of(t: &mut TcpTransport) -> Self {
+        let before = waits_for_test();
+        let t0 = Instant::now();
+        let ended = Transport::finish(t);
+        Self {
+            took: t0.elapsed(),
+            waits: waits_for_test() - before,
+            ended,
+        }
+    }
+
+    /// The waits stay near one a step, with the passes the discard limit
+    /// leaves room for before it.
+    fn assert_few_waits(&self, what: &str) {
+        let steps = (self.took.as_millis() / WRITE_OUT_STEP.as_millis()) as usize;
+        let most = 2 * steps + 256 + 20;
+        eprintln!(
+            "{what}: {} waits in {:?}, at most {most}; {:?}",
+            self.waits, self.took, self.ended
+        );
+        assert!(
+            self.waits <= most,
+            "{what}: {} waits in {:?}, at most {most}",
+            self.waits,
+            self.took
+        );
+    }
+}
+
+/// Write `chunk` to `s` again and again until a write fails.
+fn flood(mut s: TcpStream, chunk: &[u8]) {
+    while s.write_all(chunk).is_ok() {}
+}
+
+/// A receiver that floods the sender and takes a little now and then keeps
+/// the write-out going; past the discard limit its bytes no longer end the
+/// waits, so it does not keep the closing thread busy for as long.
+#[test]
+fn a_flooding_receiver_that_takes_a_little_gets_one_pass_a_step_loopback() {
+    let (closing, close_began) = mpsc::channel::<()>();
+    let (mut t, rx) = sender_with("&sndbuf=4096", move |mut t, raw| {
+        t.recv_bytes(&mut [0u8; 1]).expect("first read");
+        socket2::SockRef::from(&raw)
+            .set_send_buffer_size(256 * 1024)
+            .expect("SO_SNDBUF");
+        raw.set_nonblocking(false).unwrap();
+        close_began.recv().expect("the close began");
+        thread::sleep(Duration::from_millis(30));
+        let writing = raw.try_clone().expect("a third handle");
+        let writer = thread::spawn(move || flood(writing, &[0x5A; 16 * 1024]));
+        let mut raw = raw;
+        let mut buf = [0u8; 4096];
+        while matches!(raw.read(&mut buf), Ok(n) if n > 0) {
+            thread::sleep(Duration::from_millis(40));
+        }
+        let _ = raw.shutdown(Shutdown::Both);
+        writer.join().expect("writer");
+    });
+    // The first record alone, for the receiver's first read; then as much
+    // as rustls holds.
+    t.send_bytes(&[0x47; 1316]).expect("send");
+    t.send_bytes(&[0x47; 60 * 1024]).expect("one large send");
+    closing.send(()).unwrap();
+    let end = Finished::of(&mut t);
+    drop(t);
+    rx.join().expect("receiver");
+    end.assert_few_waits("a flood with a slow taker");
+    // The receive buffers this rests on keep their set size on Linux.
+    if cfg!(target_os = "linux") {
+        assert!(end.took > 2 * BOUND, "it ended after {:?}", end.took);
+    }
+}
+
+/// One byte a write makes many passes of few bytes, so each pass counts
+/// against the limit as more than it read.
+#[test]
+fn a_receiver_that_writes_single_bytes_gets_one_pass_a_step_loopback() {
+    let (closing, close_began) = mpsc::channel::<()>();
+    let (mut t, rx) = sender_to(move |mut t, raw| {
+        t.recv_bytes(&mut [0u8; 4096]).expect("first read");
+        close_began.recv().expect("the close began");
+        // Past the close's own first read, which still reads as TLS.
+        thread::sleep(Duration::from_millis(30));
+        raw.set_nonblocking(false).unwrap();
+        raw.set_nodelay(true).unwrap();
+        flood(raw, &[0x5A]);
+    });
+    send_until_refused(&mut t);
+    closing.send(()).unwrap();
+    let end = Finished::of(&mut t);
+    drop(t);
+    rx.join().expect("receiver");
+    end.assert_few_waits("single bytes");
+}
+
+/// A wait never outlasts the time the close has left, however long the
+/// step.
+#[test]
+fn a_wait_of_the_write_out_ends_with_the_close_loopback() {
+    let (release, released) = mpsc::channel::<()>();
+    let (mut t, rx) = sender_to(move |mut t, _raw| {
+        t.recv_bytes(&mut [0u8; 4096]).expect("first read");
+        let _ = released.recv();
+    });
+    send_until_refused(&mut t);
+    step_for_test(Duration::from_secs(3));
+    let end = Finished::of(&mut t);
+    let _ = release.send(());
+    rx.join().expect("receiver");
+    assert!(
+        end.took <= scaled(BOUND + Duration::from_millis(100)),
+        "finish took {:?}",
+        end.took
+    );
+}
+
+/// The kernel takes bytes before it calls the socket writable (Linux, on a
+/// large send buffer), so the write-out writes after every wait: a receiver
+/// that makes a little room and stalls again has given enough for the last
+/// records.
+#[cfg(target_os = "linux")]
+#[test]
+fn a_little_room_is_enough_for_the_last_records_loopback() {
+    let (closing, close_began) = mpsc::channel::<()>();
+    let (release, released) = mpsc::channel::<()>();
+    let (mut t, rx) = sender_to(move |mut t, mut raw| {
+        t.recv_bytes(&mut [0u8; 4096]).expect("first read");
+        close_began.recv().expect("the close began");
+        thread::sleep(Duration::from_millis(30));
+        raw.set_nonblocking(false).unwrap();
+        raw.read_exact(&mut vec![0u8; 128 * 1024])
+            .expect("a little");
+        let _ = released.recv();
+    });
+    send_until_refused(&mut t);
+    closing.send(()).unwrap();
+    let end = Finished::of(&mut t);
+    let _ = release.send(());
+    rx.join().expect("receiver");
+    eprintln!("{} waits in {:?}: {:?}", end.waits, end.took, end.ended);
+    assert_eq!(end.ended, Ok(()), "the last records were not written");
+}
+
+/// A reset while the write-out waits is reported as the reset: the write
+/// after the wait meets it before a read could take it from the socket.
+/// (Linux: its error codes.)
+#[cfg(target_os = "linux")]
+#[test]
+fn a_reset_during_the_write_out_is_reported_as_one_loopback() {
+    let (closing, close_began) = mpsc::channel::<()>();
+    let (mut t, rx) = sender_to(move |mut t, raw| {
+        t.recv_bytes(&mut [0u8; 4096]).expect("first read");
+        close_began.recv().expect("the close began");
+        thread::sleep(Duration::from_millis(50));
+        socket2::SockRef::from(&raw)
+            .set_linger(Some(Duration::ZERO))
+            .expect("SO_LINGER");
+        drop(raw);
+        // Without `t`'s own shutdown, which would end the stream in order.
+        drop(std::mem::replace(
+            &mut t.inner,
+            crate::transport::InnerStream::Closed,
+        ));
+    });
+    send_until_refused(&mut t);
+    closing.send(()).unwrap();
+    let end = Finished::of(&mut t);
+    rx.join().expect("receiver");
+    assert!(
+        matches!(
+            &end.ended,
+            Err(TransportError::Broken {
+                errno_code: Some(libc::ECONNRESET),
+                ..
+            })
+        ),
+        "after {:?}: {:?}",
+        end.took,
+        end.ended
+    );
 }

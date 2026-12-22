@@ -114,21 +114,19 @@ impl PollStream {
     }
 
     /// Read and discard what the peer has sent, without waiting (at most
-    /// 64 reads of 16 KiB). Whether more can come: not after the peer's end
-    /// of file or a read error.
-    pub(crate) fn discard_arrived(&mut self) -> bool {
-        let Ok(raw) = self.begin_no_wait() else {
-            return false;
-        };
+    /// 64 reads of 16 KiB). The bytes read, or `None` when no more can come:
+    /// after the peer's end of file or a read error.
+    pub(crate) fn discard_arrived(&mut self) -> Option<usize> {
+        let raw = self.begin_no_wait().ok()?;
         let mut chunk = [0u8; 16 * 1024];
-        let mut open = true;
+        let (mut read, mut open) = (0, true);
         for _ in 0..64 {
             match raw.read(&mut chunk) {
                 Ok(0) => {
                     open = false;
                     break;
                 }
-                Ok(_) => {}
+                Ok(n) => read += n,
                 Err(e) => {
                     open = matches!(
                         e.kind(),
@@ -139,7 +137,7 @@ impl PollStream {
             }
         }
         self.end_no_wait();
-        open
+        open.then_some(read)
     }
 
     /// Wait up to `wait` for room in the send buffer or, with `arrivals`,

@@ -8,7 +8,7 @@ use std::time::Instant;
 use rustls::pki_types::ServerName;
 use rustls::{ClientConfig, ClientConnection, ServerConfig, ServerConnection, StreamOwned};
 
-use crate::close::CloseDeadline;
+use crate::close::{CLOSE_DISCARD_CAP, CloseDeadline};
 use crate::config::TcpConfig;
 use crate::error::TcpError;
 use crate::poll_stream::PollStream;
@@ -115,7 +115,9 @@ impl TlsStream {
     /// there is no room it waits for room or for bytes from the peer, and
     /// reads and discards those as they arrive, so a peer blocked on its own
     /// write gets on and reads again. Bytes read do not move `deadline`.
-    /// After the peer's end it waits for room alone.
+    /// After the peer's end it waits for room alone; past
+    /// [`CLOSE_DISCARD_CAP`] too, reading once after each wait, so a peer
+    /// that floods does not keep this thread busy.
     ///
     /// Returns the TLS bytes left unwritten, which are dropped (the receiver
     /// reads a truncated stream), and the error that stopped the writes.
@@ -142,6 +144,10 @@ impl TlsStream {
 /// The longest one wait of a write-out: how soon it sees `stop()`, and
 /// room too small for the system to call the socket writable.
 const WRITE_OUT_STEP: std::time::Duration = std::time::Duration::from_millis(10);
+
+/// The least one pass of the write-out's reading counts against
+/// [`CLOSE_DISCARD_CAP`].
+const DISCARD_PASS: usize = 4096;
 
 #[cfg(not(test))]
 fn write_out_step() -> std::time::Duration {
@@ -216,6 +222,7 @@ where
     let mut err = None;
     // Something to read was reported and not yet read; more can come.
     let (mut arrived, mut open) = (false, true);
+    let mut discarded = 0usize;
     while conn.wants_write() {
         // A write after every wait, whatever it reported: the kernel takes
         // bytes before it calls the socket writable (Linux: a third of the
@@ -235,10 +242,16 @@ where
         // Read only after the write, which reports a reset; the read would
         // take the error from it.
         if arrived {
-            open = sock.discard_arrived();
+            match sock.discard_arrived() {
+                // A pass costs its system calls however little it read.
+                Some(n) => discarded += n.max(DISCARD_PASS),
+                None => open = false,
+            }
         }
-        match sock.wait_for_room(left.min(write_out_step()), open) {
-            Ok(a) => arrived = a,
+        let wake = open && discarded < CLOSE_DISCARD_CAP;
+        match sock.wait_for_room(left.min(write_out_step()), wake) {
+            // Without the wake nothing says whether bytes came: read.
+            Ok(a) => arrived = if wake { a } else { open },
             Err(e) => {
                 err = Some(e);
                 break;
