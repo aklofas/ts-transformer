@@ -2531,14 +2531,20 @@ mod tests {
         assert!(select_audio(&rtc, &offer).is_some());
         let line = audio_line(&answer);
         assert!(!line.contains(" 0 UDP"), "{line}");
+        // Only the codec lines are searched: the answer's random identifiers
+        // can spell a codec's name.
         let rtpmaps: Vec<&str> = answer
             .lines()
-            .filter(|l| l.starts_with("a=rtpmap:") && l.contains("/48000/2"))
+            .filter(|l| l.starts_with("a=rtpmap:"))
             .collect();
-        assert_eq!(rtpmaps.len(), 1, "{rtpmaps:?}");
-        assert!(rtpmaps[0].to_ascii_lowercase().contains("opus"));
+        let stereo: Vec<&&str> = rtpmaps.iter().filter(|l| l.contains("/48000/2")).collect();
+        assert_eq!(stereo.len(), 1, "{rtpmaps:?}");
+        assert!(stereo[0].to_ascii_lowercase().contains("opus"));
         for gone in ["PCMU", "PCMA", "G722", "CN/"] {
-            assert!(!answer.contains(gone), "{gone} is not offered back");
+            assert!(
+                !rtpmaps.iter().any(|l| l.contains(gone)),
+                "{gone} is not offered back: {rtpmaps:?}"
+            );
         }
     }
 
