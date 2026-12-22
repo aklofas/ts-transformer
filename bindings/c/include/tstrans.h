@@ -11770,11 +11770,13 @@ void tst_rtsp_server_builder_undelivered_timeout_ms(struct TstRtspServerBuilder 
 
 #if defined(TST_HAS_RTP)
 /**
- * Ended connections the server reset because the peer had not acknowledged
- * everything by then, into `*out`: when the undelivered timeout
+ * Ended connections the server reset with bytes the peer had not yet
+ * acknowledged, into `*out`: when the undelivered timeout
  * (`tst_rtsp_server_builder_undelivered_timeout_ms`) had passed since the
  * end, earlier to make room for another ended connection, or at the end
- * itself when the connection could not be followed.
+ * itself when the connection could not be followed. One reset to make room
+ * can be a healthy end whose peer has everything and whose acknowledgement
+ * was still on the way.
  * Cumulative over the server's life; a connection the peer resets is not
  * counted. Always 0 where the system does not count unacknowledged bytes
  * (macOS, Windows).

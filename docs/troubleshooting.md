@@ -1019,7 +1019,8 @@ line "no descriptor or thread left to follow an ended connection with
 undelivered bytes" the process had used up its file descriptors, and the
 connection was reset at its end. With "connection reset to make room" as many
 ended connections as `max_sessions` were waiting, and this one was the oldest
-of the address (or IPv6 /64) that had the most of them.
+of the address (or IPv6 /64) that had the most of them. The reader may have
+had everything then: the server knows only what has been acknowledged.
 
 **Fix:** give the end more time: `RtspServerBuilder::undelivered_timeout(Duration::from_secs(60))`
 in Rust, `tst_rtsp_server_builder_undelivered_timeout_ms(builder, 60000)` in C,

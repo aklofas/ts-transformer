@@ -277,14 +277,15 @@ pub struct ServerStats {
     /// Bytes of those RTP packets, headers included; same consistency as
     /// `total_rtp_packets_received`.
     pub total_rtp_bytes_received: u64,
-    /// Ended connections the server reset because the peer had not
-    /// acknowledged everything by then: when the undelivered timeout had
-    /// passed since the end, earlier to make room for another ended
-    /// connection, or at the end itself when the connection could not be
-    /// followed. Cumulative over the server's life and still counting for
-    /// one timeout after its end. A connection the peer resets is not
-    /// counted. Always 0 where the system does not count unacknowledged
-    /// bytes (macOS, Windows).
+    /// Ended connections the server reset with bytes the peer had not yet
+    /// acknowledged: when the undelivered timeout had passed since the end,
+    /// earlier to make room for another ended connection, or at the end
+    /// itself when the connection could not be followed. One reset to make
+    /// room can be a healthy end whose peer has everything and whose
+    /// acknowledgement was still on the way. Cumulative over the server's
+    /// life and still counting for one timeout after its end. A connection
+    /// the peer resets is not counted. Always 0 where the system does not
+    /// count unacknowledged bytes (macOS, Windows).
     pub connections_reset_undelivered: u64,
 }
 

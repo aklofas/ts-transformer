@@ -3064,7 +3064,8 @@ The surface:
   resets the connection, logs one warning and counts it in
   `ServerStats.connectionsResetUndelivered()`. At most
   `maxSessions` ended connections are followed at once; for one more, the
-  oldest of the source with the most is reset before its time. `stop()` does
+  oldest of the source with the most is reset before its time and counted;
+  that can be a healthy end whose acknowledgement was still on the way. `stop()` does
   not wait for the timeout: a reader on a slow link that is to have the last of the stream needs a
   longer one than its last bytes take to arrive. The counter can grow after
   `stop()`: read it before `close()`, after which `stats()` throws. Linux

@@ -208,6 +208,12 @@ sees a reset where the end of the stream should be. The levers are
 `max_sessions`, which gives each ended connection more time, and a proxy or
 firewall in front that limits new connections.
 
+`connections_reset_undelivered` counts connections with bytes not yet
+acknowledged when they were reset, and the warning gives the number of those
+bytes. It does not say that the peer lacks them: at the cap a healthy end is
+counted too when the peer has read everything and its acknowledgement is still
+on the way.
+
 `ServerStats::total_rtp_bytes_sent` counts what the operating system took from
 the server, so it includes bytes that a reset then discards.
 
