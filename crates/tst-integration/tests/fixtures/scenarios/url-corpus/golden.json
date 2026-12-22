@@ -2000,6 +2000,22 @@
             },
             "path": "/live",
             "port": 31501,
+            "query": "connect_to=192.0.2.1",
+            "scheme": "rtsp"
+          },
+          "role": "client",
+          "scheme": "rtsp",
+          "url": "rtsp://127.0.0.1:31501/live?connect_to=192.0.2.1"
+        },
+        {
+          "case": "invalid",
+          "expect": {
+            "host": "127.0.0.1",
+            "keys": {
+              "rtsp_version": "1.0"
+            },
+            "path": "/live",
+            "port": 31501,
             "scheme": "rtsp"
           },
           "role": "client",
@@ -2719,6 +2735,30 @@
           "role": "caller",
           "scheme": "tcp",
           "url": "tcp://127.0.0.1:{port}?foo=1"
+        },
+        {
+          "case": "invalid",
+          "expect": {
+            "host": "127.0.0.1",
+            "keys": {
+              "listen": "0",
+              "nodelay": "1"
+            },
+            "port": "{port}",
+            "scheme": "tcp"
+          },
+          "role": "caller",
+          "scheme": "tcp",
+          "url": "tcp://127.0.0.1:{port}?connect_to=192.0.2.1"
+        },
+        {
+          "case": "invalid",
+          "expect": {
+            "error_kind": "URL"
+          },
+          "role": "caller",
+          "scheme": "tcps",
+          "url": "tcps://127.0.0.1:{port}?connect_to=192.0.2.1"
         },
         {
           "case": "invalid",

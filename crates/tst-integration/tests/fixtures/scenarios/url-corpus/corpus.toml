@@ -45,8 +45,8 @@
 # refuses (a send-only key on a receive URL, `?pt=` on an MP2T open); the Rust
 # leg proves the parse succeeds, then runs the role's opener.
 #
-# A key the scheme does not document is an error for srt, rtp and whep(s);
-# udp, tcp(s), hls(s) and rist ignore it, so those rows expect a record
+# A key the scheme does not document is an error for srt, rtp, tcps and
+# whep(s); udp, tcp, hls(s) and rist ignore it, so those rows expect a record
 # without it; rtsp(s) sends it to the server, so those rows expect it in the
 # record's `query`.
 #
@@ -1283,6 +1283,15 @@ case = "invalid"
 url = "rtsp://127.0.0.1:31501/live?channel=1&transport=tcp&&name=a%20b#main"
 expect = { scheme = "rtsp", host = "127.0.0.1", port = 31501, path = "/live", query = "channel=1&&name=a%20b", keys = { rtsp_version = "1.0", transport = "tcp" } }
 
+# The addresses to dial are a setting of the client, never a URL key: whoever
+# writes the URL would choose what is dialled.
+[[url]]
+scheme = "rtsp"
+role = "client"
+case = "invalid"
+url = "rtsp://127.0.0.1:31501/live?connect_to=192.0.2.1"
+expect = { scheme = "rtsp", host = "127.0.0.1", port = 31501, path = "/live", query = "connect_to=192.0.2.1", keys = { rtsp_version = "1.0" } }
+
 [[url]]
 scheme = "rtsp"
 role = "client"
@@ -1734,6 +1743,21 @@ role = "caller"
 case = "invalid"
 url = "tcp://127.0.0.1:{port}?foo=1"
 expect = { scheme = "tcp", host = "127.0.0.1", port = "{port}", keys = { listen = "0", nodelay = "1" } }
+
+# As for rtsp: a URL cannot name the addresses to dial.
+[[url]]
+scheme = "tcp"
+role = "caller"
+case = "invalid"
+url = "tcp://127.0.0.1:{port}?connect_to=192.0.2.1"
+expect = { scheme = "tcp", host = "127.0.0.1", port = "{port}", keys = { listen = "0", nodelay = "1" } }
+
+[[url]]
+scheme = "tcps"
+role = "caller"
+case = "invalid"
+url = "tcps://127.0.0.1:{port}?connect_to=192.0.2.1"
+expect = { error_kind = "URL" }
 
 [[url]]
 scheme = "tcp"
