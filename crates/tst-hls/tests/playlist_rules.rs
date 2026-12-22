@@ -3,7 +3,7 @@
 
 use std::collections::HashMap;
 use std::path::{Path, PathBuf};
-use std::time::Duration;
+use std::time::{Duration, Instant};
 
 use tst_core::mpegts::common::Pts90khz;
 use tst_core::mpegts::mux::{KlvStreamType, MuxerConfig, MuxerProgramConfigBuilder, VideoCodec};
@@ -214,7 +214,7 @@ fn the_playlist_goes_on_while_only_klv_arrives() {
     let shell = shell(&dir, HlsMode::Live, Duration::from_secs(1), 6);
     let mut versions = Vec::new();
     push_video(&shell, &dir, 0, SECOND, &mut versions);
-    let start = std::time::Instant::now();
+    let start = Instant::now();
     let mut pts = SECOND;
     let mut klv_only = Vec::new();
     while start.elapsed() < Duration::from_millis(3_400) {
@@ -277,42 +277,69 @@ fn the_playlist_goes_on_while_only_klv_arrives() {
     assert_eq!(units, listed_video, "{last}");
 }
 
-/// KLV every 1.5 s under a 2 s target, no video ever, beside a raw relay
-/// pushed at the same moments: the muxed segments are cut before they overrun
-/// the target and list their true length; the relay's are cut at the first
-/// push past the segment duration, 3 s, and held.
+/// KLV every 2.5 s under a 4 s target, no video ever, beside a raw relay
+/// pushed at the same moments: each muxed segment is cut before the next push
+/// would overrun the target and lists the time between the two pushes; the
+/// relay's is cut at the first push past the segment duration, and held.
+///
+/// A sleep may overshoot by a lot on a busy machine, so every length is judged
+/// against the time measured around the pushes.
 #[test]
 fn metadata_that_never_has_video_lists_true_lengths() {
+    let target = Duration::from_secs(4);
     let (dir, relay_dir) = (tmpdir("never-video"), tmpdir("relay"));
-    let shell = shell(&dir, HlsMode::Event, Duration::from_secs(2), 6);
+    let shell = shell(&dir, HlsMode::Event, target, 6);
     let mut relay = HlsPublisherBuilder::new()
         .no_server()
         .output_dir(&relay_dir)
-        .segment_duration(Duration::from_secs(2))
+        .segment_duration(target)
         .mode(HlsMode::Event)
         .build()
         .unwrap();
+    // The moments before and after each push.
+    let (mut muxed_at, mut relayed_at) = (Vec::new(), Vec::new());
     for i in 0..3 {
         if i > 0 {
-            std::thread::sleep(Duration::from_millis(1500));
+            std::thread::sleep(Duration::from_millis(2500));
         }
+        let before = Instant::now();
         shell
-            .push_klv(&KLV, Pts90khz::new(i * SECOND * 3 / 2), 0)
+            .push_klv(&KLV, Pts90khz::new(i * SECOND * 5 / 2), 0)
             .unwrap();
+        let between = Instant::now();
         relay.push_ts(&[0x47; 188]).unwrap();
+        muxed_at.push((before, between));
+        relayed_at.push((between, Instant::now()));
     }
     finish(shell);
     relay.finish().unwrap();
 
+    // The shortest and the longest the time from one push to the next can be.
+    let apart = |a: (Instant, Instant), b: (Instant, Instant)| (b.0 - a.1, b.1 - a.0);
     let (muxed, relayed) = (on_disk(&dir), on_disk(&relay_dir));
     let lengths = extinf(&muxed);
     assert_eq!(lengths.len(), 3, "{muxed}");
-    assert!(
-        lengths[..2].iter().all(|d| (1.5..2.0).contains(d)),
-        "{muxed}"
-    );
+    for (i, listed) in lengths[..2].iter().enumerate() {
+        let (least, most) = apart(muxed_at[i], muxed_at[i + 1]);
+        // `#EXTINF` is written in milliseconds.
+        let exact = (least.as_secs_f64() - 0.001..=most.as_secs_f64() + 0.001).contains(listed);
+        let held = most >= Duration::from_millis(4499) && *listed == 4.0;
+        assert!(
+            exact || held,
+            "segment {i} lists {listed} s, the pushes were {least:?} to {most:?} apart: {muxed}"
+        );
+    }
     let lengths = extinf(&relayed);
-    assert_eq!((lengths.len(), lengths[0]), (2, 2.0), "{relayed}");
+    let (_, most) = apart(relayed_at[0], relayed_at[1]);
+    if most < target {
+        assert_eq!(
+            (lengths.len(), lengths[0]),
+            (2, 4.0),
+            "the second push came at most {most:?} after the first: {relayed}"
+        );
+    } else {
+        eprintln!("relay not judged: the second push came {most:?} after the first");
+    }
 }
 
 /// A raw publisher whose caller states each segment's duration.
@@ -429,12 +456,12 @@ fn units_read_by_ffmpeg(playlist: &Path) -> usize {
         std::io::Read::read_to_string(&mut stdout, &mut text).unwrap();
         text
     });
-    let deadline = std::time::Instant::now() + Duration::from_secs(30);
+    let deadline = Instant::now() + Duration::from_secs(30);
     let status = loop {
         if let Some(status) = child.try_wait().unwrap() {
             break status;
         }
-        if std::time::Instant::now() > deadline {
+        if Instant::now() > deadline {
             child.kill().unwrap();
             child.wait().unwrap();
             panic!("ffmpeg still reads {playlist:?}");

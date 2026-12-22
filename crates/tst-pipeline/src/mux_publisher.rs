@@ -2107,6 +2107,9 @@ mod tests {
         fn push_ts(&mut self, ts: &[u8]) -> Result<(), MemErr> {
             self.0.push_ts(ts)
         }
+        fn push_muxed_ts(&mut self, ts: &[u8]) -> Result<(), MemErr> {
+            self.0.push_muxed_ts(ts)
+        }
         fn cut_segment(&mut self) -> Result<(), MemErr> {
             self.0.cut_segment()
         }

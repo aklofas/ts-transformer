@@ -31,7 +31,10 @@ pub trait Publisher {
     ///
     /// A publisher that cuts on the wall clock may cut such a stream one push
     /// early, to list a true duration (HLS), where it leaves the timing of a
-    /// relayed stream alone. The default calls `push_ts`.
+    /// relayed stream alone. The default calls `push_ts`, and an implementor
+    /// has no need to override it unless it does the same. A publisher that
+    /// wraps another one forwards it to the inner one: with the default, the
+    /// inner publisher would take the stream for a relayed one.
     fn push_muxed_ts(&mut self, ts_bytes: &[u8]) -> Result<(), Self::Error> {
         self.push_ts(ts_bytes)
     }
