@@ -135,16 +135,22 @@ fn playing(port: u16) -> TcpStream {
 /// The server's side of `reader`'s connection: its state and the bytes the
 /// reader has not acknowledged. `None` once the kernel holds nothing.
 fn kernel(port: u16, reader: &TcpStream) -> Option<(u8, usize)> {
-    kernel_of(port, reader.local_addr().unwrap().port())
+    kernel_of(port, reader.local_addr().unwrap())
 }
 
-fn kernel_of(port: u16, reader: u16) -> Option<(u8, usize)> {
+fn kernel_of(port: u16, reader: SocketAddr) -> Option<(u8, usize)> {
+    let SocketAddr::V4(reader) = reader else {
+        panic!("{reader} is not IPv4")
+    };
+    // The port alone would do for one address, not for two.
+    let address = u32::from_ne_bytes(reader.ip().octets());
+    let reader = format!("{address:08X}:{:04X}", reader.port());
     let hex = |s: &str| usize::from_str_radix(s, 16).unwrap();
     let port_of = |a: &str| hex(a.split(':').nth(1).unwrap());
     let table = std::fs::read_to_string("/proc/self/net/tcp").unwrap();
     table.lines().skip(1).find_map(|line| {
         let f: Vec<&str> = line.split_whitespace().collect();
-        let ours = port_of(f[1]) == usize::from(port) && port_of(f[2]) == usize::from(reader);
+        let ours = port_of(f[1]) == usize::from(port) && f[2] == reader;
         // A reset or closed connection may show for a moment as TIME_WAIT
         // or CLOSE, with nothing held.
         let (state, held) = (hex(f[3]) as u8, hex(f[4].split(':').next().unwrap()));
@@ -305,10 +311,12 @@ fn a_stalled_reader_of_a_dropped_server_is_reset_at_the_bound() {
         .filter_map(|l| {
             let f: Vec<&str> = l.split_whitespace().collect();
             (f[1].ends_with(&hex_port) && f[3] == "01")
-                .then(|| u16::from_str_radix(f[2].split(':').nth(1).unwrap(), 16).unwrap())
+                .then(|| f[2].split(':').nth(1).unwrap().to_owned())
         })
         .next()
         .expect("the reader's connection");
+    let reader = u16::from_str_radix(&reader, 16).unwrap();
+    let reader = SocketAddr::from(([127, 0, 0, 1], reader));
     let began = Instant::now();
     drop(server);
     assert!(kernel_of(port, reader).is_some_and(|k| k.1 > 1));
@@ -619,7 +627,7 @@ fn a_reader_that_catches_up_after_stop_reads_everything_and_a_clean_end() {
 fn a_reader_that_resets_is_not_a_cut() {
     let rig = rig(LONG, |_| {});
     let kill = |r: TcpStream| {
-        let peer = r.local_addr().unwrap().port();
+        let peer = r.local_addr().unwrap();
         SockRef::from(&r).set_linger(Some(Duration::ZERO)).unwrap();
         drop(r);
         wait_for(scaled(Duration::from_secs(5)), || {
