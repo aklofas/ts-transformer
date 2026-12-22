@@ -226,7 +226,10 @@ message waits for up to 1 s, and the whole end takes at most 5 s (over SRT
 the configured `linger` where that is longer, and up to 1 s more, because
 libsrt counts its linger in seconds). libsrt drops what it could not
 deliver for about 1 s, so a receiver that pauses for that long loses data
-whatever the end waits for. What a transport did not take is the
+whatever the end waits for. Over SRT `finish` also waits, for as long as
+the `linger`, until the receiver has acknowledged everything, and reports
+what it has not; UDP, RTP and RIST have no acknowledgement the library can
+read, so there `Ok(())` means "handed to the network". What a transport did not take is the
 result of `finish`, by the first of these that applies: a fired cancel
 (`ExplicitClose`, kind `Closed`), a failed connection (`Broken`), time
 that ran out with a connection in place (`Backpressure`); the text counts

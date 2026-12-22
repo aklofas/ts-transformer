@@ -25,6 +25,7 @@ fn stalled_receiver() -> (SocketAddr, mpsc::Sender<Instant>, mpsc::Receiver<Read
     let mut listener = SrtListenerBuilder::new()
         .latency(Duration::from_millis(20))
         .recv_buf_bytes(BUFFER)
+        .too_late_packet_drop(false)
         .bind("127.0.0.1:0")
         .expect("bind");
     let addr = listener.local_addr().expect("listener address");
@@ -54,7 +55,6 @@ fn transport(addr: SocketAddr) -> SrtTransport {
     let socket = SrtSocketBuilder::new()
         .latency(Duration::from_millis(20))
         .send_buf_bytes(BUFFER)
-        .too_late_packet_drop(false)
         .send_timeout(Duration::from_millis(100))
         .linger(Duration::from_secs(5))
         .connect(addr)

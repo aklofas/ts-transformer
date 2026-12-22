@@ -744,6 +744,34 @@ impl SrtSocket {
         Some(peer_activity_of(&perf))
     }
 
+    /// The payload bytes libsrt still holds of what was sent, not yet
+    /// acknowledged. Answers on a broken connection too, until libsrt removes
+    /// the socket. `None` as for [`held_in_order`](Self::held_in_order).
+    pub(crate) fn unacknowledged(&self) -> Option<u64> {
+        if self.cancel.is_cancelled() {
+            return None;
+        }
+        let _op = crate::exit_guard::enter()?;
+        let mut bytes = 0usize;
+        let rc =
+            unsafe { srt_sys::srt_getsndbuffer(self.handle, std::ptr::null_mut(), &raw mut bytes) };
+        (rc >= 0).then_some(bytes as u64)
+    }
+
+    /// The payload bytes libsrt has dropped unsent as too late since the
+    /// connection began. `None` as for [`peer_activity`](Self::peer_activity).
+    pub(crate) fn dropped_too_late(&self) -> Option<u64> {
+        /// libsrt counts the SRT, UDP and IP headers with every packet.
+        const HEADERS: u64 = 44;
+        let _op = crate::exit_guard::enter()?;
+        let mut perf: srt_sys::CBytePerfMon = unsafe { mem::zeroed() };
+        if unsafe { srt_sys::srt_bistats(self.handle, &raw mut perf, 0, 0) } < 0 {
+            return None;
+        }
+        let packets = u64::try_from(perf.pktSndDropTotal).unwrap_or(0);
+        Some(perf.byteSndDropTotal.saturating_sub(HEADERS * packets))
+    }
+
     /// Turn linger off, so the close that follows returns at once and
     /// discards what is still unsent.
     pub(crate) fn disable_linger(&mut self) -> Result<(), OptionError> {

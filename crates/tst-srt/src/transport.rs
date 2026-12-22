@@ -9,8 +9,8 @@ use crate::{SrtSocket, SrtSocketState};
 use std::sync::Arc;
 use std::time::{Duration, Instant};
 use tst_core::transport::{
-    BrokenCause, EndClock, EndReason, EndReasonHandle, SocketStats, Transport, TransportCancel,
-    TransportError,
+    BrokenCause, EndClock, EndReason, EndReasonHandle, RECEIVER_BEHIND, SocketStats, Transport,
+    TransportCancel, TransportError,
 };
 
 /// SRT live-mode wire ceiling for a single message payload — the
@@ -24,6 +24,9 @@ const SRT_LIVE_MAX_PAYLOAD: usize = 1456;
 /// The pause between two reads of a broken connection that libsrt still
 /// holds data for: a message falls due by the clock, and nothing signals it.
 const DRAIN_PAUSE: Duration = Duration::from_millis(5);
+
+/// The pause between two looks at what the peer has not acknowledged.
+const ACKNOWLEDGED_PAUSE: Duration = Duration::from_millis(10);
 
 /// How long past one latency from the break the read of a broken
 /// connection goes on. Every message libsrt holds arrived before the break
@@ -127,6 +130,15 @@ const DRAIN_SLACK: Duration = Duration::from_millis(50);
 /// so an end can take up to 1 s more than its budget. A linger that is off
 /// stays off.
 ///
+/// [`Transport::finish`] waits itself for as long as the close would linger,
+/// until the peer has acknowledged everything, and then closes with the linger
+/// off. It reports what was left: the bytes not acknowledged, and those libsrt
+/// dropped as too late since the end began. That is `Backpressure` with the
+/// connection in place, `Broken` when it was lost, `ExplicitClose` after a
+/// cancel. With the linger off it does not wait and reports at once: that
+/// close discards what is not acknowledged yet. On a connection libsrt has
+/// already removed nothing is known of what arrived, and it returns `Ok`.
+///
 /// libsrt itself drops a message it could not deliver for about 1 s
 /// (`SRTO_TLPKTDROP`, on by default), so a receiver that pauses for that long
 /// loses data whatever an end waits for.
@@ -186,6 +198,8 @@ pub struct SrtTransport {
 struct End {
     clock: EndClock,
     linger: Duration,
+    /// What libsrt had dropped as too late when the end began.
+    dropped_before: u64,
 }
 
 impl End {
@@ -383,6 +397,58 @@ impl SrtTransport {
         }
     }
 
+    /// Waits as long as the close would linger until the peer has
+    /// acknowledged everything, and reports what is left (see the type's
+    /// docs, "The end of a sender").
+    fn wait_until_acknowledged(&self) -> Result<(), TransportError> {
+        // A send that failed has reported the lost connection.
+        let Some(socket) = self.socket.as_ref().filter(|_| !self.send_failed) else {
+            return Ok(());
+        };
+        let Some(mut held) = socket.unacknowledged() else {
+            return Ok(());
+        };
+        let mut dropped = socket.dropped_too_late().unwrap_or(0);
+        let (linger, dropped_before) = match &self.end {
+            Some(end) => (end.linger.min(end.clock.left()), end.dropped_before),
+            None => (socket.linger().unwrap_or(Duration::ZERO), dropped),
+        };
+        let began = Instant::now();
+        let mut connected = true;
+        while held > 0 && connected && began.elapsed() < linger {
+            std::thread::sleep(ACKNOWLEDGED_PAUSE);
+            // Read before the count: what is acknowledged before the
+            // connection ends is not reported as lost.
+            connected = socket.state() == SrtSocketState::Connected;
+            let Some(now) = socket.unacknowledged() else {
+                break;
+            };
+            held = now;
+            dropped = socket.dropped_too_late().unwrap_or(dropped);
+        }
+        let left = held + dropped.saturating_sub(dropped_before);
+        if left == 0 {
+            return Ok(());
+        }
+        if self.cancel.is_cancelled() || crate::exit_guard::is_exiting() {
+            return Err(TransportError::ExplicitClose);
+        }
+        if socket.state() == SrtSocketState::Connected {
+            return Err(TransportError::Backpressure {
+                msg: format!(
+                    "{RECEIVER_BEHIND}: {left} bytes were not acknowledged before the \
+                     connection closed"
+                ),
+                errno_code: Some(SrtErrno::Async.raw_code()),
+            });
+        }
+        Err(TransportError::Broken {
+            msg: format!("connection broken; {left} bytes were not acknowledged"),
+            errno_code: Some(SrtErrno::Connection.raw_code()),
+            cause: BrokenCause::Unspecified,
+        })
+    }
+
     /// In an end, bounds the next send by what the end has left. The timeout
     /// `begin_end` set holds until less than that is left.
     fn arm_a_send_of_an_end(&mut self) -> Result<(), TransportError> {
@@ -530,8 +596,25 @@ impl Transport for SrtTransport {
         if socket.set_send_timeout(Some(wait)).is_err() {
             return false;
         }
-        self.end = Some(End { clock, linger });
+        let dropped_before = socket.dropped_too_late().unwrap_or(0);
+        self.end = Some(End {
+            clock,
+            linger,
+            dropped_before,
+        });
         true
+    }
+
+    fn finish(&mut self) -> Result<(), TransportError> {
+        let r = self.wait_until_acknowledged();
+        // The wait was the linger.
+        self.end = None;
+        if let Some(socket) = self.socket.as_mut() {
+            // Refused only where the close does not linger anyway.
+            let _ = socket.disable_linger();
+        }
+        self.close();
+        r
     }
 
     fn close(&mut self) {
@@ -576,6 +659,8 @@ impl Transport for SrtTransport {
     }
 
     fn abandon(&mut self) {
+        // This close does not linger, whatever an end had left.
+        self.end = None;
         // A cancelled socket is closed by whoever cancelled it; `close()`
         // below then finds nothing to close and returns at once.
         if !self.cancel.is_cancelled()
@@ -955,19 +1040,28 @@ mod tests {
         /// A sender connected to a listener that never accepts it and so
         /// never reads; `None` when loopback is unavailable.
         fn unread(linger: Option<Duration>) -> Option<(SrtTransport, SrtListener)> {
+            unread_with(linger, false)
+        }
+
+        /// `too_late_drop` is the receiver's setting: libsrt's sender drops by
+        /// what the peer asks for.
+        fn unread_with(
+            linger: Option<Duration>,
+            too_late_drop: bool,
+        ) -> Option<(SrtTransport, SrtListener)> {
             if std::env::var_os("SKIP_LOOPBACK").is_some() {
                 eprintln!("SKIP: loopback unavailable");
                 return None;
             }
             let listener = SrtListenerBuilder::new()
                 .recv_buf_bytes(1 << 20)
+                .too_late_packet_drop(too_late_drop)
                 .bind("127.0.0.1:0")
                 .expect("bind");
             let config = SrtSocketConfig {
                 linger,
                 send_buf_bytes: Some(1 << 20),
                 send_timeout: Some(Duration::from_millis(100)),
-                too_late_packet_drop: Some(false),
                 ..SrtSocketConfig::default()
             };
             let socket = SrtSocket::connect_with(&config, listener.local_addr().expect("address"))
@@ -1047,6 +1141,135 @@ mod tests {
                 began.elapsed() < Duration::from_millis(100),
                 "it waited again"
             );
+        }
+
+        /// The bytes a report names.
+        fn reported(e: &TransportError) -> usize {
+            e.to_string()
+                .split(|c: char| !c.is_ascii_digit())
+                .find_map(|n| n.parse().ok())
+                .unwrap_or_else(|| panic!("no count in {e}"))
+        }
+
+        #[test]
+        fn srt_finish_reports_what_the_receiver_has_not_acknowledged_loopback() {
+            let linger = Duration::from_secs(1);
+            let Some((mut t, _listener)) = unread(Some(linger)) else {
+                return;
+            };
+            fill(&mut t);
+            assert!(t.begin_end(None));
+            let began = Instant::now();
+            let e = t.finish().expect_err("nobody reads");
+            let took = began.elapsed();
+            assert!(
+                matches!(&e, TransportError::Backpressure { msg, .. }
+                    if msg.starts_with(RECEIVER_BEHIND)
+                        && msg.ends_with("bytes were not acknowledged before the connection closed")),
+                "{e:?}"
+            );
+            let left = reported(&e);
+            assert!(left > 0 && left % 1316 == 0, "{left}");
+            // As long as the linger, and the close does not linger again.
+            assert!(
+                (linger..scaled(Duration::from_millis(1_900))).contains(&took),
+                "{took:?}"
+            );
+        }
+
+        #[test]
+        fn srt_finish_with_the_linger_off_reports_at_once_loopback() {
+            let Some((mut t, _listener)) = unread(Some(Duration::ZERO)) else {
+                return;
+            };
+            fill(&mut t);
+            assert!(t.begin_end(None));
+            let began = Instant::now();
+            let e = t.finish().expect_err("nobody reads");
+            assert!(matches!(e, TransportError::Backpressure { .. }), "{e:?}");
+            assert!(began.elapsed() < scaled(Duration::from_millis(500)));
+        }
+
+        #[test]
+        fn a_cancel_during_srt_finish_reads_the_cancel_loopback() {
+            let Some((mut t, _listener)) = unread(Some(Duration::from_secs(5))) else {
+                return;
+            };
+            fill(&mut t);
+            assert!(t.begin_end(None));
+            let cancel = t.srt_cancel_handle();
+            let watchdog = std::thread::spawn(move || {
+                std::thread::sleep(Duration::from_millis(300));
+                cancel.cancel();
+            });
+            let began = Instant::now();
+            let e = t.finish().expect_err("cancelled");
+            assert!(matches!(e, TransportError::ExplicitClose), "{e:?}");
+            assert!(began.elapsed() < scaled(Duration::from_millis(1_500)));
+            watchdog.join().expect("watchdog");
+        }
+
+        #[test]
+        fn srt_finish_on_a_lost_connection_reads_broken_loopback() {
+            let Some((mut t, listener)) = unread(Some(Duration::from_secs(5))) else {
+                return;
+            };
+            fill(&mut t);
+            assert!(t.begin_end(None));
+            // The unaccepted connection goes with its listener.
+            drop(listener);
+            let began = Instant::now();
+            let e = t.finish().expect_err("the connection is gone");
+            // The end of the connection ends the wait, not the 5 s linger.
+            assert!(began.elapsed() < scaled(Duration::from_secs(3)));
+            assert!(
+                matches!(&e, TransportError::Broken { msg, .. }
+                    if msg.contains("bytes were not acknowledged")),
+                "{e:?}"
+            );
+        }
+
+        /// libsrt drops at a send what it could not deliver for about 1 s: the
+        /// report counts what it dropped since the end began, and not what it
+        /// dropped before.
+        #[test]
+        fn srt_finish_reports_what_libsrt_dropped_loopback() {
+            for drops_in_the_end in [true, false] {
+                let Some((mut t, _listener)) = unread_with(Some(Duration::ZERO), true) else {
+                    return;
+                };
+                fill(&mut t);
+                std::thread::sleep(Duration::from_millis(1_300));
+                if drops_in_the_end {
+                    assert!(t.begin_end(None));
+                }
+                t.send_bytes(&[0x47; 1316]).expect("the drop makes room");
+                if !drops_in_the_end {
+                    assert!(t.begin_end(None));
+                }
+                let socket = t.socket.as_ref().expect("connected");
+                let held = socket.unacknowledged().expect("held");
+                let dropped = socket.dropped_too_late().expect("dropped");
+                assert!(held > 0 && held % 1316 == 0, "{held}");
+                assert!(dropped > 0 && dropped % 1316 == 0, "{dropped}");
+
+                let e = t.finish().expect_err("nobody reads");
+                assert!(matches!(e, TransportError::Backpressure { .. }), "{e:?}");
+                let expected = held + if drops_in_the_end { dropped } else { 0 };
+                assert_eq!(reported(&e) as u64, expected, "{drops_in_the_end}");
+            }
+        }
+
+        #[test]
+        fn abandoning_an_srt_end_does_not_linger_loopback() {
+            let Some((mut t, _listener)) = unread(Some(Duration::from_secs(5))) else {
+                return;
+            };
+            fill(&mut t);
+            assert!(t.begin_end(Some(Duration::from_secs(2))));
+            let began = Instant::now();
+            t.abandon();
+            assert!(began.elapsed() < scaled(Duration::from_millis(900)));
         }
 
         /// The linger of the close after an end that has `left` to go.
