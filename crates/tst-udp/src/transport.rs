@@ -271,7 +271,8 @@ impl Transport for UdpTransport {
 
     /// A send that finds the socket's buffer full waits for up to 1 s, 5 s
     /// (or `left`) for the whole end. Such a send ends with its wait, not
-    /// with a cancel.
+    /// with a cancel. That is Linux; a system that refuses a send into a full
+    /// buffer with an error at once fails the end at once.
     fn begin_end(&mut self, left: Option<Duration>) -> bool {
         let budget = left.map_or(EndClock::BUDGET, |left| left.min(EndClock::BUDGET));
         self.end = Some(EndClock::new(budget));

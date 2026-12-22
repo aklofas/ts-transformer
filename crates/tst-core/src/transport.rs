@@ -466,7 +466,8 @@ pub trait Transport: Send {
     ///
     /// An end that a latched cancel cut short, a [`TransportCancel::wake`]
     /// included, and that lost something answers
-    /// [`TransportError::ExplicitClose`]. Only the transport can say so: a
+    /// [`TransportError::ExplicitClose`], except `tcp://` and `tcps://`, which
+    /// answer [`TransportError::Broken`] after a wake alone. Only the transport can say so: a
     /// shell reads the cancel before this call and not after it, because a
     /// wrapper may latch its own cancel as part of ending.
     ///
