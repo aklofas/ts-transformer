@@ -63,7 +63,8 @@ pub fn unsent_bytes(_socket: std::os::windows::io::BorrowedSocket<'_>) -> Option
 /// system, and when the call fails.
 ///
 /// After the peer's reset the count keeps the value it had, although the
-/// kernel holds nothing any more: ask [`connection_gone`] first.
+/// kernel holds nothing any more: whether something is still held takes
+/// [`connection_gone`] too.
 ///
 /// `written` is the number of bytes the kernel has taken on this connection
 /// since it was made. Linux and Android do not need it.
@@ -117,9 +118,13 @@ pub fn all_acknowledged(count: usize, write_side_shut: bool) -> bool {
 }
 
 /// Whether a connection that was established is over for the kernel: the
-/// peer reset it, or the kernel gave it up. Its state is then `TCP_CLOSE`
-/// (`TCP_INFO`, tcp(7)); a state that cannot be read counts as gone. Read on
-/// Linux and Android only; `false` on every other system.
+/// peer reset it, the kernel gave it up, or both sides ended it in order.
+/// Its state is then `TCP_CLOSE` (`TCP_INFO`, tcp(7)); a state that cannot
+/// be read counts as gone. Read on Linux and Android only; `false` on every
+/// other system.
+///
+/// It is therefore also true after a clean end, in which the peer has taken
+/// everything: [`unacknowledged_bytes`] tells whether bytes were lost.
 ///
 /// **Stability: Provisional** — see the
 /// [API stability reference](https://github.com/aklofas/ts-transformer/blob/main/docs/reference/api-stability.md).
@@ -332,5 +337,24 @@ mod tests {
             "the count after the reset: {:?}",
             held(&tx, written)
         );
+    }
+
+    /// A connection both sides have ended in order reads as gone too, with
+    /// everything acknowledged: gone alone does not mean that bytes were
+    /// lost.
+    #[test]
+    fn connection_gone_after_a_clean_end_with_everything_acknowledged_loopback() {
+        let (tx, mut rx, written) = unread_connection();
+        if !COUNTS {
+            return;
+        }
+        tx.shutdown(std::net::Shutdown::Write).unwrap();
+        let mut got = Vec::new();
+        rx.read_to_end(&mut got).unwrap();
+        assert_eq!(got.len(), written);
+        drop(rx);
+        eventually("the connection gone", || gone(&tx));
+        let left = held(&tx, written).expect("a count");
+        assert!(all_acknowledged(left, true), "{left} unacknowledged");
     }
 }
