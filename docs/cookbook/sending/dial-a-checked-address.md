@@ -195,9 +195,9 @@ push = RtspClient.push(cfg, PushDescription.mp2t())
 
 ## Java
 
-`check` stands for your own check, with the same list as above. The JDK turns
-an IPv4-mapped address into an `Inet4Address` when it builds the
-`InetAddress`, so the canonical form comes by itself.
+`check` stands for your own check, with the same list as above.
+`InetAddress.getAllByName` returns an IPv4-mapped address as an
+`Inet4Address`, so what it returns is already in canonical form.
 
 ```java
 List<InetAddress> checked = check(InetAddress.getAllByName(host), port);
