@@ -410,6 +410,99 @@ fn an_options_that_is_no_preflight_needs_the_credential() {
     p.finish().unwrap();
 }
 
+/// Every kind of request with every setting that decides who may read: the
+/// status, and all of the response's headers.
+#[test]
+fn every_request_gets_the_answer_its_credential_and_cors_origin_allow() {
+    const ORIGIN: &str = "Origin: https://ui.example\r\n";
+    const ASK: &str = "Access-Control-Request-Method: GET\r\n";
+    const BOTH: &str = "Origin: https://ui.example\r\nAccess-Control-Request-Method: GET\r\n";
+    const WRONG: &str = "Authorization: Basic d3Jvbmc6d3Jvbmc=\r\n";
+    // The status an admitted request gets, on the playlist and on a name the
+    // server does not have.
+    let requests = [
+        ("OPTIONS", "", 404, 404),
+        ("OPTIONS", ORIGIN, 404, 404),
+        ("OPTIONS", ASK, 404, 404),
+        ("OPTIONS", BOTH, 404, 404),
+        ("GET", "", 200, 404),
+        ("GET", BOTH, 200, 404),
+        ("HEAD", "", 200, 404),
+        ("HEAD", BOTH, 200, 404),
+        ("POST", "", 404, 404),
+        ("POST", BOTH, 404, 404),
+        ("DELETE", "", 404, 404),
+        ("DELETE", BOTH, 404, 404),
+    ];
+    for cors in [None, Some(UI), Some("*")] {
+        for auth in [false, true] {
+            let (p, addr) = publisher_with("cells", |b| {
+                if auth {
+                    b.basic_auth("alice", "s3cret");
+                }
+                if let Some(origin) = cors {
+                    b.cors_origin(origin);
+                }
+            });
+            let playlist = http_raw(addr, &request("GET", "/playlist.m3u8", CREDENTIAL));
+            let playlist_len = playlist.split_once("\r\n\r\n").unwrap().1.len();
+            for (method, headers, known, unknown) in requests {
+                for (path, admitted) in [("/playlist.m3u8", known), ("/nothing.ts", unknown)] {
+                    for credential in ["", WRONG, CREDENTIAL] {
+                        let status = if cors.is_some() && method == "OPTIONS" && headers == BOTH {
+                            204
+                        } else if auth && credential != CREDENTIAL {
+                            401
+                        } else {
+                            admitted
+                        };
+                        let mut want = vec![
+                            "cache-control: no-cache".to_string(),
+                            "connection: close".to_string(),
+                        ];
+                        want.extend(cors.map(|o| format!("access-control-allow-origin: {o}")));
+                        if cors == Some(UI) {
+                            want.push("vary: Origin".into());
+                        }
+                        match status {
+                            200 => want.extend([
+                                format!("content-length: {playlist_len}"),
+                                "content-type: application/vnd.apple.mpegurl".into(),
+                            ]),
+                            204 => want.extend([
+                                "access-control-allow-headers: Authorization, Range".into(),
+                                "access-control-allow-methods: GET, OPTIONS".into(),
+                                "access-control-max-age: 600".into(),
+                            ]),
+                            401 => want.extend([
+                                "content-length: 12".into(),
+                                "www-authenticate: Basic realm=\"tst-hls\"".into(),
+                            ]),
+                            _ => want.push("content-length: 9".into()),
+                        }
+                        want.sort();
+                        let resp = http_raw(
+                            addr,
+                            &request(method, path, &format!("{headers}{credential}")),
+                        );
+                        let what = format!(
+                            "cors_origin {cors:?}, auth {auth}: {method} {path} {headers:?} \
+                             {credential:?}: {resp}"
+                        );
+                        assert!(resp.starts_with_status(status), "want {status}: {what}");
+                        let kept = undated(&resp);
+                        let head = kept.split("\r\n\r\n").next().unwrap();
+                        let mut got: Vec<&str> = head.lines().skip(1).collect();
+                        got.sort();
+                        assert_eq!(got, want, "{what}");
+                    }
+                }
+            }
+            p.finish().unwrap();
+        }
+    }
+}
+
 /// A page can tell a refused password or a missing segment from a network
 /// failure: every status carries the CORS headers.
 #[test]
