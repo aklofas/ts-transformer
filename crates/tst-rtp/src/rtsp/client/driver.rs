@@ -636,16 +636,25 @@ impl Watch {
 }
 
 /// The socket of an ended connection. Should the thread panic while it
-/// follows the connection, the unwinding close resets it: closed in order,
-/// it would leave the kernel with bytes that nothing bounds any more.
-struct EndedStream(Stream);
+/// follows the connection, the unwinding close resets it and counts what it
+/// held: closed in order, it would leave the kernel with bytes that nothing
+/// bounds any more.
+struct EndedStream {
+    stream: Stream,
+    undelivered: Arc<AtomicU64>,
+}
 
 impl Drop for EndedStream {
     fn drop(&mut self) {
-        if std::thread::panicking() {
-            // Not logged: a panic in the caller's subscriber may be what
-            // brought the thread here, and a second one aborts.
-            let _ = reset_at_close(&self.0);
+        if !std::thread::panicking() {
+            return;
+        }
+        // Not logged: a panic in the caller's subscriber may be what brought
+        // the thread here, and a second one aborts.
+        if let Verdict::Cut(held) = judge(&self.stream, false, true)
+            && reset_at_close(&self.stream).is_ok()
+        {
+            self.undelivered.fetch_add(held as u64, Ordering::Relaxed);
         }
     }
 }
@@ -657,11 +666,10 @@ impl Drop for EndedStream {
 /// everything, the connection is gone, the caller's cancel applies, or its
 /// [`Watch`] cuts it.
 struct Tail {
-    stream: EndedStream,
+    ended: EndedStream,
     watch: Watch,
     /// [`DriverHandle::decide_ending`]'s.
     ending: Arc<AtomicU8>,
-    undelivered: Arc<AtomicU64>,
 }
 
 impl Tail {
@@ -679,21 +687,23 @@ impl Tail {
             .filter(|n| !tst_core::net::all_acknowledged(*n, false))?;
         stream.socket().shutdown(std::net::Shutdown::Write).ok()?;
         Some(Self {
-            stream: EndedStream(stream),
+            ended: EndedStream {
+                stream,
+                undelivered,
+            },
             watch: Watch::new(rule, Instant::now()),
             ending,
-            undelivered,
         })
     }
 
     /// Look at the connection: `None` once it is closed.
     fn look(mut self, now: Instant) -> Option<Self> {
         let abandoned = self.ending.load(Ordering::Acquire) == ENDING_ABANDON;
-        match self.watch.look(&self.stream.0, abandoned, now) {
+        match self.watch.look(&self.ended.stream, abandoned, now) {
             Verdict::Follow => return Some(self),
             Verdict::Close => {}
             Verdict::Abandon => {
-                if let Err(e) = reset_at_close(&self.stream.0) {
+                if let Err(e) = reset_at_close(&self.ended.stream) {
                     tracing::debug!(target: "tst_rtp::client::driver", error = %e, "setting linger 0 on the control connection failed");
                 }
             }
@@ -703,7 +713,7 @@ impl Tail {
                 } else {
                     ALL_PLACES_TAKEN
                 };
-                cut(self.stream, held, &self.undelivered, why);
+                cut(self.ended, held, why);
             }
         }
         None
@@ -726,20 +736,20 @@ const ALL_PLACES_TAKEN: &str =
 
 /// Reset an ended connection whose peer has not acknowledged `held` bytes,
 /// and count and report them.
-fn cut(stream: EndedStream, held: usize, undelivered: &AtomicU64, why: &str) {
+fn cut(ended: EndedStream, held: usize, why: &str) {
     // The address alone, never the URL. A connection that went away since
     // the last look has none.
-    let peer = stream
-        .0
+    let peer = ended
+        .stream
         .socket()
         .peer_addr()
         .map_or_else(|_| "unknown".to_string(), |a| a.to_string());
-    if let Err(e) = reset_at_close(&stream.0) {
+    if let Err(e) = reset_at_close(&ended.stream) {
         tracing::warn!(target: "tst_rtp::client::driver", error = %e, "an ended connection with undelivered bytes could not be reset; the system keeps them");
         return;
     }
-    drop(stream);
-    undelivered.fetch_add(held as u64, Ordering::Relaxed);
+    ended.undelivered.fetch_add(held as u64, Ordering::Relaxed);
+    drop(ended);
     tracing::warn!(target: "tst_rtp::client::driver", peer = %peer, undelivered_bytes = held, "{why}; connection reset");
 }
 

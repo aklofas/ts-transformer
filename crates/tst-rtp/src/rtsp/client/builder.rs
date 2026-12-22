@@ -368,7 +368,7 @@ impl RtspClientBuilder {
     /// socket: until it ends or runs another program, the reset is delayed.
     /// Should the client's thread panic while it follows the connection (a
     /// `tracing` subscriber of the caller's runs on it), the connection is
-    /// reset at once, and that is neither counted nor warned of; a panic
+    /// reset at once, counted like the others but not warned of; a panic
     /// before the end closes the connection in order and leaves its bytes to
     /// the kernel. A connect whose TLS handshake fails or times out is not
     /// covered: that socket closes in order at once, and what the server did

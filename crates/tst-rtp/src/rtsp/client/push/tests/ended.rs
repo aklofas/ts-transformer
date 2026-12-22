@@ -527,7 +527,7 @@ mod linux {
 
     /// A panic of the client's thread while it follows an ended connection
     /// does not leave the bytes with the kernel: the connection is reset at
-    /// once. Nothing is counted.
+    /// once, and its bytes are counted.
     #[test]
     fn a_panic_of_the_clients_thread_resets_the_connection_it_follows() {
         let (port, open, server) = stopped_server();
@@ -542,9 +542,11 @@ mod linux {
         held.recv_timeout(scaled(Duration::from_secs(5)))
             .expect("the client's thread is done with the session");
         assert_eq!(seen.ports.row(), Some(FIN_WAIT1));
+        // All but the end of the stream, which the kernel counts as a byte.
+        let bytes = seen.ports.held() as u64 - 1;
         release.send(true).unwrap();
         eventually("the connection reset", || seen.ports.row().is_none());
-        assert_eq!(seen.undelivered(), 0);
+        assert_eq!(seen.undelivered(), bytes);
         open.send(()).unwrap();
         let ended = joined(server);
         assert!(ended.is_reset(), "{ended:?}");
