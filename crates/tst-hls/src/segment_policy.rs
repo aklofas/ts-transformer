@@ -260,3 +260,173 @@ impl SegmentPolicy {
             || self.grace.iter().any(|g| g.filename == name)
     }
 }
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    fn policy(mode: HlsMode, segment_ms: u64, window: usize) -> SegmentPolicy {
+        SegmentPolicy::new(&HlsConfig {
+            mode,
+            segment_duration: Duration::from_millis(segment_ms),
+            playlist_window: window,
+            ..HlsConfig::default()
+        })
+    }
+
+    fn ms(n: u64) -> Duration {
+        Duration::from_millis(n)
+    }
+
+    fn open(p: &mut SegmentPolicy, now: Instant) -> u64 {
+        let seq = p.allocate();
+        p.opened(seq, format!("{seq}"), now);
+        seq
+    }
+
+    fn close(p: &mut SegmentPolicy, media: Option<Duration>, now: Instant) -> Duration {
+        let open = p.begin_close().expect("a segment is open");
+        p.closed(open, media, now)
+    }
+
+    fn listed(p: &SegmentPolicy) -> Vec<u64> {
+        p.history.iter().map(|s| s.seq).collect()
+    }
+
+    #[test]
+    fn a_relayed_segment_is_cut_at_the_segment_duration() {
+        let t0 = Instant::now();
+        let mut p = policy(HlsMode::Event, 2000, 6);
+        assert!(!p.tick(t0 + ms(9000)), "nothing is open");
+        open(&mut p, t0 + ms(100));
+        for (at, cut) in [(100, false), (2099, false), (2100, true), (9000, true)] {
+            assert_eq!(p.tick(t0 + ms(at)), cut, "at {at} ms");
+        }
+        assert_eq!(p.forced_cuts, 0);
+    }
+
+    #[test]
+    fn a_keyframe_driven_segment_is_cut_only_at_the_stall_cap() {
+        let t0 = Instant::now();
+        let with_cap = |cap| {
+            SegmentPolicy::new(&HlsConfig {
+                segment_duration: ms(2000),
+                max_segment_duration: cap,
+                ..HlsConfig::default()
+            })
+        };
+        for (cap, cut_at) in [(None, 4000), (Some(ms(2500)), 2500)] {
+            let mut p = with_cap(cap);
+            p.note_explicit_cut();
+            open(&mut p, t0);
+            assert!(!p.tick(t0 + ms(2000)), "{cap:?}: the segment duration");
+            assert!(!p.tick(t0 + ms(cut_at - 1)), "{cap:?}: before the cap");
+            assert_eq!(p.forced_cuts, 0);
+            assert!(p.tick(t0 + ms(cut_at)), "{cap:?}: at the cap");
+            assert_eq!(p.forced_cuts, 1);
+        }
+    }
+
+    #[test]
+    fn a_stall_cut_lists_the_whole_time_the_segment_was_open() {
+        let t0 = Instant::now();
+        let mut p = policy(HlsMode::Event, 2000, 6);
+        p.note_explicit_cut();
+        open(&mut p, t0);
+        assert!(p.tick(t0 + ms(9000)));
+        assert_eq!(close(&mut p, None, t0 + ms(9000)), ms(9000));
+        assert_eq!(p.target_duration_secs(), 2);
+    }
+
+    #[test]
+    fn a_segments_duration_is_the_media_time_or_else_the_time_it_was_open() {
+        let t0 = Instant::now();
+        let mut p = policy(HlsMode::Event, 2000, 6);
+        for (media, listed) in [
+            (Some(ms(1500)), ms(1500)),
+            (Some(Duration::ZERO), ms(700)),
+            (None, ms(700)),
+        ] {
+            open(&mut p, t0);
+            assert_eq!(close(&mut p, media, t0 + ms(700)), listed, "{media:?}");
+            assert_eq!(p.history.back().unwrap().duration, listed, "{media:?}");
+        }
+    }
+
+    #[test]
+    fn a_sequence_number_is_used_up_even_when_its_segment_never_opens() {
+        let t0 = Instant::now();
+        let mut p = policy(HlsMode::Event, 2000, 6);
+        assert_eq!(p.allocate(), 0);
+        assert!(!p.tick(t0 + ms(9000)), "an unopened segment has no age");
+        assert!(p.begin_close().is_none());
+        assert_eq!(open(&mut p, t0), 1);
+        assert_eq!(p.allocated(), 2);
+        close(&mut p, None, t0 + ms(1));
+        assert_eq!(listed(&p), [1]);
+    }
+
+    #[test]
+    fn live_evicts_past_the_window_while_three_targets_stay_listed() {
+        let t0 = Instant::now();
+        // (each segment's length, what is listed after six): three targets are 6 s.
+        for (length, want) in [(2000, vec![3, 4, 5]), (1500, vec![2, 3, 4, 5])] {
+            let mut p = policy(HlsMode::Live, 2000, 3);
+            for _ in 0..6 {
+                open(&mut p, t0);
+                close(&mut p, Some(ms(length)), t0);
+            }
+            assert_eq!(listed(&p), want, "{length} ms segments");
+            assert_eq!(p.grace.len(), 6 - want.len());
+        }
+    }
+
+    #[test]
+    fn event_and_vod_never_evict() {
+        let t0 = Instant::now();
+        for mode in [HlsMode::Event, HlsMode::Vod] {
+            let mut p = policy(mode, 2000, 3);
+            for _ in 0..20 {
+                open(&mut p, t0);
+                close(&mut p, Some(ms(2000)), t0);
+            }
+            assert_eq!(p.history.len(), 20, "{mode:?}");
+            assert_eq!(p.next_expired(t0 + ms(3_600_000)), None, "{mode:?}");
+        }
+    }
+
+    #[test]
+    fn a_removed_segment_expires_after_its_length_and_the_longest_playlist() {
+        let t0 = Instant::now();
+        let mut p = policy(HlsMode::Live, 2000, 3);
+        for i in 0..5 {
+            open(&mut p, t0);
+            // Segments 0 and 1 are removed at 3 000 ms and 4 000 ms.
+            close(&mut p, Some(ms(2200)), t0 + ms(1000 * i));
+        }
+        assert_eq!(listed(&p), [2, 3, 4]);
+        // 2.2 s + a playlist of three 2.2 s segments, over the 6 s estimate.
+        let kept = 8800;
+        assert_eq!(p.next_expired(t0 + ms(3000 + kept - 1)), None);
+        let now = t0 + ms(3000 + kept);
+        assert_eq!(p.next_expired(now).as_deref(), Some("0"));
+        assert_eq!(p.next_expired(now), None, "segment 1 has 1 s left");
+        assert_eq!(
+            p.next_expired(now + ms(1000)).as_deref(),
+            Some("1"),
+            "then it goes too"
+        );
+    }
+
+    #[test]
+    fn the_target_is_the_rounded_up_segment_duration_and_never_moves() {
+        let t0 = Instant::now();
+        for (segment_ms, target) in [(200, 1), (2000, 2), (2001, 3), (4600, 5)] {
+            let mut p = policy(HlsMode::Event, segment_ms, 6);
+            assert_eq!(p.target_duration_secs(), target, "{segment_ms} ms");
+            open(&mut p, t0);
+            close(&mut p, Some(ms(60_000)), t0);
+            assert_eq!(p.target_duration_secs(), target, "after a long segment");
+        }
+    }
+}
