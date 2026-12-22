@@ -2142,8 +2142,10 @@ fn a_place_is_given_back_on_an_unwinding_path_too() {
 }
 
 /// The warnings logged while it is the subscriber.
+#[cfg(target_os = "linux")]
 struct WarningCount(Arc<AtomicUsize>);
 
+#[cfg(target_os = "linux")]
 impl tracing::Subscriber for WarningCount {
     fn enabled(&self, meta: &tracing::Metadata<'_>) -> bool {
         *meta.level() == tracing::Level::WARN
