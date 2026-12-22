@@ -228,7 +228,9 @@ libsrt counts its linger in seconds). libsrt drops what it could not
 deliver for about 1 s, so a receiver that pauses for that long loses data
 whatever the end waits for. Over SRT `finish` also waits, for as long as
 the `linger`, until the receiver has acknowledged everything, and reports
-what it has not; UDP, RTP and RIST have no acknowledgement the library can
+what it has not. Without a linger, `linger=0` included, it waits until
+nothing has been acknowledged for 1 s, 5 s in all; `close` and a drop then
+do not wait for the receiver and discard what it has not acknowledged; UDP, RTP and RIST have no acknowledgement the library can
 read, so there `Ok(())` means "handed to the network". What a transport did not take is the
 result of `finish`, by the first of these that applies: a fired cancel
 (`ExplicitClose`, kind `Closed`), a failed connection (`Broken`), time
@@ -451,7 +453,7 @@ unset):
 | Field | Default | libsrt default | Why |
 | --- | --- | --- | --- |
 | `connect_timeout` | 15 s | 3 s | Radio links: LOS-over-terrain, antenna repointing, radio warm-up |
-| `linger` | 5 s | off (0 s; drains in background) | Bounds an intentional synchronous drain on close — libsrt's own default returns immediately without waiting for the backlog to flush |
+| `linger` | 5 s | off (0 s) | Bounds an intentional synchronous drain on close — libsrt's own default returns immediately and discards the backlog the peer has not acknowledged |
 | `role` | `Role::Sender` | `Role::Receiver` (default) | Sets `SRTO_SENDER=1` for HSv4-peer compatibility |
 
 Pure-Rust users who build a `SrtTransport` via `SrtSocketBuilder` directly

@@ -135,9 +135,14 @@ const DRAIN_SLACK: Duration = Duration::from_millis(50);
 /// off. It reports what was left: the bytes not acknowledged, and those libsrt
 /// dropped as too late since the end began. That is `Backpressure` with the
 /// connection in place, `Broken` when it was lost, `ExplicitClose` after a
-/// cancel. With the linger off it does not wait and reports at once: that
-/// close discards what is not acknowledged yet. On a connection libsrt has
-/// already removed nothing is known of what arrived, and it returns `Ok`.
+/// cancel. On a connection libsrt has already removed nothing is known of
+/// what arrived, and it returns `Ok`.
+///
+/// Without a linger a close discards what is not acknowledged yet, so
+/// `finish` waits by the end's own rule instead: until everything is
+/// acknowledged, for 1 s without progress, for 5 s in all. A linger set to 0
+/// is the same: libsrt reads both back as 0. `close` and a drop do not wait
+/// for the receiver then; call `close` when no wait is wanted.
 ///
 /// libsrt itself drops a message it could not deliver for about 1 s
 /// (`SRTO_TLPKTDROP`, on by default), so a receiver that pauses for that long
@@ -397,9 +402,9 @@ impl SrtTransport {
         }
     }
 
-    /// Waits as long as the close would linger until the peer has
-    /// acknowledged everything, and reports what is left (see the type's
-    /// docs, "The end of a sender").
+    /// Waits until the peer has acknowledged everything, as long as the close
+    /// would linger or, without a linger, by the end's own rule, and reports
+    /// what is left (see the type's docs, "The end of a sender").
     fn wait_until_acknowledged(&self) -> Result<(), TransportError> {
         // A send that failed has reported the lost connection.
         let Some(socket) = self.socket.as_ref().filter(|_| !self.send_failed) else {
@@ -409,13 +414,25 @@ impl SrtTransport {
             return Ok(());
         };
         let mut dropped = socket.dropped_too_late().unwrap_or(0);
-        let (linger, dropped_before) = match &self.end {
-            Some(end) => (end.linger.min(end.clock.left()), end.dropped_before),
-            None => (socket.linger().unwrap_or(Duration::ZERO), dropped),
+        let (linger, left, dropped_before) = match &self.end {
+            Some(end) => (end.linger, end.clock.left(), end.dropped_before),
+            None => (
+                socket.linger().unwrap_or(Duration::ZERO),
+                Duration::MAX,
+                dropped,
+            ),
+        };
+        // Without a linger the wait is an end's own: it stops after 1 s in
+        // which nothing was acknowledged.
+        let (bound, idle) = if linger.is_zero() {
+            (EndClock::BUDGET.min(left), EndClock::IDLE)
+        } else {
+            (linger.min(left), Duration::MAX)
         };
         let began = Instant::now();
+        let mut moved = began;
         let mut connected = true;
-        while held > 0 && connected && began.elapsed() < linger {
+        while held > 0 && connected && began.elapsed() < bound && moved.elapsed() < idle {
             std::thread::sleep(ACKNOWLEDGED_PAUSE);
             // Read before the count: what is acknowledged before the
             // connection ends is not reported as lost.
@@ -423,6 +440,9 @@ impl SrtTransport {
             let Some(now) = socket.unacknowledged() else {
                 break;
             };
+            if now != held {
+                moved = Instant::now();
+            }
             held = now;
             dropped = socket.dropped_too_late().unwrap_or(dropped);
         }
@@ -1035,6 +1055,7 @@ mod tests {
     mod end {
         use super::*;
         use crate::config::SrtSocketConfig;
+        use crate::options::MaxBandwidth;
         use crate::{SrtListener, SrtListenerBuilder};
         use std::sync::mpsc;
         use tst_pipeline::{Sender, SenderConfig, ShellErrorKind};
@@ -1111,8 +1132,9 @@ mod tests {
             watchdog.join().expect("watchdog");
             assert_eq!(e.kind, ShellErrorKind::Backpressure, "{e}");
             assert!(e.to_string().contains("1 bundle was not sent"), "{e}");
+            // 1 s for the refused send, 1 s for what was sent before it.
             assert!(
-                (EndClock::IDLE..scaled(Duration::from_secs(2))).contains(&took),
+                (2 * EndClock::IDLE..scaled(Duration::from_secs(3))).contains(&took),
                 "{took:?}"
             );
         }
@@ -1180,17 +1202,89 @@ mod tests {
             );
         }
 
+        /// Set to 0 or never set: libsrt reads both back as 0.
         #[test]
-        fn srt_finish_with_the_linger_off_reports_at_once_loopback() {
-            let Some((mut t, _listener)) = unread(Some(Duration::ZERO)) else {
+        fn srt_finish_without_a_linger_waits_1_s_for_a_receiver_that_stopped_loopback() {
+            for linger in [None, Some(Duration::ZERO)] {
+                let Some((mut t, _listener)) = unread(linger) else {
+                    return;
+                };
+                fill(&mut t);
+                assert!(t.begin_end(None));
+                let began = Instant::now();
+                let e = t.finish().expect_err("nobody reads");
+                let took = began.elapsed();
+                assert!(matches!(e, TransportError::Backpressure { .. }), "{e:?}");
+                assert!(reported(&e) > 0, "{e}");
+                assert!(
+                    (EndClock::IDLE..scaled(Duration::from_millis(1_900))).contains(&took),
+                    "{linger:?}: {took:?}"
+                );
+            }
+        }
+
+        /// Everything is acknowledged steadily, over a link too slow for what
+        /// is queued.
+        #[test]
+        fn srt_finish_without_a_linger_takes_5_s_at_most_loopback() {
+            if std::env::var_os("SKIP_LOOPBACK").is_some() {
+                eprintln!("SKIP: loopback unavailable");
                 return;
+            }
+            let mut listener = SrtListenerBuilder::new()
+                .too_late_packet_drop(false)
+                .bind("127.0.0.1:0")
+                .expect("bind");
+            let addr = listener.local_addr().expect("address");
+            let reader = std::thread::spawn(move || {
+                let (mut socket, _) = listener.accept().expect("accept");
+                let mut buf = [0; 1500];
+                while socket.recv(&mut buf).is_ok() {}
+            });
+            let config = SrtSocketConfig {
+                max_bandwidth: Some(MaxBandwidth::Limited(50_000)),
+                ..SrtSocketConfig::default()
             };
-            fill(&mut t);
+            let mut t = SrtTransport::new(SrtSocket::connect_with(&config, addr).expect("connect"));
+            // About 13 s of sending.
+            for _ in 0..500 {
+                t.send_bytes(&[0x47; 1316])
+                    .expect("the send buffer has room");
+            }
             assert!(t.begin_end(None));
             let began = Instant::now();
-            let e = t.finish().expect_err("nobody reads");
+            let e = t.finish().expect_err("the link is too slow");
+            let took = began.elapsed();
+            reader.join().expect("reader");
             assert!(matches!(e, TransportError::Backpressure { .. }), "{e:?}");
-            assert!(began.elapsed() < scaled(Duration::from_millis(500)));
+            assert!(
+                (EndClock::BUDGET - ACKNOWLEDGED_PAUSE..scaled(Duration::from_secs(7)))
+                    .contains(&took),
+                "{took:?}"
+            );
+        }
+
+        /// Only `finish` waits for the receiver without a linger.
+        #[test]
+        fn an_srt_close_without_a_linger_does_not_wait_loopback() {
+            type End = fn(Sender<SrtTransport>);
+            let ends: [(&str, End); 2] = [("close", |mut s| s.close()), ("drop", drop)];
+            for (name, end) in ends {
+                for linger in [None, Some(Duration::ZERO)] {
+                    let Some((mut t, _listener)) = unread(linger) else {
+                        return;
+                    };
+                    fill(&mut t);
+                    let sender = Sender::new(t, SenderConfig::default());
+                    let began = Instant::now();
+                    end(sender);
+                    let took = began.elapsed();
+                    assert!(
+                        took < scaled(Duration::from_millis(500)),
+                        "{name}, {linger:?}: {took:?}"
+                    );
+                }
+            }
         }
 
         #[test]

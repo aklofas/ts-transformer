@@ -206,7 +206,7 @@ defaults:
 | Field             | libsrt default              | Sender preset | Receiver preset |
 |-------------------|-----------------------------|---------------|-----------------|
 | `connect_timeout` | 3 s                         | 15 s          | 15 s            |
-| `linger`          | off (drains in background)  | 5 s           | off             |
+| `linger`          | off (a close discards what is not acknowledged) | 5 s | off |
 | `role`            | `Role::Receiver` (default)  | `Sender`      | `Receiver`      |
 
 The 15 s `connect_timeout` accommodates LOS interruptions, antenna
@@ -220,6 +220,15 @@ The 5 s sender-side `linger` lets a small backlog flush on graceful close
 without stalling a `ManagedTransport` reconnect cycle. The `role` flag
 drives `SRTO_SENDER` for HSv4-peer compatibility (older Teradek/Makito
 gear, cable-industry hardware); harmless under HSv5.
+
+A shell's `finish()` waits for delivery whatever `linger` says. With one it
+waits up to the linger; without one until the receiver has acknowledged
+everything, until nothing has been acknowledged for 1 s, or for 5 s in all.
+An explicit `linger=0` does not make `finish()` return at once, because
+libsrt does not tell it from a linger that was never set. When no wait is
+wanted, call `close()`: without a linger it discards what the receiver has
+not acknowledged. The plain Python and JVM senders set no linger of their
+own.
 
 Receivers don't have an outbound queue to drain, so the receiver preset
 leaves `linger` at libsrt's default. `Role::Receiver` (the default) does
@@ -987,7 +996,7 @@ when both name the same option.
 | `congestion` | `SRTO_CONGESTION` | ENUM | `live` or `file` (lowercase); ffmpeg-style alias `smoother` (libsrt's pre-1.4.1 name) |
 | `conntimeo` | `SRTO_CONNTIMEO` | INT (ms) | non-negative; the whole connect's deadline, shared across the resolved addresses and kept to about 10 ms; ffmpeg-style alias `connect_timeout` |
 | `peeridletimeo` | `SRTO_PEERIDLETIMEO` | INT (ms) | 1 to 2147483 (libsrt multiplies the value by 1000 into an int); values below about 5 s do not detect a silent peer sooner (see below) |
-| `linger` | `SRTO_LINGER` | INT (seconds) | non-negative; matches ffmpeg URL units; `0` closes immediately |
+| `linger` | `SRTO_LINGER` | INT (seconds) | non-negative; matches ffmpeg URL units; `0` closes immediately (`finish()` still waits for delivery, see [Sender / receiver presets](#sender--receiver-presets)) |
 | `udprcvbuf` | `SRTO_UDP_RCVBUF` | INT (bytes) | kernel UDP recv buffer; ffmpeg-style alias `recv_buffer_size`; Linux clamps to `net.core.rmem_max` |
 | `udpsndbuf` | `SRTO_UDP_SNDBUF` | INT (bytes) | kernel UDP send buffer; ffmpeg-style alias `send_buffer_size`; Linux clamps to `net.core.wmem_max` |
 

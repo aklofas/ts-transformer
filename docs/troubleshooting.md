@@ -156,9 +156,9 @@ Fix: enable Digest on the server, or use `BasicAuth` (Rust:
 
 **Sender hangs when dropping a `SrtSocket`**
 
-`SrtSocket::Drop` blocks the calling thread for as long as `SrtSocketConfig::linger` is set to. This is not libsrt's out-of-the-box behavior: its own default is `l_onoff=0` (linger off) — `srt_close` returns immediately and the queued backlog drains in the background. (The commonly-cited 180-second linger default belongs to libsrt's *file*-mode `DEF_LINGER_S`, which this library never reaches — every transport here is message/live mode.) A hang happens only if you (or a builder default) set a non-zero linger and the peer never ACKs the pending sends.
+`SrtSocket::Drop` blocks the calling thread for as long as `SrtSocketConfig::linger` is set to. This is not libsrt's out-of-the-box behavior: its own default is `l_onoff=0` (linger off) — `srt_close` returns immediately and discards what the peer has not acknowledged. (The commonly-cited 180-second linger default belongs to libsrt's *file*-mode `DEF_LINGER_S`, which this library never reaches — every transport here is message/live mode.) A hang happens only if you (or a builder default) set a non-zero linger and the peer never ACKs the pending sends.
 
-Fix: leave `linger` unset (`None`) for libsrt's immediate-return default, or set `SrtSocketConfig::linger = Some(Duration::ZERO)` explicitly, or use the `SrtSocketBuilder::linger(Duration)` setter to bound the wait. The C sender opens (`tst_mux_sender_open`, `tst_sender_open`, `tst_raw_sender_open`) and every managed sender (`tst_srt::shells`, which the C, Python and JVM managed senders use) open through `SrtUrl::connect`, which applies `SrtSocketConfig::merge_sender_defaults`: an unset linger becomes 5 seconds — long enough to drain a small backlog, short enough to never block reconnect noticeably. The plain Python and JVM senders open through `SrtUrl::connect_recv` with no preset, so they keep libsrt's linger-off default.
+Fix: leave `linger` unset (`None`) for libsrt's immediate-return default, or set `SrtSocketConfig::linger = Some(Duration::ZERO)` explicitly, or use the `SrtSocketBuilder::linger(Duration)` setter to bound the wait. The C sender opens (`tst_mux_sender_open`, `tst_sender_open`, `tst_raw_sender_open`) and every managed sender (`tst_srt::shells`, which the C, Python and JVM managed senders use) open through `SrtUrl::connect`, which applies `SrtSocketConfig::merge_sender_defaults`: an unset linger becomes 5 seconds — long enough to drain a small backlog, short enough to never block reconnect noticeably. The plain Python and JVM senders open through `SrtUrl::connect_recv` with no preset, so they keep libsrt's linger-off default: end them with `finish()`, which waits for delivery, not with `close()`, when the tail of the stream matters.
 
 **A caller keeps sending for about 5 s after the listener closed its connection, or misses the first messages the listener sent**
 
@@ -258,7 +258,8 @@ reads too slowly, or not at all. The text has up to two counts. "12 bundles
 were not sent" (or "queued messages", from a managed sender) are lost with
 the sender. "90352 bytes were not acknowledged before the connection closed"
 were sent or held for the receiver, which did not confirm them: they are lost
-too, except for what arrived in the last moment. The error is final: do not
+too, except for what arrived in the last moment. Over `srt://` it is also the
+answer when nothing was acknowledged for 1 s and the sender has no `linger`. The error is final: do not
 call `finish()` again, it answers `CLOSED` from then on.
 
 The receiver has to read to the end of the stream. One that stops reading

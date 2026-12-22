@@ -59,15 +59,16 @@ fn transport(addr: SocketAddr) -> SrtTransport {
     transport_with(addr, Duration::from_secs(5))
 }
 
-fn transport_with(addr: SocketAddr, linger: Duration) -> SrtTransport {
-    let socket = SrtSocketBuilder::new()
+fn transport_with(addr: SocketAddr, linger: impl Into<Option<Duration>>) -> SrtTransport {
+    let mut builder = SrtSocketBuilder::new();
+    builder
         .latency(Duration::from_millis(20))
         .send_buf_bytes(BUFFER)
-        .send_timeout(Duration::from_millis(100))
-        .linger(linger)
-        .connect(addr)
-        .expect("connect");
-    SrtTransport::new(socket)
+        .send_timeout(Duration::from_millis(100));
+    if let Some(linger) = linger.into() {
+        builder.linger(linger);
+    }
+    SrtTransport::new(builder.connect(addr).expect("connect"))
 }
 
 fn ts_packets(n: usize) -> Vec<u8> {
@@ -113,6 +114,25 @@ fn an_srt_receiver_that_pauses_400_ms_gets_every_bundle_loopback() {
             .recv_timeout(scaled(Duration::from_secs(20)))
             .expect("the receiver reads to the end");
         assert_eq!(got, pushed, "{name}: the receiver ended with {ended}");
+    }
+}
+
+/// Without a linger the close discards what the peer has not acknowledged,
+/// so `finish` waits for the acknowledgements itself.
+#[test]
+fn an_srt_finish_without_a_linger_delivers_every_bundle_loopback() {
+    require_loopback!();
+    for linger in [None, Some(Duration::ZERO)] {
+        let (addr, go, done) = stalled_receiver();
+        go.send(Instant::now()).expect("the receiver reads at once");
+        let mut sender = Sender::new(transport_with(addr, linger), SenderConfig::default());
+        let ts = ts_packets(7 * 100);
+        sender.send_ts(&ts).expect("the send buffer has room");
+        sender.finish().expect("the receiver is healthy");
+        let (got, ended) = done
+            .recv_timeout(scaled(Duration::from_secs(20)))
+            .expect("the receiver reads to the end");
+        assert_eq!(got, ts.len(), "{linger:?}: the receiver ended with {ended}");
     }
 }
 

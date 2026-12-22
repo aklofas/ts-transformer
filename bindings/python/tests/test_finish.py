@@ -84,6 +84,38 @@ def test_srt_mux_sender_finish_closes_and_is_idempotent() -> None:
         box[0].close()
 
 
+def test_srt_sender_finish_without_a_linger_delivers_everything() -> None:
+    port = _free_udp_port()
+    box, errs, t = _srt_listener_peer(port)
+    tx = shells.Sender.open(f"srt://127.0.0.1:{port}?mode=caller")
+    t.join(5.0)
+    if errs or not box:
+        tx.close()
+        pytest.fail(f"srt listener did not accept: {errs!r}")
+    got = 0
+
+    def read() -> None:
+        nonlocal got
+        try:
+            while data := box[0].recv_bytes():
+                got += len(data)
+        except Exception:  # noqa: BLE001 - the sender's close ends the stream
+            pass
+
+    reader = threading.Thread(target=read, daemon=True)
+    reader.start()
+    ts = (bytes([0x47, 0x1F, 0xFF, 0x10]) + bytes(184)) * 700
+    try:
+        tx.send_bytes(ts)
+        tx.finish()
+        reader.join(20.0)
+        assert not reader.is_alive()
+        assert got == len(ts)
+    finally:
+        tx.close()
+        box[0].close()
+
+
 def test_srt_mux_sender_finish_after_close_is_quiet() -> None:
     """`finish()` on an already-`close()`d sender is a no-op, not a raise.
 
