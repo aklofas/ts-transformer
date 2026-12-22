@@ -125,6 +125,7 @@ pub struct RtspClientBuilder {
     udp_port_range: Option<(u16, u16)>,
     sndbuf: Option<usize>,
     connect_to: Option<Vec<IpAddr>>,
+    undelivered_timeout: Duration,
     #[cfg(feature = "tls")]
     tls_root_certs: Option<rustls::RootCertStore>,
     #[cfg(test)]
@@ -133,6 +134,10 @@ pub struct RtspClientBuilder {
     pub(crate) drop_gate: Option<(std::sync::mpsc::Sender<bool>, std::sync::mpsc::Receiver<()>)>,
     #[cfg(test)]
     write_stall: Option<Duration>,
+    #[cfg(test)]
+    pub(crate) done_gate: Option<(std::sync::mpsc::Sender<()>, std::sync::mpsc::Receiver<()>)>,
+    #[cfg(test)]
+    pub(crate) tail_places: Option<super::driver::TailPlaces>,
 }
 
 impl RtspClientBuilder {
@@ -174,6 +179,7 @@ impl RtspClientBuilder {
             udp_port_range: None,
             sndbuf: None,
             connect_to: None,
+            undelivered_timeout: super::UNDELIVERED_TIMEOUT,
             #[cfg(feature = "tls")]
             tls_root_certs: None,
             #[cfg(test)]
@@ -182,6 +188,10 @@ impl RtspClientBuilder {
             drop_gate: None,
             #[cfg(test)]
             write_stall: None,
+            #[cfg(test)]
+            done_gate: None,
+            #[cfg(test)]
+            tail_places: None,
         }
     }
 
@@ -337,6 +347,14 @@ impl RtspClientBuilder {
     /// [`Self::connect`] refuses 0 and a size above 256 MiB.
     pub fn sndbuf(mut self, bytes: usize) -> Self {
         self.sndbuf = Some(bytes);
+        self
+    }
+
+    /// How long the ended connection keeps what its peer has not
+    /// acknowledged.
+    #[cfg(test)]
+    pub(crate) fn undelivered_timeout(mut self, t: Duration) -> Self {
+        self.undelivered_timeout = t;
         self
     }
 
@@ -560,6 +578,7 @@ impl RtspClientBuilder {
             udp_port_range: self.udp_port_range,
             sndbuf: self.sndbuf,
             connect_to,
+            undelivered_timeout: self.undelivered_timeout,
             #[cfg(test)]
             socket_probe: self.socket_probe,
             #[cfg(test)]
@@ -568,6 +587,10 @@ impl RtspClientBuilder {
             drop_gate: self.drop_gate,
             #[cfg(test)]
             write_stall: self.write_stall,
+            #[cfg(test)]
+            done_gate: self.done_gate,
+            #[cfg(test)]
+            tail_places: self.tail_places,
         };
         #[cfg(feature = "tls")]
         let mut client =

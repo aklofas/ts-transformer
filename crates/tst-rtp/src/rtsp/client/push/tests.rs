@@ -26,6 +26,8 @@ use crate::rtsp::client::media_queue::MEDIA_QUEUE_BOUND;
 use crate::rtsp::client::{RtspCancelHandle, RtspClient};
 use crate::rtsp::message::{RtspMethod, RtspRequest};
 
+mod ended;
+
 /// The session id the scripted server names.
 const SESSION: &str = "abc";
 
@@ -3628,6 +3630,23 @@ impl Ports {
                 None
             }
         })
+    }
+
+    /// The bytes the client's kernel holds for the server, sent or not
+    /// (the row's `tx_queue`); 0 once the socket is gone.
+    fn held(self) -> usize {
+        let port = |addr: &str| u16::from_str_radix(addr.rsplit(':').next()?, 16).ok();
+        let table = std::fs::read_to_string("/proc/self/net/tcp").unwrap();
+        table
+            .lines()
+            .skip(1)
+            .find_map(|line| {
+                let fields: Vec<&str> = line.split_whitespace().collect();
+                (port(fields[1]) == Some(self.local) && port(fields[2]) == Some(self.server))
+                    .then(|| fields[4].split(':').next())?
+                    .and_then(|q| usize::from_str_radix(q, 16).ok())
+            })
+            .unwrap_or(0)
     }
 
     /// Wait until the client's socket is gone, as a reset leaves it. A row

@@ -7,6 +7,7 @@ use tst_core::transport::{EndReason, EndReasonHandle};
 use tst_test_helpers::timing::scaled;
 
 use crate::rtsp::auth::AuthSchemes;
+use crate::rtsp::client::UNDELIVERED_TIMEOUT;
 use crate::rtsp::client::engine::{
     Credentials, EngineConfig, RouteKind, SetupAccepted, SetupRoute,
 };
@@ -71,9 +72,11 @@ fn drive_engine(stream: Stream, engine: ClientEngine, write_stall: Duration) -> 
         later: Default::default(),
         media_dropped: Arc::new(AtomicU64::new(0)),
         frames_dropped_inbound: Arc::new(AtomicU64::new(0)),
+        undelivered: Arc::default(),
         play_generation: Arc::default(),
         exit_gate: None,
         drop_gate: None,
+        done_gate: None,
         pass_gate: Arc::default(),
         cnonces_drawn: Arc::default(),
     };
@@ -84,7 +87,17 @@ fn drive_engine(stream: Stream, engine: ClientEngine, write_stall: Duration) -> 
     let end_reason = shared.life.end_reason.clone();
     let media_dropped = shared.media_dropped.clone();
     let frames_dropped_inbound = shared.frames_dropped_inbound.clone();
-    let handle = spawn_with(stream, engine, shared, write_stall).unwrap();
+    let handle = spawn_with(
+        stream,
+        engine,
+        shared,
+        write_stall,
+        TailRule {
+            bound: UNDELIVERED_TIMEOUT,
+            places: TailPlaces::default(),
+        },
+    )
+    .unwrap();
     Harness {
         cancel,
         session_dead,
@@ -2020,4 +2033,105 @@ fn server_requests_beyond_the_bound_go_unanswered_and_the_next_are_answered() {
     }
     assert_eq!(h.end_reason.get(), None);
     h.stop_and_join();
+}
+
+/// A connection's state and counts as a test gives them.
+#[derive(Clone, Copy)]
+struct Told {
+    gone: bool,
+    held: Option<usize>,
+    unsent: Option<usize>,
+}
+
+impl Kernel for Told {
+    fn gone(&self) -> bool {
+        self.gone
+    }
+    fn unacknowledged(&self) -> Option<usize> {
+        self.held
+    }
+    fn unsent(&self) -> Option<usize> {
+        self.unsent
+    }
+}
+
+const IN_FLIGHT: Told = Told {
+    gone: false,
+    held: Some(6_000),
+    unsent: Some(0),
+};
+
+/// Bytes sent and never acknowledged are followed to the bound like unsent
+/// ones, and what is counted as lost leaves out our own end of the stream.
+#[test]
+fn a_count_that_never_falls_ends_at_the_bound() {
+    assert_eq!(judge(&IN_FLIGHT, false, false), Verdict::Follow);
+    let lost = 6_000 - end_in_count();
+    assert_eq!(judge(&IN_FLIGHT, false, true), Verdict::Cut(lost));
+}
+
+/// A peer that has everything by the bound is not cut, at the bound either.
+#[test]
+fn a_count_that_falls_to_zero_closes_in_order() {
+    for held in [0, end_in_count()] {
+        let taken = Told {
+            held: Some(held),
+            ..IN_FLIGHT
+        };
+        assert_eq!(judge(&taken, false, false), Verdict::Close);
+        assert_eq!(judge(&taken, false, true), Verdict::Close);
+    }
+}
+
+#[test]
+fn a_tail_without_a_count_closes_in_order() {
+    let unknown = Told {
+        held: None,
+        unsent: None,
+        ..IN_FLIGHT
+    };
+    assert_eq!(judge(&unknown, false, false), Verdict::Close);
+    assert_eq!(judge(&unknown, true, true), Verdict::Close);
+}
+
+/// The counts of a connection its peer has reset are stale.
+#[test]
+fn a_connection_that_is_gone_is_closed_whatever_its_counts_say() {
+    let reset = Told {
+        gone: true,
+        unsent: Some(5_000),
+        ..IN_FLIGHT
+    };
+    assert_eq!(judge(&reset, false, true), Verdict::Close);
+    assert_eq!(judge(&reset, true, false), Verdict::Close);
+}
+
+/// The caller's cancel resets while bytes are unsent. In flight they get
+/// the bound, also when our own end of the stream is what is left unsent.
+#[test]
+fn a_cancel_resets_a_tail_only_while_bytes_are_unsent() {
+    let unsent = |n| Told {
+        unsent: Some(n),
+        ..IN_FLIGHT
+    };
+    assert_eq!(judge(&unsent(1_000), true, false), Verdict::Abandon);
+    assert_eq!(judge(&unsent(end_in_count()), true, false), Verdict::Follow);
+    assert_eq!(judge(&unsent(0), true, false), Verdict::Follow);
+    assert_eq!(judge(&unsent(1_000), false, false), Verdict::Follow);
+}
+
+/// A place is given back however its holder ends, by a panic too.
+#[test]
+fn a_place_is_given_back_on_an_unwinding_path_too() {
+    let places = TailPlaces {
+        taken: Arc::default(),
+        limit: 1,
+    };
+    let unwound = std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| {
+        let _place = places.take().expect("a free place");
+        assert!(places.take().is_none(), "the limit is not kept");
+        panic!("the holder's own");
+    }));
+    assert!(unwound.is_err());
+    assert!(places.take().is_some(), "the place was not given back");
 }

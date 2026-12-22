@@ -6,9 +6,9 @@
 use std::collections::VecDeque;
 use std::io;
 use std::net::SocketAddr;
-use std::sync::atomic::{AtomicBool, AtomicU8, AtomicU64, Ordering};
+use std::sync::atomic::{AtomicBool, AtomicU8, AtomicU64, AtomicUsize, Ordering};
 use std::sync::mpsc;
-use std::sync::{Arc, Mutex};
+use std::sync::{Arc, LazyLock, Mutex};
 use std::thread::JoinHandle;
 use std::time::{Duration, Instant, SystemTime};
 
@@ -164,6 +164,9 @@ pub(crate) struct Shared {
     /// Frames the peer sent on the RTP channel of a route this side sends
     /// on.
     pub frames_dropped_inbound: Arc<AtomicU64>,
+    /// Bytes the peer had not acknowledged when the thread reset the ended
+    /// connection because of them (see [`TailRule`]).
+    pub undelivered: Arc<AtomicU64>,
     /// How many PLAYs the client sent: a server may start a new source at
     /// each, so a new count lets the next sender report re-anchor a route.
     pub play_generation: Arc<AtomicU64>,
@@ -175,6 +178,10 @@ pub(crate) struct Shared {
     /// the socket: it sends the choice (a reset or not) and waits.
     #[cfg(test)]
     pub drop_gate: Option<(mpsc::Sender<bool>, mpsc::Receiver<()>)>,
+    /// Holds the thread after it has told a waiting `close()` that it is
+    /// done: it sends on the first and waits on the second.
+    #[cfg(test)]
+    pub done_gate: Option<(mpsc::Sender<()>, mpsc::Receiver<()>)>,
     /// Holds the thread at the top of its loop, before it takes commands:
     /// a test puts a pair here while the thread runs, and the thread sends
     /// on the first and waits on the second.
@@ -199,7 +206,9 @@ pub(crate) struct DriverHandle {
     /// The ending a push's end fixed, read by the thread when it drops
     /// the stream (see [`Self::decide_ending`]).
     ending: Arc<AtomicU8>,
-    done: mpsc::Receiver<()>,
+    /// The thread has left its loop. `true`: it goes on following the ended
+    /// connection, up to its bound.
+    done: mpsc::Receiver<bool>,
     thread: Option<JoinHandle<()>>,
 }
 
@@ -296,14 +305,17 @@ impl DriverHandle {
         self.wake();
     }
 
-    /// Wait up to `bound` for the thread to finish, then join it. `false`:
-    /// it is still running and stays unjoined.
+    /// Wait up to `bound` for the thread to finish, then join it. A thread
+    /// that is done with the session and only follows the ended connection
+    /// (see [`TailRule`]) is not joined but left to its bound. `false`: the
+    /// thread is still running and stays unjoined.
     pub(crate) fn join_within(&mut self, bound: Duration) -> bool {
         let Some(thread) = self.thread.take() else {
             return true;
         };
         match self.done.recv_timeout(bound) {
-            Ok(()) | Err(mpsc::RecvTimeoutError::Disconnected) => {
+            Ok(true) => true,
+            Ok(false) | Err(mpsc::RecvTimeoutError::Disconnected) => {
                 let _ = thread.join();
                 true
             }
@@ -335,13 +347,42 @@ impl Drop for DriverHandle {
     }
 }
 
+/// How an ended connection is followed while its peer has not acknowledged
+/// everything.
+#[derive(Debug, Clone)]
+pub(crate) struct TailRule {
+    /// The longest it is followed; then it is reset.
+    pub bound: Duration,
+    pub places: TailPlaces,
+}
+
+/// How many ended connections may be followed at once, and the count of
+/// those that are.
+#[derive(Debug, Clone)]
+pub(crate) struct TailPlaces {
+    pub taken: Arc<AtomicUsize>,
+    pub limit: usize,
+}
+
+impl Default for TailPlaces {
+    /// The process's own places, which all its clients share.
+    fn default() -> Self {
+        static TAKEN: LazyLock<Arc<AtomicUsize>> = LazyLock::new(Arc::default);
+        Self {
+            taken: Arc::clone(&TAKEN),
+            limit: 64,
+        }
+    }
+}
+
 /// Start the thread with the write-stall time [`CONTROL_WRITE_TIMEOUT`].
 pub(crate) fn spawn(
     stream: Stream,
     engine: ClientEngine,
     shared: Shared,
+    tail_rule: TailRule,
 ) -> io::Result<DriverHandle> {
-    spawn_with(stream, engine, shared, CONTROL_WRITE_TIMEOUT)
+    spawn_with(stream, engine, shared, CONTROL_WRITE_TIMEOUT, tail_rule)
 }
 
 /// Start the thread. Queued bytes the kernel takes none of for
@@ -351,6 +392,7 @@ pub(crate) fn spawn_with(
     engine: ClientEngine,
     shared: Shared,
     write_stall: Duration,
+    tail_rule: TailRule,
 ) -> io::Result<DriverHandle> {
     let poll = Poll::new()?;
     // Both interests for good: readiness is edge-triggered, and a writable
@@ -378,6 +420,7 @@ pub(crate) fn spawn_with(
         ending: ending.clone(),
         _waker: waker.clone(),
         write_stall,
+        tail_rule,
         caller: None,
         session_begun: false,
         segments: VecDeque::new(),
@@ -391,12 +434,27 @@ pub(crate) fn spawn_with(
         read_more: false,
         media_more: false,
         inbuf: Vec::new(),
+        tail: None,
     };
+    #[cfg(test)]
+    let mut driver = driver;
+    #[cfg(test)]
+    let done_gate = driver.shared.done_gate.take();
     let thread = std::thread::Builder::new()
         .name(THREAD_NAME.to_string())
         .spawn(move || {
-            driver.run();
-            let _ = done_tx.send(());
+            let tail = driver.run();
+            // Whoever waits for the thread waits for the end of the session,
+            // not for a peer that takes its time.
+            let _ = done_tx.send(tail.is_some());
+            #[cfg(test)]
+            if let Some((held, release)) = done_gate {
+                let _ = held.send(());
+                let _ = release.recv();
+            }
+            if let Some(tail) = tail {
+                tail.follow();
+            }
         })?;
     Ok(DriverHandle {
         commands,
@@ -409,14 +467,214 @@ pub(crate) fn spawn_with(
     })
 }
 
-/// Whether the kernel holds bytes of `socket` it has not sent at all;
-/// `false` where it gives no such count.
-fn kernel_holds_unsent(socket: &mio::net::TcpStream) -> bool {
-    #[cfg(unix)]
-    let unsent = tst_core::net::unsent_bytes(std::os::fd::AsFd::as_fd(socket));
-    #[cfg(windows)]
-    let unsent = tst_core::net::unsent_bytes(std::os::windows::io::AsSocket::as_socket(socket));
-    unsent.is_some_and(|n| n > 0)
+/// What the kernel says of a connection.
+trait Kernel {
+    /// The peer reset the connection, or the kernel gave it up.
+    fn gone(&self) -> bool;
+    /// Bytes the peer has not acknowledged, sent or not; `None` where the
+    /// system gives no such count. Our own end of the stream is one of them
+    /// where the system counts it (see [`end_in_count`]).
+    fn unacknowledged(&self) -> Option<usize>;
+    /// Of those, the bytes not sent at all.
+    fn unsent(&self) -> Option<usize>;
+}
+
+impl Kernel for Stream {
+    fn gone(&self) -> bool {
+        #[cfg(unix)]
+        let socket = std::os::fd::AsFd::as_fd(self.socket());
+        #[cfg(windows)]
+        let socket = std::os::windows::io::AsSocket::as_socket(self.socket());
+        tst_core::net::connection_gone(socket)
+    }
+
+    fn unacknowledged(&self) -> Option<usize> {
+        #[cfg(unix)]
+        let socket = std::os::fd::AsFd::as_fd(self.socket());
+        #[cfg(windows)]
+        let socket = std::os::windows::io::AsSocket::as_socket(self.socket());
+        tst_core::net::unacknowledged_bytes(socket, self.wire_bytes())
+    }
+
+    fn unsent(&self) -> Option<usize> {
+        #[cfg(unix)]
+        let socket = std::os::fd::AsFd::as_fd(self.socket());
+        #[cfg(windows)]
+        let socket = std::os::windows::io::AsSocket::as_socket(self.socket());
+        tst_core::net::unsent_bytes(socket)
+    }
+}
+
+/// What our own end of the stream adds to a count once the write side is
+/// shut: 1 where the system counts it, else 0.
+fn end_in_count() -> usize {
+    usize::from(tst_core::net::all_acknowledged(1, true))
+}
+
+/// Make the close of `stream` discard what the kernel still holds.
+fn reset_at_close(stream: &Stream) -> io::Result<()> {
+    socket2::SockRef::from(stream.socket()).set_linger(Some(Duration::ZERO))
+}
+
+/// What to do with an ended connection whose write side is shut.
+#[derive(Debug, PartialEq, Eq)]
+enum Verdict {
+    /// Look again.
+    Follow,
+    /// Close it: nothing is held, or the kernel does not say.
+    Close,
+    /// The caller gave the push up: reset it.
+    Abandon,
+    /// The bound has passed with this many bytes not acknowledged: reset it.
+    Cut(usize),
+}
+
+/// Judge an ended connection. Whether it is gone comes first: after a reset
+/// the counts keep the values they had.
+fn judge(kernel: &impl Kernel, abandoned: bool, expired: bool) -> Verdict {
+    if kernel.gone() {
+        return Verdict::Close;
+    }
+    let held = match kernel.unacknowledged() {
+        Some(n) if !tst_core::net::all_acknowledged(n, true) => n,
+        _ => return Verdict::Close,
+    };
+    // The end of the stream is the last thing sent: a count of it alone is
+    // no unsent byte of the caller's.
+    if abandoned && kernel.unsent().is_some_and(|n| n > end_in_count()) {
+        Verdict::Abandon
+    } else if expired {
+        Verdict::Cut(held.saturating_sub(end_in_count()))
+    } else {
+        Verdict::Follow
+    }
+}
+
+/// A place among the ended connections followed at once, given back when
+/// it is dropped.
+#[derive(Debug)]
+struct Place(Arc<AtomicUsize>);
+
+impl TailPlaces {
+    /// `None` when all are taken.
+    fn take(&self) -> Option<Place> {
+        self.taken
+            .fetch_update(Ordering::AcqRel, Ordering::Acquire, |n| {
+                (n < self.limit).then_some(n + 1)
+            })
+            .ok()
+            .map(|_| Place(Arc::clone(&self.taken)))
+    }
+}
+
+impl Drop for Place {
+    fn drop(&mut self) {
+        self.0.fetch_sub(1, Ordering::AcqRel);
+    }
+}
+
+/// A connection that ended in order while its peer had not acknowledged
+/// everything. Once its socket is closed the kernel keeps those bytes for
+/// minutes, or for as long as the peer takes a few of them now and then, so
+/// the thread keeps the socket, its write side shut, until the peer has
+/// everything, the connection is gone, the caller's cancel applies, or the
+/// bound has passed.
+struct Tail {
+    stream: Stream,
+    /// When the bound passes; progress does not move it.
+    until: Instant,
+    next_look: Instant,
+    /// The wait after the next look.
+    pause: Duration,
+    /// [`DriverHandle::decide_ending`]'s.
+    ending: Arc<AtomicU8>,
+    undelivered: Arc<AtomicU64>,
+    _place: Place,
+}
+
+impl Tail {
+    /// The first and the longest wait between two looks.
+    const FIRST_PAUSE: Duration = Duration::from_millis(1);
+    const LONGEST_PAUSE: Duration = Duration::from_millis(50);
+
+    /// End `stream` in order. `None`: it is closed, because nothing is held,
+    /// the system gives no count, or every place is taken (it is then
+    /// reset, which is a cut like the one at the bound).
+    fn begin(
+        stream: Stream,
+        rule: &TailRule,
+        ending: Arc<AtomicU8>,
+        undelivered: Arc<AtomicU64>,
+    ) -> Option<Self> {
+        if stream.gone() {
+            return None;
+        }
+        let held = stream
+            .unacknowledged()
+            .filter(|n| !tst_core::net::all_acknowledged(*n, false))?;
+        let Some(place) = rule.places.take() else {
+            cut(stream, held, &undelivered, ALL_PLACES_TAKEN);
+            return None;
+        };
+        stream.socket().shutdown(std::net::Shutdown::Write).ok()?;
+        let now = Instant::now();
+        Some(Self {
+            stream,
+            // A bound no clock can hold does not occur: the builder limits it.
+            until: now + rule.bound,
+            next_look: now + Self::FIRST_PAUSE,
+            pause: Self::FIRST_PAUSE * 2,
+            ending,
+            undelivered,
+            _place: place,
+        })
+    }
+
+    /// Look at the connection: `None` once it is closed.
+    fn look(mut self, now: Instant) -> Option<Self> {
+        let abandoned = self.ending.load(Ordering::Acquire) == ENDING_ABANDON;
+        match judge(&self.stream, abandoned, now >= self.until) {
+            Verdict::Follow => {
+                self.next_look = (now + self.pause).min(self.until);
+                self.pause = (self.pause * 2).min(Self::LONGEST_PAUSE);
+                return Some(self);
+            }
+            Verdict::Close => {}
+            Verdict::Abandon => {
+                if let Err(e) = reset_at_close(&self.stream) {
+                    tracing::debug!(target: "tst_rtp::client::driver", error = %e, "setting linger 0 on the control connection failed");
+                }
+            }
+            Verdict::Cut(held) => cut(self.stream, held, &self.undelivered, BOUND_PASSED),
+        }
+        None
+    }
+
+    /// Follow the connection to its end.
+    fn follow(self) {
+        let mut tail = Some(self);
+        while let Some(t) = tail {
+            std::thread::sleep(t.next_look.saturating_duration_since(Instant::now()));
+            tail = t.look(Instant::now());
+        }
+    }
+}
+
+const BOUND_PASSED: &str =
+    "the peer did not acknowledge the last bytes within the undelivered timeout";
+const ALL_PLACES_TAKEN: &str =
+    "too many ended connections already wait for their peers to acknowledge the last bytes";
+
+/// Reset an ended connection whose peer has not acknowledged `held` bytes,
+/// and count and report them as lost.
+fn cut(stream: Stream, held: usize, undelivered: &AtomicU64, why: &str) {
+    if let Err(e) = reset_at_close(&stream) {
+        tracing::warn!(target: "tst_rtp::client::driver", error = %e, "an ended connection with undelivered bytes could not be reset; the system keeps them");
+        return;
+    }
+    drop(stream);
+    undelivered.fetch_add(held as u64, Ordering::Relaxed);
+    tracing::warn!(target: "tst_rtp::client::driver", undelivered_bytes = held, "{why}; connection reset");
 }
 
 struct Caller {
@@ -614,6 +872,7 @@ struct Driver {
     /// `stop()` sends just before a dropped handle releases its copy.
     _waker: Arc<Waker>,
     write_stall: Duration,
+    tail_rule: TailRule,
     caller: Option<Caller>,
     /// A session has started on `life`.
     session_begun: bool,
@@ -641,6 +900,8 @@ struct Driver {
     /// event will say so.
     media_more: bool,
     inbuf: Vec<u8>,
+    /// The ended connection, while its peer has not acknowledged everything.
+    tail: Option<Tail>,
 }
 
 // However the thread ends, by any way out of `run` or by a panic, the
@@ -653,7 +914,8 @@ impl Drop for Driver {
 }
 
 impl Driver {
-    fn run(mut self) {
+    /// The ended connection, when it still has to be followed.
+    fn run(mut self) -> Option<Tail> {
         // Bytes can be waiting before the first event: rustls may hold
         // plaintext it decrypted during the handshake.
         let mut readable = true;
@@ -680,6 +942,9 @@ impl Driver {
                 break;
             }
             let now = Instant::now();
+            if self.tail.as_ref().is_some_and(|t| t.next_look <= now) {
+                self.tail = self.tail.take().and_then(|t| t.look(now));
+            }
             // One ping on the stream at a time: a peer that takes bytes
             // slowly, without ever stalling the write, would otherwise have
             // the pings pile up behind each other for as long as it likes.
@@ -716,6 +981,9 @@ impl Driver {
         self.engine.handle_closed(StreamEnd::Stopped);
         self.deliver();
         self.drop_stream(false);
+        // A connection that ended before the push did is looked at now: the
+        // caller's cancel resets it before its `close()` returns.
+        self.tail.take().and_then(|t| t.look(Instant::now()))
         // `self` is dropped here, with the reason recorded: its `Drop`
         // closes the media queue.
     }
@@ -1187,7 +1455,9 @@ impl Driver {
     /// Drop the stream. With `reset`, or when a push's end fixed
     /// `Abandon` and the kernel still holds bytes it has not sent, the close
     /// is a reset, which discards what the kernel still holds for the peer
-    /// instead of retrying it.
+    /// instead of retrying it. Any other close is in order, and while the
+    /// peer has not acknowledged everything the connection becomes the
+    /// thread's [`Tail`].
     fn drop_stream(&mut self, reset: bool) {
         if let Some(mut stream) = self.stream.take() {
             let _ = self.poll.registry().deregister(stream.source());
@@ -1197,16 +1467,20 @@ impl Driver {
             // connection is reset.
             let reset = reset
                 || (self.ending.load(Ordering::Acquire) == ENDING_ABANDON
-                    && kernel_holds_unsent(stream.source()));
+                    && stream.unsent().is_some_and(|n| n > 0));
             #[cfg(test)]
             if let Some((held, release)) = self.shared.drop_gate.take() {
                 let _ = held.send(reset);
                 let _ = release.recv();
             }
-            if reset
-                && let Err(e) =
-                    socket2::SockRef::from(&*stream.source()).set_linger(Some(Duration::ZERO))
-            {
+            if !reset {
+                self.tail = Tail::begin(
+                    stream,
+                    &self.tail_rule,
+                    self.ending.clone(),
+                    self.shared.undelivered.clone(),
+                );
+            } else if let Err(e) = reset_at_close(&stream) {
                 tracing::debug!(target: "tst_rtp::client::driver", error = %e, "setting linger 0 on the control connection failed");
             }
         }
@@ -1234,7 +1508,8 @@ impl Driver {
                     .iter()
                     .filter_map(|(_, u)| u.reports.as_ref().map(|r| r.next))
                     .min();
-                let deadline = [self.engine.poll_timeout(), stall, report]
+                let tail = self.tail.as_ref().map(|t| t.next_look);
+                let deadline = [self.engine.poll_timeout(), stall, report, tail]
                     .into_iter()
                     .flatten()
                     .min();

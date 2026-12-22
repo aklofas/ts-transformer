@@ -43,6 +43,10 @@ use tst_core::transport::EndReason;
 /// write of the `rtsps://` handshake.
 pub(crate) const CONTROL_WRITE_TIMEOUT: Duration = Duration::from_secs(5);
 
+/// How long an ended connection keeps what its peer has not acknowledged,
+/// unless the builder says otherwise.
+pub(crate) const UNDELIVERED_TIMEOUT: Duration = Duration::from_secs(10);
+
 /// Longest a request's reply wait sleeps before it re-checks the cancel
 /// flag and the request deadline.
 pub(crate) const REQUEST_POLL_TICK: Duration = Duration::from_millis(100);
@@ -185,6 +189,10 @@ pub struct RtspClient {
     /// Frames the peer sent on the RTP channel of a track this side sends
     /// on, counted by the client's thread.
     pub(crate) frames_dropped_inbound: Arc<AtomicU64>,
+    /// Bytes lost when the ended connection was reset because its peer had
+    /// not acknowledged them.
+    #[cfg_attr(not(test), allow(dead_code))]
+    pub(crate) undelivered: Arc<AtomicU64>,
     /// How many PLAYs this client sent, raised before each is written.
     /// Cloned into [`session::RtspSession`] and from there into the MPEG-TS
     /// receiver, whose one-SSRC latch (on a TCP-interleaved session, and on a
@@ -636,6 +644,9 @@ pub(crate) struct ConnectParams {
     /// The checked addresses dialled in place of resolving the URL's host
     /// (`RtspClientBuilder::connect_to`).
     pub(crate) connect_to: Option<Vec<SocketAddr>>,
+    /// How long the ended connection keeps what its peer has not
+    /// acknowledged; then it is reset.
+    pub(crate) undelivered_timeout: Duration,
     /// Gets a clone of the control socket before the client's thread
     /// takes it, so a test can read or set its options.
     #[cfg(test)]
@@ -649,6 +660,12 @@ pub(crate) struct ConnectParams {
     /// The thread's write-stall bound in place of [`CONTROL_WRITE_TIMEOUT`].
     #[cfg(test)]
     pub(crate) write_stall: Option<Duration>,
+    /// Handed to the client's thread: see `driver::Shared::done_gate`.
+    #[cfg(test)]
+    pub(crate) done_gate: Option<(std::sync::mpsc::Sender<()>, std::sync::mpsc::Receiver<()>)>,
+    /// The places of ended connections in place of the process's own.
+    #[cfg(test)]
+    pub(crate) tail_places: Option<driver::TailPlaces>,
 }
 
 impl Default for ConnectParams {
@@ -663,6 +680,7 @@ impl Default for ConnectParams {
             udp_port_range: None,
             sndbuf: None,
             connect_to: None,
+            undelivered_timeout: UNDELIVERED_TIMEOUT,
             #[cfg(test)]
             socket_probe: None,
             #[cfg(test)]
@@ -671,6 +689,10 @@ impl Default for ConnectParams {
             drop_gate: None,
             #[cfg(test)]
             write_stall: None,
+            #[cfg(test)]
+            done_gate: None,
+            #[cfg(test)]
+            tail_places: None,
         }
     }
 }
@@ -890,6 +912,7 @@ impl RtspClient {
         let life = life::SessionLife::default();
         let later_life = life::LaterLife::default();
         let frames_dropped_inbound = Arc::new(AtomicU64::new(0));
+        let undelivered = Arc::<AtomicU64>::default();
         let play_generation = Arc::<AtomicU64>::default();
         let shared = driver::Shared {
             cancel: cancel.clone(),
@@ -897,23 +920,35 @@ impl RtspClient {
             later: later_life.clone(),
             media_dropped: Arc::new(AtomicU64::new(0)),
             frames_dropped_inbound: frames_dropped_inbound.clone(),
+            undelivered: undelivered.clone(),
             play_generation: play_generation.clone(),
             #[cfg(test)]
             exit_gate: params.exit_gate,
             #[cfg(test)]
             drop_gate: params.drop_gate,
             #[cfg(test)]
+            done_gate: params.done_gate,
+            #[cfg(test)]
             pass_gate: Default::default(),
             #[cfg(test)]
             cnonces_drawn: Default::default(),
         };
+        let tail_rule = driver::TailRule {
+            bound: params.undelivered_timeout,
+            places: driver::TailPlaces::default(),
+        };
+        #[cfg(test)]
+        let tail_rule = driver::TailRule {
+            places: params.tail_places.unwrap_or_default(),
+            ..tail_rule
+        };
         #[cfg(test)]
         let driver = match params.write_stall {
-            Some(stall) => driver::spawn_with(stream, engine, shared, stall),
-            None => driver::spawn(stream, engine, shared),
+            Some(stall) => driver::spawn_with(stream, engine, shared, stall, tail_rule),
+            None => driver::spawn(stream, engine, shared, tail_rule),
         };
         #[cfg(not(test))]
-        let driver = driver::spawn(stream, engine, shared);
+        let driver = driver::spawn(stream, engine, shared, tail_rule);
         let driver = driver.map_err(|e| RtspError::Io(e.kind()))?;
 
         Ok(Self {
@@ -934,6 +969,7 @@ impl RtspClient {
             pull_routes: setup::PullRoutes::default(),
             multicast_groups: setup::GroupMemberships::default(),
             frames_dropped_inbound,
+            undelivered,
             play_generation,
             push: None,
         })
@@ -1597,6 +1633,44 @@ mod tests {
             "close took {elapsed:?}: the thread did not end at once"
         );
         peer.join().unwrap();
+    }
+
+    /// A pull client writes requests only, and its server has taken them
+    /// all: `close()` closes the connection in order at once. With no place
+    /// for an ended connection, one that was followed would be reset.
+    #[test]
+    fn a_pull_client_with_nothing_held_closes_at_once() {
+        use std::io::{Read, Write};
+
+        let listener = TcpListener::bind("127.0.0.1:0").unwrap();
+        let port = listener.local_addr().unwrap().port();
+        let server = std::thread::spawn(move || {
+            let (mut sock, _) = listener.accept().unwrap();
+            sock.set_read_timeout(Some(Duration::from_secs(30))).ok();
+            let mut request = Vec::new();
+            let mut byte = [0u8; 1];
+            while !request.ends_with(b"\r\n\r\n") {
+                sock.read_exact(&mut byte).unwrap();
+                request.push(byte[0]);
+            }
+            sock.write_all(b"RTSP/1.0 200 OK\r\nCSeq: 1\r\n\r\n")
+                .unwrap();
+            sock.read(&mut byte)
+        });
+        let mut builder = RtspClientBuilder::new(&format!("rtsp://127.0.0.1:{port}/live"))
+            .unwrap()
+            .no_auto_keepalive(true);
+        builder.tail_places = Some(driver::TailPlaces {
+            taken: Arc::default(),
+            limit: 0,
+        });
+        let mut client = builder.connect().unwrap();
+        client.options().unwrap();
+        let undelivered = client.undelivered.clone();
+        client.close().unwrap();
+        let end = server.join().unwrap();
+        assert!(matches!(end, Ok(0)), "{end:?}");
+        assert_eq!(undelivered.load(std::sync::atomic::Ordering::Relaxed), 0);
     }
 
     /// A thread that does not end within the join bound: `close` waits the

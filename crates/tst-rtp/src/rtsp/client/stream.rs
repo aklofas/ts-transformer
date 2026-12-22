@@ -124,6 +124,15 @@ impl Stream {
         }
     }
 
+    /// The socket, to read its state or set its options.
+    pub(crate) fn socket(&self) -> &mio::net::TcpStream {
+        match &self.io {
+            Io::Plain(s) => s,
+            #[cfg(feature = "tls")]
+            Io::Tls(t) => &t.sock,
+        }
+    }
+
     /// Append what can be read without waiting to `out`, up to the read
     /// budget. Bytes read before an end or an error are in `out` too.
     pub(crate) fn read_available(&mut self, out: &mut Vec<u8>) -> io::Result<ReadState> {
