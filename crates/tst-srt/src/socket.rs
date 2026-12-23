@@ -812,7 +812,10 @@ impl SrtSocket {
             return None;
         }
         let secs = if lin.l_onoff == 0 { 0 } else { lin.l_linger };
-        Some(Duration::from_secs(u64::try_from(secs).unwrap_or(0)))
+        // `l_linger` is a `u16` on Windows and a `c_int` elsewhere.
+        Some(Duration::from_secs(
+            u64::try_from(i64::from(secs)).unwrap_or(0),
+        ))
     }
 
     /// Explicit close; rare. Drop handles the normal path.
