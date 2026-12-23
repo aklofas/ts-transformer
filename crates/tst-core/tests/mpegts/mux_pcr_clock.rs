@@ -1179,6 +1179,7 @@ fn first_video_after_metadata_continues_the_clock_at_the_full_lead() {
         bases[..6],
         [81_000, 90_000, 99_000, 108_000, 117_000, 126_000]
     );
+    assert_eq!(pcr_gaps(&ts)[5..], [6_000; 14], "the video moves it on");
     assert_monotonic(&bases);
     assert_eq!(discontinuities(&ts), 0);
     let leads = leads(&ts, 0x1011);
@@ -1187,8 +1188,9 @@ fn first_video_after_metadata_continues_the_clock_at_the_full_lead() {
 }
 
 /// The first frame is stamped half a second behind the metadata pushed
-/// before it. The PCR holds, unsignalled, until the video passes it; the
-/// frames before that have less than the lead, the frames after it all of it.
+/// before it. The PCR holds, unsignalled, until a frame's own time minus the
+/// lead reaches it; the frames before that one have less than the lead, that
+/// one and the frames after it all of it.
 #[test]
 fn first_video_within_a_second_behind_metadata_holds_the_pcr() {
     let ts = mux_video_and_klv(
@@ -1203,6 +1205,7 @@ fn first_video_within_a_second_behind_metadata_holds_the_pcr() {
         pcrs[..4].iter().map(|p| p.2).collect::<Vec<_>>(),
         vec![117_000, 126_000, 126_000, 132_000]
     );
+    assert_eq!(pcr_gaps(&ts)[3..], [6_000; 6], "the video moves it on");
     assert_eq!(discontinuities(&ts), 0);
     assert_monotonic(&pcr_bases(&ts));
     let leads = leads(&ts, 0x1011);
@@ -1233,6 +1236,7 @@ fn first_video_over_a_second_behind_metadata_opens_a_new_time_base() {
             (0x1011, 0x10, 87_000),
         ]
     );
+    assert_eq!(pcr_gaps(&ts)[3..], [6_000; 13], "the video moves it on");
     assert_eq!(discontinuities(&ts), 1);
     let leads = leads(&ts, 0x1011);
     assert_eq!(leads.len(), 30);
@@ -1299,7 +1303,11 @@ fn a_video_gap_bridged_by_metadata_keeps_one_time_base() {
             vec![9_000; to_the_first_frame],
             "{seconds} s"
         );
-        assert!(gaps[to_the_first_frame + 1..].iter().all(|g| *g == 6_000));
+        assert_eq!(
+            gaps[to_the_first_frame + 1..],
+            [6_000; 14],
+            "{seconds} s: the video moves it on"
+        );
     }
 }
 
