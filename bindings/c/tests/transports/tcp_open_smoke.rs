@@ -786,26 +786,23 @@ fn tcp_mux_sender_finish_reports_the_drain_error() {
     // `_finish`'s drain re-sends into the same socket and must REPORT the
     // failure — not silently return 0.
     //
-    // The code is TST_E_CLOSED, not the TST_E_TRANSPORT the push reported:
-    // that terminal write LATCHED the transport dead
-    // (`TcpTransport::dead_error`, `crates/tst-tcp/src/transport.rs`), so the
-    // drain's send is refused at the dead-transport guard rather than
-    // reaching the socket again. Both are the same `record_shell_error`
-    // projection of a real `MuxSenderError` — this is the arm the five
-    // empty-drain `_finish` tests never reach.
+    // The code is the push's TST_E_TRANSPORT, not TST_E_CLOSED: that terminal
+    // write LATCHED the transport dead (`TcpTransport::dead_error`,
+    // `crates/tst-tcp/src/transport.rs`), so the drain's send is refused as
+    // closed, which the shell reports as the lost connection it is. This is
+    // the arm the five empty-drain `_finish` tests never reach.
     let finish_rc = unsafe { tst_tcp_mux_sender_finish(h) };
     assert_eq!(
         finish_rc,
-        TstError::Closed as i32,
-        "_finish must report the drain failure as TST_E_CLOSED (the transport \
-         latched dead on the failing push, which reported {push_rc})"
+        TstError::Transport as i32,
+        "_finish must report the lost connection as the failing push did"
     );
     let msg = unsafe { std::ffi::CStr::from_ptr(tstrans::error::tst_get_last_error_str()) }
         .to_str()
         .unwrap_or("");
     assert!(
-        !msg.is_empty(),
-        "_finish must leave a last-error string describing the drain failure"
+        msg.contains("1 chunk was not sent"),
+        "_finish must leave a last-error string that counts what is left: {msg}"
     );
 
     // `finish` closes the sender whatever the drain outcome and its error is

@@ -45,7 +45,7 @@ use std::time::{Duration, Instant};
 
 use tst_core::mpegts::mux::MuxerConfig;
 use tst_core::transport::{Transport, TransportCancel, TransportError};
-use tst_pipeline::{MuxSender, Sender, SenderConfig, SenderErrorSource};
+use tst_pipeline::{MuxSender, Sender, SenderConfig, SenderErrorSource, ShellErrorKind};
 use tst_tcp::TcpTransport;
 use tst_test_helpers::timing::scaled;
 
@@ -924,6 +924,61 @@ fn a_managed_finish_reports_what_a_reset_during_the_close_dropped_loopback() {
     }
 }
 
+/// A `Sender` whose receiver has gone, after the send that met the loss.
+fn sender_that_met_the_loss(t: TcpTransport) -> Sender<TcpTransport> {
+    let mut sender = Sender::new(t, SenderConfig::default());
+    let ts = [0x47, 0x1f, 0xff, 0x10].iter().copied().chain([0xff; 184]);
+    let ts: Vec<u8> = ts.cycle().take(BUNDLE).collect();
+    let deadline = Instant::now() + scaled(Duration::from_secs(20));
+    loop {
+        assert!(Instant::now() < deadline, "no send met the loss");
+        match sender.send_ts(&ts) {
+            Ok(()) => thread::sleep(ms(5)),
+            Err(e) => {
+                assert_eq!(e.kind, ShellErrorKind::TransportBroken, "{e}");
+                return sender;
+            }
+        }
+    }
+}
+
+/// `finish` after the loss was reported: `Broken` with what was not sent, or
+/// the caller's cancel; then the sender has ended.
+fn assert_finish_after_the_loss(mut sender: Sender<TcpTransport>, cancelled: bool) -> String {
+    if cancelled {
+        sender.cancel_handle().expect("a cancel handle").cancel();
+    }
+    let e = sender.finish().expect_err("a bundle is left");
+    let text = e.to_string();
+    if cancelled {
+        assert_eq!(e.kind, ShellErrorKind::Closed, "{text}");
+    } else {
+        assert_eq!(e.kind, ShellErrorKind::TransportBroken, "{text}");
+        assert!(text.ends_with("; 1 bundle was not sent"), "{text}");
+    }
+    let again = sender.finish().expect_err("the first finish failed");
+    assert_eq!(again.kind, ShellErrorKind::Closed, "{again}");
+    text
+}
+
+/// The send that met the loss reports it once; the transport then answers
+/// `Closed`, which is no close of the caller's.
+#[test]
+fn finish_after_a_send_met_the_loss_is_broken_loopback() {
+    for cancelled in [false, true] {
+        let l = StdTcpListener::bind("127.0.0.1:0").expect("bind");
+        let url = format!("tcp://{}", l.local_addr().expect("address"));
+        let t = TcpTransport::connect(&url).expect("connect");
+        drop(l.accept().expect("accept"));
+        let text = assert_finish_after_the_loss(sender_that_met_the_loss(t), cancelled);
+        assert_eq!(
+            text.contains("the connection was lost before the end"),
+            !cancelled,
+            "{text}"
+        );
+    }
+}
+
 #[cfg(feature = "tls")]
 mod tls {
     use super::*;
@@ -933,6 +988,26 @@ mod tls {
     use tst_core::transport::{BrokenCause, RecvTransport};
     use tst_pipeline::{MuxSender, Sender, SenderConfig, SenderErrorSource};
     use tst_tcp::TcpConfig;
+
+    #[test]
+    fn a_tls_finish_after_a_send_met_the_loss_is_broken_loopback() {
+        for cancelled in [false, true] {
+            let certs = Certs::new();
+            let l = StdTcpListener::bind("127.0.0.1:0").expect("bind");
+            let url = certs.url(l.local_addr().expect("address").port());
+            let config = Arc::clone(&certs.server);
+            let peer = thread::spawn(move || {
+                let (s, addr) = l.accept().expect("accept");
+                let mut t = tst_tcp::tls::accept_tls(s, addr, &TcpConfig::default(), config)
+                    .expect("accept_tls");
+                t.recv_bytes(&mut [0u8; 16]).expect("the first byte");
+            });
+            let mut t = TcpTransport::connect(&url).expect("connect");
+            t.send_bytes(&[0u8; 16]).expect("send");
+            peer.join().expect("the receiver has gone");
+            assert_finish_after_the_loss(sender_that_met_the_loss(t), cancelled);
+        }
+    }
 
     /// Send `data` in bundles until `refusals` sends have reported
     /// `Backpressure` after the first accepted one (an accepted `tcps://`

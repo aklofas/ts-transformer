@@ -556,3 +556,16 @@ platform = "windows-msvc"
 capability = "ipv4_multicast"
 status = "A"
 note = "Un-gated and green (socket2 IP_MULTICAST_IF)."
+
+[[platform_skip]]
+file = "crates/tst-rtp/tests/net_rtp.rs"
+platform = "windows-msvc"
+capability = "rtp_send_meets_a_closed_port"
+class = "portability"
+note = """
+The module `rtp/sender_end.rs` is `#[cfg(not(windows))]`: its one test needs a
+send on a connected UDP socket to fail once the receiver's port is closed.
+Windows reports that on a receive, never on a send. What `finish()` answers
+after such a send is pinned on Windows by the transport-independent test in
+`crates/tst-pipeline/src/end_tests.rs` and over UDP and TCP.
+"""

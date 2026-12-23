@@ -30,7 +30,9 @@
 use alloc::string::String;
 use alloc::sync::Arc;
 
-use tst_core::transport::{RECEIVER_BEHIND, Transport, TransportCancel, TransportError};
+use tst_core::transport::{
+    BrokenCause, RECEIVER_BEHIND, Transport, TransportCancel, TransportError,
+};
 
 /// How a shell ends its transport.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
@@ -150,8 +152,10 @@ pub(crate) fn behind(own: &str, theirs: &str) -> String {
 /// ended (its own end may latch it).
 ///
 /// The first that applies: a cancel, whoever fired it, is `ExplicitClose`; a
-/// failed connection, or any other error of the transport, keeps its kind;
-/// what is left is time that ran out with a connection in place,
+/// failed connection is `Broken`, and any other error of the transport keeps
+/// its kind. A send refused with `Closed` is a failed connection too: an
+/// earlier send reported the loss, and the shell itself has not ended. What
+/// is left is time that ran out with a connection in place,
 /// `Backpressure`, one sentence with both halves' counts.
 pub(crate) fn report(
     sent: Result<(), TransportError>,
@@ -160,7 +164,7 @@ pub(crate) fn report(
     unit: &str,
     cancelled: bool,
 ) -> Result<(), TransportError> {
-    use TransportError::{Backpressure, Broken, ExplicitClose};
+    use TransportError::{Backpressure, Broken, Closed, ExplicitClose};
     match (sent, ended) {
         (Ok(()), Ok(())) => Ok(()),
         (Err(_), _) | (_, Err(_)) if cancelled => Err(ExplicitClose),
@@ -188,7 +192,15 @@ pub(crate) fn report(
             errno_code,
             cause,
         }),
-        (Err(Backpressure { .. }), Err(e)) | (Err(e), _) => Err(match e {
+        (Err(Closed), Ok(()) | Err(Closed | Backpressure { .. })) => Err(Broken {
+            msg: format!(
+                "the connection was lost before the end; {}",
+                not_sent(left, unit)
+            ),
+            errno_code: None,
+            cause: BrokenCause::Unspecified,
+        }),
+        (Err(Backpressure { .. } | Closed), Err(e)) | (Err(e), _) => Err(match e {
             Broken {
                 msg,
                 errno_code,

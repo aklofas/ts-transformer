@@ -593,7 +593,8 @@ impl<T: Transport> Sender<T> {
     ///   A cancel that comes after time had already run out, while the
     ///   transport closes, leaves that `Backpressure` standing.
     /// - The transport's own error when its connection failed
-    ///   ([`TransportError::Broken`], kind `TransportBroken`) or it refused
+    ///   ([`TransportError::Broken`], kind `TransportBroken`), also when an
+    ///   earlier send reported that already, or it refused
     ///   the data for good (any other variant keeps its kind).
     /// - [`TransportError::Backpressure`] (kind `Backpressure`): time ran out
     ///   with a connection in place. The text counts the bundles not sent,

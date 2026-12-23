@@ -191,3 +191,26 @@ def test_rtp_mux_sender_finish_closes() -> None:
             tx.close()
     finally:
         sink.close()
+
+
+def test_finish_after_a_send_met_the_loss_raises_broken() -> None:
+    """The send that met the loss reports it, and so does `finish()`, with
+    what was not sent; the sender has then ended."""
+    from tstrans.exceptions import TcpError, TcpErrorKind
+
+    ts = (bytes([0x47, 0x1F, 0xFF, 0x10]) + bytes(184)) * 7
+    with socket.create_server(("127.0.0.1", 0)) as server:
+        with shells.Sender.open(f"tcp://127.0.0.1:{server.getsockname()[1]}") as tx:
+            server.accept()[0].close()
+            deadline = time.monotonic() + 20.0
+            with pytest.raises(TcpError) as ei:
+                while time.monotonic() < deadline:
+                    tx.send_bytes(ts)
+                    time.sleep(0.005)
+            assert ei.value.kind == TcpErrorKind.BROKEN
+            with pytest.raises(TcpError, match="1 bundle was not sent") as ei:
+                tx.finish()
+            assert ei.value.kind == TcpErrorKind.BROKEN
+            with pytest.raises(TcpError) as ei:
+                tx.finish()
+            assert ei.value.kind == TcpErrorKind.CLOSED

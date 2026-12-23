@@ -87,6 +87,29 @@ class ShortStreamTest {
         }
     }
 
+    /** The send that met the loss reports it, and so does finish, with what was not sent. */
+    @Test
+    @Timeout(30)
+    void finishAfterASendMetTheLossThrowsBroken() throws Exception {
+        try (ServerSocket server = new ServerSocket(0, 1, InetAddress.getLoopbackAddress());
+                Sender tx = Sender.open("tcp://127.0.0.1:" + server.getLocalPort())) {
+            server.accept().close();
+            long deadline = System.nanoTime() + END_MS * 1_000_000;
+            TcpException sent = assertThrows(TcpException.class, () -> {
+                while (System.nanoTime() < deadline) {
+                    tx.sendBytes(packets(7));
+                    Thread.sleep(5);
+                }
+            });
+            assertEquals(TcpException.Kind.BROKEN, sent.kind(), sent.getMessage());
+            TcpException e = assertThrows(TcpException.class, tx::finish);
+            assertEquals(TcpException.Kind.BROKEN, e.kind(), e.getMessage());
+            assertTrue(e.getMessage().contains("1 bundle was not sent"), e.getMessage());
+            TcpException again = assertThrows(TcpException.class, tx::finish);
+            assertEquals(TcpException.Kind.CLOSED, again.kind(), again.getMessage());
+        }
+    }
+
     /** The PAT and the PMT a muxer writes first: a two-packet stream with one event in it. */
     private static byte[] patAndPmt() throws Exception {
         MuxerConfig cfg = MuxerConfig.builder().programNumber(1).pmtPid(0x100)

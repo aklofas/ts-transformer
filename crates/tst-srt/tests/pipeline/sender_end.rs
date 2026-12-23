@@ -195,3 +195,44 @@ fn a_managed_srt_end_takes_the_urls_linger_loopback() {
         "{took:?}"
     );
 }
+
+/// The send that met the loss reports it once; the transport then answers
+/// `Closed`, which is no close of the caller's.
+#[test]
+fn an_srt_finish_after_a_send_met_the_loss_is_broken_loopback() {
+    require_loopback!();
+    for cancelled in [false, true] {
+        let mut listener = SrtListenerBuilder::new().bind("127.0.0.1:0").expect("bind");
+        let addr = listener.local_addr().expect("listener address");
+        let peer = thread::spawn(move || drop(listener.accept().expect("accept")));
+        let mut sender = Sender::new(transport(addr), SenderConfig::default());
+        peer.join().expect("the peer is gone, with its listener");
+        let ts = ts_packets(7);
+        let deadline = Instant::now() + scaled(Duration::from_secs(20));
+        let e = loop {
+            assert!(Instant::now() < deadline, "no send met the loss");
+            match sender.send_ts(&ts) {
+                Ok(()) => thread::sleep(Duration::from_millis(5)),
+                Err(e) => break e,
+            }
+        };
+        assert_eq!(e.kind, ShellErrorKind::TransportBroken, "{e}");
+        if cancelled {
+            sender.cancel_handle().expect("a cancel handle").cancel();
+        }
+        let e = sender.finish().expect_err("a bundle is left");
+        let text = e.to_string();
+        if cancelled {
+            assert_eq!(e.kind, ShellErrorKind::Closed, "{text}");
+        } else {
+            assert_eq!(e.kind, ShellErrorKind::TransportBroken, "{text}");
+            assert!(
+                text.contains("the connection was lost before the end"),
+                "{text}"
+            );
+            assert!(text.ends_with("; 1 bundle was not sent"), "{text}");
+        }
+        let again = sender.finish().expect_err("the first finish failed");
+        assert_eq!(again.kind, ShellErrorKind::Closed, "{again}");
+    }
+}

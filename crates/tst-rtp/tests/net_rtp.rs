@@ -14,6 +14,9 @@ mod signal;
 mod loopback_multicast;
 #[path = "rtp/loopback_unicast.rs"]
 mod loopback_unicast;
+#[cfg(not(windows))]
+#[path = "rtp/sender_end.rs"]
+mod sender_end;
 #[cfg(unix)]
 #[path = "rtp/signal_interrupt.rs"]
 mod signal_interrupt;

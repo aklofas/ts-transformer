@@ -589,6 +589,62 @@ fn a_second_finish_after_a_failed_one_is_closed() {
     assert_eq!(s.finish().unwrap_err().kind, ShellErrorKind::Closed);
 }
 
+/// A transport whose last send lost its connection answers `Closed` from
+/// then on. That is no close of the caller's.
+#[test]
+fn a_finish_after_a_send_that_lost_the_connection_is_broken_with_the_count() {
+    fn lost(msg: &str) -> TransportError {
+        TransportError::Broken {
+            msg: msg.into(),
+            errno_code: None,
+            cause: BrokenCause::Unspecified,
+        }
+    }
+    let rows: [(Result<(), TransportError>, TransportError, TransportError); 4] = [
+        (
+            Ok(()),
+            lost("the connection was lost before the end; 2 bundles were not sent"),
+            lost("the connection was lost before the end; 2 chunks were not sent"),
+        ),
+        (
+            Err(TransportError::Closed),
+            lost("the connection was lost before the end; 2 bundles were not sent"),
+            lost("the connection was lost before the end; 2 chunks were not sent"),
+        ),
+        // The transport knows more than the shell.
+        (
+            Err(broken("9 bytes were lost")),
+            broken("9 bytes were lost; 2 bundles were not sent"),
+            broken("9 bytes were lost; 2 chunks were not sent"),
+        ),
+        (
+            Err(TransportError::ExplicitClose),
+            TransportError::ExplicitClose,
+            TransportError::ExplicitClose,
+        ),
+    ];
+    for (ended, bundles, chunks) in rows {
+        let script = || Script::new(|| Err(TransportError::Closed)).ended(ended.clone());
+        let (mut s, _) = sender(script(), 2);
+        assert_eq!(source(s.finish().unwrap_err()), bundles);
+        assert_eq!(s.finish().unwrap_err().kind, ShellErrorKind::Closed);
+        let (m, _) = mux_sender(script(), 2);
+        assert_eq!(mux_source(m.finish().unwrap_err()), chunks);
+        assert_eq!(m.finish().unwrap_err().kind, ShellErrorKind::Closed);
+
+        // The caller's cancel, before or after the loss, still wins.
+        let (mut s, _) = sender(script(), 2);
+        s.cancel_handle().unwrap().cancel();
+        assert_eq!(
+            source(s.finish().unwrap_err()),
+            TransportError::ExplicitClose
+        );
+    }
+    // Nothing was held: there is nothing to report.
+    let (mut s, _) = sender(Script::new(|| Err(TransportError::Closed)), 0);
+    s.finish().unwrap();
+}
+
 /// After a `finish` that succeeded, and after a `close` that lost data.
 #[test]
 fn a_second_finish_after_a_good_one_and_a_finish_after_a_close_are_ok() {
