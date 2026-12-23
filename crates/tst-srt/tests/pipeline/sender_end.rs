@@ -3,8 +3,8 @@
 //! bound.
 
 use std::net::SocketAddr;
-use std::sync::atomic::Ordering;
-use std::sync::mpsc;
+use std::sync::atomic::{AtomicUsize, Ordering};
+use std::sync::{Arc, mpsc};
 use std::thread;
 use std::time::{Duration, Instant};
 
@@ -194,6 +194,51 @@ fn a_managed_srt_end_takes_the_urls_linger_loopback() {
         took >= Duration::from_millis(6_900) && took < scaled(Duration::from_secs(9)),
         "{took:?}"
     );
+}
+
+/// With nothing held an end does not dial: a new connection could not say
+/// what the lost one delivered.
+#[test]
+fn a_managed_srt_finish_after_an_idle_loss_is_broken_without_a_dial_loopback() {
+    require_loopback!();
+    for mode in [ReconnectMode::Blocking, ReconnectMode::Background] {
+        let mut listener = SrtListenerBuilder::new().bind("127.0.0.1:0").expect("bind");
+        let addr = listener.local_addr().expect("listener address");
+        let peer = thread::spawn(move || {
+            let (socket, _) = listener.accept().expect("accept");
+            let mut transport = SrtTransport::new(socket);
+            transport.recv_bytes(&mut [0; 1500]).expect("the bundle")
+        });
+        let dials = Arc::new(AtomicUsize::new(0));
+        let dialled = Arc::clone(&dials);
+        let managed = ManagedTransport::new(
+            transport(addr),
+            move || {
+                dialled.fetch_add(1, Ordering::SeqCst);
+                Err(TransportError::Closed)
+            },
+            ReconnectPolicy::default().with_mode(mode),
+        )
+        .expect("the policy validates");
+        let mut sender = Sender::new(managed, SenderConfig::default());
+        let ts = ts_packets(7);
+        sender.send_ts(&ts).expect("sent");
+        assert_eq!(peer.join().expect("the peer"), ts.len());
+        // No statistics: libsrt has removed the socket.
+        let deadline = Instant::now() + scaled(Duration::from_secs(20));
+        while sender.transport().socket_stats().is_some() {
+            assert!(Instant::now() < deadline, "the socket was never removed");
+            thread::sleep(Duration::from_millis(10));
+        }
+        let e = sender.finish().expect_err("what arrived is not known");
+        assert_eq!(e.kind, ShellErrorKind::TransportBroken, "{e}");
+        let text = e.to_string();
+        assert!(
+            text.ends_with("what the receiver got is not known"),
+            "{text}"
+        );
+        assert_eq!(dials.load(Ordering::SeqCst), 0, "{mode:?}");
+    }
 }
 
 /// The send that met the loss reports it once; the transport then answers
