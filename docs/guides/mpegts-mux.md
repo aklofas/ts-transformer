@@ -554,6 +554,14 @@ gets less.
   output of 0.10.0 and earlier, which wrote PCR = PTS and let a key
   frame step the PCR back.
 
+The release qualification covers the default. Every stream in its interop
+matrix and its soak is muxed with a lead of 100 ms, and the soak fails an
+MPEG-TS stream in which an access unit of the PCR stream has a lead below
+90 ms. The library accepts every setting from 0 to 1000, but no other
+setting is soaked, and a lead below 90 ms is outside what a release soak
+covers. See
+[Validation evidence](/docs/project/validation-evidence.md#what-each-profiles-oracle-proves).
+
 ### Timeline restarts
 
 A push on the PCR PID whose own PCR (its decode time minus the lead)
