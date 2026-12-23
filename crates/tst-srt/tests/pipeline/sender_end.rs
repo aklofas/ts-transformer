@@ -13,7 +13,7 @@ use tst_pipeline::{
     ManagedTransport, ReconnectMode, ReconnectPolicy, Sender, SenderConfig, ShellErrorKind,
 };
 use tst_srt::shells::managed_sender_from_url;
-use tst_srt::{SrtListenerBuilder, SrtSocketBuilder, SrtTransport, SrtUrl};
+use tst_srt::{SrtListenerBuilder, SrtSocketBuilder, SrtSocketState, SrtTransport, SrtUrl};
 use tst_test_helpers::timing::scaled;
 
 /// Small buffers fill fast, and no message is dropped for its age: what a
@@ -196,6 +196,23 @@ fn a_managed_srt_end_takes_the_urls_linger_loopback() {
     );
 }
 
+/// Returns once libsrt has removed the socket of every connection that was
+/// lost before the call. libsrt removes them in passes, each over all the
+/// sockets it holds: this loses a connection of its own and waits for its
+/// socket to go.
+fn wait_until_lost_sockets_are_removed() {
+    let mut listener = SrtListenerBuilder::new().bind("127.0.0.1:0").expect("bind");
+    let addr = listener.local_addr().expect("listener address");
+    let peer = thread::spawn(move || drop(listener.accept().expect("accept")));
+    let socket = SrtSocketBuilder::new().connect(addr).expect("connect");
+    peer.join().expect("the peer is gone, with its listener");
+    let deadline = Instant::now() + scaled(Duration::from_secs(20));
+    while socket.state() != SrtSocketState::Closed {
+        assert!(Instant::now() < deadline, "libsrt kept a lost socket");
+        thread::sleep(Duration::from_millis(10));
+    }
+}
+
 /// With nothing held an end does not dial: a new connection could not say
 /// what the lost one delivered.
 #[test]
@@ -224,12 +241,15 @@ fn a_managed_srt_finish_after_an_idle_loss_is_broken_without_a_dial_loopback() {
         let ts = ts_packets(7);
         sender.send_ts(&ts).expect("sent");
         assert_eq!(peer.join().expect("the peer"), ts.len());
-        // No statistics: libsrt has removed the socket.
+        // No statistics: the connection is lost. libsrt still holds the
+        // socket, and until it removes it `finish` can read that everything
+        // was acknowledged.
         let deadline = Instant::now() + scaled(Duration::from_secs(20));
         while sender.transport().socket_stats().is_some() {
-            assert!(Instant::now() < deadline, "the socket was never removed");
+            assert!(Instant::now() < deadline, "the loss was never seen");
             thread::sleep(Duration::from_millis(10));
         }
+        wait_until_lost_sockets_are_removed();
         let e = sender.finish().expect_err("what arrived is not known");
         assert_eq!(e.kind, ShellErrorKind::TransportBroken, "{e}");
         let text = e.to_string();
