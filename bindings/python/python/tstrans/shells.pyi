@@ -281,7 +281,9 @@ class Sender:
         `finish()` after `close()` is quiet. Waits behind a
         `send_bytes()` parked on another thread. After
         ``cancel_handle().cancel()`` this raises ``CLOSED``, buffered data
-        included.
+        included. It raises ``BROKEN`` after a send that reported a lost
+        connection, and over ``srt://`` also when the connection was lost
+        before the end, even if the receiver has everything.
 
         Before closing it makes one end-of-stream pass over what is held:
         packets behind damage that three consecutive packet starts verify
@@ -533,7 +535,9 @@ class MuxSender:
         After ``cancel_handle().cancel()`` this raises ``CLOSED``, buffered
         data included. Over ``tcp://`` and ``tcps://`` it raises ``BROKEN``
         when the close could not deliver what was sent (as
-        ``Sender.finish()``)."""
+        ``Sender.finish()``). It raises ``BROKEN`` after a send that reported a lost
+        connection, and over ``srt://`` also when the connection was lost
+        before the end, even if the receiver has everything."""
     def is_alive(self) -> bool: ...
     def __enter__(self) -> MuxSender: ...
     def __exit__(

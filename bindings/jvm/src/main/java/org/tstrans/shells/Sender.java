@@ -183,6 +183,10 @@ public class Sender extends NativeHandle {
      * there a reset during the close throws {@code BROKEN} whenever the last send met a
      * full send buffer, also when the receiver had read everything.
      *
+     * <p>It throws {@code BROKEN} after a send that reported a lost connection, and
+     * over {@code srt://} also when the connection was lost before the end, even if
+     * the receiver has everything.
+     *
      * <p>After {@code cancelHandle().cancel()} every call throws the transport's
      * {@code CLOSED}, a repeated one included.
      *

@@ -531,6 +531,10 @@ public class MuxSender extends NativeHandle {
      * {@code tcps://} it throws {@code BROKEN} when the close could not deliver
      * what was sent (as {@link Sender#finish()}).
      *
+     * <p>It throws {@code BROKEN} after a send that reported a lost connection, and
+     * over {@code srt://} also when the connection was lost before the end, even if
+     * the receiver has everything.
+     *
      * @throws BindingException with the kind that says why something was left, else
      *     {@code BROKEN} for what the close could not deliver
      */
