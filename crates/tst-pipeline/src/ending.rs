@@ -149,20 +149,24 @@ pub(crate) fn behind(own: &str, theirs: &str) -> String {
 /// its last sends ended, `ended` the transport's own report
 /// ([`Transport::finish`]), `left` how many of its `unit`s the shell still
 /// holds, `cancelled` whether the cancel was latched before the transport
-/// ended (its own end may latch it).
+/// ended (its own end may latch it), `taken_alive` whether the transport read
+/// alive when the shell took it.
 ///
 /// The first that applies: a cancel, whoever fired it, is `ExplicitClose`; a
 /// failed connection is `Broken`, and any other error of the transport keeps
 /// its kind. A send refused with `Closed` is a failed connection too: an
-/// earlier send reported the loss, and the shell itself has not ended. What
-/// is left is time that ran out with a connection in place,
-/// `Backpressure`, one sentence with both halves' counts.
+/// earlier send reported the loss, and the shell itself has not ended. Not so
+/// for a transport that was dead when the shell took it: its owner had closed
+/// it, or knew of the loss, and it stays `Closed`. What is left is time that
+/// ran out with a connection in place, `Backpressure`, one sentence with both
+/// halves' counts.
 pub(crate) fn report(
     sent: Result<(), TransportError>,
     ended: Result<(), TransportError>,
     left: usize,
     unit: &str,
     cancelled: bool,
+    taken_alive: bool,
 ) -> Result<(), TransportError> {
     use TransportError::{Backpressure, Broken, Closed, ExplicitClose};
     match (sent, ended) {
@@ -192,7 +196,7 @@ pub(crate) fn report(
             errno_code,
             cause,
         }),
-        (Err(Closed), Ok(()) | Err(Closed | Backpressure { .. })) => Err(Broken {
+        (Err(Closed), Ok(()) | Err(Closed | Backpressure { .. })) if taken_alive => Err(Broken {
             msg: format!(
                 "the connection was lost before the end; {}",
                 not_sent(left, unit)

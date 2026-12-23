@@ -43,6 +43,7 @@ use std::sync::{Arc, mpsc};
 use std::thread;
 use std::time::{Duration, Instant};
 
+use tst_core::mpegts::common::Pts90khz;
 use tst_core::mpegts::mux::MuxerConfig;
 use tst_core::transport::{Transport, TransportCancel, TransportError};
 use tst_pipeline::{MuxSender, Sender, SenderConfig, SenderErrorSource, ShellErrorKind};
@@ -976,6 +977,45 @@ fn finish_after_a_send_met_the_loss_is_broken_loopback() {
             !cancelled,
             "{text}"
         );
+    }
+}
+
+/// Nothing was lost: the owner closed the connection before a shell took it,
+/// also one an earlier shell gave back.
+#[test]
+fn finish_over_a_transport_its_owner_had_closed_is_closed_loopback() {
+    let ts = [0x47, 0x1f, 0xff, 0x10].iter().copied().chain([0xff; 184]);
+    let ts: Vec<u8> = ts.cycle().take(BUNDLE).collect();
+    for given_back in [false, true] {
+        let l = StdTcpListener::bind("127.0.0.1:0").expect("bind");
+        let url = format!("tcp://{}", l.local_addr().expect("address"));
+        let closed = || {
+            let mut t = TcpTransport::connect(&url).expect("connect");
+            let peer = l.accept().expect("accept").0;
+            if given_back {
+                t = MuxSender::new(t, MuxerConfig::default())
+                    .expect("MuxSender")
+                    .into_inner();
+            }
+            Transport::close(&mut t);
+            (t, peer)
+        };
+
+        let (t, _peer) = closed();
+        let mut sender = Sender::new(t, SenderConfig::default());
+        let e = sender.send_ts(&ts).expect_err("the transport is closed");
+        assert_eq!(e.kind, ShellErrorKind::Closed, "{e}");
+        let e = sender.finish().expect_err("a bundle is left");
+        assert_eq!(e.kind, ShellErrorKind::Closed, "{e}");
+
+        let (t, _peer) = closed();
+        let sender = MuxSender::new(t, MuxerConfig::default()).expect("MuxSender");
+        let e = sender
+            .send_video(&[0, 0, 0, 1, 0x65, 0x88], Pts90khz::new(0), true)
+            .expect_err("the transport is closed");
+        assert_eq!(e.kind, ShellErrorKind::Closed, "{e}");
+        let e = sender.finish().expect_err("a chunk is left");
+        assert_eq!(e.kind, ShellErrorKind::Closed, "{e}");
     }
 }
 

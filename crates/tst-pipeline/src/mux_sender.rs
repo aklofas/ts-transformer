@@ -232,6 +232,8 @@ struct Inner<T: Transport> {
     /// is empty.
     pending_front_sent: usize,
     closed: bool,
+    /// The transport read alive when this sender took it.
+    taken_alive: bool,
     /// The end was a `finish` that returned an error: every later one says
     /// so, never `Ok`.
     finish_failed: bool,
@@ -307,6 +309,7 @@ impl<T: Transport> MuxSender<T> {
         Ok(Self {
             inner: ShellMutex::new(Inner {
                 muxer,
+                taken_alive: transport.is_alive(),
                 transport,
                 pending_bytes: VecDeque::new(),
                 pending_front_sent: 0,
@@ -1566,7 +1569,7 @@ impl<T: Transport> Inner<T> {
             .is_some_and(|c| c.is_cancelled());
         let ended = end_transport(&mut self.transport);
         let left = self.pending_bytes.len();
-        ending::report(sent, ended, left, "chunk", cancelled)
+        ending::report(sent, ended, left, "chunk", cancelled, self.taken_alive)
     }
 
     /// [`Self::end`] for `close` and drop: what is left makes one warning.

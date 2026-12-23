@@ -226,6 +226,8 @@ pub struct Sender<T: Transport> {
     framing: TsFraming,
     transport: T,
     closed: bool,
+    /// The transport read alive when this sender took it.
+    taken_alive: bool,
     /// The end was a `finish` that returned an error: every later one says
     /// so, never `Ok`.
     finish_failed: bool,
@@ -267,6 +269,7 @@ impl<T: Transport> Sender<T> {
         drop(_enter);
         Self {
             framing: TsFraming::new(config.max_unsynced_bytes),
+            taken_alive: transport.is_alive(),
             transport,
             closed: false,
             finish_failed: false,
@@ -595,7 +598,9 @@ impl<T: Transport> Sender<T> {
     /// - The transport's own error when its connection failed
     ///   ([`TransportError::Broken`], kind `TransportBroken`), also when an
     ///   earlier send reported that already, or it refused
-    ///   the data for good (any other variant keeps its kind).
+    ///   the data for good (any other variant keeps its kind). A transport
+    ///   that was closed before this sender took it stays
+    ///   [`TransportError::Closed`] (kind `Closed`).
     /// - [`TransportError::Backpressure`] (kind `Backpressure`): time ran out
     ///   with a connection in place. The text counts the bundles not sent,
     ///   and what the transport's close could not deliver
@@ -682,7 +687,7 @@ impl<T: Transport> Sender<T> {
             .is_some_and(|c| c.is_cancelled());
         let ended = end_transport(&mut self.transport);
         let left = self.pending_bundles.len();
-        ending::report(sent, ended, left, "bundle", cancelled)?;
+        ending::report(sent, ended, left, "bundle", cancelled, self.taken_alive)?;
         if tail > 0 {
             return Err(TsFramingError::UnsentTail { bytes: tail as u64 }.into());
         }

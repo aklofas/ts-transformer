@@ -39,14 +39,16 @@ fn broken(msg: &str) -> TransportError {
     }
 }
 
-/// A transport whose sends before the end are refused, so the shell keeps
-/// them. `at_end` answers a send after `begin_end`, `ended` is what its
-/// `finish` returns, `opts_in` what `begin_end` answers.
+/// A transport whose sends before the end are refused with `before`, so the
+/// shell keeps them. `at_end` answers a send after `begin_end`, `ended` is
+/// what its `finish` returns, `opts_in` what `begin_end` answers.
 struct Script {
     calls: Calls,
     cancel: Arc<ReportingCancel>,
     opts_in: bool,
     began: bool,
+    alive: bool,
+    before: TransportError,
     at_end: Box<dyn FnMut() -> Result<(), TransportError> + Send>,
     ended: Result<(), TransportError>,
     /// The library's wake lands inside `finish`.
@@ -60,6 +62,8 @@ impl Script {
             cancel: Arc::default(),
             opts_in: true,
             began: false,
+            alive: true,
+            before: refused("full"),
             at_end: Box::new(at_end),
             ended: Ok(()),
             woken_in_finish: false,
@@ -81,14 +85,14 @@ impl Transport for Script {
         if self.began {
             (self.at_end)()
         } else {
-            Err(refused("full"))
+            Err(self.before.clone())
         }
     }
     fn max_payload(&self) -> usize {
         1316
     }
     fn is_alive(&self) -> bool {
-        true
+        self.alive
     }
     fn begin_end(&mut self, left: Option<Duration>) -> bool {
         self.calls.lock().unwrap().push(match left {
@@ -589,8 +593,9 @@ fn a_second_finish_after_a_failed_one_is_closed() {
     assert_eq!(s.finish().unwrap_err().kind, ShellErrorKind::Closed);
 }
 
-/// A transport whose last send lost its connection answers `Closed` from
-/// then on. That is no close of the caller's.
+/// A transport whose send met the loss reports it once and answers `Closed`
+/// from then on. That is no close of the caller's. An RTSP push whose
+/// client thread is gone answers `Closed` without having reported anything.
 #[test]
 fn a_finish_after_a_send_that_lost_the_connection_is_broken_with_the_count() {
     fn lost(msg: &str) -> TransportError {
@@ -624,25 +629,69 @@ fn a_finish_after_a_send_that_lost_the_connection_is_broken_with_the_count() {
         ),
     ];
     for (ended, bundles, chunks) in rows {
-        let script = || Script::new(|| Err(TransportError::Closed)).ended(ended.clone());
-        let (mut s, _) = sender(script(), 2);
-        assert_eq!(source(s.finish().unwrap_err()), bundles);
-        assert_eq!(s.finish().unwrap_err().kind, ShellErrorKind::Closed);
-        let (m, _) = mux_sender(script(), 2);
-        assert_eq!(mux_source(m.finish().unwrap_err()), chunks);
-        assert_eq!(m.finish().unwrap_err().kind, ShellErrorKind::Closed);
+        for before in [broken("reset"), TransportError::Closed] {
+            let script = || Script {
+                before: before.clone(),
+                ..Script::new(|| Err(TransportError::Closed)).ended(ended.clone())
+            };
+            let (mut s, _) = sender(script(), 2);
+            assert_eq!(source(s.finish().unwrap_err()), bundles);
+            assert_eq!(s.finish().unwrap_err().kind, ShellErrorKind::Closed);
+            let (m, _) = mux_sender(script(), 2);
+            assert_eq!(mux_source(m.finish().unwrap_err()), chunks);
+            assert_eq!(m.finish().unwrap_err().kind, ShellErrorKind::Closed);
 
-        // The caller's cancel, before or after the loss, still wins.
-        let (mut s, _) = sender(script(), 2);
-        s.cancel_handle().unwrap().cancel();
-        assert_eq!(
-            source(s.finish().unwrap_err()),
-            TransportError::ExplicitClose
-        );
+            // The caller's cancel, before or after the loss, still wins.
+            let (mut s, _) = sender(script(), 2);
+            s.cancel_handle().unwrap().cancel();
+            assert_eq!(
+                source(s.finish().unwrap_err()),
+                TransportError::ExplicitClose
+            );
+        }
     }
     // Nothing was held: there is nothing to report.
     let (mut s, _) = sender(Script::new(|| Err(TransportError::Closed)), 0);
     s.finish().unwrap();
+}
+
+/// Nothing was lost: the transport's owner had closed it. What the
+/// transport's own end reports still stands.
+#[test]
+fn a_finish_over_a_transport_closed_before_the_shell_took_it_is_closed() {
+    let rows = [
+        (Ok(()), TransportError::Closed, TransportError::Closed),
+        (
+            Err(TransportError::Closed),
+            TransportError::Closed,
+            TransportError::Closed,
+        ),
+        (
+            Err(broken("9 bytes were lost")),
+            broken("9 bytes were lost; 1 bundle was not sent"),
+            broken("9 bytes were lost; 1 chunk was not sent"),
+        ),
+    ];
+    for (ended, bundle, chunk) in rows {
+        let script = || Script {
+            alive: false,
+            before: TransportError::Closed,
+            ..Script::new(|| Err(TransportError::Closed)).ended(ended.clone())
+        };
+        let mut s = Sender::new(script(), SenderConfig::default());
+        let e = s.send_ts(&ts_packets(7)).unwrap_err();
+        assert_eq!(source(e), TransportError::Closed);
+        assert_eq!(source(s.finish().unwrap_err()), bundle);
+        assert_eq!(s.finish().unwrap_err().kind, ShellErrorKind::Closed);
+
+        let m = MuxSender::new(script(), video_config()).expect("mux sender");
+        let e = m
+            .send_video(&[0, 0, 0, 1, 0x65, 0x88], Pts90khz::new(0), true)
+            .unwrap_err();
+        assert_eq!(mux_source(e), TransportError::Closed);
+        assert_eq!(mux_source(m.finish().unwrap_err()), chunk);
+        assert_eq!(m.finish().unwrap_err().kind, ShellErrorKind::Closed);
+    }
 }
 
 /// After a `finish` that succeeded, and after a `close` that lost data.
