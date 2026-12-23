@@ -225,37 +225,42 @@ not, `finish` makes one attempt. Over `srt://`, `udp://` and `rist://` a
 message waits for up to 1 s (over `udp://` measured on Linux; another
 system may refuse a send into a full buffer with an error at once, which
 fails the end at once), and the whole end takes at most 5 s (over SRT
-the configured `linger` where that is longer, and up to 1 s more, because
-libsrt counts its linger in seconds). libsrt drops what it could not
-deliver for about 1 s, so a receiver that pauses for that long loses data
-whatever the end waits for. Over SRT `finish` also waits, for as long as
-the `linger`, until the receiver has acknowledged everything, and reports
-what it has not. A connection lost with bytes unacknowledged is `Broken`.
-So is one that was lost before the end and that libsrt has removed, which it
-does within about a second: what the receiver got is then not known, even if
-it read everything and left first. Without a linger, `linger=0` included, it waits until
-nothing has been acknowledged for 1 s, 5 s in all; `close` and a drop then
-do not wait for the receiver and discard what it has not acknowledged; UDP, RTP and RIST have no acknowledgement the library can
-read, so there `Ok(())` means "handed to the network". What a transport did not take is the
+the configured `linger` where that is longer, and up to 1 s more,
+because libsrt counts its linger in seconds). libsrt drops what it could
+not deliver for about 1 s, so a receiver that pauses for that long loses
+data whatever the end waits for. Over SRT `finish` also waits, for as
+long as the `linger`, until the receiver has acknowledged everything,
+and reports what it has not. A connection lost with bytes unacknowledged
+is `Broken`. So is one that was lost before the end and that libsrt has
+removed, which it does at once to about a second later: what the
+receiver got is then not known, even if it read everything and left
+first. Without a linger, `linger=0` included, it waits until nothing has
+been acknowledged for 1 s, 5 s in all; `close` and a drop then do not
+wait for the receiver and discard what it has not acknowledged; UDP, RTP
+and RIST have no acknowledgement the library can read, so there `Ok(())`
+means "handed to the network". What a transport did not take is the
 result of `finish`, by the first of these that applies: a fired cancel
-(`ExplicitClose`, kind `Closed`), a failed connection (`Broken`), time
-that ran out with a connection in place (`Backpressure`); the text counts
-the bundles that were not sent. That error is final. The sender has
-ended, so there is nothing to retry, and every later `finish` returns
-`ExplicitClose` with a text that says so; after a `finish` that
-succeeded a later one returns `Ok(())`.
+(`ExplicitClose`, kind `Closed`), a failed connection (`Broken`, also
+when an earlier send has reported it already), time that ran out with a
+connection in place (`Backpressure`); the text counts the bundles that
+were not sent. That error is final. The sender has ended, so there is
+nothing to retry, and every later `finish` returns `ExplicitClose` with
+a text that says so; after a `finish` that succeeded a later one returns
+`Ok(())`.
+
 `close` and drop end the same way and report nothing: bundles the
 transport did not take, or bytes they could not send as TS, leave one
-`tracing` warning with their count; a `ManagedTransport` logs the messages
-left in its gap buffer in a warning of its own. After a cancel, and in a drop while a
-panic unwinds, an end does not wait: it makes one attempt. A binding's `close()` cancels first and sends nothing
-buffered; end a binding's sender with `finish()` (C has none: flush,
-then close). The cancel a binding's `close()` fires is not the caller's:
-the transport is closed in order. After the caller's own cancel,
-`close` and drop end the transport with `Transport::abandon` instead,
-which resets a `tcp://` or `tcps://` connection whose written bytes have
-not left the machine; `finish` never does (see
-[A cancelled TCP sender resets](/docs/reference/srt-cancel-handle.md#a-cancelled-tcp-sender-resets)).
+`tracing` warning with their count; a `ManagedTransport` logs the
+messages left in its gap buffer in a warning of its own. After a cancel,
+and in a drop while a panic unwinds, an end does not wait: it makes one
+attempt. A binding's `close()` cancels first and sends nothing buffered;
+end a binding's sender with `finish()` (C has none: flush, then close).
+The cancel a binding's `close()` fires is not the caller's: the
+transport is closed in order. After the caller's own cancel, `close` and
+drop end the transport with `Transport::abandon` instead, which resets a
+`tcp://` or `tcps://` connection whose written bytes have not left the
+machine; `finish` never does (see [A cancelled TCP sender
+resets](/docs/reference/srt-cancel-handle.md#a-cancelled-tcp-sender-resets)).
 
 `SenderConfig` has two knobs:
 
@@ -679,9 +684,12 @@ policy. In `Blocking` mode no attempt starts once the time is up, and a
 backoff that would outlast it is not waited for. A dial that does not go
 through the factory's cancel slot can take longer than the end has.
 
-`finish()` then says what is left: `Broken` ("the connection was lost and
-not replaced: 4 queued messages were not sent"), also after a worker that
-gave up, or `Backpressure` with a connection in place. Messages that
+`finish()` then says what is left: `Broken` ("the connection was lost
+and not replaced: 4 queued messages were not sent"), also after a worker
+that gave up, or `Backpressure` with a connection in place. A connection
+lost while the sender was idle, with nothing left to send, is not
+dialled again: over `srt://` `finish()` answers `Broken` at once,
+because what the lost connection delivered is not known. Messages that
 `DropOldest` evicted before the end are in the statistics, not in this
 report. After a cancel, so also in a binding's `close()`, nothing is
 waited for. Dropping a bare `ManagedTransport` never waits.

@@ -275,10 +275,13 @@ Rust a managed transport has `ManagedTransport::with_end_timeout`.
 **`finish()` over `srt://` answers `BROKEN` although the receiver has everything**
 
 "The connection was lost before the end, and what the receiver got is not
-known": the receiver closed first. Within about a second libsrt removes the
-connection, and its count of acknowledged data with it. End the sender while
+known": the receiver closed first. At once to about a second later libsrt
+removes the connection, and its count of acknowledged data with it. End the sender while
 the receiver is still connected, or read this answer as "delivery not
 confirmed".
+
+A text that also counts bundles comes after a send that had already reported
+the lost connection. Every transport answers `BROKEN` then.
 
 **`finish()` blocks an async task**
 

@@ -230,6 +230,10 @@ wanted, call `close()`: without a linger it discards what the receiver has
 not acknowledged. The plain Python and JVM senders set no linger of their
 own.
 
+A receiver that leaves first makes `finish()` answer `Broken`, even if it
+has everything: see
+[A sender's end](/docs/troubleshooting.md#a-senders-end).
+
 Receivers don't have an outbound queue to drain, so the receiver preset
 leaves `linger` at libsrt's default. `Role::Receiver` (the default) does
 not set `SRTO_SENDER`.

@@ -208,6 +208,7 @@ fn main() -> Result<(), Box<dyn std::error::Error>> {
 
     // Allow delivery in this short demo before finishing the stream.
     std::thread::sleep(Duration::from_millis(500));
+    // Fails if the receiver has left first.
     sender.finish()?;
     Ok(())
 }

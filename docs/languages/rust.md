@@ -122,7 +122,8 @@ fn main() -> Result<(), Box<dyn std::error::Error>> {
 
     // finish(): fallible graceful shutdown — drains any buffered tail
     // and reports whether it was delivered (close() is the prompt,
-    // best-effort primitive and returns ()).
+    // best-effort primitive and returns ()). It fails if the receiver
+    // has left first.
     sender.finish()?;
     Ok(())
 }
