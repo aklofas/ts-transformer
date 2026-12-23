@@ -272,6 +272,14 @@ needs for the data that is still on its way: over `srt://` a longer
 `linger=<seconds>`, which a managed sender opened from a URL follows too. In
 Rust a managed transport has `ManagedTransport::with_end_timeout`.
 
+**`finish()` over `srt://` answers `BROKEN` although the receiver has everything**
+
+"The connection was lost before the end, and what the receiver got is not
+known": the receiver closed first. Within about a second libsrt removes the
+connection, and its count of acknowledged data with it. End the sender while
+the receiver is still connected, or read this answer as "delivery not
+confirmed".
+
 **`finish()` blocks an async task**
 
 An end waits on the calling thread, for seconds with a slow receiver. In

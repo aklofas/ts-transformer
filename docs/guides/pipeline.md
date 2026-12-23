@@ -230,10 +230,10 @@ libsrt counts its linger in seconds). libsrt drops what it could not
 deliver for about 1 s, so a receiver that pauses for that long loses data
 whatever the end waits for. Over SRT `finish` also waits, for as long as
 the `linger`, until the receiver has acknowledged everything, and reports
-what it has not. That includes a connection lost with bytes unacknowledged,
-when a send or the wait meets the loss; once libsrt has removed the lost
-connection, which it does within about a second, nothing is known of what
-arrived and `finish` returns `Ok(())`. Without a linger, `linger=0` included, it waits until
+what it has not. A connection lost with bytes unacknowledged is `Broken`.
+So is one that was lost before the end and that libsrt has removed, which it
+does within about a second: what the receiver got is then not known, even if
+it read everything and left first. Without a linger, `linger=0` included, it waits until
 nothing has been acknowledged for 1 s, 5 s in all; `close` and a drop then
 do not wait for the receiver and discard what it has not acknowledged; UDP, RTP and RIST have no acknowledgement the library can
 read, so there `Ok(())` means "handed to the network". What a transport did not take is the
