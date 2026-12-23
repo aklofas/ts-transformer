@@ -135,8 +135,15 @@ const DRAIN_SLACK: Duration = Duration::from_millis(50);
 /// off. It reports what was left: the bytes not acknowledged, and those libsrt
 /// dropped as too late since the end began. That is `Backpressure` with the
 /// connection in place, `Broken` when it was lost, `ExplicitClose` after a
-/// cancel. On a connection libsrt has already removed nothing is known of
-/// what arrived, and it returns `Ok`.
+/// cancel.
+///
+/// A connection lost before the end can be asked only until libsrt removes
+/// its socket, which it does within about a second. Until then `finish`
+/// returns `Ok` when everything was acknowledged and `Broken` with the count
+/// when not. After that, and after a send or a receive that met the loss and
+/// gave the socket up, what the receiver got is not known, and `finish`
+/// returns `Broken` and says so. That includes a receiver that read
+/// everything and then left first.
 ///
 /// Without a linger a close discards what is not acknowledged yet, so
 /// `finish` waits by the end's own rule instead: until everything is
@@ -406,18 +413,29 @@ impl SrtTransport {
     /// would linger or, without a linger, by the end's own rule, and reports
     /// what is left (see the type's docs, "The end of a sender").
     fn wait_until_acknowledged(&self) -> Result<(), TransportError> {
-        // A send that failed has reported the lost connection.
-        let Some(socket) = self.socket.as_ref().filter(|_| !self.send_failed) else {
+        // Our own close fires the cancel too and leaves no socket: it comes
+        // first.
+        if self.closed {
             return Ok(());
-        };
-        let Some(mut held) = socket.unacknowledged() else {
-            // Not known. After a cancel, which closed the socket, something
-            // may be left; a socket libsrt has removed had broken before.
-            return if self.cancel.is_cancelled() || crate::exit_guard::is_exiting() {
-                Err(TransportError::ExplicitClose)
-            } else {
-                Ok(())
-            };
+        }
+        let count = self
+            .socket
+            .as_ref()
+            .and_then(|s| Some((s, s.unacknowledged()?)));
+        let Some((socket, mut held)) = count else {
+            // A cancel closes the socket. Otherwise the connection was lost,
+            // and libsrt has removed the socket or a call that met the loss
+            // gave it up.
+            if self.cancel.is_cancelled() || crate::exit_guard::is_exiting() {
+                return Err(TransportError::ExplicitClose);
+            }
+            return Err(TransportError::Broken {
+                msg: "the connection was lost before the end, and what the receiver got is \
+                      not known"
+                    .into(),
+                errno_code: Some(SrtErrno::Connection.raw_code()),
+                cause: BrokenCause::Unspecified,
+            });
         };
         let mut dropped = socket.dropped_too_late().unwrap_or(0);
         let (linger, left, dropped_before) = match &self.end {
@@ -1352,6 +1370,110 @@ mod tests {
                     if msg.contains("bytes were not acknowledged")),
                 "{e:?}"
             );
+        }
+
+        /// Waits until libsrt has removed the socket of a lost connection.
+        fn wait_until_removed(t: &SrtTransport) {
+            let socket = t.socket.as_ref().expect("not closed by us");
+            let deadline = Instant::now() + scaled(Duration::from_secs(20));
+            while socket.unacknowledged().is_some() {
+                assert!(Instant::now() < deadline, "libsrt kept the socket");
+                std::thread::sleep(Duration::from_millis(10));
+            }
+        }
+
+        /// A connection that was lost and removed with `read`: whether the
+        /// receiver had read and acknowledged everything first.
+        fn removed(read: bool) -> Option<SrtTransport> {
+            let (mut t, mut listener) = unread(None)?;
+            if read {
+                let (mut peer, _) = listener.accept().expect("accept");
+                t.send_bytes(&[0x47; 1316]).expect("sent");
+                peer.recv(&mut [0; 1500]).expect("the receiver reads it");
+                let deadline = Instant::now() + scaled(Duration::from_secs(20));
+                while t.socket.as_ref().expect("connected").unacknowledged() != Some(0) {
+                    assert!(Instant::now() < deadline, "never acknowledged");
+                    std::thread::sleep(Duration::from_millis(5));
+                }
+                peer.close();
+            } else {
+                fill(&mut t);
+            }
+            drop(listener);
+            wait_until_removed(&t);
+            Some(t)
+        }
+
+        fn assert_not_known(r: Result<(), TransportError>, case: &str) {
+            assert!(
+                matches!(&r, Err(TransportError::Broken { msg, .. })
+                    if msg.contains("what the receiver got is not known")),
+                "{case}: {r:?}"
+            );
+        }
+
+        #[test]
+        fn srt_finish_on_a_removed_connection_reads_broken_loopback() {
+            for read in [false, true] {
+                for begun in [false, true] {
+                    let Some(mut t) = removed(read) else {
+                        return;
+                    };
+                    if begun {
+                        t.begin_end(None);
+                    }
+                    let case = format!("read {read}, begun {begun}");
+                    assert_not_known(t.finish(), &case);
+                    assert!(t.finish().is_ok(), "{case}: it has ended");
+                }
+            }
+        }
+
+        /// The send reported the loss; `finish` does not take it back.
+        #[test]
+        fn srt_finish_after_a_send_met_the_loss_reads_broken_loopback() {
+            let Some(mut t) = removed(true) else {
+                return;
+            };
+            let e = t.send_bytes(&[0x47; 1316]).expect_err("no connection");
+            assert!(matches!(e, TransportError::Broken { .. }), "{e:?}");
+            assert_not_known(t.finish(), "after the send");
+        }
+
+        #[test]
+        fn a_cancel_of_a_removed_srt_connection_reads_the_cancel_loopback() {
+            for sent in [false, true] {
+                let Some(mut t) = removed(true) else {
+                    return;
+                };
+                t.srt_cancel_handle().cancel();
+                if sent {
+                    let e = t.send_bytes(&[0x47; 1316]).expect_err("cancelled");
+                    assert!(matches!(e, TransportError::ExplicitClose), "{e:?}");
+                }
+                let r = t.finish();
+                assert!(
+                    matches!(r, Err(TransportError::ExplicitClose)),
+                    "sent {sent}: {r:?}"
+                );
+            }
+        }
+
+        /// The close fires the socket's cancel and leaves no socket either.
+        #[test]
+        fn srt_finish_after_our_own_close_is_quiet_loopback() {
+            type End = fn(&mut SrtTransport);
+            let ends: [(&str, End); 2] = [("close", |t| t.close()), ("abandon", |t| t.abandon())];
+            for (name, end) in ends {
+                let Some((mut live, _listener)) = unread(None) else {
+                    return;
+                };
+                end(&mut live);
+                assert_eq!(live.finish(), Ok(()), "{name}");
+                let mut lost = removed(true).expect("loopback is available");
+                end(&mut lost);
+                assert_eq!(lost.finish(), Ok(()), "{name}, removed");
+            }
         }
 
         /// libsrt drops at a send what it could not deliver for about 1 s: the
