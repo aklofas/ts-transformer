@@ -1058,6 +1058,250 @@ fn tick_buffer_full_changes_nothing() {
     assert_eq!(drain_all(&mut a), drain_all(&mut b));
 }
 
+// ── Slow, late and interrupted video ────────────────────────────────────────
+
+/// Pushes `events` in order, draining as it goes, and returns the wire.
+/// `(true, pts)` is a video access unit (the first one a key frame),
+/// `(false, pts)` a metadata unit.
+fn mux_video_and_klv(events: impl IntoIterator<Item = (bool, i64)>) -> Vec<u8> {
+    let mut mux = default_mux();
+    let mut key = true;
+    let mut ts = Vec::new();
+    for (video, pts) in events {
+        let pts = Pts90khz::new(pts);
+        if video {
+            mux.push_video(&h264(key), pts, key).unwrap();
+            key = false;
+        } else {
+            mux.push_klv(&klv(), pts, 0).unwrap();
+        }
+        ts.extend(drain_all(&mut mux));
+    }
+    ts
+}
+
+fn pcr_gaps(ts: &[u8]) -> Vec<i64> {
+    pcr_bases(ts)
+        .windows(2)
+        .map(|w| diff33(w[1], w[0]))
+        .collect()
+}
+
+fn discontinuities(ts: &[u8]) -> usize {
+    pcr_packets(ts).iter().filter(|p| p.1 & 0x80 != 0).count()
+}
+
+/// A frame every two seconds and metadata at 10 Hz on the same timeline.
+/// Between two frames the PCR pauses until the metadata has run on for more
+/// than a second, then follows the metadata; the next frame finds the clock
+/// behind it and gets its full lead, with nothing signalled.
+#[test]
+fn metadata_carries_the_pcr_between_frames_two_seconds_apart() {
+    let ts = mux_video_and_klv((0..=80i64).flat_map(|i| {
+        let t = 90_000 + i * 9_000; // eight seconds
+        (i % 20 == 0)
+            .then_some((true, t))
+            .into_iter()
+            .chain([(false, t)])
+    }));
+    assert_eq!(discontinuities(&ts), 0);
+    assert_eq!(leads(&ts, 0x1011), vec![(0x1011, LEAD); 5]);
+    // After each frame: 1.1 s to the first metadata unit that is more than a
+    // second on, then a PCR with every unit up to and including the frame.
+    let one_frame: Vec<i64> = [99_000].into_iter().chain([9_000; 9]).collect();
+    assert_eq!(pcr_gaps(&ts), one_frame.repeat(4));
+}
+
+/// The same video with metadata stamped a second and a half ahead of it.
+/// The metadata leaves the clock too far ahead to be reordering, so every
+/// frame after the first opens a new time base, signalled, at its full lead.
+#[test]
+fn metadata_over_a_second_ahead_makes_each_slow_frame_a_new_time_base() {
+    let ts = mux_video_and_klv((0..=80i64).flat_map(|i| {
+        let t = 90_000 + i * 9_000;
+        (i % 20 == 0)
+            .then_some((true, t))
+            .into_iter()
+            .chain([(false, t + 135_000)])
+    }));
+    assert_eq!(leads(&ts, 0x1011), vec![(0x1011, LEAD); 5]);
+    let on_frames: Vec<bool> = parse(&ts)
+        .iter()
+        .filter(|p| p.decode_ts.is_some())
+        .map(|p| p.pcr.unwrap().0 & 0x80 != 0)
+        .collect();
+    assert_eq!(on_frames, vec![false, true, true, true, true]);
+    assert_eq!(discontinuities(&ts), 4, "and on no other packet");
+}
+
+/// Ticks between frames two seconds apart keep the PCR at its interval and
+/// keep the metadata off the clock, however far ahead it is stamped.
+#[test]
+fn ticks_hold_the_pcr_interval_between_frames_two_seconds_apart() {
+    for ahead in [0, 135_000] {
+        let mut mux = default_mux();
+        for i in 0..=200i64 {
+            let t = 90_000 + i * 3_600; // eight seconds, a step every 40 ms
+            if i % 50 == 0 {
+                mux.push_video(&h264(i == 0), Pts90khz::new(t), i == 0)
+                    .unwrap();
+            } else {
+                mux.tick(1, Pts90khz::new(t)).unwrap();
+            }
+            if i % 5 == 0 {
+                mux.push_klv(&klv(), Pts90khz::new(t + ahead), 0).unwrap();
+            }
+        }
+        let ts = drain_all(&mut mux);
+        assert_eq!(discontinuities(&ts), 0, "metadata {ahead} ahead");
+        assert_eq!(
+            leads(&ts, 0x1011),
+            vec![(0x1011, LEAD); 5],
+            "metadata {ahead} ahead"
+        );
+        assert_eq!(pcr_gaps(&ts), vec![3_600; 200], "metadata {ahead} ahead");
+    }
+}
+
+/// Metadata runs for half a second before the first frame of video on the
+/// same timeline. The PCR it started carries on into the video: no step
+/// back, nothing signalled, the full lead from the first frame on.
+#[test]
+fn first_video_after_metadata_continues_the_clock_at_the_full_lead() {
+    let ts = mux_video_and_klv((0..5i64).map(|i| (false, 90_000 + i * 9_000)).chain(
+        (0..30i64).flat_map(|i| {
+            let t = 135_000 + i * 3_000;
+            [(true, t), (false, t)]
+        }),
+    ));
+    let bases = pcr_bases(&ts);
+    assert_eq!(
+        bases[..6],
+        [81_000, 90_000, 99_000, 108_000, 117_000, 126_000]
+    );
+    assert_monotonic(&bases);
+    assert_eq!(discontinuities(&ts), 0);
+    let leads = leads(&ts, 0x1011);
+    assert_eq!(leads.len(), 30);
+    assert!(leads.iter().all(|(_, l)| *l >= LEAD), "{leads:?}");
+}
+
+/// The first frame is stamped half a second behind the metadata pushed
+/// before it. The PCR holds, unsignalled, until the video passes it; the
+/// frames before that have less than the lead, the frames after it all of it.
+#[test]
+fn first_video_within_a_second_behind_metadata_holds_the_pcr() {
+    let ts = mux_video_and_klv(
+        [(false, 126_000), (false, 135_000)]
+            .into_iter()
+            .chain((0..30i64).map(|i| (true, 90_000 + i * 3_000))),
+    );
+    let pcrs = pcr_packets(&ts);
+    // The key frame repeats the clock; the frame at 141 000 is the first
+    // whose own time minus the lead is a PCR interval past it.
+    assert_eq!(
+        pcrs[..4].iter().map(|p| p.2).collect::<Vec<_>>(),
+        vec![117_000, 126_000, 126_000, 132_000]
+    );
+    assert_eq!(discontinuities(&ts), 0);
+    assert_monotonic(&pcr_bases(&ts));
+    let leads = leads(&ts, 0x1011);
+    assert_eq!(leads.len(), 30);
+    for (i, (_, lead)) in leads.into_iter().enumerate() {
+        assert_eq!(lead >= LEAD, i >= 15, "frame {i} lead {lead}");
+    }
+}
+
+/// The first frame is stamped a second and a half behind the metadata
+/// pushed before it: it opens a new time base, signalled once, and has its
+/// full lead, as has every frame after it.
+#[test]
+fn first_video_over_a_second_behind_metadata_opens_a_new_time_base() {
+    let ts = mux_video_and_klv(
+        [(false, 216_000), (false, 225_000)]
+            .into_iter()
+            .chain((0..30i64).map(|i| (true, 90_000 + i * 3_000))),
+    );
+    let pcrs = pcr_packets(&ts);
+    assert_eq!(
+        pcrs[..4],
+        [
+            (0x1011, 0x10, 207_000),
+            (0x1011, 0x10, 216_000),
+            (0x1011, 0x80 | 0x40 | 0x10, 81_000),
+            (0x1011, 0x10, 87_000),
+        ]
+    );
+    assert_eq!(discontinuities(&ts), 1);
+    let leads = leads(&ts, 0x1011);
+    assert_eq!(leads.len(), 30);
+    assert!(leads.iter().all(|(_, l)| *l >= LEAD), "{leads:?}");
+}
+
+/// Nothing is pushed for five seconds, then for five minutes. A forward
+/// step of any such length is the same timeline: the PCR moves on with the
+/// video, nothing is signalled and every frame keeps its full lead.
+#[test]
+fn a_gap_with_every_stream_silent_is_not_a_restart() {
+    for gap in [5 * 90_000i64, 300 * 90_000] {
+        let resume = 117_000 + gap;
+        let ts = mux_video_and_klv(
+            (0..10i64)
+                .map(|i| (true, 90_000 + i * 3_000))
+                .chain((0..10i64).map(|i| (true, resume + i * 3_000))),
+        );
+        assert_eq!(discontinuities(&ts), 0, "gap {gap}");
+        let bases = pcr_bases(&ts);
+        assert_eq!(bases.len(), 10, "gap {gap}: {bases:?}");
+        assert_eq!(bases[5], m33(resume - LEAD), "gap {gap}");
+        assert_monotonic(&bases);
+        let leads = leads(&ts, 0x1011);
+        assert_eq!(leads.len(), 20);
+        assert!(
+            leads.iter().all(|(_, l)| *l >= LEAD),
+            "gap {gap}: {leads:?}"
+        );
+    }
+}
+
+/// The video pauses for five seconds, then for five minutes, and metadata at
+/// 10 Hz goes on. The metadata carries the PCR from a second into the gap to
+/// its end; the video then takes the clock over where it stands: nothing is
+/// signalled and every frame keeps its full lead.
+#[test]
+fn a_video_gap_bridged_by_metadata_keeps_one_time_base() {
+    for seconds in [5i64, 300] {
+        let resume = 90_000 + seconds * 90_000;
+        let ts = mux_video_and_klv(
+            [(true, 90_000)]
+                .into_iter()
+                .chain((1..seconds * 10).map(|i| (false, 90_000 + i * 9_000)))
+                .chain((0..30i64).flat_map(|i| {
+                    let t = resume + i * 3_000;
+                    [(true, t), (false, t)]
+                })),
+        );
+        assert_eq!(discontinuities(&ts), 0, "{seconds} s");
+        let leads = leads(&ts, 0x1011);
+        assert_eq!(leads.len(), 31);
+        assert!(
+            leads.iter().all(|(_, l)| *l >= LEAD),
+            "{seconds} s: {leads:?}"
+        );
+        // The first metadata unit in the gap is 100 ms after the last frame,
+        // the first one more than a second past that is 1.2 s after it.
+        let gaps = pcr_gaps(&ts);
+        assert_eq!(gaps[0], 108_000, "{seconds} s");
+        let to_the_first_frame = (seconds * 10 - 12) as usize;
+        assert_eq!(
+            gaps[1..=to_the_first_frame],
+            vec![9_000; to_the_first_frame],
+            "{seconds} s"
+        );
+        assert!(gaps[to_the_first_frame + 1..].iter().all(|g| *g == 6_000));
+    }
+}
+
 // ── reconfigure ─────────────────────────────────────────────────────────────
 
 fn one_video_program(number: u16, pmt_pid: u16, video_pids: &[u16]) -> MuxerConfig {
