@@ -542,15 +542,15 @@ gets less.
   same effect. `tick` between pushes prevents it; push in timestamp order.
 - **When the PCR stream comes back** less than a second behind the clock
   the other PIDs left, the PCR holds until it catches up, and PAT/PMT
-  wait with the clock. Until the stream passes the clock, its frames have
-  less than the configured lead and can be late: the PCR in a frame's
-  packet is then already past the frame's decode time. Metadata pushed
-  first and stamped 500 ms ahead of the video, for example, makes the
-  first key frame 400 ms late at the default lead. Such a stream does not
-  meet the 90 ms the release soak asks for (below). More than a second
-  behind, it restarts the time base (below). Push the first video access
-  unit before the first KLV unit for the same reason: a KLV unit pushed
-  first sets the clock.
+  wait with the clock. Until its decode time is `pcr_lead_ms` past the
+  clock, a frame has less than the configured lead and can be late: the
+  last PCR sent before it, or with it, is then already past its decode
+  time. Metadata pushed first and stamped 500 ms ahead of the video, for
+  example, makes the first key frame 400 ms late at the default lead.
+  Such a stream does not meet the 90 ms the release qualification asks
+  for (below). More than a second behind, it restarts the time base
+  (below). Push the first video access unit before the first KLV unit for
+  the same reason: a KLV unit pushed first sets the clock.
 - **Late metadata.** A KLV, audio, data or subtitle unit pushed after
   the clock has passed its PTS is muxed all the same.
   `MuxerStats::late_metadata_pushes` counts them. A stream whose PES
@@ -559,12 +559,12 @@ gets less.
   output of 0.10.0 and earlier, which wrote PCR = PTS and let a key
   frame step the PCR back.
 
-The release qualification covers the default. Every stream in its interop
-matrix and its soak is muxed with a lead of 100 ms, and the soak fails an
-MPEG-TS stream in which an access unit of the PCR stream has a lead below
-90 ms. The library accepts every setting from 0 to 1000, but no other
-setting is soaked, and a lead below 90 ms is outside what a release soak
-covers. See
+The release qualification covers the default. Every stream this library
+muxes for the interop matrix and the release soak has a lead of 100 ms,
+and both hold the MPEG-TS they check to a lead of at least 90 ms for
+every access unit of the PCR stream. The library accepts every setting
+from 0 to 1000, but the matrix and the soak run no other setting, and a
+lead below 90 ms is outside what they accept. See
 [Validation evidence](/docs/project/validation-evidence.md#what-each-profiles-oracle-proves).
 
 ### Timeline restarts
