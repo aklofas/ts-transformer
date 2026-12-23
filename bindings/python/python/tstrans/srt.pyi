@@ -771,8 +771,8 @@ class ManagedMuxSender:
         Unlike ``close()`` this does not cancel a parked send first.
         After ``cancel_handle().cancel()`` this raises ``CLOSED``, buffered
         data included. It raises ``BROKEN`` when the connection was lost and
-        not replaced, and also when it was lost before the end with nothing
-        left to send, even if the receiver has everything."""
+        not replaced, and can also do so when it was lost before the end with
+        nothing left to send, even if the receiver has everything."""
     def is_alive(self) -> bool: ...
     def __enter__(self) -> ManagedMuxSender: ...
     def __exit__(

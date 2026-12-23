@@ -789,13 +789,13 @@ fn tcp_mux_sender_finish_reports_the_drain_error() {
     // The code is the push's TST_E_TRANSPORT, not TST_E_CLOSED: that terminal
     // write LATCHED the transport dead (`TcpTransport::dead_error`,
     // `crates/tst-tcp/src/transport.rs`), so the drain's send is refused as
-    // closed, which the shell reports as the lost connection it is. This is
+    // closed, which the shell reports as the failed transport it is. This is
     // the arm the five empty-drain `_finish` tests never reach.
     let finish_rc = unsafe { tst_tcp_mux_sender_finish(h) };
     assert_eq!(
         finish_rc,
         TstError::Transport as i32,
-        "_finish must report the lost connection as the failing push did"
+        "_finish must report the failed transport as the failing push did"
     );
     let msg = unsafe { std::ffi::CStr::from_ptr(tstrans::error::tst_get_last_error_str()) }
         .to_str()

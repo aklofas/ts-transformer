@@ -4618,9 +4618,10 @@ int tst_managed_demux_receiver_recv_event(struct tst_managed_demux_receiver_t *p
  *
  * A sender whose reconnect gave up returns `TST_E_TRANSPORT` here,
  * without latching the transport dead. The last-error string names the
- * drain. So does one whose connection was lost before the end with nothing
- * left to send, even if the receiver has everything: libsrt can then no
- * longer say what arrived, and no new connection is dialled.
+ * drain. A sender whose connection was lost before the end with nothing left
+ * to send can return `TST_E_TRANSPORT` too, even if the receiver has
+ * everything: libsrt can then no longer say what arrived, and no new
+ * connection is dialled.
  *
  * Returns `TST_E_INVALID_CONFIG` on a null pointer. Like every entry
  * point, a call after `tst_managed_mux_sender_close` has freed the
@@ -6344,11 +6345,10 @@ struct TstMuxPublisher *tst_mux_publisher_with_config_hls(struct TstPublisher *h
  * it — call `tst_mux_sender_cancel` first if that is not wanted. The
  * handle must still be freed with `tst_mux_sender_close`.
  *
- * After a send that reported a lost connection (`TST_E_TRANSPORT`) this
- * call returns `TST_E_TRANSPORT` too, and the last-error string counts what
- * was not sent. It returns that also when the connection was lost before the
- * end, even if the receiver has everything: libsrt can then no longer say
- * what arrived.
+ * After a send that returned `TST_E_TRANSPORT` this call returns it too, and
+ * the last-error string counts what was not sent. It can also return
+ * that when the connection was lost before the end, even if the receiver has
+ * everything: libsrt can then no longer say what arrived.
  *
  * Returns `TST_E_INVALID_CONFIG` on a null pointer. Like every entry
  * point, a call after `tst_mux_sender_close` has freed the pointer is a
@@ -8164,9 +8164,8 @@ struct TstRistDemuxReceiver *tst_rist_demux_receiver_open(const char *url,
  * it — call `tst_rist_mux_sender_cancel` first if that is not wanted. The
  * handle must still be freed with `tst_rist_mux_sender_close`.
  *
- * After a send that reported a lost connection (`TST_E_TRANSPORT`) this
- * call returns `TST_E_TRANSPORT` too, and the last-error string counts what
- * was not sent.
+ * After a send that returned `TST_E_TRANSPORT` this call returns it too, and
+ * the last-error string counts what was not sent.
  *
  * Returns `TST_E_INVALID_CONFIG` on a null pointer. Like every entry
  * point, a call after `tst_rist_mux_sender_close` has freed the pointer is a
@@ -9309,9 +9308,8 @@ struct TstRtpDemuxReceiver *tst_rtp_demux_receiver_open(const char *url,
  * it — call `tst_rtp_mux_sender_cancel` first if that is not wanted. The
  * handle must still be freed with `tst_rtp_mux_sender_close`.
  *
- * After a send that reported a lost connection (`TST_E_TRANSPORT`) this
- * call returns `TST_E_TRANSPORT` too, and the last-error string counts what
- * was not sent.
+ * After a send that returned `TST_E_TRANSPORT` this call returns it too, and
+ * the last-error string counts what was not sent.
  *
  * Returns `TST_E_INVALID_CONFIG` on a null pointer. Like every entry
  * point, a call after `tst_rtp_mux_sender_close` has freed the pointer is a
@@ -12932,9 +12930,8 @@ struct TstTcpDemuxReceiver *tst_tcp_demux_receiver_open(const char *url,
  * it — call `tst_tcp_mux_sender_cancel` first if that is not wanted. The
  * handle must still be freed with `tst_tcp_mux_sender_close`.
  *
- * After a send that reported a lost connection (`TST_E_TRANSPORT`) this
- * call returns `TST_E_TRANSPORT` too, and the last-error string counts what
- * was not sent.
+ * After a send that returned `TST_E_TRANSPORT` this call returns it too, and
+ * the last-error string counts what was not sent.
  *
  * Returns `TST_E_INVALID_CONFIG` on a null pointer. Like every entry
  * point, a call after `tst_tcp_mux_sender_close` has freed the pointer is a
@@ -13974,9 +13971,8 @@ struct TstUdpDemuxReceiver *tst_udp_demux_receiver_open(const char *url,
  * it — call `tst_udp_mux_sender_cancel` first if that is not wanted. The
  * handle must still be freed with `tst_udp_mux_sender_close`.
  *
- * After a send that reported a lost connection (`TST_E_TRANSPORT`) this
- * call returns `TST_E_TRANSPORT` too, and the last-error string counts what
- * was not sent.
+ * After a send that returned `TST_E_TRANSPORT` this call returns it too, and
+ * the last-error string counts what was not sent.
  *
  * Returns `TST_E_INVALID_CONFIG` on a null pointer. Like every entry
  * point, a call after `tst_udp_mux_sender_close` has freed the pointer is a

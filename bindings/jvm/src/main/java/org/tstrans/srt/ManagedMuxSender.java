@@ -546,8 +546,8 @@ public final class ManagedMuxSender extends NativeHandle {
      * ({@code CLOSED}), buffered data included.
      *
      * <p>It throws {@code BROKEN} when the connection was lost and not replaced, and
-     * also when it was lost before the end with nothing left to send, even if the
-     * receiver has everything.
+     * can also do so when it was lost before the end with nothing left to send, even
+     * if the receiver has everything.
      *
      * @throws SrtException with the kind that says why something was left
      */

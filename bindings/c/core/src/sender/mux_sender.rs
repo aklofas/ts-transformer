@@ -642,11 +642,10 @@ pub unsafe extern "C" fn tst_mux_sender_cancel(p: *mut TstMuxSender) -> libc::c_
 /// it — call `tst_mux_sender_cancel` first if that is not wanted. The
 /// handle must still be freed with `tst_mux_sender_close`.
 ///
-/// After a send that reported a lost connection (`TST_E_TRANSPORT`) this
-/// call returns `TST_E_TRANSPORT` too, and the last-error string counts what
-/// was not sent. It returns that also when the connection was lost before the
-/// end, even if the receiver has everything: libsrt can then no longer say
-/// what arrived.
+/// After a send that returned `TST_E_TRANSPORT` this call returns it too, and
+/// the last-error string counts what was not sent. It can also return
+/// that when the connection was lost before the end, even if the receiver has
+/// everything: libsrt can then no longer say what arrived.
 ///
 /// Returns `TST_E_INVALID_CONFIG` on a null pointer. Like every entry
 /// point, a call after `tst_mux_sender_close` has freed the pointer is a
@@ -1397,9 +1396,10 @@ pub unsafe extern "C" fn tst_managed_mux_sender_cancel(p: *mut TstManagedMuxSend
 ///
 /// A sender whose reconnect gave up returns `TST_E_TRANSPORT` here,
 /// without latching the transport dead. The last-error string names the
-/// drain. So does one whose connection was lost before the end with nothing
-/// left to send, even if the receiver has everything: libsrt can then no
-/// longer say what arrived, and no new connection is dialled.
+/// drain. A sender whose connection was lost before the end with nothing left
+/// to send can return `TST_E_TRANSPORT` too, even if the receiver has
+/// everything: libsrt can then no longer say what arrived, and no new
+/// connection is dialled.
 ///
 /// Returns `TST_E_INVALID_CONFIG` on a null pointer. Like every entry
 /// point, a call after `tst_managed_mux_sender_close` has freed the

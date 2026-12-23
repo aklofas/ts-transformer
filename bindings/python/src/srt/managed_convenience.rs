@@ -615,8 +615,9 @@ impl PyManagedMuxSender {
     /// keeps the slot and `finish()` waits behind it; `close()` instead
     /// if that is not wanted. After `cancel_handle().cancel()`, `finish()`
     /// raises `CLOSED`, buffered data included. It raises `BROKEN` when the
-    /// connection was lost and not replaced, and also when it was lost before
-    /// the end with nothing left to send, even if the receiver has everything.
+    /// connection was lost and not replaced, and can also do so when it was
+    /// lost before the end with nothing left to send, even if the receiver has
+    /// everything.
     fn finish(&self, py: Python<'_>) -> PyResult<()> {
         // lossless shutdown: drains the muxer through the transport, documented to wait behind a send in flight
         match crate::util::allow_threads_parking(py, || {

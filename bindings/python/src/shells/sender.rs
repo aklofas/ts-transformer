@@ -252,9 +252,9 @@ impl PySender {
     /// It does not cancel: a `send_bytes` parked on another thread keeps
     /// the shell and `finish()` waits behind it; `close()` instead if that
     /// is not wanted. After `cancel_handle().cancel()` it raises `CLOSED`,
-    /// buffered data included. It raises `BROKEN` after a send that reported a lost
-    /// connection, and over `srt://` also when the connection was lost before
-    /// the end, even if the receiver has everything.
+    /// buffered data included. It raises `BROKEN` after a send that raised
+    /// `BROKEN`, and over `srt://` it can also do so when the connection was
+    /// lost before the end, even if the receiver has everything.
     fn finish(&self, py: Python<'_>) -> PyResult<()> {
         // lossless shutdown: drains through the transport, documented to wait behind a send in flight
         match crate::util::allow_threads_parking(py, || {

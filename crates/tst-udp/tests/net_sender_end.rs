@@ -78,7 +78,7 @@ fn a_udp_finish_after_a_send_that_failed_is_broken() {
         } else {
             assert_eq!(e.kind, ShellErrorKind::TransportBroken, "{text}");
             assert!(
-                text.contains("the connection was lost before the end"),
+                text.contains("the transport had failed before the end"),
                 "{text}"
             );
             assert!(text.ends_with("; 1 bundle was not sent"), "{text}");

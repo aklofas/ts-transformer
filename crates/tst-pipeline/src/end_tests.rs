@@ -608,13 +608,13 @@ fn a_finish_after_a_send_that_lost_the_connection_is_broken_with_the_count() {
     let rows: [(Result<(), TransportError>, TransportError, TransportError); 4] = [
         (
             Ok(()),
-            lost("the connection was lost before the end; 2 bundles were not sent"),
-            lost("the connection was lost before the end; 2 chunks were not sent"),
+            lost("the transport had failed before the end; 2 bundles were not sent"),
+            lost("the transport had failed before the end; 2 chunks were not sent"),
         ),
         (
             Err(TransportError::Closed),
-            lost("the connection was lost before the end; 2 bundles were not sent"),
-            lost("the connection was lost before the end; 2 chunks were not sent"),
+            lost("the transport had failed before the end; 2 bundles were not sent"),
+            lost("the transport had failed before the end; 2 chunks were not sent"),
         ),
         // The transport knows more than the shell.
         (

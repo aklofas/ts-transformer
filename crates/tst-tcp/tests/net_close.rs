@@ -973,7 +973,7 @@ fn finish_after_a_send_met_the_loss_is_broken_loopback() {
         drop(l.accept().expect("accept"));
         let text = assert_finish_after_the_loss(sender_that_met_the_loss(t), cancelled);
         assert_eq!(
-            text.contains("the connection was lost before the end"),
+            text.contains("the transport had failed before the end"),
             !cancelled,
             "{text}"
         );

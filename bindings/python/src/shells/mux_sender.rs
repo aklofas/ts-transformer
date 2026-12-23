@@ -653,9 +653,10 @@ impl PyMuxSender {
     /// `close()` instead if that is not wanted. After
     /// `cancel_handle().cancel()`, `finish()` raises `CLOSED`, buffered data
     /// included. Over `tcp://` and `tcps://` it raises `BROKEN` when the
-    /// close could not deliver what was sent. It raises `BROKEN` after a send that reported a lost
-    /// connection, and over `srt://` also when the connection was lost before
-    /// the end, even if the receiver has everything.
+    /// close could not deliver what was sent. It raises `BROKEN` after a send
+    /// that raised `BROKEN`, and over `srt://` it can also do so when the
+    /// connection was lost before the end, even if the receiver has
+    /// everything.
     fn finish(&self, py: Python<'_>) -> PyResult<()> {
         // lossless shutdown: drains the muxer through the transport, documented to wait behind a send in flight
         match crate::util::allow_threads_parking(py, || {

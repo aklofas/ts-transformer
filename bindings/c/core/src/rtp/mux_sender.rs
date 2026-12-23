@@ -117,9 +117,8 @@ pub unsafe extern "C" fn tst_rtp_mux_sender_close(p: *mut TstRtpMuxSender) {
 /// it — call `tst_rtp_mux_sender_cancel` first if that is not wanted. The
 /// handle must still be freed with `tst_rtp_mux_sender_close`.
 ///
-/// After a send that reported a lost connection (`TST_E_TRANSPORT`) this
-/// call returns `TST_E_TRANSPORT` too, and the last-error string counts what
-/// was not sent.
+/// After a send that returned `TST_E_TRANSPORT` this call returns it too, and
+/// the last-error string counts what was not sent.
 ///
 /// Returns `TST_E_INVALID_CONFIG` on a null pointer. Like every entry
 /// point, a call after `tst_rtp_mux_sender_close` has freed the pointer is a

@@ -198,7 +198,7 @@ pub(crate) fn report(
         }),
         (Err(Closed), Ok(()) | Err(Closed | Backpressure { .. })) if taken_alive => Err(Broken {
             msg: format!(
-                "the connection was lost before the end; {}",
+                "the transport had failed before the end; {}",
                 not_sent(left, unit)
             ),
             errno_code: None,
