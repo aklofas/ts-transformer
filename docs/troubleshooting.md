@@ -282,8 +282,9 @@ sender while the receiver is still connected, or read this answer as
 
 A text that also counts bundles comes when something was still waiting to be
 sent. After a send that answered `BROKEN`, `finish()` answers `BROKEN` over
-every transport: "the transport had failed before the end; 1 bundle was not
-sent", or the transport's own reason with the count.
+every transport that does not reconnect: "the transport had failed before the
+end; 1 bundle was not sent", or the transport's own reason with the count. A
+managed sender may dial again, and then answers by the new connection.
 
 **`finish()` blocks an async task**
 

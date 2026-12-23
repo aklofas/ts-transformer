@@ -599,7 +599,8 @@ impl<T: Transport> Sender<T> {
     ///   ([`TransportError::Broken`], kind `TransportBroken`), also when an
     ///   earlier send reported that already, or it refused
     ///   the data for good (any other variant keeps its kind). A transport
-    ///   that was closed before this sender took it stays
+    ///   that was already closed when this sender took it, by its owner or
+    ///   after a loss its owner had been told of, stays
     ///   [`TransportError::Closed`] (kind `Closed`).
     /// - [`TransportError::Backpressure`] (kind `Backpressure`): time ran out
     ///   with a connection in place. The text counts the bundles not sent,
