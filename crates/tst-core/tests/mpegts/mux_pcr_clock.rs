@@ -1207,6 +1207,7 @@ fn first_video_within_a_second_behind_metadata_holds_the_pcr() {
     assert_monotonic(&pcr_bases(&ts));
     let leads = leads(&ts, 0x1011);
     assert_eq!(leads.len(), 30);
+    assert!(leads[0].1 < 0, "the first frame is late against the PCR");
     for (i, (_, lead)) in leads.into_iter().enumerate() {
         assert_eq!(lead >= LEAD, i >= 15, "frame {i} lead {lead}");
     }
