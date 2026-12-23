@@ -541,11 +541,16 @@ gets less.
   Pushing a second of metadata ahead of the video it belongs to has the
   same effect. `tick` between pushes prevents it; push in timestamp order.
 - **When the PCR stream comes back** less than a second behind the clock
-  the other PIDs left, the PCR holds until it catches up (its frames get
-  a short lead meanwhile, and PAT/PMT wait with the clock). More than a
-  second behind, it restarts the time base (below). Push the first video
-  access unit before the first KLV unit for the same reason: a KLV unit
-  pushed first sets the clock.
+  the other PIDs left, the PCR holds until it catches up, and PAT/PMT
+  wait with the clock. Until the stream passes the clock, its frames have
+  less than the configured lead and can be late: the PCR in a frame's
+  packet is then already past the frame's decode time. Metadata pushed
+  first and stamped 500 ms ahead of the video, for example, makes the
+  first key frame 400 ms late at the default lead. Such a stream does not
+  meet the 90 ms the release soak asks for (below). More than a second
+  behind, it restarts the time base (below). Push the first video access
+  unit before the first KLV unit for the same reason: a KLV unit pushed
+  first sets the clock.
 - **Late metadata.** A KLV, audio, data or subtitle unit pushed after
   the clock has passed its PTS is muxed all the same.
   `MuxerStats::late_metadata_pushes` counts them. A stream whose PES
