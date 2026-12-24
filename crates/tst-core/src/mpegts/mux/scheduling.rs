@@ -62,6 +62,9 @@ struct ClockStep {
     psi: bool,
     /// No set goes out; the program takes `clock` as its PSI anchor.
     psi_anchor: bool,
+    /// The clock a restart leaves, when a PCR-only packet must repeat it
+    /// before the new time base opens.
+    repeat: Option<u64>,
     /// A PCR-only packet goes out on the PCR PID before the payload.
     pcr_only: bool,
     /// The push's first packet carries the PCR.
@@ -141,15 +144,9 @@ impl Muxer {
                     (candidate, advance >= self.pcr_interval_90khz, false)
                 } else if on_pcr && advance < -TIMELINE_RESTART_90KHZ {
                     // Too far behind to be reordering: the PCR stream is on
-                    // a new timeline. A new time base needs two PCRs on the
-                    // current one first (H.222.0 §2.7.2); until then this
-                    // push repeats the clock in a PCR, so that the next one
-                    // finds the two it needs.
-                    if slot.pcrs_on_time_base >= 2 {
-                        (candidate, true, true)
-                    } else {
-                        (clock, true, false)
-                    }
+                    // a new timeline, and no timestamp of it may precede its
+                    // first PCR (H.222.0 §2.4.3.5), so it opens here.
+                    (candidate, true, true)
                 } else {
                     // Never backward: a candidate behind the clock holds it.
                     (clock, false, false)
@@ -170,6 +167,9 @@ impl Muxer {
             clock: new_clock,
             psi,
             psi_anchor,
+            // The time base a restart leaves must have had two PCRs
+            // (H.222.0 §2.7.2). A clock that is set has had one.
+            repeat: slot.clock.filter(|_| restart && slot.pcrs_on_time_base < 2),
             pcr_only: pcr_due && (tick || (!on_pcr && !live)),
             first_pcr: on_pcr && !tick && (pcr_due || force_pcr),
             restart,
@@ -186,8 +186,8 @@ impl Muxer {
         } else {
             0
         };
-        if self.queue.len() + psi_packets + usize::from(step.pcr_only) + payload_pkts
-            > self.config.buffer_packets
+        let pcr_packets = usize::from(step.repeat.is_some()) + usize::from(step.pcr_only);
+        if self.queue.len() + psi_packets + pcr_packets + payload_pkts > self.config.buffer_packets
         {
             return Err(MuxError::BufferFull {
                 capacity_packets: self.config.buffer_packets as u64,
@@ -265,19 +265,14 @@ impl Muxer {
         } else if step.psi_anchor {
             self.slots[prog_idx].psi_last = PsiAnchor::At(step.clock);
         }
+        if let Some(old_clock) = step.repeat {
+            self.queue_pcr_only(prog_idx, Pcr27mhz::new(old_clock * 300), false);
+        }
         let pcr = Pcr27mhz::new(step.clock * 300);
         if step.pcr_only {
             // Keeps the PCR PID within `pcr_interval_ms` when its own stream
             // is not pushing (KLV-only traffic on a video-PCR program).
-            let mut pkt = [0u8; 188];
-            write_pcr_only_packet(
-                &mut pkt,
-                self.slots[prog_idx].pcr_pid,
-                pcr,
-                step.restart,
-                &self.counters,
-            );
-            self.queue.push_back(pkt);
+            self.queue_pcr_only(prog_idx, pcr, step.restart);
         }
         let slot = &mut self.slots[prog_idx];
         if step.restart {
@@ -309,6 +304,20 @@ impl Muxer {
             discontinuity: step.restart && step.first_pcr,
             clock: step.clock,
         }
+    }
+
+    /// Queue a packet on program `prog_idx`'s PCR PID that carries `pcr` and
+    /// no payload.
+    fn queue_pcr_only(&mut self, prog_idx: usize, pcr: Pcr27mhz, discontinuity: bool) {
+        let mut pkt = [0u8; 188];
+        write_pcr_only_packet(
+            &mut pkt,
+            self.slots[prog_idx].pcr_pid,
+            pcr,
+            discontinuity,
+            &self.counters,
+        );
+        self.queue.push_back(pkt);
     }
 
     /// Count a push whose PES carries `pts` on a PID other than the PCR PID

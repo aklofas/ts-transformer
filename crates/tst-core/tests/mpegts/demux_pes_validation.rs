@@ -39,26 +39,32 @@ use tst_core::mpegts::mux::{
 // PTS anomaly distinct from PCR anomaly
 // =====================================================================
 
-/// Build a synthetic TS stream with two H.264 PESes on PID 0x101 where the
-/// second has a PTS far behind the first. Demuxer should emit
+/// Build a synthetic TS stream with two H.264 PESes on PID 0x102 where the
+/// second has a PTS far behind the first. The PCR is on another PID: on the
+/// PCR PID the muxer signals such a step as a new time base, and a signalled
+/// step is no anomaly. Demuxer should emit
 /// `NonConformantIssue::PtsAnomaly` (NOT `PcrAnomaly`).
 #[test]
 fn demux_b4_backward_pts_emits_pts_anomaly_not_pcr_anomaly() {
     let cfg = {
         let mut prog = MuxerProgramConfigBuilder::new(1, 0x100);
         prog.add_video(0x101, VideoCodec::H264);
+        prog.add_video(0x102, VideoCodec::H264);
+        prog.pcr_pid(0x101);
         let mut b = MuxerConfig::builder();
         b.add_program(prog.build());
         b.build().unwrap()
     };
     let mut mux = Muxer::new(cfg).unwrap();
-    let video_handle = mux.video_handles()[0];
+    let (pcr_handle, video_handle) = (mux.video_handles()[0], mux.video_handles()[1]);
     let au = [
         // AUD + IDR (minimal H.264 AU shape per existing test convention)
         0x00, 0x00, 0x00, 0x01, 0x09, 0x10, 0x00, 0x00, 0x00, 0x01, 0x65, 0xAA, 0xBB,
     ];
     // Big PTS first, then a PTS far in the past (well past the -90_000-tick
     // threshold the demuxer uses to call out backward-PTS).
+    mux.push_video_to(pcr_handle, &au, Pts90khz::new(1_000_000), true)
+        .unwrap();
     mux.push_video_to(video_handle, &au, Pts90khz::new(1_000_000), true)
         .unwrap();
     mux.push_video_to(video_handle, &au, Pts90khz::new(100_000), true)
@@ -74,9 +80,7 @@ fn demux_b4_backward_pts_emits_pts_anomaly_not_pcr_anomaly() {
     }
 
     // The PES-path backward-PTS check must surface PtsAnomaly with delta in
-    // 90 kHz ticks (≈ -900_000). The PCR-path may *separately* emit
-    // PcrAnomaly with delta in 27 MHz ticks (≈ -270_000_000) because the
-    // muxer's PCR clock follows PTS — that's the PCR-side concern.
+    // 90 kHz ticks (≈ -900_000). The PCR stays on the other PID's timeline.
     // The PTS check is asserted by: at least one event is PtsAnomaly (the new
     // variant) instead of every backward-PTS being lumped under PcrAnomaly.
     let pts_anomaly_seen = events.iter().any(|e| {
@@ -90,7 +94,7 @@ fn demux_b4_backward_pts_emits_pts_anomaly_not_pcr_anomaly() {
     });
     assert!(
         pts_anomaly_seen,
-        "expected PtsAnomaly variant on PID 0x101, got {events:?}"
+        "expected PtsAnomaly variant on PID 0x102, got {events:?}"
     );
 
     // Specifically: the PES-path no longer emits PcrAnomaly with a 90-kHz-scale

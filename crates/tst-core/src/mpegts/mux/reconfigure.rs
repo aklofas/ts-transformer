@@ -243,8 +243,7 @@ impl Muxer {
     /// signalled. The streams of a program share one timeline; if the
     /// stream the PCR moves to is stamped behind the clock, the PCR holds
     /// until its timestamps pass it, and if it is more than a second
-    /// behind, it opens a new time base, signalled as one (with its second
-    /// push when the old time base has fewer than two PCRs). A
+    /// behind, its first push opens a new time base, signalled as one. A
     /// program that is new in this call starts its own clock with its
     /// first push.
     ///

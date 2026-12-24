@@ -1050,7 +1050,7 @@ fn a_restart_on_a_program_that_saw_a_set_sends_a_set_at_once() {
 #[test]
 fn stamps_that_jump_by_two_to_the_32_never_send_two_sets_in_one_push() {
     // A step of exactly 2^32 reads as -2^32 on the 33-bit clock: a time-base
-    // restart once two PCRs are on the time base, which sends a set by design.
+    // restart, which sends a set by design.
     // Whatever the mix, no push sends more than one set, and a set is whole.
     let mut mux = Muxer::new(video_programs(3, 100, false)).unwrap();
     let au = synthetic_nal::h264_au(64, false);

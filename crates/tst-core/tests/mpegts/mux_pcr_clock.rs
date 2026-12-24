@@ -38,6 +38,7 @@ fn pid(p: &[u8]) -> u16 {
 
 struct Pkt {
     pid: u16,
+    cc: u8,
     /// Adaptation-field flags byte and 33-bit PCR base, when PCR_flag is set.
     pcr: Option<(u8, u64)>,
     /// DTS when the PES header has one, else PTS, when a PES starts here
@@ -88,6 +89,7 @@ fn parse(ts: &[u8]) -> Vec<Pkt> {
             }
             Pkt {
                 pid: pid(p),
+                cc: p[3] & 0x0F,
                 pcr,
                 decode_ts,
                 has_payload,
@@ -895,39 +897,207 @@ fn restart_twice_quickly(mux: &mut Muxer) {
     }
     mux.push_video(&h264(true), Pts90khz::new(0), true).unwrap(); // restart
     mux.push_video(&h264(true), Pts90khz::new(-200_000), true)
-        .unwrap(); // one PCR on the new base: too soon
+        .unwrap(); // and again, with one PCR on the new time base
 }
 
-/// H.222.0 §2.7.2: at least two PCRs between time-base discontinuities.
+/// Asserts that the first access unit stamped `restart_at` on `pcr_pid`
+/// opens a new time base, and that the one it leaves had a single PCR of its
+/// own. `ts` is everything the muxer wrote; `before` lists the decode times
+/// of the units on `pcr_pid` ahead of the restart.
+fn assert_restarts_after_one_pcr(ts: &[u8], pcr_pid: u16, before: &[i64], restart_at: i64) {
+    let pkts = parse(ts);
+    let at = pkts
+        .iter()
+        .position(|p| p.pid == pcr_pid && p.decode_ts == Some(m33(restart_at)))
+        .expect("the unit is on the wire");
+    assert_eq!(
+        pkts[at].pcr.map(|(flags, base)| (flags & 0x90, base)),
+        Some((0x90, m33(restart_at - LEAD))),
+        "the unit's own first packet carries the flagged PCR"
+    );
+
+    // H.222.0 §2.4.3.5: no timestamp of the new time base ahead of it.
+    let earlier: Vec<u64> = pkts[..at]
+        .iter()
+        .filter(|p| p.pid == pcr_pid)
+        .filter_map(|p| p.decode_ts)
+        .collect();
+    assert_eq!(earlier, before.iter().map(|t| m33(*t)).collect::<Vec<_>>());
+
+    // PAT, PMT, then the old clock once more in a packet of its own.
+    let order: Vec<u16> = pkts[at - 3..at].iter().map(|p| p.pid).collect();
+    assert_eq!(order, [0x0000, 0x1000, pcr_pid]);
+    assert!(!pkts[at - 1].has_payload);
+
+    // Two PCRs on the time base it leaves, the second a repeat of the first.
+    let old: Vec<(u8, u64)> = pkts[..at].iter().filter_map(|p| p.pcr).collect();
+    let since = old.iter().rposition(|p| p.0 & 0x80 != 0).unwrap_or(0);
+    assert_eq!(old[since..].len(), 2, "{old:?}");
+    assert_eq!(old[since + 1], (0x10, old[since].1));
+
+    assert_continuity(&pkts, pcr_pid);
+}
+
+/// H.222.0 §2.4.3.3: the counter steps on every packet with a payload and
+/// stands still on one without.
+fn assert_continuity(pkts: &[Pkt], pid: u16) {
+    let mut last = None;
+    for (i, p) in pkts.iter().enumerate().filter(|(_, p)| p.pid == pid) {
+        if let Some(last) = last {
+            let step = u8::from(p.has_payload);
+            assert_eq!(p.cc, (last + step) & 0x0F, "packet {i}");
+        }
+        last = Some(p.cc);
+    }
+}
+
+/// H.222.0 §2.7.2: at least two PCRs between time-base discontinuities. A
+/// second restart right after the first finds one, so the clock is repeated
+/// in a PCR-only packet before the new time base opens on that same push.
 #[test]
-fn second_restart_waits_for_two_pcrs() {
+fn second_restart_after_one_pcr_repeats_the_clock_first() {
     let mut mux = default_mux();
     restart_twice_quickly(&mut mux);
-    let pcrs = pcr_packets(&drain_all(&mut mux));
-    assert_eq!(pcrs.iter().filter(|p| p.1 & 0x80 != 0).count(), 1);
-    assert_eq!(
-        pcrs[pcrs.len() - 1].2,
-        m33(-LEAD),
-        "the refused push repeats the clock"
+    let ts = drain_all(&mut mux);
+    assert_restarts_after_one_pcr(
+        &ts,
+        0x1011,
+        &[900_000, 903_600, 907_200, 910_800, 914_400, 0],
+        -200_000,
     );
+    assert_eq!(discontinuities(&ts), 2);
 }
 
-/// A restart that came too soon is not forgotten: the next push on the PCR
-/// PID starts the new time base, so the clock never stays frozen behind a
-/// timeline the producer has left.
+/// The push after a second restart carries on the time base that restart
+/// opened: nothing is signalled and no PSI is forced.
 #[test]
-fn refused_restart_is_honoured_on_the_next_push() {
+fn push_after_a_second_restart_carries_its_time_base_on() {
     let mut mux = default_mux();
     restart_twice_quickly(&mut mux);
     let _ = drain_all(&mut mux);
     mux.push_video(&h264(false), Pts90khz::new(-196_400), false)
         .unwrap();
     let ts = drain_all(&mut mux);
-    assert_eq!(pid(&ts[..188]), 0x0000, "PSI first");
-    let pcrs = pcr_packets(&ts);
-    assert_eq!(pcrs.len(), 1);
-    assert_eq!(pcrs[0].1, 0x80 | 0x10);
-    assert_eq!(pcrs[0].2, m33(-196_400 - LEAD));
+    assert_eq!(psi_count(&ts), 0);
+    assert_eq!(pcr_packets(&ts), vec![(0x1011, 0x10, m33(-196_400 - LEAD))]);
+}
+
+/// Video whose second frame is stamped more than a second behind its first.
+#[test]
+fn video_that_steps_back_on_its_second_push_restarts_on_it() {
+    let ts = mux_video_and_klv(
+        [(true, 900_000)]
+            .into_iter()
+            .chain((0..30i64).map(|i| (true, 90_000 + i * 3_000))),
+    );
+    assert_restarts_after_one_pcr(&ts, 0x1011, &[900_000], 90_000);
+    let leads = leads(&ts, 0x1011);
+    assert_eq!(leads.len(), 31);
+    assert!(leads.iter().all(|(_, l)| *l >= LEAD), "{leads:?}");
+}
+
+/// One metadata unit sets the clock, and the first frame is stamped a second
+/// and a half behind it.
+#[test]
+fn first_video_over_a_second_behind_one_metadata_unit_restarts_on_it() {
+    let ts = mux_video_and_klv(
+        [(false, 225_000)]
+            .into_iter()
+            .chain((0..30i64).map(|i| (true, 90_000 + i * 3_000))),
+    );
+    assert_restarts_after_one_pcr(&ts, 0x1011, &[], 90_000);
+    let leads = leads(&ts, 0x1011);
+    assert_eq!(leads.len(), 30);
+    assert!(leads.iter().all(|(_, l)| *l >= LEAD), "{leads:?}");
+}
+
+/// A program that stays through `reconfigure` keeps its clock. After one PCR
+/// the PCR moves to a stream stamped more than a second behind it.
+#[test]
+fn pcr_moved_after_one_pcr_to_a_stream_far_behind_restarts_on_its_first_push() {
+    let mut mux = Muxer::new(one_video_program(1, 0x1000, &[0x100, 0x101])).unwrap();
+    let a = mux.video_handles()[0];
+    mux.push_video_to(a, &h264(true), Pts90khz::new(900_000), true)
+        .unwrap();
+    mux.reconfigure(one_video_program(1, 0x1000, &[0x101]))
+        .unwrap();
+    let b = mux.video_handles()[0];
+    for i in 0..10i64 {
+        mux.push_video_to(b, &h264(i == 0), Pts90khz::new(450_000 + i * 3_000), i == 0)
+            .unwrap();
+    }
+    let ts = drain_all(&mut mux);
+    assert_restarts_after_one_pcr(&ts, 0x101, &[], 450_000);
+    let leads = leads(&ts, 0x101);
+    assert_eq!(leads.len(), 10);
+    assert!(leads.iter().all(|(_, l)| *l >= LEAD), "{leads:?}");
+}
+
+/// A producer that steps back over a second on every push gets a new time
+/// base on every push. Each costs three packets beside the access unit: the
+/// PAT, the PMT and the repeated PCR.
+#[test]
+fn stepping_back_on_every_push_costs_three_packets_a_push() {
+    let mut mux = default_mux();
+    let one_packet = &h264(false)[..40];
+    let push = |mux: &mut Muxer, i: i64| {
+        mux.push_video(one_packet, Pts90khz::new(9_000_000 - i * 180_000), false)
+            .unwrap();
+        drain_all(mux)
+    };
+    let mut all = push(&mut mux, 0);
+    for i in 1..10i64 {
+        let ts = push(&mut mux, i);
+        assert_eq!(
+            ts.chunks_exact(188).map(pid).collect::<Vec<_>>(),
+            vec![0x0000, 0x1000, 0x1011, 0x1011],
+            "push {i}"
+        );
+        let base = |i: i64| m33(9_000_000 - i * 180_000 - LEAD);
+        assert_eq!(
+            pcr_packets(&ts),
+            vec![(0x1011, 0x10, base(i - 1)), (0x1011, 0x90, base(i))],
+            "push {i}"
+        );
+        all.extend(ts);
+    }
+    assert_continuity(&parse(&all), 0x1011);
+}
+
+/// A restart that does not fit, with the repeated PCR as the packet too many,
+/// is refused whole: the retry gives the bytes of a muxer that never saw the
+/// refused push.
+#[test]
+fn buffer_full_at_a_restart_changes_nothing() {
+    let one_packet = &h264(false)[..40];
+    let twin = || {
+        let mut cfg = MuxerConfig::default();
+        cfg.buffer_packets = 10;
+        let mut mux = Muxer::new(cfg).unwrap();
+        // PAT + PMT + five access units with one PCR between them: room for
+        // three packets, and the restart needs four.
+        for i in 0..5i64 {
+            mux.push_video(one_packet, Pts90khz::new(900_000 + i * 300), false)
+                .unwrap();
+        }
+        assert_eq!(mux.pending_packets(), 7);
+        mux
+    };
+    let restart = |mux: &mut Muxer| mux.push_video(one_packet, Pts90khz::new(90_000), false);
+    let (mut refused, mut never_pushed) = (twin(), twin());
+    assert!(matches!(
+        restart(&mut refused),
+        Err(MuxError::BufferFull { .. })
+    ));
+    assert_eq!(refused.pending_packets(), 7);
+    let before = drain_all(&mut refused);
+    assert_eq!(before, drain_all(&mut never_pushed));
+    restart(&mut refused).unwrap();
+    restart(&mut never_pushed).unwrap();
+    let ts = drain_all(&mut refused);
+    assert_eq!(ts, drain_all(&mut never_pushed));
+    let units: Vec<i64> = (0..5).map(|i| 900_000 + i * 300).collect();
+    assert_restarts_after_one_pcr(&[before, ts].concat(), 0x1011, &units, 90_000);
 }
 
 /// A backward step of under a second is a reorder, not a restart: the PCR
@@ -1028,6 +1198,34 @@ fn tick_on_a_restart_carries_the_discontinuity_bit() {
         vec![0x0000, 0x1000, 0x1011]
     );
     assert_eq!(pcr_packets(&ts), vec![(0x1011, 0x90, 711_000)]);
+}
+
+/// A tick that restarts after one PCR writes that clock again first, then
+/// the flagged PCR in a packet of its own. The next push carries that time
+/// base on.
+#[test]
+fn tick_that_restarts_after_one_pcr_repeats_the_clock_first() {
+    let mut mux = default_mux();
+    mux.push_video(&h264(true), Pts90khz::new(900_000), true)
+        .unwrap();
+    let mut all = drain_all(&mut mux);
+    mux.tick(1, Pts90khz::new(720_000)).unwrap();
+    let ts = drain_all(&mut mux);
+    assert_eq!(
+        ts.chunks_exact(188).map(pid).collect::<Vec<_>>(),
+        vec![0x0000, 0x1000, 0x1011, 0x1011]
+    );
+    assert_eq!(
+        pcr_packets(&ts),
+        vec![(0x1011, 0x10, 891_000), (0x1011, 0x90, 711_000)]
+    );
+    all.extend(ts);
+    mux.push_video(&h264(true), Pts90khz::new(723_600), true)
+        .unwrap();
+    let ts = drain_all(&mut mux);
+    assert_eq!(pcr_packets(&ts), vec![(0x1011, 0x40 | 0x10, 714_600)]);
+    all.extend(ts);
+    assert_continuity(&parse(&all), 0x1011);
 }
 
 #[test]
