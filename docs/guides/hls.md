@@ -445,16 +445,17 @@ refused and counted in `connections_refused_cap` (16 viewers and 4 such
 clients at a cap of 16: 1 request in about 1 400 failed after one retry). A
 client that takes a few bytes within every bound is not stalled and holds its
 place until `min_send_rate` judges it (clients that read 1.5 to 2 KB every 0.5
-to 2 s over a 1 500-byte link: 8 to 11 of 100 served). An `hlss://` client is
-idle during its handshake, so clients that read nothing and connect again take
-its place, from any address. On Windows, where only a connection never written
-to is idle, one request on each connection holds its place until
-`request_timeout`, so about 26 new connections a second would hold the default
-256 (read from the code, not measured). Keep the default loopback bind, or put
-a reverse proxy in front of the server, when clients are not trusted. Behind a
-proxy, as on a loopback bind, every client is one source: no newcomer takes a
-stalled place, and the proxy's own limits are what keep one client from every
-place.
+to 2 s over a 1 500-byte link: 8 to 11 of 100 served), or for as long as it
+stays just above it (that no newcomer takes its place is read from the code,
+not measured). An `hlss://` client is idle during its handshake, so clients
+that read nothing and connect again take its place, from any address. On
+Windows, where only a connection never written to is idle, one request on each
+connection holds its place until `request_timeout`, so about 26 new
+connections a second would hold the default 256 (read from the code, not
+measured). Keep the default loopback bind, or put a reverse proxy in front of
+the server, when clients are not trusted. Behind a proxy, as on a loopback
+bind, every client is one source: no newcomer takes a stalled place, and the
+proxy's own limits are what keep one client from every place.
 
 **A slow reader.** `min_send_rate` is judged over each `write_timeout`
 while a response body is being sent: the kernel must take at least that
