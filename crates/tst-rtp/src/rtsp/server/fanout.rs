@@ -2,7 +2,8 @@
 //! each connected client. Drains the mount's broadcast channel and
 //! writes RTP frames to the peer over UDP or TCP-interleaved.
 //!
-//! Spawned per PLAY by [`super::handlers`]'s handle_play.
+//! Spawned by [`super::handlers`]'s handle_play for a PLAY that starts the
+//! stream.
 
 use std::net::SocketAddr;
 use std::sync::Arc;

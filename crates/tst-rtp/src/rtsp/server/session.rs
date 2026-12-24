@@ -1456,7 +1456,7 @@ where
     // after FIN (the Drop above is what cancels it; `abort` drops the task
     // at its next poll, so a frame already mid-`write_all` may still land
     // partially — acceptable ONLY here because FIN follows and nothing else
-    // is written; PLAY/PAUSE/TEARDOWN never abort, see `handle_play`). Idle
+    // is written; PLAY/PAUSE/TEARDOWN never abort, see `retire_fanout`). Idle
     // / EOF / error / cancel exits all land here (TEARDOWN and the cap
     // rejections shut down on their own path).
     //

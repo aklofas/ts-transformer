@@ -829,7 +829,7 @@ pub(crate) fn compute_udp_play_target(peer: SocketAddr, client_rtp_port: u16) ->
     SocketAddr::new(peer.ip(), client_rtp_port)
 }
 
-/// PLAY handler — RFC 7826 §10.5 / RFC 2326 §11.2.
+/// PLAY handler — RFC 7826 §13.4 / RFC 2326 §10.5.
 ///
 /// Subscribes the session to the mount's broadcast fanout channel and
 /// spawns the per-peer fanout task with the SETUP-allocated transport.
@@ -2746,11 +2746,11 @@ mod tests {
     async fn a_play_after_the_fanout_ended_starts_a_new_one() {
         let state = make_state_with_mount();
         let (mut session, mut media) = ready_reader(&state, true);
-        let fanout = state.mounts.lock().unwrap()["/live"].fanout().clone();
+        let mount = state.mounts.lock().unwrap()["/live"].fanout().clone();
         let play = make_req(RtspMethod::Play, "rtsp://127.0.0.1:8554/live");
         let good = std::mem::replace(&mut session.peer_addr, "[::1]:0".parse().unwrap());
         assert_eq!(handle_play(&play, &state, &mut session).status, 200);
-        fanout.send(Bytes::from_static(b"lost")).unwrap();
+        mount.send(Bytes::from_static(b"lost")).unwrap();
         let deadline = tokio::time::Instant::now() + std::time::Duration::from_secs(10);
         while !matches!(
             &session.role,
@@ -2765,12 +2765,12 @@ mod tests {
             );
             tokio::task::yield_now().await;
         }
-        assert_eq!(fanout.receiver_count(), 0);
+        assert_eq!(mount.receiver_count(), 0);
 
         session.peer_addr = good;
         assert_eq!(handle_play(&play, &state, &mut session).status, 200);
-        assert_eq!(fanout.receiver_count(), 1);
-        fanout.send(Bytes::from_static(b"media")).unwrap();
+        assert_eq!(mount.receiver_count(), 1);
+        mount.send(Bytes::from_static(b"media")).unwrap();
         assert_eq!(media.next().await.2, b"media");
     }
 
