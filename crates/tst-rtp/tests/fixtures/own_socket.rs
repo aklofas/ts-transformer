@@ -10,9 +10,9 @@ use socket2::SockRef;
 use super::raw_rtsp::scaled;
 use super::wait_for;
 
-#[cfg(unix)]
+#[cfg(target_family = "unix")]
 type Id = std::os::fd::RawFd;
-#[cfg(windows)]
+#[cfg(target_family = "windows")]
 type Id = std::os::windows::io::RawSocket;
 
 /// `f` of the server's side of `client`'s connection, once it is accepted.
@@ -20,10 +20,10 @@ pub fn on_servers_side<T>(client: &TcpStream, f: impl FnOnce(SockRef<'_>) -> T) 
     let ours = client.local_addr().unwrap();
     let server = client.peer_addr().unwrap();
     let id = wait_for(scaled(Duration::from_secs(5)), || {
-        #[cfg(unix)]
+        #[cfg(target_family = "unix")]
         let mut ids = 3..4096;
         // Handles are multiples of 4.
-        #[cfg(windows)]
+        #[cfg(target_family = "windows")]
         let mut ids = (4..65_536).step_by(4);
         ids.find(|&id| with(id, |s| is_between(&s, server, ours)))
     });
@@ -40,10 +40,10 @@ fn is_between(s: &SockRef<'_>, local: SocketAddr, peer: SocketAddr) -> bool {
 fn with<T>(id: Id, f: impl FnOnce(SockRef<'_>) -> T) -> T {
     // SAFETY: the descriptor is only asked for addresses and options. Where
     // it is closed or no socket, the calls fail.
-    #[cfg(unix)]
+    #[cfg(target_family = "unix")]
     let s = unsafe { std::os::fd::BorrowedFd::borrow_raw(id) };
     // SAFETY: as above.
-    #[cfg(windows)]
+    #[cfg(target_family = "windows")]
     let s = unsafe { std::os::windows::io::BorrowedSocket::borrow_raw(id) };
     f(SockRef::from(&s))
 }
