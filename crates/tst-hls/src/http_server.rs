@@ -881,8 +881,16 @@ impl Body for Tracked {
     }
 }
 
+/// The receive buffer of every connection, in bytes: room for the largest
+/// request head there may be, and no request has a body the server takes. The
+/// kernel's own sizing can grow it to tens of megabytes for a client that
+/// sends on while the server, whose response waits, reads nothing.
+const RECV_BUFFER: usize = 64 * 1024;
+
 /// Every admitted socket passes through here before its task is spawned.
 fn setup(sock: TcpStream, server: &Arc<Server>) -> Conn {
+    // Fails only on a descriptor that is not a socket.
+    let _ = socket2::SockRef::from(&sock).set_recv_buffer_size(RECV_BUFFER);
     set_send_buffer(&sock, server.limits.server_send_buffer());
     #[cfg(target_os = "macos")]
     allow_options_after_shutdown(&sock);
@@ -2042,6 +2050,51 @@ mod tests {
             #[cfg(not(target_os = "linux"))]
             assert!(set >= 64 * 1024, "{set}");
         });
+    }
+
+    /// [`setup`] runs before the connection's task, which makes the TLS
+    /// handshake. The socket starts with another size: Linux gives an
+    /// accepted one the very size asked for here.
+    #[test]
+    fn the_receive_buffer_is_set_before_the_handshake() {
+        let dir = std::env::temp_dir().join(format!("hls-recv-buffer-{}", std::process::id()));
+        let config = crate::HlsConfig {
+            output_dir: dir.clone(),
+            ..Default::default()
+        };
+        let server = Arc::new(Server {
+            state: Arc::new(Mutex::new(State {
+                segmenter: crate::segmenter::Segmenter::new_at(&config, std::time::Instant::now())
+                    .unwrap(),
+                finished: false,
+            })),
+            basic_auth: None,
+            limits: HttpLimits::default(),
+            cors_origin: None,
+            segment_max_age: Duration::ZERO,
+            cancel: CancellationToken::new(),
+            counters: Arc::default(),
+            #[cfg(feature = "tls")]
+            acceptor: None,
+        });
+        on_a_runtime(async {
+            let size = |s: &TcpStream| socket2::SockRef::from(s).recv_buffer_size().unwrap();
+            let sock = accepted().await;
+            socket2::SockRef::from(&sock)
+                .set_recv_buffer_size(16 * 1024)
+                .unwrap();
+            assert!(size(&sock) < 64 * 1024, "{}", size(&sock));
+            let conn = setup(sock, &server);
+            // Linux doubles the value set for its own bookkeeping.
+            let set = if cfg!(target_os = "linux") {
+                2 * 64 * 1024
+            } else {
+                64 * 1024
+            };
+            assert_eq!(size(&conn.sock), set);
+        });
+        drop(server);
+        let _ = std::fs::remove_dir_all(&dir);
     }
 
     /// Waits up to 5 s for `done`, looking every millisecond.

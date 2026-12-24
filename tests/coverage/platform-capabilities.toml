@@ -350,7 +350,7 @@ platform = "macos-arm64,windows-msvc"
 capability = "tcp_unacknowledged_count"
 class = "gap"
 note = """
-Nineteen tests are gated. Two are
+Twenty tests are gated. Two are
 `#[cfg(any(target_os = "linux", target_os = "macos"))]` because of
 Windows. They free a place at once when a client takes a closed response
 and keeps its socket, a short one and a long one: a newcomer at the cap
@@ -374,7 +374,7 @@ the bound at half a short write timeout, a closed connection whose
 client takes nothing, a client reading 256 KiB a second on loopback
 keeping its place, and a TLS newcomer taking a stalled place. On macOS
 their second client source is `::1` against `127.0.0.1` on a dual-stack
-bind. Their first macOS runs are on CI. Five are
+bind. Their first macOS runs are on CI. Six are
 `#[cfg(target_os = "linux")]`: a stalled place taken from the source
 that holds more of them, which needs a third client source (macOS has
 two on loopback); the kernel's hold for a client that reads nothing at
@@ -383,7 +383,10 @@ place to a newcomer only once its kernel holds nothing, read what each
 connection holds from /proc; two more send ICMP unreachables about a
 lingering connection through a raw socket and read sequence numbers with
 `TCP_REPAIR`, inside a network namespace they enter by re-running
-themselves (the `NETNS` capability, required on CI's Linux legs). On
+themselves (the `NETNS` capability, required on CI's Linux legs); and the
+bytes received and unread of a client that stops reading and sends on are
+read from /proc, against a limit measured on Linux only: the receive size
+itself is read back from the socket on every platform by a unit test. On
 Windows `SIO_TCP_INFO` gives a lingering connection that count; a newcomer
 at the cap does not read it there. The
 kernel-side checks of the other linger tests (no server socket left

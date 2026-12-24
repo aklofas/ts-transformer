@@ -891,6 +891,8 @@ struct TcpRow {
     state: u8,
     /// `tx_queue`: the bytes held that the peer has not acknowledged.
     held: u64,
+    /// `rx_queue`: the bytes received that the application has not read.
+    unread: u64,
 }
 
 /// The rows of /proc/net/tcp whose own port is `port`. The table can hold
@@ -911,10 +913,12 @@ fn tcp_rows(port: u16) -> std::io::Result<Vec<TcpRow>> {
             return None;
         }
         let c: Vec<&str> = std::str::from_utf8(row).ok()?.split_whitespace().collect();
+        let (held, unread) = c.get(4)?.split_once(':')?;
         Some(TcpRow {
             peer: u16::from_str_radix(c.get(2)?.rsplit_once(':')?.1, 16).ok()?,
             state: u8::from_str_radix(c.get(3)?, 16).ok()?,
-            held: u64::from_str_radix(c.get(4)?.split_once(':')?.0, 16).ok()?,
+            held: u64::from_str_radix(held, 16).ok()?,
+            unread: u64::from_str_radix(unread, 16).ok()?,
         })
     };
     Ok(table.chunks(ROW).skip(1).filter_map(row).collect())
@@ -1131,6 +1135,24 @@ fn a_head_over_the_default_limits_is_answered_431_and_closed() {
         (3, 2, 0),
         "{st:?}"
     );
+    p.finish().unwrap();
+}
+
+/// The largest head a server can be set to take is as large as the receive
+/// buffer of its connections.
+#[test]
+fn a_request_head_of_exactly_64_kib_is_answered() {
+    let (p, addr, _dir) = start("head-64k", "max_header_bytes=65536", 376);
+    let (before, after) = (
+        "GET /playlist.m3u8 HTTP/1.1\r\nHost: t\r\nX-Pad: ",
+        "\r\n\r\n",
+    );
+    let pad = "a".repeat(64 * 1024 - before.len() - after.len());
+    let head = format!("{before}{pad}{after}");
+    assert_eq!(head.len(), 64 * 1024);
+    let mut s = connect(addr);
+    s.write_all(head.as_bytes()).unwrap();
+    assert_eq!(read_response(&mut s), 200, "{:?}", p.server_stats());
     p.finish().unwrap();
 }
 
@@ -2378,6 +2400,86 @@ fn the_kernel_holds_at_most_the_send_buffer_for_a_client_that_reads_nothing() {
         drop(s);
         p.finish().unwrap();
     }
+}
+
+/// A client whose requests the server has kept up with, so that Linux would
+/// have grown the connection's receive buffer to megabytes by its own sizing,
+/// stops reading and sends on. The server, whose response waits, reads no
+/// more, and its kernel takes what a receive buffer of 64 KiB has room for.
+#[cfg(target_os = "linux")]
+#[test]
+fn a_client_that_stops_reading_holds_little_loopback() {
+    const MOST: u64 = 300_000;
+    /// What the client must send at full speed for the kernel to have had a
+    /// reason to grow the buffer.
+    const SENT_BEFORE: usize = 1_000_000;
+    let (p, addr, _dir) = start("sends-on", "write_timeout=600000", STALLING_SEGMENT);
+    let mut s = connect(addr);
+    s.set_nonblocking(true).unwrap();
+    let heads = format!(
+        "HEAD /segment_00000.ts HTTP/1.1\r\nHost: t\r\nX-Pad: {}\r\n\r\n",
+        "a".repeat(4000)
+    )
+    .repeat(20);
+    let heads_after_a_get = get("/segment_00000.ts") + &heads;
+
+    let mut buf = vec![0u8; 1024 * 1024];
+    let (mut requests, mut at) = (heads.as_bytes(), 0);
+    let mut stopped_after = None;
+    let mut sent = 0;
+    let t0 = Instant::now();
+    let mut last_taken = t0;
+    // Until the client has stopped reading and its writes have waited for
+    // 300 ms.
+    while stopped_after.is_none() || last_taken.elapsed() < Duration::from_millis(300) {
+        let mut idle = true;
+        if stopped_after.is_none() {
+            match s.read(&mut buf) {
+                Ok(n) => {
+                    assert!(n > 0, "the server closed the connection");
+                    idle = false;
+                }
+                Err(e) => assert_eq!(e.kind(), ErrorKind::WouldBlock, "{e}"),
+            }
+            if at == 0 && t0.elapsed() >= Duration::from_secs(1) {
+                stopped_after = Some(sent);
+                requests = heads_after_a_get.as_bytes();
+            }
+        }
+        match s.write(&requests[at..]) {
+            Ok(n) => {
+                sent += n;
+                at = (at + n) % requests.len();
+                last_taken = Instant::now();
+                idle = false;
+            }
+            Err(e) => assert_eq!(e.kind(), ErrorKind::WouldBlock, "{e}"),
+        }
+        if idle {
+            std::thread::sleep(Duration::from_millis(1));
+        }
+        assert!(t0.elapsed() < SLACK * 2, "the client's writes never waited");
+    }
+    const LISTEN: u8 = 0x0A;
+    let rows = tcp_rows(addr.port()).unwrap();
+    let (unread, held) = rows
+        .iter()
+        .find(|row| row.state != LISTEN)
+        .map(|row| (row.unread, row.held))
+        .expect("the server's socket");
+    let sent_before = stopped_after.unwrap();
+    assert!(
+        sent_before >= SENT_BEFORE && held > 0,
+        "the row's precondition is not met: the client sent {sent_before} bytes while it read, \
+         and the server holds {held} bytes to send"
+    );
+    assert!(
+        unread <= MOST,
+        "{unread} bytes received and unread, at most {MOST}; {held} to send; the client \
+         sent {sent_before} bytes while it read"
+    );
+    drop(s);
+    p.finish().unwrap();
 }
 
 #[test]

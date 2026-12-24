@@ -34,6 +34,10 @@ use std::time::Duration;
 /// socket open also holds its place until `write_timeout`, and is then reset
 /// and counted in `write_timeouts`.
 ///
+/// Each connection's receive buffer in the kernel is set to 64 KiB, which no
+/// field here changes: a request head is at most that large, and the server
+/// takes no request body.
+///
 /// [`HlsPublisherBuilder::http_limits`]: crate::HlsPublisherBuilder::http_limits
 /// [`HlsConfig::serve`]: crate::HlsConfig::serve
 /// [`HlsConfig::validate`]: crate::HlsConfig::validate
