@@ -924,12 +924,15 @@ fn tcp_rows(port: u16) -> std::io::Result<Vec<TcpRow>> {
     Ok(table.chunks(ROW).skip(1).filter_map(row).collect())
 }
 
+/// `st` of a listener.
+#[cfg(target_os = "linux")]
+const LISTEN: u8 = 0x0A;
+
 /// The server's connections on `port`, its listener left out: each one's
 /// TCP state and the bytes its kernel holds that the client has not
 /// acknowledged.
 #[cfg(target_os = "linux")]
 fn server_sockets(port: u16) -> Vec<(u8, u64)> {
-    const LISTEN: u8 = 0x0A;
     let mut rows = tcp_rows(port).unwrap();
     rows.retain(|row| row.state != LISTEN);
     rows.iter().map(|row| (row.state, row.held)).collect()
@@ -2429,9 +2432,17 @@ fn a_client_that_stops_reading_holds_little_loopback() {
     let mut sent = 0;
     let t0 = Instant::now();
     let mut last_taken = t0;
-    // Until the client has stopped reading and its writes have waited for
-    // 300 ms.
-    while stopped_after.is_none() || last_taken.elapsed() < Duration::from_millis(300) {
+    // Until the client has stopped reading, its writes have waited for
+    // 300 ms and the server has a response waiting.
+    let (unread, held) = loop {
+        if stopped_after.is_some() && last_taken.elapsed() >= Duration::from_millis(300) {
+            let rows = tcp_rows(addr.port()).unwrap();
+            let server = rows.iter().find(|row| row.state != LISTEN);
+            let server = server.expect("the server's socket");
+            if server.held > 0 {
+                break (server.unread, server.held);
+            }
+        }
         let mut idle = true;
         if stopped_after.is_none() {
             match s.read(&mut buf) {
@@ -2441,7 +2452,7 @@ fn a_client_that_stops_reading_holds_little_loopback() {
                 }
                 Err(e) => assert_eq!(e.kind(), ErrorKind::WouldBlock, "{e}"),
             }
-            if at == 0 && t0.elapsed() >= Duration::from_secs(1) {
+            if at == 0 && sent >= SENT_BEFORE && t0.elapsed() >= Duration::from_secs(1) {
                 stopped_after = Some(sent);
                 requests = heads_after_a_get.as_bytes();
             }
@@ -2458,25 +2469,17 @@ fn a_client_that_stops_reading_holds_little_loopback() {
         if idle {
             std::thread::sleep(Duration::from_millis(1));
         }
-        assert!(t0.elapsed() < SLACK * 2, "the client's writes never waited");
-    }
-    const LISTEN: u8 = 0x0A;
-    let rows = tcp_rows(addr.port()).unwrap();
-    let (unread, held) = rows
-        .iter()
-        .find(|row| row.state != LISTEN)
-        .map(|row| (row.unread, row.held))
-        .expect("the server's socket");
-    let sent_before = stopped_after.unwrap();
-    assert!(
-        sent_before >= SENT_BEFORE && held > 0,
-        "the row's precondition is not met: the client sent {sent_before} bytes while it read, \
-         and the server holds {held} bytes to send"
-    );
+        assert!(
+            t0.elapsed() < SLACK * 2,
+            "the row's precondition is not met: {sent} bytes sent, {stopped_after:?} of them \
+             while the client read, the last {:?} ago",
+            last_taken.elapsed()
+        );
+    };
     assert!(
         unread <= MOST,
         "{unread} bytes received and unread, at most {MOST}; {held} to send; the client \
-         sent {sent_before} bytes while it read"
+         sent {stopped_after:?} bytes while it read"
     );
     drop(s);
     p.finish().unwrap();

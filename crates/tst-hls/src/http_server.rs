@@ -881,15 +881,18 @@ impl Body for Tracked {
     }
 }
 
-/// The receive buffer of every connection, in bytes: room for the largest
-/// request head there may be, and no request has a body the server takes. The
-/// kernel's own sizing can grow it to tens of megabytes for a client that
-/// sends on while the server, whose response waits, reads nothing.
+/// The receive buffer set on every connection, in bytes: as large as the
+/// largest request head, and the server takes no request body. The kernel's
+/// own sizing can grow it to tens of megabytes for a client that sends on
+/// while the server, whose response waits, reads nothing. What the kernel
+/// holds can be more than this: Linux doubles the value (131 072 read back),
+/// and another system may hold more too.
 const RECV_BUFFER: usize = 64 * 1024;
+const _: () = assert!(RECV_BUFFER as u64 >= crate::limits::MAX_HEADER_BYTES);
 
 /// Every admitted socket passes through here before its task is spawned.
 fn setup(sock: TcpStream, server: &Arc<Server>) -> Conn {
-    // Fails only on a descriptor that is not a socket.
+    // If this fails, the connection keeps the kernel's own sizing.
     let _ = socket2::SockRef::from(&sock).set_recv_buffer_size(RECV_BUFFER);
     set_send_buffer(&sock, server.limits.server_send_buffer());
     #[cfg(target_os = "macos")]
@@ -2054,7 +2057,9 @@ mod tests {
 
     /// [`setup`] runs before the connection's task, which makes the TLS
     /// handshake. The socket starts with another size: Linux gives an
-    /// accepted one the very size asked for here.
+    /// accepted one the very size asked for here. The client stays open until
+    /// the size is read, so that nothing arrives in between: a system may
+    /// enlarge a set buffer as the connection is used.
     #[test]
     fn the_receive_buffer_is_set_before_the_handshake() {
         let dir = std::env::temp_dir().join(format!("hls-recv-buffer-{}", std::process::id()));
@@ -2079,14 +2084,16 @@ mod tests {
         });
         on_a_runtime(async {
             let size = |s: &TcpStream| socket2::SockRef::from(s).recv_buffer_size().unwrap();
-            let sock = accepted().await;
+            let listener = TcpListener::bind("127.0.0.1:0").await.unwrap();
+            let _client = std::net::TcpStream::connect(listener.local_addr().unwrap()).unwrap();
+            let (sock, _) = listener.accept().await.unwrap();
             socket2::SockRef::from(&sock)
                 .set_recv_buffer_size(16 * 1024)
                 .unwrap();
             assert!(size(&sock) < 64 * 1024, "{}", size(&sock));
             let conn = setup(sock, &server);
             // Linux doubles the value set for its own bookkeeping.
-            let set = if cfg!(target_os = "linux") {
+            let set = if cfg!(any(target_os = "linux", target_os = "android")) {
                 2 * 64 * 1024
             } else {
                 64 * 1024

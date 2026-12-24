@@ -36,7 +36,9 @@ use std::time::Duration;
 ///
 /// Each connection's receive buffer in the kernel is set to 64 KiB, which no
 /// field here changes: a request head is at most that large, and the server
-/// takes no request body.
+/// takes no request body. That is the size set, not the most the kernel
+/// holds: Linux doubles it (131 072 bytes read back), and another system may
+/// hold more too.
 ///
 /// [`HlsPublisherBuilder::http_limits`]: crate::HlsPublisherBuilder::http_limits
 /// [`HlsConfig::serve`]: crate::HlsConfig::serve
