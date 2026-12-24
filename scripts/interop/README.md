@@ -577,7 +577,7 @@ similar at a glance:
 
 ### Transport axis: the RTSP publisher cells
 
-The three `rtsp-publish/*` cells point a real publisher at `tst-interop
+The four `rtsp-publish/*` cells point a real publisher at `tst-interop
 recv --url rtsp-publish://127.0.0.1:<port>/mount`, a harness-only scheme
 that binds an `RtspServer` with one publish mount and judges what the
 mount delivers. `recv` starts first; a publisher that ends leaves the
@@ -589,6 +589,15 @@ Each publisher cell's record carries the mount's own counters (`metrics.publish_
 | `rtsp-publish/gst-push-mp2t` | GStreamer `tsparse ! rtspclientsink` (MP2T, PT 33) | transparent | `baseline`, byte-identical |
 | `rtsp-publish/gst-push-es-klv` | GStreamer `tsdemux` H.264 + KLV `! rtspclientsink` | remux | `klv-sync`, `--remuxed` |
 | `rtsp-publish/gst-push-digest` | the `gst-push-mp2t` push to a mount that asks for a Digest credential | transparent | `baseline`, byte-identical |
+| `rtsp-publish/gst-push-two-readers` | the `gst-push-mp2t` push, with GStreamer and ffmpeg pulling the same mount | transparent | `baseline`, GStreamer's file byte-identical; ffmpeg's video count |
+
+`gst-push-two-readers` passes when GStreamer's pulled file passes `verify`
+and equals the source byte for byte, `recv` beside it received the same
+bytes, and the mount dropped no frame for a reader
+(`publish_mount.frames_dropped_readers`). ffmpeg's file is held only to the
+source's video access units minus one, because ffmpeg cuts every KLV record
+short (gap item 1) and never writes the last access unit; its `verify`
+verdict is in the cell's log and is not judged.
 
 The pull side has the matching cell, `rtsp-serve/gst-pull-digest`: GStreamer's
 `rtspsrc` pulls from a harness server that asks for a Digest credential, and a
