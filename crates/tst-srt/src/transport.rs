@@ -1325,8 +1325,9 @@ mod tests {
             });
             let began = Instant::now();
             let e = t.finish().expect_err("cancelled");
+            let took = began.elapsed();
             assert!(matches!(e, TransportError::ExplicitClose), "{e:?}");
-            assert!(began.elapsed() < scaled(Duration::from_millis(1_500)));
+            assert!(took < scaled(Duration::from_millis(1_500)), "{took:?}");
             watchdog.join().expect("watchdog");
         }
 
