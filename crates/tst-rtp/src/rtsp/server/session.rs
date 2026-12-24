@@ -1838,6 +1838,11 @@ mod session_tests {
                 .connect(&listener.local_addr().unwrap().into())
                 .unwrap();
             let (tcp, peer) = listener.accept().await.unwrap();
+            // Less than a connection may hold at its start size, which is set
+            // later here than by the server.
+            socket2::SockRef::from(&tcp)
+                .set_send_buffer_size(16 * 1024)
+                .unwrap();
             tcp.writable().await.unwrap();
             let mut taken = Instant::now();
             while taken.elapsed() < Duration::from_millis(50) {
