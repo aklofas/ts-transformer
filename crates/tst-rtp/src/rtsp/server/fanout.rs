@@ -35,8 +35,8 @@ pub(crate) enum PeerTransport {
         /// header carried e.g. `interleaved=0-1`; RTP rides 0, RTCP 1).
         rtp_channel: u8,
         /// Fired when the reader's role ends, and by nothing else: not by a
-        /// PAUSE or a second PLAY, whose retired fanout still writes the
-        /// payload it has taken.
+        /// PAUSE, whose retired fanout still writes the payload it has
+        /// numbered.
         role_ended: CancellationToken,
         /// The server's [`InterleavedWriteProbe`].
         probe: Arc<InterleavedWriteProbe>,
@@ -135,10 +135,10 @@ impl PeerDropCounter {
 ///
 /// Every exit lands at a FRAME BOUNDARY: a frame write runs to completion
 /// inside its select arm, and the cancel arms are polled first (`biased;`)
-/// so a cancelled task never sends one more stale frame. PLAY-replacement,
-/// PAUSE and TEARDOWN rely on this — an interleaved frame is written under
-/// the session's shared TCP writer, and only `JoinHandle::abort()` (the
-/// session's Drop, where FIN follows) may ever cut one in half.
+/// so a cancelled task never sends one more stale frame. PAUSE and TEARDOWN
+/// rely on this — an interleaved frame is written under the session's
+/// shared TCP writer, and only `JoinHandle::abort()` (the session's Drop,
+/// where FIN follows) may ever cut one in half.
 ///
 /// `ssrc` is the RTP SSRC for this peer (random per-peer to keep peer-side
 /// jitter buffers isolated even though they all carry identical TS bytes).
@@ -148,11 +148,11 @@ impl PeerDropCounter {
 /// attacks on encrypted RTP — not strictly needed since we don't ship
 /// SRTP, but matches the convention). `clock` is the session's 90 kHz
 /// timestamp source. The caller snapshots `clock.now_ticks()` and `seq`
-/// before calling this function and reports them in the PLAY `RTP-Info`
-/// `rtptime` and `seq` fields (RFC 7826 §18.45). `seq` is the first
-/// packet's exactly; a packet carries the clock read when it is sent, so
-/// the first one carries `rtptime` plus the time until the mount next
-/// emits.
+/// before calling this function and reports them in the `RTP-Info`
+/// `rtptime` and `seq` fields of the PLAY that starts the fanout
+/// (RFC 7826 §18.45). There `seq` is the first packet's exactly; a packet
+/// carries the clock read when it is sent, so the first one carries
+/// `rtptime` plus the time until the mount next emits.
 ///
 /// `sent` counts each RTP packet once its send or write returned `Ok`.
 // Nine positional arguments: the two cancel tokens, the three RTP seeds

@@ -857,9 +857,14 @@ pub(crate) fn compute_udp_play_target(peer: SocketAddr, client_rtp_port: u16) ->
 /// frames on the same TCP as the RTSP control responses; the
 /// `AsyncMutex` around the writer serializes the two writers. Every
 /// fanout of a session sends as the source its SETUP made (one SSRC, one
-/// RTP clock, one sequence counter), so a PLAY after PAUSE (or a second
-/// PLAY) continues it: RTP time has run on through the pause and the
-/// sequence number is the next one; RTP-Info names both.
+/// RTP clock, one sequence counter), so a PLAY after PAUSE continues it:
+/// RTP time has run on through the pause and the sequence number is the
+/// next one; RTP-Info names both.
+///
+/// A PLAY while the stream plays only answers (RFC 2326 §10.5): the
+/// fanout goes on, and RTP-Info names the next sequence number and the RTP
+/// time at the moment of the answer. A fanout that has ended by itself (a
+/// failed send) is not playing any more: PLAY starts a new one.
 pub(crate) fn handle_play(
     req: &RtspRequest,
     state: &Arc<ServerState>,
@@ -904,6 +909,18 @@ pub(crate) fn handle_play(
     let is_multicast = mount.is_multicast();
     if is_multicast {
         return play_ok(req, &session_id);
+    }
+
+    // A reader that is playing goes on playing: its fanout keeps its place in
+    // the mount's queue, so nothing is sent twice and nothing is skipped.
+    if let Role::Reader(ReaderSession {
+        playback: Playback::Playing { fanout, .. },
+        ..
+    }) = &session.role
+        && !fanout.is_finished()
+    {
+        let seq = rtp.next_seq.load(std::sync::atomic::Ordering::Relaxed);
+        return play_response_ok(req, &session_id, &setup_uri, seq, rtp.clock.now_ticks());
     }
 
     // Unicast PLAY: subscribe + spawn per-peer fanout.
@@ -954,17 +971,6 @@ pub(crate) fn handle_play(
         // transport.
         ReaderTransport::Multicast => return play_ok(req, &session_id),
     };
-    // A second PLAY without PAUSE (RFC 7826 §13.4 allows it) replaces the
-    // fanout; a detached old task would keep streaming to the same peer
-    // with its own sequence space. Retire via
-    // the token the fanout checks between frames — never `abort()`, which
-    // could cut an interleaved frame mid-write and let the PLAY response
-    // land inside it (see `ServerSessionState::retire_fanout`). The old
-    // task exits at its next frame boundary; the session's Drop is the
-    // backstop for a peer that never reads.
-    if session.is_playing() {
-        session.retire_fanout_and_rearm();
-    }
     // The session's one source continues: the same SSRC (a client that
     // takes one SSRC at a time would refuse a new one), RTP time that ran
     // on through a pause, and the next sequence number. Both are named in
@@ -1002,14 +1008,14 @@ fn play_ok(req: &RtspRequest, session_id: &str) -> RtspResponse {
 
 /// [`play_ok`] with the `RTP-Info` of a unicast reader's stream (RFC 2326
 /// §12.33, RFC 7826 §18.45): `url` is the URI of the stream's SETUP
-/// request; `seq` and `rtptime` are the values handed to
-/// `spawn_peer_fanout`.
+/// request; `seq` is the session's next sequence number and `rtptime` its
+/// RTP clock, both read at PLAY.
 ///
-/// `initial_seq` is exact: the fanout's first packet carries it.
-/// `initial_rtptime` is the session's RTP clock read at PLAY; a packet
-/// carries the clock read when it is sent, so the first one carries this
-/// value plus the time until the mount next emits (on an idle mount, until
-/// its next push).
+/// For a PLAY that starts a fanout `initial_seq` is exact: the fanout's
+/// first packet carries it. For a PLAY while playing it is the next number
+/// at the moment of the answer. A packet carries the clock read when it is
+/// sent, so the first one after a start carries `initial_rtptime` plus the
+/// time until the mount next emits (on an idle mount, until its next push).
 fn play_response_ok(
     req: &RtspRequest,
     session_id: &str,
@@ -2084,11 +2090,10 @@ mod tests {
         }
     }
 
-    /// A second PLAY without PAUSE replaces the fanout instead of
-    /// detaching the old task, which would keep streaming to the same peer
-    /// with its own sequence space.
+    /// A PLAY while the stream plays starts no second fanout: the reader's
+    /// one subscription stays, and its task runs on.
     #[tokio::test]
-    async fn play_twice_replaces_the_fanout_instead_of_detaching_it() {
+    async fn a_play_while_playing_keeps_the_one_fanout() {
         let state = make_state_with_mount();
         let mut session = ServerSessionState::new();
         let mut setup = make_req(RtspMethod::Setup, "rtsp://127.0.0.1:8554/live");
@@ -2099,7 +2104,16 @@ mod tests {
         assert_eq!(handle_setup(&setup, &state, &mut session).status, 200);
         let play = make_req(RtspMethod::Play, "rtsp://127.0.0.1:8554/live");
         assert_eq!(handle_play(&play, &state, &mut session).status, 200);
+        let task = |session: &ServerSessionState| match &session.role {
+            Role::Reader(ReaderSession {
+                playback: Playback::Playing { fanout, .. },
+                ..
+            }) => fanout.id(),
+            _ => panic!("a playing reader"),
+        };
+        let first = task(&session);
         assert_eq!(handle_play(&play, &state, &mut session).status, 200);
+        assert_eq!(task(&session), first);
         let fanout = state
             .mounts
             .lock()
@@ -2108,35 +2122,26 @@ mod tests {
             .unwrap()
             .fanout()
             .clone();
-        // The cancelled task drops its broadcast receiver when it exits at
-        // its next frame boundary (its next poll here: nothing is in flight).
-        let deadline = tokio::time::Instant::now() + std::time::Duration::from_secs(2);
-        while fanout.receiver_count() != 1 {
-            assert!(
-                tokio::time::Instant::now() < deadline,
-                "second PLAY left {} fanout receivers",
-                fanout.receiver_count()
-            );
-            tokio::time::sleep(std::time::Duration::from_millis(5)).await;
-        }
+        assert_eq!(fanout.receiver_count(), 1);
+        assert!(session.retired_fanouts.is_empty());
         let bye = make_req(RtspMethod::Teardown, "rtsp://127.0.0.1:8554/live");
         assert_eq!(handle_teardown(&bye, &state, &mut session).status, 200);
     }
 
-    /// A second PLAY on a TCP-interleaved session must not cut the RTP
-    /// frame the fanout is writing: the old task finishes its frame (or
-    /// never starts one) before the PLAY response goes out on the same
+    /// A PAUSE on a TCP-interleaved session must not cut the RTP frame the
+    /// fanout is writing: the retired task finishes its frame (or never
+    /// starts one) before the PAUSE response goes out on the same
     /// connection.
     ///
-    /// The old fanout is modelled by a task parked inside a `write_all`
+    /// The fanout is modelled by a task parked inside a `write_all`
     /// under the shared writer, having put the `$`-channel-length header
-    /// and the first payload byte on the wire. Without the fix the
-    /// handler `abort()`ed that task, the mutex was released with 15
-    /// payload bytes still owed, and the `RTSP/1.0 200 OK` text landed
-    /// where the interleaved client expected RTP payload — a framing
-    /// desync on a connection the server keeps serving.
+    /// and the first payload byte on the wire. A handler that
+    /// `abort()`ed that task would release the mutex with 15 payload bytes
+    /// still owed, and the `RTSP/1.0 200 OK` text would land where the
+    /// interleaved client expects RTP payload — a framing desync on a
+    /// connection the server keeps serving.
     #[tokio::test]
-    async fn play_replacement_preserves_an_in_progress_interleaved_frame() {
+    async fn a_pause_preserves_an_in_progress_interleaved_frame() {
         use tokio::io::{AsyncReadExt, AsyncWriteExt};
         use tokio::net::{TcpListener, TcpStream};
         use tokio::sync::oneshot;
@@ -2169,9 +2174,9 @@ mod tests {
 
         let (ready_tx, ready_rx) = oneshot::channel();
         let (resume_tx, resume_rx) = oneshot::channel();
-        let old_writer = writer.clone();
+        let fanout_writer = writer.clone();
         session.install_test_fanout(tokio::spawn(async move {
-            let mut g = old_writer.lock().await;
+            let mut g = fanout_writer.lock().await;
             // A 16-byte payload, suspended after its first byte.
             g.write_all(&[b'$', channel, 0, 16, 0x55]).await.unwrap();
             let _ = ready_tx.send(());
@@ -2180,8 +2185,8 @@ mod tests {
         }));
         ready_rx.await.unwrap();
 
-        let play = make_req(RtspMethod::Play, "rtsp://127.0.0.1:8554/live");
-        let response = handle_play(&play, &state, &mut session);
+        let pause = make_req(RtspMethod::Pause, "rtsp://127.0.0.1:8554/live");
+        let response = handle_pause(&pause, &state, &mut session);
         assert_eq!(response.status, 200);
         let _ = resume_tx.send(());
 
@@ -2302,20 +2307,6 @@ mod tests {
         );
         drop(session);
         assert_parked_fanout_ended(&writer, &ended, "PAUSE").await;
-    }
-
-    /// Same contract for the fanout a second PLAY replaces.
-    #[tokio::test]
-    async fn dropping_a_session_ends_a_fanout_retired_by_a_second_play() {
-        let (state, mut session, writer, ended, _client) = session_with_parked_fanout().await;
-        let play = make_req(RtspMethod::Play, "rtsp://127.0.0.1:8554/live");
-        assert_eq!(handle_play(&play, &state, &mut session).status, 200);
-        assert!(
-            !ended.load(std::sync::atomic::Ordering::Acquire),
-            "a second PLAY must not abort the old fanout mid-frame"
-        );
-        drop(session);
-        assert_parked_fanout_ended(&writer, &ended, "second PLAY").await;
     }
 
     #[test]
@@ -2603,9 +2594,10 @@ mod tests {
         }
     }
 
-    /// A fanout retired by a PAUSE or a second PLAY still writes the payload
-    /// it had taken: the session goes on, and the fanout that replaces it
-    /// subscribed too late to get that payload.
+    /// A payload that waits for the writer is sent whatever the reader asks
+    /// next. A fanout retired by a PAUSE still writes it: the session goes
+    /// on, and the fanout of the next PLAY subscribed too late to get that
+    /// payload. A PLAY while playing retires nothing, so nothing is lost.
     #[tokio::test]
     async fn a_payload_taken_before_a_pause_or_a_second_play_is_still_sent() {
         for requests in [
@@ -2634,6 +2626,118 @@ mod tests {
                     "{requests:?}"
                 );
             }
+        }
+    }
+
+    fn make_state_with_publish_mount() -> Arc<ServerState> {
+        let state = crate::rtsp::server::test_state();
+        let mount = crate::rtsp::server::publish::mount::PublishMountState::new(
+            "/live",
+            256,
+            Default::default(),
+        );
+        state
+            .mounts
+            .lock()
+            .unwrap()
+            .insert("/live".into(), MountEntry::Publish(mount));
+        state
+    }
+
+    /// The reader's end of the media of `/live`.
+    enum Media {
+        Interleaved(tokio::io::DuplexStream),
+        Udp(Arc<tokio::net::UdpSocket>),
+    }
+
+    impl Media {
+        /// The SSRC, sequence number and payload of the next RTP packet.
+        async fn next(&mut self) -> (u32, u16, Vec<u8>) {
+            match self {
+                Media::Interleaved(client) => match next_sent(client).await {
+                    Sent::Frame {
+                        ssrc, seq, payload, ..
+                    } => (ssrc, seq, payload),
+                    reply => panic!("a frame, not {reply:?}"),
+                },
+                Media::Udp(socket) => {
+                    let mut rtp = [0u8; 2048];
+                    let read = socket.recv(&mut rtp);
+                    let n = tokio::time::timeout(std::time::Duration::from_secs(10), read)
+                        .await
+                        .expect("a packet within the deadline")
+                        .unwrap();
+                    (
+                        u32::from_be_bytes(rtp[8..12].try_into().unwrap()),
+                        u16::from_be_bytes([rtp[2], rtp[3]]),
+                        rtp[12..n].to_vec(),
+                    )
+                }
+            }
+        }
+    }
+
+    /// A reader of `/live` after its SETUP, over UDP or TCP-interleaved.
+    fn ready_reader(state: &Arc<ServerState>, udp: bool) -> (ServerSessionState, Media) {
+        let mut session = ServerSessionState::new();
+        session.peer_addr = "127.0.0.1:0".parse().unwrap();
+        let mut setup = interleaved_setup_request();
+        let media = if udp {
+            let (rtp, _rtcp, port) = bind_server_udp_pair([127, 0, 0, 1].into()).unwrap();
+            setup.headers.insert(
+                "transport".into(),
+                format!("RTP/AVP;unicast;client_port={port}-{}", port + 1),
+            );
+            Media::Udp(rtp)
+        } else {
+            let (server, client) = tokio::io::duplex(64 * 1024);
+            session.writer = Some(crate::rtsp::server::session::session_writer(server));
+            Media::Interleaved(client)
+        };
+        assert_eq!(handle_setup(&setup, state, &mut session).status, 200);
+        (session, media)
+    }
+
+    /// A PLAY while the stream plays only answers (RFC 2326 §10.5): what the
+    /// fanout has not taken yet is still sent, nothing is sent twice, and
+    /// `RTP-Info` names the next packet.
+    #[tokio::test]
+    async fn a_play_while_playing_repeats_and_skips_nothing() {
+        for (udp, publish) in [(false, false), (false, true), (true, false), (true, true)] {
+            let row = format!("udp: {udp}, publish mount: {publish}");
+            let state = if publish {
+                make_state_with_publish_mount()
+            } else {
+                make_state_with_mount()
+            };
+            let (mut session, mut media) = ready_reader(&state, udp);
+            let fanout = state.mounts.lock().unwrap()["/live"].fanout().clone();
+            let push = |payload: &'static [u8]| {
+                fanout.send(Bytes::from_static(payload)).unwrap();
+            };
+            let play = make_req(RtspMethod::Play, "rtsp://127.0.0.1:8554/live");
+            assert_eq!(handle_play(&play, &state, &mut session).status, 200);
+            push(b"first");
+            let (ssrc, seq, payload) = media.next().await;
+            assert_eq!(payload, b"first", "{row}");
+
+            // On this single-threaded runtime the fanout takes nothing
+            // before the next await.
+            push(b"untaken");
+            let answer = handle_play(&play, &state, &mut session);
+            assert_eq!(answer.status, 200, "{row}");
+            push(b"after");
+            push(b"last");
+            for (n, payload) in [b"untaken".as_slice(), b"after", b"last"]
+                .into_iter()
+                .enumerate()
+            {
+                let want = (ssrc, seq.wrapping_add(1 + n as u16), payload.to_vec());
+                assert_eq!(media.next().await, want, "{row}");
+            }
+            let info = &answer.headers["rtp-info"];
+            let next = format!(";seq={};", seq.wrapping_add(1));
+            assert!(info.contains(&next), "{row}: {info} names not {next}");
         }
     }
 

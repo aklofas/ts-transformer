@@ -374,10 +374,10 @@ pub(crate) struct ReaderSession {
 
 /// A reader session's one RTP source: its SSRC, its 90 kHz clock and its
 /// sequence counter, made at SETUP and used by every fanout of the session,
-/// so a PLAY after PAUSE (or a second PLAY) continues the source: RFC 3550
-/// §8 changes an SSRC only on a collision or a restart, and at a resume
-/// RFC 7826 Appendix C has the RTP time represent the time delivery was
-/// halted and the sequence number be the next one.
+/// so a PLAY after PAUSE continues the source: RFC 3550 §8 changes an SSRC
+/// only on a collision or a restart, and at a resume RFC 7826 Appendix C has
+/// the RTP time represent the time delivery was halted and the sequence
+/// number be the next one.
 #[derive(Clone)]
 pub(crate) struct ReaderRtp {
     pub(crate) ssrc: u32,
@@ -453,11 +453,11 @@ pub struct ServerSessionState {
     pub peer_cancel: tokio_util::sync::CancellationToken,
     /// Fired by [`Self::end_role`] alone, which leaves a fresh one for the
     /// connection's next role. Every fanout of the reader holds it, those
-    /// retired earlier by PAUSE or a second PLAY included: the next SETUP may
-    /// be given the same interleaved channels, so none of them may write a
-    /// frame behind the last reply of the role.
+    /// retired earlier by PAUSE included: the next SETUP may be given the
+    /// same interleaved channels, so none of them may write a frame behind
+    /// the last reply of the role.
     pub(crate) role_ended: tokio_util::sync::CancellationToken,
-    /// Fanouts retired by PAUSE, TEARDOWN or a second PLAY (see
+    /// Fanouts retired by PAUSE or TEARDOWN (see
     /// [`Self::retire_fanout`]). Their token is cancelled and they exit at
     /// their next frame boundary — which an interleaved peer that never
     /// reads defers indefinitely (the task stays parked inside its frame
@@ -572,6 +572,7 @@ impl ServerSessionState {
     }
 
     /// Whether a fanout task is running for this reader.
+    #[cfg(test)]
     pub(crate) fn is_playing(&self) -> bool {
         matches!(
             &self.role,
@@ -663,7 +664,7 @@ impl ServerSessionState {
 
     /// [`Self::retire_fanout`], then a fresh `peer_cancel`, so a later PLAY's
     /// fanout does not start cancelled (the retired fanout holds the old
-    /// token and still exits). PAUSE and a second PLAY.
+    /// token and still exits). PAUSE.
     pub(crate) fn retire_fanout_and_rearm(&mut self) {
         self.retire_fanout();
         self.peer_cancel = tokio_util::sync::CancellationToken::new();
@@ -692,7 +693,7 @@ impl Drop for ServerSessionState {
         {
             fanout.abort();
         }
-        // Fanouts retired by PAUSE, TEARDOWN or a second PLAY exit at their
+        // Fanouts retired by PAUSE or TEARDOWN exit at their
         // next frame boundary — which a peer that never reads defers
         // indefinitely. This terminal path (FIN follows) is their backstop;
         // a frame cut here is acceptable exactly as for the current one.
@@ -1330,8 +1331,8 @@ where
             // and the close after a reply) goes through `write_bounded`, the one
             // bounded writer: it serializes against the fanout task on the
             // writer lock under the same idle bound and cancels as the
-            // read. A fanout this very request retired (PAUSE, TEARDOWN, a
-            // second PLAY) may be parked mid-frame on a peer that never
+            // read. A fanout this very request retired (PAUSE or
+            // TEARDOWN) may be parked mid-frame on a peer that never
             // reads, holding the lock; unbounded, the session (its slot,
             // its registry entry, the retired fanout's subscription) would
             // live as long as the peer kept the TCP open. On the bound we
