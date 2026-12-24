@@ -35,7 +35,7 @@ use crate::rtsp::server::handlers;
 use crate::rtsp::server::mount::MountIdentity;
 use crate::rtsp::server::publish;
 use crate::rtsp::server::publish::session::{PublishSession, TrackTransport};
-use crate::rtsp::server::socket::{EndGuard, SharedTcp, Side, is_write_stalled};
+use crate::rtsp::server::socket::{EndGuard, SharedTcp, Side, is_given_up};
 use crate::rtsp::transport_negotiation::TransportResponse;
 
 /// How long a session's exit path waits to shut its write half down.
@@ -131,7 +131,7 @@ fn warn_expired(peer: SocketAddr, expired: &Expired) {
 
 /// Log a reply that could not be written.
 fn log_write_failed(peer: SocketAddr, e: &std::io::Error) {
-    if is_write_stalled(e) {
+    if is_given_up(e) {
         tracing::debug!(target: "tst_rtp::server", peer = %peer, error = %e, "write failed");
     } else {
         tracing::warn!(target: "tst_rtp::server", peer = %peer, error = %e, "write failed");

@@ -202,7 +202,7 @@ async fn run_listener_with(
                                                 );
                                             }
                                         }
-                                        Ok(Err(e)) if crate::rtsp::server::socket::is_write_stalled(&e) => {
+                                        Ok(Err(e)) if crate::rtsp::server::socket::is_given_up(&e) => {
                                             tracing::debug!(
                                                 target: "tst_rtp::server",
                                                 peer = %peer, error = %e,

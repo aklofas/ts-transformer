@@ -1643,7 +1643,7 @@ impl RtspServer {
                                 "Notice 5402 ANNOUNCE sent"
                             );
                         }
-                        Ok(Err(e)) if socket::is_write_stalled(&e) => {
+                        Ok(Err(e)) if socket::is_given_up(&e) => {
                             tracing::debug!(
                                 target: "tst_rtp::server",
                                 peer = %peer,

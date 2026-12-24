@@ -15,7 +15,7 @@ use tokio_util::sync::CancellationToken;
 
 use crate::clock::RtpClock;
 use crate::packet::{RTP_HEADER_LEN, RtpHeader};
-use crate::rtsp::server::socket::is_write_stalled;
+use crate::rtsp::server::socket::is_given_up;
 
 /// Per-peer transport choice — UDP unicast or TCP-interleaved over the
 /// per-session TCP stream.
@@ -230,7 +230,7 @@ pub(crate) fn spawn_peer_fanout(
                                 }
                                 let in_flight = InFlight::enter(&probe.in_flight);
                                 if let Err(e) = crate::rtsp::server::session::write_flushed(&mut **g, &framed).await {
-                                    if is_write_stalled(&e) {
+                                    if is_given_up(&e) {
                                         tracing::debug!(
                                             target: "tst_rtp::server",
                                             error = %e,

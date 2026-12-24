@@ -92,24 +92,24 @@ struct Stall {
 /// The inner error of a write on a connection the server has given up. The
 /// kernel's own `TimedOut` has none.
 #[derive(Debug)]
-struct WriteStalled;
+struct GivenUp;
 
-impl std::fmt::Display for WriteStalled {
+impl std::fmt::Display for GivenUp {
     fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
-        f.write_str("the peer has stalled; the connection is reset")
+        f.write_str("the server has given the connection up")
     }
 }
 
-impl std::error::Error for WriteStalled {}
+impl std::error::Error for GivenUp {}
 
 /// Whether a write failed because the server has given the connection up.
 /// [`EndGuard`] warns of that, once a connection; whoever wrote does not.
-pub(crate) fn is_write_stalled(e: &io::Error) -> bool {
-    e.get_ref().is_some_and(|inner| inner.is::<WriteStalled>())
+pub(crate) fn is_given_up(e: &io::Error) -> bool {
+    e.get_ref().is_some_and(|inner| inner.is::<GivenUp>())
 }
 
-fn write_stalled() -> io::Error {
-    io::Error::new(ErrorKind::TimedOut, WriteStalled)
+fn given_up_error() -> io::Error {
+    io::Error::new(ErrorKind::TimedOut, GivenUp)
 }
 
 /// The bytes the peer has not acknowledged.
@@ -294,7 +294,7 @@ impl SharedTcp {
 
     fn check_given_up(&self) -> io::Result<()> {
         if self.0.given_up.is_cancelled() {
-            return Err(write_stalled());
+            return Err(given_up_error());
         }
         Ok(())
     }
@@ -333,7 +333,7 @@ impl SharedTcp {
             stall.lacking = lacks;
             if now - stall.since >= timeout {
                 self.give_up(EndedFor::Stalled);
-                return Poll::Ready(Err(write_stalled()));
+                return Poll::Ready(Err(given_up_error()));
             }
             // From the clock as it is by now, or a look that took long would
             // be due again at once.
@@ -815,7 +815,7 @@ pub(super) mod tests {
             let r = timeout(10 * TIMEOUT, tcp.clone().write(b"x")).await;
             let e = r.expect("the peer is not found stalled").unwrap_err();
             assert_eq!(e.kind(), ErrorKind::TimedOut);
-            assert!(is_write_stalled(&e));
+            assert!(is_given_up(&e));
             began.elapsed()
         }
 
@@ -914,7 +914,7 @@ pub(super) mod tests {
             tcp.give_up(EndedFor::Stalled);
             timeout(secs(1), tcp.given_up()).await.unwrap();
             let e = tcp.clone().shutdown().await.unwrap_err();
-            assert!(is_write_stalled(&e));
+            assert!(is_given_up(&e));
             peer.set_read_timeout(Some(Duration::from_millis(200)))
                 .unwrap();
             let end = peer.read_to_end(&mut Vec::new());
