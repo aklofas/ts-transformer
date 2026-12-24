@@ -143,6 +143,7 @@ root as `#[path = "rtsp_server/publish/<file>.rs"] mod publish_<file>;` — one
 | `fixtures/rtp_packets.rs` | RTP packet builder over the library packetizer (`packetize`, `expected_annexb`, `build_rtp_packet`), re-exported by `h264/common.rs` |
 | `fixtures/raw_rtsp_server.rs` | hand-rolled blocking RTSP server peer for client tests (`read_request` with a persistent `leftover` buffer, `answer_describe_and_setup`, `force_reset` RST close, `SDP_BODY`) |
 | `fixtures/ports.rs` | `free_rtp_port_base`, `#[path]`-included by the `rtp` and `conformance` binaries |
+| `fixtures/tcp_reader.rs` | raw TCP-interleaved reader (`playing`, `playing_tls`, `read_out`) and the server's side of its connection in the kernel's table (`kernel`, `until_gone`); lifted from `rtsp_server/ended.rs`, used by the unit tests in `src/rtsp/server/stalled_peer_tests.rs` too |
 | `fixtures/mod.rs` | `wait_for` (poll-with-budget) beside the module declarations |
 | `fixtures/publish_mount.rs` | what a test reads back from a publish mount: `video_samples`, `klv_events`, `contains` and the video / KLV PIDs (lifted from `publish/es_h264.rs` and `publish/es_h264_klv.rs`, which use them from here) |
 | `fixtures/tcp_relay.rs` | `TcpRelay`: a one-connection relay that keeps both directions' bytes and can read from the client slowly (a server that reads slowly but never stalls) |

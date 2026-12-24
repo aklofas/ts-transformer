@@ -18,6 +18,8 @@ mod path;
 pub mod publish;
 pub(crate) mod session;
 pub(crate) mod socket;
+#[cfg(all(test, target_os = "linux"))]
+mod stalled_peer_tests;
 #[cfg(feature = "rtsp-server-tls")]
 pub(crate) mod tls;
 
@@ -100,6 +102,8 @@ pub(crate) struct ServerState {
     pub(crate) active_sessions: AtomicUsize,
     /// Where the connections that end with undelivered bytes go.
     pub(crate) ended: EndedConnections,
+    /// The connections reset while they were live.
+    pub(crate) resets: socket::ResetCounts,
     /// Reader slots held (see `session::ReaderSlot`), against
     /// `max_readers`.
     pub(crate) active_readers: AtomicUsize,
@@ -628,6 +632,7 @@ pub(crate) fn test_state_with(builder: RtspServerBuilder) -> Arc<ServerState> {
             builder.max_sessions,
             socket::warn_cut,
         ),
+        resets: Default::default(),
         builder,
         cancel_token: CancellationToken::new(),
         stop_accepting: CancellationToken::new(),
@@ -784,6 +789,7 @@ impl RtspServer {
         let ended = EndedConnections::new(b.undelivered_timeout, b.max_sessions, socket::warn_cut);
         let state = Arc::new(ServerState {
             ended,
+            resets: Default::default(),
             builder: b,
             cancel_token: CancellationToken::new(),
             stop_accepting: CancellationToken::new(),
@@ -1628,6 +1634,14 @@ impl RtspServer {
                                 target: "tst_rtp::server",
                                 peer = %peer,
                                 "Notice 5402 ANNOUNCE sent"
+                            );
+                        }
+                        Ok(Err(e)) if socket::is_write_stalled(&e) => {
+                            tracing::debug!(
+                                target: "tst_rtp::server",
+                                peer = %peer,
+                                error = %e,
+                                "Notice 5402 ANNOUNCE write failed"
                             );
                         }
                         Ok(Err(e)) => {

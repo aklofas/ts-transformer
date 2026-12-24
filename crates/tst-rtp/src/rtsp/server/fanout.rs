@@ -15,6 +15,7 @@ use tokio_util::sync::CancellationToken;
 
 use crate::clock::RtpClock;
 use crate::packet::{RTP_HEADER_LEN, RtpHeader};
+use crate::rtsp::server::socket::is_write_stalled;
 
 /// Per-peer transport choice — UDP unicast or TCP-interleaved over the
 /// per-session TCP stream.
@@ -229,11 +230,19 @@ pub(crate) fn spawn_peer_fanout(
                                 }
                                 let in_flight = InFlight::enter(&probe.in_flight);
                                 if let Err(e) = crate::rtsp::server::session::write_flushed(&mut **g, &framed).await {
-                                    tracing::warn!(
-                                        target: "tst_rtp::server",
-                                        error = %e,
-                                        "interleaved write failed; exiting fanout task"
-                                    );
+                                    if is_write_stalled(&e) {
+                                        tracing::debug!(
+                                            target: "tst_rtp::server",
+                                            error = %e,
+                                            "interleaved write failed; exiting fanout task"
+                                        );
+                                    } else {
+                                        tracing::warn!(
+                                            target: "tst_rtp::server",
+                                            error = %e,
+                                            "interleaved write failed; exiting fanout task"
+                                        );
+                                    }
                                     return;
                                 }
                                 drop(in_flight);

@@ -70,13 +70,8 @@ impl TlsServerConfig {
     pub(crate) async fn accept(
         &self,
         tcp: SharedTcp,
-    ) -> Result<tokio_rustls::server::TlsStream<SharedTcp>, RtspServerError> {
-        let stream = self
-            .acceptor
-            .accept(tcp)
-            .await
-            .map_err(|e| RtspServerError::Tls(format!("TLS handshake failed: {e}")))?;
-        Ok(stream)
+    ) -> std::io::Result<tokio_rustls::server::TlsStream<SharedTcp>> {
+        self.acceptor.accept(tcp).await
     }
 }
 

@@ -42,6 +42,10 @@
 //! tree through that feature. See the README's "Feature flags" section for
 //! the tokio-free client-only build.
 
+// The integration tests' fixtures, which unit tests use too, name the crate.
+#[cfg(all(test, feature = "rtsp-server"))]
+extern crate self as tst_rtp;
+
 pub mod cancel;
 pub(crate) mod clock;
 pub mod depay;

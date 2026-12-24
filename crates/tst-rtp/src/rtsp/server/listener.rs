@@ -181,7 +181,9 @@ async fn run_listener_with(
                                     let (_guard, tcp) = crate::rtsp::server::socket::EndGuard::new(
                                         tcp,
                                         peer,
+                                        st.builder.write_timeout,
                                         st.ended.clone(),
+                                        st.resets.clone(),
                                     );
                                     // `slot` moves into the session on success and is
                                     // dropped by this task on the handshake-failure and
@@ -200,10 +202,17 @@ async fn run_listener_with(
                                                 );
                                             }
                                         }
+                                        Ok(Err(e)) if crate::rtsp::server::socket::is_write_stalled(&e) => {
+                                            tracing::debug!(
+                                                target: "tst_rtp::server",
+                                                peer = %peer, error = %e,
+                                                "TLS handshake failed"
+                                            );
+                                        }
                                         Ok(Err(e)) => {
                                             tracing::warn!(
                                                 target: "tst_rtp::server",
-                                                peer = %peer, error = ?e,
+                                                peer = %peer, error = %e,
                                                 "TLS handshake failed"
                                             );
                                         }

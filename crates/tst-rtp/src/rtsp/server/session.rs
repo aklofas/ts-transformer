@@ -35,9 +35,7 @@ use crate::rtsp::server::handlers;
 use crate::rtsp::server::mount::MountIdentity;
 use crate::rtsp::server::publish;
 use crate::rtsp::server::publish::session::PublishSession;
-use crate::rtsp::server::socket::EndGuard;
-#[cfg(feature = "rtsp-server-tls")]
-use crate::rtsp::server::socket::SharedTcp;
+use crate::rtsp::server::socket::{EndGuard, SharedTcp, is_write_stalled};
 use crate::rtsp::transport_negotiation::TransportResponse;
 
 /// How long a session's exit path waits to shut its write half down.
@@ -128,6 +126,15 @@ fn warn_expired(peer: SocketAddr, expired: &Expired) {
             timeout_ms = t.as_millis() as u64,
             "publish idle timeout; closing session"
         ),
+    }
+}
+
+/// Log a reply that could not be written.
+fn log_write_failed(peer: SocketAddr, e: &std::io::Error) {
+    if is_write_stalled(e) {
+        tracing::debug!(target: "tst_rtp::server", peer = %peer, error = %e, "write failed");
+    } else {
+        tracing::warn!(target: "tst_rtp::server", peer = %peer, error = %e, "write failed");
     }
 }
 
@@ -705,14 +712,19 @@ pub(crate) async fn handle_tcp_connection(
     peer: SocketAddr,
     slot: SessionSlot,
 ) -> Result<(), RtspServerError> {
-    let (_guard, tcp) = EndGuard::new(tcp, peer, state.ended.clone());
-    let local = tcp.local_addr().ok();
+    let (_guard, tcp) = EndGuard::new(
+        tcp,
+        peer,
+        state.builder.write_timeout,
+        state.ended.clone(),
+        state.resets.clone(),
+    );
     serve_connection(
         state,
         tcp.clone(),
-        session_writer(tcp),
+        session_writer(tcp.clone()),
         peer,
-        local,
+        Some(tcp),
         slot,
         "session opened",
     )
@@ -730,14 +742,14 @@ pub(crate) async fn handle_tls_connection(
     peer: SocketAddr,
     slot: SessionSlot,
 ) -> Result<(), RtspServerError> {
-    let local = tls.get_ref().0.local_addr().ok();
+    let tcp = tls.get_ref().0.clone();
     let (read_half, write_half) = tokio::io::split(tls);
     serve_connection(
         state,
         read_half,
         session_writer(write_half),
         peer,
-        local,
+        Some(tcp),
         slot,
         "TLS session opened",
     )
@@ -758,12 +770,14 @@ impl Drop for Registered<'_> {
     }
 }
 
+/// `tcp` is the socket under `read_half` and `writer`; `None` for unit-test
+/// sessions over an in-memory pipe.
 async fn serve_connection<R: AsyncRead + Unpin + Send>(
     state: Arc<ServerState>,
     mut read_half: R,
     writer: SessionWriter,
     peer: SocketAddr,
-    local: Option<SocketAddr>,
+    tcp: Option<SharedTcp>,
     _slot: SessionSlot,
     opened: &'static str,
 ) -> Result<(), RtspServerError> {
@@ -781,7 +795,7 @@ async fn serve_connection<R: AsyncRead + Unpin + Send>(
     // `handle_play`'s UDP branch sends RTP to the client's real address.
     session.peer_addr = peer;
     // DESCRIBE names the address this client connected to.
-    session.local_addr = local;
+    session.local_addr = tcp.as_ref().and_then(|t| t.local_addr().ok());
     let res = serve_requests(
         state.clone(),
         peer,
@@ -789,6 +803,7 @@ async fn serve_connection<R: AsyncRead + Unpin + Send>(
         session,
         &mut read_half,
         writer,
+        tcp,
     )
     .await;
     drop(registered);
@@ -812,8 +827,9 @@ async fn serve_connection<R: AsyncRead + Unpin + Send>(
 /// which `stop()` and `remove_mount` fire after the Notice (a connection
 /// with no SETUP yet gets no Notice). Any other end (the peer's own end, a
 /// failed write or shutdown, a shutdown that does not finish within its
-/// bound, an idle reap, a hard cancel) ends the connection's task at once;
-/// `EndGuard` follows what the peer has not acknowledged.
+/// bound, an idle reap, a peer that has stalled, a hard cancel) ends the
+/// connection's task at once; `EndGuard` resets a stalled peer's connection
+/// and follows what any other peer has not acknowledged.
 async fn serve_requests<R>(
     state: Arc<ServerState>,
     peer: SocketAddr,
@@ -821,6 +837,7 @@ async fn serve_requests<R>(
     mut session: ServerSessionState,
     read_half: &mut R,
     write_half: SessionWriter,
+    tcp: Option<SharedTcp>,
 ) -> Result<Option<std::time::Duration>, RtspServerError>
 where
     R: AsyncRead + Unpin,
@@ -1045,6 +1062,14 @@ where
                 tracing::info!(target: "tst_rtp::server", peer = %peer, "per-session cancel observed");
                 break;
             }
+            // A fanout's write found the peer stalled; what the peer still
+            // sends does not keep the session.
+            _ = async {
+                match &tcp {
+                    Some(tcp) => tcp.given_up().await,
+                    None => std::future::pending().await,
+                }
+            } => break,
         };
         buf.extend_from_slice(&chunk[..n]);
         if msg_started.is_none() {
@@ -1204,7 +1229,7 @@ where
                     {
                         Some(Ok(())) => {}
                         Some(Err(e)) => {
-                            tracing::warn!(target: "tst_rtp::server", peer = %peer, error = %e, "write failed");
+                            log_write_failed(peer, &e);
                             return Ok(None);
                         }
                         None => {
@@ -1300,7 +1325,7 @@ where
             match written {
                 Some(Ok(())) => {}
                 Some(Err(e)) => {
-                    tracing::warn!(target: "tst_rtp::server", peer = %peer, error = %e, "write failed");
+                    log_write_failed(peer, &e);
                     return Ok(None);
                 }
                 None => {
@@ -1804,9 +1829,9 @@ mod session_tests {
         assert!(task.await.unwrap_err().is_cancelled());
 
         let (panicked, tcp, peer) = stalled(&listener).await;
-        let ended = state.ended.clone();
+        let (ended, resets) = (state.ended.clone(), state.resets.clone());
         let task = tokio::spawn(async move {
-            let (_guard, _tcp) = EndGuard::new(tcp, peer, ended);
+            let (_guard, _tcp) = EndGuard::new(tcp, peer, Duration::from_secs(30), ended, resets);
             panic!("on purpose");
         });
         assert!(task.await.unwrap_err().is_panic());

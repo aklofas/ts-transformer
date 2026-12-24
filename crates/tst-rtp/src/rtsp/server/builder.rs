@@ -19,6 +19,10 @@ use crate::url::{RtspScheme, RtspUrl};
 /// unless the builder says otherwise.
 const UNDELIVERED_TIMEOUT: Duration = Duration::from_secs(10);
 
+/// How long a peer may acknowledge nothing while a write waits for it,
+/// before its connection is reset.
+const WRITE_TIMEOUT: Duration = Duration::from_secs(30);
+
 /// Challenge scheme the server offers a client that must authenticate.
 #[non_exhaustive]
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -83,6 +87,7 @@ pub struct RtspServerBuilder {
     pub(crate) fanout_capacity: usize,
     pub(crate) graceful_shutdown_drain: Duration,
     pub(crate) undelivered_timeout: Duration,
+    pub(crate) write_timeout: Duration,
     pub(crate) accept_unregistered_publishers: bool,
     pub(crate) end_publish_mount_on_publisher_exit: bool,
     pub(crate) publish_idle_timeout: Option<Duration>,
@@ -153,6 +158,7 @@ impl RtspServerBuilder {
             fanout_capacity: 256,
             graceful_shutdown_drain: Duration::from_millis(100),
             undelivered_timeout: UNDELIVERED_TIMEOUT,
+            write_timeout: WRITE_TIMEOUT,
             accept_unregistered_publishers: false,
             end_publish_mount_on_publisher_exit: false,
             publish_idle_timeout: None,
