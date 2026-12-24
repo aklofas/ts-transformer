@@ -469,8 +469,10 @@ response under about 0.9 MB is never judged, nor the last 0.9 MB of a larger
 one. A low rendition is safe for that reason, not for its bit rate: its
 segments are under 0.9 MB and never judged. Set
 `min_send_rate` to 0 to turn the rule off; `write_timeout` still resets a
-client that takes nothing at all. A client that is reset is counted in
-`write_timeouts`.
+client that takes nothing at all. A client can stay just above the rate while
+it makes the server's kernel hold several MB, and with 0 one that takes a few
+bytes at a time after the server has ended the connection is not ended. A
+client that is reset is counted in `write_timeouts`.
 
 **A short `write_timeout`.** A value of a second or two can reset a client that
 is reading. The kernel of a client that reads slowly may announce new room only
@@ -480,17 +482,24 @@ client on loopback that read 512 KiB a second took 261 KB at a time, 0.45 to
 apart. The default, 30 s, is far above that.
 
 **The send buffer.** Each accepted connection's kernel send buffer is set
-to `send_buffer`, which bounds what the kernel holds for a client that
-stops reading, and the cap multiplies it: 256 stalled readers at the
-default hold about 105 MB in the process plus 104 MiB in the kernel, where
-the kernel's own sizing of a loopback connection would allow 600 MiB. A
-client that reads nothing holds about 410 KB in the process at the default
-`send_buffer` (hyper's write queue full), about 160 KB with the kernel's own
-sizing. Linux doubles the value for its own bookkeeping and holds about
-416 KiB at the default, which carries about 40 Mbit/s to a client 100 ms away
-(measured on Linux: 37 to 42 Mbit/s); where the value is not doubled, about
-21 Mbit/s by arithmetic (256 KiB a round trip; not measured). Raise it for a
-faster, longer link.
+to `send_buffer`, which limits what the kernel holds for a client that
+stops reading, and its receive buffer to 64 KiB, which no setting changes.
+256 stalled readers at the default hold about 105 MB in the process. In the
+kernel, 256 stalled clients at once held 138 to 176 MB at the peak, the most
+when they also went on sending requests (measured on Linux 7.0 at a 50 ms
+round trip). That is a measurement, not a bound: one fast reader briefly held
+3.1 MB alone, and the send side is not bounded for a client that makes the
+kernel split the send queue into small pieces. Such a client held up to 8.2 MB
+until the default limits ended it after 30 s, and one that kept just above
+`min_send_rate` held 0.6 to 7.3 MB (3.9 MB on average) and was not ended in
+the 130 s measured. A check of the memory each connection holds is to follow
+in a later change. A client that reads nothing holds about 410 KB in the
+process at the default `send_buffer` (hyper's write queue full), about 160 KB
+with the kernel's own sizing. Linux doubles the value for its own bookkeeping
+and holds about 416 KiB at the default, which carries about 40 Mbit/s to a
+client 100 ms away (measured on Linux: 37 to 42 Mbit/s); where the value is
+not doubled, about 21 Mbit/s by arithmetic (256 KiB a round trip; not
+measured). Raise it for a faster, longer link.
 
 **A connection the server ends.** After a `Connection: close` or HTTP/1.0
 response, at the head deadline, after a `431`, or once the client has ended

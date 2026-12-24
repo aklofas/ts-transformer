@@ -202,7 +202,10 @@ pub struct HttpLimits {
     /// `write_timeout` of its linger the client must take that much of what
     /// is left. A client that takes less is reset and counted in
     /// `write_timeouts`, at most one more `write_timeout` after the window
-    /// ends.
+    /// ends. A client can stay just above the rate while it makes the
+    /// server's kernel hold several MB (see `send_buffer`), and with 0 one
+    /// that takes a few bytes at a time after the server has ended the
+    /// connection is not ended.
     pub min_send_rate: u64,
     /// The largest request head, start line included, in bytes (default
     /// 16 KiB, at most 64 KiB). A larger one is answered 431 and the
@@ -214,15 +217,20 @@ pub struct HttpLimits {
     /// Each connection's send buffer in the kernel, in bytes (default
     /// 256 KiB, at most 256 MiB); 0 leaves it to the kernel's own
     /// sizing, which grows a loopback connection's buffer to about 2.6 MB
-    /// on Linux and a distant one's up to the system's most. It bounds what
-    /// the kernel holds for a client that stops reading, which the cap
-    /// multiplies. It is also the most the server hands the kernel in one
-    /// write, so a value from 1 to 4 095 counts as 4 096: smaller writes
-    /// would keep the server's one thread busy. Linux doubles the value set
-    /// for its own bookkeeping and holds about 416 KiB at the default, which
-    /// carries about 40 Mbit/s to a client 100 ms away (measured on Linux:
-    /// 37 to 42 Mbit/s); where it is not doubled, about 21 Mbit/s by
-    /// arithmetic (256 KiB a round trip; not measured).
+    /// on Linux and a distant one's up to the system's most. It limits what
+    /// the kernel holds for a client that stops reading: 256 stalled clients
+    /// at once held 138 to 176 MB at the peak, receive buffers included
+    /// (measured on Linux 7.0 at a 50 ms round trip, not a bound: one fast
+    /// reader briefly held 3.1 MB alone). The send side is not bounded for a
+    /// client that makes the kernel split the send queue into small pieces:
+    /// one held up to 8.2 MB. A check of the memory each connection holds is
+    /// to follow in a later change. It is also the most the server hands the
+    /// kernel in one write, so a value from 1 to 4 095 counts as 4 096:
+    /// smaller writes would keep the server's one thread busy. Linux doubles
+    /// the value set for its own bookkeeping and holds about 416 KiB at the
+    /// default, which carries about 40 Mbit/s to a client 100 ms away
+    /// (measured on Linux: 37 to 42 Mbit/s); where it is not doubled, about 21
+    /// Mbit/s by arithmetic (256 KiB a round trip; not measured).
     pub send_buffer: u64,
 }
 
