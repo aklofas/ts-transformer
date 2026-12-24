@@ -34,7 +34,7 @@ authors      = ["Andrew Klofas <aklofas@gmail.com>"]
 repository   = "https://github.com/aklofas/ts-transformer"
 
 [workspace.dependencies]
-libc          = "0.2"
+libc          = "0.2.174"
 os_socketaddr = "0.2"
 bindgen       = "0.73"
 # bindgen 0.73 accepts prettyplease 0.2-0.3 and syn 2-3 but builds only with prettyplease 0.3 + syn 3; pin the pair
