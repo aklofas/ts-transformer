@@ -127,8 +127,9 @@ struct State {
     /// The CALLER-visible cancel latch, deliberately separate from the
     /// `handle` sentinel.
     ///
-    /// The sentinel says "the closer has run", which happens on the owner's
-    /// internal teardown too — `Socket::drop`, and every transport error
+    /// The sentinel says "the closer has run, or the thread that claimed the
+    /// handle is about to run it", which happens on the owner's internal
+    /// teardown too — `Socket::drop`, and every transport error
     /// path that retires its socket. `is_cancelled()` must mean "a CALLER
     /// cancelled", never "this socket is dead": the bindings choose between
     /// "caller closed" and "stream ended" from exactly this bit, so reading
@@ -162,11 +163,24 @@ impl ResourceCancel {
     /// The closer always runs to completion on the thread that wins the
     /// atomic swap.
     pub fn cancel(&self) {
-        // Latch BEFORE waking: firing the closer unblocks a parked call on
-        // another thread, and that thread's next act is to ask
+        // Claim, latch, close, in this order.
+        //
+        // The claim comes before the latch: a thread that polls
+        // `is_cancelled()` may close the moment it reads `true`, and must
+        // find the handle taken. Otherwise it would run the closer, which
+        // can block (an SRT close waits out its linger), in this thread's
+        // place.
+        //
+        // The latch comes before the closer: the closer unblocks a parked
+        // call on another thread, and that thread's next act is to ask
         // `is_cancelled()` whether what it saw was caller-initiated.
+        let claimed = self.claim();
+        #[cfg(test)]
+        pause_point::run();
         self.state.cancelled.store(true, Ordering::Release);
-        self.fire();
+        if let Some(handle) = claimed {
+            (self.state.closer)(handle);
+        }
     }
 
     /// Trigger the closer WITHOUT latching [`Self::is_cancelled`] — the
@@ -179,15 +193,16 @@ impl ResourceCancel {
     /// makes a peer disconnect indistinguishable from a caller cancel and
     /// mislabels the stream's end in every binding.
     pub fn close_without_cancel(&self) {
-        self.fire();
+        if let Some(handle) = self.claim() {
+            (self.state.closer)(handle);
+        }
     }
 
-    /// Swap in the sentinel and run the closer exactly once.
-    fn fire(&self) {
+    /// Swap in the sentinel. The one caller that gets the handle runs the
+    /// closer on it.
+    fn claim(&self) -> Option<i64> {
         let prev = self.state.handle.swap(CANCELLED, Ordering::AcqRel);
-        if prev != CANCELLED {
-            (self.state.closer)(prev);
-        }
+        (prev != CANCELLED).then_some(prev)
     }
 
     /// Returns `true` once [`Self::cancel`] has been called on this handle
@@ -201,11 +216,11 @@ impl ResourceCancel {
         self.state.cancelled.load(Ordering::Acquire)
     }
 
-    /// `true` once the closer has run by any path (caller cancel OR owner
+    /// `true` once the handle is claimed by any path (caller cancel OR owner
     /// teardown). Crate-internal: the sentinel is an implementation detail,
     /// `is_cancelled()` is the contract.
     #[cfg(test)]
-    fn closer_has_run(&self) -> bool {
+    fn handle_is_claimed(&self) -> bool {
         self.state.handle.load(Ordering::Acquire) == CANCELLED
     }
 }
@@ -354,6 +369,32 @@ impl CancelSlot {
     }
 }
 
+/// A test's pause point inside [`ResourceCancel::cancel`], between its claim
+/// of the handle and its latch. Per thread, and taken before it runs.
+#[cfg(test)]
+mod pause_point {
+    use alloc::boxed::Box;
+    use core::cell::Cell;
+
+    type Pause = Box<dyn FnOnce()>;
+
+    std::thread_local! {
+        static PAUSE: Cell<Option<Pause>> = const { Cell::new(None) };
+    }
+
+    /// Runs `f` at the calling thread's next `cancel()`.
+    pub(super) fn arm(f: impl FnOnce() + 'static) {
+        PAUSE.with(|p| p.set(Some(Box::new(f))));
+    }
+
+    pub(super) fn run() {
+        // A `cancel()` made while the thread's locals are destroyed finds none.
+        if let Ok(Some(f)) = PAUSE.try_with(Cell::take) {
+            f();
+        }
+    }
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -442,7 +483,7 @@ mod tests {
 
         h.close_without_cancel();
         assert_eq!(runs.load(Ordering::SeqCst), 1, "the closer must still run");
-        assert!(h.closer_has_run(), "the sentinel is set either way");
+        assert!(h.handle_is_claimed(), "the sentinel is set either way");
         assert!(
             !h.is_cancelled(),
             "owner teardown is not a caller cancel — this bit decides \
@@ -454,6 +495,115 @@ mod tests {
         h.cancel();
         assert!(h.is_cancelled());
         assert_eq!(runs.load(Ordering::SeqCst), 1, "the closer runs once");
+    }
+
+    /// An owner that closes the moment it reads the latch finds the handle
+    /// claimed: the closer, which can block for as long as a socket lingers,
+    /// runs on the thread that cancelled.
+    #[test]
+    fn a_close_made_once_the_latch_reads_set_never_runs_the_closer() {
+        use std::sync::{Mutex, mpsc};
+        use std::thread;
+        let ran_on = Arc::new(Mutex::new(Vec::new()));
+        let h = ResourceCancel::new(9, {
+            let ran_on = ran_on.clone();
+            move |_| ran_on.lock().unwrap().push(thread::current().id())
+        });
+
+        let (closed_tx, closed_rx) = mpsc::channel();
+        let owner = thread::spawn({
+            let h = h.clone();
+            move || {
+                while !h.is_cancelled() {
+                    thread::yield_now();
+                }
+                h.close_without_cancel();
+                let _ = closed_tx.send(());
+            }
+        });
+        // A latch that shows before the claim lets the owner in: wait for its
+        // close, so that such an order fails every time.
+        pause_point::arm({
+            let h = h.clone();
+            move || {
+                if h.is_cancelled() {
+                    closed_rx.recv().expect("the owner closes");
+                }
+            }
+        });
+        h.cancel();
+        assert!(h.is_cancelled(), "or the owner would never close");
+        owner.join().unwrap();
+
+        assert_eq!(
+            *ran_on.lock().unwrap(),
+            [thread::current().id()],
+            "the closer runs once, on the thread that cancelled"
+        );
+    }
+
+    /// The closer is what wakes a parked call, and that call then asks
+    /// whether a caller cancelled.
+    #[test]
+    fn a_thread_woken_by_a_cancels_close_reads_the_latch() {
+        use std::sync::{Mutex, mpsc};
+        let (wake_tx, wake_rx) = mpsc::channel();
+        let (read_tx, read_rx) = mpsc::channel();
+        let read_rx = Mutex::new(read_rx);
+        let read_in_closer = Arc::new(Mutex::new(None));
+        let h = ResourceCancel::new(11, {
+            let read_in_closer = read_in_closer.clone();
+            move |_| {
+                wake_tx.send(()).unwrap();
+                // The closer does not return before the woken thread has read.
+                *read_in_closer.lock().unwrap() = read_rx.lock().unwrap().recv().ok();
+            }
+        });
+        let parked = std::thread::spawn({
+            let h = h.clone();
+            move || {
+                wake_rx.recv().unwrap();
+                read_tx.send(h.is_cancelled()).unwrap();
+            }
+        });
+        h.cancel();
+        parked.join().unwrap();
+        assert_eq!(*read_in_closer.lock().unwrap(), Some(true));
+    }
+
+    /// An owner's close between a cancel's claim and its latch closes
+    /// nothing and latches nothing; the cancel then does both.
+    #[test]
+    fn an_owners_close_inside_a_cancel_leaves_the_close_to_the_cancel() {
+        use core::sync::atomic::AtomicU32;
+        let runs = Arc::new(AtomicU32::new(0));
+        let h = ResourceCancel::new(13, {
+            let runs = runs.clone();
+            move |handle| {
+                assert_eq!(handle, 13);
+                runs.fetch_add(1, Ordering::SeqCst);
+            }
+        });
+        let inside = Arc::new(AtomicU32::new(u32::MAX));
+        pause_point::arm({
+            let (h, runs, inside) = (h.clone(), runs.clone(), inside.clone());
+            move || {
+                assert!(
+                    !h.is_cancelled(),
+                    "the cancel shows too early: the latch comes after the claim and this pause"
+                );
+                h.close_without_cancel();
+                inside.store(runs.load(Ordering::SeqCst), Ordering::SeqCst);
+            }
+        });
+        h.cancel();
+        assert_eq!(
+            inside.load(Ordering::SeqCst),
+            0,
+            "the owner's close found the handle claimed"
+        );
+        assert!(h.is_cancelled());
+        assert_eq!(runs.load(Ordering::SeqCst), 1);
     }
 
     /// `is_cancelled` is part of the `TransportCancel` object contract,
