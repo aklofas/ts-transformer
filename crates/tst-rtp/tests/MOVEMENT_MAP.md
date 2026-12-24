@@ -115,6 +115,7 @@ unchanged (310) and the test leaf-name multiset is byte-identical before/after
 | (new) | `rtsp_server/ended.rs` (a connection that ends while its peer lacks bytes is reset when `undelivered_timeout` has passed since its end, on every way a connection ends, plain and TLS, and is counted; meanwhile it holds no session; a peer that catches up or resets is no cut; Linux only) |
 | (new) | `rtsp_server/interleaved_channels.rs` (two connections of one server are each given the channel pair they ask for, one that names none gets `0-1`; the media rides on the pair the reply names, and a reader's RTCP on its second channel is taken) |
 | (new) | `rtsp_server/setup_ssrc.rs` (the SETUP reply names the reader session's `ssrc=`: a raw reader over UDP and over TCP-interleaved reads that SSRC in the RTP after PLAY and after PAUSE and PLAY; this library's client takes only that source beside a second stream from the server's address; a multicast mount's reply names none) |
+| (new) | `rtsp_server/no_delay.rs` (an accepted connection has `TCP_NODELAY` before the client has sent a byte, plain and TLS, on every system) |
 | (new) | `rtsp_server/lingering_close.rs` (after its last message on a connection the server reads on, discarding, until the client's end, 250 ms or 1 MiB: each exit that writes a last message ends without a reset for a client still sending; the bound, the cap, the hard cancel, nothing served behind a closing reply) |
 
 ### `rtsp_server/publish/` — RTSP publisher role (ANNOUNCE / SETUP `mode=record` / RECORD), MP2T
@@ -144,6 +145,7 @@ root as `#[path = "rtsp_server/publish/<file>.rs"] mod publish_<file>;` — one
 | `fixtures/raw_rtsp_server.rs` | hand-rolled blocking RTSP server peer for client tests (`read_request` with a persistent `leftover` buffer, `answer_describe_and_setup`, `force_reset` RST close, `SDP_BODY`) |
 | `fixtures/ports.rs` | `free_rtp_port_base`, `#[path]`-included by the `rtp` and `conformance` binaries |
 | `fixtures/tcp_reader.rs` | raw TCP-interleaved reader (`playing`, `playing_tls`, `read_out`) and the server's side of its connection in the kernel's table (`kernel`, `until_gone`); lifted from `rtsp_server/ended.rs`, used by the unit tests in `src/rtsp/server/stalled_peer_tests.rs` too |
+| `fixtures/own_socket.rs` | `on_servers_side`: the options of the server's own socket of a connection, found among the process's descriptors by its addresses; used by `rtsp_server/no_delay.rs` |
 | `fixtures/mod.rs` | `wait_for` (poll-with-budget) beside the module declarations |
 | `fixtures/publish_mount.rs` | what a test reads back from a publish mount: `video_samples`, `klv_events`, `contains` and the video / KLV PIDs (lifted from `publish/es_h264.rs` and `publish/es_h264_klv.rs`, which use them from here) |
 | `fixtures/tcp_relay.rs` | `TcpRelay`: a one-connection relay that keeps both directions' bytes and can read from the client slowly (a server that reads slowly but never stalls) |

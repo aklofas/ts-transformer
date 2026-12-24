@@ -104,6 +104,18 @@ fn lacking(tcp: &TcpStream) -> Option<usize> {
     tst_core::net::unacknowledged_bytes(s, 0)
 }
 
+/// The connection goes on with what the system gave it.
+fn log_not_set(tcp: &TcpStream, what: &str, set: io::Result<()>) {
+    if let Err(e) = set {
+        tracing::debug!(
+            target: "tst_rtp::server",
+            peer = ?tcp.peer_addr().ok(),
+            error = %e,
+            "{what} could not be set"
+        );
+    }
+}
+
 impl SharedTcp {
     fn new(tcp: TcpStream, write_timeout: Duration) -> Self {
         Self(Arc::new(Shared {
@@ -282,6 +294,7 @@ pub(crate) struct EndGuard {
 }
 
 impl EndGuard {
+    /// Also sets the socket's options, before the first byte.
     pub(crate) fn new(
         tcp: TcpStream,
         peer: SocketAddr,
@@ -289,6 +302,7 @@ impl EndGuard {
         ended: EndedConnections,
         resets: ResetCounts,
     ) -> (Self, SharedTcp) {
+        log_not_set(&tcp, "TCP_NODELAY", tcp.set_nodelay(true));
         let tcp = SharedTcp::new(tcp, write_timeout);
         let guard = Self {
             tcp: tcp.clone(),

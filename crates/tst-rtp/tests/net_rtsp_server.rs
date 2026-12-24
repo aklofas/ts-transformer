@@ -45,6 +45,8 @@ mod mount;
 mod mount_rules;
 #[path = "rtsp_server/multicast.rs"]
 mod multicast;
+#[path = "rtsp_server/no_delay.rs"]
+mod no_delay;
 #[path = "rtsp_server/notice_5402.rs"]
 mod notice_5402;
 #[path = "rtsp_server/session_keepalive.rs"]
