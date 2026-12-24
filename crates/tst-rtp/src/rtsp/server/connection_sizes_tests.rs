@@ -14,7 +14,9 @@ use super::builder::RtspServerBuilder;
 use super::stalled_peer_tests::{WAIT, ask_until_blocked, builder, fixtures, started};
 use fixtures::own_socket::on_servers_side;
 use fixtures::raw_rtsp::{header, in_session, request, scaled, session_id};
-use fixtures::raw_rtsp_publisher::{RawPublisher, SDP_MP2T, frame, rtp_wrap, ts_fixture_packets};
+use fixtures::raw_rtsp_publisher::{
+    RawPublisher, SDP_H264_KLV, SDP_MP2T, frame, rtp_wrap, ts_fixture_packets,
+};
 use fixtures::tcp_reader::{connect, connect_with, play, playing, queues};
 use fixtures::wait_for;
 
@@ -190,16 +192,15 @@ fn a_session_that_never_plays_keeps_the_start_sizes() {
         ),
     );
     assert!(setup.contains(" 200 "), "{setup}");
-    // Its reply comes after everything the SETUP did.
-    let kept = in_session(
+    let sid = session_id(&setup);
+    let refused = request(
         &mut reader,
-        port,
-        "GET_PARAMETER",
-        "/live",
-        2,
-        &session_id(&setup),
+        &format!(
+            "PLAY rtsp://127.0.0.1:{port}/live RTSP/1.0\r\nCSeq: 2\r\nSession: {sid}\r\n\
+             Require: no-such-option\r\n\r\n"
+        ),
     );
-    assert!(kept.contains(" 200 "), "{kept}");
+    assert!(refused.contains(" 551 "), "{refused}");
     assert_eq!(sizes(&reader), AT_THE_START);
 }
 
@@ -266,6 +267,18 @@ fn a_udp_session_opens_nothing() {
     assert_eq!(publisher.record("/pub"), 200);
     let publisher = publisher.into_tcp();
     assert_eq!(sizes(&publisher), AT_THE_START, "a publisher");
+}
+
+/// One of its tracks does.
+#[test]
+fn a_publisher_with_one_track_over_the_connection_opens_the_receive_side() {
+    let (_server, port) = publishable(plain(), "/pub");
+    let mut publisher = RawPublisher::connect(port);
+    assert_eq!(publisher.announce("/pub", SDP_H264_KLV), 200);
+    assert_eq!(publisher.setup_udp("/pub", "stream=1", 50000).0, 200);
+    assert_eq!(publisher.setup_interleaved("/pub", "stream=0").0, 200);
+    assert_eq!(publisher.record("/pub"), 200);
+    assert_eq!(sizes(&publisher.into_tcp()).set, SEND);
 }
 
 /// The window a peer may fill has a limit of its own, which the size does
