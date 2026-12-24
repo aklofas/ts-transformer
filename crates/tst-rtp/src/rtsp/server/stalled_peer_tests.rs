@@ -24,6 +24,8 @@ use fixtures::tcp_reader::{connect, connect_from, kernel, play, playing, read_ou
 use fixtures::wait_for;
 
 const WRITE_TIMEOUT: Duration = Duration::from_secs(1);
+/// Less than the 20 s after which nextest kills a test: a failure says what
+/// it waited for.
 const WAIT: Duration = Duration::from_secs(10);
 /// An RTCP receiver report without blocks, as a reader sends one.
 const REPORT: &[u8] = b"$\x01\x00\x08\x80\xc9\x00\x01\x00\x00\x00\x01";
@@ -83,7 +85,7 @@ impl Rig {
         let mut last = self.server.interleaved_write_probe().1;
         let (mut before, mut looked) = (Instant::now(), Instant::now());
         let mut since = Instant::now();
-        wait_for(scaled(Duration::from_secs(30)), || {
+        wait_for(scaled(WAIT), || {
             if self.write_timeouts() > 0 {
                 return Some(before);
             }

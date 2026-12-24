@@ -80,7 +80,7 @@ pub fn kernel_of(port: u16, reader: SocketAddr) -> Option<(u8, usize)> {
 }
 
 pub fn until_gone(port: u16, reader: &TcpStream) {
-    wait_for(scaled(Duration::from_secs(20)), || {
+    wait_for(scaled(Duration::from_secs(10)), || {
         kernel(port, reader).is_none().then_some(())
     });
 }
