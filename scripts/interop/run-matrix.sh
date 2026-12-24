@@ -4,7 +4,7 @@
 # `tsp`, GStreamer, VLC, mpv) over live SRT/RIST/UDP/TCP/HLS/RTSP
 # sessions AND local per-profile analyzer/decode probes on this box,
 # and write one evidence JSON file per cell, across two axes:
-#   - transport axis: 33 cells, pinned to the "baseline" profile
+#   - transport axis: 36 cells, pinned to the "baseline" profile
 #     (srt/udp/rist/tcp/hls/rtsp/rtsp-publish/rtsp-push/whep — the transport-axis
 #     inventory).
 #   - format axis: analyze/{ffprobe,tsanalyze,tsp-analyze}/<profile>,
@@ -35,7 +35,7 @@
 #                      scales off this (see lib.sh's cell_timeout).
 #   --cells GLOB       bash-glob filter over cell ids (default "*", i.e.
 #                      every cell). Cell ids look like
-#                      "<transport>/<direction>-<peer>[-encrypted]" (33
+#                      "<transport>/<direction>-<peer>[-encrypted]" (36
 #                      transport-axis cells, e.g. "srt/us-to-ffmpeg") or
 #                      "<axis>/<peer>/<profile>" (format-axis cells, e.g.
 #                      "decode/mpv/h266-klv") — pass 'srt/*' to run just
@@ -52,7 +52,7 @@
 #                      Only the format axis scales with this list — the
 #                      transport axis always runs against "baseline"
 #                      regardless of what's listed (see the per-profile
-#                      loop below for why: the 33-cell transport-axis
+#                      loop below for why: the 36-cell transport-axis
 #                      inventory was designed and evidenced against "baseline"
 #                      only; scaling it by profile too would multiply
 #                      that count for no new signal the format axis
@@ -1252,7 +1252,8 @@ rtsp_cells() {
 rtsp_publish_cells() {
   local port
 
-  # ffmpeg has no cell here. Its RTSP muxer cannot publish this
+  # ffmpeg publishes in no cell here (in gst-push-two-readers it only
+  # reads). Its RTSP muxer cannot publish this
   # harness's stream: it reads the picture size from the H.264 SPS, the
   # generator's minimal SPS yields none, and the muxer stops with
   # "dimensions not set" before OPTIONS (ffmpeg 6.1.1-3ubuntu5). A real
@@ -1309,6 +1310,156 @@ rtsp_publish_cells() {
     d. ! queue ! h264parse ! s.sink_0 \
     d. ! queue ! meta/x-klv ! s.sink_1 \
     rtspclientsink name=s "location=rtsp://127.0.0.1:$port/mount" protocols=tcp
+
+  rtsp_publish_two_readers
+}
+
+# How long rtsp-publish/gst-push-two-readers waits for each reader's
+# "PLAY answered" log line. Both waits plus SETTLE must stay under the 15 s
+# `recv` allows for its first packet, since the publisher starts after them.
+RTSP_READER_READY_WAIT=5
+
+# rtsp-publish/gst-push-two-readers: the gst-push-mp2t push, with GStreamer
+# and ffmpeg pulling the same mount while `recv` takes it on the application
+# side. The mount answers a reader before any publisher is there, so both
+# readers are playing when the first packet arrives and each must have the
+# whole stream.
+#
+# GStreamer's file is held to the transparent tier: `verify --file` passes
+# and its SHA-256 equals the source's. `recv` is held to the same digest and
+# to no frame dropped for a reader, which tells a loss on the way in from one
+# on the way out. ffmpeg is judged on video access units alone: it re-muxes,
+# cuts every KLV record short (gap item 1) and never writes the last access
+# unit, so its `verify` verdict is logged and its count must reach the
+# source's minus one. That is decided here and not by an expectations row,
+# which would excuse the byte-exact part of the cell too.
+rtsp_publish_two_readers() {
+  local id="rtsp-publish/gst-push-two-readers" peer="gst-launch-1.0+ffmpeg" tier=transparent
+  cell_selected "$id" || return 0
+  if [[ -n "${DECLARE_ONLY:-}" ]]; then declare_cell "$id"; return 0; fi
+  if ! have gst-launch-1.0 || ! have ffmpeg; then
+    emit_skipped "$id" "$peer" recv "$tier" "gst-launch-1.0 and/or ffmpeg not installed on this box"
+    return 0
+  fi
+  local port log budget base
+  port=$(free_port tcp)
+  log="$LOGS_DIR/$(slug "$id").log"
+  : >"$log"
+  budget=$(cell_timeout "$SECONDS_ARG")
+  base="$WORK/$(slug "$id")"
+  local url="rtsp://127.0.0.1:$port/mount"
+  local recv_json="$base-recv.json" gst_out="$base-gst.ts" ff_out="$base-ffmpeg.ts"
+  local gst_log="$base-gst.log" ff_log="$base-ffmpeg.log"
+  local gst_vjson="$base-gst-verify.json" ff_vjson="$base-ffmpeg-verify.json"
+  rm -f "$recv_json" "$gst_out" "$ff_out" "$gst_log" "$ff_log" "$gst_vjson" "$ff_vjson"
+
+  echo "=== cell: $id (tier=$tier, profile=$PROFILE) ===" >>"$log"
+  echo "--- us: recv (listening on rtsp-publish://127.0.0.1:$port/mount, expect $PROFILE) ---" >>"$log"
+  timeout --kill-after=5 "${budget}s" \
+    "$BIN" recv --url "rtsp-publish://127.0.0.1:$port/mount" --expect "$PROFILE" \
+    --seconds "$SECONDS_ARG" --json "$recv_json" --strict \
+    >>"$log" 2>&1 &
+  local recv_pid=$!
+  sleep "$SETTLE"
+
+  timeout --kill-after=5 "${budget}s" \
+    gst-launch-1.0 -f -e rtspsrc "location=$url" protocols=tcp ! \
+    rtpmp2tdepay ! filesink "location=$gst_out" \
+    >"$gst_log" 2>&1 &
+  local gst_pid=$!
+  # -loglevel trace: ffmpeg reports nothing between sending PLAY and its
+  # first packet at any lower level.
+  timeout --kill-after=5 "${budget}s" \
+    ffmpeg -y -loglevel trace -rtsp_transport tcp -i "$url" \
+    -map 0 -c copy -copy_unknown -f mpegts "$ff_out" \
+    >"$ff_log" 2>&1 &
+  local ff_pid=$!
+
+  # Both lines are printed once PLAY has been answered: GStreamer's by name,
+  # ffmpeg's as it starts to wait for its first interleaved packet.
+  local -a late=()
+  wait_for_line "$gst_log" 'Sent PLAY request' "$RTSP_READER_READY_WAIT" "$gst_pid" ||
+    late+=("GStreamer was not playing when the publisher started: it may have missed the first packets")
+  wait_for_line "$ff_log" 'tcp_read_packet:' "$RTSP_READER_READY_WAIT" "$ff_pid" ||
+    late+=("ffmpeg was not playing when the publisher started: it may have missed the first packets")
+
+  echo "--- peer: gst-launch-1.0 publishes $GEN_FILE to $url (readers not playing yet: ${#late[@]}) ---" >>"$log"
+  local pub_rc=0 recv_rc=0 gst_rc=0 ff_rc=0
+  timeout --kill-after=5 "${budget}s" \
+    gst-launch-1.0 filesrc "location=$GEN_FILE" ! tsparse set-timestamps=true ! \
+    rtspclientsink "location=$url" protocols=tcp \
+    >>"$log" 2>&1 || pub_rc=$?
+  # `recv` ends on its own deadline, and its server's end ends both readers.
+  wait "$recv_pid" || recv_rc=$?
+  wait "$gst_pid" || gst_rc=$?
+  wait "$ff_pid" || ff_rc=$?
+  {
+    echo "--- peer: gst-launch-1.0 pulls $url -> $gst_out ---"
+    cat "$gst_log"
+    echo "--- peer: ffmpeg pulls $url -> $ff_out (its per-byte and per-packet trace lines left out) ---"
+    grep -Ev ' (ret=-?[0-9]+ c=|tcp_read_packet:|id=[0-9]+ len=|pid=[0-9a-f]+ )|^\]|^\[h264 @|Last message repeated' "$ff_log" || true
+    echo "--- exit codes: publisher=$pub_rc recv=$recv_rc gst-launch-1.0=$gst_rc ffmpeg=$ff_rc ---"
+  } >>"$log"
+
+  # Guarded jq reads, as in run_peer_send_recv: a missing or truncated JSON
+  # file is a failure reason, and two empty digests never compare equal.
+  local -a reasons=()
+  local pass hash dropped failures
+  pass=$(jq -r '.pass' "$recv_json" 2>/dev/null) || pass=""
+  hash=$(jq -r '.metrics.stream_sha256' "$recv_json" 2>/dev/null) || hash=""
+  dropped=$(jq -r '.publish_mount.frames_dropped_readers' "$recv_json" 2>/dev/null) || dropped=""
+  echo "--- recv: stream SHA-256 ${hash:-<none>} (source $GEN_STREAM_SHA), frames dropped for readers ${dropped:-<none>} ---" >>"$log"
+  if [[ "$pass" != "true" ]]; then
+    failures=$(jq -r '.failures | join("; ")' "$recv_json" 2>/dev/null) || failures="no readable JSON report"
+    reasons+=("recv FAILed (exit $recv_rc, publisher exit $pub_rc): ${failures:-no readable JSON report}")
+  fi
+  if [[ -z "$hash" || "$hash" != "$GEN_STREAM_SHA" ]]; then
+    reasons+=("recv: stream_sha256 mismatch (source $GEN_STREAM_SHA, received ${hash:-<unparseable>})")
+  fi
+  if [[ "$dropped" != 0 ]]; then
+    reasons+=("the mount dropped ${dropped:-<unparseable>} frames for its readers, want 0")
+  fi
+
+  local vrc=0
+  timeout --kill-after=5 "${budget}s" \
+    "$BIN" verify --file "$gst_out" --expect "$PROFILE" --seconds "$SECONDS_ARG" --json "$gst_vjson" \
+    >>"$log" 2>&1 || vrc=$?
+  hash=$(jq -r '.metrics.stream_sha256' "$gst_vjson" 2>/dev/null) || hash=""
+  echo "--- GStreamer: verify exit $vrc, stream SHA-256 ${hash:-<none>} (source $GEN_STREAM_SHA) ---" >>"$log"
+  if [[ $vrc -ne 0 ]]; then
+    failures=$(jq -r '.failures | join("; ")' "$gst_vjson" 2>/dev/null) || failures=""
+    reasons+=("GStreamer: verify FAILed against the pulled file (reader exit $gst_rc): ${failures:-no readable JSON report}")
+  fi
+  if [[ -z "$hash" || "$hash" != "$GEN_STREAM_SHA" ]]; then
+    reasons+=("GStreamer: stream_sha256 mismatch (source $GEN_STREAM_SHA, pulled ${hash:-<unparseable>})")
+  fi
+
+  local src_aus ff_aus
+  vrc=0
+  timeout --kill-after=5 "${budget}s" \
+    "$BIN" verify --file "$ff_out" --expect "$PROFILE" --seconds "$SECONDS_ARG" --json "$ff_vjson" \
+    >>"$log" 2>&1 || vrc=$?
+  src_aus=$(jq -r '.metrics.video_aus' "$GEN_VERIFY_JSON" 2>/dev/null) || src_aus=""
+  ff_aus=$(jq -r '.metrics.video_aus' "$ff_vjson" 2>/dev/null) || ff_aus=""
+  echo "--- ffmpeg: video only: ffmpeg writes no intact KLV here; ${ff_aus:-<none>} of ${src_aus:-<none>} video access units (verify exit $vrc, not judged) ---" >>"$log"
+  if [[ ! "$src_aus" =~ ^[0-9]+$ || ! "$ff_aus" =~ ^[0-9]+$ ]]; then
+    reasons+=("ffmpeg: no video count to compare (source ${src_aus:-<unparseable>}, pulled ${ff_aus:-<unparseable>}, reader exit $ff_rc)")
+  elif ((ff_aus == 0 || ff_aus < src_aus - 1)); then
+    reasons+=("ffmpeg: $ff_aus video access units, want at least $((src_aus - 1)) of the source's $src_aus (reader exit $ff_rc)")
+  fi
+
+  local mjson="$base-metrics.json"
+  metrics_only "$gst_vjson" "$mjson"
+  # The mount's own counters go on the record, as in run_peer_send_recv.
+  if [[ -s "$mjson" ]] && jq -e '.publish_mount != null' "$recv_json" >/dev/null 2>&1; then
+    jq --slurpfile r "$recv_json" '. + {publish_mount: $r[0].publish_mount}' \
+      "$mjson" >"$mjson.tmp" 2>/dev/null && mv "$mjson.tmp" "$mjson" || rm -f "$mjson.tmp"
+  fi
+  if [[ ${#reasons[@]} -eq 0 ]]; then
+    emit_pass "$id" "$peer" recv "$tier" "$log" "$mjson"
+  else
+    emit_fail "$id" "$peer" recv "$tier" "$log" "$mjson" "${reasons[@]}" "${late[@]}"
+  fi
 }
 
 # The rtsp-push/* cells: OUR client publishes (ANNOUNCE, SETUP
@@ -2061,10 +2212,10 @@ srt_live_cells_for_profile() {
 # different one.
 run_axes_for_profile() {
   # Transport axis stays pinned to "baseline" regardless of how many
-  # profiles --profiles lists — matches the 33-cell transport-axis
+  # profiles --profiles lists — matches the 36-cell transport-axis
   # inventory (the original 25 built and verified at 8 PASS/17 FAIL/0
-  # SKIPPED, plus the two rtsp-publish cells, the three rtsp-push cells
-  # and the three whep cells);
+  # SKIPPED, plus the four rtsp-publish cells, rtsp-serve/gst-pull-digest,
+  # the three rtsp-push cells and the three whep cells);
   # scaling it by profile too would multiply that count by up to 12x
   # for no new signal the format axis below doesn't already cover more
   # precisely (analyze/decode/srt-live are the per-profile probes).

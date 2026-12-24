@@ -434,7 +434,8 @@ jobs:
           }
           echo "### linux-aarch64 subset: cells trimmed for missing tools" >> "$GITHUB_STEP_SUMMARY"
           trim ffmpeg srt/us-to-ffmpeg srt/ffmpeg-to-us srt/us-to-ffmpeg-encrypted srt/ffmpeg-to-us-encrypted \
-            'srt-live/us-to-ffmpeg/*' 'srt-live/ffmpeg-to-us/*' rist/us-to-ffmpeg rist/ffmpeg-to-us rtsp-serve/ffmpeg-pull
+            'srt-live/us-to-ffmpeg/*' 'srt-live/ffmpeg-to-us/*' rist/us-to-ffmpeg rist/ffmpeg-to-us rtsp-serve/ffmpeg-pull \
+            rtsp-publish/gst-push-two-readers
           trim tsp srt/us-to-tsp srt/tsp-to-us srt/us-to-tsp-encrypted srt/tsp-to-us-encrypted \
             'srt-live/us-to-tsp/*' 'srt-live/tsp-to-us/*' rist/us-to-tsp rist/tsp-to-us 'analyze/tsp-analyze/*'
           trim tsanalyze 'analyze/tsanalyze/*'

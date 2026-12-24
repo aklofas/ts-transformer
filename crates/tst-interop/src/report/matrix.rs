@@ -2501,7 +2501,7 @@ failure_contains = \"stream_sha256 mismatch\"
             "/../../scripts/interop/expectations.toml"
         ));
         let parsed = parse_expectations(text).expect("the live expectations table must parse");
-        assert_eq!(parse_census(text).unwrap(), Some(167));
+        assert_eq!(parse_census(text).unwrap(), Some(168));
         assert!(
             parsed.len() >= 51,
             "expected at least 51 rows, got {}",
