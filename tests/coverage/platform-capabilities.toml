@@ -169,6 +169,17 @@ file run on every platform.
 """
 
 [[platform_skip]]
+file = "crates/tst-rtp/tests/fixtures/own_socket.rs"
+platform = "windows-msvc"
+capability = "raw_socket_handles"
+class = "portability"
+note = """
+Skips nothing: the fixture looks for the server's own socket among the
+process's descriptors on `#[cfg(unix)]` and among its handles on
+`#[cfg(windows)]`, so the tests that use it run on every platform.
+"""
+
+[[platform_skip]]
 file = "crates/tst-rtp/tests/rtsp_client/request_failures.rs"
 platform = "macos-arm64,windows-msvc"
 capability = "tcp_reset_then_request"
