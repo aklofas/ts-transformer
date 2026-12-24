@@ -2741,6 +2741,41 @@ mod tests {
         }
     }
 
+    /// A fanout that ended by itself plays no more, so a PLAY starts a new
+    /// one. The first ends on a failed send: its IPv4 socket cannot send to
+    /// an IPv6 address.
+    #[tokio::test]
+    async fn a_play_after_the_fanout_ended_starts_a_new_one() {
+        let state = make_state_with_mount();
+        let (mut session, mut media) = ready_reader(&state, true);
+        let fanout = state.mounts.lock().unwrap()["/live"].fanout().clone();
+        let play = make_req(RtspMethod::Play, "rtsp://127.0.0.1:8554/live");
+        let good = std::mem::replace(&mut session.peer_addr, "[::1]:0".parse().unwrap());
+        assert_eq!(handle_play(&play, &state, &mut session).status, 200);
+        fanout.send(Bytes::from_static(b"lost")).unwrap();
+        let deadline = tokio::time::Instant::now() + std::time::Duration::from_secs(10);
+        while !matches!(
+            &session.role,
+            Role::Reader(ReaderSession {
+                playback: Playback::Playing { fanout, .. },
+                ..
+            }) if fanout.is_finished()
+        ) {
+            assert!(
+                tokio::time::Instant::now() < deadline,
+                "the send did not fail"
+            );
+            tokio::task::yield_now().await;
+        }
+        assert_eq!(fanout.receiver_count(), 0);
+
+        session.peer_addr = good;
+        assert_eq!(handle_play(&play, &state, &mut session).status, 200);
+        assert_eq!(fanout.receiver_count(), 1);
+        fanout.send(Bytes::from_static(b"media")).unwrap();
+        assert_eq!(media.next().await.2, b"media");
+    }
+
     /// A reader that is playing or paused cannot be set up again: the
     /// running fanout would keep serving the old setup. Refused with 455,
     /// and the reader stays as it was.
