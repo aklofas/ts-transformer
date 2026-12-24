@@ -1264,6 +1264,28 @@ pub(super) mod tests {
             r.is_ok().then(|| asked.get())
         }
 
+        /// Write until the socket takes nothing and has nothing on its way.
+        /// An acknowledgement that is still to come can free enough of a
+        /// small side for one more write, however long that takes.
+        async fn fill_for_good(tcp: &SharedTcp) {
+            use std::os::fd::AsFd;
+            use tst_core::net::{unacknowledged_bytes, unsent_bytes};
+            let tcp = &tcp.0.tcp;
+            let began = std::time::Instant::now();
+            loop {
+                // In this order: what is sent in between is not missed.
+                let unacknowledged = unacknowledged_bytes(tcp.as_fd(), 0).unwrap();
+                let settled = unacknowledged == unsent_bytes(tcp.as_fd()).unwrap();
+                // Asks the kernel; `try_write` can answer from what it knew.
+                let refused = SockRef::from(tcp).send(&[0; 64 * 1024]).is_err();
+                if settled && refused {
+                    return;
+                }
+                assert!(began.elapsed() < Duration::from_secs(20), "never full");
+                tokio::task::yield_now().await;
+            }
+        }
+
         fn counts(resets: &ResetCounts) -> (u64, u64) {
             (
                 resets.send_memory.load(Ordering::Relaxed),
@@ -1349,6 +1371,45 @@ pub(super) mod tests {
                 let ended = ended_at(&guard, looks, with_queue(over)).await;
                 assert_eq!(ended, Some(LOOKS_OVER_LIMIT));
             }
+        }
+
+        /// Also when no other role follows.
+        #[tokio::test(start_paused = true)]
+        async fn the_new_limit_holds_once_the_queue_was_under_it_loopback() {
+            let small = SIZE / 2;
+            let with_queue = |queued| SendMemory {
+                queued,
+                size: small,
+            };
+            let new = at_the_limit(small).queued;
+            let (guard, tcp, _client) = accepted(&ResetCounts::default()).await;
+            tcp.open(Side::Send, 0, &Once::new());
+            assert_eq!(ended_at(&guard, 1, at_the_limit(SIZE)).await, None);
+            tcp.start_sizes();
+            assert_eq!(ended_at(&guard, 1, with_queue(new)).await, None);
+            let ended = ended_at(&guard, LOOKS_OVER_LIMIT + 2, with_queue(new + 1)).await;
+            assert_eq!(ended, Some(LOOKS_OVER_LIMIT));
+        }
+
+        /// The reason has the size the limit was taken from, not the one the
+        /// side has by then.
+        #[tokio::test(start_paused = true)]
+        async fn the_end_of_a_role_does_not_start_the_count_again_loopback() {
+            let (guard, tcp, _client) = accepted(&ResetCounts::default()).await;
+            tcp.open(Side::Send, 0, &Once::new());
+            assert_eq!(ended_at(&guard, 1, at_the_limit(SIZE)).await, None);
+            let before = ended_at(&guard, LOOKS_OVER_LIMIT - 1, over(SIZE)).await;
+            assert_eq!(before, None);
+            tcp.start_sizes();
+            let now = SendMemory {
+                size: SIZE / 2,
+                ..over(SIZE)
+            };
+            assert_eq!(ended_at(&guard, LOOKS_OVER_LIMIT, now).await, Some(1));
+            assert_eq!(
+                guard.tcp.0.ended_for.get(),
+                Some(&EndedFor::SendMemory(over(SIZE)))
+            );
         }
 
         /// It may be opened to less than it had.
@@ -1462,7 +1523,7 @@ pub(super) mod tests {
         async fn writes_that_wait_end_when_the_connection_is_over_its_limit_loopback() {
             LACKING.set(Some(Some(1000)));
             let (guard, tcp, _client) = accepted(&ResetCounts::default()).await;
-            fill(&tcp).await;
+            fill_for_good(&tcp).await;
             answers(|| Ok(over(SIZE)));
             let began = Instant::now();
             let mut other = tcp.clone();
@@ -1493,7 +1554,7 @@ pub(super) mod tests {
             let resets = ResetCounts::default();
             for _ in 0..2 {
                 let (guard, mut tcp, _client) = accepted(&resets).await;
-                fill(&tcp).await;
+                fill_for_good(&tcp).await;
                 let r = guard.watch(pin!(tcp.write(b"x"))).await;
                 assert!(is_given_up(&r.unwrap().unwrap_err()));
             }
@@ -1504,6 +1565,20 @@ pub(super) mod tests {
             let said: Vec<_> = said.collect();
             assert_eq!(said.len(), 1, "one line a server: {lines:?}");
             assert!(said[0].starts_with("DEBUG tst_rtp::server "), "{said:?}");
+        }
+
+        #[tokio::test(start_paused = true)]
+        async fn after_a_refusal_an_ended_connection_asks_no_more_loopback() {
+            let asked = answers(|| Err(io::Error::from_raw_os_error(ENOPROTOOPT)));
+            let resets = ResetCounts::default();
+            let (guard, _tcp, _client) = accepted(&resets).await;
+            let idle = pin!(pending::<()>());
+            assert!(timeout(LOOK_EVERY * 3, guard.watch(idle)).await.is_err());
+            drop(guard);
+            assert_eq!(asked.get(), 1);
+            let (guard, _tcp, _client) = accepted(&resets).await;
+            drop(guard);
+            assert_eq!(asked.get(), 1, "a later connection asked again");
         }
 
         #[cfg(target_os = "linux")]
