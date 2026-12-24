@@ -143,7 +143,7 @@ fn log_not_set(tcp: &TcpStream, what: &str, set: io::Result<()>) {
     if let Err(e) = set {
         tracing::debug!(
             target: "tst_rtp::server",
-            peer = ?tcp.peer_addr().ok(),
+            peer = tcp.peer_addr().ok().map(tracing::field::display),
             error = %e,
             "{what} could not be set"
         );
@@ -181,15 +181,17 @@ fn size_by_kernel(tcp: &TcpStream, side: Side) -> io::Result<()> {
 /// Set the receive buffer to `size` and let the peer fill it: the window has
 /// a limit of its own, which the start size lowered and a larger size does
 /// not raise.
-fn set_receive_size(tcp: &TcpStream, size: usize) -> io::Result<()> {
+fn set_receive_size(tcp: &TcpStream, size: usize) {
     let socket = SockRef::from(tcp);
-    socket.set_recv_buffer_size(size)?;
+    log_not_set(tcp, "the receive buffer", socket.set_recv_buffer_size(size));
     #[cfg(any(target_os = "linux", target_os = "android"))]
     {
-        let granted = i32::try_from(socket.recv_buffer_size()?).unwrap_or(i32::MAX);
-        set_int(tcp, libc::IPPROTO_TCP, libc::TCP_WINDOW_CLAMP, granted)?;
+        let set = socket.recv_buffer_size().and_then(|granted| {
+            let granted = i32::try_from(granted).unwrap_or(i32::MAX);
+            set_int(tcp, libc::IPPROTO_TCP, libc::TCP_WINDOW_CLAMP, granted)
+        });
+        log_not_set(tcp, "the receive window's limit", set);
     }
-    Ok(())
 }
 
 #[cfg(any(target_os = "linux", target_os = "android"))]
@@ -261,7 +263,7 @@ impl SharedTcp {
             size => size,
         };
         match side {
-            Side::Receive => log_not_set(tcp, "the receive buffer", set_receive_size(tcp, size)),
+            Side::Receive => set_receive_size(tcp, size),
             Side::Send => {
                 let set = SockRef::from(tcp).set_send_buffer_size(size);
                 log_not_set(tcp, "the send buffer", set);
