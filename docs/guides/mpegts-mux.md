@@ -548,9 +548,9 @@ gets less.
   time. Metadata pushed first and stamped 500 ms ahead of the video, for
   example, makes the first key frame 400 ms late at the default lead.
   Such a stream does not meet the 90 ms the release qualification asks
-  for (below). More than a second behind, it restarts the time base
-  (below). Push the first video access unit before the first KLV unit for
-  the same reason: a KLV unit pushed first sets the clock.
+  for (below). More than a second behind, its first push restarts the
+  time base (below). Push the first video access unit before the first
+  KLV unit for the same reason: a KLV unit pushed first sets the clock.
 - **Late metadata.** A KLV, audio, data or subtitle unit pushed after
   the clock has passed its PTS is muxed all the same.
   `MuxerStats::late_metadata_pushes` counts them. A stream whose PES
@@ -573,11 +573,13 @@ A push on the PCR PID whose own PCR (its decode time minus the lead)
 would fall more than one second behind the last PCR written is not
 reordering: the producer restarted its timeline (or the clock was
 left ahead by another PID while the PCR stream was stopped). The muxer
-opens a new time base. The packet with the first PCR of the new timeline
-has `discontinuity_indicator` set, and the PAT and PMTs are sent before
-it. H.222.0 requires two PCRs between such discontinuities, so a second
-restart that arrives before the new time base has its two PCRs is held
-for one push (that push repeats the PCR) and takes effect on the next.
+opens a new time base on that push. Its first packet carries the first
+PCR of the new timeline and has `discontinuity_indicator` set, and the
+PAT and PMTs are sent before it. H.222.0 requires two PCRs between such
+discontinuities, so when the time base that ends has had only one, the
+muxer repeats that PCR in a packet of its own, after the PMTs and before
+the new timeline. A KLV unit of the new timeline pushed before the video
+still precedes the flagged PCR in the stream.
 
 A step back of one second or less is treated as reordering: the PCR
 holds its value, nothing is signalled, and PAT/PMT wait with the clock
