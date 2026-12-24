@@ -3,20 +3,18 @@
 //! tests look at the server's side in the kernel's table.
 
 #[path = "../../../tests/fixtures/mod.rs"]
-mod fixtures;
+pub(super) mod fixtures;
 
 use std::io::{ErrorKind, Read, Write};
-use std::net::{Shutdown, SocketAddr, TcpListener, TcpStream};
+use std::net::{Shutdown, SocketAddr, TcpStream};
 use std::sync::atomic::Ordering;
 use std::time::{Duration, Instant};
 
-use socket2::SockRef;
 use tst_core::mpegts::common::Pts90khz;
 
 use super::builder::RtspServerBuilder;
 use super::listener::run_listener;
 use super::mount::MountHandle;
-use super::session::{SessionSlot, handle_tcp_connection};
 use super::socket::tests::Lines;
 use super::{RtspServer, ServerState};
 use fixtures::raw_rtsp::{make_muxer_cfg, request, scaled};
@@ -26,16 +24,16 @@ use fixtures::wait_for;
 const WRITE_TIMEOUT: Duration = Duration::from_secs(1);
 /// Less than the 20 s after which nextest kills a test: a failure says what
 /// it waited for.
-const WAIT: Duration = Duration::from_secs(10);
+pub(super) const WAIT: Duration = Duration::from_secs(10);
 /// An RTCP receiver report without blocks, as a reader sends one.
 const REPORT: &[u8] = b"$\x01\x00\x08\x80\xc9\x00\x01\x00\x00\x00\x01";
 
-struct Rig {
-    server: RtspServer,
+pub(super) struct Rig {
+    pub(super) server: RtspServer,
     mount: MountHandle,
 }
 
-fn builder(url: &str, write_timeout: Duration) -> RtspServerBuilder {
+pub(super) fn builder(url: &str, write_timeout: Duration) -> RtspServerBuilder {
     let mut b = RtspServerBuilder::new(url).unwrap();
     b.write_timeout = write_timeout;
     // An ended connection that is followed stays in the kernel's table.
@@ -52,7 +50,7 @@ fn built(b: RtspServerBuilder) -> Rig {
     Rig { server, mount }
 }
 
-fn started(b: RtspServerBuilder) -> (Rig, u16) {
+pub(super) fn started(b: RtspServerBuilder) -> (Rig, u16) {
     let rig = built(b);
     rig.server.start().unwrap();
     let port = rig.server.local_addr().unwrap().port();
@@ -64,7 +62,7 @@ fn plain() -> (Rig, u16) {
 }
 
 impl Rig {
-    fn state(&self) -> &std::sync::Arc<ServerState> {
+    pub(super) fn state(&self) -> &std::sync::Arc<ServerState> {
         &self.server.state
     }
 
@@ -107,28 +105,6 @@ impl Rig {
     fn reset_undelivered(&self) -> u64 {
         self.server.stats().connections_reset_undelivered
     }
-
-    /// A connection the server serves whose send side has a size; the port
-    /// it was accepted on.
-    fn accepted(&self, send_buffer: usize, recv_buffer: usize) -> (TcpStream, u16) {
-        let listener = TcpListener::bind("127.0.0.1:0").unwrap();
-        // An accepted connection has its listener's size.
-        SockRef::from(&listener)
-            .set_send_buffer_size(send_buffer)
-            .unwrap();
-        let port = listener.local_addr().unwrap().port();
-        let client = connect_from(port, [127, 0, 0, 1], recv_buffer);
-        let (tcp, peer) = listener.accept().unwrap();
-        tcp.set_nonblocking(true).unwrap();
-        let state = self.state().clone();
-        state.active_sessions.fetch_add(1, Ordering::Relaxed);
-        self.server.runtime.as_ref().unwrap().spawn(async move {
-            let tcp = tokio::net::TcpStream::from_std(tcp).unwrap();
-            let slot = SessionSlot::new(state.clone());
-            let _ = handle_tcp_connection(state, tcp, peer, slot).await;
-        });
-        (client, port)
-    }
 }
 
 /// `reader`'s connection goes although it sends on, and not before the write
@@ -164,8 +140,8 @@ fn a_reader_that_stops_reading_is_reset_at_the_write_timeout() {
 
 /// Requests until the server reads no more: a write of the peer has been
 /// blocked for 300 ms.
-fn ask_until_blocked(mut peer: &TcpStream, request: &str) {
-    peer.set_write_timeout(Some(Duration::from_millis(300)))
+pub(super) fn ask_until_blocked(tcp: &TcpStream, mut peer: impl Write, request: &str) {
+    tcp.set_write_timeout(Some(Duration::from_millis(300)))
         .unwrap();
     let batch = request.repeat(64);
     let deadline = Instant::now() + scaled(WAIT);
@@ -185,8 +161,8 @@ fn ask_until_blocked(mut peer: &TcpStream, request: &str) {
 
 #[test]
 fn a_peer_that_reads_no_replies_is_reset_at_the_write_timeout() {
-    let (rig, _) = plain();
-    let (mut peer, port) = rig.accepted(64 * 1024, 4096);
+    let (rig, port) = plain();
+    let mut peer = connect(port);
     let setup = request(
         &mut peer,
         "SETUP rtsp://127.0.0.1/live RTSP/1.0\r\nCSeq: 1\r\n\
@@ -194,6 +170,7 @@ fn a_peer_that_reads_no_replies_is_reset_at_the_write_timeout() {
     );
     let sid = fixtures::raw_rtsp::session_id(&setup);
     ask_until_blocked(
+        &peer,
         &peer,
         &format!(
             "GET_PARAMETER rtsp://127.0.0.1/live RTSP/1.0\r\nCSeq: 2\r\nSession: {sid}\r\n\r\n"
@@ -209,8 +186,10 @@ fn a_peer_that_reads_no_replies_is_reset_at_the_write_timeout() {
 /// keeps the connection is what the reader acknowledges.
 #[test]
 fn a_reader_that_takes_a_little_is_kept() {
-    let (rig, _) = started(builder("rtsp://127.0.0.1:0", Duration::from_secs(5)));
-    let (mut reader, port) = rig.accepted(1024 * 1024, 16 * 1024);
+    let mut b = builder("rtsp://127.0.0.1:0", Duration::from_secs(5));
+    b.reader_send_buffer = 1024 * 1024;
+    let (rig, port) = started(b);
+    let mut reader = connect_from(port, [127, 0, 0, 1], 16 * 1024);
     play(&mut reader, port);
     rig.fill();
     let written = rig.server.interleaved_write_probe();
@@ -376,7 +355,7 @@ fn a_stalled_reply_is_warned_of_once() {
         let mut peer = None;
         let mut said = warnings(&rig, |port| {
             let client = connect(port);
-            ask_until_blocked(&client, request);
+            ask_until_blocked(&client, &client, request);
             until_gone(port, &client);
             peer = Some(client.local_addr().unwrap());
         });
@@ -480,7 +459,7 @@ mod tls {
             let mut tcp = connect(port);
             tls_client(&certs).write_tls(&mut tcp).unwrap();
             wait_for(scaled(WAIT), || {
-                kernel(port, &tcp).filter(|k| k.0 == ESTABLISHED && k.1 > 100_000)
+                kernel(port, &tcp).filter(|k| k.0 == ESTABLISHED && k.1 > 50_000)
             });
             until_gone(port, &tcp);
             peer = Some(tcp.local_addr().unwrap());

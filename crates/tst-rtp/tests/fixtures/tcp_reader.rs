@@ -20,7 +20,22 @@ pub fn connect(port: u16) -> TcpStream {
 }
 
 pub fn connect_from(port: u16, from: [u8; 4], recv_buffer: usize) -> TcpStream {
+    connect_over(
+        Socket::new(Domain::IPV4, Type::STREAM, None).unwrap(),
+        port,
+        from,
+        recv_buffer,
+    )
+}
+
+/// [`connect_from`] with a send buffer of `send_buffer` bytes.
+pub fn connect_with(port: u16, recv_buffer: usize, send_buffer: usize) -> TcpStream {
     let s = Socket::new(Domain::IPV4, Type::STREAM, None).unwrap();
+    s.set_send_buffer_size(send_buffer).unwrap();
+    connect_over(s, port, [127, 0, 0, 1], recv_buffer)
+}
+
+fn connect_over(s: Socket, port: u16, from: [u8; 4], recv_buffer: usize) -> TcpStream {
     s.set_recv_buffer_size(recv_buffer).unwrap();
     s.bind(&SocketAddr::from((from, 0)).into()).unwrap();
     s.connect(&SocketAddr::from(([127, 0, 0, 1], port)).into())
@@ -60,6 +75,17 @@ pub fn kernel(port: u16, reader: &TcpStream) -> Option<(u8, usize)> {
 }
 
 pub fn kernel_of(port: u16, reader: SocketAddr) -> Option<(u8, usize)> {
+    row(port, reader).map(|(state, _, held)| (state, held))
+}
+
+/// The bytes the server's side of `peer`'s connection has received and not
+/// read, and those `peer` has not acknowledged.
+pub fn queues(port: u16, peer: &TcpStream) -> Option<(usize, usize)> {
+    row(port, peer.local_addr().unwrap()).map(|(_, unread, held)| (unread, held))
+}
+
+/// State, received and not read, sent and not acknowledged.
+fn row(port: u16, reader: SocketAddr) -> Option<(u8, usize, usize)> {
     let SocketAddr::V4(reader) = reader else {
         panic!("{reader} is not IPv4")
     };
@@ -74,8 +100,9 @@ pub fn kernel_of(port: u16, reader: SocketAddr) -> Option<(u8, usize)> {
         let ours = port_of(f[1]) == usize::from(port) && f[2] == reader;
         // A reset or closed connection may show for a moment as TIME_WAIT
         // or CLOSE, with nothing held.
-        let (state, held) = (hex(f[3]) as u8, hex(f[4].split(':').next().unwrap()));
-        (ours && !matches!(state, 6 | 7)).then_some((state, held))
+        let (held, unread) = f[4].split_once(':').unwrap();
+        let state = hex(f[3]) as u8;
+        (ours && !matches!(state, 6 | 7)).then(|| (state, hex(unread), hex(held)))
     })
 }
 

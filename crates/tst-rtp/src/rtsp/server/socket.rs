@@ -1,15 +1,16 @@
 //! One connection's TCP socket: a handle its reader and its writers share,
-//! which ends a connection whose peer has stalled, and the guard that at the
-//! connection's end resets it, or hands it over when the peer has not
-//! acknowledged everything.
+//! whose buffers are small but for the side that carries media, which ends a
+//! connection whose peer has stalled, and the guard that at the connection's
+//! end resets it, or hands it over when the peer has not acknowledged
+//! everything.
 
 use std::future::Future;
 use std::io::{self, ErrorKind, IoSlice};
 use std::net::{Shutdown, SocketAddr};
 use std::pin::Pin;
 use std::sync::Arc;
-use std::sync::atomic::{AtomicU64, Ordering};
-use std::sync::{Mutex, OnceLock, PoisonError};
+use std::sync::atomic::{AtomicBool, AtomicU64, Ordering};
+use std::sync::{Mutex, Once, OnceLock, PoisonError};
 use std::task::{Context, Poll, ready};
 use std::time::Duration;
 
@@ -27,6 +28,25 @@ const RESETS_STALLED: bool = cfg!(any(target_os = "linux", target_os = "android"
 /// The longest time between two looks at a peer a write waits for.
 const LOOK_EVERY: Duration = Duration::from_secs(1);
 
+/// Whether a connection's buffer sizes are set. Not yet elsewhere: no other
+/// system takes a side back into its own sizing.
+const SIZES_SET: bool = cfg!(any(target_os = "linux", target_os = "android"));
+
+/// The size of each side of an accepted connection, in bytes: enough for
+/// requests and replies.
+const START_BUFFER: usize = 64 * 1024;
+
+/// The size of an opened side where the kernel does not take it back into
+/// its own sizing (Linux before 5.15), in bytes; the kernel may grant less.
+const OPENED_BUFFER: usize = 1024 * 1024;
+
+/// One direction of a connection, as the server sees it.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub(crate) enum Side {
+    Receive,
+    Send,
+}
+
 /// A connection's socket. TLS runs over it as over a [`TcpStream`]; its
 /// clones share the one descriptor.
 #[derive(Clone, Debug)]
@@ -42,6 +62,9 @@ struct Shared {
     ended_for: OnceLock<EndedFor>,
     /// Ends the session's read loop and every later write.
     given_up: CancellationToken,
+    /// Whether a side is open. A connection has one role at a time, so it is
+    /// one side at most.
+    open: AtomicBool,
 }
 
 /// Why the server resets a live connection.
@@ -104,6 +127,17 @@ fn lacking(tcp: &TcpStream) -> Option<usize> {
     tst_core::net::unacknowledged_bytes(s, 0)
 }
 
+/// Both sides at their start size.
+fn set_start_sizes(tcp: &TcpStream) {
+    if SIZES_SET {
+        let socket = SockRef::from(tcp);
+        let receive = socket.set_recv_buffer_size(START_BUFFER);
+        log_not_set(tcp, "the receive buffer's start size", receive);
+        let send = socket.set_send_buffer_size(START_BUFFER);
+        log_not_set(tcp, "the send buffer's start size", send);
+    }
+}
+
 /// The connection goes on with what the system gave it.
 fn log_not_set(tcp: &TcpStream, what: &str, set: io::Result<()>) {
     if let Err(e) = set {
@@ -116,6 +150,73 @@ fn log_not_set(tcp: &TcpStream, what: &str, set: io::Result<()>) {
     }
 }
 
+/// Hand `side` back to the kernel's own sizing.
+fn size_by_kernel(tcp: &TcpStream, side: Side) -> io::Result<()> {
+    #[cfg(test)]
+    if tests::NO_BUF_LOCK.get() {
+        return Err(io::Error::from_raw_os_error(tests::ENOPROTOOPT));
+    }
+    #[cfg(any(target_os = "linux", target_os = "android"))]
+    {
+        #[cfg(target_os = "linux")]
+        use libc::SO_BUF_LOCK;
+        // `libc` does not name it there.
+        #[cfg(target_os = "android")]
+        const SO_BUF_LOCK: libc::c_int = 72;
+        // The option names the sides that STAY set: 1 is the send side's
+        // bit, 2 the receive side's.
+        let stays = match side {
+            Side::Receive => 1,
+            Side::Send => 2,
+        };
+        set_int(tcp, libc::SOL_SOCKET, SO_BUF_LOCK, stays)
+    }
+    #[cfg(not(any(target_os = "linux", target_os = "android")))]
+    {
+        let _ = (tcp, side);
+        Err(ErrorKind::Unsupported.into())
+    }
+}
+
+/// Set the receive buffer to `size` and let the peer fill it: the window has
+/// a limit of its own, which the start size lowered and a larger size does
+/// not raise.
+fn set_receive_size(tcp: &TcpStream, size: usize) -> io::Result<()> {
+    let socket = SockRef::from(tcp);
+    socket.set_recv_buffer_size(size)?;
+    #[cfg(any(target_os = "linux", target_os = "android"))]
+    {
+        let granted = i32::try_from(socket.recv_buffer_size()?).unwrap_or(i32::MAX);
+        set_int(tcp, libc::IPPROTO_TCP, libc::TCP_WINDOW_CLAMP, granted)?;
+    }
+    Ok(())
+}
+
+#[cfg(any(target_os = "linux", target_os = "android"))]
+fn set_int(
+    tcp: &TcpStream,
+    level: libc::c_int,
+    name: libc::c_int,
+    value: libc::c_int,
+) -> io::Result<()> {
+    // SAFETY: the descriptor is open while `tcp` is borrowed, and `value`
+    // is an `int`, as both options take.
+    let rc = unsafe {
+        libc::setsockopt(
+            std::os::fd::AsRawFd::as_raw_fd(tcp),
+            level,
+            name,
+            (&raw const value).cast(),
+            size_of::<libc::c_int>() as libc::socklen_t,
+        )
+    };
+    if rc == 0 {
+        Ok(())
+    } else {
+        Err(io::Error::last_os_error())
+    }
+}
+
 impl SharedTcp {
     fn new(tcp: TcpStream, write_timeout: Duration) -> Self {
         Self(Arc::new(Shared {
@@ -124,11 +225,55 @@ impl SharedTcp {
             stall: Mutex::new(None),
             ended_for: OnceLock::new(),
             given_up: CancellationToken::new(),
+            open: AtomicBool::new(false),
         }))
     }
 
     pub(crate) fn local_addr(&self) -> io::Result<SocketAddr> {
         self.0.tcp.local_addr()
+    }
+
+    /// Let `side` hold more than its start size, for a role that carries its
+    /// media over this connection: `size` bytes, or for 0 what the kernel
+    /// finds right. `logged` is the server's, for its one line about a
+    /// kernel that does not take the side back.
+    pub(crate) fn open(&self, side: Side, size: u64, logged: &Once) {
+        if !SIZES_SET || self.0.open.swap(true, Ordering::Relaxed) {
+            return;
+        }
+        let tcp = &self.0.tcp;
+        let size = match usize::try_from(size).unwrap_or(usize::MAX) {
+            0 => match size_by_kernel(tcp, side) {
+                Ok(()) => return,
+                Err(e) => {
+                    logged.call_once(|| {
+                        tracing::debug!(
+                            target: "tst_rtp::server",
+                            error = %e,
+                            size = OPENED_BUFFER,
+                            "the kernel does not take a buffer back into its own sizing; \
+                             connections that carry media get a set size"
+                        );
+                    });
+                    OPENED_BUFFER
+                }
+            },
+            size => size,
+        };
+        match side {
+            Side::Receive => log_not_set(tcp, "the receive buffer", set_receive_size(tcp, size)),
+            Side::Send => {
+                let set = SockRef::from(tcp).set_send_buffer_size(size);
+                log_not_set(tcp, "the send buffer", set);
+            }
+        }
+    }
+
+    /// Both sides back at their start size, when a role has opened one.
+    pub(crate) fn start_sizes(&self) {
+        if self.0.open.swap(false, Ordering::Relaxed) {
+            set_start_sizes(&self.0.tcp);
+        }
     }
 
     /// End the connection with a reset: the session's read loop ends, every
@@ -294,7 +439,9 @@ pub(crate) struct EndGuard {
 }
 
 impl EndGuard {
-    /// Also sets the socket's options, before the first byte.
+    /// Also sets the socket's options, before the first byte. The listener's
+    /// own socket is left alone: a small buffer there would keep the window
+    /// of every connection small for its whole life.
     pub(crate) fn new(
         tcp: TcpStream,
         peer: SocketAddr,
@@ -303,6 +450,7 @@ impl EndGuard {
         resets: ResetCounts,
     ) -> (Self, SharedTcp) {
         log_not_set(&tcp, "TCP_NODELAY", tcp.set_nodelay(true));
+        set_start_sizes(&tcp);
         let tcp = SharedTcp::new(tcp, write_timeout);
         let guard = Self {
             tcp: tcp.clone(),
@@ -385,7 +533,12 @@ pub(crate) fn warn_cut(cut: &Cut) {
 pub(super) mod tests {
     use super::*;
 
+    /// `errno` 92 on Linux: before 5.15 the kernel has no `SO_BUF_LOCK`.
+    pub(super) const ENOPROTOOPT: i32 = 92;
+
     thread_local! {
+        /// Whether [`size_by_kernel`] is refused on this thread.
+        pub(super) static NO_BUF_LOCK: std::cell::Cell<bool> = const { std::cell::Cell::new(false) };
         /// What [`lacking`] answers on this thread in place of the system.
         pub(super) static LACKING: std::cell::Cell<Option<Option<usize>>> =
             const { std::cell::Cell::new(None) };
@@ -585,6 +738,64 @@ pub(super) mod tests {
         assert_eq!(resets.write_timeouts.load(Ordering::Relaxed), 0);
         let lines = lines.0.lock().unwrap();
         assert!(!lines.iter().any(|l| l.starts_with("WARN")), "{lines:?}");
+    }
+
+    /// What a kernel before 5.15 gives an opened side.
+    #[cfg(any(target_os = "linux", target_os = "android"))]
+    #[tokio::test]
+    async fn without_the_lock_option_the_role_gets_a_size() {
+        async fn accepted() -> (EndGuard, SharedTcp, std::net::TcpStream) {
+            let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
+            let client = std::net::TcpStream::connect(listener.local_addr().unwrap()).unwrap();
+            let (tcp, peer) = listener.accept().await.unwrap();
+            let ended = EndedConnections::new(TIMEOUT, 1, warn_cut);
+            let (guard, tcp) = EndGuard::new(tcp, peer, TIMEOUT, ended, ResetCounts::default());
+            (guard, tcp, client)
+        }
+        let sizes = |tcp: &SharedTcp| {
+            let s = SockRef::from(&tcp.0.tcp);
+            (s.recv_buffer_size().unwrap(), s.send_buffer_size().unwrap())
+        };
+        // The kernel's limit may cut a size.
+        let granted = {
+            let s = socket2::Socket::new(socket2::Domain::IPV4, socket2::Type::STREAM, None);
+            let s = s.unwrap();
+            s.set_recv_buffer_size(1024 * 1024).unwrap();
+            s.set_send_buffer_size(1024 * 1024).unwrap();
+            (s.recv_buffer_size().unwrap(), s.send_buffer_size().unwrap())
+        };
+        let lines = Lines::default();
+        let _logs = tracing::subscriber::set_default(lines.clone());
+        NO_BUF_LOCK.set(true);
+        let logged = Once::new();
+
+        let (_guard, publisher, _client) = accepted().await;
+        let start = sizes(&publisher);
+        publisher.open(Side::Receive, 0, &logged);
+        assert_eq!(sizes(&publisher), (granted.0, start.1));
+        let mut window: libc::c_int = 0;
+        let mut len = size_of::<libc::c_int>() as libc::socklen_t;
+        // SAFETY: `window` and `len` are valid for the call.
+        let rc = unsafe {
+            libc::getsockopt(
+                std::os::fd::AsRawFd::as_raw_fd(&publisher.0.tcp),
+                libc::IPPROTO_TCP,
+                libc::TCP_WINDOW_CLAMP,
+                (&raw mut window).cast(),
+                &raw mut len,
+            )
+        };
+        assert_eq!((rc, window as usize), (0, granted.0), "the window's limit");
+
+        let (_guard, reader, _client) = accepted().await;
+        reader.open(Side::Send, 0, &logged);
+        assert_eq!(sizes(&reader), (start.0, granted.1));
+
+        let lines = lines.0.lock().unwrap();
+        let said = |l: &&String| l.contains("its own sizing");
+        let said: Vec<_> = lines.iter().filter(said).collect();
+        assert_eq!(said.len(), 1, "one line a server: {lines:?}");
+        assert!(said[0].starts_with("DEBUG tst_rtp::server "), "{said:?}");
     }
 
     /// When a peer has stalled. The clock is paused and the system's count

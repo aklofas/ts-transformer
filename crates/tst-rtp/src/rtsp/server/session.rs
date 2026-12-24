@@ -34,8 +34,8 @@ use crate::rtsp::server::fanout::PeerDropCounter;
 use crate::rtsp::server::handlers;
 use crate::rtsp::server::mount::MountIdentity;
 use crate::rtsp::server::publish;
-use crate::rtsp::server::publish::session::PublishSession;
-use crate::rtsp::server::socket::{EndGuard, SharedTcp, is_write_stalled};
+use crate::rtsp::server::publish::session::{PublishSession, TrackTransport};
+use crate::rtsp::server::socket::{EndGuard, SharedTcp, Side, is_write_stalled};
 use crate::rtsp::transport_negotiation::TransportResponse;
 
 /// How long a session's exit path waits to shut its write half down.
@@ -1296,6 +1296,16 @@ where
                     *g = session.mount_path().map(str::to_owned);
                 }
             }
+            if response.status == 200
+                && let Some(tcp) = &tcp
+                && let Some(side) = media_side(req.method, &session.role)
+            {
+                let size = match side {
+                    Side::Receive => state.builder.publisher_recv_buffer,
+                    Side::Send => state.builder.reader_send_buffer,
+                };
+                tcp.open(side, size, &state.own_sizing_refused);
+            }
             let bytes = response.encode();
             // Every reply (this one, the unparseable-request reply, the 413
             // and the close after a reply) goes through `write_bounded`, the one
@@ -1341,6 +1351,13 @@ where
                     }
                     break 'serve;
                 }
+            }
+            // After the reply, which would otherwise wait until a full send
+            // side has drained to the smaller size.
+            if matches!(session.role, Role::Idle)
+                && let Some(tcp) = &tcp
+            {
+                tcp.start_sizes();
             }
             // The 401 that says "answer again under the new nonce" refuses no
             // credential: it neither raises the count nor resets it. Before
@@ -1612,6 +1629,27 @@ fn honour_timestamp_and_connection(
             .any(|token| token.trim().eq_ignore_ascii_case("close"))
     }) {
         session.close_after_reply = true;
+    }
+}
+
+/// The side of the connection that carries the media which an accepted
+/// `method` starts; `None` when that is no media, or media on sockets of its
+/// own.
+fn media_side(method: RtspMethod, role: &Role) -> Option<Side> {
+    match (method, role) {
+        (RtspMethod::Record, Role::Publisher(p)) => p
+            .tracks
+            .iter()
+            .any(|t| matches!(t.transport, Some(TrackTransport::Interleaved { .. })))
+            .then_some(Side::Receive),
+        (
+            RtspMethod::Play,
+            Role::Reader(ReaderSession {
+                transport: ReaderTransport::Interleaved { .. },
+                ..
+            }),
+        ) => Some(Side::Send),
+        _ => None,
     }
 }
 

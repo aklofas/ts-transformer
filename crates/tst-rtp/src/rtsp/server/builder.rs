@@ -23,6 +23,14 @@ const UNDELIVERED_TIMEOUT: Duration = Duration::from_secs(10);
 /// before its connection is reset.
 const WRITE_TIMEOUT: Duration = Duration::from_secs(30);
 
+/// The receive buffer of a connection a publisher records over, in bytes;
+/// 0 for the kernel's own sizing.
+const PUBLISHER_RECV_BUFFER: u64 = 0;
+
+/// The send buffer of a connection a reader plays over, in bytes; 0 for the
+/// kernel's own sizing.
+const READER_SEND_BUFFER: u64 = 0;
+
 /// Challenge scheme the server offers a client that must authenticate.
 #[non_exhaustive]
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -88,6 +96,8 @@ pub struct RtspServerBuilder {
     pub(crate) graceful_shutdown_drain: Duration,
     pub(crate) undelivered_timeout: Duration,
     pub(crate) write_timeout: Duration,
+    pub(crate) publisher_recv_buffer: u64,
+    pub(crate) reader_send_buffer: u64,
     pub(crate) accept_unregistered_publishers: bool,
     pub(crate) end_publish_mount_on_publisher_exit: bool,
     pub(crate) publish_idle_timeout: Option<Duration>,
@@ -159,6 +169,8 @@ impl RtspServerBuilder {
             graceful_shutdown_drain: Duration::from_millis(100),
             undelivered_timeout: UNDELIVERED_TIMEOUT,
             write_timeout: WRITE_TIMEOUT,
+            publisher_recv_buffer: PUBLISHER_RECV_BUFFER,
+            reader_send_buffer: READER_SEND_BUFFER,
             accept_unregistered_publishers: false,
             end_publish_mount_on_publisher_exit: false,
             publish_idle_timeout: None,
