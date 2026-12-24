@@ -596,8 +596,8 @@ and equals the source byte for byte, `recv` beside it received the same
 bytes, and the mount dropped no frame for a reader
 (`publish_mount.frames_dropped_readers`). ffmpeg's file is held only to the
 source's video access units minus one, because ffmpeg cuts every KLV record
-short (gap item 1) and never writes the last access unit; its `verify`
-verdict is in the cell's log and is not judged.
+short (gap item 1) and does not write the last access unit (ffmpeg
+6.1.1-3ubuntu5); its `verify` verdict is in the cell's log and is not judged.
 
 The pull side has the matching cell, `rtsp-serve/gst-pull-digest`: GStreamer's
 `rtspsrc` pulls from a harness server that asks for a Digest credential, and a

@@ -1329,10 +1329,10 @@ RTSP_READER_READY_WAIT=5
 # and its SHA-256 equals the source's. `recv` is held to the same digest and
 # to no frame dropped for a reader, which tells a loss on the way in from one
 # on the way out. ffmpeg is judged on video access units alone: it re-muxes,
-# cuts every KLV record short (gap item 1) and never writes the last access
-# unit, so its `verify` verdict is logged and its count must reach the
-# source's minus one. That is decided here and not by an expectations row,
-# which would excuse the byte-exact part of the cell too.
+# cuts every KLV record short (gap item 1) and does not write the last access
+# unit (ffmpeg 6.1.1), so its `verify` verdict is logged and its count must
+# reach the source's minus one. That is decided here and not by an
+# expectations row, which would excuse the byte-exact part of the cell too.
 rtsp_publish_two_readers() {
   local id="rtsp-publish/gst-push-two-readers" peer="gst-launch-1.0+ffmpeg" tier=transparent
   cell_selected "$id" || return 0
@@ -1384,6 +1384,9 @@ rtsp_publish_two_readers() {
     late+=("ffmpeg was not playing when the publisher started: it may have missed the first packets")
 
   echo "--- peer: gst-launch-1.0 publishes $GEN_FILE to $url (readers not playing yet: ${#late[@]}) ---" >>"$log"
+  # Logged on a PASS too: a reader whose ready line never comes costs the wait
+  # on every run without failing the cell.
+  [[ ${#late[@]} -eq 0 ]] || printf -- '--- late reader: %s ---\n' "${late[@]}" >>"$log"
   local pub_rc=0 recv_rc=0 gst_rc=0 ff_rc=0
   timeout --kill-after=5 "${budget}s" \
     gst-launch-1.0 filesrc "location=$GEN_FILE" ! tsparse set-timestamps=true ! \
@@ -1407,7 +1410,7 @@ rtsp_publish_two_readers() {
   local pass hash dropped failures
   pass=$(jq -r '.pass' "$recv_json" 2>/dev/null) || pass=""
   hash=$(jq -r '.metrics.stream_sha256' "$recv_json" 2>/dev/null) || hash=""
-  dropped=$(jq -r '.publish_mount.frames_dropped_readers' "$recv_json" 2>/dev/null) || dropped=""
+  dropped=$(jq -r '.publish_mount.frames_dropped_readers // empty' "$recv_json" 2>/dev/null) || dropped=""
   echo "--- recv: stream SHA-256 ${hash:-<none>} (source $GEN_STREAM_SHA), frames dropped for readers ${dropped:-<none>} ---" >>"$log"
   if [[ "$pass" != "true" ]]; then
     failures=$(jq -r '.failures | join("; ")' "$recv_json" 2>/dev/null) || failures="no readable JSON report"
