@@ -712,14 +712,14 @@ pub(crate) async fn handle_tcp_connection(
     peer: SocketAddr,
     slot: SessionSlot,
 ) -> Result<(), RtspServerError> {
-    let (_guard, tcp) = EndGuard::new(
+    let (guard, tcp) = EndGuard::new(
         tcp,
         peer,
         state.builder.write_timeout,
         state.ended.clone(),
         state.resets.clone(),
     );
-    serve_connection(
+    let connection = std::pin::pin!(serve_connection(
         state,
         tcp.clone(),
         session_writer(tcp.clone()),
@@ -727,8 +727,8 @@ pub(crate) async fn handle_tcp_connection(
         Some(tcp),
         slot,
         "session opened",
-    )
-    .await
+    ));
+    guard.watch(connection).await.unwrap_or(Ok(()))
 }
 
 /// Serve one connection whose TLS handshake completed. The accept loop
@@ -829,7 +829,8 @@ async fn serve_connection<R: AsyncRead + Unpin + Send>(
 /// failed write or shutdown, a shutdown that does not finish within its
 /// bound, an idle reap, a peer that has stalled, a hard cancel) ends the
 /// connection's task at once; `EndGuard` resets a stalled peer's connection
-/// and follows what any other peer has not acknowledged.
+/// and one that holds too much send memory, and follows what any other peer
+/// has not acknowledged.
 async fn serve_requests<R>(
     state: Arc<ServerState>,
     peer: SocketAddr,

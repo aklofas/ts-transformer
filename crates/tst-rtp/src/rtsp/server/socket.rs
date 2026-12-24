@@ -1,16 +1,16 @@
 //! One connection's TCP socket: a handle its reader and its writers share,
 //! whose buffers are small but for the side that carries media, which ends a
-//! connection whose peer has stalled, and the guard that at the connection's
-//! end resets it, or hands it over when the peer has not acknowledged
-//! everything.
+//! connection whose peer has stalled, and the guard that ends one that holds
+//! too much send memory and at the connection's end resets it, or hands it
+//! over when the peer has not acknowledged everything.
 
 use std::future::Future;
 use std::io::{self, ErrorKind, IoSlice};
 use std::net::{Shutdown, SocketAddr};
-use std::pin::Pin;
+use std::pin::{Pin, pin};
 use std::sync::Arc;
 use std::sync::atomic::{AtomicBool, AtomicU64, Ordering};
-use std::sync::{Mutex, Once, OnceLock, PoisonError};
+use std::sync::{Mutex, MutexGuard, Once, OnceLock, PoisonError};
 use std::task::{Context, Poll, ready};
 use std::time::Duration;
 
@@ -25,8 +25,23 @@ use tst_core::net::ended::{Cut, CutCause, EndedConnections};
 /// [`tst_core::net::unacknowledged_bytes`] has no count.
 const RESETS_STALLED: bool = cfg!(any(target_os = "linux", target_os = "android"));
 
-/// The longest time between two looks at a peer a write waits for.
-const LOOK_EVERY: Duration = Duration::from_secs(1);
+/// The longest time between two looks at a peer a write waits for, and the
+/// time between two looks at a connection's send memory.
+pub(super) const LOOK_EVERY: Duration = Duration::from_secs(1);
+
+/// Whether a connection that holds too much send memory is reset. Not yet
+/// elsewhere: the figures are Linux's.
+const BOUNDS_SEND_MEMORY: bool = cfg!(any(target_os = "linux", target_os = "android"));
+
+/// What a connection's send queue may take over the size of its send side, in
+/// bytes of the kernel's memory: the kernel checks the size before it queues,
+/// and splitting what is queued adds to it.
+pub(super) const SEND_MEMORY_MARGIN: usize = 256 * 1024;
+
+/// How many looks in a row must find a connection over its limit before it is
+/// ended: a peer that reads again after a pause can be over it until its
+/// first acknowledgement arrives.
+pub(super) const LOOKS_OVER_LIMIT: u32 = 3;
 
 /// Whether a connection's buffer sizes are set. Not yet elsewhere: no other
 /// system takes a side back into its own sizing.
@@ -65,6 +80,55 @@ struct Shared {
     /// Whether a side is open. A connection has one role at a time, so it is
     /// one side at most.
     open: AtomicBool,
+    /// No write takes it.
+    send_limit: Mutex<SendLimit>,
+}
+
+/// What the kernel holds for a connection's send side, in bytes.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub(crate) struct SendMemory {
+    /// The memory of the queue, overhead included.
+    pub(crate) queued: usize,
+    /// The side's size, as `SO_SNDBUF` reads it back.
+    pub(crate) size: usize,
+}
+
+/// How much send memory a connection may hold: [`SEND_MEMORY_MARGIN`] over
+/// the largest size of its send side. The size of the moment would not do:
+/// the kernel lowers it below the queue when it is short of memory.
+#[derive(Debug, Default)]
+struct SendLimit {
+    /// The largest size seen since the server last set or opened the side.
+    size: usize,
+    /// The largest before that. It counts until the queue has been seen
+    /// under the new limit: what a role has queued outlives the role.
+    before: usize,
+    /// How many looks in a row have found the queue over the limit.
+    looks_over: u32,
+}
+
+impl SendLimit {
+    /// The server sets or opens the side.
+    fn side_changes(&mut self) {
+        self.before = self.before.max(self.size);
+        self.size = 0;
+    }
+
+    /// The queue, with the size that limits it, when it is over the limit.
+    fn look(&mut self, now: SendMemory) -> Option<SendMemory> {
+        let SendMemory { queued, size } = now;
+        self.size = self.size.max(size);
+        if queued <= self.size + SEND_MEMORY_MARGIN {
+            self.before = 0;
+        }
+        let size = self.size.max(self.before);
+        if queued <= size + SEND_MEMORY_MARGIN {
+            self.looks_over = 0;
+            return None;
+        }
+        self.looks_over += 1;
+        Some(SendMemory { queued, size })
+    }
 }
 
 /// Why the server resets a live connection.
@@ -73,6 +137,8 @@ pub(crate) enum EndedFor {
     /// A write waited and the peer acknowledged nothing for the write
     /// timeout.
     Stalled,
+    /// The send queue was over its limit; the size is the one that limits it.
+    SendMemory(SendMemory),
 }
 
 /// A write that waits, or one that was dropped while it waited and that no
@@ -125,6 +191,62 @@ fn lacking(tcp: &TcpStream) -> Option<usize> {
     let s = std::os::windows::io::AsSocket::as_socket(tcp);
     // The bytes written are not needed where `RESETS_STALLED` is true.
     tst_core::net::unacknowledged_bytes(s, 0)
+}
+
+/// The kernel's figures for the send side, both of one moment.
+fn send_memory(tcp: &TcpStream) -> io::Result<SendMemory> {
+    #[cfg(test)]
+    if let Some(answer) = tests::SEND_MEMORY.with_borrow_mut(|a| a.as_mut().map(|a| a())) {
+        return answer;
+    }
+    #[cfg(any(target_os = "linux", target_os = "android"))]
+    {
+        #[cfg(target_os = "linux")]
+        use libc::SO_MEMINFO;
+        // `libc` does not name it there.
+        #[cfg(target_os = "android")]
+        const SO_MEMINFO: libc::c_int = 55;
+        send_memory_by(tcp, SO_MEMINFO)
+    }
+    #[cfg(not(any(target_os = "linux", target_os = "android")))]
+    {
+        let _ = tcp;
+        Err(ErrorKind::Unsupported.into())
+    }
+}
+
+#[cfg(any(target_os = "linux", target_os = "android"))]
+fn send_memory_by(tcp: &TcpStream, option: libc::c_int) -> io::Result<SendMemory> {
+    // The places of the two figures in the answer, `SK_MEMINFO_SNDBUF` and
+    // `SK_MEMINFO_WMEM_QUEUED`, which `libc` does not name on Android.
+    const SIZE: usize = 3;
+    const QUEUED: usize = 5;
+    let mut figures = [0u32; QUEUED + 1];
+    let mut len = size_of_val(&figures) as libc::socklen_t;
+    // SAFETY: the descriptor is open while `tcp` is borrowed, and `figures`
+    // has room for `len` bytes; the kernel cuts a longer answer to them.
+    let rc = unsafe {
+        libc::getsockopt(
+            std::os::fd::AsRawFd::as_raw_fd(tcp),
+            libc::SOL_SOCKET,
+            option,
+            figures.as_mut_ptr().cast(),
+            &raw mut len,
+        )
+    };
+    if rc != 0 {
+        return Err(io::Error::last_os_error());
+    }
+    if (len as usize) < size_of_val(&figures) {
+        return Err(io::Error::new(
+            ErrorKind::InvalidData,
+            format!("an answer of {len} bytes"),
+        ));
+    }
+    Ok(SendMemory {
+        queued: figures[QUEUED] as usize,
+        size: figures[SIZE] as usize,
+    })
 }
 
 /// Both sides at their start size.
@@ -228,6 +350,7 @@ impl SharedTcp {
             ended_for: OnceLock::new(),
             given_up: CancellationToken::new(),
             open: AtomicBool::new(false),
+            send_limit: Mutex::default(),
         }))
     }
 
@@ -242,6 +365,9 @@ impl SharedTcp {
     pub(crate) fn open(&self, side: Side, size: u64, logged: &Once) {
         if !SIZES_SET || self.0.open.swap(true, Ordering::Relaxed) {
             return;
+        }
+        if side == Side::Send {
+            self.send_limit().side_changes();
         }
         let tcp = &self.0.tcp;
         let size = match usize::try_from(size).unwrap_or(usize::MAX) {
@@ -274,8 +400,21 @@ impl SharedTcp {
     /// Both sides back at their start size, when a role has opened one.
     pub(crate) fn start_sizes(&self) {
         if self.0.open.swap(false, Ordering::Relaxed) {
+            // It may have grown since the last look.
+            let size = SockRef::from(&self.0.tcp).send_buffer_size();
+            let mut limit = self.send_limit();
+            limit.size = limit.size.max(size.unwrap_or(0));
+            limit.side_changes();
+            drop(limit);
             set_start_sizes(&self.0.tcp);
         }
+    }
+
+    fn send_limit(&self) -> MutexGuard<'_, SendLimit> {
+        self.0
+            .send_limit
+            .lock()
+            .unwrap_or_else(PoisonError::into_inner)
     }
 
     /// End the connection with a reset: the session's read loop ends, every
@@ -421,12 +560,17 @@ impl AsyncWrite for SharedTcp {
     }
 }
 
-/// How many live connections the server has reset, by the reason. A clone
-/// counts on after its server has gone.
+/// How many live connections the server has reset, by the reason, and whether
+/// it can bound their send memory. A clone counts on after its server has
+/// gone.
 #[derive(Clone, Default)]
 pub(crate) struct ResetCounts {
     /// The peer acknowledged nothing for the write timeout.
     pub(crate) write_timeouts: Arc<AtomicU64>,
+    /// The send queue was over its limit.
+    pub(crate) send_memory: Arc<AtomicU64>,
+    /// Set once the system has refused the figures: the server asks no more.
+    no_send_memory: Arc<OnceLock<()>>,
 }
 
 /// Dropped when the connection's task ends, on every way out: a return, an
@@ -462,10 +606,72 @@ impl EndGuard {
         };
         (guard, tcp)
     }
+
+    /// Run `connection`, all that the connection's task does, and look at the
+    /// send memory once a second whatever it waits for. `None` when a look has
+    /// given the connection up: the caller drops what is left of
+    /// `connection`, a write that waits included.
+    pub(crate) async fn watch<T>(
+        &self,
+        mut connection: Pin<&mut impl Future<Output = T>>,
+    ) -> Option<T> {
+        let mut next = pin!(tokio::time::sleep(LOOK_EVERY));
+        while self.bounds_send_memory() {
+            tokio::select! {
+                // The clock first: a busy connection leaves nothing of what
+                // the runtime lets a task do at once.
+                biased;
+                () = next.as_mut() => {
+                    if let Some(over) = self.over_limit()
+                        && self.tcp.send_limit().looks_over >= LOOKS_OVER_LIMIT
+                    {
+                        self.tcp.give_up(EndedFor::SendMemory(over));
+                        return None;
+                    }
+                    // From the clock as it is by now: a late look is one
+                    // look, and the next is a whole wait away.
+                    next.as_mut().reset(Instant::now() + LOOK_EVERY);
+                }
+                r = connection.as_mut() => return Some(r),
+            }
+        }
+        Some(connection.await)
+    }
+
+    fn bounds_send_memory(&self) -> bool {
+        BOUNDS_SEND_MEMORY && self.resets.no_send_memory.get().is_none()
+    }
+
+    /// One look at the send memory: what is held when it is over the limit.
+    fn over_limit(&self) -> Option<SendMemory> {
+        if !self.bounds_send_memory() {
+            return None;
+        }
+        match send_memory(&self.tcp.0.tcp) {
+            Ok(now) => self.tcp.send_limit().look(now),
+            Err(e) => {
+                self.resets.no_send_memory.get_or_init(|| {
+                    tracing::debug!(
+                        target: "tst_rtp::server",
+                        error = %e,
+                        "the system does not say how much send memory a connection holds; \
+                         it is not bounded"
+                    );
+                });
+                None
+            }
+        }
+    }
 }
 
 impl Drop for EndGuard {
     fn drop(&mut self) {
+        // Nobody looks at the memory of a connection that is handed over.
+        if self.tcp.0.ended_for.get().is_none()
+            && let Some(over) = self.over_limit()
+        {
+            self.tcp.give_up(EndedFor::SendMemory(over));
+        }
         let shared = &*self.tcp.0;
         let socket = SockRef::from(&shared.tcp);
         let Some(&reason) = shared.ended_for.get() else {
@@ -477,6 +683,7 @@ impl Drop for EndGuard {
         if reset {
             let count = match reason {
                 EndedFor::Stalled => &self.resets.write_timeouts,
+                EndedFor::SendMemory(_) => &self.resets.send_memory,
             };
             count.fetch_add(1, Ordering::Relaxed);
         }
@@ -495,11 +702,24 @@ fn warn_given_up(peer: SocketAddr, reason: EndedFor, lacking: Option<usize>, res
             "the peer acknowledged nothing within the write timeout while a write waited; \
              the connection could not be reset and is closed in order"
         }
+        (true, EndedFor::SendMemory(_)) => {
+            "the connection held more send memory than its send buffer allows; connection reset"
+        }
+        (false, EndedFor::SendMemory(_)) => {
+            "the connection held more send memory than its send buffer allows; \
+             the connection could not be reset and is closed in order"
+        }
+    };
+    let held = match reason {
+        EndedFor::Stalled => None,
+        EndedFor::SendMemory(held) => Some(held),
     };
     tracing::warn!(
         target: "tst_rtp::server",
         peer = %peer,
         unacknowledged_bytes = lacking,
+        send_memory = held.map(|h| h.queued),
+        send_buffer = held.map(|h| h.size),
         "{why}"
     );
 }
@@ -538,9 +758,15 @@ pub(super) mod tests {
     /// `errno` 92 on Linux: before 5.15 the kernel has no `SO_BUF_LOCK`.
     pub(super) const ENOPROTOOPT: i32 = 92;
 
+    /// The answers a test gives in place of the system.
+    pub(in crate::rtsp::server) type Answers = Box<dyn FnMut() -> io::Result<SendMemory>>;
+
     thread_local! {
         /// Whether [`size_by_kernel`] is refused on this thread.
         pub(super) static NO_BUF_LOCK: std::cell::Cell<bool> = const { std::cell::Cell::new(false) };
+        /// What [`send_memory`] answers on this thread in place of the system.
+        pub(in crate::rtsp::server) static SEND_MEMORY: std::cell::RefCell<Option<Answers>> =
+            const { std::cell::RefCell::new(None) };
         /// What [`lacking`] answers on this thread in place of the system.
         pub(super) static LACKING: std::cell::Cell<Option<Option<usize>>> =
             const { std::cell::Cell::new(None) };
@@ -682,6 +908,32 @@ pub(super) mod tests {
         let line = warned(None, false);
         assert!(!line.contains("unacknowledged_bytes"), "{line}");
         assert!(line.contains("could not be reset"), "{line}");
+    }
+
+    #[test]
+    fn a_reset_for_send_memory_is_warned_of_with_what_was_held() {
+        for reset in [true, false] {
+            let lines = Lines::default();
+            tracing::subscriber::with_default(lines.clone(), || {
+                let held = SendMemory {
+                    queued: 4_711,
+                    size: 1_024,
+                };
+                let peer = "192.0.2.7:5004".parse().unwrap();
+                warn_given_up(peer, EndedFor::SendMemory(held), Some(99), reset);
+            });
+            let lines = lines.0.lock().unwrap();
+            let [line] = &lines[..] else {
+                panic!("{lines:?}")
+            };
+            assert!(line.starts_with("WARN tst_rtp::server "), "{line}");
+            assert!(line.contains(" peer=192.0.2.7:5004"), "{line}");
+            assert!(line.contains(" send_memory=4711"), "{line}");
+            assert!(line.contains(" send_buffer=1024"), "{line}");
+            assert!(!line.contains("write timeout"), "{line}");
+            assert_eq!(line.contains("connection reset"), reset, "{line}");
+            assert_eq!(line.contains("could not be reset"), !reset, "{line}");
+        }
     }
 
     const TIMEOUT: Duration = Duration::from_secs(30);
@@ -937,6 +1189,346 @@ pub(super) mod tests {
                 giver.give_up(EndedFor::Stalled);
             });
             within_a_look(stalls(&tcp, began).await, secs(3));
+        }
+    }
+
+    /// When a connection holds too much send memory. The clock is paused and
+    /// the system's figures are the test's.
+    #[cfg(any(target_os = "linux", target_os = "android"))]
+    mod memory {
+        use super::*;
+        use std::cell::Cell;
+        use std::future::pending;
+        use std::io::Read;
+        use std::pin::pin;
+        use std::rc::Rc;
+        use tokio::io::AsyncWriteExt;
+        use tokio::time::timeout;
+
+        /// Larger than any size the kernel gives a socket of these tests.
+        const SIZE: usize = 1 << 30;
+
+        /// The most a side of `size` bytes may hold.
+        fn at_the_limit(size: usize) -> SendMemory {
+            SendMemory {
+                queued: size + SEND_MEMORY_MARGIN,
+                size,
+            }
+        }
+
+        fn over(size: usize) -> SendMemory {
+            SendMemory {
+                queued: size + SEND_MEMORY_MARGIN + 1,
+                size,
+            }
+        }
+
+        /// The system answers `answer` from now on; how often it has.
+        fn answers(answer: impl Fn() -> io::Result<SendMemory> + 'static) -> Rc<Cell<u32>> {
+            let asked = Rc::new(Cell::new(0));
+            let count = asked.clone();
+            SEND_MEMORY.set(Some(Box::new(move || {
+                count.set(count.get() + 1);
+                answer()
+            })));
+            asked
+        }
+
+        async fn accepted(resets: &ResetCounts) -> (EndGuard, SharedTcp, std::net::TcpStream) {
+            let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
+            let client = std::net::TcpStream::connect(listener.local_addr().unwrap()).unwrap();
+            client
+                .set_read_timeout(Some(Duration::from_secs(5)))
+                .unwrap();
+            let (tcp, peer) = listener.accept().await.unwrap();
+            let ended = EndedConnections::new(TIMEOUT, 1, warn_cut);
+            let (guard, tcp) = EndGuard::new(tcp, peer, TIMEOUT, ended, resets.clone());
+            (guard, tcp, client)
+        }
+
+        /// `looks` looks at an idle connection, which all find `now`: the one
+        /// that ended the connection, if one did.
+        async fn ended_at(guard: &EndGuard, looks: u32, now: SendMemory) -> Option<u32> {
+            let asked = answers(move || Ok(now));
+            let idle = pin!(pending::<()>());
+            let watched = guard.watch(idle);
+            let r = timeout(LOOK_EVERY * looks + LOOK_EVERY / 2, watched).await;
+            assert!(!matches!(r, Ok(Some(()))));
+            assert_eq!(r.is_ok(), guard.tcp.0.given_up.is_cancelled());
+            if r.is_err() {
+                assert_eq!(asked.get(), looks, "one look each time");
+            }
+            r.is_ok().then(|| asked.get())
+        }
+
+        fn counts(resets: &ResetCounts) -> (u64, u64) {
+            (
+                resets.send_memory.load(Ordering::Relaxed),
+                resets.write_timeouts.load(Ordering::Relaxed),
+            )
+        }
+
+        #[tokio::test(start_paused = true)]
+        async fn a_connection_above_its_send_memory_limit_is_reset_loopback() {
+            for size in [SIZE, 2 * SIZE] {
+                let resets = ResetCounts::default();
+                let (guard, _tcp, mut client) = accepted(&resets).await;
+                let looks = LOOKS_OVER_LIMIT + 2;
+                assert_eq!(ended_at(&guard, looks, at_the_limit(size)).await, None);
+                let ended = ended_at(&guard, looks, over(size)).await;
+                assert_eq!(ended, Some(LOOKS_OVER_LIMIT));
+                assert_eq!(
+                    guard.tcp.0.ended_for.get(),
+                    Some(&EndedFor::SendMemory(over(size)))
+                );
+                drop((guard, _tcp));
+                let end = client.read_to_end(&mut Vec::new());
+                assert_eq!(end.unwrap_err().kind(), ErrorKind::ConnectionReset);
+                assert_eq!(counts(&resets), (1, 0));
+            }
+        }
+
+        #[tokio::test(start_paused = true)]
+        async fn a_look_at_the_limit_starts_the_count_again_loopback() {
+            let (guard, _tcp, _client) = accepted(&ResetCounts::default()).await;
+            for _ in 0..3 {
+                let ended = ended_at(&guard, LOOKS_OVER_LIMIT - 1, over(SIZE)).await;
+                assert_eq!(ended, None);
+                assert_eq!(ended_at(&guard, 1, at_the_limit(SIZE)).await, None);
+            }
+            let ended = ended_at(&guard, 2 * LOOKS_OVER_LIMIT, over(SIZE)).await;
+            assert_eq!(ended, Some(LOOKS_OVER_LIMIT));
+        }
+
+        /// The kernel lets an opened side grow, and makes it smaller than its
+        /// queue when it is short of memory.
+        #[tokio::test(start_paused = true)]
+        async fn the_limit_follows_the_largest_size_seen_loopback() {
+            let (guard, _tcp, _client) = accepted(&ResetCounts::default()).await;
+            let looks = LOOKS_OVER_LIMIT + 2;
+            assert_eq!(ended_at(&guard, 1, at_the_limit(SIZE)).await, None);
+            assert_eq!(ended_at(&guard, 1, at_the_limit(2 * SIZE)).await, None);
+            let fell = |queued| SendMemory { queued, size: SIZE };
+            let full = at_the_limit(2 * SIZE).queued;
+            assert_eq!(ended_at(&guard, looks, fell(full)).await, None);
+            let ended = ended_at(&guard, looks, fell(full + 1)).await;
+            assert_eq!(ended, Some(LOOKS_OVER_LIMIT));
+        }
+
+        /// What a role has queued stays when the role ends.
+        #[tokio::test(start_paused = true)]
+        async fn the_old_limit_holds_until_the_queue_was_under_the_new_one_loopback() {
+            let looks = LOOKS_OVER_LIMIT + 2;
+            let small = SIZE / 2;
+            let with_queue = |queued| SendMemory {
+                queued,
+                size: small,
+            };
+            let old = at_the_limit(SIZE).queued;
+            let new = at_the_limit(small).queued;
+            for drains in [false, true] {
+                let (guard, tcp, _client) = accepted(&ResetCounts::default()).await;
+                tcp.open(Side::Send, 0, &Once::new());
+                assert_eq!(ended_at(&guard, 1, at_the_limit(SIZE)).await, None);
+                tcp.start_sizes();
+                for queued in [old, new + 1] {
+                    let ended = ended_at(&guard, looks, with_queue(queued)).await;
+                    assert_eq!(ended, None, "{queued} queued");
+                }
+                // The side of a next role starts anew; the queue is the same.
+                tcp.open(Side::Send, 0, &Once::new());
+                assert_eq!(ended_at(&guard, looks, with_queue(old)).await, None);
+                let mut over = old + 1;
+                if drains {
+                    assert_eq!(ended_at(&guard, 1, with_queue(new)).await, None);
+                    over = new + 1;
+                }
+                let ended = ended_at(&guard, looks, with_queue(over)).await;
+                assert_eq!(ended, Some(LOOKS_OVER_LIMIT));
+            }
+        }
+
+        /// It may be opened to less than it had.
+        #[tokio::test(start_paused = true)]
+        async fn an_opened_side_has_a_limit_of_its_own_loopback() {
+            let (guard, tcp, _client) = accepted(&ResetCounts::default()).await;
+            assert_eq!(ended_at(&guard, 1, at_the_limit(SIZE)).await, None);
+            tcp.open(Side::Send, 0, &Once::new());
+            assert_eq!(ended_at(&guard, 1, at_the_limit(SIZE / 2)).await, None);
+            let ended = ended_at(&guard, LOOKS_OVER_LIMIT, over(SIZE / 2)).await;
+            assert_eq!(ended, Some(LOOKS_OVER_LIMIT));
+        }
+
+        /// The side can grow, and be filled, after the last look.
+        #[tokio::test(start_paused = true)]
+        async fn the_size_at_the_end_of_a_role_counts_loopback() {
+            let (guard, tcp, _client) = accepted(&ResetCounts::default()).await;
+            tcp.open(Side::Send, 1024 * 1024, &Once::new());
+            let opened = SockRef::from(&tcp.0.tcp).send_buffer_size().unwrap();
+            tcp.start_sizes();
+            let start = SockRef::from(&tcp.0.tcp).send_buffer_size().unwrap();
+            assert!(start < opened);
+            let now = SendMemory {
+                queued: at_the_limit(opened).queued,
+                size: start,
+            };
+            assert_eq!(ended_at(&guard, LOOKS_OVER_LIMIT + 2, now).await, None);
+        }
+
+        /// Nobody looks at the memory of an ended connection.
+        #[tokio::test(start_paused = true)]
+        async fn an_ended_connection_over_its_limit_is_reset_and_not_handed_over_loopback() {
+            for (now, reset) in [(at_the_limit(SIZE), false), (over(SIZE), true)] {
+                let lines = Lines::default();
+                let _logs = tracing::subscriber::set_default(lines.clone());
+                let resets = ResetCounts::default();
+                let (guard, tcp, mut client) = accepted(&resets).await;
+                answers(move || Ok(now));
+                let ended = guard.ended.clone();
+                assert_eq!(guard.watch(pin!(async { 7 })).await, Some(7));
+                drop((guard, tcp));
+                let end = client.read_to_end(&mut Vec::new()).map_err(|e| e.kind());
+                let expected = if reset {
+                    Err(ErrorKind::ConnectionReset)
+                } else {
+                    Ok(0)
+                };
+                assert_eq!(end, expected);
+                assert_eq!(counts(&resets), (u64::from(reset), 0));
+                assert_eq!(ended.resets(), 0);
+                let lines = lines.0.lock().unwrap();
+                let warned = lines.iter().filter(|l| l.starts_with("WARN")).count();
+                assert_eq!(warned, usize::from(reset), "{lines:?}");
+            }
+        }
+
+        /// The clock stands still while the thread does not have the
+        /// processor: what was missed is not looked at in a burst.
+        #[tokio::test(start_paused = true)]
+        async fn a_late_look_is_one_look_loopback() {
+            let (guard, _tcp, _client) = accepted(&ResetCounts::default()).await;
+            let asked = answers(|| Ok(over(SIZE)));
+            let busy = async {
+                std::future::ready(()).await;
+                tokio::time::advance(LOOK_EVERY * (LOOKS_OVER_LIMIT + 5)).await;
+                // Time for the looks that were missed.
+                timeout(LOOK_EVERY / 2, pending::<()>()).await.unwrap_err();
+            };
+            assert_eq!(guard.watch(pin!(busy)).await, Some(()));
+            assert_eq!(asked.get(), 1);
+        }
+
+        /// A look can take longer than the time to the next one.
+        #[tokio::test(start_paused = true)]
+        async fn a_look_that_takes_long_is_one_look_loopback() {
+            let (guard, _tcp, _client) = accepted(&ResetCounts::default()).await;
+            let asked = answers(|| {
+                LOOK_TAKES.set(5 * LOOK_EVERY);
+                looked();
+                Ok(over(SIZE))
+            });
+            let idle = pin!(pending::<()>());
+            let watched = guard.watch(idle);
+            let r = timeout(5 * LOOK_EVERY + LOOK_EVERY * 3 / 2, watched).await;
+            assert!(r.is_err());
+            assert_eq!(asked.get(), 1);
+        }
+
+        /// A connection's task that is never done with what has arrived uses
+        /// up what the runtime lets a task do at once.
+        #[tokio::test(start_paused = true)]
+        async fn a_busy_connection_is_looked_at_loopback() {
+            let (guard, _tcp, _client) = accepted(&ResetCounts::default()).await;
+            let asked = answers(|| Ok(over(SIZE)));
+            let busy = async {
+                loop {
+                    tokio::time::advance(LOOK_EVERY / 10).await;
+                    for _ in 0..200 {
+                        tokio::task::consume_budget().await;
+                    }
+                }
+            };
+            let looks = LOOK_EVERY * (LOOKS_OVER_LIMIT + 1);
+            let r = timeout(looks, guard.watch(pin!(busy))).await;
+            assert_eq!(r.expect("not looked at"), None::<()>);
+            assert_eq!(asked.get(), LOOKS_OVER_LIMIT);
+        }
+
+        /// The connection's own write ends with the look, that of another
+        /// task at the write's next look.
+        #[tokio::test(start_paused = true)]
+        async fn writes_that_wait_end_when_the_connection_is_over_its_limit_loopback() {
+            LACKING.set(Some(Some(1000)));
+            let (guard, tcp, _client) = accepted(&ResetCounts::default()).await;
+            fill(&tcp).await;
+            answers(|| Ok(over(SIZE)));
+            let began = Instant::now();
+            let mut other = tcp.clone();
+            let other = tokio::spawn(async move {
+                let e = other.write(b"x").await.unwrap_err();
+                assert!(is_given_up(&e));
+                began.elapsed()
+            });
+            let mut own = tcp.clone();
+            assert!(guard.watch(pin!(own.write(b"x"))).await.is_none());
+            let looks = LOOK_EVERY * LOOKS_OVER_LIMIT;
+            let grain = Duration::from_millis(20);
+            let took = began.elapsed();
+            assert!((looks..looks + grain).contains(&took), "{took:?}");
+            let took = other.await.unwrap();
+            assert!(
+                (looks..=looks + LOOK_EVERY + grain).contains(&took),
+                "{took:?}"
+            );
+        }
+
+        #[tokio::test(start_paused = true)]
+        async fn a_system_without_the_figures_is_asked_once_and_the_stall_rule_stays_loopback() {
+            let lines = Lines::default();
+            let _logs = tracing::subscriber::set_default(lines.clone());
+            LACKING.set(Some(Some(1000)));
+            let asked = answers(|| Err(io::Error::from_raw_os_error(ENOPROTOOPT)));
+            let resets = ResetCounts::default();
+            for _ in 0..2 {
+                let (guard, mut tcp, _client) = accepted(&resets).await;
+                fill(&tcp).await;
+                let r = guard.watch(pin!(tcp.write(b"x"))).await;
+                assert!(is_given_up(&r.unwrap().unwrap_err()));
+            }
+            assert_eq!(counts(&resets), (0, 2));
+            assert_eq!(asked.get(), 1);
+            let lines = lines.0.lock().unwrap();
+            let said = lines.iter().filter(|l| l.contains("send memory"));
+            let said: Vec<_> = said.collect();
+            assert_eq!(said.len(), 1, "one line a server: {lines:?}");
+            assert!(said[0].starts_with("DEBUG tst_rtp::server "), "{said:?}");
+        }
+
+        #[cfg(target_os = "linux")]
+        #[tokio::test]
+        async fn the_memory_look_reads_the_kernels_figures_loopback() {
+            let (_guard, tcp, _client) = accepted(&ResetCounts::default()).await;
+            let size = SockRef::from(&tcp.0.tcp).send_buffer_size().unwrap();
+            let empty = SendMemory { queued: 0, size };
+            assert_eq!(send_memory(&tcp.0.tcp).unwrap(), empty);
+            tcp.open(Side::Send, 1024 * 1024, &Once::new());
+            fill(&tcp).await;
+            let size = SockRef::from(&tcp.0.tcp).send_buffer_size().unwrap();
+            let unread = lacking(&tcp.0.tcp).unwrap();
+            let now = send_memory(&tcp.0.tcp).unwrap();
+            println!("{now:?}, {unread} bytes not acknowledged");
+            assert_eq!(now.size, size);
+            assert!(unread > 0 && now.queued >= unread);
+        }
+
+        /// A number no option has, and one whose answer is an `int`.
+        #[cfg(target_os = "linux")]
+        #[tokio::test]
+        async fn an_answer_without_the_figures_is_an_error_loopback() {
+            let (_guard, tcp, _client) = accepted(&ResetCounts::default()).await;
+            let refused = send_memory_by(&tcp.0.tcp, 9999).unwrap_err();
+            assert_eq!(refused.raw_os_error(), Some(ENOPROTOOPT));
+            assert!(send_memory_by(&tcp.0.tcp, libc::SO_SNDBUF).is_err());
         }
     }
 }

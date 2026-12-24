@@ -178,58 +178,62 @@ async fn run_listener_with(
                             if let Some(cfg) = cfg {
                                 let handshake_timeout = state.builder.tls_handshake_timeout;
                                 sessions.spawn(async move {
-                                    let (_guard, tcp) = crate::rtsp::server::socket::EndGuard::new(
+                                    let (guard, tcp) = crate::rtsp::server::socket::EndGuard::new(
                                         tcp,
                                         peer,
                                         st.builder.write_timeout,
                                         st.ended.clone(),
                                         st.resets.clone(),
                                     );
-                                    // `slot` moves into the session on success and is
-                                    // dropped by this task on the handshake-failure and
-                                    // timeout paths, releasing the reserved slot either way.
-                                    // Bounded handshake: a peer that connects and never
-                                    // sends a ClientHello would otherwise park this
-                                    // task — and its slot — forever; `max_sessions`
-                                    // such connects would wedge the server at its cap.
-                                    match tokio::time::timeout(handshake_timeout, cfg.accept(tcp)).await {
-                                        Ok(Ok(tls_stream)) => {
-                                            if let Err(e) = crate::rtsp::server::session::handle_tls_connection(st, tls_stream, peer, slot).await {
+                                    // The look at the send memory covers the handshake.
+                                    let connection = std::pin::pin!(async {
+                                        // `slot` moves into the session on success and is
+                                        // dropped by this task on the handshake-failure and
+                                        // timeout paths, releasing the reserved slot either way.
+                                        // Bounded handshake: a peer that connects and never
+                                        // sends a ClientHello would otherwise park this
+                                        // task — and its slot — forever; `max_sessions`
+                                        // such connects would wedge the server at its cap.
+                                        match tokio::time::timeout(handshake_timeout, cfg.accept(tcp)).await {
+                                            Ok(Ok(tls_stream)) => {
+                                                if let Err(e) = crate::rtsp::server::session::handle_tls_connection(st, tls_stream, peer, slot).await {
+                                                    tracing::warn!(
+                                                        target: "tst_rtp::server",
+                                                        peer = %peer, error = ?e,
+                                                        "tls session ended with error"
+                                                    );
+                                                }
+                                            }
+                                            Ok(Err(e)) if crate::rtsp::server::socket::is_given_up(&e) => {
+                                                tracing::debug!(
+                                                    target: "tst_rtp::server",
+                                                    peer = %peer, error = %e,
+                                                    "TLS handshake failed"
+                                                );
+                                            }
+                                            Ok(Err(e)) => {
                                                 tracing::warn!(
                                                     target: "tst_rtp::server",
-                                                    peer = %peer, error = ?e,
-                                                    "tls session ended with error"
+                                                    peer = %peer, error = %e,
+                                                    "TLS handshake failed"
+                                                );
+                                            }
+                                            Err(_elapsed) => {
+                                                tracing::warn!(
+                                                    target: "tst_rtp::server",
+                                                    peer = %peer,
+                                                    // `duration_ms_saturating`, not a bare
+                                                    // `as_millis() as u64`: the latter
+                                                    // silently truncates for a Duration
+                                                    // past ~584 million years — see its
+                                                    // doc comment.
+                                                    timeout_ms = crate::rtsp::client::duration_ms_saturating(handshake_timeout),
+                                                    "TLS handshake deadline elapsed; dropping connection"
                                                 );
                                             }
                                         }
-                                        Ok(Err(e)) if crate::rtsp::server::socket::is_given_up(&e) => {
-                                            tracing::debug!(
-                                                target: "tst_rtp::server",
-                                                peer = %peer, error = %e,
-                                                "TLS handshake failed"
-                                            );
-                                        }
-                                        Ok(Err(e)) => {
-                                            tracing::warn!(
-                                                target: "tst_rtp::server",
-                                                peer = %peer, error = %e,
-                                                "TLS handshake failed"
-                                            );
-                                        }
-                                        Err(_elapsed) => {
-                                            tracing::warn!(
-                                                target: "tst_rtp::server",
-                                                peer = %peer,
-                                                // `duration_ms_saturating`, not a bare
-                                                // `as_millis() as u64`: the latter
-                                                // silently truncates for a Duration
-                                                // past ~584 million years — see its
-                                                // doc comment.
-                                                timeout_ms = crate::rtsp::client::duration_ms_saturating(handshake_timeout),
-                                                "TLS handshake deadline elapsed; dropping connection"
-                                            );
-                                        }
-                                    }
+                                    });
+                                    guard.watch(connection).await;
                                 });
                                 continue;
                             }
