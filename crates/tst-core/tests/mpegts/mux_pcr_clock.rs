@@ -1074,13 +1074,14 @@ fn buffer_full_at_a_restart_changes_nothing() {
         let mut cfg = MuxerConfig::default();
         cfg.buffer_packets = 10;
         let mut mux = Muxer::new(cfg).unwrap();
-        // PAT + PMT + five access units with one PCR between them: room for
-        // three packets, and the restart needs four.
-        for i in 0..5i64 {
+        // PAT + PMT + four access units with one PCR between them: room for
+        // four packets. The restart asks for five: PAT, PMT, the repeat, and
+        // two for the access unit (one of them spare, as for every push).
+        for i in 0..4i64 {
             mux.push_video(one_packet, Pts90khz::new(900_000 + i * 300), false)
                 .unwrap();
         }
-        assert_eq!(mux.pending_packets(), 7);
+        assert_eq!(mux.pending_packets(), 6);
         mux
     };
     let restart = |mux: &mut Muxer| mux.push_video(one_packet, Pts90khz::new(90_000), false);
@@ -1089,14 +1090,14 @@ fn buffer_full_at_a_restart_changes_nothing() {
         restart(&mut refused),
         Err(MuxError::BufferFull { .. })
     ));
-    assert_eq!(refused.pending_packets(), 7);
+    assert_eq!(refused.pending_packets(), 6);
     let before = drain_all(&mut refused);
     assert_eq!(before, drain_all(&mut never_pushed));
     restart(&mut refused).unwrap();
     restart(&mut never_pushed).unwrap();
     let ts = drain_all(&mut refused);
     assert_eq!(ts, drain_all(&mut never_pushed));
-    let units: Vec<i64> = (0..5).map(|i| 900_000 + i * 300).collect();
+    let units: Vec<i64> = (0..4).map(|i| 900_000 + i * 300).collect();
     assert_restarts_after_one_pcr(&[before, ts].concat(), 0x1011, &units, 90_000);
 }
 
