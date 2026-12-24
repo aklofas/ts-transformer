@@ -2727,14 +2727,12 @@ mod tests {
             let answer = handle_play(&play, &state, &mut session);
             assert_eq!(answer.status, 200, "{row}");
             push(b"after");
+            let nth = |n: u16, payload: &[u8]| (ssrc, seq.wrapping_add(n), payload.to_vec());
+            assert_eq!(media.next().await, nth(1, b"untaken"), "{row}");
+            assert_eq!(media.next().await, nth(2, b"after"), "{row}");
+            // A second copy of "after" would stand before this one.
             push(b"last");
-            for (n, payload) in [b"untaken".as_slice(), b"after", b"last"]
-                .into_iter()
-                .enumerate()
-            {
-                let want = (ssrc, seq.wrapping_add(1 + n as u16), payload.to_vec());
-                assert_eq!(media.next().await, want, "{row}");
-            }
+            assert_eq!(media.next().await, nth(3, b"last"), "{row}");
             let info = &answer.headers["rtp-info"];
             let next = format!(";seq={};", seq.wrapping_add(1));
             assert!(info.contains(&next), "{row}: {info} names not {next}");
