@@ -348,7 +348,7 @@ struct PausePoints {
 /// One armed stop: the thread that reaches it says so on `reached`, then
 /// waits on `go_on`. It fires once.
 #[cfg(test)]
-struct Pause {
+pub(crate) struct Pause {
     reached: std::sync::mpsc::Sender<()>,
     go_on: std::sync::mpsc::Receiver<()>,
 }
@@ -356,7 +356,7 @@ struct Pause {
 #[cfg(test)]
 impl Pause {
     /// Arm `slot`; the test keeps the returned ends.
-    fn arm(
+    pub(crate) fn arm(
         slot: &std::sync::Mutex<Option<Pause>>,
     ) -> (std::sync::mpsc::Receiver<()>, std::sync::mpsc::Sender<()>) {
         let (reached, reached_rx) = std::sync::mpsc::channel();
@@ -365,7 +365,7 @@ impl Pause {
         (reached_rx, go_on_tx)
     }
 
-    fn hit(slot: &std::sync::Mutex<Option<Pause>>) {
+    pub(crate) fn hit(slot: &std::sync::Mutex<Option<Pause>>) {
         let armed = slot.lock().unwrap().take();
         if let Some(p) = armed {
             let _ = p.reached.send(());

@@ -53,6 +53,10 @@ pub(crate) struct InterleavedWriteProbe {
     pub(crate) in_flight: AtomicU64,
     /// Frames written and flushed in full.
     pub(crate) written: AtomicU64,
+    /// Stop between a fanout's take of a payload from the mount's queue and
+    /// its look at the cancel.
+    #[cfg(test)]
+    taken: std::sync::Mutex<Option<crate::rtsp::server::mount_rules::Pause>>,
 }
 
 /// One frame in [`InterleavedWriteProbe::in_flight`] for as long as it
@@ -195,6 +199,15 @@ pub(crate) fn spawn_peer_fanout(
                 }
                 payload_res = rx.recv() => match payload_res {
                     Ok(payload) => {
+                        #[cfg(test)]
+                        if let PeerTransport::Interleaved { probe, .. } = &transport {
+                            crate::rtsp::server::mount_rules::Pause::hit(&probe.taken);
+                        }
+                        // Retired while it was being taken: the fanout of a later PLAY
+                        // may have this payload too.
+                        if cancel.is_cancelled() {
+                            return;
+                        }
                         // Build RTP datagram: 12-byte header + payload.
                         datagram.clear();
                         datagram.resize(RTP_HEADER_LEN, 0);
@@ -490,6 +503,50 @@ mod tests {
         assert_eq!(probe.written.load(Ordering::Relaxed), 0, "the write failed");
         assert_eq!(sent.packets.load(Ordering::Acquire), 0);
         assert_eq!(sent.bytes.load(Ordering::Relaxed), 0);
+    }
+
+    /// A fanout retired between its take of a payload and the numbering of
+    /// it sends nothing and uses no sequence number: the fanout of a PLAY
+    /// that follows may have the same payload.
+    #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+    async fn a_payload_taken_as_the_fanout_is_retired_is_not_sent() {
+        use tokio::io::AsyncReadExt;
+        let bound = std::time::Duration::from_secs(10);
+        let (ours, mut theirs) = tokio::io::duplex(4096);
+        let (tx, rx) = broadcast::channel::<Bytes>(8);
+        let cancel = CancellationToken::new();
+        let seq = Arc::new(AtomicU16::new(7));
+        let probe = Arc::new(InterleavedWriteProbe::default());
+        let (taken, go_on) = crate::rtsp::server::mount_rules::Pause::arm(&probe.taken);
+        let handle = spawn_peer_fanout(
+            rx,
+            PeerTransport::Interleaved {
+                writer: crate::rtsp::server::session::session_writer(ours),
+                rtp_channel: 0,
+                role_ended: CancellationToken::new(),
+                probe: Arc::clone(&probe),
+            },
+            cancel.clone(),
+            CancellationToken::new(),
+            1,
+            Arc::clone(&seq),
+            RtpClock::new(0),
+            Arc::new(PeerDropCounter::default()),
+            Arc::default(),
+        );
+        tx.send(Bytes::from_static(&[0x47; 188])).unwrap();
+        taken.recv_timeout(bound).expect("the payload is taken");
+        cancel.cancel();
+        go_on.send(()).unwrap();
+        tokio::time::timeout(bound, handle)
+            .await
+            .expect("the retired fanout ends")
+            .unwrap();
+        // The task held the only writer, so the stream has ended.
+        let mut wire = Vec::new();
+        theirs.read_to_end(&mut wire).await.unwrap();
+        assert!(wire.is_empty(), "{} bytes were sent", wire.len());
+        assert_eq!(seq.load(Ordering::Relaxed), 7, "a number was used");
     }
 
     /// A peer counter built with `with_mount_total` aggregates its drops
