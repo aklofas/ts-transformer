@@ -14,11 +14,15 @@ use std::sync::atomic::{AtomicBool, Ordering};
 use std::thread::ScopedJoinHandle;
 use std::time::{Duration, Instant};
 
-use socket2::{Domain, SockRef, Socket, Type};
+use socket2::SockRef;
 use tst_core::mpegts::common::Pts90khz;
 use tst_rtp::{MountHandle, RtspServer, RtspServerBuilder};
 
-use crate::fixtures::raw_rtsp::{in_session, make_muxer_cfg, request, scaled, session_id};
+use crate::fixtures::raw_rtsp::{make_muxer_cfg, scaled};
+use crate::fixtures::tcp_reader::{
+    CLOSE_WAIT, ESTABLISHED, connect, connect_from, kernel, kernel_of, play, playing, read_out,
+    until_gone,
+};
 use crate::fixtures::{push_until_fanout_parks, wait_for};
 
 /// The shortest bound the setting takes.
@@ -30,9 +34,6 @@ const LONG: Duration = Duration::from_secs(60);
 const PAST_THE_NOTICE: Duration = Duration::from_secs(3);
 /// What a loaded machine may add to the bound.
 const SLACK: Duration = Duration::from_secs(3);
-
-const ESTABLISHED: u8 = 1;
-const CLOSE_WAIT: u8 = 8;
 
 struct Rig {
     server: RtspServer,
@@ -97,72 +98,6 @@ impl Rig {
     }
 }
 
-/// A connection with a small receive buffer: what its peer sends stays with
-/// the peer's kernel.
-fn connect(port: u16) -> TcpStream {
-    connect_from(port, [127, 0, 0, 1], 4096)
-}
-
-fn connect_from(port: u16, from: [u8; 4], recv_buffer: usize) -> TcpStream {
-    let s = Socket::new(Domain::IPV4, Type::STREAM, None).unwrap();
-    s.set_recv_buffer_size(recv_buffer).unwrap();
-    s.bind(&SocketAddr::from((from, 0)).into()).unwrap();
-    s.connect(&SocketAddr::from(([127, 0, 0, 1], port)).into())
-        .unwrap();
-    let tcp: TcpStream = s.into();
-    tcp.set_read_timeout(Some(scaled(Duration::from_secs(5))))
-        .unwrap();
-    tcp
-}
-
-/// SETUP and PLAY over `s`; the session's id.
-fn play<S: Read + Write>(s: &mut S, port: u16) -> String {
-    let setup = request(
-        s,
-        &format!(
-            "SETUP rtsp://127.0.0.1:{port}/live RTSP/1.0\r\nCSeq: 1\r\n\
-             Transport: RTP/AVP/TCP;unicast;interleaved=0-1\r\n\r\n"
-        ),
-    );
-    assert!(setup.contains(" 200 "), "{setup}");
-    let sid = session_id(&setup);
-    let play = in_session(s, port, "PLAY", "/live", 2, &sid);
-    assert!(play.contains(" 200 "), "{play}");
-    sid
-}
-
-fn playing(port: u16) -> TcpStream {
-    let mut tcp = connect(port);
-    play(&mut tcp, port);
-    tcp
-}
-
-/// The server's side of `reader`'s connection: its state and the bytes the
-/// reader has not acknowledged. `None` once the kernel holds nothing.
-fn kernel(port: u16, reader: &TcpStream) -> Option<(u8, usize)> {
-    kernel_of(port, reader.local_addr().unwrap())
-}
-
-fn kernel_of(port: u16, reader: SocketAddr) -> Option<(u8, usize)> {
-    let SocketAddr::V4(reader) = reader else {
-        panic!("{reader} is not IPv4")
-    };
-    // The port alone would do for one address, not for two.
-    let address = u32::from_ne_bytes(reader.ip().octets());
-    let reader = format!("{address:08X}:{:04X}", reader.port());
-    let hex = |s: &str| usize::from_str_radix(s, 16).unwrap();
-    let port_of = |a: &str| hex(a.split(':').nth(1).unwrap());
-    let table = std::fs::read_to_string("/proc/self/net/tcp").unwrap();
-    table.lines().skip(1).find_map(|line| {
-        let f: Vec<&str> = line.split_whitespace().collect();
-        let ours = port_of(f[1]) == usize::from(port) && f[2] == reader;
-        // A reset or closed connection may show for a moment as TIME_WAIT
-        // or CLOSE, with nothing held.
-        let (state, held) = (hex(f[3]) as u8, hex(f[4].split(':').next().unwrap()));
-        (ours && !matches!(state, 6 | 7)).then_some((state, held))
-    })
-}
-
 /// The end has begun and the kernel holds bytes for the reader.
 fn until_held(port: u16, reader: &TcpStream) {
     wait_for(scaled(Duration::from_secs(10)), || {
@@ -186,24 +121,6 @@ fn gone_after(port: u16, reader: SocketAddr, began: Instant) -> Duration {
         }
         None
     })
-}
-
-fn until_gone(port: u16, reader: &TcpStream) {
-    wait_for(scaled(Duration::from_secs(20)), || {
-        kernel(port, reader).is_none().then_some(())
-    });
-}
-
-/// Everything there is to read, and how it ends.
-fn read_out(mut s: impl Read) -> (Vec<u8>, Option<ErrorKind>) {
-    let (mut all, mut buf) = (Vec::new(), vec![0u8; 64 * 1024]);
-    loop {
-        match s.read(&mut buf) {
-            Ok(0) => return (all, None),
-            Ok(n) => all.extend_from_slice(&buf[..n]),
-            Err(e) => return (all, Some(e.kind())),
-        }
-    }
 }
 
 /// One stalled reader's connection, ended by `end`: reset when the bound has
@@ -727,10 +644,8 @@ fn without_a_free_descriptor_a_connection_is_reset_at_once_and_counted() {
 #[cfg(feature = "rtsp-server-tls")]
 mod tls {
     use super::*;
+    use crate::fixtures::tcp_reader::playing_tls;
     use crate::fixtures::tls_certs::SelfSignedCert;
-    use std::sync::Arc;
-
-    type Reader = rustls::StreamOwned<rustls::ClientConnection, TcpStream>;
 
     fn tls_rig(certs: &SelfSignedCert, configure: impl FnOnce(&mut RtspServerBuilder)) -> Rig {
         let mut b = RtspServerBuilder::new("rtsps://127.0.0.1:0").unwrap();
@@ -739,22 +654,10 @@ mod tls {
         started(b)
     }
 
-    fn reader(certs: &SelfSignedCert, port: u16) -> Reader {
-        let roots = tst_core::net::tls::load_root_store(certs.root_pem.as_bytes()).unwrap();
-        let config = rustls::ClientConfig::builder()
-            .with_root_certificates(roots)
-            .with_no_client_auth();
-        let name = "localhost".try_into().unwrap();
-        let conn = rustls::ClientConnection::new(Arc::new(config), name).unwrap();
-        let mut s = rustls::StreamOwned::new(conn, connect(port));
-        play(&mut s, port);
-        s
-    }
-
     fn ends(end: impl FnOnce(&Rig, &TcpStream)) {
         let certs = SelfSignedCert::generate();
         let rig = tls_rig(&certs, |_| {});
-        let r = reader(&certs, rig.port);
+        let r = playing_tls(&certs, rig.port);
         rig.fill();
         let began = Instant::now();
         end(&rig, &r.sock);

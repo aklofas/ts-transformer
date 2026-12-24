@@ -10,6 +10,7 @@ pub mod raw_rtsp;
 pub mod raw_rtsp_publisher;
 pub mod raw_rtsp_server;
 pub mod rtsp_loopback_server;
+pub mod tcp_reader;
 pub mod tcp_relay;
 
 #[cfg(feature = "tls")]
