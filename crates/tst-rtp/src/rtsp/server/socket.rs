@@ -781,12 +781,15 @@ pub(super) mod tests {
         LOOKS.set(LOOKS.get() + 1);
         let takes = LOOK_TAKES.take();
         if !takes.is_zero() {
-            // The clock moves at the first poll.
-            let mut advance = std::pin::pin!(tokio::time::advance(takes));
-            let _ = advance
-                .as_mut()
-                .poll(&mut Context::from_waker(std::task::Waker::noop()));
+            advance_now(takes);
         }
+    }
+
+    /// Move the paused clock without a wait, which would let others run.
+    fn advance_now(by: Duration) {
+        // It moves at the first poll.
+        let advance = std::pin::pin!(tokio::time::advance(by));
+        let _ = advance.poll(&mut Context::from_waker(std::task::Waker::noop()));
     }
 
     /// The events logged while it is the subscriber, each as one line.
@@ -1407,9 +1410,8 @@ pub(super) mod tests {
         #[tokio::test(start_paused = true)]
         async fn a_late_look_is_one_look_loopback() {
             let (guard, _tcp, _client) = accepted(&ResetCounts::default()).await;
-            let asked = answers(|| Ok(over(SIZE)));
+            let asked = answers(|| Ok(at_the_limit(SIZE)));
             let busy = async {
-                std::future::ready(()).await;
                 tokio::time::advance(LOOK_EVERY * (LOOKS_OVER_LIMIT + 5)).await;
                 // Time for the looks that were missed.
                 timeout(LOOK_EVERY / 2, pending::<()>()).await.unwrap_err();
@@ -1425,7 +1427,7 @@ pub(super) mod tests {
             let asked = answers(|| {
                 LOOK_TAKES.set(5 * LOOK_EVERY);
                 looked();
-                Ok(over(SIZE))
+                Ok(at_the_limit(SIZE))
             });
             let idle = pin!(pending::<()>());
             let watched = guard.watch(idle);
@@ -1442,7 +1444,7 @@ pub(super) mod tests {
             let asked = answers(|| Ok(over(SIZE)));
             let busy = async {
                 loop {
-                    tokio::time::advance(LOOK_EVERY / 10).await;
+                    advance_now(LOOK_EVERY / 10);
                     for _ in 0..200 {
                         tokio::task::consume_budget().await;
                     }
