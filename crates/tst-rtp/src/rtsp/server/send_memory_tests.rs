@@ -246,7 +246,7 @@ fn a_reader_whose_role_ended_with_a_full_queue_is_kept() {
         take();
         let (_, held) = kernel(port, &reader).expect("the reader is kept");
         assert!(
-            held > START,
+            held > START + SEND_MEMORY_MARGIN,
             "the precondition is not met: {held} bytes held after {:?}",
             began.elapsed()
         );
