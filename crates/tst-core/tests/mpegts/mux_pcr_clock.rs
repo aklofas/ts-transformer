@@ -9,7 +9,7 @@ use crate::common::mux_demux::{demux_bytes_flushed, drain_mux as drain_all};
 use proptest::prelude::*;
 use tst_core::MuxError;
 use tst_core::mpegts::common::Pts90khz;
-use tst_core::mpegts::demux::{DemuxEvent, NonConformantIssue};
+use tst_core::mpegts::demux::{DemuxEvent, DiscontinuityKind, NonConformantIssue};
 use tst_core::mpegts::mux::{
     AudioCodec, KlvStreamType, Muxer, MuxerConfig, MuxerProgramConfigBuilder, SubtitleCodec,
     VideoCodec,
@@ -903,7 +903,9 @@ fn restart_twice_quickly(mux: &mut Muxer) {
 /// Asserts that the first access unit stamped `restart_at` on `pcr_pid`
 /// opens a new time base, and that the one it leaves had a single PCR of its
 /// own. `ts` is everything the muxer wrote; `before` lists the decode times
-/// of the units on `pcr_pid` ahead of the restart.
+/// of the units on `pcr_pid` ahead of the restart. For a stream of one
+/// program: the PCRs of every PID count as one time base, since the PCR may
+/// have moved from another PID.
 fn assert_restarts_after_one_pcr(ts: &[u8], pcr_pid: u16, before: &[i64], restart_at: i64) {
     let pkts = parse(ts);
     let at = pkts
@@ -1011,10 +1013,9 @@ fn first_video_over_a_second_behind_one_metadata_unit_restarts_on_it() {
     assert!(leads.iter().all(|(_, l)| *l >= LEAD), "{leads:?}");
 }
 
-/// A program that stays through `reconfigure` keeps its clock. After one PCR
-/// the PCR moves to a stream stamped more than a second behind it.
-#[test]
-fn pcr_moved_after_one_pcr_to_a_stream_far_behind_restarts_on_its_first_push() {
+/// The wire of a program whose PCR moves, after one PCR, to a stream stamped
+/// more than a second behind it: one access unit, then ten on the new PID.
+fn move_the_pcr_after_one_pcr() -> Vec<u8> {
     let mut mux = Muxer::new(one_video_program(1, 0x1000, &[0x100, 0x101])).unwrap();
     let a = mux.video_handles()[0];
     mux.push_video_to(a, &h264(true), Pts90khz::new(900_000), true)
@@ -1026,11 +1027,31 @@ fn pcr_moved_after_one_pcr_to_a_stream_far_behind_restarts_on_its_first_push() {
         mux.push_video_to(b, &h264(i == 0), Pts90khz::new(450_000 + i * 3_000), i == 0)
             .unwrap();
     }
-    let ts = drain_all(&mut mux);
+    drain_all(&mut mux)
+}
+
+/// A program that stays through `reconfigure` keeps its clock, so the stream
+/// the PCR moves to restarts it.
+#[test]
+fn pcr_moved_after_one_pcr_to_a_stream_far_behind_restarts_on_its_first_push() {
+    let ts = move_the_pcr_after_one_pcr();
     assert_restarts_after_one_pcr(&ts, 0x101, &[], 450_000);
     let leads = leads(&ts, 0x101);
     assert_eq!(leads.len(), 10);
     assert!(leads.iter().all(|(_, l)| *l >= LEAD), "{leads:?}");
+}
+
+/// The wire of ten one-packet access units, each stamped two seconds behind
+/// the one before it, push by push.
+fn step_back_on_every_push() -> Vec<Vec<u8>> {
+    let mut mux = default_mux();
+    (0..10i64)
+        .map(|i| {
+            let pts = Pts90khz::new(9_000_000 - i * 180_000);
+            mux.push_video(&h264(false)[..40], pts, false).unwrap();
+            drain_all(&mut mux)
+        })
+        .collect()
 }
 
 /// A producer that steps back over a second on every push gets a new time
@@ -1038,30 +1059,108 @@ fn pcr_moved_after_one_pcr_to_a_stream_far_behind_restarts_on_its_first_push() {
 /// PAT, the PMT and the repeated PCR.
 #[test]
 fn stepping_back_on_every_push_costs_three_packets_a_push() {
-    let mut mux = default_mux();
-    let one_packet = &h264(false)[..40];
-    let push = |mux: &mut Muxer, i: i64| {
-        mux.push_video(one_packet, Pts90khz::new(9_000_000 - i * 180_000), false)
-            .unwrap();
-        drain_all(mux)
-    };
-    let mut all = push(&mut mux, 0);
-    for i in 1..10i64 {
-        let ts = push(&mut mux, i);
+    let pushes = step_back_on_every_push();
+    let base = |i: usize| m33(9_000_000 - i as i64 * 180_000 - LEAD);
+    for (i, ts) in pushes.iter().enumerate().skip(1) {
         assert_eq!(
             ts.chunks_exact(188).map(pid).collect::<Vec<_>>(),
             vec![0x0000, 0x1000, 0x1011, 0x1011],
             "push {i}"
         );
-        let base = |i: i64| m33(9_000_000 - i * 180_000 - LEAD);
         assert_eq!(
-            pcr_packets(&ts),
+            pcr_packets(ts),
             vec![(0x1011, 0x10, base(i - 1)), (0x1011, 0x90, base(i))],
             "push {i}"
         );
-        all.extend(ts);
     }
-    assert_continuity(&parse(&all), 0x1011);
+    assert_continuity(&parse(&pushes.concat()), 0x1011);
+}
+
+/// The crate's own demuxer takes a repeated PCR and the flagged one after it
+/// as a signalled new time base: one event for each flag, no anomaly, no
+/// continuity jump, and every access unit comes out with its own timestamp.
+#[test]
+fn a_repeated_pcr_before_a_restart_demuxes_as_a_signalled_restart() {
+    let stepping: Vec<i64> = (0..10).map(|i| 9_000_000 - i * 180_000).collect();
+    let moved: Vec<i64> = [900_000]
+        .into_iter()
+        .chain((0..10).map(|i| 450_000 + i * 3_000))
+        .collect();
+    for (ts, stamps, restarts) in [
+        (step_back_on_every_push().concat(), stepping, 9),
+        (move_the_pcr_after_one_pcr(), moved, 1),
+    ] {
+        let events = demux_bytes_flushed(&ts);
+        let (mut signalled, mut out) = (0, Vec::new());
+        for e in events {
+            match e {
+                DemuxEvent::ProgramMap(_) => {}
+                DemuxEvent::Sample { pts, .. } => out.push(pts),
+                DemuxEvent::Discontinuity {
+                    kind: DiscontinuityKind::AdaptationFieldFlag,
+                    ..
+                } => signalled += 1,
+                other => panic!("{other:?}"),
+            }
+        }
+        assert_eq!(signalled, restarts);
+        let stamps: Vec<_> = stamps.into_iter().map(Pts90khz::new).collect();
+        assert_eq!(out, stamps);
+    }
+}
+
+/// Two programs restart in turn. Each repeats its own clock, on its own PCR
+/// PID and after the PMTs of both, and only when its own time base has had
+/// one PCR: what the other program does changes neither clock nor count.
+#[test]
+fn each_program_repeats_its_own_clock_after_every_pmt() {
+    let mut mux = Muxer::new(two_program_config()).unwrap();
+    let video = mux.video_handles();
+    let mut push = |program: usize, pts: i64| {
+        mux.push_video_to(
+            video[program],
+            &h264(false)[..40],
+            Pts90khz::new(pts),
+            false,
+        )
+        .unwrap();
+        let ts = drain_all(&mut mux);
+        let pids: Vec<u16> = ts.chunks_exact(188).map(pid).collect();
+        (pids, pcr_packets(&ts))
+    };
+    let base = |pts: i64| m33(pts - LEAD);
+
+    // One PCR for the first program, two for the second.
+    assert_eq!(push(0, 900_000).1, [(0x100, 0x10, base(900_000))]);
+    assert_eq!(push(1, 5_000_000).1, [(0x200, 0x10, base(5_000_000))]);
+    assert_eq!(push(1, 5_009_000).1, [(0x200, 0x10, base(5_009_000))]);
+
+    let (pids, pcrs) = push(0, 700_000);
+    assert_eq!(pids, [0x0000, 0x1000, 0x1100, 0x100, 0x100]);
+    assert_eq!(
+        pcrs,
+        [(0x100, 0x10, base(900_000)), (0x100, 0x90, base(700_000))]
+    );
+    // The second still has its two.
+    let (pids, pcrs) = push(1, 4_800_000);
+    assert_eq!(pids, [0x0000, 0x1000, 0x1100, 0x200]);
+    assert_eq!(pcrs, [(0x200, 0x90, base(4_800_000))]);
+    // Now each has one.
+    let (pids, pcrs) = push(0, 500_000);
+    assert_eq!(pids, [0x0000, 0x1000, 0x1100, 0x100, 0x100]);
+    assert_eq!(
+        pcrs,
+        [(0x100, 0x10, base(700_000)), (0x100, 0x90, base(500_000))]
+    );
+    let (pids, pcrs) = push(1, 4_600_000);
+    assert_eq!(pids, [0x0000, 0x1000, 0x1100, 0x200, 0x200]);
+    assert_eq!(
+        pcrs,
+        [
+            (0x200, 0x10, base(4_800_000)),
+            (0x200, 0x90, base(4_600_000))
+        ]
+    );
 }
 
 /// A restart that does not fit, with the repeated PCR as the packet too many,

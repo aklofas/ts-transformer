@@ -100,8 +100,7 @@ fn demux_b4_backward_pts_emits_pts_anomaly_not_pcr_anomaly() {
     // Specifically: the PES-path no longer emits PcrAnomaly with a 90-kHz-scale
     // delta. (Pre-fix, the PES code path issued PcrAnomaly { delta: -900_000 } —
     // i.e., the 90 kHz delta misrouted into PcrAnomaly. Post-fix, that small
-    // delta routes to PtsAnomaly. PCR path's own emission carries a much larger
-    // 27 MHz delta.)
+    // delta routes to PtsAnomaly.)
     let mis_labeled = events.iter().any(|e| {
         matches!(
             e,

@@ -1026,7 +1026,7 @@ fn a_program_added_by_reconfigure_after_a_set_measures_on_its_own_clock() {
 #[test]
 fn a_restart_on_a_program_that_saw_a_set_sends_a_set_at_once() {
     let mut mux = Muxer::new(video_programs(2, 100, false)).unwrap();
-    // Five rounds, so that program 2 has PCRs on its time base.
+    // Five rounds, each program on its own timeline.
     for r in 0..5 {
         push_one(&mut mux, 1, E0 + r * 50 * MS);
         push_one(&mut mux, 2, E0 + 5 * SEC + r * 50 * MS);
