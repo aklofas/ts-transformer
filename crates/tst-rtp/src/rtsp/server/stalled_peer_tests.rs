@@ -92,9 +92,15 @@ impl Rig {
             if written != last || in_flight == 0 {
                 (last, before, since) = (written, looked, Instant::now());
                 self.push(4);
+                looked = look;
+                return None;
             }
             looked = look;
-            (since.elapsed() >= Duration::from_millis(200)).then_some(before)
+            // The kernel grows an opened side only when the peer acknowledges
+            // something: a write that waits at the start size is taken then.
+            // That size holds fewer than 100 packets.
+            let grown = written > 128;
+            (grown && since.elapsed() >= Duration::from_millis(200)).then_some(before)
         })
     }
 
