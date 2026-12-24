@@ -218,12 +218,12 @@ pub struct HttpLimits {
     /// 256 KiB, at most 256 MiB); 0 leaves it to the kernel's own
     /// sizing, which grows a loopback connection's buffer to about 2.6 MB
     /// on Linux and a distant one's up to the system's most. It limits what
-    /// the kernel holds for a client that stops reading: 256 stalled clients
-    /// at once held 138 to 176 MB at the peak, receive buffers included
-    /// (measured on Linux 7.0 at a 50 ms round trip, not a bound: one fast
-    /// reader briefly held 3.1 MB alone). The send side is not bounded for a
-    /// client that makes the kernel split the send queue into small pieces:
-    /// one held up to 8.2 MB. A check of the memory each connection holds is
+    /// the kernel holds for a client that stops reading: at the default, 256
+    /// stalled clients at once held 138 to 176 MB at the peak, receive buffers
+    /// included (measured on Linux 7.0 at a 50 ms round trip, not a bound: one
+    /// fast reader briefly held 3.1 MB alone). It does not limit a client that
+    /// makes the kernel split the send queue into small pieces: one held up to
+    /// 8.2 MB at the default. A check of the memory each connection holds is
     /// to follow in a later change. It is also the most the server hands the
     /// kernel in one write, so a value from 1 to 4 095 counts as 4 096:
     /// smaller writes would keep the server's one thread busy. Linux doubles
