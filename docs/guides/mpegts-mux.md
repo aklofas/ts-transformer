@@ -576,9 +576,10 @@ left ahead by another PID while the PCR stream was stopped). The muxer
 opens a new time base on that push. Its first packet carries the first
 PCR of the new timeline and has `discontinuity_indicator` set, and the
 PAT and PMTs are sent before it. H.222.0 requires two PCRs between such
-discontinuities, so when the time base that ends has had only one, the
-muxer repeats that PCR in a packet of its own, after the PMTs and before
-the new timeline. A KLV unit of the new timeline pushed before the video
+discontinuities. The muxer gives every time base two, the first one of
+the stream included: when the one that ends has had a single PCR, the
+muxer repeats it in a packet of its own, after the PMTs and before the
+new timeline. A KLV unit of the new timeline pushed before the video
 still precedes the flagged PCR in the stream.
 
 A step back of one second or less is treated as reordering: the PCR
@@ -600,8 +601,11 @@ time. `now` is the decode time an access unit pushed at that moment
 would have; the PCR written is `now - pcr_lead_ms`, in a packet that
 carries nothing else. A tick also sends PSI when it is due, counts as
 activity on the PCR stream (other PIDs do not move the clock while
-ticks arrive), and queues nothing when nothing is due. `tick` is in the
-Rust API only; the C, Python and JVM bindings do not expose it yet.
+ticks arrive), and queues nothing when nothing is due. A tick more than
+a second behind the clock restarts the timeline as a push does (above),
+with the same repeated PCR first when the time base it ends has had a
+single one. `tick` is in the Rust API only; the C, Python and JVM
+bindings do not expose it yet.
 
 ## PSI cadence
 

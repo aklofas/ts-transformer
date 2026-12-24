@@ -167,8 +167,9 @@ impl Muxer {
             clock: new_clock,
             psi,
             psi_anchor,
-            // The time base a restart leaves must have had two PCRs
-            // (H.222.0 §2.7.2). A clock that is set has had one.
+            // Every time base gets the two PCRs that H.222.0 §2.7.2 asks for
+            // between discontinuities, the first one included. A clock that
+            // is set has had one.
             repeat: slot.clock.filter(|_| restart && slot.pcrs_on_time_base < 2),
             pcr_only: pcr_due && (tick || (!on_pcr && !live)),
             first_pcr: on_pcr && !tick && (pcr_due || force_pcr),
@@ -237,7 +238,9 @@ impl Muxer {
     /// on the PCR stream: while ticks arrive, pushes on the program's other
     /// PIDs do not move the clock, and a `now` whose PCR would fall more than
     /// a second behind the clock starts a new time base, as such a push
-    /// would. A tick that finds nothing due queues nothing.
+    /// would: when the time base it ends has had a single PCR, that PCR is
+    /// queued once more first, in a PCR-only packet of its own. A tick that
+    /// finds nothing due queues nothing.
     ///
     /// # Errors
     /// - [`MuxError::ProgramNotFound`] if no live program has that number.
