@@ -186,8 +186,11 @@ fn a_second_play_on_a_backpressured_interleaved_peer_never_splits_a_frame() {
     let (mut tcp, url, sid, rtp_channel) = stalled_interleaved_peer(&server, &mount);
 
     // A second PLAY without PAUSE. The request travels on the connection's
-    // other direction, which the full receive side does not block; its
-    // response waits for the writer the parked fanout holds.
+    // other direction, which the full receive side does not block. Handled
+    // while the fanout is parked, its response waits for the writer the
+    // fanout holds; handled only once the reads below have freed the
+    // fanout, it finds the writer between two frames. The test cannot tell
+    // which it was: the wire parse is the verdict in either order.
     tcp.write_all(format!("PLAY {url} RTSP/1.0\r\nCSeq: 3\r\nSession: {sid}\r\n\r\n").as_bytes())
         .unwrap();
 
@@ -256,9 +259,10 @@ fn a_second_play_on_a_backpressured_interleaved_peer_never_splits_a_frame() {
 fn a_fanout_retired_by_pause_on_a_stalled_peer_dies_with_the_reaped_session() {
     let mut b = RtspServerBuilder::new("rtsp://127.0.0.1:0").unwrap();
     // Advertised 4 s → idle bound 4 s + max(2 s, 2 s) = 6 s: short enough
-    // to reap promptly, long enough that the push above cannot be raced
-    // by the reap on a slow runner (the idle clock runs from the PLAY
-    // response; a reap before the PAUSE would make this test vacuous).
+    // to reap promptly, long enough that the fanout is parked and the PAUSE
+    // sent well before a reap. The idle clock runs from the PLAY response
+    // and is not scaled; a reap before the PAUSE is handled would retire no
+    // fanout, which the check behind the wait below refuses.
     let session_timeout = Duration::from_secs(4);
     b.session_timeout(session_timeout);
     // The server's post-SETUP idle bound for that config:
@@ -272,6 +276,7 @@ fn a_fanout_retired_by_pause_on_a_stalled_peer_dies_with_the_reaped_session() {
 
     // PAUSE on the control direction. Its response parks behind the
     // retired fanout's writer lock, so do not wait for it here.
+    let before_pause = Instant::now();
     tcp.write_all(format!("PAUSE {url} RTSP/1.0\r\nCSeq: 3\r\nSession: {sid}\r\n\r\n").as_bytes())
         .unwrap();
 
@@ -287,6 +292,17 @@ fn a_fanout_retired_by_pause_on_a_stalled_peer_dies_with_the_reaped_session() {
         );
         std::thread::sleep(Duration::from_millis(50));
     }
+    // The bound on the PAUSE's response starts when the PAUSE is handled, and
+    // a parked fanout lives until the session drops at that bound. An end
+    // before it shows nothing: the session was reaped on the clock of its
+    // PLAY with no fanout retired, or the fanout was not parked.
+    let lived = before_pause.elapsed();
+    assert!(
+        lived >= idle_bound,
+        "the test's precondition is not met: the fanout ended {lived:?} after the PAUSE was \
+         sent, before the idle bound of {idle_bound:?}: the session was reaped before it \
+         handled the PAUSE (the fanout parked too late), or the fanout was not parked"
+    );
 
     // Drain what the kernel buffered for the stalled peer; the stream must
     // then END. One overall deadline, short per-read timeout, draining
