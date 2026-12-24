@@ -46,7 +46,7 @@ pub(super) fn builder(url: &str, write_timeout: Duration) -> RtspServerBuilder {
 }
 
 /// A server that is not started.
-fn built(b: RtspServerBuilder) -> Rig {
+pub(super) fn built(b: RtspServerBuilder) -> Rig {
     let server = b.build().unwrap();
     let mount = server.add_mount("/live", make_muxer_cfg()).unwrap();
     Rig { server, mount }
@@ -86,7 +86,7 @@ impl Rig {
     /// write has found it full. Toward a reader that has stopped reading that
     /// is the answer to the first window probe, about 200 ms later: a write
     /// that waits before it is taken then.
-    fn fill(&self, reader: &TcpStream) -> Instant {
+    pub(super) fn fill(&self, reader: &TcpStream) -> Instant {
         let mut last = self.server.interleaved_write_probe().1;
         let (mut before, mut looked) = (Instant::now(), Instant::now());
         let (mut since, mut grown) = (Instant::now(), false);
@@ -431,20 +431,20 @@ fn a_notice_behind_a_stalled_write_is_not_warned_of() {
 }
 
 #[cfg(feature = "rtsp-server-tls")]
-mod tls {
+pub(super) mod tls {
     use super::*;
     use crate::rtsp::server::tls::TlsServerConfig;
     use fixtures::tcp_reader::{ESTABLISHED, playing_tls, tls_client};
     use fixtures::tls_certs::SelfSignedCert;
 
-    fn tls_builder(certs: &SelfSignedCert) -> RtspServerBuilder {
-        let mut b = builder("rtsps://127.0.0.1:0", WRITE_TIMEOUT);
+    fn tls_builder(certs: &SelfSignedCert, write_timeout: Duration) -> RtspServerBuilder {
+        let mut b = builder("rtsps://127.0.0.1:0", write_timeout);
         b.tls_cert(certs.cert_path.clone(), certs.key_path.clone());
         b
     }
 
-    fn loaded(certs: &SelfSignedCert) -> Rig {
-        let rig = built(tls_builder(certs));
+    pub(in crate::rtsp::server) fn loaded(certs: &SelfSignedCert, write_timeout: Duration) -> Rig {
+        let rig = built(tls_builder(certs, write_timeout));
         let config = TlsServerConfig::load(&certs.cert_path, &certs.key_path).unwrap();
         *rig.state().tls_config.lock().unwrap() = Some(config);
         rig
@@ -453,7 +453,7 @@ mod tls {
     #[test]
     fn an_rtsps_reader_that_stops_reading_is_reset_at_the_write_timeout() {
         let certs = SelfSignedCert::generate();
-        let (rig, port) = started(tls_builder(&certs));
+        let (rig, port) = started(tls_builder(&certs, WRITE_TIMEOUT));
         let mut reader = playing_tls(&certs, port);
         let began = rig.fill(&reader.sock);
         let tcp = reader.sock.try_clone().unwrap();
@@ -467,7 +467,7 @@ mod tls {
     #[test]
     fn a_stalled_rtsps_reader_is_warned_of_once() {
         let certs = SelfSignedCert::generate();
-        let rig = loaded(&certs);
+        let rig = loaded(&certs, WRITE_TIMEOUT);
         let mut peer = None;
         let said = warnings(&rig, |port| {
             let reader = playing_tls(&certs, port);
@@ -495,7 +495,7 @@ mod tls {
             chain.push_str(&large);
         }
         std::fs::write(&certs.cert_path, chain).unwrap();
-        let rig = loaded(&certs);
+        let rig = loaded(&certs, WRITE_TIMEOUT);
         let mut peer = None;
         let said = warnings(&rig, |port| {
             let mut tcp = connect(port);

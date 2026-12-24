@@ -18,6 +18,8 @@ mod path;
 pub mod publish;
 #[cfg(all(test, target_os = "linux"))]
 mod connection_sizes_tests;
+#[cfg(all(test, target_os = "linux"))]
+mod send_memory_tests;
 pub(crate) mod session;
 pub(crate) mod socket;
 #[cfg(all(test, target_os = "linux"))]

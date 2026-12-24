@@ -21,7 +21,7 @@ use fixtures::tcp_reader::{connect, connect_with, play, playing, queues};
 use fixtures::wait_for;
 
 /// 64 KiB as Linux reads it back.
-const START: usize = 128 * 1024;
+pub(super) const START: usize = 128 * 1024;
 /// `SO_BUF_LOCK`'s bits: the sides whose size is set.
 const SEND: i32 = 1;
 const RECEIVE: i32 = 2;
