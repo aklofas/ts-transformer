@@ -3,7 +3,7 @@
 //! set there, and the tests read the kernel's options and its table.
 
 use std::io::{ErrorKind, Read, Write};
-use std::net::TcpStream;
+use std::net::{SocketAddr, TcpStream};
 use std::os::fd::AsRawFd;
 use std::time::{Duration, Instant};
 
@@ -26,6 +26,8 @@ const START: usize = 128 * 1024;
 const SEND: i32 = 1;
 const RECEIVE: i32 = 2;
 
+const OPTIONS: &str = "OPTIONS * RTSP/1.0\r\nCSeq: 1\r\n\r\n";
+
 /// The options of the server's side of a connection.
 #[derive(Clone, Copy, Debug, PartialEq)]
 struct Sizes {
@@ -46,6 +48,13 @@ fn sizes(client: &TcpStream) -> Sizes {
         send: s.send_buffer_size().unwrap(),
         set: option(&s, libc::SOL_SOCKET, libc::SO_BUF_LOCK),
     })
+}
+
+/// Whether an opened send side will not grow any more, or not for the first
+/// time: it is above the start size, or it has a set size.
+pub(super) fn has_its_size(s: &SockRef<'_>) -> bool {
+    s.send_buffer_size().unwrap() > START
+        || option(s, libc::SOL_SOCKET, libc::SO_BUF_LOCK) & SEND != 0
 }
 
 fn option(s: &SockRef<'_>, level: i32, name: i32) -> i32 {
@@ -119,10 +128,9 @@ fn record<S: Read + Write>(s: &mut S, port: u16, path: &str, pad: usize) {
 /// Five seconds of frames that belong to no session, then requests whose
 /// replies `peer` does not read.
 fn holds_little(port: u16, tcp: &TcpStream, mut peer: impl Read + Write) {
-    const REQUEST: &str = "OPTIONS * RTSP/1.0\r\nCSeq: 1\r\n\r\n";
     // Without an exchange first the kernel sometimes never begins to let the
     // server's receive side grow.
-    assert!(request(&mut peer, REQUEST).contains(" 200 "));
+    assert!(request(&mut peer, OPTIONS).contains(" 200 "));
     let frames = frame(0, &[0; 1400]).repeat(40);
     tcp.set_nonblocking(true).unwrap();
     let (began, mut at) = (Instant::now(), 0);
@@ -140,7 +148,7 @@ fn holds_little(port: u16, tcp: &TcpStream, mut peer: impl Read + Write) {
     }
     tcp.set_nonblocking(false).unwrap();
     // Large writes: small segments fill the server's memory with overhead.
-    ask_until_blocked(tcp, peer, &REQUEST.repeat(16));
+    ask_until_blocked(tcp, peer, &OPTIONS.repeat(16));
     let (unread, unacknowledged) = queues(port, tcp).expect("the connection is open");
     println!("received and not read {unread}, not acknowledged {unacknowledged}");
     assert!(
@@ -180,6 +188,34 @@ fn an_rtsps_connection_without_a_session_holds_little_loopback() {
     holds_little(port, &tcp, peer);
 }
 
+/// The client sends nothing: over `rtsps://` the handshake has not begun.
+fn starts_small(b: RtspServerBuilder) {
+    let (_rig, port) = started(b);
+    let client = connect(port);
+    let mut last = None;
+    wait_for(scaled(WAIT), || {
+        let now = sizes(&client);
+        if last.replace(now) != Some(now) {
+            println!("{now:?}");
+        }
+        (now == AT_THE_START).then_some(())
+    });
+}
+
+#[test]
+fn an_accepted_connection_has_the_start_sizes() {
+    starts_small(plain());
+}
+
+#[cfg(feature = "rtsp-server-tls")]
+#[test]
+fn an_accepted_rtsps_connection_has_the_start_sizes() {
+    let certs = fixtures::tls_certs::SelfSignedCert::generate();
+    let mut b = builder("rtsps://127.0.0.1:0", Duration::from_secs(30));
+    b.tls_cert(certs.cert_path.clone(), certs.key_path.clone());
+    starts_small(b);
+}
+
 #[test]
 fn a_session_that_never_plays_keeps_the_start_sizes() {
     let (_rig, port) = started(plain());
@@ -216,6 +252,21 @@ fn record_opens_the_receive_side_and_play_the_send_side() {
     record(&mut publisher, port, "/pub", 0);
     let opened = sizes(&publisher);
     assert_eq!((opened.set, opened.send), (SEND, START), "a publisher");
+}
+
+#[test]
+fn a_pause_and_a_second_play_leave_the_side_open() {
+    let (_rig, port) = started(plain());
+    let mut reader = connect(port);
+    let sid = play(&mut reader, port);
+    for (cseq, method) in [(3, "PAUSE"), (4, "PLAY"), (5, "PLAY")] {
+        let reply = in_session(&mut reader, port, method, "/live", cseq, &sid);
+        assert!(reply.contains(" 200 "), "{reply}");
+        // Once the next request is answered, the one before is done with.
+        assert!(request(&mut reader, OPTIONS).contains(" 200 "));
+        let now = sizes(&reader);
+        assert_eq!((now.set, now.receive), (RECEIVE, START), "{method}");
+    }
 }
 
 #[test]
@@ -289,13 +340,14 @@ fn a_long_announce_does_not_narrow_the_opened_side() {
     let mut b = plain();
     b.publisher_recv_buffer = SIZE as u64;
     let (_server, port) = publishable(b, "/pub");
-    let mut publisher = TcpStream::connect(("127.0.0.1", port)).unwrap();
-    // Several segments, as over a real link.
+    // Several segments, as over a real link: the size of one is settled when
+    // the connection is made.
     let mss = 1448;
+    let s = socket2::Socket::new(socket2::Domain::IPV4, socket2::Type::STREAM, None).unwrap();
     // SAFETY: the option takes an `int`.
     let rc = unsafe {
         libc::setsockopt(
-            publisher.as_raw_fd(),
+            s.as_raw_fd(),
             libc::IPPROTO_TCP,
             libc::TCP_MAXSEG,
             (&raw const mss).cast(),
@@ -303,7 +355,19 @@ fn a_long_announce_does_not_narrow_the_opened_side() {
         )
     };
     assert_eq!(rc, 0);
+    s.connect(&SocketAddr::from(([127, 0, 0, 1], port)).into())
+        .unwrap();
+    let mut publisher = TcpStream::from(s);
     record(&mut publisher, port, "/pub", 3000);
+    let segment = option(
+        &SockRef::from(&publisher),
+        libc::IPPROTO_TCP,
+        libc::TCP_MAXSEG,
+    );
+    assert!(
+        segment <= mss,
+        "the row's precondition is not met: segments of {segment} bytes"
+    );
     let size = sizes(&publisher).receive;
     let window = on_servers_side(&publisher, |s| {
         option(&s, libc::IPPROTO_TCP, libc::TCP_WINDOW_CLAMP)

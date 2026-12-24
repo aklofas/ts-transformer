@@ -13,10 +13,12 @@ use std::time::{Duration, Instant};
 use tst_core::mpegts::common::Pts90khz;
 
 use super::builder::RtspServerBuilder;
+use super::connection_sizes_tests::has_its_size;
 use super::listener::run_listener;
 use super::mount::MountHandle;
 use super::socket::tests::Lines;
 use super::{RtspServer, ServerState};
+use fixtures::own_socket::on_servers_side_now;
 use fixtures::raw_rtsp::{make_muxer_cfg, request, scaled};
 use fixtures::tcp_reader::{connect, connect_from, kernel, play, playing, read_out, until_gone};
 use fixtures::wait_for;
@@ -77,12 +79,17 @@ impl Rig {
         }
     }
 
-    /// Media until a write waits for the playing reader; a time no later
+    /// Media until a write waits for `reader`, which plays; a time no later
     /// than the last write that was taken.
-    fn fill(&self) -> Instant {
+    ///
+    /// An opened send side grows when a segment of the peer arrives after a
+    /// write has found it full. Toward a reader that has stopped reading that
+    /// is the answer to the first window probe, about 200 ms later: a write
+    /// that waits before it is taken then.
+    fn fill(&self, reader: &TcpStream) -> Instant {
         let mut last = self.server.interleaved_write_probe().1;
         let (mut before, mut looked) = (Instant::now(), Instant::now());
-        let mut since = Instant::now();
+        let (mut since, mut grown) = (Instant::now(), false);
         wait_for(scaled(WAIT), || {
             if self.write_timeouts() > 0 {
                 return Some(before);
@@ -90,16 +97,14 @@ impl Rig {
             let look = Instant::now();
             let (in_flight, written) = self.server.interleaved_write_probe();
             if written != last || in_flight == 0 {
-                (last, before, since) = (written, looked, Instant::now());
+                (last, before) = (written, looked);
                 self.push(4);
-                looked = look;
-                return None;
+                // Looked at here only: a write that waits when the side grows
+                // is still to be taken.
+                grown = on_servers_side_now(reader, |s| has_its_size(&s)).unwrap_or(false);
+                since = Instant::now();
             }
             looked = look;
-            // The kernel grows an opened side only when the peer acknowledges
-            // something: a write that waits at the start size is taken then.
-            // That size holds fewer than 100 packets.
-            let grown = written > 128;
             (grown && since.elapsed() >= Duration::from_millis(200)).then_some(before)
         })
     }
@@ -140,7 +145,7 @@ fn is_reset(
 fn a_reader_that_stops_reading_is_reset_at_the_write_timeout() {
     let (rig, port) = plain();
     let reader = playing(port);
-    let began = rig.fill();
+    let began = rig.fill(&reader);
     is_reset(&rig, port, &reader, began, || (&reader).write_all(REPORT));
 }
 
@@ -187,6 +192,18 @@ fn a_peer_that_reads_no_replies_is_reset_at_the_write_timeout() {
     assert_eq!(rig.write_timeouts(), 1);
 }
 
+/// How many frames `stream` holds; it ends with one.
+fn whole_frames(stream: &[u8]) -> u64 {
+    let (mut at, mut frames) = (0, 0);
+    while at < stream.len() {
+        assert_eq!(stream[at..at + 2], [b'$', 0], "frame {frames} at byte {at}");
+        at += 4 + usize::from(u16::from_be_bytes([stream[at + 2], stream[at + 3]]));
+        frames += 1;
+    }
+    assert_eq!(at, stream.len(), "the last frame is cut");
+    frames
+}
+
 /// It takes 20 KiB a second. No write is taken in all that time, because the
 /// kernel asks for more only when a third of the send side is free: what
 /// keeps the connection is what the reader acknowledges.
@@ -197,7 +214,7 @@ fn a_reader_that_takes_a_little_is_kept() {
     let (rig, port) = started(b);
     let mut reader = connect_from(port, [127, 0, 0, 1], 16 * 1024);
     play(&mut reader, port);
-    rig.fill();
+    rig.fill(&reader);
     let written = rig.server.interleaved_write_probe();
     let mut stream = Vec::new();
     let began = Instant::now();
@@ -236,21 +253,40 @@ fn a_reader_that_takes_a_little_is_kept() {
     let (rest, end) = read_out(&reader);
     assert_eq!(end, Some(ErrorKind::WouldBlock), "the connection is open");
     stream.extend_from_slice(&rest);
-    let (mut at, mut frames) = (0, 0);
-    while at < stream.len() {
-        assert_eq!(stream[at..at + 2], [b'$', 0], "frame {frames} at byte {at}");
-        at += 4 + usize::from(u16::from_be_bytes([stream[at + 2], stream[at + 3]]));
-        frames += 1;
-    }
-    assert_eq!(at, stream.len(), "the last frame is cut");
+    let frames = whole_frames(&stream);
     assert_eq!(frames, rig.server.interleaved_write_probe().1);
+}
+
+/// The same reader where the kernel sizes the send side, as by default.
+#[test]
+fn a_reader_that_takes_a_little_is_kept_at_the_kernels_size() {
+    let (rig, port) = started(builder("rtsp://127.0.0.1:0", Duration::from_secs(5)));
+    let mut reader = connect_from(port, [127, 0, 0, 1], 16 * 1024);
+    play(&mut reader, port);
+    rig.fill(&reader);
+    let (mut stream, began) = (Vec::new(), Instant::now());
+    while began.elapsed() < Duration::from_secs(10) {
+        let mut taken = [0u8; 4096];
+        let n = reader.read(&mut taken).unwrap();
+        stream.extend_from_slice(&taken[..n]);
+        std::thread::sleep(Duration::from_millis(200));
+        kernel(port, &reader).expect("the reader is kept");
+    }
+    reader
+        .set_read_timeout(Some(scaled(Duration::from_secs(1))))
+        .unwrap();
+    let (rest, end) = read_out(&reader);
+    assert_eq!(end, Some(ErrorKind::WouldBlock), "the connection is open");
+    stream.extend_from_slice(&rest);
+    println!("{} frames", whole_frames(&stream));
+    assert_eq!(rig.write_timeouts(), 0);
 }
 
 #[test]
 fn a_stalled_connection_is_reset_and_not_followed() {
     let (rig, port) = plain();
     let reader = playing(port);
-    rig.fill();
+    rig.fill(&reader);
     wait_for(scaled(WAIT), || (rig.write_timeouts() == 1).then_some(()));
     until_gone(port, &reader);
     assert_eq!(rig.write_timeouts(), 1);
@@ -263,7 +299,7 @@ fn a_reader_that_half_closes_before_the_timeout_is_followed() {
     b.undelivered_timeout(Duration::from_secs(1));
     let (rig, port) = started(b);
     let reader = playing(port);
-    rig.fill();
+    rig.fill(&reader);
     reader.shutdown(Shutdown::Write).unwrap();
     wait_for(scaled(WAIT), || {
         (rig.reset_undelivered() == 1).then_some(())
@@ -276,8 +312,8 @@ fn a_stalled_reader_frees_its_reader_slot() {
     let mut b = builder("rtsp://127.0.0.1:0", WRITE_TIMEOUT);
     b.max_readers(1);
     let (rig, port) = started(b);
-    let _stalled = playing(port);
-    rig.fill();
+    let stalled = playing(port);
+    rig.fill(&stalled);
     let setup = || {
         request(
             &mut connect(port),
@@ -344,7 +380,7 @@ fn the_reset_is_warned_of_once_with_the_peers_address() {
     let mut peer = None;
     let media = warnings(&rig, |port| {
         let reader = playing(port);
-        rig.fill();
+        rig.fill(&reader);
         until_gone(port, &reader);
         peer = Some(reader.local_addr().unwrap());
     });
@@ -379,8 +415,8 @@ fn a_notice_behind_a_stalled_write_is_not_warned_of() {
     // On a slow machine the reset can come before the Notice.
     for _ in 0..10 {
         let (rig, port) = plain();
-        let _reader = playing(port);
-        rig.fill();
+        let reader = playing(port);
+        rig.fill(&reader);
         let lines = Lines::default();
         tracing::subscriber::with_default(lines.clone(), || {
             rig.server.remove_mount("/live").unwrap();
@@ -419,7 +455,7 @@ mod tls {
         let certs = SelfSignedCert::generate();
         let (rig, port) = started(tls_builder(&certs));
         let mut reader = playing_tls(&certs, port);
-        let began = rig.fill();
+        let began = rig.fill(&reader.sock);
         let tcp = reader.sock.try_clone().unwrap();
         is_reset(&rig, port, &tcp, began, || {
             // `StreamOwned` hides the socket's error.
@@ -435,7 +471,7 @@ mod tls {
         let mut peer = None;
         let said = warnings(&rig, |port| {
             let reader = playing_tls(&certs, port);
-            rig.fill();
+            rig.fill(&reader.sock);
             until_gone(port, &reader.sock);
             peer = Some(reader.sock.local_addr().unwrap());
         });
