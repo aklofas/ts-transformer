@@ -1,19 +1,17 @@
 //! A TCP-interleaved session whose fanout is parked mid-frame on a full
-//! socket must not have that frame cut by a second PLAY: the RTSP
-//! response may only follow a COMPLETE `$` frame, never a partial one.
-//! And a fanout retired that way must still die with its session.
+//! socket must not have that frame cut by the response to a second PLAY:
+//! the RTSP response may only follow a COMPLETE `$` frame, never a partial
+//! one. And a fanout that a PAUSE retires while it is parked must still die
+//! with its session.
 //!
-//! The old fanout writes RTP frames under the session's shared TCP writer;
-//! a client that stops reading fills the kernel buffers until that
+//! The fanout writes RTP frames under the session's shared TCP writer; a
+//! client that stops reading fills the kernel buffers until that
 //! `write_all` parks part-way through a frame. A PLAY sent on the same
-//! (full-duplex) connection then replaces the fanout. The server used to
-//! `abort()` the parked task, which released the writer with the frame's
-//! tail still owed; the `RTSP/1.0 200 OK` text landed where the client's
-//! interleaved parser expected RTP payload, and the connection — which the
-//! server keeps serving — was desynchronised from there on. Now the
-//! replacement cancels via the token the fanout checks between frames, so
-//! the parked task finishes its frame and exits before anything else is
-//! written.
+//! (full-duplex) connection leaves the fanout as it is, and its response
+//! waits for the writer until the parked frame is whole. Written before
+//! that, the `RTSP/1.0 200 OK` text would land where the client's
+//! interleaved parser expects RTP payload, and the connection — which the
+//! server keeps serving — would be desynchronised from there on.
 //!
 //! The verdict is the wire parse (every frame whole, then the response),
 //! not any timing: the parse accepts a complete frame or no frame before
@@ -26,6 +24,7 @@ use std::time::{Duration, Instant};
 use tst_core::mpegts::common::Pts90khz;
 use tst_rtp::{MountHandle, RtspServer, RtspServerBuilder};
 
+use crate::fixtures::push_until_fanout_parks;
 use crate::fixtures::raw_rtsp::scaled;
 use crate::fixtures::raw_rtsp::{header, make_muxer_cfg, request, session_id};
 
@@ -35,8 +34,8 @@ use crate::fixtures::raw_rtsp::{header, make_muxer_cfg, request, session_id};
 fn connect_with_small_rcvbuf(port: u16) -> TcpStream {
     use socket2::{Domain, Protocol, Socket, Type};
     let sock = Socket::new(Domain::IPV4, Type::STREAM, Some(Protocol::TCP)).unwrap();
-    // Kernels clamp this to their minimum; any clamp is still far below
-    // the ~6 MB the tests push, so the write parks either way.
+    // Kernels clamp this to their minimum; any clamp is still small, so
+    // the write parks either way.
     sock.set_recv_buffer_size(4096).unwrap();
     let addr: std::net::SocketAddr = ([127, 0, 0, 1], port).into();
     sock.connect(&addr.into()).unwrap();
@@ -44,8 +43,8 @@ fn connect_with_small_rcvbuf(port: u16) -> TcpStream {
 }
 
 /// A raw TCP-interleaved peer through SETUP + PLAY that then stops
-/// reading while the mount pushes far more RTP than the socket pair can
-/// hold, so the server-side fanout parks inside a frame write.
+/// reading while the mount pushes RTP until the server-side fanout is
+/// parked inside a frame write.
 ///
 /// Returns the stalled socket, the mount URL, the session id and the RTP
 /// channel the server announced.
@@ -84,23 +83,19 @@ fn stalled_interleaved_peer(
     assert!(play.starts_with("RTSP/1.0 200"), "{play}");
     assert_eq!(mount.peer_count(), 1);
 
-    // The peer stops reading. Push more RTP than the socket pair can
-    // buffer, so the fanout's `write_all` parks on a full socket —
-    // part-way through a frame, since the kernel accepts bytes at its own
-    // granularity, not ours. 200 × 32 KiB ≈ 6 MB is sized against Linux's
-    // `tcp_wmem` ceiling of 4 MiB (the receive side was pinned small
-    // above; ~1.8 MB was measured buffered at the park point); macOS and
-    // Windows stall earlier, and the verdict is the wire parse either way.
-    // Kept small so a slow debug-mode runner finishes the push well inside
-    // the session's idle bound. Pushes never block (broadcast drops for a
-    // lagging peer), so this loop is bounded by muxing speed.
+    // The peer stops reading, so the fanout's `write_all` parks on a full
+    // socket — part-way through a frame, since the kernel accepts bytes at
+    // its own granularity, not ours. Pushes never block (broadcast drops
+    // for a lagging peer).
     let mut nal = vec![0u8; 32 * 1024];
     nal[..5].copy_from_slice(&[0x00, 0x00, 0x00, 0x01, 0x65]);
     let mut pts: i64 = 0;
-    for _ in 0..200 {
-        mount.push_video(&nal, Pts90khz::new(pts), true).unwrap();
-        pts += 3600;
-    }
+    push_until_fanout_parks(server, scaled(Duration::from_secs(6)), || {
+        for _ in 0..8 {
+            mount.push_video(&nal, Pts90khz::new(pts), true).unwrap();
+            pts += 3600;
+        }
+    });
     (tcp, url, sid, rtp_channel)
 }
 
@@ -190,20 +185,11 @@ fn a_second_play_on_a_backpressured_interleaved_peer_never_splits_a_frame() {
     server.start().unwrap();
     let (mut tcp, url, sid, rtp_channel) = stalled_interleaved_peer(&server, &mount);
 
-    // A second PLAY without PAUSE replaces the fanout. The request travels
-    // on the connection's other direction, which the full receive side
-    // does not block.
+    // A second PLAY without PAUSE. The request travels on the connection's
+    // other direction, which the full receive side does not block; its
+    // response waits for the writer the parked fanout holds.
     tcp.write_all(format!("PLAY {url} RTSP/1.0\r\nCSeq: 3\r\nSession: {sid}\r\n\r\n").as_bytes())
         .unwrap();
-    // Latch: once the server has dispatched the PLAY the new fanout is
-    // subscribed while the parked old one still holds its subscription,
-    // so the mount counts two peers. Bounded wait, not an assertion: the
-    // wire parse below is the verdict (a server that killed the old task
-    // outright never shows two, and fails the parse instead).
-    let deadline = Instant::now() + scaled(Duration::from_secs(2));
-    while mount.peer_count() < 2 && Instant::now() < deadline {
-        std::thread::sleep(Duration::from_millis(5));
-    }
 
     // Resume reading and parse the whole stream up to the PLAY response:
     // whole frames only, then `RTSP/1.0 200` with CSeq 3.
@@ -249,6 +235,7 @@ fn a_second_play_on_a_backpressured_interleaved_peer_never_splits_a_frame() {
         frames > 0,
         "no RTP frame reached the peer before the second PLAY's response"
     );
+    assert_eq!(mount.peer_count(), 1, "the reader's one fanout goes on");
 
     drop(tcp);
     server.stop().ok();
