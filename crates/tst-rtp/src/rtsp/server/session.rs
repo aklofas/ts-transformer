@@ -967,6 +967,8 @@ where
             // would double for a whole read behind it.
             buf.reserve_exact(read_size - buf.len());
         }
+        // Every read is offered at least a small read's room; a frame that
+        // leaves less of a media read's room doubles the buffer here.
         buf.reserve(READ_SIZE);
         let mut room = (&mut buf).limit(read_size);
         // Taken from the role on every pass: a TEARDOWN, a refused PLAY or a
@@ -4075,6 +4077,26 @@ mod session_tests {
         let partial = [&b"$\x00\x03\xe4"[..], &[0; 496]].concat();
         let offered = c.room_while_it_takes(&partial).await;
         assert_eq!(offered.last(), Some(&(65_536 - 500)), "{offered:?}");
+    }
+
+    /// However full the buffer is, a read is offered the room of a small
+    /// read: with less, a request would be taken in slivers.
+    #[tokio::test(start_paused = true)]
+    async fn a_nearly_full_buffer_is_still_offered_a_small_reads_room() {
+        let mut c = NotedSession::new();
+        let start = "OPTIONS rtsp://h/live RTSP/1.0\r\nCSeq: 1\r\nX: ";
+        // One byte more than leaves a small read's room in 64 KiB.
+        let head = format!("{start}{}", "a".repeat(61_441 - start.len()));
+        let offered = c.room_while_it_takes(head.as_bytes()).await;
+        assert!(offered.iter().all(|room| *room == 4096), "{offered:?}");
+        c.ask("\r\n\r\n", "200").await;
+
+        let mut p = NotedSession::new();
+        let sid = p.announce(OVER_THE_CONNECTION).await;
+        p.in_session("RECORD", "/pub", &sid, "200").await;
+        let frame = [&b"$\x00\xff\xff"[..], &[0; 61_437]].concat();
+        let offered = p.room_while_it_takes(&frame).await;
+        assert!(offered.iter().all(|room| *room >= 4096), "{offered:?}");
     }
 
     fn session_header(r: &str) -> String {
