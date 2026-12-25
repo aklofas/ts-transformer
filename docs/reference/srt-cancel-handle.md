@@ -392,6 +392,12 @@ both kinds ([Python](/docs/languages/python.md#what-answers-while-another-thread
   new connection while it runs, apart from at most the one accept already
   in progress. It waits up to 500 ms for the socket to close; after a hard
   cancel the socket is not closed at its return but within 100 ms.
+- An RTSP server also ends a connection without any call: on Linux and
+  Android one whose peer acknowledges nothing for `write_timeout` while a
+  write waits, or whose send side takes too much kernel memory, is reset, and
+  what it held is discarded at once. It is not followed for
+  `undelivered_timeout` as a connection that ends in order is. See
+  [the resource policy](/docs/reference/resource-policy.md#live-connections-of-the-rtsp-server).
 
 No call promises an absolute shutdown time: a close waits for the active
 operation to honour the cancel.

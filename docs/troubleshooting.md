@@ -1076,6 +1076,38 @@ the most. For lines that say "to make room", raise `max_sessions`. A higher coun
 that stopped reading, or clients that try to hold the server's memory: the
 warning names each address.
 
+**A reader is reset after about 30 s**
+
+**Symptom:** a player that was paused, or whose network was down for a while,
+finds its connection reset. The server logged "the peer acknowledged nothing
+within the write timeout while a write waited; connection reset" with its
+address, and `ServerStats::write_timeouts` is above 0.
+
+**Diagnosis:** the server had media or a reply to write, and the peer
+acknowledged nothing for `write_timeout`, 30 s by default. On Linux the server
+then resets the connection. A player that sends `PAUSE` keeps its connection
+under this rule (ffplay 6.1 and GStreamer 1.24 do). mpv 0.37 with its default
+settings sends none and stops reading, so a pause of more than about 30 s ends
+in a reset (measured 37 s after the key at 3 Mbit/s). A link dead for up to
+about 14 s is usually survived; a longer outage can be enough, because TCP
+sends again at doubling intervals (measured on Linux).
+
+With the log line "the connection held more send memory than its send buffer
+allows; connection reset" and `ServerStats::connections_reset_send_memory`
+above 0 it was the other check: the peer read in a way that made the kernel
+hold far more memory than the bytes that waited. None of the players measured
+would have met it, at round trips of up to 600 ms; by calculation a reader on a link with a
+round trip of about 2 s could. See
+[what a send size means](/docs/reference/resource-policy.md#what-a-send-size-means).
+
+**Fix:** for longer pauses or outages raise the timeout:
+`RtspServerBuilder::write_timeout(Duration::from_secs(300))` in Rust,
+`tst_rtsp_server_builder_write_timeout_ms(builder, 300000)` in C,
+`RtspServerConfig(write_timeout_ms=300000)` in Python,
+`RtspServerConfig.builder().writeTimeoutMs(300_000)` on the JVM; 300 s is the
+most, and it cannot be turned off. For mpv, `--cache=yes` avoids the reset for
+as long as its cache has room. The memory check has no setting.
+
 ## RTSP push
 
 These entries are about publishing to an RTSP server with `RtspPush`
