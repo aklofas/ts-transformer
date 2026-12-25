@@ -972,12 +972,15 @@ pub fn tst_rtp::rtsp::server::builder::RtspServerBuilder::max_readers(&mut self,
 pub fn tst_rtp::rtsp::server::builder::RtspServerBuilder::max_sessions(&mut self, usize) -> &mut Self
 pub fn tst_rtp::rtsp::server::builder::RtspServerBuilder::new(&str) -> core::result::Result<Self, tst_rtp::error::RtspServerError>
 pub fn tst_rtp::rtsp::server::builder::RtspServerBuilder::publish_idle_timeout(&mut self, core::time::Duration) -> &mut Self
+pub fn tst_rtp::rtsp::server::builder::RtspServerBuilder::publisher_recv_buffer(&mut self, u64) -> &mut Self
+pub fn tst_rtp::rtsp::server::builder::RtspServerBuilder::reader_send_buffer(&mut self, u64) -> &mut Self
 pub fn tst_rtp::rtsp::server::builder::RtspServerBuilder::session_timeout(&mut self, core::time::Duration) -> &mut Self
 pub fn tst_rtp::rtsp::server::builder::RtspServerBuilder::tls_cert(&mut self, std::path::PathBuf, std::path::PathBuf) -> &mut Self
 pub fn tst_rtp::rtsp::server::builder::RtspServerBuilder::tls_cert_pem(&mut self, alloc::vec::Vec<u8>, alloc::vec::Vec<u8>) -> &mut Self
 pub fn tst_rtp::rtsp::server::builder::RtspServerBuilder::tls_handshake_timeout(&mut self, core::time::Duration) -> &mut Self
 pub fn tst_rtp::rtsp::server::builder::RtspServerBuilder::undelivered_timeout(&mut self, core::time::Duration) -> &mut Self
 pub fn tst_rtp::rtsp::server::builder::RtspServerBuilder::with_url(tst_rtp::url::RtspUrl) -> Self
+pub fn tst_rtp::rtsp::server::builder::RtspServerBuilder::write_timeout(&mut self, core::time::Duration) -> &mut Self
 impl core::marker::Freeze for tst_rtp::rtsp::server::builder::RtspServerBuilder
 impl core::marker::Send for tst_rtp::rtsp::server::builder::RtspServerBuilder
 impl core::marker::Sync for tst_rtp::rtsp::server::builder::RtspServerBuilder
@@ -1363,12 +1366,14 @@ impl core::panic::unwind_safe::UnwindSafe for tst_rtp::rtsp::server::RtspServer
 #[non_exhaustive] pub struct tst_rtp::rtsp::server::ServerStats
 pub tst_rtp::rtsp::server::ServerStats::active_publishers: usize
 pub tst_rtp::rtsp::server::ServerStats::active_sessions: usize
+pub tst_rtp::rtsp::server::ServerStats::connections_reset_send_memory: u64
 pub tst_rtp::rtsp::server::ServerStats::connections_reset_undelivered: u64
 pub tst_rtp::rtsp::server::ServerStats::mounts: usize
 pub tst_rtp::rtsp::server::ServerStats::total_rtp_bytes_received: u64
 pub tst_rtp::rtsp::server::ServerStats::total_rtp_bytes_sent: u64
 pub tst_rtp::rtsp::server::ServerStats::total_rtp_packets_received: u64
 pub tst_rtp::rtsp::server::ServerStats::total_rtp_packets_sent: u64
+pub tst_rtp::rtsp::server::ServerStats::write_timeouts: u64
 impl core::clone::Clone for tst_rtp::rtsp::server::ServerStats
 pub fn tst_rtp::rtsp::server::ServerStats::clone(&self) -> tst_rtp::rtsp::server::ServerStats
 impl core::cmp::Eq for tst_rtp::rtsp::server::ServerStats
@@ -3090,12 +3095,15 @@ pub fn tst_rtp::rtsp::server::builder::RtspServerBuilder::max_readers(&mut self,
 pub fn tst_rtp::rtsp::server::builder::RtspServerBuilder::max_sessions(&mut self, usize) -> &mut Self
 pub fn tst_rtp::rtsp::server::builder::RtspServerBuilder::new(&str) -> core::result::Result<Self, tst_rtp::error::RtspServerError>
 pub fn tst_rtp::rtsp::server::builder::RtspServerBuilder::publish_idle_timeout(&mut self, core::time::Duration) -> &mut Self
+pub fn tst_rtp::rtsp::server::builder::RtspServerBuilder::publisher_recv_buffer(&mut self, u64) -> &mut Self
+pub fn tst_rtp::rtsp::server::builder::RtspServerBuilder::reader_send_buffer(&mut self, u64) -> &mut Self
 pub fn tst_rtp::rtsp::server::builder::RtspServerBuilder::session_timeout(&mut self, core::time::Duration) -> &mut Self
 pub fn tst_rtp::rtsp::server::builder::RtspServerBuilder::tls_cert(&mut self, std::path::PathBuf, std::path::PathBuf) -> &mut Self
 pub fn tst_rtp::rtsp::server::builder::RtspServerBuilder::tls_cert_pem(&mut self, alloc::vec::Vec<u8>, alloc::vec::Vec<u8>) -> &mut Self
 pub fn tst_rtp::rtsp::server::builder::RtspServerBuilder::tls_handshake_timeout(&mut self, core::time::Duration) -> &mut Self
 pub fn tst_rtp::rtsp::server::builder::RtspServerBuilder::undelivered_timeout(&mut self, core::time::Duration) -> &mut Self
 pub fn tst_rtp::rtsp::server::builder::RtspServerBuilder::with_url(tst_rtp::url::RtspUrl) -> Self
+pub fn tst_rtp::rtsp::server::builder::RtspServerBuilder::write_timeout(&mut self, core::time::Duration) -> &mut Self
 impl core::marker::Freeze for tst_rtp::rtsp::server::builder::RtspServerBuilder
 impl core::marker::Send for tst_rtp::rtsp::server::builder::RtspServerBuilder
 impl core::marker::Sync for tst_rtp::rtsp::server::builder::RtspServerBuilder
@@ -3249,12 +3257,14 @@ impl core::panic::unwind_safe::UnwindSafe for tst_rtp::rtcp::SenderReport
 #[non_exhaustive] pub struct tst_rtp::ServerStats
 pub tst_rtp::ServerStats::active_publishers: usize
 pub tst_rtp::ServerStats::active_sessions: usize
+pub tst_rtp::ServerStats::connections_reset_send_memory: u64
 pub tst_rtp::ServerStats::connections_reset_undelivered: u64
 pub tst_rtp::ServerStats::mounts: usize
 pub tst_rtp::ServerStats::total_rtp_bytes_received: u64
 pub tst_rtp::ServerStats::total_rtp_bytes_sent: u64
 pub tst_rtp::ServerStats::total_rtp_packets_received: u64
 pub tst_rtp::ServerStats::total_rtp_packets_sent: u64
+pub tst_rtp::ServerStats::write_timeouts: u64
 impl core::clone::Clone for tst_rtp::rtsp::server::ServerStats
 pub fn tst_rtp::rtsp::server::ServerStats::clone(&self) -> tst_rtp::rtsp::server::ServerStats
 impl core::cmp::Eq for tst_rtp::rtsp::server::ServerStats

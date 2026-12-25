@@ -5362,6 +5362,51 @@ tier = "A"
 [[surface]]
 kind = "rust"
 crate = "tst-rtp"
+item = "tst_rtp::rtsp::server::builder::RtspServerBuilder::write_timeout"
+owning_tests = ["crates/tst-rtp/src/rtsp/server/stalled_peer_tests.rs", "crates/tst-rtp/src/rtsp/server/builder.rs", "bindings/c/tests/transports/rtsp_server_options.rs", "bindings/python/tests/test_rtsp_server.py", "bindings/jvm/src/test/java/org/tstrans/rtp/RtspServerEndTest.java"]
+bindings = ["c:tst_rtsp_server_builder_write_timeout_ms", "python:tstrans.rtp.RtspServerConfig.write_timeout_ms", "java:org.tstrans.rtp.RtspServerConfig.Builder.writeTimeoutMs", "swift:deferred", "kotlin:deferred"]
+scenario_ids = []
+tier = "A"
+
+[[surface]]
+kind = "rust"
+crate = "tst-rtp"
+item = "tst_rtp::rtsp::server::builder::RtspServerBuilder::publisher_recv_buffer"
+owning_tests = ["crates/tst-rtp/src/rtsp/server/connection_sizes_tests.rs", "crates/tst-rtp/src/rtsp/server/builder.rs", "bindings/c/tests/transports/rtsp_server_options.rs", "bindings/python/tests/test_rtsp_server.py", "bindings/jvm/src/test/java/org/tstrans/rtp/RtspServerEndTest.java"]
+bindings = ["c:tst_rtsp_server_builder_publisher_recv_buffer", "python:tstrans.rtp.RtspServerConfig.publisher_recv_buffer", "java:org.tstrans.rtp.RtspServerConfig.Builder.publisherRecvBuffer", "swift:deferred", "kotlin:deferred"]
+scenario_ids = []
+tier = "A"
+
+[[surface]]
+kind = "rust"
+crate = "tst-rtp"
+item = "tst_rtp::rtsp::server::builder::RtspServerBuilder::reader_send_buffer"
+owning_tests = ["crates/tst-rtp/src/rtsp/server/connection_sizes_tests.rs", "crates/tst-rtp/src/rtsp/server/builder.rs", "bindings/c/tests/transports/rtsp_server_options.rs", "bindings/python/tests/test_rtsp_server.py", "bindings/jvm/src/test/java/org/tstrans/rtp/RtspServerEndTest.java"]
+bindings = ["c:tst_rtsp_server_builder_reader_send_buffer", "python:tstrans.rtp.RtspServerConfig.reader_send_buffer", "java:org.tstrans.rtp.RtspServerConfig.Builder.readerSendBuffer", "swift:deferred", "kotlin:deferred"]
+scenario_ids = []
+tier = "A"
+
+[[surface]]
+kind = "rust"
+crate = "tst-rtp"
+item = "tst_rtp::rtsp::server::ServerStats::write_timeouts"
+owning_tests = ["crates/tst-rtp/src/rtsp/server/stalled_peer_tests.rs", "bindings/c/tests/transports/rtsp_server_options.rs", "bindings/python/tests/test_rtsp_server.py", "bindings/jvm/src/test/java/org/tstrans/rtp/RtspServerEndTest.java"]
+bindings = ["c:tst_rtsp_server_write_timeouts", "python:tstrans.rtp.ServerStats.write_timeouts", "java:org.tstrans.rtp.ServerStats.writeTimeouts", "swift:deferred", "kotlin:deferred"]
+scenario_ids = []
+tier = "A"
+
+[[surface]]
+kind = "rust"
+crate = "tst-rtp"
+item = "tst_rtp::rtsp::server::ServerStats::connections_reset_send_memory"
+owning_tests = ["crates/tst-rtp/src/rtsp/server/send_memory_tests.rs", "bindings/c/tests/transports/rtsp_server_options.rs", "bindings/python/tests/test_rtsp_server.py", "bindings/jvm/src/test/java/org/tstrans/rtp/RtspServerEndTest.java"]
+bindings = ["c:tst_rtsp_server_connections_reset_send_memory", "python:tstrans.rtp.ServerStats.connections_reset_send_memory", "java:org.tstrans.rtp.ServerStats.connectionsResetSendMemory", "swift:deferred", "kotlin:deferred"]
+scenario_ids = []
+tier = "A"
+
+[[surface]]
+kind = "rust"
+crate = "tst-rtp"
 item = "tst_rtp::rtsp::server::builder::RtspServerBuilder::publish_idle_timeout"
 owning_tests = ["crates/tst-rtp/tests/rtsp_server/publish/lifecycle.rs"]
 bindings = ["c:tst_rtsp_server_builder_publish_idle_timeout", "python:RtspServerConfig.publish_idle_timeout_ms", "java:org.tstrans.rtp.RtspServerConfig.Builder.publishIdleTimeoutMs", "swift:deferred", "kotlin:deferred"]
