@@ -429,7 +429,7 @@ fn the_sizes_go_back_only_after_the_reply() {
         (rig.state().active_readers.load(Ordering::Relaxed) == 0).then_some(())
     });
     // Sizes that do not wait for the reply would be back by then.
-    std::thread::sleep(Duration::from_millis(200));
+    std::thread::sleep(scaled(Duration::from_millis(200)));
     assert_eq!(sizes(&reader), full);
 
     let (stream, end) = read_out(&reader);

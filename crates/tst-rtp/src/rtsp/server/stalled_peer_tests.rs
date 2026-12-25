@@ -146,13 +146,15 @@ pub(super) fn option(s: &SockRef<'_>, level: i32, name: i32) -> i32 {
     value
 }
 
-/// After [`Rig::fill`], for a reader that is to be kept: a side that has not
-/// grown can stall for a reason of the kernel's.
+/// After [`Rig::fill`], for a reader that is to be kept: a side at the start
+/// size can stall for a reason of the kernel's. `None`: the connection went
+/// while it was filled.
 fn assert_grown(reader: &TcpStream) {
     let size = on_servers_side_now(reader, |s| s.send_buffer_size().unwrap_or(0));
     assert!(
         size > Some(START),
-        "the row's precondition is not met: the send side did not grow, {size:?}"
+        "the row's precondition is not met, unless the tests of the opening or of the reset \
+         are red too: the send side is not above the start size, {size:?}"
     );
 }
 
