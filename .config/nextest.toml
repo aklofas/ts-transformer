@@ -45,10 +45,10 @@ test-group = "network"
 slow-timeout = { period = "30s", terminate-after = 3 }
 
 [[profile.default.overrides]]
-# A slow reader is watched for 15 s, three times the write timeout of its
-# server, which leaves too little of the network group's 20 s. Still
-# single-threaded in the network group.
-filter = "package(=tst-rtp) & test(=rtsp::server::stalled_peer_tests::a_reader_that_takes_a_little_is_kept)"
+# A slow reader is watched for 10 or 15 s, two or three times the write
+# timeout of its server, which leaves too little of the network group's 20 s.
+# Still single-threaded in the network group.
+filter = "package(=tst-rtp) & test(/^rtsp::server::stalled_peer_tests::a_reader_that_takes_a_little_is_kept/)"
 test-group = "network"
 slow-timeout = { period = "30s", terminate-after = 2 }
 
