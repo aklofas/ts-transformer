@@ -693,6 +693,15 @@ impl PyRtspServer {
                 if let Some(ms) = cfg.undelivered_timeout_ms {
                     builder.undelivered_timeout(Duration::from_millis(ms));
                 }
+                if let Some(ms) = cfg.write_timeout_ms {
+                    builder.write_timeout(Duration::from_millis(ms));
+                }
+                if let Some(bytes) = cfg.publisher_recv_buffer {
+                    builder.publisher_recv_buffer(bytes);
+                }
+                if let Some(bytes) = cfg.reader_send_buffer {
+                    builder.reader_send_buffer(bytes);
+                }
                 // Unset leaves the default to the bind URL's scheme.
                 if let Some(yes) = cfg.allow_udp_media {
                     builder.allow_udp_media(yes);
@@ -1084,6 +1093,9 @@ struct ServerConfigExtract {
     allow_udp_media: Option<bool>,
     accept_digest_without_qop: bool,
     undelivered_timeout_ms: Option<u64>,
+    write_timeout_ms: Option<u64>,
+    publisher_recv_buffer: Option<u64>,
+    reader_send_buffer: Option<u64>,
 }
 
 // Hand-written so a `{:?}` never prints the password.
@@ -1127,6 +1139,9 @@ impl std::fmt::Debug for ServerConfigExtract {
             .field("allow_udp_media", &self.allow_udp_media)
             .field("accept_digest_without_qop", &self.accept_digest_without_qop)
             .field("undelivered_timeout_ms", &self.undelivered_timeout_ms)
+            .field("write_timeout_ms", &self.write_timeout_ms)
+            .field("publisher_recv_buffer", &self.publisher_recv_buffer)
+            .field("reader_send_buffer", &self.reader_send_buffer)
             .finish()
     }
 }
@@ -1185,6 +1200,13 @@ impl ServerConfigExtract {
         let undelivered_timeout_ms: Option<u64> = obj
             .getattr(intern!(py, "undelivered_timeout_ms"))?
             .extract()?;
+        let write_timeout_ms: Option<u64> =
+            obj.getattr(intern!(py, "write_timeout_ms"))?.extract()?;
+        let publisher_recv_buffer: Option<u64> = obj
+            .getattr(intern!(py, "publisher_recv_buffer"))?
+            .extract()?;
+        let reader_send_buffer: Option<u64> =
+            obj.getattr(intern!(py, "reader_send_buffer"))?.extract()?;
 
         Ok(Self {
             bind_url,
@@ -1203,6 +1225,9 @@ impl ServerConfigExtract {
             allow_udp_media,
             accept_digest_without_qop,
             undelivered_timeout_ms,
+            write_timeout_ms,
+            publisher_recv_buffer,
+            reader_send_buffer,
         })
     }
 }

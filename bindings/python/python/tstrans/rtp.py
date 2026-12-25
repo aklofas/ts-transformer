@@ -293,6 +293,64 @@ class RtspServerConfig:
     program, the reset is delayed. Linux and Android only: elsewhere the
     value is checked and has no effect."""
 
+    write_timeout_ms: Optional[int] = None
+    """How long a peer, a reader or a publisher, may acknowledge nothing
+    while a write to it waits, in milliseconds: 1000 to 300000, else
+    `ValueError`. `None` (the default) is 30 s. It covers every write of the
+    connection: media, replies, the Notice of `RtspServer.stop()` and, over
+    `rtsps://`, the TLS handshake. When it has passed the server resets the
+    connection, which discards the bytes it holds, logs one warning and
+    counts it in `ServerStats.write_timeouts`. Any byte the peer
+    acknowledges starts the time again, so a slow reader is kept. A
+    connection that waits for nothing, such as one over which no media is
+    sent, is not ended by it. An ended connection has
+    `undelivered_timeout_ms` instead. A player that sends `PAUSE` keeps its
+    connection under this rule (ffplay 6.1 and GStreamer 1.24 do). mpv 0.37
+    with its default settings sends none and stops reading, so a pause of
+    more than about 30 s ends in a reset (measured 37 s after the key at
+    3 Mbit/s); `--cache=yes` avoids that for as long as its cache has room.
+    Raise the timeout for longer pauses. Linux and Android only: elsewhere
+    the value is checked and has no effect."""
+
+    publisher_recv_buffer: Optional[int] = None
+    """The size of the socket's receive buffer, in bytes, for a connection a
+    publisher records over: 65536 to 268435456, else `ValueError`. `None`
+    (the default) and `0` leave it to the kernel's own sizing. It takes
+    effect at the RECORD, when at least one track comes over the connection
+    itself (TCP-interleaved). Until then the connection's receive side is
+    asked at 64 KiB, as both sides of every connection are when it is
+    accepted. A size bounds what one publisher can make the
+    kernel hold, and with it the rate it can send at: about the size for
+    each round trip. It is what is asked of the system: Linux doubles it,
+    after cutting it to `net.core.rmem_max`; before Linux 5.15, which cannot
+    take a buffer back into its own sizing, `None` and `0` ask for 1 MiB.
+    Linux and Android only: elsewhere the value is checked and has no
+    effect."""
+
+    reader_send_buffer: Optional[int] = None
+    """The size of the socket's send buffer, in bytes, for a connection a
+    reader plays over: 65536 to 268435456, else `ValueError`. `None` (the
+    default) and `0` leave it to the kernel's own sizing. It takes effect at
+    the PLAY, when the media goes over the connection itself
+    (TCP-interleaved). Until then the connection's send side is asked at
+    64 KiB, as both sides of every connection are when it is accepted. A
+    size bounds the bytes that wait in the kernel for one
+    reader, and with it the rate the reader can be sent at: about the size
+    for each round trip. It is what is asked of the system: Linux doubles
+    it, after cutting it to `net.core.wmem_max`; before Linux 5.15, which
+    cannot take a buffer back into its own sizing, `None` and `0` ask for
+    1 MiB. What a set size keeps out of the kernel waits in the mount's
+    queue (`fanout_capacity`), which drops the oldest frames when it is
+    full. The kernel's memory for those bytes can be more than the size: a
+    connection found to hold more than 256 KiB above the largest size the
+    system has reported for its send buffer (Linux reports twice the size
+    asked) at three checks in a row, each at least a second after the one
+    before, is reset, logged and counted in
+    `ServerStats.connections_reset_send_memory`; one that ends above that
+    limit is reset at once. This has no setting. The server
+    sends each frame at once (`TCP_NODELAY`) on every connection. Linux and
+    Android only: elsewhere the value is checked and has no effect."""
+
     def __repr__(self) -> str:
         # A bind URL can carry a password or a token; the generated
         # dataclass repr would print it verbatim.
@@ -380,6 +438,33 @@ class RtspServerConfig:
                 raise ValueError(
                     f"RtspServerConfig.undelivered_timeout_ms must be between 1000 and 60000; "
                     f"got {self.undelivered_timeout_ms}"
+                )
+        if self.write_timeout_ms is not None:
+            if isinstance(self.write_timeout_ms, bool) or not isinstance(
+                self.write_timeout_ms, int
+            ):
+                raise TypeError(
+                    f"RtspServerConfig.write_timeout_ms must be an int or None; "
+                    f"got {type(self.write_timeout_ms).__name__}"
+                )
+            if not 1000 <= self.write_timeout_ms <= 300_000:
+                raise ValueError(
+                    f"RtspServerConfig.write_timeout_ms must be between 1000 and 300000; "
+                    f"got {self.write_timeout_ms}"
+                )
+        for name in ("publisher_recv_buffer", "reader_send_buffer"):
+            size = getattr(self, name)
+            if size is None:
+                continue
+            if isinstance(size, bool) or not isinstance(size, int):
+                raise TypeError(
+                    f"RtspServerConfig.{name} must be an int or None; "
+                    f"got {type(size).__name__}"
+                )
+            if size != 0 and not 65_536 <= size <= 268_435_456:
+                raise ValueError(
+                    f"RtspServerConfig.{name} must be 0 or between 65536 and 268435456; "
+                    f"got {size}"
                 )
         if self.default_mount_rule is not None and not isinstance(
             self.default_mount_rule, MountRule

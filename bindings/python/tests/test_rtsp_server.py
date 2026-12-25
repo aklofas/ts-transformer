@@ -1454,6 +1454,22 @@ def test_config_undelivered_timeout_ms():
             RtspServerConfig(undelivered_timeout_ms=bad)  # type: ignore[arg-type]
 
 
+def _play(reader, port: int) -> None:
+    """`/live` over `reader`'s own connection."""
+    uri = f"rtsp://127.0.0.1:{port}/live"
+    reader.sendall(
+        f"SETUP {uri} RTSP/1.0\r\nCSeq: 1\r\n"
+        f"Transport: {_INTERLEAVED}\r\n\r\n".encode()
+    )
+    setup = _read_head(reader)
+    assert _status_of(setup) == 200, setup
+    reader.sendall(
+        f"PLAY {uri} RTSP/1.0\r\nCSeq: 2\r\n"
+        f"Session: {_session_id(setup)}\r\n\r\n".encode()
+    )
+    assert _status_of(_read_head(reader)) == 200
+
+
 @pytest.mark.skipif(
     not sys.platform.startswith("linux"), reason="the setting has no effect there"
 )
@@ -1470,19 +1486,8 @@ def test_a_stopped_server_counts_the_reader_it_resets_at_the_undelivered_timeout
     with RtspServer.start(cfg) as server:
         mount = server.add_unicast_mount("/live", _single_video_program())
         port = server.local_addr()[1]
-        uri = f"rtsp://127.0.0.1:{port}/live"
         with socket.create_connection(("127.0.0.1", port), timeout=5.0) as reader:
-            reader.sendall(
-                f"SETUP {uri} RTSP/1.0\r\nCSeq: 1\r\n"
-                f"Transport: {_INTERLEAVED}\r\n\r\n".encode()
-            )
-            setup = _read_head(reader)
-            assert _status_of(setup) == 200, setup
-            reader.sendall(
-                f"PLAY {uri} RTSP/1.0\r\nCSeq: 2\r\n"
-                f"Session: {_session_id(setup)}\r\n\r\n".encode()
-            )
-            assert _status_of(_read_head(reader)) == 200
+            _play(reader, port)
             # More than a receive buffer nobody reads from takes.
             nal = b"\x00\x00\x00\x01\x65" + b"\xbb" * 32_768
             deadline = time.monotonic() + 20
@@ -1502,3 +1507,146 @@ def test_a_stopped_server_counts_the_reader_it_resets_at_the_undelivered_timeout
             assert time.monotonic() - began >= 3.0
             assert server.stats().connections_reset_undelivered == 1
             assert "connections_reset_undelivered=1" in repr(server.stats())
+
+
+# ---------------------------------------------------------------------------
+# How long a peer may acknowledge nothing, and the two buffer sizes
+# ---------------------------------------------------------------------------
+
+
+def test_config_write_timeout_ms():
+    assert RtspServerConfig().write_timeout_ms is None
+    for ms in (1000, 300_000):
+        assert RtspServerConfig(write_timeout_ms=ms).write_timeout_ms == ms
+    for bad in (-1, 0, 999, 300_001, 2**64):
+        with pytest.raises(ValueError, match=f"write_timeout_ms.*{bad}"):
+            RtspServerConfig(write_timeout_ms=bad)
+    for bad in (True, 1500.0):
+        with pytest.raises(TypeError, match="write_timeout_ms"):
+            RtspServerConfig(write_timeout_ms=bad)  # type: ignore[arg-type]
+
+
+@pytest.mark.parametrize("name", ["publisher_recv_buffer", "reader_send_buffer"])
+def test_config_buffer_sizes(name):
+    assert getattr(RtspServerConfig(), name) is None
+    for size in (0, 65_536, 268_435_456):
+        assert getattr(RtspServerConfig(**{name: size}), name) == size
+    for bad in (-1, 1, 65_535, 268_435_457, 2**64):
+        with pytest.raises(ValueError, match=f"{name}.*{bad}"):
+            RtspServerConfig(**{name: bad})
+    for bad in (True, 65_536.0):
+        with pytest.raises(TypeError, match=name):
+            RtspServerConfig(**{name: bad})
+
+
+@pytest.mark.skipif(
+    not sys.platform.startswith("linux"), reason="the setting has no effect there"
+)
+def test_a_reader_that_stops_reading_is_reset_at_the_write_timeout():
+    import socket
+    import time
+
+    cfg = RtspServerConfig(
+        bind_addr="127.0.0.1:0", write_timeout_ms=1000, graceful_shutdown_drain_ms=50
+    )
+    with RtspServer.start(cfg) as server:
+        mount = server.add_unicast_mount("/live", _single_video_program())
+        port = server.local_addr()[1]
+        with socket.create_connection(("127.0.0.1", port), timeout=5.0) as reader:
+            _play(reader, port)
+            nal = b"\x00\x00\x00\x01\x65" + b"\xbb" * 32_768
+            began = time.monotonic()
+            while server.stats().write_timeouts == 0:
+                assert time.monotonic() - began < 10, "not reset"
+                mount.push_video(nal, pts=Pts90khz(0), key_frame=True)
+                time.sleep(0.005)
+            assert time.monotonic() - began >= 1.0
+            # The stopped server's counts are read too.
+            server.stop()
+            stats = server.stats()
+            assert stats.write_timeouts == 1
+            assert stats.connections_reset_send_memory == 0
+            assert stats.connections_reset_undelivered == 0
+            assert repr(stats).endswith(
+                "write_timeouts=1, connections_reset_send_memory=0)"
+            )
+
+
+def _servers_buffers(client) -> tuple[int, int]:
+    """The receive and the send buffer of the server's side of `client`'s
+    connection. The server runs in this process, so its socket is among the
+    process's descriptors."""
+    import os
+    import socket
+
+    ends = (client.getpeername(), client.getsockname())
+    for fd in os.listdir("/proc/self/fd"):
+        try:
+            copy = os.dup(int(fd))
+        except OSError:
+            continue
+        try:
+            s = socket.socket(fileno=copy)
+        except OSError:
+            os.close(copy)
+            continue
+        with s:
+            try:
+                if (s.getsockname(), s.getpeername()) != ends:
+                    continue
+            except OSError:
+                continue
+            return (
+                s.getsockopt(socket.SOL_SOCKET, socket.SO_RCVBUF),
+                s.getsockopt(socket.SOL_SOCKET, socket.SO_SNDBUF),
+            )
+    raise AssertionError("the server's side of the connection is not there")
+
+
+@pytest.mark.skipif(
+    not sys.platform.startswith("linux"), reason="the settings have no effect there"
+)
+def test_the_two_buffer_sizes_reach_the_connections_of_their_roles():
+    import socket
+
+    # Linux doubles a size. The other side keeps what every connection
+    # starts with.
+    start = 2 * 64 * 1024
+    cfg = RtspServerConfig(
+        bind_addr="127.0.0.1:0",
+        publisher_recv_buffer=96 * 1024,
+        reader_send_buffer=160 * 1024,
+        graceful_shutdown_drain_ms=50,
+    )
+    with RtspServer.start(cfg) as server:
+        server.add_unicast_mount("/live", _single_video_program())
+        server.add_publish_mount("/pub")
+        port = server.local_addr()[1]
+        with socket.create_connection(("127.0.0.1", port), timeout=5.0) as reader:
+            _play(reader, port)
+            assert _servers_buffers(reader) == (start, 2 * 160 * 1024)
+
+        uri = f"rtsp://127.0.0.1:{port}/pub"
+        sdp = (
+            "v=0\r\no=- 0 0 IN IP4 127.0.0.1\r\ns=publish\r\nc=IN IP4 127.0.0.1\r\n"
+            "t=0 0\r\nm=video 0 RTP/AVP 33\r\na=rtpmap:33 MP2T/90000\r\n"
+            "a=control:streamid=0\r\n"
+        )
+        with socket.create_connection(("127.0.0.1", port), timeout=5.0) as publisher:
+            session = ""
+            for request in (
+                f"ANNOUNCE {uri} RTSP/1.0\r\nCSeq: 1\r\n"
+                f"Content-Type: application/sdp\r\nContent-Length: {len(sdp)}\r\n",
+                f"SETUP {uri}/streamid=0 RTSP/1.0\r\nCSeq: 2\r\n"
+                f"Transport: {_INTERLEAVED};mode=record\r\n",
+                f"RECORD {uri} RTSP/1.0\r\nCSeq: 3\r\n",
+            ):
+                if request.startswith("RECORD"):
+                    request += f"Session: {session}\r\n"
+                body = sdp if request.startswith("ANNOUNCE") else ""
+                publisher.sendall(f"{request}\r\n{body}".encode())
+                head = _read_head(publisher)
+                assert _status_of(head) == 200, head
+                if request.startswith("SETUP"):
+                    session = _session_id(head)
+            assert _servers_buffers(publisher) == (2 * 96 * 1024, start)

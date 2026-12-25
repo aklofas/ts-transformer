@@ -287,13 +287,26 @@ pub struct ServerStats {
     /// the peer resets is not counted. Always 0 where the system does not
     /// count unacknowledged bytes (macOS, Windows).
     pub connections_reset_undelivered: u64,
+    /// Connections the server reset because the peer had acknowledged
+    /// nothing for the write timeout while a write waited. Cumulative over
+    /// the server's life; none of them is counted in
+    /// `connections_reset_undelivered`. Always 0 off Linux and Android,
+    /// where the write timeout has no effect.
+    pub write_timeouts: u64,
+    /// Connections the server reset because the kernel's memory for what
+    /// they had to send was more than their send buffer allows, which a
+    /// client that reads does not normally bring about. Cumulative over the
+    /// server's life; none of them is counted in `write_timeouts` or
+    /// `connections_reset_undelivered`. Always 0 off Linux and Android,
+    /// where that memory is not looked at.
+    pub connections_reset_send_memory: u64,
 }
 
 #[pymethods]
 impl ServerStats {
     fn __repr__(&self) -> String {
         format!(
-            "ServerStats(active_sessions={}, mounts={}, total_rtp_packets_sent={}, total_rtp_bytes_sent={}, active_publishers={}, total_rtp_packets_received={}, total_rtp_bytes_received={}, connections_reset_undelivered={})",
+            "ServerStats(active_sessions={}, mounts={}, total_rtp_packets_sent={}, total_rtp_bytes_sent={}, active_publishers={}, total_rtp_packets_received={}, total_rtp_bytes_received={}, connections_reset_undelivered={}, write_timeouts={}, connections_reset_send_memory={})",
             self.active_sessions,
             self.mounts,
             self.total_rtp_packets_sent,
@@ -301,7 +314,9 @@ impl ServerStats {
             self.active_publishers,
             self.total_rtp_packets_received,
             self.total_rtp_bytes_received,
-            self.connections_reset_undelivered
+            self.connections_reset_undelivered,
+            self.write_timeouts,
+            self.connections_reset_send_memory
         )
     }
 }
@@ -317,6 +332,8 @@ impl From<&tst_rtp::ServerStats> for ServerStats {
             total_rtp_packets_received: r.total_rtp_packets_received,
             total_rtp_bytes_received: r.total_rtp_bytes_received,
             connections_reset_undelivered: r.connections_reset_undelivered,
+            write_timeouts: r.write_timeouts,
+            connections_reset_send_memory: r.connections_reset_send_memory,
         }
     }
 }
