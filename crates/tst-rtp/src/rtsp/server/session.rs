@@ -19,6 +19,7 @@ use std::net::SocketAddr;
 use std::sync::Arc;
 use std::sync::atomic::{AtomicU16, Ordering};
 
+use bytes::BufMut;
 use tokio::io::{AsyncRead, AsyncReadExt, AsyncWrite, AsyncWriteExt};
 use tokio::net::TcpStream;
 use tokio::sync::Mutex as AsyncMutex;
@@ -813,6 +814,12 @@ async fn serve_connection<R: AsyncRead + Unpin + Send>(
     res.map(|_| ())
 }
 
+/// The most one read takes: enough for a request, and a stranger costs no more.
+const READ_SIZE: usize = 4096;
+
+/// The same while a publisher's media fills the connection: measured, faster.
+const MEDIA_READ_SIZE: usize = 64 * 1024;
+
 /// The RTSP request/response loop, generic over the read half so the plain
 /// `rtsp://` (TCP) and `rtsps://` (TLS) sessions share one implementation.
 ///
@@ -845,6 +852,7 @@ where
 {
     // Bounded read buffer — RTSP requests are typically << 4 KiB.
     let mut buf: Vec<u8> = Vec::with_capacity(8192);
+    let mut read_size = READ_SIZE;
     // What is known of the incomplete request at the head of `buf`, so that
     // a header or a body that arrives a byte at a time is searched once, not
     // once per read. Kept from one read to the next only while that request
@@ -909,8 +917,7 @@ where
             break;
         }
 
-        // Read more bytes. Use a small per-iteration buffer so we can
-        // respond promptly to cancellation. tokio::select! with the
+        // Read more bytes, at most `read_size`. tokio::select! with the
         // cancel_token gives prompt graceful-shutdown response.
         //
         // The idle-read timeout arm closes a slow-loris window: a client
@@ -955,7 +962,13 @@ where
         if let Some(d) = admission_deadline {
             read_bound = read_bound.min(d.saturating_duration_since(tokio::time::Instant::now()));
         }
-        let mut chunk = [0u8; 4096];
+        if buf.capacity() < read_size {
+            // What waits in `buf` takes its share of the room: the buffer
+            // would double for a whole read behind it.
+            buf.reserve_exact(read_size - buf.len());
+        }
+        buf.reserve(READ_SIZE);
+        let mut room = (&mut buf).limit(read_size);
         // Taken from the role on every pass: a TEARDOWN, a refused PLAY or a
         // new SETUP changes it between passes.
         let reader_rtcp = session.reader_rtcp();
@@ -963,13 +976,13 @@ where
             rtcp_buf.resize(READER_RTCP_BUF, 0);
         }
         let rtcp_resume = rtcp_error_at.map(|t| t + READER_RTCP_ERROR_PAUSE);
-        let n = tokio::select! {
-            r = read_half.read(&mut chunk) => match r {
+        tokio::select! {
+            r = read_half.read_buf(&mut room) => match r {
                 Ok(0) => {
                     // Clean EOF — client disconnected.
                     break;
                 }
-                Ok(n) => n,
+                Ok(_) => {}
                 Err(e) => {
                     tracing::warn!(target: "tst_rtp::server", peer = %peer, error = %e, "read failed");
                     break;
@@ -1071,8 +1084,7 @@ where
                     None => std::future::pending().await,
                 }
             } => break,
-        };
-        buf.extend_from_slice(&chunk[..n]);
+        }
         if msg_started.is_none() {
             msg_started = Some(tokio::time::Instant::now());
         }
@@ -1298,14 +1310,18 @@ where
                 }
             }
             if response.status == 200
-                && let Some(tcp) = &tcp
                 && let Some(side) = media_side(req.method, &session.role)
             {
                 let size = match side {
-                    Side::Receive => state.builder.publisher_recv_buffer,
+                    Side::Receive => {
+                        read_size = MEDIA_READ_SIZE;
+                        state.builder.publisher_recv_buffer
+                    }
                     Side::Send => state.builder.reader_send_buffer,
                 };
-                tcp.open(side, size, &state.own_sizing_refused);
+                if let Some(tcp) = &tcp {
+                    tcp.open(side, size, &state.own_sizing_refused);
+                }
             }
             let bytes = response.encode();
             // Every reply (this one, the unparseable-request reply, the 413
@@ -1355,10 +1371,11 @@ where
             }
             // After the reply, which would otherwise wait until a full send
             // side has drained to the smaller size.
-            if matches!(session.role, Role::Idle)
-                && let Some(tcp) = &tcp
-            {
-                tcp.start_sizes();
+            if matches!(session.role, Role::Idle) {
+                read_size = READ_SIZE;
+                if let Some(tcp) = &tcp {
+                    tcp.start_sizes();
+                }
             }
             // The 401 that says "answer again under the new nonce" refuses no
             // credential: it neither raises the count nor resets it. Before
@@ -3901,6 +3918,163 @@ mod session_tests {
                 );
             }
         }
+    }
+
+    /// A read half that notes the room of each read it is offered.
+    struct NotesRoom<R> {
+        inner: R,
+        offered: Arc<std::sync::Mutex<Vec<usize>>>,
+    }
+
+    impl<R: AsyncRead + Unpin> AsyncRead for NotesRoom<R> {
+        fn poll_read(
+            mut self: std::pin::Pin<&mut Self>,
+            cx: &mut std::task::Context<'_>,
+            buf: &mut tokio::io::ReadBuf<'_>,
+        ) -> std::task::Poll<std::io::Result<()>> {
+            self.offered.lock().unwrap().push(buf.remaining());
+            std::pin::Pin::new(&mut self.inner).poll_read(cx, buf)
+        }
+    }
+
+    /// A client of a session whose reads are noted.
+    struct NotedSession {
+        state: Arc<ServerState>,
+        client: tokio::io::DuplexStream,
+        offered: Arc<std::sync::Mutex<Vec<usize>>>,
+    }
+
+    impl NotedSession {
+        /// On a server with a `/live` mount and a publish mount `/pub`.
+        fn new() -> Self {
+            use crate::rtsp::server::mount::MountEntry;
+            let state = one_reader_slot_state();
+            let mount = publish::mount::PublishMountState::new("/pub", 8, Default::default());
+            let entry = MountEntry::Publish(mount);
+            state.mounts.lock().unwrap().insert("/pub".into(), entry);
+            let (client, server_end) = tokio::io::duplex(256 * 1024);
+            let (inner, write_half) = tokio::io::split(server_end);
+            let offered = Arc::default();
+            let read_half = NotesRoom {
+                inner,
+                offered: Arc::clone(&offered),
+            };
+            spawn_session(state.clone(), read_half, write_half);
+            Self {
+                state,
+                client,
+                offered,
+            }
+        }
+
+        async fn ask(&mut self, req: &str, status: &str) -> String {
+            let r = duplex_exchange(&mut self.client, req).await;
+            assert!(r.starts_with(&format!("RTSP/1.0 {status}")), "{req}: {r}");
+            r
+        }
+
+        /// ANNOUNCE and SETUP on `/pub`, the media over `transport`; the
+        /// session's id.
+        async fn announce(&mut self, transport: &str) -> String {
+            self.ask(&announce_request("/pub", SDP_MP2T), "200").await;
+            let setup = format!(
+                "SETUP rtsp://h/pub/streamid=0 RTSP/1.0\r\nCSeq: 2\r\n\
+                 Transport: {transport};mode=record\r\n\r\n"
+            );
+            session_header(&self.ask(&setup, "200").await)
+        }
+
+        async fn in_session(&mut self, method: &str, path: &str, sid: &str, status: &str) {
+            let req =
+                format!("{method} rtsp://h{path} RTSP/1.0\r\nCSeq: 3\r\nSession: {sid}\r\n\r\n");
+            self.ask(&req, status).await;
+        }
+
+        fn rule(&self, policy: crate::rtsp::server::mount_rules::MountPolicy) {
+            let rule = crate::rtsp::server::mount_rules::MountRule::both(policy);
+            self.state.mount_rules.set("/pub", rule).unwrap();
+        }
+
+        /// The room of every read the session makes from here on while it
+        /// takes `bytes` and waits for more.
+        async fn room_while_it_takes(&mut self, bytes: &[u8]) -> Vec<usize> {
+            use tokio::io::AsyncWriteExt;
+            self.offered.lock().unwrap().clear();
+            self.client.write_all(bytes).await.unwrap();
+            // The paused clock moves once the session waits.
+            tokio::time::sleep(std::time::Duration::from_millis(1)).await;
+            std::mem::take(&mut self.offered.lock().unwrap())
+        }
+
+        async fn assert_reads_of(&mut self, room: usize, when: &str) {
+            let frames = [&b"$\x00\x03\xe4"[..], &[0; 996]].concat().repeat(300);
+            let offered = self.room_while_it_takes(&frames).await;
+            assert!(offered.len() > 1, "{when}: {offered:?}");
+            assert_eq!(offered.iter().max(), Some(&room), "{when}");
+        }
+    }
+
+    const OVER_THE_CONNECTION: &str = "RTP/AVP/TCP;unicast;interleaved=0-1";
+
+    /// More room a read is for the media of a publisher that sends it over
+    /// the connection, and for nobody else.
+    #[tokio::test(start_paused = true)]
+    async fn only_media_over_the_connection_is_read_in_large_pieces() {
+        let mut stranger = NotedSession::new();
+        stranger.assert_reads_of(4096, "without a session").await;
+
+        let mut reader = NotedSession::new();
+        let setup = reader.ask(&format!("{LIVE_SETUP}\r\n"), "200").await;
+        reader.assert_reads_of(4096, "a reader set up").await;
+        let sid = session_header(&setup);
+        reader.in_session("PLAY", "/live", &sid, "200").await;
+        reader.assert_reads_of(4096, "a reader that plays").await;
+
+        let mut udp = NotedSession::new();
+        let sid = udp
+            .announce("RTP/AVP;unicast;client_port=50000-50001")
+            .await;
+        udp.in_session("RECORD", "/pub", &sid, "200").await;
+        udp.assert_reads_of(4096, "a publisher over UDP").await;
+
+        let mut publisher = NotedSession::new();
+        let sid = publisher.announce(OVER_THE_CONNECTION).await;
+        publisher.assert_reads_of(4096, "before the RECORD").await;
+        publisher.in_session("RECORD", "/pub", &sid, "200").await;
+        publisher.assert_reads_of(65_536, "a publisher").await;
+    }
+
+    #[tokio::test(start_paused = true)]
+    async fn the_reads_are_small_again_once_the_publisher_has_ended() {
+        use crate::rtsp::server::mount_rules::{MountPolicy, RefuseStatus};
+        let mut c = NotedSession::new();
+        for round in 0..2 {
+            let sid = c.announce(OVER_THE_CONNECTION).await;
+            c.in_session("RECORD", "/pub", &sid, "200").await;
+            c.assert_reads_of(65_536, "recording").await;
+            if round == 0 {
+                c.rule(MountPolicy::Refuse(RefuseStatus::Forbidden));
+                c.in_session("RECORD", "/pub", &sid, "403").await;
+                c.assert_reads_of(4096, "refused on its own mount").await;
+                c.rule(MountPolicy::Open);
+            } else {
+                // The connection ends too: what still comes is discarded.
+                c.in_session("TEARDOWN", "/pub", &sid, "200").await;
+                c.assert_reads_of(4096, "after the TEARDOWN").await;
+            }
+        }
+    }
+
+    /// The part of a frame that waits in front takes its share of the room:
+    /// the buffer does not grow for a whole read behind it.
+    #[tokio::test(start_paused = true)]
+    async fn a_partial_frame_shares_the_room_of_a_read() {
+        let mut c = NotedSession::new();
+        let sid = c.announce(OVER_THE_CONNECTION).await;
+        c.in_session("RECORD", "/pub", &sid, "200").await;
+        let partial = [&b"$\x00\x03\xe4"[..], &[0; 496]].concat();
+        let offered = c.room_while_it_takes(&partial).await;
+        assert_eq!(offered.last(), Some(&(65_536 - 500)), "{offered:?}");
     }
 
     fn session_header(r: &str) -> String {
