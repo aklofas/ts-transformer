@@ -532,9 +532,9 @@ pub unsafe extern "C" fn tst_rtsp_server_builder_undelivered_timeout_ms(
 ///
 /// A player that sends `PAUSE` keeps its connection under this rule (ffplay
 /// 6.1 and GStreamer 1.24 do). mpv 0.37 with its default settings sends none
-/// and stops reading, so a pause of more than about 30 s ends in a reset
-/// (measured 37 s after the key at 3 Mbit/s); `--cache=yes` avoids that for as
-/// long as its cache has room. Raise the timeout for longer pauses.
+/// and stops reading: once the buffers between the two are full a write waits,
+/// and the timeout later the connection is reset; `--cache=yes` puts that off
+/// for as long as its cache has room. Raise the timeout for longer pauses.
 ///
 /// Linux and Android only: elsewhere the value is checked and has no effect.
 /// A value outside the range is reported by `tst_rtsp_server_builder_start`

@@ -403,10 +403,10 @@ public final class RtspServerConfig {
          * connection that waits for nothing, such as one over which no media is sent, is not
          * ended by it. An ended connection has {@link #undeliveredTimeoutMs(long)} instead.
          *
-         * <p>A player that sends {@code PAUSE} keeps its connection under this rule (ffplay 6.1
-         * and GStreamer 1.24 do). mpv 0.37 with its default settings sends none and stops
-         * reading, so a pause of more than about 30&nbsp;s ends in a reset (measured 37&nbsp;s
-         * after the key at 3&nbsp;Mbit/s); {@code --cache=yes} avoids that for as long as its
+         * <p>A player that sends {@code PAUSE} keeps its connection under this rule (ffplay
+         * 6.1 and GStreamer 1.24 do). mpv 0.37 with its default settings sends none and stops
+         * reading: once the buffers between the two are full a write waits, and the timeout
+         * later the connection is reset; {@code --cache=yes} puts that off for as long as its
          * cache has room. Raise the timeout for longer pauses.
          *
          * <p>Linux and Android only: elsewhere the value is checked and has no effect.
