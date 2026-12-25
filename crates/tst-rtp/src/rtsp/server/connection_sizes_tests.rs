@@ -409,8 +409,13 @@ fn a_connection_whose_role_ended_has_the_start_sizes_again() {
 #[test]
 fn a_publisher_and_a_reader_lose_nothing_loopback() {
     const RATE: f64 = 50e6;
+    let some = ts_fixture_packets(400);
+    let once: usize = some.iter().map(Vec::len).sum();
+    let times = (RATE * 2.0 / 8.0) as usize / once + 1;
+    let mut sent = vec![some; times].concat();
     let mut b = plain();
-    b.fanout_capacity(2048);
+    // A mount drops frames for a reader that falls behind by more.
+    b.fanout_capacity(sent.len());
     let (_server, port) = publishable(b, "/live");
     let mut publisher = TcpStream::connect(("127.0.0.1", port)).unwrap();
     record(&mut publisher, port, "/live", 0);
@@ -420,10 +425,6 @@ fn a_publisher_and_a_reader_lose_nothing_loopback() {
         .unwrap();
     play(&mut reader, port);
 
-    let some = ts_fixture_packets(400);
-    let once: usize = some.iter().map(Vec::len).sum();
-    let times = (RATE * 2.0 / 8.0) as usize / once + 1;
-    let mut sent = vec![some; times].concat();
     // The server passes the bytes on, whatever they say: each packet is told
     // from the one 400 before it.
     for (i, ts) in sent.iter_mut().enumerate() {
