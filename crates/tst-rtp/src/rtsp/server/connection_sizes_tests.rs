@@ -11,7 +11,9 @@ use socket2::SockRef;
 
 use super::RtspServer;
 use super::builder::RtspServerBuilder;
-use super::stalled_peer_tests::{WAIT, ask_until_blocked, builder, fixtures, started};
+use super::stalled_peer_tests::{
+    SEND, START, WAIT, ask_until_blocked, builder, fixtures, option, started,
+};
 use fixtures::own_socket::on_servers_side;
 use fixtures::raw_rtsp::{header, in_session, request, scaled, session_id};
 use fixtures::raw_rtsp_publisher::{
@@ -20,10 +22,7 @@ use fixtures::raw_rtsp_publisher::{
 use fixtures::tcp_reader::{connect, connect_with, play, playing, queues};
 use fixtures::wait_for;
 
-/// 64 KiB as Linux reads it back.
-pub(super) const START: usize = 128 * 1024;
-/// `SO_BUF_LOCK`'s bits: the sides whose size is set.
-const SEND: i32 = 1;
+/// `SO_BUF_LOCK`'s bit for the receive side, as [`SEND`] for the send side.
 const RECEIVE: i32 = 2;
 
 const OPTIONS: &str = "OPTIONS * RTSP/1.0\r\nCSeq: 1\r\n\r\n";
@@ -48,29 +47,6 @@ fn sizes(client: &TcpStream) -> Sizes {
         send: s.send_buffer_size().unwrap(),
         set: option(&s, libc::SOL_SOCKET, libc::SO_BUF_LOCK),
     })
-}
-
-/// Whether an opened send side will not grow any more, or not for the first
-/// time: it is above the start size, or it has a set size.
-pub(super) fn has_its_size(s: &SockRef<'_>) -> bool {
-    s.send_buffer_size().unwrap() > START
-        || option(s, libc::SOL_SOCKET, libc::SO_BUF_LOCK) & SEND != 0
-}
-
-fn option(s: &SockRef<'_>, level: i32, name: i32) -> i32 {
-    let (mut value, mut len) = (0i32, 4);
-    // SAFETY: `value` and `len` are valid for the call.
-    let rc = unsafe {
-        libc::getsockopt(
-            s.as_raw_fd(),
-            level,
-            name,
-            (&raw mut value).cast(),
-            &raw mut len,
-        )
-    };
-    assert_eq!(rc, 0, "{}", std::io::Error::last_os_error());
-    value
 }
 
 /// What the kernel gives for a size, which its own limit may cut.
@@ -188,18 +164,21 @@ fn an_rtsps_connection_without_a_session_holds_little_loopback() {
     holds_little(port, &tcp, peer);
 }
 
-/// The client sends nothing: over `rtsps://` the handshake has not begun.
-fn starts_small(b: RtspServerBuilder) {
-    let (_rig, port) = started(b);
-    let client = connect(port);
+fn until_at_the_start(client: &TcpStream) {
     let mut last = None;
     wait_for(scaled(WAIT), || {
-        let now = sizes(&client);
+        let now = sizes(client);
         if last.replace(now) != Some(now) {
             println!("{now:?}");
         }
         (now == AT_THE_START).then_some(())
     });
+}
+
+/// The client sends nothing: over `rtsps://` the handshake has not begun.
+fn starts_small(b: RtspServerBuilder) {
+    let (_rig, port) = started(b);
+    until_at_the_start(&connect(port));
 }
 
 #[test]
@@ -391,14 +370,7 @@ fn a_connection_whose_role_ended_has_the_start_sizes_again() {
     let refused = in_session(&mut client, port, "PLAY", "/live", 3, &sid);
     assert!(refused.contains(" 404 "), "{refused}");
     // They go back after the reply.
-    let mut last = None;
-    wait_for(scaled(WAIT), || {
-        let now = sizes(&client);
-        if last.replace(now) != Some(now) {
-            println!("{now:?}");
-        }
-        (now == AT_THE_START).then_some(())
-    });
+    until_at_the_start(&client);
 
     record(&mut client, port, "/pub", 0);
     let opened = sizes(&client);

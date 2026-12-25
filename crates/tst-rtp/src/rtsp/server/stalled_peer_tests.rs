@@ -7,13 +7,14 @@ pub(super) mod fixtures;
 
 use std::io::{ErrorKind, Read, Write};
 use std::net::{Shutdown, SocketAddr, TcpStream};
+use std::os::fd::AsRawFd;
 use std::sync::atomic::Ordering;
 use std::time::{Duration, Instant};
 
+use socket2::SockRef;
 use tst_core::mpegts::common::Pts90khz;
 
 use super::builder::RtspServerBuilder;
-use super::connection_sizes_tests::has_its_size;
 use super::listener::run_listener;
 use super::mount::MountHandle;
 use super::socket::tests::Lines;
@@ -27,6 +28,10 @@ const WRITE_TIMEOUT: Duration = Duration::from_secs(1);
 /// Less than the 20 s after which nextest kills a test: a failure says what
 /// it waited for.
 pub(super) const WAIT: Duration = Duration::from_secs(10);
+/// The start size of a connection's sides, 64 KiB, as Linux reads it back.
+pub(super) const START: usize = 128 * 1024;
+/// `SO_BUF_LOCK`'s bit for a send side whose size is set.
+pub(super) const SEND: i32 = 1;
 /// An RTCP receiver report without blocks, as a reader sends one.
 const REPORT: &[u8] = b"$\x01\x00\x08\x80\xc9\x00\x01\x00\x00\x00\x01";
 
@@ -85,7 +90,7 @@ impl Rig {
     /// An opened send side grows when a segment of the peer arrives after a
     /// write has found it full. Toward a reader that has stopped reading that
     /// is the answer to the first window probe, about 200 ms later: a write
-    /// that waits before it is taken then.
+    /// that waits until then is taken then.
     pub(super) fn fill(&self, reader: &TcpStream) -> Instant {
         let mut last = self.server.interleaved_write_probe().1;
         let (mut before, mut looked) = (Instant::now(), Instant::now());
@@ -116,6 +121,29 @@ impl Rig {
     fn reset_undelivered(&self) -> u64 {
         self.server.stats().connections_reset_undelivered
     }
+}
+
+/// Whether an opened send side will not grow any more, or not for the first
+/// time: it is above the start size, or it has a set size.
+fn has_its_size(s: &SockRef<'_>) -> bool {
+    s.send_buffer_size().unwrap() > START
+        || option(s, libc::SOL_SOCKET, libc::SO_BUF_LOCK) & SEND != 0
+}
+
+pub(super) fn option(s: &SockRef<'_>, level: i32, name: i32) -> i32 {
+    let (mut value, mut len) = (0i32, 4);
+    // SAFETY: `value` and `len` are valid for the call.
+    let rc = unsafe {
+        libc::getsockopt(
+            s.as_raw_fd(),
+            level,
+            name,
+            (&raw mut value).cast(),
+            &raw mut len,
+        )
+    };
+    assert_eq!(rc, 0, "{}", std::io::Error::last_os_error());
+    value
 }
 
 /// `reader`'s connection goes although it sends on, and not before the write
