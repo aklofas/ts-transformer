@@ -13,8 +13,10 @@ use socket2::SockRef;
 use super::RtspServer;
 use super::builder::RtspServerBuilder;
 use super::mount_rules::{MountPolicy, MountRule, RefuseStatus};
+use super::send_memory_tests::{busy, paused};
+use super::socket::tests::TAKES_SIZE;
 use super::stalled_peer_tests::{
-    SEND, START, WAIT, ask_until_blocked, builder, fixtures, option, started,
+    SEND, START, WAIT, ask_until_blocked, builder, built, fixtures, option, started,
 };
 use fixtures::own_socket::on_servers_side;
 use fixtures::raw_rtsp::{header, in_session, request, scaled, session_id};
@@ -284,6 +286,45 @@ fn the_two_settings_cap_the_roles() {
         ..AT_THE_START
     };
     assert_eq!(sizes(&publisher), expected, "a publisher");
+}
+
+/// Two readers and two publishers of one server.
+#[test]
+fn a_server_warns_once_of_each_setting_the_system_cuts() {
+    TAKES_SIZE.set(|size| Ok(size.min(100_000)));
+    let mut b = plain();
+    b.publisher_recv_buffer(1024 * 1024);
+    b.reader_send_buffer(1024 * 1024);
+    let rig = built(b);
+    let paths = ["/a", "/b"];
+    for path in paths {
+        rig.server.add_publish_mount(path).unwrap();
+    }
+    paused(rig, async |server| {
+        let port = server.port;
+        let _clients = busy(move || {
+            let readers = [playing(port), playing(port)];
+            let publishers = paths.map(|path| {
+                let mut publisher = connect(port);
+                record(&mut publisher, port, path, 0);
+                publisher
+            });
+            for reader in &readers {
+                assert_eq!(sizes(reader).send, 200_000);
+            }
+            for publisher in &publishers {
+                assert_eq!(sizes(publisher).receive, 200_000);
+            }
+            (readers, publishers)
+        })
+        .await;
+        let warnings = server.lines.warnings();
+        let [reader, publisher] = &warnings[..] else {
+            panic!("{warnings:#?}")
+        };
+        assert!(reader.contains("reader_send_buffer"), "{reader}");
+        assert!(publisher.contains("publisher_recv_buffer"), "{publisher}");
+    });
 }
 
 /// Its media does not pass over the connection.

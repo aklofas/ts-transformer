@@ -11616,9 +11616,10 @@ void tst_rtsp_server_builder_publish_idle_timeout(struct TstRtspServerBuilder *b
  * connection are when it is accepted.
  *
  * A size bounds what one publisher can make the kernel hold, and with it the
- * rate it can send at: about the size for each round trip. It is what is
- * asked of the system: Linux doubles it, after cutting it to
- * `net.core.rmem_max`. Linux before 5.15 cannot take a buffer back into its
+ * rate it can send at: about the size for each round trip. It is what is asked
+ * of the system: Linux doubles it, after cutting it to `net.core.rmem_max`.
+ * The server keeps a size that was cut and logs one warning for this setting,
+ * not one a connection. Linux before 5.15 cannot take a buffer back into its
  * own sizing: there 0 asks for 1 MiB.
  *
  * Linux and Android only: elsewhere the value is checked and has no effect.
@@ -11649,11 +11650,12 @@ void tst_rtsp_server_builder_publisher_recv_buffer(struct TstRtspServerBuilder *
  * is asked at 64 KiB, as both sides of every connection are when it is
  * accepted.
  *
- * A size bounds the bytes that wait in the kernel for one reader, and with
- * it the rate the reader can be sent at: about the size for each round trip.
- * It is what is asked of the system: Linux doubles it, after cutting it to
- * `net.core.wmem_max`. Linux before 5.15 cannot take a buffer back into its
- * own sizing: there 0 asks for 1 MiB.
+ * A size bounds the bytes that wait in the kernel for one reader, and with it
+ * the rate the reader can be sent at: about the size for each round trip. It
+ * is what is asked of the system: Linux doubles it, after cutting it to
+ * `net.core.wmem_max`. The server keeps a size that was cut and logs one
+ * warning for this setting, not one a connection. Linux before 5.15 cannot
+ * take a buffer back into its own sizing: there 0 asks for 1 MiB.
  *
  * What a set size keeps out of the kernel waits in the mount's queue
  * (`tst_rtsp_server_builder_fanout_capacity`), which drops the oldest frames

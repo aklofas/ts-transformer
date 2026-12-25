@@ -1322,7 +1322,7 @@ where
                     Side::Send => state.builder.reader_send_buffer,
                 };
                 if let Some(tcp) = &tcp {
-                    tcp.open(side, size, &state.own_sizing_refused);
+                    tcp.open(side, size, &state.size_logs);
                 }
             }
             let bytes = response.encode();

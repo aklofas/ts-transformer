@@ -324,8 +324,10 @@ class RtspServerConfig:
     accepted. A size bounds what one publisher can make the
     kernel hold, and with it the rate it can send at: about the size for
     each round trip. It is what is asked of the system: Linux doubles it,
-    after cutting it to `net.core.rmem_max`; before Linux 5.15, which cannot
-    take a buffer back into its own sizing, `None` and `0` ask for 1 MiB.
+    after cutting it to `net.core.rmem_max` (the server keeps a size that
+    was cut and logs one warning for this setting, not one a connection);
+    before Linux 5.15, which cannot take a buffer back into its own sizing,
+    `None` and `0` ask for 1 MiB.
     Linux and Android only: elsewhere the value is checked and has no
     effect."""
 
@@ -339,10 +341,11 @@ class RtspServerConfig:
     size bounds the bytes that wait in the kernel for one
     reader, and with it the rate the reader can be sent at: about the size
     for each round trip. It is what is asked of the system: Linux doubles
-    it, after cutting it to `net.core.wmem_max`; before Linux 5.15, which
-    cannot take a buffer back into its own sizing, `None` and `0` ask for
-    1 MiB. What a set size keeps out of the kernel waits in the mount's
-    queue (`fanout_capacity`), which drops the oldest frames when it is
+    it, after cutting it to `net.core.wmem_max` (the server keeps a size
+    that was cut and logs one warning for this setting, not one a
+    connection); before Linux 5.15, which cannot take a buffer back into its
+    own sizing, `None` and `0` ask for 1 MiB. What a set size keeps out of
+    the kernel waits in the mount's queue (`fanout_capacity`), which drops the oldest frames when it is
     full. The kernel's memory for those bytes can be more than the size: a
     connection found to hold more than 256 KiB above the largest size the
     system has reported for its send buffer (Linux reports twice the size

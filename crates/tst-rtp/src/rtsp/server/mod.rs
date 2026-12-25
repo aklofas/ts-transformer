@@ -108,9 +108,8 @@ pub(crate) struct ServerState {
     pub(crate) ended: EndedConnections,
     /// The connections reset while they were live.
     pub(crate) resets: socket::ResetCounts,
-    /// For the one line about a kernel that does not take a buffer back into
-    /// its own sizing.
-    pub(crate) own_sizing_refused: std::sync::Once,
+    /// What was logged about the sizes of the connections' buffers.
+    pub(crate) size_logs: socket::SizeLogs,
     /// Reader slots held (see `session::ReaderSlot`), against
     /// `max_readers`.
     pub(crate) active_readers: AtomicUsize,
@@ -640,7 +639,7 @@ pub(crate) fn test_state_with(builder: RtspServerBuilder) -> Arc<ServerState> {
             socket::warn_cut,
         ),
         resets: Default::default(),
-        own_sizing_refused: std::sync::Once::new(),
+        size_logs: Default::default(),
         builder,
         cancel_token: CancellationToken::new(),
         stop_accepting: CancellationToken::new(),
@@ -818,7 +817,7 @@ impl RtspServer {
         let state = Arc::new(ServerState {
             ended,
             resets: Default::default(),
-            own_sizing_refused: std::sync::Once::new(),
+            size_logs: Default::default(),
             builder: b,
             cancel_token: CancellationToken::new(),
             stop_accepting: CancellationToken::new(),

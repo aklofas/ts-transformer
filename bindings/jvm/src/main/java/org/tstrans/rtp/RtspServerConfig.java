@@ -432,8 +432,10 @@ public final class RtspServerConfig {
          *
          * <p>A size bounds what one publisher can make the kernel hold, and with it the rate it
          * can send at: about the size for each round trip. It is what is asked of the system:
-         * Linux doubles it, after cutting it to {@code net.core.rmem_max}. Linux before 5.15
-         * cannot take a buffer back into its own sizing: there unset and 0 ask for 1&nbsp;MiB.
+         * Linux doubles it, after cutting it to {@code net.core.rmem_max}. The server keeps a
+         * size that was cut and logs one warning for this setting, not one a connection. Linux
+         * before 5.15 cannot take a buffer back into its own sizing: there unset and 0 ask for
+         * 1&nbsp;MiB.
          *
          * <p>Linux and Android only: elsewhere the value is checked and has no effect.
          *
@@ -455,9 +457,10 @@ public final class RtspServerConfig {
          *
          * <p>A size bounds the bytes that wait in the kernel for one reader, and with it the
          * rate the reader can be sent at: about the size for each round trip. It is what is
-         * asked of the system: Linux doubles it, after cutting it to
-         * {@code net.core.wmem_max}. Linux before 5.15 cannot take a buffer back into its own
-         * sizing: there unset and 0 ask for 1&nbsp;MiB.
+         * asked of the system: Linux doubles it, after cutting it to {@code net.core.wmem_max}.
+         * The server keeps a size that was cut and logs one warning for this setting, not one a
+         * connection. Linux before 5.15 cannot take a buffer back into its own sizing: there
+         * unset and 0 ask for 1&nbsp;MiB.
          *
          * <p>What a set size keeps out of the kernel waits in the mount's queue
          * ({@link #fanoutCapacity(int)}), which drops the oldest frames when it is full.

@@ -29,11 +29,11 @@ const WRITE_TIMEOUT: Duration = Duration::from_secs(60);
 
 /// A server on this thread, for whose connections the system says "over the
 /// limit" while `over` is set.
-struct Paused {
+pub(super) struct Paused {
     rig: Arc<Rig>,
-    port: u16,
+    pub(super) port: u16,
     over: Rc<Cell<bool>>,
-    lines: Lines,
+    pub(super) lines: Lines,
     _logs: tracing::subscriber::DefaultGuard,
 }
 
@@ -99,7 +99,7 @@ impl Paused {
     }
 }
 
-fn paused(rig: Rig, row: impl AsyncFnOnce(Paused)) {
+pub(super) fn paused(rig: Rig, row: impl AsyncFnOnce(Paused)) {
     // Outlives the runtime below: one cannot be dropped inside another, and
     // the rig's server has its own.
     let rig = Arc::new(rig);
@@ -112,7 +112,7 @@ fn paused(rig: Rig, row: impl AsyncFnOnce(Paused)) {
 }
 
 /// What a client does; the paused clock stands still meanwhile.
-async fn busy<T: Send + 'static>(client: impl FnOnce() -> T + Send + 'static) -> T {
+pub(super) async fn busy<T: Send + 'static>(client: impl FnOnce() -> T + Send + 'static) -> T {
     tokio::task::spawn_blocking(client).await.unwrap()
 }
 

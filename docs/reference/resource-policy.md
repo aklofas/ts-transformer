@@ -340,7 +340,9 @@ publisher can hold](#memory-a-connected-publisher-can-hold).
 - **What a reader's size keeps out of the kernel** waits in the mount's
   fan-out (`fanout_capacity`), which drops the oldest frames when it is full.
 - **The system's limits come first:** Linux cuts a size to `net.core.rmem_max`
-  or `net.core.wmem_max`, then doubles it.
+  or `net.core.wmem_max`, then doubles it. The server keeps a size that was cut
+  and logs one warning for each of the two settings, not one a connection, with
+  the size asked, the size given and the limit to raise.
 
 Linux before 5.15 cannot take a buffer back into its own sizing. There 0 asks
 for 1 MiB, of which the kernel grants what those two limits allow. At their
