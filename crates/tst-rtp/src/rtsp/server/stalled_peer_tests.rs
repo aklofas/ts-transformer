@@ -146,6 +146,16 @@ pub(super) fn option(s: &SockRef<'_>, level: i32, name: i32) -> i32 {
     value
 }
 
+/// After [`Rig::fill`], for a reader that is to be kept: a side that has not
+/// grown can stall for a reason of the kernel's.
+fn assert_grown(reader: &TcpStream) {
+    let size = on_servers_side_now(reader, |s| s.send_buffer_size().unwrap_or(0));
+    assert!(
+        size > Some(START),
+        "the row's precondition is not met: the send side did not grow, {size:?}"
+    );
+}
+
 /// `reader`'s connection goes although it sends on, and not before the write
 /// timeout has passed since `began`.
 fn is_reset(
@@ -243,6 +253,7 @@ fn a_reader_that_takes_a_little_is_kept() {
     let mut reader = connect_from(port, [127, 0, 0, 1], 16 * 1024);
     play(&mut reader, port);
     rig.fill(&reader);
+    assert_grown(&reader);
     let written = rig.server.interleaved_write_probe();
     let mut stream = Vec::new();
     let began = Instant::now();
@@ -292,6 +303,7 @@ fn a_reader_that_takes_a_little_is_kept_at_the_kernels_size() {
     let mut reader = connect_from(port, [127, 0, 0, 1], 16 * 1024);
     play(&mut reader, port);
     rig.fill(&reader);
+    assert_grown(&reader);
     let (mut stream, began) = (Vec::new(), Instant::now());
     while began.elapsed() < Duration::from_secs(10) {
         let mut taken = [0u8; 4096];
