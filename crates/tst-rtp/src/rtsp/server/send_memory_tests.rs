@@ -78,9 +78,9 @@ impl Paused {
 
     /// The connection of `client` was reset, for its send memory and once.
     async fn was_reset(self, client: TcpStream) {
-        let resets = &self.rig.state().resets;
-        assert_eq!(resets.send_memory.load(Ordering::Relaxed), 1);
-        assert_eq!(resets.write_timeouts.load(Ordering::Relaxed), 0);
+        let stats = self.rig.server.stats();
+        assert_eq!(stats.connections_reset_send_memory, 1);
+        assert_eq!(stats.write_timeouts, 0);
         let peer = client.local_addr().unwrap();
         let port = self.port;
         busy(move || {

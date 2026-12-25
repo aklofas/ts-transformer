@@ -759,6 +759,26 @@ impl RtspServer {
                 ),
             });
         }
+        if !(Duration::from_secs(1)..=Duration::from_secs(300)).contains(&b.write_timeout) {
+            return Err(RtspServerError::InvalidServerConfig {
+                detail: format!(
+                    "write timeout {:?}: must be from 1 s to 300 s",
+                    b.write_timeout
+                ),
+            });
+        }
+        for (name, bytes) in [
+            ("publisher receive buffer", b.publisher_recv_buffer),
+            ("reader send buffer", b.reader_send_buffer),
+        ] {
+            if bytes != 0 && !(65_536..=268_435_456).contains(&bytes) {
+                return Err(RtspServerError::InvalidServerConfig {
+                    detail: format!(
+                        "{name} of {bytes} bytes: must be 0 or from 65536 to 268435456"
+                    ),
+                });
+            }
+        }
         // The URL cannot say a scheme or a realm, so user info there is never
         // the server's credential; dropping it would start an open server.
         if b.bind_url.username.is_some() || b.bind_url.password.is_some() {
@@ -1720,6 +1740,15 @@ impl RtspServer {
         self.state.ended.clone()
     }
 
+    /// What counts [`ServerStats::write_timeouts`] and
+    /// [`ServerStats::connections_reset_send_memory`], in this order, for the
+    /// C binding, whose counters outlive their server. Not a stable API.
+    #[doc(hidden)]
+    pub fn reset_counters(&self) -> (Arc<AtomicU64>, Arc<AtomicU64>) {
+        let resets = &self.state.resets;
+        (resets.write_timeouts.clone(), resets.send_memory.clone())
+    }
+
     /// Test probe, not a stable API: `(in_flight, written)` over every
     /// session's TCP-interleaved RTP frames. `in_flight` counts frames
     /// whose write holds the session's writer lock and has not finished;
@@ -1760,6 +1789,8 @@ impl RtspServer {
                 .rtp_bytes_received
                 .load(Ordering::Relaxed),
             connections_reset_undelivered: self.state.ended.resets(),
+            write_timeouts: self.state.resets.write_timeouts.load(Ordering::Relaxed),
+            connections_reset_send_memory: self.state.resets.send_memory.load(Ordering::Relaxed),
         }
     }
 }
@@ -1830,6 +1861,19 @@ tst_core::binding_record! {
         /// connection the peer resets is not counted. Always 0 where the
         /// system does not count unacknowledged bytes (macOS, Windows).
         pub connections_reset_undelivered: u64,
+        /// Connections the server reset because the peer had acknowledged
+        /// nothing for the write timeout while a write waited. Cumulative
+        /// over the server's life; none of them is counted in
+        /// `connections_reset_undelivered`. Always 0 off Linux and Android,
+        /// where the write timeout has no effect.
+        pub write_timeouts: u64,
+        /// Connections the server reset because the kernel's memory for what
+        /// they had to send was more than their send buffer allows, which a
+        /// client that reads does not normally bring about. Cumulative over
+        /// the server's life; none of them is counted in `write_timeouts` or
+        /// `connections_reset_undelivered`. Always 0 off Linux and Android,
+        /// where that memory is not looked at.
+        pub connections_reset_send_memory: u64,
     }
 }
 

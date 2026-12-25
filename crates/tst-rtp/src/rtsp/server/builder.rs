@@ -78,6 +78,8 @@ impl std::fmt::Debug for ServerAuthConfig {
 ///   a power of two; slow peers drop oldest beyond this)
 /// - `graceful_shutdown_drain`: 100 ms
 /// - `undelivered_timeout`: 10 s
+/// - `write_timeout`: 30 s
+/// - `publisher_recv_buffer`, `reader_send_buffer`: 0, the kernel's own sizing
 /// - `tls_handshake_timeout`: 30 s (`rtsps://` only)
 /// - `accept_unregistered_publishers`: off
 /// - `end_publish_mount_on_publisher_exit`: off
@@ -384,6 +386,101 @@ impl RtspServerBuilder {
         self
     }
 
+    /// How long a peer, a reader or a publisher, may acknowledge nothing while
+    /// a write to it waits: 1 s to 300 s, 30 s by default. It covers every
+    /// write of the connection: media, replies, the Notice of
+    /// [`RtspServer::stop`](crate::rtsp::server::RtspServer::stop) and, over
+    /// `rtsps://`, the TLS handshake. When it has passed the server resets
+    /// the connection, which discards the bytes it holds, logs one warning
+    /// with the peer's address and counts it in
+    /// [`ServerStats::write_timeouts`](crate::ServerStats::write_timeouts).
+    ///
+    /// Any byte the peer acknowledges starts the time again, so a slow reader
+    /// is kept. A connection that waits for nothing, such as one over which
+    /// no media is sent, is not ended by it. An ended connection has
+    /// [`Self::undelivered_timeout`] instead.
+    ///
+    /// A player that sends `PAUSE` keeps its connection under this rule
+    /// (ffplay 6.1 and GStreamer 1.24 do). mpv 0.37 with its default settings
+    /// sends none and stops reading, so a pause of more than about 30 s ends
+    /// in a reset (measured 37 s after the key at 3 Mbit/s); `--cache=yes`
+    /// avoids that for as long as its cache has room. Raise the timeout for
+    /// longer pauses.
+    ///
+    /// Linux and Android only. Elsewhere the value is checked and has no
+    /// effect.
+    ///
+    /// [`Self::build`] refuses a value outside the range.
+    ///
+    /// **Stability: Provisional.**
+    pub fn write_timeout(&mut self, t: Duration) -> &mut Self {
+        self.write_timeout = t;
+        self
+    }
+
+    /// The size of the socket's receive buffer, in bytes, for a connection a
+    /// publisher records over: 65 536 to 268 435 456, or 0, the default, for
+    /// the kernel's own sizing. It takes effect at the RECORD, when at least
+    /// one track comes over the connection itself (TCP-interleaved). Until
+    /// then the connection's receive side is asked at 64 KiB, as both sides
+    /// of every connection are when it is accepted.
+    ///
+    /// A size bounds what one publisher can make the kernel hold, and with it
+    /// the rate it can send at: about the size for each round trip. It is
+    /// what is asked of the system: Linux doubles it, after cutting it to
+    /// `net.core.rmem_max`. Linux before 5.15 cannot take a buffer back into
+    /// its own sizing: there 0 asks for 1 MiB.
+    ///
+    /// Linux and Android only. Elsewhere the value is checked and has no
+    /// effect.
+    ///
+    /// [`Self::build`] refuses a value outside the range.
+    ///
+    /// **Stability: Provisional.**
+    pub fn publisher_recv_buffer(&mut self, bytes: u64) -> &mut Self {
+        self.publisher_recv_buffer = bytes;
+        self
+    }
+
+    /// The size of the socket's send buffer, in bytes, for a connection a
+    /// reader plays over: 65 536 to 268 435 456, or 0, the default, for the
+    /// kernel's own sizing. It takes effect at the PLAY, when the media goes
+    /// over the connection itself (TCP-interleaved). Until then the
+    /// connection's send side is asked at 64 KiB, as both sides of every
+    /// connection are when it is accepted.
+    ///
+    /// A size bounds the bytes that wait in the kernel for one reader, and
+    /// with it the rate the reader can be sent at: about the size for each
+    /// round trip. It is what is asked of the system: Linux doubles it, after
+    /// cutting it to `net.core.wmem_max`. Linux before 5.15 cannot take a
+    /// buffer back into its own sizing: there 0 asks for 1 MiB.
+    ///
+    /// What a set size keeps out of the kernel waits in the mount's queue
+    /// ([`Self::fanout_capacity`]), which drops the oldest frames when it is
+    /// full.
+    ///
+    /// The kernel's memory for those bytes can be more than the size. A
+    /// connection found to hold more than 256 KiB above the largest size the
+    /// system has reported for its send buffer (Linux reports twice the size
+    /// asked) at three checks in a row, each at least a second after the one
+    /// before, is reset, logged with the peer's address and counted in
+    /// [`ServerStats::connections_reset_send_memory`](crate::ServerStats::connections_reset_send_memory);
+    /// one that ends above that limit is reset at once. This has no setting.
+    ///
+    /// The server sends each frame at once (`TCP_NODELAY`) on every
+    /// connection.
+    ///
+    /// Linux and Android only. Elsewhere the value is checked and has no
+    /// effect.
+    ///
+    /// [`Self::build`] refuses a value outside the range.
+    ///
+    /// **Stability: Provisional.**
+    pub fn reader_send_buffer(&mut self, bytes: u64) -> &mut Self {
+        self.reader_send_buffer = bytes;
+        self
+    }
+
     /// Let an ANNOUNCE on a path no mount is registered under create a
     /// publish mount there. The new mount's handle is queued for
     /// [`RtspServer::next_publisher`](crate::rtsp::server::RtspServer::next_publisher);
@@ -575,7 +672,10 @@ impl RtspServerBuilder {
     ///   username listed twice; if an `auth_*` realm holds a control byte; if
     ///   the `auth_*` user name is empty, or contains `:` with
     ///   [`auth_basic`](Self::auth_basic); if the
-    ///   [`undelivered_timeout`](Self::undelivered_timeout) is out of its
+    ///   [`undelivered_timeout`](Self::undelivered_timeout), the
+    ///   [`write_timeout`](Self::write_timeout), the
+    ///   [`publisher_recv_buffer`](Self::publisher_recv_buffer) or the
+    ///   [`reader_send_buffer`](Self::reader_send_buffer) is out of its
     ///   range; or if the bind URL carries a user name or a password, a path
     ///   other than `/`, or a query
     ///
@@ -662,6 +762,57 @@ mod tests {
         }
         let default = RtspServerBuilder::new("rtsp://127.0.0.1:0").unwrap();
         assert_eq!(default.undelivered_timeout, Duration::from_secs(10));
+    }
+
+    #[test]
+    fn write_timeout_outside_its_range_is_refused_at_build() {
+        let build = |ms| {
+            let mut b = RtspServerBuilder::new("rtsp://127.0.0.1:0").unwrap();
+            b.write_timeout(Duration::from_millis(ms));
+            b.build()
+        };
+        for ms in [0, 999, 300_001] {
+            let Err(RtspServerError::InvalidServerConfig { detail }) = build(ms) else {
+                panic!("{ms} ms taken");
+            };
+            assert!(detail.contains("write timeout"), "{detail}");
+        }
+        for ms in [1_000, 300_000] {
+            assert!(build(ms).is_ok(), "{ms} ms refused");
+        }
+        let default = RtspServerBuilder::new("rtsp://127.0.0.1:0").unwrap();
+        assert_eq!(default.write_timeout, Duration::from_secs(30));
+    }
+
+    #[test]
+    fn a_buffer_size_outside_its_range_is_refused_at_build() {
+        type Set = fn(&mut RtspServerBuilder, u64) -> &mut RtspServerBuilder;
+        let settings: [(&str, Set); 2] = [
+            (
+                "publisher receive buffer",
+                RtspServerBuilder::publisher_recv_buffer,
+            ),
+            ("reader send buffer", RtspServerBuilder::reader_send_buffer),
+        ];
+        for (name, set) in settings {
+            let build = |bytes| {
+                let mut b = RtspServerBuilder::new("rtsp://127.0.0.1:0").unwrap();
+                set(&mut b, bytes);
+                b.build()
+            };
+            for bytes in [1, 65_535, 268_435_457, u64::MAX] {
+                let Err(RtspServerError::InvalidServerConfig { detail }) = build(bytes) else {
+                    panic!("{name}: {bytes} bytes taken");
+                };
+                assert!(detail.contains(name), "{detail}");
+            }
+            for bytes in [0, 65_536, 268_435_456] {
+                assert!(build(bytes).is_ok(), "{name}: {bytes} bytes refused");
+            }
+        }
+        let default = RtspServerBuilder::new("rtsp://127.0.0.1:0").unwrap();
+        assert_eq!(default.publisher_recv_buffer, 0);
+        assert_eq!(default.reader_send_buffer, 0);
     }
 
     #[test]

@@ -265,8 +265,8 @@ fn a_pause_and_a_second_play_leave_the_side_open() {
 fn the_two_settings_cap_the_roles() {
     let capped = || {
         let mut b = plain();
-        b.publisher_recv_buffer = 96 * 1024;
-        b.reader_send_buffer = 160 * 1024;
+        b.publisher_recv_buffer(96 * 1024);
+        b.reader_send_buffer(160 * 1024);
         b
     };
     let (_rig, port) = started(capped());
@@ -330,7 +330,7 @@ fn a_publisher_with_one_track_over_the_connection_opens_the_receive_side() {
 fn a_long_announce_does_not_narrow_the_opened_side() {
     const SIZE: usize = 1024 * 1024;
     let mut b = plain();
-    b.publisher_recv_buffer = SIZE as u64;
+    b.publisher_recv_buffer(SIZE as u64);
     let (_server, port) = publishable(b, "/pub");
     // Several segments, as over a real link: the size of one is settled when
     // the connection is made.
@@ -410,7 +410,7 @@ fn a_reader_its_own_mount_refuses_has_the_start_sizes_again() {
 fn the_sizes_go_back_only_after_the_reply() {
     let mut b = plain();
     // A set size: a side that grew would have room for the reply.
-    b.reader_send_buffer = 1024 * 1024;
+    b.reader_send_buffer(1024 * 1024);
     let (rig, port) = started(b);
     let mut reader = connect(port);
     let sid = play(&mut reader, port);

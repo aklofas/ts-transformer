@@ -8,7 +8,6 @@ pub(super) mod fixtures;
 use std::io::{ErrorKind, Read, Write};
 use std::net::{Shutdown, SocketAddr, TcpStream};
 use std::os::fd::AsRawFd;
-use std::sync::atomic::Ordering;
 use std::time::{Duration, Instant};
 
 use socket2::SockRef;
@@ -42,7 +41,7 @@ pub(super) struct Rig {
 
 pub(super) fn builder(url: &str, write_timeout: Duration) -> RtspServerBuilder {
     let mut b = RtspServerBuilder::new(url).unwrap();
-    b.write_timeout = write_timeout;
+    b.write_timeout(write_timeout);
     // An ended connection that is followed stays in the kernel's table.
     b.undelivered_timeout(Duration::from_secs(60));
     // No warning of dropped frames while a reader's socket is filled.
@@ -115,7 +114,7 @@ impl Rig {
     }
 
     fn write_timeouts(&self) -> u64 {
-        self.state().resets.write_timeouts.load(Ordering::Relaxed)
+        self.server.stats().write_timeouts
     }
 
     fn reset_undelivered(&self) -> u64 {
@@ -179,6 +178,7 @@ fn is_reset(
     let end = refused.or_else(|| read_out(reader).1);
     assert_eq!(end, Some(ErrorKind::ConnectionReset));
     assert_eq!(rig.write_timeouts(), 1);
+    assert_eq!(rig.server.stats().connections_reset_send_memory, 0);
 }
 
 #[test]
@@ -250,7 +250,7 @@ fn whole_frames(stream: &[u8]) -> u64 {
 #[test]
 fn a_reader_that_takes_a_little_is_kept() {
     let mut b = builder("rtsp://127.0.0.1:0", Duration::from_secs(5));
-    b.reader_send_buffer = 1024 * 1024;
+    b.reader_send_buffer(1024 * 1024);
     let (rig, port) = started(b);
     let mut reader = connect_from(port, [127, 0, 0, 1], 16 * 1024);
     play(&mut reader, port);
