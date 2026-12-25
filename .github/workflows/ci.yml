@@ -2084,7 +2084,7 @@ jobs:
       # The binary, not the Docker action: a pinned check needs cargo-deny to
       # read an advisory-db clone the job moved to the pin, and the action's
       # container keeps its database in its own $CARGO_HOME.
-      - uses: taiki-e/install-action@796b71f44efba433c90f3fb578eeb2fc2e0c364c # v2
+      - uses: taiki-e/install-action@cb21635faa06ceaf680d847699fdb2eecaf38b39 # v2
         with:
           tool: cargo-deny@0.20.2
 
