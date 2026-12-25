@@ -13,6 +13,11 @@ queue table before it ships.
 | Reader sessions per server | no cap | `RtspServerBuilder::max_readers` |
 | Time an ended connection may hold undelivered bytes | 10 s | `RtspServerBuilder::undelivered_timeout` |
 | Ended connections followed at once, beside the live ones | 64 | `RtspServerBuilder::max_sessions` |
+| Time a peer may acknowledge nothing while a write to it waits | 30 s | `RtspServerBuilder::write_timeout` |
+| Kernel buffers of an RTSP connection that neither plays nor records over it | 64 KiB asked each way | fixed |
+| Kernel receive buffer of a publisher's connection | 0, the system's own sizing | `RtspServerBuilder::publisher_recv_buffer` |
+| Kernel send buffer of a reader's connection | 0, the system's own sizing | `RtspServerBuilder::reader_send_buffer` |
+| Kernel memory a connection's send side may take above its size | 256 KiB, at three checks in a row | fixed |
 | Largest elementary access unit | 8 MiB | depacketizer `max_au_bytes` |
 | KLV alignment hold | 4 096 units / 4 MiB | publish path |
 | On-demand publish mounts not yet taken | 64 | `accept_unregistered_publishers` |
@@ -41,9 +46,22 @@ table with it.
 
 The total counts the media buffers only. Each session also holds its RTSP
 read buffer, which a request can grow to about 1.1 MB (64 KiB of headers
-plus a body of up to 1 MiB), and a publisher whose tracks use UDP holds two
+plus a body of up to 1 MiB; the buffer grows by doubling, so it can take
+2 MiB for that), and a publisher whose tracks use UDP holds two
 64 KiB receive buffers (RTP and RTCP) per track. Allocator slack and the
 parsed SDP come on top.
+
+The read buffer starts at 8 KiB, and the server reads at most 4 096 bytes at
+a time into it. A publisher that records over the connection itself
+(TCP-interleaved) is read in pieces of up to 64 KiB: its buffer grows to
+64 KiB with the RECORD, to 128 KiB when more than 61 440 bytes of one frame or
+request have waited, and stays so until the connection closes. That is about
+54 KiB more for such a publisher than reads of 4 096 bytes take (72 KiB
+against 18 KiB). It lets a publisher send 9 to 18 % faster on a plain
+connection whose link is full; over TLS no gain could be told from noise.
+These figures come from a trial build with the same read sizes on Linux 7.0,
+the rates over loopback with an added delay. The sizes are the same on every
+platform and over `rtsps://`, and have no setting.
 
 Nor does it count the mount's reader fan-out. While a reader lags, the
 fan-out keeps the newest frames of its ring, and each reader whose write
@@ -150,6 +168,171 @@ Rust takes a `Duration`, C seconds, Python and the JVM milliseconds.
 | Access unit being reassembled | 8 MiB | drop the access unit | `aus_dropped` |
 | On-demand publish queue | 64 mounts | refuse: ANNOUNCE answers `503` and no mount is created | none; a debug line is logged |
 | On-demand mounts in the table | 256 | refuse: ANNOUNCE answers `503` until a mount is removed | none; a debug line is logged |
+| Bytes waiting in the kernel for a live connection's peer | the connection's send size: 64 KiB asked, or for a reader over TCP `reader_send_buffer` | the write waits; a peer that acknowledges nothing for `write_timeout` is reset (Linux and Android) | `ServerStats::write_timeouts`; one warning with the peer's address |
+| Kernel memory those bytes take | the largest send size plus 256 KiB | over it at three checks in a row, a second apart, the connection is reset (Linux and Android) | `ServerStats::connections_reset_send_memory`; one warning with the peer's address |
+
+## Live connections of the RTSP server
+
+What the server writes waits in the kernel until the peer acknowledges it, and
+what the peer sends waits there until the server reads it. On Linux and
+Android the server bounds both for every connection. On macOS and Windows the
+settings of this section are checked and have no effect, both counters read 0,
+and the system sizes the buffers itself; `TCP_NODELAY` and the read buffer
+sizes above are the same everywhere.
+
+### A peer that takes nothing
+
+When a write has waited and the peer has acknowledged nothing for
+`write_timeout` (30 s, 1 s to 300 s; it cannot be turned off), the server
+resets the connection, logs one warning with the peer's address and counts it
+in `ServerStats::write_timeouts`. It holds for every write: media, replies,
+the Notice of `stop()` and the TLS handshake. A connection without a session
+is closed by the 30 s admission limit first. The server checks once a second:
+the reset came 30.3 to 31.3 s after the last acknowledgement (measured on
+Linux). Over `rtsps://`, when the server is ending the connection for another
+reason, such as an idle timeout, and the peer has taken nothing for the whole
+`write_timeout` by then, the end is a reset counted in `write_timeouts`, and
+the log holds both warnings.
+
+- **A pause can meet it.** A player that sends `PAUSE` keeps its connection
+  under this rule (ffplay 6.1 and GStreamer 1.24 do). mpv 0.37 with its
+  default settings sends none and stops reading, so a pause of more than about
+  30 s ends in a reset (measured 37 s after the key at 3 Mbit/s);
+  `--cache=yes` avoids that for as long as its cache has room. Raise
+  `write_timeout` for longer pauses.
+- **A dead link can meet it.** A link dead for up to about 14 s is usually
+  survived: none of 78 such connections was reset, one of 30 was after 16 s,
+  and 14 of 30 after 20 s (measured on Linux, round trips of 0 to 200 ms). The
+  margin is not 30 s because TCP sends again at doubling intervals, so after
+  the link returns nothing is acknowledged until the next attempt.
+- **A very slow reader can meet it.** One that takes only about 700 bytes a
+  second may be cut: 12 of 13 were (1 448 bytes every 2 s, measured on Linux).
+
+### What a send size means
+
+A send size bounds the bytes that wait, not the memory they take. The server
+sends each frame at once (`TCP_NODELAY`, on every connection, without a
+setting), because without it the system goes on adding to a waiting segment
+and a set size bounded nothing. That costs 6 to 8 % more data segments to a
+reader at the default sizes, with no change of rate or CPU that could be told
+from noise (measured on Linux).
+
+A peer can still make the system cut the waiting bytes into many small pieces,
+each with an overhead of its own: one that did held 61.8 MB on a connection
+whose send size was 4.2 MB (measured on Linux 7.0 at a 50 ms round trip,
+without the check that follows). So once a second the server reads how much
+memory the kernel holds for a connection's send side. A connection found above
+its limit at three checks in a row, each at least a second after the one
+before, is reset, logged with the peer's address and counted in
+`ServerStats::connections_reset_send_memory`. The limit is the largest size
+the system has reported for the send buffer since the server last set or
+opened it (Linux reports twice the size asked) plus 256 KiB. What one
+connection can make the kernel hold is therefore that limit plus what its peer
+adds within about two seconds, more on a loaded server; a peer that keeps
+going back under the limit is the exception (see
+[What stays open](#what-stays-open)). An ended connection
+found above the limit is reset at once. The check has no setting. It needs
+Linux 4.12 or later, and has not been run on Android; where the kernel does
+not give the figure it is off for the whole server, which a debug line in the
+log says once.
+
+A reader on a long link can be over the limit for a moment. Of 1 605
+connections of reading clients measured on Linux 7.0 (ffplay, GStreamer, mpv
+and scripted readers, with pauses, lost packets and slow lines, round trips of
+0 to 1 000 ms), 48 went more than 256 KiB over their size, all at round trips
+of 200 ms or more, for 1.08 s at the longest. Seven of them could have been
+over at two checks in a row, none at three. The time over the limit lasts
+about one round trip, so by calculation a link with a round trip of about
+2 000 ms could meet the rule; none above 1 000 ms was measured.
+
+### What one connection holds in the kernel
+
+Both directions together, for a peer that does not make the system cut its
+queue into small pieces, at a 50 ms round trip on Linux 7.0 with a `tcp_rmem`
+maximum of 32 MiB and a `tcp_wmem` maximum of 4 MiB:
+
+| Connection | Held at most | How long |
+|---|---|---|
+| without a credential | 0.29 MB | about 30 s, then up to `undelivered_timeout` as an [ended connection](#ended-connections-of-the-rtsp-server) |
+| with a session that never plays | 0.26 MB | until `write_timeout` after its last acknowledgement |
+| reader over TCP, the system's sizing | 4.4 MB | the same |
+| reader over TCP, `reader_send_buffer` 1 MiB | 2.3 MB | the same |
+| publisher over TCP, the system's sizing | 32.9 MB | the same |
+| publisher over TCP, `publisher_recv_buffer` 1 MiB | 2.2 MB | the same |
+
+The figures are measured; the two of a reader add the measured halves (0.13 MB
+received, 4.26 and 2.16 MB to send). A connection takes a role's buffers at
+the `200` to its RECORD or PLAY, keeps them through a PAUSE, and goes back to
+64 KiB each way when the role ends and the connection stays. A session whose
+media goes over UDP or multicast keeps 64 KiB. So a request body near the
+1 MiB limit arrives through a 64 KiB window, in about 16 round trips (by
+calculation).
+
+A peer that does make the system cut its queue up holds more on its send side.
+By calculation from connections traced at a 50 ms round trip, one that did so
+steadily is reset at up to 6.1 MB with the system's sizing, 4.0 MB with
+`reader_send_buffer` 1 MiB and 2.1 MB without a credential. One that cuts up a
+full queue in one step reaches 8.7 and 4.5 MB as a reader, about twice the
+size, within 0.1 s (measured).
+
+For the whole server, by calculation from the first table (live connections,
+then as many ended ones, which hold their send side only; those without a
+credential are counted in full, at 0.33 MB each):
+
+| `max_sessions` | Without a credential | Readers | Readers at 1 MiB |
+|---|---|---|---|
+| 16 | 5 + 5 MB | 70 + 68 MB | 37 + 35 MB |
+| 64 | 21 + 21 MB | 282 + 273 MB | 147 + 138 MB |
+| 256 | 84 + 84 MB | 1.1 + 1.1 GB | 589 + 553 MB |
+
+A connection without a credential can hold more in the process than in the
+kernel: a request of about 1.1 MB in the read buffer, about 70 MB for 64 of
+them (by calculation).
+
+These figures follow the host's limits. The kernel's default maximum of
+`net.ipv4.tcp_rmem`, which a publisher's connection reaches, is 6 MiB up to
+Linux 6.15 and 32 MiB from 6.16; that of `net.ipv4.tcp_wmem` is 4 MiB in both
+(less on a host with little memory). `net.ipv4.tcp_mem` limits the TCP memory
+of the whole host. Read your own host's values, and size it for the sum of all
+servers on it.
+
+### Choosing the sizes
+
+On a host with little memory, or with `accept_unregistered_publishers` on, set
+`publisher_recv_buffer` and `reader_send_buffer` to 1 MiB. With unregistered
+publishers and no credential asked, every place can be a publisher's: 64 of
+them could hold 2.1 GB with the system's sizing (by calculation).
+
+- **1 MiB** carries about 40 Mbit/s at a 200 ms round trip and 50 Mbit/s at
+  50 ms, both ways (measured on Linux 7.0; on older kernels, 5.15 among them,
+  about 42 Mbit/s for a publisher at 200 ms by calculation). A faster stream
+  on a longer link needs a larger size, or 0.
+- **What a reader's size keeps out of the kernel** waits in the mount's
+  fan-out (`fanout_capacity`), which drops the oldest frames when it is full.
+- **The system's limits come first:** Linux cuts a size to
+  `net.core.rmem_max` or `net.core.wmem_max`, then doubles it.
+
+Linux before 5.15 cannot take a buffer back into its own sizing. There 0 asks
+for 1 MiB, of which the kernel grants what those two limits allow. At their old
+default of 212 992 count on about 30 Mbit/s at a 50 ms round trip, 16 at
+100 ms and 8 at 200 ms. That is the low end of what a publisher got on Linux
+7.0 with those sizes forced and reads of 4 096 bytes (a reader got at least
+38, 18 and 9); with the larger reads a publisher got 34 to 50 Mbit/s at 50 ms
+and still about 10 at 200 ms. No kernel before 5.15 was run, and by calculation a
+publisher's ceiling there is 34, 17 and 8.5 Mbit/s. For a faster stream raise
+the two limits, and above 1 MiB set the sizes too.
+
+### What stays open
+
+- A peer that acknowledges anything at least once in every 30 s keeps its
+  connection, its place and up to about 4.4 MB, or what the memory check
+  allows, for as long as it likes. A peer written to stay just inside the
+  memory check could hold about twice the send size for as long (by
+  calculation).
+- Connections without a credential can hold every place of `max_sessions` for
+  30 s each, and come again.
+- A publisher has no bound but the system's unless `publisher_recv_buffer` is
+  set.
 
 ## Ended connections of the RTSP server
 
@@ -164,7 +347,7 @@ Windows the system keeps them as long as it does for any closed socket.
 
 | Queue | Bound | When full | Counter |
 |---|---|---|---|
-| Bytes an ended connection holds in the kernel | the send buffer the system grants, for `undelivered_timeout` | the connection is reset when the time has passed since its end | `ServerStats::connections_reset_undelivered`; one warning with the peer's address |
+| Bytes an ended connection holds in the kernel | the send size it had (see [Live connections](#live-connections-of-the-rtsp-server)), for `undelivered_timeout` | the connection is reset when the time has passed since its end | `ServerStats::connections_reset_undelivered`; one warning with the peer's address |
 | Ended connections followed at once (Linux and Android) | `max_sessions`, 64 | those whose peer has caught up or is gone are let go; if that makes no room, the oldest of the source (IPv4 address, IPv6 /64) with the most is reset before its time; above 256 the first step waits for the next look, see below | the same two |
 
 A held connection takes no session and no reader slot, so `active_sessions`
@@ -179,7 +362,9 @@ sizing (measured on loopback), 229 MB for 128 of them, and at the usual
 `tcp_wmem` maximum of 4 MiB the most is 512 MiB. That maximum counts the
 kernel's own overhead too, so it holds fewer bytes of media: the 1.8 MB took
 about 1.7 times as much memory. The limit counts connections and not bytes;
-`max_sessions` and `max_readers` are what lowers it.
+`max_sessions`, `max_readers` and `reader_send_buffer` are what lowers it. A
+peer that makes the system cut its queue into small pieces can hold more: see
+[What a send size means](#what-a-send-size-means).
 
 At the cap each further end first asks every held connection whether it is
 done, up to a `max_sessions` of 256. The ending session's thread does that
