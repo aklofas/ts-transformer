@@ -64,13 +64,13 @@
  * Minor version of the C ABI contract. See [`TST_ABI_VERSION_MAJOR`]
  * for the bump policy.
  *
- * Cbindgen emits this as `#define TST_ABI_VERSION_MINOR 38` in the
+ * Cbindgen emits this as `#define TST_ABI_VERSION_MINOR 39` in the
  * generated header. Runtime accessor: [`tst_get_abi_version_minor`].
  *
  * What each minor added is recorded once, in the repository's
  * `docs/reference/binding-authors.md` § "Versioning".
  */
-#define TST_ABI_VERSION_MINOR 38
+#define TST_ABI_VERSION_MINOR 39
 
 #define TST_CODEC_KIND_AUDIO 3
 
@@ -11608,6 +11608,88 @@ void tst_rtsp_server_builder_publish_idle_timeout(struct TstRtspServerBuilder *b
 
 #if defined(TST_HAS_RTP)
 /**
+ * The size of the socket's receive buffer, in bytes, for a connection a
+ * publisher records over: 65536 to 268435456, or 0, the default, for the
+ * kernel's own sizing. It takes effect at the RECORD, when at least one
+ * track comes over the connection itself (TCP-interleaved). Until then the
+ * connection's receive side is asked at 64 KiB, as both sides of every
+ * connection are when it is accepted.
+ *
+ * A size bounds what one publisher can make the kernel hold, and with it the
+ * rate it can send at: about the size for each round trip. It is what is
+ * asked of the system: Linux doubles it, after cutting it to
+ * `net.core.rmem_max`. Linux before 5.15 cannot take a buffer back into its
+ * own sizing: there 0 asks for 1 MiB.
+ *
+ * Linux and Android only: elsewhere the value is checked and has no effect.
+ * A value outside the range is reported by `tst_rtsp_server_builder_start`
+ * (`TST_E_INVALID_CONFIG`).
+ *
+ * Must be called before `tst_rtsp_server_builder_start`. A NULL `builder`
+ * sets last-error `TST_E_INVALID_CONFIG`.
+ *
+ * **Stability: Provisional.**
+ *
+ * # Safety
+ *
+ * `builder` must be NULL or returned by `tst_rtsp_server_builder_new`, not
+ * yet freed or consumed.
+ */
+
+void tst_rtsp_server_builder_publisher_recv_buffer(struct TstRtspServerBuilder *builder,
+                                                   uint64_t bytes);
+#endif
+
+#if defined(TST_HAS_RTP)
+/**
+ * The size of the socket's send buffer, in bytes, for a connection a reader
+ * plays over: 65536 to 268435456, or 0, the default, for the kernel's own
+ * sizing. It takes effect at the PLAY, when the media goes over the
+ * connection itself (TCP-interleaved). Until then the connection's send side
+ * is asked at 64 KiB, as both sides of every connection are when it is
+ * accepted.
+ *
+ * A size bounds the bytes that wait in the kernel for one reader, and with
+ * it the rate the reader can be sent at: about the size for each round trip.
+ * It is what is asked of the system: Linux doubles it, after cutting it to
+ * `net.core.wmem_max`. Linux before 5.15 cannot take a buffer back into its
+ * own sizing: there 0 asks for 1 MiB.
+ *
+ * What a set size keeps out of the kernel waits in the mount's queue
+ * (`tst_rtsp_server_builder_fanout_capacity`), which drops the oldest frames
+ * when it is full.
+ *
+ * The kernel's memory for those bytes can be more than the size. A
+ * connection found to hold more than 256 KiB above the largest size the
+ * system has reported for its send buffer (Linux reports twice the size
+ * asked) at three checks in a row, each at least a second after the one
+ * before, is reset and counted in
+ * `tst_rtsp_server_connections_reset_send_memory`; one that ends above that
+ * limit is reset at once. This has no setting.
+ *
+ * The server sends each frame at once (`TCP_NODELAY`) on every connection.
+ *
+ * Linux and Android only: elsewhere the value is checked and has no effect.
+ * A value outside the range is reported by `tst_rtsp_server_builder_start`
+ * (`TST_E_INVALID_CONFIG`).
+ *
+ * Must be called before `tst_rtsp_server_builder_start`. A NULL `builder`
+ * sets last-error `TST_E_INVALID_CONFIG`.
+ *
+ * **Stability: Provisional.**
+ *
+ * # Safety
+ *
+ * `builder` must be NULL or returned by `tst_rtsp_server_builder_new`, not
+ * yet freed or consumed.
+ */
+
+void tst_rtsp_server_builder_reader_send_buffer(struct TstRtspServerBuilder *builder,
+                                                uint64_t bytes);
+#endif
+
+#if defined(TST_HAS_RTP)
+/**
  * Set the session timeout in seconds.
  *
  * The server advertises this value to clients in the `Session:
@@ -11746,6 +11828,43 @@ void tst_rtsp_server_builder_undelivered_timeout_ms(struct TstRtspServerBuilder 
 
 #if defined(TST_HAS_RTP)
 /**
+ * How long a peer, a reader or a publisher, may acknowledge nothing while a
+ * write to it waits, in milliseconds: 1000 to 300000, 30000 by default. It
+ * covers every write of the connection: media, replies, the Notice of
+ * `tst_rtsp_server_stop` and, over `rtsps://`, the TLS handshake. When it
+ * has passed the server resets the connection, which discards the bytes it
+ * holds, and counts it in `tst_rtsp_server_write_timeouts`.
+ *
+ * Any byte the peer acknowledges starts the time again, so a slow reader is
+ * kept. A connection that waits for nothing, such as one over which no media
+ * is sent, is not ended by it. An ended connection has
+ * `tst_rtsp_server_builder_undelivered_timeout_ms` instead.
+ *
+ * A player that sends `PAUSE` keeps its connection under this rule (ffplay
+ * 6.1 and GStreamer 1.24 do). mpv 0.37 with its default settings sends none
+ * and stops reading, so a pause of more than about 30 s ends in a reset
+ * (measured 37 s after the key at 3 Mbit/s); `--cache=yes` avoids that for as
+ * long as its cache has room. Raise the timeout for longer pauses.
+ *
+ * Linux and Android only: elsewhere the value is checked and has no effect.
+ * A value outside the range is reported by `tst_rtsp_server_builder_start`
+ * (`TST_E_INVALID_CONFIG`).
+ *
+ * Must be called before `tst_rtsp_server_builder_start`. A NULL `builder`
+ * sets last-error `TST_E_INVALID_CONFIG`.
+ *
+ * **Stability: Provisional.**
+ *
+ * # Safety
+ *
+ * `builder` must be NULL or returned by `tst_rtsp_server_builder_new`, not
+ * yet freed or consumed.
+ */
+ void tst_rtsp_server_builder_write_timeout_ms(struct TstRtspServerBuilder *builder, uint32_t ms);
+#endif
+
+#if defined(TST_HAS_RTP)
+/**
  * Obtain a hard-cancel handle for this server.
  *
  * The returned handle is heap-allocated and must be freed with
@@ -11766,6 +11885,28 @@ void tst_rtsp_server_builder_undelivered_timeout_ms(struct TstRtspServerBuilder 
  *   `tst_rtsp_server_builder_start`.
  */
  struct tst_rtsp_cancel_handle_t *tst_rtsp_server_cancel_handle(struct TstRtspServer *server);
+#endif
+
+#if defined(TST_HAS_RTP)
+/**
+ * Connections the server reset because the kernel's memory for what they had
+ * to send was more than their send buffer allows
+ * (`tst_rtsp_server_builder_reader_send_buffer`), which a client that reads
+ * does not normally bring about, into `*out`. Cumulative over the server's
+ * life; none of them is counted in `tst_rtsp_server_write_timeouts` or
+ * `tst_rtsp_server_connections_reset_undelivered`. Always 0 off Linux and
+ * Android, where that memory is not looked at.
+ *
+ * Works on a stopped server too. Returns `0`, or `TST_E_INVALID_CONFIG` for
+ * a NULL argument.
+ *
+ * **Stability: Provisional.**
+ *
+ * # Safety
+ *
+ * As [`tst_rtsp_server_connections_reset_undelivered`].
+ */
+ int tst_rtsp_server_connections_reset_send_memory(struct TstRtspServer *server, uint64_t *out);
 #endif
 
 #if defined(TST_HAS_RTP)
@@ -12020,6 +12161,26 @@ int tst_rtsp_server_next_publisher(struct TstRtspServer *server,
  * As [`tst_rtsp_server_active_publishers`].
  */
  int tst_rtsp_server_total_rtp_packets_received(struct TstRtspServer *server, uint64_t *out);
+#endif
+
+#if defined(TST_HAS_RTP)
+/**
+ * Connections the server reset because the peer had acknowledged nothing for
+ * the write timeout (`tst_rtsp_server_builder_write_timeout_ms`) while a
+ * write waited, into `*out`. Cumulative over the server's life; none of them
+ * is counted in `tst_rtsp_server_connections_reset_undelivered`. Always 0
+ * off Linux and Android, where the write timeout has no effect.
+ *
+ * Works on a stopped server too. Returns `0`, or `TST_E_INVALID_CONFIG` for
+ * a NULL argument.
+ *
+ * **Stability: Provisional.**
+ *
+ * # Safety
+ *
+ * As [`tst_rtsp_server_connections_reset_undelivered`].
+ */
+ int tst_rtsp_server_write_timeouts(struct TstRtspServer *server, uint64_t *out);
 #endif
 
 #if defined(TST_HAS_RTP)

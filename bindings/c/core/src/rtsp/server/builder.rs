@@ -50,6 +50,9 @@
 //! - `tst_rtsp_server_builder_fanout_capacity` — broadcast channel capacity
 //! - `tst_rtsp_server_builder_graceful_shutdown_drain_ms` — drain window in ms
 //! - `tst_rtsp_server_builder_undelivered_timeout_ms` — how long an ended connection keeps undelivered bytes
+//! - `tst_rtsp_server_builder_write_timeout_ms` — how long a peer may acknowledge nothing while a write waits
+//! - `tst_rtsp_server_builder_publisher_recv_buffer` — receive buffer of a recording publisher's connection
+//! - `tst_rtsp_server_builder_reader_send_buffer` — send buffer of a playing reader's connection
 //! - `tst_rtsp_server_builder_tls_cert_pem` — TLS cert chain + private key PEM
 //! - `tst_rtsp_server_builder_allow_udp_media` — whether media may travel over UDP
 //! - `tst_rtsp_server_builder_accept_digest_without_qop` — accept the RFC 2069 Digest answer
@@ -511,6 +514,136 @@ pub unsafe extern "C" fn tst_rtsp_server_builder_undelivered_timeout_ms(
 ) {
     ffi_catch((), || match unsafe { builder.as_mut() } {
         Some(b) => b.undelivered_timeout_ms = ms,
+        None => set_last_error(TstError::InvalidConfig, "builder is null"),
+    });
+}
+
+/// How long a peer, a reader or a publisher, may acknowledge nothing while a
+/// write to it waits, in milliseconds: 1000 to 300000, 30000 by default. It
+/// covers every write of the connection: media, replies, the Notice of
+/// `tst_rtsp_server_stop` and, over `rtsps://`, the TLS handshake. When it
+/// has passed the server resets the connection, which discards the bytes it
+/// holds, and counts it in `tst_rtsp_server_write_timeouts`.
+///
+/// Any byte the peer acknowledges starts the time again, so a slow reader is
+/// kept. A connection that waits for nothing, such as one over which no media
+/// is sent, is not ended by it. An ended connection has
+/// `tst_rtsp_server_builder_undelivered_timeout_ms` instead.
+///
+/// A player that sends `PAUSE` keeps its connection under this rule (ffplay
+/// 6.1 and GStreamer 1.24 do). mpv 0.37 with its default settings sends none
+/// and stops reading, so a pause of more than about 30 s ends in a reset
+/// (measured 37 s after the key at 3 Mbit/s); `--cache=yes` avoids that for as
+/// long as its cache has room. Raise the timeout for longer pauses.
+///
+/// Linux and Android only: elsewhere the value is checked and has no effect.
+/// A value outside the range is reported by `tst_rtsp_server_builder_start`
+/// (`TST_E_INVALID_CONFIG`).
+///
+/// Must be called before `tst_rtsp_server_builder_start`. A NULL `builder`
+/// sets last-error `TST_E_INVALID_CONFIG`.
+///
+/// **Stability: Provisional.**
+///
+/// # Safety
+///
+/// `builder` must be NULL or returned by `tst_rtsp_server_builder_new`, not
+/// yet freed or consumed.
+#[unsafe(no_mangle)]
+pub unsafe extern "C" fn tst_rtsp_server_builder_write_timeout_ms(
+    builder: *mut TstRtspServerBuilder,
+    ms: u32,
+) {
+    ffi_catch((), || match unsafe { builder.as_mut() } {
+        Some(b) => b.write_timeout_ms = ms,
+        None => set_last_error(TstError::InvalidConfig, "builder is null"),
+    });
+}
+
+/// The size of the socket's receive buffer, in bytes, for a connection a
+/// publisher records over: 65536 to 268435456, or 0, the default, for the
+/// kernel's own sizing. It takes effect at the RECORD, when at least one
+/// track comes over the connection itself (TCP-interleaved). Until then the
+/// connection's receive side is asked at 64 KiB, as both sides of every
+/// connection are when it is accepted.
+///
+/// A size bounds what one publisher can make the kernel hold, and with it the
+/// rate it can send at: about the size for each round trip. It is what is
+/// asked of the system: Linux doubles it, after cutting it to
+/// `net.core.rmem_max`. Linux before 5.15 cannot take a buffer back into its
+/// own sizing: there 0 asks for 1 MiB.
+///
+/// Linux and Android only: elsewhere the value is checked and has no effect.
+/// A value outside the range is reported by `tst_rtsp_server_builder_start`
+/// (`TST_E_INVALID_CONFIG`).
+///
+/// Must be called before `tst_rtsp_server_builder_start`. A NULL `builder`
+/// sets last-error `TST_E_INVALID_CONFIG`.
+///
+/// **Stability: Provisional.**
+///
+/// # Safety
+///
+/// `builder` must be NULL or returned by `tst_rtsp_server_builder_new`, not
+/// yet freed or consumed.
+#[unsafe(no_mangle)]
+pub unsafe extern "C" fn tst_rtsp_server_builder_publisher_recv_buffer(
+    builder: *mut TstRtspServerBuilder,
+    bytes: u64,
+) {
+    ffi_catch((), || match unsafe { builder.as_mut() } {
+        Some(b) => b.publisher_recv_buffer = bytes,
+        None => set_last_error(TstError::InvalidConfig, "builder is null"),
+    });
+}
+
+/// The size of the socket's send buffer, in bytes, for a connection a reader
+/// plays over: 65536 to 268435456, or 0, the default, for the kernel's own
+/// sizing. It takes effect at the PLAY, when the media goes over the
+/// connection itself (TCP-interleaved). Until then the connection's send side
+/// is asked at 64 KiB, as both sides of every connection are when it is
+/// accepted.
+///
+/// A size bounds the bytes that wait in the kernel for one reader, and with
+/// it the rate the reader can be sent at: about the size for each round trip.
+/// It is what is asked of the system: Linux doubles it, after cutting it to
+/// `net.core.wmem_max`. Linux before 5.15 cannot take a buffer back into its
+/// own sizing: there 0 asks for 1 MiB.
+///
+/// What a set size keeps out of the kernel waits in the mount's queue
+/// (`tst_rtsp_server_builder_fanout_capacity`), which drops the oldest frames
+/// when it is full.
+///
+/// The kernel's memory for those bytes can be more than the size. A
+/// connection found to hold more than 256 KiB above the largest size the
+/// system has reported for its send buffer (Linux reports twice the size
+/// asked) at three checks in a row, each at least a second after the one
+/// before, is reset and counted in
+/// `tst_rtsp_server_connections_reset_send_memory`; one that ends above that
+/// limit is reset at once. This has no setting.
+///
+/// The server sends each frame at once (`TCP_NODELAY`) on every connection.
+///
+/// Linux and Android only: elsewhere the value is checked and has no effect.
+/// A value outside the range is reported by `tst_rtsp_server_builder_start`
+/// (`TST_E_INVALID_CONFIG`).
+///
+/// Must be called before `tst_rtsp_server_builder_start`. A NULL `builder`
+/// sets last-error `TST_E_INVALID_CONFIG`.
+///
+/// **Stability: Provisional.**
+///
+/// # Safety
+///
+/// `builder` must be NULL or returned by `tst_rtsp_server_builder_new`, not
+/// yet freed or consumed.
+#[unsafe(no_mangle)]
+pub unsafe extern "C" fn tst_rtsp_server_builder_reader_send_buffer(
+    builder: *mut TstRtspServerBuilder,
+    bytes: u64,
+) {
+    ffi_catch((), || match unsafe { builder.as_mut() } {
+        Some(b) => b.reader_send_buffer = bytes,
         None => set_last_error(TstError::InvalidConfig, "builder is null"),
     });
 }

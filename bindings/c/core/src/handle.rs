@@ -332,6 +332,14 @@ pub struct TstRtspServerBuilder {
     pub(crate) publish_idle_timeout_secs: u32,
     /// How long an ended connection keeps undelivered bytes, in ms.
     pub(crate) undelivered_timeout_ms: u32,
+    /// How long a peer may acknowledge nothing while a write waits, in ms.
+    pub(crate) write_timeout_ms: u32,
+    /// Receive buffer of a recording publisher's connection; 0 = the kernel's
+    /// own sizing.
+    pub(crate) publisher_recv_buffer: u64,
+    /// Send buffer of a playing reader's connection; 0 = the kernel's own
+    /// sizing.
+    pub(crate) reader_send_buffer: u64,
     /// Whether media may travel over UDP; `None` = the scheme decides (yes on
     /// `rtsp://`, no on `rtsps://`).
     pub(crate) allow_udp_media: Option<bool>,
@@ -372,6 +380,9 @@ impl TstRtspServerBuilder {
             end_publish_mount_on_publisher_exit: false,
             publish_idle_timeout_secs: 0,
             undelivered_timeout_ms: 10_000,
+            write_timeout_ms: 30_000,
+            publisher_recv_buffer: 0,
+            reader_send_buffer: 0,
             allow_udp_media: None,
             accept_digest_without_qop: false,
             max_readers: None,
@@ -443,6 +454,9 @@ impl TstRtspServerBuilder {
             b.publish_idle_timeout(Duration::from_secs(self.publish_idle_timeout_secs as u64));
         }
         b.undelivered_timeout(Duration::from_millis(self.undelivered_timeout_ms as u64));
+        b.write_timeout(Duration::from_millis(self.write_timeout_ms as u64));
+        b.publisher_recv_buffer(self.publisher_recv_buffer);
+        b.reader_send_buffer(self.reader_send_buffer);
         // Unset leaves the scheme's default in place.
         if let Some(yes) = self.allow_udp_media {
             b.allow_udp_media(yes);

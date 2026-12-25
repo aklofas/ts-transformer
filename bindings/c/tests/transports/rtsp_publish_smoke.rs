@@ -75,7 +75,7 @@ fn start_server(accept_unregistered: bool) -> (*mut tstrans::TstRtspServer, u16)
 /// TCP-interleaved, RECORD. Returns the open control connection (the
 /// publisher holds the mount for as long as it stays open) and the RTP
 /// channel the server granted.
-fn publish_mp2t(port: u16, path: &str) -> (TcpStream, u8) {
+pub(crate) fn publish_mp2t(port: u16, path: &str) -> (TcpStream, u8) {
     let mut tcp = TcpStream::connect(("127.0.0.1", port)).expect("publisher connects");
     tcp.set_nodelay(true).unwrap();
     tcp.set_read_timeout(Some(Duration::from_secs(2))).unwrap();

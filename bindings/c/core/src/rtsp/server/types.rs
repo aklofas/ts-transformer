@@ -28,7 +28,7 @@
 //! ```
 
 use std::ffi::CString;
-use std::sync::atomic::AtomicBool;
+use std::sync::atomic::{AtomicBool, AtomicU64};
 use std::sync::{Arc, Mutex};
 
 /// Opaque handle for a started RTSP server.
@@ -57,6 +57,10 @@ pub struct TstRtspServer {
     pub(crate) cancel: tst_rtp::RtspServerCancelHandle,
     /// The ended connections' counter, which goes on after a stop.
     pub(crate) ended: tst_core::net::ended::EndedConnections,
+    /// `ServerStats::write_timeouts`, readable after a stop.
+    pub(crate) write_timeouts: Arc<AtomicU64>,
+    /// `ServerStats::connections_reset_send_memory`, readable after a stop.
+    pub(crate) resets_send_memory: Arc<AtomicU64>,
 }
 
 impl TstRtspServer {
@@ -64,8 +68,11 @@ impl TstRtspServer {
     pub(crate) fn new(server: tst_rtp::RtspServer) -> Self {
         let cancel = server.cancel_handle();
         let ended = server.ended_connections();
+        let (write_timeouts, resets_send_memory) = server.reset_counters();
         Self {
             ended,
+            write_timeouts,
+            resets_send_memory,
             inner: Mutex::new(Some(Arc::new(server))),
             cancel,
         }

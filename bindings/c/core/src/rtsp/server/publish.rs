@@ -28,6 +28,7 @@
 
 use std::ffi::CString;
 use std::os::raw::c_char;
+use std::sync::atomic::Ordering;
 use std::sync::{Arc, Mutex};
 use std::time::{Duration, UNIX_EPOCH};
 
@@ -341,6 +342,20 @@ fn server_counter(
     }
 }
 
+/// Read one of the counters the handle keeps after a stop into `*out`.
+fn kept_counter(
+    server: *mut TstRtspServer,
+    out: *mut u64,
+    pick: fn(&TstRtspServer) -> u64,
+) -> libc::c_int {
+    // SAFETY: caller guarantees NULL or a server that has not been freed.
+    let Some(handle) = (unsafe { server.as_ref() }) else {
+        set_last_error(TstError::InvalidConfig, "server is null");
+        return TstError::InvalidConfig as libc::c_int;
+    };
+    write_u64(out, pick(handle))
+}
+
 /// Publish mounts that currently have a publisher, into `*out`.
 ///
 /// A counter beside `tst_server_stats_t` (whose layout does not change).
@@ -425,11 +440,59 @@ pub unsafe extern "C" fn tst_rtsp_server_connections_reset_undelivered(
     out: *mut u64,
 ) -> libc::c_int {
     crate::panic::ffi_catch(TstError::Internal as libc::c_int, || {
-        let Some(handle) = (unsafe { server.as_ref() }) else {
-            set_last_error(TstError::InvalidConfig, "server is null");
-            return TstError::InvalidConfig as libc::c_int;
-        };
-        write_u64(out, handle.ended.resets())
+        kept_counter(server, out, |s| s.ended.resets())
+    })
+}
+
+/// Connections the server reset because the peer had acknowledged nothing for
+/// the write timeout (`tst_rtsp_server_builder_write_timeout_ms`) while a
+/// write waited, into `*out`. Cumulative over the server's life; none of them
+/// is counted in `tst_rtsp_server_connections_reset_undelivered`. Always 0
+/// off Linux and Android, where the write timeout has no effect.
+///
+/// Works on a stopped server too. Returns `0`, or `TST_E_INVALID_CONFIG` for
+/// a NULL argument.
+///
+/// **Stability: Provisional.**
+///
+/// # Safety
+///
+/// As [`tst_rtsp_server_connections_reset_undelivered`].
+#[unsafe(no_mangle)]
+pub unsafe extern "C" fn tst_rtsp_server_write_timeouts(
+    server: *mut TstRtspServer,
+    out: *mut u64,
+) -> libc::c_int {
+    crate::panic::ffi_catch(TstError::Internal as libc::c_int, || {
+        kept_counter(server, out, |s| s.write_timeouts.load(Ordering::Relaxed))
+    })
+}
+
+/// Connections the server reset because the kernel's memory for what they had
+/// to send was more than their send buffer allows
+/// (`tst_rtsp_server_builder_reader_send_buffer`), which a client that reads
+/// does not normally bring about, into `*out`. Cumulative over the server's
+/// life; none of them is counted in `tst_rtsp_server_write_timeouts` or
+/// `tst_rtsp_server_connections_reset_undelivered`. Always 0 off Linux and
+/// Android, where that memory is not looked at.
+///
+/// Works on a stopped server too. Returns `0`, or `TST_E_INVALID_CONFIG` for
+/// a NULL argument.
+///
+/// **Stability: Provisional.**
+///
+/// # Safety
+///
+/// As [`tst_rtsp_server_connections_reset_undelivered`].
+#[unsafe(no_mangle)]
+pub unsafe extern "C" fn tst_rtsp_server_connections_reset_send_memory(
+    server: *mut TstRtspServer,
+    out: *mut u64,
+) -> libc::c_int {
+    crate::panic::ffi_catch(TstError::Internal as libc::c_int, || {
+        kept_counter(server, out, |s| {
+            s.resets_send_memory.load(Ordering::Relaxed)
+        })
     })
 }
 

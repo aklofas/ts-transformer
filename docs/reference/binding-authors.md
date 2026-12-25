@@ -506,7 +506,7 @@ baseline (by design)" for the full rationale.
   incompatible change to the ABI shape. **0** today.
 - `TST_ABI_VERSION_MINOR` — incremented on additive, source-compatible
   changes (new event kinds, new C entry points, new error codes).
-  **38** today. History (additive bumps only — major stays at 0 pre-1.0):
+  **39** today. History (additive bumps only — major stays at 0 pre-1.0):
     - `1`: receiver-surface initial drop.
     - `2`: `ManagedDemuxReceiver` wired into
       `tst-c`; `TST_EVENT_KIND_RECONNECT_DISCONTINUITY = 6` added; TS-bytes
@@ -898,6 +898,19 @@ baseline (by design)" for the full rationale.
       layout, enum value or error code changed. On Linux and Android every
       RTSP server resets such a connection in the same release (listed in
       the CHANGELOG).
+    - `39` — new symbols `tst_rtsp_server_builder_write_timeout_ms` (how
+      long an RTSP peer may acknowledge nothing while a write to it waits,
+      1000..=300000, default 30000),
+      `tst_rtsp_server_builder_publisher_recv_buffer` and
+      `tst_rtsp_server_builder_reader_send_buffer` (the socket buffer that
+      carries a publisher's or a reader's media, 0 for the kernel's own
+      sizing, the default, or 65536..=268435456), and
+      `tst_rtsp_server_write_timeouts` and
+      `tst_rtsp_server_connections_reset_send_memory` (how many connections
+      the server reset for the write timeout and for their send memory; also
+      read from a stopped server). No existing symbol, layout, enum value or
+      error code changed. On Linux and Android every RTSP server resets such
+      connections in the same release (listed in the CHANGELOG).
 - `TST_ABI_VERSION_PATCH` — incremented on internal fixes that
   preserve both shape and behaviour.
 
