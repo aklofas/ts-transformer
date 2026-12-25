@@ -5,12 +5,14 @@
 use std::io::{ErrorKind, Read, Write};
 use std::net::{SocketAddr, TcpStream};
 use std::os::fd::AsRawFd;
+use std::sync::atomic::Ordering;
 use std::time::{Duration, Instant};
 
 use socket2::SockRef;
 
 use super::RtspServer;
 use super::builder::RtspServerBuilder;
+use super::mount_rules::{MountPolicy, MountRule, RefuseStatus};
 use super::stalled_peer_tests::{
     SEND, START, WAIT, ask_until_blocked, builder, fixtures, option, started,
 };
@@ -19,7 +21,7 @@ use fixtures::raw_rtsp::{header, in_session, request, scaled, session_id};
 use fixtures::raw_rtsp_publisher::{
     RawPublisher, SDP_H264_KLV, SDP_MP2T, frame, rtp_wrap, ts_fixture_packets,
 };
-use fixtures::tcp_reader::{connect, connect_with, play, playing, queues};
+use fixtures::tcp_reader::{connect, connect_with, play, playing, queues, read_out};
 use fixtures::wait_for;
 
 /// `SO_BUF_LOCK`'s bit for the receive side, as [`SEND`] for the send side.
@@ -233,6 +235,17 @@ fn record_opens_the_receive_side_and_play_the_send_side() {
     assert_eq!((opened.set, opened.send), (SEND, START), "a publisher");
 }
 
+#[cfg(feature = "rtsp-server-tls")]
+#[test]
+fn play_over_rtsps_opens_the_send_side() {
+    let certs = fixtures::tls_certs::SelfSignedCert::generate();
+    let mut b = builder("rtsps://127.0.0.1:0", Duration::from_secs(30));
+    b.tls_cert(certs.cert_path.clone(), certs.key_path.clone());
+    let (_rig, port) = started(b);
+    let opened = sizes(&fixtures::tcp_reader::playing_tls(&certs, port).sock);
+    assert_eq!((opened.set, opened.receive), (RECEIVE, START));
+}
+
 #[test]
 fn a_pause_and_a_second_play_leave_the_side_open() {
     let (_rig, port) = started(plain());
@@ -375,6 +388,56 @@ fn a_connection_whose_role_ended_has_the_start_sizes_again() {
     record(&mut client, port, "/pub", 0);
     let opened = sizes(&client);
     assert_eq!((opened.set, opened.send), (SEND, START), "a publisher now");
+}
+
+#[test]
+fn a_reader_its_own_mount_refuses_has_the_start_sizes_again() {
+    let (rig, port) = started(plain());
+    let mut reader = connect(port);
+    let sid = play(&mut reader, port);
+    assert_eq!(sizes(&reader).set, RECEIVE, "the reader's side is open");
+
+    let refuse = MountRule::both(MountPolicy::Refuse(RefuseStatus::Forbidden));
+    rig.server.mount_rules().set("/live", refuse).unwrap();
+    let refused = in_session(&mut reader, port, "PLAY", "/live", 3, &sid);
+    assert!(refused.contains(" 403 "), "{refused}");
+    until_at_the_start(&reader);
+}
+
+/// A reply behind a full side would otherwise wait until the side has
+/// drained to the start size.
+#[test]
+fn the_sizes_go_back_only_after_the_reply() {
+    let mut b = plain();
+    // A set size: a side that grew would have room for the reply.
+    b.reader_send_buffer = 1024 * 1024;
+    let (rig, port) = started(b);
+    let mut reader = connect(port);
+    let sid = play(&mut reader, port);
+    rig.fill(&reader);
+    let full = sizes(&reader);
+    assert!(
+        full.send > START,
+        "the row's precondition is not met: {full:?}"
+    );
+
+    let teardown = format!(
+        "TEARDOWN rtsp://127.0.0.1:{port}/live RTSP/1.0\r\nCSeq: 3\r\nSession: {sid}\r\n\r\n"
+    );
+    reader.write_all(teardown.as_bytes()).unwrap();
+    wait_for(scaled(WAIT), || {
+        (rig.state().active_readers.load(Ordering::Relaxed) == 0).then_some(())
+    });
+    // Sizes that do not wait for the reply would be back by then.
+    std::thread::sleep(Duration::from_millis(200));
+    assert_eq!(sizes(&reader), full);
+
+    let (stream, end) = read_out(&reader);
+    assert_eq!(end, None, "the server ends the connection in order");
+    assert!(
+        stream.windows(13).any(|w| w == b"RTSP/1.0 200 "),
+        "no reply to the TEARDOWN"
+    );
 }
 
 /// 50 Mbit/s for two seconds.
