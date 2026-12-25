@@ -511,11 +511,8 @@ impl AsyncRead for SharedTcp {
     ) -> Poll<io::Result<()>> {
         loop {
             ready!(self.0.tcp.poll_read_ready(cx))?;
-            match self.0.tcp.try_read(buf.initialize_unfilled()) {
-                Ok(n) => {
-                    buf.advance(n);
-                    return Poll::Ready(Ok(()));
-                }
+            match self.0.tcp.try_read_buf(buf) {
+                Ok(_) => return Poll::Ready(Ok(())),
                 Err(e) if e.kind() == ErrorKind::WouldBlock => {}
                 Err(e) => return Poll::Ready(Err(e)),
             }
@@ -851,6 +848,51 @@ pub(super) mod tests {
         drop(client);
         assert!(tcp.read(&mut [0u8; 8]).await.is_err(), "no reset");
         tcp.shutdown().await.unwrap();
+    }
+
+    async fn accepted_by_a_server() -> (SharedTcp, std::net::TcpStream) {
+        let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
+        let peer = std::net::TcpStream::connect(listener.local_addr().unwrap()).unwrap();
+        let (tcp, _) = listener.accept().await.unwrap();
+        (SharedTcp::new(tcp, TIMEOUT), peer)
+    }
+
+    /// The caller's room may be large and is not the read's to prepare.
+    #[tokio::test]
+    async fn a_read_touches_only_the_room_it_fills_loopback() {
+        use std::io::Write;
+        let (mut tcp, mut peer) = accepted_by_a_server().await;
+        peer.write_all(b"0123456789").unwrap();
+        let mut room = vec![std::mem::MaybeUninit::uninit(); 64 * 1024];
+        let mut buf = ReadBuf::uninit(&mut room);
+        std::future::poll_fn(|cx| Pin::new(&mut tcp).poll_read(cx, &mut buf))
+            .await
+            .unwrap();
+        assert_eq!(buf.filled(), b"0123456789");
+        assert_eq!(buf.initialized().len(), 10);
+    }
+
+    #[tokio::test]
+    async fn a_read_waits_for_bytes_and_ends_with_the_peer_loopback() {
+        use std::io::Write;
+        use tokio::io::AsyncReadExt;
+        let (mut tcp, mut peer) = accepted_by_a_server().await;
+        peer.write_all(b"x").unwrap();
+        // More room than bytes: the socket still counts as readable after it.
+        assert_eq!(tcp.read(&mut [0; 8]).await.unwrap(), 1);
+
+        let mut room = [std::mem::MaybeUninit::uninit(); 8];
+        let mut buf = ReadBuf::uninit(&mut room);
+        let mut cx = Context::from_waker(std::task::Waker::noop());
+        let r = Pin::new(&mut tcp).poll_read(&mut cx, &mut buf);
+        assert!(r.is_pending(), "{r:?}");
+        assert!(buf.filled().is_empty());
+
+        peer.shutdown(Shutdown::Write).unwrap();
+        std::future::poll_fn(|cx| Pin::new(&mut tcp).poll_read(cx, &mut buf))
+            .await
+            .unwrap();
+        assert!(buf.filled().is_empty());
     }
 
     /// One warning a cut: the peer's address, how much was not acknowledged
