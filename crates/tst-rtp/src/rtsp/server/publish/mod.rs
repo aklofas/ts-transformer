@@ -52,15 +52,23 @@ pub enum PublishShape {
 // supported surface.
 #[doc(hidden)]
 pub fn drain_interleaved_head(buf: &mut Vec<u8>, route: &mut dyn FnMut(u8, &[u8])) -> bool {
-    while buf.first() == Some(&b'$') {
-        let Some((channel, total_len)) = crate::rtsp::framing::parse_binary_frame_header(buf)
+    // Drained once at the end: a drain moves all that is behind it, and one
+    // read may hold many frames.
+    let mut at = 0;
+    let whole = loop {
+        let head = &buf[at..];
+        if head.first() != Some(&b'$') {
+            break true;
+        }
+        let Some((channel, total_len)) = crate::rtsp::framing::parse_binary_frame_header(head)
         else {
-            return false;
+            break false;
         };
-        route(channel, &buf[4..total_len]);
-        buf.drain(..total_len);
-    }
-    true
+        route(channel, &head[4..total_len]);
+        at += total_len;
+    };
+    buf.drain(..at);
+    whole
 }
 
 #[cfg(test)]
@@ -91,5 +99,103 @@ mod tests {
         assert!(drain_interleaved_head(&mut buf, &mut route));
         assert_eq!(routed, vec![(1u8, b"ab".to_vec()), (0u8, b"c".to_vec())]);
         assert_eq!(buf, b"OPTIONS * RTSP/1.0\r\n\r\n");
+    }
+
+    fn frame(channel: u8, payload: &[u8]) -> Vec<u8> {
+        let mut f = vec![b'$', channel];
+        f.extend_from_slice(&(payload.len() as u16).to_be_bytes());
+        f.extend_from_slice(payload);
+        f
+    }
+
+    type Drain = fn(&mut Vec<u8>, &mut dyn FnMut(u8, &[u8])) -> bool;
+
+    type Frames = Vec<(u8, Vec<u8>)>;
+
+    /// What `drain` answers, what it routes and what it leaves.
+    fn outcome(drain: Drain, bytes: &[u8]) -> (bool, Frames, Vec<u8>) {
+        let (mut buf, mut routed) = (bytes.to_vec(), Vec::new());
+        let whole = drain(&mut buf, &mut |ch, p| routed.push((ch, p.to_vec())));
+        (whole, routed, buf)
+    }
+
+    #[test]
+    fn many_frames_are_routed_and_what_follows_stays_at_the_head() {
+        let frames: Frames = (0..50).map(|i| (i, vec![i; 20 * i as usize])).collect();
+        let wire: Vec<u8> = frames.iter().flat_map(|(ch, p)| frame(*ch, p)).collect();
+        for (rest, whole) in [
+            (&b"$\x00\x00\x10abc"[..], false),
+            (b"$\x00\x00", false),
+            (b"OPTIONS", true),
+            (b"\x00$\x00\x00\x00", true),
+        ] {
+            let expected = (whole, frames.clone(), rest.to_vec());
+            let bytes = [&wire[..], rest].concat();
+            assert_eq!(
+                outcome(drain_interleaved_head, &bytes),
+                expected,
+                "{rest:?}"
+            );
+        }
+    }
+
+    #[test]
+    fn one_frame_and_an_empty_buffer_leave_nothing() {
+        let one = (true, vec![(3, b"ab".to_vec())], Vec::new());
+        assert_eq!(outcome(drain_interleaved_head, &frame(3, b"ab")), one);
+        let none = (true, Vec::new(), Vec::new());
+        assert_eq!(outcome(drain_interleaved_head, b""), none);
+    }
+
+    /// Frame by frame, as the function is described.
+    fn drain_one_by_one(buf: &mut Vec<u8>, route: &mut dyn FnMut(u8, &[u8])) -> bool {
+        while buf.first() == Some(&b'$') {
+            let Some((channel, total_len)) = crate::rtsp::framing::parse_binary_frame_header(buf)
+            else {
+                return false;
+            };
+            route(channel, &buf[4..total_len]);
+            buf.drain(..total_len);
+        }
+        true
+    }
+
+    #[test]
+    fn frames_drained_together_are_the_frames_drained_one_by_one() {
+        // A linear congruential generator, its high bits.
+        let mut state = 1u32;
+        let mut below = |n: usize| {
+            state = state.wrapping_mul(1_664_525).wrapping_add(1_013_904_223);
+            (state >> 8) as usize % n
+        };
+        let (mut whole, mut partial, mut many) = (0, 0, 0);
+        for _ in 0..500 {
+            let mut bytes = Vec::new();
+            for _ in 0..below(12) {
+                if below(8) == 0 {
+                    bytes.extend_from_slice(b"OPTIONS * RTSP/1.0\r\n\r\n");
+                } else {
+                    // `$` inside a payload is no frame.
+                    let payload = vec![b"$\x00a"[below(3)]; below(300)];
+                    bytes.extend(frame(below(256) as u8, &payload));
+                }
+            }
+            if below(2) == 0 {
+                bytes.truncate(below(bytes.len() + 1));
+            }
+            let expected = outcome(drain_one_by_one, &bytes);
+            assert_eq!(
+                outcome(drain_interleaved_head, &bytes),
+                expected,
+                "{bytes:?}"
+            );
+            whole += usize::from(expected.0);
+            partial += usize::from(!expected.0);
+            many += usize::from(expected.1.len() > 1);
+        }
+        assert!(
+            whole > 50 && partial > 50 && many > 50,
+            "{whole} {partial} {many}"
+        );
     }
 }
