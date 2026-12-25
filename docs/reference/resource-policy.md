@@ -192,7 +192,9 @@ the Notice of `stop()` and the TLS handshake. At the default a connection
 without a session is closed by the 30 s admission limit first; with a shorter
 `write_timeout` the reset can come before it. The server checks once a second
 (more often for a `write_timeout` under 10 s): the reset came 30.3 to 31.3 s
-after the last acknowledgement (measured on Linux). Over `rtsps://`, when the
+after the last acknowledgement when a write already waited (measured on
+Linux); when none did, the time starts when the next write begins to wait.
+Over `rtsps://`, when the
 server is ending the connection for another reason, such as an idle timeout,
 and the peer has taken nothing for the whole `write_timeout` by then, the end
 is a reset counted in `write_timeouts`, and the log holds both warnings.
@@ -204,14 +206,20 @@ is a reset counted in `write_timeouts`, and the log holds both warnings.
   that is not this rule). mpv 0.37 with its default settings sends none and
   stops reading; once the buffers between the two are full a write waits, and
   `write_timeout` later the connection is reset. Measured on Linux 7.0 over
-  loopback without delay, at the default `write_timeout`: with a stream of
+  loopback without delay, at the default `write_timeout` and with a mount that
+  queued 2 048 packets (`fanout_capacity`, 256 by default): with a stream of
   3 Mbit/s the write began to wait 8 to 13 s after the pause began and the
   reset came 38 to 43 s after it (ten runs); with 20 Mbit/s the reset came 33
   to 34 s after it (three runs). A pause of 33 s at 3 Mbit/s was kept (six
-  runs), and the media the mount's queue could not hold meanwhile was dropped.
+  runs), but the media the mount's queue could not hold meanwhile was dropped:
+  in the three runs watched for 40 s after play went on, the picture stood
+  still for about 20 s, beginning about 10 s into them.
   With `--cache=yes` mpv goes on reading for as long as its cache has room: no
   write waited in a pause of 75 s (three runs). Raise `write_timeout` for
-  longer pauses.
+  longer pauses. A peer that sends nothing while it does not read is ended by
+  the session idle bound as well, `session_timeout` plus half of it after the
+  last thing it sent (90 s at the default), whatever `write_timeout` is: for a
+  pause or an outage longer than that, raise `session_timeout` too.
 - **A dead link can meet it.** A link dead for up to about 14 s is usually
   survived: none of 78 such connections was reset, one of 30 was after 16 s,
   and 14 of 30 after 20 s (measured on Linux, round trips of 0 to 200 ms). The
@@ -266,7 +274,7 @@ maximum of 32 MiB and a `tcp_wmem` maximum of 4 MiB:
 | Connection | Most held when measured | How long |
 |---|---|---|
 | without a credential | 0.29 MB | about 30 s, then up to `undelivered_timeout` as an [ended connection](#ended-connections-of-the-rtsp-server) |
-| with a session that never plays | 0.26 MB (measured without `TCP_NODELAY`) | until `write_timeout` after its last acknowledgement |
+| with a session that never plays | 0.26 MB (measured without `TCP_NODELAY`) | until `write_timeout` after a write to it has begun to wait |
 | reader over TCP, the system's sizing | 4.4 MB | the same |
 | reader over TCP, `reader_send_buffer` 1 MiB | 2.3 MB | the same |
 | publisher over TCP, the system's sizing | 32.9 MB | the same |

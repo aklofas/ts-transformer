@@ -534,7 +534,10 @@ pub unsafe extern "C" fn tst_rtsp_server_builder_undelivered_timeout_ms(
 /// 6.1 and GStreamer 1.24 do). mpv 0.37 with its default settings sends none
 /// and stops reading: once the buffers between the two are full a write waits,
 /// and the timeout later the connection is reset; `--cache=yes` puts that off
-/// for as long as its cache has room. Raise the timeout for longer pauses.
+/// for as long as its cache has room. Raise the timeout for longer pauses; a
+/// player that sends nothing while it is paused is also ended by the session
+/// timeout (`tst_rtsp_server_builder_session_timeout`), which then has to be
+/// raised with it.
 ///
 /// Linux and Android only: elsewhere the value is checked and has no effect.
 /// A value outside the range is reported by `tst_rtsp_server_builder_start`

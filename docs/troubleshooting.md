@@ -1090,10 +1090,11 @@ keeps its connection under this rule (ffplay 6.1 and GStreamer 1.24 do). mpv
 0.37 with its default settings sends none and stops reading; once the buffers
 between the two are full a write waits, and `write_timeout` later the
 connection is reset. Measured on Linux 7.0 over loopback without delay, at the
-default `write_timeout`: with a stream of 3 Mbit/s the write began to wait 8 to
-13 s after the pause began and the reset came 38 to 43 s after it (ten runs);
-with 20 Mbit/s the reset came 33 to 34 s after it (three runs). A link dead for
-up to about 14 s is usually survived; a longer outage can be enough, because
+default `write_timeout` and with a mount that queued 2 048 packets
+(`fanout_capacity`, 256 by default): with a stream of 3 Mbit/s the write began
+to wait 8 to 13 s after the pause began and the reset came 38 to 43 s after it
+(ten runs); with 20 Mbit/s the reset came 33 to 34 s after it (three runs). A
+link dead for up to about 14 s is usually survived; a longer outage can be enough, because
 TCP sends again at doubling intervals (measured on Linux).
 
 With the log line "the connection held more send memory than its send buffer
@@ -1109,7 +1110,9 @@ round trip of about 2 s could. See
 `tst_rtsp_server_builder_write_timeout_ms(builder, 300000)` in C,
 `RtspServerConfig(write_timeout_ms=300000)` in Python,
 `RtspServerConfig.builder().writeTimeoutMs(300_000)` on the JVM; 300 s is the
-most, and it cannot be turned off. For mpv, `--cache=yes` avoids the reset for
+most, and it cannot be turned off. A peer that sends nothing is also ended by
+the session idle bound, 90 s at the default: for more than about a minute raise
+`session_timeout` as well. For mpv, `--cache=yes` avoids the reset for
 as long as its cache has room. The memory check has no setting.
 
 ## RTSP push

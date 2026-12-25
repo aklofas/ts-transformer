@@ -145,7 +145,8 @@ pub(crate) enum EndedFor {
 /// taken write has followed.
 #[derive(Debug)]
 struct Stall {
-    /// When the peer last acknowledged something, as far as is known.
+    /// When the write began to wait, or the last look since that found the
+    /// peer had acknowledged something.
     since: Instant,
     /// The last poll of a write that waited.
     seen: Instant,
