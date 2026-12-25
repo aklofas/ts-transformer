@@ -164,6 +164,9 @@ jni_native! {
         allow_udp_media: jint,
         accept_digest_without_qop: jboolean,
         undelivered_timeout_ms: jlong,
+        write_timeout_ms: jlong,
+        publisher_recv_buffer: jlong,
+        reader_send_buffer: jlong,
         def_pub_kind: jint,
         def_pub_status: jint,
         def_pub_users: JObjectArray<'local>,
@@ -276,6 +279,11 @@ jni_native! {
             if undelivered_timeout_ms > 0 {
                 builder.undelivered_timeout(Duration::from_millis(undelivered_timeout_ms as u64));
             }
+            if write_timeout_ms > 0 {
+                builder.write_timeout(Duration::from_millis(write_timeout_ms as u64));
+            }
+            builder.publisher_recv_buffer(publisher_recv_buffer.max(0) as u64);
+            builder.reader_send_buffer(reader_send_buffer.max(0) as u64);
             if publish_idle_timeout_ms > 0 {
                 builder.publish_idle_timeout(Duration::from_millis(publish_idle_timeout_ms as u64));
             }

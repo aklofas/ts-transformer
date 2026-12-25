@@ -202,8 +202,52 @@ class RtspServerConfigTest {
     }
 
     @Test
+    void writeTimeoutMsRoundTrips() {
+        assertTrue(RtspServerConfig.builder().build().writeTimeoutMs().isEmpty());
+        for (long ms : new long[] {1_000, 300_000}) {
+            RtspServerConfig c = RtspServerConfig.builder().writeTimeoutMs(ms).build();
+            assertEquals(ms, c.writeTimeoutMs().orElseThrow());
+            assertTrue(c.toString().contains("writeTimeoutMs=" + ms));
+        }
+        for (long ms : new long[] {-1, 0, 999, 300_001}) {
+            assertThrows(IllegalArgumentException.class,
+                () -> RtspServerConfig.builder().writeTimeoutMs(ms).build());
+        }
+    }
+
+    @Test
+    void publisherRecvBufferRoundTrips() {
+        assertTrue(RtspServerConfig.builder().build().publisherRecvBuffer().isEmpty());
+        for (long bytes : new long[] {0, 65_536, 268_435_456}) {
+            RtspServerConfig c = RtspServerConfig.builder().publisherRecvBuffer(bytes).build();
+            assertEquals(bytes, c.publisherRecvBuffer().orElseThrow());
+            assertTrue(c.toString().contains("publisherRecvBuffer=" + bytes));
+        }
+        for (long bytes : new long[] {-1, 1, 65_535, 268_435_457}) {
+            IllegalArgumentException e = assertThrows(IllegalArgumentException.class,
+                () -> RtspServerConfig.builder().publisherRecvBuffer(bytes).build());
+            assertTrue(e.getMessage().contains("publisherRecvBuffer"), e.getMessage());
+        }
+    }
+
+    @Test
+    void readerSendBufferRoundTrips() {
+        assertTrue(RtspServerConfig.builder().build().readerSendBuffer().isEmpty());
+        for (long bytes : new long[] {0, 65_536, 268_435_456}) {
+            RtspServerConfig c = RtspServerConfig.builder().readerSendBuffer(bytes).build();
+            assertEquals(bytes, c.readerSendBuffer().orElseThrow());
+            assertTrue(c.toString().contains("readerSendBuffer=" + bytes));
+        }
+        for (long bytes : new long[] {-1, 1, 65_535, 268_435_457}) {
+            IllegalArgumentException e = assertThrows(IllegalArgumentException.class,
+                () -> RtspServerConfig.builder().readerSendBuffer(bytes).build());
+            assertTrue(e.getMessage().contains("readerSendBuffer"), e.getMessage());
+        }
+    }
+
+    @Test
     void serverStatsRecordRoundTrips() {
-        ServerStats s = new ServerStats(1L, 2L, 3L, 4L, 5L, 6L, 7L, 8L);
+        ServerStats s = new ServerStats(1L, 2L, 3L, 4L, 5L, 6L, 7L, 8L, 9L, 10L);
         assertEquals(1L, s.activeSessions());
         assertEquals(2L, s.totalRtpPacketsSent());
         assertEquals(3L, s.totalRtpBytesSent());
@@ -212,6 +256,8 @@ class RtspServerConfigTest {
         assertEquals(6L, s.totalRtpPacketsReceived());
         assertEquals(7L, s.totalRtpBytesReceived());
         assertEquals(8L, s.connectionsResetUndelivered());
+        assertEquals(9L, s.writeTimeouts());
+        assertEquals(10L, s.connectionsResetSendMemory());
     }
 
     @Test

@@ -275,7 +275,89 @@ class RtspServerEndTest {
         }
     }
 
+    /** A live connection whose reader has stopped reading; the stopped server still counts it. */
+    @Test
+    @Timeout(60)
+    void aReaderThatStopsReadingIsResetAtTheWriteTimeout() throws Exception {
+        assumeLinux();
+        long timeoutMs = 1_000;
+        byte[] nal = new byte[32 * 1024];
+        java.util.Arrays.fill(nal, (byte) 0xBB);
+        System.arraycopy(new byte[] {0, 0, 0, 1, 0x65}, 0, nal, 0, 5);
+        try (RtspServer server = RtspServer.start(RtspServerConfig.builder()
+                 .bindAddr("127.0.0.1:0")
+                 .gracefulShutdownDrainMs(50)
+                 .writeTimeoutMs(timeoutMs)
+                 .build());
+             MountHandle mount = server.addUnicastMount("/live", roundtripConfig());
+             RawPlayer player = new RawPlayer(port(server), "/live")) {
+            long began = System.nanoTime();
+            while (server.stats().writeTimeouts() == 0) {
+                assertTrue(System.nanoTime() - began < TimeUnit.SECONDS.toNanos(10), "not reset");
+                mount.pushVideo(nal, 0, true);
+                Thread.sleep(5);
+            }
+            long tookMs = TimeUnit.NANOSECONDS.toMillis(System.nanoTime() - began);
+            assertTrue(tookMs >= timeoutMs, () -> "reset after " + tookMs + " ms");
+            server.stop();
+            ServerStats stats = server.stats();
+            assertEquals(1, stats.writeTimeouts());
+            assertEquals(0, stats.connectionsResetSendMemory());
+            assertEquals(0, stats.connectionsResetUndelivered());
+        }
+    }
+
+    /**
+     * Each role's own side has the size set, which Linux doubles; the other side keeps what
+     * every connection starts with. Java cannot ask the server's socket, so {@code ss} does.
+     */
+    @Test
+    @Timeout(60)
+    void theTwoBufferSizesReachTheConnectionsOfTheirRoles() throws Exception {
+        assumeLinux();
+        boolean ss = new java.io.File("/usr/bin/ss").canExecute();
+        String ci = System.getenv("CI");
+        // A CI machine without it would leave the two sizes' way through the native call unchecked.
+        assertTrue(ss || ci == null || ci.isEmpty(), "needs ss (iproute2) on a CI machine");
+        assumeTrue(ss, "needs ss (iproute2)");
+        String start = Integer.toString(2 * 64 * 1024);
+        try (RtspServer server = RtspServer.start(RtspServerConfig.builder()
+                 .bindAddr("127.0.0.1:0")
+                 .gracefulShutdownDrainMs(50)
+                 .publisherRecvBuffer(96 * 1024)
+                 .readerSendBuffer(160 * 1024)
+                 .build());
+             MountHandle live = server.addUnicastMount("/live", roundtripConfig());
+             PublishMount pub = server.addPublishMount("/pub")) {
+            int port = port(server);
+            try (RtspPushSession push = RtspClient.push(
+                    RtspClientConfig.of("rtsp://127.0.0.1:" + port + "/pub"),
+                    PushDescription.mp2t())) {
+                // The server's one connection.
+                assertBuffers("sport = :" + port, Integer.toString(2 * 96 * 1024), start);
+            }
+            try (RawPlayer player = new RawPlayer(port, "/live")) {
+                assertBuffers("sport = :" + port + " and dport = :" + player.sock.getLocalPort(),
+                    start, Integer.toString(2 * 160 * 1024));
+            }
+        }
+    }
+
     // ── helpers ──────────────────────────────────────────────────────────────
+
+    /** The receive and the send buffer of the one established connection {@code filter} names. */
+    private static void assertBuffers(String filter, String receive, String send)
+        throws Exception {
+        Process ss = new ProcessBuilder("/usr/bin/ss", "-tmnH", "state", "established", filter)
+            .redirectErrorStream(true).start();
+        String out = new String(ss.getInputStream().readAllBytes(), StandardCharsets.UTF_8);
+        assertEquals(0, ss.waitFor(), out);
+        java.util.regex.Matcher m = java.util.regex.Pattern
+            .compile("skmem:\\(r\\d+,rb(\\d+),t\\d+,tb(\\d+),").matcher(out);
+        assertTrue(m.find(), () -> "no connection: " + out);
+        assertEquals(receive + " " + send, m.group(1) + " " + m.group(2), out);
+        assertFalse(m.find(), () -> "more than one connection: " + out);
+    }
 
     private static void assumeLinux() {
         assumeTrue(isLinux(), "RTSP live server gated to Linux (real sockets + tokio runtime)");

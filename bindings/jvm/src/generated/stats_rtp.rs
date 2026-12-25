@@ -177,21 +177,80 @@ pub(crate) fn build_server_stats<'l>(
     env: &mut Env<'l>,
     r: &tst_rtp::ServerStats,
 ) -> jni::errors::Result<JObject<'l>> {
-    env.ensure_local_capacity(48)?;
-    let obj = env.new_object(
-        crate::jutil::FindClass(jni_str!("org/tstrans/rtp/ServerStats")),
-        jni_sig!("(JJJJJJJJ)V"),
-        &[
-            JValue::Long(r.active_sessions as i64),
-            JValue::Long(r.total_rtp_packets_sent as i64),
-            JValue::Long(r.total_rtp_bytes_sent as i64),
-            JValue::Long(r.mounts as i64),
-            JValue::Long(r.active_publishers as i64),
-            JValue::Long(r.total_rtp_packets_received as i64),
-            JValue::Long(r.total_rtp_bytes_received as i64),
-            JValue::Long(r.connections_reset_undelivered as i64),
-        ],
+    env.ensure_local_capacity(52)?;
+    let b = env.new_object(
+        crate::jutil::FindClass(jni_str!("org/tstrans/rtp/ServerStats$Builder")),
+        jni_sig!("()V"),
+        &[],
     )?;
+    env.call_method(
+        &b,
+        jni_str!("activeSessions"),
+        jni_sig!("(J)Lorg/tstrans/rtp/ServerStats$Builder;"),
+        &[JValue::Long(r.active_sessions as i64)],
+    )?;
+    env.call_method(
+        &b,
+        jni_str!("totalRtpPacketsSent"),
+        jni_sig!("(J)Lorg/tstrans/rtp/ServerStats$Builder;"),
+        &[JValue::Long(r.total_rtp_packets_sent as i64)],
+    )?;
+    env.call_method(
+        &b,
+        jni_str!("totalRtpBytesSent"),
+        jni_sig!("(J)Lorg/tstrans/rtp/ServerStats$Builder;"),
+        &[JValue::Long(r.total_rtp_bytes_sent as i64)],
+    )?;
+    env.call_method(
+        &b,
+        jni_str!("mounts"),
+        jni_sig!("(J)Lorg/tstrans/rtp/ServerStats$Builder;"),
+        &[JValue::Long(r.mounts as i64)],
+    )?;
+    env.call_method(
+        &b,
+        jni_str!("activePublishers"),
+        jni_sig!("(J)Lorg/tstrans/rtp/ServerStats$Builder;"),
+        &[JValue::Long(r.active_publishers as i64)],
+    )?;
+    env.call_method(
+        &b,
+        jni_str!("totalRtpPacketsReceived"),
+        jni_sig!("(J)Lorg/tstrans/rtp/ServerStats$Builder;"),
+        &[JValue::Long(r.total_rtp_packets_received as i64)],
+    )?;
+    env.call_method(
+        &b,
+        jni_str!("totalRtpBytesReceived"),
+        jni_sig!("(J)Lorg/tstrans/rtp/ServerStats$Builder;"),
+        &[JValue::Long(r.total_rtp_bytes_received as i64)],
+    )?;
+    env.call_method(
+        &b,
+        jni_str!("connectionsResetUndelivered"),
+        jni_sig!("(J)Lorg/tstrans/rtp/ServerStats$Builder;"),
+        &[JValue::Long(r.connections_reset_undelivered as i64)],
+    )?;
+    env.call_method(
+        &b,
+        jni_str!("writeTimeouts"),
+        jni_sig!("(J)Lorg/tstrans/rtp/ServerStats$Builder;"),
+        &[JValue::Long(r.write_timeouts as i64)],
+    )?;
+    env.call_method(
+        &b,
+        jni_str!("connectionsResetSendMemory"),
+        jni_sig!("(J)Lorg/tstrans/rtp/ServerStats$Builder;"),
+        &[JValue::Long(r.connections_reset_send_memory as i64)],
+    )?;
+    let obj = env
+        .call_method(
+            &b,
+            jni_str!("build"),
+            jni_sig!("()Lorg/tstrans/rtp/ServerStats;"),
+            &[],
+        )?
+        .l()?;
     Ok(obj)
 }
 

@@ -92,6 +92,8 @@ public final class RtspServer extends NativeHandle {
             config.publishIdleTimeoutMs(),
             config.allowUdpMedia().map(b -> b ? 1 : 0).orElse(-1),
             config.acceptDigestWithoutQop(), config.undeliveredTimeoutMs().orElse(0),
+            config.writeTimeoutMs().orElse(0), config.publisherRecvBuffer().orElse(0),
+            config.readerSendBuffer().orElse(0),
             dflt == null ? -1 : dp.kind(), dflt == null ? 0 : dp.statusCode(),
             dflt == null ? null : dp.usernames(), dflt == null ? null : dp.passwords(),
             dflt == null ? 0 : dr.kind(), dflt == null ? 0 : dr.statusCode(),
@@ -372,7 +374,8 @@ public final class RtspServer extends NativeHandle {
         String authUser, String authPassword, String tlsCert, String tlsKey,
         boolean acceptUnregisteredPublishers, boolean endPublishMountOnPublisherExit,
         long publishIdleTimeoutMs, int allowUdpMedia, boolean acceptDigestWithoutQop,
-        long undeliveredTimeoutMs,
+        long undeliveredTimeoutMs, long writeTimeoutMs, long publisherRecvBuffer,
+        long readerSendBuffer,
         int defPubKind, int defPubStatus, String[] defPubUsers, String[] defPubPasswords,
         int defReadKind, int defReadStatus, String[] defReadUsers, String[] defReadPasswords)
         throws RtspException;

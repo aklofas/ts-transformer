@@ -37,6 +37,9 @@ public final class RtspServerConfig {
     private final Boolean allowUdpMedia;       // nullable: decided by the bind's scheme
     private final boolean acceptDigestWithoutQop;
     private final Long undeliveredTimeoutMs;   // nullable: the server's default
+    private final Long writeTimeoutMs;         // nullable: the server's default
+    private final Long publisherRecvBuffer;    // nullable: the server's default
+    private final Long readerSendBuffer;       // nullable: the server's default
 
     private RtspServerConfig(Builder b) {
         this.bindAddr = b.bindAddr;
@@ -55,6 +58,9 @@ public final class RtspServerConfig {
         this.allowUdpMedia = b.allowUdpMedia;
         this.acceptDigestWithoutQop = b.acceptDigestWithoutQop;
         this.undeliveredTimeoutMs = b.undeliveredTimeoutMs;
+        this.writeTimeoutMs = b.writeTimeoutMs;
+        this.publisherRecvBuffer = b.publisherRecvBuffer;
+        this.readerSendBuffer = b.readerSendBuffer;
     }
 
     /** Config with the default field set, bound to {@code bindAddr}. */
@@ -147,6 +153,33 @@ public final class RtspServerConfig {
             ? OptionalLong.empty() : OptionalLong.of(undeliveredTimeoutMs);
     }
 
+    /**
+     * How long a peer may acknowledge nothing while a write to it waits, in
+     * milliseconds, if set. See {@link Builder#writeTimeoutMs(long)}.
+     */
+    public OptionalLong writeTimeoutMs() {
+        return writeTimeoutMs == null
+            ? OptionalLong.empty() : OptionalLong.of(writeTimeoutMs);
+    }
+
+    /**
+     * The receive buffer of a connection a publisher records over, in bytes, if set. See
+     * {@link Builder#publisherRecvBuffer(long)}.
+     */
+    public OptionalLong publisherRecvBuffer() {
+        return publisherRecvBuffer == null
+            ? OptionalLong.empty() : OptionalLong.of(publisherRecvBuffer);
+    }
+
+    /**
+     * The send buffer of a connection a reader plays over, in bytes, if set. See
+     * {@link Builder#readerSendBuffer(long)}.
+     */
+    public OptionalLong readerSendBuffer() {
+        return readerSendBuffer == null
+            ? OptionalLong.empty() : OptionalLong.of(readerSendBuffer);
+    }
+
     @Override public String toString() {
         return "RtspServerConfig(bindAddr=" + Redact.url(bindAddr)
             + ", auth=" + (auth != null ? "<auth>" : "None")
@@ -164,7 +197,12 @@ public final class RtspServerConfig {
             + ", allowUdpMedia=" + (allowUdpMedia != null ? allowUdpMedia : "None")
             + ", acceptDigestWithoutQop=" + acceptDigestWithoutQop
             + ", undeliveredTimeoutMs="
-            + (undeliveredTimeoutMs != null ? undeliveredTimeoutMs : "None") + ")";
+            + (undeliveredTimeoutMs != null ? undeliveredTimeoutMs : "None")
+            + ", writeTimeoutMs=" + (writeTimeoutMs != null ? writeTimeoutMs : "None")
+            + ", publisherRecvBuffer="
+            + (publisherRecvBuffer != null ? publisherRecvBuffer : "None")
+            + ", readerSendBuffer="
+            + (readerSendBuffer != null ? readerSendBuffer : "None") + ")";
     }
 
     /** Builder for {@link RtspServerConfig}. Defaults match tst-py. */
@@ -185,6 +223,9 @@ public final class RtspServerConfig {
         private Boolean allowUdpMedia;
         private boolean acceptDigestWithoutQop;
         private Long undeliveredTimeoutMs;
+        private Long writeTimeoutMs;
+        private Long publisherRecvBuffer;
+        private Long readerSendBuffer;
 
         private Builder() {}
 
@@ -352,6 +393,94 @@ public final class RtspServerConfig {
             return this;
         }
 
+        /**
+         * How long a peer, a reader or a publisher, may acknowledge nothing while a write to it
+         * waits; unset, 30&nbsp;s. It covers every write of the connection: media, replies, the
+         * Notice of {@link RtspServer#stop()} and, over {@code rtsps://}, the TLS handshake.
+         * When it has passed the server resets the connection, which discards the bytes it
+         * holds, logs one warning and counts it in {@link ServerStats#writeTimeouts()}. Any
+         * byte the peer acknowledges starts the time again, so a slow reader is kept. A
+         * connection that waits for nothing, such as one over which no media is sent, is not
+         * ended by it. An ended connection has {@link #undeliveredTimeoutMs(long)} instead.
+         *
+         * <p>A player that sends {@code PAUSE} keeps its connection under this rule (ffplay 6.1
+         * and GStreamer 1.24 do). mpv 0.37 with its default settings sends none and stops
+         * reading, so a pause of more than about 30&nbsp;s ends in a reset (measured 37&nbsp;s
+         * after the key at 3&nbsp;Mbit/s); {@code --cache=yes} avoids that for as long as its
+         * cache has room. Raise the timeout for longer pauses.
+         *
+         * <p>Linux and Android only: elsewhere the value is checked and has no effect.
+         *
+         * <p><b>Stability: Provisional.</b>
+         *
+         * @param v the timeout in milliseconds, 1&nbsp;000 to 300&nbsp;000; checked at
+         *     {@link #build()}
+         */
+        public Builder writeTimeoutMs(long v) {
+            this.writeTimeoutMs = v;
+            return this;
+        }
+
+        /**
+         * The size of the socket's receive buffer for a connection a publisher records over;
+         * unset or 0, the kernel's own sizing. It takes effect at the RECORD, when at least one
+         * track comes over the connection itself (TCP-interleaved). Until then the connection's
+         * receive side is asked at 64&nbsp;KiB, as both sides of every connection are when it is
+         * accepted.
+         *
+         * <p>A size bounds what one publisher can make the kernel hold, and with it the rate it
+         * can send at: about the size for each round trip. It is what is asked of the system:
+         * Linux doubles it, after cutting it to {@code net.core.rmem_max}. Linux before 5.15
+         * cannot take a buffer back into its own sizing: there unset and 0 ask for 1&nbsp;MiB.
+         *
+         * <p>Linux and Android only: elsewhere the value is checked and has no effect.
+         *
+         * <p><b>Stability: Provisional.</b>
+         *
+         * @param v the size in bytes, 0 or 65&nbsp;536 to 268&nbsp;435&nbsp;456; checked at
+         *     {@link #build()}
+         */
+        public Builder publisherRecvBuffer(long v) {
+            this.publisherRecvBuffer = v;
+            return this;
+        }
+
+        /**
+         * The size of the socket's send buffer for a connection a reader plays over; unset or
+         * 0, the kernel's own sizing. It takes effect at the PLAY, when the media goes over the
+         * connection itself (TCP-interleaved). Until then the connection's send side is asked at
+         * 64&nbsp;KiB, as both sides of every connection are when it is accepted.
+         *
+         * <p>A size bounds the bytes that wait in the kernel for one reader, and with it the
+         * rate the reader can be sent at: about the size for each round trip. It is what is
+         * asked of the system: Linux doubles it, after cutting it to
+         * {@code net.core.wmem_max}. Linux before 5.15 cannot take a buffer back into its own
+         * sizing: there unset and 0 ask for 1&nbsp;MiB.
+         *
+         * <p>What a set size keeps out of the kernel waits in the mount's queue
+         * ({@link #fanoutCapacity(int)}), which drops the oldest frames when it is full.
+         *
+         * <p>The kernel's memory for those bytes can be more than the size. A connection found
+         * to hold more than 256&nbsp;KiB above the largest size the system has reported for its
+         * send buffer (Linux reports twice the size asked) at three checks in a row, each at
+         * least a second after the one before, is reset, logged and counted in
+         * {@link ServerStats#connectionsResetSendMemory()}; one that ends above that limit is
+         * reset at once. This has no setting.
+         *
+         * <p>The server sends each frame at once ({@code TCP_NODELAY}) on every connection.
+         *
+         * <p>Linux and Android only: elsewhere the value is checked and has no effect.
+         *
+         * <p><b>Stability: Provisional.</b>
+         *
+         * @param v the size in bytes, 0 or 65&nbsp;536 to 268&nbsp;435&nbsp;456; checked at
+         *     {@link #build()}
+         */
+        public Builder readerSendBuffer(long v) {
+            this.readerSendBuffer = v;
+            return this;
+        }
+
         public RtspServerConfig build() {
             if (maxSessions <= 0)
                 throw new IllegalArgumentException("maxSessions must be > 0; got " + maxSessions);
@@ -371,6 +500,11 @@ public final class RtspServerConfig {
                 throw new IllegalArgumentException(
                     "undeliveredTimeoutMs must be between 1000 and 60000; got "
                         + undeliveredTimeoutMs);
+            if (writeTimeoutMs != null && (writeTimeoutMs < 1_000 || writeTimeoutMs > 300_000))
+                throw new IllegalArgumentException(
+                    "writeTimeoutMs must be between 1000 and 300000; got " + writeTimeoutMs);
+            requireBufferSize("publisherRecvBuffer", publisherRecvBuffer);
+            requireBufferSize("readerSendBuffer", readerSendBuffer);
             if (gracefulShutdownDrainMs < 0)
                 throw new IllegalArgumentException(
                     "gracefulShutdownDrainMs must be >= 0; got " + gracefulShutdownDrainMs);
@@ -384,6 +518,12 @@ public final class RtspServerConfig {
                         + " (got \"" + Redact.url(bindAddr) + "\")");
             }
             return new RtspServerConfig(this);
+        }
+
+        private static void requireBufferSize(String name, Long bytes) {
+            if (bytes != null && bytes != 0 && (bytes < 65_536 || bytes > 268_435_456))
+                throw new IllegalArgumentException(
+                    name + " must be 0 or between 65536 and 268435456; got " + bytes);
         }
     }
 }
