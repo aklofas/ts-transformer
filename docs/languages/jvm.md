@@ -2869,7 +2869,8 @@ try (RtspServer server = RtspServer.start(cfg);
   `sessionTimeoutSecs`, `fanoutCapacity`, `gracefulShutdownDrainMs`,
   `tlsCert`, `tlsKey`, `acceptUnregisteredPublishers`,
   `endPublishMountOnPublisherExit`, `publishIdleTimeoutMs`, `allowUdpMedia`,
-  `acceptDigestWithoutQop`, `maxReaders`, `undeliveredTimeoutMs`.
+  `acceptDigestWithoutQop`, `maxReaders`, `undeliveredTimeoutMs`,
+  `writeTimeoutMs`, `publisherRecvBuffer`, `readerSendBuffer`.
 - **`maxReaders(n)` caps reader sessions.** A reader holds a slot from its
   SETUP to the end of its role (TEARDOWN, a refusal on its own mount, the end
   of its connection); readers of a multicast mount count, publishers do not.
@@ -3074,6 +3075,24 @@ The surface:
   longer one than its last bytes take to arrive. The counter can grow after
   `stop()`: read it before `close()`, after which `stats()` throws. Linux
   only: on macOS and Windows the value is checked and has no effect.
+- `RtspServerConfig.builder().writeTimeoutMs(n)` (1000 to 300000, else
+  `build()` throws `IllegalArgumentException`; unset, 30 s; it cannot be
+  turned off) is how long a peer, a reader or a publisher, may acknowledge
+  nothing while a write to it waits. Then the server resets the connection,
+  logs one warning and counts it in `ServerStats.writeTimeouts()`. A player
+  that pauses by not reading, without a `PAUSE`, meets it.
+- `publisherRecvBuffer(n)` and `readerSendBuffer(n)` on the same builder
+  (65536 to 268435456 bytes, else `IllegalArgumentException`; unset or 0, the
+  system's own sizing) size the kernel buffer of a connection that carries
+  media itself (TCP-interleaved), from the RECORD or the PLAY on. At any size
+  a connection whose send side takes more than 256 KiB of kernel memory above
+  it at three checks in a row, a second apart, is reset, warned of once and
+  counted in `ServerStats.connectionsResetSendMemory()`. Linux only, as is
+  `writeTimeoutMs`: on macOS and Windows the values are checked and have no
+  effect, and both counts read 0. See
+  [the resource policy](/docs/reference/resource-policy.md#live-connections-of-the-rtsp-server).
+- `ServerStats` is a record of ten components; `ServerStats.Builder` builds
+  one by name, for a test that needs its own.
 
 How each call ends:
 

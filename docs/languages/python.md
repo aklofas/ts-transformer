@@ -1622,7 +1622,8 @@ with RtspServer.start(cfg) as server:
 `graceful_shutdown_drain_ms`, `tls_cert`, `tls_key`,
 `accept_unregistered_publishers`, `end_publish_mount_on_publisher_exit`,
 `publish_idle_timeout_ms`, `allow_udp_media`, `accept_digest_without_qop`,
-`max_readers`, `undelivered_timeout_ms`).
+`max_readers`, `undelivered_timeout_ms`, `write_timeout_ms`,
+`publisher_recv_buffer`, `reader_send_buffer`).
 For an `rtsps://`
 server, bind `bind_addr="rtsps://host:port"` and set `tls_cert` /
 `tls_key` to PEM certificate-chain / private-key file paths (set
@@ -1795,6 +1796,22 @@ The surface:
   take to arrive. A child made with the `fork` start method delays the reset
   (see "A forked child keeps the sockets it inherits"). Linux only: on macOS
   and Windows the value is checked and has no effect.
+- `RtspServerConfig(write_timeout_ms=N)` (1000 to 300000, else `ValueError`;
+  `None`, the default, is 30 s; it cannot be turned off) is how long a peer, a
+  reader or a publisher, may acknowledge nothing while a write to it waits.
+  Then the server resets the connection, logs one warning and counts it in
+  `ServerStats.write_timeouts`. A player that pauses by not reading, without a
+  `PAUSE`, meets it.
+- `RtspServerConfig(publisher_recv_buffer=N, reader_send_buffer=N)` (65536 to
+  268435456 bytes, else `ValueError`; `None`, the default, and 0 leave the
+  system's own sizing) size the kernel buffer of a connection that carries
+  media itself (TCP-interleaved), from the RECORD or the PLAY on. At any size
+  a connection whose send side takes more than 256 KiB of kernel memory above
+  it at three checks in a row, a second apart, is reset, warned of once and
+  counted in `ServerStats.connections_reset_send_memory`. `stats()` still
+  reads both counts after `stop()`. Linux only, as is `write_timeout_ms`: on
+  macOS and Windows the values are checked and have no effect, and both counts
+  read 0. See [the resource policy](/docs/reference/resource-policy.md#live-connections-of-the-rtsp-server).
 
 How each call ends:
 

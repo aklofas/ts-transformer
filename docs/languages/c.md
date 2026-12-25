@@ -85,7 +85,7 @@ Every release exposes two pairs of macros in `tstrans.h` plus matching runtime a
 #define TST_VERSION_MINOR        10
 #define TST_VERSION_PATCH        0
 #define TST_ABI_VERSION_MAJOR    0   // C ABI contract version
-#define TST_ABI_VERSION_MINOR    38
+#define TST_ABI_VERSION_MINOR    39
 ```
 
 The **ABI** pair is what binding consumers should pin against. Minor bumps are additive (new entry points / new enum variants); a future major bump will be breaking (none yet — sitting at `0` pre-1.0). Check at process startup:
@@ -398,6 +398,9 @@ void tst_rtsp_server_builder_accept_unregistered_publishers(struct TstRtspServer
 void tst_rtsp_server_builder_end_publish_mount_on_publisher_exit(struct TstRtspServerBuilder *builder, bool end);
 void tst_rtsp_server_builder_publish_idle_timeout(struct TstRtspServerBuilder *builder, uint32_t secs);
 void tst_rtsp_server_builder_undelivered_timeout_ms(struct TstRtspServerBuilder *builder, uint32_t ms);
+void tst_rtsp_server_builder_write_timeout_ms(struct TstRtspServerBuilder *builder, uint32_t ms);
+void tst_rtsp_server_builder_publisher_recv_buffer(struct TstRtspServerBuilder *builder, uint64_t bytes);
+void tst_rtsp_server_builder_reader_send_buffer(struct TstRtspServerBuilder *builder, uint64_t bytes);
 struct tst_rtsp_publish_mount_t *tst_rtsp_server_add_publish_mount(struct TstRtspServer *server, const char *path);
 int tst_rtsp_server_next_publisher(struct TstRtspServer *server, uint64_t timeout_ms, struct tst_rtsp_publish_mount_t **out);
 int tst_rtsp_server_remove_mount(struct TstRtspServer *server, const char *path);
@@ -406,6 +409,8 @@ int tst_rtsp_server_active_publishers(struct TstRtspServer *server, uint64_t *ou
 int tst_rtsp_server_total_rtp_packets_received(struct TstRtspServer *server, uint64_t *out);
 int tst_rtsp_server_total_rtp_bytes_received(struct TstRtspServer *server, uint64_t *out);
 int tst_rtsp_server_connections_reset_undelivered(struct TstRtspServer *server, uint64_t *out);
+int tst_rtsp_server_write_timeouts(struct TstRtspServer *server, uint64_t *out);
+int tst_rtsp_server_connections_reset_send_memory(struct TstRtspServer *server, uint64_t *out);
 ```
 
 `tst_rtsp_server_builder_end_publish_mount_on_publisher_exit(builder, true)`
@@ -430,6 +435,26 @@ was still on the way.
 Above 256 sessions one whose peer has just caught up makes room only at
 the next look, within about 50 ms. Linux and Android only: elsewhere the value is checked and
 has no effect.
+
+Three more settings bound a live connection (C ABI 0.39; a value outside a
+range is reported by `tst_rtsp_server_builder_start` as
+`TST_E_INVALID_CONFIG`).
+`tst_rtsp_server_builder_write_timeout_ms(builder, ms)` (1000 to 300000, 30000
+by default; it cannot be turned off) is how long a peer may acknowledge
+nothing while a write to it waits; the server then resets the connection, logs
+one warning, and `tst_rtsp_server_write_timeouts` counts it. A player that
+pauses by not reading, without a `PAUSE`, meets it.
+`tst_rtsp_server_builder_publisher_recv_buffer(builder, bytes)` and
+`tst_rtsp_server_builder_reader_send_buffer(builder, bytes)` (65536 to
+268435456, or 0, the default, for the system's own sizing) size the kernel
+buffer of a connection that carries media itself (TCP-interleaved), from the
+RECORD or the PLAY on. At any size a connection whose send side takes more
+than 256 KiB of kernel memory above it at three checks in a row, a second
+apart, is reset, warned of once and counted by
+`tst_rtsp_server_connections_reset_send_memory`. Both getters also read a
+stopped server. Linux and Android only: elsewhere the values are checked and
+have no effect, and both counts read 0. See
+[the resource policy](/docs/reference/resource-policy.md#live-connections-of-the-rtsp-server).
 
 Publish-mount handle:
 
