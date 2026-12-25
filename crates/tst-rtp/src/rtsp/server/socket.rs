@@ -1549,6 +1549,20 @@ pub(super) mod tests {
             }
         }
 
+        /// The rule in figures, which the other tests take from the code.
+        #[tokio::test(start_paused = true)]
+        async fn more_than_262144_bytes_over_the_size_at_three_looks_ends_it_loopback() {
+            let above = |bytes| SendMemory {
+                queued: SIZE + bytes,
+                size: SIZE,
+            };
+            let (guard, _tcp, _client) = accepted(&ResetCounts::default()).await;
+            assert_eq!(ended_at(&guard, 10, above(262_144)).await, None);
+            assert_eq!(ended_at(&guard, 2, above(262_145)).await, None);
+            assert_eq!(ended_at(&guard, 1, above(262_144)).await, None);
+            assert_eq!(ended_at(&guard, 10, above(262_145)).await, Some(3));
+        }
+
         #[tokio::test(start_paused = true)]
         async fn a_look_at_the_limit_starts_the_count_again_loopback() {
             let (guard, _tcp, _client) = accepted(&ResetCounts::default()).await;
