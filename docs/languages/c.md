@@ -449,12 +449,13 @@ pauses by not reading, without a `PAUSE`, meets it.
 268435456, or 0, the default, for the system's own sizing) size the kernel
 buffer of a connection that carries media itself (TCP-interleaved), from the
 RECORD or the PLAY on. At any size a connection whose send side takes more
-than 256 KiB of kernel memory above it at three checks in a row, a second
-apart, is reset, warned of once and counted by
-`tst_rtsp_server_connections_reset_send_memory`. Both getters also read a
-stopped server. Linux and Android only: elsewhere the values are checked and
-have no effect, and both counts read 0. See
-[the resource policy](/docs/reference/resource-policy.md#live-connections-of-the-rtsp-server).
+kernel memory than the largest size the system has reported for its send
+buffer (Linux reports twice the size asked) plus 256 KiB, at three checks in a
+row, each at least a second after the one before, is reset, warned of once and
+counted by `tst_rtsp_server_connections_reset_send_memory`. Both getters also
+read a stopped server. Linux and Android only: elsewhere the values are
+checked and have no effect, and both counts read 0. See [the resource
+policy](/docs/reference/resource-policy.md#live-connections-of-the-rtsp-server).
 
 Publish-mount handle:
 

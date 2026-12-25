@@ -3084,10 +3084,12 @@ The surface:
 - `publisherRecvBuffer(n)` and `readerSendBuffer(n)` on the same builder
   (65536 to 268435456 bytes, else `IllegalArgumentException`; unset or 0, the
   system's own sizing) size the kernel buffer of a connection that carries
-  media itself (TCP-interleaved), from the RECORD or the PLAY on. At any size
-  a connection whose send side takes more than 256 KiB of kernel memory above
-  it at three checks in a row, a second apart, is reset, warned of once and
-  counted in `ServerStats.connectionsResetSendMemory()`. Linux only, as is
+  media itself (TCP-interleaved), from the RECORD or the PLAY on. At any size a
+  connection whose send side takes more kernel memory than the largest size
+  the system has reported for its send buffer (Linux reports twice the size
+  asked) plus 256 KiB, at three checks in a row, each at least a second after
+  the one before, is reset, warned of once and counted in
+  `ServerStats.connectionsResetSendMemory()`. Linux only, as is
   `writeTimeoutMs`: on macOS and Windows the values are checked and have no
   effect, and both counts read 0. See
   [the resource policy](/docs/reference/resource-policy.md#live-connections-of-the-rtsp-server).

@@ -1058,15 +1058,15 @@ timeout; connection reset" with the reader's address, and
 
 **Diagnosis:** the link or the reader took longer than `undelivered_timeout`,
 10 s by default, to take what the server's kernel still held for it when the
-connection ended. On Linux the server then resets the connection. With the log
-line "no descriptor or thread left to follow an ended connection with
-undelivered bytes" the process had used up its file descriptors, and the
+connection ended. On Linux and Android the server then resets the connection.
+With the log line "no descriptor or thread left to follow an ended connection
+with undelivered bytes" the process had used up its file descriptors, and the
 connection was reset at its end. With "connection reset to make room" as many
 ended connections as `max_sessions` were waiting, and this one was the oldest
 of the address (or IPv6 /64) that had the most of them. With `max_sessions`
 above 256 another one may have been done at that moment and not yet let go.
-The reader may have
-had everything then: the server knows only what has been acknowledged.
+The reader may have had everything then: the server knows only what has been
+acknowledged.
 
 **Fix:** give the end more time: `RtspServerBuilder::undelivered_timeout(Duration::from_secs(60))`
 in Rust, `tst_rtsp_server_builder_undelivered_timeout_ms(builder, 60000)` in C,
@@ -1084,13 +1084,17 @@ within the write timeout while a write waited; connection reset" with its
 address, and `ServerStats::write_timeouts` is above 0.
 
 **Diagnosis:** the server had media or a reply to write, and the peer
-acknowledged nothing for `write_timeout`, 30 s by default. On Linux the server
-then resets the connection. A player that sends `PAUSE` keeps its connection
-under this rule (ffplay 6.1 and GStreamer 1.24 do). mpv 0.37 with its default
-settings sends none and stops reading, so a pause of more than about 30 s ends
-in a reset (measured 37 s after the key at 3 Mbit/s). A link dead for up to
-about 14 s is usually survived; a longer outage can be enough, because TCP
-sends again at doubling intervals (measured on Linux).
+acknowledged nothing for `write_timeout`, 30 s by default. On Linux and
+Android the server then resets the connection. A player that sends `PAUSE`
+keeps its connection under this rule (ffplay 6.1 and GStreamer 1.24 do). mpv
+0.37 with its default settings sends none and stops reading; once the buffers
+between the two are full a write waits, and `write_timeout` later the
+connection is reset. Measured on Linux 7.0 over loopback without delay, at the
+default `write_timeout`: with a stream of 3 Mbit/s the write began to wait 8 to
+13 s after the pause began and the reset came 38 to 43 s after it (ten runs);
+with 20 Mbit/s the reset came 33 to 34 s after it (three runs). A link dead for
+up to about 14 s is usually survived; a longer outage can be enough, because
+TCP sends again at doubling intervals (measured on Linux).
 
 With the log line "the connection held more send memory than its send buffer
 allows; connection reset" and `ServerStats::connections_reset_send_memory`
