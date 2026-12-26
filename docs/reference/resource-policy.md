@@ -17,7 +17,7 @@ queue table before it ships.
 | Kernel buffers of an RTSP connection that neither plays nor records over it | 64 KiB asked each way | fixed |
 | Kernel receive buffer of a publisher's connection | 0: the system's own sizing on Linux 5.15 and later and on Android, 1 MiB on older Linux, 2 MiB on every other system | `RtspServerBuilder::publisher_recv_buffer` |
 | Kernel send buffer of a reader's connection | 0: the system's own sizing on Linux 5.15 and later and on Android, 1 MiB on older Linux, 2 MiB on every other system | `RtspServerBuilder::reader_send_buffer` |
-| Kernel memory a connection's send side may take above the size the system reports for its send buffer (on Linux twice the size asked) | 256 KiB, at three checks in a row | fixed |
+| Kernel memory a connection's send side may take above the size the system reports for its send buffer (on Linux twice the size asked) | 256 KiB, at three checks in a row; Linux and Android only | fixed |
 | Largest elementary access unit | 8 MiB | depacketizer `max_au_bytes` |
 | KLV alignment hold | 4 096 units / 4 MiB | publish path |
 | On-demand publish mounts not yet taken | 64 | `accept_unregistered_publishers` |
@@ -197,7 +197,8 @@ system:
 - **Linux, Android and macOS** count the bytes the peer has not acknowledged.
   Any byte it acknowledges starts the time again.
 - **Windows and every other system** give the server no such count. There the
-  connection is reset when no write was taken for `write_timeout`. A peer that
+  connection is reset when a write has waited and none was taken for
+  `write_timeout`. A peer that
   reads, but so slowly that its socket takes no write within the timeout, is
   reset too.
 
@@ -245,10 +246,11 @@ and the log holds both warnings.
   At that pace macOS counted nothing acknowledged for 39 s, and Windows took no
   write for 48 s. A reader of 64 KiB every 10 s would be cut on macOS at the
   default (34 s), and kept on Linux and Windows (20 s at the longest). One of
-  32 KiB a second was kept on both: the longest time that counted against it
-  was 11.7 s on macOS and 2.0 s on Windows, at the default size too. The other
-  figures were measured at send sizes of up to 1 MiB, not at the 2 MiB that 0
-  means on macOS and Windows.
+  32 KiB a second was kept on both. On macOS it acknowledged nothing for about
+  5 s at a time in most runs and for 11.7 s once (the cause is not known); on
+  Windows 2.0 s was the longest time without a taken write. Both were measured
+  at the 2 MiB that 0 means there too; the figures of the two slower readers
+  only at send sizes of up to 1 MiB.
 
 ### What a send size means
 
@@ -406,9 +408,10 @@ stream raise the two limits, and above 1 MiB set the sizes too.
 ### What stays open
 
 - A peer that acknowledges anything at least once in every `write_timeout`, or
-  on Windows lets one write be taken in it, keeps its connection, its place and
-  up to about 4.4 MB, or what the memory check allows, for as long as it likes.
-  A peer written to stay just inside the memory check could hold about twice
+  on Windows lets one write be taken in it, keeps its connection and its place
+  for as long as it likes, and with them what waits for it: on Linux up to about
+  4.4 MB, or what the memory check allows; on macOS and Windows about the send
+  size in bytes, with no check of the memory they take. On Linux a peer written to stay just inside the memory check could hold about twice
   the size the system reports for the send buffer, about four times a set
   `reader_send_buffer`, for up to two seconds in every three, for as long as it
   likes (by calculation, not run).
