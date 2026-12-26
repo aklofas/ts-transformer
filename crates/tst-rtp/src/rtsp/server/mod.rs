@@ -1041,7 +1041,9 @@ impl RtspServer {
     /// its connection. A reader's stream therefore ends because its
     /// session ended. The Notice writes are best-effort and bounded at 1 s
     /// per session; there is no drain wait. A connection that has meanwhile
-    /// set up another mount, or whose session has ended, is left alone.
+    /// set up another mount, or whose session has ended, is left alone. A
+    /// connection whose Notice could not be written whole is ended even when
+    /// it has left the mount meanwhile.
     ///
     /// - A publish mount's application transport (see
     ///   [`crate::rtsp::server::publish::PublishMountHandle::into_recv_transport`])
@@ -1652,6 +1654,8 @@ impl RtspServer {
     /// A session that is not set up on anything gets no ANNOUNCE, only the
     /// cancel. With `removed`, one that is no longer set up on that mount
     /// gets neither: the wait for one reader gives the others time to leave.
+    /// A connection whose Notice could not be written whole is ended even
+    /// when it has left the mount meanwhile.
     fn notify_and_cancel(
         &self,
         sessions: &[Arc<ActiveSession>],
@@ -1699,8 +1703,13 @@ impl RtspServer {
                                 &server_value,
                             ),
                         };
+                        // The peer cannot read past half a Notice: one that
+                        // is cut or fails ends the connection, wherever it
+                        // has moved. Dropped before the writer is released.
+                        let unless_whole = s.cancel.clone().drop_guard();
                         guard.write_all(&bytes).await?;
                         guard.flush().await?;
+                        unless_whole.disarm();
                         Ok::<_, std::io::Error>(true)
                     };
                     match tokio::time::timeout(Duration::from_secs(1), write_fut).await {
@@ -2348,9 +2357,12 @@ mod graceful_shutdown_tests {
         MountEntry::Local(MountState::new(path, kind, test_muxer_cfg(), 8, ended).unwrap())
     }
 
+    /// What a connection's peer can hold unread.
+    const PIPE: usize = 4096;
+
     /// A registered connection, and what its peer reads.
     fn registered(server: &RtspServer) -> (Arc<ActiveSession>, DuplexStream) {
-        let (ours, theirs) = tokio::io::duplex(4096);
+        let (ours, theirs) = tokio::io::duplex(PIPE);
         let entry = register_session(
             &server.state,
             "127.0.0.1:50000".parse().unwrap(),
@@ -2370,7 +2382,7 @@ mod graceful_shutdown_tests {
     /// What was written to the connection so far.
     fn written(server: &RtspServer, theirs: &mut DuplexStream) -> String {
         use tokio::io::AsyncReadExt;
-        let mut buf = vec![0; 4096];
+        let mut buf = vec![0; PIPE];
         let n = server.runtime.as_ref().unwrap().block_on(async {
             tokio::time::timeout(Duration::ZERO, theirs.read(&mut buf))
                 .await
@@ -2448,6 +2460,92 @@ mod graceful_shutdown_tests {
         assert!(entry.cancel.is_cancelled());
         let notice = written(&server, &mut reads);
         assert!(notice.contains("Session: new"), "{notice:?}");
+    }
+
+    /// Remove `/a` while the peer has room for the first bytes of its Notice
+    /// only, and run `change` while the write waits for more.
+    fn remove_while_the_notice_is_cut(
+        server: &RtspServer,
+        entry: &ActiveSession,
+        change: impl FnOnce(),
+    ) {
+        use tokio::io::AsyncWriteExt;
+        const ROOM: usize = 40;
+        server.runtime.as_ref().unwrap().block_on(async {
+            let mut w = entry.writer.lock().await;
+            w.write_all(&[b'x'; PIPE - ROOM]).await.unwrap();
+            w.flush().await.unwrap();
+        });
+        let cseq = || server.state.notice_cseq.load(Ordering::Relaxed);
+        let before = cseq();
+        let began = std::time::Instant::now();
+        std::thread::scope(|s| {
+            let removal = s.spawn(|| server.remove_mount("/a").unwrap());
+            // The Notice takes its number with the writer held, after the
+            // last look at what the connection is set up on.
+            while cseq() == before {
+                assert!(began.elapsed() < Duration::from_secs(10), "never written");
+                std::thread::yield_now();
+            }
+            change();
+            assert!(
+                !removal.is_finished(),
+                "the row's precondition is not met: the Notice's time ran out first"
+            );
+        });
+    }
+
+    /// A peer cannot read past half a Notice, so its connection is ended
+    /// also when it has left the mount meanwhile.
+    #[test]
+    fn a_connection_that_leaves_behind_a_cut_notice_is_ended() {
+        let (server, removed) = server_with_mount();
+        let other = another_mount(&server, "/b");
+        // Kept: a dropped read half would fail the write, not park it.
+        let (entry, mut reads) = registered(&server);
+        set_up(&entry, "1", "/a", &removed);
+        remove_while_the_notice_is_cut(&server, &entry, || set_up(&entry, "2", "/b", &other));
+        assert!(
+            entry.cancel.is_cancelled(),
+            "left open behind half a Notice"
+        );
+        let got = written(&server, &mut reads);
+        assert!(got.contains("xANNOUNCE ") && !got.contains("Notice: 5402"));
+    }
+
+    #[test]
+    fn a_connection_that_stays_behind_a_cut_notice_is_ended() {
+        let (server, removed) = server_with_mount();
+        let (entry, _reads) = registered(&server);
+        set_up(&entry, "1", "/a", &removed);
+        remove_while_the_notice_is_cut(&server, &entry, || {});
+        assert!(entry.cancel.is_cancelled());
+    }
+
+    /// A Notice that never got the writer wrote nothing: a connection that
+    /// has left the mount meanwhile stays open.
+    #[test]
+    fn a_reader_that_moves_while_its_notice_never_gets_the_writer_is_left_open() {
+        let (server, removed) = server_with_mount();
+        let other = another_mount(&server, "/b");
+        let (entry, mut reads) = registered(&server);
+        set_up(&entry, "1", "/a", &removed);
+        let held = entry.writer.blocking_lock();
+        let before = Arc::strong_count(&entry.writer);
+        let began = std::time::Instant::now();
+        std::thread::scope(|s| {
+            let removal = s.spawn(|| server.remove_mount("/a").unwrap());
+            while Arc::strong_count(&entry.writer) == before {
+                assert!(began.elapsed() < Duration::from_secs(10), "never asked");
+                std::thread::yield_now();
+            }
+            set_up(&entry, "2", "/b", &other);
+            // Returns once the Notice's time has run out.
+            removal.join().unwrap();
+        });
+        drop(held);
+        assert!(!entry.cancel.is_cancelled());
+        assert_eq!(written(&server, &mut reads), "");
     }
 
     /// A connection that is on `/a`, whose `set_up` a panicking thread has

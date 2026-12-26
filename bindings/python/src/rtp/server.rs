@@ -941,7 +941,8 @@ impl PyRtspServer {
     /// new mount; the old handle does not feed it. The mount's readers end
     /// with their sessions; a connection that has set up another mount by
     /// the time its turn comes, or whose session has ended, is left alone.
-    /// Also how idle on-demand mounts are removed.
+    /// A connection whose Notice could not be written whole is ended even
+    /// when it has left the mount meanwhile. Also how idle on-demand mounts are removed.
     ///
     /// Errors:
     /// - `RtspError(MOUNT)` when no mount is registered at `path`.
