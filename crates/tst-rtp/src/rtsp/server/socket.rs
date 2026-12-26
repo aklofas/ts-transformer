@@ -21,10 +21,6 @@ use tokio::time::{Instant, Sleep};
 use tokio_util::sync::CancellationToken;
 use tst_core::net::ended::{Cut, CutCause, EndedConnections};
 
-/// Whether a peer that stalls is reset. Not yet where
-/// [`tst_core::net::unacknowledged_bytes`] has no count.
-const RESETS_STALLED: bool = cfg!(any(target_os = "linux", target_os = "android"));
-
 /// The longest time between two looks at a peer a write waits for, and the
 /// time between two looks at a connection's send memory.
 pub(super) const LOOK_EVERY: Duration = Duration::from_secs(1);
@@ -234,7 +230,7 @@ impl SendLimit {
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub(crate) enum EndedFor {
     /// A write waited and the peer acknowledged nothing for the write
-    /// timeout.
+    /// timeout, or without a count took nothing.
     Stalled,
     /// The send queue was over its limit; the size is the one that limits it.
     SendMemory(SendMemory),
@@ -278,19 +274,55 @@ fn given_up_error() -> io::Error {
     io::Error::new(ErrorKind::TimedOut, GivenUp)
 }
 
-/// The bytes the peer has not acknowledged.
+/// The bytes the peer has not acknowledged; `None` where a stall is judged by
+/// the write that waits alone.
 fn lacking(tcp: &TcpStream) -> Option<usize> {
     #[cfg(test)]
     if let Some(answer) = tests::LACKING.get() {
         tests::looked();
         return answer;
     }
-    #[cfg(unix)]
-    let s = std::os::fd::AsFd::as_fd(tcp);
-    #[cfg(windows)]
-    let s = std::os::windows::io::AsSocket::as_socket(tcp);
-    // The bytes written are not needed where `RESETS_STALLED` is true.
-    tst_core::net::unacknowledged_bytes(s, 0)
+    #[cfg(any(target_os = "linux", target_os = "android"))]
+    {
+        // The bytes written are not needed there.
+        tst_core::net::unacknowledged_bytes(std::os::fd::AsFd::as_fd(tcp), 0)
+    }
+    #[cfg(target_os = "macos")]
+    {
+        send_queue(tcp)
+    }
+    #[cfg(not(any(target_os = "linux", target_os = "android", target_os = "macos")))]
+    {
+        // Windows' count falls now and then for over a minute although the
+        // peer reads nothing, so a stalled peer would be kept that long. No
+        // other system's has been measured.
+        let _ = tcp;
+        None
+    }
+}
+
+/// The bytes in the socket's send buffer, which TCP drops only once they are
+/// acknowledged. `None` when the call fails.
+#[cfg(target_os = "macos")]
+fn send_queue(tcp: &TcpStream) -> Option<usize> {
+    let mut n: libc::c_int = 0;
+    let mut len = size_of::<libc::c_int>() as libc::socklen_t;
+    // SAFETY: the descriptor is open while `tcp` is borrowed, and the option
+    // writes at most `len` bytes through the valid pointer.
+    let rc = unsafe {
+        libc::getsockopt(
+            std::os::fd::AsRawFd::as_raw_fd(tcp),
+            libc::SOL_SOCKET,
+            libc::SO_NWRITE,
+            (&raw mut n).cast(),
+            &raw mut len,
+        )
+    };
+    if rc == 0 {
+        usize::try_from(n).ok()
+    } else {
+        None
+    }
 }
 
 /// The kernel's figures for the send side, both of one moment.
@@ -572,9 +604,6 @@ impl SharedTcp {
 
     /// The socket takes nothing now: wait on, unless the peer has stalled.
     fn poll_stall(&self, cx: &mut Context<'_>) -> Poll<io::Result<usize>> {
-        if !RESETS_STALLED {
-            return Poll::Pending;
-        }
         let timeout = self.0.write_timeout;
         let every = LOOK_EVERY.min(timeout / 10);
         let now = Instant::now();
@@ -694,7 +723,7 @@ impl AsyncWrite for SharedTcp {
 /// gone.
 #[derive(Clone, Default)]
 pub(crate) struct ResetCounts {
-    /// The peer acknowledged nothing for the write timeout.
+    /// The peer took nothing for the write timeout.
     pub(crate) write_timeouts: Arc<AtomicU64>,
     /// The send queue was over its limit.
     pub(crate) send_memory: Arc<AtomicU64>,
@@ -822,22 +851,21 @@ impl Drop for EndGuard {
 
 /// The log line of a live connection that the server gave up.
 fn warn_given_up(peer: SocketAddr, reason: EndedFor, lacking: Option<usize>, reset: bool) {
-    let why = match (reset, reason) {
-        (true, EndedFor::Stalled) => {
-            "the peer acknowledged nothing within the write timeout while a write waited; \
-             connection reset"
+    let why = match (reason, lacking) {
+        (EndedFor::Stalled, Some(_)) => {
+            "the peer acknowledged nothing within the write timeout while a write waited"
         }
-        (false, EndedFor::Stalled) => {
-            "the peer acknowledged nothing within the write timeout while a write waited; \
-             the connection could not be reset and is closed in order"
+        (EndedFor::Stalled, None) => {
+            "the peer took nothing within the write timeout while a write waited"
         }
-        (true, EndedFor::SendMemory(_)) => {
-            "the connection held more send memory than its send buffer allows; connection reset"
+        (EndedFor::SendMemory(_), _) => {
+            "the connection held more send memory than its send buffer allows"
         }
-        (false, EndedFor::SendMemory(_)) => {
-            "the connection held more send memory than its send buffer allows; \
-             the connection could not be reset and is closed in order"
-        }
+    };
+    let end = if reset {
+        "connection reset"
+    } else {
+        "the connection could not be reset and is closed in order"
     };
     let held = match reason {
         EndedFor::Stalled => None,
@@ -849,7 +877,7 @@ fn warn_given_up(peer: SocketAddr, reason: EndedFor, lacking: Option<usize>, res
         unacknowledged_bytes = lacking,
         send_memory = held.map(|h| h.queued),
         send_buffer = held.map(|h| h.size),
-        "{why}"
+        "{why}; {end}"
     );
 }
 
@@ -1083,10 +1111,12 @@ pub(super) mod tests {
             line.clone()
         };
         let line = warned(Some(4_711), true);
+        assert!(line.contains("the peer acknowledged nothing"), "{line}");
         assert!(line.contains(" unacknowledged_bytes=4711"), "{line}");
         assert!(line.contains("connection reset"), "{line}");
         let line = warned(None, false);
-        assert!(!line.contains("unacknowledged_bytes"), "{line}");
+        assert!(line.contains("the peer took nothing"), "{line}");
+        assert!(!line.contains("acknowledged"), "{line}");
         assert!(line.contains("could not be reset"), "{line}");
     }
 
@@ -1150,28 +1180,6 @@ pub(super) mod tests {
         use tokio::io::AsyncWriteExt;
         let r = tokio::time::timeout(limit, tcp.clone().write(b"x")).await;
         assert!(r.is_err(), "{r:?}");
-    }
-
-    /// The settings are there on every system, the rule is not yet.
-    #[cfg(not(any(target_os = "linux", target_os = "android")))]
-    #[tokio::test(start_paused = true)]
-    async fn a_peer_that_stalls_is_not_given_up_where_the_rule_is_off_loopback() {
-        let lines = Lines::default();
-        let _logs = tracing::subscriber::set_default(lines.clone());
-        let resets = ResetCounts::default();
-        let (tcp, _peer) = full().await;
-        let guard = EndGuard {
-            tcp: tcp.clone(),
-            peer: "192.0.2.7:5004".parse().unwrap(),
-            ended: EndedConnections::new(TIMEOUT, 1, warn_cut),
-            resets: resets.clone(),
-        };
-        waits(&tcp, 3 * TIMEOUT).await;
-        assert!(!tcp.0.given_up.is_cancelled());
-        drop(guard);
-        assert_eq!(resets.write_timeouts.load(Ordering::Relaxed), 0);
-        let lines = lines.0.lock().unwrap();
-        assert!(!lines.iter().any(|l| l.starts_with("WARN")), "{lines:?}");
     }
 
     /// What a kernel before 5.15 gives an opened side.
@@ -1459,8 +1467,8 @@ pub(super) mod tests {
     }
 
     /// When a peer has stalled. The clock is paused and the system's count
-    /// is the test's; the socket is a real one that is full.
-    #[cfg(any(target_os = "linux", target_os = "android"))]
+    /// is the test's where a row does not say otherwise; the socket is a real
+    /// one that is full.
     mod stall {
         use super::*;
         use std::io::Read;
@@ -1565,6 +1573,70 @@ pub(super) mod tests {
             within_a_look(stalls(&tcp, began).await, TIMEOUT);
         }
 
+        /// A peer that takes nothing ends in a reset, counted and warned of
+        /// once: the warning.
+        async fn stalls_and_is_reset() -> String {
+            let lines = Lines::default();
+            let _logs = tracing::subscriber::set_default(lines.clone());
+            let resets = ResetCounts::default();
+            let (tcp, mut peer) = full().await;
+            let guard = EndGuard {
+                tcp: tcp.clone(),
+                peer: "192.0.2.7:5004".parse().unwrap(),
+                ended: EndedConnections::new(TIMEOUT, 1, warn_cut),
+                resets: resets.clone(),
+            };
+            let took = stalls(&tcp, Instant::now()).await;
+            assert!(took >= TIMEOUT, "{took:?}");
+            drop(tcp);
+            drop(guard);
+            assert_eq!(resets.write_timeouts.load(Ordering::Relaxed), 1);
+            peer.set_read_timeout(Some(secs(5))).unwrap();
+            let end = peer.read_to_end(&mut Vec::new());
+            assert_eq!(
+                end.map_err(|e| e.kind()),
+                Err(ErrorKind::ConnectionReset),
+                "how the connection ended"
+            );
+            let warnings = lines.warnings();
+            let [line] = &warnings[..] else {
+                panic!("{warnings:#?}")
+            };
+            assert!(line.contains("connection reset"), "{line}");
+            line.clone()
+        }
+
+        #[tokio::test(start_paused = true)]
+        async fn a_peer_that_stalls_is_reset_without_a_count_loopback() {
+            LACKING.set(Some(None));
+            let line = stalls_and_is_reset().await;
+            assert!(line.contains("took nothing"), "{line}");
+            assert!(!line.contains("acknowledged"), "{line}");
+        }
+
+        /// Whether the system counts what a peer has not acknowledged.
+        const COUNTS: bool = cfg!(any(
+            target_os = "linux",
+            target_os = "android",
+            target_os = "macos"
+        ));
+
+        /// By the system's own answers, not the test's.
+        #[tokio::test(start_paused = true)]
+        async fn a_peer_that_stalls_is_reset_on_every_system_loopback() {
+            let line = stalls_and_is_reset().await;
+            assert_eq!(line.contains(" unacknowledged_bytes="), COUNTS, "{line}");
+            assert_eq!(line.contains("acknowledged nothing"), COUNTS, "{line}");
+        }
+
+        #[tokio::test]
+        async fn a_full_socket_has_a_count_where_the_system_gives_one_loopback() {
+            let (tcp, _peer) = full().await;
+            let count = lacking(&tcp.0.tcp);
+            assert_eq!(count.is_some(), COUNTS, "{count:?}");
+            assert_ne!(count, Some(0));
+        }
+
         /// It would end in order on Windows, and over TLS wait for the peer.
         #[tokio::test(start_paused = true)]
         async fn a_connection_given_up_is_not_shut_loopback() {
@@ -1576,10 +1648,11 @@ pub(super) mod tests {
             peer.set_read_timeout(Some(Duration::from_millis(200)))
                 .unwrap();
             let end = peer.read_to_end(&mut Vec::new());
-            assert_eq!(
-                end.map_err(|e| e.kind()),
-                Err(ErrorKind::WouldBlock),
-                "the peer read the end of the stream"
+            let end = end.map_err(|e| e.kind());
+            // Windows says `TimedOut`.
+            assert!(
+                matches!(end, Err(ErrorKind::WouldBlock | ErrorKind::TimedOut)),
+                "the peer read the end of the stream: {end:?}"
             );
         }
 
