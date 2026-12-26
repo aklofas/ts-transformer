@@ -184,9 +184,11 @@ class RtspServerConfig:
     a session (the rule is the Rust `RtspServerBuilder::session_timeout`'s)."""
 
     fanout_capacity: int = 256
-    """Per-mount broadcast channel capacity (frames). Slow peers drop
-    oldest beyond this; the muxer is never back-pressured. The channel holds
-    this many frames rounded up to a power of two."""
+    """Per-mount broadcast channel capacity (frames): 1 to 8192, else
+    `ValueError`. Slow peers drop oldest beyond this; the muxer is never
+    back-pressured. The channel holds this many frames rounded up to a power
+    of two. It is allocated whole when a mount is made: 56 bytes a frame, and
+    up to about 1.4 KB a frame while a reader lags."""
 
     graceful_shutdown_drain_ms: int = 2000
     """Drain window (ms) after `stop()` to let in-flight RTP finish."""
@@ -388,9 +390,9 @@ class RtspServerConfig:
                 f"RtspServerConfig.session_timeout_secs must be > 0; "
                 f"got {self.session_timeout_secs}"
             )
-        if self.fanout_capacity <= 0:
+        if not 1 <= self.fanout_capacity <= 8192:
             raise ValueError(
-                f"RtspServerConfig.fanout_capacity must be > 0; "
+                f"RtspServerConfig.fanout_capacity must be between 1 and 8192; "
                 f"got {self.fanout_capacity}"
             )
         if self.graceful_shutdown_drain_ms < 0:

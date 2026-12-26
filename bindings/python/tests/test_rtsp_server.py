@@ -82,6 +82,17 @@ def test_rtsp_server_config_rejects_zero_fanout_capacity():
         RtspServerConfig(fanout_capacity=0)
 
 
+def test_rtsp_server_config_bounds_fanout_capacity():
+    # The server takes the bound too, and makes a mount's queue of it.
+    cfg = RtspServerConfig(
+        bind_addr="127.0.0.1:0", fanout_capacity=8192, graceful_shutdown_drain_ms=50
+    )
+    with RtspServer.start(cfg) as server:
+        server.add_unicast_mount("/live", _single_video_program())
+    with pytest.raises(ValueError, match="fanout_capacity must be between 1 and 8192; got 8193"):
+        RtspServerConfig(fanout_capacity=8193)
+
+
 def test_rtsp_server_config_rejects_negative_drain_ms():
     with pytest.raises(ValueError, match="graceful_shutdown_drain_ms"):
         RtspServerConfig(graceful_shutdown_drain_ms=-1)
