@@ -548,9 +548,13 @@ impl SharedTcp {
             refused = Some(e);
             set = set_size(tcp, side, OPENED_BUFFER);
         }
+        let taken = set.is_ok();
         log_not_set(tcp, "the size of an opened buffer", set);
         let reported = size_of_side(tcp, side);
-        if asked > 0 {
+        // macOS refuses every size on a connection its peer has reset, which
+        // says nothing about the setting. The price: a live connection that
+        // takes neither size has only the debug line above.
+        if asked > 0 && taken {
             let given = reported.as_ref().ok().map(|&size| given(size));
             logs.log_set_size(side, asked, given, refused);
         }
@@ -616,7 +620,9 @@ impl SharedTcp {
         });
         // A write that waits is polled at every look, so an older one was
         // dropped. Without a count nobody knows what the peer has taken
-        // since; with one the next look tells.
+        // since; with one the next look tells. A runtime that is late by more
+        // than a look starts the clock again too: the reset is then late for
+        // as long as the runtime is.
         if stall.lacking.is_none() && now - stall.seen > 2 * every {
             stall.since = now;
         }
@@ -837,6 +843,9 @@ impl Drop for EndGuard {
             return;
         };
         let lacking = lacking(&shared.tcp);
+        // macOS refuses this too when the peer has reset the connection since
+        // the server gave it up: it is gone then, but is not counted, and the
+        // log line says that it is closed in order.
         let reset = socket.set_linger(Some(Duration::ZERO)).is_ok();
         if reset {
             let count = match reason {
@@ -1404,6 +1413,41 @@ pub(super) mod tests {
                     "{line}"
                 );
                 assert!(line.contains("refused"), "{line}");
+            }
+        }
+
+        /// As macOS answers on a connection the peer has reset.
+        #[tokio::test]
+        async fn a_connection_that_takes_no_size_is_not_warned_of_loopback() {
+            TAKES_SIZE.set(|_| Err(refused()));
+            let (sizes, warnings) = two_connections_open([MIB; 2]).await;
+            assert_eq!(sizes, [reads(START_BUFFER); 2]);
+            assert!(warnings.is_empty(), "{warnings:#?}");
+        }
+
+        /// The one warning of a setting is left for a connection that shows
+        /// what the system does with the size.
+        #[tokio::test]
+        async fn a_connection_that_takes_no_size_does_not_use_up_the_warning_loopback() {
+            let lines = Lines::default();
+            let _logs = tracing::subscriber::set_default(lines.clone());
+            let logs = SizeLogs::default();
+            for side in [Side::Receive, Side::Send] {
+                TAKES_SIZE.set(|_| Err(refused()));
+                opened(side, 8 * MIB, &logs).await;
+                TAKES_SIZE.set(|size| match size {
+                    OPENED_BUFFER => Ok(CUT),
+                    _ => Err(refused()),
+                });
+                opened(side, 8 * MIB, &logs).await;
+            }
+            let warnings = lines.warnings();
+            assert_eq!(warnings.len(), 2, "one a setting: {warnings:#?}");
+            for line in &warnings {
+                assert!(
+                    line.contains(" asked=8388608 given=131072 error="),
+                    "{line}"
+                );
             }
         }
 
