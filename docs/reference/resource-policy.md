@@ -370,8 +370,8 @@ sizes bound kernel memory only: what one publisher's media can make the
 process hold is the **total** row of the table under [Memory a connected
 publisher can hold](#memory-a-connected-publisher-can-hold).
 
-- **1 MiB** carries about 40 Mbit/s at a 200 ms round trip, and carried a 50
-  Mbit/s stream whole at 50 ms, both ways (measured on Linux 7.0). On older
+- **1 MiB** carries about 40 Mbit/s at a 200 ms round trip, and carried a
+  50 Mbit/s stream whole at 50 ms, both ways (measured on Linux 7.0). On older
   kernels, 5.15 among them, a publisher's ceiling at 200 ms is about 42 Mbit/s
   by calculation, so it may get less than 40 there. A faster stream on a
   longer link needs a larger size, or 0.

@@ -549,11 +549,21 @@ impl SharedTcp {
             set = set_size(tcp, side, OPENED_BUFFER);
         }
         let taken = set.is_ok();
-        log_not_set(tcp, "the size of an opened buffer", set);
+        if let Err(e) = set {
+            tracing::debug!(
+                target: "tst_rtp::server",
+                peer = tcp.peer_addr().ok().map(tracing::field::display),
+                setting = side.setting(),
+                asked,
+                error = %e,
+                "the size of an opened buffer could not be set"
+            );
+        }
         let reported = size_of_side(tcp, side);
         // macOS refuses every size on a connection its peer has reset, which
         // says nothing about the setting. The price: a live connection that
-        // takes neither size has only the debug line above.
+        // takes neither size has only the debug line above, and so has one
+        // that refuses a set size equal to the role's own, asked twice then.
         if asked > 0 && taken {
             let given = reported.as_ref().ok().map(|&size| given(size));
             logs.log_set_size(side, asked, given, refused);
@@ -620,9 +630,9 @@ impl SharedTcp {
         });
         // A write that waits is polled at every look, so an older one was
         // dropped. Without a count nobody knows what the peer has taken
-        // since; with one the next look tells. A runtime that is late by more
-        // than a look starts the clock again too: the reset is then late for
-        // as long as the runtime is.
+        // since; with one the next look tells. A runtime that polls more than
+        // two looks after the last poll starts the clock again too: the reset
+        // then comes a whole write timeout after that delay.
         if stall.lacking.is_none() && now - stall.seen > 2 * every {
             stall.since = now;
         }

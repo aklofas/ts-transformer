@@ -324,8 +324,8 @@ class RtspServerConfig:
     publisher records over: 65536 to 268435456, else `ValueError`; or `0`,
     which is what `None` (the default) means. It takes effect at the RECORD,
     when at least one track comes over the connection itself
-    (TCP-interleaved). Until then the connection's receive side is asked at 64
-    KiB, as both sides of every connection are when it is accepted. With
+    (TCP-interleaved). Until then the connection's receive side is asked at
+    64 KiB, as both sides of every connection are when it is accepted. With
     `None` and `0` the kernel sizes the buffer itself on Linux 5.15 and later;
     elsewhere it does not take a buffer back into its own sizing, and they are
     a fixed size: 1 MiB on older Linux, 2 MiB on macOS and Windows. A size
