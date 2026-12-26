@@ -85,6 +85,8 @@ public final class RtspServerConfig {
         return maxReaders < 0 ? OptionalInt.empty() : OptionalInt.of(maxReaders);
     }
     public long sessionTimeoutSecs() { return sessionTimeoutSecs; }
+
+    /** The most frames a mount's queue holds for its readers. See {@link Builder#fanoutCapacity(int)}. */
     public int fanoutCapacity() { return fanoutCapacity; }
     public long gracefulShutdownDrainMs() { return gracefulShutdownDrainMs; }
 
@@ -276,6 +278,15 @@ public final class RtspServerConfig {
          * {@code RtspServerBuilder::session_timeout}'s).
          */
         public Builder sessionTimeoutSecs(long v) { this.sessionTimeoutSecs = v; return this; }
+
+        /**
+         * How many frames a mount's queue holds for its readers (default 256), rounded up to a
+         * power of two. A reader that falls behind by more loses the oldest ones; the muxer is
+         * never held back. The queue is allocated whole when a mount is made: 56 bytes a frame,
+         * and up to about 1.4&nbsp;KB a frame while a reader lags.
+         *
+         * @param v the number of frames, 1 to 8&nbsp;192; checked at {@link #build()}
+         */
         public Builder fanoutCapacity(int v) { this.fanoutCapacity = v; return this; }
         public Builder gracefulShutdownDrainMs(long v) { this.gracefulShutdownDrainMs = v; return this; }
 
@@ -494,9 +505,9 @@ public final class RtspServerConfig {
             if (sessionTimeoutSecs <= 0)
                 throw new IllegalArgumentException(
                     "sessionTimeoutSecs must be > 0; got " + sessionTimeoutSecs);
-            if (fanoutCapacity <= 0)
+            if (fanoutCapacity < 1 || fanoutCapacity > 8_192)
                 throw new IllegalArgumentException(
-                    "fanoutCapacity must be > 0; got " + fanoutCapacity);
+                    "fanoutCapacity must be between 1 and 8192; got " + fanoutCapacity);
             if (publishIdleTimeoutMs < 0)
                 throw new IllegalArgumentException(
                     "publishIdleTimeoutMs must be >= 0; got " + publishIdleTimeoutMs);

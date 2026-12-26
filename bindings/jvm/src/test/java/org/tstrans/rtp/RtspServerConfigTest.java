@@ -1,6 +1,8 @@
 package org.tstrans.rtp;
 
 import static org.junit.jupiter.api.Assertions.*;
+import static org.tstrans.TestSupport.isLinux;
+import static org.tstrans.TestSupport.roundtripConfig;
 
 import org.junit.jupiter.api.Test;
 
@@ -116,6 +118,25 @@ class RtspServerConfigTest {
     void rejectsNonPositiveFanoutCapacity() {
         assertThrows(IllegalArgumentException.class,
             () -> RtspServerConfig.builder().fanoutCapacity(0).build());
+    }
+
+    @Test
+    void fanoutCapacityIsBounded() throws Exception {
+        for (int frames : new int[] {8_193, Integer.MAX_VALUE}) {
+            IllegalArgumentException e = assertThrows(IllegalArgumentException.class,
+                () -> RtspServerConfig.builder().fanoutCapacity(frames).build());
+            assertEquals("fanoutCapacity must be between 1 and 8192; got " + frames, e.getMessage());
+        }
+        RtspServerConfig bound = RtspServerConfig.builder()
+            .bindAddr("127.0.0.1:0").fanoutCapacity(8_192).build();
+        assertEquals(8_192, bound.fanoutCapacity());
+        // The server takes the bound too, and makes a mount's queue of it.
+        if (isLinux()) {
+            try (RtspServer server = RtspServer.start(bound);
+                 MountHandle mount = server.addUnicastMount("/live", roundtripConfig())) {
+                assertNotNull(mount);
+            }
+        }
     }
 
     @Test
