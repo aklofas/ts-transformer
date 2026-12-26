@@ -15,7 +15,8 @@ use tst_rtp::{
 };
 
 use crate::fixtures::raw_rtsp::{
-    in_session, make_muxer_cfg, request, scaled, session_id, try_header,
+    Wire, WireReader, in_session, make_muxer_cfg, request, scaled, session_id, setup_reader,
+    try_header,
 };
 use crate::fixtures::raw_rtsp_publisher::*;
 
@@ -928,76 +929,6 @@ fn open_and_secret() -> (RtspServer, tst_rtp::MountHandle) {
     (server, open)
 }
 
-/// A reader's interleaved SETUP of `path` (with `session` if given).
-fn setup_reader(tcp: &mut TcpStream, port: u16, path: &str, cseq: u32, session: &str) -> String {
-    let session = if session.is_empty() {
-        String::new()
-    } else {
-        format!("Session: {session}\r\n")
-    };
-    request(
-        tcp,
-        &format!(
-            "SETUP rtsp://127.0.0.1:{port}{path}/trackID=0 RTSP/1.0\r\nCSeq: {cseq}\r\n\
-             {session}Transport: RTP/AVP/TCP;unicast;interleaved=0-1\r\n\r\n"
-        ),
-    )
-}
-
-/// What a TCP-interleaved reader's connection carries next.
-enum Wire {
-    /// A `$` frame on this channel.
-    Frame(u8),
-    /// An RTSP reply (no body).
-    Reply(String),
-    /// Nothing within the socket's read timeout.
-    Quiet,
-}
-
-/// Reads `$` frames and RTSP replies off one connection, in order.
-struct WireReader {
-    buf: Vec<u8>,
-}
-
-impl WireReader {
-    fn next(&mut self, tcp: &mut TcpStream) -> Wire {
-        use std::io::Read as _;
-        loop {
-            if self.buf.first() == Some(&b'$') {
-                if self.buf.len() >= 4 {
-                    let len = u16::from_be_bytes([self.buf[2], self.buf[3]]) as usize;
-                    if self.buf.len() >= 4 + len {
-                        let ch = self.buf[1];
-                        self.buf.drain(..4 + len);
-                        return Wire::Frame(ch);
-                    }
-                }
-            } else if let Some(end) = self.buf.windows(4).position(|w| w == b"\r\n\r\n") {
-                let reply = String::from_utf8_lossy(&self.buf[..end + 4]).into_owned();
-                self.buf.drain(..end + 4);
-                return Wire::Reply(reply);
-            }
-            let mut chunk = [0u8; 4096];
-            match tcp.read(&mut chunk) {
-                Ok(0) => panic!("the server closed the connection"),
-                Ok(n) => self.buf.extend_from_slice(&chunk[..n]),
-                Err(_) => return Wire::Quiet,
-            }
-        }
-    }
-
-    /// The next RTSP reply, skipping media frames.
-    fn reply(&mut self, tcp: &mut TcpStream) -> String {
-        let deadline = std::time::Instant::now() + scaled(Duration::from_secs(5));
-        while std::time::Instant::now() < deadline {
-            if let Wire::Reply(r) = self.next(tcp) {
-                return r;
-            }
-        }
-        panic!("no reply within the deadline");
-    }
-}
-
 /// A reader that has set up `/open` and SETUPs `/secret` is judged on the
 /// mount the second SETUP names: it answers `/secret`'s Refuse status. The
 /// refusal concerns another mount, so the reader keeps its role on `/open`
@@ -1052,7 +983,7 @@ fn a_playing_reader_keeps_its_stream_after_a_refused_setup_elsewhere() {
 
     tcp.set_read_timeout(Some(Duration::from_millis(100)))
         .unwrap();
-    let mut wire = WireReader { buf: Vec::new() };
+    let mut wire = WireReader::default();
     let stop = AtomicBool::new(false);
     let got_rtp = std::thread::scope(|s| {
         s.spawn(|| {
