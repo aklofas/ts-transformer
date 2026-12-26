@@ -1498,7 +1498,7 @@ pub(super) mod tests {
                 tokio::task::yield_now().await;
                 while let Ok(1..) = peer.read(&mut buf) {}
             }
-            tcp.clone().write(b"x").await.unwrap();
+            tcp.clone().write_all(b"x").await.unwrap();
             fill(&tcp).await;
             let began = Instant::now();
             within_a_look(stalls(&tcp, began).await, TIMEOUT);
