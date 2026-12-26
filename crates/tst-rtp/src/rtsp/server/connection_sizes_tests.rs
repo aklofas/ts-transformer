@@ -1,6 +1,6 @@
 //! The socket buffer sizes of a connection: small until a role carries media
-//! over it, and small again when the role ends. Linux only: the sizes are
-//! set there, and the tests read the kernel's options and its table.
+//! over it, and small again when the role ends. Linux only: the tests read the
+//! kernel's options and its table.
 
 use std::io::{ErrorKind, Read, Write};
 use std::net::{SocketAddr, TcpStream};

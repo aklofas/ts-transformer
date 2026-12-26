@@ -43,18 +43,43 @@ pub(super) const SEND_MEMORY_MARGIN: usize = 256 * 1024;
 /// first acknowledgement arrives.
 pub(super) const LOOKS_OVER_LIMIT: u32 = 3;
 
-/// Whether a connection's buffer sizes are set. Not yet elsewhere: no other
-/// system takes a side back into its own sizing.
-const SIZES_SET: bool = cfg!(any(target_os = "linux", target_os = "android"));
-
 /// The size of each side of an accepted connection, in bytes: enough for
 /// requests and replies.
 const START_BUFFER: usize = 64 * 1024;
 
 /// The size of an opened side where the kernel does not take it back into
-/// its own sizing (Linux before 5.15) or refuses the size that was set, in
-/// bytes; the kernel may grant less.
-const OPENED_BUFFER: usize = 1024 * 1024;
+/// its own sizing (Linux before 5.15, every other system) or refuses the size
+/// that was set, in bytes; the kernel may grant less. Linux holds twice the
+/// size.
+const OPENED_BUFFER: usize = if cfg!(any(target_os = "linux", target_os = "android")) {
+    1024 * 1024
+} else {
+    2 * 1024 * 1024
+};
+
+/// The largest size the server sets, in bytes. Windows accepts a larger one
+/// and reports it back, but may not apply it: at 256 MiB a receive side kept
+/// the size it had.
+const LARGEST_SET: usize = if cfg!(windows) {
+    8 * 1024 * 1024
+} else {
+    usize::MAX
+};
+
+/// The warning of a side that has less than was set.
+const LESS_GIVEN: &str = if cfg!(any(
+    target_os = "linux",
+    target_os = "android",
+    target_os = "macos"
+)) {
+    "the system gives a connection's buffer less than the size set; \
+     raise the system's limit for more"
+} else if cfg!(windows) {
+    "a connection's buffer gets less than the size set; \
+     on Windows the server sets at most 8388608 bytes"
+} else {
+    "the system gives a connection's buffer less than the size set"
+};
 
 /// One direction of a connection, as the server sees it.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
@@ -64,12 +89,25 @@ pub(crate) enum Side {
 }
 
 impl Side {
-    /// The setting of the size it is opened to, and the limit Linux cuts
-    /// that size to.
-    fn setting(self) -> (&'static str, &'static str) {
+    /// The setting of the size it is opened to.
+    fn setting(self) -> &'static str {
         match self {
-            Side::Receive => ("publisher_recv_buffer", "net.core.rmem_max"),
-            Side::Send => ("reader_send_buffer", "net.core.wmem_max"),
+            Side::Receive => "publisher_recv_buffer",
+            Side::Send => "reader_send_buffer",
+        }
+    }
+
+    /// The system's limit that cuts that size, where it has a known name.
+    fn limit(self) -> Option<&'static str> {
+        if cfg!(any(target_os = "linux", target_os = "android")) {
+            Some(match self {
+                Side::Receive => "net.core.rmem_max",
+                Side::Send => "net.core.wmem_max",
+            })
+        } else if cfg!(target_os = "macos") {
+            Some("kern.ipc.maxsockbuf")
+        } else {
+            None
         }
     }
 }
@@ -80,7 +118,7 @@ impl Side {
 pub(crate) struct SizeLogs {
     /// The kernel does not take a side back into its own sizing.
     own_sizing_refused: OnceLock<()>,
-    /// The system gave less than was set, by [`Side`].
+    /// A side has less than was set, by [`Side`].
     cut: [OnceLock<()>; 2],
     /// The system refused what was set, by [`Side`].
     refused: [OnceLock<()>; 2],
@@ -96,7 +134,7 @@ impl SizeLogs {
         given: Option<usize>,
         refused: Option<io::Error>,
     ) {
-        let (setting, limit) = side.setting();
+        let setting = side.setting();
         if let Some(e) = refused {
             if self.refused[side as usize].set(()).is_ok() {
                 tracing::warn!(
@@ -116,9 +154,8 @@ impl SizeLogs {
                 setting,
                 asked,
                 given,
-                limit,
-                "the system gives a connection's buffer less than the size set; \
-                 raise the system's limit for more"
+                limit = side.limit(),
+                "{LESS_GIVEN}"
             );
         }
     }
@@ -314,13 +351,11 @@ fn send_memory_by(tcp: &TcpStream, option: libc::c_int) -> io::Result<SendMemory
 
 /// Both sides at their start size.
 fn set_start_sizes(tcp: &TcpStream) {
-    if SIZES_SET {
-        let socket = SockRef::from(tcp);
-        let receive = socket.set_recv_buffer_size(START_BUFFER);
-        log_not_set(tcp, "the receive buffer's start size", receive);
-        let send = socket.set_send_buffer_size(START_BUFFER);
-        log_not_set(tcp, "the send buffer's start size", send);
-    }
+    let socket = SockRef::from(tcp);
+    let receive = socket.set_recv_buffer_size(START_BUFFER);
+    log_not_set(tcp, "the receive buffer's start size", receive);
+    let send = socket.set_send_buffer_size(START_BUFFER);
+    log_not_set(tcp, "the send buffer's start size", send);
 }
 
 /// The connection goes on with what the system gave it.
@@ -382,6 +417,16 @@ fn size_of_side(tcp: &TcpStream, side: Side) -> io::Result<usize> {
     }
 }
 
+/// The size the system gave a side for which it reports `size`.
+fn given(size: usize) -> usize {
+    if cfg!(any(target_os = "linux", target_os = "android")) {
+        // Linux reports twice the size it gives.
+        size / 2
+    } else {
+        size
+    }
+}
+
 /// Let the peer fill a receive side of `size` bytes: the window has a limit
 /// of its own, which the start size lowered and a larger size does not raise.
 #[cfg(any(target_os = "linux", target_os = "android"))]
@@ -436,7 +481,7 @@ impl SharedTcp {
     /// media over this connection: `size` bytes, or for 0 what the kernel
     /// finds right. `logs` is the server's.
     pub(crate) fn open(&self, side: Side, size: u64, logs: &SizeLogs) {
-        if !SIZES_SET || self.0.open.swap(true, Ordering::Relaxed) {
+        if self.0.open.swap(true, Ordering::Relaxed) {
             return;
         }
         if side == Side::Send {
@@ -460,7 +505,7 @@ impl SharedTcp {
                     OPENED_BUFFER
                 }
             },
-            size => size,
+            size => size.min(LARGEST_SET),
         };
         let mut set = set_size(tcp, side, size);
         let mut refused = None;
@@ -474,8 +519,7 @@ impl SharedTcp {
         log_not_set(tcp, "the size of an opened buffer", set);
         let reported = size_of_side(tcp, side);
         if asked > 0 {
-            // Linux reports twice the size it gives.
-            let given = reported.as_ref().ok().map(|size| size / 2);
+            let given = reported.as_ref().ok().map(|&size| given(size));
             logs.log_set_size(side, asked, given, refused);
         }
         #[cfg(any(target_os = "linux", target_os = "android"))]
@@ -885,7 +929,6 @@ pub(super) mod tests {
     #[derive(Clone, Default)]
     pub(in crate::rtsp::server) struct Lines(Arc<Mutex<Vec<String>>>);
 
-    #[cfg(target_os = "linux")]
     impl Lines {
         pub(in crate::rtsp::server) fn of(&self, level: &str) -> Vec<String> {
             let mut lines = self.0.lock().unwrap().clone();
@@ -1189,64 +1232,172 @@ pub(super) mod tests {
         assert!(said[0].starts_with("DEBUG tst_rtp::server "), "{said:?}");
     }
 
-    /// The sizes an operator sets, on a system whose limits are the test's.
-    #[cfg(target_os = "linux")]
+    /// The sizes of an opened side, on a system whose limits are the test's or
+    /// its own.
     mod set_sizes {
         use super::*;
 
         const MIB: usize = 1024 * 1024;
+        const KIB: usize = 1024;
         /// Below the limit of any system.
-        const CUT: usize = 100_000;
+        const CUT: usize = 128 * KIB;
+
+        /// What the system reports for a side it gives `size`.
+        const fn reads(size: usize) -> usize {
+            if cfg!(any(target_os = "linux", target_os = "android")) {
+                2 * size
+            } else {
+                size
+            }
+        }
+
+        /// The most a set size gives `side`.
+        fn most(side: Side) -> usize {
+            if cfg!(target_os = "macos") {
+                // As measured, with `kern.ipc.maxsockbuf` as it comes.
+                return 6 * MIB;
+            }
+            if cfg!(windows) {
+                return LARGEST_SET;
+            }
+            let limit = side.limit().expect("a limit with a name");
+            let path = format!("/proc/sys/{}", limit.replace('.', "/"));
+            let limit = std::fs::read_to_string(&path).expect(&path);
+            limit.trim().parse().expect(&path)
+        }
+
+        /// The size of `side` that counts: Windows reports the receive size
+        /// that was asked for, whether TCP took it or not.
+        fn size_in_use(tcp: &TcpStream, side: Side) -> usize {
+            #[cfg(windows)]
+            if side == Side::Receive {
+                return tcp_receive_buffer(tcp);
+            }
+            size_of_side(tcp, side).unwrap()
+        }
+
+        /// TCP's own figure for the receive buffer.
+        #[cfg(windows)]
+        fn tcp_receive_buffer(tcp: &TcpStream) -> usize {
+            use std::os::windows::io::AsRawSocket;
+            use windows_sys::Win32::Networking::WinSock::{
+                SIO_TCP_INFO, SOCKET, TCP_INFO_v0, WSAIoctl,
+            };
+            let version: u32 = 0;
+            let mut info = TCP_INFO_v0::default();
+            let mut returned: u32 = 0;
+            // SAFETY: `tcp` keeps the socket open for the call; the input and
+            // output buffers are valid for the sizes given; with no overlapped
+            // structure the call completes before it returns.
+            let rc = unsafe {
+                WSAIoctl(
+                    tcp.as_raw_socket() as SOCKET,
+                    SIO_TCP_INFO,
+                    (&raw const version).cast(),
+                    size_of::<u32>() as u32,
+                    (&raw mut info).cast(),
+                    size_of::<TCP_INFO_v0>() as u32,
+                    &raw mut returned,
+                    std::ptr::null_mut(),
+                    None,
+                )
+            };
+            assert_eq!(rc, 0, "{}", io::Error::last_os_error());
+            assert!(returned as usize >= size_of::<TCP_INFO_v0>());
+            info.RcvBuf as usize
+        }
+
+        fn refused() -> io::Error {
+            ErrorKind::OutOfMemory.into()
+        }
 
         /// The size of `side` once a new connection has opened it to `size`.
         async fn opened(side: Side, size: usize, logs: &SizeLogs) -> usize {
             let (tcp, _peer) = accepted_by_a_server().await;
             set_start_sizes(&tcp.0.tcp);
             tcp.open(side, size as u64, logs);
-            size_of_side(&tcp.0.tcp, side).unwrap()
+            size_in_use(&tcp.0.tcp, side)
         }
 
-        /// Two connections open each side: the size each side has, and the
-        /// server's warnings.
-        async fn two_connections_open(size: usize) -> ([usize; 2], Vec<String>) {
+        /// Two connections open each side to its size, the receive side's
+        /// first: the size each side has, and the server's warnings.
+        async fn two_connections_open(asked: [usize; 2]) -> ([usize; 2], Vec<String>) {
             let lines = Lines::default();
             let _logs = tracing::subscriber::set_default(lines.clone());
             let logs = SizeLogs::default();
             let mut sizes = [0; 2];
             for side in [Side::Receive, Side::Send] {
+                let size = asked[side as usize];
                 sizes[side as usize] = opened(side, size, &logs).await;
                 assert_eq!(opened(side, size, &logs).await, sizes[side as usize]);
             }
             (sizes, lines.warnings())
         }
 
+        /// The two settings' warnings of a size that was not given whole.
+        fn assert_cut(warnings: &[String], asked: [usize; 2], given: [usize; 2]) {
+            assert_eq!(warnings.len(), 2, "one a setting: {warnings:#?}");
+            for (side, setting, linux) in [
+                (Side::Receive, "publisher_recv_buffer", "net.core.rmem_max"),
+                (Side::Send, "reader_send_buffer", "net.core.wmem_max"),
+            ] {
+                let line = &warnings[side as usize];
+                let (asked, given) = (asked[side as usize], given[side as usize]);
+                assert!(line.contains(&format!(" setting=\"{setting}\"")), "{line}");
+                assert!(
+                    line.contains(&format!(" asked={asked} given={given} ")),
+                    "{line}"
+                );
+                let limit = if cfg!(any(target_os = "linux", target_os = "android")) {
+                    Some(linux)
+                } else if cfg!(target_os = "macos") {
+                    Some("kern.ipc.maxsockbuf")
+                } else {
+                    None
+                };
+                match limit {
+                    Some(limit) => {
+                        assert!(line.contains(&format!(" limit=\"{limit}\"")), "{line}");
+                        assert!(line.contains("raise the system's limit"), "{line}");
+                    }
+                    None => assert!(!line.contains("limit"), "{line}"),
+                }
+                let most = line.contains(&format!("at most {LARGEST_SET} bytes"));
+                assert_eq!(most, cfg!(windows), "{line}");
+            }
+        }
+
         #[tokio::test]
         async fn a_size_the_system_cuts_is_kept_and_warned_of_once_a_setting_loopback() {
             TAKES_SIZE.set(|size| Ok(size.min(CUT)));
-            let (sizes, warnings) = two_connections_open(MIB).await;
-            assert_eq!(sizes, [2 * CUT; 2], "Linux reports twice the size");
-            let [receive, send] = &warnings[..] else {
-                panic!("{warnings:#?}")
-            };
-            for (line, setting, limit) in [
-                (receive, "publisher_recv_buffer", "net.core.rmem_max"),
-                (send, "reader_send_buffer", "net.core.wmem_max"),
-            ] {
-                assert!(line.contains(&format!(" setting=\"{setting}\"")), "{line}");
-                assert!(line.contains(&format!(" limit=\"{limit}\"")), "{line}");
-                assert!(line.contains(" asked=1048576 given=100000 "), "{line}");
+            let (sizes, warnings) = two_connections_open([MIB; 2]).await;
+            assert_eq!(sizes, [reads(CUT); 2]);
+            assert_cut(&warnings, [MIB; 2], [CUT; 2]);
+        }
+
+        /// Under the system's own limit, not the test's: once far more is
+        /// asked, and once so little more that twice the limit, which Linux
+        /// reports, is above it.
+        #[tokio::test]
+        async fn a_size_the_system_does_not_apply_is_warned_of_loopback() {
+            let most = [most(Side::Receive), most(Side::Send)];
+            for asked in [[256 * MIB; 2], most.map(|most| most + MIB)] {
+                let (sizes, warnings) = two_connections_open(asked).await;
+                assert_eq!(sizes, most.map(reads), "{asked:?} asked");
+                assert_cut(&warnings, asked, most);
             }
         }
 
         #[tokio::test]
         async fn a_size_given_whole_is_not_warned_of_loopback() {
-            let (sizes, warnings) = two_connections_open(CUT).await;
-            assert_eq!(sizes, [2 * CUT; 2]);
+            let (sizes, warnings) = two_connections_open([CUT; 2]).await;
+            assert_eq!(sizes, [reads(CUT); 2]);
             assert!(warnings.is_empty(), "{warnings:#?}");
             // More than the size set is not less.
-            TAKES_SIZE.set(|size| Ok(size + 1000));
-            let (sizes, warnings) = two_connections_open(CUT).await;
-            assert_eq!(sizes, [2 * (CUT + 1000); 2]);
+            const MORE: usize = CUT + 64 * KIB;
+            TAKES_SIZE.set(|_| Ok(MORE));
+            let (sizes, warnings) = two_connections_open([CUT; 2]).await;
+            assert_eq!(sizes, [reads(MORE); 2]);
             assert!(warnings.is_empty(), "{warnings:#?}");
         }
 
@@ -1254,10 +1405,10 @@ pub(super) mod tests {
         async fn a_refused_size_gives_way_to_another_and_is_warned_of_once_a_setting_loopback() {
             TAKES_SIZE.set(|size| match size {
                 OPENED_BUFFER => Ok(CUT),
-                _ => Err(io::Error::from_raw_os_error(libc::ENOBUFS)),
+                _ => Err(refused()),
             });
-            let (sizes, warnings) = two_connections_open(8 * MIB).await;
-            assert_eq!(sizes, [2 * CUT; 2], "not left at the start size");
+            let (sizes, warnings) = two_connections_open([8 * MIB; 2]).await;
+            assert_eq!(sizes, [reads(CUT); 2], "not left at the start size");
             let [receive, send] = &warnings[..] else {
                 panic!("{warnings:#?}")
             };
@@ -1267,26 +1418,42 @@ pub(super) mod tests {
             ] {
                 assert!(line.contains(&format!(" setting=\"{setting}\"")), "{line}");
                 assert!(
-                    line.contains(" asked=8388608 given=100000 error="),
+                    line.contains(" asked=8388608 given=131072 error="),
                     "{line}"
                 );
                 assert!(line.contains("refused"), "{line}");
             }
         }
 
+        /// Windows takes 0 as "no buffer", and a write then waits for the
+        /// peer; Linux gives its smallest.
+        #[tokio::test]
+        async fn a_size_of_zero_never_reaches_the_socket_loopback() {
+            // As on a system that has no sizing of its own to give back.
+            NO_BUF_LOCK.set(true);
+            let (sizes, _) = two_connections_open([0; 2]).await;
+            let role = if cfg!(any(target_os = "linux", target_os = "android")) {
+                MIB
+            } else {
+                2 * MIB
+            };
+            let given = [Side::Receive, Side::Send].map(|side| reads(role.min(most(side))));
+            assert_eq!(sizes, given);
+        }
+
         /// The operator has set none: a debug line says what there is to say.
         #[tokio::test]
         async fn without_a_set_size_nothing_is_warned_of_loopback() {
-            let (_, warnings) = two_connections_open(0).await;
+            let (_, warnings) = two_connections_open([0; 2]).await;
             assert!(warnings.is_empty(), "{warnings:#?}");
             NO_BUF_LOCK.set(true);
             TAKES_SIZE.set(|size| Ok(size.min(CUT)));
-            let (sizes, warnings) = two_connections_open(0).await;
-            assert_eq!(sizes, [2 * CUT; 2]);
+            let (sizes, warnings) = two_connections_open([0; 2]).await;
+            assert_eq!(sizes, [reads(CUT); 2]);
             assert!(warnings.is_empty(), "{warnings:#?}");
-            TAKES_SIZE.set(|_| Err(io::Error::from_raw_os_error(libc::ENOBUFS)));
-            let (sizes, warnings) = two_connections_open(0).await;
-            assert_eq!(sizes, [2 * START_BUFFER; 2]);
+            TAKES_SIZE.set(|_| Err(refused()));
+            let (sizes, warnings) = two_connections_open([0; 2]).await;
+            assert_eq!(sizes, [reads(START_BUFFER); 2]);
             assert!(warnings.is_empty(), "{warnings:#?}");
         }
     }

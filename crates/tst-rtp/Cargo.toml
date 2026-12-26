@@ -126,6 +126,12 @@ rcgen            = "0.14"
 # tokio dependency above does not enable it.
 tokio            = { version = "1", features = ["rt-multi-thread", "net", "time", "io-util", "macros", "test-util"] }
 
+[target.'cfg(windows)'.dev-dependencies.windows-sys]
+# TCP's statistics (`SIO_TCP_INFO`): the receive buffer it uses, which the
+# socket option does not show.
+version  = "0.61"
+features = ["Win32_Networking_WinSock", "Win32_System_IO"]
+
 # Features the public-api baseline is rendered with, so the optional TLS
 # surface is ratcheted too (read by scripts/lib/roster.sh).
 [package.metadata.public-api]
