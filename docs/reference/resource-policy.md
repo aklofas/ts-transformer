@@ -245,9 +245,10 @@ and the log holds both warnings.
   At that pace macOS counted nothing acknowledged for 39 s, and Windows took no
   write for 48 s. A reader of 64 KiB every 10 s would be cut on macOS at the
   default (34 s), and kept on Linux and Windows (20 s at the longest). One of
-  32 KiB a second is far from it: 5.5 s at the longest on macOS and 2.0 s on
-  Windows. All of these were measured at send sizes of up to 1 MiB, not at the
-  2 MiB that 0 means on macOS and Windows.
+  32 KiB a second was kept on both: the longest time that counted against it
+  was 11.7 s on macOS and 2.0 s on Windows, at the default size too. The other
+  figures were measured at send sizes of up to 1 MiB, not at the 2 MiB that 0
+  means on macOS and Windows.
 
 ### What a send size means
 
