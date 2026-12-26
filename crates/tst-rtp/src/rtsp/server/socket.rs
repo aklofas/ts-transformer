@@ -1259,19 +1259,22 @@ pub(super) mod tests {
             }
         }
 
-        /// The most a set size gives `side`.
-        fn most(side: Side) -> usize {
+        /// The most a set size gives `side`; `None` on a system where that
+        /// has not been measured.
+        fn most(side: Side) -> Option<usize> {
             if cfg!(target_os = "macos") {
                 // As measured, with `kern.ipc.maxsockbuf` as it comes.
-                return 6 * MIB;
+                return Some(6 * MIB);
             }
             if cfg!(windows) {
-                return LARGEST_SET;
+                return Some(LARGEST_SET);
             }
-            let limit = side.limit().expect("a limit with a name");
-            let path = format!("/proc/sys/{}", limit.replace('.', "/"));
-            let limit = std::fs::read_to_string(&path).expect(&path);
-            limit.trim().parse().expect(&path)
+            let path = format!("/proc/sys/{}", side.limit()?.replace('.', "/"));
+            // An older kernel may have no such file in a network namespace.
+            let limit = std::fs::read_to_string(&path).unwrap_or_else(|e| {
+                panic!("the row's precondition is not met: {path} cannot be read: {e}")
+            });
+            Some(limit.trim().parse().expect(&path))
         }
 
         /// The size of `side` that counts: Windows reports the receive size
@@ -1349,7 +1352,8 @@ pub(super) mod tests {
                 (Side::Receive, "publisher_recv_buffer", "net.core.rmem_max"),
                 (Side::Send, "reader_send_buffer", "net.core.wmem_max"),
             ] {
-                let line = &warnings[side as usize];
+                // A space behind the last field too.
+                let line = &format!("{} ", warnings[side as usize]);
                 let (asked, given) = (asked[side as usize], given[side as usize]);
                 assert!(line.contains(&format!(" setting=\"{setting}\"")), "{line}");
                 assert!(
@@ -1388,8 +1392,18 @@ pub(super) mod tests {
         /// reports, is above it.
         #[tokio::test]
         async fn a_size_the_system_does_not_apply_is_warned_of_loopback() {
-            let most = [most(Side::Receive), most(Side::Send)];
-            for asked in [[256 * MIB; 2], most.map(|most| most + MIB)] {
+            let (Some(receive), Some(send)) = (most(Side::Receive), most(Side::Send)) else {
+                eprintln!("skipped: how much this system gives has not been measured");
+                return;
+            };
+            let most = [receive, send];
+            let far = 256 * MIB;
+            assert!(
+                receive < far && send < far,
+                "the row's precondition is not met: it asks for {far} bytes, \
+                 and this host gives up to {most:?}"
+            );
+            for asked in [[far; 2], most.map(|most| most + MIB)] {
                 let (sizes, warnings) = two_connections_open(asked).await;
                 assert_eq!(sizes, most.map(reads), "{asked:?} asked");
                 assert_cut(&warnings, asked, most);
@@ -1433,10 +1447,14 @@ pub(super) mod tests {
             }
         }
 
-        /// Windows takes 0 as "no buffer", and a write then waits for the
-        /// peer; Linux gives its smallest.
+        /// Were 0 itself set, Windows would take it as "no buffer", and a
+        /// write would wait for the peer; Linux would give its smallest.
         #[tokio::test]
-        async fn a_size_of_zero_never_reaches_the_socket_loopback() {
+        async fn a_size_of_zero_leaves_the_roles_size_loopback() {
+            let (Some(receive), Some(send)) = (most(Side::Receive), most(Side::Send)) else {
+                eprintln!("skipped: whether this system gives the role's size is not known");
+                return;
+            };
             // As on a system that has no sizing of its own to give back.
             NO_BUF_LOCK.set(true);
             let (sizes, _) = two_connections_open([0; 2]).await;
@@ -1445,8 +1463,7 @@ pub(super) mod tests {
             } else {
                 2 * MIB
             };
-            let given = [Side::Receive, Side::Send].map(|side| reads(role.min(most(side))));
-            assert_eq!(sizes, given);
+            assert_eq!(sizes, [receive, send].map(|most| reads(role.min(most))));
         }
 
         /// The operator has set none: a debug line says what there is to say.
