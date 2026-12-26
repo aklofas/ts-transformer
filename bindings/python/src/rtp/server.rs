@@ -938,8 +938,10 @@ impl PyRtspServer {
     /// `MountHandle`'s pushes and `flush()` raise `RtspError(CLOSED)`, a
     /// multicast mount stops sending to its group, and the handle's getters
     /// and `stats()` still answer. A mount added later at the same path is a
-    /// new mount; the old handle does not feed it. Also how idle on-demand
-    /// mounts are removed.
+    /// new mount; the old handle does not feed it. The mount's readers end
+    /// with their sessions; a connection that has set up another mount by
+    /// the time its turn comes, or whose session has ended, is left alone.
+    /// Also how idle on-demand mounts are removed.
     ///
     /// Errors:
     /// - `RtspError(MOUNT)` when no mount is registered at `path`.

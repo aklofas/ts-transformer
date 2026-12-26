@@ -14,10 +14,14 @@ use std::io::Read;
 use std::net::TcpStream;
 use std::time::{Duration, Instant};
 
-use tst_rtp::RtspServer;
+use tst_core::mpegts::common::Pts90khz;
+use tst_rtp::{MountHandle, MountPolicy, MountRule, RefuseStatus, RtspServer};
 
 use crate::fixtures::raw_rtsp::scaled;
-use crate::fixtures::raw_rtsp::{make_muxer_cfg, request, session_id};
+use crate::fixtures::raw_rtsp::{
+    Wire, WireReader, in_session, make_muxer_cfg, request, session_id, setup_reader,
+};
+use crate::fixtures::{push_until_fanout_parks, tcp_reader};
 
 /// Read from `stream` until `terminator` appears anywhere in the
 /// accumulated buffer, EOF, or `deadline` passes. Returns the
@@ -246,4 +250,141 @@ fn stop_without_active_sessions_is_clean_noop_path() {
         "stop() with no sessions took too long: {:?}",
         started.elapsed()
     );
+}
+
+fn key_frame(size: usize) -> Vec<u8> {
+    let mut nal = vec![0u8; size];
+    nal[..5].copy_from_slice(&[0, 0, 0, 1, 0x65]);
+    nal
+}
+
+/// A connection that is set up on `path`, and its session id.
+fn set_up(port: u16, path: &str) -> (TcpStream, String) {
+    let mut tcp = TcpStream::connect(("127.0.0.1", port)).unwrap();
+    tcp.set_nodelay(true).unwrap();
+    tcp.set_read_timeout(Some(scaled(Duration::from_secs(5))))
+        .unwrap();
+    let r = setup_reader(&mut tcp, port, path, 1, "");
+    assert!(r.starts_with("RTSP/1.0 200"), "{r}");
+    let sid = session_id(&r);
+    (tcp, sid)
+}
+
+/// Remove `/live` and call `leave` on a reader of it while the removal waits
+/// for another reader; then return that reader and the handle of `/other`.
+///
+/// The removal goes through its readers in the order they connected. The
+/// first one reads: its Notice shows that the removal has its list, with the
+/// leaving reader on it, and has gone on to the second. That one has stopped
+/// reading, so the removal waits for it while `leave` runs.
+fn leave_during_the_removal(
+    leave: impl FnOnce(&RtspServer, &mut TcpStream, u16, &str),
+) -> (RtspServer, MountHandle, TcpStream, u16) {
+    let server = RtspServer::bind("rtsp://127.0.0.1:0").unwrap();
+    let live = server.add_mount("/live", make_muxer_cfg()).unwrap();
+    let other = server.add_mount("/other", make_muxer_cfg()).unwrap();
+    server.start().unwrap();
+    let port = server.local_addr().unwrap().port();
+
+    let (mut first, _) = set_up(port, "/live");
+    let _stalled = tcp_reader::playing(port);
+    let nal = key_frame(32 * 1024);
+    push_until_fanout_parks(&server, scaled(Duration::from_secs(10)), || {
+        live.push_video(&nal, Pts90khz::new(0), true).unwrap();
+    });
+    let (mut leaving, sid) = set_up(port, "/live");
+
+    std::thread::scope(|s| {
+        let removal = s.spawn(|| server.remove_mount("/live").unwrap());
+        let notice = WireReader::default().reply(&mut first);
+        assert!(notice.contains("Notice: 5402"), "{notice}");
+        leave(&server, &mut leaving, port, &sid);
+        assert!(
+            !removal.is_finished(),
+            "the row's precondition is not met: the removal ended before the reader had left"
+        );
+    });
+    (server, other, leaving, port)
+}
+
+/// Push on `mount` until `reader` has a frame of it; a Notice or the end of
+/// the connection fails.
+fn until_a_frame(mount: &MountHandle, wire: &mut WireReader, reader: &mut TcpStream) {
+    reader
+        .set_read_timeout(Some(Duration::from_millis(100)))
+        .unwrap();
+    let nal = key_frame(900);
+    let deadline = Instant::now() + scaled(Duration::from_secs(5));
+    loop {
+        assert!(Instant::now() < deadline, "no frame within the deadline");
+        mount.push_video(&nal, Pts90khz::new(0), true).unwrap();
+        match wire.next(reader) {
+            Wire::Frame(_) => return,
+            Wire::Reply(r) => panic!("the reader was sent {r}"),
+            Wire::Quiet => {}
+        }
+    }
+}
+
+/// `reader` sets up and plays `/other`, and is served.
+fn plays_the_other_mount(mount: &MountHandle, mut reader: TcpStream, port: u16) {
+    let r = setup_reader(&mut reader, port, "/other", 3, "");
+    assert!(r.starts_with("RTSP/1.0 200"), "{r}");
+    let r = in_session(&mut reader, port, "PLAY", "/other", 4, &session_id(&r));
+    assert!(r.starts_with("RTSP/1.0 200"), "{r}");
+    until_a_frame(mount, &mut WireReader::default(), &mut reader);
+}
+
+/// A reader that sets up another mount while its old mount's removal is
+/// still under way is told nothing and goes on playing.
+#[test]
+fn a_reader_that_moved_outlives_the_removal_of_its_old_mount() {
+    let (_server, other, mut reader, port) = leave_during_the_removal(|_, tcp, port, _| {
+        let r = setup_reader(tcp, port, "/other", 2, "");
+        assert!(r.starts_with("RTSP/1.0 200"), "{r}");
+        let r = in_session(tcp, port, "PLAY", "/other", 3, &session_id(&r));
+        assert!(r.starts_with("RTSP/1.0 200"), "{r}");
+    });
+    // Nothing was pushed on `/other` before the removal returned, so every
+    // frame here comes after it.
+    let mut wire = WireReader::default();
+    until_a_frame(&other, &mut wire, &mut reader);
+    // A session that was cancelled answers no further request.
+    use std::io::Write as _;
+    write!(
+        reader,
+        "OPTIONS rtsp://127.0.0.1:{port}/other RTSP/1.0\r\nCSeq: 4\r\n\r\n"
+    )
+    .unwrap();
+    let r = wire.reply(&mut reader);
+    assert!(r.starts_with("RTSP/1.0 200"), "{r}");
+    until_a_frame(&other, &mut wire, &mut reader);
+}
+
+/// A reader whose request on the removed mount was refused has no session
+/// any more: its connection stays open for another mount.
+#[test]
+fn a_reader_refused_on_its_own_mount_during_the_removal_is_left_open() {
+    let (_server, other, reader, port) = leave_during_the_removal(|server, tcp, port, sid| {
+        server
+            .mount_rules()
+            .set(
+                "/live",
+                MountRule::both(MountPolicy::Refuse(RefuseStatus::Forbidden)),
+            )
+            .unwrap();
+        let r = in_session(tcp, port, "PLAY", "/live", 2, sid);
+        assert!(r.starts_with("RTSP/1.0 403"), "{r}");
+    });
+    plays_the_other_mount(&other, reader, port);
+}
+
+/// As above, for a reader whose PLAY found the mount gone.
+#[test]
+fn a_reader_answered_404_during_the_removal_is_left_open() {
+    let (_server, other, reader, port) = leave_during_the_removal(|_, tcp, port, sid| {
+        let r = in_session(tcp, port, "PLAY", "/live", 2, sid);
+        assert!(r.starts_with("RTSP/1.0 404"), "{r}");
+    });
+    plays_the_other_mount(&other, reader, port);
 }

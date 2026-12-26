@@ -296,17 +296,17 @@ async fn watch_hard_cancel(
 /// Lightweight per-session record kept on [`ServerState::sessions`] for
 /// graceful-shutdown coordination. `session::serve_connection`
 /// populates `cancel` + `peer` + `writer` at accept and mirrors
-/// `session_id` + `mount_path` from [`session::ServerSessionState`] after
+/// `set_up` from [`session::ServerSessionState`] after
 /// each SETUP / TEARDOWN. The `writer` mutex is the same `Arc` the
 /// per-peer fanout task uses for
 /// RFC 7826 §14 interleaved RTP frames — `RtspServer::stop` takes the
 /// same lock to write the Notice 5402 ANNOUNCE before cancelling the
 /// session.
 pub(crate) struct ActiveSession {
-    /// RTSP session ID, once SETUP succeeded.
-    pub(crate) session_id: std::sync::Mutex<Option<String>>,
-    /// Mount path the client SETUP'd against.
-    pub(crate) mount_path: std::sync::Mutex<Option<String>>,
+    /// What the connection is set up on, once SETUP succeeded. Taken under
+    /// [`ServerState::sessions`] or the `writer`, never the other way round,
+    /// and never held over an await.
+    pub(crate) set_up: std::sync::Mutex<Option<SetUp>>,
     /// Per-session cancel — flipped by `stop()` to give an individual
     /// session a chance to flush and close cleanly. Observed by the
     /// per-session task's `tokio::select!` alongside `cancel_token`.
@@ -322,12 +322,31 @@ pub(crate) struct ActiveSession {
 impl ActiveSession {
     pub(crate) fn new(peer: SocketAddr, writer: SessionWriter) -> Arc<Self> {
         Arc::new(Self {
-            session_id: std::sync::Mutex::new(None),
-            mount_path: std::sync::Mutex::new(None),
+            set_up: std::sync::Mutex::new(None),
             cancel: CancellationToken::new(),
             peer,
             writer,
         })
+    }
+
+    /// Read through a poisoned lock: a removal must not skip a connection
+    /// because another thread panicked.
+    pub(crate) fn set_up(&self) -> std::sync::MutexGuard<'_, Option<SetUp>> {
+        self.set_up.lock().unwrap_or_else(|e| e.into_inner())
+    }
+}
+
+/// What a connection is set up on.
+pub(crate) struct SetUp {
+    pub(crate) session_id: String,
+    pub(crate) mount_path: String,
+    pub(crate) mount: crate::rtsp::server::mount::MountIdentity,
+}
+
+impl SetUp {
+    /// Whether this is `mount`, not another one at the same path.
+    pub(crate) fn is_on(&self, mount: &crate::rtsp::server::mount::MountEntry) -> bool {
+        mount.is(&self.mount)
     }
 }
 
@@ -1002,14 +1021,15 @@ impl RtspServer {
     /// A publish mount is closed first, as soon as it leaves the table: its
     /// publisher slot is released and can never be claimed again.
     ///
-    /// Every session that has completed a SETUP on the mount, readers and
-    /// a publish mount's publisher alike, is sent the
+    /// Every session that is set up on the mount when its turn comes, readers
+    /// and a publish mount's publisher alike, is sent the
     /// `Notice: 5402` `ANNOUNCE` (a convention of deployed servers, in no RFC)
     /// and then cancelled, as
     /// [`Self::stop`] does for every session; each cancelled session closes
     /// its connection. A reader's stream therefore ends because its
     /// session ended. The Notice writes are best-effort and bounded at 1 s
-    /// per session; there is no drain wait.
+    /// per session; there is no drain wait. A connection that has meanwhile
+    /// set up another mount, or whose session has ended, is left alone.
     ///
     /// - A publish mount's application transport (see
     ///   [`crate::rtsp::server::publish::PublishMountHandle::into_recv_transport`])
@@ -1077,7 +1097,7 @@ impl RtspServer {
         // mounts lock already released: from here on its publisher slot is
         // empty and cannot be claimed again, so a RECORD from a session the
         // snapshot misses is refused (455), and a session that recorded
-        // before this point has its mount mirror set and is in the
+        // before this point has its `set_up` mirrored and is in the
         // snapshot.
         match &entry {
             crate::rtsp::server::mount::MountEntry::Publish(m) => m.close(),
@@ -1091,16 +1111,12 @@ impl RtspServer {
             .lock()
             .map(|g| {
                 g.iter()
-                    .filter(|s| {
-                        s.mount_path
-                            .lock()
-                            .is_ok_and(|m| m.as_deref() == Some(path))
-                    })
+                    .filter(|s| s.set_up().as_ref().is_some_and(|u| u.is_on(&entry)))
                     .cloned()
                     .collect()
             })
             .unwrap_or_default();
-        self.notify_and_cancel(&sessions);
+        self.notify_and_cancel(&sessions, Some(&entry));
         // A local mount needs nothing more: its readers ended with their
         // sessions, and nothing is pushed into its fanout any more.
         Ok(())
@@ -1536,7 +1552,7 @@ impl RtspServer {
             .lock()
             .map(|g| g.clone())
             .unwrap_or_default();
-        self.notify_and_cancel(&sessions);
+        self.notify_and_cancel(&sessions, None);
         // Also fire the global cancel so the listener drains the sessions
         // and any per-task observers exit promptly.
         self.state.cancel_token.cancel();
@@ -1619,11 +1635,17 @@ impl RtspServer {
     /// each of
     /// `sessions`' TCP control channel, then cancel each session. Shared
     /// by [`Self::stop`] (every session) and [`Self::remove_mount`] (the
-    /// sessions on one mount). Callers hold no server lock.
+    /// sessions on the `removed` mount). Callers hold no server lock.
     ///
-    /// Sessions without a `mount_path` or `session_id` yet (no completed
-    /// SETUP) get no ANNOUNCE, only the cancel.
-    fn notify_and_cancel(&self, sessions: &[Arc<ActiveSession>]) {
+    /// A session that is not set up on anything gets no ANNOUNCE, only the
+    /// cancel. With `removed`, one that is no longer set up on that mount
+    /// gets neither: the wait for one reader gives the others time to leave.
+    fn notify_and_cancel(
+        &self,
+        sessions: &[Arc<ActiveSession>],
+        removed: Option<&crate::rtsp::server::mount::MountEntry>,
+    ) {
+        let concerned = |s: &SetUp| removed.is_none_or(|m| s.is_on(m));
         // Send the Notice 5402 ANNOUNCE over each session's TCP control
         // channel BEFORE cancelling. The write needs an async context
         // (the write half lives behind a tokio AsyncMutex); we
@@ -1642,31 +1664,36 @@ impl RtspServer {
                 .unwrap_or(self.state.builder.bind_url.port);
             let server_value = format!("tst-rtp/{}", env!("CARGO_PKG_VERSION"));
             for s in sessions {
-                let Some(mount_path) = s.mount_path.lock().ok().and_then(|g| g.clone()) else {
+                // Before the wait for the writer, which a peer can keep busy
+                // without a credential.
+                if !s.set_up().as_ref().is_some_and(concerned) {
                     continue;
-                };
-                let Some(session_id) = s.session_id.lock().ok().and_then(|g| g.clone()) else {
-                    continue;
-                };
+                }
                 let write_half = s.writer.clone();
-                let cseq = self.state.notice_cseq.fetch_add(1, Ordering::Relaxed);
-                let bytes = build_notice_5402_announce(
-                    &bind_host,
-                    bind_port,
-                    &mount_path,
-                    &session_id,
-                    cseq,
-                    &server_value,
-                );
                 let peer = s.peer;
                 rt.block_on(async {
                     let write_fut = async {
                         let mut guard = write_half.lock().await;
+                        // Again: the connection may have left while this
+                        // waited.
+                        let bytes = match s.set_up().as_ref().filter(|u| concerned(u)) {
+                            None => return Ok(false),
+                            Some(u) => build_notice_5402_announce(
+                                &bind_host,
+                                bind_port,
+                                &u.mount_path,
+                                &u.session_id,
+                                self.state.notice_cseq.fetch_add(1, Ordering::Relaxed),
+                                &server_value,
+                            ),
+                        };
                         guard.write_all(&bytes).await?;
-                        guard.flush().await
+                        guard.flush().await?;
+                        Ok::<_, std::io::Error>(true)
                     };
                     match tokio::time::timeout(Duration::from_secs(1), write_fut).await {
-                        Ok(Ok(())) => {
+                        Ok(Ok(false)) => {}
+                        Ok(Ok(true)) => {
                             tracing::info!(
                                 target: "tst_rtp::server",
                                 peer = %peer,
@@ -1701,6 +1728,12 @@ impl RtspServer {
             }
         }
         for s in sessions {
+            // Held over the cancel, so the connection cannot leave between
+            // the look and the cancel.
+            let set_up = s.set_up();
+            if removed.is_some() && !set_up.as_ref().is_some_and(concerned) {
+                continue;
+            }
             tracing::info!(
                 target: "tst_rtp::server",
                 peer = %s.peer,
@@ -2260,6 +2293,7 @@ mod add_publish_mount_tests {
 #[cfg(test)]
 mod graceful_shutdown_tests {
     use super::*;
+    use crate::rtsp::server::mount::{MountEntry, MountState};
 
     #[test]
     fn stop_iterates_and_cancels_active_sessions() {
@@ -2279,6 +2313,145 @@ mod graceful_shutdown_tests {
         assert!(!entry.cancel.is_cancelled());
         server.stop().unwrap();
         assert!(entry.cancel.is_cancelled());
+    }
+
+    /// A started server with a mount at `/a`, and the mount.
+    fn server_with_mount() -> (RtspServer, MountEntry) {
+        let server = RtspServer::bind("rtsp://127.0.0.1:0").unwrap();
+        server.add_mount("/a", test_muxer_cfg()).unwrap();
+        server.start().unwrap();
+        let mount = server.state.mounts.lock().unwrap()["/a"].clone();
+        (server, mount)
+    }
+
+    /// Another mount than the server's own, at `path`.
+    fn another_mount(server: &RtspServer, path: &str) -> MountEntry {
+        let kind = crate::rtsp::server::mount::MountKind::Unicast;
+        let ended = server.state.ended();
+        MountEntry::Local(MountState::new(path, kind, test_muxer_cfg(), 8, ended).unwrap())
+    }
+
+    /// A registered connection, and what its peer reads.
+    fn registered(server: &RtspServer) -> (Arc<ActiveSession>, tokio::io::DuplexStream) {
+        let (ours, theirs) = tokio::io::duplex(4096);
+        let entry = register_session(
+            &server.state,
+            "127.0.0.1:50000".parse().unwrap(),
+            crate::rtsp::server::session::session_writer(ours),
+        );
+        (entry, theirs)
+    }
+
+    fn set_up(entry: &ActiveSession, session_id: &str, path: &str, mount: &MountEntry) {
+        *entry.set_up() = Some(SetUp {
+            session_id: session_id.into(),
+            mount_path: path.into(),
+            mount: mount.identity(),
+        });
+    }
+
+    /// What was written to the connection so far.
+    fn written(server: &RtspServer, theirs: &mut tokio::io::DuplexStream) -> String {
+        use tokio::io::AsyncReadExt;
+        let mut buf = vec![0; 4096];
+        let n = server.runtime.as_ref().unwrap().block_on(async {
+            tokio::time::timeout(Duration::ZERO, theirs.read(&mut buf))
+                .await
+                .map_or(0, |n| n.unwrap())
+        });
+        String::from_utf8_lossy(&buf[..n]).into_owned()
+    }
+
+    /// Remove `/a` and run `change` while the removal waits for `entry`'s
+    /// writer to write its Notice.
+    fn remove_while_the_notice_waits(
+        server: &RtspServer,
+        entry: &ActiveSession,
+        change: impl FnOnce(),
+    ) {
+        let held = entry.writer.blocking_lock();
+        let before = Arc::strong_count(&entry.writer);
+        let began = std::time::Instant::now();
+        std::thread::scope(|s| {
+            s.spawn(|| server.remove_mount("/a").unwrap());
+            // The removal takes the writer once it has found the connection
+            // on the mount, and then waits for it.
+            while Arc::strong_count(&entry.writer) == before {
+                assert!(
+                    began.elapsed() < Duration::from_secs(10),
+                    "the row's precondition is not met: the removal never asked for the writer"
+                );
+                std::thread::yield_now();
+            }
+            change();
+            drop(held);
+            assert!(
+                began.elapsed() < Duration::from_secs(1),
+                "the row's precondition is not met: the Notice's time ran out first"
+            );
+        });
+    }
+
+    /// A mount added again at the path is another mount: a reader of it is
+    /// not ended by the removal of the first.
+    #[test]
+    fn a_removal_does_not_end_a_reader_of_the_mount_added_again_at_the_path() {
+        let (server, removed) = server_with_mount();
+        let again = another_mount(&server, "/a");
+        let (on_removed, mut removed_reads) = registered(&server);
+        let (on_again, mut again_reads) = registered(&server);
+        set_up(&on_removed, "1", "/a", &removed);
+        set_up(&on_again, "2", "/a", &again);
+        server.remove_mount("/a").unwrap();
+        assert!(on_removed.cancel.is_cancelled());
+        assert!(written(&server, &mut removed_reads).contains("Notice: 5402"));
+        assert!(!on_again.cancel.is_cancelled());
+        assert_eq!(written(&server, &mut again_reads), "");
+    }
+
+    #[test]
+    fn a_reader_that_moves_while_its_notice_waits_gets_none() {
+        let (server, removed) = server_with_mount();
+        let other = another_mount(&server, "/b");
+        let (entry, mut reads) = registered(&server);
+        set_up(&entry, "1", "/a", &removed);
+        remove_while_the_notice_waits(&server, &entry, || set_up(&entry, "2", "/b", &other));
+        assert_eq!(written(&server, &mut reads), "");
+        assert!(!entry.cancel.is_cancelled());
+    }
+
+    /// A new session on the same mount does not escape the removal, and its
+    /// Notice names the session it has now.
+    #[test]
+    fn a_reader_that_set_up_the_same_mount_again_is_still_ended() {
+        let (server, removed) = server_with_mount();
+        let (entry, mut reads) = registered(&server);
+        set_up(&entry, "old", "/a", &removed);
+        remove_while_the_notice_waits(&server, &entry, || set_up(&entry, "new", "/a", &removed));
+        assert!(entry.cancel.is_cancelled());
+        let notice = written(&server, &mut reads);
+        assert!(notice.contains("Session: new"), "{notice:?}");
+    }
+
+    /// A connection without a session gets no Notice, so `stop()` does not
+    /// wait for its writer, which its peer can keep busy without a
+    /// credential. The wait would be the whole second a Notice has.
+    #[test]
+    fn stop_does_not_wait_for_the_writer_of_a_connection_without_a_session() {
+        let (server, _) = server_with_mount();
+        let (entry, _reads) = registered(&server);
+        let held = entry.writer.blocking_lock();
+        let began = std::time::Instant::now();
+        std::thread::scope(|s| {
+            s.spawn(|| server.stop().unwrap());
+            while !entry.cancel.is_cancelled() {
+                assert!(began.elapsed() < Duration::from_secs(10), "never cancelled");
+                std::thread::yield_now();
+            }
+            let took = began.elapsed();
+            drop(held);
+            assert!(took < Duration::from_secs(1), "cancelled after {took:?}");
+        });
     }
 
     #[test]

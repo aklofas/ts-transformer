@@ -29,7 +29,6 @@ use crate::clock::RtpClock;
 use crate::error::RtspServerError;
 use crate::packet::RtpHeader;
 use crate::rtsp::message::{RtspFraming, RtspMethod, RtspRequest};
-use crate::rtsp::server::ServerState;
 use crate::rtsp::server::auth::generate_nonce;
 use crate::rtsp::server::fanout::PeerDropCounter;
 use crate::rtsp::server::handlers;
@@ -37,6 +36,7 @@ use crate::rtsp::server::mount::MountIdentity;
 use crate::rtsp::server::publish;
 use crate::rtsp::server::publish::session::{PublishSession, TrackTransport};
 use crate::rtsp::server::socket::{EndGuard, SharedTcp, Side, is_given_up};
+use crate::rtsp::server::{ServerState, SetUp};
 use crate::rtsp::transport_negotiation::TransportResponse;
 
 /// How long a session's exit path waits to shut its write half down.
@@ -539,6 +539,21 @@ impl ServerSessionState {
             Role::Reader(r) => Some(&r.mount_path),
             Role::Publisher(p) => p.mount_path.as_deref(),
         }
+    }
+
+    /// What the registry mirrors: `None` while [`Self::session_id`] or
+    /// [`Self::mount_path`] is.
+    pub(crate) fn set_up(&self) -> Option<SetUp> {
+        let mount = match &self.role {
+            Role::Idle => return None,
+            Role::Reader(r) => r.mount.clone(),
+            Role::Publisher(p) => MountIdentity::Publish(Arc::downgrade(&p.mount)),
+        };
+        Some(SetUp {
+            session_id: self.session_id()?.to_owned(),
+            mount_path: self.mount_path()?.to_owned(),
+            mount,
+        })
     }
 
     pub(crate) fn publisher(&self) -> Option<&PublishSession> {
@@ -1299,18 +1314,15 @@ where
                 // slot on nothing again.
                 admission_deadline = Some(tokio::time::Instant::now() + READ_IDLE_TIMEOUT);
             }
-            // Mirror the session's `session_id` + `mount_path` onto the
-            // public `ActiveSession` registry entry when a transition
-            // changed them (SETUP on its 200 path, TEARDOWN). The registry
-            // copies are what `RtspServer::stop` reads to build the Notice
-            // 5402 ANNOUNCE on graceful shutdown.
+            // Mirror what the session is set up on onto the `ActiveSession`
+            // registry entry when a transition changed it (SETUP on its 200
+            // path, TEARDOWN, a refusal that ends the role). The registry's
+            // copy is what `RtspServer::stop` and `remove_mount` read to
+            // build the Notice 5402 ANNOUNCE, and what `remove_mount` ends a
+            // connection by: written at once and before the reply, so a
+            // connection that has left a mount is not ended with it.
             if session.take_role_change() {
-                if let Ok(mut g) = session_entry.session_id.lock() {
-                    *g = session.session_id().map(str::to_owned);
-                }
-                if let Ok(mut g) = session_entry.mount_path.lock() {
-                    *g = session.mount_path().map(str::to_owned);
-                }
+                *session_entry.set_up() = session.set_up();
             }
             if response.status == 200
                 && let Some(side) = media_side(req.method, &session.role)

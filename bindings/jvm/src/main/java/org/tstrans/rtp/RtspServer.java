@@ -289,7 +289,9 @@ public final class RtspServer extends NativeHandle {
      * null}); the {@link PublishMount} stays usable for {@code stats()}. A local
      * mount is closed: its kept {@link MountHandle}'s pushes and {@code flush()} throw
      * {@code RtspException(CLOSED)} (its getters still answer), and a multicast mount
-     * stops sending to its group. A reader whose SETUP completed while this call ran
+     * stops sending to its group. The mount's readers end with their sessions; a
+     * connection that has set up another mount by the time its turn comes, or whose
+     * session has ended, is left alone. A reader whose SETUP completed while this call ran
      * receives nothing further; it ends at its TEARDOWN, at its session timeout
      * (which its keepalives postpone), or at its next PLAY, which is answered 404
      * and ends its session, also when a mount has been added at the path again. This is
