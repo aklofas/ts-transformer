@@ -4,21 +4,16 @@
 //! Where the system's figures are the test's, the server runs on the test's
 //! thread and the clock is paused: it stands still while a client is busy.
 
-use std::cell::Cell;
 use std::io::{ErrorKind, Read, Write};
 use std::net::TcpStream;
-use std::rc::Rc;
-use std::sync::Arc;
 use std::sync::atomic::Ordering;
 use std::time::{Duration, Instant};
 
 use tokio::time::Instant as Clock;
 
 use super::builder::RtspServerBuilder;
-use super::listener::run_listener;
-use super::socket::tests::{Lines, SEND_MEMORY};
-use super::socket::{LOOK_EVERY, LOOKS_OVER_LIMIT, SEND_MEMORY_MARGIN, SendMemory};
-use super::stalled_peer_tests::{Rig, START, WAIT, builder, built, fixtures, started};
+use super::socket::{LOOK_EVERY, LOOKS_OVER_LIMIT, SEND_MEMORY_MARGIN};
+use super::test_support::{Paused, START, WAIT, builder, built, busy, fixtures, paused, started};
 use fixtures::own_socket::on_servers_side;
 use fixtures::raw_rtsp::{request, scaled};
 use fixtures::tcp_reader::{connect, kernel, play, playing, read_out, until_gone};
@@ -27,46 +22,7 @@ use fixtures::wait_for;
 /// Longer than any row.
 const WRITE_TIMEOUT: Duration = Duration::from_secs(60);
 
-/// A server on this thread, for whose connections the system says "over the
-/// limit" while `over` is set.
-pub(super) struct Paused {
-    rig: Arc<Rig>,
-    pub(super) port: u16,
-    over: Rc<Cell<bool>>,
-    pub(super) lines: Lines,
-    _logs: tracing::subscriber::DefaultGuard,
-}
-
 impl Paused {
-    async fn new(rig: Arc<Rig>) -> Self {
-        let over = Rc::new(Cell::new(false));
-        let says = over.clone();
-        SEND_MEMORY.set(Some(Box::new(move || {
-            Ok(SendMemory {
-                queued: SEND_MEMORY_MARGIN + usize::from(says.get()),
-                size: 0,
-            })
-        })));
-        let lines = Lines::default();
-        let logs = tracing::subscriber::set_default(lines.clone());
-        let (started, address) = std::sync::mpsc::channel();
-        *rig.state().startup_tx.lock().unwrap() = Some(started);
-        tokio::spawn(run_listener(rig.state().clone()));
-        let port = loop {
-            match address.try_recv() {
-                Ok(r) => break r.unwrap().port(),
-                Err(_) => tokio::task::yield_now().await,
-            }
-        };
-        Self {
-            rig,
-            port,
-            over,
-            lines,
-            _logs: logs,
-        }
-    }
-
     /// The looks until the one connection has ended, which `began` a look.
     async fn looks_until_ended(&self, began: Clock) -> f64 {
         while self.rig.server.stats().active_sessions != 0 {
@@ -97,23 +53,6 @@ impl Paused {
         assert!(line.contains(&format!(" peer={peer}")), "{line}");
         assert!(line.contains("more send memory than"), "{line}");
     }
-}
-
-pub(super) fn paused(rig: Rig, row: impl AsyncFnOnce(Paused)) {
-    // Outlives the runtime below: one cannot be dropped inside another, and
-    // the rig's server has its own.
-    let rig = Arc::new(rig);
-    tokio::runtime::Builder::new_current_thread()
-        .enable_all()
-        .start_paused(true)
-        .build()
-        .unwrap()
-        .block_on(async { row(Paused::new(rig.clone()).await).await });
-}
-
-/// What a client does; the paused clock stands still meanwhile.
-pub(super) async fn busy<T: Send + 'static>(client: impl FnOnce() -> T + Send + 'static) -> T {
-    tokio::task::spawn_blocking(client).await.unwrap()
 }
 
 fn plain() -> RtspServerBuilder {

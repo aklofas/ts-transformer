@@ -2,147 +2,32 @@
 //! once it has acknowledged nothing for the write timeout. Linux only: the
 //! tests look at the server's side in the kernel's table.
 
-#[path = "../../../tests/fixtures/mod.rs"]
-pub(super) mod fixtures;
-
 use std::io::{ErrorKind, Read, Write};
 use std::net::{Shutdown, SocketAddr, TcpStream};
-use std::os::fd::AsRawFd;
 use std::time::{Duration, Instant};
 
-use socket2::SockRef;
-use tst_core::mpegts::common::Pts90khz;
-
+use super::ServerState;
 use super::builder::RtspServerBuilder;
 use super::listener::run_listener;
-use super::mount::MountHandle;
 use super::socket::tests::Lines;
-use super::{RtspServer, ServerState};
+use super::test_support::{Rig, START, WAIT, ask_until_blocked, builder, built, fixtures, started};
 use fixtures::own_socket::on_servers_side_now;
-use fixtures::raw_rtsp::{make_muxer_cfg, request, scaled};
+use fixtures::raw_rtsp::{request, scaled};
 use fixtures::tcp_reader::{connect, connect_from, kernel, play, playing, read_out, until_gone};
 use fixtures::wait_for;
 
 const WRITE_TIMEOUT: Duration = Duration::from_secs(1);
-/// Less than the 20 s after which nextest kills a test: a failure says what
-/// it waited for.
-pub(super) const WAIT: Duration = Duration::from_secs(10);
-/// The start size of a connection's sides, 64 KiB, as Linux reads it back.
-pub(super) const START: usize = 128 * 1024;
-/// `SO_BUF_LOCK`'s bit for a send side whose size is set.
-pub(super) const SEND: i32 = 1;
 /// An RTCP receiver report without blocks, as a reader sends one.
 const REPORT: &[u8] = b"$\x01\x00\x08\x80\xc9\x00\x01\x00\x00\x00\x01";
-
-pub(super) struct Rig {
-    pub(super) server: RtspServer,
-    mount: MountHandle,
-}
-
-pub(super) fn builder(url: &str, write_timeout: Duration) -> RtspServerBuilder {
-    let mut b = RtspServerBuilder::new(url).unwrap();
-    b.write_timeout(write_timeout);
-    // An ended connection that is followed stays in the kernel's table.
-    b.undelivered_timeout(Duration::from_secs(60));
-    // No warning of dropped frames while a reader's socket is filled.
-    b.fanout_capacity(4096);
-    b
-}
-
-/// A server that is not started.
-pub(super) fn built(b: RtspServerBuilder) -> Rig {
-    let server = b.build().unwrap();
-    let mount = server.add_mount("/live", make_muxer_cfg()).unwrap();
-    Rig { server, mount }
-}
-
-pub(super) fn started(b: RtspServerBuilder) -> (Rig, u16) {
-    let rig = built(b);
-    rig.server.start().unwrap();
-    let port = rig.server.local_addr().unwrap().port();
-    (rig, port)
-}
 
 fn plain() -> (Rig, u16) {
     started(builder("rtsp://127.0.0.1:0", WRITE_TIMEOUT))
 }
 
 impl Rig {
-    pub(super) fn state(&self) -> &std::sync::Arc<ServerState> {
-        &self.server.state
-    }
-
-    fn push(&self, frames: usize) {
-        let mut nal = vec![0xBB; 32 * 1024];
-        nal[..5].copy_from_slice(&[0, 0, 0, 1, 0x65]);
-        for _ in 0..frames {
-            // Several frames may share a time stamp: nobody decodes them.
-            self.mount
-                .push_video(&nal, Pts90khz::new(3600), true)
-                .unwrap();
-        }
-    }
-
-    /// Media until a write waits for `reader`, which plays; a time no later
-    /// than the last write that was taken.
-    ///
-    /// An opened send side grows when a segment of the peer arrives after a
-    /// write has found it full. Toward a reader that has stopped reading that
-    /// is the answer to the first window probe, about 200 ms later: a write
-    /// that waits until then is taken then.
-    pub(super) fn fill(&self, reader: &TcpStream) -> Instant {
-        let mut last = self.server.interleaved_write_probe().1;
-        let (mut before, mut looked) = (Instant::now(), Instant::now());
-        let (mut since, mut grown) = (Instant::now(), false);
-        wait_for(scaled(WAIT), || {
-            if self.write_timeouts() > 0 {
-                return Some(before);
-            }
-            let look = Instant::now();
-            let (in_flight, written) = self.server.interleaved_write_probe();
-            if written != last || in_flight == 0 {
-                (last, before) = (written, looked);
-                self.push(4);
-                // Looked at here only: a write that waits when the side grows
-                // is still to be taken.
-                grown = on_servers_side_now(reader, |s| has_its_size(&s)).unwrap_or(false);
-                since = Instant::now();
-            }
-            looked = look;
-            (grown && since.elapsed() >= Duration::from_millis(200)).then_some(before)
-        })
-    }
-
-    fn write_timeouts(&self) -> u64 {
-        self.server.stats().write_timeouts
-    }
-
     fn reset_undelivered(&self) -> u64 {
         self.server.stats().connections_reset_undelivered
     }
-}
-
-/// Whether an opened send side will not grow any more, or not for the first
-/// time: it is above the start size, or it has a set size.
-fn has_its_size(s: &SockRef<'_>) -> bool {
-    s.send_buffer_size().unwrap() > START
-        || option(s, libc::SOL_SOCKET, libc::SO_BUF_LOCK) & SEND != 0
-}
-
-pub(super) fn option(s: &SockRef<'_>, level: i32, name: i32) -> i32 {
-    let (mut value, mut len) = (0i32, 4);
-    // SAFETY: `value` and `len` are valid for the call.
-    let rc = unsafe {
-        libc::getsockopt(
-            s.as_raw_fd(),
-            level,
-            name,
-            (&raw mut value).cast(),
-            &raw mut len,
-        )
-    };
-    assert_eq!(rc, 0, "{}", std::io::Error::last_os_error());
-    value
 }
 
 /// After [`Rig::fill`], for a reader that is to be kept: a side at the start
@@ -187,27 +72,6 @@ fn a_reader_that_stops_reading_is_reset_at_the_write_timeout() {
     let reader = playing(port);
     let began = rig.fill(&reader);
     is_reset(&rig, port, &reader, began, || (&reader).write_all(REPORT));
-}
-
-/// Requests until the server reads no more: a write of the peer has been
-/// blocked for 300 ms.
-pub(super) fn ask_until_blocked(tcp: &TcpStream, mut peer: impl Write, request: &str) {
-    tcp.set_write_timeout(Some(Duration::from_millis(300)))
-        .unwrap();
-    let batch = request.repeat(64);
-    let deadline = Instant::now() + scaled(WAIT);
-    loop {
-        match peer.write(batch.as_bytes()) {
-            // A cut request is completed by the next batch: one bad
-            // request, answered like the others.
-            Ok(_) => assert!(
-                Instant::now() < deadline,
-                "the row's precondition is not met: the server reads on"
-            ),
-            Err(e) if e.kind() == ErrorKind::WouldBlock => return,
-            Err(e) => panic!("the row's precondition is not met: {e}"),
-        }
-    }
 }
 
 #[test]

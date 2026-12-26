@@ -16,7 +16,7 @@ pub mod mount_rules;
 pub(crate) mod multicast;
 mod path;
 pub mod publish;
-#[cfg(all(test, target_os = "linux"))]
+#[cfg(test)]
 mod connection_sizes_tests;
 #[cfg(all(test, target_os = "linux"))]
 mod send_memory_tests;
@@ -24,6 +24,8 @@ pub(crate) mod session;
 pub(crate) mod socket;
 #[cfg(all(test, target_os = "linux"))]
 mod stalled_peer_tests;
+#[cfg(test)]
+mod test_support;
 #[cfg(feature = "rtsp-server-tls")]
 pub(crate) mod tls;
 

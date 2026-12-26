@@ -1182,7 +1182,8 @@ pub(super) mod tests {
         assert!(r.is_err(), "{r:?}");
     }
 
-    /// What a kernel before 5.15 gives an opened side.
+    /// What a kernel before 5.15 gives an opened side. Linux only: no other
+    /// system has the option.
     #[cfg(any(target_os = "linux", target_os = "android"))]
     #[tokio::test]
     async fn without_the_lock_option_the_role_gets_a_size() {
@@ -1244,20 +1245,12 @@ pub(super) mod tests {
     /// its own.
     mod set_sizes {
         use super::*;
+        use crate::rtsp::server::test_support::reads;
 
         const MIB: usize = 1024 * 1024;
         const KIB: usize = 1024;
         /// Below the limit of any system.
         const CUT: usize = 128 * KIB;
-
-        /// What the system reports for a side it gives `size`.
-        const fn reads(size: usize) -> usize {
-            if cfg!(any(target_os = "linux", target_os = "android")) {
-                2 * size
-            } else {
-                size
-            }
-        }
 
         /// The most a set size gives `side`; `None` on a system where that
         /// has not been measured.
@@ -1277,45 +1270,13 @@ pub(super) mod tests {
             Some(limit.trim().parse().expect(&path))
         }
 
-        /// The size of `side` that counts: Windows reports the receive size
-        /// that was asked for, whether TCP took it or not.
+        /// The size of `side` that counts.
         fn size_in_use(tcp: &TcpStream, side: Side) -> usize {
             #[cfg(windows)]
             if side == Side::Receive {
-                return tcp_receive_buffer(tcp);
+                return crate::rtsp::server::test_support::tcp_receive_buffer(&SockRef::from(tcp));
             }
             size_of_side(tcp, side).unwrap()
-        }
-
-        /// TCP's own figure for the receive buffer.
-        #[cfg(windows)]
-        fn tcp_receive_buffer(tcp: &TcpStream) -> usize {
-            use std::os::windows::io::AsRawSocket;
-            use windows_sys::Win32::Networking::WinSock::{
-                SIO_TCP_INFO, SOCKET, TCP_INFO_v0, WSAIoctl,
-            };
-            let version: u32 = 0;
-            let mut info = TCP_INFO_v0::default();
-            let mut returned: u32 = 0;
-            // SAFETY: `tcp` keeps the socket open for the call; the input and
-            // output buffers are valid for the sizes given; with no overlapped
-            // structure the call completes before it returns.
-            let rc = unsafe {
-                WSAIoctl(
-                    tcp.as_raw_socket() as SOCKET,
-                    SIO_TCP_INFO,
-                    (&raw const version).cast(),
-                    size_of::<u32>() as u32,
-                    (&raw mut info).cast(),
-                    size_of::<TCP_INFO_v0>() as u32,
-                    &raw mut returned,
-                    std::ptr::null_mut(),
-                    None,
-                )
-            };
-            assert_eq!(rc, 0, "{}", io::Error::last_os_error());
-            assert!(returned as usize >= size_of::<TCP_INFO_v0>());
-            info.RcvBuf as usize
         }
 
         fn refused() -> io::Error {

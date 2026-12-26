@@ -1,69 +1,30 @@
 //! The socket buffer sizes of a connection: small until a role carries media
-//! over it, and small again when the role ends. Linux only: the tests read the
-//! kernel's options and its table.
+//! over it, and small again when the role ends.
 
 use std::io::{ErrorKind, Read, Write};
-use std::net::{SocketAddr, TcpStream};
-use std::os::fd::AsRawFd;
+use std::net::TcpStream;
 use std::sync::atomic::Ordering;
 use std::time::{Duration, Instant};
-
-use socket2::SockRef;
 
 use super::RtspServer;
 use super::builder::RtspServerBuilder;
 use super::mount_rules::{MountPolicy, MountRule, RefuseStatus};
-use super::send_memory_tests::{busy, paused};
+use super::socket::Side;
 use super::socket::tests::TAKES_SIZE;
-use super::stalled_peer_tests::{
-    SEND, START, WAIT, ask_until_blocked, builder, built, fixtures, option, started,
+#[cfg(any(target_os = "linux", target_os = "macos"))]
+use super::test_support::queues;
+use super::test_support::{
+    AT_THE_START, START, Sizes, WAIT, ask_until_blocked, assert_open, assert_sizes, builder, built,
+    busy, fixtures, paused, reads, sizes, started,
 };
-use fixtures::own_socket::on_servers_side;
 use fixtures::raw_rtsp::{header, in_session, request, scaled, session_id};
 use fixtures::raw_rtsp_publisher::{
     RawPublisher, SDP_H264_KLV, SDP_MP2T, frame, rtp_wrap, ts_fixture_packets,
 };
-use fixtures::tcp_reader::{connect, connect_with, play, playing, queues, read_out};
+use fixtures::tcp_reader::{connect, connect_with, play, playing, read_out};
 use fixtures::wait_for;
 
-/// `SO_BUF_LOCK`'s bit for the receive side, as [`SEND`] for the send side.
-const RECEIVE: i32 = 2;
-
 const OPTIONS: &str = "OPTIONS * RTSP/1.0\r\nCSeq: 1\r\n\r\n";
-
-/// The options of the server's side of a connection.
-#[derive(Clone, Copy, Debug, PartialEq)]
-struct Sizes {
-    receive: usize,
-    send: usize,
-    set: i32,
-}
-
-const AT_THE_START: Sizes = Sizes {
-    receive: START,
-    send: START,
-    set: SEND | RECEIVE,
-};
-
-fn sizes(client: &TcpStream) -> Sizes {
-    on_servers_side(client, |s| Sizes {
-        receive: s.recv_buffer_size().unwrap(),
-        send: s.send_buffer_size().unwrap(),
-        set: option(&s, libc::SOL_SOCKET, libc::SO_BUF_LOCK),
-    })
-}
-
-/// What the kernel gives for a size, which its own limit may cut.
-fn granted(size: usize) -> Sizes {
-    let s = socket2::Socket::new(socket2::Domain::IPV4, socket2::Type::STREAM, None).unwrap();
-    s.set_recv_buffer_size(size).unwrap();
-    s.set_send_buffer_size(size).unwrap();
-    Sizes {
-        receive: s.recv_buffer_size().unwrap(),
-        send: s.send_buffer_size().unwrap(),
-        set: SEND | RECEIVE,
-    }
-}
 
 fn plain() -> RtspServerBuilder {
     builder("rtsp://127.0.0.1:0", Duration::from_secs(30))
@@ -79,8 +40,8 @@ fn publishable(b: RtspServerBuilder, path: &str) -> (RtspServer, u16) {
 }
 
 /// ANNOUNCE, with a header that makes it `pad` bytes longer, SETUP and
-/// RECORD over `s`.
-fn record<S: Read + Write>(s: &mut S, port: u16, path: &str, pad: usize) {
+/// RECORD over `s`; the session's id.
+fn record<S: Read + Write>(s: &mut S, port: u16, path: &str, pad: usize) -> String {
     let url = format!("rtsp://127.0.0.1:{port}{path}");
     let announced = request(
         s,
@@ -101,13 +62,22 @@ fn record<S: Read + Write>(s: &mut S, port: u16, path: &str, pad: usize) {
     );
     assert!(setup.contains(" 200 "), "{setup}");
     assert!(header(&setup, "Transport").contains("interleaved=0-1"));
-    let recording = in_session(s, port, "RECORD", path, 3, &session_id(&setup));
+    let sid = session_id(&setup);
+    let recording = in_session(s, port, "RECORD", path, 3, &sid);
     assert!(recording.contains(" 200 "), "{recording}");
+    sid
 }
 
-/// Five seconds of frames that belong to no session, then requests whose
-/// replies `peer` does not read.
-fn holds_little(port: u16, tcp: &TcpStream, mut peer: impl Read + Write) {
+/// How long a peer without a session sends frames, and how long it waits for
+/// room. As with [`stranger`], each system lets an unset receive side grow for
+/// a form of its own; with the other's the rows pass whatever the server does.
+const SENDS_FOR: Duration = Duration::from_secs(if cfg!(target_os = "macos") { 1 } else { 5 });
+const WAITS_FOR_ROOM: Duration =
+    Duration::from_millis(if cfg!(target_os = "macos") { 1 } else { 3 });
+
+/// Frames that belong to no session, then requests whose replies `peer` does
+/// not read.
+fn holds_little(tcp: &TcpStream, mut peer: impl Read + Write) {
     // Without an exchange first the kernel sometimes never begins to let the
     // server's receive side grow.
     assert!(request(&mut peer, OPTIONS).contains(" 200 "));
@@ -115,13 +85,13 @@ fn holds_little(port: u16, tcp: &TcpStream, mut peer: impl Read + Write) {
     tcp.set_nonblocking(true).unwrap();
     let (began, mut at) = (Instant::now(), 0);
     // The last frames whole: requests follow.
-    while began.elapsed() < Duration::from_secs(5) || at != 0 {
+    while began.elapsed() < SENDS_FOR || at != 0 {
         match peer.write(&frames[at..]) {
             Ok(n) => at = (at + n) % frames.len(),
             // The kernel lets the server's receive side grow for what comes
             // in bursts; a peer that waits for room sends evenly.
             Err(e) if e.kind() == ErrorKind::WouldBlock => {
-                std::thread::sleep(Duration::from_millis(3));
+                std::thread::sleep(WAITS_FOR_ROOM);
             }
             Err(e) => panic!("the row's precondition is not met: {e}"),
         }
@@ -129,21 +99,48 @@ fn holds_little(port: u16, tcp: &TcpStream, mut peer: impl Read + Write) {
     tcp.set_nonblocking(false).unwrap();
     // Large writes: small segments fill the server's memory with overhead.
     ask_until_blocked(tcp, peer, &OPTIONS.repeat(16));
-    let (unread, unacknowledged) = queues(port, tcp).expect("the connection is open");
+    assert_holds_little(tcp);
+}
+
+#[cfg(any(target_os = "linux", target_os = "macos"))]
+fn assert_holds_little(tcp: &TcpStream) {
+    let (unread, unacknowledged) = queues(tcp);
     println!("received and not read {unread}, not acknowledged {unacknowledged}");
     assert!(
         unacknowledged > 0,
         "the row's precondition is not met: no reply waits"
     );
+    #[cfg(target_os = "linux")]
+    let holds_little = unread + unacknowledged <= 400_000;
+    // A side set to the start size grows to 0.6 MB there, an unset one to
+    // 4 MB.
+    #[cfg(target_os = "macos")]
+    let holds_little = unread <= 1_000_000;
     assert!(
-        unread + unacknowledged <= 400_000,
+        holds_little,
         "{unread} received and not read, {unacknowledged} not acknowledged"
     );
 }
 
-/// A peer that sends in small bursts and reads nothing.
+/// Elsewhere what a connection holds does not tell the server's sizes from the
+/// system's own: Windows holds 0.4 to 0.6 MB with those.
+#[cfg(not(any(target_os = "linux", target_os = "macos")))]
+fn assert_holds_little(tcp: &TcpStream) {
+    assert_sizes(tcp, AT_THE_START, "after frames and requests");
+}
+
+/// A peer that sends in small bursts and reads nothing. Linux lets the
+/// server's receive side grow for one with a small send buffer, macOS only
+/// for one whose buffers the system sizes.
 fn stranger(port: u16) -> TcpStream {
-    let tcp = connect_with(port, 4096, 64 * 1024);
+    let tcp = if cfg!(target_os = "macos") {
+        let tcp = TcpStream::connect(("127.0.0.1", port)).unwrap();
+        tcp.set_read_timeout(Some(scaled(Duration::from_secs(5))))
+            .unwrap();
+        tcp
+    } else {
+        connect_with(port, 4096, 64 * 1024)
+    };
     tcp.set_nodelay(true).unwrap();
     tcp
 }
@@ -152,7 +149,7 @@ fn stranger(port: u16) -> TcpStream {
 fn a_connection_without_a_session_holds_little_loopback() {
     let (_rig, port) = started(plain());
     let peer = stranger(port);
-    holds_little(port, &peer, &peer);
+    holds_little(&peer, &peer);
 }
 
 #[cfg(feature = "rtsp-server-tls")]
@@ -165,24 +162,35 @@ fn an_rtsps_connection_without_a_session_holds_little_loopback() {
     let tcp = stranger(port);
     let tls = fixtures::tcp_reader::tls_client(&certs);
     let peer = rustls::StreamOwned::new(tls, tcp.try_clone().unwrap());
-    holds_little(port, &tcp, peer);
+    holds_little(&tcp, peer);
 }
 
 fn until_at_the_start(client: &TcpStream) {
     let mut last = None;
     wait_for(scaled(WAIT), || {
         let now = sizes(client);
-        if last.replace(now) != Some(now) {
-            println!("{now:?}");
+        let line = format!("{now:?}");
+        if last.as_ref() != Some(&line) {
+            println!("{line}");
+            last = Some(line);
         }
-        (now == AT_THE_START).then_some(())
+        now.are(AT_THE_START).then_some(())
     });
 }
 
 /// The client sends nothing: over `rtsps://` the handshake has not begun.
 fn starts_small(b: RtspServerBuilder) {
     let (_rig, port) = started(b);
-    until_at_the_start(&connect(port));
+    let client = connect(port);
+    until_at_the_start(&client);
+    // Nothing has arrived for which macOS would let it grow.
+    assert_eq!(sizes(&client).receive, START);
+    #[cfg(windows)]
+    {
+        use super::test_support::tcp_receive_buffer;
+        let used = fixtures::own_socket::on_servers_side(&client, |s| tcp_receive_buffer(&s));
+        assert_eq!(used, START, "what TCP uses");
+    }
 }
 
 #[test]
@@ -220,21 +228,19 @@ fn a_session_that_never_plays_keeps_the_start_sizes() {
         ),
     );
     assert!(refused.contains(" 551 "), "{refused}");
-    assert_eq!(sizes(&reader), AT_THE_START);
+    assert_sizes(&reader, AT_THE_START, "a reader");
 }
 
 /// The other side stays as it was.
 #[test]
 fn record_opens_the_receive_side_and_play_the_send_side() {
     let (_rig, port) = started(plain());
-    let opened = sizes(&playing(port));
-    assert_eq!((opened.set, opened.receive), (RECEIVE, START), "a reader");
+    assert_open(&playing(port), Side::Send, "a reader");
 
     let (_server, port) = publishable(plain(), "/pub");
     let mut publisher = connect(port);
     record(&mut publisher, port, "/pub", 0);
-    let opened = sizes(&publisher);
-    assert_eq!((opened.set, opened.send), (SEND, START), "a publisher");
+    assert_open(&publisher, Side::Receive, "a publisher");
 }
 
 #[cfg(feature = "rtsp-server-tls")]
@@ -244,8 +250,8 @@ fn play_over_rtsps_opens_the_send_side() {
     let mut b = builder("rtsps://127.0.0.1:0", Duration::from_secs(30));
     b.tls_cert(certs.cert_path.clone(), certs.key_path.clone());
     let (_rig, port) = started(b);
-    let opened = sizes(&fixtures::tcp_reader::playing_tls(&certs, port).sock);
-    assert_eq!((opened.set, opened.receive), (RECEIVE, START));
+    let reader = fixtures::tcp_reader::playing_tls(&certs, port);
+    assert_open(&reader.sock, Side::Send, "a reader");
 }
 
 #[test]
@@ -258,8 +264,7 @@ fn a_pause_and_a_second_play_leave_the_side_open() {
         assert!(reply.contains(" 200 "), "{reply}");
         // Once the next request is answered, the one before is done with.
         assert!(request(&mut reader, OPTIONS).contains(" 200 "));
-        let now = sizes(&reader);
-        assert_eq!((now.set, now.receive), (RECEIVE, START), "{method}");
+        assert_open(&reader, Side::Send, method);
     }
 }
 
@@ -273,25 +278,26 @@ fn the_two_settings_cap_the_roles() {
     };
     let (_rig, port) = started(capped());
     let expected = Sizes {
-        send: granted(160 * 1024).send,
+        send: Sizes::granted(160 * 1024).send,
         ..AT_THE_START
     };
-    assert_eq!(sizes(&playing(port)), expected, "a reader");
+    assert_sizes(&playing(port), expected, "a reader");
 
     let (_server, port) = publishable(capped(), "/pub");
     let mut publisher = connect(port);
     record(&mut publisher, port, "/pub", 0);
     let expected = Sizes {
-        receive: granted(96 * 1024).receive,
+        receive: Sizes::granted(96 * 1024).receive,
         ..AT_THE_START
     };
-    assert_eq!(sizes(&publisher), expected, "a publisher");
+    assert_sizes(&publisher, expected, "a publisher");
 }
 
 /// Two readers and two publishers of one server.
 #[test]
 fn a_server_warns_once_of_each_setting_the_system_cuts() {
-    TAKES_SIZE.set(|size| Ok(size.min(100_000)));
+    const CUT: usize = 128 * 1024;
+    TAKES_SIZE.set(|size| Ok(size.min(CUT)));
     let mut b = plain();
     b.publisher_recv_buffer(1024 * 1024);
     b.reader_send_buffer(1024 * 1024);
@@ -310,10 +316,18 @@ fn a_server_warns_once_of_each_setting_the_system_cuts() {
                 publisher
             });
             for reader in &readers {
-                assert_eq!(sizes(reader).send, 200_000);
+                let cut = Sizes {
+                    send: reads(CUT),
+                    ..AT_THE_START
+                };
+                assert_sizes(reader, cut, "a reader");
             }
             for publisher in &publishers {
-                assert_eq!(sizes(publisher).receive, 200_000);
+                let cut = Sizes {
+                    receive: reads(CUT),
+                    ..AT_THE_START
+                };
+                assert_sizes(publisher, cut, "a publisher");
             }
             (readers, publishers)
         })
@@ -342,7 +356,7 @@ fn a_udp_session_opens_nothing() {
     let sid = session_id(&setup);
     let play = in_session(&mut reader, port, "PLAY", "/live", 2, &sid);
     assert!(play.contains(" 200 "), "{play}");
-    assert_eq!(sizes(&reader), AT_THE_START, "a reader");
+    assert_sizes(&reader, AT_THE_START, "a reader");
 
     let (_server, port) = publishable(plain(), "/pub");
     let mut publisher = RawPublisher::connect(port);
@@ -350,7 +364,7 @@ fn a_udp_session_opens_nothing() {
     assert_eq!(publisher.setup_udp("/pub", "streamid=0", 50000).0, 200);
     assert_eq!(publisher.record("/pub"), 200);
     let publisher = publisher.into_tcp();
-    assert_eq!(sizes(&publisher), AT_THE_START, "a publisher");
+    assert_sizes(&publisher, AT_THE_START, "a publisher");
 }
 
 /// One of its tracks does.
@@ -362,13 +376,19 @@ fn a_publisher_with_one_track_over_the_connection_opens_the_receive_side() {
     assert_eq!(publisher.setup_udp("/pub", "stream=1", 50000).0, 200);
     assert_eq!(publisher.setup_interleaved("/pub", "stream=0").0, 200);
     assert_eq!(publisher.record("/pub"), 200);
-    assert_eq!(sizes(&publisher.into_tcp()).set, SEND);
+    assert_open(&publisher.into_tcp(), Side::Receive, "a publisher");
 }
 
 /// The window a peer may fill has a limit of its own, which the size does
-/// not move and which stays where the start size left it.
+/// not move and which stays where the start size left it. Linux only: no
+/// other system has that limit.
+#[cfg(target_os = "linux")]
 #[test]
 fn a_long_announce_does_not_narrow_the_opened_side() {
+    use std::os::fd::AsRawFd;
+
+    use super::test_support::option;
+
     const SIZE: usize = 1024 * 1024;
     let mut b = plain();
     b.publisher_recv_buffer(SIZE as u64);
@@ -388,12 +408,12 @@ fn a_long_announce_does_not_narrow_the_opened_side() {
         )
     };
     assert_eq!(rc, 0);
-    s.connect(&SocketAddr::from(([127, 0, 0, 1], port)).into())
+    s.connect(&std::net::SocketAddr::from(([127, 0, 0, 1], port)).into())
         .unwrap();
     let mut publisher = TcpStream::from(s);
     record(&mut publisher, port, "/pub", 3000);
     let segment = option(
-        &SockRef::from(&publisher),
+        &socket2::SockRef::from(&publisher),
         libc::IPPROTO_TCP,
         libc::TCP_MAXSEG,
     );
@@ -402,11 +422,11 @@ fn a_long_announce_does_not_narrow_the_opened_side() {
         "the row's precondition is not met: segments of {segment} bytes"
     );
     let size = sizes(&publisher).receive;
-    let window = on_servers_side(&publisher, |s| {
+    let window = fixtures::own_socket::on_servers_side(&publisher, |s| {
         option(&s, libc::IPPROTO_TCP, libc::TCP_WINDOW_CLAMP)
     });
     println!("size {size}, window at most {window}");
-    let at_least = SIZE.min(granted(SIZE).receive);
+    let at_least = SIZE.min(Sizes::granted(SIZE).receive);
     assert!(size >= at_least, "size {size}");
     assert!(window as usize >= at_least, "window {window}");
 }
@@ -417,7 +437,7 @@ fn a_connection_whose_role_ended_has_the_start_sizes_again() {
     rig.server.add_publish_mount("/pub").unwrap();
     let mut client = connect(port);
     let sid = play(&mut client, port);
-    assert_eq!(sizes(&client).set, RECEIVE, "the reader's side is open");
+    assert_open(&client, Side::Send, "a reader");
 
     // `remove_mount` would end the session with the mount.
     rig.state().mounts.lock().unwrap().remove("/live");
@@ -427,8 +447,23 @@ fn a_connection_whose_role_ended_has_the_start_sizes_again() {
     until_at_the_start(&client);
 
     record(&mut client, port, "/pub", 0);
-    let opened = sizes(&client);
-    assert_eq!((opened.set, opened.send), (SEND, START), "a publisher now");
+    assert_open(&client, Side::Receive, "a publisher now");
+}
+
+/// On Windows only the size the system reports goes back: TCP keeps the
+/// larger receive window for as long as the connection lasts.
+#[test]
+fn a_publisher_its_own_mount_refuses_has_the_start_sizes_again() {
+    let (server, port) = publishable(plain(), "/pub");
+    let mut publisher = connect(port);
+    let sid = record(&mut publisher, port, "/pub", 0);
+    assert_open(&publisher, Side::Receive, "a publisher");
+
+    let refuse = MountRule::both(MountPolicy::Refuse(RefuseStatus::Forbidden));
+    server.mount_rules().set("/pub", refuse).unwrap();
+    let refused = in_session(&mut publisher, port, "RECORD", "/pub", 4, &sid);
+    assert!(refused.contains(" 403 "), "{refused}");
+    until_at_the_start(&publisher);
 }
 
 #[test]
@@ -436,7 +471,7 @@ fn a_reader_its_own_mount_refuses_has_the_start_sizes_again() {
     let (rig, port) = started(plain());
     let mut reader = connect(port);
     let sid = play(&mut reader, port);
-    assert_eq!(sizes(&reader).set, RECEIVE, "the reader's side is open");
+    assert_open(&reader, Side::Send, "a reader");
 
     let refuse = MountRule::both(MountPolicy::Refuse(RefuseStatus::Forbidden));
     rig.server.mount_rules().set("/live", refuse).unwrap();
@@ -471,7 +506,11 @@ fn the_sizes_go_back_only_after_the_reply() {
     });
     // Sizes that do not wait for the reply would be back by then.
     std::thread::sleep(scaled(Duration::from_millis(200)));
-    assert_eq!(sizes(&reader), full);
+    let still = Sizes {
+        send: full.send,
+        ..AT_THE_START
+    };
+    assert_sizes(&reader, still, "before the reply");
 
     let (stream, end) = read_out(&reader);
     assert_eq!(end, None, "the server ends the connection in order");
