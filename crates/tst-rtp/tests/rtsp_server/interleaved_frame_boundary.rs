@@ -426,10 +426,12 @@ fn a_fanout_retired_by_pause_on_a_stalled_peer_dies_with_the_reaped_session() {
             "the fanout ended {lived:?} after the PAUSE was sent, before the idle bound of \
              {idle_bound:?}, and the stream is not whole frames and then the 200 to the PAUSE: \
              {frames} whole frames, response {pause_response:?}, then {} bytes left over: {}. \
-             A partial frame is one the server cut: by the PAUSE, which is a fault, or by a \
-             reap before it handled the PAUSE. No response, or a partial one, after whole \
-             frames is right when the fanout ended just before the idle bound, which left the \
-             response no time",
+             A partial frame is one the server cut: by the PAUSE, which is a fault, by a reap \
+             before it handled the PAUSE, or by a failed socket write. No response, or a \
+             partial one, after whole frames is right when the fanout ended just before the \
+             idle bound, which left the response no time. One whole frame behind the response \
+             is right when the fanout was running, not parked, and had taken that frame just \
+             before the PAUSE was handled",
             wire.len() - pos,
             describe_stall(&wire[pos..])
         );
