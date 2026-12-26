@@ -26,7 +26,7 @@ use tst_rtp::{MountHandle, RtspServer, RtspServerBuilder};
 
 use crate::fixtures::push_until_fanout_parks;
 use crate::fixtures::raw_rtsp::scaled;
-use crate::fixtures::raw_rtsp::{header, make_muxer_cfg, request, session_id};
+use crate::fixtures::raw_rtsp::{header, make_muxer_cfg, request, session_id, try_header};
 
 /// Connect with a deliberately tiny receive buffer so the kernel runs out
 /// of room after a few KiB once the client stops reading. Set BEFORE
@@ -173,7 +173,7 @@ fn describe_stall(rest: &[u8]) -> String {
         format!(
             "{} unparsed bytes: {:?}",
             rest.len(),
-            &rest[..rest.len().min(24)]
+            String::from_utf8_lossy(&rest[..rest.len().min(200)])
         )
     }
 }
@@ -262,7 +262,7 @@ fn a_fanout_retired_by_pause_on_a_stalled_peer_dies_with_the_reaped_session() {
     // to reap promptly, long enough that the fanout is parked and the PAUSE
     // sent well before a reap. The idle clock runs from the PLAY response
     // and is not scaled; a reap before the PAUSE is handled would retire no
-    // fanout, which the check behind the wait below refuses.
+    // fanout, which the checks behind the wait below refuse.
     let session_timeout = Duration::from_secs(4);
     b.session_timeout(session_timeout);
     // The server's post-SETUP idle bound for that config:
@@ -272,8 +272,7 @@ fn a_fanout_retired_by_pause_on_a_stalled_peer_dies_with_the_reaped_session() {
     let server = b.build().unwrap();
     let mount = server.add_mount("/live", make_muxer_cfg()).unwrap();
     server.start().unwrap();
-    let before_setup = Instant::now();
-    let (mut tcp, url, sid, _rtp_channel) = stalled_interleaved_peer(&server, &mount);
+    let (mut tcp, url, sid, rtp_channel) = stalled_interleaved_peer(&server, &mount);
 
     // PAUSE on the control direction. Its response parks behind the
     // retired fanout's writer lock, so do not wait for it here.
@@ -295,21 +294,21 @@ fn a_fanout_retired_by_pause_on_a_stalled_peer_dies_with_the_reaped_session() {
     }
     // The bound on the PAUSE's response starts when the PAUSE is handled, and
     // a fanout that stays parked lives until the session drops at that bound.
-    // Off Linux the kernel can still take the rest of the frame (the fanout
-    // ended 0.2 s after the PAUSE on macOS, 1.6 s on Windows), and the fanout
-    // then ends at its frame boundary, as it should. That end counts when it
-    // is too early for an idle reap, so that only the PAUSE can have caused it.
+    // Off Linux the fanout was seen to end early, 0.2 s after the PAUSE on
+    // macOS and 1.6 s on Windows, most likely because the kernel took the rest
+    // of the frame. An early end is right there if the PAUSE caused it at a
+    // frame boundary, and the bytes drained below must show that: whole
+    // frames, then the PAUSE's response.
     let lived = before_pause.elapsed();
-    let since_setup = before_setup.elapsed();
-    let retired_by_pause =
-        lived >= idle_bound || (!cfg!(target_os = "linux") && since_setup < idle_bound);
+    let ended_early = lived < idle_bound;
     assert!(
-        retired_by_pause,
+        !ended_early || !cfg!(target_os = "linux"),
         "the test's precondition is not met: the fanout ended {lived:?} after the PAUSE was \
-         sent and {since_setup:?} after the SETUP, with an idle bound of {idle_bound:?}: the \
-         session may have been reaped before it handled the PAUSE (the fanout parked too \
-         late), or, on Linux, the fanout was not parked"
+         sent, before the idle bound of {idle_bound:?}: the session was reaped before it \
+         handled the PAUSE (the fanout parked too late), or the fanout did not stay parked"
     );
+    // For the panics of `parse_one`, which do not know it.
+    eprintln!("the fanout ended {lived:?} after the PAUSE was sent");
 
     // Drain what the kernel buffered for the stalled peer; the stream must
     // then END. One overall deadline, short per-read timeout, draining
@@ -325,8 +324,12 @@ fn a_fanout_retired_by_pause_on_a_stalled_peer_dies_with_the_reaped_session() {
     // portable equivalent is a quiesced stream: every buffered byte
     // drained, then nothing more arrives — a live fanout would keep
     // pushing new frames forever. `peer_count() == 0` above already proved
-    // the reap; this only corroborates it. So EOF/reset is required on
+    // the fanout's end; this only corroborates it. So EOF/reset is required on
     // non-Windows and accepted-or-quiesced on Windows.
+    //
+    // After an early end the session lives on, paused, and answers the PAUSE;
+    // its idle reap comes one idle bound later, and on Windows the test ends
+    // before that.
     //
     // The non-Windows quiet window is long on purpose. The exit path queues
     // the FIN as soon as it drops the session, but the FIN sits behind the
@@ -341,13 +344,13 @@ fn a_fanout_retired_by_pause_on_a_stalled_peer_dies_with_the_reaped_session() {
         .unwrap();
     let overall_bound = idle_bound * 5;
     let overall = Instant::now() + overall_bound;
-    let quiet_window = if cfg!(windows) {
-        Duration::from_secs(2)
-    } else {
-        idle_bound * 3
-    };
     let mut chunk = [0u8; 65536];
     let mut drained = 0usize;
+    // After an early end: the drained bytes, parsed up to `pos`.
+    let mut wire = Vec::new();
+    let mut pos = 0usize;
+    let mut frames = 0usize;
+    let mut pause_response: Option<String> = None;
     let mut quiet_since: Option<Instant> = None;
     // `true` = saw FIN or a reset; `false` = the stream went quiet without one.
     let ended_cleanly = loop {
@@ -356,12 +359,28 @@ fn a_fanout_retired_by_pause_on_a_stalled_peer_dies_with_the_reaped_session() {
             Ok(n) => {
                 drained += n;
                 quiet_since = None;
+                if ended_early {
+                    wire.extend_from_slice(&chunk[..n]);
+                    while pause_response.is_none() {
+                        match parse_one(&wire, pos, frames, rtp_channel) {
+                            (Parsed::Frame, next) => {
+                                frames += 1;
+                                pos = next;
+                            }
+                            (Parsed::Response(text), next) => {
+                                pause_response = Some(text);
+                                pos = next;
+                            }
+                            (Parsed::NeedMore, _) => break,
+                        }
+                    }
+                }
                 // A fanout that never stopped keeps this arm busy forever;
                 // the overall deadline bounds that path too.
                 assert!(
                     Instant::now() < overall,
-                    "bytes still arriving {overall_bound:?} after the reap ({drained} drained): \
-                     the retired fanout is still writing"
+                    "bytes still arriving {overall_bound:?} after the fanout ended \
+                     ({drained} drained): the retired fanout is still writing"
                 );
             }
             Err(e)
@@ -383,7 +402,13 @@ fn a_fanout_retired_by_pause_on_a_stalled_peer_dies_with_the_reaped_session() {
                      never shut"
                 );
                 // Drained something, then no more bytes for the quiet window:
-                // the fanout has stopped and the stream is quiescent.
+                // the fanout has stopped and the stream is quiescent. The short
+                // window must not end the wait for a response still owed.
+                let quiet_window = if cfg!(windows) && (!ended_early || pause_response.is_some()) {
+                    Duration::from_secs(2)
+                } else {
+                    idle_bound * 3
+                };
                 if drained > 0 && since.elapsed() >= quiet_window {
                     break false;
                 }
@@ -392,6 +417,23 @@ fn a_fanout_retired_by_pause_on_a_stalled_peer_dies_with_the_reaped_session() {
         }
     };
     assert!(drained > 0, "nothing was buffered for the stalled peer");
+    if ended_early {
+        let answered = pause_response
+            .as_deref()
+            .is_some_and(|r| r.starts_with("RTSP/1.0 200") && try_header(r, "CSeq") == Some("3"));
+        assert!(
+            answered && pos == wire.len(),
+            "the fanout ended {lived:?} after the PAUSE was sent, before the idle bound of \
+             {idle_bound:?}, and the stream is not whole frames and then the 200 to the PAUSE: \
+             {frames} whole frames, response {pause_response:?}, then {} bytes left over: {}. \
+             A partial frame is one the server cut: by the PAUSE, which is a fault, or by a \
+             reap before it handled the PAUSE. No response, or a partial one, after whole \
+             frames is right when the fanout ended just before the idle bound, which left the \
+             response no time",
+            wire.len() - pos,
+            describe_stall(&wire[pos..])
+        );
+    }
     #[cfg(not(windows))]
     assert!(
         ended_cleanly,
@@ -401,11 +443,10 @@ fn a_fanout_retired_by_pause_on_a_stalled_peer_dies_with_the_reaped_session() {
     #[cfg(windows)]
     if !ended_cleanly {
         // Accepted: SD_SEND-with-unread-data defers the FIN to close (at
-        // server.stop()); the reap (peer_count == 0) and the quiesced
-        // stream are the portable verdict here.
-        eprintln!(
-            "windows: {drained} bytes drained then quiesced; graceful FIN deferred to close (accepted)"
-        );
+        // server.stop()), and after an early end the session is not reaped
+        // yet; the fanout's end (peer_count == 0) and the quiesced stream
+        // are the portable verdict here.
+        eprintln!("windows: {drained} bytes drained, then quiet without a FIN (accepted)");
     }
 
     drop(tcp);
