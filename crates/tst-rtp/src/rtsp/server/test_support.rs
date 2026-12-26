@@ -23,7 +23,9 @@ use super::mount::MountHandle;
 use super::socket::tests::{Lines, SEND_MEMORY};
 use super::socket::{SEND_MEMORY_MARGIN, SendMemory, Side};
 use super::{RtspServer, ServerState};
-use fixtures::own_socket::{on_servers_side, on_servers_side_now};
+use fixtures::own_socket::on_servers_side;
+#[cfg(unix)]
+use fixtures::own_socket::on_servers_side_now;
 use fixtures::raw_rtsp::{make_muxer_cfg, scaled};
 use fixtures::wait_for;
 
@@ -185,13 +187,19 @@ pub(super) fn queues(client: &TcpStream) -> (usize, usize) {
 #[cfg(target_os = "macos")]
 pub(super) fn queues(client: &TcpStream) -> (usize, usize) {
     on_servers_side(client, |s| {
-        let mut unread: libc::c_int = 0;
-        // SAFETY: the request writes one `c_int` through the valid pointer.
-        let rc = unsafe { libc::ioctl(s.as_raw_fd(), libc::FIONREAD, &raw mut unread) };
-        assert_eq!(rc, 0, "{}", std::io::Error::last_os_error());
         let unacknowledged = option(&s, libc::SOL_SOCKET, libc::SO_NWRITE);
-        (unread as usize, unacknowledged as usize)
+        (unread(&s), unacknowledged as usize)
     })
+}
+
+/// The bytes `s` has received and not read.
+#[cfg(target_os = "macos")]
+pub(super) fn unread(s: &SockRef<'_>) -> usize {
+    let mut unread: libc::c_int = 0;
+    // SAFETY: the request writes one `c_int` through the valid pointer.
+    let rc = unsafe { libc::ioctl(s.as_raw_fd(), libc::FIONREAD, &raw mut unread) };
+    assert_eq!(rc, 0, "{}", std::io::Error::last_os_error());
+    unread as usize
 }
 
 /// The bytes `client` has not acknowledged; `None` once the server's side is
@@ -207,7 +215,8 @@ pub(super) fn unacknowledged(client: &TcpStream) -> Option<usize> {
 /// Whether the server's side of `client`'s connection is gone. Off Linux
 /// that is a look among this process's descriptors, which also misses a
 /// connection that has lost its addresses: read it with the count of resets.
-pub(super) fn is_gone(port: u16, client: &TcpStream) -> bool {
+#[cfg(unix)]
+fn is_gone(port: u16, client: &TcpStream) -> bool {
     #[cfg(target_os = "linux")]
     return fixtures::tcp_reader::kernel(port, client).is_none();
     #[cfg(not(target_os = "linux"))]
@@ -325,6 +334,7 @@ impl Rig {
     /// reading that is the answer to the first window probe, about 200 ms
     /// later: a write that waits until then is taken then.
     pub(super) fn fill(&self, reader: &TcpStream) -> Instant {
+        println!("pushing until a write waits");
         let mut last = self.server.interleaved_write_probe().1;
         let (mut before, mut looked) = (Instant::now(), Instant::now());
         let (mut since, mut grown) = (Instant::now(), false);
@@ -339,7 +349,7 @@ impl Rig {
                 self.push(4);
                 // Looked at here only: a write that waits when the side grows
                 // is still to be taken.
-                grown = on_servers_side_now(reader, |s| has_its_size(&s)).unwrap_or(false);
+                grown = has_its_size(reader);
                 since = Instant::now();
             }
             looked = look;
@@ -351,13 +361,35 @@ impl Rig {
         self.server.stats().write_timeouts
     }
 
+    /// Whether the server has given up `client`'s connection, its only
+    /// stalled one, and holds nothing of it. On Windows the count alone says
+    /// so: a look for a socket that is closed asks every handle of the
+    /// process, and may not end. What the peer reads shows the rest.
+    pub(super) fn has_reset(&self, port: u16, client: &TcpStream) -> bool {
+        #[cfg(unix)]
+        let gone = is_gone(port, client);
+        #[cfg(windows)]
+        let gone = {
+            let _ = (port, client);
+            true
+        };
+        gone && self.write_timeouts() > 0
+    }
+
     /// Until the server has reset `client`'s connection, its only stalled
-    /// one, and holds nothing of it.
+    /// one, and `client` has read that.
     pub(super) fn until_reset(&self, port: u16, client: &TcpStream) {
+        println!("waiting for the reset");
+        let began = Instant::now();
         wait_for(scaled(RESET_WITHIN), || {
-            (self.write_timeouts() > 0 && is_gone(port, client)).then_some(())
+            self.has_reset(port, client).then_some(())
         });
+        println!("counted after {:?}; the peer reads on", began.elapsed());
         assert_eq!(self.write_timeouts(), 1);
+        // On Windows a connection whose write side was shut first ends in
+        // order.
+        let end = fixtures::tcp_reader::read_out(client).1;
+        assert_eq!(end, Some(ErrorKind::ConnectionReset));
     }
 }
 
@@ -365,14 +397,17 @@ impl Rig {
 /// time: it is above the start size, or it has a set size. The server can
 /// reset the connection meanwhile: a socket that does not answer has not.
 #[cfg(target_os = "linux")]
-fn has_its_size(s: &SockRef<'_>) -> bool {
-    s.send_buffer_size().is_ok_and(|size| size > START)
-        || try_option(s, libc::SOL_SOCKET, libc::SO_BUF_LOCK).is_ok_and(|set| set & SEND != 0)
+fn has_its_size(reader: &TcpStream) -> bool {
+    on_servers_side_now(reader, |s| {
+        s.send_buffer_size().is_ok_and(|size| size > START)
+            || try_option(&s, libc::SOL_SOCKET, libc::SO_BUF_LOCK).is_ok_and(|set| set & SEND != 0)
+    })
+    .unwrap_or(false)
 }
 
 /// Every size is set here, and before the reply to the PLAY.
 #[cfg(not(target_os = "linux"))]
-fn has_its_size(_: &SockRef<'_>) -> bool {
+fn has_its_size(_: &TcpStream) -> bool {
     true
 }
 

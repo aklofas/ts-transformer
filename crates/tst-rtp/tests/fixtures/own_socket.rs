@@ -27,15 +27,40 @@ pub fn on_servers_side_now<T>(client: &TcpStream, f: impl FnOnce(SockRef<'_>) ->
     servers_side(client).map(|id| with(id, f))
 }
 
+#[cfg(unix)]
 fn servers_side(client: &TcpStream) -> Option<Id> {
     // A connection the server has reset has no addresses.
     let (ours, server) = (client.local_addr().ok()?, client.peer_addr().ok()?);
-    #[cfg(unix)]
-    let mut ids = 3..4096;
-    // Handles are multiples of 4.
-    #[cfg(windows)]
-    let mut ids = (4..65_536).step_by(4);
-    ids.find(|&id| with(id, |s| is_between(&s, server, ours)))
+    (3..4096).find(|&id| with(id, |s| is_between(&s, server, ours)))
+}
+
+/// On a thread of its own: this asks handles that are no sockets too, and
+/// such a call may not return.
+#[cfg(windows)]
+fn servers_side(client: &TcpStream) -> Option<Id> {
+    use std::sync::Arc;
+    use std::sync::atomic::{AtomicU64, Ordering};
+
+    let (ours, server) = (client.local_addr().ok()?, client.peer_addr().ok()?);
+    let asked = Arc::new(AtomicU64::new(0));
+    let asks = asked.clone();
+    let (found, answer) = std::sync::mpsc::channel();
+    std::thread::spawn(move || {
+        // Handles are multiples of 4.
+        let id = (4..65_536).step_by(4).find(|&id| {
+            asks.store(id, Ordering::Relaxed);
+            with(id, |s| is_between(&s, server, ours))
+        });
+        let _ = found.send(id);
+    });
+    let budget = scaled(Duration::from_secs(5));
+    answer.recv_timeout(budget).unwrap_or_else(|_| {
+        panic!(
+            "the look for the server's socket of {ours} has not ended within {budget:?}: \
+             it waits for an answer of handle {:#x}",
+            asked.load(Ordering::Relaxed)
+        )
+    })
 }
 
 fn is_between(s: &SockRef<'_>, local: SocketAddr, peer: SocketAddr) -> bool {

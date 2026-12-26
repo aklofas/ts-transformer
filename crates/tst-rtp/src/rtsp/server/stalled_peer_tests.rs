@@ -16,11 +16,11 @@ use super::socket::tests::Lines;
 use super::test_support::START;
 #[cfg(not(target_os = "linux"))]
 use super::test_support::TIMED_OUT;
-#[cfg(target_os = "macos")]
-use super::test_support::unacknowledged;
 use super::test_support::{
-    RESET_WITHIN, Rig, WAIT, ask_until_blocked, builder, built, fixtures, is_gone, started,
+    RESET_WITHIN, Rig, WAIT, ask_until_blocked, builder, built, fixtures, started,
 };
+#[cfg(target_os = "macos")]
+use super::test_support::{unacknowledged, unread};
 #[cfg(target_os = "linux")]
 use fixtures::own_socket::on_servers_side_now;
 use fixtures::raw_rtsp::{request, scaled};
@@ -65,13 +65,15 @@ fn is_reset(
     began: Instant,
     mut send: impl FnMut() -> std::io::Result<()>,
 ) {
+    println!("sending until the reset");
     let mut refused = None;
     wait_for(scaled(RESET_WITHIN), || {
         refused = refused.or(send().err().map(|e| e.kind()));
         std::thread::sleep(Duration::from_millis(180));
-        is_gone(port, reader).then_some(())
+        rig.has_reset(port, reader).then_some(())
     });
     let took = began.elapsed();
+    println!("counted after {took:?}, a send ended in {refused:?}");
     assert!(took >= WRITE_TIMEOUT, "gone after {took:?}");
     // macOS can say this of a write after a reset too; the reset is then
     // left for the reads.
@@ -110,7 +112,6 @@ fn a_peer_that_reads_no_replies_is_reset_at_the_write_timeout() {
         ),
     );
     rig.until_reset(port, &peer);
-    assert_eq!(read_out(&peer).1, Some(ErrorKind::ConnectionReset));
 }
 
 /// How many frames `stream` holds; it ends with one.
@@ -207,14 +208,13 @@ fn a_reader_that_takes_a_little_is_kept_at_the_kernels_size() {
     assert_eq!(rig.write_timeouts(), 0);
 }
 
-/// 45 s of a reader that takes 32 KiB a second, against a server with this
-/// `write_timeout` and `reader_send_buffer`; the longest time in which
-/// nothing started the write timeout anew.
+/// It takes 32 KiB a second for 45 s, at the default write timeout and size.
+/// On macOS what it has not acknowledged rests for 5 s again and again, and
+/// was seen to rest for 11.7 s.
 #[cfg(not(target_os = "linux"))]
-fn trickle(write_timeout: Duration, send_buffer: u64) -> Duration {
-    let mut b = builder("rtsp://127.0.0.1:0", write_timeout);
-    b.reader_send_buffer(send_buffer);
-    let (rig, port) = started(b);
+#[test]
+fn a_reader_that_takes_a_little_is_kept() {
+    let (rig, port) = started(builder("rtsp://127.0.0.1:0", Duration::from_secs(30)));
     let mut reader = connect_from(port, [127, 0, 0, 1], 64 * 1024);
     play(&mut reader, port);
     // Its own buffer can be empty for seconds.
@@ -232,8 +232,19 @@ fn trickle(write_timeout: Duration, send_buffer: u64) -> Duration {
         let held = None::<usize>;
         (written, held)
     };
+    // The bytes the reader's system holds for it, and room for how many.
+    let readers = || {
+        let s = socket2::SockRef::from(&reader);
+        #[cfg(target_os = "macos")]
+        let held = Some(unread(&s));
+        #[cfg(not(target_os = "macos"))]
+        let held = None::<usize>;
+        (held, s.recv_buffer_size().unwrap())
+    };
+    println!("reading a little for 45 s");
     let (mut stream, began) = (Vec::new(), Instant::now());
     let (mut before, mut moved, mut longest) = (state(), began, Duration::ZERO);
+    let mut at_the_move = readers();
     while began.elapsed() < Duration::from_secs(45) {
         let mut taken = [0u8; 8192];
         let n = (&reader).read(&mut taken).unwrap();
@@ -241,9 +252,18 @@ fn trickle(write_timeout: Duration, send_buffer: u64) -> Duration {
         stream.extend_from_slice(&taken[..n]);
         std::thread::sleep(Duration::from_millis(250));
         let now = state();
-        longest = longest.max(moved.elapsed());
+        let rested = moved.elapsed();
+        longest = longest.max(rested);
         if now.0 != before.0 || now.1 < before.1 {
-            moved = Instant::now();
+            if rested > Duration::from_secs(3) {
+                println!(
+                    "at {:?}: after {rested:?}, {before:?} is {now:?}; the reader's unread \
+                     bytes and buffer were {at_the_move:?}, are {:?}",
+                    began.elapsed(),
+                    readers()
+                );
+            }
+            (moved, at_the_move) = (Instant::now(), readers());
         }
         before = now;
     }
@@ -252,39 +272,20 @@ fn trickle(write_timeout: Duration, send_buffer: u64) -> Duration {
     wait_for(scaled(Duration::from_secs(1)), || {
         (rig.server.interleaved_write_probe().0 == 1).then_some(())
     });
+    assert!(
+        longest < Duration::from_secs(20),
+        "the row's precondition is not met: nothing moved for {longest:?}"
+    );
     assert_eq!(rig.write_timeouts(), 0);
 
     // It reads on: whole frames, the ones pushed now too.
+    println!("reading all there is");
     rig.push(1);
-    reader
-        .set_read_timeout(Some(scaled(Duration::from_secs(5))))
-        .unwrap();
     let (rest, end) = read_out(&reader);
     assert_eq!(end, Some(TIMED_OUT), "the connection is open");
     stream.extend_from_slice(&rest);
     let frames = whole_frames(&stream);
     assert_eq!(frames, rig.server.interleaved_write_probe().1);
-    longest
-}
-
-/// On macOS what this reader has not acknowledged can rest for over 5 s. On
-/// Windows only a taken write shows that it reads, and the larger the send
-/// side, the longer the system lets a write wait: hence the small one.
-#[cfg(not(target_os = "linux"))]
-#[test]
-fn a_reader_that_takes_a_little_is_kept() {
-    let send_buffer = if cfg!(windows) { 64 * 1024 } else { 0 };
-    let longest = trickle(Duration::from_secs(15), send_buffer);
-    assert!(longest < Duration::from_secs(10), "{longest:?}");
-}
-
-/// A measurement more than a test: it prints how long a write waits for this
-/// reader at the default size of the send side. The write timeout is longer
-/// than the row looks, so only a connection lost for another reason fails.
-#[cfg(windows)]
-#[test]
-fn a_reader_that_takes_a_little_is_kept_at_the_default_size_by_a_long_timeout() {
-    trickle(Duration::from_secs(120), 0);
 }
 
 #[test]
@@ -293,8 +294,6 @@ fn a_stalled_connection_is_reset_and_not_followed() {
     let reader = playing(port);
     rig.fill(&reader);
     rig.until_reset(port, &reader);
-    // On Windows a connection whose write side was shut first ends in order.
-    assert_eq!(read_out(&reader).1, Some(ErrorKind::ConnectionReset));
     assert_eq!(rig.reset_undelivered(), 0);
 }
 
@@ -334,6 +333,7 @@ fn a_stalled_reader_frees_its_reader_slot() {
         rig.write_timeouts() > 0 || setup().contains(" 453 "),
         "the row's precondition is not met: the slot is free"
     );
+    println!("asking until the slot is free");
     wait_for(scaled(RESET_WITHIN), || {
         setup().contains(" 200 ").then_some(())
     });
@@ -366,6 +366,7 @@ fn warnings(rig: &Rig, drive: impl FnOnce(u16)) -> Vec<String> {
         });
         let local = wait_for(scaled(WAIT), || *rig.state().local_addr.lock().unwrap());
         drive(local.port());
+        println!("waiting for the connections to end");
         wait_for(scaled(WAIT), || {
             (rig.server.stats().active_sessions == 0).then_some(())
         });
@@ -395,9 +396,9 @@ fn the_reset_is_warned_of_once_with_the_peers_address() {
     let mut peer = None;
     let media = warnings(&rig, |port| {
         let reader = playing(port);
+        peer = Some(reader.local_addr().unwrap());
         rig.fill(&reader);
         rig.until_reset(port, &reader);
-        peer = Some(reader.local_addr().unwrap());
     });
     assert_one(&media, peer.unwrap());
 }
@@ -412,9 +413,9 @@ fn a_stalled_reply_is_warned_of_once() {
         let mut peer = None;
         let mut said = warnings(&rig, |port| {
             let client = connect(port);
+            peer = Some(client.local_addr().unwrap());
             ask_until_blocked(&client, &client, request);
             rig.until_reset(port, &client);
-            peer = Some(client.local_addr().unwrap());
         });
         let all = said.len();
         // Each such request has a warning of its own.
@@ -489,9 +490,9 @@ pub(super) mod tls {
         let mut peer = None;
         let said = warnings(&rig, |port| {
             let reader = playing_tls(&certs, port);
+            peer = Some(reader.sock.local_addr().unwrap());
             rig.fill(&reader.sock);
             rig.until_reset(port, &reader.sock);
-            peer = Some(reader.sock.local_addr().unwrap());
         });
         assert_one(&said, peer.unwrap());
     }
@@ -537,10 +538,17 @@ pub(super) mod tls {
         let mut peer = None;
         let said = warnings(&rig, |port| {
             let mut tcp = connect(port);
-            tls_client(&certs).write_tls(&mut tcp).unwrap();
-            wait_for(scaled(WAIT), || is_answered(port, &tcp).then_some(()));
-            rig.until_reset(port, &tcp);
             peer = Some(tcp.local_addr().unwrap());
+            tls_client(&certs).write_tls(&mut tcp).unwrap();
+            println!("waiting for the server's part of the handshake");
+            let asked = Instant::now();
+            wait_for(scaled(WAIT), || is_answered(port, &tcp).then_some(()));
+            let came = tcp.peek(&mut [0; 64 * 1024]);
+            println!(
+                "bytes of it that have come: {came:?}, after {:?}",
+                asked.elapsed()
+            );
+            rig.until_reset(port, &tcp);
         });
         assert_one(&said, peer.unwrap());
     }
