@@ -13,10 +13,10 @@ queue table before it ships.
 | Reader sessions per server | no cap | `RtspServerBuilder::max_readers` |
 | Time an ended connection may hold undelivered bytes | 10 s | `RtspServerBuilder::undelivered_timeout` |
 | Ended connections followed at once, beside the live ones | 64 | `RtspServerBuilder::max_sessions` |
-| Time a peer may acknowledge nothing while a write to it waits | 30 s | `RtspServerBuilder::write_timeout` |
+| Time a peer may take nothing while a write to it waits | 30 s | `RtspServerBuilder::write_timeout` |
 | Kernel buffers of an RTSP connection that neither plays nor records over it | 64 KiB asked each way | fixed |
-| Kernel receive buffer of a publisher's connection | 0, the system's own sizing | `RtspServerBuilder::publisher_recv_buffer` |
-| Kernel send buffer of a reader's connection | 0, the system's own sizing | `RtspServerBuilder::reader_send_buffer` |
+| Kernel receive buffer of a publisher's connection | 0: the system's own sizing on Linux 5.15 and later and on Android, 1 MiB on older Linux, 2 MiB on every other system | `RtspServerBuilder::publisher_recv_buffer` |
+| Kernel send buffer of a reader's connection | 0: the system's own sizing on Linux 5.15 and later and on Android, 1 MiB on older Linux, 2 MiB on every other system | `RtspServerBuilder::reader_send_buffer` |
 | Kernel memory a connection's send side may take above the size the system reports for its send buffer (on Linux twice the size asked) | 256 KiB, at three checks in a row | fixed |
 | Largest elementary access unit | 8 MiB | depacketizer `max_au_bytes` |
 | KLV alignment hold | 4 096 units / 4 MiB | publish path |
@@ -172,36 +172,47 @@ Rust takes a `Duration`, C seconds, Python and the JVM milliseconds.
 | Access unit being reassembled | 8 MiB | drop the access unit | `aus_dropped` |
 | On-demand publish queue | 64 mounts | refuse: ANNOUNCE answers `503` and no mount is created | none; a debug line is logged |
 | On-demand mounts in the table | 256 | refuse: ANNOUNCE answers `503` until a mount is removed | none; a debug line is logged |
-| Bytes waiting in the kernel for a live connection's peer | the connection's send size: 64 KiB asked, or for a reader over TCP `reader_send_buffer` | the write waits; a peer that acknowledges nothing for `write_timeout` is reset (Linux and Android) | `ServerStats::write_timeouts`; one warning with the peer's address |
+| Bytes waiting in the kernel for a live connection's peer | the connection's send size: 64 KiB asked, or for a reader over TCP `reader_send_buffer` | the write waits; a peer that takes nothing for `write_timeout` is reset | `ServerStats::write_timeouts`; one warning with the peer's address |
 | Kernel memory those bytes take | the largest size the system has reported for the send buffer (on Linux twice the size asked) plus 256 KiB | over it at three checks in a row, a second apart, the connection is reset (Linux and Android) | `ServerStats::connections_reset_send_memory`; one warning with the peer's address |
 
 ## Live connections of the RTSP server
 
 What the server writes waits in the kernel until the peer acknowledges it, and
-what the peer sends waits there until the server reads it. On Linux and
-Android the server bounds what waits to be sent on every connection, and what
-waits to be read on every connection but a recording publisher's, which the
-system sizes unless `publisher_recv_buffer` is set. On macOS and Windows the
-settings of this section are checked and have no effect, both counters read 0,
-and the system sizes the buffers itself; `TCP_NODELAY` and the read buffer
-sizes above are the same everywhere.
+what the peer sends waits there until the server reads it. The server bounds
+what waits to be sent on every connection, and what waits to be read. One
+connection is the exception: a recording publisher's on Linux 5.15 and later
+and on Android, whose receive side the system sizes unless
+`publisher_recv_buffer` is set. The check of the kernel memory that waiting
+bytes take runs on Linux and Android only; on every other system
+`ServerStats::connections_reset_send_memory` reads 0.
 
 ### A peer that takes nothing
 
-When a write has waited and the peer has acknowledged nothing for
+When a write has waited and the peer has taken nothing for
 `write_timeout` (30 s, 1 s to 300 s; it cannot be turned off), the server
 resets the connection, logs one warning with the peer's address and counts it
-in `ServerStats::write_timeouts`. It holds for every write: media, replies,
-the Notice of `stop()` and the TLS handshake. At the default a connection
-without a session is closed by the 30 s admission limit first; with a shorter
-`write_timeout` the reset can come before it. The server checks once a second
-(more often for a `write_timeout` under 10 s): the reset came 30.3 to 31.3 s
-after the last acknowledgement when a write already waited (measured on
-Linux); when none did, the time starts when the next write begins to wait.
-Over `rtsps://`, when the
-server is ending the connection for another reason, such as an idle timeout,
-and the peer has taken nothing for the whole `write_timeout` by then, the end
-is a reset counted in `write_timeouts`, and the log holds both warnings.
+in `ServerStats::write_timeouts`. What "taken nothing" means depends on the
+system:
+
+- **Linux, Android and macOS** count the bytes the peer has not acknowledged.
+  Any byte it acknowledges starts the time again.
+- **Windows and every other system** give the server no such count. There the
+  connection is reset when no write was taken for `write_timeout`. A peer that
+  reads, but so slowly that its socket takes no write within the timeout, is
+  reset too.
+
+The rule holds for every write: media, replies, the Notice of `stop()` and the
+TLS handshake. At the default a connection without a session is closed by the
+30 s admission limit first; with a shorter `write_timeout` the reset can come
+before it. The server checks once a second (more often for a `write_timeout`
+under 10 s): the reset came 30.3 to 31.3 s after the last acknowledgement when
+a write already waited (measured on Linux); when none did, the time starts when
+the next write begins to wait. On macOS the bytes not acknowledged can go on
+falling for about 5 s after a reader has stopped, and the reset then comes that
+much later. Over `rtsps://`, when the server is ending the connection for
+another reason, such as an idle timeout, and the peer has taken nothing for the
+whole `write_timeout` by then, the end is a reset counted in `write_timeouts`,
+and the log holds both warnings.
 
 - **A pause can meet it.** A player that sends `PAUSE` keeps its connection
   under this rule: it is sent no media while it is paused (ffplay 6.1 and
@@ -231,6 +242,12 @@ is a reset counted in `write_timeouts`, and the log holds both warnings.
   the link returns nothing is acknowledged until the next attempt.
 - **A very slow reader can meet it.** One that takes only about 700 bytes a
   second may be cut: 12 of 13 were (1 448 bytes every 2 s, measured on Linux).
+  At that pace macOS counted nothing acknowledged for 39 s, and Windows took no
+  write for 48 s. A reader of 64 KiB every 10 s would be cut on macOS at the
+  default (34 s), and kept on Linux and Windows (20 s at the longest). One of
+  32 KiB a second is far from it: 5.5 s at the longest on macOS and 2.0 s on
+  Windows. All of these were measured at send sizes of up to 1 MiB, not at the
+  2 MiB that 0 means on macOS and Windows.
 
 ### What a send size means
 
@@ -244,21 +261,24 @@ rate or CPU that could be told from noise (measured on Linux).
 A peer can still make the system cut the waiting bytes into many small pieces,
 each with an overhead of its own: one that did held 61.8 MB on a connection
 whose send size was 4.2 MB (measured on Linux 7.0 at a 50 ms round trip,
-without the check that follows). So once a second the server reads how much
-memory the kernel holds for a connection's send side. A connection found above
-its limit at three checks in a row, each at least a second after the one
-before, is reset, logged with the peer's address and counted in
-`ServerStats::connections_reset_send_memory`. The limit is the largest size
-the system has reported for the send buffer since the server last set or
-opened it (Linux reports twice the size asked) plus 256 KiB. What one
+without the check that follows). So on Linux and Android the server reads once
+a second how much memory the kernel holds for a connection's send side. A
+connection found above its limit at three checks in a row, each at least a
+second after the one before, is reset, logged with the peer's address and
+counted in `ServerStats::connections_reset_send_memory`. The limit is the
+largest size the system has reported for the send buffer since the server last
+set or opened it (Linux reports twice the size asked) plus 256 KiB. What one
 connection can make the kernel hold is therefore that limit plus what its peer
 adds in the two to three seconds until the third check, more on a loaded
 server; a peer that keeps going back under the limit is the exception (see
-[What stays open](#what-stays-open)). An ended connection found above the
-limit is reset at once. The check has no setting. It needs Linux 4.12 or
-later, and has not been run on Android; where the kernel does not give the
-figure it is off for the whole server, which a debug line in the log says
-once.
+[What stays open](#what-stays-open)). An ended connection found above the limit
+is reset at once. The check has no setting. It needs Linux 4.12 or later, and
+has not been run on Android; where the kernel does not give the figure it is
+off for the whole server, which a debug line in the log says once.
+
+macOS and Windows offer no figure of that memory, so there is no such check
+there. Whether a peer can make a connection hold several times its send size
+on those two systems was not measured.
 
 A reader on a long link can be over the limit for a moment. Of 1 605
 connections of reading clients measured on Linux 7.0 (ffplay, GStreamer, mpv
@@ -326,6 +346,18 @@ Linux 6.15 and 32 MiB from 6.16; that of `net.ipv4.tcp_wmem` is 4 MiB in both
 of the whole host. Read your own host's values, and size it for the sum of all
 servers on it.
 
+The other systems were measured less:
+
+- **macOS 15:** a connection without a session holds less than 1 MB received
+  and unread; with the system's own sizing it was about 4.2 MB. A side of 2 MiB
+  held 2.1 to 2.6 MB received, or 2.1 MB to send.
+- **Windows:** a receive side of 2 MiB held 4.3 MB, about twice its size
+  (measured once), and a send side of 2 MiB 1.9 to 2.1 MB. A receive side that
+  was opened keeps its window when the role ends and the connection stays: its
+  size reads 64 KiB again, but it still held 2.2 MB. Whether a connection could
+  hold more than about 0.6 MB with the system's own sizing was not measured,
+  because the test machines have no path with a round trip.
+
 ### Choosing the sizes
 
 On a host with little memory, or with `accept_unregistered_publishers` on, set
@@ -341,36 +373,51 @@ publisher can hold](#memory-a-connected-publisher-can-hold).
   kernels, 5.15 among them, a publisher's ceiling at 200 ms is about 42 Mbit/s
   by calculation, so it may get less than 40 there. A faster stream on a
   longer link needs a larger size, or 0.
+- **2 MiB, what 0 means on macOS and Windows,** carried a 50 Mbit/s stream
+  whole at a 200 ms round trip on macOS, both ways, where 1 MiB carried 40
+  (measured). By calculation 2 MiB carries about 84 Mbit/s there; on Windows no
+  rate was measured over a link with a round trip.
 - **What a reader's size keeps out of the kernel** waits in the mount's
   fan-out (`fanout_capacity`), which drops the oldest frames when it is full.
 - **The system's limits come first:** Linux cuts a size to `net.core.rmem_max`
-  or `net.core.wmem_max`, then doubles it. The server keeps a size that was cut
-  and logs one warning for each of the two settings, not one a connection, with
-  the size asked, the size given and the limit to raise.
+  or `net.core.wmem_max`, then doubles it. macOS cuts it to
+  `kern.ipc.maxsockbuf` (6 291 456 on the machine measured). On Windows the
+  server sets at most 8 388 608, because a much larger size is accepted there
+  and may not be applied: 268 435 456 left a receive side at 64 KiB
+  (measured). The server keeps a size that was cut and logs one warning for
+  each of the two settings, not one a connection, with the size asked, the size
+  given and, on Linux and macOS, the limit to raise. In place of a size the
+  system refuses it sets 1 MiB on Linux and Android and 2 MiB elsewhere, and
+  logs that once for each setting too.
 
-Linux before 5.15 cannot take a buffer back into its own sizing. There 0 asks
-for 1 MiB, of which the kernel grants what those two limits allow. At their
-old default of 212 992 a publisher got at least about 29, 16 and 8 Mbit/s at
-round trips of 50, 100 and 200 ms on Linux 7.0 with those sizes forced and
-reads of 4 096 bytes (a reader at least 38, 18 and 9); with the larger reads a
-publisher got 34 to 50 Mbit/s at 50 ms and still about 10 at 200 ms. No kernel
-before 5.15 was run. By calculation a publisher's ceiling there is 34, 17 and
-8.5 Mbit/s, and on 7.0 the server stayed below its ceiling, so plan for less
-than that. For a faster stream raise the two limits, and above 1 MiB set the
-sizes too.
+macOS and Windows do not take a buffer back into their own sizing once it was
+set, so 0 is a fixed 2 MiB there and on every other system but Linux and
+Android. Linux before 5.15 cannot either. There 0 asks for 1 MiB, of which the
+kernel grants what those two limits allow. At their old default of 212 992 a
+publisher got at least about 29, 16 and 8 Mbit/s at round trips of 50, 100 and
+200 ms on Linux 7.0 with those sizes forced and reads of 4 096 bytes (a reader
+at least 38, 18 and 9); with the larger reads a publisher got 34 to 50 Mbit/s
+at 50 ms and still about 10 at 200 ms. No kernel before 5.15 was run. By
+calculation a publisher's ceiling there is 34, 17 and 8.5 Mbit/s, and on 7.0
+the server stayed below its ceiling, so plan for less than that. For a faster
+stream raise the two limits, and above 1 MiB set the sizes too.
 
 ### What stays open
 
-- A peer that acknowledges anything at least once in every `write_timeout`
-  keeps its connection, its place and up to about 4.4 MB, or what the memory
-  check allows, for as long as it likes. A peer written to stay just inside
-  the memory check could hold about twice the size the system reports for the
-  send buffer, about four times a set `reader_send_buffer`, for up to two
-  seconds in every three, for as long as it likes (by calculation, not run).
+- A peer that acknowledges anything at least once in every `write_timeout`, or
+  on Windows lets one write be taken in it, keeps its connection, its place and
+  up to about 4.4 MB, or what the memory check allows, for as long as it likes.
+  A peer written to stay just inside the memory check could hold about twice
+  the size the system reports for the send buffer, about four times a set
+  `reader_send_buffer`, for up to two seconds in every three, for as long as it
+  likes (by calculation, not run).
 - Connections without a credential can hold every place of `max_sessions` for
   30 s each, and come again.
-- A publisher has no bound but the system's unless `publisher_recv_buffer` is
-  set.
+- On Linux 5.15 and later and on Android a publisher has no bound but the
+  system's unless `publisher_recv_buffer` is set.
+- On macOS and Windows nothing bounds the kernel memory that the bytes waiting
+  for a peer take, only their number, and it was not measured whether a peer
+  can make that memory several times the send size.
 
 ## Ended connections of the RTSP server
 

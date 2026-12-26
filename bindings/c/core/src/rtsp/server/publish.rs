@@ -447,11 +447,12 @@ pub unsafe extern "C" fn tst_rtsp_server_connections_reset_undelivered(
     })
 }
 
-/// Connections the server reset because the peer had acknowledged nothing for
-/// the write timeout (`tst_rtsp_server_builder_write_timeout_ms`) while a
-/// write waited, into `*out`. Cumulative over the server's life; none of them
-/// is counted in `tst_rtsp_server_connections_reset_undelivered`. Always 0
-/// off Linux and Android, where the write timeout has no effect.
+/// Connections the server reset because the peer had taken nothing for the
+/// write timeout (`tst_rtsp_server_builder_write_timeout_ms`) while a write
+/// waited, into `*out`: it had acknowledged nothing or, where the system does
+/// not count that (Windows), no write was taken. Cumulative over the server's
+/// life; none of them is counted in
+/// `tst_rtsp_server_connections_reset_undelivered`.
 ///
 /// Works on a stopped server too. Returns `0`, or `TST_E_INVALID_CONFIG` for
 /// a NULL argument.

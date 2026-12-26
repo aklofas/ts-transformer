@@ -440,21 +440,26 @@ Three more settings bound a live connection (C ABI 0.39; a value outside a
 range is reported by `tst_rtsp_server_builder_start` as
 `TST_E_INVALID_CONFIG`).
 `tst_rtsp_server_builder_write_timeout_ms(builder, ms)` (1000 to 300000, 30000
-by default; it cannot be turned off) is how long a peer may acknowledge
-nothing while a write to it waits; the server then resets the connection, logs
-one warning, and `tst_rtsp_server_write_timeouts` counts it. A player that
-pauses by not reading, without a `PAUSE`, meets it.
+by default; it cannot be turned off) is how long a peer may take nothing while
+a write to it waits; the server then resets the connection, logs one warning,
+and `tst_rtsp_server_write_timeouts` counts it. Linux, Android and macOS go by
+what the peer has acknowledged; elsewhere, on Windows too, the time counts from
+the last write that was taken, so a reader too slow for one write in that time
+is reset as well. A player that pauses by not reading, without a `PAUSE`, meets
+it; for a long pause raise the session timeout too.
 `tst_rtsp_server_builder_publisher_recv_buffer(builder, bytes)` and
 `tst_rtsp_server_builder_reader_send_buffer(builder, bytes)` (65536 to
-268435456, or 0, the default, for the system's own sizing) size the kernel
-buffer of a connection that carries media itself (TCP-interleaved), from the
-RECORD or the PLAY on. At any size a connection whose send side takes more
+268435456, or 0, the default) size the kernel buffer of a connection that
+carries media itself (TCP-interleaved), from the RECORD or the PLAY on. 0 is
+the system's own sizing on Linux 5.15 and later and on Android, 1 MiB on older
+Linux and 2 MiB on every other system.
+
+On Linux and Android a connection of any size whose send side takes more
 kernel memory than the largest size the system has reported for its send
 buffer (Linux reports twice the size asked) plus 256 KiB, at three checks in a
 row, each at least a second after the one before, is reset, warned of once and
-counted by `tst_rtsp_server_connections_reset_send_memory`. Both getters also
-read a stopped server. Linux and Android only: elsewhere the values are
-checked and have no effect, and both counts read 0. See [the resource
+counted by `tst_rtsp_server_connections_reset_send_memory`; elsewhere that
+count reads 0. Both getters also read a stopped server. See [the resource
 policy](/docs/reference/resource-policy.md#live-connections-of-the-rtsp-server).
 
 Publish-mount handle:

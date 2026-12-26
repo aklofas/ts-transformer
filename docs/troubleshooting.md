@@ -1080,22 +1080,26 @@ warning names each address.
 
 **Symptom:** a player that was paused, or whose network was down for a while,
 finds its connection reset. The server logged "the peer acknowledged nothing
-within the write timeout while a write waited; connection reset" with its
-address, and `ServerStats::write_timeouts` is above 0.
+within the write timeout while a write waited; connection reset" (Linux,
+Android and macOS) or "no write was taken within the write timeout; connection
+reset" (Windows and every other system) with its address, and
+`ServerStats::write_timeouts` is above 0.
 
 **Diagnosis:** the server had media or a reply to write, and the peer
-acknowledged nothing for `write_timeout`, 30 s by default. On Linux and
-Android the server then resets the connection. A player that sends `PAUSE`
-keeps its connection under this rule (ffplay 6.1 and GStreamer 1.24 do). mpv
-0.37 with its default settings sends none and stops reading; once the buffers
-between the two are full a write waits, and `write_timeout` later the
-connection is reset. Measured on Linux 7.0 over loopback without delay, at the
-default `write_timeout` and with a mount that queued 2 048 packets
-(`fanout_capacity`, 256 by default): with a stream of 3 Mbit/s the write began
-to wait 8 to 13 s after the pause began and the reset came 38 to 43 s after it
-(ten runs); with 20 Mbit/s the reset came 33 to 34 s after it (three runs). A
-link dead for up to about 14 s is usually survived; a longer outage can be enough, because
-TCP sends again at doubling intervals (measured on Linux).
+acknowledged nothing for `write_timeout`, 30 s by default. The server then
+resets the connection. Windows gives the server no count of that: there the
+server resets a connection on which no write was taken for that long, which a
+peer that reads very slowly can meet too. A player that sends `PAUSE` keeps its
+connection under this rule (ffplay 6.1 and GStreamer 1.24 do). mpv 0.37 with
+its default settings sends none and stops reading; once the buffers between the
+two are full a write waits, and `write_timeout` later the connection is reset.
+Measured on Linux 7.0 over loopback without delay, at the default
+`write_timeout` and with a mount that queued 2 048 packets (`fanout_capacity`,
+256 by default): with a stream of 3 Mbit/s the write began to wait 8 to 13 s
+after the pause began and the reset came 38 to 43 s after it (ten runs); with
+20 Mbit/s the reset came 33 to 34 s after it (three runs). A link dead for up
+to about 14 s is usually survived; a longer outage can be enough, because TCP
+sends again at doubling intervals (measured on Linux).
 
 With the log line "the connection held more send memory than its send buffer
 allows; connection reset" and `ServerStats::connections_reset_send_memory`

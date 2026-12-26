@@ -19,7 +19,7 @@ use crate::url::{RtspScheme, RtspUrl};
 /// unless the builder says otherwise.
 const UNDELIVERED_TIMEOUT: Duration = Duration::from_secs(10);
 
-/// How long a peer may acknowledge nothing while a write waits for it,
+/// How long a peer may take nothing while a write waits for it,
 /// before its connection is reset.
 const WRITE_TIMEOUT: Duration = Duration::from_secs(30);
 
@@ -84,7 +84,9 @@ impl std::fmt::Debug for ServerAuthConfig {
 /// - `graceful_shutdown_drain`: 100 ms
 /// - `undelivered_timeout`: 10 s
 /// - `write_timeout`: 30 s
-/// - `publisher_recv_buffer`, `reader_send_buffer`: 0, the kernel's own sizing
+/// - `publisher_recv_buffer`, `reader_send_buffer`: 0, which is the kernel's
+///   own sizing on Linux 5.15 and later and on Android, 1 MiB on older Linux
+///   and 2 MiB on every other system
 /// - `tls_handshake_timeout`: 30 s (`rtsps://` only)
 /// - `accept_unregistered_publishers`: off
 /// - `end_publish_mount_on_publisher_exit`: off
@@ -396,8 +398,8 @@ impl RtspServerBuilder {
         self
     }
 
-    /// How long a peer, a reader or a publisher, may acknowledge nothing while
-    /// a write to it waits: 1 s to 300 s, 30 s by default. It covers every
+    /// How long a peer, a reader or a publisher, may take nothing while a
+    /// write to it waits: 1 s to 300 s, 30 s by default. It covers every
     /// write of the connection: media, replies, the Notice of
     /// [`RtspServer::stop`](crate::rtsp::server::RtspServer::stop) and, over
     /// `rtsps://`, the TLS handshake. When it has passed the server resets
@@ -405,9 +407,14 @@ impl RtspServerBuilder {
     /// with the peer's address and counts it in
     /// [`ServerStats::write_timeouts`](crate::ServerStats::write_timeouts).
     ///
-    /// Any byte the peer acknowledges starts the time again, so a slow reader
-    /// is kept. A connection that waits for nothing, such as one over which
-    /// no media is sent, is not ended by it. An ended connection has
+    /// On Linux, Android and macOS any byte the peer acknowledges starts the
+    /// time again, so a slow reader is kept. Every other system, Windows among
+    /// them, gives the server no such count: there the connection is reset
+    /// when no write was taken for this long, and so is that of a peer that
+    /// reads, but so slowly that the socket takes no write within the timeout.
+    ///
+    /// A connection that waits for nothing, such as one over which no media is
+    /// sent, is not ended by it. An ended connection has
     /// [`Self::undelivered_timeout`] instead.
     ///
     /// A player that sends `PAUSE` keeps its connection under this rule
@@ -419,9 +426,6 @@ impl RtspServerBuilder {
     /// paused is also ended by the session timeout
     /// ([`Self::session_timeout`]), which then has to be raised with it.
     ///
-    /// Linux and Android only. Elsewhere the value is checked and has no
-    /// effect.
-    ///
     /// [`Self::build`] refuses a value outside the range.
     ///
     /// **Stability: Provisional.**
@@ -431,21 +435,25 @@ impl RtspServerBuilder {
     }
 
     /// The size of the socket's receive buffer, in bytes, for a connection a
-    /// publisher records over: 65 536 to 268 435 456, or 0, the default, for
-    /// the kernel's own sizing. It takes effect at the RECORD, when at least
-    /// one track comes over the connection itself (TCP-interleaved). Until
-    /// then the connection's receive side is asked at 64 KiB, as both sides
-    /// of every connection are when it is accepted.
+    /// publisher records over: 65 536 to 268 435 456, or 0, the default. It
+    /// takes effect at the RECORD, when at least one track comes over the
+    /// connection itself (TCP-interleaved). Until then the connection's receive
+    /// side is asked at 64 KiB, as both sides of every connection are when it
+    /// is accepted.
+    ///
+    /// With 0 the kernel sizes the buffer itself on Linux 5.15 and later and on
+    /// Android. Elsewhere it does not take a buffer back into its own sizing,
+    /// and 0 is a fixed size: 1 MiB on older Linux, 2 MiB on macOS, Windows and
+    /// every other system.
     ///
     /// A size bounds what one publisher can make the kernel hold, and with it
     /// the rate it can send at: about the size for each round trip. It is what
     /// is asked of the system: Linux doubles it, after cutting it to
-    /// `net.core.rmem_max`. The server keeps a size that was cut and logs one
-    /// warning for this setting, not one a connection. Linux before 5.15 cannot
-    /// take a buffer back into its own sizing: there 0 asks for 1 MiB.
-    ///
-    /// Linux and Android only. Elsewhere the value is checked and has no
-    /// effect.
+    /// `net.core.rmem_max`, and macOS cuts it to `kern.ipc.maxsockbuf`; on
+    /// Windows the server sets at most 8 388 608. The server keeps a size that
+    /// was cut. In place of one the system refuses it sets 1 MiB on Linux and
+    /// Android and 2 MiB elsewhere. It logs one warning of each for this
+    /// setting, not one a connection.
     ///
     /// [`Self::build`] refuses a value outside the range.
     ///
@@ -456,36 +464,40 @@ impl RtspServerBuilder {
     }
 
     /// The size of the socket's send buffer, in bytes, for a connection a
-    /// reader plays over: 65 536 to 268 435 456, or 0, the default, for the
-    /// kernel's own sizing. It takes effect at the PLAY, when the media goes
-    /// over the connection itself (TCP-interleaved). Until then the
-    /// connection's send side is asked at 64 KiB, as both sides of every
-    /// connection are when it is accepted.
+    /// reader plays over: 65 536 to 268 435 456, or 0, the default. It takes
+    /// effect at the PLAY, when the media goes over the connection itself
+    /// (TCP-interleaved). Until then the connection's send side is asked at
+    /// 64 KiB, as both sides of every connection are when it is accepted.
+    ///
+    /// With 0 the kernel sizes the buffer itself on Linux 5.15 and later and on
+    /// Android. Elsewhere it does not take a buffer back into its own sizing,
+    /// and 0 is a fixed size: 1 MiB on older Linux, 2 MiB on macOS, Windows and
+    /// every other system.
     ///
     /// A size bounds the bytes that wait in the kernel for one reader, and with
     /// it the rate the reader can be sent at: about the size for each round
     /// trip. It is what is asked of the system: Linux doubles it, after cutting
-    /// it to `net.core.wmem_max`. The server keeps a size that was cut and logs
-    /// one warning for this setting, not one a connection. Linux before 5.15
-    /// cannot take a buffer back into its own sizing: there 0 asks for 1 MiB.
+    /// it to `net.core.wmem_max`, and macOS cuts it to `kern.ipc.maxsockbuf`;
+    /// on Windows the server sets at most 8 388 608. The server keeps a size
+    /// that was cut. In place of one the system refuses it sets 1 MiB on Linux
+    /// and Android and 2 MiB elsewhere. It logs one warning of each for this
+    /// setting, not one a connection.
     ///
     /// What a set size keeps out of the kernel waits in the mount's queue
     /// ([`Self::fanout_capacity`]), which drops the oldest frames when it is
     /// full.
     ///
-    /// The kernel's memory for those bytes can be more than the size. A
-    /// connection found to hold more than 256 KiB above the largest size the
+    /// The kernel's memory for those bytes can be more than the size. On Linux
+    /// and Android a connection found to hold more than 256 KiB above the largest size the
     /// system has reported for its send buffer (Linux reports twice the size
     /// asked) at three checks in a row, each at least a second after the one
     /// before, is reset, logged with the peer's address and counted in
     /// [`ServerStats::connections_reset_send_memory`](crate::ServerStats::connections_reset_send_memory);
     /// one that ends above that limit is reset at once. This has no setting.
+    /// Other systems do not report that memory and have no such check.
     ///
     /// The server sends each frame at once (`TCP_NODELAY`) on every
     /// connection.
-    ///
-    /// Linux and Android only. Elsewhere the value is checked and has no
-    /// effect.
     ///
     /// [`Self::build`] refuses a value outside the range.
     ///

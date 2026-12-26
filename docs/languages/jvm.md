@@ -3077,22 +3077,25 @@ The surface:
   only: on macOS and Windows the value is checked and has no effect.
 - `RtspServerConfig.builder().writeTimeoutMs(n)` (1000 to 300000, else
   `build()` throws `IllegalArgumentException`; unset, 30 s; it cannot be
-  turned off) is how long a peer, a reader or a publisher, may acknowledge
+  turned off) is how long a peer, a reader or a publisher, may take
   nothing while a write to it waits. Then the server resets the connection,
-  logs one warning and counts it in `ServerStats.writeTimeouts()`. A player
-  that pauses by not reading, without a `PAUSE`, meets it.
-- `publisherRecvBuffer(n)` and `readerSendBuffer(n)` on the same builder
-  (65536 to 268435456 bytes, else `IllegalArgumentException`; unset or 0, the
-  system's own sizing) size the kernel buffer of a connection that carries
-  media itself (TCP-interleaved), from the RECORD or the PLAY on. At any size a
-  connection whose send side takes more kernel memory than the largest size
-  the system has reported for its send buffer (Linux reports twice the size
-  asked) plus 256 KiB, at three checks in a row, each at least a second after
-  the one before, is reset, warned of once and counted in
-  `ServerStats.connectionsResetSendMemory()`. Linux only, as is
-  `writeTimeoutMs`: on macOS and Windows the values are checked and have no
-  effect, and both counts read 0. See
-  [the resource policy](/docs/reference/resource-policy.md#live-connections-of-the-rtsp-server).
+  logs one warning and counts it in `ServerStats.writeTimeouts()`. Linux and
+  macOS go by what the peer has acknowledged; on Windows the time counts from
+  the last write that was taken, so a reader too slow for one write in that
+  time is reset as well. A player that pauses by not reading, without a
+  `PAUSE`, meets it; for a long pause raise `sessionTimeoutSecs` too.
+- `publisherRecvBuffer(n)` and `readerSendBuffer(n)` on the same builder (65536
+  to 268435456 bytes, or 0, else `IllegalArgumentException`; unset, 0) size the
+  kernel buffer of a connection that carries media itself (TCP-interleaved),
+  from the RECORD or the PLAY on. 0 is the system's own sizing on Linux 5.15
+  and later, 1 MiB on older Linux and 2 MiB on macOS and Windows. On Linux a
+  connection of any size whose send side takes more kernel memory than the
+  largest size the system has reported for its send buffer (Linux reports twice
+  the size asked) plus 256 KiB, at three checks in a row, each at least a
+  second after the one before, is reset, warned of once and counted in
+  `ServerStats.connectionsResetSendMemory()`; on macOS and Windows that count
+  reads 0. See [the resource
+  policy](/docs/reference/resource-policy.md#live-connections-of-the-rtsp-server).
 - `ServerStats` is a record of ten components; `ServerStats.Builder` builds
   one by name, for a test that needs its own.
 

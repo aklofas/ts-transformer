@@ -296,67 +296,72 @@ class RtspServerConfig:
     value is checked and has no effect."""
 
     write_timeout_ms: Optional[int] = None
-    """How long a peer, a reader or a publisher, may acknowledge nothing
-    while a write to it waits, in milliseconds: 1000 to 300000, else
-    `ValueError`. `None` (the default) is 30 s. It covers every write of the
-    connection: media, replies, the Notice of `RtspServer.stop()` and, over
-    `rtsps://`, the TLS handshake. When it has passed the server resets the
-    connection, which discards the bytes it holds, logs one warning and
-    counts it in `ServerStats.write_timeouts`. Any byte the peer
-    acknowledges starts the time again, so a slow reader is kept. A
-    connection that waits for nothing, such as one over which no media is
-    sent, is not ended by it. An ended connection has
-    `undelivered_timeout_ms` instead. A player that sends `PAUSE` keeps its
-    connection under this rule (ffplay 6.1 and GStreamer 1.24 do). mpv 0.37
-    with its default settings sends none and stops reading: once the buffers
-    between the two are full a write waits, and the timeout later the
-    connection is reset; `--cache=yes` puts that off for as long as its cache
-    has room. Raise the timeout for longer pauses; a player that sends
-    nothing while it is paused is also ended by the session timeout
-    (`session_timeout_secs`), which then has to be raised with it. Linux and
-    Android only: elsewhere the value is checked and has no effect."""
+    """How long a peer, a reader or a publisher, may take nothing while a
+    write to it waits, in milliseconds: 1000 to 300000, else `ValueError`.
+    `None` (the default) is 30 s. It covers every write of the connection:
+    media, replies, the Notice of `RtspServer.stop()` and, over `rtsps://`,
+    the TLS handshake. When it has passed the server resets the connection,
+    which discards the bytes it holds, logs one warning and counts it in
+    `ServerStats.write_timeouts`. On Linux and macOS any byte the peer
+    acknowledges starts the time again, so a slow reader is kept. Windows
+    gives the server no such count: there the connection is reset when no
+    write was taken for this long, and so is that of a peer that reads, but so
+    slowly that the socket takes no write within the timeout. A connection
+    that waits for nothing, such as one over which no media is sent, is not
+    ended by it. An ended connection has `undelivered_timeout_ms` instead. A
+    player that sends `PAUSE` keeps its connection under this rule (ffplay 6.1
+    and GStreamer 1.24 do). mpv 0.37 with its default settings sends none and
+    stops reading: once the buffers between the two are full a write waits,
+    and the timeout later the connection is reset; `--cache=yes` puts that off
+    for as long as its cache has room. Raise the timeout for longer pauses; a
+    player that sends nothing while it is paused is also ended by the session
+    timeout (`session_timeout_secs`), which then has to be raised with it."""
 
     publisher_recv_buffer: Optional[int] = None
     """The size of the socket's receive buffer, in bytes, for a connection a
-    publisher records over: 65536 to 268435456, else `ValueError`. `None`
-    (the default) and `0` leave it to the kernel's own sizing. It takes
-    effect at the RECORD, when at least one track comes over the connection
-    itself (TCP-interleaved). Until then the connection's receive side is
-    asked at 64 KiB, as both sides of every connection are when it is
-    accepted. A size bounds what one publisher can make the
-    kernel hold, and with it the rate it can send at: about the size for
-    each round trip. It is what is asked of the system: Linux doubles it,
-    after cutting it to `net.core.rmem_max` (the server keeps a size that
-    was cut and logs one warning for this setting, not one a connection);
-    before Linux 5.15, which cannot take a buffer back into its own sizing,
-    `None` and `0` ask for 1 MiB.
-    Linux and Android only: elsewhere the value is checked and has no
-    effect."""
+    publisher records over: 65536 to 268435456, else `ValueError`; or `0`,
+    which is what `None` (the default) means. It takes effect at the RECORD,
+    when at least one track comes over the connection itself
+    (TCP-interleaved). Until then the connection's receive side is asked at 64
+    KiB, as both sides of every connection are when it is accepted. With
+    `None` and `0` the kernel sizes the buffer itself on Linux 5.15 and later;
+    elsewhere it does not take a buffer back into its own sizing, and they are
+    a fixed size: 1 MiB on older Linux, 2 MiB on macOS and Windows. A size
+    bounds what one publisher can make the kernel hold, and with it the rate
+    it can send at: about the size for each round trip. It is what is asked of
+    the system: Linux doubles it, after cutting it to `net.core.rmem_max`, and
+    macOS cuts it to `kern.ipc.maxsockbuf`; on Windows the server sets at most
+    8388608. The server keeps a size that was cut. In place of one the system
+    refuses it sets 1 MiB on Linux and 2 MiB elsewhere. It logs one warning of
+    each for this setting, not one a connection."""
 
     reader_send_buffer: Optional[int] = None
     """The size of the socket's send buffer, in bytes, for a connection a
-    reader plays over: 65536 to 268435456, else `ValueError`. `None` (the
-    default) and `0` leave it to the kernel's own sizing. It takes effect at
-    the PLAY, when the media goes over the connection itself
-    (TCP-interleaved). Until then the connection's send side is asked at
-    64 KiB, as both sides of every connection are when it is accepted. A
-    size bounds the bytes that wait in the kernel for one
-    reader, and with it the rate the reader can be sent at: about the size
-    for each round trip. It is what is asked of the system: Linux doubles
-    it, after cutting it to `net.core.wmem_max` (the server keeps a size
-    that was cut and logs one warning for this setting, not one a
-    connection); before Linux 5.15, which cannot take a buffer back into its
-    own sizing, `None` and `0` ask for 1 MiB. What a set size keeps out of
-    the kernel waits in the mount's queue (`fanout_capacity`), which drops the oldest frames when it is
-    full. The kernel's memory for those bytes can be more than the size: a
-    connection found to hold more than 256 KiB above the largest size the
-    system has reported for its send buffer (Linux reports twice the size
-    asked) at three checks in a row, each at least a second after the one
-    before, is reset, logged and counted in
+    reader plays over: 65536 to 268435456, else `ValueError`; or `0`, which is
+    what `None` (the default) means. It takes effect at the PLAY, when the
+    media goes over the connection itself (TCP-interleaved). Until then the
+    connection's send side is asked at 64 KiB, as both sides of every
+    connection are when it is accepted. With `None` and `0` the kernel sizes
+    the buffer itself on Linux 5.15 and later; elsewhere it does not take a
+    buffer back into its own sizing, and they are a fixed size: 1 MiB on older
+    Linux, 2 MiB on macOS and Windows. A size bounds the bytes that wait in
+    the kernel for one reader, and with it the rate the reader can be sent at:
+    about the size for each round trip. It is what is asked of the system:
+    Linux doubles it, after cutting it to `net.core.wmem_max`, and macOS cuts
+    it to `kern.ipc.maxsockbuf`; on Windows the server sets at most 8388608.
+    The server keeps a size that was cut. In place of one the system refuses
+    it sets 1 MiB on Linux and 2 MiB elsewhere. It logs one warning of each
+    for this setting, not one a connection. What a set size keeps out of the
+    kernel waits in the mount's queue (`fanout_capacity`), which drops the
+    oldest frames when it is full. The kernel's memory for those bytes can be
+    more than the size: on Linux a connection found to hold more than 256 KiB
+    above the largest size the system has reported for its send buffer (Linux
+    reports twice the size asked) at three checks in a row, each at least a
+    second after the one before, is reset, logged and counted in
     `ServerStats.connections_reset_send_memory`; one that ends above that
-    limit is reset at once. This has no setting. The server
-    sends each frame at once (`TCP_NODELAY`) on every connection. Linux and
-    Android only: elsewhere the value is checked and has no effect."""
+    limit is reset at once. This has no setting. macOS and Windows do not
+    report that memory and have no such check. The server sends each frame at
+    once (`TCP_NODELAY`) on every connection."""
 
     def __repr__(self) -> str:
         # A bind URL can carry a password or a token; the generated

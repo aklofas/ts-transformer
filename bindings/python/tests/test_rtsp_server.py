@@ -1521,7 +1521,7 @@ def test_a_stopped_server_counts_the_reader_it_resets_at_the_undelivered_timeout
 
 
 # ---------------------------------------------------------------------------
-# How long a peer may acknowledge nothing, and the two buffer sizes
+# How long a peer may take nothing, and the two buffer sizes
 # ---------------------------------------------------------------------------
 
 
@@ -1550,9 +1550,6 @@ def test_config_buffer_sizes(name):
             RtspServerConfig(**{name: bad})
 
 
-@pytest.mark.skipif(
-    not sys.platform.startswith("linux"), reason="the setting has no effect there"
-)
 def test_a_reader_that_stops_reading_is_reset_at_the_write_timeout():
     import socket
     import time
@@ -1568,7 +1565,9 @@ def test_a_reader_that_stops_reading_is_reset_at_the_write_timeout():
             nal = b"\x00\x00\x00\x01\x65" + b"\xbb" * 32_768
             began = time.monotonic()
             while server.stats().write_timeouts == 0:
-                assert time.monotonic() - began < 10, "not reset"
+                # On macOS what the reader has not acknowledged falls for
+                # about 5 s more, and each fall starts the time again.
+                assert time.monotonic() - began < 15, "not reset"
                 mount.push_video(nal, pts=Pts90khz(0), key_frame=True)
                 time.sleep(0.005)
             assert time.monotonic() - began >= 1.0
@@ -1614,8 +1613,10 @@ def _servers_buffers(client) -> tuple[int, int]:
     raise AssertionError("the server's side of the connection is not there")
 
 
+# The sizes act on every system, but the server's own socket is found through
+# /proc/self/fd, which only Linux has.
 @pytest.mark.skipif(
-    not sys.platform.startswith("linux"), reason="the settings have no effect there"
+    not sys.platform.startswith("linux"), reason="needs /proc/self/fd"
 )
 def test_the_two_buffer_sizes_reach_the_connections_of_their_roles():
     import socket

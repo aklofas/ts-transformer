@@ -3,7 +3,7 @@
 //! whether a Digest answer without `qop` is taken
 //! (`tst_rtsp_server_builder_accept_digest_without_qop`), how many readers there
 //! may be, how long an ended connection keeps undelivered bytes, how long a peer
-//! may acknowledge nothing, the two buffer sizes, and the length of a mount's queue.
+//! may take nothing, the two buffer sizes, and the length of a mount's queue.
 //!
 //! The clients are raw std `TcpStream`s; every read is bounded by a socket
 //! timeout, so a regression fails instead of hanging the suite.
@@ -12,9 +12,7 @@
 use std::ffi::CString;
 use std::io::Read;
 use std::net::{TcpStream, UdpSocket};
-use std::time::Duration;
-#[cfg(any(target_os = "linux", target_os = "android"))]
-use std::time::Instant;
+use std::time::{Duration, Instant};
 
 use md5::{Digest as _, Md5};
 
@@ -26,6 +24,8 @@ use tstrans::error::{TstError, tst_get_last_error};
 use tstrans::handle::TstRtspServerBuilder;
 #[cfg(any(target_os = "linux", target_os = "android"))]
 use tstrans::stats::TstServerStats;
+#[cfg(any(target_os = "linux", target_os = "android"))]
+use tstrans::tst_rtsp_server_get_stats;
 use tstrans::{
     TstRtspMountHandle, TstRtspServer, tst_rtsp_client_builder_connect,
     tst_rtsp_client_builder_new, tst_rtsp_mount_handle_free, tst_rtsp_server_add_unicast_mount,
@@ -39,15 +39,10 @@ use tstrans::{
     tst_rtsp_server_local_addr, tst_rtsp_server_write_timeouts, tst_rtsp_session_play,
     tst_rtsp_session_teardown_and_free,
 };
-#[cfg(any(target_os = "linux", target_os = "android"))]
-use tstrans::{
-    tst_rtsp_mount_push_video, tst_rtsp_server_add_publish_mount, tst_rtsp_server_get_stats,
-    tst_rtsp_server_stop,
-};
+use tstrans::{tst_rtsp_mount_push_video, tst_rtsp_server_add_publish_mount, tst_rtsp_server_stop};
 
 use crate::common::{last_error_msg, scaled};
 use crate::common_net::{request, status};
-#[cfg(any(target_os = "linux", target_os = "android"))]
 use crate::rtsp_publish_smoke::publish_mp2t;
 
 /// A builder for a plain server on a kernel-picked loopback port.
@@ -651,7 +646,6 @@ fn the_three_settings_refuse_a_null_builder() {
 
 type Counter = unsafe extern "C" fn(*mut TstRtspServer, *mut u64) -> i32;
 
-#[cfg(any(target_os = "linux", target_os = "android"))]
 fn read(counter: Counter, server: *mut TstRtspServer) -> u64 {
     let mut n = u64::MAX;
     let rc = unsafe { counter(server, &mut n) };
@@ -659,7 +653,6 @@ fn read(counter: Counter, server: *mut TstRtspServer) -> u64 {
     n
 }
 
-#[cfg(any(target_os = "linux", target_os = "android"))]
 fn resets(server: *mut TstRtspServer) -> u64 {
     read(tst_rtsp_server_connections_reset_undelivered, server)
 }
@@ -682,7 +675,6 @@ fn the_reset_counters_refuse_a_null_argument() {
 }
 
 /// A reader that plays `/live` over its connection.
-#[cfg(any(target_os = "linux", target_os = "android"))]
 fn playing(port: u16) -> TcpStream {
     let mut tcp = connect(port);
     let r = request(
@@ -749,9 +741,8 @@ fn a_stopped_server_counts_the_reader_it_resets_at_the_undelivered_timeout() {
 }
 
 /// The live connection is reset one write timeout after its reader stopped
-/// reading. Elsewhere the setting has no effect.
+/// reading.
 #[test]
-#[cfg(any(target_os = "linux", target_os = "android"))]
 fn a_reader_that_stops_reading_is_reset_at_the_write_timeout() {
     const TIMEOUT_MS: u32 = 1_000;
     let b = builder();
@@ -762,8 +753,10 @@ fn a_reader_that_stops_reading_is_reset_at_the_write_timeout() {
     nal[..5].copy_from_slice(&[0, 0, 0, 1, 0x65]);
     let began = Instant::now();
     while read(tst_rtsp_server_write_timeouts, server) == 0 {
+        // On macOS what the reader has not acknowledged falls for about 5 s
+        // more, and each fall starts the time again.
         assert!(
-            began.elapsed() < scaled(Duration::from_secs(10)),
+            began.elapsed() < scaled(Duration::from_secs(15)),
             "not reset"
         );
         let rc = unsafe { tst_rtsp_mount_push_video(mount, nal.as_ptr(), nal.len(), 0, true) };
@@ -789,33 +782,54 @@ fn a_reader_that_stops_reading_is_reset_at_the_write_timeout() {
 /// The receive and the send buffer of the server's side of `client`'s
 /// connection. The server runs in this process, so its socket is among the
 /// process's descriptors.
-#[cfg(any(target_os = "linux", target_os = "android"))]
 fn servers_buffers(client: &TcpStream) -> (usize, usize) {
     let ends = (client.peer_addr().unwrap(), client.local_addr().unwrap());
-    std::fs::read_dir("/proc/self/fd")
-        .unwrap()
-        .find_map(|entry| {
-            let fd = entry.ok()?.file_name().to_str()?.parse().ok()?;
-            // SAFETY: the descriptor was open when it was listed and is only
-            // asked for addresses and options. Where it is no socket, or was
-            // closed since, the calls fail.
-            let fd = unsafe { std::os::fd::BorrowedFd::borrow_raw(fd) };
-            let s = socket2::SockRef::from(&fd);
-            let is = (
-                s.local_addr().ok()?.as_socket()?,
-                s.peer_addr().ok()?.as_socket()?,
-            );
-            (is == ends).then(|| (s.recv_buffer_size().unwrap(), s.send_buffer_size().unwrap()))
-        })
-        .expect("the server's side of the connection")
+    #[cfg(unix)]
+    let mut ids = 3..4096;
+    // Handles are multiples of 4.
+    #[cfg(windows)]
+    let mut ids = (4..65_536).step_by(4);
+    ids.find_map(|id| {
+        // SAFETY: the descriptor is only asked for addresses and options.
+        // Where it is closed or no socket, the calls fail.
+        #[cfg(unix)]
+        let s = unsafe { std::os::fd::BorrowedFd::borrow_raw(id) };
+        // SAFETY: as above.
+        #[cfg(windows)]
+        let s = unsafe { std::os::windows::io::BorrowedSocket::borrow_raw(id) };
+        let s = socket2::SockRef::from(&s);
+        let is = (
+            s.local_addr().ok()?.as_socket()?,
+            s.peer_addr().ok()?.as_socket()?,
+        );
+        (is == ends).then(|| (s.recv_buffer_size().unwrap(), s.send_buffer_size().unwrap()))
+    })
+    .expect("the server's side of the connection")
 }
 
-/// Each role's own side has the size set, which Linux doubles; the other side
-/// keeps the size every connection starts with.
+/// `(receive, send)` are the sizes set on the server's side of `client`'s
+/// connection. Linux reports twice the size. macOS lets a receive side grow
+/// above it, to less than the 2 MiB of an opened side without a size.
+fn assert_buffers(client: &TcpStream, (receive, send): (usize, usize)) {
+    let factor = if cfg!(any(target_os = "linux", target_os = "android")) {
+        2
+    } else {
+        1
+    };
+    let is = servers_buffers(client);
+    assert_eq!(is.1, factor * send, "the send side");
+    if cfg!(target_os = "macos") {
+        assert!((receive..1024 * 1024).contains(&is.0), "receive: {}", is.0);
+    } else {
+        assert_eq!(is.0, factor * receive, "the receive side");
+    }
+}
+
+/// Each role's own side has the size set; the other side keeps the size every
+/// connection starts with.
 #[test]
-#[cfg(any(target_os = "linux", target_os = "android"))]
 fn the_two_buffer_sizes_reach_the_connections_of_their_roles() {
-    const START: usize = 2 * 64 * 1024;
+    const START: usize = 64 * 1024;
     let b = builder();
     unsafe { tst_rtsp_server_builder_publisher_recv_buffer(b, 96 * 1024) };
     unsafe { tst_rtsp_server_builder_reader_send_buffer(b, 160 * 1024) };
@@ -825,9 +839,9 @@ fn the_two_buffer_sizes_reach_the_connections_of_their_roles() {
     assert!(!publish.is_null(), "{}", last_error_msg());
 
     let (publisher, _) = publish_mp2t(port, "/pub");
-    assert_eq!(servers_buffers(&publisher), (2 * 96 * 1024, START));
+    assert_buffers(&publisher, (96 * 1024, START));
     let reader = playing(port);
-    assert_eq!(servers_buffers(&reader), (START, 2 * 160 * 1024));
+    assert_buffers(&reader, (START, 160 * 1024));
 
     unsafe { tstrans::tst_rtsp_publish_mount_free(publish) };
     stop(server, mount);

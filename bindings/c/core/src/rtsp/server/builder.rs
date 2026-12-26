@@ -50,7 +50,7 @@
 //! - `tst_rtsp_server_builder_fanout_capacity` — broadcast channel capacity, at most 8192
 //! - `tst_rtsp_server_builder_graceful_shutdown_drain_ms` — drain window in ms
 //! - `tst_rtsp_server_builder_undelivered_timeout_ms` — how long an ended connection keeps undelivered bytes
-//! - `tst_rtsp_server_builder_write_timeout_ms` — how long a peer may acknowledge nothing while a write waits
+//! - `tst_rtsp_server_builder_write_timeout_ms` — how long a peer may take nothing while a write waits
 //! - `tst_rtsp_server_builder_publisher_recv_buffer` — receive buffer of a recording publisher's connection
 //! - `tst_rtsp_server_builder_reader_send_buffer` — send buffer of a playing reader's connection
 //! - `tst_rtsp_server_builder_tls_cert_pem` — TLS cert chain + private key PEM
@@ -518,16 +518,21 @@ pub unsafe extern "C" fn tst_rtsp_server_builder_undelivered_timeout_ms(
     });
 }
 
-/// How long a peer, a reader or a publisher, may acknowledge nothing while a
-/// write to it waits, in milliseconds: 1000 to 300000, 30000 by default. It
+/// How long a peer, a reader or a publisher, may take nothing while a write
+/// to it waits, in milliseconds: 1000 to 300000, 30000 by default. It
 /// covers every write of the connection: media, replies, the Notice of
 /// `tst_rtsp_server_stop` and, over `rtsps://`, the TLS handshake. When it
 /// has passed the server resets the connection, which discards the bytes it
 /// holds, and counts it in `tst_rtsp_server_write_timeouts`.
 ///
-/// Any byte the peer acknowledges starts the time again, so a slow reader is
-/// kept. A connection that waits for nothing, such as one over which no media
-/// is sent, is not ended by it. An ended connection has
+/// On Linux, Android and macOS any byte the peer acknowledges starts the time
+/// again, so a slow reader is kept. Every other system, Windows among them,
+/// gives the server no such count: there the connection is reset when no write
+/// was taken for this long, and so is that of a peer that reads, but so slowly
+/// that the socket takes no write within the timeout.
+///
+/// A connection that waits for nothing, such as one over which no media is
+/// sent, is not ended by it. An ended connection has
 /// `tst_rtsp_server_builder_undelivered_timeout_ms` instead.
 ///
 /// A player that sends `PAUSE` keeps its connection under this rule (ffplay
@@ -539,7 +544,6 @@ pub unsafe extern "C" fn tst_rtsp_server_builder_undelivered_timeout_ms(
 /// timeout (`tst_rtsp_server_builder_session_timeout`), which then has to be
 /// raised with it.
 ///
-/// Linux and Android only: elsewhere the value is checked and has no effect.
 /// A value outside the range is reported by `tst_rtsp_server_builder_start`
 /// (`TST_E_INVALID_CONFIG`).
 ///
@@ -564,20 +568,24 @@ pub unsafe extern "C" fn tst_rtsp_server_builder_write_timeout_ms(
 }
 
 /// The size of the socket's receive buffer, in bytes, for a connection a
-/// publisher records over: 65536 to 268435456, or 0, the default, for the
-/// kernel's own sizing. It takes effect at the RECORD, when at least one
-/// track comes over the connection itself (TCP-interleaved). Until then the
-/// connection's receive side is asked at 64 KiB, as both sides of every
-/// connection are when it is accepted.
+/// publisher records over: 65536 to 268435456, or 0, the default. It takes
+/// effect at the RECORD, when at least one track comes over the connection
+/// itself (TCP-interleaved). Until then the connection's receive side is asked
+/// at 64 KiB, as both sides of every connection are when it is accepted.
+///
+/// With 0 the kernel sizes the buffer itself on Linux 5.15 and later and on
+/// Android. Elsewhere it does not take a buffer back into its own sizing, and
+/// 0 is a fixed size: 1 MiB on older Linux, 2 MiB on macOS, Windows and every
+/// other system.
 ///
 /// A size bounds what one publisher can make the kernel hold, and with it the
 /// rate it can send at: about the size for each round trip. It is what is asked
-/// of the system: Linux doubles it, after cutting it to `net.core.rmem_max`.
-/// The server keeps a size that was cut and logs one warning for this setting,
-/// not one a connection. Linux before 5.15 cannot take a buffer back into its
-/// own sizing: there 0 asks for 1 MiB.
+/// of the system: Linux doubles it, after cutting it to `net.core.rmem_max`,
+/// and macOS cuts it to `kern.ipc.maxsockbuf`; on Windows the server sets at
+/// most 8388608. The server keeps a size that was cut. In place of one the
+/// system refuses it sets 1 MiB on Linux and Android and 2 MiB elsewhere. It
+/// logs one warning of each for this setting, not one a connection.
 ///
-/// Linux and Android only: elsewhere the value is checked and has no effect.
 /// A value outside the range is reported by `tst_rtsp_server_builder_start`
 /// (`TST_E_INVALID_CONFIG`).
 ///
@@ -602,34 +610,40 @@ pub unsafe extern "C" fn tst_rtsp_server_builder_publisher_recv_buffer(
 }
 
 /// The size of the socket's send buffer, in bytes, for a connection a reader
-/// plays over: 65536 to 268435456, or 0, the default, for the kernel's own
-/// sizing. It takes effect at the PLAY, when the media goes over the
-/// connection itself (TCP-interleaved). Until then the connection's send side
-/// is asked at 64 KiB, as both sides of every connection are when it is
-/// accepted.
+/// plays over: 65536 to 268435456, or 0, the default. It takes effect at the
+/// PLAY, when the media goes over the connection itself (TCP-interleaved).
+/// Until then the connection's send side is asked at 64 KiB, as both sides of
+/// every connection are when it is accepted.
+///
+/// With 0 the kernel sizes the buffer itself on Linux 5.15 and later and on
+/// Android. Elsewhere it does not take a buffer back into its own sizing, and
+/// 0 is a fixed size: 1 MiB on older Linux, 2 MiB on macOS, Windows and every
+/// other system.
 ///
 /// A size bounds the bytes that wait in the kernel for one reader, and with it
 /// the rate the reader can be sent at: about the size for each round trip. It
 /// is what is asked of the system: Linux doubles it, after cutting it to
-/// `net.core.wmem_max`. The server keeps a size that was cut and logs one
-/// warning for this setting, not one a connection. Linux before 5.15 cannot
-/// take a buffer back into its own sizing: there 0 asks for 1 MiB.
+/// `net.core.wmem_max`, and macOS cuts it to `kern.ipc.maxsockbuf`; on Windows
+/// the server sets at most 8388608. The server keeps a size that was cut. In
+/// place of one the system refuses it sets 1 MiB on Linux and Android and 2 MiB
+/// elsewhere. It logs one warning of each for this setting, not one a
+/// connection.
 ///
 /// What a set size keeps out of the kernel waits in the mount's queue
 /// (`tst_rtsp_server_builder_fanout_capacity`), which drops the oldest frames
 /// when it is full.
 ///
-/// The kernel's memory for those bytes can be more than the size. A
-/// connection found to hold more than 256 KiB above the largest size the
+/// The kernel's memory for those bytes can be more than the size. On Linux and
+/// Android a connection found to hold more than 256 KiB above the largest size the
 /// system has reported for its send buffer (Linux reports twice the size
 /// asked) at three checks in a row, each at least a second after the one
 /// before, is reset and counted in
 /// `tst_rtsp_server_connections_reset_send_memory`; one that ends above that
-/// limit is reset at once. This has no setting.
+/// limit is reset at once. This has no setting. Other systems do not report
+/// that memory and have no such check.
 ///
 /// The server sends each frame at once (`TCP_NODELAY`) on every connection.
 ///
-/// Linux and Android only: elsewhere the value is checked and has no effect.
 /// A value outside the range is reported by `tst_rtsp_server_builder_start`
 /// (`TST_E_INVALID_CONFIG`).
 ///

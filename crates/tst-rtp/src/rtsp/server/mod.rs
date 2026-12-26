@@ -1935,11 +1935,11 @@ tst_core::binding_record! {
         /// connection the peer resets is not counted. Always 0 where the
         /// system does not count unacknowledged bytes (macOS, Windows).
         pub connections_reset_undelivered: u64,
-        /// Connections the server reset because the peer had acknowledged
-        /// nothing for the write timeout while a write waited. Cumulative
-        /// over the server's life; none of them is counted in
-        /// `connections_reset_undelivered`. Always 0 off Linux and Android,
-        /// where the write timeout has no effect.
+        /// Connections the server reset because the peer had taken nothing
+        /// for the write timeout while a write waited: it had acknowledged
+        /// nothing or, where the system does not count that (Windows), no
+        /// write was taken. Cumulative over the server's life; none of them
+        /// is counted in `connections_reset_undelivered`.
         pub write_timeouts: u64,
         /// Connections the server reset because the kernel's memory for what
         /// they had to send was more than their send buffer allows, which a

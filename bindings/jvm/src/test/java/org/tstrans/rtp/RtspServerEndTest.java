@@ -32,7 +32,8 @@ import org.tstrans.RtspException;
  * <p>The reader is a plain {@link Socket} speaking RTSP by hand (OPTIONS, DESCRIBE,
  * SETUP over TCP-interleaved, PLAY): the library's RTSP client has no way to hand a
  * server-sent ANNOUNCE to the caller. Every read has a deadline. Linux-gated like the
- * other live RTSP server tests (real sockets + a tokio runtime).
+ * other live RTSP server tests (real sockets + a tokio runtime), but for the reset at the write
+ * timeout, whose rule differs from system to system.
  */
 class RtspServerEndTest {
 
@@ -279,7 +280,6 @@ class RtspServerEndTest {
     @Test
     @Timeout(60)
     void aReaderThatStopsReadingIsResetAtTheWriteTimeout() throws Exception {
-        assumeLinux();
         long timeoutMs = 1_000;
         byte[] nal = new byte[32 * 1024];
         java.util.Arrays.fill(nal, (byte) 0xBB);
@@ -293,7 +293,9 @@ class RtspServerEndTest {
              RawPlayer player = new RawPlayer(port(server), "/live")) {
             long began = System.nanoTime();
             while (server.stats().writeTimeouts() == 0) {
-                assertTrue(System.nanoTime() - began < TimeUnit.SECONDS.toNanos(10), "not reset");
+                // On macOS what the reader has not acknowledged falls for about 5 s more, and
+                // each fall starts the time again.
+                assertTrue(System.nanoTime() - began < TimeUnit.SECONDS.toNanos(15), "not reset");
                 mount.pushVideo(nal, 0, true);
                 Thread.sleep(5);
             }
@@ -309,7 +311,8 @@ class RtspServerEndTest {
 
     /**
      * Each role's own side has the size set, which Linux doubles; the other side keeps what
-     * every connection starts with. Java cannot ask the server's socket, so {@code ss} does.
+     * every connection starts with. The sizes act on every system, but Java cannot ask the
+     * server's socket, so {@code ss} does, which only Linux has.
      */
     @Test
     @Timeout(60)

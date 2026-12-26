@@ -30,10 +30,10 @@ package org.tstrans.rtp;
  *     acknowledgement was still on the way. Cumulative over the server's life and still counting
  *     for one timeout after its end. A connection the peer resets is not counted. Always 0 where
  *     the system does not count unacknowledged bytes (macOS, Windows).
- * @param writeTimeouts Connections the server reset because the peer had acknowledged nothing for
- *     the write timeout while a write waited. Cumulative over the server's life; none of them is
- *     counted in {@code connectionsResetUndelivered}. Always 0 off Linux and Android, where the
- *     write timeout has no effect.
+ * @param writeTimeouts Connections the server reset because the peer had taken nothing for the
+ *     write timeout while a write waited: it had acknowledged nothing or, where the system does not
+ *     count that (Windows), no write was taken. Cumulative over the server's life; none of them is
+ *     counted in {@code connectionsResetUndelivered}.
  * @param connectionsResetSendMemory Connections the server reset because the kernel's memory for
  *     what they had to send was more than their send buffer allows, which a client that reads does
  *     not normally bring about. Cumulative over the server's life; none of them is counted in

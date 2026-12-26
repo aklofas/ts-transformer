@@ -332,7 +332,7 @@ pub struct TstRtspServerBuilder {
     pub(crate) publish_idle_timeout_secs: u32,
     /// How long an ended connection keeps undelivered bytes, in ms.
     pub(crate) undelivered_timeout_ms: u32,
-    /// How long a peer may acknowledge nothing while a write waits, in ms.
+    /// How long a peer may take nothing while a write waits, in ms.
     pub(crate) write_timeout_ms: u32,
     /// Receive buffer of a recording publisher's connection; 0 = the kernel's
     /// own sizing.
