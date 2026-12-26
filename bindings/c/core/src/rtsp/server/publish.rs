@@ -287,12 +287,12 @@ pub unsafe extern "C" fn tst_rtsp_server_next_publisher(
 /// getters while every `tst_rtsp_mount_push_*` and `tst_rtsp_mount_flush`
 /// returns `TST_E_CLOSED`. A connection that has set up another mount by
 /// the time its turn comes, or whose session has ended, is left alone. A
-/// connection whose Notice could not be written whole is ended even when
-/// it has left the mount meanwhile. A reader whose SETUP completed while
-/// this call ran receives nothing further; it ends at its TEARDOWN, at its
-/// session timeout (which its keepalives postpone), or at its next PLAY,
-/// which is answered 404 and ends its session, also when a mount has been
-/// added at the path again.
+/// connection whose Notice was begun and could not be finished is ended
+/// even when it has left the mount meanwhile. A reader whose SETUP
+/// completed while this call ran receives nothing further; it ends at its
+/// TEARDOWN, at its session timeout (which its keepalives postpone), or at
+/// its next PLAY, which is answered 404 and ends its session, also when a
+/// mount has been added at the path again.
 ///
 /// This is how an application removes idle on-demand mounts; freeing a
 /// handle does not.

@@ -297,10 +297,14 @@ fn with_stalled_readers() -> Stalled {
     let nal = key_frame(32 * 1024);
     // One parked reader is enough for `push_until_fanout_parks` when the
     // others get no turn for a moment.
-    let deadline = Instant::now() + scaled(Duration::from_secs(10));
+    let budget = scaled(Duration::from_secs(10));
+    let deadline = Instant::now() + budget;
     while server.interleaved_write_probe().0 != STALLED as u64 {
-        let left = deadline.saturating_duration_since(Instant::now());
-        push_until_fanout_parks(&server, left, || {
+        push_until_fanout_parks(&server, budget, || {
+            assert!(
+                Instant::now() < deadline,
+                "the row's precondition is not met: not every stalled reader's connection is full"
+            );
             live.push_video(&nal, Pts90khz::new(0), true).unwrap();
         });
     }

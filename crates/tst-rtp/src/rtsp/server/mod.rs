@@ -437,11 +437,11 @@ pub(crate) fn unregister_session(state: &Arc<ServerState>, entry: &Arc<ActiveSes
 /// that moment. A PLAY to a mount that was removed is answered `404` and
 /// ends the session. Over UDP a datagram already taken can leave just after
 /// the reply to a PAUSE or a TEARDOWN, and the network can deliver it later
-/// still. After the Notice 5402 of a removal, media frames already queued
-/// for the reader can still be sent until its connection is ended. A
-/// multicast mount's group is sent the stream from the moment the mount is
-/// added until it is removed or the server ends: no reader's PLAY, PAUSE or
-/// TEARDOWN starts or stops it.
+/// still. After the Notice 5402 of a removal, media frames can still be
+/// sent to the reader until its connection is ended. A multicast mount's
+/// group is sent the stream from the moment the mount is added until it is
+/// removed or the server ends: no reader's PLAY, PAUSE or TEARDOWN starts
+/// or stops it.
 ///
 /// SETUP answers a `Transport` list with the first spec in it the server can
 /// serve for the mount, and `461 Unsupported Transport` when there is none
@@ -1048,8 +1048,8 @@ impl RtspServer {
     /// session ended. The Notice writes are best-effort and bounded at 1 s
     /// per session; there is no drain wait. A connection that has meanwhile
     /// set up another mount, or whose session has ended, is left alone. A
-    /// connection whose Notice could not be written whole is ended even when
-    /// it has left the mount meanwhile.
+    /// connection whose Notice was begun and could not be finished is ended
+    /// even when it has left the mount meanwhile.
     ///
     /// - A publish mount's application transport (see
     ///   [`crate::rtsp::server::publish::PublishMountHandle::into_recv_transport`])
@@ -1660,8 +1660,8 @@ impl RtspServer {
     /// A session that is not set up on anything gets no ANNOUNCE, only the
     /// cancel. With `removed`, one that is no longer set up on that mount
     /// gets neither: the wait for one reader gives the others time to leave.
-    /// A connection whose Notice could not be written whole is ended even
-    /// when it has left the mount meanwhile.
+    /// A connection whose Notice was begun and could not be finished is ended
+    /// even when it has left the mount meanwhile.
     fn notify_and_cancel(
         &self,
         sessions: &[Arc<ActiveSession>],
