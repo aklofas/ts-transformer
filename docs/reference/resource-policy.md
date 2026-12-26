@@ -23,7 +23,7 @@ queue table before it ships.
 | On-demand publish mounts not yet taken | 64 | `accept_unregistered_publishers` |
 | On-demand publish mounts in the table | 256 | `accept_unregistered_publishers` |
 | Application queue of a publish mount | 6 577 frames (about 8.7 MB) | one maximum access unit plus 64 frames |
-| Reader fan-out per mount | 256 frames, at most 8 192 (a value that is not a power of two is rounded up to one); 56 bytes a frame from the start, up to about 1.4 KB while a reader lags | `RtspServerBuilder::fanout_capacity` |
+| Reader fan-out per mount | 256 frames, at most 8 192 (a value that is not a power of two is rounded up to one); 56 bytes a frame (64 on macOS) from the start, up to about 1.4 KB while a reader lags | `RtspServerBuilder::fanout_capacity` |
 
 ## Memory a connected publisher can hold
 
@@ -76,9 +76,9 @@ have left. At the default 256 frames a mount's ring keeps at most
 bytes (255 × 1 316 + 65 424) for an MPEG-TS publisher; at the most the
 setting takes, 8 192 frames, at most 10 878 976 bytes (8 192 × 1 328) and
 10 844 780 bytes (8 191 × 1 316 + 65 424). These figures count bytes of
-payload; the ring itself, 56 bytes a frame and allocated whole when the
-mount is made (14 336 bytes at 256 frames, 458 752 at 8 192), and allocator
-overhead come on top.
+payload; the ring itself, 56 bytes a frame (64 on macOS) and allocated
+whole when the mount is made (14 336 bytes at 256 frames, 458 752 at 8 192;
+a seventh more on macOS), and allocator overhead come on top.
 
 ## Reservations
 

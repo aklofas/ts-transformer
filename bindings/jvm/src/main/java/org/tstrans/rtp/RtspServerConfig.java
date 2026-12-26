@@ -282,8 +282,8 @@ public final class RtspServerConfig {
         /**
          * How many frames a mount's queue holds for its readers (default 256), rounded up to a
          * power of two. A reader that falls behind by more loses the oldest ones; the muxer is
-         * never held back. The queue is allocated whole when a mount is made: 56 bytes a frame,
-         * and up to about 1.4&nbsp;KB a frame while a reader lags.
+         * never held back. The queue is allocated whole when a mount is made: 56 bytes a frame
+         * (64 on macOS), and up to about 1.4&nbsp;KB a frame while a reader lags.
          *
          * @param v the number of frames, 1 to 8&nbsp;192; checked at {@link #build()}
          */

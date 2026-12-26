@@ -31,8 +31,9 @@ const PUBLISHER_RECV_BUFFER: u64 = 0;
 /// kernel's own sizing.
 const READER_SEND_BUFFER: u64 = 0;
 
-/// The most frames a mount's queue may hold: the power of two that holds the
-/// largest access unit the server takes (8 MiB, 6 513 frames) whole.
+/// The most frames a mount's queue may hold: the smallest power of two
+/// that holds the largest access unit the server takes (8 MiB, 6 513 frames)
+/// whole.
 pub(crate) const MAX_FANOUT_CAPACITY: usize = 8_192;
 
 /// Challenge scheme the server offers a client that must authenticate.
@@ -325,8 +326,8 @@ impl RtspServerBuilder {
     /// not back-pressured. The channel holds `frames` rounded up to a
     /// power of two. Defaults to 256, at most 8 192.
     ///
-    /// The channel is allocated whole when a mount is made: 56 bytes a frame,
-    /// and up to about 1.4 KB a frame while a reader lags.
+    /// The channel is allocated whole when a mount is made: 56 bytes a frame
+    /// (64 on macOS), and up to about 1.4 KB a frame while a reader lags.
     ///
     /// [`Self::build`] refuses a value above 8 192; 0 is taken as 1.
     pub fn fanout_capacity(&mut self, frames: usize) -> &mut Self {

@@ -487,7 +487,7 @@ fn the_sizes_go_back_only_after_the_reply() {
 fn a_publisher_and_a_reader_lose_nothing_loopback() {
     const RATE: f64 = 50e6;
     // The longest queue a mount may have, in packets of the full size.
-    const PACKETS: usize = 8_192;
+    const PACKETS: usize = super::builder::MAX_FANOUT_CAPACITY;
     let some = ts_fixture_packets(400).concat();
     let some = some.chunks(7 * 188).map(<[u8]>::to_vec);
     let mut sent: Vec<Vec<u8>> = some.cycle().take(PACKETS).collect();
