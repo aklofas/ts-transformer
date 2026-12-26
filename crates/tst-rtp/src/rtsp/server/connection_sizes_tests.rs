@@ -211,8 +211,13 @@ fn until_at_the_start(client: &TcpStream) {
 
 /// The client sends nothing: over `rtsps://` the handshake has not begun.
 fn starts_small(b: RtspServerBuilder) {
-    let (_rig, port) = started(b);
+    let (rig, port) = started(b);
     let client = connect(port);
+    // A search for a socket the server does not have yet may not end on
+    // Windows.
+    wait_for(scaled(WAIT), || {
+        (rig.server.stats().active_sessions == 1).then_some(())
+    });
     until_at_the_start(&client);
     // Nothing has arrived for which macOS would let it grow.
     assert_eq!(sizes(&client).receive, START);

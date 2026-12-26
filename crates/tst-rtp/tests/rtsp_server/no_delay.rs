@@ -14,6 +14,11 @@ fn sends_without_delay(b: RtspServerBuilder) {
     let server = b.build().unwrap();
     server.start().unwrap();
     let client = TcpStream::connect(server.local_addr().unwrap()).unwrap();
+    // A search for a socket the server does not have yet may not end on
+    // Windows.
+    wait_for(scaled(Duration::from_secs(5)), || {
+        (server.stats().active_sessions == 1).then_some(())
+    });
     wait_for(scaled(Duration::from_secs(5)), || {
         on_servers_side(&client, |s| s.tcp_nodelay().unwrap()).then_some(())
     });

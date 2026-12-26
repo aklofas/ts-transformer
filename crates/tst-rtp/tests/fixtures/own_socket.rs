@@ -15,7 +15,9 @@ type Id = std::os::fd::RawFd;
 #[cfg(windows)]
 type Id = std::os::windows::io::RawSocket;
 
-/// `f` of the server's side of `client`'s connection, once it is accepted.
+/// `f` of the server's side of `client`'s connection, once it is accepted. On
+/// Windows a caller makes sure of that first: a search that finds nothing asks
+/// every handle, and may not end.
 pub fn on_servers_side<T>(client: &TcpStream, f: impl FnOnce(SockRef<'_>) -> T) -> T {
     let id = wait_for(scaled(Duration::from_secs(5)), || servers_side(client));
     with(id, f)
@@ -35,7 +37,8 @@ fn servers_side(client: &TcpStream) -> Option<Id> {
 }
 
 /// On a thread of its own: this asks handles that are no sockets too, and
-/// such a call may not return.
+/// such a call may not return. The deadline is the search's; what the caller
+/// then asks of the socket found has none.
 #[cfg(windows)]
 fn servers_side(client: &TcpStream) -> Option<Id> {
     use std::sync::Arc;
@@ -56,8 +59,8 @@ fn servers_side(client: &TcpStream) -> Option<Id> {
     let budget = scaled(Duration::from_secs(5));
     answer.recv_timeout(budget).unwrap_or_else(|_| {
         panic!(
-            "the look for the server's socket of {ours} has not ended within {budget:?}: \
-             it waits for an answer of handle {:#x}",
+            "the search of this process's handles for the server's socket of {ours} has not \
+             ended within {budget:?}: it waits for an answer of handle {:#x}",
             asked.load(Ordering::Relaxed)
         )
     })

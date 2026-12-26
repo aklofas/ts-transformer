@@ -274,7 +274,8 @@ fn a_reader_that_takes_a_little_is_kept() {
     });
     assert!(
         longest < Duration::from_secs(20),
-        "the row's precondition is not met: nothing moved for {longest:?}"
+        "the row's precondition is not met: nothing moved for {longest:?}; the lines printed \
+         above have each rest and the reader's buffer"
     );
     assert_eq!(rig.write_timeouts(), 0);
 
