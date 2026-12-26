@@ -467,6 +467,18 @@ Notice 5402 ANNOUNCE. Plain and TLS sessions share one session writer, so
 | The last reader or publisher session ends | A reader leaving drops only its own fanout subscription. The mount is untouched and `peer_count` falls. No ANNOUNCE (the peer ended it). | A reader leaving changes nothing. A publisher leaving (TEARDOWN, disconnect or drop) flushes its adapter, stops its UDP ingest and empties the publisher slot. By default the application transport stays open and silent for the next publisher. On a mount whose end-on-exit option resolves true (`PublishMountConfig::end_on_publisher_exit`, server default `RtspServerBuilder::end_publish_mount_on_publisher_exit`), a publisher that reached RECORD closes the mount as it leaves: the transport reads `Closed`, later ANNOUNCEs answer `403`, and the mount must be removed and added again. An on-demand mount stays in the table either way, and a closed one counts toward the on-demand cap until it is removed. No ANNOUNCE. | A viewer leaving (DELETE of its session resource, or closed after 10 s without connecting, or 30 s disconnected) ends only its own session and lowers the mount's `viewers` gauge. The mount stays for the next viewer. |
 | `Drop` of the server | The server hard-cancels and waits up to 5 s for its runtime to shut down. Sessions end with no ANNOUNCE. Handles outlive the server, and their `push_*` and `flush()` return `MountError::Closed`. | The on-demand queue is closed and every publish mount is closed before the runtime shuts down, so transports read `Closed`, on a started or a never-started server. Sessions end with no ANNOUNCE. | `Drop` cancels as `stop()` does and does not wait: when it returns every mount is marked closed and every push returns `PushError::Closed`. The media thread then ends every viewer session, and each thread closes its port when it ends on its own. |
 
+**What is still sent to a unicast reader after a reply.** Over
+TCP-interleaved, no media frame follows the reply to a TEARDOWN. After a
+PAUSE at most one more packet is sent, the one the server had already taken
+from the mount's queue; it belongs to the same session, with the same SSRC
+and the next sequence number, and it normally leaves before the reply.
+Frames queued behind it are not sent, and a later PLAY starts with what the
+mount sends from then on. A PLAY while the stream plays changes nothing and
+is only answered: no frame is repeated or skipped, and `RTP-Info` names the
+next sequence number at that moment. Over UDP a datagram already taken can
+leave just after the reply to a PAUSE or a TEARDOWN, and the network can
+deliver it later still.
+
 ## What's deferred
 
 The summary below points at the canonical list once; each item maps to

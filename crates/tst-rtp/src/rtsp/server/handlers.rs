@@ -2594,6 +2594,46 @@ mod tests {
         }
     }
 
+    /// Nothing follows the reply to a TEARDOWN on a TCP-interleaved
+    /// connection: neither the frame that waited for the writer nor one
+    /// pushed after it.
+    #[tokio::test]
+    async fn no_frame_follows_the_reply_to_a_teardown() {
+        use tokio::io::AsyncReadExt;
+        let mut reader = InterleavedReader::playing().await;
+        let writer = reader.writer.clone();
+        let mut held = writer.lock().await;
+        reader.push_behind_the_held_writer(b"taken").await;
+        let reply = reader.request(RtspMethod::Teardown);
+        assert_eq!(reply.status, 200);
+        reader.push(b"late");
+        crate::rtsp::server::session::write_flushed(&mut **held, &reply.encode())
+            .await
+            .unwrap();
+        drop(held);
+        assert_eq!(next_sent(&mut reader.client).await, Sent::Reply(200));
+
+        let deadline = tokio::time::Instant::now() + std::time::Duration::from_secs(10);
+        while reader
+            .session
+            .retired_fanouts
+            .iter()
+            .any(|f| !f.is_finished())
+        {
+            assert!(tokio::time::Instant::now() < deadline, "never ended");
+            tokio::task::yield_now().await;
+        }
+        // The fanout held the last other clone of the writer.
+        drop((reader.session, reader.writer, writer));
+        let mut rest = Vec::new();
+        let read = reader.client.read_to_end(&mut rest);
+        tokio::time::timeout(std::time::Duration::from_secs(10), read)
+            .await
+            .expect("the end of the connection within the deadline")
+            .unwrap();
+        assert!(rest.is_empty(), "behind the reply: {rest:02x?}");
+    }
+
     /// A payload that waits for the writer is sent whatever the reader asks
     /// next. A fanout retired by a PAUSE still writes it: the session goes
     /// on, and the fanout of the next PLAY subscribed too late to get that

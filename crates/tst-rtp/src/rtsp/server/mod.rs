@@ -425,6 +425,18 @@ pub(crate) fn unregister_session(state: &Arc<ServerState>, entry: &Arc<ActiveSes
 /// a multicast PLAY reply has none (the group's stream did not start at
 /// that PLAY).
 ///
+/// **What is still sent to a unicast reader after a reply.** Over
+/// TCP-interleaved, no media frame follows the reply to a TEARDOWN. After a
+/// PAUSE at most one more packet is sent, the one the server had already
+/// taken from the mount's queue; it belongs to the same session, with the
+/// same SSRC and the next sequence number, and it normally leaves before
+/// the reply. Frames queued behind it are not sent, and a later PLAY starts
+/// with what the mount sends from then on. A PLAY while the stream plays
+/// changes nothing and is only answered: no frame is repeated or skipped,
+/// and `RTP-Info` names the next sequence number at that moment. Over UDP a
+/// datagram already taken can leave just after the reply to a PAUSE or a
+/// TEARDOWN, and the network can deliver it later still.
+///
 /// SETUP answers a `Transport` list with the first spec in it the server can
 /// serve for the mount, and `461 Unsupported Transport` when there is none
 /// (`400 Bad Request` when the first spec is malformed and none can be
