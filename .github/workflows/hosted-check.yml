@@ -1,0 +1,57 @@
+# Throwaway: runs the tst-rtp tests on hosted macOS and Windows runners for a
+# branch that is never merged. Not part of the repository's CI.
+name: hosted-check
+
+on:
+  push:
+    branches: [throwaway-rtsp-sizes-hosted]
+
+permissions:
+  contents: read
+
+env:
+  CARGO_TERM_COLOR: never
+  SRT_FORCE_VENDORED: "1"
+  RIST_FORCE_VENDORED: "1"
+
+jobs:
+  test:
+    name: tst-rtp (${{ matrix.name }})
+    runs-on: ${{ matrix.runner }}
+    timeout-minutes: 50
+    strategy:
+      fail-fast: false
+      matrix:
+        include:
+          - name: macos-arm64
+            runner: macos-15
+          - name: windows-msvc
+            runner: windows-latest
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          submodules: recursive
+
+      - uses: ./.github/actions/build-prereqs
+        with:
+          platform: ${{ matrix.name }}
+
+      - uses: ./.github/actions/rust-setup
+        with:
+          components: rustfmt
+          nextest: 'true'
+          cache-save: 'false'
+          cache-key: cargo-${{ matrix.name }}-${{ hashFiles('Cargo.lock') }}
+          cache-restore-key: cargo-${{ matrix.name }}-
+
+      - name: Compile the tests
+        run: cargo nextest run -p tst-rtp --all-features --no-run
+
+      - name: The server's socket, size and stall tests, with their output
+        timeout-minutes: 15
+        run: cargo nextest run -p tst-rtp --all-features --no-fail-fast --success-output immediate -E 'test(/^rtsp::server::(socket|connection_sizes_tests|stalled_peer_tests)::/)'
+
+      - name: The whole crate
+        if: always()
+        timeout-minutes: 25
+        run: cargo nextest run -p tst-rtp --all-features --no-fail-fast
