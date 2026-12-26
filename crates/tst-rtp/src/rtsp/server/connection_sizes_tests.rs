@@ -481,14 +481,16 @@ fn the_sizes_go_back_only_after_the_reply() {
     );
 }
 
-/// 50 Mbit/s for two seconds.
+/// 50 Mbit/s for 1.7 seconds: as much as a mount's queue can hold, so that a
+/// slow reader is no loss.
 #[test]
 fn a_publisher_and_a_reader_lose_nothing_loopback() {
     const RATE: f64 = 50e6;
-    let some = ts_fixture_packets(400);
-    let once: usize = some.iter().map(Vec::len).sum();
-    let times = (RATE * 2.0 / 8.0) as usize / once + 1;
-    let mut sent = vec![some; times].concat();
+    // The longest queue a mount may have, in packets of the full size.
+    const PACKETS: usize = 8_192;
+    let some = ts_fixture_packets(400).concat();
+    let some = some.chunks(7 * 188).map(<[u8]>::to_vec);
+    let mut sent: Vec<Vec<u8>> = some.cycle().take(PACKETS).collect();
     let mut b = plain();
     // A mount drops frames for a reader that falls behind by more.
     b.fanout_capacity(sent.len());
@@ -502,7 +504,7 @@ fn a_publisher_and_a_reader_lose_nothing_loopback() {
     play(&mut reader, port);
 
     // The server passes the bytes on, whatever they say: each packet is told
-    // from the one 400 before it.
+    // from the same one a round earlier.
     for (i, ts) in sent.iter_mut().enumerate() {
         let end = ts.len();
         ts[end - 4..].copy_from_slice(&(i as u32).to_be_bytes());
