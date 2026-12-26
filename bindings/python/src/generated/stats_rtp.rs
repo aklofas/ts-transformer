@@ -284,8 +284,8 @@ pub struct ServerStats {
     /// room can be a healthy end whose peer has everything and whose
     /// acknowledgement was still on the way. Cumulative over the server's
     /// life and still counting for one timeout after its end. A connection
-    /// the peer resets is not counted. Always 0 where the system does not
-    /// count unacknowledged bytes (macOS, Windows).
+    /// the peer resets is not counted. Always 0 off Linux and Android,
+    /// where an ended connection is not followed.
     pub connections_reset_undelivered: u64,
     /// Connections the server reset because the peer had taken nothing for
     /// the write timeout while a write waited: it had acknowledged nothing

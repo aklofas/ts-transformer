@@ -1801,8 +1801,9 @@ The surface:
   reader or a publisher, may take nothing while a write to it waits.
   Then the server resets the connection, logs one warning and counts it in
   `ServerStats.write_timeouts`. Linux and macOS go by what the peer has
-  acknowledged; on Windows the time counts from the last write that was taken,
-  so a reader too slow for one write in that time is reset as well. A player
+  acknowledged; on Windows the connection is reset when a write has waited and
+  none was taken for this long, and so is that of a reader too slow for one
+  write in that time. A player
   that pauses by not reading, without a `PAUSE`, meets it; for a long pause
   raise `session_timeout_secs` too.
 - `RtspServerConfig(publisher_recv_buffer=N, reader_send_buffer=N)` (65536 to

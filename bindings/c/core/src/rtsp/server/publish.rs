@@ -424,8 +424,8 @@ pub unsafe extern "C" fn tst_rtsp_server_total_rtp_bytes_received(
 /// can be a healthy end whose peer has everything and whose acknowledgement
 /// was still on the way.
 /// Cumulative over the server's life; a connection the peer resets is not
-/// counted. Always 0 where the system does not count unacknowledged bytes
-/// (macOS, Windows).
+/// counted. Always 0 off Linux and Android, where an ended connection is not
+/// followed.
 ///
 /// Works on a stopped server too, and can still grow for one timeout after
 /// `tst_rtsp_server_stop`. Returns `0`, or `TST_E_INVALID_CONFIG` for a NULL

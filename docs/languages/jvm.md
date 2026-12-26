@@ -3080,9 +3080,9 @@ The surface:
   turned off) is how long a peer, a reader or a publisher, may take
   nothing while a write to it waits. Then the server resets the connection,
   logs one warning and counts it in `ServerStats.writeTimeouts()`. Linux and
-  macOS go by what the peer has acknowledged; on Windows the time counts from
-  the last write that was taken, so a reader too slow for one write in that
-  time is reset as well. A player that pauses by not reading, without a
+  macOS go by what the peer has acknowledged; on Windows the connection is
+  reset when a write has waited and none was taken for this long, and so is
+  that of a reader too slow for one write in that time. A player that pauses by not reading, without a
   `PAUSE`, meets it; for a long pause raise `sessionTimeoutSecs` too.
 - `publisherRecvBuffer(n)` and `readerSendBuffer(n)` on the same builder (65536
   to 268435456 bytes, or 0, else `IllegalArgumentException`; unset, 0) size the

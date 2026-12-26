@@ -335,10 +335,9 @@ pub struct TstRtspServerBuilder {
     /// How long a peer may take nothing while a write waits, in ms.
     pub(crate) write_timeout_ms: u32,
     /// Receive buffer of a recording publisher's connection; 0 = the kernel's
-    /// own sizing.
+    /// own sizing, or a fixed size where a buffer cannot go back to that.
     pub(crate) publisher_recv_buffer: u64,
-    /// Send buffer of a playing reader's connection; 0 = the kernel's own
-    /// sizing.
+    /// Send buffer of a playing reader's connection; 0 as above.
     pub(crate) reader_send_buffer: u64,
     /// Whether media may travel over UDP; `None` = the scheme decides (yes on
     /// `rtsp://`, no on `rtsps://`).

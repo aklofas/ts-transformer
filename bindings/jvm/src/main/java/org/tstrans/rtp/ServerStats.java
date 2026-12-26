@@ -28,8 +28,8 @@ package org.tstrans.rtp;
  *     for another ended connection, or at the end itself when the connection could not be followed.
  *     One reset to make room can be a healthy end whose peer has everything and whose
  *     acknowledgement was still on the way. Cumulative over the server's life and still counting
- *     for one timeout after its end. A connection the peer resets is not counted. Always 0 where
- *     the system does not count unacknowledged bytes (macOS, Windows).
+ *     for one timeout after its end. A connection the peer resets is not counted. Always 0 off
+ *     Linux and Android, where an ended connection is not followed.
  * @param writeTimeouts Connections the server reset because the peer had taken nothing for the
  *     write timeout while a write waited: it had acknowledged nothing or, where the system does not
  *     count that (Windows), no write was taken. Cumulative over the server's life; none of them is

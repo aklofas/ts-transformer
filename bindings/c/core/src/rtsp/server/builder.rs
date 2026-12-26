@@ -526,10 +526,12 @@ pub unsafe extern "C" fn tst_rtsp_server_builder_undelivered_timeout_ms(
 /// holds, and counts it in `tst_rtsp_server_write_timeouts`.
 ///
 /// On Linux, Android and macOS any byte the peer acknowledges starts the time
-/// again, so a slow reader is kept. Every other system, Windows among them,
-/// gives the server no such count: there the connection is reset when no write
-/// was taken for this long, and so is that of a peer that reads, but so slowly
-/// that the socket takes no write within the timeout.
+/// again, so a slow reader is kept as long as its acknowledgements are less
+/// than the timeout apart; on macOS they can be further apart than its reads.
+/// Every other system, Windows among them, gives the server no such count:
+/// there the connection is reset when a write has waited and none was taken for
+/// this long, and so is that of a peer that reads, but so slowly that the
+/// socket takes no write within the timeout.
 ///
 /// A connection that waits for nothing, such as one over which no media is
 /// sent, is not ended by it. An ended connection has

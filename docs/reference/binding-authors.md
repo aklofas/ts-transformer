@@ -899,18 +899,20 @@ baseline (by design)" for the full rationale.
       RTSP server resets such a connection in the same release (listed in
       the CHANGELOG).
     - `39` — new symbols `tst_rtsp_server_builder_write_timeout_ms` (how
-      long an RTSP peer may acknowledge nothing while a write to it waits,
+      long an RTSP peer may take nothing while a write to it waits,
       1000..=300000, default 30000),
       `tst_rtsp_server_builder_publisher_recv_buffer` and
       `tst_rtsp_server_builder_reader_send_buffer` (the socket buffer that
-      carries a publisher's or a reader's media, 0 for the kernel's own
-      sizing, the default, or 65536..=268435456), and
+      carries a publisher's or a reader's media, 65536..=268435456, or 0,
+      the default: the kernel's own sizing on Linux 5.15 and later and on
+      Android, a fixed size on every other system), and
       `tst_rtsp_server_write_timeouts` and
       `tst_rtsp_server_connections_reset_send_memory` (how many connections
       the server reset for the write timeout and for their send memory; also
       read from a stopped server). No existing symbol, layout, enum value or
-      error code changed. On Linux and Android every RTSP server resets such
-      connections in the same release (listed in the CHANGELOG).
+      error code changed. In the same release every RTSP server resets
+      connections for the write timeout, and on Linux and Android for their
+      send memory too (listed in the CHANGELOG).
 - `TST_ABI_VERSION_PATCH` — incremented on internal fixes that
   preserve both shape and behaviour.
 

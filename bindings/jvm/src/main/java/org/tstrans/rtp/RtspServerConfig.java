@@ -414,9 +414,11 @@ public final class RtspServerConfig {
          * ended by it. An ended connection has {@link #undeliveredTimeoutMs(long)} instead.
          *
          * <p>On Linux and macOS any byte the peer acknowledges starts the time again, so a slow
-         * reader is kept. Windows gives the server no such count: there the connection is reset
-         * when no write was taken for this long, and so is that of a peer that reads, but so
-         * slowly that the socket takes no write within the timeout.
+         * reader is kept as long as its acknowledgements are less than the timeout apart; on
+         * macOS they can be further apart than its reads. Windows gives the server no such
+         * count: there the connection is reset when a write has waited and none was taken for
+         * this long, and so is that of a peer that reads, but so slowly that the socket takes no
+         * write within the timeout.
          *
          * <p>A player that sends {@code PAUSE} keeps its connection under this rule (ffplay
          * 6.1 and GStreamer 1.24 do). mpv 0.37 with its default settings sends none and stops
@@ -486,9 +488,9 @@ public final class RtspServerConfig {
          * ({@link #fanoutCapacity(int)}), which drops the oldest frames when it is full.
          *
          * <p>The kernel's memory for those bytes can be more than the size. On Linux a
-         * connection found to hold more than 256&nbsp;KiB above the largest size the system has reported for its
-         * send buffer (Linux reports twice the size asked) at three checks in a row, each at
-         * least a second after the one before, is reset, logged and counted in
+         * connection found to hold more than 256&nbsp;KiB above the largest size the system has
+         * reported for its send buffer (Linux reports twice the size asked) at three checks in a
+         * row, each at least a second after the one before, is reset, logged and counted in
          * {@link ServerStats#connectionsResetSendMemory()}; one that ends above that limit is
          * reset at once. This has no setting. macOS and Windows do not report that memory and
          * have no such check.

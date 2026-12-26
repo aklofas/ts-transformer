@@ -809,7 +809,9 @@ fn servers_buffers(client: &TcpStream) -> (usize, usize) {
 
 /// `(receive, send)` are the sizes set on the server's side of `client`'s
 /// connection. Linux reports twice the size. macOS lets a receive side grow
-/// above it, to less than the 2 MiB of an opened side without a size.
+/// above it, to less than the 2 MiB of an opened side without a size: one that
+/// was never opened can read more than a set size too, so there the publisher's
+/// receive side does not show that its size was set.
 fn assert_buffers(client: &TcpStream, (receive, send): (usize, usize)) {
     let factor = if cfg!(any(target_os = "linux", target_os = "android")) {
         2

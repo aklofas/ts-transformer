@@ -11852,10 +11852,12 @@ void tst_rtsp_server_builder_undelivered_timeout_ms(struct TstRtspServerBuilder 
  * holds, and counts it in `tst_rtsp_server_write_timeouts`.
  *
  * On Linux, Android and macOS any byte the peer acknowledges starts the time
- * again, so a slow reader is kept. Every other system, Windows among them,
- * gives the server no such count: there the connection is reset when no write
- * was taken for this long, and so is that of a peer that reads, but so slowly
- * that the socket takes no write within the timeout.
+ * again, so a slow reader is kept as long as its acknowledgements are less
+ * than the timeout apart; on macOS they can be further apart than its reads.
+ * Every other system, Windows among them, gives the server no such count:
+ * there the connection is reset when a write has waited and none was taken for
+ * this long, and so is that of a peer that reads, but so slowly that the
+ * socket takes no write within the timeout.
  *
  * A connection that waits for nothing, such as one over which no media is
  * sent, is not ended by it. An ended connection has
@@ -11942,8 +11944,8 @@ void tst_rtsp_server_builder_undelivered_timeout_ms(struct TstRtspServerBuilder 
  * can be a healthy end whose peer has everything and whose acknowledgement
  * was still on the way.
  * Cumulative over the server's life; a connection the peer resets is not
- * counted. Always 0 where the system does not count unacknowledged bytes
- * (macOS, Windows).
+ * counted. Always 0 off Linux and Android, where an ended connection is not
+ * followed.
  *
  * Works on a stopped server too, and can still grow for one timeout after
  * `tst_rtsp_server_stop`. Returns `0`, or `TST_E_INVALID_CONFIG` for a NULL

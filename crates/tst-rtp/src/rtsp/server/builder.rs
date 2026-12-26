@@ -23,12 +23,13 @@ const UNDELIVERED_TIMEOUT: Duration = Duration::from_secs(10);
 /// before its connection is reset.
 const WRITE_TIMEOUT: Duration = Duration::from_secs(30);
 
-/// The receive buffer of a connection a publisher records over, in bytes;
-/// 0 for the kernel's own sizing.
+/// The receive buffer of a connection a publisher records over, in bytes; 0
+/// for the kernel's own sizing, or a fixed size where a buffer cannot go back
+/// to that.
 const PUBLISHER_RECV_BUFFER: u64 = 0;
 
-/// The send buffer of a connection a reader plays over, in bytes; 0 for the
-/// kernel's own sizing.
+/// The send buffer of a connection a reader plays over, in bytes; 0 as for
+/// [`PUBLISHER_RECV_BUFFER`].
 const READER_SEND_BUFFER: u64 = 0;
 
 /// The most frames a mount's queue may hold: the smallest power of two
@@ -408,10 +409,12 @@ impl RtspServerBuilder {
     /// [`ServerStats::write_timeouts`](crate::ServerStats::write_timeouts).
     ///
     /// On Linux, Android and macOS any byte the peer acknowledges starts the
-    /// time again, so a slow reader is kept. Every other system, Windows among
-    /// them, gives the server no such count: there the connection is reset
-    /// when no write was taken for this long, and so is that of a peer that
-    /// reads, but so slowly that the socket takes no write within the timeout.
+    /// time again, so a slow reader is kept as long as its acknowledgements are
+    /// less than the timeout apart; on macOS they can be further apart than its
+    /// reads. Every other system, Windows among them, gives the server no such
+    /// count: there the connection is reset when a write has waited and none
+    /// was taken for this long, and so is that of a peer that reads, but so
+    /// slowly that the socket takes no write within the timeout.
     ///
     /// A connection that waits for nothing, such as one over which no media is
     /// sent, is not ended by it. An ended connection has
@@ -488,10 +491,11 @@ impl RtspServerBuilder {
     /// full.
     ///
     /// The kernel's memory for those bytes can be more than the size. On Linux
-    /// and Android a connection found to hold more than 256 KiB above the largest size the
-    /// system has reported for its send buffer (Linux reports twice the size
-    /// asked) at three checks in a row, each at least a second after the one
-    /// before, is reset, logged with the peer's address and counted in
+    /// and Android a connection found to hold more than 256 KiB above the
+    /// largest size the system has reported for its send buffer (Linux reports
+    /// twice the size asked) at three checks in a row, each at least a second
+    /// after the one before, is reset, logged with the peer's address and
+    /// counted in
     /// [`ServerStats::connections_reset_send_memory`](crate::ServerStats::connections_reset_send_memory);
     /// one that ends above that limit is reset at once. This has no setting.
     /// Other systems do not report that memory and have no such check.

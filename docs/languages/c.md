@@ -443,9 +443,9 @@ range is reported by `tst_rtsp_server_builder_start` as
 by default; it cannot be turned off) is how long a peer may take nothing while
 a write to it waits; the server then resets the connection, logs one warning,
 and `tst_rtsp_server_write_timeouts` counts it. Linux, Android and macOS go by
-what the peer has acknowledged; elsewhere, on Windows too, the time counts from
-the last write that was taken, so a reader too slow for one write in that time
-is reset as well. A player that pauses by not reading, without a `PAUSE`, meets
+what the peer has acknowledged; elsewhere, on Windows too, the connection is
+reset when a write has waited and none was taken for this long, and so is that
+of a reader too slow for one write in that time. A player that pauses by not reading, without a `PAUSE`, meets
 it; for a long pause raise the session timeout too.
 `tst_rtsp_server_builder_publisher_recv_buffer(builder, bytes)` and
 `tst_rtsp_server_builder_reader_send_buffer(builder, bytes)` (65536 to
