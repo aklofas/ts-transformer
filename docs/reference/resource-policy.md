@@ -394,16 +394,16 @@ publisher can hold](#memory-a-connected-publisher-can-hold).
 
 macOS and Windows do not take a buffer back into their own sizing once it was
 set, so 0 is a fixed 2 MiB there and on every other system but Linux and
-Android. Those two cannot either with a kernel before 5.15. There 0 asks for 1
-MiB, of which the kernel grants what those two limits allow. At their old
+Android. Those two cannot either with a kernel before 5.15. There 0 asks for
+1 MiB, of which the kernel grants what those two limits allow. At their old
 default of 212 992 a publisher got at least about 29, 16 and 8 Mbit/s at round
-trips of 50, 100 and 200 ms on Linux 7.0 with those sizes forced and reads of 4
-096 bytes (a reader at least 38, 18 and 9); with the larger reads a publisher
+trips of 50, 100 and 200 ms on Linux 7.0 with those sizes forced and reads of
+4 096 bytes (a reader at least 38, 18 and 9); with the larger reads a publisher
 got 34 to 50 Mbit/s at 50 ms and still about 10 at 200 ms. No kernel before
-5.15 was run. By calculation a publisher's ceiling there is 34, 17 and 8.5
-Mbit/s, and on 7.0 the server stayed below its ceiling, so plan for less than
-that. For a faster stream raise the two limits, and above 1 MiB set the sizes
-too.
+5.15 was run. By calculation a publisher's ceiling there is 34, 17 and
+8.5 Mbit/s, and on 7.0 the server stayed below its ceiling, so plan for less
+than that. For a faster stream raise the two limits, and above 1 MiB set the
+sizes too.
 
 ### What stays open
 
