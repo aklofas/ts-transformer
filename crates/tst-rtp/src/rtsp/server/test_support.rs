@@ -377,14 +377,19 @@ fn has_its_size(_: &SockRef<'_>) -> bool {
 }
 
 /// Requests until the server reads no more: a write of the peer has been
-/// blocked for 300 ms.
+/// blocked for 300 ms. Prints how long that took and how the last write ended.
 pub(super) fn ask_until_blocked(tcp: &TcpStream, mut peer: impl Write, request: &str) {
     tcp.set_write_timeout(Some(Duration::from_millis(300)))
         .unwrap();
     let batch = request.repeat(64);
-    let deadline = Instant::now() + scaled(WAIT);
+    let began = Instant::now();
+    let deadline = began + scaled(WAIT);
     loop {
-        match peer.write(batch.as_bytes()) {
+        let wrote = peer.write(batch.as_bytes());
+        if wrote.is_err() || Instant::now() >= deadline {
+            println!("requests for {:?}, then {wrote:?}", began.elapsed());
+        }
+        match wrote {
             // A cut request is completed by the next batch: one bad
             // request, answered like the others.
             Ok(_) => assert!(

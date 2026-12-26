@@ -11,12 +11,12 @@ use super::builder::RtspServerBuilder;
 use super::mount_rules::{MountPolicy, MountRule, RefuseStatus};
 use super::socket::Side;
 use super::socket::tests::TAKES_SIZE;
-#[cfg(any(target_os = "linux", target_os = "macos"))]
-use super::test_support::queues;
 use super::test_support::{
-    AT_THE_START, START, Sizes, WAIT, ask_until_blocked, assert_open, assert_sizes, builder, built,
-    busy, fixtures, paused, reads, sizes, started,
+    AT_THE_START, START, Sizes, WAIT, assert_open, assert_sizes, builder, built, busy, fixtures,
+    paused, reads, sizes, started,
 };
+#[cfg(any(target_os = "linux", target_os = "macos"))]
+use super::test_support::{ask_until_blocked, queues};
 use fixtures::raw_rtsp::{header, in_session, request, scaled, session_id};
 use fixtures::raw_rtsp_publisher::{
     RawPublisher, SDP_H264_KLV, SDP_MP2T, frame, rtp_wrap, ts_fixture_packets,
@@ -70,7 +70,8 @@ fn record<S: Read + Write>(s: &mut S, port: u16, path: &str, pad: usize) -> Stri
 
 /// How long a peer without a session sends frames, and how long it waits for
 /// room. As with [`stranger`], each system lets an unset receive side grow for
-/// a form of its own; with the other's the rows pass whatever the server does.
+/// a form of its own; with the other's what is received and not read stays
+/// small whatever the server does.
 const SENDS_FOR: Duration = Duration::from_secs(if cfg!(target_os = "macos") { 1 } else { 5 });
 const WAITS_FOR_ROOM: Duration =
     Duration::from_millis(if cfg!(target_os = "macos") { 1 } else { 3 });
@@ -96,10 +97,39 @@ fn holds_little(tcp: &TcpStream, mut peer: impl Read + Write) {
             Err(e) => panic!("the row's precondition is not met: {e}"),
         }
     }
+    println!("frames for {:?}", began.elapsed());
+    ask(tcp, peer);
+    assert_holds_little(tcp);
+}
+
+#[cfg(any(target_os = "linux", target_os = "macos"))]
+fn ask(tcp: &TcpStream, peer: impl Write) {
     tcp.set_nonblocking(false).unwrap();
     // Large writes: small segments fill the server's memory with overhead.
     ask_until_blocked(tcp, peer, &OPTIONS.repeat(16));
-    assert_holds_little(tcp);
+}
+
+/// Windows takes the bytes of a blocking write whose time is up, and rustls
+/// keeps the error to itself and sends them again. So no write blocks here: one
+/// that finds no room is made again until the time is up, and none is expected
+/// to find it.
+#[cfg(not(any(target_os = "linux", target_os = "macos")))]
+fn ask(_: &TcpStream, mut peer: impl Write) {
+    const ASKS_FOR: Duration = Duration::from_secs(1);
+    let requests = OPTIONS.repeat(16 * 64);
+    let (began, mut at) = (Instant::now(), 0);
+    let last = loop {
+        let wrote = peer.write(&requests.as_bytes()[at..]);
+        match &wrote {
+            Ok(n) => at = (at + n) % requests.len(),
+            Err(e) if e.kind() == ErrorKind::WouldBlock => std::thread::sleep(WAITS_FOR_ROOM),
+            Err(e) => panic!("the row's precondition is not met: {e}"),
+        }
+        if began.elapsed() >= ASKS_FOR {
+            break wrote;
+        }
+    };
+    println!("requests for {:?}, then {last:?}", began.elapsed());
 }
 
 #[cfg(any(target_os = "linux", target_os = "macos"))]
@@ -161,7 +191,8 @@ fn an_rtsps_connection_without_a_session_holds_little_loopback() {
     let (_rig, port) = started(b);
     let tcp = stranger(port);
     let tls = fixtures::tcp_reader::tls_client(&certs);
-    let peer = rustls::StreamOwned::new(tls, tcp.try_clone().unwrap());
+    // Not a clone: on Windows one need not follow what is set on the other.
+    let peer = rustls::StreamOwned::new(tls, &tcp);
     holds_little(&tcp, peer);
 }
 
@@ -268,6 +299,10 @@ fn a_pause_and_a_second_play_leave_the_side_open() {
     }
 }
 
+/// On macOS the publisher's half shows only that the setting is not ignored: a
+/// receive side that was never opened can have grown into the range that
+/// passes. That a role opens its side is pinned by the rows with
+/// [`assert_open`].
 #[test]
 fn the_two_settings_cap_the_roles() {
     let capped = || {
@@ -293,7 +328,8 @@ fn the_two_settings_cap_the_roles() {
     assert_sizes(&publisher, expected, "a publisher");
 }
 
-/// Two readers and two publishers of one server.
+/// Two readers and two publishers of one server. On macOS the publishers'
+/// sizes show as little as in [`the_two_settings_cap_the_roles`].
 #[test]
 fn a_server_warns_once_of_each_setting_the_system_cuts() {
     const CUT: usize = 128 * 1024;
@@ -492,9 +528,13 @@ fn the_sizes_go_back_only_after_the_reply() {
     let sid = play(&mut reader, port);
     rig.fill(&reader);
     let full = sizes(&reader);
+    let (in_flight, written) = rig.server.interleaved_write_probe();
+    println!("{full:?}; {in_flight} writes wait, {written} frames written");
+    #[cfg(any(target_os = "linux", target_os = "macos"))]
+    println!("(unread, unacknowledged) {:?}", queues(&reader));
     assert!(
-        full.send > START,
-        "the row's precondition is not met: {full:?}"
+        full.send > START && in_flight == 1,
+        "the row's precondition is not met: {full:?}, {in_flight} writes wait"
     );
 
     let teardown = format!(
