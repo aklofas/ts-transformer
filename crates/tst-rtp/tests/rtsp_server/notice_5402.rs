@@ -12,6 +12,7 @@
 
 use std::io::Read;
 use std::net::TcpStream;
+use std::panic::{AssertUnwindSafe, catch_unwind, resume_unwind};
 use std::time::{Duration, Instant};
 
 use tst_core::mpegts::common::Pts90khz;
@@ -270,41 +271,93 @@ fn set_up(port: u16, path: &str) -> (TcpStream, String) {
     (tcp, sid)
 }
 
-/// Remove `/live` and call `leave` on a reader of it while the removal waits
-/// for another reader; then return that reader and the handle of `/other`.
-///
-/// The removal goes through its readers in the order they connected. The
-/// first one reads: its Notice shows that the removal has its list, with the
-/// leaving reader on it, and has gone on to the second. That one has stopped
-/// reading, so the removal waits for it while `leave` runs.
-fn leave_during_the_removal(
-    leave: impl FnOnce(&RtspServer, &mut TcpStream, u16, &str),
-) -> (RtspServer, MountHandle, TcpStream, u16) {
+/// The readers of `/live` that have stopped reading. A removal waits one
+/// second for each of them, in turn.
+const STALLED: usize = 3;
+
+/// A server with `/live` and `/other`; the readers of `/live` are, in the
+/// order they connected, one that reads and [`STALLED`] ones that do not.
+struct Stalled {
+    server: RtspServer,
+    other: MountHandle,
+    port: u16,
+    first: TcpStream,
+    _stalled: Vec<TcpStream>,
+}
+
+fn with_stalled_readers() -> Stalled {
     let server = RtspServer::bind("rtsp://127.0.0.1:0").unwrap();
     let live = server.add_mount("/live", make_muxer_cfg()).unwrap();
     let other = server.add_mount("/other", make_muxer_cfg()).unwrap();
     server.start().unwrap();
     let port = server.local_addr().unwrap().port();
 
-    let (mut first, _) = set_up(port, "/live");
-    let _stalled = tcp_reader::playing(port);
+    let (first, _) = set_up(port, "/live");
+    let stalled = (0..STALLED).map(|_| tcp_reader::playing(port)).collect();
     let nal = key_frame(32 * 1024);
     push_until_fanout_parks(&server, scaled(Duration::from_secs(10)), || {
         live.push_video(&nal, Pts90khz::new(0), true).unwrap();
     });
-    let (mut leaving, sid) = set_up(port, "/live");
+    assert_eq!(
+        server.interleaved_write_probe().0,
+        STALLED as u64,
+        "the row's precondition is not met: not every stalled reader's connection is full"
+    );
+    Stalled {
+        server,
+        other,
+        port,
+        first,
+        _stalled: stalled,
+    }
+}
 
+/// Remove `/live` and run `leave` while the removal waits for the readers
+/// that have stopped reading.
+///
+/// The removal goes through its readers in the order they connected.
+/// `first` is the first of them: its Notice shows that the removal has its
+/// list and has gone on to the stalled ones, so `leave` has [`STALLED`]
+/// seconds. A `leave` that took longer meets a removal that has reached its
+/// reader, which looks like the fault these tests are for: it fails as a
+/// precondition instead.
+fn during_the_removal(
+    server: &RtspServer,
+    first: &mut TcpStream,
+    leave: impl FnOnce(&mut TcpStream),
+) {
     std::thread::scope(|s| {
         let removal = s.spawn(|| server.remove_mount("/live").unwrap());
-        let notice = WireReader::default().reply(&mut first);
+        let notice = WireReader::default().reply(first);
         assert!(notice.contains("Notice: 5402"), "{notice}");
-        leave(&server, &mut leaving, port, &sid);
+        let told = Instant::now();
+        let left = catch_unwind(AssertUnwindSafe(|| leave(first)));
+        let took = told.elapsed();
+        let waits = Duration::from_secs(STALLED as u64);
+        let late = left.is_err() && took > waits - Duration::from_millis(500);
         assert!(
-            !removal.is_finished(),
-            "the row's precondition is not met: the removal ended before the reader had left"
+            !late && !removal.is_finished(),
+            "the row's precondition is not met: the reader took {took:?}, \
+             the removal waits {waits:?} for the readers before it"
         );
+        if let Err(panic) = left {
+            resume_unwind(panic);
+        }
     });
-    (server, other, leaving, port)
+}
+
+/// Call `leave` on a reader of `/live` that connected after the stalled ones,
+/// while the removal waits for those; then return that reader and the handle
+/// of `/other`.
+fn leave_during_the_removal(
+    leave: impl FnOnce(&RtspServer, &mut TcpStream, u16, &str),
+) -> (RtspServer, MountHandle, TcpStream, u16) {
+    let mut s = with_stalled_readers();
+    let (mut leaving, sid) = set_up(s.port, "/live");
+    during_the_removal(&s.server, &mut s.first, |_| {
+        leave(&s.server, &mut leaving, s.port, &sid);
+    });
+    (s.server, s.other, leaving, s.port)
 }
 
 /// Push on `mount` until `reader` has a frame of it; a Notice or the end of
@@ -335,20 +388,21 @@ fn plays_the_other_mount(mount: &MountHandle, mut reader: TcpStream, port: u16) 
     until_a_frame(mount, &mut WireReader::default(), &mut reader);
 }
 
-/// A reader that sets up another mount while its old mount's removal is
-/// still under way is told nothing and goes on playing.
-#[test]
-fn a_reader_that_moved_outlives_the_removal_of_its_old_mount() {
-    let (_server, other, mut reader, port) = leave_during_the_removal(|_, tcp, port, _| {
-        let r = setup_reader(tcp, port, "/other", 2, "");
-        assert!(r.starts_with("RTSP/1.0 200"), "{r}");
-        let r = in_session(tcp, port, "PLAY", "/other", 3, &session_id(&r));
-        assert!(r.starts_with("RTSP/1.0 200"), "{r}");
-    });
+/// `reader`, on `/live`, sets up and plays `/other`.
+fn move_to_the_other_mount(reader: &mut TcpStream, port: u16) {
+    let r = setup_reader(reader, port, "/other", 2, "");
+    assert!(r.starts_with("RTSP/1.0 200"), "{r}");
+    let r = in_session(reader, port, "PLAY", "/other", 3, &session_id(&r));
+    assert!(r.starts_with("RTSP/1.0 200"), "{r}");
+}
+
+/// `reader`, which has moved to `/other`, is still served there once the
+/// removal has returned.
+fn goes_on_playing(other: &MountHandle, mut reader: TcpStream, port: u16) {
     // Nothing was pushed on `/other` before the removal returned, so every
     // frame here comes after it.
     let mut wire = WireReader::default();
-    until_a_frame(&other, &mut wire, &mut reader);
+    until_a_frame(other, &mut wire, &mut reader);
     // A session that was cancelled answers no further request.
     use std::io::Write as _;
     write!(
@@ -358,7 +412,27 @@ fn a_reader_that_moved_outlives_the_removal_of_its_old_mount() {
     .unwrap();
     let r = wire.reply(&mut reader);
     assert!(r.starts_with("RTSP/1.0 200"), "{r}");
-    until_a_frame(&other, &mut wire, &mut reader);
+    until_a_frame(other, &mut wire, &mut reader);
+}
+
+/// A reader that sets up another mount while its old mount's removal is
+/// still under way is told nothing and goes on playing.
+#[test]
+fn a_reader_that_moved_outlives_the_removal_of_its_old_mount() {
+    let (_server, other, reader, port) =
+        leave_during_the_removal(|_, tcp, port, _| move_to_the_other_mount(tcp, port));
+    goes_on_playing(&other, reader, port);
+}
+
+/// The Notice of the old mount does not commit a reader to its end: one that
+/// moves after it, before the removal is done, goes on playing.
+#[test]
+fn a_reader_that_moves_after_its_notice_goes_on_playing() {
+    let mut s = with_stalled_readers();
+    during_the_removal(&s.server, &mut s.first, |first| {
+        move_to_the_other_mount(first, s.port);
+    });
+    goes_on_playing(&s.other, s.first, s.port);
 }
 
 /// A reader whose request on the removed mount was refused has no session

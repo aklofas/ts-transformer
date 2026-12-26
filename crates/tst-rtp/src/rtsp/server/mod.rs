@@ -2310,6 +2310,7 @@ mod add_publish_mount_tests {
 mod graceful_shutdown_tests {
     use super::*;
     use crate::rtsp::server::mount::{MountEntry, MountState};
+    use tokio::io::DuplexStream;
 
     #[test]
     fn stop_iterates_and_cancels_active_sessions() {
@@ -2348,7 +2349,7 @@ mod graceful_shutdown_tests {
     }
 
     /// A registered connection, and what its peer reads.
-    fn registered(server: &RtspServer) -> (Arc<ActiveSession>, tokio::io::DuplexStream) {
+    fn registered(server: &RtspServer) -> (Arc<ActiveSession>, DuplexStream) {
         let (ours, theirs) = tokio::io::duplex(4096);
         let entry = register_session(
             &server.state,
@@ -2367,7 +2368,7 @@ mod graceful_shutdown_tests {
     }
 
     /// What was written to the connection so far.
-    fn written(server: &RtspServer, theirs: &mut tokio::io::DuplexStream) -> String {
+    fn written(server: &RtspServer, theirs: &mut DuplexStream) -> String {
         use tokio::io::AsyncReadExt;
         let mut buf = vec![0; 4096];
         let n = server.runtime.as_ref().unwrap().block_on(async {
@@ -2447,6 +2448,40 @@ mod graceful_shutdown_tests {
         assert!(entry.cancel.is_cancelled());
         let notice = written(&server, &mut reads);
         assert!(notice.contains("Session: new"), "{notice:?}");
+    }
+
+    /// A connection that is on `/a`, whose `set_up` a panicking thread has
+    /// poisoned.
+    fn poisoned(server: &RtspServer, a: &MountEntry) -> (Arc<ActiveSession>, DuplexStream) {
+        let (entry, reads) = registered(server);
+        set_up(&entry, "1", "/a", a);
+        std::thread::scope(|s| {
+            let panicked = s.spawn(|| {
+                let _held = entry.set_up();
+                panic!("poisons the lock");
+            });
+            panicked.join().unwrap_err();
+        });
+        assert!(entry.set_up.is_poisoned());
+        (entry, reads)
+    }
+
+    #[test]
+    fn a_removal_ends_a_connection_whose_set_up_is_poisoned() {
+        let (server, removed) = server_with_mount();
+        let (entry, mut reads) = poisoned(&server, &removed);
+        server.remove_mount("/a").unwrap();
+        assert!(entry.cancel.is_cancelled());
+        assert!(written(&server, &mut reads).contains("Notice: 5402"));
+    }
+
+    #[test]
+    fn stop_notifies_a_connection_whose_set_up_is_poisoned() {
+        let (server, mount) = server_with_mount();
+        let (entry, mut reads) = poisoned(&server, &mount);
+        server.stop().unwrap();
+        assert!(entry.cancel.is_cancelled());
+        assert!(written(&server, &mut reads).contains("Notice: 5402"));
     }
 
     /// A connection without a session gets no Notice, so `stop()` does not
