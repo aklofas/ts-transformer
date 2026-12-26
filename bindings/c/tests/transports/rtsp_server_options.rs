@@ -11,7 +11,7 @@
 
 use std::ffi::CString;
 use std::io::Read;
-use std::net::{TcpStream, UdpSocket};
+use std::net::{SocketAddr, TcpStream, UdpSocket};
 use std::time::{Duration, Instant};
 
 use md5::{Digest as _, Md5};
@@ -779,32 +779,68 @@ fn a_reader_that_stops_reading_is_reset_at_the_write_timeout() {
     stop(server, mount);
 }
 
+#[cfg(unix)]
+type Id = std::os::fd::RawFd;
+#[cfg(windows)]
+type Id = std::os::windows::io::RawSocket;
+
 /// The receive and the send buffer of the server's side of `client`'s
 /// connection. The server runs in this process, so its socket is among the
 /// process's descriptors.
 fn servers_buffers(client: &TcpStream) -> (usize, usize) {
     let ends = (client.peer_addr().unwrap(), client.local_addr().unwrap());
     #[cfg(unix)]
-    let mut ids = 3..4096;
-    // Handles are multiples of 4.
+    let found = (3..4096).find_map(|id| buffers_between(id, ends));
     #[cfg(windows)]
-    let mut ids = (4..65_536).step_by(4);
-    ids.find_map(|id| {
-        // SAFETY: the descriptor is only asked for addresses and options.
-        // Where it is closed or no socket, the calls fail.
-        #[cfg(unix)]
-        let s = unsafe { std::os::fd::BorrowedFd::borrow_raw(id) };
-        // SAFETY: as above.
-        #[cfg(windows)]
-        let s = unsafe { std::os::windows::io::BorrowedSocket::borrow_raw(id) };
-        let s = socket2::SockRef::from(&s);
-        let is = (
-            s.local_addr().ok()?.as_socket()?,
-            s.peer_addr().ok()?.as_socket()?,
-        );
-        (is == ends).then(|| (s.recv_buffer_size().unwrap(), s.send_buffer_size().unwrap()))
+    let found = search_handles(ends);
+    found.expect("the server's side of the connection")
+}
+
+/// On a thread of its own: this asks handles that are no sockets too, and
+/// such a call may not return.
+#[cfg(windows)]
+fn search_handles(ends: (SocketAddr, SocketAddr)) -> Option<(usize, usize)> {
+    use std::sync::Arc;
+    use std::sync::atomic::{AtomicU64, Ordering};
+
+    let asked = Arc::new(AtomicU64::new(0));
+    let asks = asked.clone();
+    let (found, answer) = std::sync::mpsc::channel();
+    std::thread::spawn(move || {
+        // Handles are multiples of 4.
+        let buffers = (4..65_536).step_by(4).find_map(|id| {
+            asks.store(id, Ordering::Relaxed);
+            buffers_between(id, ends)
+        });
+        let _ = found.send(buffers);
+    });
+    let budget = scaled(Duration::from_secs(5));
+    answer.recv_timeout(budget).unwrap_or_else(|_| {
+        panic!(
+            "the search of this process's handles for the server's socket of {} has not \
+             ended within {budget:?}: it waits for an answer of handle {:#x}",
+            ends.1,
+            asked.load(Ordering::Relaxed)
+        )
     })
-    .expect("the server's side of the connection")
+}
+
+/// The receive and the send buffer of `id`, when it is the socket with these
+/// ends, its own first.
+fn buffers_between(id: Id, ends: (SocketAddr, SocketAddr)) -> Option<(usize, usize)> {
+    // SAFETY: the descriptor is only asked for addresses and options. Where
+    // it is closed or no socket, the calls fail.
+    #[cfg(unix)]
+    let s = unsafe { std::os::fd::BorrowedFd::borrow_raw(id) };
+    // SAFETY: as above.
+    #[cfg(windows)]
+    let s = unsafe { std::os::windows::io::BorrowedSocket::borrow_raw(id) };
+    let s = socket2::SockRef::from(&s);
+    let is = (
+        s.local_addr().ok()?.as_socket()?,
+        s.peer_addr().ok()?.as_socket()?,
+    );
+    (is == ends).then(|| (s.recv_buffer_size().unwrap(), s.send_buffer_size().unwrap()))
 }
 
 /// `(receive, send)` are the sizes set on the server's side of `client`'s
