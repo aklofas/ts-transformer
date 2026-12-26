@@ -452,8 +452,8 @@ timeout too.
 `tst_rtsp_server_builder_reader_send_buffer(builder, bytes)` (65536 to
 268435456, or 0, the default) size the kernel buffer of a connection that
 carries media itself (TCP-interleaved), from the RECORD or the PLAY on. 0 is
-the system's own sizing on Linux 5.15 and later and on Android, 1 MiB on older
-Linux and 2 MiB on every other system.
+the system's own sizing on Linux and Android with kernel 5.15 or later, 1 MiB
+there with an older kernel and 2 MiB on every other system.
 
 On Linux and Android a connection of any size whose send side takes more
 kernel memory than the largest size the system has reported for its send

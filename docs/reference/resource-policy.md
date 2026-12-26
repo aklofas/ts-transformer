@@ -15,8 +15,8 @@ queue table before it ships.
 | Ended connections followed at once, beside the live ones | 64 | `RtspServerBuilder::max_sessions` |
 | Time a peer may take nothing while a write to it waits | 30 s | `RtspServerBuilder::write_timeout` |
 | Kernel buffers of an RTSP connection that neither plays nor records over it | 64 KiB asked each way | fixed |
-| Kernel receive buffer of a publisher's connection | 0: the system's own sizing on Linux 5.15 and later and on Android, 1 MiB on older Linux, 2 MiB on every other system | `RtspServerBuilder::publisher_recv_buffer` |
-| Kernel send buffer of a reader's connection | 0: the system's own sizing on Linux 5.15 and later and on Android, 1 MiB on older Linux, 2 MiB on every other system | `RtspServerBuilder::reader_send_buffer` |
+| Kernel receive buffer of a publisher's connection | 0: the system's own sizing on Linux and Android with kernel 5.15 or later, 1 MiB there with an older kernel, 2 MiB on every other system | `RtspServerBuilder::publisher_recv_buffer` |
+| Kernel send buffer of a reader's connection | 0: the system's own sizing on Linux and Android with kernel 5.15 or later, 1 MiB there with an older kernel, 2 MiB on every other system | `RtspServerBuilder::reader_send_buffer` |
 | Kernel memory a connection's send side may take above the size the system reports for its send buffer (on Linux twice the size asked) | 256 KiB, at three checks in a row; Linux and Android only | fixed |
 | Largest elementary access unit | 8 MiB | depacketizer `max_au_bytes` |
 | KLV alignment hold | 4 096 units / 4 MiB | publish path |
@@ -180,8 +180,8 @@ Rust takes a `Duration`, C seconds, Python and the JVM milliseconds.
 What the server writes waits in the kernel until the peer acknowledges it, and
 what the peer sends waits there until the server reads it. The server bounds
 what waits to be sent on every connection, and what waits to be read. One
-connection is the exception: a recording publisher's on Linux 5.15 and later
-and on Android, whose receive side the system sizes unless
+connection is the exception: a recording publisher's on Linux and Android with
+kernel 5.15 or later, whose receive side the system sizes unless
 `publisher_recv_buffer` is set. The check of the kernel memory that waiting
 bytes take runs on Linux and Android only; on every other system
 `ServerStats::connections_reset_send_memory` reads 0.
@@ -390,19 +390,20 @@ publisher can hold](#memory-a-connected-publisher-can-hold).
   each of the two settings, not one a connection, with the size asked, the size
   given and, on Linux and macOS, the limit to raise. In place of a size the
   system refuses it sets 1 MiB on Linux and Android and 2 MiB elsewhere, and
-  logs that once for each setting too.
+  logs that once for each setting too, unless it refuses that size as well.
 
 macOS and Windows do not take a buffer back into their own sizing once it was
 set, so 0 is a fixed 2 MiB there and on every other system but Linux and
-Android. Linux before 5.15 cannot either. There 0 asks for 1 MiB, of which the
-kernel grants what those two limits allow. At their old default of 212 992 a
-publisher got at least about 29, 16 and 8 Mbit/s at round trips of 50, 100 and
-200 ms on Linux 7.0 with those sizes forced and reads of 4 096 bytes (a reader
-at least 38, 18 and 9); with the larger reads a publisher got 34 to 50 Mbit/s
-at 50 ms and still about 10 at 200 ms. No kernel before 5.15 was run. By
-calculation a publisher's ceiling there is 34, 17 and 8.5 Mbit/s, and on 7.0
-the server stayed below its ceiling, so plan for less than that. For a faster
-stream raise the two limits, and above 1 MiB set the sizes too.
+Android. Those two cannot either with a kernel before 5.15. There 0 asks for 1
+MiB, of which the kernel grants what those two limits allow. At their old
+default of 212 992 a publisher got at least about 29, 16 and 8 Mbit/s at round
+trips of 50, 100 and 200 ms on Linux 7.0 with those sizes forced and reads of 4
+096 bytes (a reader at least 38, 18 and 9); with the larger reads a publisher
+got 34 to 50 Mbit/s at 50 ms and still about 10 at 200 ms. No kernel before
+5.15 was run. By calculation a publisher's ceiling there is 34, 17 and 8.5
+Mbit/s, and on 7.0 the server stayed below its ceiling, so plan for less than
+that. For a faster stream raise the two limits, and above 1 MiB set the sizes
+too.
 
 ### What stays open
 
@@ -417,8 +418,8 @@ stream raise the two limits, and above 1 MiB set the sizes too.
   it likes (by calculation, not run).
 - Connections without a credential can hold every place of `max_sessions` for
   30 s each, and come again.
-- On Linux 5.15 and later and on Android a publisher has no bound but the
-  system's unless `publisher_recv_buffer` is set.
+- On Linux and Android with kernel 5.15 or later a publisher has no bound but
+  the system's unless `publisher_recv_buffer` is set.
 - On macOS and Windows nothing bounds the kernel memory that the bytes waiting
   for a peer take, only their number, and it was not measured whether a peer
   can make that memory several times the send size.

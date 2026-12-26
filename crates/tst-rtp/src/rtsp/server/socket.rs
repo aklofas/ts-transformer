@@ -44,9 +44,9 @@ pub(super) const LOOKS_OVER_LIMIT: u32 = 3;
 const START_BUFFER: usize = 64 * 1024;
 
 /// The size of an opened side where the kernel does not take it back into
-/// its own sizing (Linux before 5.15, every other system) or refuses the size
-/// that was set, in bytes; the kernel may grant less. Linux holds twice the
-/// size.
+/// its own sizing (Linux and Android before kernel 5.15, every other system)
+/// or refuses the size that was set, in bytes; the kernel may grant less.
+/// Linux holds twice the size.
 const OPENED_BUFFER: usize = if cfg!(any(target_os = "linux", target_os = "android")) {
     1024 * 1024
 } else {

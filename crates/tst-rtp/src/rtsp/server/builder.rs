@@ -86,8 +86,8 @@ impl std::fmt::Debug for ServerAuthConfig {
 /// - `undelivered_timeout`: 10 s
 /// - `write_timeout`: 30 s
 /// - `publisher_recv_buffer`, `reader_send_buffer`: 0, which is the kernel's
-///   own sizing on Linux 5.15 and later and on Android, 1 MiB on older Linux
-///   and 2 MiB on every other system
+///   own sizing on Linux and Android with kernel 5.15 or later, 1 MiB there
+///   with an older kernel and 2 MiB on every other system
 /// - `tls_handshake_timeout`: 30 s (`rtsps://` only)
 /// - `accept_unregistered_publishers`: off
 /// - `end_publish_mount_on_publisher_exit`: off
@@ -444,10 +444,10 @@ impl RtspServerBuilder {
     /// side is asked at 64 KiB, as both sides of every connection are when it
     /// is accepted.
     ///
-    /// With 0 the kernel sizes the buffer itself on Linux 5.15 and later and on
-    /// Android. Elsewhere it does not take a buffer back into its own sizing,
-    /// and 0 is a fixed size: 1 MiB on older Linux, 2 MiB on macOS, Windows and
-    /// every other system.
+    /// With 0 the kernel sizes the buffer itself on Linux and Android with
+    /// kernel 5.15 or later. Elsewhere it does not take a buffer back into its
+    /// own sizing, and 0 is a fixed size: 1 MiB on Linux and Android with an
+    /// older kernel, 2 MiB on macOS, Windows and every other system.
     ///
     /// A size bounds what one publisher can make the kernel hold, and with it
     /// the rate it can send at: about the size for each round trip. It is what
@@ -472,10 +472,10 @@ impl RtspServerBuilder {
     /// (TCP-interleaved). Until then the connection's send side is asked at
     /// 64 KiB, as both sides of every connection are when it is accepted.
     ///
-    /// With 0 the kernel sizes the buffer itself on Linux 5.15 and later and on
-    /// Android. Elsewhere it does not take a buffer back into its own sizing,
-    /// and 0 is a fixed size: 1 MiB on older Linux, 2 MiB on macOS, Windows and
-    /// every other system.
+    /// With 0 the kernel sizes the buffer itself on Linux and Android with
+    /// kernel 5.15 or later. Elsewhere it does not take a buffer back into its
+    /// own sizing, and 0 is a fixed size: 1 MiB on Linux and Android with an
+    /// older kernel, 2 MiB on macOS, Windows and every other system.
     ///
     /// A size bounds the bytes that wait in the kernel for one reader, and with
     /// it the rate the reader can be sent at: about the size for each round

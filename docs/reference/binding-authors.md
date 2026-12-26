@@ -904,8 +904,8 @@ baseline (by design)" for the full rationale.
       `tst_rtsp_server_builder_publisher_recv_buffer` and
       `tst_rtsp_server_builder_reader_send_buffer` (the socket buffer that
       carries a publisher's or a reader's media, 65536..=268435456, or 0,
-      the default: the kernel's own sizing on Linux 5.15 and later and on
-      Android, a fixed size on every other system), and
+      the default: the kernel's own sizing on Linux and Android with kernel
+      5.15 or later, a fixed size everywhere else), and
       `tst_rtsp_server_write_timeouts` and
       `tst_rtsp_server_connections_reset_send_memory` (how many connections
       the server reset for the write timeout and for their send memory; also
