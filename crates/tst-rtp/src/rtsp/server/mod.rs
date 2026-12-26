@@ -306,7 +306,7 @@ pub(crate) struct ActiveSession {
     /// What the connection is set up on, once SETUP succeeded. Taken under
     /// [`ServerState::sessions`] or the `writer`, never the other way round,
     /// and never held over an await.
-    pub(crate) set_up: std::sync::Mutex<Option<SetUp>>,
+    set_up: std::sync::Mutex<Option<SetUp>>,
     /// Per-session cancel — flipped by `stop()` to give an individual
     /// session a chance to flush and close cleanly. Observed by the
     /// per-session task's `tokio::select!` alongside `cancel_token`.
@@ -1740,18 +1740,22 @@ impl RtspServer {
             }
         }
         for s in sessions {
-            // Held over the cancel, so the connection cannot leave between
-            // the look and the cancel.
-            let set_up = s.set_up();
-            if removed.is_some() && !set_up.as_ref().is_some_and(concerned) {
-                continue;
+            if removed.is_some() {
+                // Held over the cancel, so the connection cannot leave
+                // between the look and the cancel.
+                let set_up = s.set_up();
+                if !set_up.as_ref().is_some_and(concerned) {
+                    continue;
+                }
+                s.cancel.cancel();
+            } else {
+                s.cancel.cancel();
             }
             tracing::info!(
                 target: "tst_rtp::server",
                 peer = %s.peer,
                 "server-initiated teardown: signaling session"
             );
-            s.cancel.cancel();
         }
     }
 
