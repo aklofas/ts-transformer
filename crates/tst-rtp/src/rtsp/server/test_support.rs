@@ -30,8 +30,16 @@ use fixtures::wait_for;
 /// Less than the 20 s after which nextest kills a test: a failure says what
 /// it waited for.
 pub(super) const WAIT: Duration = Duration::from_secs(10);
-/// How a blocking write ends whose time is up.
-const TIMED_OUT: ErrorKind = if cfg!(windows) {
+/// The same for the reset of a peer that has stopped taking. On macOS what
+/// such a peer has not acknowledged falls for about 5 s more, and each fall
+/// starts the write timeout anew.
+pub(super) const RESET_WITHIN: Duration = if cfg!(target_os = "macos") {
+    Duration::from_secs(15)
+} else {
+    WAIT
+};
+/// How a blocking read or write ends whose time is up.
+pub(super) const TIMED_OUT: ErrorKind = if cfg!(windows) {
     ErrorKind::TimedOut
 } else {
     ErrorKind::WouldBlock
@@ -186,6 +194,29 @@ pub(super) fn queues(client: &TcpStream) -> (usize, usize) {
     })
 }
 
+/// The bytes `client` has not acknowledged; `None` once the server's side is
+/// gone.
+#[cfg(target_os = "macos")]
+pub(super) fn unacknowledged(client: &TcpStream) -> Option<usize> {
+    let held = on_servers_side_now(client, |s| {
+        try_option(&s, libc::SOL_SOCKET, libc::SO_NWRITE)
+    });
+    held?.ok().map(|held| held as usize)
+}
+
+/// Whether the server's side of `client`'s connection is gone. Off Linux
+/// that is a look among this process's descriptors, which also misses a
+/// connection that has lost its addresses: read it with the count of resets.
+pub(super) fn is_gone(port: u16, client: &TcpStream) -> bool {
+    #[cfg(target_os = "linux")]
+    return fixtures::tcp_reader::kernel(port, client).is_none();
+    #[cfg(not(target_os = "linux"))]
+    {
+        let _ = port;
+        on_servers_side_now(client, |_| ()).is_none()
+    }
+}
+
 /// TCP's own figure for the receive buffer. The option reports the size that
 /// was asked for, whether TCP took it or not.
 #[cfg(windows)]
@@ -218,6 +249,11 @@ pub(super) fn tcp_receive_buffer(s: &SockRef<'_>) -> usize {
 
 #[cfg(any(target_os = "linux", target_os = "macos"))]
 pub(super) fn option(s: &SockRef<'_>, level: i32, name: i32) -> i32 {
+    try_option(s, level, name).unwrap()
+}
+
+#[cfg(any(target_os = "linux", target_os = "macos"))]
+fn try_option(s: &SockRef<'_>, level: i32, name: i32) -> std::io::Result<i32> {
     let (mut value, mut len) = (0i32, 4);
     // SAFETY: `value` and `len` are valid for the call.
     let rc = unsafe {
@@ -229,8 +265,11 @@ pub(super) fn option(s: &SockRef<'_>, level: i32, name: i32) -> i32 {
             &raw mut len,
         )
     };
-    assert_eq!(rc, 0, "{}", std::io::Error::last_os_error());
-    value
+    if rc == 0 {
+        Ok(value)
+    } else {
+        Err(std::io::Error::last_os_error())
+    }
 }
 
 pub(super) struct Rig {
@@ -311,15 +350,30 @@ impl Rig {
     pub(super) fn write_timeouts(&self) -> u64 {
         self.server.stats().write_timeouts
     }
+
+    /// Until the server has reset `client`'s connection, its only stalled
+    /// one, and holds nothing of it.
+    pub(super) fn until_reset(&self, port: u16, client: &TcpStream) {
+        wait_for(scaled(RESET_WITHIN), || {
+            (self.write_timeouts() > 0 && is_gone(port, client)).then_some(())
+        });
+        assert_eq!(self.write_timeouts(), 1);
+    }
 }
 
 /// Whether an opened send side will not grow any more, or not for the first
-/// time: it is above the start size, or it has a set size.
+/// time: it is above the start size, or it has a set size. The server can
+/// reset the connection meanwhile: a socket that does not answer has not.
+#[cfg(target_os = "linux")]
 fn has_its_size(s: &SockRef<'_>) -> bool {
-    let above = s.send_buffer_size().unwrap() > START;
-    #[cfg(target_os = "linux")]
-    let above = above || option(s, libc::SOL_SOCKET, libc::SO_BUF_LOCK) & SEND != 0;
-    above
+    s.send_buffer_size().is_ok_and(|size| size > START)
+        || try_option(s, libc::SOL_SOCKET, libc::SO_BUF_LOCK).is_ok_and(|set| set & SEND != 0)
+}
+
+/// Every size is set here, and before the reply to the PLAY.
+#[cfg(not(target_os = "linux"))]
+fn has_its_size(_: &SockRef<'_>) -> bool {
+    true
 }
 
 /// Requests until the server reads no more: a write of the peer has been

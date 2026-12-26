@@ -22,7 +22,7 @@ mod connection_sizes_tests;
 mod send_memory_tests;
 pub(crate) mod session;
 pub(crate) mod socket;
-#[cfg(all(test, target_os = "linux"))]
+#[cfg(test)]
 mod stalled_peer_tests;
 #[cfg(test)]
 mod test_support;

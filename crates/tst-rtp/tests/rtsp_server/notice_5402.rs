@@ -16,7 +16,7 @@ use std::panic::{AssertUnwindSafe, catch_unwind, resume_unwind};
 use std::time::{Duration, Instant};
 
 use tst_core::mpegts::common::Pts90khz;
-use tst_rtp::{MountHandle, MountPolicy, MountRule, RefuseStatus, RtspServer};
+use tst_rtp::{MountHandle, MountPolicy, MountRule, RefuseStatus, RtspServer, RtspServerBuilder};
 
 use crate::fixtures::raw_rtsp::scaled;
 use crate::fixtures::raw_rtsp::{
@@ -286,7 +286,10 @@ struct Stalled {
 }
 
 fn with_stalled_readers() -> Stalled {
-    let server = RtspServer::bind("rtsp://127.0.0.1:0").unwrap();
+    let mut b = RtspServerBuilder::new("rtsp://127.0.0.1:0").unwrap();
+    // The rows need full connections, not large ones.
+    b.reader_send_buffer(64 * 1024);
+    let server = b.build().unwrap();
     let live = server.add_mount("/live", make_muxer_cfg()).unwrap();
     let other = server.add_mount("/other", make_muxer_cfg()).unwrap();
     server.start().unwrap();

@@ -14,7 +14,7 @@ use std::net::{SocketAddr, TcpStream};
 use std::sync::atomic::{AtomicUsize, Ordering::SeqCst};
 use std::time::Duration;
 
-use tst_rtp::{PublishMountHandle, RtspServer};
+use tst_rtp::{PublishMountHandle, RtspServerBuilder};
 
 use fixtures::raw_rtsp::{request, scaled, session_id};
 use fixtures::raw_rtsp_publisher::{RawPublisher, SDP_MP2T};
@@ -98,7 +98,10 @@ fn wait_for_frames(mount: &PublishMountHandle, frames: u64) {
 /// seven-packet frames.
 #[test]
 fn a_stalled_reader_of_an_mp2t_mount_keeps_payload_bytes_only() {
-    let server = RtspServer::bind("rtsp://127.0.0.1:0").unwrap();
+    let mut b = RtspServerBuilder::new("rtsp://127.0.0.1:0").unwrap();
+    // The fan-out waits behind a full connection, however small.
+    b.reader_send_buffer(64 * 1024);
+    let server = b.build().unwrap();
     let mount = server.add_publish_mount("/pub").unwrap();
     server.start().unwrap();
     let port = server.local_addr().unwrap().port();

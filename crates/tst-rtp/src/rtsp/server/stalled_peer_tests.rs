@@ -1,18 +1,32 @@
 //! A peer that stops taking what the server writes: its connection is reset
-//! once it has acknowledged nothing for the write timeout. Linux only: the
-//! tests look at the server's side in the kernel's table.
+//! once it has acknowledged nothing for the write timeout. Where the system
+//! does not tell what a peer has acknowledged (Windows), once no write was
+//! taken for that long.
 
 use std::io::{ErrorKind, Read, Write};
-use std::net::{Shutdown, SocketAddr, TcpStream};
+#[cfg(target_os = "linux")]
+use std::net::Shutdown;
+use std::net::{SocketAddr, TcpStream};
 use std::time::{Duration, Instant};
 
 use super::ServerState;
 use super::listener::run_listener;
 use super::socket::tests::Lines;
-use super::test_support::{Rig, START, WAIT, ask_until_blocked, builder, built, fixtures, started};
+#[cfg(target_os = "linux")]
+use super::test_support::START;
+#[cfg(not(target_os = "linux"))]
+use super::test_support::TIMED_OUT;
+#[cfg(target_os = "macos")]
+use super::test_support::unacknowledged;
+use super::test_support::{
+    RESET_WITHIN, Rig, WAIT, ask_until_blocked, builder, built, fixtures, is_gone, started,
+};
+#[cfg(target_os = "linux")]
 use fixtures::own_socket::on_servers_side_now;
 use fixtures::raw_rtsp::{request, scaled};
-use fixtures::tcp_reader::{connect, connect_from, kernel, play, playing, read_out, until_gone};
+#[cfg(target_os = "linux")]
+use fixtures::tcp_reader::kernel;
+use fixtures::tcp_reader::{connect, connect_from, play, playing, read_out};
 use fixtures::wait_for;
 
 const WRITE_TIMEOUT: Duration = Duration::from_secs(1);
@@ -32,6 +46,7 @@ impl Rig {
 /// After [`Rig::fill`], for a reader that is to be kept: a side at the start
 /// size can stall for a reason of the kernel's. `None`: the connection went
 /// while it was filled.
+#[cfg(target_os = "linux")]
 fn assert_grown(reader: &TcpStream) {
     let size = on_servers_side_now(reader, |s| s.send_buffer_size().unwrap_or(0));
     assert!(
@@ -51,13 +66,17 @@ fn is_reset(
     mut send: impl FnMut() -> std::io::Result<()>,
 ) {
     let mut refused = None;
-    wait_for(scaled(WAIT), || {
+    wait_for(scaled(RESET_WITHIN), || {
         refused = refused.or(send().err().map(|e| e.kind()));
         std::thread::sleep(Duration::from_millis(180));
-        kernel(port, reader).is_none().then_some(())
+        is_gone(port, reader).then_some(())
     });
     let took = began.elapsed();
     assert!(took >= WRITE_TIMEOUT, "gone after {took:?}");
+    // macOS can say this of a write after a reset too; the reset is then
+    // left for the reads.
+    #[cfg(target_os = "macos")]
+    let refused = refused.filter(|&e| e != ErrorKind::BrokenPipe);
     // A write that comes after the reset takes the error from the reads.
     let end = refused.or_else(|| read_out(reader).1);
     assert_eq!(end, Some(ErrorKind::ConnectionReset));
@@ -90,9 +109,8 @@ fn a_peer_that_reads_no_replies_is_reset_at_the_write_timeout() {
             "GET_PARAMETER rtsp://127.0.0.1/live RTSP/1.0\r\nCSeq: 2\r\nSession: {sid}\r\n\r\n"
         ),
     );
-    wait_for(scaled(WAIT), || kernel(port, &peer).is_none().then_some(()));
+    rig.until_reset(port, &peer);
     assert_eq!(read_out(&peer).1, Some(ErrorKind::ConnectionReset));
-    assert_eq!(rig.write_timeouts(), 1);
 }
 
 /// How many frames `stream` holds; it ends with one.
@@ -110,6 +128,7 @@ fn whole_frames(stream: &[u8]) -> u64 {
 /// It takes 20 KiB a second. No write is taken in all that time, because the
 /// kernel asks for more only when a third of the send side is free: what
 /// keeps the connection is what the reader acknowledges.
+#[cfg(target_os = "linux")]
 #[test]
 fn a_reader_that_takes_a_little_is_kept() {
     let mut b = builder("rtsp://127.0.0.1:0", Duration::from_secs(5));
@@ -162,6 +181,7 @@ fn a_reader_that_takes_a_little_is_kept() {
 }
 
 /// The same reader where the kernel sizes the send side, as by default.
+#[cfg(target_os = "linux")]
 #[test]
 fn a_reader_that_takes_a_little_is_kept_at_the_kernels_size() {
     let (rig, port) = started(builder("rtsp://127.0.0.1:0", Duration::from_secs(5)));
@@ -187,17 +207,99 @@ fn a_reader_that_takes_a_little_is_kept_at_the_kernels_size() {
     assert_eq!(rig.write_timeouts(), 0);
 }
 
+/// 45 s of a reader that takes 32 KiB a second, against a server with this
+/// `write_timeout` and `reader_send_buffer`; the longest time in which
+/// nothing started the write timeout anew.
+#[cfg(not(target_os = "linux"))]
+fn trickle(write_timeout: Duration, send_buffer: u64) -> Duration {
+    let mut b = builder("rtsp://127.0.0.1:0", write_timeout);
+    b.reader_send_buffer(send_buffer);
+    let (rig, port) = started(b);
+    let mut reader = connect_from(port, [127, 0, 0, 1], 64 * 1024);
+    play(&mut reader, port);
+    // Its own buffer can be empty for seconds.
+    reader
+        .set_read_timeout(Some(scaled(Duration::from_secs(15))))
+        .unwrap();
+    rig.fill(&reader);
+    // More than the reader takes: a write waits throughout.
+    rig.push(64);
+    let state = || {
+        let written = rig.server.interleaved_write_probe().1;
+        #[cfg(target_os = "macos")]
+        let held = unacknowledged(&reader);
+        #[cfg(not(target_os = "macos"))]
+        let held = None::<usize>;
+        (written, held)
+    };
+    let (mut stream, began) = (Vec::new(), Instant::now());
+    let (mut before, mut moved, mut longest) = (state(), began, Duration::ZERO);
+    while began.elapsed() < Duration::from_secs(45) {
+        let mut taken = [0u8; 8192];
+        let n = (&reader).read(&mut taken).unwrap();
+        assert_ne!(n, 0, "the reader is kept");
+        stream.extend_from_slice(&taken[..n]);
+        std::thread::sleep(Duration::from_millis(250));
+        let now = state();
+        longest = longest.max(moved.elapsed());
+        if now.0 != before.0 || now.1 < before.1 {
+            moved = Instant::now();
+        }
+        before = now;
+    }
+    println!("longest time without a taken write or a fall of the count: {longest:?}");
+    // Nothing was pushed meanwhile: what waits now has waited since.
+    wait_for(scaled(Duration::from_secs(1)), || {
+        (rig.server.interleaved_write_probe().0 == 1).then_some(())
+    });
+    assert_eq!(rig.write_timeouts(), 0);
+
+    // It reads on: whole frames, the ones pushed now too.
+    rig.push(1);
+    reader
+        .set_read_timeout(Some(scaled(Duration::from_secs(5))))
+        .unwrap();
+    let (rest, end) = read_out(&reader);
+    assert_eq!(end, Some(TIMED_OUT), "the connection is open");
+    stream.extend_from_slice(&rest);
+    let frames = whole_frames(&stream);
+    assert_eq!(frames, rig.server.interleaved_write_probe().1);
+    longest
+}
+
+/// On macOS what this reader has not acknowledged can rest for over 5 s. On
+/// Windows only a taken write shows that it reads, and the larger the send
+/// side, the longer the system lets a write wait: hence the small one.
+#[cfg(not(target_os = "linux"))]
+#[test]
+fn a_reader_that_takes_a_little_is_kept() {
+    let send_buffer = if cfg!(windows) { 64 * 1024 } else { 0 };
+    let longest = trickle(Duration::from_secs(15), send_buffer);
+    assert!(longest < Duration::from_secs(10), "{longest:?}");
+}
+
+/// A measurement more than a test: it prints how long a write waits for this
+/// reader at the default size of the send side. The write timeout is longer
+/// than the row looks, so only a connection lost for another reason fails.
+#[cfg(windows)]
+#[test]
+fn a_reader_that_takes_a_little_is_kept_at_the_default_size_by_a_long_timeout() {
+    trickle(Duration::from_secs(120), 0);
+}
+
 #[test]
 fn a_stalled_connection_is_reset_and_not_followed() {
     let (rig, port) = plain();
     let reader = playing(port);
     rig.fill(&reader);
-    wait_for(scaled(WAIT), || (rig.write_timeouts() == 1).then_some(()));
-    until_gone(port, &reader);
-    assert_eq!(rig.write_timeouts(), 1);
+    rig.until_reset(port, &reader);
+    // On Windows a connection whose write side was shut first ends in order.
+    assert_eq!(read_out(&reader).1, Some(ErrorKind::ConnectionReset));
     assert_eq!(rig.reset_undelivered(), 0);
 }
 
+/// Linux only: elsewhere the server does not follow an ended connection.
+#[cfg(target_os = "linux")]
 #[test]
 fn a_reader_that_half_closes_before_the_timeout_is_followed() {
     let mut b = builder("rtsp://127.0.0.1:0", Duration::from_secs(8));
@@ -232,7 +334,9 @@ fn a_stalled_reader_frees_its_reader_slot() {
         rig.write_timeouts() > 0 || setup().contains(" 453 "),
         "the row's precondition is not met: the slot is free"
     );
-    wait_for(scaled(WAIT), || setup().contains(" 200 ").then_some(()));
+    wait_for(scaled(RESET_WITHIN), || {
+        setup().contains(" 200 ").then_some(())
+    });
 }
 
 /// The warnings of a server while `drive` is a client of it, and until its
@@ -275,8 +379,14 @@ fn assert_one(warnings: &[String], peer: SocketAddr) {
         panic!("{warnings:#?}")
     };
     assert!(line.contains(&format!(" peer={peer}")), "{line}");
-    assert!(line.contains("within the write timeout"), "{line}");
-    assert!(line.contains(" unacknowledged_bytes="), "{line}");
+    let counts = cfg!(any(target_os = "linux", target_os = "macos"));
+    let why = if counts {
+        "the peer acknowledged nothing within the write timeout"
+    } else {
+        "no write was taken within the write timeout"
+    };
+    assert!(line.contains(why), "{line}");
+    assert_eq!(line.contains(" unacknowledged_bytes="), counts, "{line}");
 }
 
 #[test]
@@ -286,7 +396,7 @@ fn the_reset_is_warned_of_once_with_the_peers_address() {
     let media = warnings(&rig, |port| {
         let reader = playing(port);
         rig.fill(&reader);
-        until_gone(port, &reader);
+        rig.until_reset(port, &reader);
         peer = Some(reader.local_addr().unwrap());
     });
     assert_one(&media, peer.unwrap());
@@ -303,7 +413,7 @@ fn a_stalled_reply_is_warned_of_once() {
         let mut said = warnings(&rig, |port| {
             let client = connect(port);
             ask_until_blocked(&client, &client, request);
-            until_gone(port, &client);
+            rig.until_reset(port, &client);
             peer = Some(client.local_addr().unwrap());
         });
         let all = said.len();
@@ -340,7 +450,9 @@ pub(super) mod tls {
     use super::*;
     use crate::rtsp::server::builder::RtspServerBuilder;
     use crate::rtsp::server::tls::TlsServerConfig;
-    use fixtures::tcp_reader::{ESTABLISHED, playing_tls, tls_client};
+    #[cfg(target_os = "linux")]
+    use fixtures::tcp_reader::ESTABLISHED;
+    use fixtures::tcp_reader::{playing_tls, tls_client};
     use fixtures::tls_certs::SelfSignedCert;
 
     fn tls_builder(certs: &SelfSignedCert, write_timeout: Duration) -> RtspServerBuilder {
@@ -378,10 +490,30 @@ pub(super) mod tls {
         let said = warnings(&rig, |port| {
             let reader = playing_tls(&certs, port);
             rig.fill(&reader.sock);
-            until_gone(port, &reader.sock);
+            rig.until_reset(port, &reader.sock);
             peer = Some(reader.sock.local_addr().unwrap());
         });
         assert_one(&said, peer.unwrap());
+    }
+
+    /// Whether the server's part of the handshake is under way.
+    fn is_answered(port: u16, client: &TcpStream) -> bool {
+        #[cfg(target_os = "linux")]
+        return kernel(port, client).is_some_and(|k| k.0 == ESTABLISHED && k.1 > 50_000);
+        #[cfg(target_os = "macos")]
+        {
+            let _ = port;
+            unacknowledged(client).is_some_and(|held| held > 50_000)
+        }
+        // Its first record has come. That the rest waits is what the reset
+        // shows.
+        #[cfg(not(any(target_os = "linux", target_os = "macos")))]
+        {
+            const HANDSHAKE: u8 = 22;
+            let _ = port;
+            let mut first = [0];
+            client.peek(&mut first).is_ok_and(|n| n == 1) && first[0] == HANDSHAKE
+        }
     }
 
     /// The server's part of the handshake is larger than what the kernel
@@ -406,13 +538,10 @@ pub(super) mod tls {
         let said = warnings(&rig, |port| {
             let mut tcp = connect(port);
             tls_client(&certs).write_tls(&mut tcp).unwrap();
-            wait_for(scaled(WAIT), || {
-                kernel(port, &tcp).filter(|k| k.0 == ESTABLISHED && k.1 > 50_000)
-            });
-            until_gone(port, &tcp);
+            wait_for(scaled(WAIT), || is_answered(port, &tcp).then_some(()));
+            rig.until_reset(port, &tcp);
             peer = Some(tcp.local_addr().unwrap());
         });
-        assert_eq!(rig.write_timeouts(), 1);
         assert_one(&said, peer.unwrap());
     }
 }
