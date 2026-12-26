@@ -3082,8 +3082,9 @@ The surface:
   logs one warning and counts it in `ServerStats.writeTimeouts()`. Linux and
   macOS go by what the peer has acknowledged; on Windows the connection is
   reset when a write has waited and none was taken for this long, and so is
-  that of a reader too slow for one write in that time. A player that pauses by not reading, without a
-  `PAUSE`, meets it; for a long pause raise `sessionTimeoutSecs` too.
+  that of a reader too slow for one write in that time. A player that pauses
+  by not reading, without a `PAUSE`, meets it; for a long pause raise
+  `sessionTimeoutSecs` too.
 - `publisherRecvBuffer(n)` and `readerSendBuffer(n)` on the same builder (65536
   to 268435456 bytes, or 0, else `IllegalArgumentException`; unset, 0) size the
   kernel buffer of a connection that carries media itself (TCP-interleaved),

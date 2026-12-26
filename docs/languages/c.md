@@ -445,8 +445,9 @@ a write to it waits; the server then resets the connection, logs one warning,
 and `tst_rtsp_server_write_timeouts` counts it. Linux, Android and macOS go by
 what the peer has acknowledged; elsewhere, on Windows too, the connection is
 reset when a write has waited and none was taken for this long, and so is that
-of a reader too slow for one write in that time. A player that pauses by not reading, without a `PAUSE`, meets
-it; for a long pause raise the session timeout too.
+of a reader too slow for one write in that time. A player that pauses by not
+reading, without a `PAUSE`, meets it; for a long pause raise the session
+timeout too.
 `tst_rtsp_server_builder_publisher_recv_buffer(builder, bytes)` and
 `tst_rtsp_server_builder_reader_send_buffer(builder, bytes)` (65536 to
 268435456, or 0, the default) size the kernel buffer of a connection that

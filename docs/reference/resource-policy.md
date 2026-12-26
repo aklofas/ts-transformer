@@ -198,9 +198,8 @@ system:
   Any byte it acknowledges starts the time again.
 - **Windows and every other system** give the server no such count. There the
   connection is reset when a write has waited and none was taken for
-  `write_timeout`. A peer that
-  reads, but so slowly that its socket takes no write within the timeout, is
-  reset too.
+  `write_timeout`. A peer that reads, but so slowly that its socket takes no
+  write within the timeout, is reset too.
 
 The rule holds for every write: media, replies, the Notice of `stop()` and the
 TLS handshake. At the default a connection without a session is closed by the
@@ -411,10 +410,11 @@ stream raise the two limits, and above 1 MiB set the sizes too.
   on Windows lets one write be taken in it, keeps its connection and its place
   for as long as it likes, and with them what waits for it: on Linux up to about
   4.4 MB, or what the memory check allows; on macOS and Windows about the send
-  size in bytes, with no check of the memory they take. On Linux a peer written to stay just inside the memory check could hold about twice
-  the size the system reports for the send buffer, about four times a set
-  `reader_send_buffer`, for up to two seconds in every three, for as long as it
-  likes (by calculation, not run).
+  size in bytes, with no check of the memory they take. On Linux a peer
+  written to stay just inside the memory check could hold about twice the size
+  the system reports for the send buffer, about four times a set
+  `reader_send_buffer`, for up to two seconds in every three, for as long as
+  it likes (by calculation, not run).
 - Connections without a credential can hold every place of `max_sessions` for
   30 s each, and come again.
 - On Linux 5.15 and later and on Android a publisher has no bound but the
