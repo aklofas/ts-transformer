@@ -295,14 +295,15 @@ fn with_stalled_readers() -> Stalled {
     let (first, _) = set_up(port, "/live");
     let stalled = (0..STALLED).map(|_| tcp_reader::playing(port)).collect();
     let nal = key_frame(32 * 1024);
-    push_until_fanout_parks(&server, scaled(Duration::from_secs(10)), || {
-        live.push_video(&nal, Pts90khz::new(0), true).unwrap();
-    });
-    assert_eq!(
-        server.interleaved_write_probe().0,
-        STALLED as u64,
-        "the row's precondition is not met: not every stalled reader's connection is full"
-    );
+    // One parked reader is enough for `push_until_fanout_parks` when the
+    // others get no turn for a moment.
+    let deadline = Instant::now() + scaled(Duration::from_secs(10));
+    while server.interleaved_write_probe().0 != STALLED as u64 {
+        let left = deadline.saturating_duration_since(Instant::now());
+        push_until_fanout_parks(&server, left, || {
+            live.push_video(&nal, Pts90khz::new(0), true).unwrap();
+        });
+    }
     Stalled {
         server,
         other,
@@ -338,7 +339,8 @@ fn during_the_removal(
         assert!(
             !late && !removal.is_finished(),
             "the row's precondition is not met: the reader took {took:?}, \
-             the removal waits {waits:?} for the readers before it"
+             the removal waits {waits:?} for the readers before it (a panic \
+             printed before this one is what the late reader then met)"
         );
         if let Err(panic) = left {
             resume_unwind(panic);
