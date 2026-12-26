@@ -3545,6 +3545,52 @@ mod session_tests {
         assert_eq!(state.active_sessions.load(Ordering::Relaxed), 0);
     }
 
+    /// A removal of a reader's old mount must not end it once it has been
+    /// told of its new one, so the registry has the new one first: here the
+    /// reply waits for the writer and is not on the wire yet.
+    #[tokio::test(start_paused = true)]
+    async fn the_registry_has_a_readers_new_mount_before_the_reply_names_it() {
+        use crate::rtsp::server::mount::{MountEntry, MountKind, MountState};
+        use tokio::io::AsyncWriteExt;
+        let state = crate::rtsp::server::test_state();
+        let [old, new] = ["/old", "/new"].map(|path| {
+            let cfg = crate::rtsp::server::test_muxer_cfg();
+            let mount = MountState::new(path, MountKind::Unicast, cfg, 8, state.ended()).unwrap();
+            let entry = MountEntry::Local(mount);
+            let mut mounts = state.mounts.lock().unwrap();
+            mounts.insert(path.into(), entry.clone());
+            entry
+        });
+        let setup = |path: &str, cseq: u32| {
+            format!(
+                "SETUP rtsp://127.0.0.1:8554{path}/trackID=0 RTSP/1.0\r\nCSeq: {cseq}\r\n\
+                 Transport: RTP/AVP/TCP;unicast;interleaved=0-1\r\n\r\n"
+            )
+        };
+        let (mut c, _task) = duplex_session(state.clone());
+        let reply = duplex_exchange(&mut c, &setup("/old", 1)).await;
+        assert!(reply.starts_with("RTSP/1.0 200"), "{reply}");
+        let entry = state.sessions.lock().unwrap()[0].clone();
+        let is_on = |mount: &MountEntry| entry.set_up().as_ref().is_some_and(|s| s.is_on(mount));
+        assert!(is_on(&old));
+
+        let held = entry.writer.lock().await;
+        c.write_all(setup("/new", 2).as_bytes()).await.unwrap();
+        // The session's turns: the clock stands still, so no bound of its
+        // reply can pass.
+        for _ in 0..1_000 {
+            if is_on(&new) {
+                break;
+            }
+            tokio::task::yield_now().await;
+        }
+        assert!(is_on(&new), "the reply is waited for first");
+        drop(held);
+        let reply = read_responses(&mut c, 1).await;
+        assert!(reply.starts_with("RTSP/1.0 200"), "{reply}");
+        assert!(reply.contains("Cseq: 2\r\n"), "{reply}");
+    }
+
     /// A reader refused at the cap (`453`) lingers like every closing reply;
     /// it never took a reader slot.
     #[tokio::test(start_paused = true)]
