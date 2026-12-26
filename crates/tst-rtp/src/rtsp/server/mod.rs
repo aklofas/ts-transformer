@@ -750,6 +750,15 @@ impl RtspServer {
                 detail: "auth username: must not contain ':' with Basic authentication".into(),
             });
         }
+        if b.fanout_capacity > builder::MAX_FANOUT_CAPACITY {
+            return Err(RtspServerError::InvalidServerConfig {
+                detail: format!(
+                    "fanout capacity {}: must be at most {} frames",
+                    b.fanout_capacity,
+                    builder::MAX_FANOUT_CAPACITY
+                ),
+            });
+        }
         if !(Duration::from_secs(1)..=Duration::from_secs(60)).contains(&b.undelivered_timeout) {
             return Err(RtspServerError::InvalidServerConfig {
                 detail: format!(

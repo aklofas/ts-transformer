@@ -362,7 +362,8 @@ int main(int argc, char **argv) {
      *                                 immediately closed (avoids OS backlog).
      *   session_timeout(30)         — 30 s keepalive; clients must ping at
      *                                 ≤15 s intervals or risk being dropped.
-     *   fanout_capacity(512)        — broadcast channel depth per mount.
+     *   fanout_capacity(512)        — broadcast channel depth per mount
+     *                                 (at most 8192).
      *                                 A lagging client drops frames at 512+1
      *                                 rather than back-pressuring the producer.
      *   graceful_shutdown_drain_ms  — pre-shutdown drain window.  This setter

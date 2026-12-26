@@ -31,6 +31,10 @@ const PUBLISHER_RECV_BUFFER: u64 = 0;
 /// kernel's own sizing.
 const READER_SEND_BUFFER: u64 = 0;
 
+/// The most frames a mount's queue may hold: the power of two that holds the
+/// largest access unit the server takes (8 MiB, 6 513 frames) whole.
+pub(crate) const MAX_FANOUT_CAPACITY: usize = 8_192;
+
 /// Challenge scheme the server offers a client that must authenticate.
 #[non_exhaustive]
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -74,8 +78,8 @@ impl std::fmt::Debug for ServerAuthConfig {
 /// - `max_sessions`: 64
 /// - `max_readers`: no cap
 /// - `session_timeout`: 60 s
-/// - `fanout_capacity`: 256 frames (broadcast channel size, rounded up to
-///   a power of two; slow peers drop oldest beyond this)
+/// - `fanout_capacity`: 256 frames, at most 8 192 (broadcast channel size,
+///   rounded up to a power of two; slow peers drop oldest beyond this)
 /// - `graceful_shutdown_drain`: 100 ms
 /// - `undelivered_timeout`: 10 s
 /// - `write_timeout`: 30 s
@@ -319,7 +323,12 @@ impl RtspServerBuilder {
     /// task can't keep up, broadcast drops the oldest frames for that
     /// peer; the per-peer dropped-frame counter ticks but the muxer is
     /// not back-pressured. The channel holds `frames` rounded up to a
-    /// power of two. Defaults to 256.
+    /// power of two. Defaults to 256, at most 8 192.
+    ///
+    /// The channel is allocated whole when a mount is made: 56 bytes a frame,
+    /// and up to about 1.4 KB a frame while a reader lags.
+    ///
+    /// [`Self::build`] refuses a value above 8 192; 0 is taken as 1.
     pub fn fanout_capacity(&mut self, frames: usize) -> &mut Self {
         self.fanout_capacity = frames.max(1);
         self
@@ -676,6 +685,7 @@ impl RtspServerBuilder {
     ///   username listed twice; if an `auth_*` realm holds a control byte; if
     ///   the `auth_*` user name is empty, or contains `:` with
     ///   [`auth_basic`](Self::auth_basic); if the
+    ///   [`fanout_capacity`](Self::fanout_capacity) is above 8 192; if the
     ///   [`undelivered_timeout`](Self::undelivered_timeout), the
     ///   [`write_timeout`](Self::write_timeout), the
     ///   [`publisher_recv_buffer`](Self::publisher_recv_buffer) or the
@@ -766,6 +776,22 @@ mod tests {
         }
         let default = RtspServerBuilder::new("rtsp://127.0.0.1:0").unwrap();
         assert_eq!(default.undelivered_timeout, Duration::from_secs(10));
+    }
+
+    #[test]
+    fn a_fanout_capacity_above_the_bound_is_refused_at_build() {
+        let build = |frames| {
+            let mut b = RtspServerBuilder::new("rtsp://127.0.0.1:0").unwrap();
+            b.fanout_capacity(frames);
+            b.build()
+        };
+        for frames in [8_193, usize::MAX] {
+            let Err(RtspServerError::InvalidServerConfig { detail }) = build(frames) else {
+                panic!("{frames} frames taken");
+            };
+            assert!(detail.contains("fanout capacity"), "{detail}");
+        }
+        assert!(build(8_192).is_ok(), "8192 frames refused");
     }
 
     #[test]

@@ -47,7 +47,7 @@
 //! - `tst_rtsp_server_builder_auth_digest_sha256` — Digest SHA-256 credentials
 //! - `tst_rtsp_server_builder_max_sessions` — cap on concurrent sessions
 //! - `tst_rtsp_server_builder_session_timeout` — session timeout in seconds
-//! - `tst_rtsp_server_builder_fanout_capacity` — broadcast channel capacity
+//! - `tst_rtsp_server_builder_fanout_capacity` — broadcast channel capacity, at most 8192
 //! - `tst_rtsp_server_builder_graceful_shutdown_drain_ms` — drain window in ms
 //! - `tst_rtsp_server_builder_undelivered_timeout_ms` — how long an ended connection keeps undelivered bytes
 //! - `tst_rtsp_server_builder_write_timeout_ms` — how long a peer may acknowledge nothing while a write waits
@@ -759,8 +759,12 @@ pub unsafe extern "C" fn tst_rtsp_server_builder_session_timeout(
 /// is never back-pressured. The channel holds `cap` rounded up to a
 /// power of two.
 ///
-/// `cap` is floored to 1. Default: 256 frames. Must be called before
-/// `tst_rtsp_server_builder_start`.
+/// The channel is allocated whole when a mount is made: 56 bytes a frame, and
+/// up to about 1.4 KB a frame while a reader lags.
+///
+/// `cap` is floored to 1. Default: 256 frames, at most 8192: a larger value is
+/// reported by `tst_rtsp_server_builder_start` (`TST_E_INVALID_CONFIG`). Must be
+/// called before `tst_rtsp_server_builder_start`.
 ///
 /// # Safety
 ///

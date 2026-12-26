@@ -3,7 +3,7 @@
 //! whether a Digest answer without `qop` is taken
 //! (`tst_rtsp_server_builder_accept_digest_without_qop`), how many readers there
 //! may be, how long an ended connection keeps undelivered bytes, how long a peer
-//! may acknowledge nothing, and the two buffer sizes.
+//! may acknowledge nothing, the two buffer sizes, and the length of a mount's queue.
 //!
 //! The clients are raw std `TcpStream`s; every read is bounded by a socket
 //! timeout, so a regression fails instead of hanging the suite.
@@ -30,13 +30,14 @@ use tstrans::{
     TstRtspMountHandle, TstRtspServer, tst_rtsp_client_builder_connect,
     tst_rtsp_client_builder_new, tst_rtsp_mount_handle_free, tst_rtsp_server_add_unicast_mount,
     tst_rtsp_server_builder_accept_digest_without_qop, tst_rtsp_server_builder_allow_udp_media,
-    tst_rtsp_server_builder_auth_digest_md5, tst_rtsp_server_builder_max_readers,
-    tst_rtsp_server_builder_new, tst_rtsp_server_builder_publisher_recv_buffer,
-    tst_rtsp_server_builder_reader_send_buffer, tst_rtsp_server_builder_start,
-    tst_rtsp_server_builder_undelivered_timeout_ms, tst_rtsp_server_builder_write_timeout_ms,
-    tst_rtsp_server_connections_reset_send_memory, tst_rtsp_server_connections_reset_undelivered,
-    tst_rtsp_server_free, tst_rtsp_server_local_addr, tst_rtsp_server_write_timeouts,
-    tst_rtsp_session_play, tst_rtsp_session_teardown_and_free,
+    tst_rtsp_server_builder_auth_digest_md5, tst_rtsp_server_builder_fanout_capacity,
+    tst_rtsp_server_builder_max_readers, tst_rtsp_server_builder_new,
+    tst_rtsp_server_builder_publisher_recv_buffer, tst_rtsp_server_builder_reader_send_buffer,
+    tst_rtsp_server_builder_start, tst_rtsp_server_builder_undelivered_timeout_ms,
+    tst_rtsp_server_builder_write_timeout_ms, tst_rtsp_server_connections_reset_send_memory,
+    tst_rtsp_server_connections_reset_undelivered, tst_rtsp_server_free,
+    tst_rtsp_server_local_addr, tst_rtsp_server_write_timeouts, tst_rtsp_session_play,
+    tst_rtsp_session_teardown_and_free,
 };
 #[cfg(any(target_os = "linux", target_os = "android"))]
 use tstrans::{
@@ -614,6 +615,20 @@ fn a_write_timeout_or_a_buffer_size_outside_its_range_is_refused_at_start() {
             "reader send buffer",
         );
     }
+}
+
+#[test]
+fn a_fanout_capacity_above_the_bound_is_refused_at_start() {
+    for frames in [8_193, u32::MAX] {
+        is_refused(
+            |b| unsafe { tst_rtsp_server_builder_fanout_capacity(b, frames) },
+            "fanout capacity",
+        );
+    }
+    let b = builder();
+    unsafe { tst_rtsp_server_builder_fanout_capacity(b, 8_192) };
+    let (server, mount, _) = start(b);
+    stop(server, mount);
 }
 
 #[test]
