@@ -470,14 +470,19 @@ Notice 5402 ANNOUNCE. Plain and TLS sessions share one session writer, so
 **What is still sent to a unicast reader after a reply.** Over
 TCP-interleaved, no media frame follows the reply to a TEARDOWN. After a
 PAUSE at most one more packet is sent, the one the server had already taken
-from the mount's queue; it belongs to the same session, with the same SSRC
-and the next sequence number, and it normally leaves before the reply.
-Frames queued behind it are not sent, and a later PLAY starts with what the
-mount sends from then on. A PLAY while the stream plays changes nothing and
-is only answered: no frame is repeated or skipped, and `RTP-Info` names the
-next sequence number at that moment. Over UDP a datagram already taken can
-leave just after the reply to a PAUSE or a TEARDOWN, and the network can
-deliver it later still.
+from the mount's queue and numbered; it belongs to the same session, with
+the same SSRC and the next sequence number, and it normally leaves before
+the reply. Frames queued behind it are not sent, and a later PLAY starts
+with what the mount sends from then on. A PLAY while the stream plays that
+is answered `200` changes nothing: no frame is repeated or skipped, and
+`RTP-Info` names the next sequence number at that moment. A PLAY to a mount
+that was removed is answered `404` and ends the session. Over UDP a datagram
+already taken can leave just after the reply to a PAUSE or a TEARDOWN, and
+the network can deliver it later still. After the Notice 5402 of a removal,
+media frames already queued for the reader can still be sent until its
+connection is ended. A multicast mount's group is sent the stream from the
+moment the mount is added until it is removed or the server ends: no
+reader's PLAY, PAUSE or TEARDOWN starts or stops it.
 
 ## What's deferred
 
