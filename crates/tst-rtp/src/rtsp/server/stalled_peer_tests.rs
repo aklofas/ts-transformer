@@ -7,7 +7,6 @@ use std::net::{Shutdown, SocketAddr, TcpStream};
 use std::time::{Duration, Instant};
 
 use super::ServerState;
-use super::builder::RtspServerBuilder;
 use super::listener::run_listener;
 use super::socket::tests::Lines;
 use super::test_support::{Rig, START, WAIT, ask_until_blocked, builder, built, fixtures, started};
@@ -339,6 +338,7 @@ fn a_notice_behind_a_stalled_write_is_not_warned_of() {
 #[cfg(feature = "rtsp-server-tls")]
 pub(super) mod tls {
     use super::*;
+    use crate::rtsp::server::builder::RtspServerBuilder;
     use crate::rtsp::server::tls::TlsServerConfig;
     use fixtures::tcp_reader::{ESTABLISHED, playing_tls, tls_client};
     use fixtures::tls_certs::SelfSignedCert;
