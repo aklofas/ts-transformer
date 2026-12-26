@@ -272,6 +272,7 @@ fn a_fanout_retired_by_pause_on_a_stalled_peer_dies_with_the_reaped_session() {
     let server = b.build().unwrap();
     let mount = server.add_mount("/live", make_muxer_cfg()).unwrap();
     server.start().unwrap();
+    let before_setup = Instant::now();
     let (mut tcp, url, sid, _rtp_channel) = stalled_interleaved_peer(&server, &mount);
 
     // PAUSE on the control direction. Its response parks behind the
@@ -280,9 +281,9 @@ fn a_fanout_retired_by_pause_on_a_stalled_peer_dies_with_the_reaped_session() {
     tcp.write_all(format!("PAUSE {url} RTSP/1.0\r\nCSeq: 3\r\nSession: {sid}\r\n\r\n").as_bytes())
         .unwrap();
 
-    // The idle bound (6 s) reaps the session; the retired fanout must go
-    // with it. Latch-and-poll with a deadline far above the bound — a
-    // failure here is "never", not "slow".
+    // The idle bound (6 s) reaps the session; a retired fanout that is still
+    // parked must go with it. Latch-and-poll with a deadline far above the
+    // bound — a failure here is "never", not "slow".
     let deadline = Instant::now() + scaled(Duration::from_secs(20));
     while mount.peer_count() != 0 {
         assert!(
@@ -293,15 +294,21 @@ fn a_fanout_retired_by_pause_on_a_stalled_peer_dies_with_the_reaped_session() {
         std::thread::sleep(Duration::from_millis(50));
     }
     // The bound on the PAUSE's response starts when the PAUSE is handled, and
-    // a parked fanout lives until the session drops at that bound. An end
-    // before it shows nothing: the session was reaped on the clock of its
-    // PLAY with no fanout retired, or the fanout was not parked.
+    // a fanout that stays parked lives until the session drops at that bound.
+    // Off Linux the kernel can still take the rest of the frame (the fanout
+    // ended 0.2 s after the PAUSE on macOS, 1.6 s on Windows), and the fanout
+    // then ends at its frame boundary, as it should. That end counts when it
+    // is too early for an idle reap, so that only the PAUSE can have caused it.
     let lived = before_pause.elapsed();
+    let since_setup = before_setup.elapsed();
+    let retired_by_pause =
+        lived >= idle_bound || (!cfg!(target_os = "linux") && since_setup < idle_bound);
     assert!(
-        lived >= idle_bound,
+        retired_by_pause,
         "the test's precondition is not met: the fanout ended {lived:?} after the PAUSE was \
-         sent, before the idle bound of {idle_bound:?}: the session was reaped before it \
-         handled the PAUSE (the fanout parked too late), or the fanout was not parked"
+         sent and {since_setup:?} after the SETUP, with an idle bound of {idle_bound:?}: the \
+         session may have been reaped before it handled the PAUSE (the fanout parked too \
+         late), or, on Linux, the fanout was not parked"
     );
 
     // Drain what the kernel buffered for the stalled peer; the stream must
