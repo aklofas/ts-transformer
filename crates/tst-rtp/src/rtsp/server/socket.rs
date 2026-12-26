@@ -230,7 +230,7 @@ impl SendLimit {
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub(crate) enum EndedFor {
     /// A write waited and the peer acknowledged nothing for the write
-    /// timeout, or without a count took nothing.
+    /// timeout, or without a count no write was taken for that long.
     Stalled,
     /// The send queue was over its limit; the size is the one that limits it.
     SendMemory(SendMemory),
@@ -723,7 +723,7 @@ impl AsyncWrite for SharedTcp {
 /// gone.
 #[derive(Clone, Default)]
 pub(crate) struct ResetCounts {
-    /// The peer took nothing for the write timeout.
+    /// No write was taken for the write timeout.
     pub(crate) write_timeouts: Arc<AtomicU64>,
     /// The send queue was over its limit.
     pub(crate) send_memory: Arc<AtomicU64>,
@@ -855,9 +855,8 @@ fn warn_given_up(peer: SocketAddr, reason: EndedFor, lacking: Option<usize>, res
         (EndedFor::Stalled, Some(_)) => {
             "the peer acknowledged nothing within the write timeout while a write waited"
         }
-        (EndedFor::Stalled, None) => {
-            "the peer took nothing within the write timeout while a write waited"
-        }
+        // The peer may have read a little: too little for another write.
+        (EndedFor::Stalled, None) => "no write was taken within the write timeout",
         (EndedFor::SendMemory(_), _) => {
             "the connection held more send memory than its send buffer allows"
         }
@@ -1115,7 +1114,7 @@ pub(super) mod tests {
         assert!(line.contains(" unacknowledged_bytes=4711"), "{line}");
         assert!(line.contains("connection reset"), "{line}");
         let line = warned(None, false);
-        assert!(line.contains("the peer took nothing"), "{line}");
+        assert!(line.contains("no write was taken within"), "{line}");
         assert!(!line.contains("acknowledged"), "{line}");
         assert!(line.contains("could not be reset"), "{line}");
     }
@@ -1491,16 +1490,15 @@ pub(super) mod tests {
             waits(&tcp, secs(20)).await;
             peer.set_nonblocking(true).unwrap();
             let mut buf = vec![0; 1024 * 1024];
-            while let Ok(1..) = peer.read(&mut buf) {}
-            // The kernel makes the room in real time.
+            // The kernel makes the room in real time: a write that waited for
+            // it would do so on the paused clock.
             let began = std::time::Instant::now();
-            while timeout(Duration::from_millis(1), tcp.clone().write(b"x"))
-                .await
-                .is_err()
-            {
+            while tcp.0.tcp.try_write(b"x").is_err() {
                 assert!(began.elapsed() < secs(5), "no write is taken");
+                tokio::task::yield_now().await;
                 while let Ok(1..) = peer.read(&mut buf) {}
             }
+            tcp.clone().write(b"x").await.unwrap();
             fill(&tcp).await;
             let began = Instant::now();
             within_a_look(stalls(&tcp, began).await, TIMEOUT);
@@ -1558,6 +1556,8 @@ pub(super) mod tests {
             let _logs = tracing::subscriber::set_default(lines.clone());
             let resets = ResetCounts::default();
             let (tcp, mut peer) = full().await;
+            // macOS refuses an option on a connection that was reset.
+            peer.set_read_timeout(Some(secs(5))).unwrap();
             let guard = EndGuard {
                 tcp: tcp.clone(),
                 peer: "192.0.2.7:5004".parse().unwrap(),
@@ -1569,7 +1569,6 @@ pub(super) mod tests {
             drop(tcp);
             drop(guard);
             assert_eq!(resets.write_timeouts.load(Ordering::Relaxed), 1);
-            peer.set_read_timeout(Some(secs(5))).unwrap();
             let end = peer.read_to_end(&mut Vec::new());
             assert_eq!(
                 end.map_err(|e| e.kind()),
@@ -1588,7 +1587,7 @@ pub(super) mod tests {
         async fn a_peer_that_stalls_is_reset_without_a_count_loopback() {
             LACKING.set(Some(None));
             let line = stalls_and_is_reset().await;
-            assert!(line.contains("took nothing"), "{line}");
+            assert!(line.contains("no write was taken within"), "{line}");
             assert!(!line.contains("acknowledged"), "{line}");
         }
 
@@ -1619,12 +1618,12 @@ pub(super) mod tests {
         #[tokio::test(start_paused = true)]
         async fn a_connection_given_up_is_not_shut_loopback() {
             let (tcp, mut peer) = full().await;
+            peer.set_read_timeout(Some(Duration::from_millis(200)))
+                .unwrap();
             tcp.give_up(EndedFor::Stalled);
             timeout(secs(1), tcp.given_up()).await.unwrap();
             let e = tcp.clone().shutdown().await.unwrap_err();
             assert!(is_given_up(&e));
-            peer.set_read_timeout(Some(Duration::from_millis(200)))
-                .unwrap();
             let end = peer.read_to_end(&mut Vec::new());
             let end = end.map_err(|e| e.kind());
             // Windows says `TimedOut`.
