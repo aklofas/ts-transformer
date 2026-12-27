@@ -387,9 +387,12 @@ public final class RtspServerConfig {
          * counts it in {@link ServerStats#connectionsResetUndelivered()}. Readers on slow links
          * that are to have the last of the stream after {@link RtspServer#stop()} need a longer
          * one than their last bytes take to arrive; {@code stop()} does not wait for it. At most
-         * {@code maxSessions} ended connections are followed at once; for one more, the oldest
-         * of the source (IPv4 address, IPv6 /64) with the most is reset before its time and
-         * counted.
+         * {@code maxSessions} ended connections are followed at once. For one more, those whose
+         * peer has caught up or is gone are let go; if that makes no room, the oldest of the
+         * source (IPv4 address, IPv6 /64) with the most is reset before its time and counted.
+         * With {@code maxSessions} above 256 the first step waits for the next look at the
+         * connections, within about 50&nbsp;ms, so at the limit another can be reset in the
+         * place of one whose peer has just caught up.
          *
          * <p>A child process forked by native code while a connection is open or held has a
          * copy of its socket: until it ends or runs another program, the reset is delayed.

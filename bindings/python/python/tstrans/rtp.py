@@ -288,12 +288,16 @@ class RtspServerConfig:
     `ServerStats.connections_reset_undelivered`. Readers on slow links that
     are to have the last of the stream after `RtspServer.stop()` need a
     longer one than their last bytes take to arrive; `stop()` does not wait
-    for it. At most `max_sessions` ended connections are followed at once;
-    for one more, the oldest of the source (IPv4 address, IPv6 /64) with
-    the most is reset before its time and counted. A child made with the `fork` start method while a connection is
-    open or held has a copy of its socket: until it ends or runs another
-    program, the reset is delayed. Linux and Android only: elsewhere the
-    value is checked and has no effect."""
+    for it. At most `max_sessions` ended connections are followed at once.
+    For one more, those whose peer has caught up or is gone are let go; if
+    that makes no room, the oldest of the source (IPv4 address, IPv6 /64)
+    with the most is reset before its time and counted. With `max_sessions`
+    above 256 the first step waits for the next look at the connections,
+    within about 50 ms, so at the limit another can be reset in the place of
+    one whose peer has just caught up. A child made with the `fork` start
+    method while a connection is open or held has a copy of its socket: until
+    it ends or runs another program, the reset is delayed. Linux and Android
+    only: elsewhere the value is checked and has no effect."""
 
     write_timeout_ms: Optional[int] = None
     """How long a peer, a reader or a publisher, may take nothing while a

@@ -490,9 +490,13 @@ pub unsafe extern "C" fn tst_rtsp_server_builder_publish_idle_timeout(
 /// arrive. `tst_rtsp_server_stop` does not wait for it.
 ///
 /// At most as many ended connections are followed at once as there may be
-/// sessions (`tst_rtsp_server_builder_max_sessions`); for one more, the
+/// sessions (`tst_rtsp_server_builder_max_sessions`). For one more, those
+/// whose peer has caught up or is gone are let go; if that makes no room, the
 /// oldest of the source (IPv4 address, IPv6 /64) with the most is reset
-/// before its time and counted.
+/// before its time and counted. With more than 256 sessions allowed the first
+/// step waits for the next look at the connections, within about 50 ms, so at
+/// the limit another can be reset in the place of one whose peer has just
+/// caught up.
 ///
 /// Linux and Android only: elsewhere the value is checked and has no effect.
 /// A value outside the range is reported by `tst_rtsp_server_builder_start`
