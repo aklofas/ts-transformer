@@ -6,17 +6,25 @@ import static org.junit.jupiter.api.Assertions.assertTrue;
 import static org.tstrans.TestSupport.cancelNow;
 import static org.tstrans.TestSupport.scaledMs;
 
+import java.io.IOException;
 import java.net.DatagramPacket;
 import java.net.DatagramSocket;
 import java.net.InetAddress;
+import java.net.InetSocketAddress;
 import java.net.ServerSocket;
+import java.util.ArrayList;
+import java.util.LinkedHashMap;
+import java.util.List;
+import java.util.Map;
 import java.util.OptionalInt;
+import java.util.concurrent.Callable;
 import java.util.concurrent.atomic.AtomicBoolean;
 import org.junit.jupiter.api.Test;
 import org.junit.jupiter.api.Timeout;
 import org.junit.jupiter.params.ParameterizedTest;
 import org.junit.jupiter.params.provider.ValueSource;
 import org.tstrans.RistException;
+import org.tstrans.SrtException;
 import org.tstrans.TestSupport;
 
 @Timeout(60)
@@ -126,15 +134,72 @@ class LocalPortTest {
         }
     }
 
+    /**
+     * When each open of a listener and its caller began and how it ended, for the message of a
+     * test whose two sides did not meet: a listener that failed, one that still waits, and a
+     * port another socket holds all look the same from the caller.
+     */
+    private static final class OpenLog {
+        private final long start = System.nanoTime();
+        private final List<String> ended = new ArrayList<>();
+        private final Map<String, Thread> open = new LinkedHashMap<>();
+
+        private long ms() { return (System.nanoTime() - start) / 1_000_000; }
+
+        <T> Callable<T> logged(String who, Callable<T> call) {
+            return () -> {
+                long began = ms();
+                synchronized (this) { open.put(who + ", since " + began + " ms", Thread.currentThread()); }
+                String how = "opened";
+                try {
+                    return call.call();
+                } catch (Throwable e) {
+                    how = (e instanceof SrtException x ? x.kind() + ", " : "") + e;
+                    throw e;
+                } finally {
+                    synchronized (this) {
+                        open.remove(who + ", since " + began + " ms");
+                        ended.add(who + ", " + began + " to " + ms() + " ms: " + how);
+                    }
+                }
+            };
+        }
+
+        synchronized String describe(int port) {
+            StringBuilder s = new StringBuilder("the listener and its caller did not meet on port ")
+                .append(port).append(" within ").append(ms()).append(" ms");
+            for (String line : ended) s.append("\n  ").append(line);
+            open.forEach((who, thread) -> {
+                StackTraceElement[] st = thread.getStackTrace();
+                s.append("\n  ").append(who).append(": still opening, ").append(thread.getState())
+                    .append(st.length > 0 ? " in " + st[0] : "");
+            });
+            // Free now, with a listener still opening: the listener never bound it.
+            try (DatagramSocket probe = new DatagramSocket(new InetSocketAddress("127.0.0.1", port))) {
+                s.append("\n  the port is free now");
+            } catch (IOException e) {
+                s.append("\n  the port is held now: ").append(e);
+            }
+            return s.toString();
+        }
+    }
+
     @ParameterizedTest
     @ValueSource(strings = {"Receiver", "DemuxReceiver"})
     void localPortOverAnSrtListenerAfterTheAccept(String shell) throws Exception {
         try (ShellPeers.Cleanup c = new ShellPeers.Cleanup()) {
             int port = TestSupport.freeUdpPort();
-            ShellPeers.Pending<ShellPeers.Rx> listening = ShellPeers.openInBackground(
-                () -> ShellPeers.openRx(shell, "srt://127.0.0.1:" + port + "?mode=listener"));
-            c.add(ShellPeers.retryCaller(() -> Sender.open("srt://127.0.0.1:" + port + "?mode=caller")));
-            ShellPeers.Rx rx = c.add(listening.await());
+            OpenLog log = new OpenLog();
+            ShellPeers.Rx rx;
+            try {
+                ShellPeers.Pending<ShellPeers.Rx> listening = ShellPeers.openInBackground(log.logged("listener",
+                    () -> ShellPeers.openRx(shell, "srt://127.0.0.1:" + port + "?mode=listener")));
+                c.add(ShellPeers.retryCaller(log.logged("caller",
+                    () -> Sender.open("srt://127.0.0.1:" + port + "?mode=caller"))));
+                rx = c.add(listening.await());
+            } catch (Exception | AssertionError e) {
+                throw new AssertionError(log.describe(port), e);
+            }
             // The listener's own port, known only once a caller connected.
             assertEquals(OptionalInt.of(port), rx.localPort());
             assertEquals(port, rx.localAddr().orElseThrow().getPort());
