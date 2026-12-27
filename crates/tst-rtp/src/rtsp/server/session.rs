@@ -994,8 +994,14 @@ where
             rtcp_buf.resize(READER_RTCP_BUF, 0);
         }
         let rtcp_resume = rtcp_error_at.map(|t| t + READER_RTCP_ERROR_PAUSE);
+        // A wait that has already run out is not begun again: the pass takes
+        // nothing more and ends in the timer arm's decision. A zero-length
+        // sleep is not ready at its first poll, so a peer that kept a
+        // datagram or a byte waiting at every pass, neither of which moves
+        // the deadline that ran out, would keep that arm from being taken.
+        let wait_over = read_bound.is_zero();
         tokio::select! {
-            r = read_half.read_buf(&mut room) => match r {
+            r = read_half.read_buf(&mut room), if !wait_over => match r {
                 Ok(0) => {
                     // Clean EOF — client disconnected.
                     break;
@@ -1018,7 +1024,7 @@ where
                     Some((socket, _)) => socket.recv_from(&mut rtcp_buf).await,
                     None => std::future::pending().await,
                 }
-            }, if reader_rtcp.is_some() => {
+            }, if reader_rtcp.is_some() && !wait_over => {
                 match r {
                     Ok((len, from)) => {
                         rtcp_error_at = None;
@@ -1035,7 +1041,11 @@ where
                 }
                 continue 'serve;
             },
-            _ = tokio::time::sleep(read_bound) => {
+            _ = async {
+                if !wait_over {
+                    tokio::time::sleep(read_bound).await;
+                }
+            } => {
                 // A publisher's media is liveness too: a TCP-interleaved
                 // publisher already re-arms this sleep by landing bytes on
                 // the read above (next iteration starts a fresh timer), but
@@ -4534,6 +4544,312 @@ mod session_tests {
                 .active_sessions
                 .load(std::sync::atomic::Ordering::Relaxed),
             0
+        );
+    }
+
+    /// A UDP reader's session with nothing playing, served over an in-memory
+    /// connection, and a second handle on its RTCP socket: what a test
+    /// reads there is what the session loop has not taken.
+    struct UdpReader {
+        state: Arc<ServerState>,
+        client: tokio::io::DuplexStream,
+        rtcp: std::net::UdpSocket,
+        ssrc: u32,
+        /// When the session last heard its client.
+        heard: tokio::time::Instant,
+        task: tokio::task::JoinHandle<Result<Option<std::time::Duration>, RtspServerError>>,
+    }
+
+    impl UdpReader {
+        /// The session has answered one request when this returns, so it
+        /// waits in its loop with a whole idle bound ahead.
+        async fn start() -> Self {
+            use crate::rtsp::transport_negotiation::RtspTransportKind;
+            let state = crate::rtsp::server::test_state();
+            let peer: SocketAddr = "127.0.0.1:40000".parse().unwrap();
+            let bind = || {
+                let socket = std::net::UdpSocket::bind("127.0.0.1:0").unwrap();
+                socket.set_nonblocking(true).unwrap();
+                socket
+            };
+            let rtcp = bind();
+            let taken_by_the_session = rtcp.try_clone().unwrap();
+            let rtp = ReaderRtp::new();
+            let ssrc = rtp.ssrc;
+            let mut session = ServerSessionState::new();
+            session.peer_addr = peer;
+            session.set_role(Role::Reader(ReaderSession {
+                session_id: "s".into(),
+                mount_path: "/live".into(),
+                mount: MountIdentity::none(),
+                setup_uri: "rtsp://h/live".into(),
+                transport: ReaderTransport::Udp {
+                    sockets: (
+                        Arc::new(tokio::net::UdpSocket::from_std(bind()).unwrap()),
+                        Arc::new(tokio::net::UdpSocket::from_std(taken_by_the_session).unwrap()),
+                    ),
+                    negotiated: TransportResponse {
+                        kind: RtspTransportKind::Udp,
+                        client_port: Some((5000, 5001)),
+                        interleaved: None,
+                        mode: None,
+                        rtp_avp: true,
+                        multicast: false,
+                    },
+                },
+                playback: Playback::Ready,
+                rtp,
+            }));
+            let (mut client, server_end) = tokio::io::duplex(1024);
+            let (mut read_half, write_half) = tokio::io::split(server_end);
+            let writer = session_writer(write_half);
+            let entry = crate::rtsp::server::register_session(&state, peer, writer.clone());
+            let task = tokio::spawn({
+                let state = state.clone();
+                async move {
+                    serve_requests(state, peer, entry, session, &mut read_half, writer, None).await
+                }
+            });
+            let r = duplex_exchange(
+                &mut client,
+                "OPTIONS rtsp://h/live RTSP/1.0\r\nCSeq: 1\r\n\r\n",
+            )
+            .await;
+            assert!(r.starts_with("RTSP/1.0 200"), "OPTIONS: {r}");
+            Self {
+                state,
+                client,
+                rtcp,
+                ssrc,
+                heard: tokio::time::Instant::now(),
+                task,
+            }
+        }
+
+        fn idle_bound(&self) -> std::time::Duration {
+            post_setup_idle_bound(self.state.builder.session_timeout)
+        }
+
+        /// Send `datagram` to the session's RTCP socket from this host.
+        fn send(&self, datagram: &[u8]) {
+            let from = std::net::UdpSocket::bind("127.0.0.1:0").unwrap();
+            from.send_to(datagram, self.rtcp.local_addr().unwrap())
+                .unwrap();
+        }
+
+        /// How many datagrams still wait on the RTCP socket, given up to a
+        /// second of real time for `expected` of them to have arrived.
+        fn waiting(&self, expected: usize) -> usize {
+            let deadline = std::time::Instant::now() + std::time::Duration::from_secs(1);
+            let mut waiting = 0;
+            let mut datagram = [0u8; 256];
+            loop {
+                while self.rtcp.recv_from(&mut datagram).is_ok() {
+                    waiting += 1;
+                }
+                if waiting >= expected || std::time::Instant::now() >= deadline {
+                    return waiting;
+                }
+                std::thread::sleep(std::time::Duration::from_millis(1));
+            }
+        }
+    }
+
+    /// Not RTCP at all.
+    const NOT_LIVENESS: [u8; 64] = [0xFF; 64];
+
+    /// Move the paused clock on by `by` without a turn of the runtime: a
+    /// task that was already woken runs next and finds the time gone while
+    /// none of its timers has fired, as on a worker thread that was busy.
+    /// Half a millisecond off a timer tick, so that a zero-length sleep
+    /// made afterwards would not be ready at once either.
+    async fn time_passes_before_the_next_task_runs(by: std::time::Duration) {
+        let by = by + std::time::Duration::from_micros(500);
+        // `advance` moves the clock at its first poll and then only yields.
+        let mut advance = std::pin::pin!(tokio::time::advance(by));
+        std::future::poll_fn(|cx| {
+            let _ = advance.as_mut().poll(cx);
+            std::task::Poll::Ready(())
+        })
+        .await
+    }
+
+    /// Datagrams on a UDP reader's RTCP socket that are not liveness
+    /// postpone nothing: with the idle bound passed and such datagrams
+    /// waiting, the session takes at most one of them and ends. Before, it
+    /// took every one of them first, each making it wait anew, so whoever
+    /// kept one waiting kept the session.
+    #[tokio::test(start_paused = true)]
+    async fn datagrams_that_are_not_liveness_do_not_postpone_the_idle_close() {
+        const WAITING: usize = 32;
+        let mut r = UdpReader::start().await;
+        // One wakes the session's task. This task runs first: the others
+        // are sent and the bound passes before the session takes any.
+        r.send(&NOT_LIVENESS);
+        tokio::task::yield_now().await;
+        for _ in 0..WAITING {
+            r.send(&NOT_LIVENESS);
+        }
+        time_passes_before_the_next_task_runs(r.idle_bound()).await;
+        tokio::time::timeout(std::time::Duration::from_secs(1), &mut r.task)
+            .await
+            .expect("the session outlived its idle bound")
+            .unwrap()
+            .unwrap();
+        let waiting = r.waiting(WAITING);
+        assert!(
+            waiting + 1 >= WAITING,
+            "of {WAITING} datagrams that waited when the idle bound had passed the session took all but {waiting}"
+        );
+    }
+
+    /// Nor do they postpone the deadline of a request in progress, which
+    /// runs from the request's first byte: a later byte of it has moved the
+    /// idle bound here, so only that deadline has passed.
+    #[tokio::test(start_paused = true)]
+    async fn datagrams_that_are_not_liveness_do_not_postpone_a_requests_deadline() {
+        const WAITING: usize = 32;
+        let mut r = UdpReader::start().await;
+        let bound = r.idle_bound();
+        r.client
+            .write_all(b"OPTIONS rtsp://h/live RTSP/1.0\r\n")
+            .await
+            .unwrap();
+        tokio::task::yield_now().await;
+        tokio::time::advance(bound / 2).await;
+        r.client.write_all(b"CSeq: 2\r\n").await.unwrap();
+        tokio::task::yield_now().await;
+        r.send(&NOT_LIVENESS);
+        tokio::task::yield_now().await;
+        for _ in 0..WAITING {
+            r.send(&NOT_LIVENESS);
+        }
+        time_passes_before_the_next_task_runs(bound / 2).await;
+        tokio::time::timeout(bound / 4, &mut r.task)
+            .await
+            .expect("the session outlived its request's deadline")
+            .unwrap()
+            .unwrap();
+        let waiting = r.waiting(WAITING);
+        assert!(
+            waiting + 1 >= WAITING,
+            "of {WAITING} datagrams that waited when the request's deadline had passed the session took all but {waiting}"
+        );
+    }
+
+    /// Before the idle bound such datagrams are taken and end nothing.
+    #[tokio::test(start_paused = true)]
+    async fn datagrams_that_are_not_liveness_end_no_session_before_its_idle_bound() {
+        let mut r = UdpReader::start().await;
+        for _ in 0..8 {
+            r.send(&NOT_LIVENESS);
+        }
+        tokio::time::advance(r.idle_bound() / 2).await;
+        let reply = duplex_exchange(
+            &mut r.client,
+            "OPTIONS rtsp://h/live RTSP/1.0\r\nCSeq: 2\r\n\r\n",
+        )
+        .await;
+        assert!(reply.starts_with("RTSP/1.0 200"), "OPTIONS: {reply}");
+        assert!(!r.task.is_finished());
+    }
+
+    /// A receiver report on `ssrc`: liveness for the session that sends as it.
+    fn report_on(ssrc: u32) -> Vec<u8> {
+        crate::rtcp::ReceiverReport {
+            ssrc: 7,
+            report_blocks: vec![crate::rtcp::ReportBlock {
+                ssrc,
+                fraction_lost: 0,
+                cumulative_lost: 0,
+                extended_highest_seq: 1,
+                jitter: 0,
+                last_sr: 0,
+                delay_since_last_sr: 0,
+            }],
+        }
+        .encode()
+        .unwrap()
+    }
+
+    /// A report on the session's stream that the session takes only once
+    /// its wait has run out still keeps the session, for a whole bound from
+    /// then: it came before the session was ended. Linux only: the test
+    /// needs the report's arrival to have woken the session's task by the
+    /// runtime's next turn.
+    #[cfg(target_os = "linux")]
+    #[tokio::test(start_paused = true)]
+    async fn a_report_taken_once_the_wait_has_run_out_still_keeps_the_session() {
+        let mut r = UdpReader::start().await;
+        let bound = r.idle_bound();
+        tokio::time::advance(bound / 2).await;
+        r.send(&report_on(r.ssrc));
+        tokio::task::yield_now().await;
+        time_passes_before_the_next_task_runs(bound / 2).await;
+        assert!(
+            tokio::time::timeout(bound / 4, &mut r.task).await.is_err(),
+            "a report that waited when the idle bound had passed did not keep the session"
+        );
+        r.task.await.unwrap().unwrap();
+        assert!(
+            r.heard.elapsed() >= 2 * bound,
+            "the session ended {:?} after it was last heard on its connection: the report \
+             was taken before the wait had run out, so this test did not make its case",
+            r.heard.elapsed()
+        );
+    }
+
+    /// A report is liveness for an idle connection only: with a request in
+    /// progress whose deadline has passed, reports that wait postpone
+    /// nothing either.
+    #[tokio::test(start_paused = true)]
+    async fn reports_do_not_postpone_a_requests_deadline() {
+        const WAITING: usize = 32;
+        let mut r = UdpReader::start().await;
+        let bound = r.idle_bound();
+        let report = report_on(r.ssrc);
+        r.client
+            .write_all(b"OPTIONS rtsp://h/live RTSP/1.0\r\n")
+            .await
+            .unwrap();
+        tokio::task::yield_now().await;
+        r.send(&report);
+        tokio::task::yield_now().await;
+        for _ in 0..WAITING {
+            r.send(&report);
+        }
+        time_passes_before_the_next_task_runs(bound).await;
+        tokio::time::timeout(bound / 4, &mut r.task)
+            .await
+            .expect("the session outlived its request's deadline")
+            .unwrap()
+            .unwrap();
+        let waiting = r.waiting(WAITING);
+        assert!(
+            waiting + 1 >= WAITING,
+            "of {WAITING} reports that waited when the request's deadline had passed the session took all but {waiting}"
+        );
+    }
+
+    /// Bytes that complete no request do not postpone its deadline: the
+    /// session reads once more at most after the deadline has passed.
+    #[tokio::test(start_paused = true)]
+    async fn bytes_that_complete_no_request_do_not_postpone_its_deadline() {
+        let mut r = UdpReader::start().await;
+        r.client
+            .write_all(b"OPTIONS rtsp://h/live RTSP/1.0\r\n")
+            .await
+            .unwrap();
+        tokio::task::yield_now().await;
+        time_passes_before_the_next_task_runs(r.idle_bound()).await;
+        let mut taken = 0;
+        while taken < 8 && r.client.write_all(b"X").await.is_ok() {
+            taken += 1;
+            tokio::task::yield_now().await;
+        }
+        assert!(
+            r.task.is_finished(),
+            "the session read {taken} times after its request's deadline had passed and goes on"
         );
     }
 

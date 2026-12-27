@@ -114,8 +114,9 @@ received nothing, or is paused) and a multicast reader, whose reports go to
 the group, keep their sessions with RTSP requests (GET_PARAMETER or
 OPTIONS). Such a datagram moves no other deadline and is counted nowhere.
 A UDP reader's RTCP port is read, whatever arrives on it: a flood of
-datagrams there costs one pass of the session's loop per datagram and
-delays no reply. UDP does not prove who sent a datagram: a host that can send from the
+datagrams there costs one pass of the session's loop per datagram, delays
+no reply and, unless they are such reports, does not delay the session's
+close at its bound. UDP does not prove who sent a datagram: a host that can send from the
 peer's IP address, and for a reader knows the session's SSRC, can keep that
 session, and for a reader's session the media the server sends to the
 reader's address.
