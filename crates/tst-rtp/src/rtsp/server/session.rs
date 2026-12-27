@@ -4558,7 +4558,36 @@ mod session_tests {
         client: tokio::io::DuplexStream,
         rtcp: std::net::UdpSocket,
         ssrc: u32,
+        /// Set to make the session's read half a [`Trickle`].
+        trickle: Arc<std::sync::atomic::AtomicBool>,
+        /// The bytes the trickle has handed out.
+        trickled: Arc<std::sync::atomic::AtomicUsize>,
         task: tokio::task::JoinHandle<Result<Option<std::time::Duration>, RtspServerError>>,
+    }
+
+    /// The connection's read half until `on` is set; from then a reader
+    /// that is ready at every poll and hands out one byte a read, the next
+    /// byte of a header value that never ends.
+    struct Trickle<R> {
+        inner: R,
+        on: Arc<std::sync::atomic::AtomicBool>,
+        handed_out: Arc<std::sync::atomic::AtomicUsize>,
+    }
+
+    impl<R: AsyncRead + Unpin> AsyncRead for Trickle<R> {
+        fn poll_read(
+            mut self: std::pin::Pin<&mut Self>,
+            cx: &mut std::task::Context<'_>,
+            buf: &mut tokio::io::ReadBuf<'_>,
+        ) -> std::task::Poll<std::io::Result<()>> {
+            use std::sync::atomic::Ordering::Relaxed;
+            if self.on.load(Relaxed) {
+                buf.put_slice(b"a");
+                self.handed_out.fetch_add(1, Relaxed);
+                return std::task::Poll::Ready(Ok(()));
+            }
+            std::pin::Pin::new(&mut self.inner).poll_read(cx, buf)
+        }
     }
 
     impl UdpReader {
@@ -4602,7 +4631,14 @@ mod session_tests {
                 rtp,
             }));
             let (mut client, server_end) = tokio::io::duplex(1024);
-            let (mut read_half, write_half) = tokio::io::split(server_end);
+            let (read_half, write_half) = tokio::io::split(server_end);
+            let trickle = Arc::new(std::sync::atomic::AtomicBool::new(false));
+            let trickled = Arc::new(std::sync::atomic::AtomicUsize::new(0));
+            let mut read_half = Trickle {
+                inner: read_half,
+                on: trickle.clone(),
+                handed_out: trickled.clone(),
+            };
             let writer = session_writer(write_half);
             let entry = crate::rtsp::server::register_session(&state, peer, writer.clone());
             let task = tokio::spawn({
@@ -4622,6 +4658,8 @@ mod session_tests {
                 client,
                 rtcp,
                 ssrc,
+                trickle,
+                trickled,
                 task,
             }
         }
@@ -4658,6 +4696,15 @@ mod session_tests {
     /// Not RTCP at all.
     const NOT_LIVENESS: [u8; 64] = [0xFF; 64];
 
+    /// How often a test below plays its case, each time on a session of its
+    /// own. A session that left the datagram arm or the read arm of its
+    /// loop on once its wait is over would still end, when the timer arm is
+    /// drawn among the ready ones, and so would pass a round by lot: 11
+    /// times in 36 where one datagram is allowed for, once in 3 for the
+    /// read arm. This many rounds leave that less than one chance in a
+    /// hundred billion.
+    const ROUNDS: usize = 24;
+
     /// Move the paused clock on by `by` without a turn of the runtime: a
     /// task that was already woken runs next and finds the time gone while
     /// none of its timers has fired, as on a worker thread that was busy.
@@ -4682,25 +4729,27 @@ mod session_tests {
     #[tokio::test(start_paused = true)]
     async fn datagrams_that_are_not_liveness_do_not_postpone_the_idle_close() {
         const WAITING: usize = 32;
-        let mut r = UdpReader::start().await;
-        // One wakes the session's task. This task runs first: the others
-        // are sent and the bound passes before the session takes any.
-        r.send(&NOT_LIVENESS);
-        tokio::task::yield_now().await;
-        for _ in 0..WAITING {
+        for _ in 0..ROUNDS {
+            let mut r = UdpReader::start().await;
+            // One wakes the session's task. This task runs first: the others
+            // are sent and the bound passes before the session takes any.
             r.send(&NOT_LIVENESS);
+            tokio::task::yield_now().await;
+            for _ in 0..WAITING {
+                r.send(&NOT_LIVENESS);
+            }
+            time_passes_before_the_next_task_runs(r.idle_bound()).await;
+            tokio::time::timeout(std::time::Duration::from_secs(1), &mut r.task)
+                .await
+                .expect("the session outlived its idle bound")
+                .unwrap()
+                .unwrap();
+            let waiting = r.waiting(WAITING);
+            assert!(
+                waiting + 1 >= WAITING,
+                "of {WAITING} datagrams that waited when the idle bound had passed the session took all but {waiting}"
+            );
         }
-        time_passes_before_the_next_task_runs(r.idle_bound()).await;
-        tokio::time::timeout(std::time::Duration::from_secs(1), &mut r.task)
-            .await
-            .expect("the session outlived its idle bound")
-            .unwrap()
-            .unwrap();
-        let waiting = r.waiting(WAITING);
-        assert!(
-            waiting + 1 >= WAITING,
-            "of {WAITING} datagrams that waited when the idle bound had passed the session took all but {waiting}"
-        );
     }
 
     /// Nor do they postpone the deadline of a request in progress, which
@@ -4709,32 +4758,34 @@ mod session_tests {
     #[tokio::test(start_paused = true)]
     async fn datagrams_that_are_not_liveness_do_not_postpone_a_requests_deadline() {
         const WAITING: usize = 32;
-        let mut r = UdpReader::start().await;
-        let bound = r.idle_bound();
-        r.client
-            .write_all(b"OPTIONS rtsp://h/live RTSP/1.0\r\n")
-            .await
-            .unwrap();
-        tokio::task::yield_now().await;
-        tokio::time::advance(bound / 2).await;
-        r.client.write_all(b"CSeq: 2\r\n").await.unwrap();
-        tokio::task::yield_now().await;
-        r.send(&NOT_LIVENESS);
-        tokio::task::yield_now().await;
-        for _ in 0..WAITING {
+        for _ in 0..ROUNDS {
+            let mut r = UdpReader::start().await;
+            let bound = r.idle_bound();
+            r.client
+                .write_all(b"OPTIONS rtsp://h/live RTSP/1.0\r\n")
+                .await
+                .unwrap();
+            tokio::task::yield_now().await;
+            tokio::time::advance(bound / 2).await;
+            r.client.write_all(b"CSeq: 2\r\n").await.unwrap();
+            tokio::task::yield_now().await;
             r.send(&NOT_LIVENESS);
+            tokio::task::yield_now().await;
+            for _ in 0..WAITING {
+                r.send(&NOT_LIVENESS);
+            }
+            time_passes_before_the_next_task_runs(bound / 2).await;
+            tokio::time::timeout(bound / 4, &mut r.task)
+                .await
+                .expect("the session outlived its request's deadline")
+                .unwrap()
+                .unwrap();
+            let waiting = r.waiting(WAITING);
+            assert!(
+                waiting + 1 >= WAITING,
+                "of {WAITING} datagrams that waited when the request's deadline had passed the session took all but {waiting}"
+            );
         }
-        time_passes_before_the_next_task_runs(bound / 2).await;
-        tokio::time::timeout(bound / 4, &mut r.task)
-            .await
-            .expect("the session outlived its request's deadline")
-            .unwrap()
-            .unwrap();
-        let waiting = r.waiting(WAITING);
-        assert!(
-            waiting + 1 >= WAITING,
-            "of {WAITING} datagrams that waited when the request's deadline had passed the session took all but {waiting}"
-        );
     }
 
     /// Before the idle bound such datagrams are taken and end nothing.
@@ -4807,30 +4858,32 @@ mod session_tests {
     #[tokio::test(start_paused = true)]
     async fn reports_do_not_postpone_a_requests_deadline() {
         const WAITING: usize = 32;
-        let mut r = UdpReader::start().await;
-        let bound = r.idle_bound();
-        let report = report_on(r.ssrc);
-        r.client
-            .write_all(b"OPTIONS rtsp://h/live RTSP/1.0\r\n")
-            .await
-            .unwrap();
-        tokio::task::yield_now().await;
-        r.send(&report);
-        tokio::task::yield_now().await;
-        for _ in 0..WAITING {
+        for _ in 0..ROUNDS {
+            let mut r = UdpReader::start().await;
+            let bound = r.idle_bound();
+            let report = report_on(r.ssrc);
+            r.client
+                .write_all(b"OPTIONS rtsp://h/live RTSP/1.0\r\n")
+                .await
+                .unwrap();
+            tokio::task::yield_now().await;
             r.send(&report);
+            tokio::task::yield_now().await;
+            for _ in 0..WAITING {
+                r.send(&report);
+            }
+            time_passes_before_the_next_task_runs(bound).await;
+            tokio::time::timeout(bound / 4, &mut r.task)
+                .await
+                .expect("the session outlived its request's deadline")
+                .unwrap()
+                .unwrap();
+            let waiting = r.waiting(WAITING);
+            assert!(
+                waiting + 1 >= WAITING,
+                "of {WAITING} reports that waited when the request's deadline had passed the session took all but {waiting}"
+            );
         }
-        time_passes_before_the_next_task_runs(bound).await;
-        tokio::time::timeout(bound / 4, &mut r.task)
-            .await
-            .expect("the session outlived its request's deadline")
-            .unwrap()
-            .unwrap();
-        let waiting = r.waiting(WAITING);
-        assert!(
-            waiting + 1 >= WAITING,
-            "of {WAITING} reports that waited when the request's deadline had passed the session took all but {waiting}"
-        );
     }
 
     /// Bytes that complete no request do not postpone its deadline: the
@@ -4853,6 +4906,38 @@ mod session_tests {
             r.task.is_finished(),
             "the session read {taken} times after its request's deadline had passed and goes on"
         );
+    }
+
+    /// Nor is a byte read by a pass that begins after the deadline, with
+    /// the connection ready at every poll: the pass that was waiting when
+    /// the deadline passed takes one byte, the next one ends the session.
+    #[tokio::test(start_paused = true)]
+    async fn no_pass_that_begins_after_a_requests_deadline_reads_a_byte() {
+        use std::sync::atomic::Ordering::Relaxed;
+        for _ in 0..ROUNDS {
+            let mut r = UdpReader::start().await;
+            let bound = r.idle_bound();
+            r.client
+                .write_all(b"OPTIONS rtsp://h/live RTSP/1.0\r\nX-A: ")
+                .await
+                .unwrap();
+            tokio::task::yield_now().await;
+            // From here the read half is always ready; the byte written
+            // wakes the session's task, which runs after this one.
+            r.trickle.store(true, Relaxed);
+            r.client.write_all(b"a").await.unwrap();
+            time_passes_before_the_next_task_runs(bound).await;
+            tokio::time::timeout(bound / 4, &mut r.task)
+                .await
+                .expect("the session outlived its request's deadline")
+                .unwrap()
+                .unwrap();
+            let read = r.trickled.load(Relaxed);
+            assert!(
+                read <= 1,
+                "the session read {read} bytes after its request's deadline had passed"
+            );
+        }
     }
 
     /// A reference model of the session lifecycle, written from what the
