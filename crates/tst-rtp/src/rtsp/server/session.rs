@@ -4555,8 +4555,6 @@ mod session_tests {
         client: tokio::io::DuplexStream,
         rtcp: std::net::UdpSocket,
         ssrc: u32,
-        /// When the session last heard its client.
-        heard: tokio::time::Instant,
         task: tokio::task::JoinHandle<Result<Option<std::time::Duration>, RtspServerError>>,
     }
 
@@ -4621,7 +4619,6 @@ mod session_tests {
                 client,
                 rtcp,
                 ssrc,
-                heard: tokio::time::Instant::now(),
                 task,
             }
         }
@@ -4781,6 +4778,8 @@ mod session_tests {
     #[tokio::test(start_paused = true)]
     async fn a_report_taken_once_the_wait_has_run_out_still_keeps_the_session() {
         let mut r = UdpReader::start().await;
+        // When the session last heard its client on the connection.
+        let heard = tokio::time::Instant::now();
         let bound = r.idle_bound();
         tokio::time::advance(bound / 2).await;
         r.send(&report_on(r.ssrc));
@@ -4792,10 +4791,10 @@ mod session_tests {
         );
         r.task.await.unwrap().unwrap();
         assert!(
-            r.heard.elapsed() >= 2 * bound,
+            heard.elapsed() >= 2 * bound,
             "the session ended {:?} after it was last heard on its connection: the report \
              was taken before the wait had run out, so this test did not make its case",
-            r.heard.elapsed()
+            heard.elapsed()
         );
     }
 
