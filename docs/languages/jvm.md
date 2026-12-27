@@ -3066,13 +3066,15 @@ The surface:
   not acknowledged, counted from its end. When it has passed the server
   resets the connection, logs one warning and counts it in
   `ServerStats.connectionsResetUndelivered()`. At most
-  `maxSessions` ended connections are followed at once; for one more, the
+  `maxSessions` ended connections are followed at once. For one more, those
+  whose peer has caught up or is gone are let go; if that makes no room, the
   oldest of the source with the most is reset before its time and counted;
-  that can be a healthy end whose acknowledgement was still on the way.
-  Above 256 sessions one whose peer has just caught up makes room only at
-  the next look, within about 50 ms. `stop()` does
-  not wait for the timeout: a reader on a slow link that is to have the last of the stream needs a
-  longer one than its last bytes take to arrive. The counter can grow after
+  that can be a healthy end whose acknowledgement was still on the way. Above
+  256 sessions the first step waits for the next look at the connections,
+  within about 50 ms, so another can be reset in the place of one whose peer
+  has just caught up. `stop()` does not wait for the timeout: a reader on a
+  slow link that is to have the last of the stream needs a longer one than
+  its last bytes take to arrive. The counter can grow after
   `stop()`: read it before `close()`, after which `stats()` throws. Linux
   only: on macOS and Windows the value is checked and has no effect.
 - `RtspServerConfig.builder().writeTimeoutMs(n)` (1000 to 300000, else

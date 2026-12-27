@@ -1787,13 +1787,14 @@ The surface:
   the connection, logs one warning and counts it in
   `ServerStats.connections_reset_undelivered`, which `stats()` still reads
   after `stop()`. At most `max_sessions` ended connections are followed at
-  once; for one more, the oldest of the source with the most is reset before
-  its time and counted; that can be a healthy end whose acknowledgement was
-  still on the way.
-  Above 256 sessions one whose peer has just caught up makes room only at
-  the next look, within about 50 ms. `stop()` does not wait for the timeout: a reader on a slow link that
-  is to have the last of the stream needs a longer one than its last bytes
-  take to arrive. A child made with the `fork` start method delays the reset
+  once. For one more, those whose peer has caught up or is gone are let go;
+  if that makes no room, the oldest of the source with the most is reset
+  before its time and counted; that can be a healthy end whose
+  acknowledgement was still on the way. Above 256 sessions the first step
+  waits for the next look at the connections, within about 50 ms, so another
+  can be reset in the place of one whose peer has just caught up. `stop()`
+  does not wait for the timeout: a reader on a slow link that is to have the
+  last of the stream needs a longer one than its last bytes take to arrive. A child made with the `fork` start method delays the reset
   (see "A forked child keeps the sockets it inherits"). Linux only: on macOS
   and Windows the value is checked and has no effect.
 - `RtspServerConfig(write_timeout_ms=N)` (1000 to 300000, else `ValueError`;

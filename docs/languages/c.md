@@ -429,12 +429,13 @@ passed since the end the server resets the connection and logs one warning,
 and `tst_rtsp_server_connections_reset_undelivered` counts it. That getter
 also reads a stopped server, and `tst_rtsp_server_stop` does not wait for the
 timeout. At most as many ended connections are followed at once as there may
-be sessions; for one more, the oldest of the source with the most is reset
+be sessions. For one more, those whose peer has caught up or is gone are let
+go; if that makes no room, the oldest of the source with the most is reset
 before its time and counted; that can be a healthy end whose acknowledgement
-was still on the way.
-Above 256 sessions one whose peer has just caught up makes room only at
-the next look, within about 50 ms. Linux and Android only: elsewhere the value is checked and
-has no effect.
+was still on the way. Above 256 sessions the first step waits for the next
+look at the connections, within about 50 ms, so another can be reset in the
+place of one whose peer has just caught up. Linux and Android only: elsewhere
+the value is checked and has no effect.
 
 Three more settings bound a live connection (C ABI 0.39; a value outside a
 range is reported by `tst_rtsp_server_builder_start` as
