@@ -113,6 +113,9 @@ its SETUP reply. So a reader whose reports carry no block (one that has
 received nothing, or is paused) and a multicast reader, whose reports go to
 the group, keep their sessions with RTSP requests (GET_PARAMETER or
 OPTIONS). Such a datagram moves no other deadline and is counted nowhere.
+A request, or an interleaved frame, has to be complete within the same bound
+of its first byte: reports and media do not extend that, and a session whose
+request is still incomplete then is closed.
 A UDP reader's RTCP port is read, whatever arrives on it: a flood of
 datagrams there costs one pass of the session's loop per datagram, delays
 no reply and, unless they are such reports, does not delay the session's
