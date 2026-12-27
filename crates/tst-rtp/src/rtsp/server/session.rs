@@ -994,12 +994,15 @@ where
             rtcp_buf.resize(READER_RTCP_BUF, 0);
         }
         let rtcp_resume = rtcp_error_at.map(|t| t + READER_RTCP_ERROR_PAUSE);
-        // A wait that has already run out is not begun again: the pass takes
-        // nothing more and ends in the timer arm's decision. A zero-length
-        // sleep is not ready at its first poll, so a peer that kept a
-        // datagram or a byte waiting at every pass, neither of which moves
-        // the deadline that ran out, would keep that arm from being taken.
-        let wait_over = read_bound.is_zero();
+        // Once the request's deadline or the quiet bound has passed, the
+        // pass takes nothing more and ends in the timer arm's decision,
+        // which alone ends a session on either. A zero-length sleep is not
+        // ready at its first poll, so a peer that kept a datagram or a byte
+        // waiting at every pass, neither of which moves the deadline that
+        // passed, would keep that arm from being taken. The admission
+        // deadline and the publish idle window are read from their clocks
+        // at the top of every pass and do not need this.
+        let wait_over = framing_left.is_zero();
         tokio::select! {
             r = read_half.read_buf(&mut room), if !wait_over => match r {
                 Ok(0) => {
