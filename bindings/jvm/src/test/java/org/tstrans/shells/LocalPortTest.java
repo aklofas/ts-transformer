@@ -13,9 +13,7 @@ import java.net.InetAddress;
 import java.net.InetSocketAddress;
 import java.net.ServerSocket;
 import java.util.ArrayList;
-import java.util.LinkedHashMap;
 import java.util.List;
-import java.util.Map;
 import java.util.OptionalInt;
 import java.util.concurrent.Callable;
 import java.util.concurrent.atomic.AtomicBoolean;
@@ -140,16 +138,19 @@ class LocalPortTest {
      * port another socket holds all look the same from the caller.
      */
     private static final class OpenLog {
+        private record Opening(String who, long began, Thread thread) {}
+        private record Ended(String who, long began, long end, String how) {}
+
         private final long start = System.nanoTime();
-        private final List<String> ended = new ArrayList<>();
-        private final Map<String, Thread> open = new LinkedHashMap<>();
+        private final List<Opening> opening = new ArrayList<>();
+        private final List<Ended> ended = new ArrayList<>();
 
         private long ms() { return (System.nanoTime() - start) / 1_000_000; }
 
         <T> Callable<T> logged(String who, Callable<T> call) {
             return () -> {
-                long began = ms();
-                synchronized (this) { open.put(who + ", since " + began + " ms", Thread.currentThread()); }
+                Opening now = new Opening(who, ms(), Thread.currentThread());
+                synchronized (this) { opening.add(now); }
                 String how = "opened";
                 try {
                     return call.call();
@@ -158,29 +159,53 @@ class LocalPortTest {
                     throw e;
                 } finally {
                     synchronized (this) {
-                        open.remove(who + ", since " + began + " ms");
-                        ended.add(who + ", " + began + " to " + ms() + " ms: " + how);
+                        opening.remove(now);
+                        ended.add(new Ended(who, now.began(), ms(), how));
                     }
                 }
             };
         }
 
+        /** The listener and the port first: a caller refused at once tries again many times. */
         synchronized String describe(int port) {
             StringBuilder s = new StringBuilder("the listener and its caller did not meet on port ")
                 .append(port).append(" within ").append(ms()).append(" ms");
-            for (String line : ended) s.append("\n  ").append(line);
-            open.forEach((who, thread) -> {
-                StackTraceElement[] st = thread.getStackTrace();
-                s.append("\n  ").append(who).append(": still opening, ").append(thread.getState())
-                    .append(st.length > 0 ? " in " + st[0] : "");
-            });
+            side(s, "listener");
             // Free now, with a listener still opening: the listener never bound it.
             try (DatagramSocket probe = new DatagramSocket(new InetSocketAddress("127.0.0.1", port))) {
                 s.append("\n  the port is free now");
             } catch (IOException e) {
                 s.append("\n  the port is held now: ").append(e);
             }
+            side(s, "caller");
             return s.toString();
+        }
+
+        /** Every open of one side; of more than four in a row with one result, three and the last. */
+        private void side(StringBuilder s, String who) {
+            List<Ended> all = ended.stream().filter(e -> e.who().equals(who)).toList();
+            for (int from = 0, to; from < all.size(); from = to) {
+                to = from + 1;
+                while (to < all.size() && all.get(to).how().equals(all.get(from).how())) to++;
+                boolean folded = to - from > 4;
+                for (Ended e : all.subList(from, folded ? from + 3 : to)) line(s, e);
+                if (folded) {
+                    s.append("\n  ... and ").append(to - from - 4).append(" more with the same result");
+                    line(s, all.get(to - 1));
+                }
+            }
+            for (Opening o : opening) {
+                if (!o.who().equals(who)) continue;
+                StackTraceElement[] st = o.thread().getStackTrace();
+                s.append("\n  ").append(who).append(", since ").append(o.began())
+                    .append(" ms: still opening, ").append(o.thread().getState())
+                    .append(st.length > 0 ? " in " + st[0] : "");
+            }
+        }
+
+        private static void line(StringBuilder s, Ended e) {
+            s.append("\n  ").append(e.who()).append(", ").append(e.began()).append(" to ")
+                .append(e.end()).append(" ms: ").append(e.how());
         }
     }
 
