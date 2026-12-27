@@ -665,6 +665,8 @@ mod linux {
         const MODULE: &str = "rtsp::client::push::tests::ended::linux::own_loopback";
         /// What the copy prints when the kernel cannot delay packets.
         const NO_NETEM: &str = "no netem here: ";
+        /// What the copy prints when it has run on delayed packets.
+        const RAN: &str = "ran: ";
 
         /// Run `scenario` inside a new network namespace, by running the test
         /// `name` of this module again there: unprivileged (a user namespace)
@@ -708,6 +710,9 @@ mod linux {
             // test.
             if out.status.success() {
                 assert!(text.contains("1 passed"), "the child ran no test: {text}");
+                if let Some((_, what)) = text.split_once(RAN) {
+                    eprintln!("{RAN}{}", what.lines().next().unwrap_or_default());
+                }
                 return;
             }
             if !text.contains("running 1 test") {
@@ -830,6 +835,8 @@ mod linux {
                     })
                     .collect();
                 let pushes: Vec<_> = connecting.into_iter().map(|c| c.join().unwrap()).collect();
+                let count = pushes.len();
+                let began = Instant::now();
                 let ended: Vec<_> = pushes
                     .into_iter()
                     .map(|(push, seen, server)| {
@@ -837,11 +844,17 @@ mod linux {
                         (seen, server)
                     })
                     .collect();
+                let dropped = began.elapsed();
                 for (seen, server) in ended {
                     let got = joined(server);
                     assert!(got.teardown && got.end.is_none(), "{got:?}");
                     assert_eq!(seen.undelivered(), 0);
                 }
+                println!(
+                    "{RAN}{count} pushes dropped within {dropped:?} over netem's 20 ms each way, \
+                     every server read its TEARDOWN and clean end within {:?}",
+                    began.elapsed()
+                );
             });
         }
     }
