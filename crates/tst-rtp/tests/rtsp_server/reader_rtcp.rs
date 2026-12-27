@@ -806,6 +806,11 @@ fn a_flood_on_a_udp_readers_rtcp_port_holds_up_no_reply_and_keeps_no_session() {
     .expect("watch returns only at the close");
     stop.store(true, Ordering::Relaxed);
     flood.join().unwrap();
+    eprintln!(
+        "closed {:?} after the flood turned to junk, {:?} past the bound",
+        closed_at - junk_only,
+        (closed_at - junk_only).saturating_sub(BOUND)
+    );
     assert!(
         closed_at - junk_only >= BOUND - Duration::from_millis(300),
         "closed {:?} after the flood turned to junk, before the bound {BOUND:?}",
