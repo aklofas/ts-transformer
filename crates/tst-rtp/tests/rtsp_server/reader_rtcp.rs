@@ -797,13 +797,19 @@ fn a_flood_on_a_udp_readers_rtcp_port_holds_up_no_reply_and_keeps_no_session() {
     );
     valid.store(false, Ordering::Relaxed);
     let junk_only = Instant::now();
-    let closed_at = watch(
-        &mut r.tcp,
-        BOUND + scaled(Duration::from_secs(10)),
-        || {},
-        || false,
-    )
-    .expect("watch returns only at the close");
+    // Looked for every millisecond, so that the lateness printed below is
+    // the server's and not this loop's step.
+    let give_up = BOUND + scaled(Duration::from_secs(10));
+    let closed_at = loop {
+        if closed(&mut r.tcp) {
+            break Instant::now();
+        }
+        assert!(
+            junk_only.elapsed() < give_up,
+            "nothing decided within {give_up:?}"
+        );
+        std::thread::sleep(Duration::from_millis(1));
+    };
     stop.store(true, Ordering::Relaxed);
     flood.join().unwrap();
     eprintln!(
