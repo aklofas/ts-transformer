@@ -343,6 +343,47 @@ fn a_publishing_publisher_outlives_the_publish_idle_timeout() {
     server.stop().ok();
 }
 
+/// A request in progress is read on across the wakes of the publish idle
+/// timeout: with media flowing over UDP each wake finds the publisher live
+/// and leaves the request to its own deadline, so the rest of it is still
+/// taken and it is answered.
+#[test]
+fn a_request_in_progress_is_read_and_answered_across_publish_idle_wakes() {
+    let (server, mount, port) = publish_idle_server();
+    let media = UdpSocket::bind("127.0.0.1:0").unwrap();
+    let mut p = RawPublisher::connect(port);
+    let rtp = record_udp(&mut p, "/pub", media.local_addr().unwrap().port());
+    let bundle = &ts_fixture_packets(1)[0];
+    let request = format!(
+        "GET_PARAMETER {} RTSP/1.0\r\nCSeq: 90\r\nSession: {}\r\n\r\n",
+        p.uri("/pub"),
+        p.session_id()
+    );
+    let (head, tail) = request.as_bytes().split_at(20);
+    p.write_raw(head);
+
+    let t0 = Instant::now();
+    let mut seq = 0u16;
+    while t0.elapsed() < 3 * scaled(Duration::from_secs(1)) {
+        media
+            .send_to(&rtp_wrap(seq, 0, 0xA, 33, bundle), ("127.0.0.1", rtp))
+            .unwrap();
+        seq = seq.wrapping_add(1);
+        std::thread::sleep(Duration::from_millis(100));
+    }
+    p.write_raw(tail);
+    let (reply, eof) = p.read_until(b"\r\n\r\n", Instant::now() + scaled(Duration::from_secs(5)));
+    assert!(
+        !eof && reply.starts_with(b"RTSP/1.0 200"),
+        "a request completed {:?} after its first bytes, with media flowing: closed {eof}, reply {:?}",
+        t0.elapsed(),
+        String::from_utf8_lossy(&reply)
+    );
+    assert!(mount.publisher().is_some());
+    drop(p);
+    server.stop().ok();
+}
+
 /// A publisher that has not reached RECORD is governed by the session
 /// timeout alone.
 #[test]
