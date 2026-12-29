@@ -7,7 +7,10 @@ use std::io::{ErrorKind, Read, Write};
 #[cfg(target_os = "linux")]
 use std::net::Shutdown;
 use std::net::{SocketAddr, TcpStream};
+use std::sync::Arc;
 use std::time::{Duration, Instant};
+
+use tokio::time::Instant as Clock;
 
 use super::ServerState;
 use super::listener::run_listener;
@@ -17,7 +20,7 @@ use super::test_support::START;
 #[cfg(not(target_os = "linux"))]
 use super::test_support::TIMED_OUT;
 use super::test_support::{
-    RESET_WITHIN, Rig, WAIT, ask_until_blocked, builder, built, fixtures, started,
+    RESET_WITHIN, Rig, WAIT, ask_until_blocked, builder, built, busy, fixtures, paused, started,
 };
 #[cfg(target_os = "macos")]
 use super::test_support::{unacknowledged, unread};
@@ -426,25 +429,101 @@ fn a_stalled_reply_is_warned_of_once() {
     }
 }
 
-/// A Notice that waits behind a stalled write is no second warning.
+const REFUSED: &str = "was refused: the server had given the connection up";
+const TIMED_OUT_ITSELF: &str = "ran out of its own second";
+
+/// What a removal's Notice came to, from what the removal logged.
+fn notice(said: &Lines) -> &'static str {
+    let has = |level: &str, what: &str| said.of(level).iter().any(|l| l.contains(what));
+    if has("DEBUG", "Notice 5402 ANNOUNCE write failed") {
+        REFUSED
+    } else if has("WARN", "Notice 5402 ANNOUNCE write failed") {
+        "failed with an error that is warned of"
+    } else if has("WARN", "Notice 5402 ANNOUNCE timed out") {
+        TIMED_OUT_ITSELF
+    } else if has("INFO", "Notice 5402 ANNOUNCE sent") {
+        "was sent"
+    } else {
+        "was not written: the connection was no longer on the mount"
+    }
+}
+
+/// A Notice that waits behind a stalled write is no second warning. The
+/// connection is served on this thread under a paused clock, which stands
+/// until the removal waits for the writer: the write timeout then passes
+/// behind the Notice, and long before the Notice's own second, which is
+/// counted in real time.
 #[test]
 fn a_notice_behind_a_stalled_write_is_not_warned_of() {
-    // On a slow machine the reset can come before the Notice.
-    for _ in 0..10 {
-        let (rig, port) = plain();
-        let reader = playing(port);
-        rig.fill(&reader);
-        let lines = Lines::default();
-        tracing::subscriber::with_default(lines.clone(), || {
-            rig.server.remove_mount("/live").unwrap();
-        });
-        let said = lines.of("DEBUG");
-        if said.iter().any(|l| l.contains("Notice 5402")) {
-            assert_eq!(lines.warnings(), [""; 0]);
-            return;
+    let rig = built(builder("rtsp://127.0.0.1:0", WRITE_TIMEOUT));
+    paused(rig, async |server| {
+        let (port, rig) = (server.port, server.rig.clone());
+        let said = Lines::default();
+        let (logs, removes) = (said.clone(), rig.clone());
+        let (reader, removal) = busy(move || {
+            let reader = playing(port);
+            removes.fill(&reader);
+            let sessions = removes.state().sessions.lock().unwrap().clone();
+            let [session] = &sessions[..] else {
+                panic!("{} connections", sessions.len())
+            };
+            let handles = Arc::strong_count(&session.writer);
+            let removal = std::thread::spawn({
+                let rig = removes.clone();
+                move || {
+                    let began = Instant::now();
+                    tracing::subscriber::with_default(logs, || {
+                        rig.server.remove_mount("/live").unwrap();
+                    });
+                    began.elapsed()
+                }
+            });
+            // The removal takes a handle of the writer once it has found the
+            // connection on the mount, and then waits for the writer. Looked
+            // for without a sleep: the sooner the clock runs, the less time
+            // the reader's system has to take the write after all.
+            println!("waiting until the removal asks for the writer");
+            let began = Instant::now();
+            while Arc::strong_count(&session.writer) == handles {
+                assert!(
+                    began.elapsed() < scaled(WAIT),
+                    "the row's precondition is not met: the removal never asked for the writer"
+                );
+                std::thread::yield_now();
+            }
+            (reader, removal)
+        })
+        .await;
+        let waited = rig.server.interleaved_write_probe().0 == 1 && !removal.is_finished();
+        // Only now the clock runs, up to the end of the write that waits.
+        let began = Clock::now();
+        while rig.server.interleaved_write_probe().0 != 0 && began.elapsed() < WAIT {
+            tokio::time::sleep(WRITE_TIMEOUT / 10).await;
         }
-    }
-    panic!("the row's precondition is not met: no Notice met the stalled write");
+        let ended_after = began.elapsed();
+        let took = busy(move || removal.join().unwrap()).await;
+
+        let ended = notice(&said);
+        let row = format!(
+            "the Notice {ended}. The write still waited when the removal had asked for the \
+             writer: {waited}; it ended after {ended_after:?} of the server's clock; the \
+             removal took {took:?} and logged {:#?}",
+            said.of("")
+        );
+        println!("{row}");
+        assert!(waited, "the row's precondition is not met: {row}");
+        // The Notice's own time is warned of by design; any other warning
+        // of the removal is the second one.
+        if ended != TIMED_OUT_ITSELF {
+            assert_eq!(said.warnings(), [""; 0], "a second warning: {row}");
+        }
+        assert_eq!(ended, REFUSED, "the row's precondition is not met: {row}");
+
+        // The one warning is the stalled connection's own.
+        let peer = reader.local_addr().unwrap();
+        busy(move || rig.until_reset(port, &reader)).await;
+        assert_one(&server.lines.warnings(), peer);
+    });
 }
 
 #[cfg(feature = "rtsp-server-tls")]

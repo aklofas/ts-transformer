@@ -440,7 +440,6 @@ pub(super) fn ask_until_blocked(tcp: &TcpStream, mut peer: impl Write, request: 
 /// A server on this thread, for whose connections the system says "over the
 /// limit" while `over` is set. The clock is paused.
 pub(super) struct Paused {
-    #[cfg_attr(not(target_os = "linux"), allow(dead_code))]
     pub(super) rig: Arc<Rig>,
     pub(super) port: u16,
     #[cfg_attr(not(target_os = "linux"), allow(dead_code))]
