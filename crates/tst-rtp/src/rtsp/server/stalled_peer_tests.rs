@@ -444,15 +444,16 @@ fn notice(said: &Lines) -> &'static str {
     } else if has("INFO", "Notice 5402 ANNOUNCE sent") {
         "was sent"
     } else {
-        "was not written: the connection was no longer on the mount"
+        "was not written, and the removal logged nothing of it"
     }
 }
 
 /// A Notice that waits behind a stalled write is no second warning. The
 /// connection is served on this thread under a paused clock, which stands
-/// until the removal waits for the writer: the write timeout then passes
-/// behind the Notice, and long before the Notice's own second, which is
-/// counted in real time.
+/// until the removal is about to ask for the writer: the write timeout then
+/// passes long before the Notice's own second, which is counted in real
+/// time. A Notice that comes to the writer only after the stalled write has
+/// ended is refused all the same.
 #[test]
 fn a_notice_behind_a_stalled_write_is_not_warned_of() {
     let rig = built(builder("rtsp://127.0.0.1:0", WRITE_TIMEOUT));
@@ -479,10 +480,10 @@ fn a_notice_behind_a_stalled_write_is_not_warned_of() {
                 }
             });
             // The removal takes a handle of the writer once it has found the
-            // connection on the mount, and then waits for the writer. Looked
-            // for without a sleep: the sooner the clock runs, the less time
-            // the reader's system has to take the write after all.
-            println!("waiting until the removal asks for the writer");
+            // connection on the mount, just before it asks for the writer.
+            // Looked for without a sleep: the sooner the clock runs, the less
+            // time the reader's system has to take the write after all.
+            println!("waiting until the removal has its handle of the writer");
             let began = Instant::now();
             while Arc::strong_count(&session.writer) == handles {
                 assert!(
@@ -505,8 +506,8 @@ fn a_notice_behind_a_stalled_write_is_not_warned_of() {
 
         let ended = notice(&said);
         let row = format!(
-            "the Notice {ended}. The write still waited when the removal had asked for the \
-             writer: {waited}; it ended after {ended_after:?} of the server's clock; the \
+            "the Notice {ended}. The write still waited when the removal had its handle of \
+             the writer: {waited}; it ended after {ended_after:?} of the server's clock; the \
              removal took {took:?} and logged {:#?}",
             said.of("")
         );
@@ -518,6 +519,12 @@ fn a_notice_behind_a_stalled_write_is_not_warned_of() {
             assert_eq!(said.warnings(), [""; 0], "a second warning: {row}");
         }
         assert_eq!(ended, REFUSED, "the row's precondition is not met: {row}");
+        // The clock stood since before the write began to wait: a write
+        // that ended sooner did not end by the write timeout.
+        assert!(
+            ended_after >= WRITE_TIMEOUT,
+            "the write that waited ended before the write timeout: {row}"
+        );
 
         // The one warning is the stalled connection's own.
         let peer = reader.local_addr().unwrap();
