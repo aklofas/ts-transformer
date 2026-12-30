@@ -224,4 +224,22 @@ class MuxerConfigTest {
         new Muxer(MuxerConfig.builder().addVideo(0x1011, VideoCodec.H264)
             .psiIntervalMs(201).build()).close();
     }
+
+    @Test
+    void aNegativePsiIntervalIsConfigInvalid() {
+        MuxerConfig cfg = MuxerConfig.builder().addVideo(0x1011, VideoCodec.H264)
+            .psiIntervalMs(-1).build();
+        org.tstrans.MuxException e = assertThrows(org.tstrans.MuxException.class,
+            () -> new Muxer(cfg).close());
+        assertEquals(org.tstrans.MuxException.Kind.CONFIG_INVALID, e.kind());
+    }
+
+    @Test
+    void aNegativeBufferPacketsIsConfigInvalid() {
+        MuxerConfig cfg = MuxerConfig.builder().addVideo(0x1011, VideoCodec.H264)
+            .bufferPackets(-1).build();
+        org.tstrans.MuxException e = assertThrows(org.tstrans.MuxException.class,
+            () -> new Muxer(cfg).close());
+        assertEquals(org.tstrans.MuxException.Kind.CONFIG_INVALID, e.kind());
+    }
 }

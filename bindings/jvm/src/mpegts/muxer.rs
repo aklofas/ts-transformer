@@ -348,6 +348,22 @@ pub(crate) fn build_muxer_config_from_arrays<'local>(
         prog.pcr_pid(pcr_pid as u16);
     }
 
+    // Neither has a maximum in the core that would refuse the wrapped value
+    // of a negative Java int.
+    for (field, value) in [
+        ("psiIntervalMs", psi_interval_ms),
+        ("bufferPackets", buffer_packets),
+    ] {
+        if value < 0 {
+            throw_mux(
+                env,
+                BindingErrorKind::ConfigInvalid,
+                &format!("{field} must not be negative, got {value}"),
+            );
+            return Err(());
+        }
+    }
+
     let mut b = MuxerConfig::builder();
     b.add_program(prog.build());
     b.pcr_interval_ms(pcr_interval_ms as u32);
