@@ -130,7 +130,7 @@ mpv    'http://localhost:8080/playlist.m3u8'
 
 | Mode | Playlist behavior | ENDLIST written? | Disk eviction? |
 |---|---|---|---|
-| `HlsMode::Live` | Rolling window: the `playlist_window` newest segments, more while fewer would hold less than three target durations | On `finish()` | Yes — a segment that has left the playlist stays, and is still served, for its own length plus that of the longest playlist that named it; a later cut then deletes it |
+| `HlsMode::Live` | Rolling window: the `playlist_window` newest segments, more while fewer would hold less than three target durations | On `finish()` | Yes — a segment that has left the playlist stays, and is still served, for its own length plus that of the longest playlist so far (at least `playlist_window` target durations); a later cut deletes it |
 | `HlsMode::Event` | Monotone-growing | On `finish()` | No |
 | `HlsMode::Vod` | Same as Event, but no playlist is served or written until `finish` | On `finish()` | No |
 
