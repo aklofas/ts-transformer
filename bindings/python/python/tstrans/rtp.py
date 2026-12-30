@@ -187,7 +187,11 @@ class RtspServerConfig:
     """Per-mount broadcast channel capacity (frames): 1 to 8192, else
     `ValueError`. Slow peers drop oldest beyond this; the muxer is never
     back-pressured. The channel holds this many frames rounded up to a power
-    of two. It is allocated whole when a mount is made: 56 bytes a frame
+    of two. A frame carries up to 1 316 bytes of MPEG-TS, and one push queues
+    all its frames at once: at the default a push of more than about 337 kB
+    can cost a peer the first frames of that very push. Set more frames than
+    the largest key frame takes, about 390 for one of 500 000 bytes. The
+    channel is allocated whole when a mount is made: 56 bytes a frame
     (64 on macOS), and up to about 1.4 KB a frame while a reader lags. A mount
     whose publisher sends MPEG-TS can then hold up to 65 424 bytes more in
     all."""

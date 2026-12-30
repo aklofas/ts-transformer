@@ -1628,8 +1628,11 @@ with RtspServer.start(cfg) as server:
 `publish_idle_timeout_ms`, `allow_udp_media`, `accept_digest_without_qop`,
 `max_readers`, `undelivered_timeout_ms`, `write_timeout_ms`,
 `publisher_recv_buffer`, `reader_send_buffer`).
-For an `rtsps://`
-server, bind `bind_addr="rtsps://host:port"` and set `tls_cert` /
+`fanout_capacity`, the frames a mount queues for its readers, is 1 to 8192
+(256 by default), else `ValueError`. A frame carries up to 1 316 bytes and one
+push queues all its frames at once, so set more than the largest key frame
+takes (about 390 for one of 500 000 bytes).
+For an `rtsps://` server, bind `bind_addr="rtsps://host:port"` and set `tls_cert` /
 `tls_key` to PEM certificate-chain / private-key file paths (set
 together, or `__post_init__` raises `ValueError`; unreadable paths raise
 `RtspError(TLS)` at `start()`). `start()` refuses a `bind_addr` that

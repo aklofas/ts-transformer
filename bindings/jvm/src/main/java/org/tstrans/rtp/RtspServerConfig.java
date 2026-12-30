@@ -282,7 +282,10 @@ public final class RtspServerConfig {
         /**
          * How many frames a mount's queue holds for its readers (default 256), rounded up to a
          * power of two. A reader that falls behind by more loses the oldest ones; the muxer is
-         * never held back. The queue is allocated whole when a mount is made: 56 bytes a frame
+         * never held back. A frame carries up to 1&nbsp;316 bytes of MPEG-TS, and one push queues
+         * all its frames at once: at the default a push of more than about 337&nbsp;kB can cost a
+         * reader the first frames of that very push. Set more frames than the largest key frame
+         * takes, about 390 for one of 500&nbsp;000 bytes. The queue is allocated whole when a mount is made: 56 bytes a frame
          * (64 on macOS), and up to about 1.4&nbsp;KB a frame while a reader lags. A mount whose
          * publisher sends MPEG-TS can then hold up to 65&nbsp;424 bytes more in all.
          *

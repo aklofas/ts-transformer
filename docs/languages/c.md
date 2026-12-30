@@ -444,6 +444,14 @@ look at the connections, within about 50 ms, so another can be reset in the
 place of one whose peer has just caught up. Linux and Android only: elsewhere
 the value is checked and has no effect.
 
+`tst_rtsp_server_builder_fanout_capacity(builder, frames)` sets how many
+frames a mount queues for its readers (256 by default; 0 is taken as 1). A
+value above 8192 makes `tst_rtsp_server_builder_start` return NULL with
+`TST_E_INVALID_CONFIG`. A reader that falls behind by more loses the oldest
+frames. A frame carries up to 1 316 bytes and one push queues all its frames at
+once, so set more than the largest key frame takes (about 390 for one of
+500 000 bytes).
+
 Three more settings bound a live connection (C ABI 0.39; a value outside a
 range is reported by `tst_rtsp_server_builder_start` as
 `TST_E_INVALID_CONFIG`).
