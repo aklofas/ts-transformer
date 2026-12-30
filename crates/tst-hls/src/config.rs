@@ -103,11 +103,12 @@ pub struct HlsConfig {
     /// Operations are pinned to the validated directory: a later rename of
     /// its pathname does not redirect them.
     pub output_dir: PathBuf,
-    /// Maximum segment duration (default 4 s; at least 500 ms); the playlist
+    /// Target segment duration (default 4 s; at least 500 ms); the playlist
     /// advertises its ceiling as `#EXT-X-TARGETDURATION`. Segments cut on
     /// `cut_segment()` calls; a `MuxPublisher` makes them on the first
-    /// keyframe at or after this duration of media time, earlier when a
-    /// segment would otherwise round above the target. A raw `push_ts` relay
+    /// keyframe at or after this duration of media time, or on another frame
+    /// when the segment would otherwise become 499 ms longer than it and
+    /// round above the target. A raw `push_ts` relay
     /// is cut when this duration of wall clock has passed since the segment
     /// opened; so is a `MuxPublisher` stream without video, or one push early
     /// when the next would make the segment too long to list truly.
