@@ -140,7 +140,10 @@ const DRAIN_SLACK: Duration = Duration::from_millis(50);
 /// A connection lost before the end can be asked only until libsrt removes
 /// its socket, which it does within about a second. Until then `finish`
 /// returns `Ok` when everything was acknowledged and `Broken` with the count
-/// when not. After that, and after a send or a receive that met the loss and
+/// when not. libsrt refuses its drop count for such a connection, so the
+/// count is then the one read after the end's last send: what that send
+/// dropped is reported, also when everything else was acknowledged. After
+/// that, and after a send or a receive that met the loss and
 /// gave the socket up, what the receiver got is not known, and `finish`
 /// returns `Broken` and says so. That includes a receiver that read
 /// everything and then left first.
@@ -212,6 +215,10 @@ struct End {
     linger: Duration,
     /// What libsrt had dropped as too late when the end began.
     dropped_before: u64,
+    /// libsrt's last answer for that count, taken after each send of the
+    /// end: it drops at a send, and refuses the count once the connection
+    /// has broken.
+    dropped: u64,
 }
 
 impl End {
@@ -437,7 +444,8 @@ impl SrtTransport {
                 cause: BrokenCause::Unspecified,
             });
         };
-        let mut dropped = socket.dropped_too_late().unwrap_or(0);
+        let last = self.end.as_ref().map_or(0, |end| end.dropped);
+        let mut dropped = socket.dropped_too_late().unwrap_or(last);
         let (linger, left, dropped_before) = match &self.end {
             Some(end) => (end.linger, end.clock.left(), end.dropped_before),
             None => (
@@ -509,6 +517,17 @@ impl SrtTransport {
             return Ok(());
         }
         Err(end.clock.refuse(Some(SrtErrno::Async.raw_code())))
+    }
+
+    /// After a send of an end: keeps libsrt's count of what it has dropped
+    /// as too late, for a `finish` that can no longer read it.
+    fn keep_the_dropped_count(&mut self) {
+        if let (Some(end), Some(socket)) = (&mut self.end, &self.socket)
+            && !self.cancel.is_cancelled()
+            && let Some(dropped) = socket.dropped_too_late()
+        {
+            end.dropped = dropped;
+        }
     }
 }
 
@@ -607,6 +626,7 @@ impl Transport for SrtTransport {
                 }
             }
         };
+        self.keep_the_dropped_count();
         let e = match result {
             Ok(()) => return Ok(()),
             Err(e) => self.cancelled_or(e),
@@ -645,6 +665,7 @@ impl Transport for SrtTransport {
             clock,
             linger,
             dropped_before,
+            dropped: dropped_before,
         });
         true
     }
@@ -1505,6 +1526,174 @@ mod tests {
                 assert!(matches!(e, TransportError::Backpressure { .. }), "{e:?}");
                 let expected = held + if drops_in_the_end { dropped } else { 0 };
                 assert_eq!(reported(&e) as u64, expected, "{drops_in_the_end}");
+            }
+        }
+
+        /// A UDP relay in front of a listener, standing for the network
+        /// between two hosts: it forwards both ways, and [`Relay::shutdown`]
+        /// sends the caller the SHUTDOWN packet a peer's close sends. A close
+        /// of the peer in this process would also wake libsrt's clean-up
+        /// thread, which removes a broken socket at once.
+        struct Relay {
+            addr: std::net::SocketAddr,
+            near: std::net::UdpSocket,
+            /// The caller's address and its SRT socket id, as the listener's
+            /// packets name it.
+            caller: Arc<std::sync::Mutex<Option<(std::net::SocketAddr, [u8; 4])>>>,
+            done: Arc<std::sync::atomic::AtomicBool>,
+        }
+
+        impl Relay {
+            fn to(listener: std::net::SocketAddr) -> Self {
+                use std::net::UdpSocket;
+                use std::sync::atomic::Ordering;
+                let near = UdpSocket::bind("127.0.0.1:0").expect("bind");
+                let far = UdpSocket::bind("127.0.0.1:0").expect("bind");
+                far.connect(listener).expect("connect");
+                for socket in [&near, &far] {
+                    socket
+                        .set_read_timeout(Some(Duration::from_millis(50)))
+                        .expect("a read timeout");
+                }
+                let relay = Self {
+                    addr: near.local_addr().expect("address"),
+                    near: near.try_clone().expect("clone"),
+                    caller: Arc::default(),
+                    done: Arc::default(),
+                };
+                let (up_far, up_caller, up_done) = (
+                    far.try_clone().expect("clone"),
+                    Arc::clone(&relay.caller),
+                    Arc::clone(&relay.done),
+                );
+                let up_near = near.try_clone().expect("clone");
+                std::thread::spawn(move || {
+                    let mut buf = [0; 2048];
+                    while !up_done.load(Ordering::SeqCst) {
+                        if let Ok((n, from)) = up_near.recv_from(&mut buf) {
+                            up_caller.lock().unwrap().get_or_insert((from, [0; 4])).0 = from;
+                            let _ = up_far.send(&buf[..n]);
+                        }
+                    }
+                });
+                let (caller, done) = (Arc::clone(&relay.caller), Arc::clone(&relay.done));
+                std::thread::spawn(move || {
+                    let mut buf = [0; 2048];
+                    while !done.load(Ordering::SeqCst) {
+                        let Ok(n) = far.recv(&mut buf) else { continue };
+                        let to = caller.lock().unwrap().as_mut().map(|c| {
+                            if n >= 16 {
+                                c.1.copy_from_slice(&buf[12..16]);
+                            }
+                            c.0
+                        });
+                        if let Some(to) = to {
+                            let _ = near.send_to(&buf[..n], to);
+                        }
+                    }
+                });
+                relay
+            }
+
+            /// What the caller gets when its peer closes: a SHUTDOWN control
+            /// packet for its socket.
+            fn shutdown(&self) {
+                let (to, id) = self.caller.lock().unwrap().expect("a caller");
+                let mut packet = [0u8; 20];
+                packet[..2].copy_from_slice(&[0x80, 0x05]);
+                packet[12..16].copy_from_slice(&id);
+                self.near.send_to(&packet, to).expect("sent");
+            }
+        }
+
+        impl Drop for Relay {
+            fn drop(&mut self) {
+                self.done.store(true, std::sync::atomic::Ordering::SeqCst);
+            }
+        }
+
+        /// A send of the end made libsrt drop; the receiver then took and
+        /// acknowledged the rest and left. libsrt refuses its statistics for
+        /// the broken connection while it still answers 0 bytes held: the
+        /// drop is counted from the last answer it gave. Without a drop the
+        /// same end is a success.
+        #[test]
+        fn srt_finish_counts_a_drop_of_the_end_after_the_receiver_left_loopback() {
+            if std::env::var_os("SKIP_LOOPBACK").is_some() {
+                eprintln!("SKIP: loopback unavailable");
+                return;
+            }
+            for drops in [true, false] {
+                let mut listener = SrtListenerBuilder::new()
+                    .too_late_packet_drop(true)
+                    .bind("127.0.0.1:0")
+                    .expect("bind");
+                let relay = Relay::to(listener.local_addr().expect("address"));
+                let (leave, stay) = mpsc::channel::<()>();
+                let reader = std::thread::spawn(move || {
+                    let (mut peer, _) = listener.accept().expect("accept");
+                    peer.set_recv_timeout(Some(Duration::from_millis(20)))
+                        .expect("a receive timeout");
+                    while stay.try_recv().is_err() {
+                        let _ = peer.recv(&mut [0; 1500]);
+                    }
+                });
+                // A link slower than what is queued keeps a backlog in
+                // libsrt's send buffer while the receiver reads all it gets.
+                let config = SrtSocketConfig {
+                    linger: Some(Duration::ZERO),
+                    max_bandwidth: Some(MaxBandwidth::Limited(50_000)),
+                    ..SrtSocketConfig::default()
+                };
+                let socket = SrtSocket::connect_with(&config, relay.addr).expect("connect");
+                let mut t = SrtTransport::new(socket);
+                if drops {
+                    // About 5 s of sending.
+                    for _ in 0..200 {
+                        t.send_bytes(&[0x47; 1316]).expect("room");
+                    }
+                    // libsrt drops at a send what it has held for over 1 s.
+                    std::thread::sleep(Duration::from_millis(1_300));
+                }
+                assert!(t.begin_end(None));
+                t.send_bytes(&[0x47; 1316]).expect("sent");
+                let socket = t.socket.as_ref().expect("connected");
+                let dropped = socket.dropped_too_late().expect("dropped");
+                assert_eq!(dropped > 0, drops, "{dropped}");
+
+                let deadline = Instant::now() + scaled(Duration::from_secs(10));
+                while socket.unacknowledged() != Some(0) {
+                    assert!(Instant::now() < deadline, "never acknowledged");
+                    std::thread::sleep(Duration::from_millis(5));
+                }
+                relay.shutdown();
+                // No pause: libsrt's clean-up thread removes the socket at
+                // its next pass, within a second.
+                while socket.state() == SrtSocketState::Connected {
+                    assert!(Instant::now() < deadline, "the close never showed");
+                    std::thread::yield_now();
+                }
+                assert_eq!(
+                    (socket.unacknowledged(), socket.dropped_too_late()),
+                    (Some(0), None),
+                    "the row's precondition is not met: a broken connection that libsrt \
+                     still holds answers for its bytes and refuses its statistics"
+                );
+
+                let r = t.finish();
+                leave.send(()).expect("the reader runs");
+                reader.join().expect("reader");
+                if drops {
+                    let e = r.expect_err("libsrt dropped data of this end");
+                    assert!(
+                        matches!(&e, TransportError::Broken { msg, .. }
+                            if msg.contains("bytes were not acknowledged")),
+                        "{e:?}"
+                    );
+                    assert_eq!(reported(&e) as u64, dropped);
+                } else {
+                    assert_eq!(r, Ok(()));
+                }
             }
         }
 
