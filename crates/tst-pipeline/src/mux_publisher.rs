@@ -99,10 +99,10 @@ impl MuxPublisherStatsHandle {
 ///    it would round above `ceil(min)`, the advertised target (RFC 8216
 ///    §4.3.3.1), even when the GOP is longer than the target. The new
 ///    segment starts on this AU, a non-keyframe when the GOP is too long.
-/// 4. **An encoder reset** (an AU more than 1 s before the segment's start)
-///    and, when `min` is `Some`, **an AU whose span already reaches
-///    `min + 499 ms`** (a gap longer than rule 3 predicted) both close the
-///    segment and mark the next one discontinuous
+/// 4. **An encoder reset** (an AU more than 1 s before the segment's start
+///    or before the AU pushed last) and, when `min` is `Some`, **an AU whose
+///    span already reaches `min + 499 ms`** (a gap longer than rule 3
+///    predicted) both close the segment and mark the next one discontinuous
 ///    ([`Publisher::cut_segment_discontinuous`]). Raw 33-bit PTS are
 ///    compared modulo the PTS period, so a wrap is a small forward step,
 ///    not a reset. A reset closes with the span up to the previous AU. A
@@ -114,11 +114,16 @@ impl MuxPublisherStatsHandle {
 ///    marks each discontinuous: the target is shorter than the frame
 ///    interval. The new segment starts on this AU.
 ///
-///    The 1 s is also the presentation-reorder limit. When a cut opens a
-///    segment on an AU whose decode-order successors present more than 1 s
-///    earlier (B-frames at about one frame per second), the first of them
-///    reads as an encoder reset: the segment closes and the next one is
-///    marked discontinuous.
+///    After a cut of the caller's ([`MuxPublisher::cut_segment`]) the shell
+///    has no segment open. An AU more than 1 s before the AU pushed last
+///    is a reset there too: what the publisher holds open without video is
+///    closed, timed by the publisher (a cut with a zero duration), and the
+///    segment this AU opens is marked discontinuous.
+///
+///    The 1 s is also the presentation-reorder limit. An AU that presents
+///    more than 1 s before the AU pushed last (B-frames at one or two
+///    frames per second) reads as an encoder reset: the segment closes and
+///    the next one is marked discontinuous.
 ///
 /// A keyframe or forced cut closes the segment with EXTINF = the exact PTS
 /// span `segment_start..this AU`. Every cut asks the caller to re-emit
@@ -247,7 +252,7 @@ impl<P: Publisher> Segmented<P> {
         span: Duration,
         key_frame: bool,
     ) -> Option<Cut> {
-        if media_delta(start, pts) < -REORDER_TOLERANCE_TICKS {
+        if is_reset(start, pts) || self.last_video_pts.is_some_and(|last| is_reset(last, pts)) {
             return Some(Cut::Discontinuity);
         }
         let Some(min) = self.min_segment else {
@@ -396,6 +401,15 @@ impl<P: Publisher + Send> Transport for Segmented<P> {
                 }
                 cut = true;
             }
+        } else if self.last_video_pts.is_some_and(|last| is_reset(last, pts)) {
+            // No segment of the shell's is open (the caller cut), and the
+            // timeline restarts all the same: what the publisher holds open
+            // without video is closed, and the next segment is marked.
+            tracing::debug!("segment marked on a backward PTS step behind a cut");
+            if let Err(e) = self.cut(Duration::ZERO, true) {
+                return Err(self.fail(e));
+            }
+            cut = true;
         }
         if self.segment_start_pts.is_none() {
             self.segment_start_pts = Some(pts);
@@ -523,9 +537,10 @@ impl<P: Publisher + Send> MuxPublisher<P> {
     /// when the segment would otherwise reach `min + 499 ms` by the next AU
     /// (so, at a steady frame cadence, no `#EXTINF` rounds above the
     /// target); without one, every keyframe does. An AU more than 1 s before
-    /// the segment's start (a restarted timeline; a raw 33-bit PTS wrap is
-    /// not one) also begins one, as does, with `min`, an AU already
-    /// `min + 499 ms` past it (a forward gap). See [`Segmented`] for the
+    /// the segment's start or before the AU pushed last (a restarted
+    /// timeline; a raw 33-bit PTS wrap is not one) also begins one, as does,
+    /// with `min`, an AU already `min + 499 ms` past the segment's start (a
+    /// forward gap). See [`Segmented`] for the
     /// full rules. Keep the GOP at or under `min` and every segment opens
     /// PAT → PMT → IDR (RFC 8216 §3). The stream-head AU (no open segment
     /// yet) opens the first segment without a spurious zero-duration cut.
@@ -545,8 +560,8 @@ impl<P: Publisher + Send> MuxPublisher<P> {
     ///
     /// **Caller invariant:** `dts <= pts` per H.222.0 §2.4.3.6. The muxer
     /// does not enforce it, and segment cuts and pacing follow the PTS.
-    /// A reorder of more than 1 s after a cut reads as an encoder reset;
-    /// see rule 4 on [`Segmented`].
+    /// A reorder of more than 1 s reads as an encoder reset; see rule 4 on
+    /// [`Segmented`].
     pub fn push_video_with_dts(
         &self,
         nal: &[u8],
@@ -792,9 +807,15 @@ impl<E: std::error::Error + Send + Sync + 'static> MuxPublisherError<E> {
 /// which a client rounding half up reads as 5.
 const FORCED_CUT_MARGIN: Duration = Duration::from_millis(499);
 
-/// How far a video AU's PTS may fall before its segment's start and still
-/// count as frame reordering rather than a restarted timeline: 1 s.
+/// How far a video AU's PTS may fall before its segment's start, or before
+/// the AU pushed last, and still count as frame reordering rather than a
+/// restarted timeline: 1 s.
 const REORDER_TOLERANCE_TICKS: i64 = 90_000;
+
+/// Whether an AU at `pts` lies further before `from` than reordering goes.
+fn is_reset(from: Pts90khz, pts: Pts90khz) -> bool {
+    media_delta(from, pts) < -REORDER_TOLERANCE_TICKS
+}
 
 /// The 33-bit PTS period, in 90 kHz ticks.
 const PTS_PERIOD: i64 = 1 << 33;
@@ -2697,6 +2718,68 @@ mod tests {
             [Duration::ZERO, gap_cap(Duration::from_secs(1))]
         );
         assert_eq!(discontinuities_for_feed(bound, &feed), [0, 1]);
+    }
+
+    /// A source that plays the same 2 s again and again under a 4 s target:
+    /// each restart lies after the open segment's start, and more than 1 s
+    /// before the unit pushed last.
+    #[test]
+    fn a_restart_to_after_the_segments_start_cuts_and_is_marked() {
+        let lap: Vec<(i64, bool)> = (0..60).map(|f| (f * FRAME_30FPS, f == 0)).collect();
+        let feed = [lap.clone(), lap.clone(), lap].concat();
+        let to_last = ticks(59 * FRAME_30FPS);
+        assert_eq!(cuts_for_feed(TARGET, &feed), [to_last, to_last]);
+        assert_eq!(discontinuities_for_feed(TARGET, &feed), [0, 1]);
+    }
+
+    /// The step back that counts is one of more than 1 s, from the unit
+    /// pushed last as from the segment's start.
+    #[test]
+    fn a_unit_a_second_before_the_last_one_is_reordered_and_one_further_back_a_restart() {
+        let feed = [(0, true), (180_000, false), (90_000, false)];
+        assert!(cuts_for_feed(TARGET, &feed).is_empty());
+        let feed = [(0, true), (180_000, false), (89_999, false)];
+        assert_eq!(cuts_for_feed(TARGET, &feed), [ticks(180_000)]);
+        assert_eq!(discontinuities_for_feed(TARGET, &feed), [0]);
+    }
+
+    /// The caller's cut leaves no segment of the shell's open, and the
+    /// timeline restarts all the same: the segment the next unit opens is
+    /// marked, and one that goes on or is only reordered is not.
+    #[test]
+    fn a_restart_behind_the_callers_cut_is_marked() {
+        for pts in [0, 10_800_000 - 90_001] {
+            let seen = cuts_behind_a_callers_cut(pts);
+            assert_eq!(seen.cuts[1..], [Duration::ZERO], "video returns at {pts}");
+            assert_eq!(seen.discontinuous, [1], "video returns at {pts}");
+        }
+        for pts in [10_800_000 + 3_000, 10_800_000 - 90_000] {
+            let seen = cuts_behind_a_callers_cut(pts);
+            assert_eq!(seen.cuts.len(), 1, "video returns at {pts}");
+            assert!(seen.discontinuous.is_empty(), "video returns at {pts}");
+        }
+    }
+
+    /// Video at 120 s less one frame and at 120 s, the caller's cut, then a
+    /// unit at `pts`: the cuts the publisher saw, without `finish`'s.
+    fn cuts_behind_a_callers_cut(pts: i64) -> RecordingPublisher {
+        let p = RecordingPublisher {
+            cuts: vec![],
+            discontinuous: vec![],
+            segment_duration: TARGET,
+        };
+        let mp = MuxPublisher::with_config(p, test_muxer_config()).unwrap();
+        let au = h264_au();
+        mp.push_video(&au, Pts90khz::new(10_800_000 - 3_000), true)
+            .unwrap();
+        mp.push_video(&au, Pts90khz::new(10_800_000), false)
+            .unwrap();
+        mp.cut_segment().unwrap();
+        mp.push_video(&au, Pts90khz::new(pts), true).unwrap();
+        let mut p = mp.finish().unwrap();
+        p.cuts.pop();
+        assert_eq!(p.cuts[0], ticks(3_000));
+        p
     }
 
     #[test]

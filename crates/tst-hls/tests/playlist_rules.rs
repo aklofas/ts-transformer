@@ -142,6 +142,50 @@ fn an_encoder_reset_is_marked_on_the_first_segment_after_it() {
     );
 }
 
+/// A source that plays the same two seconds again and again under a 4 s
+/// target restarts after each segment's start: every lap is published as a
+/// segment of its own, marked from the second on.
+#[test]
+fn a_source_that_repeats_a_timeline_shorter_than_the_target_is_published_lap_by_lap() {
+    let dir = tmpdir("laps");
+    let shell = shell(&dir, HlsMode::Event, Duration::from_secs(4), 6);
+    let mut versions = Vec::new();
+    for _ in 0..3 {
+        push_video(&shell, &dir, 0, 2 * SECOND, &mut versions);
+    }
+    assert_eq!(
+        sequence_numbers(&on_disk(&dir)),
+        [(0, 0), (1, 1)],
+        "before the end:\n{}",
+        on_disk(&dir)
+    );
+    finish(shell);
+
+    let playlist = on_disk(&dir);
+    assert_eq!(
+        sequence_numbers(&playlist),
+        [(0, 0), (1, 1), (2, 2)],
+        "{playlist}"
+    );
+    assert!(extinf(&playlist).iter().all(|d| *d < 2.0), "{playlist}");
+}
+
+/// §4.3.2.3 behind a cut of the caller's: the timeline that restarts after
+/// it is marked on the segment the cut began.
+#[test]
+fn an_encoder_reset_behind_a_callers_cut_is_marked() {
+    let dir = tmpdir("reset-behind-cut");
+    let shell = shell(&dir, HlsMode::Event, Duration::from_secs(4), 6);
+    let mut versions = Vec::new();
+    push_video(&shell, &dir, 120 * SECOND, 122 * SECOND, &mut versions);
+    shell.cut_segment().unwrap();
+    push_video(&shell, &dir, 0, 2 * SECOND, &mut versions);
+    finish(shell);
+
+    let playlist = on_disk(&dir);
+    assert_eq!(sequence_numbers(&playlist), [(0, 0), (1, 1)], "{playlist}");
+}
+
 /// §6.2.2: a segment keeps its Discontinuity Sequence Number in every version
 /// of a LIVE playlist, whatever was removed before it; §6.2.1: the header tag
 /// is there from the first version on and only counts up.
