@@ -237,7 +237,8 @@ impl fmt::Display for Undelivered {
 /// while the send buffer takes them; then the write side is shut and, when
 /// nothing was left unwritten, the socket is read and discarded until the
 /// peer's end of file, the deadline, `stop()`, [`CLOSE_DISCARD_CAP`] or an
-/// error. The descriptor itself stays open (it closes with the transport);
+/// error. With records left unwritten, only what has already arrived is
+/// read. The descriptor itself stays open (it closes with the transport);
 /// the kernel keeps sending what it holds.
 ///
 /// `stalled` stands in for the kernel's count of unsent bytes where the
@@ -256,6 +257,9 @@ pub(crate) fn close_in_order(
         InnerStream::Tls(t) => {
             let (left, err) = t.write_out(&mut deadline, stop);
             if left > 0 {
+                // Left unread, what has arrived would make the descriptor's
+                // close a reset. The loss is reported below either way.
+                let _ = t.sock_mut().discard_arrived();
                 let _ = t.sock_mut().shutdown(Shutdown::Write);
                 let (why, errno_code) = match err {
                     Some(e) => (format!("write error: {e}"), e.raw_os_error()),

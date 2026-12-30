@@ -583,6 +583,43 @@ fn sender_and_silent_receiver(
     (t, receiver, raw)
 }
 
+/// A close that gives up with records left has read what arrived by then:
+/// bytes left unread would make the descriptor's close a reset, and the
+/// receiver would lose what the kernel still held for it as well. The
+/// receiver writes in the close's own `stop`, behind the write-out's first
+/// reading, and the stop then ends the close.
+#[test]
+fn a_close_that_gives_up_with_records_left_has_read_what_arrived_loopback() {
+    let (mut t, _receiver, raw) = sender_and_silent_receiver("", Some(4096));
+    let InnerStream::Tls(s) = &mut t.inner else {
+        panic!("a tcps:// sender");
+    };
+    let ours = s.sock_mut().get_ref().try_clone().expect("a handle");
+    let wrote = Cell::new(false);
+    let stop = || {
+        if !wrote.replace(true) {
+            (&raw).write_all(&[0x5A; 64]).expect("the receiver's write");
+            let until = Instant::now() + scaled(Duration::from_secs(10));
+            while !matches!(ours.peek(&mut [0u8; 1]), Ok(1)) {
+                assert!(
+                    Instant::now() < until,
+                    "the receiver's bytes did not arrive"
+                );
+                thread::sleep(Duration::from_millis(1));
+            }
+        }
+        true
+    };
+    let closed = Closed::within(&mut t, AMPLE, &stop);
+    closed.assert_records_left("the receiver wrote 64 bytes in the first stop");
+    assert!(wrote.get(), "the close never asked its stop: {closed:?}");
+    assert_eq!(
+        discard(&mut t),
+        0,
+        "bytes that had arrived were left unread: {closed:?}"
+    );
+}
+
 /// A wait never outlasts the time the close has left, however long the
 /// step.
 #[test]
