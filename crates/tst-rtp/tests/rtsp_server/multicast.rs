@@ -458,7 +458,11 @@ fn a_multicast_mount_has_its_sender_subscribed_when_it_is_handed_out() {
     let server = RtspServer::bind("rtsp://127.0.0.1:0").unwrap();
     for n in 0..32 {
         let mount = server
-            .add_multicast_mount(&format!("/mc{n}"), make_muxer_cfg(), "rtp://239.0.0.1:5004")
+            .add_multicast_mount(
+                &format!("/mc{n}"),
+                make_muxer_cfg(),
+                "rtp://239.0.0.1:5004?ttl=1&iface=127.0.0.1",
+            )
             .unwrap();
         assert_eq!(
             mount.peer_count(),
