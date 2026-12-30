@@ -52,6 +52,10 @@ pub(crate) unsafe fn ffi_slice<'a>(
     len: usize,
     name: &str,
 ) -> Result<&'a [u8], i32> {
+    #[cfg(all(test, feature = "tcp"))]
+    if fault::take() {
+        panic!("injected fault while an entry point prepares its arguments");
+    }
     if len == 0 {
         return Ok(&[]);
     }
@@ -70,6 +74,25 @@ pub(crate) unsafe fn ffi_slice<'a>(
         return Err(TstError::InvalidConfig as i32);
     }
     Ok(unsafe { core::slice::from_raw_parts(ptr, len) })
+}
+
+/// Test-only fault: makes the next [`ffi_slice`] of the calling thread
+/// panic, the way a fault in an entry point's argument preparation would.
+#[cfg(all(test, feature = "tcp"))]
+pub(crate) mod fault {
+    use core::cell::Cell;
+
+    std::thread_local! {
+        static PANIC_NEXT: Cell<bool> = const { Cell::new(false) };
+    }
+
+    pub(crate) fn panic_at_the_next_slice() {
+        PANIC_NEXT.with(|c| c.set(true));
+    }
+
+    pub(super) fn take() -> bool {
+        PANIC_NEXT.with(|c| c.replace(false))
+    }
 }
 
 /// Convert a C `(ptr, len)` byte pair into a Rust `&mut [u8]` without

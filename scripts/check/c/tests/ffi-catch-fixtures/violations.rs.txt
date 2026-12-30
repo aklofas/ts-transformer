@@ -87,6 +87,31 @@ pub unsafe extern "C" fn tst_fix_bad_default(len: usize) -> c_int {
     crate::panic::ffi_catch(default_for(len), || flush_all())
 }
 
+// A call into the generic bodies is a boundary; its arguments are evaluated
+// in front of it.
+pub unsafe extern "C" fn tst_fix_forward_clean(p: *mut Handle, pid: u16, out: *mut Stats) -> c_int {
+    let Some(handle) = (unsafe { p.as_ref() }) else {
+        set_last_error(TstError::InvalidConfig, "null handle pointer");
+        return TstError::InvalidConfig as i32;
+    };
+    unsafe { crate::transport_impls::get_stats(&handle.inner, pid, out, "a, b (c)", super::connect) }
+}
+
+pub unsafe extern "C" fn tst_fix_forward_arg(p: *mut Handle, pid: u16, out: *mut Stats) -> c_int {
+    let Some(handle) = (unsafe { p.as_ref() }) else {
+        set_last_error(TstError::InvalidConfig, "null handle pointer");
+        return TstError::InvalidConfig as i32;
+    };
+    unsafe {
+        crate::transport_impls::get_stats(
+            &handle.inner,
+            pid,
+            out,
+            &format!("no stats for pid {pid}"),
+        )
+    }
+}
+
 // The word ffi_catch( in a comment is not a catch.
 pub unsafe extern "C" fn tst_fix_comment_only() -> c_int {
     // wrap this in crate::panic::ffi_catch( one day

@@ -778,7 +778,7 @@ Each carries `@Deprecated(since = "0.11.0", forRemoval = true)` and works as bef
 ### Fixed — tst-c
 
 - **A panic in an HLS mux publisher stats read no longer retires the publisher.** `tst_mux_publisher_get_stats` and `tst_mux_publisher_get_publisher_stats` ran on the mutating path, so a panic caught inside them left every later call reading `TST_E_HLS_FINISHED`. `tst_mux_publisher_get_publisher_stats` now runs on the reader path: a panic caught inside it returns `TST_E_PANIC_CAUGHT` and the publisher stays usable, and it still waits for a send in progress. `tst_mux_publisher_get_stats` takes no slot at all and no longer waits (see Changed — tst-pipeline, tst-c); a panic inside it, which its read of counters leaves no room for, would return `TST_E_INTERNAL` (`TST_E_PANIC_CAUGHT` in the last error), with the publisher untouched.
-- Every C entry point now does everything after its null-pointer checks inside its panic boundary (argument slices, stream handles, timestamps, the cancel check), so a panic there is caught instead of unwinding into C, and the handle is not retired by it; `extern-c-ffi-catch-coverage.sh` now checks containment, with a negative fixture.
+- Every C entry point now does everything after its null-pointer checks inside its panic boundary (argument slices, stream handles, timestamps, the cancel check), so a panic there is caught instead of unwinding into C, and the handle is not retired by it; `extern-c-ffi-catch-coverage.sh` now checks containment, in the entry points and in the generic bodies the transports share, with a negative fixture.
 
 ### Fixed — tst-hls
 

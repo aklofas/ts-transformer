@@ -335,4 +335,39 @@ mod tests {
             tst_tcp_sender_reset_stats(std::ptr::null_mut())
         };
     }
+
+    #[test]
+    fn a_panic_while_send_ts_prepares_its_arguments_is_caught_and_the_sender_still_sends() {
+        use std::io::Read;
+
+        let listener = std::net::TcpListener::bind("127.0.0.1:0").unwrap();
+        let url =
+            std::ffi::CString::new(format!("tcp://{}", listener.local_addr().unwrap())).unwrap();
+        let p = unsafe { tst_tcp_sender_open(url.as_ptr()) };
+        assert!(!p.is_null(), "the sender did not open");
+        let (mut peer, _) = listener.accept().unwrap();
+        peer.set_read_timeout(Some(std::time::Duration::from_secs(10)))
+            .unwrap();
+        let mut packet = [0xffu8; 188];
+        packet[..4].copy_from_slice(&[0x47, 0x1f, 0xff, 0x10]);
+
+        crate::ffi_slice::fault::panic_at_the_next_slice();
+        let rc = unsafe { tst_tcp_sender_send_ts(p, packet.as_ptr(), packet.len()) };
+        assert_eq!(rc, TstError::Internal as i32);
+        assert_eq!(
+            crate::error::test_last_error_code(),
+            TstError::PanicCaught as i32
+        );
+
+        // The panic came before the sender was entered: it still sends.
+        assert_eq!(
+            unsafe { tst_tcp_sender_send_ts(p, packet.as_ptr(), packet.len()) },
+            0
+        );
+        assert_eq!(unsafe { tst_tcp_sender_flush(p) }, 0);
+        let mut got = [0u8; 188];
+        peer.read_exact(&mut got).unwrap();
+        assert_eq!(got, packet);
+        unsafe { tst_tcp_sender_close(p) };
+    }
 }
