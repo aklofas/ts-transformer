@@ -11678,8 +11678,9 @@ void tst_rtsp_server_builder_publisher_recv_buffer(struct TstRtspServerBuilder *
  *
  * The kernel's memory for those bytes can be more than the size. On Linux and
  * Android a connection found to hold more than 256 KiB above the largest size the
- * system has reported for its send buffer (Linux reports twice the size
- * asked) at three checks in a row, each at least a second after the one
+ * system has reported for its send buffer since the server last set or opened
+ * it (Linux reports twice the size asked; a larger size from before counts
+ * until a check finds the connection under the new limit) at three checks in a row, each at least a second after the one
  * before, is reset and counted in
  * `tst_rtsp_server_connections_reset_send_memory`; one that ends above that
  * limit is reset at once. This has no setting. Other systems do not report

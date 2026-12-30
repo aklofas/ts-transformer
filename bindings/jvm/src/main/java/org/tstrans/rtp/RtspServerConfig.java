@@ -493,7 +493,9 @@ public final class RtspServerConfig {
          *
          * <p>The kernel's memory for those bytes can be more than the size. On Linux a
          * connection found to hold more than 256&nbsp;KiB above the largest size the system has
-         * reported for its send buffer (Linux reports twice the size asked) at three checks in a
+         * reported for its send buffer since the server last set or opened it (Linux reports twice
+         * the size asked; a larger size from before counts until a check finds the connection
+         * under the new limit) at three checks in a
          * row, each at least a second after the one before, is reset, logged and counted in
          * {@link ServerStats#connectionsResetSendMemory()}; one that ends above that limit is
          * reset at once. This has no setting. macOS and Windows do not report that memory and
