@@ -36,8 +36,21 @@ const DISCARD_CAP: usize = 1024 * 1024;
 /// `LOOK_EVERY` ago.
 const ASKED_AT_THE_CAP: usize = 256;
 
-/// Why an ended connection was not followed to its end.
+/// Why an ended connection was not followed to its end. A cause can be
+/// added, so a match outside this crate needs a wildcard arm:
+///
+/// ```compile_fail,E0004
+/// use tst_core::net::ended::CutCause;
+/// fn name(cause: CutCause) -> &'static str {
+///     match cause {
+///         CutCause::Bound => "bound",
+///         CutCause::Cap => "cap",
+///         CutCause::NotHeld => "not held",
+///     }
+/// }
+/// ```
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
+#[non_exhaustive]
 pub enum CutCause {
     /// The peer had not acknowledged everything at the bound.
     Bound,
@@ -47,8 +60,20 @@ pub enum CutCause {
     NotHeld,
 }
 
-/// An ended connection that was cut while its peer lacked bytes.
+/// An ended connection that was cut while its peer lacked bytes. A field
+/// can be added, so only this crate builds one:
+///
+/// ```compile_fail,E0639
+/// use tst_core::net::ended::{Cut, CutCause};
+/// let _ = Cut {
+///     peer: "192.0.2.1:9".parse().unwrap(),
+///     undelivered: 0,
+///     cause: CutCause::Bound,
+///     reset: true,
+/// };
+/// ```
 #[derive(Clone, Copy, Debug)]
+#[non_exhaustive]
 pub struct Cut {
     pub peer: SocketAddr,
     /// The bytes the peer had not acknowledged.
