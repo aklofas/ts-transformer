@@ -901,7 +901,11 @@ fn warn_given_up(peer: SocketAddr, reason: EndedFor, lacking: Option<usize>, res
 
 /// The log line of an ended connection that was cut.
 pub(crate) fn warn_cut(cut: &Cut) {
-    let why = match (cut.reset, cut.cause) {
+    warn_of_cut(cut.peer, cut.undelivered, cut.cause, cut.reset);
+}
+
+fn warn_of_cut(peer: SocketAddr, undelivered: u64, cause: CutCause, reset: bool) {
+    let why = match (reset, cause) {
         (true, CutCause::Bound) => {
             "the peer did not acknowledge the last bytes within the undelivered timeout; \
              connection reset"
@@ -914,14 +918,18 @@ pub(crate) fn warn_cut(cut: &Cut) {
             "no descriptor or thread left to follow an ended connection with undelivered \
              bytes; connection reset"
         }
+        (true, _) => {
+            "an ended connection with undelivered bytes was not followed to its end; \
+             connection reset"
+        }
         (false, _) => {
             "an ended connection with undelivered bytes could not be reset; the system keeps them"
         }
     };
     tracing::warn!(
         target: "tst_rtp::server",
-        peer = %cut.peer,
-        undelivered_bytes = cut.undelivered,
+        peer = %peer,
+        undelivered_bytes = undelivered,
         "{why}"
     );
 }
@@ -1083,12 +1091,7 @@ pub(super) mod tests {
         let warned = |cause, reset| {
             let lines = Lines::default();
             tracing::subscriber::with_default(lines.clone(), || {
-                warn_cut(&Cut {
-                    peer: "192.0.2.7:5004".parse().unwrap(),
-                    undelivered: 4_711,
-                    cause,
-                    reset,
-                });
+                warn_of_cut("192.0.2.7:5004".parse().unwrap(), 4_711, cause, reset);
             });
             let lines = lines.0.lock().unwrap();
             let [line] = &lines[..] else {

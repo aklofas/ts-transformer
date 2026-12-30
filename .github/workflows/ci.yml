@@ -942,7 +942,8 @@ jobs:
           # 257->259: +tst_rtp::RtspMediaSource, tst_rtp::sdp::SdpConnection.
           # 260->261: +tst_webrtc::mount::MediaMsg (hidden).
           # 261->263: +tst_hls::{HttpLimits, HlsServerStats}.
-          BASELINE=263
+          # 263->266: +tst_core::net::{Source, ended::{CutCause, Cut}} (hidden).
+          BASELINE=266
           OBSERVED=$(rg -c '^\s*#\[non_exhaustive\]' crates/ bindings/ --type rust | awk -F: '{sum += $2} END {print sum}')
           if [ "$OBSERVED" -lt "$BASELINE" ]; then
             echo "non_exhaustive count regressed: expected >= $BASELINE, observed $OBSERVED" >&2
