@@ -265,7 +265,8 @@ public final class RtspServerConfig {
          * difference can never be held by readers, so readers cannot use up every connection
          * of a server that also takes publishers; a cap at or above {@code maxSessions}
          * protects nothing. A connection without a session still holds one of the {@code
-         * maxSessions} for up to 30&nbsp;s, so a publisher's connection is not promised.
+         * maxSessions} for up to 30&nbsp;s (on an {@code rtsps://} server up to 30&nbsp;s more
+         * before that, for its TLS handshake), so a publisher's connection is not promised.
          *
          * <p><b>Stability: Provisional.</b>
          *

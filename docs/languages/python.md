@@ -1663,7 +1663,8 @@ cannot use up every connection of a server that also takes publishers. Four
 gotchas: `max_readers=0` means no readers at all (an ingest-only server),
 while `max_sessions` must be at least 1; a cap at or above `max_sessions`
 protects nothing; a connection without a session still holds one of the
-`max_sessions` for up to 30 s, so a publisher's connection is not
+`max_sessions` for up to 30 s (on an `rtsps://` server up to 30 s more
+before that, for its TLS handshake), so a publisher's connection is not
 promised; and `allow_udp_media=True` on an `rtsps://` server re-opens the
 unencrypted path whatever the cap: the cap does not change what readers
 are sent over. For a credentialed server pass

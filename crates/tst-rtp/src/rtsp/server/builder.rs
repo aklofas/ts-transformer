@@ -293,8 +293,9 @@ impl RtspServerBuilder {
     /// of a server that also takes publishers; a cap at or above
     /// `max_sessions` protects nothing. A connection without a session
     /// still holds one of the `max_sessions` until its admission deadline
-    /// (30 s, see [`Self::max_sessions`]), so a publisher's connection is
-    /// not promised. On an `rtsps://` server,
+    /// (30 s, see [`Self::max_sessions`]; on an `rtsps://` server it starts
+    /// after the TLS handshake, which `tls_handshake_timeout` bounds at 30 s
+    /// by default), so a publisher's connection is not promised. On an `rtsps://` server,
     /// [`allow_udp_media(true)`](Self::allow_udp_media) is a separate
     /// choice: the cap does not change what readers are sent over.
     ///
