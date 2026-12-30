@@ -914,8 +914,11 @@ falls into two groups, and `close()`, which ends the call, stands apart.
 **`close()` ends the parked call first**, then takes the object and closes
 it, with the GIL released throughout. A call parked in a `tcp`, `udp`,
 `rist` or `rtp` transport ends within about 100 ms; one parked in libsrt
-is woken as the socket closes. The close itself can then take longer: a
-`tcp://` sender's waits for its receiver, up to 5 s (see
+is woken as the socket closes, which on a sender with a linger (5 s by
+default on the managed senders) can come only after it, while the peer has
+not acknowledged everything; `cancel()` then takes as long. The close itself
+can take longer too: a `tcp://` sender's waits for its receiver, up to 5 s
+(see
 [A cancelled TCP sender resets](/docs/reference/srt-cancel-handle.md#a-cancelled-tcp-sender-resets)).
 Once closed, `close()` is quiet.
 

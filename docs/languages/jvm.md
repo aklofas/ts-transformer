@@ -1388,9 +1388,11 @@ falls into two groups, and `close()`, which ends the call, stands apart.
 it: so does every class with a `cancelHandle()` but `RtspSession` and
 `RtspServer` (both below). A call parked in a `tcp`, `udp`, `rist` or `rtp`
 transport ends within about 100 ms; one parked in libsrt is woken as the
-socket closes. The close itself can then take longer: a `tcp://` sender's
-waits for its receiver, up to 5 s, and resets the connection only after your
-own `cancel()` (see
+socket closes, which on a sender with a linger (5 s by default on the managed
+senders) can come only after it, while the peer has not acknowledged
+everything; `cancel()` then takes as long. The close itself can take longer
+too: a `tcp://` sender's waits for its receiver, up to 5 s, and resets the
+connection only after your own `cancel()` (see
 [A cancelled TCP sender resets](/docs/reference/srt-cancel-handle.md#a-cancelled-tcp-sender-resets)).
 Once closed, `close()` is quiet.
 
@@ -1400,8 +1402,9 @@ up). `RtspServer.stop(long)` ignores its argument (`gracefulShutdownDrainMs`
 sets the wait): it is deprecated and removed in 0.12.0. `OpenCancel.close()`
 frees the object only.
 
-One rule covers a closed object: every call the table above does not list
-as answering once closed throws `IllegalStateException("<Class> is closed")`,
+One rule covers a closed object: apart from `close()` itself, every call the
+table above does not list as answering once closed throws
+`IllegalStateException("<Class> is closed")`,
 also when another thread's `close()` lands between the call's own open check
 and its native work. Only a call that was already parked when the close or a
 cancel landed ends with the transport's `CLOSED` instead. These calls answer
