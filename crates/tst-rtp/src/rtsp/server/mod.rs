@@ -1499,8 +1499,12 @@ impl RtspServer {
     /// no-op.
     ///
     /// A connection the server accepted just before `stop()` began, whose
-    /// session has not started yet (a TLS handshake still running, for
-    /// one), can miss the Notice and is ended with the others.
+    /// session has not started yet, can miss the Notice and is ended with
+    /// the others. One still in its TLS handshake is not ended by this call:
+    /// it holds the wait for the sessions to its bound, then keeps its
+    /// socket and its place in [`Self::stats`] until the handshake ends, at
+    /// the latest at the builder's `tls_handshake_timeout` (30 s by default),
+    /// or until the server is dropped.
     ///
     /// The ANNOUNCE write is best-effort: a per-session write failure
     /// (peer already disconnected, TCP reset, etc.) logs a warning and
