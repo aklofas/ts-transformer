@@ -2756,6 +2756,45 @@ mod tests {
         let _ = std::fs::remove_dir_all(dir);
     }
 
+    /// A server that has ended a client's connection and is then stopped
+    /// starts again on the same port at once. The system keeps the address
+    /// of a connection the server ended first for a while after it; a
+    /// listener that does not allow an address in such use is refused it.
+    #[cfg(not(windows))]
+    #[test]
+    fn a_server_starts_again_on_its_port_right_after_it_ended_a_connection_loopback() {
+        use std::io::{Read, Write};
+        use tst_core::publisher::Publisher;
+        let (p, dir) = serving("max_connections=8", 188);
+        let addr = p.local_addr().unwrap();
+        let mut client = std::net::TcpStream::connect(addr).unwrap();
+        client
+            .set_read_timeout(Some(Duration::from_secs(10)))
+            .unwrap();
+        client
+            .write_all(b"GET /playlist.m3u8 HTTP/1.1\r\nHost: t\r\nConnection: close\r\n\r\n")
+            .unwrap();
+        // Read to the end before the client closes: the server ended first.
+        let mut answer = Vec::new();
+        client
+            .read_to_end(&mut answer)
+            .expect("the server's end of the connection");
+        assert!(answer.starts_with(b"HTTP/1.1 200 "), "{answer:?}");
+        drop(client);
+        p.finish().unwrap();
+        let again = dir.with_extension("again");
+        let started = crate::HlsPublisherBuilder::from_url(&format!("hls://{addr}?mode=event"))
+            .unwrap()
+            .output_dir(&again)
+            .build();
+        if let Err(e) = &started {
+            panic!("the second start on {addr}: {e}");
+        }
+        drop(started);
+        let _ = std::fs::remove_dir_all(dir);
+        let _ = std::fs::remove_dir_all(again);
+    }
+
     /// How many connections the system holds for a listener of this server
     /// that accepts nothing, said on standard output: a system may cut the
     /// length asked for, each by a rule of its own. A connection the queue
