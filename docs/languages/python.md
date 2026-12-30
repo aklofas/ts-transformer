@@ -709,7 +709,8 @@ handles in 0.7.0). A call made AFTER `close()` raises `CLOSED` too.
 On a `tcp://` or `tcps://` sender your cancel also makes its end reset the
 connection when bytes it wrote have not left the machine. `close()` from
 the other thread wakes the parked call the same way and closes in order:
-what the kernel took is delivered, and what the sender still holds (the
+what the kernel took is still sent, within the limits of the page linked
+below, and what the sender still holds (the
 woken call's bytes, a partial bundle) is dropped. To send that too, stop
 the sending thread with a flag of your own instead: a send raises
 `TcpError(BACKPRESSURE)` after about 100 ms in which the kernel took none
