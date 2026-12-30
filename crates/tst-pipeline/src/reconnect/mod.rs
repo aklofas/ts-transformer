@@ -806,7 +806,8 @@ impl<T: Transport + 'static> ManagedTransport<T> {
     /// A cancel that interrupts the direct inner send is reported by this
     /// call as `ExplicitClose`, in either mode, and the interrupted bytes
     /// are not queued. A send that completed before the cancel landed
-    /// returns `Ok(())`; the next call reports the cancel.
+    /// returns `Ok(())`; the next call reports the cancel. A direct send
+    /// the inner refuses (`Backpressure`) under a cancel reports the cancel.
     ///
     /// A cancel that lands mid-drain, right after a factory reconnect,
     /// surfaces here as `Err(TransportError::ExplicitClose)` rather than
@@ -814,9 +815,12 @@ impl<T: Transport + 'static> ManagedTransport<T> {
     /// lands after the entry gate let this call in, and before it reaches
     /// the gap buffer, is reported by this call too, and its bytes are not
     /// queued. A cancel that instead lands
-    /// after the drain has already fully succeeded also returns
-    /// `ExplicitClose` on this call — the entry gate above would return it
-    /// on the next one anyway. The wrapper's OWN `close()`/`Drop` reports
+    /// after the drain has fully succeeded leaves this call its `Ok(())`:
+    /// its message was delivered, and the entry gate above reports the
+    /// cancel on the next one. (`Blocking` with a gap buffer of capacity 0
+    /// drains nothing and sends after the reconnect: a cancel before that
+    /// send is reported, and nothing is sent.) The wrapper's OWN
+    /// `close()`/`Drop` reports
     /// `Closed` at every one of those exits (`Latch::error`).
     ///
     /// # Panics
@@ -1027,6 +1031,11 @@ impl<T: Transport + 'static> ManagedTransport<T> {
                         self.active.clear();
                     }
                     Err(e @ TransportError::Backpressure { .. }) => {
+                        // A refusal under a latched close is that close's
+                        // to report: no retry will be let in.
+                        if self.latch.is_closed() {
+                            return Err(self.latch.error());
+                        }
                         // Backpressure is recoverable without reconnect — propagate.
                         // Caller may retry the same bytes.
                         return Err(e);
@@ -1087,9 +1096,13 @@ impl<T: Transport + 'static> ManagedTransport<T> {
         // would drop it behind an `Ok(())`, `Reject` would refuse it without
         // a reconnect).
         if self.policy.mode == ReconnectMode::Blocking && self.policy.gap_buffer_capacity == 0 {
-            // `reconnect_and_drain` checks the latch before it dials, so a
-            // cancel still outranks everything here.
+            // `reconnect_and_drain` checks the latch before it dials, and
+            // nothing of this call is sent yet, so a cancel still outranks
+            // everything here.
             self.reconnect_and_drain()?;
+            if self.latch.is_closed() {
+                return Err(self.latch.error());
+            }
             return self.send_after_reconnect(bytes);
         }
         let queued = {
@@ -1170,8 +1183,7 @@ impl<T: Transport + 'static> ManagedTransport<T> {
             // so nothing else enqueues between the push above and here. A
             // message the drain already delivered is no longer queued and
             // is left alone: the drain is FIFO and this is the last entry,
-            // so that drain ended `Ok`, and the only error that can follow
-            // it is the close latch's.
+            // so that drain ended `Ok`, and so does this call.
             self.gap
                 .lock()
                 .expect("BUG: gap lock poisoned — gap buffer is invariant-critical")
@@ -1397,18 +1409,18 @@ impl<T: Transport + 'static> ManagedTransport<T> {
                             });
                         }
                     }
-                    // Drain the gap buffer, then re-check the latch:
-                    // a cancel that lands DURING this drain makes a real
-                    // socket fail the in-flight send with a wire-looking
+                    // Drain the gap buffer, then re-check the latch on a
+                    // failure: a cancel that lands DURING this drain makes a
+                    // real socket fail the in-flight send with a wire-looking
                     // `Broken` — the caller asked for the close, so report
                     // the close. (Same guard as the receive side's post-error
                     // `cancelled` check.) `Latch::error` names WHICH close:
                     // `ExplicitClose` for a cancel, `Closed` for the
-                    // wrapper's own close()/Drop. A cancel that lands after a
-                    // fully successful drain is reported here too — the next
-                    // call would anyway, via send_managed's entry gate.
+                    // wrapper's own close()/Drop. A drain that delivered
+                    // everything keeps its `Ok`: the next call reports the
+                    // close, via send_managed's entry gate.
                     let drained = self.drain_gap_if_alive();
-                    if self.latch.is_closed() {
+                    if drained.is_err() && self.latch.is_closed() {
                         return Err(self.latch.error());
                     }
                     return drained;
