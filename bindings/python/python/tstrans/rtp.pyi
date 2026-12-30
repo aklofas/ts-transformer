@@ -774,9 +774,9 @@ class RtspPushSession:
         stall, which resets the connection. After a cancel fired through a
         `cancel_handle()` it does not wait, and on Linux and Android it
         resets the connection when the kernel still holds bytes of it that it
-        has not sent: the server reads what had reached it, then the reset. What the
-        kernel had not sent is lost, the TEARDOWN with it when it was among
-        that, and a server can also read the TEARDOWN and then meet the
+        has not sent: the server reads what had reached it, then the reset.
+        What the kernel had not sent is lost, the TEARDOWN with it when it was
+        among that, and a server can also read the TEARDOWN and then meet the
         reset. A server that reads normally sees the same when the cancel
         comes right after a burst of media (measured on loopback: 0 to 3.4 %
         of such ends, depending on the machine's load). The cancel a close
