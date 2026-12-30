@@ -71,11 +71,14 @@
 //!   `close()` on another thread is decided by which reads the mark first:
 //!   a cancel that lands after `Owned::close` has read it gives the
 //!   ordinary close, which that cancel then ends without waiting for the
-//!   peer. A value converted from a session that marks its caller's
-//!   cancels itself (an RTSP push) carries that session's mark
-//!   (`Owned::with_caller_mark`), and every end reads it beside its own, so
-//!   a cancel handle taken from the session before the conversion counts
-//!   too. `Owned` never sets a carried mark.
+//!   peer. The mark is read once, by the value's first end (a `close`, a
+//!   panic retire or the drop), and every later end on any thread uses
+//!   that answer: a second `close` that overtakes the first after such a
+//!   cancel still gives the ordinary close. A value converted from a
+//!   session that marks its caller's cancels itself (an RTSP push) carries
+//!   that session's mark (`Owned::with_caller_mark`), read beside the
+//!   handle's own, so a cancel handle taken from the session before the
+//!   conversion counts too. `Owned` never sets a carried mark.
 //! - **Snapshot getters never take the slot**; **`cancel()` never takes the
 //!   slot** — the cancel handle is an `Arc` read lock-free, so a cancel
 //!   never waits behind the parked call it must wake.
@@ -92,7 +95,7 @@
 
 use alloc::string::String;
 use alloc::sync::Arc;
-use core::sync::atomic::{AtomicBool, Ordering};
+use core::sync::atomic::{AtomicBool, AtomicU8, Ordering};
 
 use crate::ending::{self, Ending};
 use crate::mutex::{ShellMutex, TryLockError};
@@ -178,10 +181,17 @@ pub struct Owned<T, S = ()> {
     /// The caller's mark of the session the value was converted from, read
     /// beside `cancel`'s own; `None` for every other value.
     carried_mark: Option<Arc<AtomicBool>>,
+    /// The ending of the value's ends, decided by the first `close`, panic
+    /// retire or drop (`decide_ending`): `UNDECIDED` until then.
+    ending: AtomicU8,
     #[cfg(feature = "std")]
     end_reason: Option<EndReasonHandle>,
     snapshot: S,
 }
+
+const UNDECIDED: u8 = 0;
+const CLOSE: u8 = 1;
+const ABANDON: u8 = 2;
 
 /// The cancel handle an [`Owned`] owns and shares: latches, then fires the
 /// transport's handle (see
@@ -242,6 +252,7 @@ impl<T, S> Owned<T, S> {
                 by_caller: AtomicBool::new(false),
             }),
             carried_mark: None,
+            ending: AtomicU8::new(UNDECIDED),
             #[cfg(feature = "std")]
             end_reason: None,
             snapshot,
@@ -299,7 +310,8 @@ impl<T, S> Owned<T, S> {
     /// Leaving the mark unset is what keeps an end on ANOTHER thread in
     /// order: a call this wake makes return, and that then panics, is
     /// retired with the mark read after the wake, and so is a second `close`
-    /// that starts after it. Each end reads the mark before its own wake.
+    /// that starts after it. The first end reads the mark before its own
+    /// wake, and every later end uses that answer.
     fn wake(&self) {
         self.cancel.wake();
     }
@@ -315,6 +327,27 @@ impl<T, S> Owned<T, S> {
             Ending::Abandon
         } else {
             Ending::Close
+        }
+    }
+
+    /// The ending of this value's ends, decided once: the first `close`,
+    /// panic retire or drop reads the caller's mark here, before its own
+    /// wake, and every later end gets that answer. A caller's cancel that
+    /// lands after the first end has read the mark must not turn a later
+    /// end, which may be the one that takes the value, into an abandon.
+    fn decide_ending(&self) -> Ending {
+        let now = self.ending();
+        let code = match now {
+            Ending::Close => CLOSE,
+            Ending::Abandon => ABANDON,
+        };
+        match self
+            .ending
+            .compare_exchange(UNDECIDED, code, Ordering::SeqCst, Ordering::SeqCst)
+        {
+            Ok(_) => now,
+            Err(ABANDON) => Ending::Abandon,
+            Err(_) => Ending::Close,
         }
     }
 
@@ -404,7 +437,7 @@ impl<T, S> Owned<T, S> {
                 // caller's mark says, not as the latch the wake sets.
                 let taken = guard.take();
                 drop(guard);
-                let e = self.ending();
+                let e = self.decide_ending();
                 self.wake();
                 let _ = panic::catch(move || ending::scoped(e, move || drop(taken)));
                 Err(HandleState::Panicked { detail })
@@ -575,8 +608,8 @@ impl<T: Close, S> Owned<T, S> {
     /// 1. the cancel [`Self::cancel`] fires, without its caller's mark — a
     ///    thread parked inside [`Self::with_mut`] returns (its operation
     ///    fails with `ExplicitClose`) and releases the slot. Whether the
-    ///    caller had cancelled is read BEFORE it: only then does the value's
-    ///    end abandon its transport;
+    ///    caller had cancelled is read BEFORE it, once, by the value's first
+    ///    end: only then does the value's end abandon its transport;
     /// 2. [`Self::take`] — recovers a poisoned mutex, empties the slot;
     /// 3. [`Close::close`] on the taken value, OUTSIDE the lock, inside a
     ///    panic boundary; then the value's `Drop`, inside a SECOND boundary,
@@ -615,7 +648,7 @@ impl<T: Close, S> Owned<T, S> {
     /// either way. When `Close::close` itself panicked, its panic is what is
     /// reported, whatever the `Drop` then does.
     pub fn close(&self) -> Result<(), CloseFailure<T::Error>> {
-        let e = self.ending();
+        let e = self.decide_ending();
         self.wake();
         let Some(value) = self.take() else {
             return Ok(());
@@ -648,7 +681,7 @@ impl<T, S> Drop for Owned<T, S> {
         // wake is not the caller's cancel.
         let value = self.inner.lock().unwrap_or_else(|e| e.into_inner()).take();
         if let Some(value) = value {
-            let e = self.ending();
+            let e = self.decide_ending();
             self.wake();
             ending::scoped(e, move || drop(value));
         }
@@ -2214,6 +2247,74 @@ mod ending_tests {
             read(&r),
             [("close", Ending::Close), ("drop", Ending::Close)]
         );
+    }
+
+    /// The first `close` read the mark before the caller's cancel (it is
+    /// held inside its wake, before its take). A second `close` that starts
+    /// after that cancel and ends the value uses the first one's answer.
+    #[test]
+    fn a_close_that_overtakes_the_first_keeps_its_ending_after_a_later_cancel() {
+        let (t, _) = EndLog::new();
+        let gate = Gate::new(t.latch.clone(), true);
+        let r = Readings::default();
+        let value = Probe {
+            t,
+            readings: Arc::clone(&r),
+            close_panics: false,
+        };
+        let owned = Arc::new(Owned::new(
+            value,
+            Arc::clone(&gate) as Arc<dyn TransportCancel>,
+            (),
+        ));
+        let first = {
+            let owned = Arc::clone(&owned);
+            std::thread::spawn(move || owned.close().expect("the first close"))
+        };
+        wait_for("the first close's wake", || gate.is_holding());
+        owned.cancel_arc().cancel();
+        owned.close().expect("the second close");
+        gate.open();
+        first.join().expect("the first close");
+        assert_eq!(
+            read(&r),
+            [("close", Ending::Close), ("drop", Ending::Close)]
+        );
+    }
+
+    /// The same for a panic retire: a `close` on another thread read the
+    /// mark and woke the parked call, the caller's cancel came next, and the
+    /// call then panicked. Its retire uses the close's answer.
+    #[test]
+    fn a_panic_retire_after_a_close_keeps_its_ending_after_a_later_cancel() {
+        let (owned, latch, r) = probe(false);
+        let owned = Arc::new(owned);
+        let parked = Arc::new(AtomicBool::new(false));
+        let go = Arc::new(AtomicBool::new(false));
+        let call = {
+            let (owned, parked, go) = (Arc::clone(&owned), Arc::clone(&parked), Arc::clone(&go));
+            std::thread::spawn(move || {
+                let got: Result<(), HandleState> = owned.with_mut(|_| {
+                    parked.store(true, Ordering::SeqCst);
+                    wait_for("the cancel after the close's wake", || {
+                        go.load(Ordering::SeqCst)
+                    });
+                    panic!("woken");
+                });
+                matches!(got, Err(HandleState::Panicked { .. }))
+            })
+        };
+        wait_for("the call parked", || parked.load(Ordering::SeqCst));
+        let closing = {
+            let owned = Arc::clone(&owned);
+            std::thread::spawn(move || owned.close().expect("close"))
+        };
+        wait_for("the close's wake", || latch.is_cancelled());
+        owned.cancel();
+        go.store(true, Ordering::SeqCst);
+        assert!(call.join().expect("the parked call"), "it panicked");
+        closing.join().expect("the close");
+        assert_eq!(read(&r), [("drop", Ending::Close)]);
     }
 
     /// An `Owned` over a [`Probe`] that reads `mark` beside its own, as a
