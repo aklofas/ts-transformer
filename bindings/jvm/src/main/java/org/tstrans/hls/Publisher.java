@@ -16,7 +16,12 @@ public interface Publisher extends AutoCloseable {
     /** Hint that the next push starts a new segment. */
     void cutSegment() throws HlsException;
 
-    /** Cut, recording {@code mediaDurationUs} as the closed segment's {@code #EXTINF}, at most the target duration. */
+    /**
+     * Cut, recording {@code mediaDurationUs} as the closed segment's {@code #EXTINF}. A
+     * duration that would round above the target duration is listed as the target (with a 2 s
+     * target, 2.499 s is listed as it is and 2.5 s as 2 s) and counted in
+     * {@link HlsStats#heldDurations()}.
+     */
     void cutSegmentWithDuration(long mediaDurationUs) throws HlsException;
 
     /** Flush, write the terminal playlist, release the sink. Consumes the publisher. */
