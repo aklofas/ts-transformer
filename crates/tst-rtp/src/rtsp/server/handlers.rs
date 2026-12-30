@@ -706,10 +706,14 @@ pub(crate) fn handle_setup(
                     .and_then(|local| bind_server_udp_pair(local.ip()).ok());
                 let pair = match on_connection {
                     Some(pair) => Ok(pair),
-                    None => match *state.local_addr.lock().unwrap() {
-                        Some(addr) => bind_server_udp_pair(addr.ip()),
-                        None => return error_response(req, 500, "Internal Server Error"),
-                    },
+                    None => {
+                        // Copied out: no bind runs under the lock.
+                        let listener = *state.local_addr.lock().unwrap();
+                        match listener {
+                            Some(addr) => bind_server_udp_pair(addr.ip()),
+                            None => return error_response(req, 500, "Internal Server Error"),
+                        }
+                    }
                 };
                 let (rtp_sock, rtcp_sock, server_rtp_port) = match pair {
                     Ok(t) => t,
