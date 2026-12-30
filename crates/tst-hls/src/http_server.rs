@@ -2688,6 +2688,74 @@ mod tests {
         });
     }
 
+    /// The listener of a started server holds them too. One connection asks
+    /// for the playlist while the test holds the publisher's lock, which
+    /// holds the server's one thread: it accepts nothing meanwhile.
+    #[cfg(target_os = "linux")]
+    #[test]
+    fn a_started_servers_listener_holds_more_than_128_connections_not_yet_accepted_loopback() {
+        use std::io::{Read, Write};
+        const WAITING: usize = 300;
+        let most: usize = std::fs::read_to_string("/proc/sys/net/core/somaxconn")
+            .ok()
+            .and_then(|v| v.trim().parse().ok())
+            .expect("net.core.somaxconn");
+        assert!(
+            most >= WAITING,
+            "the row's precondition is not met: this system cuts a listen queue to {most}",
+        );
+        let (p, dir) = serving("cors_origin=https://ui.example", 188);
+        let server = p.server.as_ref().unwrap();
+        let addr = server.local_addr();
+        let held = p.state.lock().unwrap();
+        // Two requests in one write. The preflight needs no lock: its answer
+        // says the connection's task runs, and the playlist's request, read
+        // with it, is the next thing that task does.
+        let mut asking = std::net::TcpStream::connect(addr).unwrap();
+        asking
+            .set_read_timeout(Some(Duration::from_secs(10)))
+            .unwrap();
+        asking
+            .write_all(
+                b"OPTIONS /playlist.m3u8 HTTP/1.1\r\nHost: t\r\nOrigin: https://ui.example\r\n\
+                  Access-Control-Request-Method: GET\r\n\r\n\
+                  GET /playlist.m3u8 HTTP/1.1\r\nHost: t\r\n\r\n",
+            )
+            .unwrap();
+        let mut answer = Vec::new();
+        while !answer.ends_with(b"\r\n\r\n") {
+            let mut byte = [0u8; 1];
+            asking
+                .read_exact(&mut byte)
+                .expect("the preflight's answer");
+            answer.push(byte[0]);
+        }
+        assert!(answer.starts_with(b"HTTP/1.1 204 "), "{answer:?}");
+        on_a_runtime(async {
+            let mut waiting = Vec::new();
+            for n in 1..=WAITING {
+                match tokio::time::timeout(Duration::from_millis(500), TcpStream::connect(addr))
+                    .await
+                {
+                    Ok(Ok(s)) => waiting.push(s),
+                    Ok(Err(e)) => panic!("connection {n} of {WAITING}: {e}"),
+                    Err(_) => panic!(
+                        "connection {n} of {WAITING} was not taken within 500 ms: the listen queue was full",
+                    ),
+                }
+            }
+            let accepted = server.stats().connections_accepted;
+            assert_eq!(
+                accepted, 1,
+                "the row's precondition is not met: the server accepted {accepted} connections, \
+                 the one that asks and some of the {WAITING} that were to wait",
+            );
+        });
+        drop(held);
+        drop(p);
+        let _ = std::fs::remove_dir_all(dir);
+    }
+
     /// How many connections the system holds for a listener of this server
     /// that accepts nothing, said on standard output: a system may cut the
     /// length asked for, each by a rule of its own. A connection the queue
