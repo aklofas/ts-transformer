@@ -144,7 +144,9 @@ fn main() -> Result<(), Box<dyn std::error::Error>> {
         // metadata_service_id = 0x00 is the default per ST 1402.2 App. B Table 2.
         sender.send_klv(&klv, Pts90khz::new(i * 3000), /*metadata_service_id=*/ 0x00)?;
     }
-    sender.close();
+    // Sends what is left and reports what could not be delivered; `close`
+    // does the same without a report.
+    sender.finish()?;
     Ok(())
 }
 ```
@@ -254,7 +256,10 @@ transport did not take, or bytes they could not send as TS, leave one
 messages left in its gap buffer in a warning of its own. After a cancel,
 and in a drop while a panic unwinds, an end does not wait: it makes one
 attempt. A binding's `close()` cancels first and sends nothing buffered;
-end a binding's sender with `finish()` (C has none: flush, then close).
+end a binding's sender with `finish()`, in C a mux sender with
+`tst_mux_sender_finish` or its transport's form of it. The senders of TS bytes
+in C and the `ManagedSender` of Python and the JVM have no `finish`: flush,
+check the result, then close.
 The cancel a binding's `close()` fires is not the caller's: the
 transport is closed in order. After the caller's own cancel, `close` and
 drop end the transport with `Transport::abandon` instead, which resets a
@@ -316,8 +321,8 @@ fn main() -> Result<(), Box<dyn std::error::Error>> {
         if n == 0 { break; }
         sender.send_ts(&buf[..n])?;
     }
-    sender.flush()?;
-    sender.close();
+    // Ends the stream and reports what could not be sent; `close` only logs it.
+    sender.finish()?;
     Ok(())
 }
 ```

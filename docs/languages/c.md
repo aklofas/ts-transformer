@@ -183,11 +183,13 @@ int main(int argc, char **argv) {
         fprintf(stderr, "open failed: %s\n", tst_get_last_error_str());
         return 1;
     }
+    int failed = 0;
 
     /* 3. Push one Annex-B framed NAL + one ST 0601 KLV blob. */
     static const uint8_t nal[] = { 0,0,0,1, 0x09, 0x10 };
     if (tst_mux_sender_send_video(snd, nal, sizeof(nal), 0, true) != 0) {
         fprintf(stderr, "send_video: %s\n", tst_get_last_error_str());
+        failed = 1;
     }
 
     static const uint8_t klv[] = {
@@ -196,13 +198,18 @@ int main(int argc, char **argv) {
     };
     if (tst_mux_sender_send_klv(snd, klv, sizeof(klv), 0) != 0) {
         fprintf(stderr, "send_klv: %s\n", tst_get_last_error_str());
+        failed = 1;
     }
 
-    /* 4. Close. tst_mux_sender_finish flushes the buffered TS packets;
-     * _close cancels first and drains best-effort, so call finish first
-     * when the tail matters. */
+    /* 4. End the stream. tst_mux_sender_finish sends what is still held and
+     * says whether anything was lost; _close cancels first, reports nothing
+     * and frees the handle, so it comes last, whatever finish returned. */
+    if (tst_mux_sender_finish(snd) != 0) {
+        fprintf(stderr, "finish: %s\n", tst_get_last_error_str());
+        failed = 1;
+    }
     tst_mux_sender_close(snd);
-    return 0;
+    return failed;
 }
 ```
 

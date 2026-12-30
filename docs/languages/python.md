@@ -483,7 +483,7 @@ from tstrans.shells import Sender
 # mode=caller is the default when ?mode= is omitted.
 with Sender.open("srt://host:9000?mode=caller&passphrase=example-shared-secret") as tx:
     tx.send_bytes(ts_bytes)   # pre-muxed TS bytes, any length
-    tx.flush()                # emit any buffered partial bundle
+    tx.finish()               # send what is left; raises if something was lost
 ```
 
 `send_bytes` accepts a bytes-like payload of any length; the sender frames
@@ -572,7 +572,7 @@ from tstrans.srt import Builder
 with Builder("srt://host:9000").caller().latency_ms(200).connect() as sock:
     with sock.into_sender() as tx:
         tx.send_bytes(ts_bytes)
-        tx.flush()
+        tx.finish()   # sends what is left and reports a loss
 
 # Listener side: bind an ephemeral port, read it back, accept one peer.
 with Builder("srt://127.0.0.1:0?mode=listener").listener().listen() as listener:
@@ -971,6 +971,7 @@ with MuxSender.open(
     for nal in access_units:
         s.send_video(nal, pts=Pts90khz.from_raw(pts), key_frame=True)
         pts += 3000   # 90 kHz ticks per frame
+    s.finish()        # sends what is left; raises if something was lost
 ```
 
 `pts` is keyword-only on every send method. The send surface: `send_video`

@@ -1036,7 +1036,7 @@ import org.tstrans.SrtException;
 try (var tx = Sender.open(
         "srt://host:9000?mode=caller&passphrase=example-shared-secret")) {
     tx.sendBytes(tsBytes);  // push pre-muxed TS bytes (any length)
-    tx.flush();             // emit any buffered partial bundle
+    tx.finish();            // send what is left; throws if something was lost
 }
 ```
 
@@ -1211,7 +1211,7 @@ try (Socket sock = new Builder("srt://host:9000")
         .connect()) {
     try (org.tstrans.shells.Sender tx = sock.intoSender()) {
         tx.sendBytes(tsBytes);
-        tx.flush();
+        tx.finish();   // sends what is left and reports a loss
     }
 }
 ```
@@ -1576,9 +1576,10 @@ try (MuxSender s = MuxSender.open(
         s.sendVideo(annexBNal, pts, /*keyFrame=*/ true);
         pts += 3000;  // 90 kHz PTS; advance per frame
     }
+    s.finish();       // sends what is left; throws if something was lost
 }
-// MuxSender has NO flush(): bytes flush per-send and again on close().
-// close() cancels first, then drains best-effort; finish() is the lossless path.
+// MuxSender has NO flush(): bytes flush per-send and again at the end.
+// close() alone cancels first, then drains best-effort and reports nothing.
 ```
 
 `MuxSender.cancelHandle()` returns a cross-thread `CancelHandle` (see
