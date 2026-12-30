@@ -587,7 +587,8 @@ impl PyRtspPushSession {
     /// taken from this session before the conversion stays the caller's:
     /// fired before the sender's `close()`, its `with` exit or its
     /// collection, that end resets as after the sender's own
-    /// `cancel_handle()` (on Linux, while the kernel holds unsent bytes). `stats()`, `end_reason()` and `close_outcome()` keep
+    /// `cancel_handle()` (on Linux and Android, while the kernel holds
+    /// unsent bytes). `stats()`, `end_reason()` and `close_outcome()` keep
     /// answering on this session, for the push the sender now owns; after
     /// the sender's `finish()`, `close_outcome()` says how the TEARDOWN
     /// went.
@@ -614,8 +615,8 @@ impl PyRtspPushSession {
     /// without loss. A `cancel_handle()` taken from this session before
     /// the conversion stays the caller's: fired before the sender's
     /// `close()`, its `with` exit or its collection, that end resets as
-    /// after the sender's own `cancel_handle()` (on Linux, while the kernel
-    /// holds unsent bytes). `stats()`,
+    /// after the sender's own `cancel_handle()` (on Linux and Android,
+    /// while the kernel holds unsent bytes). `stats()`,
     /// `end_reason()` and `close_outcome()` keep answering on this session,
     /// for the push the sender now owns; after the sender's `finish()`,
     /// `close_outcome()` says how the TEARDOWN went.

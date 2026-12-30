@@ -605,8 +605,8 @@ the push queues no more media: every data call from then on returns
 the JVM). It does not end the session. Requests are still written: a
 `resume()`, and the TEARDOWN of closing or dropping the push. A `close()`
 on a cancelled push writes its TEARDOWN, drops what was queued and returns
-`RtspError::LocalCancel`; on Linux it resets the connection when the kernel
-still holds bytes of it that it has not sent (above).
+`RtspError::LocalCancel`; on Linux and Android it resets the connection when
+the kernel still holds bytes of it that it has not sent (above).
 
 **The four ends.**
 
@@ -614,7 +614,7 @@ still holds bytes of it that it has not sent (above).
 |---|---|---|---|
 | `RtspPush::close()` | the queue to be written (a last sender report per track queued first) | TEARDOWN, one 500 ms bound over writing it and its reply; up to 2 s for the client's thread | `Ok(())` when the queued media was written and the server accepted the TEARDOWN; otherwise the first of: `LocalCancel` once the cancel has fired; `Protocol { code: 454 }` when the server had forgotten the session and queued media was dropped, whatever the TEARDOWN is answered; the TEARDOWN's result |
 | `Transport::close` | the same | TEARDOWN under the same bound; tells the thread to stop without waiting | nothing; the case of what `RtspPush::close()` would have returned is kept as `PushStatsHandle::close_outcome()` (beside `stats().frames_dropped_at_close` and `end_reason()`) |
-| `Transport::abandon` | nothing: it fires the cancel first | as `Transport::close`; on Linux the connection is reset when the kernel holds bytes of it that it has not sent | nothing, as `Transport::close` |
+| `Transport::abandon` | nothing: it fires the cancel first | as `Transport::close`; on Linux and Android the connection is reset when the kernel holds bytes of it that it has not sent | nothing, as `Transport::close` |
 | `Drop` | nothing | sets the cancel, discards the queue, writes TEARDOWN without waiting for its reply | nothing |
 
 **The shells over a push.** `MuxSender::close()` cancels first, by this

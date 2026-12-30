@@ -1460,7 +1460,7 @@ with RtspClient.connect(cfg) as session:
   unsent in the kernel. The client resets the connection when its own 5 s
   write stall ends it (the kernel took no byte for 5 s: a server that
   stopped reading, or one that reads so slowly its window opens less often;
-  measured on loopback at 8 and 16 KB/s), and, on Linux, when a push
+  measured on loopback at 8 and 16 KB/s), and, on Linux and Android, when a push
   session whose `cancel_handle()` fired before its end began ends
   (`close()`, `teardown()`, the `with` exit, collection), or a `Sender` or
   `MuxSender` the push moved into ends after that cancel or its own, while

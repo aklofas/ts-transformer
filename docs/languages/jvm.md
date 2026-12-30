@@ -2713,8 +2713,8 @@ try (RtspSession session = RtspClient.connect(cfg);
   `net.core.wmem_max`, then doubled). The client resets the connection
   when its own 5 s write stall ends it (the kernel took no byte for 5 s: a
   server that stopped reading, or one that reads so slowly its window opens
-  less often; measured on loopback at 8 and 16 KB/s), and, on Linux, when a
-  push session whose `cancelHandle()` fired before its end began is closed
+  less often; measured on loopback at 8 and 16 KB/s), and, on Linux and
+  Android, when a push session whose `cancelHandle()` fired before its end began is closed
   (`close()`, `teardown()`), or a `Sender` or `MuxSender` the push moved
   into is closed after that cancel or its own, while the kernel still holds
   bytes it has not sent: the server reads what had reached it, then the reset.

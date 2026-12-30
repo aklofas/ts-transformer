@@ -772,9 +772,9 @@ class RtspPushSession:
         returns at once. It first sends the media still queued, so to a
         server that has stopped reading it ends at the client's 5 s write
         stall, which resets the connection. After a cancel fired through a
-        `cancel_handle()` it does not wait, and on Linux it resets the
-        connection when the kernel still holds bytes of it that it has not
-        sent: the server reads what had reached it, then the reset. What the
+        `cancel_handle()` it does not wait, and on Linux and Android it
+        resets the connection when the kernel still holds bytes of it that it
+        has not sent: the server reads what had reached it, then the reset. What the
         kernel had not sent is lost, the TEARDOWN with it when it was among
         that, and a server can also read the TEARDOWN and then meet the
         reset. A server that reads normally sees the same when the cancel
@@ -793,9 +793,9 @@ class RtspPushSession:
         """A handle on the push's cancel: `cancel()` ends a waiting data
         call, `pause` or `close` from any thread, and the push sends nothing
         more. A cancel fired before the session's end begins makes that end
-        reset the connection, on Linux, when the kernel still holds bytes of
-        it that it has not sent (see `close()`). Raises `RtspError(CLOSED)`
-        once the session is closed."""
+        reset the connection, on Linux and Android, when the kernel still
+        holds bytes of it that it has not sent (see `close()`). Raises
+        `RtspError(CLOSED)` once the session is closed."""
         ...
     def stats(self) -> RtspPushStats:
         """The push's counters now. Never waits (a send parked on another
@@ -849,8 +849,8 @@ class RtspPushSession:
         loss. A `cancel_handle()` taken from this session before the
         conversion stays the caller's: fired before the sender's `close()`,
         its `with` exit or its collection, that end resets as after the
-        sender's own `cancel_handle()` (on Linux, while the kernel holds
-        unsent bytes). `stats()`, `end_reason()` and
+        sender's own `cancel_handle()` (on Linux and Android, while the
+        kernel holds unsent bytes). `stats()`, `end_reason()` and
         `close_outcome()` keep answering for the push the sender owns;
         after the sender's `finish()`, `close_outcome()` says how the
         TEARDOWN went."""
@@ -866,8 +866,8 @@ class RtspPushSession:
         loss. A `cancel_handle()` taken from this session before the
         conversion stays the caller's: fired before the sender's `close()`,
         its `with` exit or its collection, that end resets as after the
-        sender's own `cancel_handle()` (on Linux, while the kernel holds
-        unsent bytes). `stats()`, `end_reason()` and
+        sender's own `cancel_handle()` (on Linux and Android, while the
+        kernel holds unsent bytes). `stats()`, `end_reason()` and
         `close_outcome()` keep answering for the push the sender owns;
         after the sender's `finish()`, `close_outcome()` says how the
         TEARDOWN went."""

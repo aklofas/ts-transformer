@@ -1170,7 +1170,7 @@ send buffer, which Linux sizes by itself (measured on loopback: about
 2.6 MB). The client resets the connection, which frees them, in three cases:
 when its own 5 s write stall ends it (a server that stopped reading, or one
 that reads so slowly that the kernel takes no byte for 5 s; measured on
-loopback at 8 and 16 KB/s); on Linux, when the caller cancelled the
+loopback at 8 and 16 KB/s); on Linux and Android, when the caller cancelled the
 push before ending it (the push's cancel handle, then `close()`; in Python
 and on the JVM the session's cancel handle, then its close, or a sender
 shell's close after the shell's or the session's cancel handle; in Python a
