@@ -106,7 +106,9 @@ public final class HttpLimits {
     /**
      * The slowest a client may take a response, in bytes a second (default 32 768);
      * {@code 0} turns the rule off. A client that takes less over a write timeout
-     * while a response is sent is reset.
+     * is reset, while a response is sent (at the defaults one of less than about
+     * 0.9 MB is not judged then) and, where the server can count what the kernel
+     * holds, after the server has ended the connection.
      *
      * @throws IllegalArgumentException if {@code bytesPerSecond < 0}
      */
