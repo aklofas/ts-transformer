@@ -689,7 +689,9 @@ the full producer + JavaScript client contract for both hls.js paths.
   timeline shorter than the segment), unless it is a picture reordered
   behind a later one: it then lies after the highest access unit pushed
   before the timeline's highest. After a `cut_segment` of your own such a
-  step back marks the segment it opens.
+  step back marks the segment it opens. A restart that lands where a
+  reordered picture would, or that follows a timeline's only access unit and
+  a `cut_segment` of your own, is not told from reordering.
   A raw 33-bit PTS wrap is not a restart: spans are measured across it, so
   the wrap alone does not cut and never produces a zero-duration segment.
   The playlist marks the new segment with `#EXT-X-DISCONTINUITY`, as RFC

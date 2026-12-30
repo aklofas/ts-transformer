@@ -122,7 +122,10 @@ impl MuxPublisherStatsHandle {
 ///    after that AU and is no reset, however far apart the pictures are; a
 ///    timeline that begins again lies at or before it. This catches a
 ///    source that repeats a timeline shorter than the segment (longer than
-///    1 s), which never falls behind the segment's start.
+///    1 s), which never falls behind the segment's start. A restart that
+///    lands between that AU and the highest one, or that follows a
+///    timeline's only AU and a cut of the caller's, is not told from
+///    reordering.
 ///
 ///    After a cut of the caller's ([`MuxPublisher::cut_segment`]) the shell
 ///    has no segment open. Such a step back is a reset there too: what the
