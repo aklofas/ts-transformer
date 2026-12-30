@@ -17,6 +17,8 @@ tst_core::binding_record! {
     #[non_exhaustive]
     pub struct HlsStats {
         /// Segment sequence numbers allocated so far, including the open segment.
+        /// A segment given up after a failed write gives its number back, so
+        /// this can go down.
         pub segments_written: u64,
         /// Total bytes accepted from the muxer across all segments.
         pub bytes_pushed_total: u64,

@@ -8,7 +8,8 @@ package org.tstrans.hls;
  * Unsigned 64-bit values are carried as the bit pattern of a signed {@code long}: a value of 2^63
  * or more reads as negative.
  *
- * @param segmentsWritten Segment sequence numbers allocated so far, including the open segment.
+ * @param segmentsWritten Segment sequence numbers allocated so far, including the open segment. A
+ *     segment given up after a failed write gives its number back, so this can go down.
  * @param bytesPushedTotal Total bytes accepted from the muxer across all segments.
  * @param openSegmentBytes Bytes in the currently-open segment (0 between cuts).
  * @param forcedCuts Segments cut on the wall clock because the cuts that drive the stream did not

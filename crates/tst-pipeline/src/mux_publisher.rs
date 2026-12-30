@@ -25,7 +25,8 @@ tst_core::binding_record! {
     pub struct MuxPublisherStats {
         /// Total TS bytes drained from the muxer and handed to the publisher.
         pub bytes_pushed: u64,
-        /// Total muxer drain calls that produced at least one chunk.
+        /// Chunks of muxed bytes handed to the publisher. A chunk is at most
+        /// 16 KiB, so one large access unit counts several.
         pub drain_calls: u64,
         /// Total explicit segment cuts, plus the automatic cuts made before a
         /// video access unit (on a keyframe, forced to hold the target, on a

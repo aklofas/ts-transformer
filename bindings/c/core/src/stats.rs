@@ -742,14 +742,17 @@ pub struct TstPublisherStats {
     /// Total bytes pushed to the publisher's sink (for HLS: bytes written
     /// across all `.ts` segments).
     pub bytes_written: u64,
-    /// Total completed segments written.
+    /// Segments begun so far. The HLS publisher counts the segment being
+    /// written too, and takes back one it gives up after a failed write, so
+    /// the number can go down.
     pub segments_written: u64,
     /// Wall-clock age of the segment currently open for writes, in
     /// milliseconds. `-1` when no segment is open (between cuts / before
     /// the first push).
     pub current_segment_age_ms: i64,
-    /// Wall-clock duration of the most recently completed segment, in
-    /// milliseconds. `-1` when no segment has completed yet.
+    /// Duration of the most recently completed segment, in milliseconds, as
+    /// the playlist lists it: the media duration given with the cut, else
+    /// the time the segment was open, held to the target duration. `-1` when no segment has completed yet.
     pub last_segment_duration_ms: i64,
 }
 
@@ -784,7 +787,9 @@ pub struct TstHlsStats {
     pub bytes_pushed_total: u64,
     /// Bytes in the currently-open segment (0 between cuts).
     pub open_segment_bytes: u64,
-    /// Total completed segments (history + current run).
+    /// Segment sequence numbers allocated so far, including the open segment.
+    /// A segment given up after a failed write gives its number back, so
+    /// this can go down.
     pub segments_written: u64,
 }
 
@@ -873,7 +878,8 @@ pub struct TstMuxPublisherStats {
     pub bytes_pushed: u64,
     /// Total explicit + auto `cut_segment()` calls.
     pub cut_calls: u64,
-    /// Total muxer drain calls that produced ≥1 chunk.
+    /// Chunks of muxed bytes handed to the publisher. A chunk is at most
+    /// 16 KiB, so one large access unit counts several.
     pub drain_calls: u64,
 }
 

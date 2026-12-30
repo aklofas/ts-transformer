@@ -31,15 +31,16 @@ use pyo3::prelude::*;
 #[pyclass(name = "PublisherStats", module = "tstrans.hls", frozen, get_all)]
 #[derive(Clone)]
 pub(crate) struct PyPublisherStats {
-    /// Total completed segments written.
+    /// Segments begun so far, the one being written included. One given up
+    /// after a failed write is taken back, so this can go down.
     pub segments_written: u64,
     /// Total bytes pushed into the sink.
     pub bytes_written: u64,
     /// Wall-clock age of the currently-open segment, in microseconds;
     /// `None` when no segment is open.
     pub current_segment_age_us: Option<u64>,
-    /// Wall-clock duration of the most recently completed segment, in
-    /// microseconds; `None` before the first segment cut.
+    /// Duration of the most recently completed segment as the playlist
+    /// lists it (held to the target duration), in microseconds; `None` before the first segment cut.
     pub last_segment_duration_us: Option<u64>,
 }
 

@@ -8,7 +8,8 @@ package org.tstrans.hls;
  * or more reads as negative.
  *
  * @param bytesPushed Total TS bytes drained from the muxer and handed to the publisher.
- * @param drainCalls Total muxer drain calls that produced at least one chunk.
+ * @param drainCalls Chunks of muxed bytes handed to the publisher. A chunk is at most 16 KiB, so
+ *     one large access unit counts several.
  * @param cutCalls Total explicit segment cuts, plus the automatic cuts made before a video access
  *     unit (on a keyframe, forced to hold the target, on a forward gap, or on an encoder reset).
  */
