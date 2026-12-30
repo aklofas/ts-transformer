@@ -58,6 +58,25 @@ Linux only. The other multicast tests in the file run on every platform.
 """
 
 [[platform_skip]]
+file = "crates/tst-rtp/tests/rtsp_server/loopback_udp.rs"
+platform = "macos-arm64,windows-msvc"
+capability = "second_loopback_address"
+class = "portability"
+note = """
+Two tests and their helper `first_udp_payload` are
+`#[cfg(target_os = "linux")]`.
+`a_udp_readers_media_leaves_from_the_address_it_connected_to` dials a server
+bound to 0.0.0.0 at 127.0.0.2, and only Linux answers on all of 127.0.0.0/8 by
+default. `an_ipv4_udp_reader_of_a_dual_stack_server_gets_its_media` dials a
+server bound to `[::]` over IPv4: Linux lets such a listener take IPv4
+connections by default, Windows keeps it to IPv6, and the test was written for
+and run on Linux only. Every other test in the file runs on every platform,
+among them a UDP reader on 127.0.0.1 that gets and counts its media; the unit
+tests of the reader's SETUP in `src/rtsp/server/handlers.rs` show on every
+platform that the pair is bound on the connection's local address.
+"""
+
+[[platform_skip]]
 file = "crates/tst-webrtc/tests/net_whep/wildcard.rs"
 platform = "macos-arm64,windows-msvc"
 capability = "whep_wildcard_linux_addresses"
