@@ -52,7 +52,9 @@ pub trait Publisher {
     ///
     /// After an error here or from a `cut_segment` method, the shell reads
     /// [`PublisherStats::current_segment_age`]: with `None`, the cut closed
-    /// the segment before it failed, and the tables go ahead of the next unit.
+    /// the segment before it failed, the tables go ahead of the next unit,
+    /// and the shell times the next segment from its own first video access
+    /// unit.
     ///
     /// The default, for a publisher that does not cut by its own clock, cuts
     /// nothing and answers `false`. A publisher that wraps another one
