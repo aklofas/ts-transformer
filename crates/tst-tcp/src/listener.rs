@@ -71,6 +71,11 @@ impl TcpListener {
     /// round trip, in which a field the formatter forgets to re-emit would
     /// silently vanish on `build()`.
     pub(crate) fn from_parsed(parsed: &crate::url::TcpUrl) -> Result<Self, TcpError> {
+        // Before the bind: a build without `tls` opens no socket for `tcps://`.
+        #[cfg(not(feature = "tls"))]
+        if parsed.tls {
+            return Err(TcpError::TlsDisabled);
+        }
         if !parsed.listen {
             return Err(TcpError::InvalidConfig(
                 "URL does not have ?listen=1 — use TcpTransport::connect for caller-side".into(),
@@ -102,10 +107,6 @@ impl TcpListener {
             let server_cfg = tst_core::net::tls::load_server_config(cert, key)
                 .map_err(crate::tls::tls_load_error)?;
             listener.tls_config = Some(Arc::new(server_cfg));
-        }
-        #[cfg(not(feature = "tls"))]
-        if parsed.tls {
-            return Err(TcpError::TlsDisabled);
         }
 
         Ok(listener)
@@ -260,6 +261,18 @@ fn accept_failure(e: impl Into<TcpError>, alive: bool, cancelled: bool) -> TcpEr
 mod tests {
     use super::{TcpListener, accept_failure};
     use crate::error::TcpError;
+
+    /// A build without `tls` refuses a `tcps://` listener before it binds:
+    /// a port in use does not hide the refusal behind its bind error.
+    #[cfg(not(feature = "tls"))]
+    #[test]
+    fn a_tcps_listener_is_tls_disabled_before_any_bind_loopback() {
+        let taken = std::net::TcpListener::bind("127.0.0.1:0").unwrap();
+        let port = taken.local_addr().unwrap().port();
+        let url = format!("tcps://127.0.0.1:{port}?listen=1");
+        let r = crate::TcpListenerBuilder::from_url(&url).unwrap().build();
+        assert!(matches!(r, Err(TcpError::TlsDisabled)), "{:?}", r.map(drop));
+    }
 
     #[test]
     fn accept_refuses_an_end_timeout_set_out_of_range_after_the_bind_loopback() {
