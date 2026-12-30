@@ -2263,7 +2263,8 @@ mod ending_tests {
     /// still makes the `close` an abandon.
     #[test]
     fn a_call_before_the_callers_cancel_does_not_decide_the_ending() {
-        let calls: [(&str, fn(&Owned<Probe>) -> Result<(), HandleState>); 4] = [
+        type Call = fn(&Owned<Probe>) -> Result<(), HandleState>;
+        let calls: [(&str, Call); 4] = [
             ("with_mut", |o| o.with_mut(|_| ())),
             ("with_mut_unless_cancelled", |o| {
                 o.with_mut_unless_cancelled(|_| ())
