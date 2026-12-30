@@ -2484,6 +2484,15 @@ mod tests {
 
     /// A publisher with a server under `query` and one segment of `bytes`.
     fn serving(query: &str, bytes: usize) -> (crate::HlsPublisher, std::path::PathBuf) {
+        serving_on("127.0.0.1", query, bytes)
+    }
+
+    /// [`serving`] with the server bound to `host`.
+    fn serving_on(
+        host: &str,
+        query: &str,
+        bytes: usize,
+    ) -> (crate::HlsPublisher, std::path::PathBuf) {
         use tst_core::publisher::Publisher;
         let dir = std::env::temp_dir().join(format!(
             "hls-server-unit-{}-{}",
@@ -2494,7 +2503,7 @@ mod tests {
                 .as_nanos()
         ));
         let mut p =
-            crate::HlsPublisherBuilder::from_url(&format!("hls://127.0.0.1:0?mode=event&{query}"))
+            crate::HlsPublisherBuilder::from_url(&format!("hls://{host}:0?mode=event&{query}"))
                 .unwrap()
                 .output_dir(&dir)
                 .build()
@@ -2793,6 +2802,36 @@ mod tests {
         drop(started);
         let _ = std::fs::remove_dir_all(dir);
         let _ = std::fs::remove_dir_all(again);
+    }
+
+    /// The server listens on an IPv6 address as on an IPv4 one.
+    #[test]
+    fn a_server_bound_to_the_ipv6_loopback_serves_its_playlist() {
+        use std::io::{Read, Write};
+        // Asked of the system, not of the server: a server that cannot bind
+        // the address must not read as a system without it.
+        if let Err(e) = std::net::TcpListener::bind("[::1]:0") {
+            eprintln!("skipped: no IPv6 loopback here: {e}");
+            return;
+        }
+        let (p, dir) = serving_on("[::1]", "max_connections=8", 188);
+        let addr = p.local_addr().unwrap();
+        assert!(addr.is_ipv6(), "{addr}");
+        let mut client = std::net::TcpStream::connect(addr).unwrap();
+        client
+            .set_read_timeout(Some(Duration::from_secs(10)))
+            .unwrap();
+        client
+            .write_all(b"GET /playlist.m3u8 HTTP/1.1\r\nHost: t\r\nConnection: close\r\n\r\n")
+            .unwrap();
+        let mut answer = String::new();
+        client.read_to_string(&mut answer).expect("the answer");
+        assert!(
+            answer.starts_with("HTTP/1.1 200 ") && answer.contains("#EXTM3U"),
+            "{answer:?}"
+        );
+        drop(p);
+        let _ = std::fs::remove_dir_all(dir);
     }
 
     /// How many connections the system holds for a listener of this server
