@@ -116,8 +116,11 @@ pub struct RawSenderStats {
 ///
 /// 1. **Drop** — the [`Drop`] impl is currently a no-op for the transport
 ///    (the explicit `close()` is the canonical close path). The
-///    underlying transport's own `Drop` runs after this struct's `Drop`
-///    and takes as long as that transport's close takes; see its docs.
+///    underlying transport is dropped after it, and what that does is the
+///    transport's own: an SRT one closes its socket and lingers as its
+///    `close()` does, while a `tcp://` or `tcps://` one closes at once,
+///    without the write-out and the wait of its `close()`, and can lose the
+///    end of the stream. Call `close()` there.
 ///    After the caller's cancel, with no `close()` before it, the drop
 ///    abandons the transport ([`Transport::abandon`]).
 /// 2. **Explicit close** — call [`Self::close`]. Closes the underlying
@@ -133,7 +136,7 @@ pub struct RawSenderStats {
 ///
 /// | Language | Idiom |
 /// |----------|-------|
-/// | Rust | `let _ = sender;` (Drop) or `sender.cancel_handle().map(\|c\| c.cancel());` (cross-thread) |
+/// | Rust | `drop(sender);` (Drop) or `sender.cancel_handle().map(\|c\| c.cancel());` (cross-thread) |
 /// | Java | Wrap as `AutoCloseable`; `try-with-resources` calls `close()` on exit |
 /// | Kotlin | Wrap as `AutoCloseable`; `.use { }` calls `close()` on exit |
 /// | Swift | `deinit` calls drop; `defer { handle.cancel() }` for explicit cross-thread |

@@ -54,7 +54,7 @@ const SRT_EPOLL_IN: c_int = 0x1;
 ///
 /// | Language | Idiom |
 /// |----------|-------|
-/// | Rust | `let _ = listener;` (Drop) or `listener.cancel_handle().cancel();` (cross-thread) |
+/// | Rust | `drop(listener);` (Drop) or `listener.cancel_handle().cancel();` (cross-thread) |
 /// | Java | Wrap as `AutoCloseable`; `try-with-resources` calls drop on exit |
 /// | Kotlin | Wrap as `AutoCloseable`; `.use { }` calls drop on exit |
 /// | Swift | `deinit` calls drop; `defer { handle.cancel() }` for explicit cross-thread |

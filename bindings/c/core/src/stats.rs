@@ -122,6 +122,8 @@ pub struct TstSenderStats {
     pub bytes_pushed: u64,
     pub bytes_skipped_for_sync: u64,
     pub resync_events: u64,
+    /// TS packets framed into bundles for the transport, whether or not it
+    /// took them.
     pub packets_sent: u64,
 }
 

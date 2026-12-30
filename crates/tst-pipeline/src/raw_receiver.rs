@@ -62,7 +62,7 @@ pub struct RawReceiverStats {
 ///
 /// | Language | Idiom |
 /// |----------|-------|
-/// | Rust | `let _ = rx;` (Drop) or `rx.cancel_handle().map(\|c\| c.cancel());` (cross-thread) |
+/// | Rust | `drop(rx);` (Drop) or `rx.cancel_handle().map(\|c\| c.cancel());` (cross-thread) |
 /// | Java | Wrap as `AutoCloseable`; `try-with-resources` calls `close()` on exit |
 /// | Kotlin | Wrap as `AutoCloseable`; `.use { }` calls `close()` on exit |
 /// | Swift | `deinit` calls drop; `defer { handle.cancel() }` for explicit cross-thread |

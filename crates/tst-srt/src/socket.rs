@@ -66,7 +66,7 @@ const SRT_INVALID_SOCK: srt_sys::SRTSOCKET = -1;
 ///
 /// | Language | Idiom |
 /// |----------|-------|
-/// | Rust | `let _ = socket;` (Drop) or `socket.cancel_handle().cancel();` (cross-thread) |
+/// | Rust | `drop(socket);` (Drop) or `socket.cancel_handle().cancel();` (cross-thread) |
 /// | Java | Wrap as `AutoCloseable`; `try-with-resources` calls drop on exit |
 /// | Kotlin | Wrap as `AutoCloseable`; `.use { }` calls drop on exit |
 /// | Swift | `deinit` calls drop; `defer { handle.cancel() }` for explicit cross-thread |
