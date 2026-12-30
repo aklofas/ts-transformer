@@ -37,7 +37,8 @@
 //! - **Cancel is terminal for the data plane**: a binding's receive, send,
 //!   flush and finish entries go through [`Owned::with_mut_unless_cancelled`]
 //!   / [`Owned::with_ref_blocking_unless_cancelled`], which refuse with
-//!   [`HandleState::Cancelled`] once the cancel latch is set, so buffered
+//!   [`HandleState::Cancelled`] once the cancel latch is set (or a carried
+//!   caller's mark, `Owned::with_caller_mark`), so buffered
 //!   packets or bytes are never delivered or sent after a cancel. Everything
 //!   else (stats, config, the H.264 receiver's receive, which hands out the
 //!   access units it holds before it reports the cancel, `close`) stays on
@@ -145,7 +146,8 @@ pub enum HandleState {
         /// Panic message (or `"non-string panic payload"`).
         detail: String,
     },
-    /// The handle's cancel latch is set and this entry refuses to run the
+    /// The handle's cancel latch (or a carried caller's mark) is set and
+    /// this entry refuses to run the
     /// closure; the slot still holds the value. Only the `_unless_cancelled`
     /// entries report it.
     Cancelled,
@@ -260,7 +262,8 @@ impl<T, S> Owned<T, S> {
     }
 
     /// Read `mark` as the caller's cancel too: once it is set, the value's
-    /// end abandons its transport as after [`Self::cancel`]. For a value
+    /// end abandons its transport as after [`Self::cancel`], and the
+    /// `_unless_cancelled` entries refuse as after it. For a value
     /// converted from a session whose caller's cancel handles set `mark`,
     /// shared, not copied, so a handle taken from the session before the
     /// conversion and fired before the end still counts. `Owned` only reads
@@ -451,7 +454,8 @@ impl<T, S> Owned<T, S> {
     /// buffers. Otherwise exactly [`Self::with_mut`].
     ///
     /// The gate reads the handle's own cancel latch, set by the binding's
-    /// cancel entry ([`Self::cancel`], [`Self::cancel_arc`]); not a
+    /// cancel entry ([`Self::cancel`], [`Self::cancel_arc`]), and a carried
+    /// caller's mark ([`Self::with_caller_mark`]); not a
     /// transport-internal close, so a second `finish()` stays idempotent.
     ///
     /// The gate is read once the slot is held, after the empty-slot check,
@@ -488,11 +492,16 @@ impl<T, S> Owned<T, S> {
     }
 
     /// The handle's own cancel latch, set by [`Self::cancel`] and by a handle
-    /// from [`Self::cancel_arc`]. Unlike [`Self::is_cancelled`] it ignores the
-    /// transport's latch, which the shell's own `finish()` / `close()` fires
-    /// internally.
+    /// from [`Self::cancel_arc`], or a carried mark, set by a caller's handle
+    /// of the session the value was converted from. Unlike
+    /// [`Self::is_cancelled`] it ignores the transport's latch, which the
+    /// shell's own `finish()` / `close()` fires internally.
     fn cancel_requested(&self) -> bool {
         self.cancel.cancelled.load(Ordering::SeqCst)
+            || self
+                .carried_mark
+                .as_ref()
+                .is_some_and(|m| m.load(Ordering::SeqCst))
     }
 
     /// A gated entry refused after a cancel: the stream ended by cancel,
@@ -2378,6 +2387,44 @@ mod ending_tests {
         assert!(
             !mark.load(Ordering::SeqCst),
             "the cancel set the carried mark"
+        );
+    }
+
+    /// A carried mark, once set, closes both gated entries as the handle's
+    /// own cancel does: a handle taken from the session before the
+    /// conversion and fired after it ends the shell's data plane. The
+    /// ungated entries still run.
+    #[test]
+    fn a_carried_mark_refuses_both_gated_entries() {
+        let why = BlockingReason::NoAnswerWithoutSlot;
+        let mark = Arc::new(AtomicBool::new(false));
+        let (owned, _, _) = owned_reading_mark(&mark);
+        assert_eq!(owned.with_mut_unless_cancelled(|_| 1), Ok(1));
+        assert_eq!(owned.with_ref_blocking_unless_cancelled(why, |_| 2), Ok(2));
+        mark.store(true, Ordering::SeqCst);
+        assert_eq!(
+            owned.with_mut_unless_cancelled(|_| 1),
+            Err(HandleState::Cancelled)
+        );
+        assert_eq!(
+            owned.with_ref_blocking_unless_cancelled(why, |_| 2),
+            Err(HandleState::Cancelled)
+        );
+        assert_eq!(owned.with_mut(|_| 3), Ok(3), "with_mut is not gated");
+        assert_eq!(owned.with_ref_blocking(why, |_| 4), Ok(4));
+    }
+
+    /// The library's own wake of the session (its cancel fired without the
+    /// caller's mark) leaves the gated entries open.
+    #[test]
+    fn a_wake_below_a_carried_mark_leaves_the_gated_entries_open() {
+        let mark = Arc::new(AtomicBool::new(false));
+        let (owned, latch, _) = owned_reading_mark(&mark);
+        latch.cancel();
+        assert_eq!(owned.with_mut_unless_cancelled(|_| 1), Ok(1));
+        assert_eq!(
+            owned.with_ref_blocking_unless_cancelled(BlockingReason::NoAnswerWithoutSlot, |_| 2),
+            Ok(2)
         );
     }
 

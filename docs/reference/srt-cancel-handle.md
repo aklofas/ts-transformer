@@ -643,9 +643,11 @@ they wait for. A cancel handle taken from the session before a conversion
 stays the caller's: fired before the shell's end, that end (its `close()`,
 the `with` / try-with-resources exit, a Python shell's collection) counts
 the cancel as the shell's own `cancel_handle()` (`cancelHandle()`) does, as
-a Rust shell reads the push's cancel, and resets as above. The shell's
-close waking a send, Python's exit hook, and a handle fired after the
-shell's end began do not count. These are the rules of
+a Rust shell reads the push's cancel, and resets as above. Once it has
+fired, the shell's send, flush and finish raise `CLOSED`, also a call that
+would only buffer or has nothing to send, as after the shell's own handle.
+The shell's close waking a send, Python's exit hook, and a handle fired
+after the shell's end began do not count. These are the rules of
 `tst_pipeline::binding::parking::ParkingSlot`, which both bindings' push
 sessions hold the push in. After a panic inside a call the slot refuses
 every call that takes the session (`RtspError(CLOSED)`,

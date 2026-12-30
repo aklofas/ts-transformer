@@ -1920,7 +1920,8 @@ The surface:
   session before the conversion stays the caller's: fired before the
   shell's end (`close()`, the `with` exit, collection), that end counts it
   as the shell's own `cancel_handle()` (see `sndbuf=` for what that
-  changes).
+  changes), and once it has fired the shell's sends, `flush()` and
+  `finish()` raise `CLOSED` as after the shell's own.
 - `RtspPushStats`: `packets_sent`, `bytes_sent`, `sender_reports_sent`,
   `receiver_reports`, `fraction_lost_q8`, `cumulative_lost`,
   `frames_dropped_inbound`, `frames_dropped_at_close` (media a close

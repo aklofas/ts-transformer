@@ -3194,7 +3194,8 @@ The surface:
   leave the session usable. A `cancelHandle()` taken from the session
   before the conversion stays the caller's: fired before the shell's
   `close()`, that close counts it as the shell's own `cancelHandle()` (see
-  `sndbuf` for what that changes).
+  `sndbuf` for what that changes), and once it has fired the shell's sends,
+  `flush()` and `finish()` throw `CLOSED` as after the shell's own.
 - `RtspPushStats` record: `packetsSent`, `bytesSent`, `senderReportsSent`,
   `receiverReports`, `fractionLostQ8`, `cumulativeLost`,
   `framesDroppedInbound`, `framesDroppedAtClose` (media a close
