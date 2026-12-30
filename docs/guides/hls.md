@@ -350,9 +350,9 @@ acknowledged). Of the client sources with an idle connection, the one that
 holds the most places gives its oldest idle connection, which is closed; a
 source is an IPv4 address or an IPv6 /64, and an IPv4-mapped address counts as
 its IPv4 address. Failing an idle one, the newcomer takes the place of a
-stalled connection: one whose client has taken nothing for 3 s while every
-place is held (or for half of `write_timeout`, when that is shorter) while the
-server has bytes for it. Of the sources with a stalled connection, the
+stalled connection: one whose client has taken nothing for 3 s (or for half of
+`write_timeout`, when that is shorter) while the server has bytes for it; part
+of that time may have passed with a place free. Of the sources with a stalled connection, the
 newcomer's own left out, the one that holds the most places gives its
 connection stalled longest, which is reset, cutting what it was sent. Either
 is counted in `connections_evicted`. With neither, the newcomer is closed at

@@ -2143,8 +2143,8 @@ typedef struct TstHlsServerStats {
   /**
    * Connections that gave their place to a newcomer at the cap: an idle
    * one, closed, or one of another source than the newcomer's whose
-   * client had taken nothing for 3 s while every place was held (or half
-   * the write timeout, when shorter), reset.
+   * client had taken nothing for 3 s (or half the write timeout, when
+   * shorter), reset.
    */
   uint64_t connections_evicted;
   /**
@@ -3698,8 +3698,7 @@ int tst_hls_publisher_builder_get_write_timeout_ms(const struct TstHlsPublisherB
  * closed: of the client sources (an IPv4 address or an IPv6 /64) with an
  * idle connection, the oldest of the one that holds the most places.
  * Failing that it takes the place of a connection whose client has taken
- * nothing for 3 s while every place is held (or half the write timeout,
- * when shorter) while the server has bytes for it, which is reset: of the
+ * nothing for 3 s (or half the write timeout, when shorter) while the server has bytes for it, which is reset: of the
  * sources with one, the newcomer's own left out, the connection stalled
  * longest of the one that holds the most places. With neither, the
  * newcomer is closed at once, with nothing sent. Behind one NAT or proxy,
@@ -3714,7 +3713,9 @@ int tst_hls_publisher_builder_get_write_timeout_ms(const struct TstHlsPublisherB
  *
  * `b` must be a valid non-freed builder.
  */
- int tst_hls_publisher_builder_max_connections(struct TstHlsPublisherBuilder *b, uint64_t n);
+
+int tst_hls_publisher_builder_max_connections(struct TstHlsPublisherBuilder *b,
+                                              uint64_t n);
 #endif
 
 #if defined(TST_HAS_HLS)
