@@ -94,6 +94,27 @@ pub(crate) struct PyMuxPublisher {
     server_stats: Option<HlsServerStatsHandle>,
 }
 
+/// A delay inside the next shell construction of `with_config_hls`, standing
+/// in for its wait for a lock the HTTP server holds. Test-only.
+#[cfg(feature = "py-test-hooks")]
+static CONSTRUCTION_DELAY_MS: std::sync::atomic::AtomicU64 = std::sync::atomic::AtomicU64::new(0);
+
+/// `_hls_slow_mux_construction_for_test(delay_ms)`: the next
+/// `MuxPublisher.with_config_hls` takes `delay_ms` longer to build its
+/// shell.
+#[cfg(feature = "py-test-hooks")]
+#[pyfunction]
+#[pyo3(name = "_hls_slow_mux_construction_for_test")]
+pub(crate) fn slow_mux_construction_for_test(delay_ms: u64) {
+    CONSTRUCTION_DELAY_MS.store(delay_ms, Ordering::SeqCst);
+}
+
+#[cfg(feature = "py-test-hooks")]
+fn construction_delay() {
+    let ms = CONSTRUCTION_DELAY_MS.swap(0, Ordering::SeqCst);
+    std::thread::sleep(std::time::Duration::from_millis(ms));
+}
+
 /// A `MuxPublisher` collected without `finish_into_publisher()` is
 /// abortive: bytes a failed push retained are discarded and no closing cut
 /// is written. The publisher's own teardown runs with the GIL released.
@@ -211,10 +232,16 @@ impl PyMuxPublisher {
         };
 
         // 3. Hand publisher + config to the pipeline shell, keeping the
-        //    server's counters, which the shell does not reach.
-        let server_stats = hls.server_stats_handle();
-        let mp = RustMuxPublisher::with_config(hls, muxer_cfg)
-            .map_err(|e| map_mux_publisher_error(py, e))?;
+        //    server's counters, which the shell does not reach. With the
+        //    GIL released: the shell reads the publisher under the lock an
+        //    HTTP request holds while it renders a playlist.
+        let (server_stats, built) = crate::util::allow_threads_parking(py, move || {
+            #[cfg(feature = "py-test-hooks")]
+            construction_delay();
+            let server_stats = hls.server_stats_handle();
+            (server_stats, RustMuxPublisher::with_config(hls, muxer_cfg))
+        });
+        let mp = built.map_err(|e| map_mux_publisher_error(py, e))?;
         let stats = mp.stats_handle();
         Ok(Self {
             inner: Mutex::new(Some(mp)),

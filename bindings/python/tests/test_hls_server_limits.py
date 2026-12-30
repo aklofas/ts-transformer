@@ -249,6 +249,39 @@ def _mux_publisher(tmp_path: Path, url: str | None = None) -> tuple[MuxPublisher
     return MuxPublisher.with_config_hls(pub, program), port
 
 
+def test_with_config_hls_builds_its_shell_with_the_gil_released(tmp_path: Path) -> None:
+    """The shell's construction reads the publisher under the lock an HTTP
+    request holds while it renders a playlist, so it must not wait with the
+    GIL: while the construction is held up, another Python thread runs."""
+    slow = native_hook("_hls_slow_mux_construction_for_test")
+    pub = HlsPublisher.builder().bind("127.0.0.1:0").output_dir(str(tmp_path)).build()
+    program = MuxerProgramConfigBuilder(1, 0x100).add_video(0x101, VideoCodec.H264).build()
+    ticks = [0]
+    counting = threading.Event()
+
+    def count() -> None:
+        while counting.is_set():
+            ticks[0] += 1
+            time.sleep(0.002)
+
+    counting.set()
+    counter = threading.Thread(target=count, daemon=True)
+    counter.start()
+    _wait_until(lambda: ticks[0] > 0, "the counting thread")
+    slow(500)
+    before = ticks[0]
+    try:
+        mp = MuxPublisher.with_config_hls(pub, program)
+    finally:
+        during = ticks[0] - before
+        counting.clear()
+        counter.join(10)
+    try:
+        assert during >= 10, f"the other thread ran {during} times during a 500 ms construction"
+    finally:
+        mp.finish_into_publisher().close()
+
+
 def _hold_and_read(holder: object, read) -> object:
     """Hold `holder`'s slot on another thread as a push holds it, read
     meanwhile, and return what the read gave. Fails if the read waited for
