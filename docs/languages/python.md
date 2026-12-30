@@ -2167,8 +2167,9 @@ the sender (a UDP `send()` never parks, so the cancel is observed by the
 
 ### TCP (`tstrans.tcp`)
 
-`Transport` is full-duplex (send + recv on one handle); a `Listener`
-accepts inbound connections:
+`Transport` sends and receives on one handle, one call at a time: a
+`send()` or `stats()` waits while another thread is parked in `recv()`. A
+`Listener` accepts inbound connections:
 
 ```python
 from tstrans.tcp import Transport, Listener
@@ -2232,8 +2233,9 @@ key)` (PEM file paths). `Listener.builder().bind("host:0")` plus
 `recv()` raises `TcpError(BROKEN)` once the peer closed the connection
 (cleanly or not), and `send()` the same when the connection fails under
 it. `ListenerBuilder.tls()` raises `TcpError(IO)` at `build()` for a file
-that cannot be read or holds no decodable PEM, and `TcpError(TLS)` for any
-other certificate or key refusal.
+that cannot be read or holds a PEM block that does not decode, and
+`TcpError(TLS)` for any other certificate or key refusal, a file without a
+certificate or a private key included.
 
 `recv(buf)` refuses an empty `bytearray` with `ValueError`, and keeps
 `buf` exported while it blocks: a resize of `buf` from another thread in

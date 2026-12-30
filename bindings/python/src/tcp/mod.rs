@@ -7,8 +7,8 @@
 //! Key differences from udp/:
 //! - ONE `Transport` PyClass covers both send and recv. The Rust
 //!   `TcpTransport` is a bytestream handle — the caller decides whether to
-//!   use it as a sender, a receiver, or both. The Python binding does NOT
-//!   enforce mutual exclusion (Rust doesn't either).
+//!   use it as a sender, a receiver, or both. Both directions share one
+//!   slot, so `send`, `recv` and `stats` run one at a time.
 //! - `Listener` wraps `tst_tcp::TcpListener`; `accept_blocking()` returns
 //!   a `Transport`, which `into_*` turns into a shell.
 //! - TLS (`tcps://`) is compiled in when the tst-py `tls` feature is on
@@ -85,16 +85,18 @@ use crate::util::{CancelSource, PyAddr, addr_tuple, close_owned, drop_owned};
 /// Implements BOTH the sender and receiver roles on a single handle.
 /// The connection is established by the builder (`Transport.builder()`) or
 /// returned by `Listener.accept_blocking()`. Which role the caller uses
-/// (send vs recv vs both) is the caller's choice -- TCP is full-duplex.
+/// (send vs recv vs both) is the caller's choice. `send`, `recv` and
+/// `stats` run one at a time: each waits for one in progress on another
+/// thread, a parked `recv` included.
 ///
 /// Construct via:
 /// ```python
 /// transport = tcp.Transport.builder().url("tcp://host:port").build()
 /// ```
 ///
-/// GIL is released during `send`, `recv`, `stats`, `peer_addr`, `close`,
-/// and `repr` so other Python threads remain live during I/O and mutex
-/// acquisition. `close()` fires the cancel handle BEFORE acquiring the
+/// GIL is released during `send`, `recv`, `stats` and `close` so other
+/// Python threads remain live during I/O and mutex acquisition; `peer_addr`
+/// and `repr` take no lock. `close()` fires the cancel handle BEFORE acquiring the
 /// inner mutex, so a thread parked in `recv()` unblocks promptly (within
 /// ≤100 ms) and the lock becomes available without holding the GIL.
 #[pyclass(name = "Transport", module = "tstrans.tcp")]
@@ -1027,8 +1029,9 @@ impl PyTcpListenerBuilder {
 
     /// Serve TLS (`tcps://`) on accepted connections. `cert` and `key` are
     /// PEM certificate-chain / private-key *file paths*, read at `build()`
-    /// (a file that cannot be read or holds no decodable PEM raises
-    /// `TcpError(kind=IO)`, any other certificate or key refusal
+    /// (a file that cannot be read or holds a PEM block that does not decode
+    /// raises `TcpError(kind=IO)`, any other certificate or key refusal, a
+    /// file without a certificate or a private key included,
     /// `TcpError(kind=TLS)`). A source
     /// build without the `tls` feature raises `TcpError(kind=TLS_DISABLED)`
     /// at `build()`. Paths ride the internal listener URL, so a path

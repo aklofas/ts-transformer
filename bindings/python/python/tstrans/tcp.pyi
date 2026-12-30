@@ -124,9 +124,13 @@ class TlsConfig:
 class Transport:
     """Raw TCP transport wrapping ``tst_tcp::TcpTransport``.
 
-    Implements both sender and receiver roles on a single handle. TCP is
-    full-duplex -- the caller decides whether to use this handle for
-    sending, receiving, or both. There is no enforcement of mutual exclusion.
+    One handle can send and receive, one call at a time: ``send()``,
+    ``recv()`` and ``stats()`` each wait, GIL released, for a call in
+    progress on another thread. A ``send()`` made while another thread is
+    parked in ``recv()`` leaves only after that ``recv()`` has returned, so
+    do not park a ``recv()`` for an answer to a request that is still to be
+    sent. ``cancel_handle()``, ``close()`` and ``peer_addr()`` never wait
+    for a parked call.
 
     Construct via
     ``Transport.builder().url("tcp://host:port").build()``, or obtain
@@ -391,9 +395,10 @@ class Listener:
             literal.
         TcpError(kind=IO)
             If the port cannot be bound, or a TLS file cannot be read or
-            holds no decodable PEM.
+            holds a PEM block that does not decode.
         TcpError(kind=TLS)
-            For any other certificate or key refusal.
+            For any other certificate or key refusal, a file without a
+            certificate or a private key included.
         """
         ...
 
@@ -489,9 +494,10 @@ class ListenerBuilder:
         """Serve TLS (``tcps://``) on accepted connections.
 
         ``cert`` / ``key`` are PEM certificate-chain / private-key *file
-        paths*, read at ``build()``: a file that cannot be read or holds no
-        decodable PEM raises ``TcpError(kind=IO)``, any other certificate or
-        key refusal ``TcpError(kind=TLS)``. A source build without the ``tls``
+        paths*, read at ``build()``: a file that cannot be read or holds a
+        PEM block that does not decode raises ``TcpError(kind=IO)``, any other
+        certificate or key refusal (a file without a certificate or a private
+        key included) ``TcpError(kind=TLS)``. A source build without the ``tls``
         feature raises ``TcpError(kind=TLS_DISABLED)`` at ``build()``.
         A path containing ``&``, ``#``, or ``?`` raises
         ``TcpError(kind=INVALID_CONFIG)`` at ``build()``.
