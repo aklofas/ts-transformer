@@ -109,7 +109,7 @@ pub const URL_KEYS: &[QueryKey<UdpConfig>] = &[
     QueryKey::new(
         "iface",
         &[],
-        "Network interface for multicast and egress",
+        "Interface to send multicast from, or to join a multicast group on",
         "the IPv4 address of a local interface, for an IPv4 multicast group; an interface name, and any `iface` for an IPv6 group, is refused at open; no effect on a unicast URL",
         set_iface,
     ),
