@@ -2258,6 +2258,36 @@ mod ending_tests {
         );
     }
 
+    /// Only an end decides the ending. A call that is not one (each of the
+    /// four entries) leaves it open: the caller's cancel after such a call
+    /// still makes the `close` an abandon.
+    #[test]
+    fn a_call_before_the_callers_cancel_does_not_decide_the_ending() {
+        let calls: [(&str, fn(&Owned<Probe>) -> Result<(), HandleState>); 4] = [
+            ("with_mut", |o| o.with_mut(|_| ())),
+            ("with_mut_unless_cancelled", |o| {
+                o.with_mut_unless_cancelled(|_| ())
+            }),
+            ("with_ref_blocking", |o| {
+                o.with_ref_blocking(BlockingReason::NoAnswerWithoutSlot, |_| ())
+            }),
+            ("with_ref_blocking_unless_cancelled", |o| {
+                o.with_ref_blocking_unless_cancelled(BlockingReason::NoAnswerWithoutSlot, |_| ())
+            }),
+        ];
+        for (name, call) in calls {
+            let (owned, _, r) = probe(false);
+            assert_eq!(call(&owned), Ok(()), "{name}");
+            owned.cancel();
+            owned.close().expect("close");
+            assert_eq!(
+                read(&r),
+                [("close", Ending::Abandon), ("drop", Ending::Abandon)],
+                "after {name}"
+            );
+        }
+    }
+
     /// The first `close` read the mark before the caller's cancel (it is
     /// held inside its wake, before its take). A second `close` that starts
     /// after that cancel and ends the value uses the first one's answer.
