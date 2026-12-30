@@ -85,7 +85,7 @@ Cookbook: [Extract subtitle PES bytes from a captured `.ts` file](../../docs/coo
 
 ```sh
 cargo run -p tst-examples --example recv_udp -- udp://@0.0.0.0:5004 out.ts
-cargo run -p tst-examples --example recv_udp -- 'udp://@239.10.0.1:5004?iface=eth0' out.ts
+cargo run -p tst-examples --example recv_udp -- 'udp://@239.10.0.1:5004?iface=192.168.1.50' out.ts
 ```
 
 Lets you verify the on-wire format against any UDP MPEG-TS producer

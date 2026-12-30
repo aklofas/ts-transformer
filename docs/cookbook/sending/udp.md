@@ -19,7 +19,7 @@ use tst_core::mpegts::mux::MuxerConfig;
 use tst_pipeline::MuxSender;
 use tst_udp::UdpTransport;
 
-let tx = UdpTransport::connect("udp://239.10.0.1:5004?iface=eth0&ttl=8")?;
+let tx = UdpTransport::connect("udp://239.10.0.1:5004?iface=192.168.1.50&ttl=8")?;
 // H.264 + async KLV; build a custom config with `MuxerConfig::builder()`.
 let cfg = MuxerConfig::default();
 let sender = MuxSender::new(tx, cfg)?;
@@ -43,7 +43,7 @@ ffmpeg -i 'udp://0.0.0.0:5004?fifo_size=1000000' -c copy out.ts
 
 | Parameter | Default | Meaning |
 |---|---|---|
-| `iface` | OS default | Outgoing interface for multicast (IP addr or interface name) |
+| `iface` | OS default | Outgoing interface for multicast: the IPv4 address of a local interface (an interface name is refused); IPv4 groups only |
 | `ttl` | OS default (1 for multicast) | IPv4 TTL or IPv6 hop limit |
 | `tos` | none | IP TOS / DSCP byte (e.g., `0xb8` for EF) |
 | `sndbuf` | OS default | SO_SNDBUF in bytes (suffixes: `K`, `M`) |

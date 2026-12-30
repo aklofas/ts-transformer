@@ -10,7 +10,7 @@
 use tst_pipeline::DemuxReceiver;
 use tst_udp::UdpRecvTransport;
 
-let rx = UdpRecvTransport::listen("udp://@239.10.0.1:5004?iface=eth0&rcvbuf=8M")?;
+let rx = UdpRecvTransport::listen("udp://@239.10.0.1:5004?iface=192.168.1.50&rcvbuf=8M")?;
 let mut receiver = DemuxReceiver::new(rx);
 
 for event in &mut receiver {
@@ -25,7 +25,7 @@ for event in &mut receiver {
 
 | Parameter | Default | Meaning |
 |---|---|---|
-| `iface` | OS default | Multicast join interface (IP addr or interface name) |
+| `iface` | OS default | Multicast join interface: the IPv4 address of a local interface (an interface name is refused); IPv4 groups only |
 | `rcvbuf` | OS default | SO_RCVBUF in bytes (`8M` typical for high-bitrate streams); Linux clamps to `net.core.rmem_max` — a warning is logged when clamped |
 
 For unicast bind, prefix the host with `@` to make intent explicit:
