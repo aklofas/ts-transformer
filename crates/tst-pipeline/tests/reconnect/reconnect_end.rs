@@ -719,10 +719,16 @@ fn a_bindings_close_during_an_outage_does_not_wait() {
 }
 
 /// What a [`Line`] does with a send.
-#[derive(Clone, Copy, PartialEq)]
+#[derive(Clone, Copy, PartialEq, Debug)]
 enum LineSend {
     Takes,
     Breaks,
+    /// Answers `Closed`, as a transport whose connection has gone.
+    Closed,
+    /// Refuses for lack of room: the connection is alive.
+    Refuses,
+    /// Refuses the message for its size: the connection is alive.
+    Oversize,
     Panics,
 }
 
@@ -748,6 +754,12 @@ impl Transport for Line {
         match self.send {
             LineSend::Takes => Ok(()),
             LineSend::Breaks => Err(broken("the line is dead")),
+            LineSend::Closed => Err(TransportError::Closed),
+            LineSend::Refuses => Err(TransportError::Backpressure {
+                msg: "no room".into(),
+                errno_code: None,
+            }),
+            LineSend::Oversize => Err(TransportError::TooLarge { len: 1, max: 0 }),
             LineSend::Panics => panic!("a send that panics"),
         }
     }
@@ -755,7 +767,10 @@ impl Transport for Line {
         BUNDLE
     }
     fn is_alive(&self) -> bool {
-        self.send == LineSend::Takes
+        matches!(
+            self.send,
+            LineSend::Takes | LineSend::Refuses | LineSend::Oversize
+        )
     }
     fn close(&mut self) {}
     fn finish(&mut self) -> Result<(), TransportError> {
@@ -792,27 +807,57 @@ fn assert_not_replaced(r: &Result<(), TransportError>, row: &str) {
 
 /// The replay broke the replacement: the call took its message back, nothing
 /// is queued and no connection is in place. The first end says so; a later
-/// one does nothing, as after any end.
+/// one does nothing, as after any end. Without a gap buffer the call sends
+/// its own message on the replacement, which stays in place, dead.
 #[test]
 fn a_finish_after_a_replay_that_broke_reads_broken() {
-    let mut m = over(
-        Line::that(LineSend::Breaks),
-        Some(Line::that(LineSend::Breaks)),
-        gives_up(ReconnectMode::Blocking),
-    );
-    let stats = m.stats_handle();
-    let sent = m.send_bytes(&ts(1));
-    assert!(
-        matches!(sent, Err(TransportError::Broken { .. })),
-        "{sent:?}"
-    );
-    assert_eq!(
-        stats.stats().expect("stats").gap_len,
-        0,
-        "nothing is queued"
-    );
-    assert_not_replaced(&m.finish(), "the first end");
-    assert_eq!(m.finish(), Ok(()), "a later end");
+    for capacity in [1_000, 0] {
+        for dead in [LineSend::Breaks, LineSend::Closed] {
+            let row = format!("capacity {capacity}, the replacement {dead:?}");
+            let mut m = over(
+                Line::that(LineSend::Breaks),
+                Some(Line::that(dead)),
+                gives_up(ReconnectMode::Blocking).with_gap_buffer_capacity(capacity),
+            );
+            let stats = m.stats_handle();
+            let sent = m.send_bytes(&ts(1));
+            assert!(
+                matches!(sent, Err(TransportError::Broken { .. })),
+                "{row}: {sent:?}"
+            );
+            let s = stats.stats().expect("stats");
+            assert_eq!(
+                (s.reconnect_successes, s.gap_len),
+                (1, 0),
+                "{row}: one replacement, nothing queued"
+            );
+            assert_not_replaced(&m.finish(), &row);
+            assert_eq!(m.finish(), Ok(()), "{row}: a later end");
+        }
+    }
+}
+
+/// A replacement that refuses a message, for lack of room or for its size, is
+/// a connection in place: the caller keeps the message, and the end has
+/// nothing to report.
+#[test]
+fn a_finish_after_a_replacement_refused_a_message_is_quiet() {
+    for refusal in [LineSend::Refuses, LineSend::Oversize] {
+        let mut m = over(
+            Line::that(LineSend::Breaks),
+            Some(Line::that(refusal)),
+            gives_up(ReconnectMode::Blocking).with_gap_buffer_capacity(0),
+        );
+        let sent = m.send_bytes(&ts(1));
+        assert!(
+            matches!(
+                sent,
+                Err(TransportError::Backpressure { .. } | TransportError::TooLarge { .. })
+            ),
+            "{refusal:?}: {sent:?}"
+        );
+        assert_eq!(m.finish(), Ok(()), "{refusal:?}");
+    }
 }
 
 /// The reconnect gave up and the dead connection is still in place: its own
