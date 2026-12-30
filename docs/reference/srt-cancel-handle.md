@@ -436,8 +436,8 @@ trait-object pattern above. See the **Sync vs. async** section in
 
 A `tcp://` or `tcps://` sender whose caller fired its cancel before its
 end resets the connection at that end when bytes it wrote have not left
-the machine: on Linux, the kernel holds bytes it has not sent; on macOS
-and Windows, which give no such count, its last send met a full send
+the machine: on Linux and Android, the kernel holds bytes it has not sent;
+on macOS and Windows, which give no such count, its last send met a full send
 buffer; on every system, a `tcps://` connection holds TLS records not yet
 written to the socket. Otherwise it closes in order. Without the reset
 the operating system keeps those bytes and retries them for minutes after
@@ -468,8 +468,8 @@ that ends the object before the first has.
 So [the pattern](#the-pattern) resets a TCP sender. To stop one in order
 from another thread, call `close()` there: `MuxSender::close()` in Rust,
 or a shell's `close()` in Python and the JVM, wakes the parked call and
-closes in order. What the kernel took is then delivered, and what the
-sender still holds (the woken call's bytes, anything a failed send left
+closes in order. What the kernel took is still sent, within the limits
+below, and what the sender still holds (the woken call's bytes, anything a failed send left
 queued) is dropped. To send that too, and for a Rust `Sender` or
 `RawSender`, which ends through `&mut self`, and every C sender, stop the
 sending thread itself on a flag of yours: a send returns after about
@@ -488,14 +488,22 @@ Even a healthy connection on a slow path holds part of the stream in the
 kernel for about one round trip after the last send, so a caller who
 cancels a healthy sender there will usually lose what the kernel had not
 yet sent: the receiver reads a connection reset, not the end of the
-stream. To deliver everything, end without a cancel: `finish()`, or
-`flush()` then `close()`. The close then waits for the receiver to take
-it: up to twice the round trip (250 ms to 5 s), counted over `tcps://` from
+stream. To give the receiver time to take everything, end without a
+cancel: `finish()`, or `flush()` then `close()`. The close then waits for
+the receiver: up to twice the round trip (250 ms to 5 s), counted over `tcps://` from
 the last bytes the kernel took, and 5 s at most in all. Those 5 s do not
 count the sends `finish()` or `flush()` makes before the close, which a
 slow receiver holds longer. A receiver that takes
 nothing for that bound, or has not taken everything 5 s into the close,
 still loses what TLS had not written, and `finish()` says so.
+
+`finish()` also reports a connection that data from the receiver reset
+before the end of that wait, with bytes still unsent (`Broken`, or
+`ExplicitClose` after the caller's cancel). It cannot report what happens
+later. The kernel goes on sending what it holds after the wait, but a
+receiver that sends data then is answered with a reset and loses the rest,
+and `finish()` has returned `Ok` by then. So over TCP an `Ok` does not
+confirm that the receiver has everything.
 
 ## Cancel coverage by transport
 

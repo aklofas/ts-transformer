@@ -13084,8 +13084,8 @@ struct TstTcpDemuxReceiver *tst_tcp_demux_receiver_open(const char *url,
  * counted over `tcps://` from the last bytes the kernel took, and blocks
  * 5 s at most. After `tst_tcp_mux_sender_cancel`,
  * the close resets the connection instead when bytes the sender wrote
- * have not left the machine (on Linux, the kernel holds bytes it has not
- * sent; on macOS and Windows, the last send met a full send buffer; a
+ * have not left the machine (on Linux and Android, the kernel holds bytes
+ * it has not sent; on macOS and Windows, the last send met a full send buffer; a
  * `tcps://` connection still holds TLS records), and the receiver reads a
  * reset. A `tst_tcp_mux_sender_finish` before the cancel keeps the
  * in-order end.
@@ -13644,8 +13644,8 @@ int tst_tcp_receiver_recv_ts(struct TstTcpReceiver *p,
  * After
  * `tst_tcp_sender_cancel`, the
  * close resets the connection instead when bytes the sender wrote have
- * not left the machine (on Linux, the kernel holds bytes it has not
- * sent; on macOS and Windows, the last send met a full send buffer; a
+ * not left the machine (on Linux and Android, the kernel holds bytes it
+ * has not sent; on macOS and Windows, the last send met a full send buffer; a
  * `tcps://` connection still holds TLS records), and the receiver reads a
  * reset.
  *

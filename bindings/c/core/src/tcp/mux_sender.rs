@@ -104,8 +104,8 @@ pub unsafe extern "C" fn tst_tcp_mux_sender_open(
 /// counted over `tcps://` from the last bytes the kernel took, and blocks
 /// 5 s at most. After `tst_tcp_mux_sender_cancel`,
 /// the close resets the connection instead when bytes the sender wrote
-/// have not left the machine (on Linux, the kernel holds bytes it has not
-/// sent; on macOS and Windows, the last send met a full send buffer; a
+/// have not left the machine (on Linux and Android, the kernel holds bytes
+/// it has not sent; on macOS and Windows, the last send met a full send buffer; a
 /// `tcps://` connection still holds TLS records), and the receiver reads a
 /// reset. A `tst_tcp_mux_sender_finish` before the cancel keeps the
 /// in-order end.

@@ -1277,7 +1277,7 @@ is parked on the same object, so it need not be taken before iterating.
 On a `tcp://` or `tcps://` sender your cancel also makes its `close()` reset
 the connection when bytes it wrote have not left the machine. `close()` from
 the other thread wakes the parked call the same way and closes in order:
-what the kernel took is delivered (the close waits for the receiver up to
+what the kernel took is still sent (the close waits for the receiver up to
 twice the round trip, 250 ms to 5 s, counted over `tcps://` from the last
 bytes the kernel took and 5 s at most in all, unless your cancel ends the
 wait), and

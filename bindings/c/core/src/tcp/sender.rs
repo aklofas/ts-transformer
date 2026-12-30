@@ -99,8 +99,8 @@ pub unsafe extern "C" fn tst_tcp_sender_open(url: *const c_char) -> *mut TstTcpS
 /// After
 /// `tst_tcp_sender_cancel`, the
 /// close resets the connection instead when bytes the sender wrote have
-/// not left the machine (on Linux, the kernel holds bytes it has not
-/// sent; on macOS and Windows, the last send met a full send buffer; a
+/// not left the machine (on Linux and Android, the kernel holds bytes it
+/// has not sent; on macOS and Windows, the last send met a full send buffer; a
 /// `tcps://` connection still holds TLS records), and the receiver reads a
 /// reset.
 ///

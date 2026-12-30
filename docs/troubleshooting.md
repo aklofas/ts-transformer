@@ -218,22 +218,23 @@ does not keep those bytes in the sender's kernel for minutes (see
 
 Even a healthy connection on a slow path holds part of the stream in the
 kernel for about one round trip after the last send, so cancelling a healthy
-sender there will usually lose what the kernel had not yet sent. To deliver
-everything, end the sender without a cancel: `finish()`, or `flush()` then
-`close()`. The close then waits for the receiver to take it: up to twice
+sender there will usually lose what the kernel had not yet sent. To give the
+receiver time to take everything, end the sender without a cancel: `finish()`,
+or `flush()` then `close()`. The close then waits for the receiver: up to twice
 the round trip (250 ms to 5 s), counted over `tcps://` from the last bytes
 the kernel took, and 5 s at most in all. Those 5 s do not count the sends
 `finish()` or `flush()` makes before the close, which a slow receiver holds
 longer. A receiver that takes nothing for that
 bound, or has not taken everything 5 s into the close, still loses what TLS
-had not written, and `finish()` says so. A binding's own `close()`, a
-drop or collection without `close()` and (in Python) interpreter exit never
-reset.
+had not written, and `finish()` says so. `finish()` never resets. Neither does
+a binding's own `close()`, a drop or collection without `close()` or (in
+Python) interpreter exit, unless your code had cancelled the sender before it.
 
 A receiver that sends data after the sender's close has ended (after its
 bound, below) is answered with a reset too, and loses what the sender's
-kernel had not yet sent. Only the receiver can avoid that: read to the end
-of the stream before writing, or write nothing.
+kernel had not yet sent. `finish()` has returned `Ok` by then, so over TCP an
+`Ok` does not confirm that the receiver has everything. Only the receiver can
+avoid the loss: read to the end of the stream before writing, or write nothing.
 
 **A close or drop of a TCP sender takes 250 ms or more**
 
@@ -267,10 +268,16 @@ before it leaves the sender with data nobody takes.
 
 **`finish()` fails with a receiver that is healthy but slow**
 
-An end takes 5 s at most by default. Give it what your slowest receiver
-needs for the data that is still on its way: over `srt://` a longer
+Over `srt://`, `udp://` and `rist://` an end takes 5 s at most by default (over
+`srt://` up to 1 s more). Give it what your slowest receiver needs for the data
+that is still on its way: over `srt://` a longer
 `linger=<seconds>`, which a managed sender opened from a URL follows too. In
 Rust a managed transport has `ManagedTransport::with_end_timeout`.
+
+Over `tcp://` and `tcps://` those 5 s bound the close only. The sends `finish()`
+makes before it do not follow `end_timeout` yet, and once the kernel has taken
+part of a message the sender goes on until it has taken the rest, however long
+the receiver needs. A cancel from another thread ends the wait.
 
 **`finish()` over `srt://` answers `BROKEN` although the receiver has everything**
 
