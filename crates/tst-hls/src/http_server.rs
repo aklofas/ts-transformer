@@ -2922,9 +2922,13 @@ mod tests {
                 held >= least,
                 "{held} held, {least} expected (net.core.somaxconn is {most}): {end}",
             );
+            // A few more than the one: a connect is answered before the
+            // system has counted the connection before it, so one that comes
+            // to the last free place may be answered too, and its client
+            // counts a connection the queue then has no room for.
             assert!(
-                held <= 4096 + 1,
-                "{held} held, at most 4097 expected (net.core.somaxconn is {most}): {end}",
+                held <= 4096 + 16,
+                "{held} held, at most 4112 expected (net.core.somaxconn is {most}): {end}",
             );
         }
         #[cfg(not(target_os = "linux"))]
