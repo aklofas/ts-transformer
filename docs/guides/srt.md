@@ -843,7 +843,9 @@ sync-vs-async section in [reference/architecture.md](/docs/reference/architectur
 clone-able `ResourceCancel` (`Send + Sync`, idempotent). Calling
 `cancel()` from any thread closes the underlying SRT socket: a thread
 parked in `send` / `recv` wakes with a connection error, and a parked
-`accept()` returns. Once the socket is wrapped in `SrtTransport`, the same
+`accept()` returns. With a linger on and data the peer has not
+acknowledged, the close lingers first, and the parked call wakes after
+that. Once the socket is wrapped in `SrtTransport`, the same
 cancel surfaces as `TransportError::ExplicitClose`. The full contract —
 including the pipeline shells' `cancel_handle()` — is in
 [reference/srt-cancel-handle.md](/docs/reference/srt-cancel-handle.md).

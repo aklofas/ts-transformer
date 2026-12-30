@@ -493,7 +493,9 @@ pub trait Transport: Send {
     /// then answers [`TransportError::Backpressure`] for good: every later
     /// send does too, and takes nothing. `left` is what remains of a budget
     /// a wrapper already runs; `None` leaves the budget to the transport.
-    /// Waiting must stop within one poll tick of the transport's cancel.
+    /// Waiting must stop within one poll tick of the transport's cancel, or,
+    /// where the cancel cannot wake it (an SRT close that lingers), at the
+    /// end of the send's own wait.
     ///
     /// The default answers `false`: sends behave as before.
     ///
