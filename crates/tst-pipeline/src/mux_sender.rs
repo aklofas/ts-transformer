@@ -1276,7 +1276,10 @@ impl<T: Transport> MuxSender<T> {
     /// Best-effort: `pending_bytes` retained from a prior transient
     /// transport error are drained first (drain failures abandon them,
     /// matching `close`/`Drop`). The transport is **not** closed — the
-    /// caller owns it live and is responsible for shutdown. Un-drained
+    /// caller owns it live and is responsible for shutdown. A sender that
+    /// has ended (`finish`, also one that failed, or `close`) hands back the
+    /// transport its end closed or abandoned. Nothing is offered to that
+    /// transport again: what the end left unsent is dropped. Un-drained
     /// muxer state is discarded. If the inner lock was poisoned the
     /// transport is still returned (poison recovered — mirrors
     /// [`MuxPublisher::finish`](crate::mux_publisher::MuxPublisher::finish)).
@@ -1313,7 +1316,10 @@ impl<T: Transport> MuxSender<T> {
             // MuxSender (dropping the span first would orphan the
             // drain's events).
             let _enter = span.0.enter();
-            let _ = inner.drain_pending();
+            // An ended sender made its last attempt at its end.
+            if !inner.closed {
+                let _ = inner.drain_pending();
+            }
         }
         drop(span);
         inner.transport
@@ -2944,6 +2950,7 @@ mod cancel_tests {
     #[derive(Default)]
     struct TailLossState {
         sent: Vec<Vec<u8>>,
+        attempts: usize,    // every `send_bytes` call, refused ones included
         reject_sends: bool, // one-shot Backpressure window to seed pending_bytes
         cancelled: bool,    // set by the cancel handle; sends fail afterwards
     }
@@ -2960,6 +2967,7 @@ mod cancel_tests {
     impl Transport for TailLossTransport {
         fn send_bytes(&mut self, msg: &[u8]) -> Result<(), TransportError> {
             let mut s = self.0.lock().unwrap();
+            s.attempts += 1;
             if s.cancelled {
                 return Err(TransportError::Broken {
                     msg: "cancelled".into(),
@@ -3059,6 +3067,37 @@ mod cancel_tests {
                 .sum::<usize>()
                 > 0
         );
+    }
+
+    /// A sender that has ended (`finish`, also a failed one, or `close`)
+    /// made its last attempt there: `into_inner` hands the transport back
+    /// without offering the chunks the end left to it again.
+    #[cfg(feature = "std")]
+    #[test]
+    fn into_inner_after_an_end_offers_nothing_again() {
+        for by_finish in [true, false] {
+            let state = Arc::new(std::sync::Mutex::new(TailLossState {
+                reject_sends: true,
+                ..Default::default()
+            }));
+            let sender =
+                MuxSender::new(TailLossTransport(state.clone()), video_only_config()).unwrap();
+            let nal = [0x00, 0x00, 0x00, 0x01, 0x67, 0xBB];
+            let _ = sender.send_video(&nal, Pts90khz::new(0), true); // pending seeded
+            if by_finish {
+                sender.finish().expect_err("the end's send is refused");
+            } else {
+                sender.close();
+            }
+            let at_the_end = state.lock().unwrap().attempts;
+            assert!(at_the_end >= 2, "the send and the end each made an attempt");
+            let _t = sender.into_inner();
+            assert_eq!(
+                state.lock().unwrap().attempts,
+                at_the_end,
+                "by_finish {by_finish}"
+            );
+        }
     }
 }
 
