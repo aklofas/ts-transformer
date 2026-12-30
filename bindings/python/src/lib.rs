@@ -121,6 +121,10 @@ fn _native(_py: Python<'_>, m: &Bound<'_, PyModule>) -> PyResult<()> {
     {
         m.add_function(wrap_pyfunction!(errors::raise_hls_error_for_test, m)?)?;
         m.add_function(wrap_pyfunction!(hls::hold_slot_for_test, m)?)?;
+        m.add_function(wrap_pyfunction!(
+            hls::mux_publisher::slow_mux_construction_for_test,
+            m
+        )?)?;
     }
     #[cfg(all(feature = "py-test-hooks", feature = "rist"))]
     {
