@@ -997,7 +997,18 @@ impl RecvTransport for TcpTransport {
         reports_alive(&self.alive, &self.cancel)
     }
 
+    /// Ends the transport at once, without the wait of the sending side's
+    /// close. After any earlier end (`close`, `finish` or `abandon` of the
+    /// sending side) it does nothing.
+    ///
+    /// The owner of a transport used in both directions ends its sending
+    /// side first, with [`Transport::finish`] or [`Transport::close`]: this
+    /// close is the transport's first end otherwise, and a `finish` after it
+    /// neither waits for the receiver nor reports what was not delivered.
     fn close(&mut self) {
+        if self.ended {
+            return;
+        }
         self.ended = true;
         self.alive.store(false, Ordering::Release);
         record_tcp_end(&self.end_reason, EndReason::Cancelled);

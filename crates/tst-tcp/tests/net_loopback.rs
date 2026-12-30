@@ -515,6 +515,38 @@ fn opener_round_trips_one_chunk_and_its_cancel_ends_a_parked_recv() {
     assert!(matches!(r, Err(TransportError::ExplicitClose)), "got {r:?}");
 }
 
+/// The first end of a transport used in both directions wins. After the send
+/// side's `close`, `finish` or `abandon`, a receive close does nothing: it
+/// records no reason for a receive stream it did not end. A receive close
+/// that comes first ends the transport at once and records its reason, and a
+/// `finish` after it has nothing to do or to report.
+#[test]
+fn a_receive_close_after_the_send_sides_end_does_nothing_loopback() {
+    for end in ["close", "finish", "abandon"] {
+        let (mut t, _server) = loopback_pair();
+        let reason = t.end_reason_handle().expect("tcp records end reasons");
+        match end {
+            "close" => Transport::close(&mut t),
+            "finish" => Transport::finish(&mut t).expect("nothing was sent"),
+            _ => Transport::abandon(&mut t),
+        }
+        RecvTransport::close(&mut t);
+        assert_eq!(
+            reason.get(),
+            None,
+            "a receive close after the send side's {end} recorded an end"
+        );
+    }
+
+    let (mut t, _server) = loopback_pair();
+    let reason = t.end_reason_handle().expect("tcp records end reasons");
+    RecvTransport::close(&mut t);
+    assert_eq!(reason.get(), Some(EndReason::Cancelled));
+    assert!(!Transport::is_alive(&t));
+    let finished = Transport::finish(&mut t);
+    assert!(finished.is_ok(), "{finished:?}");
+}
+
 /// A cancelled receiver records `Cancelled`; a peer's orderly close records
 /// `CleanTeardown`. The handle is taken before the transport is used.
 #[test]
