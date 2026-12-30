@@ -22,6 +22,9 @@ pub(crate) struct Segment {
     /// Media duration when the caller supplied one, else the monotonic time
     /// since the segment was opened; held to the target.
     pub duration: Duration,
+    /// `duration` before it was held to the target: how long the segment
+    /// plays.
+    pub length: Duration,
     /// The segment starts a new timestamp sequence (`#EXT-X-DISCONTINUITY`).
     pub discontinuity: bool,
 }
@@ -40,7 +43,8 @@ pub(crate) struct OpenSegment {
 pub(crate) struct GraceEntry {
     pub(crate) filename: String,
     pub(crate) removed_at: Instant,
-    /// Removed-segment duration + the longest playlist that referenced it.
+    /// The time the removed segment plays + the time the longest playlist
+    /// that referenced it played.
     availability: Duration,
 }
 
@@ -85,10 +89,11 @@ pub(crate) struct SegmentPolicy {
     /// Segments cut on request whose length was held to the target. Surfaced via
     /// `HlsStats::held_durations`.
     pub(crate) held_durations: u64,
-    /// Largest total duration of any live playlist published so far. RFC 8216
+    /// The longest time any live playlist published so far played. RFC 8216
     /// §6.2.2 sizes a removed segment's availability by the longest playlist
-    /// that contained it, and rounded EXTINF values may sum past the slot
-    /// count times the target.
+    /// that contained it, and its segments may play longer than the slot
+    /// count times the target: an `#EXTINF` rounds, and a longer one is
+    /// listed as the target.
     longest_published: Duration,
     /// The next segment opened starts a new timestamp sequence.
     pending_discontinuity: bool,
@@ -314,6 +319,7 @@ impl SegmentPolicy {
             seq: open.seq,
             filename: open.filename,
             duration,
+            length,
             discontinuity: open.discontinuity,
         });
         if matches!(self.mode, HlsMode::Live) {
@@ -361,8 +367,8 @@ impl SegmentPolicy {
         // neither truncate the retention window (early grace deletion → 404)
         // nor overflow `Duration` (debug panic).
         let min_duration = target.checked_mul(3).unwrap_or(Duration::MAX);
-        // The longest playlist that referenced an evicted segment: measured,
-        // floored at the full window at target duration.
+        // The longest playlist that referenced an evicted segment: the time
+        // it played, floored at the full window at target duration.
         let window_u32 = u32::try_from(self.playlist_window).unwrap_or(u32::MAX);
         let window_floor = target.checked_mul(window_u32).unwrap_or(Duration::MAX);
 
@@ -379,16 +385,22 @@ impl SegmentPolicy {
                 self.grace.push_back(GraceEntry {
                     filename: evict.filename,
                     removed_at: now,
-                    availability: evict.duration.saturating_add(longest_playlist),
+                    availability: evict.length.saturating_add(longest_playlist),
                 });
             }
         }
         // The playlist about to be published; later evictions must outlive it.
-        self.longest_published = self.longest_published.max(self.listed_from(0));
+        let plays = self
+            .history
+            .iter()
+            .map(|s| s.length)
+            .fold(Duration::ZERO, Duration::saturating_add);
+        self.longest_published = self.longest_published.max(plays);
     }
 
-    /// The duration of the listed segments but the oldest `skip`. Summed anew
-    /// each time: a total held at `Duration::MAX` cannot be subtracted from.
+    /// The listed duration of the listed segments but the oldest `skip`.
+    /// Summed anew each time: a total held at `Duration::MAX` cannot be
+    /// subtracted from.
     fn listed_from(&self, skip: usize) -> Duration {
         self.history
             .iter()
@@ -397,8 +409,9 @@ impl SegmentPolicy {
     }
 
     /// Take the oldest removed segment whose RFC 8216 §6.2.2 availability
-    /// window (its duration + the longest playlist that referenced it) has
-    /// elapsed at `now`, and return the name of the file to delete.
+    /// window (the time it plays + the time the longest playlist that
+    /// referenced it played) has elapsed at `now`, and return the name of the
+    /// file to delete.
     pub(crate) fn next_expired(&mut self, now: Instant) -> Option<String> {
         let front = self.grace.front()?;
         if now.duration_since(front.removed_at) < front.availability {
@@ -771,6 +784,28 @@ mod tests {
             Some("1"),
             "then it goes too"
         );
+    }
+
+    /// The playlist lists a segment that plays longer than the target as the
+    /// target. A removed one stays for the time it plays and the time the
+    /// longest playlist played, not for the times listed.
+    #[test]
+    fn a_removed_segment_listed_shorter_than_it_plays_stays_for_the_time_it_plays() {
+        let t0 = Instant::now();
+        // The clock's cut, and a caller's with the media time.
+        for media in [None, Some(ms(5000))] {
+            let mut p = policy(HlsMode::Live, 4000, 6);
+            for i in 0..7 {
+                open(&mut p, t0 + ms(5000 * i));
+                let listed = close(&mut p, media, t0 + ms(5000 * (i + 1)));
+                assert_eq!(listed, ms(4000), "{media:?}");
+            }
+            assert_eq!(listed(&p), [1, 2, 3, 4, 5, 6], "{media:?}");
+            // Removed at 35 s: its 5 s and a playlist of six such segments.
+            let gone = t0 + ms(35_000 + 5000 + 30_000);
+            assert_eq!(p.next_expired(gone - ms(1)), None, "{media:?}");
+            assert_eq!(p.next_expired(gone).as_deref(), Some("0"), "{media:?}");
+        }
     }
 
     #[test]
