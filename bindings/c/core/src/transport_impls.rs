@@ -288,14 +288,16 @@ pub(crate) unsafe fn mux_sender_push_video<T: Transport, S>(
     pts_90khz: i64,
     key_frame: bool,
 ) -> i32 {
-    let slice = match unsafe { crate::ffi_slice::ffi_slice(nal, len, "nal") } {
-        Ok(s) => s,
-        Err(code) => return code,
-    };
-    let pts = Pts90khz::new(pts_90khz);
-    h.with_inner_ref_unless_cancelled(|s| match s.send_video(slice, pts, key_frame) {
-        Ok(()) => 0,
-        Err(e) => record_shell_error(e),
+    crate::panic::ffi_catch(TstError::Internal as i32, || {
+        let slice = match unsafe { crate::ffi_slice::ffi_slice(nal, len, "nal") } {
+            Ok(s) => s,
+            Err(code) => return code,
+        };
+        let pts = Pts90khz::new(pts_90khz);
+        h.with_inner_ref_unless_cancelled(|s| match s.send_video(slice, pts, key_frame) {
+            Ok(()) => 0,
+            Err(e) => record_shell_error(e),
+        })
     })
 }
 
@@ -309,14 +311,16 @@ pub(crate) unsafe fn mux_sender_push_klv<T: Transport, S>(
     len: usize,
     pts_90khz: i64,
 ) -> i32 {
-    let slice = match unsafe { crate::ffi_slice::ffi_slice(klv, len, "klv") } {
-        Ok(s) => s,
-        Err(code) => return code,
-    };
-    let pts = Pts90khz::new(pts_90khz);
-    h.with_inner_ref_unless_cancelled(|s| match s.send_klv(slice, pts, 0x00) {
-        Ok(()) => 0,
-        Err(e) => record_shell_error(e),
+    crate::panic::ffi_catch(TstError::Internal as i32, || {
+        let slice = match unsafe { crate::ffi_slice::ffi_slice(klv, len, "klv") } {
+            Ok(s) => s,
+            Err(code) => return code,
+        };
+        let pts = Pts90khz::new(pts_90khz);
+        h.with_inner_ref_unless_cancelled(|s| match s.send_klv(slice, pts, 0x00) {
+            Ok(()) => 0,
+            Err(e) => record_shell_error(e),
+        })
     })
 }
 
@@ -330,14 +334,16 @@ pub(crate) unsafe fn mux_sender_push_audio<T: Transport, S>(
     len: usize,
     pts_90khz: i64,
 ) -> i32 {
-    let slice = match unsafe { crate::ffi_slice::ffi_slice(frames, len, "frames") } {
-        Ok(s) => s,
-        Err(code) => return code,
-    };
-    let pts = Pts90khz::new(pts_90khz);
-    h.with_inner_ref_unless_cancelled(|s| match s.send_audio(slice, pts) {
-        Ok(()) => 0,
-        Err(e) => record_shell_error(e),
+    crate::panic::ffi_catch(TstError::Internal as i32, || {
+        let slice = match unsafe { crate::ffi_slice::ffi_slice(frames, len, "frames") } {
+            Ok(s) => s,
+            Err(code) => return code,
+        };
+        let pts = Pts90khz::new(pts_90khz);
+        h.with_inner_ref_unless_cancelled(|s| match s.send_audio(slice, pts) {
+            Ok(()) => 0,
+            Err(e) => record_shell_error(e),
+        })
     })
 }
 
@@ -351,14 +357,16 @@ pub(crate) unsafe fn mux_sender_push_subtitle<T: Transport, S>(
     len: usize,
     pts_90khz: i64,
 ) -> i32 {
-    let slice = match unsafe { crate::ffi_slice::ffi_slice(payload, len, "payload") } {
-        Ok(s) => s,
-        Err(code) => return code,
-    };
-    let pts = Pts90khz::new(pts_90khz);
-    h.with_inner_ref_unless_cancelled(|s| match s.send_subtitle(slice, pts) {
-        Ok(()) => 0,
-        Err(e) => record_shell_error(e),
+    crate::panic::ffi_catch(TstError::Internal as i32, || {
+        let slice = match unsafe { crate::ffi_slice::ffi_slice(payload, len, "payload") } {
+            Ok(s) => s,
+            Err(code) => return code,
+        };
+        let pts = Pts90khz::new(pts_90khz);
+        h.with_inner_ref_unless_cancelled(|s| match s.send_subtitle(slice, pts) {
+            Ok(()) => 0,
+            Err(e) => record_shell_error(e),
+        })
     })
 }
 
@@ -377,20 +385,24 @@ pub(crate) unsafe fn mux_sender_push_video_to<T: Transport, S>(
     pts_90khz: i64,
     key_frame: bool,
 ) -> i32 {
-    let slice = match unsafe { crate::ffi_slice::ffi_slice(nal, len, "nal") } {
-        Ok(s) => s,
-        Err(code) => return code,
-    };
-    let stream = match VideoStreamHandle::try_from_raw(stream_handle) {
-        Ok(s) => s,
-        Err(e) => {
-            return record_mux_error(&e);
-        }
-    };
-    let pts = Pts90khz::new(pts_90khz);
-    h.with_inner_ref_unless_cancelled(|s| match s.send_video_to(stream, slice, pts, key_frame) {
-        Ok(()) => 0,
-        Err(e) => record_shell_error(e),
+    crate::panic::ffi_catch(TstError::Internal as i32, || {
+        let slice = match unsafe { crate::ffi_slice::ffi_slice(nal, len, "nal") } {
+            Ok(s) => s,
+            Err(code) => return code,
+        };
+        let stream = match VideoStreamHandle::try_from_raw(stream_handle) {
+            Ok(s) => s,
+            Err(e) => {
+                return record_mux_error(&e);
+            }
+        };
+        let pts = Pts90khz::new(pts_90khz);
+        h.with_inner_ref_unless_cancelled(|s| {
+            match s.send_video_to(stream, slice, pts, key_frame) {
+                Ok(()) => 0,
+                Err(e) => record_shell_error(e),
+            }
+        })
     })
 }
 
@@ -405,20 +417,22 @@ pub(crate) unsafe fn mux_sender_push_klv_to<T: Transport, S>(
     len: usize,
     pts_90khz: i64,
 ) -> i32 {
-    let slice = match unsafe { crate::ffi_slice::ffi_slice(klv, len, "klv") } {
-        Ok(s) => s,
-        Err(code) => return code,
-    };
-    let stream = match KlvStreamHandle::try_from_raw(stream_handle) {
-        Ok(s) => s,
-        Err(e) => {
-            return record_mux_error(&e);
-        }
-    };
-    let pts = Pts90khz::new(pts_90khz);
-    h.with_inner_ref_unless_cancelled(|s| match s.send_klv_to(stream, slice, pts, 0x00) {
-        Ok(()) => 0,
-        Err(e) => record_shell_error(e),
+    crate::panic::ffi_catch(TstError::Internal as i32, || {
+        let slice = match unsafe { crate::ffi_slice::ffi_slice(klv, len, "klv") } {
+            Ok(s) => s,
+            Err(code) => return code,
+        };
+        let stream = match KlvStreamHandle::try_from_raw(stream_handle) {
+            Ok(s) => s,
+            Err(e) => {
+                return record_mux_error(&e);
+            }
+        };
+        let pts = Pts90khz::new(pts_90khz);
+        h.with_inner_ref_unless_cancelled(|s| match s.send_klv_to(stream, slice, pts, 0x00) {
+            Ok(()) => 0,
+            Err(e) => record_shell_error(e),
+        })
     })
 }
 
@@ -433,20 +447,22 @@ pub(crate) unsafe fn mux_sender_push_audio_to<T: Transport, S>(
     len: usize,
     pts_90khz: i64,
 ) -> i32 {
-    let slice = match unsafe { crate::ffi_slice::ffi_slice(frames, len, "frames") } {
-        Ok(s) => s,
-        Err(code) => return code,
-    };
-    let stream = match AudioStreamHandle::try_from_raw(stream_handle) {
-        Ok(s) => s,
-        Err(e) => {
-            return record_mux_error(&e);
-        }
-    };
-    let pts = Pts90khz::new(pts_90khz);
-    h.with_inner_ref_unless_cancelled(|s| match s.send_audio_to(stream, slice, pts) {
-        Ok(()) => 0,
-        Err(e) => record_shell_error(e),
+    crate::panic::ffi_catch(TstError::Internal as i32, || {
+        let slice = match unsafe { crate::ffi_slice::ffi_slice(frames, len, "frames") } {
+            Ok(s) => s,
+            Err(code) => return code,
+        };
+        let stream = match AudioStreamHandle::try_from_raw(stream_handle) {
+            Ok(s) => s,
+            Err(e) => {
+                return record_mux_error(&e);
+            }
+        };
+        let pts = Pts90khz::new(pts_90khz);
+        h.with_inner_ref_unless_cancelled(|s| match s.send_audio_to(stream, slice, pts) {
+            Ok(()) => 0,
+            Err(e) => record_shell_error(e),
+        })
     })
 }
 
@@ -461,20 +477,22 @@ pub(crate) unsafe fn mux_sender_push_subtitle_to<T: Transport, S>(
     len: usize,
     pts_90khz: i64,
 ) -> i32 {
-    let slice = match unsafe { crate::ffi_slice::ffi_slice(payload, len, "payload") } {
-        Ok(s) => s,
-        Err(code) => return code,
-    };
-    let stream = match SubtitleStreamHandle::try_from_raw(stream_handle) {
-        Ok(s) => s,
-        Err(e) => {
-            return record_mux_error(&e);
-        }
-    };
-    let pts = Pts90khz::new(pts_90khz);
-    h.with_inner_ref_unless_cancelled(|s| match s.send_subtitle_to(stream, slice, pts) {
-        Ok(()) => 0,
-        Err(e) => record_shell_error(e),
+    crate::panic::ffi_catch(TstError::Internal as i32, || {
+        let slice = match unsafe { crate::ffi_slice::ffi_slice(payload, len, "payload") } {
+            Ok(s) => s,
+            Err(code) => return code,
+        };
+        let stream = match SubtitleStreamHandle::try_from_raw(stream_handle) {
+            Ok(s) => s,
+            Err(e) => {
+                return record_mux_error(&e);
+            }
+        };
+        let pts = Pts90khz::new(pts_90khz);
+        h.with_inner_ref_unless_cancelled(|s| match s.send_subtitle_to(stream, slice, pts) {
+            Ok(()) => 0,
+            Err(e) => record_shell_error(e),
+        })
     })
 }
 
@@ -514,21 +532,24 @@ pub(crate) unsafe fn mux_sender_get_socket_stats<T: Transport, S>(
     out: *mut crate::stats::TstSocketStats,
     not_available_msg: &str,
 ) -> i32 {
-    if out.is_null() {
-        set_last_error(TstError::InvalidConfig, "null out pointer");
-        return TstError::InvalidConfig as i32;
-    }
-    unsafe { *out = crate::stats::TstSocketStats::default() };
-    h.with_inner_ref(|s| match s.socket_stats() {
-        Some(stats) => {
-            unsafe { *out = (&stats).into() };
-            0
+    crate::panic::ffi_catch(TstError::Internal as i32, || {
+        if out.is_null() {
+            set_last_error(TstError::InvalidConfig, "null out pointer");
+            return TstError::InvalidConfig as i32;
         }
-        None => record_not_available(not_available_msg),
+        unsafe { *out = crate::stats::TstSocketStats::default() };
+        h.with_inner_ref(|s| match s.socket_stats() {
+            Some(stats) => {
+                unsafe { *out = (&stats).into() };
+                0
+            }
+            None => record_not_available(not_available_msg),
+        })
     })
 }
 
-/// Generic body for `tst_*_mux_sender_get_stream_codec_stats`.
+/// Generic body for `tst_*_mux_sender_get_stream_codec_stats`. `on` names the
+/// handle in the not-found message ("tcp mux sender").
 ///
 /// # Safety
 /// `out` must be a valid writable `*mut TstStreamCodecStats` when non-null.
@@ -536,7 +557,7 @@ pub(crate) unsafe fn mux_sender_get_stream_codec_stats<T: Transport, S>(
     h: &CHandle<MuxSender<T>, S>,
     pid: u16,
     out: *mut crate::stats::TstStreamCodecStats,
-    not_found_msg: &str,
+    on: &str,
 ) -> i32 {
     if out.is_null() {
         set_last_error(TstError::InvalidConfig, "null out pointer");
@@ -547,7 +568,9 @@ pub(crate) unsafe fn mux_sender_get_stream_codec_stats<T: Transport, S>(
             unsafe { *out = crate::stats::codec_stats_to_c(stats) };
             0
         }
-        None => record_not_found(not_found_msg),
+        None => record_not_found(&format!(
+            "codec stats not available for pid 0x{pid:04x} (pid has never been observed on this {on})"
+        )),
     })
 }
 
@@ -591,22 +614,24 @@ pub(crate) unsafe fn managed_get_reconnect_stats<T>(
     h: &CHandle<T, tst_pipeline::ManagedStatsHandle>,
     out: *mut crate::stats::TstManagedTransportStats,
 ) -> i32 {
-    if out.is_null() {
-        set_last_error(TstError::InvalidConfig, "null out pointer");
-        return TstError::InvalidConfig as i32;
-    }
-    // The observer IS the handle's construction-time snapshot: read it
-    // lock-free, then run the closed-check through the slot.
-    let sh = h.snapshot();
-    h.with_inner_ref(|_| match sh.stats() {
-        Some(stats) => {
-            unsafe { *out = (&stats).into() };
-            0
+    crate::panic::ffi_catch(TstError::Internal as i32, || {
+        if out.is_null() {
+            set_last_error(TstError::InvalidConfig, "null out pointer");
+            return TstError::InvalidConfig as i32;
         }
-        None => {
-            record_internal("managed transport stats gap-buffer lock poisoned");
-            TstError::Internal as i32
-        }
+        // The observer IS the handle's construction-time snapshot: read it
+        // lock-free, then run the closed-check through the slot.
+        let sh = h.snapshot();
+        h.with_inner_ref(|_| match sh.stats() {
+            Some(stats) => {
+                unsafe { *out = (&stats).into() };
+                0
+            }
+            None => {
+                record_internal("managed transport stats gap-buffer lock poisoned");
+                TstError::Internal as i32
+            }
+        })
     })
 }
 
@@ -624,13 +649,15 @@ pub(crate) unsafe fn sender_send_ts<T: Transport, S>(
     bytes: *const u8,
     len: usize,
 ) -> i32 {
-    let slice = match unsafe { crate::ffi_slice::ffi_slice(bytes, len, "bytes") } {
-        Ok(s) => s,
-        Err(code) => return code,
-    };
-    h.with_inner_mut_unless_cancelled(|s| match s.send_ts(slice) {
-        Ok(()) => 0,
-        Err(e) => record_shell_error(e),
+    crate::panic::ffi_catch(TstError::Internal as i32, || {
+        let slice = match unsafe { crate::ffi_slice::ffi_slice(bytes, len, "bytes") } {
+            Ok(s) => s,
+            Err(code) => return code,
+        };
+        h.with_inner_mut_unless_cancelled(|s| match s.send_ts(slice) {
+            Ok(()) => 0,
+            Err(e) => record_shell_error(e),
+        })
     })
 }
 
@@ -671,17 +698,19 @@ pub(crate) unsafe fn sender_get_socket_stats<T: Transport, S>(
     out: *mut crate::stats::TstSocketStats,
     not_available_msg: &str,
 ) -> i32 {
-    if out.is_null() {
-        set_last_error(TstError::InvalidConfig, "null out pointer");
-        return TstError::InvalidConfig as i32;
-    }
-    unsafe { *out = crate::stats::TstSocketStats::default() };
-    h.with_inner_ref(|s| match s.socket_stats() {
-        Some(stats) => {
-            unsafe { *out = (&stats).into() };
-            0
+    crate::panic::ffi_catch(TstError::Internal as i32, || {
+        if out.is_null() {
+            set_last_error(TstError::InvalidConfig, "null out pointer");
+            return TstError::InvalidConfig as i32;
         }
-        None => record_not_available(not_available_msg),
+        unsafe { *out = crate::stats::TstSocketStats::default() };
+        h.with_inner_ref(|s| match s.socket_stats() {
+            Some(stats) => {
+                unsafe { *out = (&stats).into() };
+                0
+            }
+            None => record_not_available(not_available_msg),
+        })
     })
 }
 
@@ -730,17 +759,19 @@ pub(crate) unsafe fn raw_sender_get_socket_stats<T: Transport, S>(
     out: *mut crate::stats::TstSocketStats,
     not_available_msg: &str,
 ) -> i32 {
-    if out.is_null() {
-        set_last_error(TstError::InvalidConfig, "null out pointer");
-        return TstError::InvalidConfig as i32;
-    }
-    unsafe { *out = crate::stats::TstSocketStats::default() };
-    h.with_inner_ref(|s| match s.transport().socket_stats() {
-        Some(stats) => {
-            unsafe { *out = (&stats).into() };
-            0
+    crate::panic::ffi_catch(TstError::Internal as i32, || {
+        if out.is_null() {
+            set_last_error(TstError::InvalidConfig, "null out pointer");
+            return TstError::InvalidConfig as i32;
         }
-        None => record_not_available(not_available_msg),
+        unsafe { *out = crate::stats::TstSocketStats::default() };
+        h.with_inner_ref(|s| match s.transport().socket_stats() {
+            Some(stats) => {
+                unsafe { *out = (&stats).into() };
+                0
+            }
+            None => record_not_available(not_available_msg),
+        })
     })
 }
 
@@ -774,36 +805,38 @@ pub(crate) unsafe fn receiver_recv_ts<R: RecvTransport, S>(
     buf_len: usize,
     out_n: *mut usize,
 ) -> i32 {
-    if buf.is_null() {
-        set_last_error(TstError::InvalidConfig, "null buf pointer");
-        return TstError::InvalidConfig as i32;
-    }
-    if out_n.is_null() {
-        set_last_error(TstError::InvalidConfig, "null out_n pointer");
-        return TstError::InvalidConfig as i32;
-    }
-    if buf_len < TS_PACKET_SIZE {
-        set_last_error(
-            TstError::InvalidConfig,
-            &format!("buf_len {buf_len} too small (need at least {TS_PACKET_SIZE})"),
-        );
-        return TstError::InvalidConfig as i32;
-    }
-    // The cancel latch is read on both sides of the park. The pre-park read is
-    // belt-and-braces only: the latch never resets, so the post-park read
-    // already covers a cancel that lands while the call is blocked. Keeping
-    // both makes the intent explicit at every recv site.
-    let cancelled = h.is_cancelled();
-    h.with_inner_mut_unless_cancelled(|rx| match rx.next_packet() {
-        Ok(pkt) => {
-            // SAFETY: buf non-null + writable for >= TS_PACKET_SIZE bytes per guard above.
-            unsafe {
-                std::ptr::copy_nonoverlapping(pkt.as_ptr(), buf, TS_PACKET_SIZE);
-                *out_n = TS_PACKET_SIZE;
-            }
-            0
+    crate::panic::ffi_catch(TstError::Internal as i32, || {
+        if buf.is_null() {
+            set_last_error(TstError::InvalidConfig, "null buf pointer");
+            return TstError::InvalidConfig as i32;
         }
-        Err(e) => record_recv_error(e, cancelled || h.is_cancelled(), false),
+        if out_n.is_null() {
+            set_last_error(TstError::InvalidConfig, "null out_n pointer");
+            return TstError::InvalidConfig as i32;
+        }
+        if buf_len < TS_PACKET_SIZE {
+            set_last_error(
+                TstError::InvalidConfig,
+                &format!("buf_len {buf_len} too small (need at least {TS_PACKET_SIZE})"),
+            );
+            return TstError::InvalidConfig as i32;
+        }
+        // The cancel latch is read on both sides of the park. The pre-park read is
+        // belt-and-braces only: the latch never resets, so the post-park read
+        // already covers a cancel that lands while the call is blocked. Keeping
+        // both makes the intent explicit at every recv site.
+        let cancelled = h.is_cancelled();
+        h.with_inner_mut_unless_cancelled(|rx| match rx.next_packet() {
+            Ok(pkt) => {
+                // SAFETY: buf non-null + writable for >= TS_PACKET_SIZE bytes per guard above.
+                unsafe {
+                    std::ptr::copy_nonoverlapping(pkt.as_ptr(), buf, TS_PACKET_SIZE);
+                    *out_n = TS_PACKET_SIZE;
+                }
+                0
+            }
+            Err(e) => record_recv_error(e, cancelled || h.is_cancelled(), false),
+        })
     })
 }
 
@@ -835,17 +868,19 @@ pub(crate) unsafe fn receiver_get_socket_stats<R: RecvTransport, S>(
     out: *mut crate::stats::TstSocketStats,
     not_available_msg: &str,
 ) -> i32 {
-    if out.is_null() {
-        set_last_error(TstError::InvalidConfig, "null out pointer");
-        return TstError::InvalidConfig as i32;
-    }
-    unsafe { *out = crate::stats::TstSocketStats::default() };
-    h.with_inner_ref(|rx| match rx.socket_stats() {
-        Some(stats) => {
-            unsafe { *out = (&stats).into() };
-            0
+    crate::panic::ffi_catch(TstError::Internal as i32, || {
+        if out.is_null() {
+            set_last_error(TstError::InvalidConfig, "null out pointer");
+            return TstError::InvalidConfig as i32;
         }
-        None => record_not_available(not_available_msg),
+        unsafe { *out = crate::stats::TstSocketStats::default() };
+        h.with_inner_ref(|rx| match rx.socket_stats() {
+            Some(stats) => {
+                unsafe { *out = (&stats).into() };
+                0
+            }
+            None => record_not_available(not_available_msg),
+        })
     })
 }
 
@@ -891,17 +926,19 @@ pub(crate) unsafe fn raw_receiver_get_socket_stats<R: RecvTransport, S>(
     out: *mut crate::stats::TstSocketStats,
     not_available_msg: &str,
 ) -> i32 {
-    if out.is_null() {
-        set_last_error(TstError::InvalidConfig, "null out pointer");
-        return TstError::InvalidConfig as i32;
-    }
-    unsafe { *out = crate::stats::TstSocketStats::default() };
-    h.with_inner_ref(|rx| match rx.socket_stats() {
-        Some(stats) => {
-            unsafe { *out = (&stats).into() };
-            0
+    crate::panic::ffi_catch(TstError::Internal as i32, || {
+        if out.is_null() {
+            set_last_error(TstError::InvalidConfig, "null out pointer");
+            return TstError::InvalidConfig as i32;
         }
-        None => record_not_available(not_available_msg),
+        unsafe { *out = crate::stats::TstSocketStats::default() };
+        h.with_inner_ref(|rx| match rx.socket_stats() {
+            Some(stats) => {
+                unsafe { *out = (&stats).into() };
+                0
+            }
+            None => record_not_available(not_available_msg),
+        })
     })
 }
 
@@ -934,29 +971,31 @@ pub(crate) unsafe fn demux_receiver_next_event<R: RecvTransport, S>(
     arena: &Mutex<EventArena>,
     out_event: *mut TstEvent,
 ) -> i32 {
-    if out_event.is_null() {
-        set_last_error(TstError::InvalidConfig, "null out_event pointer");
-        return TstError::InvalidConfig as i32;
-    }
-    // The cancel latch is read on both sides of the park. The pre-park read is
-    // belt-and-braces only: the latch never resets, so the post-park read
-    // already covers a cancel that lands while the call is blocked. Keeping
-    // both makes the intent explicit at every recv site.
-    let cancelled = inner.is_cancelled();
-    inner.with_inner_mut_unless_cancelled(|rx| match rx.recv_event() {
-        Ok(Some(ev)) => {
-            // Poison = a panic mid-write on another call; the arena is
-            // rewritten before it is read, so recover (binding poison
-            // policy: readers recover).
-            let mut arena = arena.lock().unwrap_or_else(|e| e.into_inner());
-            // SAFETY: out_event non-null per guard above. event::convert writes
-            // through the pointer; pointer fields on the result alias arena Vecs
-            // (held under the arena Mutex for this call — stable until next call).
-            unsafe { crate::event::convert(&mut arena, &ev, &mut *out_event) };
-            0
+    crate::panic::ffi_catch(TstError::Internal as i32, || {
+        if out_event.is_null() {
+            set_last_error(TstError::InvalidConfig, "null out_event pointer");
+            return TstError::InvalidConfig as i32;
         }
-        Ok(None) => record_recv_closed(cancelled || inner.is_cancelled()),
-        Err(e) => record_recv_error(e, cancelled || inner.is_cancelled(), false),
+        // The cancel latch is read on both sides of the park. The pre-park read is
+        // belt-and-braces only: the latch never resets, so the post-park read
+        // already covers a cancel that lands while the call is blocked. Keeping
+        // both makes the intent explicit at every recv site.
+        let cancelled = inner.is_cancelled();
+        inner.with_inner_mut_unless_cancelled(|rx| match rx.recv_event() {
+            Ok(Some(ev)) => {
+                // Poison = a panic mid-write on another call; the arena is
+                // rewritten before it is read, so recover (binding poison
+                // policy: readers recover).
+                let mut arena = arena.lock().unwrap_or_else(|e| e.into_inner());
+                // SAFETY: out_event non-null per guard above. event::convert writes
+                // through the pointer; pointer fields on the result alias arena Vecs
+                // (held under the arena Mutex for this call — stable until next call).
+                unsafe { crate::event::convert(&mut arena, &ev, &mut *out_event) };
+                0
+            }
+            Ok(None) => record_recv_closed(cancelled || inner.is_cancelled()),
+            Err(e) => record_recv_error(e, cancelled || inner.is_cancelled(), false),
+        })
     })
 }
 
@@ -988,21 +1027,24 @@ pub(crate) unsafe fn demux_receiver_get_socket_stats<R: RecvTransport, S>(
     out: *mut crate::stats::TstSocketStats,
     not_available_msg: &str,
 ) -> i32 {
-    if out.is_null() {
-        set_last_error(TstError::InvalidConfig, "null out pointer");
-        return TstError::InvalidConfig as i32;
-    }
-    unsafe { *out = crate::stats::TstSocketStats::default() };
-    h.with_inner_ref(|rx| match rx.socket_stats() {
-        Some(stats) => {
-            unsafe { *out = (&stats).into() };
-            0
+    crate::panic::ffi_catch(TstError::Internal as i32, || {
+        if out.is_null() {
+            set_last_error(TstError::InvalidConfig, "null out pointer");
+            return TstError::InvalidConfig as i32;
         }
-        None => record_not_available(not_available_msg),
+        unsafe { *out = crate::stats::TstSocketStats::default() };
+        h.with_inner_ref(|rx| match rx.socket_stats() {
+            Some(stats) => {
+                unsafe { *out = (&stats).into() };
+                0
+            }
+            None => record_not_available(not_available_msg),
+        })
     })
 }
 
-/// Generic body for `tst_*_demux_receiver_get_stream_codec_stats`.
+/// Generic body for `tst_*_demux_receiver_get_stream_codec_stats`. `on` names the
+/// handle in the not-found message ("tcp mux sender").
 ///
 /// # Safety
 /// `out` must be a valid writable `*mut TstStreamCodecStats` when non-null.
@@ -1010,7 +1052,7 @@ pub(crate) unsafe fn demux_receiver_get_stream_codec_stats<R: RecvTransport, S>(
     h: &CHandle<DemuxReceiver<R>, S>,
     pid: u16,
     out: *mut crate::stats::TstStreamCodecStats,
-    not_found_msg: &str,
+    on: &str,
 ) -> i32 {
     if out.is_null() {
         set_last_error(TstError::InvalidConfig, "null out pointer");
@@ -1021,7 +1063,9 @@ pub(crate) unsafe fn demux_receiver_get_stream_codec_stats<R: RecvTransport, S>(
             unsafe { *out = crate::stats::codec_stats_to_c(stats) };
             0
         }
-        None => record_not_found(not_found_msg),
+        None => record_not_found(&format!(
+            "codec stats not available for pid 0x{pid:04x} (pid has never been observed on this {on})"
+        )),
     })
 }
 
@@ -1058,12 +1102,14 @@ pub(crate) fn demux_receiver_reset_stats<R: RecvTransport, S>(
     inner: &CHandle<DemuxReceiver<R>, S>,
     stream_stats_buf: &Mutex<Vec<crate::stats::TstStreamStats>>,
 ) -> i32 {
-    if let Ok(mut buf) = stream_stats_buf.lock() {
-        buf.clear();
-    }
-    inner.with_inner_mut(|rx| {
-        rx.reset_stats();
-        0
+    crate::panic::ffi_catch(TstError::Internal as i32, || {
+        if let Ok(mut buf) = stream_stats_buf.lock() {
+            buf.clear();
+        }
+        inner.with_inner_mut(|rx| {
+            rx.reset_stats();
+            0
+        })
     })
 }
 
@@ -1077,37 +1123,39 @@ pub(crate) unsafe fn demux_receiver_get_stream_stats<R: RecvTransport, S>(
     out_array: *mut *const crate::stats::TstStreamStats,
     out_count: *mut libc::size_t,
 ) -> i32 {
-    if out_array.is_null() || out_count.is_null() {
-        set_last_error(
-            TstError::InvalidConfig,
-            "null out_array or out_count pointer",
-        );
-        return TstError::InvalidConfig as i32;
-    }
-    inner.with_inner_ref(|rx| {
-        let stats = rx.stats();
-        // Poison = a panic mid-write on another call; the buffer is cleared
-        // below before it is read, so recover (binding poison policy:
-        // readers recover).
-        let mut buf = stream_stats_buf.lock().unwrap_or_else(|e| e.into_inner());
-        buf.clear();
-        let cap = crate::stats::TST_STATS_MAX_STREAMS;
-        for (pid, ss) in stats.per_stream.iter().take(cap) {
-            let mut c_ss = crate::stats::TstStreamStats {
-                pid: *pid,
-                ..Default::default()
-            };
-            crate::stats::fill_stream_stats(&mut c_ss, ss);
-            buf.push(c_ss);
+    crate::panic::ffi_catch(TstError::Internal as i32, || {
+        if out_array.is_null() || out_count.is_null() {
+            set_last_error(
+                TstError::InvalidConfig,
+                "null out_array or out_count pointer",
+            );
+            return TstError::InvalidConfig as i32;
         }
-        // SAFETY: out_array / out_count non-null per guard above. The returned
-        // pointer borrows from buf which lives on the handle until the next
-        // _get_stream_stats / _reset_stats / _close call.
-        unsafe {
-            *out_array = buf.as_ptr();
-            *out_count = buf.len();
-        }
-        0
+        inner.with_inner_ref(|rx| {
+            let stats = rx.stats();
+            // Poison = a panic mid-write on another call; the buffer is cleared
+            // below before it is read, so recover (binding poison policy:
+            // readers recover).
+            let mut buf = stream_stats_buf.lock().unwrap_or_else(|e| e.into_inner());
+            buf.clear();
+            let cap = crate::stats::TST_STATS_MAX_STREAMS;
+            for (pid, ss) in stats.per_stream.iter().take(cap) {
+                let mut c_ss = crate::stats::TstStreamStats {
+                    pid: *pid,
+                    ..Default::default()
+                };
+                crate::stats::fill_stream_stats(&mut c_ss, ss);
+                buf.push(c_ss);
+            }
+            // SAFETY: out_array / out_count non-null per guard above. The returned
+            // pointer borrows from buf which lives on the handle until the next
+            // _get_stream_stats / _reset_stats / _close call.
+            unsafe {
+                *out_array = buf.as_ptr();
+                *out_count = buf.len();
+            }
+            0
+        })
     })
 }
 
@@ -1154,21 +1202,24 @@ pub(crate) unsafe fn managed_demux_receiver_get_socket_stats<R: RecvTransport, S
     out: *mut crate::stats::TstSocketStats,
     not_available_msg: &str,
 ) -> i32 {
-    if out.is_null() {
-        set_last_error(TstError::InvalidConfig, "null out pointer");
-        return TstError::InvalidConfig as i32;
-    }
-    unsafe { *out = crate::stats::TstSocketStats::default() };
-    h.with_inner_ref(|rx| match rx.socket_stats() {
-        Some(stats) => {
-            unsafe { *out = (&stats).into() };
-            0
+    crate::panic::ffi_catch(TstError::Internal as i32, || {
+        if out.is_null() {
+            set_last_error(TstError::InvalidConfig, "null out pointer");
+            return TstError::InvalidConfig as i32;
         }
-        None => record_not_available(not_available_msg),
+        unsafe { *out = crate::stats::TstSocketStats::default() };
+        h.with_inner_ref(|rx| match rx.socket_stats() {
+            Some(stats) => {
+                unsafe { *out = (&stats).into() };
+                0
+            }
+            None => record_not_available(not_available_msg),
+        })
     })
 }
 
-/// Generic body for `tst_managed_*_demux_receiver_get_stream_codec_stats`.
+/// Generic body for `tst_managed_*_demux_receiver_get_stream_codec_stats`. `on` names the
+/// handle in the not-found message ("tcp mux sender").
 ///
 /// # Safety
 /// `out` must be a valid writable `*mut TstStreamCodecStats` when non-null.
@@ -1177,7 +1228,7 @@ pub(crate) unsafe fn managed_demux_receiver_get_stream_codec_stats<R: RecvTransp
     h: &CHandle<ManagedDemuxReceiver<R>, S>,
     pid: u16,
     out: *mut crate::stats::TstStreamCodecStats,
-    not_found_msg: &str,
+    on: &str,
 ) -> i32 {
     if out.is_null() {
         set_last_error(TstError::InvalidConfig, "null out pointer");
@@ -1188,7 +1239,9 @@ pub(crate) unsafe fn managed_demux_receiver_get_stream_codec_stats<R: RecvTransp
             unsafe { *out = crate::stats::codec_stats_to_c(stats) };
             0
         }
-        None => record_not_found(not_found_msg),
+        None => record_not_found(&format!(
+            "codec stats not available for pid 0x{pid:04x} (pid has never been observed on this {on})"
+        )),
     })
 }
 
@@ -1227,12 +1280,14 @@ pub(crate) fn managed_demux_receiver_reset_stats<R: RecvTransport, S>(
     inner: &CHandle<ManagedDemuxReceiver<R>, S>,
     stream_stats_buf: &Mutex<Vec<crate::stats::TstStreamStats>>,
 ) -> i32 {
-    if let Ok(mut buf) = stream_stats_buf.lock() {
-        buf.clear();
-    }
-    inner.with_inner_mut(|rx| {
-        rx.reset_stats();
-        0
+    crate::panic::ffi_catch(TstError::Internal as i32, || {
+        if let Ok(mut buf) = stream_stats_buf.lock() {
+            buf.clear();
+        }
+        inner.with_inner_mut(|rx| {
+            rx.reset_stats();
+            0
+        })
     })
 }
 
@@ -1248,37 +1303,39 @@ pub(crate) unsafe fn managed_demux_receiver_get_stream_stats<R: RecvTransport, S
     out_array: *mut *const crate::stats::TstStreamStats,
     out_count: *mut libc::size_t,
 ) -> i32 {
-    if out_array.is_null() || out_count.is_null() {
-        set_last_error(
-            TstError::InvalidConfig,
-            "null out_array or out_count pointer",
-        );
-        return TstError::InvalidConfig as i32;
-    }
-    inner.with_inner_ref(|rx| {
-        let stats = rx.stats();
-        // Poison = a panic mid-write on another call; the buffer is cleared
-        // below before it is read, so recover (binding poison policy:
-        // readers recover).
-        let mut buf = stream_stats_buf.lock().unwrap_or_else(|e| e.into_inner());
-        buf.clear();
-        let cap = crate::stats::TST_STATS_MAX_STREAMS;
-        for (pid, ss) in stats.per_stream.iter().take(cap) {
-            let mut c_ss = crate::stats::TstStreamStats {
-                pid: *pid,
-                ..Default::default()
-            };
-            crate::stats::fill_stream_stats(&mut c_ss, ss);
-            buf.push(c_ss);
+    crate::panic::ffi_catch(TstError::Internal as i32, || {
+        if out_array.is_null() || out_count.is_null() {
+            set_last_error(
+                TstError::InvalidConfig,
+                "null out_array or out_count pointer",
+            );
+            return TstError::InvalidConfig as i32;
         }
-        // SAFETY: out_array / out_count non-null per guard above. The returned
-        // pointer borrows from buf which lives on the handle until the next
-        // _get_stream_stats / _reset_stats / _close call.
-        unsafe {
-            *out_array = buf.as_ptr();
-            *out_count = buf.len();
-        }
-        0
+        inner.with_inner_ref(|rx| {
+            let stats = rx.stats();
+            // Poison = a panic mid-write on another call; the buffer is cleared
+            // below before it is read, so recover (binding poison policy:
+            // readers recover).
+            let mut buf = stream_stats_buf.lock().unwrap_or_else(|e| e.into_inner());
+            buf.clear();
+            let cap = crate::stats::TST_STATS_MAX_STREAMS;
+            for (pid, ss) in stats.per_stream.iter().take(cap) {
+                let mut c_ss = crate::stats::TstStreamStats {
+                    pid: *pid,
+                    ..Default::default()
+                };
+                crate::stats::fill_stream_stats(&mut c_ss, ss);
+                buf.push(c_ss);
+            }
+            // SAFETY: out_array / out_count non-null per guard above. The returned
+            // pointer borrows from buf which lives on the handle until the next
+            // _get_stream_stats / _reset_stats / _close call.
+            unsafe {
+                *out_array = buf.as_ptr();
+                *out_count = buf.len();
+            }
+            0
+        })
     })
 }
 

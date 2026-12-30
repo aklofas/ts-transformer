@@ -1,0 +1,51 @@
+// Negative fixture for extern-c-ffi-catch-coverage.sh (not compiled): generic
+// bodies, which the rail holds to the rule of an entry point because of this
+// file's name. The self-test expects `fix_generic_slice_before` and
+// `fix_generic_write_before` as OUTSIDE, `fix_generic_forward_only` as
+// MISSING, and the `_clean` ones to pass.
+
+pub(crate) unsafe fn fix_generic_clean<T>(h: &CHandle<T>, data: *const u8, len: usize) -> i32 {
+    crate::panic::ffi_catch(TstError::Internal as i32, || {
+        let slice = match unsafe { ffi_slice(data, len, "data") } {
+            Ok(s) => s,
+            Err(code) => return code,
+        };
+        h.with_inner_mut(|m| m.push(slice))
+    })
+}
+
+pub(crate) unsafe fn fix_generic_slot_clean<T>(h: &CHandle<T>, out: *mut Stats) -> i32 {
+    if out.is_null() {
+        set_last_error(TstError::InvalidConfig, "null out pointer");
+        return TstError::InvalidConfig as i32;
+    }
+    h.with_inner_ref(|m| {
+        unsafe { *out = m.stats() };
+        0
+    })
+}
+
+pub(crate) unsafe fn fix_generic_slice_before<T>(h: &CHandle<T>, data: *const u8, len: usize) -> i32 {
+    let slice = match unsafe { ffi_slice(data, len, "data") } {
+        Ok(s) => s,
+        Err(code) => return code,
+    };
+    h.with_inner_mut(|m| m.push(slice))
+}
+
+pub(crate) unsafe fn fix_generic_write_before<T>(h: &CHandle<T>, out: *mut Stats) -> i32 {
+    if out.is_null() {
+        set_last_error(TstError::InvalidConfig, "null out pointer");
+        return TstError::InvalidConfig as i32;
+    }
+    unsafe { *out = Stats::default() };
+    h.with_inner_ref(|m| {
+        unsafe { *out = m.stats() };
+        0
+    })
+}
+
+// A generic body cannot lean on its own module for the boundary.
+pub(crate) fn fix_generic_forward_only<T>(h: &CHandle<T>) -> i32 {
+    crate::transport_impls::fix_generic_helper(h)
+}

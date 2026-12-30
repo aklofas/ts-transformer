@@ -567,9 +567,7 @@ pub unsafe extern "C" fn tst_mux_sender_get_stream_codec_stats(
             &handle.inner,
             pid,
             out,
-            &format!(
-                "codec stats not available for pid 0x{pid:04x} (pid has never been observed on this mux sender)"
-            ),
+            "mux sender",
         )
     }
 }
@@ -1316,9 +1314,7 @@ pub unsafe extern "C" fn tst_managed_mux_sender_get_stream_codec_stats(
             &handle.inner,
             pid,
             out,
-            &format!(
-                "codec stats not available for pid 0x{pid:04x} (pid has never been observed on this mux sender)"
-            ),
+            "mux sender",
         )
     }
 }

@@ -22,6 +22,13 @@
 # lexical; the check is the python block at the end of this file, exercised
 # on a negative fixture by tests/extern-c-ffi-catch-selftest.sh.
 #
+# A call into `crate::transport_impls::` counts as the boundary because the
+# generic bodies of that module are held to the same rule: each `pub(crate)
+# fn` there is checked as an entry point is (its own boundary being
+# `ffi_catch` or `with_inner_*`). The arguments of such a call are evaluated
+# before the body's boundary exists, so each must be a path, a field, a
+# reference to one, a literal or a closure.
+#
 # The former lifecycle-only rail covered only `_close` / `_cancel` entries;
 # `tst_demux_config_free` slipped past that ratchet by being a `_free`. This
 # ratchet enumerates *every* `pub unsafe extern "C" fn` in tst-c, so future
@@ -162,32 +169,18 @@ echo "OK: ${#ENTRIES[@]} extern \"C\" entry points wrap panic isolation"
 echo "    ${checked} via ffi_catch / with_inner_{mut,ref}"
 echo "    ${allowlisted} via allowlist (trivially infallible)"
 
-# Companion assertion for the `crate::transport_impls::` pattern above: the
-# pattern trusts the WHOLE module, so enforce the module's isolation contract
-# here — every pub(crate) fn in transport_impls.rs must itself route through
-# with_inner_mut / with_inner_ref (or ffi_catch). Without this loop, a future
-# fn added to the module without isolation would be silently accepted.
+# The `crate::transport_impls::` pattern above trusts the WHOLE module. The
+# containment check below holds every pub(crate) fn of transport_impls.rs to
+# the rule of an entry point, so a body added there without isolation, or
+# with work in front of it, fails.
 TI_FILE="bindings/c/core/src/transport_impls.rs"
 if [[ ${#FIXTURE_FILES[@]} -eq 0 && -f "$TI_FILE" ]]; then
-    ti_missing=0
-    ti_total=0
-    while IFS= read -r sig_entry; do
-        ti_lineno="${sig_entry%%:*}"
-        ti_total=$((ti_total + 1))
-        # Body = from the signature line to the next top-level closing brace.
-        ti_body=$(awk -v start="$ti_lineno" \
-            'NR>=start{print; if(NR>start && $0=="}"){exit}}' "$TI_FILE")
-        # Here-string, not a pipe (same SIGPIPE rationale as the main loop).
-        if ! grep -qE 'with_inner_(mut|ref)(_unless_cancelled)?\(|ffi_catch\(' <<<"$ti_body"; then
-            echo "MISSING isolation in transport_impls.rs fn at line $ti_lineno"
-            ti_missing=$((ti_missing + 1))
-        fi
-    done < <(grep -nE '^pub\(crate\) (unsafe )?fn ' "$TI_FILE")
-    if [[ $ti_missing -gt 0 ]]; then
-        echo "FAIL: $ti_missing of $ti_total transport_impls fns lack internal isolation"
+    ti_total=$(grep -cE '^pub\(crate\) (unsafe )?fn ' "$TI_FILE" || true)
+    if [[ "$ti_total" -eq 0 ]]; then
+        echo "FAIL: found 0 generic bodies in $TI_FILE: the pattern may have drifted from the source layout"
         exit 1
     fi
-    echo "    ${ti_total} transport_impls generic bodies verified isolated"
+    echo "    ${ti_total} transport_impls generic bodies held to the containment rule"
 fi
 
 # Containment: the catch call must be the first thing that can fail. For each
@@ -205,6 +198,10 @@ fi
 #     belong inside the closure).
 # The closure is inside by construction. A body the splitter cannot read is
 # reported as UNPARSED, an offender as function and file:line.
+# A file named `transport_impls.rs*` holds generic bodies: its `pub(crate) fn`
+# items are checked the same way, with `ffi_catch` or `with_inner_*` as their
+# boundary. Wherever a `crate::transport_impls::` call is the boundary, its
+# arguments must be plain (see the rule at the top).
 if [[ ${#FIXTURE_FILES[@]} -gt 0 ]]; then
     CONTAIN_FILES=("${FIXTURE_FILES[@]}")
 else
@@ -212,7 +209,7 @@ else
     while IFS= read -r f; do CONTAIN_FILES+=("$f"); done < <(find "$SRC_DIR" -name '*.rs' | sort)
 fi
 if ! python3 -I - "$(IFS=,; echo "${ALLOWLIST[*]}")" "${CONTAIN_FILES[@]}" <<'PY'
-import re, sys
+import os, re, sys
 
 allow = set(sys.argv[1].split(","))
 files = sys.argv[2:]
@@ -221,7 +218,16 @@ CATCH = re.compile(
     r'|\.with_inner_(mut|ref)(_unless_cancelled)?\('
     r'|with_mux_publisher(_ref)?\(|crate::transport_impls::'
 )
+# The boundary of a generic body: it cannot delegate to its own module.
+CATCH_GENERIC = re.compile(
+    r'crate::panic::ffi_catch\(|\bffi_catch\('
+    r'|\.with_inner_(mut|ref)(_unless_cancelled)?\('
+)
 SIG = re.compile(r'^pub unsafe extern "C" fn (tst_\w+)')
+SIG_GENERIC = re.compile(r'^pub\(crate\) (?:unsafe )?fn (\w+)')
+# An argument of a `crate::transport_impls::` call: a path, a field, a
+# reference to one, a literal or a closure.
+PLAIN_ARG = re.compile(r'^(&?[\w:.]+|"(?:[^"\\]|\\.)*"|(move )?\|.*)$')
 RET = r'return [\w:]+( as i32)?;'
 SETERR = r'(set_last_error\(TstError::\w+, "[^"]*"\); )?'
 ALLOWED_PRE = [
@@ -333,6 +339,29 @@ def first_arg(args):
     return args[:i].strip()
 
 
+def split_args(args):
+    """The top-level arguments of a call."""
+    out, depth, i, start = [], 0, 0, 0
+    while i < len(args):
+        c = args[i]
+        if c == '"':
+            i += 1
+            while args[i] != '"':
+                i += 2 if args[i] == "\\" else 1
+        elif c in "([{":
+            depth += 1
+        elif c in ")]}":
+            depth -= 1
+        elif c == "," and depth == 0:
+            out.append(args[start:i].strip())
+            start = i + 1
+        i += 1
+    last = args[start:].strip()
+    if last:
+        out.append(last)
+    return out
+
+
 def statements(body, first_line):
     """Top-level statements as (line, normalised text)."""
     res, depth, cur, line, start, i, n = [], 0, [], first_line, None, 0, len(body)
@@ -381,8 +410,13 @@ def statements(body, first_line):
 bad = 0
 for path in files:
     lines = open(path).read().split("\n")
+    generic = os.path.basename(path).startswith("transport_impls.rs")
     for i, l in enumerate(lines):
         m = SIG.match(l)
+        catch = CATCH
+        if not m and generic:
+            m = SIG_GENERIC.match(l)
+            catch = CATCH_GENERIC
         if not m or m.group(1) in allow:
             continue
         name = m.group(1)
@@ -394,7 +428,7 @@ for path in files:
             k += 1
         try:
             stmts = statements(strip_comments("\n".join(lines[j + 1:k])), j + 2)
-            idx = next((x for x, (_, s) in enumerate(stmts) if CATCH.search(s)), None)
+            idx = next((x for x, (_, s) in enumerate(stmts) if catch.search(s)), None)
             if idx is None:
                 print(f"MISSING: {name} ({path}:{i + 1}) has no ffi_catch / with_inner_* call in its code (a comment does not count)")
                 bad += 1
@@ -404,7 +438,7 @@ for path in files:
                     print(f"OUTSIDE: {name} ({path}:{i + 1}) runs `{s[:90]}` at line {ln} before its panic boundary")
                     bad += 1
             ln, s = stmts[idx]
-            cm = CATCH.search(s)
+            cm = catch.search(s)
             head = HEAD_STRIP.sub("", s[:cm.start()])
             if re.search(r'[(!\[+\-*/%]|\b(if|match|else|for|while|loop)\b', head):
                 print(f"OUTSIDE: {name} ({path}:{i + 1}) computes `{head.strip()[:90]}` at line {ln} in front of its panic boundary")
@@ -416,6 +450,11 @@ for path in files:
             if cm.group(0).endswith("ffi_catch(") and not DEFAULT.match(first_arg(args)):
                 print(f"OUTSIDE: {name} ({path}:{i + 1}) passes the default `{first_arg(args)[:90]}` at line {ln}, which is evaluated before its panic boundary")
                 bad += 1
+            if cm.group(0) == "crate::transport_impls::":
+                for arg in split_args(args):
+                    if not PLAIN_ARG.match(arg):
+                        print(f"OUTSIDE: {name} ({path}:{i + 1}) passes the argument `{arg[:90]}` at line {ln}, which is evaluated before its panic boundary")
+                        bad += 1
             for ln, s in stmts[idx + 1:]:
                 print(f"OUTSIDE: {name} ({path}:{i + 1}) runs `{s[:90]}` at line {ln} after its panic boundary")
                 bad += 1

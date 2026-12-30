@@ -595,9 +595,7 @@ pub unsafe extern "C" fn tst_tcp_mux_sender_get_stream_codec_stats(
             &handle.inner,
             pid,
             out,
-            &format!(
-                "codec stats not available for pid 0x{pid:04x} (pid has never been observed on this tcp mux sender)"
-            ),
+            "tcp mux sender",
         )
     }
 }
@@ -663,5 +661,39 @@ mod tests {
             assert!(p.is_null());
             tst_mux_config_free(cfg);
         }
+    }
+
+    #[test]
+    fn a_panic_while_push_video_prepares_its_arguments_is_caught_and_the_sender_still_pushes() {
+        let listener = std::net::TcpListener::bind("127.0.0.1:0").unwrap();
+        let url =
+            std::ffi::CString::new(format!("tcp://{}", listener.local_addr().unwrap())).unwrap();
+        let p = unsafe {
+            let cfg = tst_mux_config_new();
+            let prog = tst_mux_config_add_program(cfg, 1, 0x1000);
+            tst_mux_config_add_video_stream(cfg, prog, 0x1011, TstVideoCodec::H264 as i32);
+            let p = tst_tcp_mux_sender_open(url.as_ptr(), cfg as *const _);
+            tst_mux_config_free(cfg);
+            p
+        };
+        assert!(!p.is_null(), "the mux sender did not open");
+        let _peer = listener.accept().unwrap();
+        // An IDR slice behind an Annex B start code.
+        let nal = [0u8, 0, 0, 1, 0x65, 0x88, 0x84, 0x00];
+
+        crate::ffi_slice::fault::panic_at_the_next_slice();
+        let rc = unsafe { tst_tcp_mux_sender_push_video(p, nal.as_ptr(), nal.len(), 0, true) };
+        assert_eq!(rc, TstError::Internal as i32);
+        assert_eq!(
+            crate::error::test_last_error_code(),
+            TstError::PanicCaught as i32
+        );
+
+        // The panic came before the sender was entered: it still pushes.
+        assert_eq!(
+            unsafe { tst_tcp_mux_sender_push_video(p, nal.as_ptr(), nal.len(), 3000, true) },
+            0
+        );
+        unsafe { tst_tcp_mux_sender_close(p) };
     }
 }
