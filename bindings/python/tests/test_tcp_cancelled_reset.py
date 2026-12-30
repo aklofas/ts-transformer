@@ -231,6 +231,21 @@ def test_a_parked_tcp_transport_cancelled_then_closed_resets() -> None:
         peer.close()
 
 
+def test_a_conversion_nothing_overtakes_leaves_the_connection_open() -> None:
+    """A conversion that wins hands the connection on as it is: the shell
+    sends on it and the peer reads every byte before the end."""
+    peer = _Peer(slow=False)
+    payload = numbered(8)
+    try:
+        t = tcp.Transport.builder().url(peer.url()).build()
+        tx = t.into_sender()
+        _send_all(tx.send_bytes, payload)
+        tx.close()
+        _assert_every_byte(peer, payload)
+    finally:
+        peer.close()
+
+
 def _convert_with_a_call_at_the_pause(
     t: tcp.Transport, in_decision: bool, call: Callable[[], None]
 ) -> object:
