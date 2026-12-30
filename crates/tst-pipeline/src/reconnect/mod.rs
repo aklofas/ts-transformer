@@ -1102,6 +1102,8 @@ impl<T: Transport + 'static> ManagedTransport<T> {
             // nothing of this call is sent yet, so a cancel still outranks
             // everything here.
             self.reconnect_and_drain()?;
+            // A second line behind the install's own latch check, for a
+            // cancel that lands after it.
             if self.latch.is_closed() {
                 return Err(self.latch.error());
             }
