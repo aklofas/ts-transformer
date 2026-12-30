@@ -564,9 +564,9 @@ public final class RtspPushSession extends NativeHandle {
      * the machine's load). The cancel this call fires itself, to end a waiting send, and
      * a cancel that lands after the close began do not count. Every other close is in
      * order, as on macOS and Windows, where the kernel gives no count of unsent bytes; on
-     * Linux the connection is reset later if the server has not acknowledged everything when
-     * {@code undeliveredTimeoutMs} has passed, and {@code stats().undeliveredBytes()} then
-     * says how much that was.
+     * Linux and Android the connection is reset later if the server has not acknowledged
+     * everything when {@code undeliveredTimeoutMs} has passed, and
+     * {@code stats().undeliveredBytes()} then says how much that was.
      * {@link #teardown()} ends the connection the same way.
      */
     @Override public void close() {

@@ -1174,18 +1174,19 @@ loopback at 8 and 16 KB/s); on Linux and Android, when the caller cancelled the
 push before ending it (the push's cancel handle, then `close()`; in Python
 and on the JVM the session's cancel handle, then its close, or a sender
 shell's close after the shell's or the session's cancel handle; in Python a
-collection after it too); and, on Linux, when `undelivered_timeout` (10 s by
-default) has passed since any other end, such as a Rust drop. On macOS and
-Windows any end but the write stall is in order and leaves them to the
-system, which can keep them for minutes. A push's `close()` without a cancel first sends its
+collection after it too); and, on Linux and Android, when
+`undelivered_timeout` (10 s by default) has passed since any other end, such
+as a Rust drop. On macOS and Windows any end but the write stall is in order
+and leaves them to the system, which can keep them for minutes. A push's `close()` without a cancel first sends its
 queued media, so it meets the write stall and resets. Without `sndbuf` the kernel's buffer took about 5 s
 of a 4 Mbit/s stream to fill on loopback, so a silent server shows as
 stalled only after that.
 
 **Fix:** to stop a push to a server that reads nothing at once and free
 the kernel's buffer, fire its cancel handle, then close it. To free it sooner
-after any other end, lower `undelivered_timeout` (at least 1 s; Linux). To
-bound what is queued, size the buffer: `RtspClientBuilder::sndbuf(131072)` in Rust,
+after any other end, lower `undelivered_timeout` (at least 1 s; Linux and
+Android). To bound what is queued, size the buffer:
+`RtspClientBuilder::sndbuf(131072)` in Rust,
 `RtspClientConfig(url, sndbuf=131072)` in Python,
 `RtspClientConfig.builder(url).sndbuf(131072)` on the JVM. Linux caps the
 request at `net.core.wmem_max` and then doubles it, so 131072 holds 256 KiB
@@ -1204,8 +1205,8 @@ reset" with the server's address as `peer`, and the push's `undelivered_bytes`
 
 **Diagnosis:** the link or the server took longer than `undelivered_timeout`,
 10 s by default, to take what the kernel still held when the push ended. On
-Linux the client then resets the connection. With the log line "too many ended
-connections already wait for their peers to acknowledge the last bytes", 64
+Linux and Android the client then resets the connection. With the log line
+"too many ended connections already wait for their peers to acknowledge the last bytes", 64
 other ended connections of the process were waiting past their first second,
 and this one was reset when its own first second had passed. The `peer` of the
 other warnings names the servers that do not read. `undelivered_bytes` counts
