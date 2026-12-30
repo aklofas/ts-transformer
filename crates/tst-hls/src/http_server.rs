@@ -2769,6 +2769,10 @@ mod tests {
     /// starts again on the same port at once. The system keeps the address
     /// of a connection the server ended first for a while after it; a
     /// listener that does not allow an address in such use is refused it.
+    ///
+    /// Another process that takes the port between the stop and the second
+    /// start gives the same "address in use": the test does not tell the two
+    /// apart, so a single failure is read with that in mind.
     #[cfg(not(windows))]
     #[test]
     fn a_server_starts_again_on_its_port_right_after_it_ended_a_connection_loopback() {
