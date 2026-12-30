@@ -118,3 +118,35 @@ fn a_control_spelled_like_the_mounts_last_segment_is_found_in_both_places() {
     assert_eq!(status, 404, "SETUP /pub/cam");
     server.stop().ok();
 }
+
+/// SETUP of `uri` by a publisher that announced one media (`streamid=0`)
+/// on `/pub`; a taken SETUP is proven by the RECORD behind it.
+fn single_media_setup(uri: &str) -> u16 {
+    let (server, mut p) = announced(SDP_MP2T);
+    let (mount, control) = uri.rsplit_once('/').unwrap();
+    let (status, _) = p.setup_interleaved(mount, control);
+    if status == 200 {
+        assert_eq!(p.record("/pub"), 200, "RECORD after SETUP {uri}");
+    }
+    server.stop().ok();
+    status
+}
+
+/// A publisher with one media may set up its bare mount URI, and text
+/// behind a `/` in that URI's query is the query's own: when it is no
+/// control the publisher announced, it names nothing and refuses nothing.
+#[test]
+fn a_bare_mount_uri_is_set_up_whatever_its_query_ends_in() {
+    for uri in ["/pub?key=abc", "/pub?next=/x/stream=7"] {
+        assert_eq!(single_media_setup(uri), 200, "SETUP {uri}");
+    }
+}
+
+/// A control in the path that the publisher did not announce is refused,
+/// with or without a query behind it.
+#[test]
+fn a_control_in_the_path_that_was_not_announced_is_refused_whatever_the_query_holds() {
+    for uri in ["/pub/trackID=7", "/pub/trackID=7?ref=a/b"] {
+        assert_eq!(single_media_setup(uri), 404, "SETUP {uri}");
+    }
+}

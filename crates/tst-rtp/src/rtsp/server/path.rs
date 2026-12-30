@@ -124,9 +124,8 @@ fn trim_trailing_slashes(path: &str) -> &str {
 /// The raw last `/`-delimited path segment of a request URI (scheme and
 /// authority, if present, are irrelevant — `rsplit('/')` finds the same
 /// trailing chunk either way), with no prefix check at all. `None` for
-/// an empty segment (e.g. a URI ending in `/`). Used by
-/// [`control_segment`] (which additionally requires a recognized
-/// prefix) and on the path of an absolute `a=control` value.
+/// an empty segment (e.g. a URI ending in `/`). Used on the path of an
+/// absolute `a=control` value.
 ///
 /// A client whose URL carries a query joins a media's control behind it
 /// (`/mount?key=abc/streamid=0`: FFmpeg, and this library's client): the
@@ -194,8 +193,13 @@ fn control_behind_query(uri: &str) -> Option<&str> {
 /// `rtsp(s)://` value by its path's last segment. This function is the
 /// fallback after that, used by `PublishSession::track_for_control` for
 /// the single-track announce whose SETUP names the bare mount URI.
+///
+/// It reads the path only. An announced control joined behind a query is
+/// found before it ([`announced_control`]); any other text behind a `/` in
+/// the query is the query's own and must not turn a bare mount URI into
+/// one that names a control.
 pub(crate) fn control_segment(uri: &str) -> Option<&str> {
-    let last = last_path_segment(uri)?;
+    let last = last_segment_of_path(uri)?;
     (last.starts_with("trackID=") || last.starts_with("streamid=") || last.starts_with("stream="))
         .then_some(last)
 }
@@ -266,11 +270,13 @@ mod tests {
         ] {
             assert_eq!(last_path_segment(uri), last, "{uri}");
         }
-        assert_eq!(
-            control_segment("rtsp://h/pub?key=abc/streamid=0"),
-            Some("streamid=0")
-        );
+        // The fallback's prefix check reads the path only.
+        assert_eq!(control_segment("rtsp://h/pub?key=abc/streamid=0"), None);
         assert_eq!(control_segment("rtsp://h/pub?key=abc/video"), None);
+        assert_eq!(
+            control_segment("rtsp://h/pub/streamid=1?ref=a/b"),
+            Some("streamid=1")
+        );
         // The mount path never reads the query.
         assert_eq!(
             extract_mount_path("rtsp://h/pub?key=abc/streamid=0"),
