@@ -358,6 +358,19 @@ is counted in `connections_evicted`. With neither, the newcomer is closed at
 once, with nothing sent (counted in `connections_refused_cap`). There is no
 number of places per source to set.
 
+A newcomer is accepted only once the connection whose place it takes has
+closed, so the server holds `max_connections` sockets and a few open, and
+clients that connect faster than it takes them wait, unaccepted, in the listen
+queue. The server asks for a queue of 4 096 connections; the system may cut
+that (Linux to `net.core.somaxconn`; macOS and Windows not measured). Each
+newcomer waits its turn behind those ahead of it, and one that comes to a full
+queue is not taken: its client repeats the connect a second or more later, or
+gives up (measured on loopback against 2 048 clients that connect, send
+nothing and connect again as soon as they are closed, at a cap of 64: 1 984 of
+them waited and a client that sent its request with its connect was answered
+within 84 ms; with a queue of 1 024, 27 of its 900 connects took a second or
+more and one failed).
+
 A newcomer never takes a stalled place of its own source, so clients that read
 nothing and connect again cannot take each other's places before others can.
 The cost falls on clients behind the same address as such clients: behind one
@@ -531,9 +544,10 @@ then, and is counted in `write_timeouts`.
 **Descriptors and a disk read.** A connection holds one descriptor, its
 socket; one that is being sent a segment holds a second, the open segment
 file, so the process needs about twice `max_connections` plus a few. A
-segment is read from disk in chunks of at most 64 KiB on the server's one
-thread, so a slow disk read stalls every connection for the length of that
-read. When `accept` fails (for example the process is out of descriptors)
+connection the server has not accepted yet holds none: at the cap those wait
+in the listen queue. A segment is read from disk in chunks of at most 64 KiB
+on the server's one thread, so a slow disk read stalls every connection for
+the length of that read. When `accept` fails (for example the process is out of descriptors)
 the server waits 50 ms, doubling to 1 s, before it tries again, and
 resets the wait on the next success.
 
