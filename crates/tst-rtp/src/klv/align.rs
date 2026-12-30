@@ -486,7 +486,12 @@ impl Aligner {
     /// video chain restarts from it, and everything tied to the old video
     /// clock is discarded — the video sender report and the mapping (see
     /// [`Self::forget_mapping`]).
-    pub(crate) fn on_video_au(&mut self, rtp_timestamp: u32, pts: i64) {
+    ///
+    /// Before an origin is set where there was none, held units that are
+    /// [`ALIGN_FALLBACK`] old at `now` are evicted (see
+    /// [`Self::evict_stale`]): once the origin exists nothing ages out, and
+    /// a unit that old did not meet this picture.
+    pub(crate) fn on_video_au(&mut self, rtp_timestamp: u32, pts: i64, now: Instant) {
         self.video_pts_max = Some(self.video_pts_max.map_or(pts, |m| m.max(pts)));
         let raw_zero = rtp_timestamp.wrapping_sub(pts as u32);
         let restarted = if let Some(o) = self.video_origin {
@@ -503,6 +508,7 @@ impl Aligner {
             self.forget_mapping();
             true
         } else {
+            self.evict_stale(now);
             std::mem::take(&mut self.reanchor_next)
         };
         let rtp = self.video.unwrap(rtp_timestamp);
@@ -525,7 +531,8 @@ impl Aligner {
     /// [`ALIGN_HOLD_MAX_UNITS`] units and [`ALIGN_HOLD_MAX_BYTES`] bytes,
     /// placed units first (they arrived first). While no video origin
     /// exists the fallback cannot engage, so held units older than
-    /// [`ALIGN_FALLBACK`] are evicted instead: a publisher that sends only
+    /// [`ALIGN_FALLBACK`] are evicted instead, here and when the first
+    /// picture arrives ([`Self::on_video_au`]): a publisher that sends only
     /// KLV holds at most two seconds of it (spec §4). Every unit dropped
     /// here counts in [`Self::dropped`].
     pub(crate) fn on_klv_unit(&mut self, u: KlvUnit, now: Instant) -> Vec<(KlvUnit, i64)> {
@@ -582,7 +589,10 @@ impl Aligner {
     /// With no video origin there is no line to place on and no fallback
     /// to wait for: evict held (unplaced) units older than
     /// [`ALIGN_FALLBACK`]. Placed units have their own age bound, in
-    /// [`Self::take_due`].
+    /// [`Self::take_due`]. Besides every release this runs in
+    /// [`Self::on_video_au`] just before an origin is set: a release comes
+    /// only with a KLV unit or after a picture, so a unit can be stale when
+    /// the first picture arrives.
     ///
     /// An eviction also moves the fallback anchor (`klv_first`) and the
     /// fallback window's start to the oldest unit still held, or clears
@@ -871,7 +881,7 @@ mod tests {
             report_blocks: vec![],
         };
         let mut a = Aligner::caught_up();
-        a.on_video_au(base_v.wrapping_add(anchor as u32), 0);
+        a.on_video_au(base_v.wrapping_add(anchor as u32), 0, Instant::now());
         a.on_video_sr(&report(
             timeline.ntp_at(pts_v),
             base_v.wrapping_add(pts_v as u32),
@@ -992,7 +1002,7 @@ mod tests {
         // paired with the KLV report half a second before it.
         let mut a = Aligner::caught_up();
         let now = Instant::now();
-        a.on_video_au(0, 0);
+        a.on_video_au(0, 0, Instant::now());
         let start = 0u64.wrapping_sub(3 << 32);
         for t in 0..6u32 {
             let ntp = start.wrapping_add(u64::from(t) << 32);
@@ -1030,7 +1040,7 @@ mod tests {
         // plausibility check abandons it at its first placement.
         let mut a = Aligner::new();
         let t0 = Instant::now();
-        a.on_video_au(90_000, 0);
+        a.on_video_au(90_000, 0, t0);
         a.on_video_muxed(0);
         a.on_video_sr(&sr(4_005_000_000, 0, 180_000));
         a.on_klv_sr(&sr(0, 0, 500_000));
@@ -1044,7 +1054,7 @@ mod tests {
     fn units_are_held_until_both_reports_then_placed_on_the_video_line() {
         let mut a = Aligner::caught_up();
         let t0 = Instant::now();
-        a.on_video_au(90_000, 0); // video origin = 90 000 (PTS 0)
+        a.on_video_au(90_000, 0, t0); // video origin = 90 000 (PTS 0)
         assert!(a.on_klv_unit(unit(500_000), t0).is_empty(), "held");
         assert_eq!(a.mode(), ClockAlignment::Pending);
         // video SR: ntp 100.0 s ↔ rtp 180 000 ; klv SR: ntp 100.5 s ↔ rtp 500 000
@@ -1060,7 +1070,7 @@ mod tests {
     fn fallback_after_two_seconds_without_reports() {
         let mut a = Aligner::caught_up();
         let t0 = Instant::now();
-        a.on_video_au(1_000, 0);
+        a.on_video_au(1_000, 0, t0);
         assert!(a.on_klv_unit(unit(7_000), t0).is_empty());
         let placed = a.on_klv_unit(unit(7_900), t0 + ALIGN_FALLBACK + Duration::from_millis(1));
         // first-packet coincidence: first klv unit ↔ pts 0; second is 900 ticks later
@@ -1072,7 +1082,7 @@ mod tests {
     fn poll_releases_held_units_after_the_fallback() {
         let mut a = Aligner::caught_up();
         let t0 = Instant::now();
-        a.on_video_au(1_000, 0);
+        a.on_video_au(1_000, 0, t0);
         assert!(a.on_klv_unit(unit(7_000), t0).is_empty());
         assert!(
             a.poll(t0 + ALIGN_FALLBACK - Duration::from_millis(1))
@@ -1087,7 +1097,7 @@ mod tests {
     fn a_later_report_pair_replaces_the_mapping_and_counts_a_step() {
         let mut a = Aligner::caught_up();
         let t0 = Instant::now();
-        a.on_video_au(0, 0);
+        a.on_video_au(0, 0, t0);
         a.on_video_sr(&sr(10, 0, 0));
         a.on_klv_sr(&sr(10, 0, 0));
         assert_eq!(a.on_klv_unit(unit(900), t0), vec![(unit(900), 900)]);
@@ -1103,7 +1113,7 @@ mod tests {
     fn report_jitter_within_a_millisecond_is_not_a_step() {
         let mut a = Aligner::caught_up();
         let t0 = Instant::now();
-        a.on_video_au(0, 0);
+        a.on_video_au(0, 0, t0);
         a.on_video_sr(&sr(10, 0, 0));
         a.on_klv_sr(&sr(10, 0, 0));
         // One tick of sampling jitter on the next KLV report: no step.
@@ -1122,7 +1132,7 @@ mod tests {
     fn reports_after_the_fallback_switch_to_the_report_mapping_with_one_step() {
         let mut a = Aligner::caught_up();
         let t0 = Instant::now();
-        a.on_video_au(1_000, 0);
+        a.on_video_au(1_000, 0, t0);
         assert!(a.on_klv_unit(unit(7_000), t0).is_empty());
         let late = t0 + ALIGN_FALLBACK;
         assert_eq!(
@@ -1143,7 +1153,7 @@ mod tests {
     fn hold_queue_is_bounded_drop_oldest() {
         let mut a = Aligner::caught_up();
         let t0 = Instant::now();
-        a.on_video_au(0, 0);
+        a.on_video_au(0, 0, t0);
         for i in 0..(ALIGN_HOLD_MAX_UNITS as u32 + 5) {
             assert!(a.on_klv_unit(unit(i), t0).is_empty());
         }
@@ -1162,7 +1172,7 @@ mod tests {
         // the units left keep their distance from it.
         let mut a = Aligner::caught_up();
         let t0 = Instant::now();
-        a.on_video_au(0, 0);
+        a.on_video_au(0, 0, t0);
         for i in 0..(ALIGN_HOLD_MAX_UNITS as u32 + 5) {
             assert!(a.on_klv_unit(unit(i * 10), t0).is_empty());
         }
@@ -1185,7 +1195,7 @@ mod tests {
     fn hold_queue_is_bounded_in_bytes_drop_oldest() {
         let mut a = Aligner::caught_up();
         let t0 = Instant::now();
-        a.on_video_au(0, 0);
+        a.on_video_au(0, 0, t0);
         // 100 units of 60 000 bytes = 6 MB offered, all at one instant.
         for i in 0..100u32 {
             assert!(a.on_klv_unit(big_unit(i, 60_000), t0).is_empty());
@@ -1216,7 +1226,7 @@ mod tests {
         // window ends, and so is every unit that follows it to the front.
         let mut a = Aligner::caught_up();
         let t0 = Instant::now();
-        a.on_video_au(0, 0);
+        a.on_video_au(0, 0, t0);
         let mut out = Vec::new();
         for i in 0..=130u32 {
             let (now, rtp) = at_60hz(t0, i);
@@ -1252,7 +1262,7 @@ mod tests {
             assert!(a.on_klv_unit(big_unit(rtp, LARGE), now).is_empty());
         }
         let (anchor_at, anchor_rtp) = (a.hold[0].at, a.hold[0].unit.rtp_timestamp);
-        a.on_video_au(1_000_000, 0);
+        a.on_video_au(1_000_000, 0, at_60hz(t0, 179).0);
         let mut out = Vec::new();
         for i in 180..360u32 {
             let (now, rtp) = at_60hz(t0, i);
@@ -1284,7 +1294,7 @@ mod tests {
             let now = t0 + Duration::from_secs(u64::from(i));
             assert!(a.on_klv_unit(unit(i * 90_000), now).is_empty());
         }
-        a.on_video_au(1_000_000, 0);
+        a.on_video_au(1_000_000, 0, t0 + Duration::from_millis(4_500));
         assert!(a.poll(t0 + Duration::from_millis(4_500)).is_empty());
         assert_eq!(a.mode(), ClockAlignment::Pending);
         let placed = a.poll(t0 + Duration::from_secs(5));
@@ -1293,11 +1303,72 @@ mod tests {
     }
 
     #[test]
+    fn a_unit_stale_at_the_first_picture_is_dropped_and_anchors_nothing() {
+        // One unit, then nothing for fifteen seconds: no later unit came
+        // to age it out before the first picture does.
+        let mut a = Aligner::caught_up();
+        let t0 = Instant::now();
+        let ms = |n: u64| t0 + Duration::from_millis(n);
+        assert!(a.on_klv_unit(unit(0), ms(0)).is_empty());
+        a.on_video_au(1_000_000, 0, ms(15_000));
+        assert!(
+            a.poll(ms(15_000)).is_empty(),
+            "the stale unit was placed on the first picture"
+        );
+        assert_eq!(a.dropped(), 1);
+        assert_eq!(a.mode(), ClockAlignment::Pending);
+        // The KLV goes on, fifteen seconds further on its own clock: its
+        // next unit is the one that meets the video, after a wait of its
+        // own.
+        assert!(a.on_klv_unit(unit(1_350_000), ms(15_010)).is_empty());
+        assert!(a.poll(ms(17_009)).is_empty());
+        assert_eq!(a.poll(ms(17_010)), vec![(unit(1_350_000), 0)]);
+        assert_eq!(a.mode(), ClockAlignment::Provisional);
+        assert_eq!(a.dropped(), 1);
+    }
+
+    #[test]
+    fn the_oldest_unit_still_fresh_at_the_first_picture_anchors_the_fallback() {
+        // Units at 0 and 1.5 s, the first picture at 3 s: the first unit is
+        // stale by then, the second is not, and the wait runs from it.
+        let mut a = Aligner::caught_up();
+        let t0 = Instant::now();
+        let ms = |n: u64| t0 + Duration::from_millis(n);
+        assert!(a.on_klv_unit(unit(0), ms(0)).is_empty());
+        assert!(a.on_klv_unit(unit(135_000), ms(1_500)).is_empty());
+        a.on_video_au(1_000_000, 0, ms(3_000));
+        assert!(a.poll(ms(3_000)).is_empty());
+        assert_eq!(a.dropped(), 1, "the unit of t = 0");
+        assert!(a.poll(ms(3_499)).is_empty());
+        assert_eq!(a.poll(ms(3_500)), vec![(unit(135_000), 0)]);
+        assert_eq!(a.dropped(), 1);
+    }
+
+    #[test]
+    fn a_unit_just_under_two_seconds_old_at_the_first_picture_is_kept() {
+        let mut a = Aligner::caught_up();
+        let t0 = Instant::now();
+        let ms = |n: u64| t0 + Duration::from_millis(n);
+        assert!(a.on_klv_unit(unit(0), ms(0)).is_empty());
+        a.on_video_au(1_000_000, 0, ms(1_999));
+        assert!(a.poll(ms(1_999)).is_empty());
+        assert_eq!(a.poll(ms(2_000)), vec![(unit(0), 0)]);
+        assert_eq!(a.dropped(), 0);
+
+        // At two seconds it is stale, as it is without any video.
+        let mut a = Aligner::caught_up();
+        assert!(a.on_klv_unit(unit(0), ms(0)).is_empty());
+        a.on_video_au(1_000_000, 0, ms(2_000));
+        assert!(a.poll(ms(2_000)).is_empty());
+        assert_eq!(a.dropped(), 1);
+    }
+
+    #[test]
     fn a_hold_that_was_emptied_starts_a_new_fallback_wait() {
         let mut a = Aligner::caught_up();
         let t0 = Instant::now();
         let ms = |n: u64| t0 + Duration::from_millis(n);
-        a.on_video_au(0, 0);
+        a.on_video_au(0, 0, t0);
         assert!(a.on_klv_unit(unit(0), ms(0)).is_empty());
         assert!(a.on_klv_unit(unit(900), ms(1_500)).is_empty());
         // A new KLV source: the held units go, and the wait with them.
@@ -1330,18 +1401,19 @@ mod tests {
     }
 
     /// KLV every 100 ms from t = 0, video from t = 5 s: by then the
-    /// held units older than two seconds were evicted, so the fallback
-    /// must anchor on the oldest unit still held (t = 3 s), not on the
-    /// evicted first one. Returns the aligner just after the first video
-    /// AU and the drop count before it.
+    /// held units two seconds old were evicted (those up to t = 2.9 s as
+    /// later units came, the one of t = 3 s at the first picture), so the
+    /// fallback must anchor on the oldest unit still held (t = 3.1 s), not
+    /// on an evicted one. Returns the aligner just after the first video
+    /// AU and the drop count by then.
     fn klv_five_seconds_before_video(t0: Instant) -> (Aligner, u64) {
         let mut a = Aligner::new();
         for i in 0..50u32 {
             let now = t0 + Duration::from_millis(100 * u64::from(i));
             assert!(a.on_klv_unit(unit(i * 9_000), now).is_empty());
         }
+        a.on_video_au(1_000_000, 0, t0 + Duration::from_secs(5));
         let evicted = a.dropped();
-        a.on_video_au(1_000_000, 0);
         (a, evicted)
     }
 
@@ -1349,7 +1421,7 @@ mod tests {
     fn the_fallback_anchors_on_the_oldest_unit_still_held_after_evictions() {
         let t0 = Instant::now();
         let (mut a, evicted) = klv_five_seconds_before_video(t0);
-        assert_eq!(evicted, 30, "units from 0 to 2.9 s aged out");
+        assert_eq!(evicted, 31, "units from 0 to 3 s aged out");
         // Video at 25 fps (3 600 ticks a frame) and KLV every 100 ms, from
         // t = 5 s to just under 8 s, with no sender reports.
         let mut out = Vec::new();
@@ -1357,7 +1429,7 @@ mod tests {
             let now = t0 + Duration::from_millis(ms);
             if ms % 40 == 0 {
                 let pts = (ms as i64 - 5_000) * 90;
-                a.on_video_au(1_000_000 + pts as u32, pts);
+                a.on_video_au(1_000_000 + pts as u32, pts, now);
                 a.on_video_muxed(pts);
                 out.extend(a.poll(now));
             }
@@ -1367,12 +1439,16 @@ mod tests {
         }
         assert_eq!(a.mode(), ClockAlignment::Provisional);
         let (first, first_pts) = out.first().expect("units were emitted");
-        assert_eq!(first.rtp_timestamp, 270_000, "the oldest surviving unit");
+        assert_eq!(first.rtp_timestamp, 279_000, "the oldest surviving unit");
         assert!(
             (0..=3_600).contains(first_pts),
             "first unit at PTS {first_pts}, within one frame of the origin"
         );
-        assert_eq!(a.dropped(), evicted, "only the pre-video evictions");
+        assert_eq!(
+            a.dropped(),
+            evicted,
+            "only the evictions up to the first picture"
+        );
     }
 
     #[test]
@@ -1380,9 +1456,9 @@ mod tests {
         let t0 = Instant::now();
         let (mut a, evicted) = klv_five_seconds_before_video(t0);
         let out = a.drain(t0 + Duration::from_millis(5_000));
-        assert_eq!(out.len(), 20);
-        assert_eq!(out[0], (unit(270_000), 0));
-        assert_eq!(out[19], (unit(441_000), 171_000));
+        assert_eq!(out.len(), 19);
+        assert_eq!(out[0], (unit(279_000), 0));
+        assert_eq!(out[18], (unit(441_000), 162_000));
         assert_eq!(a.dropped(), evicted);
     }
 
@@ -1407,7 +1483,7 @@ mod tests {
         let k = |t: u32| k0.wrapping_add(t * 90_000);
         let mut a = Aligner::caught_up();
         let now = Instant::now();
-        a.on_video_au(v(0), 0);
+        a.on_video_au(v(0), 0, Instant::now());
         for t in 0..=200u32 {
             if t % 5 == 0 {
                 a.on_video_sr(&sr(1000 + u64::from(t), 0, v(t)));
@@ -1440,17 +1516,17 @@ mod tests {
     fn a_new_video_source_discards_the_stale_report_until_a_fresh_one() {
         let mut a = Aligner::caught_up();
         let t0 = Instant::now();
-        a.on_video_au(10_000, 0);
+        a.on_video_au(10_000, 0, t0);
         a.on_video_sr(&sr(100, 0, 10_000));
         a.on_klv_sr(&sr(100, 0, 50_000));
         assert_eq!(a.on_klv_unit(unit(59_000), t0), vec![(unit(59_000), 9_000)]);
         // The encoder restarts on a new SSRC with a new random RTP origin.
         // The depacketizer keeps its PTS line monotonic, so the zero
         // (`rtp − pts`) moves: 7 000 000 − 12 003.
-        a.on_video_au(7_000_000, 12_003);
+        a.on_video_au(7_000_000, 12_003, t0);
         assert_eq!(a.mode(), ClockAlignment::Pending);
         // A later AU of the same source changes nothing.
-        a.on_video_au(7_003_003, 15_006);
+        a.on_video_au(7_003_003, 15_006, t0);
         // The old video report no longer describes the video clock: held.
         assert!(a.on_klv_unit(unit(140_900), t0).is_empty());
         // A fresh video report: ntp 101.0 s ↔ the new clock's 7 000 000.
@@ -1468,9 +1544,9 @@ mod tests {
     fn a_new_video_source_drops_held_units_and_restarts_the_fallback() {
         let mut a = Aligner::caught_up();
         let t0 = Instant::now();
-        a.on_video_au(10_000, 0);
+        a.on_video_au(10_000, 0, t0);
         assert!(a.on_klv_unit(unit(1), t0).is_empty());
-        a.on_video_au(9_000_000, 3_003);
+        a.on_video_au(9_000_000, 3_003, t0);
         assert_eq!(a.dropped(), 1, "the held unit is discarded and counted");
         // The fallback window restarts from the next held unit.
         let t1 = t0 + Duration::from_secs(10);
@@ -1486,8 +1562,8 @@ mod tests {
         let mut a = Aligner::caught_up();
         let t0 = Instant::now();
         // The video line has reached PTS 369 000.
-        a.on_video_au(1_000, 0);
-        a.on_video_au(1_000 + 369_000, 369_000);
+        a.on_video_au(1_000, 0, t0);
+        a.on_video_au(1_000 + 369_000, 369_000, t0);
         // KLV at 10 Hz from raw 50 000 for 4 s, no reports: Provisional.
         for i in 0..40u32 {
             let now = t0 + Duration::from_millis(100 * u64::from(i));
@@ -1522,7 +1598,7 @@ mod tests {
     fn a_new_klv_source_drops_the_held_units_and_counts_them() {
         let mut a = Aligner::caught_up();
         let t0 = Instant::now();
-        a.on_video_au(0, 0);
+        a.on_video_au(0, 0, t0);
         assert!(a.on_klv_unit(unit(1), t0).is_empty());
         assert!(a.on_klv_unit(unit(2), t0).is_empty());
         a.on_klv_source_change();
@@ -1535,7 +1611,7 @@ mod tests {
     fn a_new_klv_source_waits_for_its_own_report() {
         let mut a = Aligner::caught_up();
         let t0 = Instant::now();
-        a.on_video_au(0, 0);
+        a.on_video_au(0, 0, t0);
         a.on_video_sr(&sr(10, 0, 0));
         a.on_klv_sr(&sr(10, 0, 0));
         assert_eq!(a.on_klv_unit(unit(900), t0), vec![(unit(900), 900)]);
@@ -1557,7 +1633,7 @@ mod tests {
     fn a_new_video_sources_report_before_its_first_au_is_kept() {
         let mut a = Aligner::caught_up();
         let t0 = Instant::now();
-        a.on_video_au(10_000, 0);
+        a.on_video_au(10_000, 0, t0);
         a.on_video_sr(&sr(100, 0, 10_000));
         a.on_klv_sr(&sr(100, 0, 50_000));
         assert_eq!(a.on_klv_unit(unit(59_000), t0), vec![(unit(59_000), 9_000)]);
@@ -1566,7 +1642,7 @@ mod tests {
         a.on_video_source_change();
         assert_eq!(a.mode(), ClockAlignment::Pending);
         a.on_video_sr(&sr(101, 0, 7_000_000));
-        a.on_video_au(7_000_000, 12_003);
+        a.on_video_au(7_000_000, 12_003, t0);
         assert_eq!(a.mode(), ClockAlignment::SenderReport);
         // KLV 140 900 is 900 ticks after ntp 101.0: video 7 000 900, PTS
         // 7 000 900 − (7 000 000 − 12 003) = 12 903.
@@ -1581,13 +1657,13 @@ mod tests {
     fn a_new_video_source_drops_held_units_at_the_change_and_reanchors_the_fallback() {
         let mut a = Aligner::caught_up();
         let t0 = Instant::now();
-        a.on_video_au(10_000, 0);
+        a.on_video_au(10_000, 0, t0);
         assert!(a.on_klv_unit(unit(1), t0).is_empty());
         a.on_video_source_change();
         assert_eq!(a.dropped(), 1, "the held unit is discarded and counted");
         let t1 = t0 + Duration::from_secs(10);
         assert!(a.on_klv_unit(unit(5_000), t1).is_empty());
-        a.on_video_au(9_000_000, 3_003);
+        a.on_video_au(9_000_000, 3_003, t1);
         // Coincidence with the re-anchoring AU, not the line's start.
         assert_eq!(a.poll(t1 + ALIGN_FALLBACK), vec![(unit(5_000), 3_003)]);
         assert_eq!(a.mode(), ClockAlignment::Provisional);
@@ -1598,7 +1674,7 @@ mod tests {
     /// Nothing has been pushed to the muxer yet.
     fn aligned_at_zero() -> Aligner {
         let mut a = Aligner::new();
-        a.on_video_au(0, 0);
+        a.on_video_au(0, 0, Instant::now());
         a.on_video_sr(&sr(10, 0, 0));
         a.on_klv_sr(&sr(10, 0, 0));
         a
@@ -1774,7 +1850,7 @@ mod tests {
         assert!(a.on_klv_unit(unit(45_000), t0).is_empty());
         a.on_video_source_change();
         assert_eq!(a.dropped(), 0);
-        a.on_video_au(7_000_000, 3_003);
+        a.on_video_au(7_000_000, 3_003, t0);
         a.on_video_muxed(45_000);
         assert_eq!(a.poll(t0), vec![(unit(45_000), 45_000)]);
     }
@@ -1783,7 +1859,7 @@ mod tests {
     fn rtp_timestamp_wrap_is_unwrapped() {
         let mut a = Aligner::caught_up();
         let t0 = Instant::now();
-        a.on_video_au(u32::MAX - 1000, 0);
+        a.on_video_au(u32::MAX - 1000, 0, t0);
         a.on_video_sr(&sr(1, 0, u32::MAX - 1000));
         a.on_klv_sr(&sr(1, 0, u32::MAX - 1000));
         assert_eq!(
@@ -1801,7 +1877,7 @@ mod tests {
         // is 3600 s ahead of the video — unreachable within PLACED_WAIT_MAX.
         let mut a = Aligner::new();
         let t0 = Instant::now();
-        a.on_video_au(90_000, 0);
+        a.on_video_au(90_000, 0, t0);
         a.on_video_muxed(0);
         a.on_video_sr(&sr(100, 0, 180_000));
         a.on_klv_sr(&sr(3700, 0, 500_000));
@@ -1836,7 +1912,7 @@ mod tests {
     fn the_same_implausible_pair_is_not_re_adopted_every_report_interval() {
         let mut a = Aligner::new();
         let t0 = Instant::now();
-        a.on_video_au(90_000, 0);
+        a.on_video_au(90_000, 0, t0);
         a.on_video_muxed(0);
         a.on_video_sr(&sr(100, 0, 180_000));
         a.on_klv_sr(&sr(3700, 0, 500_000));
@@ -1867,7 +1943,7 @@ mod tests {
     fn a_report_pair_that_places_within_the_window_is_kept() {
         let mut a = Aligner::new();
         let t0 = Instant::now();
-        a.on_video_au(90_000, 0);
+        a.on_video_au(90_000, 0, t0);
         a.on_video_muxed(0);
         a.on_video_sr(&sr(100, 0, 180_000));
         a.on_klv_sr(&sr(100, 0, 180_000)); // same clock: KLV rtp 180_000 ≙ video rtp 180_000
@@ -1882,7 +1958,7 @@ mod tests {
     fn a_validated_mapping_survives_a_video_stall_longer_than_the_window() {
         let mut a = Aligner::new();
         let t0 = Instant::now();
-        a.on_video_au(90_000, 0);
+        a.on_video_au(90_000, 0, t0);
         a.on_video_muxed(0);
         a.on_video_sr(&sr(100, 0, 180_000));
         a.on_klv_sr(&sr(100, 0, 180_000));
@@ -1913,7 +1989,7 @@ mod tests {
     fn a_unit_implied_a_tick_before_the_origin_is_placed_at_zero() {
         let mut a = Aligner::new();
         let t0 = Instant::now();
-        a.on_video_au(90_000, 0);
+        a.on_video_au(90_000, 0, t0);
         a.on_video_muxed(0);
         // Same clock; the pair's rounding puts the mapping one tick low.
         a.on_video_sr(&sr(100, 0, 180_000));
@@ -1929,7 +2005,7 @@ mod tests {
     fn a_unit_well_before_the_origin_stays_negative_for_the_adapter_to_drop() {
         let mut a = Aligner::new();
         let t0 = Instant::now();
-        a.on_video_au(90_000, 0);
+        a.on_video_au(90_000, 0, t0);
         a.on_video_muxed(0);
         a.on_video_sr(&sr(100, 0, 180_000));
         a.on_klv_sr(&sr(100, 0, 180_000));
@@ -2052,7 +2128,7 @@ mod interleaving_properties {
             let first = |wall: u64, vbase: u32| (vbase.wrapping_add(wall as u32), 0i64);
             let (rtp, pts) = first(wall, vbase);
             video_started_at.get_or_insert(wall);
-            a.on_video_au(rtp, pts);
+            a.on_video_au(rtp, pts, base);
             a.on_video_muxed(pts);
             if with_reports {
                 a.on_video_sr(&report(wall, secs0, vbase.wrapping_add(wall as u32)));
@@ -2080,7 +2156,7 @@ mod interleaving_properties {
                         let rtp = vbase.wrapping_add(wall as u32);
                         let pts = (wall - start) as i64;
                         let before = placed_pts(&a);
-                        a.on_video_au(rtp, pts);
+                        a.on_video_au(rtp, pts, now);
                         prop_assert_eq!(&before, &placed_pts(&a), "a video AU moved a placed unit");
                         a.on_video_muxed(pts);
                         emitted(a.poll(now))?;
@@ -2121,7 +2197,7 @@ mod interleaving_properties {
                             a.on_klv_sr(&report(wall, secs0, kbase.wrapping_add(wall as u32)));
                         }
                         let before = placed_pts(&a);
-                        a.on_video_au(rtp, pts);
+                        a.on_video_au(rtp, pts, now);
                         prop_assert_eq!(&before, &placed_pts(&a), "a re-anchor moved a placed unit");
                         a.on_video_muxed(pts);
                     }

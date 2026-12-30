@@ -299,7 +299,7 @@ impl EsAdapter {
         // Later AUs yield the same zero, unless the depacketizer
         // re-anchored on a new video SSRC.
         self.aligner
-            .on_video_au(au.rtp_timestamp, au.pts.as_ticks());
+            .on_video_au(au.rtp_timestamp, au.pts.as_ticks(), (self.now)());
         self.mux_au(au);
         // Held KLV may be due on elapsed time alone (the aligner's
         // fallback window) while only video arrives.
@@ -1105,6 +1105,50 @@ mod tests {
         a.flush();
         let s = mount.stats_snapshot();
         assert_eq!((s.klv_units_emitted, s.klv_units_dropped), (0, 3));
+    }
+
+    /// One KLV unit, fifteen seconds of nothing, then the video and the
+    /// KLV together, without reports: the unit that waited is dropped and
+    /// counted, and the KLV that comes with the video lands on it.
+    #[test]
+    fn klv_held_long_before_the_first_picture_does_not_shift_the_klv_that_follows() {
+        let mount = PublishMountState::new("/p", 8, Default::default());
+        let mut t = app_transport(&mount);
+        let mut a = EsAdapter::new(mount.clone(), &video_track(), Some(&klv_track())).unwrap();
+        let clock = FakeClock::on(&mut a);
+        a.on_rtp(1, &klv_packet(1, 77_000, &klv_set(0)));
+        // 25 pictures a second for three seconds, a KLV unit with every
+        // 25th, its clock fifteen seconds on.
+        for i in 0..=75u16 {
+            clock.set(15_000 + 40 * u64::from(i));
+            let nal = if i == 0 { 0x65 } else { 0x41 };
+            let ticks = 3_600 * u32::from(i);
+            a.on_rtp(
+                0,
+                &payload::single(1 + i, 1_000 + ticks, nal, 300, VIDEO_PT),
+            );
+            if i % 25 == 0 {
+                let unit = klv_set(1 + (i / 25) as u8);
+                a.on_rtp(
+                    1,
+                    &klv_packet(2 + i / 25, 77_000 + 1_350_000 + ticks, &unit),
+                );
+            }
+        }
+        a.flush();
+        let s = mount.stats_snapshot();
+        assert_eq!(
+            (s.klv_units_emitted, s.klv_units_dropped),
+            (4, 1),
+            "the unit that waited anchored the KLV that followed"
+        );
+        let d = demux_app(&mut t);
+        let rel: Vec<i64> = d
+            .klv
+            .iter()
+            .map(|(p, _)| p.as_ticks() - d.video[0].as_ticks())
+            .collect();
+        assert_eq!(rel, [0, 90_000, 180_000, 270_000]);
     }
 
     #[test]
