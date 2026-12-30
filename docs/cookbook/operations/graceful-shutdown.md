@@ -17,8 +17,9 @@ TransportCancel + Send + Sync>>`. The handle is `Send + Sync`,
 one-shot, and idempotent — clone it freely, fire it from any thread.
 On SRT the cancel closes the socket on the cancelling thread, and the
 parked call typically returns within a few milliseconds; with linger on
-and unsent data queued, that close (and so `cancel()` itself) can take
-up to the linger time. UDP, TCP, RIST and RTP notice the cancel at their
+and data the peer has not acknowledged, that close (and so `cancel()`
+itself) can take up to the linger time, and the parked call is woken only
+after it (a send can end before that at its own send timeout). UDP, TCP, RIST and RTP notice the cancel at their
 next 100 ms poll tick; see the
 [coverage table](/docs/reference/srt-cancel-handle.md#cancel-coverage-by-transport)
 for every transport.

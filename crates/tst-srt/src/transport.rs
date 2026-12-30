@@ -324,8 +324,10 @@ impl SrtTransport {
     /// captured at construction, so it exists for the transport's whole
     /// life and keeps answering (as cancelled) after `close()`. Obtain it
     /// BEFORE moving the transport into a shell. Idempotent; a `cancel()`
-    /// closes the socket, and a receive or send parked on it returns with
-    /// an error.
+    /// closes the socket on the calling thread, and a receive or send parked
+    /// on it returns with an error: within a few milliseconds, or, with a
+    /// linger on and data the peer has not acknowledged, once libsrt has
+    /// lingered (a send also at its own timeout, if that comes first).
     ///
     /// [`Transport::cancel_handle`]: tst_core::transport::Transport::cancel_handle
     #[must_use]
@@ -657,8 +659,9 @@ impl Transport for SrtTransport {
         self.socket.is_some() && !self.send_failed && !self.cancel.is_cancelled()
     }
 
-    /// See the type's docs, "The end of a sender". A cancel closes the socket
-    /// and so ends a waiting send at once.
+    /// See the type's docs, "The end of a sender". A cancel wakes a waiting
+    /// send only once the close it runs has lingered; before that the send
+    /// ends by its own wait, at most 1 s, and reports the cancel.
     fn begin_end(&mut self, left: Option<Duration>) -> bool {
         let Some(socket) = self.socket.as_mut() else {
             return false;

@@ -43,10 +43,14 @@ const SRT_INVALID_SOCK: srt_sys::SRTSOCKET = -1;
 ///    cancel-handle closer; see method doc).
 /// 3. **Cross-thread cancel** — call [`Self::cancel_handle`] to obtain a
 ///    [`tst_core::ResourceCancel`] (clone-able, `Send + Sync`), then
-///    `cancel()` from any thread. Closes the libsrt socket; a peer
-///    parked in `send` / `recv` returns
+///    `cancel()` from any thread. Closes the libsrt socket on that thread;
+///    a peer parked in `send` / `recv` returns
 ///    [`SendError::ConnectionBroken`] / [`RecvError::ConnectionBroken`]
-///    within one libsrt I/O cycle (~3-10 ms).
+///    within one libsrt I/O cycle (~3-10 ms). With a linger on and data the
+///    peer has not acknowledged, libsrt lingers first (up to the linger, 5 s
+///    in the sender preset) and wakes the parked call only then; a send
+///    parked on a full buffer can end before that at its own send timeout,
+///    or because room came.
 ///
 /// When the peer closes the connection, libsrt closes this socket too, once
 /// the data it received before the close has been read, or within about a
