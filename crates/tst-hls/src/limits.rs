@@ -26,7 +26,8 @@ use std::time::Duration;
 /// taken nothing for 3 s (half of `write_timeout` when shorter) and a newcomer
 /// of another source takes its place (see `max_connections`). A client still
 /// reading gets every byte unless one of these ends it, and the kernel never
-/// holds unsent bytes for more connections than the cap. The server reads that count only on Linux and macOS:
+/// holds unsent bytes for more connections than the cap. The server reads that
+/// count on Linux, macOS and Windows 10, version 1703 or later:
 /// elsewhere the client's end of its side ends the wait with a close, so a
 /// client that ends its side and reads nothing leaves its bytes in the
 /// kernel, and a client still reading one `write_timeout` after the server's
@@ -218,7 +219,8 @@ pub struct HttpLimits {
     /// 420 KB more at the default `send_buffer` on Linux, so a response
     /// under about 0.9 MB is never judged, nor the last 0.9 MB of a larger
     /// one. Where
-    /// the kernel's count of the bytes it holds is read (Linux, macOS), a
+    /// the kernel's count of the bytes it holds is read (Linux, macOS and
+    /// Windows 10, version 1703 or later), a
     /// connection the server has ended is held to it too: over each
     /// `write_timeout` of its linger the client must take that much of what
     /// is left. A client that takes less is reset and counted in
