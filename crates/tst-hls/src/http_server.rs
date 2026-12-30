@@ -2170,7 +2170,14 @@ mod tests {
                     closed += u64::from(ended);
                     !ended
                 });
-                accepted - closed
+                // Every newcomer gets a place here: the server closes no
+                // connection it has not counted as accepted.
+                accepted.checked_sub(closed).unwrap_or_else(|| {
+                    panic!(
+                        "{closed} clients have seen their connection closed, and the server \
+                         counts {accepted} accepted: it closed a newcomer without a place"
+                    )
+                })
             };
             // This task and the accept loop take turns on the one thread,
             // so every state the loop leaves behind is seen here.
