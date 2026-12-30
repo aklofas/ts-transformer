@@ -369,7 +369,7 @@ bind URL takes no query.
 
 | Key | Meaning | Unit or values | Schemes |
 |---|---|---|---|
-| `iface` | Network interface for multicast and egress | the IPv4 address of a local interface, for an IPv4 multicast group; an interface name, and any `iface` for an IPv6 group, is refused at open; no effect on a unicast URL | `udp` |
+| `iface` | Interface to send multicast from, or to join a multicast group on | the IPv4 address of a local interface, for an IPv4 multicast group; an interface name, and any `iface` for an IPv6 group, is refused at open; no effect on a unicast URL | `udp` |
 | `localaddr` | Local address to bind | IP address | `udp` |
 | `pkt_size` | Datagram payload size | bytes with the `K`/`M` forms | `udp` |
 | `rcvbuf` | Kernel socket buffer size | bytes; `K` and `M` suffixes are 1024-based; at most 256 MiB | `udp`, `tcp(s)` |
