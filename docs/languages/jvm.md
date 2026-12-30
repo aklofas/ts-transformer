@@ -2922,9 +2922,11 @@ try (RtspServer server = RtspServer.start(cfg);
   either. A cancel fired while a `stop()` or `close()` runs shortens that
   call only by ending, within about 100 ms, the connections the server still
   reads after their last message (its Notice writes, its drain wait and its
-  write-half shutdowns do not read the cancel), and `cancelHandle()` throws
-  `IllegalStateException` once `close()` has begun: for an end without the
-  Notice, take the handle and cancel before `close()`. A second `close()`
+  write-half shutdowns do not read the cancel). `cancelHandle()` throws
+  `IllegalStateException` once `close()` has begun, and waits, as `stats()`
+  and `localAddr()` do, for a `stop()` or `removeMount` in progress on
+  another thread. Take the handle right after `start()`; for an end without
+  the Notice, cancel before `stop()` or `close()`. A second `close()`
   made while the first runs returns at once, before the first has finished.
 - **Auth.** Pass `new BasicAuth("user", "pass", "realm")` or
   `new DigestAuth("user", "pass", DigestAlgorithm.SHA256, "realm")` to
