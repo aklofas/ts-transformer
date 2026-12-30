@@ -79,13 +79,15 @@ class PublisherStats:
     """
 
     segments_written: int
-    """Total completed segments written."""
+    """Segments begun so far, the one being written included. One given up
+    after a failed write is taken back, so this can go down."""
     bytes_written: int
     """Total bytes pushed into the sink."""
     current_segment_age_us: int | None
     """Wall-clock age of the open segment, in microseconds (``None`` if none open)."""
     last_segment_duration_us: int | None
-    """Duration of the most recent completed segment, in microseconds."""
+    """Duration of the most recent completed segment as the playlist lists it
+    (held to the target duration), in microseconds."""
 
     def __new__(cls,
         segments_written: int,

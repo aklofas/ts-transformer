@@ -17,7 +17,8 @@ use pyo3::prelude::*;
 pub struct MuxPublisherStats {
     /// Total TS bytes drained from the muxer and handed to the publisher.
     pub bytes_pushed: u64,
-    /// Total muxer drain calls that produced at least one chunk.
+    /// Chunks of muxed bytes handed to the publisher. A chunk is at most 16
+    /// KiB, so one large access unit counts several.
     pub drain_calls: u64,
     /// Total explicit segment cuts, plus the automatic cuts made before a
     /// video access unit (on a keyframe, forced to hold the target, on a
@@ -57,7 +58,8 @@ impl From<&tst_pipeline::MuxPublisherStats> for MuxPublisherStats {
 #[derive(Debug, Clone, Copy)]
 pub struct HlsStats {
     /// Segment sequence numbers allocated so far, including the open
-    /// segment.
+    /// segment. A segment given up after a failed write gives its number
+    /// back, so this can go down.
     pub segments_written: u64,
     /// Total bytes accepted from the muxer across all segments.
     pub bytes_pushed_total: u64,

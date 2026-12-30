@@ -168,7 +168,9 @@ pub trait Publisher {
 #[derive(Debug, Clone, Default)]
 #[non_exhaustive]
 pub struct PublisherStats {
-    /// Total number of completed segments written.
+    /// Segments begun so far. The HLS publisher counts the segment being
+    /// written too, and takes back one it gives up after a failed write, so
+    /// the number can go down.
     pub segments_written: u64,
     /// Total bytes pushed (counts toward whatever sink the publisher uses;
     /// for HLS this is bytes written to .ts files).
@@ -176,7 +178,9 @@ pub struct PublisherStats {
     /// Wall-clock age of the segment currently open for writes.  `None`
     /// when no segment is open (between cuts or before first push).
     pub current_segment_age: Option<Duration>,
-    /// Wall-clock duration of the most recently completed segment.
+    /// Duration of the most recently completed segment. The HLS publisher
+    /// gives the length its playlist lists: the media duration given with the
+    /// cut, else the time the segment was open, held to the target duration.
     pub last_segment_duration: Option<Duration>,
 }
 

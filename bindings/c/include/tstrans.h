@@ -2115,7 +2115,9 @@ typedef struct TstHlsStats {
    */
   uint64_t open_segment_bytes;
   /**
-   * Total completed segments (history + current run).
+   * Segment sequence numbers allocated so far, including the open segment.
+   * A segment given up after a failed write gives its number back, so
+   * this can go down.
    */
   uint64_t segments_written;
 } TstHlsStats;
@@ -2360,7 +2362,9 @@ typedef struct TstPublisherStats {
    */
   uint64_t bytes_written;
   /**
-   * Total completed segments written.
+   * Segments begun so far. The HLS publisher counts the segment being
+   * written too, and takes back one it gives up after a failed write, so
+   * the number can go down.
    */
   uint64_t segments_written;
   /**
@@ -2370,8 +2374,9 @@ typedef struct TstPublisherStats {
    */
   int64_t current_segment_age_ms;
   /**
-   * Wall-clock duration of the most recently completed segment, in
-   * milliseconds. `-1` when no segment has completed yet.
+   * Duration of the most recently completed segment, in milliseconds, as
+   * the playlist lists it: the media duration given with the cut, else
+   * the time the segment was open, held to the target duration. `-1` when no segment has completed yet.
    */
   int64_t last_segment_duration_ms;
 } TstPublisherStats;
@@ -2391,7 +2396,8 @@ typedef struct TstMuxPublisherStats {
    */
   uint64_t cut_calls;
   /**
-   * Total muxer drain calls that produced ≥1 chunk.
+   * Chunks of muxed bytes handed to the publisher. A chunk is at most
+   * 16 KiB, so one large access unit counts several.
    */
   uint64_t drain_calls;
 } TstMuxPublisherStats;
