@@ -10,7 +10,9 @@ use tst_core::transport::SourcePin;
 #[derive(Debug, Clone, Default)]
 #[non_exhaustive]
 pub struct UdpConfig {
-    /// Multicast outgoing interface (literal IP addr or interface name).
+    /// Multicast interface to send from or to join on: the IPv4 address of a
+    /// local interface. An interface name, and any value for an IPv6 group,
+    /// is refused at open.
     pub iface: Option<String>,
     /// IPv4 multicast TTL / IPv6 multicast hop limit. 1-255. OS default usually 1.
     pub ttl: Option<u8>,

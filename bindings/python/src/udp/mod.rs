@@ -610,7 +610,9 @@ impl PyUdpRecvTransportBuilder {
         slf
     }
 
-    /// Multicast interface name or literal IP for the join call.
+    /// The interface a multicast receiver joins on: the IPv4 address of a
+    /// local interface. `build()` refuses an interface name, and any value
+    /// for an IPv6 group.
     fn iface<'py>(mut slf: PyRefMut<'py, Self>, s: &str) -> PyRefMut<'py, Self> {
         slf.iface = Some(s.to_string());
         slf

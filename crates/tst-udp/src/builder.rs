@@ -35,7 +35,8 @@ impl UdpTransportBuilder {
         Ok(Self { url, config })
     }
 
-    /// Multicast outgoing interface (literal IP or interface name).
+    /// Multicast outgoing interface: the IPv4 address of a local interface
+    /// (see [`UdpConfig::iface`]).
     pub fn iface(&mut self, iface: impl Into<String>) -> &mut Self {
         self.config.iface = Some(iface.into());
         self

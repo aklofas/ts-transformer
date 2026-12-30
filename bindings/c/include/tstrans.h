@@ -14741,8 +14741,8 @@ int tst_udp_receiver_recv_ts(struct TstUdpReceiver *p,
  * URL grammar:
  * - `udp://host:port` — unicast bind on host:port
  * - `udp://@group:port` (`@` prefix is ffmpeg convention) — multicast recv
- * - Query params: `?iface=<IPv4 literal>`, `?rcvbuf=8M`. Interface names are
- *   not resolved; an IPv6 group takes an interface index.
+ * - Query params: `?iface=<IPv4 literal>`, `?rcvbuf=8M`. An interface name,
+ *   and any `iface` for an IPv6 group, is refused.
  * - `?source=<ip>|first` — deliver datagrams from one IP only (any port);
  *   see `tst_udp_receiver_peer_addr`.
  *

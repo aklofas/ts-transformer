@@ -322,7 +322,9 @@ class RecvTransportBuilder:
         ...
 
     def iface(self, s: str) -> RecvTransportBuilder:
-        """Multicast interface name or literal IP for the join call."""
+        """The interface a multicast receiver joins on: the IPv4 address of
+        a local interface. ``build()`` refuses an interface name, and any
+        value for an IPv6 group."""
         ...
 
     def source(self, value: str) -> RecvTransportBuilder:
