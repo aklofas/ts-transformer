@@ -500,8 +500,7 @@ fn write_loop<W: FnMut(&[u8]) -> std::io::Result<usize>>(
                 // A short write may have waited a tick: a cancel or close
                 // that landed meanwhile ends the send before the remainder,
                 // read as in the error arm below. A whole write succeeds.
-                if written < msg.len()
-                    && (!alive.load(Ordering::Acquire) || cancel.is_cancelled())
+                if written < msg.len() && (!alive.load(Ordering::Acquire) || cancel.is_cancelled())
                 {
                     return Err((dead_kind(cancel), false));
                 }
