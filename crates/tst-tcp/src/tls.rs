@@ -261,8 +261,8 @@ where
         if arrived {
             match sock.discard_arrived() {
                 // A pass costs its system calls however little it read.
-                Some(n) => discarded += n.max(DISCARD_PASS),
-                None => open = false,
+                Ok(Some(n)) => discarded += n.max(DISCARD_PASS),
+                Ok(None) | Err(_) => open = false,
             }
         }
         let wake = open && discarded < CLOSE_DISCARD_CAP;

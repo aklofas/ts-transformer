@@ -711,7 +711,9 @@ impl Transport for TcpTransport {
     /// to 5 s; a stalled or silent receiver holds it for the bound, and the
     /// kernel then keeps sending what it still holds. After the caller's
     /// cancel the close reads what has already arrived and does not wait;
-    /// over `tcps://` it writes only what the send buffer takes at once.
+    /// over `tcps://` it writes only what the send buffer takes at once. At
+    /// the bound too it reads what has already arrived (at most 1 MiB,
+    /// without a wait) before it ends.
     ///
     /// What is lost: TLS records the send buffer still had no room for when
     /// the close gave up (a receiver that took none of them for the bound,
@@ -761,7 +763,8 @@ impl Transport for TcpTransport {
     /// only a [`TransportCancel::wake`]), the close does not wait for its
     /// peer and the report of a loss is `ExplicitClose`, as for every call
     /// that fails after a cancel. It then reports only what it already
-    /// knows: its `Ok(())` does not say the receiver took everything.
+    /// knows, a reset it meets as it reads what has arrived included: its
+    /// `Ok(())` does not say the receiver took everything.
     fn finish(&mut self) -> Result<(), TransportError> {
         let Some(lost) = self.end_in_order() else {
             return Ok(());
@@ -1567,6 +1570,65 @@ mod stall_tests {
         let r = t.send_bytes(&[0x47; 188]);
         assert!(matches!(r, Err(TransportError::ExplicitClose)), "{r:?}");
         assert!(t.stalled);
+    }
+}
+
+#[cfg(all(test, target_os = "linux"))]
+mod cancelled_finish_tests {
+    use super::TcpTransport;
+    use std::os::fd::AsRawFd;
+    use std::time::Duration;
+    use tst_core::transport::{Transport, TransportError};
+    use tst_test_helpers::timing::scaled;
+
+    /// After the caller's cancel `finish` does not wait for its peer, but it
+    /// reads what has arrived. A reset that read meets while the kernel
+    /// still holds unsent bytes is a loss it knows of: it reports the
+    /// cancel, not `Ok`. Linux only: elsewhere the system gives no count,
+    /// and a plain send reports a full buffer only after it parked.
+    #[test]
+    fn finish_after_the_callers_cancel_reports_a_reset_its_read_met_loopback() {
+        use socket2::{Domain, Socket, Type};
+        // A 4 KiB window from the handshake on, so most of what is sent
+        // stays in the sender's kernel.
+        let l = Socket::new(Domain::IPV4, Type::STREAM, None).expect("socket");
+        l.set_recv_buffer_size(4096).expect("SO_RCVBUF");
+        let addr: std::net::SocketAddr = "127.0.0.1:0".parse().unwrap();
+        l.bind(&addr.into()).expect("bind");
+        l.listen(1).expect("listen");
+        let l: std::net::TcpListener = l.into();
+        let port = l.local_addr().unwrap().port();
+        let mut t =
+            TcpTransport::connect(&format!("tcp://127.0.0.1:{port}?sndbuf=262144")).unwrap();
+        let (peer, _) = l.accept().expect("accept");
+        for _ in 0..48 {
+            t.send_bytes(&[0x47; 1316]).expect("send");
+        }
+        socket2::SockRef::from(&peer)
+            .set_linger(Some(Duration::ZERO))
+            .expect("SO_LINGER 0");
+        drop(peer);
+        let sock = t.inner.socket().expect("a socket");
+        let mut fd = libc::pollfd {
+            fd: sock.as_raw_fd(),
+            events: libc::POLLIN,
+            revents: 0,
+        };
+        let wait = scaled(Duration::from_secs(10)).as_millis() as i32;
+        // SAFETY: one valid pollfd, alive for the call.
+        let seen = unsafe { libc::poll(&mut fd, 1, wait) };
+        assert_eq!(seen, 1, "the peer's reset did not arrive");
+        let unsent = tst_core::net::unsent_bytes(std::os::fd::AsFd::as_fd(sock));
+        assert!(
+            unsent.is_some_and(|n| n > 0),
+            "the row's precondition is not met: the kernel holds {unsent:?} unsent bytes"
+        );
+        t.cancel_handle().cancel();
+        let ended = t.finish();
+        assert!(
+            matches!(ended, Err(TransportError::ExplicitClose)),
+            "finish returned {ended:?} over a reset that lost {unsent:?} bytes"
+        );
     }
 }
 
