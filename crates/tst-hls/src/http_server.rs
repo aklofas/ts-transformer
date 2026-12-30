@@ -349,6 +349,7 @@ async fn accept_loop(listener: TcpListener, server: Arc<Server>, holders: Holder
         };
         // The place is taken before the task exists, so a connection over
         // the cap holds nothing: it is closed at once, with nothing sent.
+        let mut taken_over = false;
         let place = match admit(&places).or_else(|| {
             unpoisoned(&holders).free_taken();
             admit(&places)
@@ -357,6 +358,7 @@ async fn accept_loop(listener: TcpListener, server: Arc<Server>, holders: Holder
             None => match take_place(&holders, floor, source) {
                 Some(place) => {
                     bump(&server.counters.connections_evicted);
+                    taken_over = true;
                     place
                 }
                 None => {
@@ -376,6 +378,12 @@ async fn accept_loop(listener: TcpListener, server: Arc<Server>, holders: Holder
             let _leave = leave;
             connection(conn).await;
         });
+        if taken_over {
+            // The connection whose place was taken closes its socket only
+            // when its task runs: without this, newcomers accepted back to
+            // back would leave as many sockets open beyond the cap.
+            tokio::task::yield_now().await;
+        }
     }
 }
 
@@ -2102,6 +2110,101 @@ mod tests {
         });
         drop(server);
         let _ = std::fs::remove_dir_all(&dir);
+    }
+
+    /// A connection whose place a newcomer takes keeps its socket until its
+    /// own task runs. Forty clients wait to be accepted at a cap of four:
+    /// the server never holds more sockets open than the cap and the one
+    /// whose place has just been taken.
+    #[test]
+    fn a_connection_whose_place_is_taken_closes_before_the_next_newcomer_is_accepted() {
+        const CAP: u64 = 4;
+        const CLIENTS: u64 = 40;
+        let dir = std::env::temp_dir().join(format!("hls-hand-over-{}", std::process::id()));
+        let config = crate::HlsConfig {
+            output_dir: dir.clone(),
+            ..Default::default()
+        };
+        let server = Arc::new(Server {
+            state: Arc::new(Mutex::new(State {
+                segmenter: crate::segmenter::Segmenter::new_at(&config, std::time::Instant::now())
+                    .unwrap(),
+                finished: false,
+            })),
+            basic_auth: None,
+            limits: HttpLimits {
+                max_connections: CAP,
+                ..Default::default()
+            },
+            cors_origin: None,
+            segment_max_age: Duration::ZERO,
+            cancel: CancellationToken::new(),
+            counters: Arc::default(),
+            #[cfg(feature = "tls")]
+            acceptor: None,
+        });
+        let counters = Arc::clone(&server.counters);
+        let most_open = on_a_runtime(async {
+            let listener = TcpListener::bind("127.0.0.1:0").await.unwrap();
+            let addr = listener.local_addr().unwrap();
+            // Every client is connected before the accept loop first runs.
+            let mut clients: Vec<_> = (0..CLIENTS)
+                .map(|_| {
+                    let client = std::net::TcpStream::connect(addr).unwrap();
+                    client.set_nonblocking(true).unwrap();
+                    client
+                })
+                .collect();
+            tokio::spawn(accept_loop(listener, server, Holders::default()));
+            // The clients whose connection the server has closed leave the
+            // list; the rest of the accepted ones are open at the server.
+            let mut closed = 0;
+            let mut open = move |accepted: u64| {
+                use std::io::Read;
+                clients.retain_mut(|client| {
+                    let ended = !matches!(
+                        client.read(&mut [0u8; 1]),
+                        Err(e) if e.kind() == io::ErrorKind::WouldBlock
+                    );
+                    closed += u64::from(ended);
+                    !ended
+                });
+                accepted - closed
+            };
+            // This task and the accept loop take turns on the one thread,
+            // so every state the loop leaves behind is seen here.
+            tokio::spawn(async move {
+                let deadline = Instant::now() + Duration::from_secs(10);
+                let mut most = 0;
+                loop {
+                    let accepted = counters.snapshot().connections_accepted;
+                    let mut now = open(accepted);
+                    // A close may reach its client a moment later: while this
+                    // waits, the server's one thread does nothing else.
+                    let settle = Instant::now() + Duration::from_secs(2);
+                    while now > CAP + 1 && Instant::now() < settle {
+                        std::thread::sleep(Duration::from_millis(1));
+                        now = open(accepted);
+                    }
+                    most = most.max(now);
+                    if accepted == CLIENTS && now <= CAP {
+                        return most;
+                    }
+                    assert!(
+                        Instant::now() < deadline,
+                        "{accepted} of {CLIENTS} clients accepted, {now} open"
+                    );
+                    tokio::task::yield_now().await;
+                }
+            })
+            .await
+            .unwrap()
+        });
+        let _ = std::fs::remove_dir_all(&dir);
+        assert!(
+            most_open <= CAP + 1,
+            "{most_open} sockets open at once at a cap of {CAP}"
+        );
     }
 
     /// Waits up to 5 s for `done`, looking every millisecond.
