@@ -1364,13 +1364,13 @@ A `null` object is the same as the open without it.
 
 A blocking call holds its object for as long as it is parked, so what a
 second thread (a watchdog, a UI, a shutdown path) may ask of that object
-falls into two groups.
+falls into two groups, and `close()`, which ends the call, stands apart.
 
 **Answers at once, whatever the other thread is doing:**
 
 | Accessor | While a call is parked | Once closed |
 |---|---|---|
-| `close()` (every class but `RtspSession`, `RtspServer` and `OpenCancel`: see below), `CancelHandle.cancel()` / `isCancelled()` | cancel first, then free (a `tcp://` sender's `close()` resets its connection only after your own `cancel()`) | quiet |
+| `CancelHandle.cancel()` / `isCancelled()` | `cancel()` ends the parked call | quiet |
 | `cancelHandle()` | a new handle | throws `IllegalStateException` |
 | `isAlive()` | `true` — a parked call means the object is open | `false` |
 | `localAddr()` (`srt.Listener`, `H264Receiver`) | the value captured when the object was built | throws `IllegalStateException` |
@@ -1383,6 +1383,16 @@ falls into two groups.
 | `reconnectAttempts()`, `reconnectStats()` on the managed shells | live counters kept outside the object | throws `IllegalStateException` |
 | `stats()`, `endReason()`, `endDetail()`, `closeOutcome()` (`RtspPushSession`) | read outside the session, so a waiting send does not hold them up | the values the session ended with |
 | `endReason()` / `endDetail()` | the recorded reason, or empty; `H264Receiver` answers empty while a `recvAu()` is in flight | the reason recorded at close |
+
+**`close()` ends the parked call first**, then takes the object and closes
+it: so does every class with a `cancelHandle()` but `RtspSession` and
+`RtspServer` (both below). A call parked in a `tcp`, `udp`, `rist` or `rtp`
+transport ends within about 100 ms; one parked in libsrt is woken as the
+socket closes. The close itself can then take longer: a `tcp://` sender's
+waits for its receiver, up to 5 s, and resets the connection only after your
+own `cancel()` (see
+[A cancelled TCP sender resets](/docs/reference/srt-cancel-handle.md#a-cancelled-tcp-sender-resets)).
+Once closed, `close()` is quiet.
 
 `RtspServer.close()` runs the graceful `stop()` before it frees the server,
 so it takes as long as `stop()` (a parked `nextPublisher` does not hold it
