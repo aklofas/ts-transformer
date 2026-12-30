@@ -742,6 +742,12 @@ impl Transport for TcpTransport {
     /// it reads what has already arrived (at most 32 socket reads), writes
     /// the `close_notify` once, and shuts the socket down in both
     /// directions.
+    ///
+    /// The 16 MiB of either stage are a weighted count: a read of the
+    /// read-on counts as at least 1 KiB and a reading pass of the write-out
+    /// as at least 4 KiB, which is where the 16 384 reads and the 4 096
+    /// passes come from. A peer that sends small pieces reaches the limit
+    /// with far fewer bytes.
     fn close(&mut self) {
         if let Some(lost) = self.end_in_order() {
             tracing::warn!(peer = %self.peer, "{lost}");
@@ -795,7 +801,10 @@ impl Transport for TcpTransport {
     }
 
     /// Reset the connection when bytes written to it have not left the
-    /// machine; otherwise close it as [`Transport::close`] does. It never waits.
+    /// machine; otherwise shut it down in order, without the write-out and
+    /// the read-on of [`Transport::close`]. It never waits for the peer. The
+    /// one wait it can meet is for room for the `close_notify` of a `tcps://`
+    /// connection it ends in order: one tick, about 100 ms.
     ///
     /// Bytes are left when the kernel holds bytes it has not sent (Linux,
     /// where that count alone decides); on macOS and Windows, which give no

@@ -537,8 +537,8 @@ ordinary close makes `finish` report what the sender's kernel still held,
 with its count, on the transport and through `ManagedTransport`. Only Linux
 reports that count; macOS and Windows know of the loss only when the last
 send met a full buffer, and a plain send there does not report one without
-parking. Every other test in the file runs on
-every platform.
+parking. The file's other Linux-only tests have the
+next row.
 """
 
 [[platform_skip]]
