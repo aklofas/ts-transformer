@@ -637,9 +637,12 @@ same directory will clobber each other's segment numbering and playlist.
 
 One publisher instance is one presentation. A new instance at the same
 output directory deletes the previous files and restarts
-`#EXT-X-MEDIA-SEQUENCE` at 0, so allocate a new output directory or URL for
-each instance, or purge the caches in front of it (see
-[Cache headers](#cache-headers)).
+`#EXT-X-MEDIA-SEQUENCE` at 0, and the segment names begin again at
+`segment_00000.ts`. A cache in front of it can then answer with a segment of
+the instance before, so serve each instance under a new URL (another port, or
+another path of your own web server or proxy), or purge the caches (see
+[Cache headers](#cache-headers)). A new output directory alone is not enough
+with the built-in server: its URLs do not name the directory.
 
 ## KLV ride-along
 
