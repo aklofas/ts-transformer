@@ -2384,7 +2384,8 @@ typedef struct TstPublisherStats {
   /**
    * Duration of the most recently completed segment, in milliseconds, as
    * the playlist lists it: the media duration given with the cut, else
-   * the time the segment was open, held to the target duration. `-1` when no segment has completed yet.
+   * the time the segment was open, held to the target duration. `-1` when
+   * no segment has completed yet.
    */
   int64_t last_segment_duration_ms;
 } TstPublisherStats;
@@ -3713,13 +3714,14 @@ int tst_hls_publisher_builder_get_write_timeout_ms(const struct TstHlsPublisherB
  * closed: of the client sources (an IPv4 address or an IPv6 /64) with an
  * idle connection, the oldest of the one that holds the most places.
  * Failing that it takes the place of a connection whose client has taken
- * nothing for 3 s (or half the write timeout, when shorter) while the server has bytes for it, which is reset: of the
- * sources with one, the newcomer's own left out, the connection stalled
- * longest of the one that holds the most places. With neither, the
- * newcomer is closed at once, with nothing sent. Behind one NAT or proxy,
- * or on a loopback bind, every client is one source and no newcomer takes
- * a stalled place. The other limits keep their values; a later
- * `tst_hls_publisher_builder_from_url` replaces them all.
+ * nothing for 3 s (or half the write timeout, when shorter) while the
+ * server has bytes for it, which is reset: of the sources with one, the
+ * newcomer's own left out, the connection stalled longest of the one that
+ * holds the most places. With neither, the newcomer is closed at once, with
+ * nothing sent. Behind one NAT or proxy, or on a loopback bind, every client
+ * is one source and no newcomer takes a stalled place. The other limits keep
+ * their values; a later `tst_hls_publisher_builder_from_url` replaces them
+ * all.
  *
  * Returns 0 on success, `TST_E_INVALID_CONFIG` if `b` is null. A `0` is
  * refused by `tst_hls_publisher_builder_build` with `TST_E_HLS_CONFIG`.
@@ -3728,9 +3730,7 @@ int tst_hls_publisher_builder_get_write_timeout_ms(const struct TstHlsPublisherB
  *
  * `b` must be a valid non-freed builder.
  */
-
-int tst_hls_publisher_builder_max_connections(struct TstHlsPublisherBuilder *b,
-                                              uint64_t n);
+ int tst_hls_publisher_builder_max_connections(struct TstHlsPublisherBuilder *b, uint64_t n);
 #endif
 
 #if defined(TST_HAS_HLS)
@@ -3922,8 +3922,8 @@ int tst_hls_publisher_builder_min_send_rate(struct TstHlsPublisherBuilder *b,
  * (the playlist advertises `ceil` of it as `#EXT-X-TARGETDURATION`).
  * Through the mux publisher, a keyframe begins a new segment once the open
  * one has reached it; without one in time another frame does, before the
- * segment is 499 ms longer than it. A duration below 500 ms makes the build fail with
- * `TST_E_HLS_CONFIG`.
+ * segment is 499 ms longer than it. A duration below 500 ms makes the build
+ * fail with `TST_E_HLS_CONFIG`.
  *
  * Returns 0 on success, `TST_E_INVALID_CONFIG` if `b` is null.
  *
@@ -11723,8 +11723,8 @@ void tst_rtsp_server_builder_publisher_recv_buffer(struct TstRtspServerBuilder *
  * Android a connection found to hold more than 256 KiB above the largest size the
  * system has reported for its send buffer since the server last set or opened
  * it (Linux reports twice the size asked; a larger size from before counts
- * until a check finds the connection under the new limit) at three checks in a row, each at least a second after the one
- * before, is reset and counted in
+ * until a check finds the connection under the new limit) at three checks in a
+ * row, each at least a second after the one before, is reset and counted in
  * `tst_rtsp_server_connections_reset_send_memory`; one that ends above that
  * limit is reset at once. This has no setting. Other systems do not report
  * that memory and have no such check.

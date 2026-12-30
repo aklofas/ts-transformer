@@ -810,8 +810,8 @@ impl Transport for TcpTransport {
     /// Android, where that count alone decides); on macOS and Windows, which
     /// give no such count, when the last send met a full send buffer; and on
     /// every system when a `tcps://` connection holds TLS records not yet
-    /// written to the socket. A reset sends no TLS `close_notify` and discards what
-    /// the kernel holds, so the peer reads an error, not an end of stream.
+    /// written to the socket. A reset sends no TLS `close_notify` and discards
+    /// what the kernel holds, so the peer reads an error, not an end of stream.
     ///
     /// The pipeline shells call this at their end after the caller's cancel.
     /// Even a healthy connection holds unsent bytes for about one round trip
