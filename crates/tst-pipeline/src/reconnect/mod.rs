@@ -1490,14 +1490,25 @@ impl<T: Transport + 'static> ManagedTransport<T> {
             Err(TransportError::ExplicitClose) => Err(self.inner_cancelled()),
             // A failure under a latched close is that close's to report.
             Err(_) if self.latch.is_closed() => Err(self.latch.error()),
-            // An inner's own `Closed` is a dead connection, not the
-            // wrapper's close (the drain reports it the same way).
-            Err(TransportError::Closed) => Err(TransportError::Broken {
-                msg: "transport closed right after reconnect".into(),
-                errno_code: None,
-                cause: BrokenCause::Unspecified,
-            }),
-            Err(e) => Err(e),
+            // The connection is in place: the message is the caller's again.
+            Err(e @ (TransportError::Backpressure { .. } | TransportError::TooLarge { .. })) => {
+                Err(e)
+            }
+            Err(e) => {
+                // The replacement is dead and stays in the slot until the
+                // next install: `finish` reads the mark.
+                self.shared.end.lost();
+                Err(match e {
+                    // An inner's own `Closed` is a dead connection, not the
+                    // wrapper's close (the drain reports it the same way).
+                    TransportError::Closed => TransportError::Broken {
+                        msg: "transport closed right after reconnect".into(),
+                        errno_code: None,
+                        cause: BrokenCause::Unspecified,
+                    },
+                    e => e,
+                })
+            }
         }
     }
 
@@ -1627,6 +1638,8 @@ impl<T: Transport + 'static> ManagedTransport<T> {
                 self.shared.gave_up_abnormal.store(true, Ordering::Release);
                 self.shared.gave_up.store(true, Ordering::Release);
                 self.shared.bg_active.store(false, Ordering::Release);
+                // The worker marks the loss; none ran.
+                self.shared.end.lost();
             }
         }
     }
