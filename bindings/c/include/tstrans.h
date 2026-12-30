@@ -13175,12 +13175,12 @@ struct TstTcpDemuxReceiver *tst_tcp_demux_receiver_open(const char *url,
  * records the receiver had not taken when the close gave up (it took
  * none for its bound, or 5 s had passed), or what the
  * kernel still held when the receiver reset the connection during the
- * close; the last-error string names the bytes. On Linux that is the
- * kernel's count of bytes it had not sent: bytes the receiver had
- * acknowledged but not read are not counted, and a reset that loses only
- * those returns 0. macOS and Windows give no count: there a reset during
- * the close returns `TST_E_TRANSPORT` whenever the last send met a full
- * send buffer, also when the receiver had read everything. Call it once:
+ * close; the last-error string names the bytes. On Linux and Android
+ * that is the kernel's count of bytes it had not sent: bytes the receiver
+ * had acknowledged but not read are not counted, and a reset that loses
+ * only those returns 0. macOS and Windows give no count: there a reset
+ * during the close returns `TST_E_TRANSPORT` whenever the last send met a
+ * full send buffer, also when the receiver had read everything. Call it once:
  * after a `_finish` that failed every later one returns `TST_E_CLOSED`. A
  * second call after one that returned 0 returns 0, unless the sender has
  * been cancelled: after `_cancel` every `_finish` returns `TST_E_CLOSED`.
