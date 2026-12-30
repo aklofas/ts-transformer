@@ -484,10 +484,15 @@ impl SrtTransport {
         if left == 0 {
             return Ok(());
         }
+        // Read before the latch: a cancel closes the socket, and a state
+        // read after it would call the cancel a lost connection.
+        let state = socket.state();
+        #[cfg(test)]
+        let state = end_hooks::state(state);
         if self.cancel.is_cancelled() || crate::exit_guard::is_exiting() {
             return Err(TransportError::ExplicitClose);
         }
-        if socket.state() == SrtSocketState::Connected {
+        if state == SrtSocketState::Connected {
             return Err(TransportError::Backpressure {
                 msg: format!(
                     "{RECEIVER_BEHIND}: {left} bytes were not acknowledged before the \
@@ -509,16 +514,19 @@ impl SrtTransport {
         let Some(end) = &mut self.end else {
             return Ok(());
         };
-        let armed = match (end.clock.next_wait(), self.socket.as_mut()) {
+        match (end.clock.next_wait(), self.socket.as_mut()) {
             (Some(wait), Some(socket)) if wait < EndClock::IDLE => {
-                socket.set_send_timeout(Some(wait)).is_ok()
+                #[cfg(test)]
+                end_hooks::arming();
+                // Refused only on a socket a cancel has closed or libsrt has
+                // broken: no refusal of the end, the send that follows meets
+                // the same and reports it.
+                let _ = socket.set_send_timeout(Some(wait));
+                Ok(())
             }
-            (wait, _) => wait.is_some(),
-        };
-        if armed {
-            return Ok(());
+            (Some(_), _) => Ok(()),
+            (None, _) => Err(end.clock.refuse(Some(SrtErrno::Async.raw_code()))),
         }
-        Err(end.clock.refuse(Some(SrtErrno::Async.raw_code())))
     }
 
     /// After a send of an end: keeps libsrt's count of what it has dropped
@@ -975,6 +983,36 @@ impl Drop for SrtTransport {
     }
 }
 
+/// Test hooks inside a sender's end, on the pattern of [`drain_hooks`].
+#[cfg(test)]
+pub(crate) mod end_hooks {
+    use crate::SrtSocketState;
+    use std::cell::Cell;
+
+    type StateHook = fn(SrtSocketState) -> SrtSocketState;
+
+    std::thread_local! {
+        /// At the state read that ends `finish`'s wait with bytes left:
+        /// gets the state read and returns the one used.
+        pub(crate) static STATE: Cell<Option<StateHook>> = const { Cell::new(None) };
+        /// Right before a send of an end sets its timeout.
+        pub(crate) static ARMING: Cell<Option<fn()>> = const { Cell::new(None) };
+    }
+
+    pub(crate) fn state(read: SrtSocketState) -> SrtSocketState {
+        match STATE.with(Cell::take) {
+            Some(hook) => hook(read),
+            None => read,
+        }
+    }
+
+    pub(crate) fn arming() {
+        if let Some(hook) = ARMING.with(Cell::take) {
+            hook();
+        }
+    }
+}
+
 /// Test hooks inside the drain, on the `dial_hooks` pattern: each runs on
 /// the thread that armed it, at its first chance only (it is taken before
 /// it runs).
@@ -1373,6 +1411,90 @@ mod tests {
             assert!(matches!(e, TransportError::ExplicitClose), "{e:?}");
             assert!(took < scaled(Duration::from_millis(1_500)), "{took:?}");
             watchdog.join().expect("watchdog");
+        }
+
+        std::thread_local! {
+            /// The cancel a hook of the end fires.
+            static CANCEL: std::cell::RefCell<Option<tst_core::ResourceCancel>> =
+                const { std::cell::RefCell::new(None) };
+        }
+
+        fn cancel_now() {
+            CANCEL
+                .with(|c| c.borrow_mut().take())
+                .expect("a cancel to fire")
+                .cancel();
+        }
+
+        /// A cancel that lands as the wait ends, with bytes left: the socket's
+        /// state then reads `Closed`, and that is the cancel, not a lost
+        /// connection.
+        #[test]
+        fn a_cancel_as_srt_finish_reads_the_state_reads_the_cancel_loopback() {
+            fn cancel_at_the_state_read(_read: SrtSocketState) -> SrtSocketState {
+                cancel_now();
+                // What a read after the cancel gives.
+                SrtSocketState::Closed
+            }
+            let Some((mut t, _listener)) = unread(None) else {
+                return;
+            };
+            fill(&mut t);
+            assert!(t.begin_end(None));
+            CANCEL.with(|c| *c.borrow_mut() = Some(t.srt_cancel_handle()));
+            super::super::end_hooks::STATE.with(|h| h.set(Some(cancel_at_the_state_read)));
+            let r = t.finish();
+            assert!(
+                super::super::end_hooks::STATE
+                    .with(std::cell::Cell::get)
+                    .is_none(),
+                "the wait did not end with bytes left"
+            );
+            assert!(matches!(r, Err(TransportError::ExplicitClose)), "{r:?}");
+        }
+
+        /// A cancel that lands as a send of the end sets its timeout (under
+        /// 1 s of the end is left): the send reads the cancel, not a receiver
+        /// that did not keep up.
+        #[test]
+        fn a_cancel_as_a_send_of_an_srt_end_is_armed_reads_the_cancel_loopback() {
+            let Some((mut t, _listener)) = unread(None) else {
+                return;
+            };
+            assert!(t.begin_end(Some(Duration::from_millis(999))));
+            CANCEL.with(|c| *c.borrow_mut() = Some(t.srt_cancel_handle()));
+            super::super::end_hooks::ARMING.with(|h| h.set(Some(cancel_now)));
+            let r = t.send_bytes(&[0x47; 1316]);
+            assert!(
+                super::super::end_hooks::ARMING
+                    .with(std::cell::Cell::get)
+                    .is_none(),
+                "the row's precondition is not met: the send set no timeout"
+            );
+            assert!(matches!(r, Err(TransportError::ExplicitClose)), "{r:?}");
+        }
+
+        /// A connection lost before such a send: the send reports the loss,
+        /// as a send outside an end does.
+        #[test]
+        fn a_send_of_an_srt_end_on_a_lost_connection_reads_broken_loopback() {
+            let Some((mut t, mut listener)) = unread(None) else {
+                return;
+            };
+            let (peer, _) = listener.accept().expect("accept");
+            assert!(t.begin_end(Some(Duration::from_millis(999))));
+            peer.close();
+            let socket = t.socket.as_ref().expect("connected");
+            while socket.state() == SrtSocketState::Connected {
+                std::thread::sleep(Duration::from_millis(1));
+            }
+            let left = t.end.as_ref().expect("begun").clock.left();
+            assert!(
+                !left.is_zero(),
+                "the row's precondition is not met: the end's time ran out before the send"
+            );
+            let r = t.send_bytes(&[0x47; 1316]);
+            assert!(matches!(r, Err(TransportError::Broken { .. })), "{r:?}");
         }
 
         /// What was left is not known after the cancel closed the socket.
