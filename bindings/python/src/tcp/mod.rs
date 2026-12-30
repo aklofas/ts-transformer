@@ -563,10 +563,10 @@ impl PyTcpTransport {
             self.conversion.store(CONVERTED, Ordering::SeqCst);
             match taken {
                 Some(half) => {
-                    // This object holds no connection any more: latch its
-                    // source, so the exit hook skips it. Detached, the wake
-                    // reaches nothing.
-                    TransportCancel::wake(&*self.cancel);
+                    // This object holds no connection any more: the exit
+                    // hook skips its source. Not a cancel: a handle taken
+                    // from this object keeps reading "not cancelled".
+                    self.cancel.mark_handed_over();
                     Ok(half.0)
                 }
                 None => {

@@ -112,6 +112,9 @@ fn reads_as_a_length(py: Python<'_>, arg: &Bound<'_, PyAny>) -> PyResult<bool> {
 /// "Handle aliases vs composing wrappers" section on `TransportCancel`.
 pub(crate) struct CancelSource {
     latch: CancelLatch,
+    /// Set when the object this source belongs to has given its transport
+    /// away: there is nothing left for the exit hook to fire through it.
+    handed_over: AtomicBool,
 }
 
 /// How long [`fire_cancel_sources_at_exit`] waits for woken threads to
@@ -223,6 +226,7 @@ impl CancelSource {
     fn registered(inner: Arc<dyn TransportCancel>) -> Arc<Self> {
         let me = Arc::new(Self {
             latch: CancelLatch::new(inner),
+            handed_over: AtomicBool::new(false),
         });
         // Poison is RECOVERED, not skipped: the registry holds only
         // `Weak`s and every critical section below is a single `push` /
@@ -252,6 +256,14 @@ impl CancelSource {
     /// for it.
     pub(crate) fn is_cancelled(&self) -> bool {
         self.latch.is_cancelled()
+    }
+
+    /// The object this source belongs to holds no transport any more (a
+    /// `tcp.Transport` that became a shell): the exit hook skips the source.
+    /// It is not a cancel, so `is_cancelled()` keeps its answer.
+    #[cfg(feature = "tcp")]
+    pub(crate) fn mark_handed_over(&self) {
+        self.handed_over.store(true, Ordering::Release);
     }
 
     /// The trait-object view `Owned::new` takes. Only the transport
@@ -366,7 +378,8 @@ pub(crate) fn drop_blocking<R: Send>(f: impl FnOnce() -> R + Send) -> R {
 /// **A clean exit costs nothing.** A shell that was `close()`d (or whose
 /// handle was cancelled) has already latched its `CancelSource` — every
 /// path into `Owned::close` fires `OwnedCancel::cancel` → `CancelSource`
-/// first — so those sources are filtered out here. Only shells left OPEN
+/// first — so those sources are filtered out here, and so is the source of
+/// an object that gave its transport away. Only shells left OPEN
 /// are fired, and only then is the settle window paid. Returns how many
 /// sources it fired, which is the observable
 /// `test_exit_with_parked_shell.py` asserts is 0 after a clean close;
@@ -393,7 +406,7 @@ pub(crate) fn fire_cancel_sources_at_exit(py: Python<'_>) -> usize {
         .unwrap_or_else(|e| e.into_inner())
         .drain(..)
         .filter_map(|w| w.upgrade())
-        .filter(|s| !s.is_cancelled())
+        .filter(|s| !s.is_cancelled() && !s.handed_over.load(Ordering::Acquire))
         .collect();
     // The cancels themselves are native and may block briefly (libsrt's
     // `srt_close` on the paired socket), so drop the GIL for the walk.
