@@ -32,8 +32,8 @@ fn main() -> Result<(), Box<dyn std::error::Error>> {
         if n == 0 { break; }
         sender.send_ts(&buf[..n])?;
     }
-    sender.flush()?;
-    sender.close();
+    // Ends the stream and reports what could not be sent; `close` only logs it.
+    sender.finish()?;
     Ok(())
 }
 ```

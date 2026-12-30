@@ -121,9 +121,9 @@ fn main() -> Result<(), Box<dyn std::error::Error>> {
     sender.send_klv(&[0x06, 0x0E, 0x2B, 0x34, 0xDE, 0xAD, 0xBE, 0xEF], Pts90khz::new(0), 0x00)?;
 
     // finish(): fallible graceful shutdown — drains any buffered tail
-    // and reports whether it was delivered (close() is the prompt,
-    // best-effort primitive and returns ()). It can fail if the receiver
-    // has left first.
+    // and reports whether it was delivered (close() ends the sender too,
+    // may wait as long, and returns ()). It can fail if the receiver has
+    // left first.
     sender.finish()?;
     Ok(())
 }
