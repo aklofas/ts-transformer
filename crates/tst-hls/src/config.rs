@@ -300,18 +300,21 @@ impl HlsConfig {
             // of them can be inconsistent.
             return None;
         }
-        if let Some((user, pass)) = &self.basic_auth
-            && let Some(why) = basic_auth_refusal(user, pass)
-        {
-            return Some(why.into());
-        }
-        if let Some(msg) = self.http_limits.validate() {
-            return Some(msg);
-        }
-        if let Some(origin) = &self.cors_origin
-            && let Err(why) = check_cors_origin(origin)
-        {
-            return Some(format!("cors_origin: {why}"));
+        // Without the `serve` feature these three are ignored as well.
+        if cfg!(feature = "serve") {
+            if let Some((user, pass)) = &self.basic_auth
+                && let Some(why) = basic_auth_refusal(user, pass)
+            {
+                return Some(why.into());
+            }
+            if let Some(msg) = self.http_limits.validate() {
+                return Some(msg);
+            }
+            if let Some(origin) = &self.cors_origin
+                && let Err(why) = check_cors_origin(origin)
+            {
+                return Some(format!("cors_origin: {why}"));
+            }
         }
         match (&self.tls_cert, &self.tls_key) {
             (Some(_), None) => Some("tls_cert set but tls_key missing".into()),
@@ -347,6 +350,7 @@ mod tests {
         assert!(shown.contains("127.0.0.1:8080"), "{shown}");
     }
 
+    #[cfg(feature = "serve")]
     #[test]
     fn validate_refuses_an_empty_or_colon_credential() {
         for (user, pass) in [("", "hunter2"), ("viewer", ""), ("vie:wer", "hunter2")] {
@@ -364,6 +368,7 @@ mod tests {
         assert_eq!(ok.validate(), None);
     }
 
+    #[cfg(feature = "serve")]
     #[test]
     fn validate_refuses_a_cors_origin_that_is_no_origin_only_when_serving() {
         for (origin, ok) in [
@@ -394,6 +399,36 @@ mod tests {
             cfg.serve = false;
             assert_eq!(cfg.validate(), None, "{origin:?} without a server");
         }
+    }
+
+    /// Without the `serve` feature there is no server, and its settings
+    /// are ignored while `serve` keeps its default of `true`. The TLS
+    /// fields are checked all the same.
+    #[cfg(not(feature = "serve"))]
+    #[test]
+    fn without_the_serve_feature_the_servers_settings_are_not_checked() {
+        for cfg in [
+            HlsConfig {
+                basic_auth: Some(("viewer".into(), String::new())),
+                ..HlsConfig::default()
+            },
+            HlsConfig {
+                http_limits: HttpLimits::default().with_max_connections(0),
+                ..HlsConfig::default()
+            },
+            HlsConfig {
+                cors_origin: Some("ui.example".into()),
+                ..HlsConfig::default()
+            },
+        ] {
+            assert!(cfg.serve);
+            assert_eq!(cfg.validate(), None, "{cfg:?}");
+        }
+        let tls = HlsConfig {
+            tls: true,
+            ..HlsConfig::default()
+        };
+        assert!(tls.validate().is_some());
     }
 
     #[test]

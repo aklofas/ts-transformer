@@ -213,11 +213,15 @@ mod tests {
             b.config.http_limits.write_timeout,
             HttpLimits::default().write_timeout
         );
-        b.http_limits(HttpLimits::default().with_max_headers(0));
-        match b.build() {
-            Err(HlsError::InvalidConfig(msg)) => assert!(msg.contains("max_headers"), "{msg}"),
-            Err(e) => panic!("refused with {e}"),
-            Ok(_) => panic!("a zero max_headers was accepted"),
+        // A build without the server ignores its limits.
+        #[cfg(feature = "serve")]
+        {
+            b.http_limits(HttpLimits::default().with_max_headers(0));
+            match b.build() {
+                Err(HlsError::InvalidConfig(msg)) => assert!(msg.contains("max_headers"), "{msg}"),
+                Err(e) => panic!("refused with {e}"),
+                Ok(_) => panic!("a zero max_headers was accepted"),
+            }
         }
     }
 
