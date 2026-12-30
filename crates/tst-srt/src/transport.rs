@@ -72,8 +72,8 @@ const DRAIN_SLACK: Duration = Duration::from_millis(50);
 ///
 /// [`Transport::peer_activity`] is the wrapping sum of the ACKs, NAKs and
 /// data packets received from the peer (`pktRecvACKTotal`,
-/// `pktRecvNAKTotal`, `pktRecvTotal`): it moves whenever the peer was heard
-/// from. It is `None` once the socket is gone, and when libsrt refuses
+/// `pktRecvNAKTotal`, `pktRecvTotal`): it moves with each of those, and not
+/// with a keepalive, which none of the three counts. It is `None` once the socket is gone, and when libsrt refuses
 /// statistics, which it does for a connection it has broken.
 /// [`Transport::abandon`] turns `SRTO_LINGER` off and then closes, so the
 /// close drops what is still unsent and does not wait; [`Transport::close`]
@@ -188,8 +188,9 @@ pub struct SrtTransport {
     /// The socket's one-shot closer, captured at construction so
     /// [`Self::srt_cancel_handle`] can hand it out without an `Option`
     /// and after `close()` has taken the socket. `SrtSocket::close` fires
-    /// this same handle, so it reads cancelled once the transport is
-    /// closed by either path.
+    /// this same handle, so it reads cancelled once a close or a cancel has
+    /// closed the socket. A socket retired by a lost connection leaves it
+    /// clear, and a `close()` after that finds no socket to fire it with.
     ///
     /// Read after every libsrt failure so a cancel from another thread is
     /// reported as [`TransportError::ExplicitClose`] rather than the wire
@@ -329,7 +330,8 @@ impl SrtTransport {
     /// [`ResourceCancel`](tst_core::ResourceCancel) the trait method
     /// [`Transport::cancel_handle`] wraps, without the `Option`: it is
     /// captured at construction, so it exists for the transport's whole
-    /// life and keeps answering (as cancelled) after `close()`. Obtain it
+    /// life and keeps answering after `close()`: as cancelled, unless a lost
+    /// connection had already taken the socket when `close()` came. Obtain it
     /// BEFORE moving the transport into a shell. Idempotent; a `cancel()`
     /// closes the socket on the calling thread, and a receive or send parked
     /// on it returns with an error: within a few milliseconds, or, with a

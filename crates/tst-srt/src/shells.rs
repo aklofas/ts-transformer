@@ -418,7 +418,9 @@ pub fn managed_mux_sender_from_url(
 /// slot cancelled before the call is refused with
 /// `Err(SrtError::Transport(TransportError::ExplicitClose))` before the
 /// URL is looked at, and a cancel during the first connect ends it with the
-/// same error once its address is resolved. The same slot carries every
+/// same error once its address is resolved. A connect that had succeeded when
+/// the cancel came returns the sender: end it through its own cancel handle
+/// or `close()`; its next re-dial is refused. The same slot carries every
 /// re-dial, and the sender's cancel handle, `close()` and drop cancel it.
 ///
 /// # Errors

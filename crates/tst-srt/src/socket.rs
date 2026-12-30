@@ -262,11 +262,13 @@ impl SrtSocket {
     /// reports the break, [`payload_limit`](Self::payload_limit) and
     /// [`stream_id`](Self::stream_id) read the configured values, and its
     /// other getters report the failure. A dial that never connected is an
-    /// error: a rejection, a timeout or a cancel. So is a dial whose socket
-    /// libsrt removes before the dial has read its outcome (the dialling
-    /// thread stalled for over a second): it fails with libsrt's "socket
-    /// closed during operation" error although nothing was cancelled, and a
-    /// managed sender dials again.
+    /// error: a rejection, a timeout or a cancel. When libsrt removes the
+    /// socket before the dial has read its outcome (the dialling thread
+    /// stalled for over a second), the result depends on what the wait had
+    /// answered. If it had reported the connection, the dial returns the
+    /// socket, which reads `Closed`. If the wait itself finds the socket gone,
+    /// the dial fails with libsrt's "socket closed during operation" error
+    /// although nothing was cancelled, and a managed sender dials again.
     ///
     /// A config that carries a
     /// [`silent_peer_timeout`](SrtSocketConfig::silent_peer_timeout) is
@@ -733,9 +735,9 @@ impl SrtSocket {
         raw.into()
     }
 
-    /// A number that moves whenever the peer was heard from: the
-    /// acknowledgements, loss reports and data packets received so far
-    /// (see [`peer_activity_of`]). `None` once process exit has started, or
+    /// The acknowledgements, loss reports and data packets received from the
+    /// peer so far, as one number that moves with each of them, not with a
+    /// keepalive (see [`peer_activity_of`]). `None` once process exit has started, or
     /// when libsrt cannot report: it refuses statistics on a socket it has
     /// broken or closed.
     pub(crate) fn peer_activity(&self) -> Option<u64> {
