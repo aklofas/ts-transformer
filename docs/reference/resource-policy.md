@@ -584,7 +584,7 @@ in the 130 s measured. A check of the memory each connection holds is to
 follow in a later change. A stalled client holds its share until
 `write_timeout` or `min_send_rate` resets it, or until a newcomer of another
 source at the cap takes the place of one whose client has taken nothing for 3
-s while every place is held (or half of `write_timeout`, when shorter). Still
+s (or half of `write_timeout`, when shorter). Still
 holding every place: clients that read nothing and connect again from many
 addresses, with about `max_connections` new connections in each 3 s (about 85
 a second at the defaults); a client that sends its requests back to back on
@@ -597,7 +597,7 @@ the HLS guide).
 
 | Queue | Bound | When full | Counter |
 |---|---|---|---|
-| Connection places | `max_connections`, 256 | evict: of the client sources (IPv4 address, IPv6 /64) with an idle connection (no request in progress, nothing in its kernel buffer), the one that holds the most places closes its oldest for the newcomer; failing one, of the sources other than the newcomer's with a stalled connection (its client has taken nothing for at least 3 s while every place is held, or half of `write_timeout`), the one that holds the most places resets the one stalled longest; with neither, refuse: the newcomer is closed at once, nothing sent | `connections_evicted`, `connections_refused_cap` |
+| Connection places | `max_connections`, 256 | evict: of the client sources (IPv4 address, IPv6 /64) with an idle connection (no request in progress, nothing in its kernel buffer), the one that holds the most places closes its oldest for the newcomer; failing one, of the sources other than the newcomer's with a stalled connection (its client has taken nothing for at least 3 s, or half of `write_timeout` when shorter), the one that holds the most places resets the one stalled longest; with neither, refuse: the newcomer is closed at once, nothing sent | `connections_evicted`, `connections_refused_cap` |
 | Kernel send buffer, per connection | `send_buffer`, 256 KiB; the kernel can hold more (see above) | the write waits; a client that takes nothing for `write_timeout`, or less than `min_send_rate` over it, is reset | `write_timeouts` |
 | Kernel receive buffer, per connection | 64 KiB, fixed | the client's writes wait | none |
 | Request head | `max_header_bytes`, `max_headers` | refuse: answered `431` and the connection closed | `heads_too_large` |

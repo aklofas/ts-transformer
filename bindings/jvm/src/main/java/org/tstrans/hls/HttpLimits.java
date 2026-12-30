@@ -63,7 +63,7 @@ public final class HttpLimits {
      * connection, which is closed: of the client sources (an IPv4 address or an IPv6
      * /64) with an idle connection, the oldest of the one that holds the most places.
      * Failing that it takes the place of a connection whose client has taken nothing
-     * for 3 s while every place is held (or half the write timeout, when shorter)
+     * for 3 s (or half the write timeout, when shorter)
      * while the server has bytes for it, which is reset: of the sources with one, the
      * newcomer's own left out, the connection stalled longest of the one that holds
      * the most places. With neither, the newcomer is closed at once, with nothing
