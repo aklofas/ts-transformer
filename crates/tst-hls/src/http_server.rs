@@ -2699,41 +2699,61 @@ mod tests {
         const MOST: usize = LISTEN_QUEUE as usize + 1_000;
         const BOUND: Duration = Duration::from_millis(500);
         // Each waiting connection is a descriptor of this process; the soft
-        // limit may be as low as 256, macOS's default.
+        // limit may be as low as 256, macOS's default. Where the process
+        // may not hold as many as the count needs, the count stops short of
+        // its limit and says so: it is then not the queue's length.
         #[cfg(unix)]
-        {
+        let may_open = {
             let want = MOST as libc::rlim_t + 200;
             let mut l = libc::rlimit {
                 rlim_cur: 0,
                 rlim_max: 0,
             };
-            // SAFETY: both calls read or write one `rlimit` through a valid
+            // SAFETY: each call reads or writes one `rlimit` through a valid
             // pointer.
             unsafe {
                 if libc::getrlimit(libc::RLIMIT_NOFILE, &mut l) == 0 && l.rlim_cur < want {
                     l.rlim_cur = want.min(l.rlim_max);
                     libc::setrlimit(libc::RLIMIT_NOFILE, &l);
                 }
+                // What the process has now, whether or not the raise was taken.
+                match libc::getrlimit(libc::RLIMIT_NOFILE, &mut l) {
+                    0 => usize::try_from(l.rlim_cur).unwrap_or(usize::MAX),
+                    _ => usize::MAX,
+                }
             }
-        }
-        let (held, end) = on_a_runtime(async {
+        };
+        #[cfg(not(unix))]
+        let may_open = usize::MAX;
+        // The test's own descriptors: the standard streams, the runtime's,
+        // the listener.
+        let may_wait = may_open.saturating_sub(64);
+        let (held, end, at_own_limit) = on_a_runtime(async {
             let listener = listen("127.0.0.1:0".parse().unwrap()).unwrap();
             let addr = listener.local_addr().unwrap();
             let mut waiting = Vec::new();
-            let end = loop {
+            let (end, at_own_limit) = loop {
                 if waiting.len() == MOST {
-                    break "and has room for more".to_string();
+                    break ("and has room for more".to_string(), false);
+                }
+                if waiting.len() >= may_wait {
+                    break (
+                        format!(
+                            "the count stopped at this process's limit of {may_open} descriptors: the queue has room for more"
+                        ),
+                        true,
+                    );
                 }
                 match tokio::time::timeout(BOUND, TcpStream::connect(addr)).await {
                     Ok(Ok(s)) => waiting.push(s),
-                    Ok(Err(e)) => break format!("the next connect failed: {e}"),
-                    Err(_) => break format!("the next was not taken within {BOUND:?}"),
+                    Ok(Err(e)) => break (format!("the next connect failed: {e}"), false),
+                    Err(_) => break (format!("the next was not taken within {BOUND:?}"), false),
                 }
             };
             // The listener goes first, so each waiting connection is reset
             // and leaves no port in its closing wait.
             drop(listener);
-            (waiting.len(), end)
+            (waiting.len(), end, at_own_limit)
         });
         println!(
             "ran: listen queue holds {held} connections not yet accepted, {LISTEN_QUEUE} asked for ({end})"
@@ -2747,10 +2767,16 @@ mod tests {
                 .expect("net.core.somaxconn");
             let least = most.min(LISTEN_QUEUE as usize);
             assert!(
+                held >= least || !at_own_limit,
+                "the row's precondition is not met: {held} connections, {least} needed, and {end}",
+            );
+            assert!(
                 held >= least,
                 "{held} held, {least} expected (net.core.somaxconn is {most}): {end}",
             );
         }
+        #[cfg(not(target_os = "linux"))]
+        let _ = at_own_limit;
     }
 
     fn on_a_runtime<T>(f: impl Future<Output = T>) -> T {
