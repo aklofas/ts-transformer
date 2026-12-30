@@ -28,7 +28,7 @@ use hyper::service::service_fn;
 use hyper::{Request, Response, StatusCode};
 use hyper_util::rt::{TokioIo, TokioTimer};
 use tokio::io::{AsyncRead, AsyncWrite, AsyncWriteExt, ReadBuf};
-use tokio::net::{TcpListener, TcpStream};
+use tokio::net::{TcpListener, TcpSocket, TcpStream};
 use tokio::sync::{OwnedSemaphorePermit, Semaphore, oneshot};
 use tokio::time::{Instant, Sleep};
 use tokio_util::sync::CancellationToken;
@@ -170,7 +170,7 @@ impl ServerHandle {
                 };
                 runtime.block_on(async move {
                     let (listener, local_addr) = match async {
-                        let l = TcpListener::bind(bind).await?;
+                        let l = listen(bind)?;
                         let a = l.local_addr()?;
                         Ok::<_, std::io::Error>((l, a))
                     }
@@ -305,6 +305,30 @@ struct Server {
     counters: Arc<Counters>,
     #[cfg(feature = "tls")]
     acceptor: Option<tokio_rustls::TlsAcceptor>,
+}
+
+/// How many connections the system is asked to hold until the server
+/// accepts them. At `max_connections` every newcomer waits here while the
+/// connection whose place it takes closes, so clients that connect faster
+/// than the server takes them fill this queue, and a client that finds it
+/// full has its connect answered only when it is repeated, a second or
+/// more later. The system may cut the length (Linux: to
+/// `net.core.somaxconn`).
+const LISTEN_QUEUE: u32 = 4096;
+
+/// The server's listening socket on `bind`.
+fn listen(bind: std::net::SocketAddr) -> io::Result<TcpListener> {
+    let socket = if bind.is_ipv4() {
+        TcpSocket::new_v4()?
+    } else {
+        TcpSocket::new_v6()?
+    };
+    // As `TcpListener::bind` does: an address in use on Windows is not
+    // taken from its holder.
+    #[cfg(not(windows))]
+    socket.set_reuseaddr(true)?;
+    socket.bind(bind)?;
+    socket.listen(LISTEN_QUEUE)
 }
 
 async fn accept_loop(listener: TcpListener, server: Arc<Server>, holders: Holders) {
@@ -2627,6 +2651,41 @@ mod tests {
         assert!(all_given_up(&holders));
         drop(readers);
         let _ = std::fs::remove_dir_all(dir);
+    }
+
+    /// Connections the server has not accepted yet wait in the listen
+    /// queue. It holds more of them than the 128 a listener gets by
+    /// default: one that came to a full queue would be answered only when
+    /// its client repeats the connect, a second later.
+    #[cfg(target_os = "linux")]
+    #[test]
+    fn the_listen_queue_holds_more_than_128_connections_not_yet_accepted() {
+        const WAITING: usize = 300;
+        let most: usize = std::fs::read_to_string("/proc/sys/net/core/somaxconn")
+            .ok()
+            .and_then(|v| v.trim().parse().ok())
+            .expect("net.core.somaxconn");
+        assert!(
+            most >= WAITING,
+            "the row's precondition is not met: this system cuts a listen queue to {most}",
+        );
+        on_a_runtime(async {
+            // Nothing accepts.
+            let listener = listen("127.0.0.1:0".parse().unwrap()).unwrap();
+            let addr = listener.local_addr().unwrap();
+            let mut waiting = Vec::new();
+            for n in 1..=WAITING {
+                match tokio::time::timeout(Duration::from_millis(500), TcpStream::connect(addr))
+                    .await
+                {
+                    Ok(Ok(s)) => waiting.push(s),
+                    Ok(Err(e)) => panic!("connection {n} of {WAITING}: {e}"),
+                    Err(_) => panic!(
+                        "connection {n} of {WAITING} was not taken within 500 ms: the listen queue was full",
+                    ),
+                }
+            }
+        });
     }
 
     fn on_a_runtime<T>(f: impl Future<Output = T>) -> T {
