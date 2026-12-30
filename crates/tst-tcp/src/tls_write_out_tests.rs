@@ -181,7 +181,7 @@ fn send_if_nothing_is_held(t: &mut TcpTransport) -> Option<usize> {
 /// Read and discard what has arrived at the sender, under TLS; the bytes.
 fn discard(t: &mut TcpTransport) -> usize {
     match &mut t.inner {
-        InnerStream::Tls(s) => s.sock_mut().discard_arrived().unwrap_or(0),
+        InnerStream::Tls(s) => s.sock_mut().discard_arrived().ok().flatten().unwrap_or(0),
         _ => 0,
     }
 }

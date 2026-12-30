@@ -114,30 +114,38 @@ impl PollStream {
     }
 
     /// Read and discard what the peer has sent, without waiting (at most
-    /// 64 reads of 16 KiB). The bytes read, or `None` when no more can come:
-    /// after the peer's end of file or a read error.
-    pub(crate) fn discard_arrived(&mut self) -> Option<usize> {
-        let raw = self.begin_no_wait().ok()?;
+    /// 64 reads of 16 KiB). The bytes read, `None` after the peer's end of
+    /// file, or the read error that ended it: no more can come after
+    /// either.
+    pub(crate) fn discard_arrived(&mut self) -> io::Result<Option<usize>> {
+        let Ok(raw) = self.begin_no_wait() else {
+            return Ok(None);
+        };
         let mut chunk = [0u8; 16 * 1024];
-        let (mut read, mut open) = (0, true);
+        let (mut read, mut end) = (0, Ok(true));
         for _ in 0..64 {
             match raw.read(&mut chunk) {
                 Ok(0) => {
-                    open = false;
+                    end = Ok(false);
                     break;
                 }
                 Ok(n) => read += n,
-                Err(e) => {
-                    open = matches!(
+                Err(e)
+                    if matches!(
                         e.kind(),
                         io::ErrorKind::WouldBlock | io::ErrorKind::Interrupted
-                    );
+                    ) =>
+                {
+                    break;
+                }
+                Err(e) => {
+                    end = Err(e);
                     break;
                 }
             }
         }
         self.end_no_wait();
-        open.then_some(read)
+        end.map(|open| open.then_some(read))
     }
 
     /// Wait up to `wait` for room in the send buffer or, with `arrivals`,
@@ -567,6 +575,45 @@ mod tests {
         );
         assert_eq!(r.unwrap(), 9);
         assert_eq!(calls.get(), 4);
+    }
+
+    /// A discard without a wait tells apart nothing yet, the peer's end of
+    /// file and a reset, and hands back the reset's error.
+    #[test]
+    fn a_discard_tells_a_reset_from_the_end_of_file_loopback() {
+        let pair = || {
+            let l = std::net::TcpListener::bind("127.0.0.1:0").unwrap();
+            let near = TcpStream::connect(l.local_addr().unwrap()).unwrap();
+            let (far, _) = l.accept().unwrap();
+            (PollStream::new(near).unwrap(), far)
+        };
+        // What a discard finds once the peer's end has arrived.
+        let found = |near: &mut PollStream| {
+            let deadline = Instant::now() + Duration::from_secs(10);
+            loop {
+                match near.discard_arrived() {
+                    Ok(Some(_)) if Instant::now() < deadline => {
+                        std::thread::sleep(Duration::from_millis(1));
+                    }
+                    other => return other,
+                }
+            }
+        };
+
+        let (mut near, far) = pair();
+        let open = near.discard_arrived();
+        assert!(matches!(open, Ok(Some(0))), "{open:?}");
+        drop(far);
+        let ended = found(&mut near);
+        assert!(matches!(ended, Ok(None)), "{ended:?}");
+
+        let (mut near, far) = pair();
+        socket2::SockRef::from(&far)
+            .set_linger(Some(Duration::ZERO))
+            .unwrap();
+        drop(far);
+        let e = found(&mut near).expect_err("the reset");
+        assert_eq!(e.kind(), io::ErrorKind::ConnectionReset, "{e}");
     }
 }
 

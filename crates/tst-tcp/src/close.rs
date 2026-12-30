@@ -303,8 +303,9 @@ trait ReadOnSocket {
     fn read(&mut self, buf: &mut [u8]) -> io::Result<usize>;
     /// One read without a wait.
     fn read_now(&mut self, buf: &mut [u8]) -> io::Result<usize>;
-    /// Read and discard what has arrived, without waiting.
-    fn discard_arrived(&mut self);
+    /// Read and discard what has arrived, without waiting: the read error
+    /// that ended it, if one did.
+    fn discard_arrived(&mut self) -> io::Result<()>;
     /// The kernel's count of unsent bytes, where the system gives one.
     fn unsent(&self) -> Option<usize>;
 }
@@ -322,8 +323,8 @@ impl ReadOnSocket for PollStream {
         PollStream::read_now(self, buf)
     }
 
-    fn discard_arrived(&mut self) {
-        let _ = PollStream::discard_arrived(self);
+    fn discard_arrived(&mut self) -> io::Result<()> {
+        PollStream::discard_arrived(self).map(|_| ())
     }
 
     fn unsent(&self) -> Option<usize> {
@@ -350,9 +351,10 @@ fn read_error(e: &io::Error) -> String {
 /// pending (macOS refuses every option once both directions have ended,
 /// in order too) is followed by one read without a wait, and that read
 /// decides: the end of file, data (read on), an error, or nothing yet,
-/// which ends the read-on as the bound does. A stop still reads what has
-/// already arrived, without waiting, so the descriptor's close that
-/// follows does not reset the connection over it.
+/// which ends the read-on as the bound does. A stop and the bound still
+/// read what has already arrived, without waiting, so the descriptor's
+/// close that follows does not reset the connection over it; a read error
+/// met there is reported as one a waiting read met.
 fn read_on(
     sock: &mut impl ReadOnSocket,
     deadline: Instant,
@@ -376,13 +378,12 @@ fn read_on(
     let mut discarded = 0usize;
     let mut chunk = [0u8; 16 * 1024];
     loop {
-        if stop() {
-            sock.discard_arrived();
-            return None;
-        }
         let left = deadline.saturating_duration_since(Instant::now());
-        if left.is_zero() {
-            return None;
+        if stop() || left.is_zero() {
+            return match sock.discard_arrived() {
+                Ok(()) => None,
+                Err(e) => lost(sock.unsent(), read_error(&e), e.raw_os_error()),
+            };
         }
         if discarded >= CLOSE_DISCARD_CAP {
             return lost(
@@ -433,16 +434,16 @@ mod tests {
 
     /// A socket for the read-on that answers from a script: each wait is
     /// refused with `refuse_wait()` when it is set, each read (with or
-    /// without a wait) takes the next answer (`WouldBlock` once they run
-    /// out), and the kernel's count reads `before` until a read or a wait
-    /// has failed, `after` then.
+    /// without a wait, or of a discard) takes the next answer (`WouldBlock`
+    /// once they run out), and the kernel's count reads `before` until a
+    /// read or a wait has failed, `after` then.
     struct Scripted {
         refuse_wait: Option<fn() -> WaitRefused>,
         reads: VecDeque<io::Result<usize>>,
         before: Option<usize>,
         after: Option<usize>,
         failed: bool,
-        discarded: bool,
+        reads_with_a_wait: usize,
         reads_without_a_wait: usize,
     }
 
@@ -454,9 +455,22 @@ mod tests {
                 before,
                 after,
                 failed: false,
-                discarded: false,
+                reads_with_a_wait: 0,
                 reads_without_a_wait: 0,
             }
+        }
+
+        fn next_read(&mut self) -> io::Result<usize> {
+            let r = self
+                .reads
+                .pop_front()
+                .unwrap_or_else(|| Err(io::ErrorKind::WouldBlock.into()));
+            if r.as_ref()
+                .is_err_and(|e| e.kind() != io::ErrorKind::WouldBlock)
+            {
+                self.failed = true;
+            }
+            r
         }
     }
 
@@ -472,25 +486,24 @@ mod tests {
         }
 
         fn read(&mut self, _: &mut [u8]) -> io::Result<usize> {
-            let r = self
-                .reads
-                .pop_front()
-                .unwrap_or_else(|| Err(io::ErrorKind::WouldBlock.into()));
-            if r.as_ref()
-                .is_err_and(|e| e.kind() != io::ErrorKind::WouldBlock)
-            {
-                self.failed = true;
-            }
-            r
+            self.reads_with_a_wait += 1;
+            self.next_read()
         }
 
-        fn read_now(&mut self, buf: &mut [u8]) -> io::Result<usize> {
+        fn read_now(&mut self, _: &mut [u8]) -> io::Result<usize> {
             self.reads_without_a_wait += 1;
-            self.read(buf)
+            self.next_read()
         }
 
-        fn discard_arrived(&mut self) {
-            self.discarded = true;
+        fn discard_arrived(&mut self) -> io::Result<()> {
+            loop {
+                match self.next_read() {
+                    Ok(0) => return Ok(()),
+                    Ok(_) => {}
+                    Err(e) if e.kind() == io::ErrorKind::WouldBlock => return Ok(()),
+                    Err(e) => return Err(e),
+                }
+            }
         }
 
         fn unsent(&self) -> Option<usize> {
@@ -613,22 +626,71 @@ mod tests {
         assert!(lost.to_string().starts_with("7 bytes "), "{lost}");
     }
 
-    /// A stop still reads what has arrived, without a wait, and makes no
-    /// read that waits.
+    /// The read-on's two ends that do not wait for the peer: the caller's
+    /// cancel, and the bound.
+    fn early_ends() -> [(&'static str, bool, Instant); 2] {
+        let now = Instant::now();
+        [
+            ("the caller's cancel", true, now + Duration::from_secs(5)),
+            ("the bound", false, now),
+        ]
+    }
+
+    /// At the caller's cancel and at its bound the read-on still reads what
+    /// has arrived, without a wait, and makes no read that waits.
     #[test]
-    fn a_stop_discards_what_arrived_and_reads_no_more() {
-        let mut sock = Scripted::new(Some(3), Some(3));
-        sock.reads
-            .push_back(Err(io::ErrorKind::ConnectionReset.into()));
-        let lost = read_on(
-            &mut sock,
-            Instant::now() + Duration::from_secs(5),
-            &|| true,
-            false,
-        );
-        assert!(lost.is_none());
-        assert!(sock.discarded, "what had arrived was not read");
-        assert_eq!(sock.reads.len(), 1, "a read was made after the stop");
+    fn a_cancel_and_the_bound_read_what_arrived_without_a_wait() {
+        for (end, cancelled, deadline) in early_ends() {
+            for ends_with in [None, Some(0)] {
+                let mut sock = Scripted::new(Some(3), Some(3));
+                sock.reads.extend([Ok(100), Ok(200)]);
+                sock.reads.extend(ends_with.map(Ok));
+                let lost = read_on(&mut sock, deadline, &|| cancelled, false);
+                assert!(lost.is_none(), "{end}: reported {}", lost.unwrap());
+                assert!(
+                    sock.reads.is_empty(),
+                    "{end}: what had arrived was not read"
+                );
+                assert_eq!(sock.reads_with_a_wait, 0, "{end}: a read waited");
+            }
+        }
+    }
+
+    /// A reset met while the read-on reads what has arrived, at the caller's
+    /// cancel or at its bound, lost what the kernel had not sent: it is
+    /// reported like one a waiting read met, by the count read after it.
+    #[test]
+    fn a_reset_met_reading_what_arrived_at_a_cancel_or_the_bound_is_reported() {
+        let reset = io::Error::from(io::ErrorKind::ConnectionReset);
+        let read = |deadline, cancelled, count, stalled| {
+            let mut sock = Scripted::new(Some(9), count);
+            sock.reads.push_back(Ok(100));
+            sock.reads
+                .push_back(Err(io::ErrorKind::ConnectionReset.into()));
+            let lost = read_on(&mut sock, deadline, &|| cancelled, stalled);
+            assert_eq!(sock.reads_with_a_wait, 0, "a read waited");
+            lost.map(|l| l.to_string())
+        };
+        for (end, cancelled, deadline) in early_ends() {
+            assert_eq!(
+                read(deadline, cancelled, Some(7), false),
+                Some(format!(
+                    "7 bytes the sender had not yet sent were lost: the receiver reset the \
+                     connection ({reset})"
+                )),
+                "{end}"
+            );
+            assert_eq!(read(deadline, cancelled, Some(0), true), None, "{end}");
+            assert_eq!(read(deadline, cancelled, None, false), None, "{end}");
+            assert_eq!(
+                read(deadline, cancelled, None, true),
+                Some(format!(
+                    "bytes the sender had not yet sent may have been lost: the receiver \
+                     reset the connection ({reset})"
+                )),
+                "{end}"
+            );
+        }
     }
 
     #[test]
@@ -739,8 +801,8 @@ mod tests {
             self.sock.read_now(buf)
         }
 
-        fn discard_arrived(&mut self) {
-            let _ = self.sock.discard_arrived();
+        fn discard_arrived(&mut self) -> io::Result<()> {
+            self.sock.discard_arrived().map(|_| ())
         }
 
         fn unsent(&self) -> Option<usize> {
