@@ -754,7 +754,8 @@ pub struct TstPublisherStats {
     pub current_segment_age_ms: i64,
     /// Duration of the most recently completed segment, in milliseconds, as
     /// the playlist lists it: the media duration given with the cut, else
-    /// the time the segment was open, held to the target duration. `-1` when no segment has completed yet.
+    /// the time the segment was open, held to the target duration. `-1` when
+    /// no segment has completed yet.
     pub last_segment_duration_ms: i64,
 }
 

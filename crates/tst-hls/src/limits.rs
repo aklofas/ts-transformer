@@ -59,11 +59,12 @@ pub struct HttpLimits {
     /// one, the newcomer takes the place of a stalled connection: one whose
     /// client has taken nothing for 3 s (or for half of `write_timeout`, when
     /// that is shorter) while the server has bytes for it; part of that time
-    /// may have passed with a place free. Of the sources with a stalled connection, the newcomer's own left
-    /// out, the one that holds the most places gives its connection stalled
-    /// longest, which is reset, cutting what it was sent. Either is counted in
-    /// `connections_evicted`. With neither, the newcomer is closed at once,
-    /// with nothing sent. There is no number of places per source to set.
+    /// may have passed with a place free. Of the sources with a stalled
+    /// connection, the newcomer's own left out, the one that holds the most
+    /// places gives its connection stalled longest, which is reset, cutting
+    /// what it was sent. Either is counted in `connections_evicted`. With
+    /// neither, the newcomer is closed at once, with nothing sent. There is no
+    /// number of places per source to set.
     ///
     /// After a newcomer has taken a place, the server accepts the next one
     /// only once the connection whose place was taken has closed, so it holds
@@ -223,12 +224,12 @@ pub struct HttpLimits {
     /// Windows 10, version 1703 or later), a
     /// connection the server has ended is held to it too, however small the
     /// response: over each `write_timeout` of its linger the client must take
-    /// that much of what is left, or all of it when less is left. A client that takes less is reset and counted in
-    /// `write_timeouts`, at most one more `write_timeout` after the window
-    /// ends. A client can stay just above the rate while it makes the
-    /// server's kernel hold several MB (see `send_buffer`), and with 0 one
-    /// that takes a few bytes at a time after the server has ended the
-    /// connection is not ended.
+    /// that much of what is left, or all of it when less is left. A client
+    /// that takes less is reset and counted in `write_timeouts`, at most one
+    /// more `write_timeout` after the window ends. A client can stay just above
+    /// the rate while it makes the server's kernel hold several MB (see
+    /// `send_buffer`), and with 0 one that takes a few bytes at a time after
+    /// the server has ended the connection is not ended.
     pub min_send_rate: u64,
     /// The largest request head, start line included, in bytes (default
     /// 16 KiB, at most 64 KiB). A larger one is answered 431 and the

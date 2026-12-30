@@ -177,8 +177,8 @@ pub unsafe extern "C" fn tst_hls_publisher_builder_output_dir(
 /// (the playlist advertises `ceil` of it as `#EXT-X-TARGETDURATION`).
 /// Through the mux publisher, a keyframe begins a new segment once the open
 /// one has reached it; without one in time another frame does, before the
-/// segment is 499 ms longer than it. A duration below 500 ms makes the build fail with
-/// `TST_E_HLS_CONFIG`.
+/// segment is 499 ms longer than it. A duration below 500 ms makes the build
+/// fail with `TST_E_HLS_CONFIG`.
 ///
 /// Returns 0 on success, `TST_E_INVALID_CONFIG` if `b` is null.
 ///
@@ -441,13 +441,14 @@ fn change_limit(b: &mut TstHlsPublisherBuilder, change: impl FnOnce(HttpLimits) 
 /// closed: of the client sources (an IPv4 address or an IPv6 /64) with an
 /// idle connection, the oldest of the one that holds the most places.
 /// Failing that it takes the place of a connection whose client has taken
-/// nothing for 3 s (or half the write timeout, when shorter) while the server has bytes for it, which is reset: of the
-/// sources with one, the newcomer's own left out, the connection stalled
-/// longest of the one that holds the most places. With neither, the
-/// newcomer is closed at once, with nothing sent. Behind one NAT or proxy,
-/// or on a loopback bind, every client is one source and no newcomer takes
-/// a stalled place. The other limits keep their values; a later
-/// `tst_hls_publisher_builder_from_url` replaces them all.
+/// nothing for 3 s (or half the write timeout, when shorter) while the
+/// server has bytes for it, which is reset: of the sources with one, the
+/// newcomer's own left out, the connection stalled longest of the one that
+/// holds the most places. With neither, the newcomer is closed at once, with
+/// nothing sent. Behind one NAT or proxy, or on a loopback bind, every client
+/// is one source and no newcomer takes a stalled place. The other limits keep
+/// their values; a later `tst_hls_publisher_builder_from_url` replaces them
+/// all.
 ///
 /// Returns 0 on success, `TST_E_INVALID_CONFIG` if `b` is null. A `0` is
 /// refused by `tst_hls_publisher_builder_build` with `TST_E_HLS_CONFIG`.
