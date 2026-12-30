@@ -203,7 +203,9 @@ class Transport:
         connection (cancel through the shell's own ``cancel_handle()``).
         While a ``send()`` or ``recv()`` runs on another thread the
         conversion raises ``RuntimeError`` and consumes nothing. A transport
-        already closed or cancelled raises ``TcpError(kind=CLOSED)``.
+        already closed or cancelled raises ``TcpError(kind=CLOSED)``; so does
+        a conversion that a ``close()`` or a cancel on another thread
+        overtakes, and the connection then ends as ``close()`` ends it.
         """
         ...
 

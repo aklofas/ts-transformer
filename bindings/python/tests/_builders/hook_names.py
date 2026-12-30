@@ -51,6 +51,9 @@ EXPECTED = (
     "_native.shells._slow_cancel_handle_for_test",
     "_native.shells._slot_held_for_test",
     "_native.shells._slow_drop_for_test",
+    "_native.tcp._conversion_parked_for_test",
+    "_native.tcp._conversion_pause_for_test",
+    "_native.tcp._conversion_release_for_test",
     "_native.webrtc._loopback_viewer_probe",
 )
 
