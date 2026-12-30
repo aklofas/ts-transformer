@@ -270,8 +270,9 @@ C under **Threading** in [its guide](/docs/languages/c.md)).
 
 **What each close, stop and drop waits for.**
 
-- `cancel()` on a flag transport is one atomic store (two on TCP: the
-  cancel latch, then the liveness flag), never a wait. On SRT it runs
+- `cancel()` on a flag transport is one atomic store (on TCP three atomic
+  writes: the cancel latch, the count that marks the cancel as the caller's,
+  then the liveness flag), never a wait. On SRT it runs
   `srt_close` on the calling thread (on another thread when fired inside a
   listener's decider), which with linger on can take up to
   the linger time (see [The pattern](#the-pattern)). On a managed wrapper
@@ -289,7 +290,9 @@ C under **Threading** in [its guide](/docs/languages/c.md)).
   `Transport::abandon` (which the shells call after the caller's cancel,
   see [A cancelled TCP sender resets](#a-cancelled-tcp-sender-resets))
   resets the connection instead when bytes written to it have not left
-  the machine; it never waits either. RTP drops its socket
+  the machine; it does not wait for the peer either (ending a `tcps://`
+  connection in order, it can take one 100 ms tick to write the
+  `close_notify`). RTP drops its socket
   at `close()` (a receiver fed by an RTSP interleaved session drops its
   channel instead), so the port is free when `close()` returns.
 - An `SrtListener`'s `close()`, `Drop` and cancel wait for a decision its
