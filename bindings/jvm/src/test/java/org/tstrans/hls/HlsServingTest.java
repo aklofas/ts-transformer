@@ -186,6 +186,28 @@ class HlsServingTest {
     }
 
     @Test
+    void aLaterTlsPairReplacesTheEarlierPair(@TempDir Path dir) throws Exception {
+        String cert = fixture("cert.pem");
+        String key = fixture("key.pem");
+        HlsPublisher pub = HlsPublisher.builder().bind("127.0.0.1:0").outputDir(dir.toString())
+            .mode(HlsMode.VOD).enableTls(fixture("relay-cert.pem"), fixture("relay-key.pem"))
+            .enableTls(cert, key).build();
+        pub.pushTs(onePacket());
+        pub.cutSegment();
+        try (HlsServerHandle h = pub.finishServing()) {
+            // The client trusts the later pair's certificate and no other.
+            HttpResponse<String> pl = get(trusting(cert), "https://127.0.0.1:" + h.localPort() + "/playlist.m3u8", null);
+            assertEquals(200, pl.statusCode());
+            X509Certificate served = (X509Certificate) pl.sslSession().orElseThrow().getPeerCertificates()[0];
+            X509Certificate later;
+            try (InputStream in = Files.newInputStream(Path.of(cert))) {
+                later = (X509Certificate) CertificateFactory.getInstance("X.509").generateCertificate(in);
+            }
+            assertEquals(later, served, "the certificate served");
+        }
+    }
+
+    @Test
     void serverHandleShutdownIsIdempotent(@TempDir Path dir) throws Exception {
         HlsPublisher pub = vod(dir);
         pub.pushTs(onePacket());
