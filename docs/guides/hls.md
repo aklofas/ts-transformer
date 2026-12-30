@@ -740,6 +740,13 @@ the full producer + JavaScript client contract for both hls.js paths.
   least three target durations; `HlsPublisherBuilder::build()` rejects a
   `playlist_window` too small to meet
   `playlist_window × segment_duration ≥ 3 × ceil(segment_duration)`.
+- **How long a removed LIVE segment's file stays.** For the time the
+  segment plays plus the time the longest playlist published so far played
+  (RFC 8216 §6.2.2), by the segments' real lengths, not the listed ones.
+  Budget the disk for the longest pause of the source: a segment that stayed
+  open for ten minutes keeps its file for more than twenty, files removed
+  after it are not deleted before it, and every segment removed later stays
+  for at least those ten minutes, until the publisher ends.
 
 ## Latency tuning
 
