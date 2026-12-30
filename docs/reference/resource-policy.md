@@ -457,12 +457,13 @@ Windows the system keeps them as long as it does for any closed socket.
 A held connection takes no session and no reader slot, so `active_sessions`
 does not show it, and `stop()` does not wait for it. It is read on, discarding,
 up to 1 MiB. One that cannot be held, because the process has no descriptor
-or thread left, is reset at its end and counted.
+or thread left, is reset at its end and counted. While `stop()` or
+`remove_mount` runs, the reset of a connection it still has in hand is counted
+and logged when it is due, but reaches the peer only when that call returns.
 
 So a server can hold the send buffers of `max_sessions` live and as many ended
 connections, one descriptor each. At the defaults that is 128 connections in
-Rust and C (200 in Python and the JVM): a
-reader that stops reading left about 1.8 MB on Linux with the kernel's own
+Rust and C (200 in Python and the JVM): a reader that stops reading left about 1.8 MB on Linux with the kernel's own
 sizing (measured on loopback), 229 MB for 128 of them, and at the usual
 `tcp_wmem` maximum of 4 MiB about 512 MiB; the table under [What one
 connection holds in the kernel](#what-one-connection-holds-in-the-kernel)
