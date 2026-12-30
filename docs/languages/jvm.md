@@ -1448,8 +1448,10 @@ that, libsrt's cleanup runs anyway and that thread may crash or hang the
 exiting JVM, which is what every such program risked before the guard
 existed. And the 2 s does not bound exit as a whole: closing a connected
 sender that still has unsent data takes up to that socket's linger time
-(`?linger=` on the URL; 5 s by default on the sender opens), and the handler
-closes the open sockets one after the other before the wait starts.
+(`?linger=` on the URL; without the key 5 s on `ManagedSender` and
+`ManagedMuxSender`, and none on `Sender` and `MuxSender`, whose close discards
+what the receiver has not acknowledged), and the handler closes the open
+sockets one after the other before the wait starts.
 
 This matters most for the listener-mode opens — `DemuxReceiver.open`,
 `Receiver.open`, `ManagedReceiver.fromUrl` and `ManagedDemuxReceiver.fromUrl`
