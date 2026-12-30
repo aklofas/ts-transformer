@@ -35,11 +35,21 @@ impl TlsStream {
             Self::Server(s) => read_stepwise(&mut s.conn, &mut s.sock, buf),
         }
     }
+    /// Write plaintext. rustls takes none while its queue of unwritten
+    /// records is at its limit, and answers 0 when the flush before the
+    /// write returned without an error (it wrote a little, or it found no
+    /// room and a read then brought bytes or the peer's end of file). That
+    /// is a full send path, never the peer's end, so it is reported as
+    /// `WouldBlock`: nothing of `buf` was taken.
     pub(crate) fn write(&mut self, buf: &[u8]) -> io::Result<usize> {
-        match self {
+        let taken = match self {
             Self::Client(s) => s.write(buf),
             Self::Server(s) => s.write(buf),
+        }?;
+        if taken == 0 && !buf.is_empty() {
+            return Err(io::ErrorKind::WouldBlock.into());
         }
+        Ok(taken)
     }
 
     /// Whether rustls holds TLS records not yet written to the socket.
@@ -647,6 +657,10 @@ pub fn accept_tls(
 #[cfg(test)]
 #[path = "tls_read_tests.rs"]
 mod read_tests;
+
+#[cfg(test)]
+#[path = "tls_send_tests.rs"]
+mod send_tests;
 
 #[cfg(test)]
 #[path = "tls_write_out_tests.rs"]
