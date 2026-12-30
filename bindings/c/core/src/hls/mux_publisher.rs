@@ -231,8 +231,10 @@ unsafe fn with_mux_publisher_ref(
 ///
 /// `pts` is the presentation timestamp in 90 kHz ticks. `key_frame` is
 /// `true` for IDR / key frames; a key frame begins a new HLS segment once
-/// the open one has reached the segment duration (the maximum), so each
-/// segment is decodable from its first byte.
+/// the open one has reached the segment duration, and that segment is
+/// decodable from its first byte. Without a key frame in time another frame
+/// begins one, before the open segment is 499 ms longer than that: choose the
+/// GOP so that a multiple of it falls into those 499 ms.
 ///
 /// Returns 0 on success, a negative `TST_E_*` code on failure.
 ///

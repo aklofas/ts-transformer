@@ -389,9 +389,11 @@ class HlsPublisherBuilder:
         ...
 
     def segment_duration_ms(self, ms: int) -> HlsPublisherBuilder:
-        """The maximum a segment may reach, in milliseconds; the playlist
-        advertises ``ceil`` of it as ``#EXT-X-TARGETDURATION``. ``build()``
-        refuses less than 500 ms."""
+        """The target length of a segment, in milliseconds; the playlist
+        advertises ``ceil`` of it as ``#EXT-X-TARGETDURATION``. A
+        ``MuxPublisher`` cuts on the first keyframe at or after it, or without
+        one before the segment is 499 ms longer. ``build()`` refuses less than
+        500 ms."""
         ...
 
     def max_segment_duration_ms(self, ms: int) -> HlsPublisherBuilder:

@@ -62,10 +62,11 @@ impl HlsPublisherBuilder {
         self
     }
 
-    /// The maximum a segment may reach; the playlist advertises `ceil` of it
+    /// The target length of a segment; the playlist advertises `ceil` of it
     /// as `#EXT-X-TARGETDURATION`. Through `MuxPublisher`, a keyframe begins
-    /// a new segment once the open one has reached it. [`Self::build`] refuses
-    /// less than 500 ms.
+    /// a new segment once the open one has reached it; without one in time
+    /// another frame does, before the segment is 499 ms longer than it.
+    /// [`Self::build`] refuses less than 500 ms.
     pub fn segment_duration(&mut self, d: Duration) -> &mut Self {
         self.config.segment_duration = d;
         self

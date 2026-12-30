@@ -190,9 +190,10 @@ int main(void) {
      * frame. PTS advances by 3000 ticks per frame (90 kHz / 30 fps = 3000).
      * Every frame here is flagged key_frame=true, so each segment closes on
      * the first frame at or after SEGMENT_MS of media time and the next one
-     * opens independently decodable. segment_duration is the maximum: a
-     * real encoder's GOP longer than it is cut mid-GOP so the playlist's
-     * target duration holds.
+     * opens independently decodable. segment_duration is the target: when a
+     * real encoder sends no keyframe between it and 499 ms after it, the
+     * segment is cut mid-GOP so the playlist's target duration holds.
+     * Choose a GOP of which a multiple falls into that range.
      */
     for (int i = 0; i < FRAME_COUNT && exit_code == 0; i++) {
         int64_t pts = (int64_t) i * 3000;

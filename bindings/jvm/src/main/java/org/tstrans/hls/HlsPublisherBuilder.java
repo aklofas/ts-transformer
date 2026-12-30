@@ -49,8 +49,10 @@ public final class HlsPublisherBuilder {
     public HlsPublisherBuilder outputDir(String path) { this.outputDir = Objects.requireNonNull(path, "path"); return this; }
 
     /**
-     * The maximum a segment may reach, in milliseconds; the playlist
-     * advertises {@code ceil} of it as {@code #EXT-X-TARGETDURATION}.
+     * The target length of a segment, in milliseconds; the playlist
+     * advertises {@code ceil} of it as {@code #EXT-X-TARGETDURATION}. A
+     * {@link MuxPublisher} cuts on the first key frame at or after it, or
+     * without one before the segment is 499 ms longer.
      * {@link #build()} refuses less than 500 ms.
      *
      * @throws IllegalArgumentException if {@code ms <= 0}
