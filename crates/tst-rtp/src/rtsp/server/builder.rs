@@ -494,8 +494,10 @@ impl RtspServerBuilder {
     ///
     /// The kernel's memory for those bytes can be more than the size. On Linux
     /// and Android a connection found to hold more than 256 KiB above the
-    /// largest size the system has reported for its send buffer (Linux reports
-    /// twice the size asked) at three checks in a row, each at least a second
+    /// largest size the system has reported for its send buffer since the
+    /// server last set or opened it (Linux reports twice the size asked; a
+    /// larger size from before counts until a check finds the connection under
+    /// the new limit) at three checks in a row, each at least a second
     /// after the one before, is reset, logged with the peer's address and
     /// counted in
     /// [`ServerStats::connections_reset_send_memory`](crate::ServerStats::connections_reset_send_memory);
