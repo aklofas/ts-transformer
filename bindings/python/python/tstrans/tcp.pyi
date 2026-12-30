@@ -129,8 +129,8 @@ class Transport:
     progress on another thread. A ``send()`` made while another thread is
     parked in ``recv()`` leaves only after that ``recv()`` has returned, so
     do not park a ``recv()`` for an answer to a request that is still to be
-    sent. ``cancel_handle()``, ``close()`` and ``peer_addr()`` never wait
-    for a parked call.
+    sent. ``cancel_handle()`` and ``peer_addr()`` never wait for a parked
+    call; ``close()`` ends it first, within about 100 ms.
 
     Construct via
     ``Transport.builder().url("tcp://host:port").build()``, or obtain
