@@ -171,6 +171,32 @@ def test_the_exit_hook_reports_nothing_open_after_a_clean_close() -> None:
     assert r.returncode == 0, f"exit={r.returncode}\n{r.stdout}\n{r.stderr}"
 
 
+def test_the_exit_hook_skips_a_tcp_transport_that_became_a_shell() -> None:
+    """A `tcp.Transport` kept after `into_sender()` holds no connection:
+    with its shell closed, the hook has nothing to fire and exit is free."""
+    pytest.importorskip("tstrans.tcp", exc_type=ImportError)
+    r = _run(
+        """
+        import socket
+        from tstrans import tcp
+        from tstrans._native import _fire_cancel_sources_at_exit
+
+        listener = tcp.Listener.builder().bind("127.0.0.1:0").build()
+        client = socket.create_connection(("127.0.0.1", listener.local_port()), timeout=5.0)
+        accepted = listener.accept_blocking()
+        accepted.into_sender().close()
+        listener.close()
+        client.close()
+        # `accepted` is still referenced here.
+        print("HOOK=%d" % _fire_cancel_sources_at_exit(), flush=True)
+        """,
+        timeout=20.0,
+        what=" with a converted transport kept",
+    )
+    assert "HOOK=0" in r.stdout, f"{r.stdout}\n{r.stderr}"
+    assert r.returncode == 0, f"exit={r.returncode}\n{r.stdout}\n{r.stderr}"
+
+
 def test_the_exit_hook_reports_an_unclosed_shell() -> None:
     """The counterpart: an open shell IS fired, so `HOOK=0` above is the
     filter working, not the hook being blind."""

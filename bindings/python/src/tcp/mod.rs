@@ -127,6 +127,77 @@ impl PyTcpTransport {
     }
 }
 
+/// A pause inside a conversion, so a test can run a `close()` or a cancel on
+/// another thread at a chosen point of it. Test-only.
+#[cfg(feature = "py-test-hooks")]
+mod conversion_pause {
+    use std::sync::atomic::{AtomicU8, Ordering};
+
+    /// After the conversion's checks, before it decides.
+    pub(super) const BEFORE_DECISION: u8 = 1;
+    /// Between the two steps of its decision.
+    pub(super) const IN_DECISION: u8 = 2;
+    const PARKED: u8 = 3;
+
+    static STATE: AtomicU8 = AtomicU8::new(0);
+
+    pub(super) fn arm(point: u8) {
+        STATE.store(point, Ordering::SeqCst);
+    }
+
+    pub(super) fn parked() -> bool {
+        STATE.load(Ordering::SeqCst) == PARKED
+    }
+
+    pub(super) fn release() {
+        STATE.store(0, Ordering::SeqCst);
+    }
+
+    /// Park the calling conversion while the pause is armed for `point`,
+    /// until it is released.
+    pub(super) fn at(point: u8) {
+        if STATE
+            .compare_exchange(point, PARKED, Ordering::SeqCst, Ordering::SeqCst)
+            .is_ok()
+        {
+            while parked() {
+                std::thread::park_timeout(std::time::Duration::from_millis(1));
+            }
+        }
+    }
+}
+
+/// `_conversion_pause_for_test(in_decision)`: the next `into_*` conversion
+/// of a `Transport` parks before it decides, or between the two steps of
+/// its decision, until `_conversion_release_for_test()`.
+#[cfg(feature = "py-test-hooks")]
+#[pyfunction]
+#[pyo3(name = "_conversion_pause_for_test")]
+fn conversion_pause_for_test(in_decision: bool) {
+    conversion_pause::arm(if in_decision {
+        conversion_pause::IN_DECISION
+    } else {
+        conversion_pause::BEFORE_DECISION
+    });
+}
+
+/// `_conversion_parked_for_test()`: whether a conversion is parked at the
+/// pause.
+#[cfg(feature = "py-test-hooks")]
+#[pyfunction]
+#[pyo3(name = "_conversion_parked_for_test")]
+fn conversion_parked_for_test() -> bool {
+    conversion_pause::parked()
+}
+
+/// `_conversion_release_for_test()`: end the pause.
+#[cfg(feature = "py-test-hooks")]
+#[pyfunction]
+#[pyo3(name = "_conversion_release_for_test")]
+fn conversion_release_for_test() {
+    conversion_pause::release();
+}
+
 /// No conversion has run, or the last one was refused.
 const OPEN: u8 = 0;
 /// A conversion is deciding; a `send()` / `recv()` that starts now waits.
@@ -449,8 +520,9 @@ impl PyTcpTransport {
     /// `send()` / `recv()` on another thread: while one is in progress it
     /// raises `RuntimeError` and consumes nothing. Waits only for a query
     /// (`stats()`) or a `close()` holding the slot. `CLOSED` once the
-    /// transport was closed, cancelled or converted; a connection taken
-    /// after a cancel fired is closed, never handed to a shell.
+    /// transport was closed, cancelled or converted; a connection whose
+    /// conversion lost to a cancel or a `close()` is closed as a `close()`
+    /// closes it, never handed to a shell.
     fn take_transport(&self, py: Python<'_>) -> PyResult<TcpTransport> {
         enum Refused {
             Closed,
@@ -477,12 +549,33 @@ impl PyTcpTransport {
                 self.conversion.store(OPEN, Ordering::SeqCst);
                 return Err(Refused::Busy);
             }
-            let taken = self.owned.take();
+            #[cfg(feature = "py-test-hooks")]
+            conversion_pause::at(conversion_pause::BEFORE_DECISION);
+            // Detach, then take: a `close()` that lands between the two
+            // still finds the connection in the slot and ends it.
+            let taken = if self.conn_cancel.detach() {
+                #[cfg(feature = "py-test-hooks")]
+                conversion_pause::at(conversion_pause::IN_DECISION);
+                self.owned.take()
+            } else {
+                None
+            };
             self.conversion.store(CONVERTED, Ordering::SeqCst);
             match taken {
-                Some(half) if self.conn_cancel.detach() => Ok(half.0),
-                // Dropping it here closes the socket.
-                _ => Err(Refused::Closed),
+                Some(half) => {
+                    // This object holds no connection any more: latch its
+                    // source, so the exit hook skips it. Detached, the wake
+                    // reaches nothing.
+                    TransportCancel::wake(&*self.cancel);
+                    Ok(half.0)
+                }
+                None => {
+                    // A close or a cancel came first. A connection still in
+                    // the slot ends here as a `close()` ends it: in order,
+                    // or abandoned after the caller's cancel.
+                    let _ = self.owned.close();
+                    Err(Refused::Closed)
+                }
             }
         });
         match taken {
@@ -1163,6 +1256,12 @@ pub(crate) fn register(parent: &Bound<'_, PyModule>) -> PyResult<()> {
     m.add_class::<PyTcpListenerBuilder>()?;
     m.add_class::<PyTlsConfig>()?;
     m.add_class::<PyClientCert>()?;
+    #[cfg(feature = "py-test-hooks")]
+    m.add_function(wrap_pyfunction!(conversion_pause_for_test, &m)?)?;
+    #[cfg(feature = "py-test-hooks")]
+    m.add_function(wrap_pyfunction!(conversion_parked_for_test, &m)?)?;
+    #[cfg(feature = "py-test-hooks")]
+    m.add_function(wrap_pyfunction!(conversion_release_for_test, &m)?)?;
     parent.add_submodule(&m)?;
     Ok(())
 }

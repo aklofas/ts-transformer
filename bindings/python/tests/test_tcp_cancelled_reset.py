@@ -27,9 +27,11 @@ import pytest
 
 import tstrans
 from tstrans import shells, tcp
-from tstrans.exceptions import TstError
+from tstrans.exceptions import TcpError, TcpErrorKind, TstError
 
+from _builders.native_hooks import tcp_hook
 from _builders.numbered import numbered
+from _builders.wait import wait_for
 
 BUNDLE = 1316
 WAIT_S = 20.0
@@ -52,6 +54,16 @@ def _queued(conn: socket.socket) -> int | None:
     except ImportError:
         return None
     buf = fcntl.ioctl(conn.fileno(), termios.FIONREAD, struct.pack("i", 0))
+    return int(struct.unpack("i", buf)[0])
+
+
+def _unacknowledged(conn: socket.socket) -> int:
+    """The bytes `conn` wrote that its peer's kernel has not acknowledged
+    (Linux's SIOCOUTQ)."""
+    import fcntl
+    import termios
+
+    buf = fcntl.ioctl(conn.fileno(), termios.TIOCOUTQ, struct.pack("i", 0))
     return int(struct.unpack("i", buf)[0])
 
 
@@ -99,6 +111,15 @@ class _Peer:
 
     def go(self) -> None:
         self._go.set()
+
+    def send_unread(self, data: bytes) -> None:
+        """Write `data` to the sender, which never reads it, and wait until
+        the sender's kernel holds it."""
+        assert self._accepted.wait(WAIT_S), "the sender never connected"
+        conn = self._conn
+        assert conn is not None
+        conn.sendall(data)
+        wait_for("the sender's kernel taking the peer's bytes", lambda: _unacknowledged(conn) == 0, WAIT_S)
 
     def to_end(self) -> OSError | None:
         """How the reads ended: `None` for the end of file."""
@@ -206,6 +227,79 @@ def test_a_parked_tcp_transport_cancelled_then_closed_resets() -> None:
         sent = _send_until_parked(t.send, t.cancel_handle().cancel)
         t.close()
         _assert_reset(peer, sent)
+    finally:
+        peer.close()
+
+
+def _convert_with_a_call_at_the_pause(
+    t: tcp.Transport, in_decision: bool, call: Callable[[], None]
+) -> object:
+    """Run `t.into_sender()` on a thread, hold it at the conversion's pause,
+    run `call` there and let the conversion go on. What the conversion
+    returned or raised."""
+    pause = tcp_hook("_conversion_pause_for_test")
+    parked = tcp_hook("_conversion_parked_for_test")
+    release = tcp_hook("_conversion_release_for_test")
+    outcome: list[object] = []
+
+    def convert() -> None:
+        try:
+            outcome.append(t.into_sender())
+        except TstError as e:
+            outcome.append(e)
+
+    pause(in_decision)
+    converter = threading.Thread(target=convert, daemon=True)
+    converter.start()
+    try:
+        wait_for("the conversion reaching its pause", parked, WAIT_S)
+        call()
+    finally:
+        release()
+        converter.join(WAIT_S)
+    assert not converter.is_alive(), "the conversion did not return"
+    return outcome[0]
+
+
+def test_a_close_inside_a_conversion_ends_the_connection_in_order() -> None:
+    """A `close()` that lands between the two steps of a conversion's
+    decision: the connection still gets the ordinary close. The peer wrote
+    bytes nobody read, so a connection merely dropped would be reset."""
+    peer = _Peer(slow=False)
+    payload = numbered(8)
+    try:
+        t = tcp.Transport.builder().url(peer.url()).build()
+        peer.go()
+        _send_all(t.send, payload)
+        wait_for("the peer reading the payload", lambda: len(peer.data) == len(payload), WAIT_S)
+        peer.send_unread(bytes(4096))
+        outcome = _convert_with_a_call_at_the_pause(t, True, t.close)
+        if isinstance(outcome, shells.Sender):
+            outcome.close()
+        else:
+            assert isinstance(outcome, TcpError) and outcome.kind == TcpErrorKind.CLOSED, outcome
+        _assert_every_byte(peer, payload)
+    finally:
+        peer.close()
+
+
+def test_a_cancel_just_before_a_conversion_decides_resets() -> None:
+    """The caller's cancel lands after the conversion's checks and before
+    its decision: the conversion is refused and ends the connection as a
+    `close()` after that cancel does, with a reset while bytes are unsent."""
+    peer = _Peer(slow=False)
+    payload = numbered(48)
+    try:
+        # 48 bundles fit the send buffer asked for, so no send waits.
+        t = tcp.Transport.builder().url(peer.url("?sndbuf=256K")).build()
+        handle = t.cancel_handle()
+        _send_all(t.send, payload)
+        peer.assert_kernel_held(len(payload), "before the conversion")
+        outcome = _convert_with_a_call_at_the_pause(t, False, handle.cancel)
+        assert isinstance(outcome, TcpError) and outcome.kind == TcpErrorKind.CLOSED, outcome
+        # No close() yet: the refused conversion ended the connection.
+        _assert_reset(peer, len(payload))
+        t.close()
     finally:
         peer.close()
 
