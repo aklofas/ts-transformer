@@ -687,6 +687,8 @@ through the factory's cancel slot can take longer than the end has.
 `finish()` then says what is left: `Broken` ("the connection was lost
 and not replaced: 4 queued messages were not sent"), also after a worker
 that gave up, or `Backpressure` with a connection in place. A connection
+that was lost and not replaced reads `Broken` with nothing queued too (a
+second `finish()` answers `Ok`). A connection
 lost while the sender was idle, with nothing left to send, is not
 dialled again: over `srt://` `finish()` answers `Broken` at once,
 because what the lost connection delivered is not known. Messages that

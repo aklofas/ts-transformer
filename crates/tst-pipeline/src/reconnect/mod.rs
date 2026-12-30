@@ -512,6 +512,8 @@ impl ManagedStatsHandle {
 ///   - `close`: silent no-op; the `closed` flag is already latched before
 ///     the lock attempt, so all subsequent operations exit cleanly — no
 ///     panic.
+///   - `finish`: as `close`, and the first end returns
+///     `TransportError::Broken { .. }`.
 ///   - `cancel_handle` (and the returned handle's `cancel()`): clones
 ///     `Arc`s only — no `inner` lock taken, poison-immune by construction.
 ///     The `active` cancel slot it fires recovers its own lock on poison.
@@ -1314,6 +1316,9 @@ impl<T: Transport + 'static> ManagedTransport<T> {
             if self.latch.is_closed() {
                 return Err(self.latch.error());
             }
+            // Until the next install, as the worker marks it: `finish`
+            // reads it.
+            self.shared.end.lost();
             attempt += 1;
             let Some(wait) = self.policy.next_delay(attempt) else {
                 let max = self.policy.max_attempts.unwrap_or(0);
@@ -1732,7 +1737,13 @@ impl<T: Transport + 'static> Transport for ManagedTransport<T> {
     /// `Backpressure` with one in place, joined to the live inner transport's
     /// own report ([`Transport::finish`]). `ExplicitClose` after a cancel
     /// with something left.
+    ///
+    /// The first end of a wrapper whose connection was lost and not replaced
+    /// reports `Broken` with nothing queued too, as a transport without a
+    /// wrapper does (a dead connection's own error is kept); so does one
+    /// whose inner lock is poisoned.
     fn finish(&mut self) -> Result<(), TransportError> {
+        let first = !self.ended;
         let (inner, woken) = self.end(|t| t.finish());
         // Without an inner transport there is no connection. The report of
         // one this wrapper had to wake says only that.
@@ -1752,6 +1763,18 @@ impl<T: Transport + 'static> Transport for ManagedTransport<T> {
             report = Err(TransportError::Backpressure {
                 msg: RECEIVER_BEHIND.into(),
                 errno_code: None,
+            });
+        } else if first && lost && report.is_ok() {
+            // Nothing is queued, and no connection is in place that could
+            // answer for what the sends before the loss were told.
+            report = Err(if self.inner.is_poisoned() {
+                TransportError::Broken {
+                    msg: "reconnect: inner lock poisoned at the end".into(),
+                    errno_code: None,
+                    cause: BrokenCause::Unspecified,
+                }
+            } else {
+                not_replaced()
             });
         }
         if report.is_err() && self.latch.is_cancelled() {

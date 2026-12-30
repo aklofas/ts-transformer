@@ -717,3 +717,214 @@ fn a_bindings_close_during_an_outage_does_not_wait() {
         assert!(took < scaled(ms(500)), "close {closes}: {took:?}");
     }
 }
+
+/// What a [`Line`] does with a send.
+#[derive(Clone, Copy, PartialEq)]
+enum LineSend {
+    Takes,
+    Breaks,
+    Panics,
+}
+
+/// A connection for a caller that ends the managed transport itself, with no
+/// shell above it: its `finish` answers what it is given.
+#[derive(Clone)]
+struct Line {
+    send: LineSend,
+    finish: Result<(), TransportError>,
+}
+
+impl Line {
+    fn that(send: LineSend) -> Self {
+        Self {
+            send,
+            finish: Ok(()),
+        }
+    }
+}
+
+impl Transport for Line {
+    fn send_bytes(&mut self, _: &[u8]) -> Result<(), TransportError> {
+        match self.send {
+            LineSend::Takes => Ok(()),
+            LineSend::Breaks => Err(broken("the line is dead")),
+            LineSend::Panics => panic!("a send that panics"),
+        }
+    }
+    fn max_payload(&self) -> usize {
+        BUNDLE
+    }
+    fn is_alive(&self) -> bool {
+        self.send == LineSend::Takes
+    }
+    fn close(&mut self) {}
+    fn finish(&mut self) -> Result<(), TransportError> {
+        self.finish.clone()
+    }
+}
+
+/// A managed transport over `first`; every dial gives `replacement`, or fails
+/// without one.
+fn over(first: Line, replacement: Option<Line>, policy: ReconnectPolicy) -> ManagedTransport<Line> {
+    ManagedTransport::new(
+        first,
+        move || replacement.clone().ok_or_else(|| broken("refused")),
+        policy,
+    )
+    .expect("the policy validates")
+}
+
+/// Two attempts, 1 ms apart.
+fn gives_up(mode: ReconnectMode) -> ReconnectPolicy {
+    policy(mode)
+        .with_max_attempts(Some(2))
+        .with_backoff(BackoffStrategy::Constant(ms(1)))
+}
+
+const NOT_REPLACED: &str = "the connection was lost and not replaced";
+
+fn assert_not_replaced(r: &Result<(), TransportError>, row: &str) {
+    assert!(
+        matches!(r, Err(TransportError::Broken { msg, .. }) if msg.contains(NOT_REPLACED)),
+        "{row}: {r:?}"
+    );
+}
+
+/// The replay broke the replacement: the call took its message back, nothing
+/// is queued and no connection is in place. The first end says so; a later
+/// one does nothing, as after any end.
+#[test]
+fn a_finish_after_a_replay_that_broke_reads_broken() {
+    let mut m = over(
+        Line::that(LineSend::Breaks),
+        Some(Line::that(LineSend::Breaks)),
+        gives_up(ReconnectMode::Blocking),
+    );
+    let stats = m.stats_handle();
+    let sent = m.send_bytes(&ts(1));
+    assert!(
+        matches!(sent, Err(TransportError::Broken { .. })),
+        "{sent:?}"
+    );
+    assert_eq!(
+        stats.stats().expect("stats").gap_len,
+        0,
+        "nothing is queued"
+    );
+    assert_not_replaced(&m.finish(), "the first end");
+    assert_eq!(m.finish(), Ok(()), "a later end");
+}
+
+/// The reconnect gave up and the dead connection is still in place: its own
+/// `finish` has nothing to report, the wrapper has. A dead connection that
+/// does report keeps its own, more specific error.
+#[test]
+fn a_finish_after_a_give_up_reads_broken() {
+    let mut m = over(
+        Line::that(LineSend::Breaks),
+        None,
+        gives_up(ReconnectMode::Blocking),
+    );
+    let sent = m.send_bytes(&ts(1));
+    assert!(
+        matches!(sent, Err(TransportError::Broken { .. })),
+        "{sent:?}"
+    );
+    assert_not_replaced(&m.finish(), "a connection that reports nothing");
+
+    let own = TransportError::Broken {
+        msg: "the peer reset the line".into(),
+        errno_code: Some(104),
+        cause: tst_core::transport::BrokenCause::Unspecified,
+    };
+    let dead = Line {
+        send: LineSend::Breaks,
+        finish: Err(own.clone()),
+    };
+    let mut m = over(dead, None, gives_up(ReconnectMode::Blocking));
+    let sent = m.send_bytes(&ts(1));
+    assert!(
+        matches!(sent, Err(TransportError::Broken { .. })),
+        "{sent:?}"
+    );
+    assert_eq!(m.finish(), Err(own), "a connection that reports its own");
+}
+
+/// Without a gap buffer a worker that gave up leaves nothing queued, and the
+/// dead connection in place.
+#[test]
+fn a_finish_after_the_worker_gave_up_without_a_gap_buffer_reads_broken() {
+    let p = gives_up(ReconnectMode::Background)
+        .with_gap_buffer_capacity(0)
+        .with_overflow_policy(OverflowPolicy::DropOldest);
+    let mut m = over(Line::that(LineSend::Breaks), None, p);
+    let reconnecting = m.reconnecting_handle();
+    m.send_bytes(&ts(1)).expect("dropped and counted");
+    wait_until("the give-up", || !reconnecting.load(SeqCst));
+    assert_not_replaced(&m.finish(), "after the give-up");
+}
+
+/// A send that panicked left the connection in a state nobody knows.
+#[test]
+fn a_finish_after_a_send_that_panicked_reads_broken() {
+    let mut m = over(
+        Line::that(LineSend::Panics),
+        None,
+        gives_up(ReconnectMode::Blocking),
+    );
+    let sent = std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| m.send_bytes(&ts(1))));
+    assert!(sent.is_err(), "the row's precondition is not met: no panic");
+    let r = m.finish();
+    assert!(matches!(r, Err(TransportError::Broken { .. })), "{r:?}");
+}
+
+/// A cancel comes first, as for anything else an end has lost.
+#[test]
+fn a_cancelled_finish_without_a_connection_reads_the_cancel() {
+    let mut m = over(
+        Line::that(LineSend::Breaks),
+        None,
+        gives_up(ReconnectMode::Blocking),
+    );
+    let sent = m.send_bytes(&ts(1));
+    assert!(
+        matches!(sent, Err(TransportError::Broken { .. })),
+        "{sent:?}"
+    );
+    m.cancel_handle().expect("a cancel handle").cancel();
+    assert_eq!(m.finish(), Err(TransportError::ExplicitClose));
+}
+
+/// A connection that was replaced is in place: its end has nothing to report,
+/// in either mode.
+#[test]
+fn a_finish_on_a_replaced_connection_is_quiet() {
+    for mode in [ReconnectMode::Blocking, ReconnectMode::Background] {
+        let mut m = over(
+            Line::that(LineSend::Breaks),
+            Some(Line::that(LineSend::Takes)),
+            gives_up(mode),
+        );
+        let reconnecting = m.reconnecting_handle();
+        let stats = m.stats_handle();
+        m.send_bytes(&ts(1)).expect("sent or queued");
+        wait_until("the replacement", || {
+            let s = stats.stats().expect("stats");
+            s.reconnect_successes == 1 && s.gap_len == 0 && !reconnecting.load(SeqCst)
+        });
+        assert_eq!(m.finish(), Ok(()), "{mode:?}");
+    }
+}
+
+/// A connection that was never lost: a cancel alone leaves nothing to report.
+#[test]
+fn a_cancelled_finish_on_a_live_connection_is_quiet() {
+    let mut m = over(
+        Line::that(LineSend::Takes),
+        None,
+        gives_up(ReconnectMode::Blocking),
+    );
+    m.send_bytes(&ts(1)).expect("sent");
+    m.cancel_handle().expect("a cancel handle").cancel();
+    assert_eq!(m.finish(), Ok(()));
+}
