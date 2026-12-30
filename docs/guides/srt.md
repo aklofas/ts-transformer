@@ -61,7 +61,9 @@ The connection model mirrors `std::net::TcpStream` / `TcpListener`:
   the state can still read `Connected` for a moment (libsrt tells the
   receive before it updates the state): read on then too. `SrtTransport`
   and every shell over it do this for you: they read the broken connection
-  on for at most one latency plus 50 ms and then report the break once. On
+  on for at most one latency plus 50 ms and then report the break once
+  (messages libsrt holds longer, after a handshake over 50 ms slower than
+  the later packets, are lost). On
   a `SrtTransport` used both ways, a `send_bytes` that meets the break
   returns `Broken` and every later send `Closed`. When libsrt still holds
   data for the receive side, or a receive is already reading the broken
