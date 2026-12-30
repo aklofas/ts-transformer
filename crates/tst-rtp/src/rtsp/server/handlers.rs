@@ -864,7 +864,7 @@ pub(crate) fn compute_udp_play_target(peer: SocketAddr, client_rtp_port: u16) ->
 /// A PLAY while the stream plays only answers (RFC 2326 §10.5): the
 /// fanout goes on, and RTP-Info names the next sequence number and the RTP
 /// time at the moment of the answer. A fanout that has ended by itself (a
-/// failed send) is not playing any more: PLAY starts a new one.
+/// failed interleaved write) is not playing any more: PLAY starts a new one.
 pub(crate) fn handle_play(
     req: &RtspRequest,
     state: &Arc<ServerState>,
@@ -2780,15 +2780,19 @@ mod tests {
     }
 
     /// A fanout that ended by itself plays no more, so a PLAY starts a new
-    /// one. The first ends on a failed send: its IPv4 socket cannot send to
-    /// an IPv6 address.
+    /// one. The first ends on a failed write: the other end of its stream
+    /// is gone.
     #[tokio::test]
     async fn a_play_after_the_fanout_ended_starts_a_new_one() {
         let state = make_state_with_mount();
-        let (mut session, mut media) = ready_reader(&state, true);
+        let (mut session, mut media) = ready_reader(&state, false);
         let mount = state.mounts.lock().unwrap()["/live"].fanout().clone();
         let play = make_req(RtspMethod::Play, "rtsp://127.0.0.1:8554/live");
-        let good = std::mem::replace(&mut session.peer_addr, "[::1]:0".parse().unwrap());
+        let (gone, other_end) = tokio::io::duplex(64);
+        drop(other_end);
+        let good = session
+            .writer
+            .replace(crate::rtsp::server::session::session_writer(gone));
         assert_eq!(handle_play(&play, &state, &mut session).status, 200);
         mount.send(Bytes::from_static(b"lost")).unwrap();
         let deadline = tokio::time::Instant::now() + std::time::Duration::from_secs(10);
@@ -2801,13 +2805,13 @@ mod tests {
         ) {
             assert!(
                 tokio::time::Instant::now() < deadline,
-                "the send did not fail"
+                "the write did not fail"
             );
             tokio::task::yield_now().await;
         }
         assert_eq!(mount.receiver_count(), 0);
 
-        session.peer_addr = good;
+        session.writer = good;
         assert_eq!(handle_play(&play, &state, &mut session).status, 200);
         assert_eq!(mount.receiver_count(), 1);
         mount.send(Bytes::from_static(b"media")).unwrap();
