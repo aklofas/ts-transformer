@@ -677,7 +677,10 @@ impl Transport for TcpTransport {
                 r
             }),
         );
-        self.stalled = stalled;
+        // An empty message makes no write, and says nothing of the buffer.
+        if !msg.is_empty() {
+            self.stalled = stalled;
+        }
         self.wrote |= wrote;
         match r {
             Ok(()) => {
@@ -1623,6 +1626,25 @@ mod stall_tests {
         let (r, stalled) = run(&FlagCancel::new(), |b| Ok(b.len()));
         assert!(r.is_ok(), "{r:?}");
         assert!(!stalled);
+    }
+
+    /// An empty send writes nothing, so it leaves the last send's stall as
+    /// it was: the stall stands in for the kernel's count of unsent bytes
+    /// where the system gives none. It still succeeds and counts as a send.
+    #[test]
+    fn an_empty_send_leaves_the_stall_as_it_was_loopback() {
+        let l = std::net::TcpListener::bind("127.0.0.1:0").unwrap();
+        let port = l.local_addr().unwrap().port();
+        let mut t = TcpTransport::connect(&format!("tcp://127.0.0.1:{port}")).unwrap();
+        let _peer = l.accept().unwrap();
+        for stalled in [true, false] {
+            t.stalled = stalled;
+            let calls = t.stats().send_calls;
+            t.send_bytes(&[]).expect("an empty send");
+            assert_eq!(t.stalled, stalled, "an empty send changed the stall");
+            assert_eq!(t.stats().send_calls, calls + 1);
+        }
+        assert_eq!(t.stats().bytes_sent, 0);
     }
 
     /// A send refused at entry (a cancel, the size check) leaves the last
