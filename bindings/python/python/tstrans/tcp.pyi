@@ -235,9 +235,10 @@ class Transport:
     def close(self) -> None:
         """Close the transport, in order. After ``cancel_handle().cancel()``
         it resets the connection instead when bytes written to it have not
-        left the machine (on Linux, the kernel holds bytes it has not sent;
-        on macOS and Windows, the last ``send()`` met a full send buffer;
-        a ``tcps://`` connection still holds TLS records). Idempotent."""
+        left the machine (on Linux and Android, the kernel holds bytes it has
+        not sent; on macOS and Windows, the last ``send()`` met a full send
+        buffer; a ``tcps://`` connection still holds TLS records).
+        Idempotent."""
         ...
 
     def stats(self) -> SocketStats:

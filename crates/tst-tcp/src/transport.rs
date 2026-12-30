@@ -806,11 +806,11 @@ impl Transport for TcpTransport {
     /// one wait it can meet is for room for the `close_notify` of a `tcps://`
     /// connection it ends in order: one tick, about 100 ms.
     ///
-    /// Bytes are left when the kernel holds bytes it has not sent (Linux,
-    /// where that count alone decides); on macOS and Windows, which give no
-    /// such count, when the last send met a full send buffer; and on every
-    /// system when a `tcps://` connection holds TLS records not yet written
-    /// to the socket. A reset sends no TLS `close_notify` and discards what
+    /// Bytes are left when the kernel holds bytes it has not sent (Linux and
+    /// Android, where that count alone decides); on macOS and Windows, which
+    /// give no such count, when the last send met a full send buffer; and on
+    /// every system when a `tcps://` connection holds TLS records not yet
+    /// written to the socket. A reset sends no TLS `close_notify` and discards what
     /// the kernel holds, so the peer reads an error, not an end of stream.
     ///
     /// The pipeline shells call this at their end after the caller's cancel.
