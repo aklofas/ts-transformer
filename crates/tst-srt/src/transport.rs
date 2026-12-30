@@ -30,9 +30,12 @@ const ACKNOWLEDGED_PAUSE: Duration = Duration::from_millis(10);
 
 /// How long past one latency from the break the read of a broken
 /// connection goes on. Every message libsrt holds arrived before the break
-/// and falls due one latency after it was sent, so all of it is due within
-/// one latency of the break; the slack covers libsrt's drift correction
-/// between the two clocks and a late wake-up.
+/// and falls due one latency after it was sent, on a clock libsrt sets when
+/// it reads the peer's handshake. So all of it is due within one latency of
+/// the break, plus the time by which the handshake was slower than the
+/// later packets (a slow accept hook counts) until libsrt's drift
+/// correction has taken that out. The slack covers 50 ms of it and of a
+/// late wake-up; what falls due later is lost.
 const DRAIN_SLACK: Duration = Duration::from_millis(50);
 
 /// SRT-backed [`Transport`] and [`tst_core::transport::RecvTransport`] impl.
@@ -84,8 +87,12 @@ const DRAIN_SLACK: Duration = Duration::from_millis(50);
 /// each due message is handed out in order, with a 5 ms pause between
 /// reads, for as long as libsrt holds data in order at the head of its
 /// buffer, at most one latency (the one in effect, negotiated with the
-/// peer) + 50 ms from the break. Then the receive reports `Broken` and the
-/// socket is closed, as before. Messages behind a lost packet are never
+/// peer) + 50 ms from the first receive that met the break. Then the
+/// receive reports `Broken` and the socket is closed, as before. libsrt can
+/// hold messages past that bound, which are then lost, on a young connection
+/// whose handshake took over 50 ms longer to be read than later packets (a
+/// path that was slower at first, or a slow
+/// [`ListenDecider`](crate::ListenDecider)). Messages behind a lost packet are never
 /// due after the break, so on a lossy link the read ends at once there.
 /// The bound limits the waiting, not what is delivered: a caller that
 /// pauses past it still gets, at its next receives, each message libsrt
