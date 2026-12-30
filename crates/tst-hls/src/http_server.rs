@@ -2668,7 +2668,7 @@ mod tests {
     /// its client repeats the connect, a second later.
     #[cfg(target_os = "linux")]
     #[test]
-    fn the_listen_queue_holds_more_than_128_connections_not_yet_accepted() {
+    fn the_listen_queue_holds_more_than_128_connections_not_yet_accepted_loopback() {
         const WAITING: usize = 300;
         let most: usize = std::fs::read_to_string("/proc/sys/net/core/somaxconn")
             .ok()
