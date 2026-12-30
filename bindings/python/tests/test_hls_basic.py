@@ -23,6 +23,7 @@ import sys
 import tempfile
 import urllib.error
 import urllib.request
+from collections.abc import Callable
 
 import pytest
 
@@ -309,6 +310,47 @@ def test_a_builder_builds_a_second_publisher_with_the_same_settings(tmp_path: ob
     second.finish()
     with open(os.path.join(str(tmp_path), "playlist.m3u8")) as f:
         assert "#EXT-X-ENDLIST" in f.read(), "the output directory and the mode were kept"
+
+
+@pytest.mark.parametrize("new_builder", [HlsPublisher.builder, HlsPublisherBuilder])
+def test_a_new_builder_takes_nothing_from_a_builder_that_built(
+    tmp_path: object, new_builder: Callable[[], HlsPublisherBuilder]
+) -> None:
+    """Settings belong to the builder they were set on: a builder made
+    after another one has built starts from the defaults, whichever way it
+    is made."""
+    first_out = os.path.join(str(tmp_path), "first")
+    out = os.path.join(str(tmp_path), "second")
+    os.makedirs(first_out)
+    os.makedirs(out)
+    (
+        HlsPublisher.builder()
+        .no_server()
+        .output_dir(first_out)
+        .basic_auth("alice", "s3cret")
+        .http_limits(max_connections=7)
+        .build()
+        .finish()
+    )
+
+    builder = new_builder()
+    assert builder.http_limits_in_effect().max_connections == 256
+    pub = builder.bind("127.0.0.1:0").output_dir(out).build()
+    try:
+        assert pub.local_addr() is not None, "the new builder builds no server"
+        pub.push_ts(TS_TWO_PACKETS)
+        pub.cut_segment()
+        try:
+            with urllib.request.urlopen(  # noqa: S310
+                f"http://127.0.0.1:{pub.local_port()}/playlist.m3u8", timeout=10
+            ) as reply:
+                status = reply.status
+        except urllib.error.HTTPError as e:
+            status = e.code
+        assert status == 200, "the new builder asks for credentials"
+    finally:
+        pub.close()
+    assert not glob.glob(os.path.join(first_out, "*.ts")), "written to the other builder's directory"
 
 
 def test_a_setter_after_a_refused_build_keeps_the_earlier_settings(
