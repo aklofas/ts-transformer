@@ -135,6 +135,41 @@ class HlsServingTest {
     }
 
     @Test
+    void aRefusedBasicAuthPairLeavesTheEarlierPair(@TempDir Path dir) throws Exception {
+        HlsPublisherBuilder b = HlsPublisher.builder().bind("127.0.0.1:0").outputDir(dir.toString())
+            .mode(HlsMode.VOD).basicAuth("viewer", "s3cret");
+        assertThrows(NullPointerException.class, () -> b.basicAuth("other", null));
+        HlsPublisher pub = b.build();
+        pub.pushTs(onePacket());
+        pub.cutSegment();
+        try (HlsServerHandle h = pub.finishServing()) {
+            HttpClient c = HttpClient.newHttpClient();
+            String url = "http://127.0.0.1:" + h.localPort() + "/playlist.m3u8";
+            String mixed = "Basic " + Base64.getEncoder().encodeToString("other:s3cret".getBytes());
+            assertEquals(401, get(c, url, mixed).statusCode(), "the refused user with the earlier password");
+            String earlier = "Basic " + Base64.getEncoder().encodeToString("viewer:s3cret".getBytes());
+            assertEquals(200, get(c, url, earlier).statusCode());
+        }
+    }
+
+    @Test
+    void aRefusedTlsPairLeavesTheEarlierPair(@TempDir Path dir) throws Exception {
+        String cert = fixture("cert.pem");
+        String key = fixture("key.pem");
+        HlsPublisherBuilder b = HlsPublisher.builder().bind("127.0.0.1:0").outputDir(dir.toString())
+            .mode(HlsMode.VOD).enableTls(cert, key);
+        assertThrows(NullPointerException.class,
+            () -> b.enableTls(dir.resolve("absent.pem").toString(), null));
+        HlsPublisher pub = b.build();
+        pub.pushTs(onePacket());
+        pub.cutSegment();
+        try (HlsServerHandle h = pub.finishServing()) {
+            HttpResponse<String> pl = get(trusting(cert), "https://127.0.0.1:" + h.localPort() + "/playlist.m3u8", null);
+            assertEquals(200, pl.statusCode());
+        }
+    }
+
+    @Test
     void serverHandleShutdownIsIdempotent(@TempDir Path dir) throws Exception {
         HlsPublisher pub = vod(dir);
         pub.pushTs(onePacket());

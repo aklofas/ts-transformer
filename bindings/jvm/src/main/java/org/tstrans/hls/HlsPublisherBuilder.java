@@ -93,10 +93,12 @@ public final class HlsPublisherBuilder {
     /** Playlist mode. */
     public HlsPublisherBuilder mode(HlsMode mode) { this.mode = Objects.requireNonNull(mode, "mode"); return this; }
 
-    /** HTTP Basic auth. */
+    /** HTTP Basic auth. A refused pair leaves the earlier one in place. */
     public HlsPublisherBuilder basicAuth(String user, String password) {
-        this.authUser = Objects.requireNonNull(user, "user");
-        this.authPass = Objects.requireNonNull(password, "password");
+        Objects.requireNonNull(user, "user");
+        Objects.requireNonNull(password, "password");
+        this.authUser = user;
+        this.authPass = password;
         return this;
     }
 
@@ -115,10 +117,12 @@ public final class HlsPublisherBuilder {
         return this;
     }
 
-    /** HTTPS with PEM cert + key file paths. */
+    /** HTTPS with PEM cert + key file paths. A refused pair leaves the earlier one in place. */
     public HlsPublisherBuilder enableTls(String certPath, String keyPath) {
-        this.tlsCert = Objects.requireNonNull(certPath, "certPath");
-        this.tlsKey = Objects.requireNonNull(keyPath, "keyPath");
+        Objects.requireNonNull(certPath, "certPath");
+        Objects.requireNonNull(keyPath, "keyPath");
+        this.tlsCert = certPath;
+        this.tlsKey = keyPath;
         return this;
     }
 
