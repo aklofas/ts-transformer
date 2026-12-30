@@ -504,12 +504,13 @@ cancels a healthy sender there will usually lose what the kernel had not
 yet sent: the receiver reads a connection reset, not the end of the
 stream. To give the receiver time to take everything, end without a
 cancel: `finish()`, or `flush()` then `close()`. The close then waits for
-the receiver: up to twice the round trip (250 ms to 5 s), counted over `tcps://` from
-the last bytes the kernel took, and 5 s at most in all. Those 5 s do not
-count the sends `finish()` or `flush()` makes before the close, which a
-slow receiver holds longer. A receiver that takes
-nothing for that bound, or has not taken everything 5 s into the close,
-still loses what TLS had not written, and `finish()` says so.
+the receiver: up to twice the round trip (250 ms to 5 s; always 250 ms on
+Android and wherever else the system gives no round trip), counted over
+`tcps://` from the last bytes the kernel took, and 5 s at most in all.
+Those 5 s do not count the sends `finish()` or `flush()` makes before the
+close, which a slow receiver holds longer. A receiver that takes nothing
+for that bound, or has not taken everything 5 s into the close, still
+loses what TLS had not written, and `finish()` says so.
 
 `finish()` also reports a connection the receiver reset before the end of
 that wait, and one whose receiver kept sending past the close's limit
