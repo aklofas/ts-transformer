@@ -11406,7 +11406,9 @@ void tst_rtsp_server_builder_auth_digest_sha256(struct TstRtspServerBuilder *bui
  * allocating a new builder. As for `_new`, a URL that carries a user name
  * or a password, a path other than `/`, or a query of the client's own
  * keys (`?transport=tcp`) is taken here and refused by
- * `tst_rtsp_server_builder_start` (`TST_E_INVALID_CONFIG`).
+ * `tst_rtsp_server_builder_start` (`TST_E_INVALID_CONFIG`). Unlike `_new`,
+ * this call does not refuse a host name: the bind at
+ * `tst_rtsp_server_builder_start` resolves it.
  *
  * No-op (with last-error set to `TST_E_INVALID_CONFIG`) if `builder` is
  * NULL, `addr` is NULL, the URL fails to parse, or its query carries a key
