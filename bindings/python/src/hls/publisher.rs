@@ -321,10 +321,9 @@ impl PyHlsPublisher {
 #[pyclass(name = "HlsPublisherBuilder", module = "tstrans.hls")]
 #[derive(Default)]
 pub(crate) struct PyHlsPublisherBuilder {
-    /// Stored as `Option` because `build` consumes the Rust builder, so it
-    /// `take()`s the value and a second `build` finds `None`. The setters
-    /// mutate the builder in place.
-    inner: Option<HlsPublisherBuilder>,
+    /// The setters mutate the builder in place; `build` reads it, so it
+    /// keeps its settings for another `build`.
+    inner: HlsPublisherBuilder,
 }
 
 impl PyHlsPublisherBuilder {
@@ -333,7 +332,7 @@ impl PyHlsPublisherBuilder {
     where
         F: FnOnce(&mut HlsPublisherBuilder),
     {
-        f(self.inner.get_or_insert_with(Default::default));
+        f(&mut self.inner);
         Ok(())
     }
 }
@@ -342,9 +341,7 @@ impl PyHlsPublisherBuilder {
 impl PyHlsPublisherBuilder {
     #[new]
     fn new() -> Self {
-        Self {
-            inner: Some(HlsPublisherBuilder::new()),
-        }
+        Self::default()
     }
 
     /// HTTP server bind address (e.g. `"127.0.0.1:0"` for an OS-assigned
@@ -536,12 +533,7 @@ impl PyHlsPublisherBuilder {
     /// The HTTP limits the builder holds now (`HttpLimits`): the defaults,
     /// with what `from_url` and `http_limits` set.
     fn http_limits_in_effect(&self) -> PyHttpLimits {
-        let limits = self
-            .inner
-            .as_ref()
-            .map(|b| b.config().http_limits)
-            .unwrap_or_default();
-        PyHttpLimits::from(&limits)
+        PyHttpLimits::from(&self.inner.config().http_limits)
     }
 
     /// Enable HTTPS by supplying PEM cert + key file paths. Compiled in
@@ -572,19 +564,18 @@ impl PyHlsPublisherBuilder {
                 BindingError::new(BindingErrorKind::HlsUrl, redact_url(&e.to_string())),
             )
         })?;
-        slf.inner = Some(b);
+        slf.inner = b;
         Ok(slf)
     }
 
     /// Build the `HlsPublisher` (binds the HTTP server immediately, unless
     /// `no_server()` was called).
     /// Raises `HlsError(BIND_FAILED)` / `HlsError(INVALID_CONFIG)` /
-    /// `HlsError(TLS_DISABLED)` per the failure.
+    /// `HlsError(TLS_DISABLED)` per the failure. The builder keeps its
+    /// settings, also after a refused build: another `build()` builds
+    /// another publisher with them.
     fn build(&mut self, py: Python<'_>) -> PyResult<PyHlsPublisher> {
-        let b = self
-            .inner
-            .take()
-            .ok_or_else(|| PyRuntimeError::new_err("HlsPublisherBuilder already consumed"))?;
+        let b = &self.inner;
         let pub_ = crate::util::allow_threads_parking(py, || b.build())
             .map_err(|e| raise(py, &HLS, BindingError::from(e)))?;
         Ok(PyHlsPublisher::from_inner(pub_))
