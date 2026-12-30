@@ -219,7 +219,7 @@ fn warn_if_clamped(opt: &str, sysctl: &str, requested: usize, effective: usize) 
 /// Apply multicast SEND-side knobs (TTL + iface).
 ///
 /// `ttl`: optional TTL for IPv4 (`IP_MULTICAST_TTL`) or hop limit for IPv6
-///        (`IPV6_MULTICAST_HOPS`). `None` keeps the OS default.
+///        (`IPV6_MULTICAST_HOPS`). `None` sets [`MCAST_DEFAULT_TTL`].
 /// `iface`: optional outgoing interface (literal IPv4 address; see
 ///          [`apply_multicast_iface`] for limitations).
 ///
