@@ -33,8 +33,8 @@ const PUBLISHER_RECV_BUFFER: u64 = 0;
 const READER_SEND_BUFFER: u64 = 0;
 
 /// The most frames a mount's queue may hold: the smallest power of two
-/// that holds the largest access unit the server takes (8 MiB, 6 513 frames)
-/// whole.
+/// that holds the largest access unit the server takes from a publisher
+/// (8 MiB, 6 513 frames) whole.
 pub(crate) const MAX_FANOUT_CAPACITY: usize = 8_192;
 
 /// Challenge scheme the server offers a client that must authenticate.
@@ -328,6 +328,13 @@ impl RtspServerBuilder {
     /// peer; the per-peer dropped-frame counter ticks but the muxer is
     /// not back-pressured. The channel holds `frames` rounded up to a
     /// power of two. Defaults to 256, at most 8 192.
+    ///
+    /// A frame carries up to 1 316 bytes of MPEG-TS, and one push queues all
+    /// its frames at once: at the default a push of more than about 337 kB
+    /// (256 × 1 316 bytes) can cost a reader the first frames of that very
+    /// push. Set more frames than the largest key frame takes, about 390 for
+    /// one of 500 000 bytes, with room for what a slow reader has still to
+    /// send.
     ///
     /// The channel is allocated whole when a mount is made: 56 bytes a frame
     /// (64 on macOS), and up to about 1.4 KB a frame while a reader lags. A

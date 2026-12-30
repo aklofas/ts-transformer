@@ -2874,6 +2874,11 @@ try (RtspServer server = RtspServer.start(cfg);
   `endPublishMountOnPublisherExit`, `publishIdleTimeoutMs`, `allowUdpMedia`,
   `acceptDigestWithoutQop`, `maxReaders`, `undeliveredTimeoutMs`,
   `writeTimeoutMs`, `publisherRecvBuffer`, `readerSendBuffer`.
+- **`fanoutCapacity(n)` is the frames a mount queues for its readers**, 1 to
+  8192 (256 by default); any other value makes `build()` throw
+  `IllegalArgumentException`. A frame carries up to 1 316 bytes and one push
+  queues all its frames at once, so set more than the largest key frame takes
+  (about 390 for one of 500 000 bytes).
 - **`maxReaders(n)` caps reader sessions.** A reader holds a slot from its
   SETUP to the end of its role (TEARDOWN, a refusal on its own mount, the end
   of its connection); readers of a multicast mount count, publishers do not.
