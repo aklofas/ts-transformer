@@ -605,11 +605,12 @@ impl<P: Publisher + Send> MuxPublisher<P> {
     /// as rule 4 on [`Segmented`] describes (a restarted timeline; a raw
     /// 33-bit PTS wrap is not one), also begins one, as does, with `min`, an
     /// AU already `min + 499 ms` past the segment's start (a forward gap).
-    /// See [`Segmented`] for the full rules. Choose the GOP so that a multiple of it is at least `min`
-    /// and less than `min + 499 ms`, and in a stream that starts on a
-    /// keyframe, at a steady cadence, every segment opens PAT → PMT → IDR
-    /// (RFC 8216 §3). The stream-head AU (no open segment
-    /// yet) opens the first segment without a spurious zero-duration cut.
+    /// See [`Segmented`] for the full rules. Choose the GOP so that a
+    /// multiple of it is at least `min` and less than `min + 499 ms`, and in
+    /// a stream that starts on a keyframe, at a steady cadence, every segment
+    /// opens PAT → PMT → IDR (RFC 8216 §3). The stream-head AU (no open
+    /// segment yet) opens the first segment without a spurious zero-duration
+    /// cut.
     pub fn push_video(
         &self,
         nal: &[u8],
