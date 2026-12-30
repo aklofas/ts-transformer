@@ -1044,7 +1044,7 @@ pub(crate) unsafe fn demux_receiver_get_socket_stats<R: RecvTransport, S>(
 }
 
 /// Generic body for `tst_*_demux_receiver_get_stream_codec_stats`. `on` names the
-/// handle in the not-found message ("tcp mux sender").
+/// handle in the not-found message ("tcp demux receiver").
 ///
 /// # Safety
 /// `out` must be a valid writable `*mut TstStreamCodecStats` when non-null.
@@ -1219,7 +1219,7 @@ pub(crate) unsafe fn managed_demux_receiver_get_socket_stats<R: RecvTransport, S
 }
 
 /// Generic body for `tst_managed_*_demux_receiver_get_stream_codec_stats`. `on` names the
-/// handle in the not-found message ("tcp mux sender").
+/// handle in the not-found message ("demux receiver").
 ///
 /// # Safety
 /// `out` must be a valid writable `*mut TstStreamCodecStats` when non-null.
