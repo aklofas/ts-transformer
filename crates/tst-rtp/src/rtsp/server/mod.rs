@@ -618,7 +618,7 @@ fn seq_from(fill: impl FnOnce(&mut [u8]) -> Result<(), getrandom::Error>) -> u16
 /// form to be deterministic + readable.
 ///
 /// `host` is the server's bind host (interpolated into the request
-/// URI); `port` is the listener's bound port. `mount_path` includes the
+/// URI, an IPv6 literal in brackets); `port` is the listener's bound port. `mount_path` includes the
 /// leading slash. The client doesn't ACK this request — there's no
 /// response we wait for.
 pub(crate) fn build_notice_5402_announce(
@@ -635,7 +635,15 @@ pub(crate) fn build_notice_5402_announce(
     // TEARDOWN with `Terminate-Reason`). 5402 = "Server-Initiated TEARDOWN".
     let mut out = Vec::with_capacity(256);
     out.extend_from_slice(b"ANNOUNCE rtsp://");
-    out.extend_from_slice(host.as_bytes());
+    // The bind host is stored without brackets; only an IPv6 literal holds
+    // a ':' (RFC 3986 section 3.2.2).
+    if host.contains(':') {
+        out.push(b'[');
+        out.extend_from_slice(host.as_bytes());
+        out.push(b']');
+    } else {
+        out.extend_from_slice(host.as_bytes());
+    }
     out.push(b':');
     out.extend_from_slice(port.to_string().as_bytes());
     out.extend_from_slice(mount_path.as_bytes());
@@ -2331,6 +2339,29 @@ mod graceful_shutdown_tests {
     use super::*;
     use crate::rtsp::server::mount::{MountEntry, MountState};
     use tokio::io::DuplexStream;
+
+    /// The Notice's request URI names an IPv6 host in brackets; an IPv4
+    /// address and a name are written as they are.
+    #[test]
+    fn the_notice_brackets_an_ipv6_host_and_no_other() {
+        let request_line = |host: &str| {
+            let notice = build_notice_5402_announce(host, 8554, "/live", "abc", 7, "tst-rtp/0");
+            let text = String::from_utf8(notice).unwrap();
+            text.lines().next().unwrap().to_owned()
+        };
+        assert_eq!(
+            request_line("::1"),
+            "ANNOUNCE rtsp://[::1]:8554/live RTSP/1.0"
+        );
+        assert_eq!(
+            request_line("127.0.0.1"),
+            "ANNOUNCE rtsp://127.0.0.1:8554/live RTSP/1.0"
+        );
+        assert_eq!(
+            request_line("camera.example"),
+            "ANNOUNCE rtsp://camera.example:8554/live RTSP/1.0"
+        );
+    }
 
     #[test]
     fn stop_iterates_and_cancels_active_sessions() {
