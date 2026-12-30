@@ -937,6 +937,25 @@ def test_a_temporary_transport_converts_into_a_working_shell() -> None:
         listener.close()
 
 
+def test_a_conversion_does_not_make_the_transports_cancel_handles_read_cancelled() -> None:
+    """Nobody cancelled: a handle taken from the transport before or after
+    the conversion answers `False`, and the shell works."""
+    client, accepted, listener = _accepted_pair()
+    try:
+        early = accepted.cancel_handle()
+        tx = accepted.into_sender()
+        try:
+            late = accepted.cancel_handle()
+            assert early.is_cancelled() is False, "the handle taken before the conversion"
+            assert late.is_cancelled() is False, "the handle taken after the conversion"
+            _send_and_read(tx, client)
+        finally:
+            tx.close()
+    finally:
+        client.close()
+        listener.close()
+
+
 def test_closing_a_converted_transport_leaves_its_shell_working() -> None:
     client, accepted, listener = _accepted_pair()
     try:
