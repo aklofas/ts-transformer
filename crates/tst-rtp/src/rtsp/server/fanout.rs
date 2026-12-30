@@ -136,7 +136,11 @@ impl PeerDropCounter {
 /// - The reader's role ended while a TCP-interleaved frame waited for the
 ///   writer; that frame is not written.
 /// - The broadcast channel is closed (mount removed / server shutting down).
-/// - The peer transport returns a fatal I/O error.
+/// - A TCP-interleaved write fails: the connection has ended.
+///
+/// A UDP send that fails loses that packet only, as on a multicast mount:
+/// the reader's session goes on, so its media does too. A reader that is
+/// gone shows no liveness and is ended by the session's idle bound.
 ///
 /// Every exit lands at a FRAME BOUNDARY: a frame write runs to completion
 /// inside its select arm, and the cancel arms are polled first (`biased;`)
@@ -184,6 +188,8 @@ pub(crate) fn spawn_peer_fanout(
             Vec::with_capacity(RTP_HEADER_LEN + crate::url::DEFAULT_PKT_SIZE);
         let mut framed: Vec<u8> =
             Vec::with_capacity(4 + RTP_HEADER_LEN + crate::url::DEFAULT_PKT_SIZE);
+        // One warning per run of failed UDP sends, not one per packet.
+        let mut failing = false;
         loop {
             tokio::select! {
                 // Cancel arms first, biased: when a payload and a cancel are
@@ -218,15 +224,22 @@ pub(crate) fn spawn_peer_fanout(
 
                         match &transport {
                             PeerTransport::Udp { socket, peer_addr } => {
-                                if let Err(e) = socket.send_to(&datagram, *peer_addr).await {
-                                    tracing::warn!(
-                                        target: "tst_rtp::server",
-                                        peer = %peer_addr, error = %e,
-                                        "UDP send failed; exiting fanout task"
-                                    );
-                                    return;
+                                match socket.send_to(&datagram, *peer_addr).await {
+                                    Ok(_) => {
+                                        sent.add(datagram.len());
+                                        failing = false;
+                                    }
+                                    Err(e) => {
+                                        if !failing {
+                                            tracing::warn!(
+                                                target: "tst_rtp::server",
+                                                peer = %peer_addr, error = %e,
+                                                "UDP send failed; packets to this reader are lost until a send succeeds"
+                                            );
+                                        }
+                                        failing = true;
+                                    }
                                 }
-                                sent.add(datagram.len());
                             }
                             PeerTransport::Interleaved { writer, rtp_channel, role_ended, probe } => {
                                 // RFC 7826 §14: `$<channel:u8><length:u16-BE><payload>`.
@@ -440,35 +453,187 @@ mod tests {
         let _ = handle.await;
     }
 
-    /// A UDP send that fails ends the fanout and counts nothing. A socket
+    /// UDP sends that keep failing count nothing and do not end the fanout:
+    /// it numbers the next frame, and its cancel still ends it. A socket
     /// bound to an IPv4 address cannot send to an IPv6 one, on every
     /// platform.
     #[tokio::test]
-    async fn a_failed_udp_send_is_not_counted() {
+    async fn a_failed_udp_send_is_not_counted_and_does_not_end_the_fanout() {
+        let bound = std::time::Duration::from_secs(10);
         let send_sock = Arc::new(UdpSocket::bind("127.0.0.1:0").await.unwrap());
         let (tx, rx) = broadcast::channel::<Bytes>(8);
         let sent = Arc::new(SentCounters::default());
+        let cancel = CancellationToken::new();
+        let seq = Arc::new(AtomicU16::new(1));
         let handle = spawn_peer_fanout(
             rx,
             PeerTransport::Udp {
                 socket: send_sock,
                 peer_addr: "[::1]:9".parse().unwrap(),
             },
-            CancellationToken::new(),
+            cancel.clone(),
             CancellationToken::new(),
             1,
-            Arc::new(AtomicU16::new(1)),
+            Arc::clone(&seq),
             RtpClock::new(0),
             Arc::new(PeerDropCounter::default()),
             Arc::clone(&sent),
         );
         tx.send(Bytes::from_static(&[0x47; 188])).unwrap();
-        tokio::time::timeout(std::time::Duration::from_secs(10), handle)
+        tx.send(Bytes::from_static(&[0x47; 188])).unwrap();
+        // The second frame is numbered only after the first one's send failed.
+        let deadline = tokio::time::Instant::now() + bound;
+        while seq.load(Ordering::Relaxed) < 3 {
+            assert!(
+                !handle.is_finished(),
+                "the fanout ended at a failed send, with {} frame(s) numbered",
+                seq.load(Ordering::Relaxed) - 1
+            );
+            assert!(
+                tokio::time::Instant::now() < deadline,
+                "the second frame was not numbered"
+            );
+            tokio::task::yield_now().await;
+        }
+        cancel.cancel();
+        tokio::time::timeout(bound, handle)
             .await
-            .expect("the fanout ends on the failed send")
+            .expect("the cancel ends the fanout")
             .unwrap();
         assert_eq!(sent.packets.load(Ordering::Acquire), 0);
         assert_eq!(sent.bytes.load(Ordering::Relaxed), 0);
+    }
+
+    /// A UDP send that fails loses that packet only: it counts nothing, its
+    /// sequence number is not used again, and the fanout sends the next
+    /// frame. A datagram over the largest UDP payload fails on every
+    /// platform, and the frames are sent in order, so the failed send has
+    /// happened when the next frame arrives.
+    #[tokio::test]
+    async fn a_failed_udp_send_loses_that_packet_only() {
+        let bound = std::time::Duration::from_secs(10);
+        let peer = UdpSocket::bind("127.0.0.1:0").await.unwrap();
+        let send_sock = Arc::new(UdpSocket::bind("127.0.0.1:0").await.unwrap());
+        let (tx, rx) = broadcast::channel::<Bytes>(8);
+        let sent = Arc::new(SentCounters::default());
+        let cancel = CancellationToken::new();
+        let _task = spawn_peer_fanout(
+            rx,
+            PeerTransport::Udp {
+                socket: send_sock,
+                peer_addr: peer.local_addr().unwrap(),
+            },
+            cancel.clone(),
+            CancellationToken::new(),
+            1,
+            Arc::new(AtomicU16::new(7)),
+            RtpClock::new(0),
+            Arc::new(PeerDropCounter::default()),
+            Arc::clone(&sent),
+        );
+        tx.send(Bytes::from(vec![0x47; 70_000])).unwrap();
+        tx.send(Bytes::from_static(&[0x47; 188])).unwrap();
+        let mut buf = [0u8; 2048];
+        let n = tokio::time::timeout(bound, peer.recv(&mut buf))
+            .await
+            .expect("the frame after the failed send within the deadline")
+            .unwrap();
+        assert_eq!(n, RTP_HEADER_LEN + 188);
+        assert_eq!(
+            u16::from_be_bytes([buf[2], buf[3]]),
+            8,
+            "the lost packet keeps its sequence number"
+        );
+        // The add follows the send, so wait for it with a deadline.
+        let deadline = tokio::time::Instant::now() + bound;
+        while sent.packets.load(Ordering::Acquire) < 1 {
+            assert!(tokio::time::Instant::now() < deadline, "packet not counted");
+            tokio::task::yield_now().await;
+        }
+        assert_eq!(sent.packets.load(Ordering::Acquire), 1);
+        assert_eq!(
+            sent.bytes.load(Ordering::Relaxed),
+            (RTP_HEADER_LEN + 188) as u64
+        );
+        cancel.cancel();
+    }
+
+    /// Counts the fanout's warnings of a failed send (those that carry an
+    /// `error` field).
+    struct FailedSendWarnings(Arc<std::sync::atomic::AtomicUsize>);
+
+    impl tracing::Subscriber for FailedSendWarnings {
+        fn enabled(&self, _: &tracing::Metadata<'_>) -> bool {
+            true
+        }
+        fn new_span(&self, _: &tracing::span::Attributes<'_>) -> tracing::span::Id {
+            tracing::span::Id::from_u64(1)
+        }
+        fn record(&self, _: &tracing::span::Id, _: &tracing::span::Record<'_>) {}
+        fn record_follows_from(&self, _: &tracing::span::Id, _: &tracing::span::Id) {}
+        fn event(&self, event: &tracing::Event<'_>) {
+            let m = event.metadata();
+            if *m.level() == tracing::Level::WARN
+                && m.target() == "tst_rtp::server"
+                && m.fields().field("error").is_some()
+            {
+                self.0.fetch_add(1, Ordering::Relaxed);
+            }
+        }
+        fn enter(&self, _: &tracing::span::Id) {}
+        fn exit(&self, _: &tracing::span::Id) {}
+    }
+
+    /// One warning per run of failed UDP sends: three failures in a row give
+    /// one, and a failure after a successful send gives the next. The test
+    /// runtime has one thread, so the fanout task logs to the subscriber
+    /// this thread sets; a datagram over the largest UDP payload fails on
+    /// every platform, and the frames are sent in order, so each failure
+    /// has been logged when the frame behind it arrives.
+    #[tokio::test]
+    async fn a_run_of_failed_udp_sends_gives_one_warning() {
+        let warnings = Arc::new(std::sync::atomic::AtomicUsize::new(0));
+        // With a single subscriber alive, a callsite another test's thread
+        // reaches first is cached as of no interest to anyone; a second
+        // one makes every callsite ask each subscriber.
+        let _second = tracing::Dispatch::new(tracing::subscriber::NoSubscriber::default());
+        let _logs = tracing::subscriber::set_default(FailedSendWarnings(Arc::clone(&warnings)));
+        let peer = UdpSocket::bind("127.0.0.1:0").await.unwrap();
+        let send_sock = Arc::new(UdpSocket::bind("127.0.0.1:0").await.unwrap());
+        let (tx, rx) = broadcast::channel::<Bytes>(16);
+        let cancel = CancellationToken::new();
+        let _task = spawn_peer_fanout(
+            rx,
+            PeerTransport::Udp {
+                socket: send_sock,
+                peer_addr: peer.local_addr().unwrap(),
+            },
+            cancel.clone(),
+            CancellationToken::new(),
+            1,
+            Arc::new(AtomicU16::new(1)),
+            RtpClock::new(0),
+            Arc::new(PeerDropCounter::default()),
+            Arc::default(),
+        );
+        let fails = || Bytes::from(vec![0x47; 70_000]);
+        let mut buf = [0u8; 2048];
+        for (failures, warned) in [(3, 1), (1, 2)] {
+            for _ in 0..failures {
+                tx.send(fails()).unwrap();
+            }
+            tx.send(Bytes::from_static(&[0x47; 188])).unwrap();
+            tokio::time::timeout(std::time::Duration::from_secs(10), peer.recv(&mut buf))
+                .await
+                .expect("the frame after the failed sends within the deadline")
+                .unwrap();
+            assert_eq!(
+                warnings.load(Ordering::Relaxed),
+                warned,
+                "after {failures} failed sends and a sent frame"
+            );
+        }
+        cancel.cancel();
     }
 
     /// An interleaved write that fails ends the fanout and counts nothing:
