@@ -13,6 +13,11 @@ use tokio::net::TcpListener;
 use crate::error::RtspServerError;
 use crate::rtsp::server::ServerState;
 
+/// How long the accept loop waits before it asks again after an accept that
+/// failed for a cause that can last (no free descriptor, no memory): such an
+/// accept fails again at once, with the connection still waiting.
+const ACCEPT_RETRY_PAUSE: std::time::Duration = std::time::Duration::from_millis(100);
+
 /// Run the accept loop until cancellation or unrecoverable error.
 ///
 /// Reports the bind outcome (address or typed error) through
@@ -98,6 +103,11 @@ async fn run_listener_with(
     // `None` once `stop()` has begun: the socket is closed and nothing is
     // accepted, while the sessions live on to be sent their Notice.
     let mut listener = Some(listener);
+    // Set by an accept that failed for a cause that can last: the time
+    // before which the next one is not asked for, and how many have failed
+    // since one succeeded.
+    let mut retry_at: Option<tokio::time::Instant> = None;
+    let mut failed: u64 = 0;
     loop {
         // Reap finished sessions at every turn, so the set stays as small as
         // the live count: the biased pick below takes a waiting connection
@@ -125,9 +135,17 @@ async fn run_listener_with(
                 drain_sessions(&mut sessions, state.builder.graceful_shutdown_drain).await;
                 return Ok(());
             }
-            accept_res = accept(listener.as_ref()) => {
+            accept_res = accept(listener.as_ref(), retry_at) => {
                 match accept_res {
                     Ok((tcp, peer)) => {
+                        if failed > 0 {
+                            tracing::info!(
+                                target: "tst_rtp::server",
+                                failed,
+                                "accepting again"
+                            );
+                            failed = 0;
+                        }
                         #[cfg(test)]
                         tests::SET_AT_ACCEPT.with_borrow_mut(|s| {
                             s.push((sessions.len(), state.active_sessions.load(Ordering::Relaxed)));
@@ -257,12 +275,36 @@ async fn run_listener_with(
                             }
                         });
                     }
-                    Err(e) => {
+                    // That connection is gone from the queue, and the next
+                    // one may be sound.
+                    Err(e) if lost_its_connection(&e) => {
                         tracing::warn!(
                             target: "tst_rtp::server",
                             error = %e,
                             "accept failed; continuing"
                         );
+                    }
+                    // Any other failure repeats at once for as long as its
+                    // cause lasts: wait before the retry, and warn of the
+                    // first of a run only.
+                    Err(e) => {
+                        retry_at = Some(tokio::time::Instant::now() + ACCEPT_RETRY_PAUSE);
+                        failed += 1;
+                        if failed == 1 {
+                            tracing::warn!(
+                                target: "tst_rtp::server",
+                                error = %e,
+                                "accept failed; retrying every {} ms, further failures are logged at debug level",
+                                ACCEPT_RETRY_PAUSE.as_millis()
+                            );
+                        } else {
+                            tracing::debug!(
+                                target: "tst_rtp::server",
+                                error = %e,
+                                failed,
+                                "accept failed again"
+                            );
+                        }
                     }
                 }
             }
@@ -272,10 +314,15 @@ async fn run_listener_with(
     }
 }
 
-/// The next connection on `listener`; never resolves once it is closed.
+/// The next connection on `listener`, asked for no earlier than `not_before`;
+/// never resolves once it is closed.
 async fn accept(
     listener: Option<&TcpListener>,
+    not_before: Option<tokio::time::Instant>,
 ) -> std::io::Result<(tokio::net::TcpStream, std::net::SocketAddr)> {
+    if let Some(at) = not_before {
+        tokio::time::sleep_until(at).await;
+    }
     match listener {
         #[cfg(not(test))]
         Some(l) => l.accept().await,
@@ -283,6 +330,16 @@ async fn accept(
         Some(l) => tests::scripted_or(l.accept()).await,
         None => std::future::pending().await,
     }
+}
+
+/// Whether a failed accept took its connection with it: the peer gave it up
+/// while it waited to be accepted.
+fn lost_its_connection(e: &std::io::Error) -> bool {
+    use std::io::ErrorKind::{ConnectionAborted, ConnectionRefused, ConnectionReset};
+    matches!(
+        e.kind(),
+        ConnectionAborted | ConnectionRefused | ConnectionReset
+    )
 }
 
 /// Flips the shared "sessions ended" flag when the listener task is done,
@@ -308,6 +365,7 @@ async fn drain_sessions(sessions: &mut tokio::task::JoinSet<()>, drain: std::tim
 mod tests {
     use super::*;
     use crate::rtsp::server::builder::RtspServerBuilder;
+    use crate::rtsp::server::socket::tests::Lines;
     use crate::rtsp::server::test_state_with;
     use std::time::Duration;
     use tokio::time::{Instant, timeout};
@@ -319,6 +377,9 @@ mod tests {
         /// socket.
         static ACCEPTS: std::cell::RefCell<std::collections::VecDeque<Accepted>> =
             const { std::cell::RefCell::new(std::collections::VecDeque::new()) };
+        /// When each of those answers was given.
+        static ANSWERED: std::cell::RefCell<Vec<Instant>> =
+            const { std::cell::RefCell::new(Vec::new()) };
         /// The session tasks in the set and the live sessions, at each
         /// connection accepted on this thread.
         pub(super) static SET_AT_ACCEPT: std::cell::RefCell<Vec<(usize, usize)>> =
@@ -330,7 +391,10 @@ mod tests {
     pub(super) async fn scripted_or(socket: impl Future<Output = Accepted>) -> Accepted {
         let mut socket = std::pin::pin!(socket);
         std::future::poll_fn(|cx| match ACCEPTS.with_borrow_mut(|a| a.pop_front()) {
-            Some(answer) => std::task::Poll::Ready(answer),
+            Some(answer) => {
+                ANSWERED.with_borrow_mut(|at| at.push(Instant::now()));
+                std::task::Poll::Ready(answer)
+            }
             None => socket.as_mut().poll(cx),
         })
         .await
@@ -398,6 +462,114 @@ mod tests {
             "an ended session's task was in the set a turn after it ended \
              (tasks in the set, live sessions)"
         );
+
+        state.cancel_token.cancel();
+        listener.await.unwrap().unwrap();
+    }
+
+    /// An accept that fails as it does with no free descriptor.
+    fn no_descriptor() -> Accepted {
+        Err(std::io::Error::other("no descriptor is free"))
+    }
+
+    /// An accept that fails for a cause that lasts fails again at once, so
+    /// the loop waits before each retry and warns of the first failure only;
+    /// it takes the next connection when the cause is gone, and the stop
+    /// signal closes the listening socket in the middle of a wait.
+    #[tokio::test(start_paused = true)]
+    async fn a_failing_accept_is_retried_after_a_pause_and_warned_of_once() {
+        let lines = Lines::default();
+        let _logs = tracing::subscriber::set_default(lines.clone());
+        let state = test_state_with(RtspServerBuilder::new("rtsp://127.0.0.1:0").unwrap());
+        let (_client, accepted) = a_connection().await;
+        ACCEPTS.with_borrow_mut(|a| {
+            a.extend([
+                no_descriptor(),
+                no_descriptor(),
+                no_descriptor(),
+                Ok(accepted),
+                no_descriptor(),
+            ]);
+        });
+        let listener = tokio::spawn(run_listener_with(
+            state.clone(),
+            tokio::task::JoinSet::new(),
+        ));
+        until("the accept after the connection has failed", || {
+            ANSWERED.with_borrow(|at| at.len() == 5)
+        })
+        .await;
+        let failed_last = ANSWERED.with_borrow(|at| at[4]);
+        // The loop is in its wait after that failure.
+        state.stop_accepting.cancel();
+        let mut closed = state.listener_closed.subscribe();
+        closed.wait_for(|closed| *closed).await.unwrap();
+        assert!(
+            failed_last.elapsed() < ACCEPT_RETRY_PAUSE,
+            "the stop signal waited out the pause after a failed accept"
+        );
+
+        let at = ANSWERED.with_borrow(|at| at.clone());
+        for (n, retry) in at[..4].windows(2).enumerate() {
+            let waited = retry[1] - retry[0];
+            assert!(
+                waited >= ACCEPT_RETRY_PAUSE && waited < 2 * ACCEPT_RETRY_PAUSE,
+                "the accept after failure {} came after {waited:?}",
+                n + 1
+            );
+        }
+        assert_eq!(
+            at[4] - at[3],
+            Duration::ZERO,
+            "an accept after an accepted connection waited"
+        );
+        assert_eq!(
+            SET_AT_ACCEPT.with_borrow(|s| s.len()),
+            1,
+            "the connection behind the failures was not accepted"
+        );
+        let warned: Vec<_> = lines
+            .warnings()
+            .into_iter()
+            .filter(|l| l.contains("accept failed"))
+            .collect();
+        assert_eq!(warned.len(), 2, "one warning a run of failures: {warned:?}");
+        let again: Vec<_> = lines
+            .of("INFO")
+            .into_iter()
+            .filter(|l| l.contains("accepting again"))
+            .collect();
+        assert_eq!(again.len(), 1, "{again:?}");
+        assert!(again[0].contains("failed=3"), "{again:?}");
+
+        state.cancel_token.cancel();
+        listener.await.unwrap().unwrap();
+    }
+
+    /// A connection that failed before it was accepted is gone from the
+    /// queue: the next one is asked for at once.
+    #[tokio::test(start_paused = true)]
+    async fn an_accept_that_lost_its_connection_delays_no_other() {
+        let state = test_state_with(RtspServerBuilder::new("rtsp://127.0.0.1:0").unwrap());
+        let (_client, accepted) = a_connection().await;
+        ACCEPTS.with_borrow_mut(|a| {
+            a.extend([
+                Err(std::io::ErrorKind::ConnectionAborted.into()),
+                Err(std::io::ErrorKind::ConnectionReset.into()),
+                Err(std::io::ErrorKind::ConnectionRefused.into()),
+                Ok(accepted),
+            ]);
+        });
+        let listener = tokio::spawn(run_listener_with(
+            state.clone(),
+            tokio::task::JoinSet::new(),
+        ));
+        until("the connection is accepted", || {
+            SET_AT_ACCEPT.with_borrow(|s| s.len() == 1)
+        })
+        .await;
+        let at = ANSWERED.with_borrow(|at| at.clone());
+        assert_eq!(at[3] - at[0], Duration::ZERO);
 
         state.cancel_token.cancel();
         listener.await.unwrap().unwrap();
