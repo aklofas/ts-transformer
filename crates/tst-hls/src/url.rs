@@ -409,6 +409,21 @@ mod tests {
         ));
     }
 
+    /// A URL with a slash missing after its scheme and a `://` further on:
+    /// the text before that `://` is no scheme and can hold a secret, so the
+    /// refusal names it in neither rendering. A wrong scheme is still named.
+    #[test]
+    fn a_malformed_scheme_text_is_withheld_from_the_refusal() {
+        let e = HlsUrl::parse("hls:/127.0.0.1:8080?auth_user=u&auth_pass=PRIVATE&typo=OTHER&cors_origin=https://ui.example").unwrap_err();
+        assert!(matches!(e, UrlError::BadScheme { .. }), "{e:?}");
+        for text in [e.to_string(), format!("{e:?}")] {
+            assert!(!text.contains("PRIVATE"), "{text}");
+            assert!(text.contains("<redacted>"), "{text}");
+        }
+        let e = HlsUrl::parse("hls2://host:8080").unwrap_err();
+        assert!(e.to_string().contains("got 'hls2'"), "{e}");
+    }
+
     #[test]
     fn rejects_bad_scheme() {
         assert!(matches!(

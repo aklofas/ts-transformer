@@ -24,6 +24,10 @@ pub struct ParsedUrl<'a> {
     /// `"rtsps"`). Returned verbatim — the parser does NOT case-fold;
     /// callers that need case-insensitive comparison should use
     /// `eq_ignore_ascii_case` or canonicalize at their layer.
+    ///
+    /// Text before the first `://` that is not a scheme by RFC 3986 (a
+    /// letter, then letters, digits, `+`, `-`, `.`) reads `<redacted>`: it
+    /// is the head of a malformed URL and can hold a secret.
     pub scheme: &'a str,
     /// `user` from `user[:password]@host` — None when no userinfo present.
     /// Verbatim (not percent-decoded); see [`percent_decode`].
@@ -240,6 +244,14 @@ impl core::fmt::Debug for UrlError {
     }
 }
 
+/// Whether `s` is a scheme by RFC 3986 section 3.1: a letter, then letters,
+/// digits, `+`, `-` and `.`.
+fn is_scheme(s: &str) -> bool {
+    let mut bytes = s.bytes();
+    bytes.next().is_some_and(|b| b.is_ascii_alphabetic())
+        && bytes.all(|b| b.is_ascii_alphanumeric() || matches!(b, b'+' | b'-' | b'.'))
+}
+
 /// Parse a URL of shape `scheme://[user[:password]@]host[:port][/path][?query]`.
 ///
 /// The function performs structural splitting only — it does NOT validate
@@ -252,7 +264,8 @@ impl core::fmt::Debug for UrlError {
 /// path and host strings are returned verbatim.
 ///
 /// When [`query_may_hold_userinfo`](super::query_may_hold_userinfo) holds for
-/// `s`, an error names no query key.
+/// `s`, an error names no query key. Scheme text that is no scheme is not
+/// returned ([`ParsedUrl::scheme`]).
 pub fn parse_url(s: &str) -> Result<ParsedUrl<'_>, UrlError> {
     // Split scheme from rest at first `://`.
     let sep = s.find("://").ok_or(UrlError::MissingSchemeSeparator)?;
@@ -260,6 +273,14 @@ pub fn parse_url(s: &str) -> Result<ParsedUrl<'_>, UrlError> {
     if scheme.is_empty() {
         return Err(UrlError::EmptyScheme);
     }
+    // Text that is no scheme is the head of a malformed URL (a slash missing
+    // after the scheme, a `://` further on) and can hold its password or its
+    // query: a caller's refusal of the scheme must not print it.
+    let scheme = if is_scheme(scheme) {
+        scheme
+    } else {
+        super::redact::REDACTED
+    };
     let rest = &s[sep + 3..];
 
     // Split off path (first `/` outside any userinfo `@`) and query (first `?`).
@@ -872,6 +893,36 @@ mod tests {
     fn parse_url_missing_separator_rejected() {
         let err = parse_url("srt:host:9000").unwrap_err();
         assert!(matches!(err, UrlError::MissingSchemeSeparator));
+    }
+
+    /// The text before the first `://` is the scheme only when it is one by
+    /// RFC 3986 (a letter, then letters, digits, `+`, `-`, `.`). A URL with
+    /// a slash missing after its scheme and a `://` further on puts its
+    /// userinfo or its query there: `scheme` then reads `<redacted>`, so no
+    /// refusal of the scheme and no rendering of the parse can show it.
+    #[test]
+    fn parse_url_withholds_scheme_text_that_is_no_scheme() {
+        for url in [
+            "hls:/127.0.0.1:8080?auth_pass=PRIVATE&cors_origin=https://ui.example",
+            "rtsp:/user:PRIVATE@camera.lan/https://ui.example",
+            "PRIVATE secret://h:1",
+            "1PRIVATE://h:1",
+            "-PRIVATE://h:1",
+            "PRIVATE\u{e9}://h:1",
+        ] {
+            let parsed = parse_url(url).unwrap();
+            assert_eq!(parsed.scheme, "<redacted>", "{url}");
+            let shown = format!("{parsed:?}");
+            assert!(!shown.contains("PRIVATE"), "{url}: {shown}");
+        }
+        for (url, scheme) in [
+            ("srt://h:1", "srt"),
+            ("RTSP://h:1", "RTSP"),
+            ("a1+b-c.d://h:1", "a1+b-c.d"),
+            ("x://h:1", "x"),
+        ] {
+            assert_eq!(parse_url(url).unwrap().scheme, scheme, "{url}");
+        }
     }
 
     #[test]

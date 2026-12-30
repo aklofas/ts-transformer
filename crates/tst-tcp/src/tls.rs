@@ -476,8 +476,10 @@ pub fn connect_tls(url: &TcpUrl, cfg: &TcpConfig) -> Result<TcpTransport, TcpErr
         .with_root_certificates(roots)
         .with_no_client_auth();
 
+    // Without the host's text: in a URL mistyped with userinfo it can hold
+    // part of the credential.
     let server_name = ServerName::try_from(url.host.clone())
-        .map_err(|e| TcpError::Tls(format!("invalid server name '{}': {e}", url.host)))?;
+        .map_err(|e| TcpError::Tls(format!("invalid server name: {e}")))?;
 
     let conn = ClientConnection::new(Arc::new(client_config), server_name)
         .map_err(|e| TcpError::Tls(format!("ClientConnection::new: {e}")))?;
@@ -699,6 +701,27 @@ mod tests {
             Err(TcpError::InvalidConfig(m)) => assert!(m.contains("pkt_size"), "{m}"),
             Err(e) => panic!("expected InvalidConfig, got {e:?}"),
             Ok(_) => panic!("pkt_size 0 must be refused"),
+        }
+    }
+
+    /// The host of a URL mistyped with userinfo can hold part of the
+    /// credential: the refusal of a host that is no server name does not
+    /// repeat it.
+    #[test]
+    fn a_host_that_is_no_server_name_is_refused_without_its_text() {
+        let certs = super::write_out_tests::certs::Certs::new();
+        // The trust file is read first; the port is never dialled.
+        let url = certs
+            .url(1)
+            .replace("localhost:1", "u:PRIVATE:12345/tail@h:9000");
+        let e = match TcpTransport::connect(&url) {
+            Err(e) => e,
+            Ok(_) => panic!("{url} connected"),
+        };
+        assert!(matches!(e, TcpError::Tls(_)), "{e:?}");
+        for text in [e.to_string(), format!("{e:?}")] {
+            assert!(text.contains("invalid server name"), "{text}");
+            assert!(!text.contains("PRIVATE"), "{text}");
         }
     }
 

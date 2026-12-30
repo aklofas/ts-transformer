@@ -1026,6 +1026,22 @@ mod tests {
         }
     }
 
+    /// A URL with a slash missing after its scheme and a `://` further on:
+    /// the text before that `://` is no scheme and can hold a secret, so the
+    /// refusal names it in neither rendering. A wrong scheme is still named.
+    #[test]
+    fn a_malformed_scheme_text_is_withheld_from_the_refusal() {
+        let e = SrtUrl::parse("srt:/127.0.0.1:9000?passphrase=PRIVATE&streamid=https://ui.example")
+            .unwrap_err();
+        assert!(matches!(e, SrtUrlError::WrongScheme { .. }), "{e:?}");
+        for text in [e.to_string(), format!("{e:?}")] {
+            assert!(!text.contains("PRIVATE"), "{text}");
+            assert!(text.contains("<redacted>"), "{text}");
+        }
+        let e = SrtUrl::parse("udp://host:9000").unwrap_err();
+        assert_eq!(e.to_string(), "scheme must be 'srt', got 'udp'");
+    }
+
     #[test]
     fn streamid_with_at_still_parses() {
         let u = SrtUrl::parse("srt://h:9000?streamid=user@site").unwrap();
