@@ -99,6 +99,10 @@ async fn run_listener_with(
     // accepted, while the sessions live on to be sent their Notice.
     let mut listener = Some(listener);
     loop {
+        // Reap finished sessions at every turn, so the set stays as small as
+        // the live count: the biased pick below takes a waiting connection
+        // before it looks at the set.
+        while sessions.try_join_next().is_some() {}
         tokio::select! {
             // Biased, in this order: once `stop()` has begun no connection
             // waiting in the backlog may be accepted (a random pick could take
@@ -124,6 +128,10 @@ async fn run_listener_with(
             accept_res = accept(listener.as_ref()) => {
                 match accept_res {
                     Ok((tcp, peer)) => {
+                        #[cfg(test)]
+                        tests::SET_AT_ACCEPT.with_borrow_mut(|s| {
+                            s.push((sessions.len(), state.active_sessions.load(Ordering::Relaxed)));
+                        });
                         // Max-sessions guard — reserve the slot ATOMICALLY here,
                         // in the single-threaded accept loop, BEFORE spawning the
                         // per-session task. A plain load-then-check raced an
@@ -258,8 +266,7 @@ async fn run_listener_with(
                     }
                 }
             }
-            // Reap finished sessions so the set stays as small as the live
-            // count.
+            // A session that ends while nothing else happens is reaped now.
             Some(_) = sessions.join_next(), if !sessions.is_empty() => {}
         }
     }
@@ -270,7 +277,10 @@ async fn accept(
     listener: Option<&TcpListener>,
 ) -> std::io::Result<(tokio::net::TcpStream, std::net::SocketAddr)> {
     match listener {
+        #[cfg(not(test))]
         Some(l) => l.accept().await,
+        #[cfg(test)]
+        Some(l) => tests::scripted_or(l.accept()).await,
         None => std::future::pending().await,
     }
 }
@@ -301,6 +311,97 @@ mod tests {
     use crate::rtsp::server::test_state_with;
     use std::time::Duration;
     use tokio::time::{Instant, timeout};
+
+    type Accepted = std::io::Result<(tokio::net::TcpStream, std::net::SocketAddr)>;
+
+    thread_local! {
+        /// What [`accept`] answers on this thread in place of the listening
+        /// socket.
+        static ACCEPTS: std::cell::RefCell<std::collections::VecDeque<Accepted>> =
+            const { std::cell::RefCell::new(std::collections::VecDeque::new()) };
+        /// The session tasks in the set and the live sessions, at each
+        /// connection accepted on this thread.
+        pub(super) static SET_AT_ACCEPT: std::cell::RefCell<Vec<(usize, usize)>> =
+            const { std::cell::RefCell::new(Vec::new()) };
+    }
+
+    /// The next of [`ACCEPTS`] at whichever poll finds one, as a connection
+    /// arrives while the loop waits; else what the socket answers.
+    pub(super) async fn scripted_or(socket: impl Future<Output = Accepted>) -> Accepted {
+        let mut socket = std::pin::pin!(socket);
+        std::future::poll_fn(|cx| match ACCEPTS.with_borrow_mut(|a| a.pop_front()) {
+            Some(answer) => std::task::Poll::Ready(answer),
+            None => socket.as_mut().poll(cx),
+        })
+        .await
+    }
+
+    /// Wait for `met`, and say `what` did not come.
+    async fn until(what: &str, met: impl Fn() -> bool) {
+        let deadline = Instant::now() + Duration::from_secs(10);
+        while !met() {
+            assert!(Instant::now() < deadline, "not within 10 s: {what}");
+            tokio::time::sleep(Duration::from_millis(2)).await;
+        }
+    }
+
+    /// A connection of this machine as the listening socket would hand it
+    /// out, with its client.
+    async fn a_connection() -> (
+        std::net::TcpStream,
+        (tokio::net::TcpStream, std::net::SocketAddr),
+    ) {
+        let source = TcpListener::bind("127.0.0.1:0").await.unwrap();
+        let client = std::net::TcpStream::connect(source.local_addr().unwrap()).unwrap();
+        (client, source.accept().await.unwrap())
+    }
+
+    /// The loop takes a waiting connection before it looks at its set of
+    /// session tasks, so it takes the ended ones out at every turn: a peer
+    /// that keeps a connection waiting at every turn would otherwise keep
+    /// every ended task in the set.
+    #[tokio::test]
+    async fn an_ended_session_is_reaped_although_a_connection_waits_at_every_turn() {
+        let state = test_state_with(RtspServerBuilder::new("rtsp://127.0.0.1:0").unwrap());
+        let (first, accepted) = a_connection().await;
+        ACCEPTS.with_borrow_mut(|a| a.push_back(Ok(accepted)));
+        let listener = tokio::spawn(run_listener_with(
+            state.clone(),
+            tokio::task::JoinSet::new(),
+        ));
+        until("the first connection is a session", || {
+            state.active_sessions.load(Ordering::Relaxed) == 1
+        })
+        .await;
+
+        // Two connections wait when the first session ends, and nothing but
+        // that end wakes the loop: it takes one with the ended task in its
+        // set, and has a turn before it takes the other.
+        let (_second, second) = a_connection().await;
+        let (_third, third) = a_connection().await;
+        ACCEPTS.with_borrow_mut(|a| a.extend([Ok(second), Ok(third)]));
+        drop(first);
+        until("the waiting connections are accepted", || {
+            SET_AT_ACCEPT.with_borrow(|s| s.len() == 3)
+        })
+        .await;
+        let at = SET_AT_ACCEPT.with_borrow(|s| s.clone());
+        assert_eq!(
+            at[1],
+            (1, 0),
+            "the row's precondition is not met: the second connection was not \
+             taken as the first session ended (tasks in the set, live sessions)"
+        );
+        assert_eq!(
+            at[2],
+            (1, 1),
+            "an ended session's task was in the set a turn after it ended \
+             (tasks in the set, live sessions)"
+        );
+
+        state.cancel_token.cancel();
+        listener.await.unwrap().unwrap();
+    }
 
     /// The token alone ends the listener on a hard cancel or Drop: the
     /// listening socket is closed while the drain still waits for a session
