@@ -245,7 +245,7 @@ def _convert_with_a_call_at_the_pause(
     def convert() -> None:
         try:
             outcome.append(t.into_sender())
-        except TstError as e:
+        except BaseException as e:  # whatever it is, the caller's assertion shows it
             outcome.append(e)
 
     pause(in_decision)
@@ -274,10 +274,8 @@ def test_a_close_inside_a_conversion_ends_the_connection_in_order() -> None:
         wait_for("the peer reading the payload", lambda: len(peer.data) == len(payload), WAIT_S)
         peer.send_unread(bytes(4096))
         outcome = _convert_with_a_call_at_the_pause(t, True, t.close)
-        if isinstance(outcome, shells.Sender):
-            outcome.close()
-        else:
-            assert isinstance(outcome, TcpError) and outcome.kind == TcpErrorKind.CLOSED, outcome
+        # The close ran to its end inside the decision, so it took the connection.
+        assert isinstance(outcome, TcpError) and outcome.kind == TcpErrorKind.CLOSED, repr(outcome)
         _assert_every_byte(peer, payload)
     finally:
         peer.close()
@@ -296,7 +294,7 @@ def test_a_cancel_just_before_a_conversion_decides_resets() -> None:
         _send_all(t.send, payload)
         peer.assert_kernel_held(len(payload), "before the conversion")
         outcome = _convert_with_a_call_at_the_pause(t, False, handle.cancel)
-        assert isinstance(outcome, TcpError) and outcome.kind == TcpErrorKind.CLOSED, outcome
+        assert isinstance(outcome, TcpError) and outcome.kind == TcpErrorKind.CLOSED, repr(outcome)
         # No close() yet: the refused conversion ended the connection.
         _assert_reset(peer, len(payload))
         t.close()
