@@ -2833,7 +2833,9 @@ mod tests {
                 .ok()
                 .and_then(|v| v.trim().parse().ok())
                 .expect("net.core.somaxconn");
-            let least = most.min(LISTEN_QUEUE as usize);
+            // The length the documents name, written out: Linux holds as
+            // many as were asked for and one more, cut to its own limit.
+            let least = most.min(4096);
             assert!(
                 held >= least || !at_own_limit,
                 "the row's precondition is not met: {held} connections, {least} needed, and {end}",
@@ -2842,9 +2844,15 @@ mod tests {
                 held >= least,
                 "{held} held, {least} expected (net.core.somaxconn is {most}): {end}",
             );
+            assert!(
+                held <= 4096 + 1,
+                "{held} held, at most 4097 expected (net.core.somaxconn is {most}): {end}",
+            );
         }
         #[cfg(not(target_os = "linux"))]
         let _ = at_own_limit;
+        // A system that cuts the length hides a longer one asked for.
+        assert_eq!(LISTEN_QUEUE, 4096, "the length the documents name");
     }
 
     fn on_a_runtime<T>(f: impl Future<Output = T>) -> T {
