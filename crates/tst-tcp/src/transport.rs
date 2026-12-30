@@ -99,9 +99,9 @@ impl InnerStream {
 ///   has not yet committed any byte finishes its bounded ≤~100 ms write
 ///   attempt) — the *next* call then returns `ExplicitClose`;
 /// - a send that has already committed a partial prefix keeps writing the
-///   remainder and observes the flag at its next ~100 ms write-timeout tick,
-///   returning `ExplicitClose` (the prefix stays on the wire; the transport
-///   is dead);
+///   remainder and observes the flag after each write that leaves some of
+///   it, so within about one ~100 ms write-timeout tick, returning
+///   `ExplicitClose` (the prefix stays on the wire; the transport is dead);
 /// - an accepted `tcps://` transport's first send drives the lazy TLS server
 ///   handshake one socket step at a time and re-reads the flag between
 ///   steps, so a cancel during a peer's slow handshake returns
@@ -495,7 +495,17 @@ fn write_loop<W: FnMut(&[u8]) -> std::io::Result<usize>>(
                     true,
                 ));
             }
-            Ok(n) => written += n,
+            Ok(n) => {
+                written += n;
+                // A short write may have waited a tick: a cancel or close
+                // that landed meanwhile ends the send before the remainder,
+                // read as in the error arm below. A whole write succeeds.
+                if written < msg.len()
+                    && (!alive.load(Ordering::Acquire) || cancel.is_cancelled())
+                {
+                    return Err((dead_kind(cancel), false));
+                }
+            }
             // A cancel or close that landed while the write was parked wins
             // over whatever the interrupted syscall reported, at any progress.
             // Liveness is read BEFORE the latch because the canceller stores
@@ -1140,6 +1150,60 @@ mod write_loop_tests {
             Err((TransportError::ExplicitClose, mark_dead)) => assert!(!mark_dead),
             other => panic!("expected ExplicitClose after a mid-message cancel, got {other:?}"),
         }
+    }
+
+    /// A short write can take a whole tick, so a cancel or close that landed
+    /// during it ends the send before the remainder is tried: a peer that
+    /// takes a few bytes in every tick would otherwise hold a cancelled send
+    /// until its message is out. The cancel reports `ExplicitClose` (also
+    /// caught between its two stores), a dropped liveness flag `Closed`.
+    #[test]
+    fn a_cancel_or_close_during_a_short_write_ends_the_send_before_the_remainder() {
+        for (latch, drop_alive) in [(true, true), (true, false), (false, true)] {
+            let alive = AtomicBool::new(true);
+            let cancel = FlagCancel::new();
+            let mut calls = 0;
+            let r = write_loop(&[0u8; 188], &alive, &cancel, |_| {
+                calls += 1;
+                assert_eq!(calls, 1, "the remainder was written after the wake");
+                if latch {
+                    cancel.cancel();
+                }
+                if drop_alive {
+                    alive.store(false, Ordering::Release);
+                }
+                Ok(100)
+            });
+            match (latch, r) {
+                (true, Err((TransportError::ExplicitClose, false)))
+                | (false, Err((TransportError::Closed, false))) => {}
+                (_, r) => panic!("latch {latch}, liveness dropped {drop_alive}: {r:?}"),
+            }
+        }
+    }
+
+    /// A write that takes the whole message under the same cancel succeeds:
+    /// the flags are read only when a remainder is left.
+    #[test]
+    fn a_cancel_during_a_write_that_takes_the_whole_message_does_not_fail_it() {
+        let alive = AtomicBool::new(true);
+        let cancel = FlagCancel::new();
+        let r = write_loop(&[0u8; 188], &alive, &cancel, |b| {
+            cancel.cancel();
+            alive.store(false, Ordering::Release);
+            Ok(b.len())
+        });
+        assert!(r.is_ok(), "{r:?}");
+        let alive = AtomicBool::new(true);
+        let mut steps = [100, 88].into_iter();
+        let r = write_loop(&[0u8; 188], &alive, &FlagCancel::new(), |_| {
+            let n = steps.next().expect("two writes");
+            if n == 88 {
+                alive.store(false, Ordering::Release);
+            }
+            Ok(n)
+        });
+        assert!(r.is_ok(), "the last write of a message: {r:?}");
     }
 
     /// A cancel that fully landed (latch, then liveness, in
