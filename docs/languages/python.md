@@ -829,7 +829,9 @@ whatever is still open and waits for the calls in flight to return before
 libsrt is torn down. That wait is bounded at 2 s — past it the teardown runs
 anyway, with the risk every such program carried before the guard existed —
 and it does not include the closes themselves: a connected sender with
-unsent data takes up to its linger time (`?linger=` on the URL) to close.
+unsent data takes up to its linger time to close (`?linger=` on the URL;
+without the key 5 s on `ManagedSender` and `ManagedMuxSender`, none on `Sender`
+and `MuxSender`).
 
 The exit hook's cancel is not yours: a `tcp://` or `tcps://` sender left
 open at exit (dropped by an `atexit` handler, or by the interpreter as it
