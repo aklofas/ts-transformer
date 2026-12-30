@@ -9,7 +9,8 @@ use crate::fixtures::raw_rtsp::scaled;
 use crate::fixtures::raw_rtsp::{make_muxer_cfg, request, session_id};
 use crate::lagging_peer::stall_a_playing_peer;
 use tst_core::mpegts::common::Pts90khz;
-use tst_rtp::{MountError, RtspServer, RtspServerError};
+use tst_core::transport::{RecvTransport, TransportError};
+use tst_rtp::{MountError, RtspServer, RtspServerBuilder, RtspServerError};
 
 #[test]
 fn start_then_stop_clean_exit() {
@@ -62,6 +63,25 @@ fn add_publish_mount_after_stop_errors_shutdown() {
     assert!(
         matches!(r, Err(RtspServerError::Shutdown)),
         "post-stop add_publish_mount must return Shutdown",
+    );
+}
+
+/// The builder takes any drain, the longest too (a caller's "no bound"):
+/// `stop()` ends the server with it, and its publish mounts read `Closed`.
+#[test]
+fn stop_with_the_longest_drain_ends_the_server_and_its_publish_mounts() {
+    let mut builder = RtspServerBuilder::new("rtsp://127.0.0.1:0").unwrap();
+    builder.graceful_shutdown_drain(Duration::MAX);
+    let server = builder.build().unwrap();
+    let mount = server.add_publish_mount("/pub").unwrap();
+    server.start().unwrap();
+    let mut app = mount.into_recv_transport().unwrap();
+
+    server.stop().expect("stop with the longest drain");
+    let r = app.recv_bytes(&mut [0u8; 1316]);
+    assert!(
+        matches!(r, Err(TransportError::Closed)),
+        "the publish mount after stop: {r:?}"
     );
 }
 

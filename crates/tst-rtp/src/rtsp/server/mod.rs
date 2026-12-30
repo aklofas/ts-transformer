@@ -1586,7 +1586,11 @@ impl RtspServer {
             let mut ended = self.state.sessions_ended.subscribe();
             // The listener bounds its own drain by `graceful_shutdown_drain`;
             // the margin only covers its scheduling.
-            let bound = self.state.builder.graceful_shutdown_drain + Duration::from_millis(500);
+            let bound = self
+                .state
+                .builder
+                .graceful_shutdown_drain
+                .saturating_add(Duration::from_millis(500));
             let state = &self.state;
             // The token fired above ended the hard-cancel watcher, so this
             // wait polls the hard cancel itself: a hard cancel closes the
