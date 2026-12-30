@@ -682,12 +682,14 @@ the full producer + JavaScript client contract for both hls.js paths.
   `cut_segment` of your own does not change that, and none of these cuts
   count in `forced_cuts`.
 - **A restarted timeline cuts.** A video access unit more than 1 s before
-  the open segment's start, or before the access unit pushed last (an
-  encoder restart), closes the segment at the previous access unit, and the
-  next segment starts on the new timeline. After a `cut_segment` of your own
-  such an access unit marks the segment it opens. Pictures that present more
-  than 1 s before the one pushed before them (B-frames at one or two frames
-  a second) read as a restart as well.
+  the open segment's start (an encoder restart) closes the segment at the
+  previous access unit, and the next segment starts on the new timeline. So
+  does one that steps back more than 1 s from the access unit pushed last
+  without falling behind the segment's start (a source that repeats a
+  timeline shorter than the segment), unless it is a picture reordered
+  behind a later one: it then lies after the highest access unit pushed
+  before the timeline's highest. After a `cut_segment` of your own such a
+  step back marks the segment it opens.
   A raw 33-bit PTS wrap is not a restart: spans are measured across it, so
   the wrap alone does not cut and never produces a zero-duration segment.
   The playlist marks the new segment with `#EXT-X-DISCONTINUITY`, as RFC
