@@ -1485,7 +1485,9 @@ mod tests {
             assert!(t.begin_end(Some(Duration::from_millis(999))));
             peer.close();
             let socket = t.socket.as_ref().expect("connected");
+            let deadline = Instant::now() + scaled(Duration::from_secs(10));
             while socket.state() == SrtSocketState::Connected {
+                assert!(Instant::now() < deadline, "the close never showed");
                 std::thread::sleep(Duration::from_millis(1));
             }
             let left = t.end.as_ref().expect("begun").clock.left();
@@ -1806,7 +1808,11 @@ mod tests {
                 t.send_bytes(&[0x47; 1316]).expect("sent");
                 let socket = t.socket.as_ref().expect("connected");
                 let dropped = socket.dropped_too_late().expect("dropped");
-                assert_eq!(dropped > 0, drops, "{dropped}");
+                assert_eq!(
+                    dropped > 0,
+                    drops,
+                    "the row's precondition is not met: libsrt dropped {dropped} bytes, drops {drops}"
+                );
 
                 let deadline = Instant::now() + scaled(Duration::from_secs(10));
                 while socket.unacknowledged() != Some(0) {
