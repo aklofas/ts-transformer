@@ -936,7 +936,7 @@ finish, not for a peer.
 | `repr()` on both classes | the `open` form | the `finished` form |
 | `MuxPublisher.stats()`, `HlsPublisher.server_stats()`, `MuxPublisher.server_stats()` | the counters as they stand, read one by one (a push in flight may show in one before another; none ever decreases) | raises `CLOSED` (`HlsPublisher`: `FINISHED`) |
 | `HlsPublisher.stats()` / `hls_stats()` / `render_playlist()`, `MuxPublisher.publisher_stats()` | waits for the push, GIL released | raises `FINISHED` (`MuxPublisher`: `CLOSED`) |
-| `push_ts()`, `cut_segment()`, `send_*()` from a second thread | waits its turn, GIL released; calls are serialized, never interleaved | raises `FINISHED` / `CLOSED` |
+| `push_ts()`, `cut_segment()`, `push_*()` from a second thread | waits its turn, GIL released; calls are serialized, never interleaved | raises `FINISHED` / `CLOSED` |
 | `finish()`, `finish_serving()`, `close()`, `finish_into_publisher()` | waits for the push, then consumes the publisher | `close()` is quiet, the others raise |
 
 No `hls` call waits for the publisher while holding the GIL, so a getter
@@ -2541,7 +2541,7 @@ The full `Publisher` ABC surface exposed through `tstrans.hls`:
 | `cut_segment() -> None` | `HlsPublisher` | Wall-clock segment cut hint; call on keyframe boundaries |
 | `cut_segment_with_duration(media_duration_us: int) -> None` | `HlsPublisher` | Media-presentation-time-derived cut; `media_duration_us` is the PTS span of the completed segment in µs (same unit as `PublisherStats.*_us`); used by `MuxPublisher` internally |
 | `finish() -> None` | `HlsPublisher` | Flush pending segment + write `#EXT-X-ENDLIST`; terminal |
-| `stats() -> PublisherStats` | `HlsPublisher` / `MuxPublisher` | Cross-publisher stats snapshot |
+| `stats() -> PublisherStats` | `HlsPublisher` | Cross-publisher stats snapshot; `MuxPublisher.publisher_stats()` returns the same record, and `MuxPublisher.stats()` the shell's own `MuxPublisherStats` |
 
 ## WebRTC playback (`tstrans.webrtc`)
 
