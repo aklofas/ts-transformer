@@ -10,7 +10,8 @@ use std::time::Duration;
 /// [`HlsConfig::serve`] set, [`HlsConfig::validate`] refuses a zero in any
 /// field but `min_send_rate` and `send_buffer`, a `max_header_bytes`,
 /// `max_headers` or `send_buffer` over its most, and a `max_connections`
-/// the platform's `usize` cannot hold; without a server they are ignored.
+/// the platform's `usize` cannot hold; without a server (that field
+/// `false`, or a build without the `serve` feature) they are ignored.
 ///
 /// A connection holds one of the `max_connections` places from its accept to
 /// its end, or until a newcomer at the cap takes its place (see
