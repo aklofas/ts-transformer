@@ -509,7 +509,11 @@ apart. The default, 30 s, is far above that.
 **The send buffer.** Each accepted connection's kernel send buffer is set
 to `send_buffer`, which limits what the kernel holds for a client that
 stops reading, and its receive buffer to 64 KiB, which no setting changes.
-256 stalled readers at the default hold about 105 MB in the process. In the
+256 stalled readers of segments at the default hold about 105 MB in the
+process. A request for the playlist holds a copy of the whole playlist until it
+is sent, which grows with the stream in EVENT mode and in a finished VOD
+playlist: about 32 bytes a segment, 0.7 MB after a day of 4 s segments (by
+calculation). In the
 kernel, 256 stalled clients at once held 138 to 176 MB at the peak, the most
 when they also went on sending requests (measured on Linux 7.0 at a 50 ms
 round trip). That is a measurement, not a bound: one fast reader briefly held
