@@ -308,12 +308,12 @@ struct Server {
 }
 
 /// How many connections the system is asked to hold until the server
-/// accepts them. At `max_connections` every newcomer waits here while the
-/// connection whose place it takes closes, so clients that connect faster
-/// than the server takes them fill this queue, and a client that finds it
-/// full has its connect answered only when it is repeated, a second or
-/// more later. The system may cut the length (Linux: to
-/// `net.core.somaxconn`).
+/// accepts them. At `max_connections`, after a newcomer has taken a place,
+/// the next is accepted only once the connection whose place was taken has
+/// closed, so clients that connect faster than the server takes them fill
+/// this queue, and a client that finds it full has its connect answered
+/// only when it is repeated, a second or more later. The system may cut
+/// the length (Linux: to `net.core.somaxconn`).
 const LISTEN_QUEUE: u32 = 4096;
 
 /// The server's listening socket on `bind`.
