@@ -130,6 +130,56 @@ fn factory_success_after_cancel_is_not_drained_into() {
     );
 }
 
+/// Without a gap buffer the call sends its own message on the replacement:
+/// a factory that fires the caller's cancel as its last act hands out a
+/// transport that sees no send, and the send answers the cancel.
+#[test]
+fn a_cancel_as_the_factory_returns_sends_nothing_without_a_gap_buffer() {
+    let fresh_flag = Arc::new(AtomicBool::new(false));
+    let fresh_delivered = Arc::new(AtomicU32::new(0));
+    let handle_cell: Arc<Mutex<Option<Arc<dyn TransportCancel + Send + Sync>>>> =
+        Arc::new(Mutex::new(None));
+
+    let cell = Arc::clone(&handle_cell);
+    let flag = Arc::clone(&fresh_flag);
+    let delivered = Arc::clone(&fresh_delivered);
+    let factory = move || {
+        cell.lock()
+            .unwrap()
+            .as_ref()
+            .expect("the handle is stored before the first send")
+            .cancel();
+        Ok(RaceInner {
+            cancelled: Arc::clone(&flag),
+            delivered: Arc::clone(&delivered),
+            dead: false,
+        })
+    };
+    let policy = ReconnectPolicy::default()
+        .with_max_attempts(Some(3))
+        .with_backoff(BackoffStrategy::Constant(Duration::ZERO))
+        .with_gap_buffer_capacity(0);
+    let initial = RaceInner {
+        cancelled: Arc::new(AtomicBool::new(false)),
+        delivered: Arc::new(AtomicU32::new(0)),
+        dead: true,
+    };
+    let mut managed =
+        ManagedTransport::new(initial, factory, policy).expect("the policy validates");
+    *handle_cell.lock().unwrap() = managed.cancel_handle();
+
+    let result = managed.send_bytes(&[0x47; 188]);
+    assert!(
+        matches!(result, Err(TransportError::ExplicitClose)),
+        "{result:?}"
+    );
+    assert_eq!(
+        fresh_delivered.load(Ordering::SeqCst),
+        0,
+        "the replacement saw a send after the cancel"
+    );
+}
+
 /// The fresh inner for the mid-DRAIN race: its first `send_bytes` fires
 /// the managed cancel handle (the cancel lands while the post-reconnect
 /// gap drain is writing through it) and then fails the way a real
