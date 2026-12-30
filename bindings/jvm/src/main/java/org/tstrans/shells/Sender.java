@@ -177,11 +177,11 @@ public class Sender extends NativeHandle {
      * deliver what the sends accepted: TLS records the receiver had not taken when the
      * close gave up (it took none for that bound, or 5 s had passed), or what the
      * kernel still held when the receiver reset the connection
-     * during the close. On Linux the message counts the bytes the sender's kernel had
-     * not yet sent; bytes the receiver had acknowledged but not read are not counted,
-     * and a reset that loses only those throws nothing. macOS and Windows give no count:
-     * there a reset during the close throws {@code BROKEN} whenever the last send met a
-     * full send buffer, also when the receiver had read everything.
+     * during the close. On Linux and Android the message counts the bytes the sender's
+     * kernel had not yet sent; bytes the receiver had acknowledged but not read are not
+     * counted, and a reset that loses only those throws nothing. macOS and Windows give
+     * no count: there a reset during the close throws {@code BROKEN} whenever the last send
+     * met a full send buffer, also when the receiver had read everything.
      *
      * <p>It throws {@code BROKEN} after a send that threw {@code BROKEN}, and over
      * {@code srt://} it can also do so when the connection was lost before the end,

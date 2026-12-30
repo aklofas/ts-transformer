@@ -301,13 +301,13 @@ class Sender:
         deliver what the sends accepted: TLS records the receiver had not
         taken when the close gave up (it took none for that bound, or 5 s
         had passed), or what the kernel still held when the
-        receiver reset the connection during the close. On Linux the message
-        counts the bytes the sender's kernel had not yet sent; bytes the
-        receiver had acknowledged but not read are not counted, and a reset
-        that loses only those raises nothing. macOS and Windows give no
-        count: there a reset during the close raises ``BROKEN`` whenever the
-        last send met a full send buffer, also when the receiver had read
-        everything."""
+        receiver reset the connection during the close. On Linux and
+        Android the message counts the bytes the sender's kernel had not yet
+        sent; bytes the receiver had acknowledged but not read are not
+        counted, and a reset that loses only those raises nothing. macOS and
+        Windows give no count: there a reset during the close raises
+        ``BROKEN`` whenever the last send met a full send buffer, also when
+        the receiver had read everything."""
     def is_alive(self) -> bool: ...
     def __enter__(self) -> Sender: ...
     def __exit__(
