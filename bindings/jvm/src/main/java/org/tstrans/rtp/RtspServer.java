@@ -107,7 +107,8 @@ public final class RtspServer extends NativeHandle {
 
     /**
      * Aggregate server stats snapshot. {@link ServerStats#connectionsResetUndelivered()} can
-     * still grow after {@link #stop()}: read it before {@link #close()}.
+     * still grow after {@link #stop()}: read it before {@link #close()}. Waits for a
+     * {@link #stop()} or {@link #removeMount(String)} in progress on another thread.
      *
      * @throws IllegalStateException if closed.
      */
@@ -115,7 +116,9 @@ public final class RtspServer extends NativeHandle {
 
     /**
      * The bound listener address, with the kernel's port when the config asked for port 0;
-     * empty before bind. @throws IllegalStateException if closed.
+     * empty before bind. Waits as {@link #stats()} does.
+     *
+     * @throws IllegalStateException if closed.
      */
     public Optional<InetSocketAddress> localAddr() {
         ensureOpen();
@@ -123,8 +126,8 @@ public final class RtspServer extends NativeHandle {
     }
 
     /**
-     * Graceful shutdown: sends the Notice 5402 to each active session (up to 1&nbsp;s
-     * each), waits for the sessions to end for up to the builder's drain window
+     * Graceful shutdown: waits up to 500&nbsp;ms for the listening socket to close, sends
+     * the Notice 5402 to each active session (up to 1&nbsp;s each), waits for the sessions to end for up to the builder's drain window
      * ({@code gracefulShutdownDrainMs}) plus 500&nbsp;ms, then shuts each session's
      * connection (up to 500&nbsp;ms each). Idempotent. After the hard cancel
      * ({@link #cancelHandle()}) it sends no Notice, waits for no drain and returns once
@@ -324,7 +327,10 @@ public final class RtspServer extends NativeHandle {
     }
 
     /**
-     * Cross-thread hard-cancel handle.
+     * Cross-thread hard-cancel handle. Take it before the server has to end, right after
+     * {@link #start(RtspServerConfig)} for one: this call waits for a {@link #stop()} or
+     * {@link #removeMount(String)} in progress on another thread, so a handle asked for then
+     * comes too late to cancel it. {@link RtspServerCancelHandle#cancel()} itself never waits.
      *
      * @throws IllegalStateException if closed, which includes a {@link #close()} that
      *     has begun on another thread: take the handle before {@code close()} to cancel
@@ -341,7 +347,8 @@ public final class RtspServer extends NativeHandle {
      * Graceful stop (best-effort, errors ignored), then free the native server.
      * Idempotent. The stop is {@link #stop()}'s: the Notice 5402 to every session,
      * then the configured drain, so {@code close()} takes as long as {@code stop()}
-     * (the {@code gracefulShutdownDrainMs} window plus its per-session bounds). It
+     * (the {@code gracefulShutdownDrainMs} window plus its fixed and per-session bounds),
+     * and up to 5&nbsp;s more for the native runtime to shut down. It
      * ends every publish mount's receiver (end of stream) and wakes a parked {@link
      * #nextPublisher(long)} with {@code CLOSED}. After the hard cancel ({@link
      * #cancelHandle()}) it sends no Notice and waits for no drain. If another thread
