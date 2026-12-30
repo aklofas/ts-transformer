@@ -932,7 +932,7 @@ pub(crate) fn handle_play(
     }) = &session.role
         && !fanout.is_finished()
     {
-        let seq = rtp.next_seq.load(std::sync::atomic::Ordering::Relaxed);
+        let seq = rtp.next_seq.next();
         return play_response_ok(req, &session_id, &setup_uri, seq, rtp.clock.now_ticks());
     }
 
@@ -989,7 +989,7 @@ pub(crate) fn handle_play(
     // on through a pause, and the next sequence number. Both are named in
     // the PLAY's RTP-Info (RFC 7826 §18.45) so the client's jitter buffer
     // is seeded with the first packet's coordinates.
-    let initial_seq = rtp.next_seq.load(std::sync::atomic::Ordering::Relaxed);
+    let initial_seq = rtp.next_seq.next();
     let initial_rtptime = rtp.clock.now_ticks();
     let join = crate::rtsp::server::fanout::spawn_peer_fanout(
         rx,
@@ -2590,7 +2590,7 @@ mod tests {
             let Role::Reader(r) = &self.session.role else {
                 panic!("a reader");
             };
-            (r.rtp.ssrc, r.rtp.next_seq.load(Ordering::Relaxed))
+            (r.rtp.ssrc, r.rtp.next_seq.next())
         }
 
         fn push(&self, payload: &[u8]) {
@@ -2884,6 +2884,64 @@ mod tests {
         assert_eq!(mount.receiver_count(), 1);
         mount.send(Bytes::from_static(b"media")).unwrap();
         assert_eq!(media.next().await.2, b"media");
+    }
+
+    /// A PAUSE that meets the fanout between its look at the cancel and its
+    /// numbering of a payload: the PLAY behind it reads its number after
+    /// the fanout has taken that one, so it names the first packet of its
+    /// own fanout, and the retired fanout's packet carries the number
+    /// before it.
+    #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+    async fn a_play_after_a_pause_names_its_own_fanouts_first_packet() {
+        let bound = std::time::Duration::from_secs(10);
+        let state = make_state_with_mount();
+        let (mut session, mut media) = ready_reader(&state, false);
+        let mount = state.mounts.lock().unwrap()["/live"].fanout().clone();
+        let play = make_req(RtspMethod::Play, "rtsp://127.0.0.1:8554/live");
+        let pause = make_req(RtspMethod::Pause, "rtsp://127.0.0.1:8554/live");
+        assert_eq!(handle_play(&play, &state, &mut session).status, 200);
+        let Role::Reader(reader) = &session.role else {
+            panic!("not a reader");
+        };
+        let (checked, go_on) = reader.rtp.next_seq.pause_before_numbering();
+        mount.send(Bytes::from_static(b"old")).unwrap();
+        checked
+            .recv_timeout(bound)
+            .expect("the fanout looked at its cancel");
+
+        let (info_tx, info) = std::sync::mpsc::channel();
+        let requests = {
+            let (state, runtime) = (Arc::clone(&state), tokio::runtime::Handle::current());
+            std::thread::spawn(move || {
+                let _runtime = runtime.enter();
+                assert_eq!(handle_pause(&pause, &state, &mut session).status, 200);
+                let answer = handle_play(&play, &state, &mut session);
+                assert_eq!(answer.status, 200);
+                info_tx.send(answer.headers["rtp-info"].clone()).unwrap();
+                session
+            })
+        };
+        // The PLAY's read waits for the fanout to take its number. One
+        // that does not wait names, within this margin, the number the
+        // retired fanout then takes.
+        let early = info
+            .recv_timeout(std::time::Duration::from_millis(200))
+            .ok();
+        go_on.send(()).unwrap();
+        let info = early.unwrap_or_else(|| info.recv_timeout(bound).expect("both are answered"));
+        let _session = requests.join().unwrap();
+
+        let (_, old, payload) = media.next().await;
+        assert_eq!(payload, b"old");
+        mount.send(Bytes::from_static(b"new")).unwrap();
+        let (_, new, payload) = media.next().await;
+        assert_eq!(payload, b"new");
+        assert_eq!(new, old.wrapping_add(1));
+        let named = format!(";seq={new};");
+        assert!(
+            info.contains(&named),
+            "{info} names not {named}, its own fanout's first packet"
+        );
     }
 
     /// A reader that is playing or paused cannot be set up again: the
