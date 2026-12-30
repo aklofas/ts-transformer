@@ -109,16 +109,17 @@ pub(crate) fn close_bound(rtt: Option<Duration>) -> Duration {
 }
 
 /// The kernel's smoothed round trip of a connected socket, where the system
-/// gives one: Linux and Android `TCP_INFO` (`tcpi_rtt`, microseconds), macOS
+/// gives one: Linux `TCP_INFO` (`tcpi_rtt`, microseconds), macOS
 /// and the other Apple systems `TCP_CONNECTION_INFO` (`tcpi_srtt`,
 /// milliseconds: XNU's `tcp_connection_fill_info` sets it to
 /// `t_srtt >> TCP_RTT_SHIFT` in `bsd/netinet/tcp_usrreq.c`, and
 /// `bsd/netinet/tcp_var.h` keeps `t_srtt` in `tcp_now` ticks of 1 ms
 /// (`TCP_RETRANSHZ` 1000) scaled by `TCP_RTT_SHIFT` 5), Windows
 /// `SIO_TCP_INFO` (`TCP_INFO_v0.RttUs`, microseconds; Windows 10 1703 and
-/// later). `None` where the read fails or the system has none.
+/// later). `None` where the read fails or the system has none; also on
+/// Android, for which `libc` defines no `tcp_info`.
 pub(crate) fn smoothed_rtt(sock: &TcpStream) -> Option<Duration> {
-    #[cfg(any(target_os = "linux", target_os = "android"))]
+    #[cfg(target_os = "linux")]
     {
         use std::os::fd::AsRawFd;
         // SAFETY: an all-zero `tcp_info` is a valid value of the plain C
@@ -184,12 +185,7 @@ pub(crate) fn smoothed_rtt(sock: &TcpStream) -> Option<Duration> {
         };
         (rc == 0).then(|| Duration::from_micros(u64::from(info.RttUs)))
     }
-    #[cfg(not(any(
-        target_os = "linux",
-        target_os = "android",
-        target_vendor = "apple",
-        windows
-    )))]
+    #[cfg(not(any(target_os = "linux", target_vendor = "apple", windows)))]
     {
         let _ = sock;
         None
@@ -906,12 +902,7 @@ mod tests {
         c.read_exact(&mut b).unwrap();
         let rtt = smoothed_rtt(&c);
         eprintln!("the smoothed round trip of a loopback connection read {rtt:?}");
-        if cfg!(any(
-            target_os = "linux",
-            target_os = "android",
-            target_vendor = "apple",
-            windows
-        )) {
+        if cfg!(any(target_os = "linux", target_vendor = "apple", windows)) {
             let rtt = rtt.unwrap_or_else(|| {
                 panic!(
                     "the round-trip read failed on this system: {}",
