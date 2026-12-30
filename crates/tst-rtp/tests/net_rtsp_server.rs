@@ -83,6 +83,8 @@ mod unsupported_method;
 mod publish_auth;
 #[path = "rtsp_server/publish/conformance.rs"]
 mod publish_conformance;
+#[path = "rtsp_server/publish/control_uri.rs"]
+mod publish_control_uri;
 #[path = "rtsp_server/publish/es_h264.rs"]
 mod publish_es_h264;
 #[path = "rtsp_server/publish/es_h264_klv.rs"]
