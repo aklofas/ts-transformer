@@ -550,9 +550,9 @@ file, so the process needs about twice `max_connections` plus a few. A
 connection the server has not accepted yet holds none: at the cap those wait
 in the listen queue. A segment is read from disk in chunks of at most 64 KiB
 on the server's one thread, so a slow disk read stalls every connection for
-the length of that read. When `accept` fails (for example the process is out of descriptors)
-the server waits 50 ms, doubling to 1 s, before it tries again, and
-resets the wait on the next success.
+the length of that read. When `accept` fails (for example the process is out
+of descriptors) the server waits 50 ms, doubling to 1 s, before it tries
+again, and resets the wait on the next success.
 
 **Statistics.** `HlsPublisher.server_stats()` and
 `HlsServerHandle.server_stats()` (Python `server_stats()`, JVM
