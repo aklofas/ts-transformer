@@ -89,7 +89,9 @@ const DRAIN_SLACK: Duration = Duration::from_millis(50);
 /// due after the break, so on a lossy link the read ends at once there.
 /// The bound limits the waiting, not what is delivered: a caller that
 /// pauses past it still gets, at its next receives, each message libsrt
-/// holds ready, and `Broken` from the first receive that finds none.
+/// holds ready, and `Broken` from the first receive that finds none. So
+/// does a receive whose thread did not run across the bound: it asks libsrt
+/// once more before it reports `Broken`.
 ///
 /// With a receive timeout, a receive in this read that gets no message
 /// within the timeout answers `Backpressure`, as a timeout does on a live
@@ -773,6 +775,9 @@ impl SrtTransport {
         // A receive that finds the drain under way counts its timeout from
         // here; on a live connection no clock is read.
         let mut entered = self.drain.is_some().then(Instant::now);
+        // When the receive below began, in the drain: its bound is judged
+        // by that, not by a clock read after libsrt answered.
+        let mut probed = entered;
         loop {
             let socket = self.slot()?;
             let result = match socket.recv(buf) {
@@ -790,14 +795,16 @@ impl SrtTransport {
                     // treats as terminal.
                     if self.drain.is_none() {
                         entered = self.start_drain();
+                        probed = entered;
                     }
-                    match entered.map(|at| self.drain_step(at)) {
+                    match entered.zip(probed).map(|(at, p)| self.drain_step(at, p)) {
                         Some(DrainStep::Pause(pause)) => {
                             // Outside any libsrt operation, so an exit does
                             // not wait for it; `slot()` reads the cancel next.
                             #[cfg(test)]
                             drain_hooks::pause();
                             std::thread::sleep(pause);
+                            probed = Some(Instant::now());
                             continue;
                         }
                         Some(DrainStep::TimedOut) => Err(TransportError::Backpressure {
@@ -876,26 +883,33 @@ impl SrtTransport {
     }
 
     /// The drain's next step after a "connection broken" answer, for a
-    /// receive that entered the drain at `entered`. Only `Closed` ends it
+    /// receive that entered the drain at `entered` and whose last read of
+    /// libsrt began at `probed`. Only `Closed` ends it
     /// on the state: libsrt reports the break to a receive a moment before
     /// its state reads `Broken`, so a step in that moment reads `Connected`.
-    fn drain_step(&self, entered: Instant) -> DrainStep {
+    ///
+    /// The bound ends the drain only for a read that began at or after it:
+    /// one that began before says nothing of a message that fell due while
+    /// this thread did not run, so one more read follows, without a pause.
+    fn drain_step(&self, entered: Instant, probed: Instant) -> DrainStep {
         let (Some(drain), Some(socket)) = (self.drain, self.socket.as_ref()) else {
             return DrainStep::End;
         };
+        #[cfg(test)]
+        drain_hooks::probed();
         let now = Instant::now();
         let state = socket.state();
         #[cfg(test)]
         let state = drain_hooks::state(state);
         // A socket that reads `Closed` also reads `None` from
         // `held_in_order()` today; the `Closed` check holds if that ends.
-        if now >= drain.until
+        if probed >= drain.until
             || state == SrtSocketState::Closed
             || socket.held_in_order().is_none_or(|held| held <= 0)
         {
             return DrainStep::End;
         }
-        let mut pause = DRAIN_PAUSE.min(drain.until - now);
+        let mut pause = DRAIN_PAUSE.min(drain.until.saturating_duration_since(now));
         if let Some(timeout) = drain.recv_timeout {
             let left = (entered + timeout).saturating_duration_since(now);
             if left.is_zero() {
@@ -979,6 +993,9 @@ pub(crate) mod drain_hooks {
         pub(crate) static LATENCY: Cell<Option<LatencyHook>> = const { Cell::new(None) };
         /// Right before a pause.
         pub(crate) static PAUSE: Cell<Option<fn()>> = const { Cell::new(None) };
+        /// After a receive read the break, before the drain step reads its
+        /// clock.
+        pub(crate) static PROBED: Cell<Option<fn()>> = const { Cell::new(None) };
         /// At a state read after libsrt reported the break (a drain step,
         /// or a send that met the break): gets the state read and returns
         /// the one used.
@@ -1001,6 +1018,12 @@ pub(crate) mod drain_hooks {
 
     pub(crate) fn pause() {
         if let Some(hook) = PAUSE.with(Cell::take) {
+            hook();
+        }
+    }
+
+    pub(crate) fn probed() {
+        if let Some(hook) = PROBED.with(Cell::take) {
             hook();
         }
     }
@@ -1969,6 +1992,46 @@ mod tests {
             assert!(
                 pauses > 0 && pauses <= 200,
                 "{pauses} receives in a read-on of {took:?}; the pause is 5 ms"
+            );
+        }
+
+        fn latency_as_read(read: Duration) -> Duration {
+            DRAIN_STARTED.with(|at| at.set(Some(Instant::now())));
+            read
+        }
+
+        /// The receiving thread does not run from a receive that read the
+        /// break until 100 ms after the drain's bound (the fixture's
+        /// 1 000 ms latency + 50 ms from its start).
+        fn stall_past_the_bound() {
+            let started = DRAIN_STARTED
+                .with(Cell::get)
+                .expect("the drain started (the latency hook ran)");
+            let resume = started + Duration::from_millis(1_150);
+            std::thread::sleep(resume.saturating_duration_since(Instant::now()));
+        }
+
+        /// The bound is judged by when a receive began: one that read the
+        /// break before the bound says nothing of the messages that fell
+        /// due while the thread did not run, so the read-on asks libsrt once
+        /// more and hands out all ten.
+        #[test]
+        fn a_stall_across_the_drains_bound_loses_no_due_message_on_loopback() {
+            if !loopback() {
+                return;
+            }
+            let mut transport = a_closed_link_holding_ten_messages();
+            drain_hooks::LATENCY.with(|h| h.set(Some(latency_as_read)));
+            drain_hooks::PROBED.with(|h| h.set(Some(stall_past_the_bound)));
+            let (delivered, end, _) = read_to_the_end(&mut transport);
+            assert!(
+                drain_hooks::PROBED.with(Cell::get).is_none(),
+                "no drain step ran"
+            );
+            assert_eq!(delivered, 10, "messages read after the stall");
+            assert!(
+                matches!(end, TransportError::Broken { .. }),
+                "the end: {end:?}"
             );
         }
 
