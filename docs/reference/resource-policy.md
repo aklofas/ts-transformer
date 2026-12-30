@@ -556,7 +556,7 @@ process at the default `send_buffer` (hyper's write queue full), about
 | Request head | 16 KiB (at most 64 KiB) | `max_header_bytes` |
 | Header lines per request | 64 (at most 1 024) | `max_headers` |
 | Bytes read from a client after the server ended the connection | 64 KiB | fixed |
-| Wait after a failed `accept` | 50 ms, doubling to 1 s | fixed |
+| Wait after a failed `accept` | none when it failed for the one connection it was taking; after any other failure (such as no descriptor left) 50 ms, doubling to 1 s | fixed |
 
 At the defaults 256 stalled readers hold about 105 MB in the process; in the
 kernel, 256 stalled clients at once held 138 to 176 MB at the peak, the most
@@ -587,7 +587,7 @@ the HLS guide).
 | Kernel receive buffer, per connection | 64 KiB, fixed | the client's writes wait | none |
 | Request head | `max_header_bytes`, `max_headers` | refuse: answered `431` and the connection closed | `heads_too_large` |
 | Handshake, request head, idle keep-alive | `request_timeout`, 10 s | the connection is closed | `request_timeouts`, `tls_handshake_failures` for a failed handshake |
-| Connection ended by the server, bytes still in the kernel | the place under the cap, up to `write_timeout` | the connection is reset; at the cap, a newcomer of another source takes its place once its client has taken nothing for 3 s (or half of `write_timeout`) | `write_timeouts`, `connections_evicted` |
+| Connection ended by the server, bytes still in the kernel | the place under the cap, until the client has taken them; where the server cannot count them, at most one `write_timeout` | a client that takes nothing for `write_timeout`, or less than `min_send_rate` over one, is reset; at the cap, a newcomer of another source takes its place once its client has taken nothing for 3 s (or half of `write_timeout`) | `write_timeouts`, `connections_evicted` |
 
 ## RTSP client
 
