@@ -1197,8 +1197,8 @@ impl<T: Transport> MuxSender<T> {
     }
 
     /// Drain any `pending_bytes`, then close: the counterpart to
-    /// [`Self::close`] that reports what it could not deliver. Nothing is cancelled first, so
-    /// the drain sends go to the still-live transport and a tail
+    /// [`Self::close`] that reports what it could not deliver. Nothing is
+    /// cancelled first, so the drain sends go to the still-live transport and a tail
     /// retained from a prior transient send error is delivered rather
     /// than abandoned.
     ///
@@ -1224,8 +1224,8 @@ impl<T: Transport> MuxSender<T> {
     ///
     /// As [`crate::Sender::finish`], without `UnsentTail` (the muxer only
     /// makes whole packets) and with the pending TS chunks as the count: a
-    /// fired cancel when something the end could have sent was left, then a failed connection or another error of the
-    /// transport, then `Backpressure` when time ran out with a connection in
+    /// fired cancel when something the end could have sent was left, then a
+    /// failed connection or another error of the transport, then `Backpressure` when time ran out with a connection in
     /// place. As there, an RTSP push's lost queue is not reported. The
     /// sender is marked closed and the transport
     /// closed whatever is returned (`finish` never leaves

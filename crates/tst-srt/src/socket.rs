@@ -737,8 +737,8 @@ impl SrtSocket {
 
     /// The acknowledgements, loss reports and data packets received from the
     /// peer so far, as one number that moves with each of them, not with a
-    /// keepalive (see [`peer_activity_of`]). `None` once process exit has started, or
-    /// when libsrt cannot report: it refuses statistics on a socket it has
+    /// keepalive (see [`peer_activity_of`]). `None` once process exit has
+    /// started, or when libsrt cannot report: it refuses statistics on a socket it has
     /// broken or closed.
     pub(crate) fn peer_activity(&self) -> Option<u64> {
         let _op = crate::exit_guard::enter()?;

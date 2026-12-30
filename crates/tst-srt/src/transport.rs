@@ -73,8 +73,8 @@ const DRAIN_SLACK: Duration = Duration::from_millis(50);
 /// [`Transport::peer_activity`] is the wrapping sum of the ACKs, NAKs and
 /// data packets received from the peer (`pktRecvACKTotal`,
 /// `pktRecvNAKTotal`, `pktRecvTotal`): it moves with each of those, and not
-/// with a keepalive, which none of the three counts. It is `None` once the socket is gone, and when libsrt refuses
-/// statistics, which it does for a connection it has broken.
+/// with a keepalive, which none of the three counts. It is `None` once the
+/// socket is gone, and when libsrt refuses statistics, which it does for a connection it has broken.
 /// [`Transport::abandon`] turns `SRTO_LINGER` off and then closes, so the
 /// close drops what is still unsent and does not wait; [`Transport::close`]
 /// and drop keep the configured linger (5 s in the sender preset).
